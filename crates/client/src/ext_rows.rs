@@ -77,14 +77,17 @@ pub const GAMEPLAY: &[Row] = &[
 ];
 
 /// Graphics (the rest are on the Rust Graphics screens).
-pub const GRAPHICS: &[Row] = &[row(
-    "entity_distance",
-    "Entity Distance",
-    Control::Slider { min: ext::ENTITY_DISTANCE_RANGE.0, max: ext::ENTITY_DISTANCE_RANGE.1, step: 5 },
-    When::Now,
-    None,
-    "How far mobs, items and chests are drawn, as a share of vanilla's. 100% is vanilla: the original draws a dropped item within 16 blocks, a pig within 58 and a chest within 64. Higher stretches every such limit.",
-)];
+pub const GRAPHICS: &[Row] = &[
+    row(
+        "entity_distance",
+        "Entity Distance",
+        Control::Slider { min: ext::ENTITY_DISTANCE_RANGE.0, max: ext::ENTITY_DISTANCE_RANGE.1, step: 5 },
+        When::Now,
+        None,
+        "How far mobs, items and chests are drawn, as a share of vanilla's. 100% is vanilla: the original draws a dropped item within 16 blocks, a pig within 58 and a chest within 64. Higher stretches every such limit.",
+    ),
+    row("skin_transparency", "Skin Transparency", Control::Toggle, When::Now, None, "Semi-transparent pixels of a player's skin and hat layer blend with what is behind them (the body under the hat, the world). Fully deleted pixels stay invisible either way. Off is vanilla's draw, where every visible pixel is opaque."),
+];
 
 /// Performance.
 pub const PERFORMANCE: &[Row] = &[
@@ -241,6 +244,7 @@ mod tests {
             ("flight_recorder", "flight_recorder"),
             ("flight_seconds", "flight_seconds"),
             ("flight_key", "flight_key"),
+            ("skin_transparency", "skin_transparency"),
         ] {
             assert!(all_rows().any(|r| r.key == key), "{launcher_setting} has no row ({key})");
         }
@@ -374,7 +378,7 @@ mod tests {
         for key in ["stats_per_world", "share_skin", "simulation_distance", "server_view_distance", "fill_order"] {
             assert!(row(key).tooltip(&o).contains("next world or server"), "{key}");
         }
-        for key in ["ctrl_sprint", "instant_travel", "entity_distance", "occlusion_culling", "background_fps", "uncapped_fps", "flight_recorder", "flight_seconds", "flight_key"] {
+        for key in ["ctrl_sprint", "instant_travel", "entity_distance", "skin_transparency", "occlusion_culling", "background_fps", "uncapped_fps", "flight_recorder", "flight_seconds", "flight_key"] {
             assert!(!row(key).tooltip(&o).contains("Takes effect"), "{key} applies at once");
         }
         // only the performance layer is not applied at once or at the next world

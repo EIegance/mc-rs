@@ -242,6 +242,9 @@ impl Layout {
             // never leaks into an instance
             let occlusion = if settings.occlusion_culling { "on" } else { "off" };
             cmd.args(["--occlusion-culling", occlusion]).env("MC_OCCLUSION_CULLING", if settings.occlusion_culling { "1" } else { "0" });
+            // the skin transparency (not vanilla, off by default): the flag and the variable, always set, for the same reason
+            let skin_alpha = if settings.skin_transparency { "on" } else { "off" };
+            cmd.args(["--skin-transparency", skin_alpha]).env("MC_SKIN_TRANSPARENCY", if settings.skin_transparency { "1" } else { "0" });
             // the flight recorder (not vanilla): the variables always set, so the launcher's own environment never leaks into an instance
             cmd.env("MC_FLIGHT_RECORDER", if settings.flight_recorder { "1" } else { "0" });
             cmd.env("MC_FLIGHT_SECONDS", settings.flight_seconds.clamp(*FLIGHT_SECONDS_RANGE.start(), *FLIGHT_SECONDS_RANGE.end()).to_string());
@@ -507,6 +510,9 @@ pub struct Settings {
     pub flight_seconds: u32,
     /// The letter of the capture key (`MC_FLIGHT_KEY`): F3 + this. R by default (1.6.4 uses F3 + S, T, F, A, H, B, P, C, D).
     pub flight_key: String,
+    /// The Rust client's skin transparency (`--skin-transparency on|off`, `MC_SKIN_TRANSPARENCY`): semi-transparent pixels of the players' skin and
+    /// hat layers blend; fully deleted pixels stay invisible. Not vanilla (the original draws every visible skin pixel opaque); off by default.
+    pub skin_transparency: bool,
     /// The single-player server's simulation distance (`MC_SIMULATION_DISTANCE`, D1; an extension, vanilla 1.6.4 has no such setting):
     /// the chunk radius around the player that gets random ticks (crops, fire, ice, leaves ...); the mob spawner's radius is one more.
     /// 7 = vanilla (the default), 1..=15. Not vanilla otherwise.
@@ -1175,6 +1181,7 @@ impl Default for Settings {
             flight_recorder: true,
             flight_seconds: FLIGHT_SECONDS_DEFAULT,
             flight_key: "R".into(),
+            skin_transparency: false,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
@@ -1520,6 +1527,31 @@ pub(crate) mod tests {
         let s = Settings { occlusion_culling: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.occlusion_culling);
+    }
+
+    #[test]
+    fn the_skin_transparency_is_off_by_default_and_reaches_the_rust_client() {
+        // a launcher.json from before the setting loads with it off
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(!old.skin_transparency && !Settings::default().skin_transparency);
+        let layout = scratch_layout("skin-transparency");
+        for (on, flag, var) in [(true, "on", "1"), (false, "off", "0")] {
+            let settings = Settings { skin_transparency: on, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            let args = args_of(&cmd);
+            let at = args.iter().position(|a| a == "--skin-transparency").expect("flag");
+            assert_eq!(args[at + 1], flag);
+            assert_eq!(env_of(&cmd, "MC_SKIN_TRANSPARENCY"), vec![Some(std::ffi::OsString::from(var))]);
+        }
+        // the Java builds know no such flag
+        let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
+        assert!(!args_of(&java).iter().any(|a| a == "--skin-transparency"));
+        assert!(env_of(&java, "MC_SKIN_TRANSPARENCY").is_empty());
+        let _ = std::fs::remove_dir_all(&layout.root);
+        // and it survives a save and a load
+        let s = Settings { skin_transparency: true, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.skin_transparency);
     }
 
     #[test]

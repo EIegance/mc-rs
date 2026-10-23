@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, occlusion, uncapped};
+use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, occlusion, skin_alpha, uncapped};
 
 /// The file in the game folder.
 pub const FILE_NAME: &str = "rust-extensions.txt";
@@ -61,6 +61,7 @@ pub const KEYS: [&str; 18] = [
     "flight_recorder",
     "flight_seconds",
     "flight_key",
+    "skin_transparency",
 ];
 
 /// The options.
@@ -102,6 +103,9 @@ pub struct ExtOptions {
     pub flight_recorder: bool,
     pub flight_seconds: u32,
     pub flight_key: char,
+    /// Semi-transparent skin pixels of the players' skin and hat layers are blended (`--skin-transparency`, `MC_SKIN_TRANSPARENCY`); alpha 0 stays
+    /// invisible. Off is vanilla's draw (`skin_alpha.rs`).
+    pub skin_transparency: bool,
 }
 
 impl Default for ExtOptions {
@@ -126,6 +130,7 @@ impl Default for ExtOptions {
             flight_recorder: true,
             flight_seconds: 30,
             flight_key: 'R',
+            skin_transparency: false,
         }
     }
 }
@@ -168,6 +173,7 @@ impl ExtOptions {
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
             "flight_key" => self.flight_key.to_string(),
+            "skin_transparency" => on_off(self.skin_transparency),
             _ => return None,
         })
     }
@@ -201,6 +207,7 @@ impl ExtOptions {
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
+            "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "flight_recorder" => parse_bool(value).map(|v| self.flight_recorder = v).is_some(),
             "flight_seconds" => parse_number(value, FLIGHT_SECONDS_RANGE).map(|v| self.flight_seconds = v).is_some(),
             "flight_key" => match value.chars().next().map(|c| c.to_ascii_uppercase()) {
@@ -295,6 +302,11 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     let occlusion_env = env("MC_OCCLUSION_CULLING");
     if occlusion_arg.is_some() || occlusion_env.is_some() {
         o.occlusion_culling = occlusion::parse(occlusion_arg.as_deref(), occlusion_env.as_deref());
+    }
+    let skin_arg = arg("--skin-transparency");
+    let skin_env = env("MC_SKIN_TRANSPARENCY");
+    if skin_arg.is_some() || skin_env.is_some() {
+        o.skin_transparency = skin_alpha::parse(skin_arg.as_deref(), skin_env.as_deref());
     }
     let bg_arg = arg("--bg-fps");
     let bg_env = env("MC_BG_FPS");
@@ -430,6 +442,7 @@ pub fn apply_live(old: Option<&ExtOptions>, new: &ExtOptions) {
             Live::InstantTravel(on) => instant_travel::set(on),
             Live::EntityDistance(percent) => entity_cull::set_factor(f64::from(percent) / 100.0),
             Live::Occlusion(on) => occlusion::set_enabled(on),
+            Live::SkinTransparency(on) => skin_alpha::set_enabled(on),
             Live::Flight { on, seconds, key } => flight::configure(on, seconds, key),
         }
     }
@@ -442,6 +455,7 @@ pub enum Live {
     InstantTravel(bool),
     EntityDistance(u32),
     Occlusion(bool),
+    SkinTransparency(bool),
     Flight { on: bool, seconds: u32, key: char },
 }
 
@@ -459,6 +473,9 @@ pub fn live_changes(old: Option<&ExtOptions>, new: &ExtOptions) -> Vec<Live> {
     }
     if old.is_none_or(|o| o.occlusion_culling != new.occlusion_culling) {
         v.push(Live::Occlusion(new.occlusion_culling));
+    }
+    if old.is_none_or(|o| o.skin_transparency != new.skin_transparency) {
+        v.push(Live::SkinTransparency(new.skin_transparency));
     }
     if old.is_some_and(|o| (o.flight_recorder, o.flight_seconds, o.flight_key) != (new.flight_recorder, new.flight_seconds, new.flight_key)) {
         v.push(Live::Flight { on: new.flight_recorder, seconds: new.flight_seconds, key: new.flight_key });
@@ -496,6 +513,7 @@ mod tests {
             flight_recorder: false,
             flight_seconds: 60,
             flight_key: 'M',
+            skin_transparency: true,
         }
     }
 
@@ -605,7 +623,7 @@ mod tests {
     #[test]
     fn the_launchers_flags_and_variables_give_its_settings() {
         // what `launcher::game::client_command` passes for the sample settings (the values it always sets)
-        let args: Vec<String> = ["--ctrl-sprint", "--modern-stats-screen", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["--ctrl-sprint", "--modern-stats-screen", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on"].iter().map(|s| s.to_string()).collect();
         let env = |n: &str| {
             Some(match n {
                 "MC_BG_FPS" => "20",
@@ -615,6 +633,7 @@ mod tests {
                 "MC_INSTANT_TRAVEL" => "0",
                 "MC_ENTITY_DISTANCE" => "2.5",
                 "MC_OCCLUSION_CULLING" => "0",
+                "MC_SKIN_TRANSPARENCY" => "1",
                 "MC_FLIGHT_RECORDER" => "0",
                 "MC_FLIGHT_SECONDS" => "60",
                 "MC_FLIGHT_KEY" => "M",
@@ -671,7 +690,7 @@ mod tests {
         // at start all but the flight recorder, which `flight::init_with` starts
         assert_eq!(
             live_changes(None, &o),
-            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling)]
+            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false)]
         );
         assert!(live_changes(Some(&o), &o).is_empty());
         let mut n = o;
@@ -689,6 +708,10 @@ mod tests {
         later.background_fps = 15;
         later.uncapped_fps = true;
         assert!(live_changes(Some(&o), &later).is_empty());
+        // the skin transparency applies at once
+        let mut skin = o;
+        skin.skin_transparency = true;
+        assert_eq!(live_changes(Some(&o), &skin), [Live::SkinTransparency(true)]);
         // any of the flight recorder's three values restarts it with all three
         let mut f = o;
         f.flight_seconds = 90;

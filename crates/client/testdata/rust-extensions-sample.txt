@@ -17,3 +17,4 @@ enchanting_rework=on
 flight_recorder=off
 flight_seconds=60
 flight_key=M
+skin_transparency=on
