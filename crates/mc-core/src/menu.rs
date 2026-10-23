@@ -495,6 +495,7 @@ impl Menu<'_> {
         self.menu.anvil.repair_cost = 0;
         let Some(left) = a else {
             self.menu.grid[2] = None;
+            self.menu.anvil.last_notice = None;
             return;
         };
         self.menu.anvil.min_repair_item_count = 0;
