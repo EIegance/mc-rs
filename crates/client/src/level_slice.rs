@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 /// At most 16 (the window of columns, the sections one above and below). The bench (SOD-1, aws, 7 rounds interleaved) found 1 the cheapest of 1, 2 and 3.
 static MARGIN: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
 
+#[cfg(test)]
 pub fn set_margin(m: i32) {
     MARGIN.store(m.clamp(0, 16), Ordering::Relaxed);
 }
@@ -31,6 +32,7 @@ pub fn set_margin(m: i32) {
 /// 0: through the chunk map as `WorldRegion` does, 1: a slice of ids, metadata and biomes only, 2: the full slice.
 static MODE: AtomicU8 = AtomicU8::new(2);
 
+#[cfg(test)]
 pub fn set_mode(mode: u8) {
     MODE.store(mode, Ordering::Relaxed);
 }
