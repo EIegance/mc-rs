@@ -583,6 +583,8 @@ impl Walk {
         // the cells the eye's box touches (a closed box: a cell that only touches it counts)
         let lo = eye.map(|v| (v - radius).floor() as i32);
         let hi = eye.map(|v| (v + radius).floor() as i32);
+        // (outwards from the box's sections: a segment from any eye in the box moves +x only where x is at least the box's lowest section's)
+        let (slo, shi) = (lo.map(|v| v >> 4), hi.map(|v| v >> 4));
         for sx in lo[0] >> 4..=hi[0] >> 4 {
             for sy in lo[1] >> 4..=hi[1] >> 4 {
                 for sz in lo[2] >> 4..=hi[2] >> 4 {
@@ -643,7 +645,7 @@ impl Walk {
             for (d, layer) in out.iter().enumerate() {
                 let axis = d >> 1;
                 // outwards only
-                let ok = if d & 1 == 1 { k[axis] >= es[axis] } else { k[axis] <= es[axis] };
+                let ok = if d & 1 == 1 { k[axis] >= slo[axis] } else { k[axis] <= shi[axis] };
                 if !ok || !layer_any(layer) {
                     continue;
                 }
@@ -699,6 +701,218 @@ impl Walk {
         }
         true
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the walk on a worker (the plan's "wide" form, made conservative)
+
+/// The eye box's half size beyond the near plane's reach: a walk holds while the eye stays within this of where it was made from.
+pub const EYE_MARGIN: f64 = 1.0;
+/// The view cone's widening beyond the frustum's corners (radians): a walk holds while the view turns less than this.
+pub const TURN_MARGIN: f64 = 10.0 * std::f64::consts::PI / 180.0;
+
+/// A circular cone of directions round `axis` (unit) with the half angle `half` (radians); `all` when it is 90 degrees or more (then it is no
+/// longer convex, and the walk is not limited by the view).
+#[derive(Clone, Copy, Debug)]
+pub struct Cone {
+    axis: [f64; 3],
+    half: f64,
+    all: bool,
+}
+
+fn norm(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+fn angle(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (na, nb) = (norm(a), norm(b));
+    if na == 0.0 || nb == 0.0 {
+        return std::f64::consts::PI;
+    }
+    ((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (na * nb)).clamp(-1.0, 1.0).acos()
+}
+
+impl Cone {
+    /// The cone round the frustum's four corner rays (the frustum is the convex hull of them), widened by `widen`.
+    pub fn around(corners: &[[f64; 3]; 4], widen: f64) -> Cone {
+        let mut axis = [0f64; 3];
+        for c in corners {
+            let n = norm(*c);
+            for i in 0..3 {
+                axis[i] += c[i] / n;
+            }
+        }
+        let n = norm(axis);
+        if !(n > 1e-9) {
+            return Cone { axis: [0.0, 0.0, 1.0], half: std::f64::consts::PI, all: true };
+        }
+        let axis = axis.map(|v| v / n);
+        let half = corners.iter().map(|c| angle(*c, axis)).fold(0f64, f64::max) + widen;
+        Cone { axis, half, all: !(half < std::f64::consts::FRAC_PI_2) }
+    }
+
+    /// Whether this cone lies inside `outer` (the angle between the axes plus this half angle within the outer one).
+    pub fn within(&self, outer: &Cone) -> bool {
+        outer.all || (!self.all && angle(self.axis, outer.axis) + self.half <= outer.half)
+    }
+
+    /// Whether the direction `d` is inside (the frustum's corner rays all inside: the whole frustum is, the cone being convex).
+    pub fn holds(&self, d: [f64; 3]) -> bool {
+        self.all || angle(d, self.axis) <= self.half
+    }
+
+    /// Whether a ray from `apex` inside the cone can meet the ball at `c` of radius `r`.
+    pub fn admits_ball(&self, apex: [f64; 3], c: [f64; 3], r: f64) -> bool {
+        if self.all {
+            return true;
+        }
+        let v = [c[0] - apex[0], c[1] - apex[1], c[2] - apex[2]];
+        let d = norm(v);
+        d <= r || angle(v, self.axis) <= self.half + (r / d).asin()
+    }
+}
+
+/// The directions of the frustum's four corner rays (world axes, from the eye), from the camera's matrices (column-major). None for matrices
+/// without an inverse.
+pub fn corner_dirs(proj: &[f32; 16], model: &[f32; 16]) -> Option<[[f64; 3]; 4]> {
+    let f = |m: &[f32; 16]| -> crate::rod_fix::Mat { std::array::from_fn(|k| m[k] as f64) };
+    let inv = crate::rod_fix::invert(&crate::rod_fix::mul(&f(proj), &f(model)))?;
+    let at = |x: f64, y: f64, z: f64| -> Option<[f64; 3]> {
+        let n = [x, y, z, 1.0];
+        let v: [f64; 4] = std::array::from_fn(|r| (0..4).map(|k| inv[k * 4 + r] * n[k]).sum());
+        (v[3].abs() > 1e-12).then(|| [v[0] / v[3], v[1] / v[3], v[2] / v[3]])
+    };
+    let mut out = [[0f64; 3]; 4];
+    for (i, (x, y)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
+        let (near, far) = (at(x, y, -1.0)?, at(x, y, 0.99)?);
+        out[i] = [far[0] - near[0], far[1] - near[1], far[2] - near[2]];
+        if !out[i].iter().all(|v| v.is_finite()) || norm(out[i]) == 0.0 {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// What a walk needs, copied from the renderer: the window's slots (their sections' origins and components) and the quads of the sections the
+/// eye box touches.
+pub struct Job {
+    /// The renderer's count of changes when the job was made (see [`Done::seq`]).
+    pub seq: u64,
+    /// The window's layout number (a slot holds another section after the window moved).
+    pub epoch: u64,
+    /// The eye box: its centre and half size (the near plane's reach plus [`EYE_MARGIN`]).
+    pub eye: [f64; 3],
+    pub radius: f64,
+    pub cone: Cone,
+    /// The camera the frame is drawn at and the window's size (slots `count_x * 16 * count_z`).
+    pub count: (i32, i32),
+    pub origins: Vec<(i32, i32, i32)>,
+    pub vis: Vec<Option<Arc<SectionVis>>>,
+    pub masks: Vec<((i32, i32, i32), FaceMasks)>,
+}
+
+/// A finished walk.
+pub struct Done {
+    pub seq: u64,
+    pub epoch: u64,
+    pub eye: [f64; 3],
+    pub radius: f64,
+    pub cone: Cone,
+    /// Per slot: touched (false for every slot when the eye's section was not in the window: then nothing is left out, see `ok`).
+    pub touched: Vec<bool>,
+    pub ok: bool,
+    pub visited: u32,
+}
+
+impl Done {
+    /// Whether the walk holds for a frame: the same window, an eye box (centre `eye`, half size `radius`) inside the walk's, the frustum's
+    /// corner rays inside its cone, and no section it touched changed since it was made in a way that can open a line of sight (`opened`: the
+    /// renderer's changes as (count, slot)).
+    pub fn holds(&self, epoch: u64, eye: [f64; 3], radius: f64, corners: &[[f64; 3]; 4], opened: &[(u64, usize)]) -> bool {
+        self.ok
+            && epoch == self.epoch
+            && (0..3).map(|i| (eye[i] - self.eye[i]).abs()).fold(0f64, f64::max) + radius <= self.radius
+            && corners.iter().all(|c| self.cone.holds(*c))
+            && !opened.iter().any(|&(s, i)| s >= self.seq && self.touched.get(i).copied().unwrap_or(true))
+    }
+}
+
+/// Runs a job's walk (on the worker, or inline).
+pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
+    let (cx, cz) = job.count;
+    let slot_of = |k: (i32, i32, i32)| -> Option<usize> {
+        if cx <= 0 || !(0..16).contains(&k.1) {
+            return None;
+        }
+        let i = ((k.2.rem_euclid(cz) * 16 + k.1) * cx + k.0.rem_euclid(cx)) as usize;
+        (job.origins.get(i) == Some(&(k.0.wrapping_mul(16), k.1 * 16, k.2.wrapping_mul(16)))).then_some(i)
+    };
+    // (a section's box widened by 2 blocks, and by the eye box's margin: an eye anywhere in the box)
+    let r = (3.0f64 * 10.0 * 10.0).sqrt() + EYE_MARGIN * 3f64.sqrt();
+    let ok = walk.run(
+        job.eye,
+        job.radius,
+        job.origins.len(),
+        |k| slot_of(k).map(|i| Section { slot: i, vis: job.vis[i].as_deref() }),
+        |k| job.masks.iter().find(|m| m.0 == k).map(|m| &m.1),
+        |k| job.cone.admits_ball(job.eye, [k.0 as f64 * 16.0 + 8.0, k.1 as f64 * 16.0 + 8.0, k.2 as f64 * 16.0 + 8.0], r),
+    );
+    let touched = (0..job.origins.len()).map(|i| ok && walk.touched(i)).collect();
+    Done { seq: job.seq, epoch: job.epoch, eye: job.eye, radius: job.radius, cone: job.cone, touched, ok, visited: walk.visited }
+}
+
+/// The thread that walks (one job at a time).
+pub struct Worker {
+    tx: std::sync::mpsc::Sender<Job>,
+    rx: std::sync::mpsc::Receiver<Done>,
+    busy: bool,
+}
+
+impl Worker {
+    pub fn new() -> Worker {
+        let (tx, jobs) = std::sync::mpsc::channel::<Job>();
+        let (done, rx) = std::sync::mpsc::channel::<Done>();
+        std::thread::Builder::new()
+            .name("section-graph".into())
+            .spawn(move || {
+                let mut walk = Walk::default();
+                while let Ok(job) = jobs.recv() {
+                    if done.send(run_job(&job, &mut walk)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("the section graph's thread");
+        Worker { tx, rx, busy: false }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    pub fn send(&mut self, job: Job) {
+        if self.tx.send(job).is_ok() {
+            self.busy = true;
+        }
+    }
+
+    /// The walk that finished, if one did.
+    pub fn poll(&mut self) -> Option<Done> {
+        let d = self.rx.try_recv().ok()?;
+        self.busy = false;
+        Some(d)
+    }
+}
+
+/// The walk on the main thread, every frame (the differential test: each of its frames has another camera).
+static SYNC: AtomicBool = AtomicBool::new(false);
+
+pub fn set_sync(on: bool) {
+    SYNC.store(on, Ordering::Relaxed);
+}
+
+pub fn sync() -> bool {
+    SYNC.load(Ordering::Relaxed)
 }
 
 /// A section's graph data, as `WorldRenderer` keeps it per compiled section.
@@ -1043,6 +1257,108 @@ mod tests {
         assert!(culled * 10 > total, "{culled} of {total} sections left out");
         // the real rule: the quads on the sections' boxes do not block, for the walk and the rays alike
         brute_force(true);
+    }
+
+    /// The worker's walk: made for an eye box and a view cone (`run_job`'s gate), it must hold for any eye in the box looking along any ray in
+    /// the cone (`Done::holds`).
+    #[test]
+    fn brute_force_rays_from_an_eye_box_inside_a_view_cone() {
+        let mut rng = Rng(11);
+        let (mut culled, mut total) = (0usize, 0usize);
+        for round in 0..24 {
+            let w = World::new(&mut rng, 4, [0.54, 0.55, 0.53][round % 3], 0.0, if round % 4 == 3 { 0.05 } else { 0.0 });
+            for _ in 0..4 {
+                let mut eye = [0f64; 3];
+                for _ in 0..200 {
+                    eye = [10.0 + rng.f() * 44.0, 10.0 + rng.f() * 44.0, 10.0 + rng.f() * 44.0];
+                    if !w.solid_at(eye[0].floor() as i32, eye[1].floor() as i32, eye[2].floor() as i32) {
+                        break;
+                    }
+                }
+                // a view: a random axis, corners 40 degrees off it
+                let axis = [rng.f() * 2.0 - 1.0, rng.f() * 2.0 - 1.0, rng.f() * 2.0 - 1.0];
+                let a = norm(axis);
+                let axis = axis.map(|v| v / a);
+                let side = if axis[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+                let u = [axis[1] * side[2] - axis[2] * side[1], axis[2] * side[0] - axis[0] * side[2], axis[0] * side[1] - axis[1] * side[0]];
+                let un = norm(u);
+                let u = u.map(|v| v / un);
+                let v = [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2], axis[0] * u[1] - axis[1] * u[0]];
+                let t = 40f64.to_radians().tan() / 2f64.sqrt();
+                let corners: [[f64; 3]; 4] = std::array::from_fn(|k| {
+                    let (su, sv) = ([-1.0, 1.0, -1.0, 1.0][k], [-1.0, -1.0, 1.0, 1.0][k]);
+                    std::array::from_fn(|i| axis[i] + t * (su * u[i] + sv * v[i]))
+                });
+                let cone = Cone::around(&corners, TURN_MARGIN);
+                let radius = 0.2 + EYE_MARGIN;
+                let n = w.n;
+                let mut walk = Walk::default();
+                let r = (3.0f64 * 10.0 * 10.0).sqrt() + EYE_MARGIN * 3f64.sqrt();
+                assert!(walk.run(
+                    eye,
+                    radius,
+                    (n * n * n) as usize,
+                    |k| {
+                        if k.0 < 0 || k.1 < 0 || k.2 < 0 || k.0 >= n || k.1 >= n || k.2 >= n {
+                            return None;
+                        }
+                        Some(Section { slot: ((k.0 * n + k.1) * n + k.2) as usize, vis: w.vis.get(&k) })
+                    },
+                    |k| w.masks.get(&k).map(|b| &**b),
+                    |k| cone.admits_ball(eye, [k.0 as f64 * 16.0 + 8.0, k.1 as f64 * 16.0 + 8.0, k.2 as f64 * 16.0 + 8.0], r),
+                ));
+                for sx in 0..n {
+                    for sy in 0..n {
+                        for sz in 0..n {
+                            total += 1;
+                            if walk.touched(((sx * n + sy) * n + sz) as usize) {
+                                continue;
+                            }
+                            culled += 1;
+                            let lo = [sx as f64 * 16.0, sy as f64 * 16.0, sz as f64 * 16.0];
+                            let hi = lo.map(|v| v + 16.0);
+                            for _ in 0..150 {
+                                // an eye in the box, its near reach what is left of the box
+                                let e: [f64; 3] = std::array::from_fn(|i| eye[i] + (rng.f() * 2.0 - 1.0) * EYE_MARGIN);
+                                let off = (0..3).map(|i| (e[i] - eye[i]).abs()).fold(0f64, f64::max);
+                                let near = radius - off;
+                                let p = [lo[0] + rng.f() * 16.0, lo[1] + rng.f() * 16.0, lo[2] + rng.f() * 16.0];
+                                let d = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
+                                if !cone.holds(d) {
+                                    continue;
+                                }
+                                assert!(
+                                    !w.reaches(e, p, e.map(|x| x - near), e.map(|x| x + near), lo, hi, true),
+                                    "section ({sx}, {sy}, {sz}) left out but the segment from {e:?} to {p:?} in the cone reaches it"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(culled * 20 > total, "{culled} of {total} left out");
+    }
+
+    #[test]
+    fn a_walk_holds_while_the_eye_and_the_view_stay_inside_and_nothing_it_touched_opened() {
+        let corners = [[-0.5, -0.4, 1.0], [0.5, -0.4, 1.0], [-0.5, 0.4, 1.0], [0.5, 0.4, 1.0]];
+        let cone = Cone::around(&corners, TURN_MARGIN);
+        assert!(corners.iter().all(|c| cone.holds(*c)) && !cone.all);
+        let d = Done { seq: 5, epoch: 2, eye: [0.0, 0.0, 0.0], radius: 1.2, cone, touched: vec![true, false], ok: true, visited: 0 };
+        assert!(d.holds(2, [0.5, 0.0, -0.5], 0.2, &corners, &[]));
+        // another window, an eye too far for its near reach, a view turned too far
+        assert!(!d.holds(3, [0.0; 3], 0.2, &corners, &[]));
+        assert!(!d.holds(2, [1.01, 0.0, 0.0], 0.2, &corners, &[]));
+        let turned = corners.map(|c| [c[0] + 0.6, c[1], c[2]]);
+        assert!(!d.holds(2, [0.0; 3], 0.2, &turned, &[]));
+        // a section it touched lost quads since it was made: no longer; one it did not touch, or a change before it: still
+        assert!(!d.holds(2, [0.0; 3], 0.2, &corners, &[(5, 0)]));
+        assert!(d.holds(2, [0.0; 3], 0.2, &corners, &[(5, 1), (4, 0)]));
+        // a narrower view turned a little is within; the walk's own is not within a narrower one
+        assert!(Cone::around(&corners, 0.0).within(&cone) && !cone.within(&Cone::around(&corners, 0.0)));
+        // a ball the cone's rays can meet, one behind
+        assert!(cone.admits_ball([0.0; 3], [0.0, 0.0, 50.0], 1.0) && !cone.admits_ball([0.0; 3], [0.0, 0.0, -50.0], 1.0));
     }
 
     #[test]

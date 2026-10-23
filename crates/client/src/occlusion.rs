@@ -138,6 +138,7 @@ impl OpaqueMap {
 /// One bit per cell and face direction: a quad covering the whole face of the cell (a unit square on a cell boundary plane,
 /// opaque texture), drawn in the opaque terrain pass, whose front side looks away from the cell. Directions are
 /// `axis * 2 + positive` (x: 0 / 1 for the -x / +x face, y: 2 / 3, z: 4 / 5). Cell index `(y * 16 + z) * 16 + x`.
+#[derive(Clone)]
 pub struct FaceMasks {
     /// A direction without a drawn face has no table (most sections have faces in two or three directions: 1.5 KB instead of 3 KB).
     bits: [Option<Box<[u64; 64]>>; 6],

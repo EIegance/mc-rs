@@ -3363,7 +3363,11 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             key: key.into(),
             tag: "gfx",
             what: "sections",
-            set: |on| section_graph::set_suspended(!on),
+            set: |on| {
+                // (each frame of the test has another camera: the walk is made for it, on this thread)
+                section_graph::set_sync(true);
+                section_graph::set_suspended(!on);
+            },
             counts: || (section_graph::TESTED.load(Ordering::Relaxed), section_graph::CULLED.load(Ordering::Relaxed)),
             exact: true,
         }),

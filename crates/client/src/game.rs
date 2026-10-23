@@ -3233,7 +3233,7 @@ impl Game {
         }
         let eye = crate::occlusion::eye_from_matrix(frustum.model(), cam)?;
         let radius = crate::section_graph::near_radius(frustum.projection(), frustum.model())?;
-        Some(render_world::GraphView { eye, radius, cam, frustum: *frustum })
+        Some(render_world::GraphView { eye, radius, frustum: *frustum })
     }
 
     /// The occlusion query for the camera matrices as they stand (`occlusion`): None when the culling is off, the render window is not

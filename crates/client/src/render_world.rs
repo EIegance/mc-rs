@@ -294,6 +294,23 @@ struct Slot {
     graph: crate::section_graph::Entry,
 }
 
+/// SOD-6: the walks of the section graph (`section_graph`): the one the frame uses, the worker that makes the next, and the changes since.
+#[derive(Default)]
+struct GraphRun {
+    worker: Option<crate::section_graph::Worker>,
+    /// The walk on the main thread (`section_graph::sync`).
+    walk: crate::section_graph::Walk,
+    /// The newest finished walk, and whether the frame being drawn uses it.
+    done: Option<crate::section_graph::Done>,
+    used: bool,
+    /// The count of changes and the window's layout number (see `section_graph::Job`).
+    seq: u64,
+    epoch: u64,
+    /// The changes that can open a line of sight (a section whose blocking quads changed or went), as (count, slot), since the oldest walk that
+    /// may still be used.
+    opened: Vec<(u64, usize)>,
+}
+
 /// SOD-6: the camera of a frame's terrain passes as the section graph needs it (`WorldRenderer::set_graph_view`).
 #[derive(Clone, Copy, Debug)]
 pub struct GraphView {
@@ -301,8 +318,6 @@ pub struct GraphView {
     pub eye: [f64; 3],
     /// The near plane's reach (`section_graph::near_radius`).
     pub radius: f64,
-    /// The camera the frustum's planes are relative to.
-    pub cam: (f64, f64, f64),
     pub frustum: crate::frustum::Frustum,
 }
 
@@ -350,8 +365,7 @@ pub struct WorldRenderer {
     /// SOD-6: the camera of the next frame's passes (None: no graph this frame), the walk of the frame's first pass, and whether that walk
     /// holds for the frame's passes.
     graph_view: Option<GraphView>,
-    walk: crate::section_graph::Walk,
-    walk_ok: bool,
+    walk: GraphRun,
     /// A live world (not a viewed scene): a slot that `sortChunks` gives another origin is blank until its section is compiled again
     /// (`RenderChunk.setOrigin` -> `reset()`, `markDirty()`), whatever the port still holds for that position (slice P6-7).
     reset_recycled: bool,
@@ -406,8 +420,7 @@ impl WorldRenderer {
             opaque: wants_faces().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas)),
             graph: HashMap::default(),
             graph_view: None,
-            walk: Default::default(),
-            walk_ok: false,
+            walk: GraphRun::default(),
             reset_recycled: false,
             recycled: Vec::new(),
         };
@@ -462,6 +475,7 @@ impl WorldRenderer {
         self.sorted = (0..n).collect();
         self.prev_cam = (-9999.0, -9999.0, -9999.0);
         self.window_sorted = false;
+        self.walk.epoch += 1;
         self.recycled.clear();
     }
 
@@ -640,6 +654,7 @@ impl WorldRenderer {
     pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>) {
         // (the faces the new list draws replace those of the old one in the same step)
         self.occ.remove(&key);
+        let old_vis = self.slot_of(key).and_then(|i| (self.slots[i].lists[0] != 0).then(|| self.slots[i].graph.vis.clone()).flatten());
         self.graph.remove(&key);
         if let (Some(opaque), Some(buf)) = (self.opaque.as_ref(), mesh.and_then(|m| m.layers[0].as_ref())) {
             if let Some(masks) = crate::occlusion::FaceMasks::scan(buf, opaque) {
@@ -669,6 +684,15 @@ impl WorldRenderer {
             if let Some(slot) = self.slots.get(i) {
                 if slot.origin == (key.0 << 4, key.1 << 4, key.2 << 4) {
                     self.refresh_slot(i);
+                    // SOD-6: quads that blocked and are gone or changed may open a line of sight (quads that come where there were none only block more)
+                    let slot = &self.slots[i];
+                    let now = if slot.lists[0] != 0 { slot.graph.vis.as_deref() } else { None };
+                    if let Some(old) = old_vis {
+                        if now != Some(&*old) {
+                            self.walk.opened.push((self.walk.seq, i));
+                        }
+                    }
+                    self.walk.seq += 1;
                 }
             }
         }
@@ -703,6 +727,8 @@ impl WorldRenderer {
                     let i = ((z * 16 + y) * self.count_x + x) as usize;
                     if self.slots[i].origin != (ox, y * 16, oz) {
                         self.slots[i].origin = (ox, y * 16, oz);
+                        // (SOD-6: the walks were made for the slots' old sections)
+                        self.walk.epoch += 1;
                         if self.reset_recycled {
                             // `setOrigin`: `reset()` (no lists, not compiled) and `markDirty()`
                             let key = (ox >> 4, y, oz >> 4);
@@ -787,15 +813,13 @@ impl WorldRenderer {
         }
         // SOD-6: the first pass of the frame walks the section graph from the eye; the frame's passes leave out what it did not touch
         if pass == 0 {
-            self.walk_ok = match self.graph_view.take() {
+            self.walk.used = match self.graph_view.take() {
                 Some(view) if crate::section_graph::active() && self.window_sorted => crate::frame_log::span("graph", || self.walk_graph(&view)),
                 _ => false,
             };
-            if self.walk_ok {
-                crate::frame_log::count("#graph_visited", self.walk.visited as u64);
-            }
+            crate::frame_log::count("#graph_used", u64::from(self.walk.used));
         }
-        let use_graph = self.walk_ok && crate::section_graph::active();
+        let use_graph = self.walk.used && crate::section_graph::active();
         let mut graph_culled = 0u64;
         // the chunks of this layer in sorted order (the sink groups them by render origin: the four ChunkRenderers)
         let mut draws = std::mem::take(&mut self.pass_scratch);
@@ -858,37 +882,82 @@ impl WorldRenderer {
         (slot.origin == (key.0.wrapping_mul(16), key.1 * 16, key.2.wrapping_mul(16))).then_some(i)
     }
 
-    /// SOD-6: walks the graph of the window's sections from the eye (`section_graph::Walk::run`). A section blocks with the quads of its
-    /// layer-0 list; the walk enters the sections whose box, widened by 2 blocks, the frustum holds. (Such a section with a list is drawn this
-    /// frame: its `visible` flag is on. `cullChunks` tests a flag that is off again every frame, with the same frustum and a box 6 blocks
-    /// wider; a flag that is on and stale only draws more.) False: the eye's section is not in the window, nothing is left out.
+    /// SOD-6: whether this frame leaves out what a walk of the section graph did not touch, and which walk (`walk.done`). A walk is made for an
+    /// eye box (the eye's near reach plus `section_graph::EYE_MARGIN`) and a view cone (the frustum's corners plus `TURN_MARGIN`) and holds while
+    /// the frame's eye and frustum are inside them, the window's slots hold the same sections and no section it touched lost blocking quads
+    /// (`Done::holds`). It is made on a worker thread from a copy of the slots, from the frame on which the one in use stops being good enough;
+    /// a frame without a walk that holds draws every visible section. With `section_graph::sync` (the differential test) it is made here, for
+    /// each frame.
     fn walk_graph(&mut self, view: &GraphView) -> bool {
-        let mut walk = std::mem::take(&mut self.walk);
-        let this = &*self;
-        let ok = walk.run(
-            view.eye,
-            view.radius,
-            this.slots.len(),
-            |key| {
-                let i = this.slot_of(key)?;
-                let slot = &this.slots[i];
-                let vis = if slot.lists[0] != 0 { slot.graph.vis.as_deref() } else { None };
-                Some(crate::section_graph::Section { slot: i, vis })
-            },
-            |key| this.occ.get(&key).map(|b| &**b),
-            |key| {
-                let (x, y, z) = (key.0 as f64 * 16.0, key.1 as f64 * 16.0, key.2 as f64 * 16.0);
-                view.frustum.is_visible(view.cam, [x - 2.0, y - 2.0, z - 2.0], [x + 18.0, y + 18.0, z + 18.0])
-            },
-        );
-        self.walk = walk;
-        ok
+        let Some(corners) = crate::section_graph::corner_dirs(view.frustum.projection(), view.frustum.model()) else { return false };
+        let sync = crate::section_graph::sync();
+        if !sync {
+            if let Some(d) = self.walk.worker.as_mut().and_then(|w| w.poll()) {
+                crate::frame_log::count("#graph_visited", u64::from(d.visited));
+                self.walk.done = Some(d);
+            }
+        }
+        let holds = |run: &GraphRun| run.done.as_ref().is_some_and(|d| d.holds(run.epoch, view.eye, view.radius, &corners, &run.opened));
+        let good = holds(&self.walk);
+        // a new walk: none holds, or the eye or the view near the edge of the one in use, or a change that may open a line of sight since it was made
+        let fresh = self.walk.done.as_ref().is_some_and(|d| {
+            let moved = (0..3).map(|i| (view.eye[i] - d.eye[i]).abs()).fold(0f64, f64::max);
+            let turned = crate::section_graph::Cone::around(&corners, crate::section_graph::TURN_MARGIN * 0.5);
+            moved <= crate::section_graph::EYE_MARGIN * 0.5 && corners.iter().all(|c| d.cone.holds(*c)) && turned.within(&d.cone) && !self.walk.opened.iter().any(|&(s, _)| s >= d.seq)
+        });
+        if sync || !good || !fresh {
+            let busy = self.walk.worker.as_ref().is_some_and(|w| w.busy());
+            if sync || !busy {
+                let job = self.graph_job(view, &corners);
+                // (changes older than the walk in use and the one being made are no longer needed)
+                let keep = self.walk.done.as_ref().map_or(job.seq, |d| d.seq.min(job.seq));
+                self.walk.opened.retain(|&(s, _)| s >= keep);
+                if sync {
+                    let d = crate::section_graph::run_job(&job, &mut self.walk.walk);
+                    crate::frame_log::count("#graph_visited", u64::from(d.visited));
+                    self.walk.done = Some(d);
+                    return holds(&self.walk);
+                }
+                self.walk.worker.get_or_insert_with(crate::section_graph::Worker::new).send(job);
+                crate::frame_log::count("#graph_jobs", 1);
+            }
+        }
+        good
+    }
+
+    /// SOD-6: a walk's copy of the window: the slots' sections and components, the quads of the sections the eye box touches.
+    fn graph_job(&self, view: &GraphView, corners: &[[f64; 3]; 4]) -> crate::section_graph::Job {
+        let radius = view.radius + crate::section_graph::EYE_MARGIN;
+        let (lo, hi) = (view.eye.map(|v| ((v - radius).floor() as i32) >> 4), view.eye.map(|v| ((v + radius).floor() as i32) >> 4));
+        let mut masks = Vec::new();
+        for x in lo[0]..=hi[0] {
+            for y in lo[1]..=hi[1] {
+                for z in lo[2]..=hi[2] {
+                    if let Some(m) = self.slot_of((x, y, z)).filter(|&i| self.slots[i].lists[0] != 0).and_then(|_| self.occ.get(&(x, y, z))) {
+                        masks.push(((x, y, z), (**m).clone()));
+                    }
+                }
+            }
+        }
+        crate::section_graph::Job {
+            seq: self.walk.seq,
+            epoch: self.walk.epoch,
+            eye: view.eye,
+            radius,
+            cone: crate::section_graph::Cone::around(corners, crate::section_graph::TURN_MARGIN),
+            count: (self.count_x, self.count_z),
+            origins: self.slots.iter().map(|s| s.origin).collect(),
+            vis: self.slots.iter().map(|s| if s.lists[0] != 0 { s.graph.vis.clone() } else { None }).collect(),
+            masks,
+        }
     }
 
     /// SOD-6: whether the frame's walk reached the section of slot `i` or, for a section whose geometry leaves its box, one of the
     /// sections the geometry reaches into.
     fn graph_drawn(&self, i: usize) -> bool {
-        if self.walk.touched(i) {
+        let Some(done) = self.walk.done.as_ref() else { return true };
+        let touched = |j: usize| done.touched.get(j).copied().unwrap_or(true);
+        if touched(i) {
             return true;
         }
         let slot = &self.slots[i];
@@ -902,7 +971,7 @@ impl WorldRenderer {
         for dx in range(0) {
             for dy in range(1) {
                 for dz in range(2) {
-                    if (dx, dy, dz) != (0, 0, 0) && self.slot_of((key.0 + dx, key.1 + dy, key.2 + dz)).is_some_and(|j| self.walk.touched(j)) {
+                    if (dx, dy, dz) != (0, 0, 0) && self.slot_of((key.0 + dx, key.1 + dy, key.2 + dz)).is_some_and(touched) {
                         return true;
                     }
                 }
@@ -1188,8 +1257,7 @@ mod tests {
             opaque: None,
             graph: HashMap::default(),
             graph_view: None,
-            walk: Default::default(),
-            walk_ok: false,
+            walk: GraphRun::default(),
             reset_recycled: false,
             recycled: Vec::new(),
         };
