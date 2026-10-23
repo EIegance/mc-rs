@@ -2,6 +2,7 @@
 ctrl_sprint=on
 instant_travel=off
 stats_per_world=off
+modern_stats_screen=on
 share_skin=off
 entity_distance=250
 perf_layer=off
