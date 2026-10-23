@@ -84,7 +84,7 @@ pub fn features(sec: &Section) -> Option<Features> {
     let mut f = Features::default();
     // a histogram of the ids in four lanes (one lane would wait on its own stores), then the classes
     let mut hist = [[0u32; 256]; 4];
-    for quad in blocks.chunks_exact(4) {
+    for quad in blocks.as_chunks::<4>().0 {
         for (lane, &b) in quad.iter().enumerate() {
             hist[lane][b as usize] += 1;
         }
@@ -137,6 +137,7 @@ mod tests {
     use super::*;
 
     /// Solves `a x = b` (Gaussian elimination with partial pivoting; `a` is n x n).
+    #[allow(clippy::needless_range_loop)]
     fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
         let n = b.len();
         for i in 0..n {

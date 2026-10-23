@@ -241,13 +241,28 @@ struct Done {
 /// Frames of picks remembered for the depth of the guesses.
 const HISTORY: usize = 8;
 
-/// [`MeshAhead::depth`] for `workers` and the sections picked in the last frames.
-fn depth_for(workers: usize, picks: &[u32], adaptive: bool) -> usize {
+/// What the main thread did with the guesses in one frame (the `take` calls between two `predict` calls).
+#[derive(Clone, Copy, Default)]
+struct Frame {
+    /// Sections picked.
+    picks: u32,
+    /// Of those, the ones with a job (made ahead, in flight or queued), and the jobs not done in time.
+    jobs: u32,
+    late: u32,
+}
+
+/// [`MeshAhead::depth`] for `workers` and the last frames.
+fn depth_for(workers: usize, frames: &[Frame], adaptive: bool) -> usize {
     let base = 4 * workers;
     if !adaptive {
         return base;
     }
-    let recent = picks.iter().copied().max().unwrap_or(0) as usize;
+    // (workers that cannot keep up with the guesses they have: the machine is busy, or the frames are shorter than a compile; more would only be wasted)
+    let (jobs, late) = frames.iter().fold((0, 0), |(j, l), f| (j + f.jobs, l + f.late));
+    if late * 5 > jobs {
+        return base;
+    }
+    let recent = frames.iter().map(|f| f.picks).max().unwrap_or(0) as usize;
     (recent + recent / 2).clamp(base, MAX_DEPTH * workers)
 }
 
@@ -257,8 +272,8 @@ pub struct MeshAhead {
     workers: usize,
     /// The clone cache of the copies (see [`ColumnCache`]).
     cache: ColumnCache,
-    /// The sections picked in each of the last frames (the `take` calls between two `predict` calls); `frame` is the current one.
-    picks: [u32; HISTORY],
+    /// What the main thread did with the guesses in each of the last frames; `frame` is the current one.
+    frames: [Frame; HISTORY],
     frame: usize,
     /// Counters for the frame log: meshes used, refused (changed / escaped / other settings), not done in time.
     pub used: u64,
@@ -298,7 +313,7 @@ impl MeshAhead {
             pool,
             workers,
             cache: ColumnCache::new(),
-            picks: [0; HISTORY],
+            frames: [Frame::default(); HISTORY],
             frame: 0,
             used: 0,
             refused: 0,
@@ -313,15 +328,17 @@ impl MeshAhead {
     /// The mesh of section `key` made ahead, if it is the one `compile_chunk` would make now from `live` with `env`
     /// (the module docs); None: mesh it inline. Forgets the key either way.
     pub fn take(&mut self, key: Key, live: &ChunkMap<Chunk>, env: &MeshEnv) -> Option<Option<CompiledChunk>> {
-        self.picks[self.frame] += 1;
+        self.frames[self.frame].picks += 1;
         if !self.pool.knows(&key) {
             return None;
         }
+        self.frames[self.frame].jobs += 1;
         // the main thread never waits for a worker (on a busy machine a worker may not get a core for a while): a job
         // that is not done yet is dropped and the section meshed inline
         if !self.pool.is_done(&key) {
             self.pool.discard(&key);
             self.late += 1;
+            self.frames[self.frame].late += 1;
             return None;
         }
         match self.pool.take_or_withdraw(&key) {
@@ -355,9 +372,9 @@ impl MeshAhead {
 
     /// How many jobs may be queued or running: four per worker, and, when the last frames picked more sections than that, one and a half times
     /// the most they picked (up to [`MAX_DEPTH`] per worker). A frame whose picks outnumber the guesses meshes the rest inline on the main thread,
-    /// however idle the workers are.
+    /// however idle the workers are. Four per worker when more than a fifth of the guesses taken in the last frames were not done in time.
     fn depth(&self) -> usize {
-        depth_for(self.workers, &self.picks, ADAPTIVE_DEPTH.load(Ordering::Relaxed))
+        depth_for(self.workers, &self.frames, ADAPTIVE_DEPTH.load(Ordering::Relaxed))
     }
 
     /// Queues the sections `MeshQueue` is likely to pick next (its order: visible first, then the nearer, then the
@@ -367,7 +384,7 @@ impl MeshAhead {
         let depth = self.depth();
         // (the next frame's picks are counted from here)
         self.frame = (self.frame + 1) % HISTORY;
-        self.picks[self.frame] = 0;
+        self.frames[self.frame] = Frame::default();
         let (queued, running, held) = self.pool.sizes();
         let busy = queued + running;
         let room = depth.saturating_sub(busy);
@@ -549,14 +566,23 @@ mod tests {
 
     #[test]
     fn the_depth_follows_the_picks() {
+        let picked = |p: [u32; HISTORY]| p.map(|picks| Frame { picks, jobs: picks / 2, late: 0 });
         // four jobs per worker until the frames pick more than that, then one and a half times the most, up to sixteen per worker
-        assert_eq!(depth_for(8, &[0; HISTORY], true), 32);
-        assert_eq!(depth_for(8, &[3, 0, 20, 0, 0, 0, 0, 0], true), 32);
-        assert_eq!(depth_for(8, &[3, 0, 40, 0, 0, 0, 0, 0], true), 60);
-        assert_eq!(depth_for(8, &[0, 0, 0, 0, 0, 0, 0, 500], true), 128);
-        assert_eq!(depth_for(2, &[12, 0, 0, 0, 0, 0, 0, 0], true), 18);
-        assert_eq!(depth_for(8, &[500; HISTORY], false), 32);
-        assert_eq!(depth_for(1, &[1; HISTORY], true), 4);
+        assert_eq!(depth_for(8, &picked([0; HISTORY]), true), 32);
+        assert_eq!(depth_for(8, &picked([3, 0, 20, 0, 0, 0, 0, 0]), true), 32);
+        assert_eq!(depth_for(8, &picked([3, 0, 40, 0, 0, 0, 0, 0]), true), 60);
+        assert_eq!(depth_for(8, &picked([0, 0, 0, 0, 0, 0, 0, 500]), true), 128);
+        assert_eq!(depth_for(2, &picked([12, 0, 0, 0, 0, 0, 0, 0]), true), 18);
+        assert_eq!(depth_for(8, &picked([500; HISTORY]), false), 32);
+        assert_eq!(depth_for(1, &picked([1; HISTORY]), true), 4);
+        // ... unless the guesses already there were not done in time (more than a fifth of the jobs taken)
+        let mut f = picked([3, 0, 40, 0, 0, 0, 0, 0]);
+        f[2].jobs = 20;
+        // (21 jobs taken in all: the first frame's one and these)
+        f[2].late = 4;
+        assert_eq!(depth_for(8, &f, true), 60, "4 of 21 jobs late: under a fifth");
+        f[2].late = 5;
+        assert_eq!(depth_for(8, &f, true), 32, "5 of 21 jobs late");
     }
 
     /// The whole pipeline of a storm, with the clone cache and the adaptive depth on: sections are predicted and meshed by the workers while the
@@ -581,10 +607,13 @@ mod tests {
             }
         }
         let mut a = MeshAhead::new(4, None);
-        let mut cam = (sx as f64 * 16.0 + 8.0, 80.0, sz as f64 * 16.0 + 8.0);
+        let start = (sx as f64 * 16.0 + 8.0, 80.0, sz as f64 * 16.0 + 8.0);
+        let mut cam = start;
         let (mut used, mut inline, mut edits) = (0, 0, 0);
+        let mut order: Vec<Key> = Vec::new();
         for frame in 0..260 {
             let (take, _) = q.take_next(cam, false);
+            order.extend(&take);
             // frames 40, 100 and 170 edit a section the guesses are about to take: announced, unannounced, announced
             if [40, 100, 170].contains(&frame) {
                 let target = q.likely_next(cam, 24).into_iter().find(|k| live.get(&(k.0, k.2)).is_some_and(|c| c.sections[k.1 as usize].as_ref().is_some_and(|s| s.blocks.iter().any(|&b| b != 0))));
@@ -614,6 +643,21 @@ mod tests {
         }
         eprintln!("{used} meshes made ahead equal the inline ones, {inline} meshed inline, {edits} edits ({} refused, {} forgotten), {:?} columns copied / reused / held", a.refused, a.forgotten, a.cache_stats());
         assert!(used > 150 && edits == 3, "{used} used, {edits} edits");
+
+        // the picks (what vanilla compiles in which call, and so the order of the uploads) are those of a queue that never saw a worker
+        let mut q = MeshQueue::new(33);
+        for &(x, z) in live.keys() {
+            for sy in 0..16 {
+                q.mark_section((x, sy, z));
+            }
+        }
+        let mut cam = start;
+        let mut plain: Vec<Key> = Vec::new();
+        for _ in 0..260 {
+            plain.extend(q.take_next(cam, false).0);
+            cam.0 += 0.5;
+        }
+        assert!(order.len() > 260 && order == plain, "the picks differ ({} against {})", order.len(), plain.len());
     }
 
     /// `MC_AHEAD_BENCH=1` (with `--nocapture`): the main thread's cost of meshing in a chunk-load storm, with and without the workers. Every
