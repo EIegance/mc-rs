@@ -83,6 +83,8 @@ mod lang;
 mod map_render;
 #[cfg(feature = "perf-layer")]
 mod mesh_ahead;
+#[cfg(test)]
+mod mesh_bench;
 mod mesh_order_log;
 mod mesh_queue;
 mod menu_scene;
