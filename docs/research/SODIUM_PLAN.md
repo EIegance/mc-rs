@@ -224,8 +224,8 @@ Each slice keeps the GL scenes at 0.000 % and `gltrace.py` at `GLTRACE OK`. Vulk
 
 | id | size | slice | renderers | needs | proof of identity |
 |---|---|---|---|---|---|
-| **SOD-0** | S | **Measurement first.** A `mesh_bench` example: `compile_all` and per-section ns over fixed worlds (explore, forest, jungle, ocean, cave, superflat), median of 7. The cave / mountain occlusion scenes and view 16 / 24 / 32 fly paths of section 5. F3 / stats: sections listed vs drawn, vertex bytes, arena slack | - | - | numbers only |
-| **SOD-1** | M | **Level slice for the mesher.** Flat arrays for the 3 x 3 x 3 sections around the built one (ids, metadata, block and sky light, biome ids). Built once per compile, from the world or from `MeshInput`; `ChunkMapView` reads go through it, with the out-of-slice escape fallback. Also a **clone cache** shared by neighbouring `MeshInput`s (Sodium's LRU idea) | both | SOD-0 | `CompiledChunk` byte-identical old vs new over every scene world and 10 k random sections; `gltrace` 40/40; screens 0.000 % |
+| **SOD-0** | S | **Measurement first.** A `mesh_bench` example: `compile_all` and per-section ns over fixed worlds (explore, forest, jungle, ocean, cave, superflat), median of 7. The cave / mountain occlusion scenes and view 16 / 24 / 32 fly paths of section 5. F3 / stats: sections listed vs drawn, vertex bytes, arena slack | - | - | numbers only. **Done 2026-10-23: the mesher part** (`mesh_bench.rs`, section 5.1); the fly paths and F3 counters are left |
+| **SOD-1** | M | **Level slice for the mesher.** Flat arrays for the 3 x 3 x 3 sections around the built one (ids, metadata, block and sky light, biome ids). Built once per compile, from the world or from `MeshInput`; `ChunkMapView` reads go through it, with the out-of-slice escape fallback. Also a **clone cache** shared by neighbouring `MeshInput`s (Sodium's LRU idea) | both | SOD-0 | `CompiledChunk` byte-identical old vs new over every scene world and 10 k random sections; `gltrace` 40/40; screens 0.000 % **Done 2026-10-23** (`level_slice.rs`: ids, metadata, the light values the mesher asks for and biome ids of the section plus 1 cell; -15 % per section on terrain, -6 % superflat; byte-identical over 15 055 sections in 5 modes; section 5.1). The clone cache is left for SOD-12 |
 | **SOD-2** | S-M | **Light / AO input cache** (20^3 lazily filled `i32`s: `light_color` with the neighbour rule, `ao_light`, flags) **+ per-face corner reuse**. 1.6.4 maths unchanged | both | SOD-1 | as SOD-1, plus a unit test: cache vs direct over random worlds with slabs, stairs, farmland, `slab_shading_fix` on / off, relight overlay on / off |
 | **SOD-3** | S | **Biome tint cache** (grass, foliage, water; 18 x 18 per compile; 1.6.4's 3 x 3 integer average) | both | SOD-1 | as SOD-1 (biome-border worlds) |
 | **SOD-4** | S | **Fluid corner-height cache** | both | SOD-1 | as SOD-1 (oceans, rivers, lava falls) |
@@ -349,6 +349,47 @@ fewer vertices are built and sent. Here the picture must stay byte-identical, so
   - Each slice reports before / after in a new PERF.md section.
   - Exactness gates come before any number counts: screens 0.000 % (GL), `GLTRACE OK` where the trace must hold,
     `MC_GFX_DIFF` byte-identical, and the look gate no worse per scene.
+
+### 5.1 Measured (aws VM, release, `mesh_bench`)
+
+How: `python -I tools/scripts/remote.py test --vm aws -- --profile release -p client --env MC_MESH_BENCH=1 -k mesh_bench` (add
+`--env MC_MESH_BENCH_MODES=0,2:1,2:2` to compare reading modes and margins, `--test-timeout 3000`). The bench is a test in `crates/client/src/mesh_bench.rs`
+(the client is a binary crate, so an `examples/` file cannot reach `render_world`). Worlds: `explore` (seed 3 spawn area, 625 columns, 4624 timed sections),
+`forest` / `jungle` / `ocean` (the first seed whose `findBiome` finds the biome near the origin: seeds 1, 2, 2; 289 columns, 3600 timed sections),
+`cave` (sections 0..4 of `explore`), `superflat` (1320 columns). Fancy graphics, AO 2. Each number is a median of 7 rounds after one warm-up round; with two
+modes the rounds are interleaved and the order alternates. The VM was shared (load 14-70 from other agents' jobs), so only the interleaved ratios count.
+
+Baseline, direct reads through the chunk map (µs for `compile_all`, ns per section):
+
+| world | `compile_all` | timed sections | per-section mean | solid-section p50 | fluid-section p50 | vertex bytes |
+|---|---|---|---|---|---|---|
+| explore | 2 484 290 µs (2869 drawn) | 4624 timed | 254 418 | 666 405 | ~800 000 | 151 MB |
+| forest | 1 030 437 µs (1380) | 3600 | 221 721 | 657 234 | ~780 000 | 88.6 MB |
+| jungle | 1 146 138 µs (1337) | 3600 | 249 981 | 656 964 | ~830 000 | 108 MB |
+| ocean | 1 063 180 µs (1328) | 3600 | 226 528 | 666 574 | ~810 000 | 89.3 MB |
+| cave | 2 497 128 µs (2869) | 1445 | 773 314 | 677 815 | ~800 000 | 133 MB |
+| superflat | 860 370 µs (1320) | 4624 | 39 360 | 368 673 | ~670 000 | 21 MB |
+
+A section that draws something costs 0.35-0.85 ms (a surface section about 0.66 ms); a present section that draws nothing costs 15-30 µs (the 4096-cell
+scan), an absent one 30 ns. The superflat's all-air sections cost 15 µs each.
+
+SOD-1 (level slice, margin 1, full light) against direct reads, interleaved, same run:
+
+| world | `compile_all` | per-section sum |
+|---|---|---|
+| explore | -15.0 % | -15.6 % |
+| forest | -14.3 % | -14.9 % |
+| jungle | -14.4 % | -15.4 % |
+| ocean | -14.7 % | -15.1 % |
+| cave | -15.3 % | -15.2 % |
+| superflat | -5.9 % | -6.3 % |
+
+Other modes in the first run (before the empty-section shortcut): margin 2 -14.6 %, margin 3 -14.0 %, ids and metadata only (no light) -11.5 % (explore,
+`compile_all`); margin 1 was the cheapest in every world. A slice built for a section with no block cost more than the scan it saved (superflat +17 % at margin 2),
+so such a section gets none. Where the rest of the time goes (tesselating, AO, the sprite lookup by name) is the work of SOD-2..4. The identity test
+`level_slice_meshes_are_identical` compared 15 055 sections (plain and after random edits: blocks incl. ids above 255 and unregistered, metadata, block and sky light,
+removed sections, height map entries, biomes; fancy and fast graphics, AO 0/1/2, with and without sky) between direct reads and five slice modes (full and ids-only,
+margins 0, 1, 2, 16), from the chunk map and from a `MeshInput`-style copy (the escaped-read flag equal too): byte-identical.
 
 ---
 
