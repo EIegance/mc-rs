@@ -4551,4 +4551,34 @@ mod mod_list_tests {
         other.push(m(1, Y));
         assert_eq!(ids(&other), vec![X, Y]);
     }
+
+    #[test]
+    fn a_held_value_moves_to_the_working_copy_and_the_map_keeps_a_husk_that_cannot_be_read() {
+        let mut map: Held<Vec<i32>> = Held::new(vec![1, 2, 3]);
+        let mut working: Held<Vec<i32>> = Held::new(vec![9]);
+        working.exchange(&mut map);
+        assert_eq!(*working, vec![1, 2, 3]);
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| map.len()));
+        assert!(read.is_err(), "a hollow value is not readable");
+        let cloned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| map.clone()));
+        assert!(cloned.is_err(), "a hollow value is not cloneable");
+        assert_eq!(format!("{map:?}"), "Held(hollow)");
+        // handing it back (what a panicking tick does) makes both sides whole again
+        map.exchange(&mut working);
+        assert_eq!(*map, vec![1, 2, 3]);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| working.len())).is_err());
+        // clone_from refills a husk
+        working.clone_from(&map);
+        assert_eq!(*working, vec![1, 2, 3]);
+    }
+
+    #[test]
+    #[should_panic(expected = "handed over twice")]
+    fn a_husk_cannot_be_handed_over_again() {
+        let mut map: Held<i32> = Held::new(1);
+        let mut a: Held<i32> = Held::new(2);
+        let mut b: Held<i32> = Held::new(3);
+        a.exchange(&mut map);
+        b.exchange(&mut map);
+    }
 }
