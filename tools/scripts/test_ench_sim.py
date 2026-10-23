@@ -137,5 +137,19 @@ class ConfigGoldenTest(unittest.TestCase):
         self.assertEqual(golden.read_text(encoding="utf-8").replace("\r\n", "\n"), defaults_text())
 
 
+class QuoteGoldenTest(unittest.TestCase):
+    def test_rust_quote_golden_equals_the_script(self):
+        """crates/mc-core/tests/ench_quote_golden.txt (pinned by the Rust test `golden_quotes_equal_the_script`) == `ench_sim.py golden` quote lines."""
+        import argparse
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            s.cmd_golden(argparse.Namespace(seed=164))
+        want = "".join(line + "\n" for line in buf.getvalue().splitlines() if line.startswith("quote "))
+        golden = Path(__file__).resolve().parents[2] / "crates" / "mc-core" / "tests" / "ench_quote_golden.txt"
+        self.assertEqual(golden.read_text(encoding="utf-8").replace("\r\n", "\n"), want)
+
+
 if __name__ == "__main__":
     unittest.main()
