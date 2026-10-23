@@ -582,7 +582,14 @@ impl Terrain {
         let mut g = self.lock();
         let mut handles = std::mem::take(&mut g.id_scratch);
         handles.clear();
-        handles.extend(ids.into_iter().map(|id| g.ids.get(id as usize).map_or(0, |h| h[params.layer])));
+        handles.extend(ids.into_iter().map(|id| {
+            let h = g.ids.get((id & !GHOST) as usize).map_or(0, |h| h[params.layer]);
+            if h != 0 {
+                h | (id & GHOST)
+            } else {
+                0
+            }
+        }));
         g.queue_pass(params, &handles);
         g.id_scratch = handles;
         if let Err(e) = g.record_pass_in_frame(nf) {
@@ -1704,6 +1711,10 @@ impl Inner {
         list.clear();
         let bit = 1u8 << layer;
         for &handle in &self.passes[i].draws {
+            // (a ghost draws nothing; the GPU's regions are drawn in their slots' order, not the list's)
+            if handle & GHOST != 0 {
+                continue;
+            }
             let Some(s) = handle.checked_sub(1) else { continue };
             if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {
                 continue;
@@ -1907,7 +1918,12 @@ fn draw_pass_gpu(dev: &Device, cmd: vk::CommandBuffer, plan: &PassPlan) -> DrawS
     st
 }
 
-/// The draws of one pass: `handles` are the game's list (section slot + 1), in the order it gave them. The pipeline, the descriptors and the
+/// A section handle (or a client id, `Terrain::draw_pass_ids_in_frame`) with this bit is a *ghost* (SOD-6, the game's section graph left the
+/// section out): it draws nothing, but in the opaque pass, which draws region by region in the order of each region's first section, it
+/// places its region's group where the section would have. (Two coplanar quads of different regions tie in depth; the later draw wins.)
+pub const GHOST: u32 = 1 << 31;
+
+/// The draws of one pass: `handles` are the game's list (section slot + 1, [`GHOST`] for a ghost), in the order it gave them. The pipeline, the descriptors and the
 /// index buffer are bound by the caller.
 fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut Ring, scratch: &mut Scratch) -> Result<DrawStats, VkError> {
     let mut st = DrawStats::default();
@@ -1926,7 +1942,8 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
     let mut hint = 0usize;
     let mut arena_of: Option<(RegionKey, vk::Buffer)> = None;
     for &handle in handles {
-        let Some(slot) = handle.checked_sub(1) else { continue };
+        let ghost = handle & GHOST != 0;
+        let Some(slot) = (handle & !GHOST).checked_sub(1) else { continue };
         if !env.waiting.is_empty() && env.waiting.contains(&(slot, layer)) {
             continue;
         }
@@ -1948,8 +1965,23 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
         if count / 4 > env.index_quads {
             continue;
         }
-        st.listed += 1;
         let shape = &rec.shapes[layer];
+        if ghost {
+            // a ghost (SOD-6) draws nothing; in the grouped pass it places its region's group where the section would have
+            if grouped && cull.as_mut().is_none_or(|c| c.section_visible(rec.key, shape)) && !scratch.groups[..scratch.active].iter().any(|g| g.region == rec.region) {
+                let n = scratch.active;
+                if n == scratch.groups.len() {
+                    scratch.groups.push(Group::default());
+                }
+                let g = &mut scratch.groups[n];
+                g.region = rec.region;
+                g.buffer = buffer;
+                g.cmds.clear();
+                scratch.active += 1;
+            }
+            continue;
+        }
+        st.listed += 1;
         if let Some(c) = cull.as_mut() {
             if !c.section_visible(rec.key, shape) {
                 st.culled += 1;

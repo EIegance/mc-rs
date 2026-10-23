@@ -810,21 +810,20 @@ impl WorldRenderer {
                 continue;
             }
             // SOD-6: a section no segment from the eye reaches cannot win a depth test
-            if use_graph && !self.graph_drawn(s) {
-                graph_culled += 1;
-                continue;
-            }
-            draws.push(SectionDraw { handle: list, origin: o, lod: 0 });
+            // (it stays in the list as a ghost: the sinks draw their groups in the order of their first sections, see `SectionDraw::ghost`)
+            let ghost = use_graph && !self.graph_drawn(s);
+            graph_culled += u64::from(ghost);
+            draws.push(SectionDraw { handle: list, origin: o, lod: 0, ghost });
         }
         if use_graph {
-            crate::section_graph::TESTED.fetch_add(draws.len() as u64 + graph_culled, std::sync::atomic::Ordering::Relaxed);
+            crate::section_graph::TESTED.fetch_add(draws.len() as u64, std::sync::atomic::Ordering::Relaxed);
             crate::section_graph::CULLED.fetch_add(graph_culled, std::sync::atomic::Ordering::Relaxed);
             if pass == 0 {
                 crate::frame_log::count("#graph_culled", graph_culled);
             }
         }
         self.sink.draw_pass(&PassDraw { layer: pass, depth_only: self.depth_only, view: self.view.as_ref(), cam, atlas: self.atlas, sections: &draws });
-        let count = draws.len() as i32;
+        let count = (draws.len() as u64 - graph_culled) as i32;
         self.pass_scratch = draws;
         count
     }

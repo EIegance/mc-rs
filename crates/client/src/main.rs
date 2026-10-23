@@ -3476,6 +3476,7 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
         read()
     };
     let (mut same, mut differ) = (0u32, 0u32);
+    let only: Option<u32> = std::env::var("MC_GFX_DIFF_ONLY").ok().and_then(|v| v.trim().parse().ok());
     let t0 = (toggle.counts)();
     for i in 0..n {
         let mut cam = (
@@ -3489,6 +3490,10 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
             // (the first one is the scene's own camera)
             cam = s.camera;
         }
+        // (`MC_GFX_DIFF_ONLY=<i>`: only camera i is drawn, to look at one difference again)
+        if only.is_some_and(|o| o != i) {
+            continue;
+        }
         g.pin_camera(cam, cam);
         let plain = frame(g, ctx, false);
         let culled = frame(g, ctx, true);
@@ -3499,6 +3504,26 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
             let at = plain.iter().zip(&culled).position(|(a, b)| a != b).unwrap_or(0) / 3;
             let bad = plain.chunks(3).zip(culled.chunks(3)).filter(|(a, b)| a != b).count();
             eprintln!("[{tag}] camera {i} {cam:?}: {bad} pixels differ, the first at ({}, {})", at as i32 % dw, at as i32 / dw);
+            if only.is_some() {
+                // (looking at one camera again: where the first differing pixel is in the world, in each frame, from the depth buffer)
+                let (px, py) = (at as i32 % dw, at as i32 / dw);
+                for on in [false, true] {
+                    frame(g, ctx, on);
+                    let mut depth = 0f32;
+                    unsafe { gl::ReadPixels(px, py, 1, 1, gl::DEPTH_COMPONENT, gl::FLOAT, &mut depth as *mut f32 as *mut _) };
+                    let (pm, mm) = cam_matrix::matrices();
+                    let f = |m: &[f32; 16]| -> rod_fix::Mat { std::array::from_fn(|k| m[k] as f64) };
+                    if let Some(inv) = rod_fix::invert(&rod_fix::mul(&f(&pm), &f(&mm))) {
+                        let c = (cam.0, cam.1, cam.2);
+                        let at = |z: f64| {
+                            let ndc = [2.0 * (px as f64 + 0.5) / dw as f64 - 1.0, 2.0 * (py as f64 + 0.5) / dh as f64 - 1.0, z, 1.0];
+                            let v: [f64; 4] = std::array::from_fn(|r| (0..4).map(|k| inv[k * 4 + r] * ndc[k]).sum());
+                            [v[0] / v[3] + c.0, v[1] / v[3] + c.1, v[2] / v[3] + c.2]
+                        };
+                        eprintln!("[{tag}]   {} depth {depth}: world {:?}, the pixel's ray from {:?} through {:?}", if on { "culled" } else { "plain" }, at(2.0 * depth as f64 - 1.0), at(-1.0), at(0.99));
+                    }
+                }
+            }
             if differ <= 3 {
                 // the frames and where they differ (red on the plain one), next to the game dir
                 let mut marked = plain.clone();
