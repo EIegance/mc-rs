@@ -2242,6 +2242,9 @@ impl Game {
         // (SOD-8: block particles sample the terrain's atlas image too, and it takes its copies before the frame's first terrain pass)
         self.particle_sprites = if self.particles.layer_has(1) { self.particles.animated_block_sprites() } else { 0 };
         self.renderer.set_extra_sprites(self.particle_sprites);
+        // SOD-6: the section graph's camera for the frame's terrain passes
+        let graph_view = self.graph_view(ctx, cam, &frustum);
+        self.renderer.set_graph_view(graph_view);
         crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 0, &|k| self.mesh.is_visible(k)));
         self.reset_recycled_sections();
         if crate::mesh_order_log::enabled() {
@@ -3224,6 +3227,22 @@ impl Game {
             }
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
+    }
+
+    /// SOD-6: the camera of the frame's terrain passes for the section graph (`section_graph`): None when the graph is off, in anaglyph
+    /// (two cameras draw the frame) or for matrices the graph cannot use (no inverse, not a perspective projection).
+    fn graph_view(&mut self, ctx: &Ctx, cam: (f64, f64, f64), frustum: &Frustum) -> Option<render_world::GraphView> {
+        if !crate::section_graph::wanted() {
+            return None;
+        }
+        // (switched on while the game runs: the sections meshed from now on have their faces)
+        self.renderer.ensure_faces(&self.atlas);
+        if !crate::section_graph::active() || ctx.options.anaglyph {
+            return None;
+        }
+        let eye = crate::occlusion::eye_from_matrix(frustum.model(), cam)?;
+        let radius = crate::section_graph::near_radius(frustum.projection(), frustum.model())?;
+        Some(render_world::GraphView { eye, radius, frustum: *frustum })
     }
 
     /// The occlusion query for the camera matrices as they stand (`occlusion`): None when the culling is off, the render window is not

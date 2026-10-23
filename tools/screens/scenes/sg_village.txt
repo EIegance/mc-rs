@@ -1,0 +1,12 @@
+# SOD-6 (the section graph): in the plains village of seed 60, among its houses
+seed=60
+x=179.5
+y=71.62
+z=0.5
+yaw=30
+pitch=10
+time=6000
+weather=clear
+wait=200
+opt.viewDistance=0
+mask=771,239,790,249

@@ -89,6 +89,11 @@ pub struct SectionDraw {
     pub origin: (i32, i32, i32),
     #[allow(dead_code)] // reserved for the LOD sections of the native sink (VK11)
     pub lod: u8,
+    /// SOD-6: the section graph left this section out (`section_graph`): it draws nothing, but keeps its place in the pass' order. The
+    /// order of the groups a sink draws one after the other (the GL sink's render origins, the native sink's regions) is the order in
+    /// which their first section appears, and two coplanar quads of different groups tie in depth, where the later group wins a pixel:
+    /// so a ghost still makes its group appear where it would have.
+    pub ghost: bool,
 }
 
 /// One pass: a layer of the visible sections in the order `WorldRenderer.sortedChunks` gives (nearest first).
@@ -193,19 +198,24 @@ impl GroupBuf {
         self.used = 0;
         for s in sections {
             let rx = render_origin(s.origin);
-            match self.groups[..self.used].iter().position(|g| g.0 == rx) {
-                Some(i) => self.groups[i].1.push(s.handle),
+            // (a ghost places its group, adds no list)
+            let i = match self.groups[..self.used].iter().position(|g| g.0 == rx) {
+                Some(i) => i,
                 None if self.used < self.groups.len() => {
                     let g = &mut self.groups[self.used];
                     g.0 = rx;
                     g.1.clear();
-                    g.1.push(s.handle);
                     self.used += 1;
+                    self.used - 1
                 }
                 None => {
-                    self.groups.push((rx, vec![s.handle]));
+                    self.groups.push((rx, Vec::new()));
                     self.used += 1;
+                    self.used - 1
                 }
+            };
+            if !s.ghost {
+                self.groups[i].1.push(s.handle);
             }
         }
         &self.groups[..self.used]
@@ -241,6 +251,9 @@ impl TerrainSink for GlTerrainSink {
         let groups = self.groups.fill(pass.sections);
         pass.atlas.bind();
         for &((rx, rz), ref lists) in groups {
+            if lists.is_empty() {
+                continue;
+            }
             unsafe {
                 gl::PushMatrix();
                 gl::Translatef((rx as f64 - pass.cam.0) as f32, (0.0 - pass.cam.1) as f32, (rz as f64 - pass.cam.2) as f32);
@@ -256,7 +269,15 @@ mod tests {
     use super::*;
 
     fn sd(handle: u32, origin: (i32, i32, i32)) -> SectionDraw {
-        SectionDraw { handle, origin, lod: 0 }
+        SectionDraw { handle, origin, lod: 0, ghost: false }
+    }
+
+    /// SOD-6: a ghost places its group where its section comes first and adds no list; a group of ghosts only is drawn as nothing.
+    #[test]
+    fn a_ghost_keeps_its_groups_place_and_adds_no_list() {
+        let ghost = |h: u32, o: (i32, i32, i32)| SectionDraw { ghost: true, ..sd(h, o) };
+        let s = [ghost(1, (0, 0, 0)), sd(2, (1024, 0, 0)), sd(3, (16, 0, 0)), ghost(4, (-16, 0, 0))];
+        assert_eq!(group_by_render_origin(&s), vec![((0, 0), vec![3]), ((1024, 0), vec![2]), ((-1024, 0), vec![])]);
     }
 
     #[test]
