@@ -72,6 +72,7 @@ pub const GAMEPLAY: &[Row] = &[
     row("ctrl_sprint", "Ctrl to Sprint", Control::Toggle, When::Now, None, "Holding Left Ctrl while moving forward starts the sprint, besides the double tap of forward. Vanilla: the double tap only."),
     row("instant_travel", "Instant Travel", Control::Toggle, When::Now, None, "No \"Downloading terrain\" screen when you change dimension (the Nether, the End, the way out of the End); the new dimension is drawn at once and fills in as its chunks arrive. Off is vanilla's screen."),
     row("stats_per_world", "Stats per World", Control::Toggle, When::NextWorld, None, "Each single-player world and each server keeps its own achievements and statistics screen, in the profile's folder. Off is vanilla: one record per user. Applies when the next world or server is opened."),
+    row("modern_stats_screen", "Modern Stats Screen", Control::Toggle, When::Now, None, "The Statistics button of the game menu opens a modern-style screen (General, Items and Mobs tabs, item icons, columns you sort by clicking a header) instead of vanilla's three lists. It shows the same statistics, only those 1.6.4 keeps. Off is vanilla's screen."),
     row("share_skin", "Share My Skin", Control::Toggle, When::NextWorld, None, "With this on the game sends your profile's skin to the server, which hands it to the other Rust players; vanilla clients never see it. Off sends nothing. Applies when you next join a server."),
 ];
 
@@ -228,6 +229,7 @@ mod tests {
             ("ctrl_sprint", "ctrl_sprint"),
             ("instant_dimension_travel", "instant_travel"),
             ("stats_per_world", "stats_per_world"),
+            ("modern_stats_screen", "modern_stats_screen"),
             ("share_skin", "share_skin"),
             ("entity_distance_percent", "entity_distance"),
             ("perf_layer", "perf_layer"),

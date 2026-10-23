@@ -11,12 +11,12 @@ const ENCHANTED_BOOK: i32 = 403;
 /// An enchantment map as `EnchantmentHelper.getEnchantments` returns it: a `LinkedHashMap<Integer, Integer>`.
 pub type EnchMap = Vec<(i32, i32)>;
 
-fn map_get(m: &EnchMap, k: i32) -> Option<i32> {
+pub(crate) fn map_get(m: &EnchMap, k: i32) -> Option<i32> {
     m.iter().find(|e| e.0 == k).map(|e| e.1)
 }
 
 /// `LinkedHashMap.put`: a known key keeps its place.
-fn map_put(m: &mut EnchMap, k: i32, v: i32) {
+pub(crate) fn map_put(m: &mut EnchMap, k: i32, v: i32) {
     match m.iter_mut().find(|e| e.0 == k) {
         Some(e) => e.1 = v,
         None => m.push((k, v)),
@@ -32,7 +32,7 @@ pub fn max_damage(id: i32) -> i32 {
 }
 
 /// `tier.getRepairIngredient()` of a sword, a shovel, a pickaxe, an axe or a piece of armour (hoes are `Item`s with none).
-fn repair_ingredient(id: i32) -> Option<i32> {
+pub(crate) fn repair_ingredient(id: i32) -> Option<i32> {
     Some(match id {
         // swords, shovels, pickaxes, axes by tier: wood (planks), stone (cobblestone), iron, diamond, gold
         268..=271 => 5,
@@ -110,7 +110,7 @@ pub fn reset_hover_name(s: &mut ItemStack) {
 }
 
 /// `EnchantedBookItem.getStoredEnchantments(stack)`.
-fn stored_enchantments(s: &ItemStack) -> NbtList {
+pub(crate) fn stored_enchantments(s: &ItemStack) -> NbtList {
     match s.nbt.as_ref().and_then(|t| t.get("StoredEnchantments")) {
         Some(Nbt::List(l)) => l.clone(),
         None => NbtList::new(),
@@ -181,7 +181,7 @@ pub fn can_enchant(ench: i32, s: &ItemStack) -> bool {
 
 /// The per-level cost weight of an enchantment (`getType()`: its rarity weight), as the two switches of `updateResult`
 /// map it (very rare 1: 8, rare 2: 4, uncommon 5: 2, common 10: 1, else 0).
-fn weight_cost(ench: i32) -> i32 {
+pub(crate) fn weight_cost(ench: i32) -> i32 {
     match enchant::weight(ench) {
         1 => 8,
         2 => 4,
@@ -192,7 +192,7 @@ fn weight_cost(ench: i32) -> i32 {
 }
 
 /// `StringUtils.isBlank`.
-fn is_blank(s: &Option<String>) -> bool {
+pub(crate) fn is_blank(s: &Option<String>) -> bool {
     s.as_ref().is_none_or(|s| s.chars().all(|c| c.is_whitespace()))
 }
 
@@ -254,11 +254,21 @@ pub struct AnvilState {
     pub item_name: Option<String>,
     /// The player's `xpLevel` (kept up to date by the caller before each click: `canPickUp` reads it).
     pub xp_level: i32,
+    /// The enchanting rework (ENCH-5): the last refusal text told to the player, so an unchanged refusal is not repeated at every
+    /// recomputation of the result. Never touched with the extension off.
+    pub last_notice: Option<String>,
 }
 
 /// `AnvilMenu.updateResult()`: the result for the two inputs; None where the method sets none. The second value tells
 /// whether the method reached its end (`updateListeners()` is called there).
 pub fn update_result(st: &mut AnvilState, in0: &Option<ItemStack>, in1: &Option<ItemStack>, creative: bool) -> (Option<ItemStack>, bool) {
+    update_result_cap(st, in0, in1, creative, true)
+}
+
+/// [`update_result`] for the enchanting rework (`ench_ext::anvil`): `cap == false` leaves out the one rule that refuses a result
+/// costing 40 levels or more (`!creative`); everything else, the order of every branch included, is the same code. `cap == true`
+/// is vanilla's `updateResult` exactly.
+pub fn update_result_cap(st: &mut AnvilState, in0: &Option<ItemStack>, in1: &Option<ItemStack>, creative: bool, cap: bool) -> (Option<ItemStack>, bool) {
     st.repair_cost = 0;
     let mut var2 = 0;
     let mut var4 = 0;
@@ -381,7 +391,7 @@ pub fn update_result(st: &mut AnvilState, in0: &Option<ItemStack>, in1: &Option<
     if var4 == var2 && var4 > 0 && st.repair_cost >= 40 {
         st.repair_cost = 39;
     }
-    if st.repair_cost >= 40 && !creative {
+    if cap && st.repair_cost >= 40 && !creative {
         result = None;
     }
     if let Some(r) = result.as_mut() {

@@ -42,10 +42,11 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 18] = [
+pub const KEYS: [&str; 19] = [
     "ctrl_sprint",
     "instant_travel",
     "stats_per_world",
+    "modern_stats_screen",
     "share_skin",
     "entity_distance",
     "perf_layer",
@@ -72,6 +73,9 @@ pub struct ExtOptions {
     pub instant_travel: bool,
     /// Each world and server has its own achievements and statistics (`--stats-per-world`, `MC_STATS_PER_WORLD`).
     pub stats_per_world: bool,
+    /// The Statistics button opens the modern-style statistics screen (tabs General / Items / Mobs) instead of vanilla's (`--modern-stats-screen`,
+    /// `MC_MODERN_STATS_SCREEN`; EXT-STATS; default off). The parity mode `vanilla_menus` always shows vanilla's.
+    pub modern_stats_screen: bool,
     /// The skin goes to the server for the other Rust players (`--no-share-skin` turns it off).
     pub share_skin: bool,
     /// Every entity render distance in per cent of vanilla's, 100 to 400 (`--entity-distance`, `MC_ENTITY_DISTANCE`).
@@ -111,6 +115,7 @@ impl Default for ExtOptions {
             ctrl_sprint: false,
             instant_travel: true,
             stats_per_world: false,
+            modern_stats_screen: false,
             share_skin: true,
             entity_distance: 100,
             perf_layer: true,
@@ -153,6 +158,7 @@ impl ExtOptions {
             "ctrl_sprint" => on_off(self.ctrl_sprint),
             "instant_travel" => on_off(self.instant_travel),
             "stats_per_world" => on_off(self.stats_per_world),
+            "modern_stats_screen" => on_off(self.modern_stats_screen),
             "share_skin" => on_off(self.share_skin),
             "entity_distance" => self.entity_distance.to_string(),
             "perf_layer" => on_off(self.perf_layer),
@@ -179,6 +185,7 @@ impl ExtOptions {
             "ctrl_sprint" => parse_bool(value).map(|v| self.ctrl_sprint = v).is_some(),
             "instant_travel" => parse_bool(value).map(|v| self.instant_travel = v).is_some(),
             "stats_per_world" => parse_bool(value).map(|v| self.stats_per_world = v).is_some(),
+            "modern_stats_screen" => parse_bool(value).map(|v| self.modern_stats_screen = v).is_some(),
             "share_skin" => parse_bool(value).map(|v| self.share_skin = v).is_some(),
             "entity_distance" => parse_number(value, ENTITY_DISTANCE_RANGE).map(|v| self.entity_distance = v).is_some(),
             "perf_layer" => parse_bool(value).map(|v| self.perf_layer = v).is_some(),
@@ -270,6 +277,11 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
                 o.stats_per_world = e == "1";
             }
         }
+    }
+    if flag("--modern-stats-screen") {
+        o.modern_stats_screen = true;
+    } else if let Some(e) = env("MC_MODERN_STATS_SCREEN") {
+        o.modern_stats_screen = parse_bool(&e).unwrap_or(false);
     }
     if flag("--no-share-skin") {
         o.share_skin = false;
@@ -486,6 +498,7 @@ mod tests {
             ctrl_sprint: true,
             instant_travel: false,
             stats_per_world: false,
+            modern_stats_screen: true,
             share_skin: false,
             entity_distance: 250,
             perf_layer: false,
@@ -610,12 +623,13 @@ mod tests {
     #[test]
     fn the_launchers_flags_and_variables_give_its_settings() {
         // what `launcher::game::client_command` passes for the sample settings (the values it always sets)
-        let args: Vec<String> = ["--ctrl-sprint", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["--ctrl-sprint", "--modern-stats-screen", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on"].iter().map(|s| s.to_string()).collect();
         let env = |n: &str| {
             Some(match n {
                 "MC_BG_FPS" => "20",
                 "MC_UNCAPPED_FPS" => "1",
                 "MC_CTRL_SPRINT" => "1",
+                "MC_MODERN_STATS_SCREEN" => "1",
                 "MC_INSTANT_TRAVEL" => "0",
                 "MC_ENTITY_DISTANCE" => "2.5",
                 "MC_OCCLUSION_CULLING" => "0",

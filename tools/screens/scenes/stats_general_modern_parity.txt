@@ -1,0 +1,16 @@
+# EXT-STATS: the parity mode keeps vanilla's statistics screen even with the modern one switched on (env.MC_MODERN_STATS_SCREEN=1 + vanilla_menus=1): compared with the original's capture of stats_general, 0.000 %.
+golden=stats_general
+vanilla_menus=1
+env.MC_MODERN_STATS_SCREEN=1
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200
+screen=stats:general
+stats=1000:3,1001:2,1002:5,1003:1,1004:4,1100:4321,2000:123456,2001:5000,2002:88,2003:200000,2004:0,2005:42,2006:31000,2007:9,2008:1200,2010:37,2011:12,2020:245,2021:73,2022:2,2023:9,2024:1,2025:6
+vignette=1
