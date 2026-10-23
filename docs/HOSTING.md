@@ -59,6 +59,10 @@ Spawning and spawn point (extensions, not vanilla):
 - `monster-spawn-max-light` (0..15, read only when the file has it; vanilla is 7): hostile mobs spawn only where the light is at
   most this. `monster-spawn-max-light=0` means they spawn only in complete darkness. The random draws of vanilla's check are kept, so
   7 (and anything above it, which changes nothing) is vanilla. Swamp slimes follow the same cap. Passive animals are not affected.
+- `announce-achievements` (default `false`; EXT-ACH, not vanilla): the first time a player earns an achievement on this server, every
+  player gets a chat line `<player> has just earned the achievement [X]` (X in green). The server keeps each player's earned ids in
+  `players/<name>.achievements`; a repeat is not announced. Off: vanilla (no line). openInventory is not announced (a local statistic, never
+  sent to the server). Vanilla clients see the line too; they show no hover text.
 - `/setworldspawn [x y z]` (console, op at level 2, or rcon; no coordinates = the executor's block, the console's is 0 0 0) sets the
   world spawn of the overworld, saves it with the level data and tells every player. It is not listed by `/help` or tab completion,
   so the vanilla help output is unchanged. Vanilla 1.6.4 has no such command: a vanilla client sees only the chat reply.

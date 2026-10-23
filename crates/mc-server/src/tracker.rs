@@ -910,6 +910,10 @@ impl Net {
                 if let Some(conn) = self.conn_for_eid(player) {
                     let tick = self.ticks;
                     self.send_conn(conn, tick, &Stat { statId: stat, value: amount });
+                    // (`announce-achievements`: a departed player's achievement is not announced)
+                    if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
+                        self.announce_achievement(world, i, stat);
+                    }
                 }
             }
             EntityEvent::DeathMessage { key, player, attacker, item } => {

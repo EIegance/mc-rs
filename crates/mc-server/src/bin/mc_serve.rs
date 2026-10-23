@@ -152,6 +152,7 @@ fn main() {
         simulation_distance: simulation,
         monster_spawn_max_light: s.monster_spawn_max_light,
         server_relight: s.server_relight,
+        announce_achievements: s.announce_achievements,
         max_players: max,
         spawn_protection,
         allow_flight,
@@ -181,6 +182,7 @@ fn main() {
         net.world_height = s.max_build_height;
         net.command_blocks = s.enable_command_block;
         net.share_skins = s.share_skins;
+        net.announce_achievements = s.announce_achievements;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
         net.enforce_whitelist = s.white_list;
         net.properties = Some(props);

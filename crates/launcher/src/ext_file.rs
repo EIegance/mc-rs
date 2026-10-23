@@ -53,6 +53,7 @@ impl Settings {
         line("uncapped_fps", word(self.uncapped_fps).into());
         line("simulation_distance", clamp(self.simulation_distance, &SIMULATION_DISTANCE_RANGE).to_string());
         line("server_view_distance", clamp(self.server_view_distance, &SERVER_VIEW_DISTANCE_RANGE).to_string());
+        line("announce_achievements", word(self.announce_achievements).into());
         line("flight_recorder", word(self.flight_recorder).into());
         line("flight_seconds", clamp(self.flight_seconds, &FLIGHT_SECONDS_RANGE).to_string());
         line("flight_key", flight_key_letter(&self.flight_key).to_string());
@@ -88,6 +89,7 @@ impl Settings {
                 "uncapped_fps" => self.uncapped_fps = on.unwrap_or(self.uncapped_fps),
                 "simulation_distance" => self.simulation_distance = number.map_or(self.simulation_distance, |n| clamp(n, &SIMULATION_DISTANCE_RANGE)),
                 "server_view_distance" => self.server_view_distance = number.map_or(self.server_view_distance, |n| clamp(n, &SERVER_VIEW_DISTANCE_RANGE)),
+                "announce_achievements" => self.announce_achievements = on.unwrap_or(self.announce_achievements),
                 "flight_recorder" => self.flight_recorder = on.unwrap_or(self.flight_recorder),
                 "flight_seconds" => self.flight_seconds = number.map_or(self.flight_seconds, |n| clamp(n, &FLIGHT_SECONDS_RANGE)),
                 "flight_key" if value.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) => self.flight_key = flight_key_letter(value).to_string(),
@@ -148,6 +150,7 @@ mod tests {
             uncapped_fps: true,
             simulation_distance: 12,
             server_view_distance: 5,
+            announce_achievements: false,
             flight_recorder: false,
             flight_seconds: 60,
             flight_key: "M".into(),
