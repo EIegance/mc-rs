@@ -3,6 +3,14 @@
 One row per item: status (`todo` / `running <agent>` / `landed <sha>`), size, model, one-line brief. Details for an item
 live in the file it names; write a full brief from `.claude/skills/slice/brief.md` when starting it.
 
+## EXTENSION enchanting rework (ENCH; off by default; design docs/extensions/enchanting-rework-design.md)
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| ENCH-1..6 | config, table + power, repair, anvil, Rust client UI: all on main (ENCH-6 merged 2026-10-23) | | | landed |
+| ENCH-7 | docs: config reference `docs/extensions/enchanting-rework-config.md`, playtest checklist `enchanting-rework-playtest.md`; export report lines NOT built (no export pipeline yet, PROJECT_BRIEF Phase 6); per-world override NOT built; `display.lore-marker` parsed but no effect | S | Haiku | landed (docs) |
+| ENCH-8 | tuning pass after the user's playtest (knobs in the playtest list); needs new keys first: `bias.beta-scale.armor`, `power.above-max-factor` (design 4.8) | S | Sonnet | todo |
+| ENCH-9 | export report lines + an export check with tagged items and above-max levels loaded by the original server | M | Sonnet | todo |
+
 ## Running (2026-10-17 00:10 UTC; user playtests on the PC: all builds/tests on GCP only; landed log below)
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
