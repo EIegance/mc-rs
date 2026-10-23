@@ -1,0 +1,11 @@
+# SOD-6 (the section graph): in a cave of seed 5, under the surface; MC_GFX_DIFF=section_graph's random cameras start here
+seed=5
+x=-8.5
+y=22.62
+z=-200.5
+yaw=40
+pitch=10
+time=6000
+weather=clear
+wait=200
+opt.viewDistance=0

@@ -290,6 +290,25 @@ struct Slot {
     lists: [u32; 2],
     /// SOD-8: the animated sprites of each layer's list (`CompiledChunk::anim`; every sprite where unknown), a copy kept in step by `refresh_slot`.
     anim: [u64; 2],
+    /// SOD-6: the section's graph data (`WorldRenderer::graph`), a copy kept in step by `refresh_slot`.
+    graph: crate::section_graph::Entry,
+}
+
+/// SOD-6: the camera of a frame's terrain passes as the section graph needs it (`WorldRenderer::set_graph_view`).
+#[derive(Clone, Copy, Debug)]
+pub struct GraphView {
+    /// The eye: the origin of the inverse model-view (`occlusion::eye_from_matrix`).
+    pub eye: [f64; 3],
+    /// The near plane's reach (`section_graph::near_radius`).
+    pub radius: f64,
+    /// The camera the frustum's planes are relative to.
+    pub cam: (f64, f64, f64),
+    pub frustum: crate::frustum::Frustum,
+}
+
+/// Whether the sections' drawn faces are collected (`occlusion::FaceMasks`): for C1's occlusion culling or SOD-6's section graph.
+fn wants_faces() -> bool {
+    crate::occlusion::enabled() || crate::section_graph::wanted()
 }
 
 /// `WorldRenderer`: the compiled sections and the camera-centred window over them.
@@ -326,6 +345,13 @@ pub struct WorldRenderer {
     /// atlas' opaque texels they are judged by. Empty and None while the culling is off.
     occ: HashMap<(i32, i32, i32), Box<crate::occlusion::FaceMasks>>,
     opaque: Option<crate::occlusion::OpaqueMap>,
+    /// SOD-6 (`section_graph`): the graph data of each section's lists, made when they are (re)made while the graph is wanted.
+    graph: HashMap<(i32, i32, i32), crate::section_graph::Entry>,
+    /// SOD-6: the camera of the next frame's passes (None: no graph this frame), the walk of the frame's first pass, and whether that walk
+    /// holds for the frame's passes.
+    graph_view: Option<GraphView>,
+    walk: crate::section_graph::Walk,
+    walk_ok: bool,
     /// A live world (not a viewed scene): a slot that `sortChunks` gives another origin is blank until its section is compiled again
     /// (`RenderChunk.setOrigin` -> `reset()`, `markDirty()`), whatever the port still holds for that position (slice P6-7).
     reset_recycled: bool,
@@ -377,7 +403,11 @@ impl WorldRenderer {
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
             occ: HashMap::default(),
-            opaque: crate::occlusion::enabled().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas)),
+            opaque: wants_faces().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas)),
+            graph: HashMap::default(),
+            graph_view: None,
+            walk: Default::default(),
+            walk_ok: false,
             reset_recycled: false,
             recycled: Vec::new(),
         };
@@ -424,7 +454,7 @@ impl WorldRenderer {
             let x = i % self.count_x;
             let y = i / self.count_x % 16;
             let z = i / (self.count_x * 16);
-            self.slots.push(Slot { origin: (x * 16, y * 16, z * 16), lists: [0; 2], anim: [0; 2] });
+            self.slots.push(Slot { origin: (x * 16, y * 16, z * 16), lists: [0; 2], anim: [0; 2], graph: Default::default() });
         }
         for i in 0..self.slots.len() {
             self.refresh_slot(i);
@@ -453,6 +483,7 @@ impl WorldRenderer {
         let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
         self.slots[i].lists = self.sections.get(&key).map_or([0; 2], |l| l.0);
         self.slots[i].anim = self.section_anim.get(&key).copied().unwrap_or([0; 2]);
+        self.slots[i].graph = self.graph.get(&key).cloned().unwrap_or_default();
     }
 
     /// `WorldRenderer.reload()` for the current view distance: the window and the sort start over.
@@ -464,6 +495,7 @@ impl WorldRenderer {
     /// the old world is dropped (its display lists freed), the window and the sort start over.
     pub fn clear_world(&mut self) {
         self.occ.clear();
+        self.graph.clear();
         for (key, handle) in self.sections.drain() {
             self.sink.remove_section(key, handle);
         }
@@ -513,7 +545,7 @@ impl WorldRenderer {
     /// compiled again (`WorldRenderer.reload()`: the caller marks them all).
     pub fn replace_atlas(&mut self, atlas: &Atlas) {
         self.reset_atlas_first_frames(atlas);
-        self.opaque = crate::occlusion::enabled().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas));
+        self.opaque = wants_faces().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas));
     }
 
     /// The atlas texture (the animation uploads sprite frames into it).
@@ -608,10 +640,17 @@ impl WorldRenderer {
     pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>) {
         // (the faces the new list draws replace those of the old one in the same step)
         self.occ.remove(&key);
+        self.graph.remove(&key);
         if let (Some(opaque), Some(buf)) = (self.opaque.as_ref(), mesh.and_then(|m| m.layers[0].as_ref())) {
             if let Some(masks) = crate::occlusion::FaceMasks::scan(buf, opaque) {
                 self.occ.insert(key, masks);
             }
+        }
+        if let (true, Some(m)) = (crate::section_graph::wanted(), mesh) {
+            // SOD-6: the components of the quads the layer-0 list draws (none: it blocks nothing), and where the geometry leaves the box
+            let vis = m.layers[0].as_ref().and_then(|_| self.occ.get(&key)).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(f))));
+            let spill = crate::section_graph::spill(&[m.layers[0].as_ref(), m.layers[1].as_ref()]);
+            self.graph.insert(key, crate::section_graph::Entry { vis, spill });
         }
         if let Some(old) = self.sections.remove(&key) {
             self.sink.remove_section(key, old);
@@ -744,6 +783,18 @@ impl WorldRenderer {
         if pass == 0 && crate::anim_lazy::active() {
             self.bring_sprites_up_to_date(visible);
         }
+        // SOD-6: the first pass of the frame walks the section graph from the eye; the frame's passes leave out what it did not touch
+        if pass == 0 {
+            self.walk_ok = match self.graph_view.take() {
+                Some(view) if crate::section_graph::active() && self.window_sorted => crate::frame_log::span("graph", || self.walk_graph(&view, visible)),
+                _ => false,
+            };
+            if self.walk_ok {
+                crate::frame_log::count("#graph_visited", self.walk.visited as u64);
+            }
+        }
+        let use_graph = self.walk_ok && crate::section_graph::active();
+        let mut graph_culled = 0u64;
         // the chunks of this layer in sorted order (the sink groups them by render origin: the four ChunkRenderers)
         let mut draws = std::mem::take(&mut self.pass_scratch);
         draws.clear();
@@ -758,12 +809,100 @@ impl WorldRenderer {
             if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
                 continue;
             }
+            // SOD-6: a section no segment from the eye reaches cannot win a depth test
+            if use_graph && !self.graph_drawn(s) {
+                graph_culled += 1;
+                continue;
+            }
             draws.push(SectionDraw { handle: list, origin: o, lod: 0 });
+        }
+        if use_graph {
+            crate::section_graph::TESTED.fetch_add(draws.len() as u64 + graph_culled, std::sync::atomic::Ordering::Relaxed);
+            crate::section_graph::CULLED.fetch_add(graph_culled, std::sync::atomic::Ordering::Relaxed);
+            if pass == 0 {
+                crate::frame_log::count("#graph_culled", graph_culled);
+            }
         }
         self.sink.draw_pass(&PassDraw { layer: pass, depth_only: self.depth_only, view: self.view.as_ref(), cam, atlas: self.atlas, sections: &draws });
         let count = draws.len() as i32;
         self.pass_scratch = draws;
         count
+    }
+
+    /// SOD-6 switched on while the game runs: the sections meshed from now on have their faces (`wants_faces`).
+    pub fn ensure_faces(&mut self, atlas: &Atlas) {
+        if self.opaque.is_none() && wants_faces() {
+            self.opaque = Some(crate::occlusion::OpaqueMap::from_atlas(atlas));
+        }
+    }
+
+    /// SOD-6: the camera of the frame's next terrain passes; the first of them walks the section graph from it (None: they draw every
+    /// visible section).
+    pub fn set_graph_view(&mut self, view: Option<GraphView>) {
+        self.graph_view = view;
+    }
+
+    /// The slot that holds the section `key` now (None: the window does not hold it, or it is above or below the world).
+    fn slot_of(&self, key: (i32, i32, i32)) -> Option<usize> {
+        if self.count_x <= 0 || !(0..16).contains(&key.1) {
+            return None;
+        }
+        let i = ((key.2.rem_euclid(self.count_z) * 16 + key.1) * self.count_x + key.0.rem_euclid(self.count_x)) as usize;
+        let slot = self.slots.get(i)?;
+        (slot.origin == (key.0.wrapping_mul(16), key.1 * 16, key.2.wrapping_mul(16))).then_some(i)
+    }
+
+    /// SOD-6: walks the graph of the window's sections from the eye (`section_graph::Walk::run`). A section blocks with the quads of its
+    /// layer-0 list only while that list is drawn this frame (it has one and the frustum flag `visible` is on); the walk enters the sections
+    /// whose box, widened by 2 blocks, the frustum holds. False: the eye's section is not in the window, nothing is left out.
+    fn walk_graph(&mut self, view: &GraphView, visible: &dyn Fn((i32, i32, i32)) -> bool) -> bool {
+        let mut walk = std::mem::take(&mut self.walk);
+        let this = &*self;
+        let ok = walk.run(
+            view.eye,
+            view.radius,
+            this.slots.len(),
+            |key| {
+                let i = this.slot_of(key)?;
+                let slot = &this.slots[i];
+                let drawn = slot.lists[0] != 0 && visible(key);
+                let vis = if drawn { slot.graph.vis.as_deref() } else { None };
+                let masks = if vis.is_some() { this.occ.get(&key).map(|b| &**b) } else { None };
+                Some(crate::section_graph::Section { slot: i, vis, masks })
+            },
+            |key| {
+                let (x, y, z) = (key.0 as f64 * 16.0, key.1 as f64 * 16.0, key.2 as f64 * 16.0);
+                view.frustum.is_visible(view.cam, [x - 2.0, y - 2.0, z - 2.0], [x + 18.0, y + 18.0, z + 18.0])
+            },
+        );
+        self.walk = walk;
+        ok
+    }
+
+    /// SOD-6: whether the frame's walk reached the section of slot `i` or, for a section whose geometry leaves its box, one of the
+    /// sections the geometry reaches into.
+    fn graph_drawn(&self, i: usize) -> bool {
+        if self.walk.touched(i) {
+            return true;
+        }
+        let slot = &self.slots[i];
+        let spill = slot.graph.spill;
+        if spill == 0 {
+            return false;
+        }
+        let o = slot.origin;
+        let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
+        let range = |axis: usize| -(i32::from(spill >> (axis * 2) & 1))..=i32::from(spill >> (axis * 2 + 1) & 1);
+        for dx in range(0) {
+            for dy in range(1) {
+                for dz in range(2) {
+                    if (dx, dy, dz) != (0, 0, 0) && self.slot_of((key.0 + dx, key.1 + dy, key.2 + dz)).is_some_and(|j| self.walk.touched(j)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// SOD-8: the animated sprites the frame's terrain passes sample are made current in the texture the sink draws from: its own image (the native
@@ -1041,6 +1180,10 @@ mod tests {
             window_sorted: false,
             occ: HashMap::default(),
             opaque: None,
+            graph: HashMap::default(),
+            graph_view: None,
+            walk: Default::default(),
+            walk_ok: false,
             reset_recycled: false,
             recycled: Vec::new(),
         };
