@@ -790,12 +790,12 @@ impl Cone {
             }
         }
         let n = norm(axis);
-        if !(n > 1e-9) {
+        if n.is_nan() || n <= 1e-9 {
             return Cone { axis: [0.0, 0.0, 1.0], half: std::f64::consts::PI, all: true };
         }
         let axis = axis.map(|v| v / n);
         let half = corners.iter().map(|c| angle(*c, axis)).fold(0f64, f64::max) + widen;
-        Cone { axis, half, all: !(half < std::f64::consts::FRAC_PI_2) }
+        Cone { axis, half, all: half.is_nan() || half >= std::f64::consts::FRAC_PI_2 }
     }
 
     /// Whether this cone lies inside `outer` (the angle between the axes plus this half angle within the outer one).
