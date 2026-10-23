@@ -41,6 +41,7 @@ pub mod menu_net;
 pub mod respawn;
 pub mod singleplayer;
 pub mod skin_share;
+pub mod ench_net;
 pub mod tickstat;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
@@ -164,6 +165,9 @@ pub struct ServerPlayer {
     /// `MCRS|Skin` (extension, `skin_share`): the client registered the channel, the skin it uploaded (the 64x32 RGBA sheet) and how
     /// many uploads it made.
     pub skin_channel: bool,
+    /// `MCRS|Ench` (ENCH-4, extension): the client registered the channel and was sent the Config; it acknowledged it (ext-capable).
+    pub ench_registered: bool,
+    pub ench_capable: bool,
     pub skin: Option<Vec<u8>>,
     pub skin_uploads: u8,
     /// `ServerPlayerEntity.lastActionTime` (`getTimeMillis()` at the last packet that counts as an action; 0: none yet).
@@ -223,6 +227,8 @@ impl ServerPlayer {
             open_tracked: Vec::new(),
             furnace_props: [0; 3],
             skin_channel: false,
+            ench_registered: false,
+            ench_capable: false,
             skin: None,
             skin_uploads: 0,
             last_action_ms: 0,
