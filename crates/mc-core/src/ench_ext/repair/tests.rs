@@ -288,8 +288,7 @@ fn zero_restoration_is_free_and_any_repair_costs_at_least_one() {
         assert_eq!(quote(&cfg, &state, kind, DIAMOND, 0.3, 1, 1561), Quote::Units(1));
     }
     // a custom cheap material (m0 tiny) still pays one unit
-    let mut cheap = EnchConfig::default();
-    cheap.repair_m0 = [0.001; 6];
+    let cheap = EnchConfig { repair_m0: [0.001; 6], ..EnchConfig::default() };
     assert_eq!(quote(&cheap, &state, Kind::Material, DIAMOND, 0.0, 1561, 1561), Quote::Units(1));
 }
 
