@@ -298,6 +298,8 @@ pub struct BlockRenderer<'a, V: BlockView> {
     pub slab_fix: bool,
     /// SOD-2: the light colour and ambient-occlusion light of the cells round the section being compiled, each computed once (see [`LightCache`]).
     light_cache: Option<LightCache>,
+    /// SOD-3: the biome averages of the columns of the section being compiled, each worked out once (see [`TintCache`]).
+    tint_cache: Option<TintCache>,
     forced_sprite: Option<&'a Sprite>,
     /// `PistonHeadBlock.forcedSprite`: the face of a piston head that looks forwards (the moving base shows its own top).
     piston_head_forced: Option<&'a Sprite>,
@@ -380,12 +382,68 @@ impl LightCache {
     }
 }
 
+/// SOD-3 (docs/research/SODIUM_PLAN.md): the biome tint of the columns in and round the section being compiled. 1.6.4 colours grass, leaves and water with the
+/// integer average of the 3 x 3 biomes round the block (nine biome reads and nine colormap lookups per block, [`BlockRenderer::color_tint`]); the same
+/// column's average is wanted again for every tinted block above it, and each biome's colour for nine neighbouring columns. Not vanilla's data structure; a
+/// read gives what the direct computation gives (the biomes of a world do not change during a compile), so the mesh is vanilla's byte for byte.
+///
+/// Per kind (grass, foliage, water): the colour of each biome column of the 18 x 18 window (the section's columns and one more on every side), and the
+/// average of each of the section's 16 x 16 columns. Both are filled on the first read, which reads the same biome columns the direct computation would
+/// (a read outside a `MeshInput` copy is flagged the same). The storage is made on the first tinted block, so a section with none pays nothing; a block
+/// outside the section is computed as before.
+struct TintCache {
+    x0: i32,
+    z0: i32,
+    tables: std::cell::OnceCell<Box<TintTables>>,
+}
+
+struct TintTables {
+    /// Colour of the biome of column `(x0 - 1 + i % 18, z0 - 1 + i / 18)`, per kind; `UNSET` before the first read.
+    raw: [[std::cell::Cell<i32>; TintCache::RAW]; 3],
+    /// The 3 x 3 average round column `(x0 + i % 16, z0 + i / 16)`, per kind.
+    avg: [[std::cell::Cell<i32>; 256]; 3],
+}
+
+impl TintCache {
+    const RAW_N: usize = 18;
+    const RAW: usize = Self::RAW_N * Self::RAW_N;
+    /// No colour is negative (24 bits), so -1 marks a cell not read yet.
+    const UNSET: i32 = -1;
+    const GRASS: usize = 0;
+    const FOLIAGE: usize = 1;
+    const WATER: usize = 2;
+
+    fn tables(&self) -> &TintTables {
+        self.tables.get_or_init(|| {
+            Box::new(TintTables {
+                raw: std::array::from_fn(|_| std::array::from_fn(|_| std::cell::Cell::new(Self::UNSET))),
+                avg: std::array::from_fn(|_| std::array::from_fn(|_| std::cell::Cell::new(Self::UNSET))),
+            })
+        })
+    }
+
+    /// The index of the column in the section's 16 x 16, if it is one.
+    #[inline(always)]
+    fn column(&self, x: i32, z: i32) -> Option<usize> {
+        let (dx, dz) = (x.wrapping_sub(self.x0) as u32 as usize, z.wrapping_sub(self.z0) as u32 as usize);
+        if dx < 16 && dz < 16 { Some(dz * 16 + dx) } else { None }
+    }
+}
+
 /// Whether the cache of light and ambient-occlusion inputs is used by the chunk compile (tests and the bench flip it; the mesh is the same either way).
 static LIGHT_CACHE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 #[cfg(test)]
 pub fn set_light_cache(on: bool) {
     LIGHT_CACHE_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the biome tint cache is used by the chunk compile (tests and the bench flip it; the mesh is the same either way).
+static TINT_CACHE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[cfg(test)]
+pub fn set_tint_cache(on: bool) {
+    TINT_CACHE_ON.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -413,6 +471,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             tess: Tesselator::new(),
             slab_fix: slab_fix_now(),
             light_cache: None,
+            tint_cache: None,
             forced_sprite: None,
             piston_head_forced: None,
             render_flipped: false,
@@ -600,6 +659,13 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         if LIGHT_CACHE_ON.load(std::sync::atomic::Ordering::Relaxed) {
             let m = LightCache::MARGIN;
             self.light_cache = Some(LightCache { x0: ox.wrapping_sub(m), y0: oy.wrapping_sub(m), z0: oz.wrapping_sub(m), cells: std::cell::OnceCell::new() });
+        }
+    }
+
+    /// Turns on the cache of biome averages for a compile of the section whose lowest block is `(ox, _, oz)`.
+    pub fn enable_tint_cache(&mut self, ox: i32, oz: i32) {
+        if TINT_CACHE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            self.tint_cache = Some(TintCache { x0: ox, z0: oz, tables: std::cell::OnceCell::new() });
         }
     }
 
@@ -840,22 +906,66 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         }
     }
 
+    /// The colour a biome gives the kind of tint (0 grass, 1 foliage, 2 water): `Biome.getGrassColor()`, `getFoliageColor()`, and the swamp's water.
+    fn biome_tint(&self, kind: usize, b: &'static Biome) -> i32 {
+        match kind {
+            TintCache::GRASS => self.colors.grass_color(b),
+            TintCache::FOLIAGE => self.colors.foliage_color(b),
+            _ => {
+                if b.id == 6 { 0xE0FFAE } else { 0xFFFFFF }
+            }
+        }
+    }
+
+    /// The 3 x 3 integer average of the biome colours round the column (`Block.getColorTint` for grass, leaves and water).
+    fn tint_average(&self, kind: usize, x: i32, z: i32) -> i32 {
+        let (mut r, mut g, mut b) = (0i32, 0i32, 0i32);
+        let cache = self.tint_cache.as_ref().filter(|c| c.column(x, z).is_some());
+        for var8 in -1..=1 {
+            for var9 in -1..=1 {
+                let c = match cache {
+                    // (the 18 x 18 window holds the 3 x 3 round every column of the section)
+                    Some(t) => {
+                        let (cx, cz) = ((x + var9).wrapping_sub(t.x0).wrapping_add(1) as usize, (z + var8).wrapping_sub(t.z0).wrapping_add(1) as usize);
+                        let cell = &t.tables().raw[kind][cz * TintCache::RAW_N + cx];
+                        let v = cell.get();
+                        if v != TintCache::UNSET {
+                            v
+                        } else {
+                            let v = self.biome_tint(kind, self.world.biome(x + var9, z + var8));
+                            cell.set(v);
+                            v
+                        }
+                    }
+                    None => self.biome_tint(kind, self.world.biome(x + var9, z + var8)),
+                };
+                r += (c & 0xFF0000) >> 16;
+                g += (c & 0xFF00) >> 8;
+                b += c & 0xFF;
+            }
+        }
+        (r / 9 & 0xFF) << 16 | (g / 9 & 0xFF) << 8 | b / 9 & 0xFF
+    }
+
+    /// [`Self::tint_average`], computed once per column of the section when the cache is on.
+    fn tint_average_cached(&self, kind: usize, x: i32, z: i32) -> i32 {
+        if let Some((t, i)) = self.tint_cache.as_ref().and_then(|t| t.column(x, z).map(|i| (t, i))) {
+            let cell = &t.tables().avg[kind][i];
+            let v = cell.get();
+            if v != TintCache::UNSET {
+                return v;
+            }
+            let v = self.tint_average(kind, x, z);
+            cell.set(v);
+            return v;
+        }
+        self.tint_average(kind, x, z)
+    }
+
     /// `Block.getColorTint(world, x, y, z)`.
     fn color_tint(&self, id: i32, x: i32, y: i32, z: i32) -> i32 {
-        let avg = |f: &dyn Fn(&'static Biome) -> i32| -> i32 {
-            let (mut r, mut g, mut b) = (0i32, 0i32, 0i32);
-            for var8 in -1..=1 {
-                for var9 in -1..=1 {
-                    let c = f(self.world.biome(x + var9, z + var8));
-                    r += (c & 0xFF0000) >> 16;
-                    g += (c & 0xFF00) >> 8;
-                    b += c & 0xFF;
-                }
-            }
-            (r / 9 & 0xFF) << 16 | (g / 9 & 0xFF) << 8 | b / 9 & 0xFF
-        };
         match id {
-            2 => avg(&|b| self.colors.grass_color(b)),
+            2 => self.tint_average_cached(TintCache::GRASS, x, z),
             18 => {
                 let meta = self.world.get_metadata(x, y, z);
                 if (meta & 3) == 1 {
@@ -863,7 +973,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 } else if (meta & 3) == 2 {
                     8431445
                 } else {
-                    avg(&|b| self.colors.foliage_color(b))
+                    self.tint_average_cached(TintCache::FOLIAGE, x, z)
                 }
             }
             31 => {
@@ -876,7 +986,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 (meta * 32) << 16 | (255 - meta * 8) << 8 | meta * 4
             }
             55 => 8388608,
-            8 | 9 => avg(&|b| if b.id == 6 { 0xE0FFAE } else { 0xFFFFFF }),
+            8 | 9 => self.tint_average_cached(TintCache::WATER, x, z),
             _ => 16777215,
         }
     }
@@ -3232,6 +3342,8 @@ mod slab_shading_tests {
     struct Cells {
         blocks: HashMap<(i32, i32, i32), (i32, i32)>,
         light: HashMap<(i32, i32, i32), (i32, i32)>,
+        /// Biome id by column; plains elsewhere.
+        biomes: HashMap<(i32, i32), i32>,
     }
 
     impl BlockView for Cells {
@@ -3248,8 +3360,8 @@ mod slab_shading_tests {
             let (sky, blk) = self.light.get(&(x, y, z)).copied().unwrap_or((0, 0));
             sky << 20 | blk.max(block_light) << 4
         }
-        fn biome(&self, _: i32, _: i32) -> &'static Biome {
-            Biome::get(1)
+        fn biome(&self, x: i32, z: i32) -> &'static Biome {
+            Biome::get(self.biomes.get(&(x, z)).copied().unwrap_or(1))
         }
         fn raw_brightness(&self, x: i32, y: i32, z: i32) -> i32 {
             let (sky, blk) = self.light.get(&(x, y, z)).copied().unwrap_or((0, 0));
@@ -3422,5 +3534,55 @@ mod slab_shading_tests {
         let cache = r.light_cache.as_ref().unwrap();
         assert!(cache.entry(-2, -2, -2).is_some() && cache.entry(17, 17, 17).is_some());
         assert!(cache.entry(-3, 0, 0).is_none() && cache.entry(0, 18, 0).is_none() && cache.entry(0, 0, 18).is_none());
+    }
+    /// SOD-3: the biome tint cache answers every column as the direct 3 x 3 average does, in and outside its window, in any order and more than once,
+    /// over worlds whose biome changes every column and colormaps of random colours.
+    #[test]
+    fn the_tint_cache_gives_what_the_direct_average_gives() {
+        let a = atlas();
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as i32
+        };
+        let mut checked = 0;
+        for world in 0..30 {
+            let colors = Colormaps { grass: (0..65536).map(|_| next(1 << 24) as u32).collect(), foliage: (0..65536).map(|_| next(1 << 24) as u32).collect() };
+            let mut w = Cells::default();
+            for x in -4..22 {
+                for z in -4..22 {
+                    w.biomes.insert((x, z), next(23));
+                }
+            }
+            for x in -4..22 {
+                for y in -2..20 {
+                    for z in -4..22 {
+                        if next(2) == 0 {
+                            w.blocks.insert((x, y, z), (18, next(16)));
+                        }
+                    }
+                }
+            }
+            let origin = (next(3) - 1, next(3) - 1);
+            let direct = renderer(&w, &a, &colors, false);
+            let mut cached = renderer(&w, &a, &colors, false);
+            cached.tint_cache = Some(TintCache { x0: origin.0, z0: origin.1, tables: std::cell::OnceCell::new() });
+            for _ in 0..4000 {
+                let (x, y, z) = (next(24) - 3, next(20) - 2, next(24) - 3);
+                let id = [2, 18, 31, 106, 8, 9, 111, 1][next(8) as usize];
+                assert_eq!(cached.color_tint(id, x, y, z), direct.color_tint(id, x, y, z), "tint of {id} at {x} {y} {z} world {world}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 30 * 4000);
+        // the window is the section's 16 x 16 columns
+        let (w, colors) = (Cells::default(), colors());
+        let mut r = renderer(&w, &a, &colors, false);
+        r.tint_cache = Some(TintCache { x0: 0, z0: 0, tables: std::cell::OnceCell::new() });
+        let cache = r.tint_cache.as_ref().unwrap();
+        assert!(cache.column(0, 0) == Some(0) && cache.column(15, 15) == Some(255) && cache.column(0, 15) == Some(240));
+        assert!(cache.column(-1, 0).is_none() && cache.column(16, 0).is_none() && cache.column(0, 16).is_none() && cache.column(0, -1).is_none());
     }
 }
