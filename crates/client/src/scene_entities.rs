@@ -427,6 +427,10 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
         if s.has("onfire") {
             b.on_fire_timer = s.i("onfire", 0);
         }
+        // (a remote entity's burning is the synced flag 0 bit 0: `Entity.isOnFire` reads `getFlag(0)` on a client, and its timer is 0)
+        if s.has("burning") {
+            b.fire_flag = s.b("burning");
+        }
     }
     // the previous tick's position (`prevX`: what every entity is drawn from, `partial` towards its position)
     {
