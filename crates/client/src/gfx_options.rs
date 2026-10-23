@@ -44,6 +44,9 @@
 //!   the Music and Sound sliders of options.txt. Apply at once when set in game.
 //! - `zoom_key=on|off` (EXT-ZOOM, default on): holding the zoom key (`key.zoom` of the controls, C) divides the FOV by 4 and the mouse by 4
 //!   (`zoom.rs`); off: the key does nothing.
+//! - `connected_textures=off|glass|glass+panes` (EXT-CTM, default off = vanilla): OptiFine-style connected textures (`ctm.rs`): glass next to glass
+//!   drops its border on that side; `glass+panes` does the same for glass panes and iron bars. The block atlas holds the variants made from the
+//!   vanilla textures only while it is on; applies at once when set in game (the atlas is stitched again and the sections meshed again).
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
@@ -126,6 +129,8 @@ pub struct GfxOptions {
     pub sound_levels: crate::sound_category::Levels,
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
     pub zoom_key: bool,
+    /// `connected_textures` (EXT-CTM, not vanilla): connected textures for glass, panes and bars (off = vanilla).
+    pub connected_textures: crate::ctm::CtmLevel,
     /// The particle options (VK-P): `particle_amount_<group>`, `potion_particles`, `far_block_particles`.
     pub particles: ParticleOptions,
     /// The "Details" toggles (VK-D).
@@ -161,6 +166,7 @@ impl Default for GfxOptions {
             weather_opacity: 100,
             sound_levels: crate::sound_category::VANILLA,
             zoom_key: true,
+            connected_textures: crate::ctm::CtmLevel::Off,
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
             limiter_point: LimiterPoint::BeforePresent,
@@ -217,7 +223,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "connected_textures" && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -297,6 +303,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("zoom_key '{v}' is not on or off, using on")),
         }
     }
+    if let Some(v) = value("connected_textures") {
+        match crate::ctm::CtmLevel::parse(&v) {
+            Some(l) => o.connected_textures = l,
+            None => warnings.push(format!("connected_textures '{v}' is not off, glass or glass+panes, using off")),
+        }
+    }
     o.fog = crate::fog_options::resolve(&value, warnings);
     o.mip = crate::mip_options::resolve(&value, warnings);
     o
@@ -369,6 +381,7 @@ fn seed_live(o: &GfxOptions) {
 /// `slab_shading_fix` too (LIVE-GFX): the game looks at [`relight_generation`] / [`slab_generation`] and meshes every section again (and builds or
 /// drops the relight overlay), see `Game::reload_renderers`.
 fn apply_live(o: &GfxOptions) {
+    CTM_LIVE.store(o.connected_textures as u8, Ordering::Relaxed);
     LIVE[0].store(o.particle_culling, Ordering::Relaxed);
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
     LIVE[2].store(o.client_relight, Ordering::Relaxed);
@@ -765,6 +778,19 @@ pub fn sound_levels() -> crate::sound_category::Levels {
 pub fn weather_opacity() -> u8 {
     current().weather_opacity
 }
+/// The live `connected_textures` (a `CtmLevel` as a number): read when an atlas is stitched.
+static CTM_LIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `connected_textures` now (EXT-CTM): the level the block atlas is stitched with. The game stitches it again when [`ctm_generation`] moves.
+pub fn connected_textures() -> crate::ctm::CtmLevel {
+    get();
+    match CTM_LIVE.load(Ordering::Relaxed) {
+        1 => crate::ctm::CtmLevel::Glass,
+        2 => crate::ctm::CtmLevel::GlassPanes,
+        _ => crate::ctm::CtmLevel::Off,
+    }
+}
+
 /// `zoom_key` now: holding the zoom key zooms.
 pub fn zoom_key() -> bool {
     current().zoom_key
@@ -923,7 +949,7 @@ pub fn file_order() -> Vec<String> {
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "connected_textures"].iter().map(|k| k.to_string()));
     v.extend(crate::sound_category::KEYS.iter().map(|k| k.to_string()));
     v.push("fog_scale".to_string());
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
@@ -1011,6 +1037,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("far_block_particles".into(), onoff(o.particles.far_block_particles)));
     v.push(("weather_opacity".into(), o.weather_opacity.to_string()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
+    v.push(("connected_textures".into(), o.connected_textures.as_str().into()));
     for (key, pct) in crate::sound_category::KEYS.iter().zip(o.sound_levels) {
         v.push((key.to_string(), pct.to_string()));
     }
@@ -1130,6 +1157,9 @@ impl Global {
         if eff.slab_shading_fix != self.current.slab_shading_fix {
             SLAB_GEN.fetch_add(1, Ordering::Relaxed);
         }
+        if eff.connected_textures != self.current.connected_textures {
+            CTM_GEN.fetch_add(1, Ordering::Relaxed);
+        }
         if eff.fog.curve != self.current.fog.curve {
             crate::vk_backend::apply_fog_curve(eff.fog.curve.points());
         }
@@ -1146,6 +1176,13 @@ static GLOBAL: OnceLock<Mutex<Global>> = OnceLock::new();
 /// is old.
 static RELIGHT_GEN: AtomicU64 = AtomicU64::new(0);
 static SLAB_GEN: AtomicU64 = AtomicU64::new(0);
+
+static CTM_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// How many times `connected_textures` changed since the start (EXT-CTM): the app stitches the block atlas again and the game meshes again.
+pub fn ctm_generation() -> u64 {
+    CTM_GEN.load(Ordering::Relaxed)
+}
 
 /// How many times `client_relight` changed since the start.
 pub fn relight_generation() -> u64 {
@@ -1296,6 +1333,24 @@ mod tests {
         assert!(!o.client_relight && w.len() == 1, "{w:?}");
         // (the file's other keys do not touch it)
         assert!(!options("particle_culling=off", &[]).0.client_relight);
+    }
+
+    #[test]
+    fn connected_textures_is_off_unless_asked_for() {
+        use crate::ctm::CtmLevel;
+        let (o, w) = options("", &[]);
+        assert_eq!((o.connected_textures, w.len()), (CtmLevel::Off, 0));
+        assert_eq!(options("connected_textures=glass", &[]).0.connected_textures, CtmLevel::Glass);
+        assert_eq!(options("connected_textures=Glass+Panes", &[]).0.connected_textures, CtmLevel::GlassPanes);
+        assert_eq!(options("connected_textures=glass", &[("MC_GFX_CONNECTED_TEXTURES", "off")]).0.connected_textures, CtmLevel::Off);
+        let (o, w) = options("connected_textures=everything", &[]);
+        assert!(o.connected_textures == CtmLevel::Off && w.len() == 1 && w[0].contains("connected_textures"), "{w:?}");
+        // the file text holds it, the key list knows it, and the game edits it as a choice
+        let o = GfxOptions { connected_textures: CtmLevel::GlassPanes, ..GfxOptions::default() };
+        assert!(entries(&o).contains(&("connected_textures".to_string(), "glass+panes".to_string())));
+        assert_eq!(entry(&GfxOptions::default(), "connected_textures").as_deref(), Some("off"));
+        assert!(file_order().contains(&"connected_textures".to_string()));
+        assert!(restart_keys(&GfxOptions::default(), &o).is_empty(), "applies at once");
     }
 
     #[test]

@@ -1,0 +1,12 @@
+# EXT-CTM: a close view of the bars wall of the scene ctm_bars_wall (the option off; Rust only)
+golden=ctm_bars_wall
+rustonly=1
+seed=1
+x=74.5
+y=6.0
+z=12.5
+yaw=180
+pitch=0
+time=6000
+weather=clear
+wait=60

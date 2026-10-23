@@ -88,7 +88,7 @@ impl Page {
                 ("Single-Player World...", Target::Page(Page::World), "The simulation distance and the view distance of the single-player server."),
                 ("Flight Recorder...", Target::Page(Page::Flight), "The recording of the last seconds that F3 + a key saves, for bug reports."),
             ],
-            Page::Graphics => &[("Rust Graphics...", Target::RustGraphics, "The renderer, the frame rate, particles, details, lighting and fog (the same screens as Options > Video Settings > Rust Graphics).")],
+            Page::Graphics => &[("Rust Graphics...", Target::RustGraphics, "The renderer, the frame rate, particles, details, lighting, textures and fog (the same screens as Options > Video Settings > Rust Graphics).")],
             _ => &[],
         }
     }

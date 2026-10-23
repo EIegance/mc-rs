@@ -71,6 +71,14 @@ impl Sprite {
         }
     }
 
+    /// [`Sprite::test_sprite`] with the texture coordinates `TextureAtlasSprite.init` gives it in a `w` x `h` atlas.
+    #[cfg(test)]
+    pub fn test_sprite_uv(name: &str, x: i32, y: i32, size: i32, w: i32, h: i32) -> Sprite {
+        let mut s = Sprite::test_sprite(name, x, y, size);
+        s.init(w, h, x, y);
+        s
+    }
+
     /// `new FlippedSprite(this, true, false)` (doors): the coordinates only, no frames.
     pub fn flipped_h(&self) -> Sprite {
         Sprite {
@@ -446,6 +454,8 @@ pub struct Atlas {
     pub sprites: Vec<Sprite>,
     index: HashMap<String, usize, std::hash::BuildHasherDefault<NameHasher>>,
     missing: usize,
+    /// EXT-CTM: the connected-texture variants this atlas was stitched with (`Off`: none, the original's atlas).
+    pub ctm: crate::ctm::CtmLevel,
 }
 
 /// `TextureUtil.MISSING_DATA`: the 16 x 16 magenta and black checkerboard.
@@ -509,33 +519,71 @@ pub fn load_sprite(res: &mut crate::resources::Resources, dir: &str, name: &str)
     Some(LoadedSprite { width: w, frames, anim })
 }
 
+/// EXT-CTM: the variant sprites (`ctm::variant_name`) of the bases `level` asks for, made of their first frames; a base the resources do not
+/// have, or that animates, gets none (the mesher then draws the base sprite).
+fn ctm_variants(sprites: &[Sprite], level: crate::ctm::CtmLevel) -> Vec<Sprite> {
+    let mut out = Vec::new();
+    for (base, need) in crate::ctm::BASES {
+        if level < need {
+            continue;
+        }
+        let Some(s) = sprites.iter().find(|s| s.name == base && s.anim.is_none() && s.frames.len() == 1 && s.width == s.height) else { continue };
+        for k in crate::ctm::valid_keys() {
+            out.push(Sprite {
+                name: crate::ctm::variant_name(base, k),
+                x: 0,
+                y: 0,
+                width: s.width,
+                height: s.height,
+                u_min: 0.0,
+                u_max: 0.0,
+                v_min: 0.0,
+                v_max: 0.0,
+                frames: vec![crate::ctm::make_variant(&s.frames[0], s.width, k)],
+                frame_order: Vec::new(),
+                anim: None,
+                flip_h: false,
+            });
+        }
+    }
+    out
+}
+
 impl Atlas {
     /// An atlas of these sprites (the last one is `missingno`), for the tests.
     #[cfg(test)]
     pub fn test_atlas(width: i32, height: i32, sprites: Vec<Sprite>) -> Atlas {
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
         let missing = sprites.len() - 1;
-        Atlas { width, height, sprites, index, missing }
+        Atlas { width, height, sprites, index, missing, ctm: crate::ctm::CtmLevel::Off }
     }
 
     /// Loads and stitches the sprites of `ATLAS_SPRITES` from the resources (`TextureAtlas.loadAndStitch`); a
-    /// sprite that cannot be read becomes `missingno`.
+    /// sprite that cannot be read becomes `missingno`. With the option `connected_textures` on (EXT-CTM, not vanilla) the connected-texture
+    /// variants of glass (and bars) are stitched too; off, the atlas is the original's.
     pub fn stitch(res: &mut crate::resources::Resources, max_size: i32) -> Atlas {
-        Self::stitch_dir(res, "blocks", ATLAS_SPRITES, max_size)
+        Self::stitch_with(res, max_size, crate::gfx_options::connected_textures())
+    }
+
+    /// [`Atlas::stitch`] with the connected-texture level given.
+    pub fn stitch_with(res: &mut crate::resources::Resources, max_size: i32, ctm: crate::ctm::CtmLevel) -> Atlas {
+        Self::stitch_dir(res, "blocks", ATLAS_SPRITES, max_size, ctm)
     }
 
     /// `TextureAtlas(1, "textures/items")`: the items atlas (the sprites of `item_atlas_table`).
     pub fn stitch_items(res: &mut crate::resources::Resources, max_size: i32) -> Atlas {
-        Self::stitch_dir(res, "items", crate::item_atlas_table::ITEM_ATLAS_SPRITES, max_size)
+        Self::stitch_dir(res, "items", crate::item_atlas_table::ITEM_ATLAS_SPRITES, max_size, crate::ctm::CtmLevel::Off)
     }
 
-    fn stitch_dir(res: &mut crate::resources::Resources, dir: &str, names: &[&str], max_size: i32) -> Atlas {
+    fn stitch_dir(res: &mut crate::resources::Resources, dir: &str, names: &[&str], max_size: i32, ctm: crate::ctm::CtmLevel) -> Atlas {
         let mut sprites: Vec<Sprite> = Vec::new();
         for name in names {
             let Some(l) = load_sprite(res, dir, name) else { continue };
             let frame_order = l.anim.as_ref().filter(|a| a.explicit).map(|a| a.index.clone()).unwrap_or_default();
             sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: l.width, height: l.width, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: l.frames, frame_order, anim: l.anim, flip_h: false });
         }
+        let variants = ctm_variants(&sprites, ctm);
+        sprites.extend(variants);
         sprites.push(Sprite { name: "missingno".into(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![missing_frame()], frame_order: Vec::new(), anim: None, flip_h: false });
         let mut holders: Vec<Holder> = sprites
             .iter()
@@ -576,7 +624,12 @@ impl Atlas {
         }
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
         let missing = sprites.len() - 1;
-        Atlas { width, height, sprites, index, missing }
+        Atlas { width, height, sprites, index, missing, ctm }
+    }
+
+    /// The sprite `name`, if the atlas has it (`sprite` answers `missingno` for a name it does not know).
+    pub fn try_sprite(&self, name: &str) -> Option<&Sprite> {
+        self.index.get(name).map(|&i| &self.sprites[i])
     }
 
     /// `TextureAtlas.getSprite(name)`: the sprite, or `missingno`.
@@ -663,6 +716,44 @@ mod tests {
         assert_eq!(n, atlas.sprites.len(), "sprite count");
     }
 
+    /// EXT-CTM: the connected-texture tiles are in the atlas only at the level that asks for them; the original's sprites keep their pixels, and no two
+    /// sprites overlap.
+    #[test]
+    fn connected_texture_tiles_are_stitched_only_when_asked_for() {
+        use crate::ctm::CtmLevel;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let jar = root.join("vendor-private/1.6.4/client.jar");
+        if !jar.exists() {
+            eprintln!("no client jar: skipped");
+            return;
+        }
+        let mut res = crate::resources::Resources::open(&jar).expect("resources");
+        let off = Atlas::stitch_with(&mut res, 16384, CtmLevel::Off);
+        assert_eq!(off.ctm, CtmLevel::Off);
+        let count = |a: &Atlas, base: &str| a.sprites.iter().filter(|s| s.name.starts_with(&format!("{base}_ctm_"))).count();
+        assert_eq!((count(&off, "glass"), count(&off, "iron_bars")), (0, 0));
+        let glass = Atlas::stitch_with(&mut res, 16384, CtmLevel::Glass);
+        assert_eq!((count(&glass, "glass"), count(&glass, "iron_bars")), (47, 0));
+        let both = Atlas::stitch_with(&mut res, 16384, CtmLevel::GlassPanes);
+        assert_eq!((count(&both, "glass"), count(&both, "iron_bars")), (47, 47));
+        assert_eq!(both.ctm, CtmLevel::GlassPanes);
+        // every sprite of the original's atlas is there with the same pixels (only its place may differ)
+        for s in &off.sprites {
+            let t = both.sprite(&s.name);
+            assert_eq!((&t.name, &t.frames), (&s.name, &s.frames), "{}", s.name);
+        }
+        // the tile without a connection is the glass sprite itself
+        assert_eq!(both.sprite("glass_ctm_00").frames, both.sprite("glass").frames);
+        // no overlap, and everything inside the atlas
+        for (i, a) in both.sprites.iter().enumerate() {
+            assert!(a.x >= 0 && a.y >= 0 && a.x + a.width <= both.width && a.y + a.height <= both.height, "{}", a.name);
+            for b in &both.sprites[i + 1..] {
+                assert!(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y, "{} overlaps {}", a.name, b.name);
+            }
+        }
+        eprintln!("atlas: {}x{} off, {}x{} with the tiles", off.width, off.height, both.width, both.height);
+    }
+
     /// The items atlas's layout against the original client's `atlas_items.txt` of a scene capture (when the golden exists).
     #[test]
     fn items_layout_matches_captured_atlas() {
@@ -738,7 +829,7 @@ mod tests {
         let fire = SpriteAnim { index: vec![1, 0], time: vec![-1, -1], default_time: 1, explicit: true };
         let sprites = vec![sprite("water", 3, Some(water)), sprite("still", 1, None), sprite("fire", 2, Some(fire)), sprite("missingno", 1, None)];
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
-        Atlas { width: 4, height: 4, sprites, index, missing: 3 }
+        Atlas { width: 4, height: 4, sprites, index, missing: 3, ctm: crate::ctm::CtmLevel::Off }
     }
 
     /// LIVE-GFX: the frames the animation shows now (what an atlas uploaded again from its first frames gets back on top): the sprites that left frame 0.

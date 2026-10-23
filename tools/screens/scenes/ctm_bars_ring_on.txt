@@ -1,0 +1,14 @@
+# EXT-CTM: ctm_bars_ring with connected_textures=glass+panes (Rust only, the saved world of ctm_bars_ring)
+golden=ctm_bars_ring
+rustonly=1
+world=ctm
+seed=1
+x=113.0
+y=8.5
+z=25.0
+yaw=180
+pitch=25
+time=6000
+weather=clear
+wait=60
+env.MC_GFX_CONNECTED_TEXTURES=glass+panes
