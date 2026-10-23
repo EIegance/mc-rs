@@ -689,7 +689,7 @@ impl Net {
         self.menu_update_slots(idx, &cur, menu.has_result(), open.is_some(), send);
         if send && matches!(menu.kind, mc_core::menu::MenuKind::Enchant(..)) {
             // EnchantingTableMenu.updateListeners: the three costs after the slots, every time
-            self.enchant_data(idx, menu.enchant.costs);
+            self.enchant_data(idx, menu.window_costs());
         }
     }
 

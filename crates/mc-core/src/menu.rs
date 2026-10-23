@@ -109,6 +109,19 @@ pub struct PlayerMenu {
     /// The menu of a multiplayer client (`world.isMultiplayer`): what the server decides (the enchanting costs) is not worked
     /// out here, it arrives as window properties.
     pub client: bool,
+    /// The enchanting rework's state of this table window (ENCH-4, extension; `None` = vanilla, always so with the extension off).
+    pub ench_ext: Option<EnchExt>,
+    /// The table's lapis slot (menu slot 37) of an ext-capable client: not part of the vanilla layout, so it is kept apart from `grid`.
+    pub lapis: Option<ItemStack>,
+}
+
+/// What the enchanting rework needs of one table window: its configuration and whether the client has the second (lapis) slot.
+/// A client without it (a vanilla one) pays the lapis from its inventory and is shown the level cost as window property.
+#[derive(Clone, Debug)]
+pub struct EnchExt {
+    pub cfg: std::sync::Arc<crate::ench_ext::EnchConfig>,
+    /// The client acknowledged the `MCRS|Ench` Config: menu slot 37 is the lapis slot.
+    pub capable: bool,
 }
 
 impl Default for PlayerMenu {
@@ -141,7 +154,7 @@ impl PlayerMenu {
                 }
             }
         };
-        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None, client: false }
+        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None, client: false, ench_ext: None, lapis: None }
     }
 
     /// The crafting grid's width.
@@ -151,7 +164,26 @@ impl PlayerMenu {
 
     /// The number of slots (45 for the player menu, 46 for a crafting table, the chests' and 36 for a chest menu).
     pub fn slots(&self) -> usize {
+        self.main_start() + 36 + usize::from(self.lapis_slot())
+    }
+
+    /// The table menu of an ext-capable client has a second container slot, appended after the hotbar (menu slot 37).
+    pub fn lapis_slot(&self) -> bool {
+        matches!(self.kind, MenuKind::Enchant(..)) && self.ench_ext.as_ref().is_some_and(|e| e.capable)
+    }
+
+    /// The menu slot of the lapis slot (only a menu with [`PlayerMenu::lapis_slot`] has it).
+    fn lapis_index(&self) -> usize {
         self.main_start() + 36
+    }
+
+    /// The three window properties the client is told (`EnchantingTableMenu.updateListeners`): the offer levels, except for a
+    /// vanilla client of an extended table, which gets the level cost of each offer (its own button check is `xpLevel >= property`).
+    pub fn window_costs(&self) -> [i32; 3] {
+        match &self.ench_ext {
+            Some(e) if !e.capable => self.enchant.costs.map(|c| if c > 0 { crate::ench_ext::table::table_cost(&e.cfg, c) } else { 0 }),
+            _ => self.enchant.costs,
+        }
     }
 
     /// The first slot of the player's main inventory (27 slots, then the hotbar's 9).
@@ -218,6 +250,9 @@ pub enum MenuEvent {
     /// The end of `AnvilMenu`'s result slot `onItemRemoved`: the anvil at these coordinates is damaged (12 %), destroyed
     /// or just heard (world events 1020 / 1021), with the player's Random.
     AnvilUsed { x: i32, y: i32, z: i32 },
+    /// The rework's table refused a click (ENCH-4): the reason for the player, a `mc_net::ench_channel` notice code and its text
+    /// (an ext-capable client gets it as a `MCRS|Ench` Notice, a vanilla one as a chat line). Nothing was consumed.
+    EnchantNotice { code: u8, text: String },
 }
 
 
@@ -236,6 +271,11 @@ fn split(s: &mut ItemStack, amount: i32) -> ItemStack {
 /// `ItemStack.matchesNbt(a, b)` of two stacks.
 fn matches_nbt(a: &ItemStack, b: &ItemStack) -> bool {
     crate::world::World::item_nbt_matches(a.nbt.as_ref(), b.nbt.as_ref())
+}
+
+/// Lapis lazuli: the dye (351) with damage 4.
+fn is_lapis(s: &ItemStack) -> bool {
+    s.id == 351 && s.metadata == 4
 }
 
 fn props(id: i32) -> &'static crate::item_table::ItemProps {
@@ -304,8 +344,10 @@ impl Menu<'_> {
             &mut self.inv.armor[3 - (slot - 5)]
         } else if slot < m + 27 {
             &mut self.inv.items[slot - m + 9]
-        } else {
+        } else if slot < m + 36 {
             &mut self.inv.items[slot - m - 27]
+        } else {
+            &mut self.menu.lapis
         }
     }
 
@@ -605,7 +647,9 @@ impl Menu<'_> {
             }
             return;
         }
-        let stack = self.menu.grid[0].as_ref().filter(|s| crate::enchant::is_enchantable(s)).cloned();
+        // (the rework: a stack the table does not accept, a book, is "not enchantable" here: costs 0, no draw)
+        let ext = self.menu.ench_ext.as_ref().map(|e| e.cfg.clone());
+        let stack = self.menu.grid[0].as_ref().filter(|s| crate::enchant::is_enchantable(s) && ext.as_ref().is_none_or(|c| crate::ench_ext::table::table_accepts(c, s))).cloned();
         match stack {
             Some(st) => {
                 let shelves = self.menu.enchant.bookshelves;
@@ -618,6 +662,7 @@ impl Menu<'_> {
                 self.menu.enchant.seed = seed;
                 self.menu.enchant.costs = costs;
                 let slots = (0..self.menu.slots()).map(|s| self.get(s).cloned()).collect();
+                let costs = self.menu.window_costs();
                 self.events.push(MenuEvent::EnchantUpdate { slots, costs });
             }
             None => self.menu.enchant.costs = [0; 3],
@@ -631,6 +676,9 @@ impl Menu<'_> {
         // changes, and the caller still updates the listeners
         if !matches!(self.menu.kind, MenuKind::Enchant(..)) {
             return false;
+        }
+        if self.menu.ench_ext.is_some() {
+            return self.button_click_ext(id, xp_level);
         }
         let cost = self.menu.enchant.costs[id as usize];
         let Some(stack) = self.menu.grid[0].clone() else { return false };
@@ -666,6 +714,94 @@ impl Menu<'_> {
             }
             self.enchant_dirty();
         }
+        true
+    }
+
+    /// The lapis lazuli the player can pay at the rework's table: the lapis slot (ext-capable client) or the 36 inventory slots.
+    fn lapis_available(&self) -> i32 {
+        if self.menu.lapis_slot() {
+            return self.menu.lapis.as_ref().filter(|s| is_lapis(s)).map_or(0, |s| s.size);
+        }
+        self.inv.items.iter().flatten().filter(|s| is_lapis(s)).map(|s| s.size).sum()
+    }
+
+    /// Takes `n` lapis lazuli (checked available): from the lapis slot, or from the first inventory slots holding any (index order).
+    fn take_lapis(&mut self, mut n: i32) {
+        if self.menu.lapis_slot() {
+            let slot = &mut self.menu.lapis;
+            if let Some(s) = slot {
+                s.size -= n;
+                if s.size <= 0 {
+                    *slot = None;
+                }
+            }
+            return;
+        }
+        for slot in self.inv.items.iter_mut() {
+            if n == 0 {
+                break;
+            }
+            if let Some(s) = slot.as_mut().filter(|s| is_lapis(s)) {
+                let k = n.min(s.size);
+                s.size -= k;
+                n -= k;
+                if s.size == 0 {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// The rework's `EnchantingTableMenu.onButtonClick` (design 2.1), in this order, nothing consumed before the last step:
+    /// first the offer exists and the table accepts the item (no books); then the player has the levels the offer costs
+    /// (`table_cost`); then the lapis is there; then the quality-biased generator (the menu's Random) and the above-vanilla roll
+    /// find something; last, levels and lapis are taken, the enchantments applied and vanilla's `onContentsChanged` runs
+    /// (a new seed and three new offers, if the item is still enchantable). Creative players pay neither.
+    fn button_click_ext(&mut self, id: i32, xp_level: i32) -> bool {
+        use crate::ench_ext::table;
+        let cfg = self.menu.ench_ext.as_ref().expect("the rework's state").cfg.clone();
+        let offer = self.menu.enchant.costs[id as usize];
+        let Some(stack) = self.menu.grid[0].clone() else { return false };
+        if !(offer > 0 && table::table_accepts(&cfg, &stack)) {
+            return false;
+        }
+        let levels = table::table_cost(&cfg, offer);
+        if !(self.creative || xp_level >= levels) {
+            self.events.push(MenuEvent::EnchantNotice { code: crate::ench_ext::notice::LEVELS, text: format!("Not enough experience levels: this option needs {levels}.") });
+            return false;
+        }
+        let lapis = table::lapis_cost(&cfg, id as usize);
+        if !(self.creative || self.lapis_available() >= lapis) {
+            self.events.push(MenuEvent::EnchantNotice { code: crate::ench_ext::notice::LAPIS, text: format!("Not enough lapis lazuli: this option needs {lapis}.") });
+            return false;
+        }
+        let book = stack.id == 340;
+        let (entries, pick) = {
+            let r = self.menu.enchant.random.as_ref().expect("the enchanting table menu's unseeded Random is not pinned");
+            let Some(entries) = table::generate(&cfg, r, stack.id, offer) else { return false };
+            let (entries, _bonus) = table::bonus_roll(&cfg, r, &entries);
+            // (table.books = true: a book keeps one of the entries, as vanilla)
+            let pick = if book { r.next_int_bounded(entries.len() as i32) } else { -1 };
+            (entries, pick)
+        };
+        if !self.creative {
+            self.events.push(MenuEvent::AddLevels(-levels));
+            self.take_lapis(lapis);
+        }
+        let it = self.menu.grid[0].as_mut().expect("the item");
+        if book {
+            it.id = 403;
+        }
+        for (i, e) in entries.iter().enumerate() {
+            if !book || i as i32 == pick {
+                if book {
+                    crate::enchant::add_stored_enchantment(it, e.id, e.level);
+                } else {
+                    crate::enchant::add_enchantment(it, e.id, e.level);
+                }
+            }
+        }
+        self.enchant_dirty();
         true
     }
 
@@ -739,6 +875,10 @@ impl Menu<'_> {
         if self.is_beacon_slot(slot) {
             // PaymentSlot.isItemAllowed
             return matches!(item.id, 388 | 264 | 266 | 265);
+        }
+        if self.menu.lapis_slot() && slot == self.menu.lapis_index() {
+            // the rework's lapis slot takes lapis lazuli (the dye with damage 4) only
+            return is_lapis(item);
         }
         if let MenuKind::Horse(c) = &self.menu.kind {
             // HorseMenu: the saddle slot takes a saddle while it is empty; the armour slot a horse armour, for a horse
@@ -1060,6 +1200,13 @@ impl Menu<'_> {
             // one, into the table's slot when it is empty
             if slot == 0 {
                 self.move_item_from_slot(slot, &mut st, 1, 37, true)
+            } else if self.menu.lapis_slot() && slot == self.menu.lapis_index() {
+                // (the rework) the lapis slot to the player, from the end like the item slot
+                self.move_item_from_slot(slot, &mut st, 1, 37, true)
+            } else if self.menu.lapis_slot() && is_lapis(&st) {
+                // (the rework) lapis from the inventory goes to the lapis slot only
+                let lapis = self.menu.lapis_index();
+                self.move_item_from_slot(slot, &mut st, lapis, lapis + 1, false)
             } else {
                 if self.menu.grid[0].is_some() {
                     return None;
@@ -1485,6 +1632,10 @@ impl Menu<'_> {
                 self.events.push(MenuEvent::Drop(s));
             }
         }
+        // (the rework's lapis slot is dropped like the item slot, after it)
+        if let Some(s) = self.menu.lapis.take() {
+            self.events.push(MenuEvent::Drop(s));
+        }
         self.menu.result = None;
     }
 }
@@ -1505,8 +1656,10 @@ pub fn slot_of_mut<'a>(inv: &'a mut PlayerInventory, menu: &'a mut PlayerMenu, s
         Some(&mut inv.armor[3 - (slot - 5)])
     } else if slot < m + 27 {
         Some(&mut inv.items[slot - m + 9])
-    } else {
+    } else if slot < m + 36 {
         Some(&mut inv.items[slot - m - 27])
+    } else {
+        Some(&mut menu.lapis)
     }
 }
 
@@ -1529,7 +1682,9 @@ pub fn slot_of<'a>(inv: &'a PlayerInventory, menu: &'a PlayerMenu, slot: usize) 
         inv.armor[3 - (slot - 5)].as_ref()
     } else if slot < m + 27 {
         inv.items[slot - m + 9].as_ref()
-    } else {
+    } else if slot < m + 36 {
         inv.items[slot - m - 27].as_ref()
+    } else {
+        menu.lapis.as_ref()
     }
 }
