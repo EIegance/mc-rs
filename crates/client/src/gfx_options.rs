@@ -406,8 +406,6 @@ fn apply_live(o: &GfxOptions) {
     LIVE[2].store(o.client_relight, Ordering::Relaxed);
     LIVE[3].store(o.slab_shading_fix, Ordering::Relaxed);
     seed_details(&o.details);
-    // (SOD-8: the lazy sprite uploads follow the option; the game reads the switch every frame)
-    crate::anim_lazy::set_enabled(o.lazy_animation);
     RD_LIVE.store(o.render_distance.unwrap_or(0), Ordering::Relaxed);
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
 }
@@ -436,6 +434,7 @@ pub fn fall_back_to_gl() {
     let mut g = global();
     let eff = g.store.effective(true);
     seed_live(&eff);
+    crate::anim_lazy::set_enabled(eff.lazy_animation);
     g.set_current(eff);
 }
 
@@ -1225,8 +1224,13 @@ pub fn edit_many(edits: &[(&str, Option<&str>)]) {
         changed |= g.store.set(k, *v);
     }
     if changed {
+        let was = g.current.lazy_animation;
         let eff = g.store.effective(FALLEN_BACK.load(Ordering::Relaxed));
         apply_live(&eff);
+        // (SOD-8: the lazy sprite uploads follow the option; the game reads the switch every frame)
+        if eff.lazy_animation != was {
+            crate::anim_lazy::set_enabled(eff.lazy_animation);
+        }
         g.set_current(eff);
     }
 }
@@ -1437,19 +1441,19 @@ particle_culling=off", &[]);
     #[test]
     fn lazy_animation_follows_the_renderer_the_key_and_the_environment() {
         assert!(!default_lazy_animation("gl") && default_lazy_animation("vulkan") == crate::anim_lazy::DEFAULT_ON_VULKAN);
-        assert_eq!(options("", &[]).0.lazy_animation, false);
+        assert!(!options("", &[]).0.lazy_animation);
         assert!(options("lazy_animation=on", &[]).0.lazy_animation);
         assert!(!options("lazy_animation=off", &[]).0.lazy_animation);
         assert!(!options("lazy_animation=on", &[("MC_LAZY_ANIMATION", "0")]).0.lazy_animation);
         assert!(options("lazy_animation=off", &[("MC_LAZY_ANIMATION", "yes")]).0.lazy_animation);
         assert!(options("lazy_animation=off", &[("MC_GFX_LAZY_ANIMATION", "on")]).0.lazy_animation);
-        assert_eq!(options("", &[("MC_LAZY_ANIMATION", "maybe")]).0.lazy_animation, false);
+        assert!(!options("", &[("MC_LAZY_ANIMATION", "maybe")]).0.lazy_animation);
         let (o, w) = options("lazy_animation=maybe", &[]);
         assert_eq!((o.lazy_animation, w.len()), (false, 1));
         assert!(w[0].contains("lazy_animation"), "{w:?}");
         // the renderer's default, and the renderer that fell back to GL
         let none = |_: &str| None;
-        assert_eq!(gl_fallback("renderer=vulkan", &none).lazy_animation, false);
+        assert!(!gl_fallback("renderer=vulkan", &none).lazy_animation);
         assert!(gl_fallback("renderer=vulkan
 lazy_animation=on", &none).lazy_animation);
         let (o, _) = options("renderer=vulkan", &[]);
