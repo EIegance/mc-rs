@@ -238,4 +238,49 @@ mod tests {
         // fancy with the option at 0 draws every face
         assert_eq!(faces(&chunks, &blocks, true, 0).0, 750);
     }
+
+    /// The face / vertex count and mesh time of the forest and jungle bench worlds at each depth (`MC_MESH_BENCH=1`, release on the VM):
+    /// `python -I tools/scripts/remote.py test --vm aws -- --profile release --env MC_MESH_BENCH=1 -k leaf_cull_bench`.
+    #[test]
+    fn leaf_cull_bench() {
+        if std::env::var("MC_MESH_BENCH").ok().as_deref() != Some("1") {
+            return;
+        }
+        let Some((atlas, colors)) = resources() else {
+            eprintln!("no client jar: skipped");
+            return;
+        };
+        for (name, biome) in [("forest", 4), ("jungle", 21)] {
+            let w = crate::mesh_bench::biome_world(name, biome, 8);
+            let mut best = [u128::MAX; 5];
+            let mut sums = [(0usize, 0usize, 0usize); 5];
+            for round in 0..5 {
+                for depth in 0..=MAX_DEPTH {
+                    crate::block_renderer::CULL_LEAVES_TEST.with(|c| c.set(Some(depth)));
+                    let started = std::time::Instant::now();
+                    let meshes: Vec<Option<CompiledChunk>> = w.keys.iter().map(|&k| render_world::compile_chunk(&w.chunks, &atlas, &colors, true, 2, true, k)).collect();
+                    let ns = started.elapsed().as_nanos();
+                    best[depth as usize] = best[depth as usize].min(ns);
+                    if round == 0 {
+                        let layers = meshes.iter().flatten().flat_map(|m| m.layers.iter().flatten());
+                        let (verts, bytes) = layers.fold((0usize, 0usize), |(v, b), l| (v + l.vertex_count as usize, b + l.data.len() * 4));
+                        sums[depth as usize] = (verts / 4, verts, bytes);
+                    }
+                }
+            }
+            crate::block_renderer::CULL_LEAVES_TEST.with(|c| c.set(None));
+            for depth in 0..=MAX_DEPTH {
+                let (quads, verts, bytes) = sums[depth as usize];
+                let (q0, _, b0) = sums[0];
+                eprintln!(
+                    "[leaf_cull_bench] {name} depth {depth}: {} sections, {quads} quads ({:.1}% of off), {verts} vertices, {bytes} bytes ({:.1}%), compile {:.1} ms (best of 5; {:.1}% of off)",
+                    w.keys.len(),
+                    100.0 * quads as f64 / q0 as f64,
+                    100.0 * bytes as f64 / b0 as f64,
+                    best[depth as usize] as f64 / 1e6,
+                    100.0 * best[depth as usize] as f64 / best[0] as f64
+                );
+            }
+        }
+    }
 }
