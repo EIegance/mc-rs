@@ -451,7 +451,9 @@ impl World {
             let vz = (r.next_double() - 0.5) * 2.0;
             self.remote_particles.push(ClientParticle { name: "portal".into(), pos: (x, y, z), vel: (vx, vy, vz) });
         }
-        if self.entity_in_water_or_rain(&c.base, &c.living) || c.base.on_fire_timer > 0 {
+        // (`EndermanEntity`: `isInWaterOrRain() || isOnFire()`, and `Entity.isOnFire` is the timer or the synced flag)
+        let burning = !c.base.immune_to_fire && (c.base.on_fire_timer > 0 || c.base.fire_flag);
+        if self.entity_in_water_or_rain(&c.base, &c.living) || burning {
             c.mob.walk_target = None;
             c.living.set_ender_angry(false);
             c.ender.attacked_by_player = false;
