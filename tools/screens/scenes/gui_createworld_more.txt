@@ -1,0 +1,4 @@
+# GUI-AUDIT: Create New World, More World Options
+menu=create_world
+do=click:213:197
+mouse=100:150

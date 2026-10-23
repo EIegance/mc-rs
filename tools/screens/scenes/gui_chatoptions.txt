@@ -1,0 +1,3 @@
+# GUI-AUDIT: Chat Settings
+menu=chat_options
+mouse=150:80

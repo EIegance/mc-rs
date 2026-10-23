@@ -179,7 +179,11 @@ impl Net {
                         self.send(idx, tick, &Stat { statId: s, value: amount });
                     }
                 }
-                MenuEvent::Achievement(a) => self.send(idx, tick, &Stat { statId: achievement_id(a), value: 1 }),
+                MenuEvent::Achievement(a) => {
+                    let stat = achievement_id(a);
+                    self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                    self.announce_achievement(world, idx, stat);
+                }
                 MenuEvent::Drop(stack) => {
                     with_player(world, eid, |w, p| w.player_drop_item(p, stack));
                     self.drain_entity_events(world);

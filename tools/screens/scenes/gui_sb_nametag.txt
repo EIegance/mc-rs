@@ -1,0 +1,19 @@
+# GUI-AUDIT: name tags with a below-name objective (the score and the objective's name under the tag, within 10 blocks, not on the sneaking one) and a team's prefix/suffix
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=20
+time=6000
+weather=clear
+nametags=1
+wait=200
+vignette=1
+e1=player 16.5 4 4.5 yaw=180 name=Notch
+e2=player 19.5 4 4.5 yaw=180 name=Sneaky sneak=1
+e3=player 14.0 4 30.0 yaw=180 name=Far_Away_Player
+e4=player 13.5 4 5.5 yaw=180 name=Beside
+e5=player 16.5 4 14.0 yaw=180 name=TenPlus
+scoreboard=pts/Points/2/Notch:5/Beside:12/Sneaky:1/TenPlus:3;team=blue/§9[B] /§r/Notch

@@ -162,6 +162,11 @@ def test_args(p, profiles):
     a = [x for prof in profiles for x in ("--profile", prof)]
     for c in p["test_crates"] or []:
         a += ["-p", c]
+    # `cargo test --doc -p <bin-only crate>` is an error ("no library targets"): a plan of bin-only crates (the client alone) has no doctests
+    crates = p["test_crates"] or []
+    root = Path(__file__).resolve().parents[2]
+    if crates and all((root / "crates" / c).is_dir() and not (root / "crates" / c / "src" / "lib.rs").exists() for c in crates):
+        a.append("--no-doc")
     return a
 
 

@@ -105,6 +105,8 @@ public final class SceneShot extends Minecraft {
     private boolean inventoryOpened;
     /** screen=achievements | screen=stats:general|blocks|items (A2b): the statistics screens open at tick 100, the mouse pinned off the lists. */
     private boolean screenOpened;
+    /** ingui=<name> (GUI-AUDIT): the game screen has been opened. */
+    private boolean inGuiOpened;
     /** toast=<index>:<age>[:hint] (A2b): the achievement toast drawn on the captured frame with the clock pinned to TOAST_NOW. */
     private int toastIndex = -1;
     private long toastAge;
@@ -326,6 +328,7 @@ public final class SceneShot extends Minecraft {
         try {
             pin();
             simStep();
+            HudState.apply(this, scene);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -534,7 +537,7 @@ public final class SceneShot extends Minecraft {
         boolean hand = scene.getProperty("hand") != null;
         // debug=1: the F3 lines (`options.debugEnabled`) on the HUD, which is drawn as in vanilla (the real GameGui and the hand)
         // inventory=...: a screen is open: the GUI is drawn around it (hearts, hotbar, chat) unless replaced by the HUD that draws nothing
-        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("cmdgui") != null || scene.getProperty("respacks") != null || scene.getProperty("flatgui") != null || scene.getProperty("optgui") != null;
+        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("cmdgui") != null || scene.getProperty("respacks") != null || scene.getProperty("flatgui") != null || scene.getProperty("optgui") != null || scene.getProperty("ingui") != null;
         boolean debug = scene.getProperty("debug") != null && !scene.getProperty("debug").equals("0");
         this.options.debugEnabled = debug;
         if (debug) {
@@ -552,15 +555,17 @@ public final class SceneShot extends Minecraft {
         // hotbar=<id>:<count>:<damage>:<pop>,... (D209): the real HUD is drawn (creative: the hotbar and the crosshair) with those stacks in
         // the hotbar slots, each with that `popAnimationTime`; no hand, no chat lines, no item name
         boolean hud = scene.getProperty("hotbar") != null;
-        this.options.hideGui = !(nameTags || hand || debug || outline || hud);
-        if (hud) {
+        // hudstate=... (GUI-AUDIT, HudState.java): the real HUD of a survival player (status bars, experience, item name, overlay message)
+        boolean hudState = scene.getProperty("hudstate") != null;
+        this.options.hideGui = !(nameTags || hand || debug || outline || hud || hudState);
+        if (hud || hudState) {
             if (!(this.gameRenderer.itemInHandRenderer instanceof NoHand)) {
                 this.gameRenderer.itemInHandRenderer = new NoHand(this);
             }
             this.gui.getChat().clear();
             Names.field(net.minecraft.client.gui.GameGui.class, "itemSelectedTimer").setInt(this.gui, 0);
-            String[] stacks = scene.getProperty("hotbar").split(",");
-            for (int i = 0; i < 9; i++) {
+            String[] stacks = hud ? scene.getProperty("hotbar").split(",") : new String[0];
+            for (int i = 0; i < (hud ? 9 : 0); i++) {
                 String[] f = i < stacks.length ? stacks[i].trim().split(":") : new String[] {"0"};
                 int id = Integer.parseInt(f[0]);
                 if (id == 0) {
@@ -571,7 +576,9 @@ public final class SceneShot extends Minecraft {
                     this.player.inventory.items[i] = st;
                 }
             }
-            this.player.inventory.selectedSlot = Integer.parseInt(scene.getProperty("hotbarsel", "0"));
+            if (hud) {
+                this.player.inventory.selectedSlot = Integer.parseInt(scene.getProperty("hotbarsel", "0"));
+            }
         }
         // invitems=<slot>:<id>:<count>:<damage>,... (D22x): stacks in the player's inventory slots (0-8 the hotbar, 9-35 the main part),
         // for the inventory screens
@@ -599,7 +606,11 @@ public final class SceneShot extends Minecraft {
         }
         // (debug=1 keeps the real GameGui: the F3 lines are its own)
         if ((nameTags || hand || outline || screenScene) && !debug && !(this.gui instanceof NoHud)) {
-            this.gui = new NoHud(this);
+            // (ingui=chat|sleep: the real GameGui stays, the chat lines and the scroll bar are its)
+            String ig0 = scene.getProperty("ingui");
+            if (ig0 == null || !(ig0.equals("chat") || ig0.equals("sleep"))) {
+                this.gui = new NoHud(this);
+            }
             if (!hand) {
                 this.gameRenderer.itemInHandRenderer = new NoHand(this);
             }
@@ -905,6 +916,19 @@ public final class SceneShot extends Minecraft {
                 this.openScreen(new PinnedControls(this.options, ox, oy));
             } else {
                 this.openScreen(new PinnedVideo(this.options, ox, oy));
+            }
+            allowScreen = false;
+        }
+        String ingui = scene.getProperty("ingui");
+        if (ingui != null && ticksInWorld >= 100 && !inGuiOpened) {
+            // ingui=gamemenu|death|chat|sleep|lan|book (GUI-AUDIT, InGui.java): a screen of the game over the world, held still
+            inGuiOpened = true;
+            System.out.println("SceneShot: opening the " + ingui + " screen at tick " + ticksInWorld);
+            allowScreen = true;
+            try {
+                this.openScreen(InGui.open(this, scene));
+            } catch (Exception e) {
+                throw new RuntimeException(e);
             }
             allowScreen = false;
         }

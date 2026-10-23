@@ -42,7 +42,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 15] = [
+pub const KEYS: [&str; 16] = [
     "ctrl_sprint",
     "instant_travel",
     "stats_per_world",
@@ -55,6 +55,7 @@ pub const KEYS: [&str; 15] = [
     "uncapped_fps",
     "simulation_distance",
     "server_view_distance",
+    "announce_achievements",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -87,6 +88,8 @@ pub struct ExtOptions {
     pub simulation_distance: u32,
     /// The single-player server's view distance, 3 to 15 (`MC_INTEGRATED_VIEW`).
     pub server_view_distance: u32,
+    /// The single-player server announces a player's first achievement in chat (`announce-achievements`, EXT-ACH; default off).
+    pub announce_achievements: bool,
     /// The flight recorder (`MC_FLIGHT_RECORDER`), the seconds it keeps (`MC_FLIGHT_SECONDS`) and the letter of F3 + letter (`MC_FLIGHT_KEY`).
     pub flight_recorder: bool,
     pub flight_seconds: u32,
@@ -109,6 +112,7 @@ impl Default for ExtOptions {
             uncapped_fps: false,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
+            announce_achievements: false,
             flight_recorder: true,
             flight_seconds: 30,
             flight_key: 'R',
@@ -148,6 +152,7 @@ impl ExtOptions {
             "uncapped_fps" => on_off(self.uncapped_fps),
             "simulation_distance" => self.simulation_distance.to_string(),
             "server_view_distance" => self.server_view_distance.to_string(),
+            "announce_achievements" => on_off(self.announce_achievements),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
             "flight_key" => self.flight_key.to_string(),
@@ -181,6 +186,7 @@ impl ExtOptions {
             "uncapped_fps" => parse_bool(value).map(|v| self.uncapped_fps = v).is_some(),
             "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
+            "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "flight_recorder" => parse_bool(value).map(|v| self.flight_recorder = v).is_some(),
             "flight_seconds" => parse_number(value, FLIGHT_SECONDS_RANGE).map(|v| self.flight_seconds = v).is_some(),
             "flight_key" => match value.chars().next().map(|c| c.to_ascii_uppercase()) {
@@ -465,6 +471,7 @@ mod tests {
             uncapped_fps: true,
             simulation_distance: 12,
             server_view_distance: 5,
+            announce_achievements: false,
             flight_recorder: false,
             flight_seconds: 60,
             flight_key: 'M',

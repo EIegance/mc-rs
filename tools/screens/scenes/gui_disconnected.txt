@@ -1,0 +1,3 @@
+# GUI-AUDIT: the disconnected screen (lost connection)
+menu=disconnected
+mouse=150:150

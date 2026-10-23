@@ -58,6 +58,7 @@ impl Net {
         let tick = self.ticks;
         let eid = self.players[idx].eid;
         self.send(idx, tick, &mc_net::packets_gen::Stat { statId: 5242880 + 23, value: 1 });
+        self.announce_achievement(world, idx, 5242880 + 23);
         if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
             p.base.removed = true;
         }
@@ -82,10 +83,12 @@ impl Net {
             // incrementStat(Achievements.ENTER_THE_END), then the client is moved to the End's forced spawn point (100, 50, 0)
             // before the respawn packet: networkHandler.teleport(x, y, z, 0, 0)
             self.send(idx, tick, &mc_net::packets_gen::Stat { statId: 5242880 + 22, value: 1 });
+            self.announce_achievement(world, idx, 5242880 + 22);
             self.handler_teleport(world, idx, 100.0, 50.0, 0.0, 0.0, 0.0);
         } else {
             // incrementStat(Achievements.ENTER_THE_NETHER): also for the way back (vanilla's else branch)
             self.send(idx, tick, &mc_net::packets_gen::Stat { statId: 5242880 + 18, value: 1 });
+            self.announce_achievement(world, idx, 5242880 + 18);
         }
         // an open window stays open (its container is in the world the player left)
         if self.players[idx].open_id != 0 && self.players[idx].menu_dim.is_none_or(|(id, _)| id != self.players[idx].open_id) {

@@ -1,0 +1,7 @@
+# GUI-AUDIT: the world list in a 400x300 window (GUI scale 1), the third entry selected
+menu=select_world
+saves=World1|My World|1700000000000|0|0|0;Creative1|Creative Test|1699990000000|1|0|1;Hard1|Hardcore Run|1699980000000|0|1|0;Old1|Old McRegion|1699970000000|0|0|0|19132;Empty1||1699960000000|2|0|0
+width=400
+height=300
+do=click:150:150
+mouse=100:285

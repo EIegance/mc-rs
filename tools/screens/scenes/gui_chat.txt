@@ -1,0 +1,15 @@
+# GUI-AUDIT: the chat screen open with five lines in the history, nothing typed
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+ingui=chat
+vignette=1
+chatlines=<Oracle> hello|<Oracle> second line|Set the time to 6000|§eYellow line|<Notch> a long line of chat that has to wrap around the box because it is longer than the chat is wide on screen

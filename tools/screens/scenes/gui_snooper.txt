@@ -1,0 +1,4 @@
+# GUI-AUDIT: Snooper Settings
+menu=snooper
+mouse=150:200
+mask=0,60,854,400

@@ -386,6 +386,8 @@ fn world(ui: &mut Ui, p: Palette, s: &mut Settings) {
         .on_hover_text("Single-player only: how many chunks around the player the integrated server sends (vanilla 10, whatever the render distance in the game's options). Takes effect at the next world load (MC_INTEGRATED_VIEW).");
     });
     note(ui, "Chunks the integrated server sends around the player. Vanilla: 10. Next world load.", false);
+    toggle(ui, &mut s.announce_achievements, "Announce achievements", "The chat tells everyone when a player earns an achievement for the first time. Vanilla: no line.",
+        "Not vanilla: \"<player> has just earned the achievement [X]\" in the chat, for the first time each achievement is earned in the single-player world or on a server run with announce-achievements=true. Takes effect at the next world load.");
 }
 
 /// The flight recorder: for bugs that happen once in a while (the Rust client only).

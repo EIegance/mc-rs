@@ -1,0 +1,4 @@
+# GUI-AUDIT: Controls (vanilla's fourteen keys)
+menu=controls
+mouse=100:60
+vanilla_menus=1

@@ -80,6 +80,7 @@ pub const KEYS: &[KeyDef] = &[
     ext("monster-spawn-max-light", Kind::Int(0, 15), "7", "Extension: hostile mobs spawn only where the light is at most this (vanilla: its random 0..7 check; 7 = vanilla, 0 = only in complete darkness)."),
     ext("server-relight", Kind::Bool, "false", "Extension: the server repairs the stale light vanilla leaves (dark caves, seams at chunk edges) and resends it, so vanilla clients see it too. Changes mob spawning / grass / snow where light was wrong."),
     ext("share-skins", Kind::Bool, "true", "Extension: Rust-client players see each other's skins (vanilla clients never do)."),
+    ext("announce-achievements", Kind::Bool, "false", "Extension: when a player earns an achievement for the first time, the chat tells everyone (\"<player> has just earned the achievement [X]\"). Off: vanilla, no line."),
 ];
 
 pub fn find(key: &str) -> Option<&'static KeyDef> {
@@ -405,7 +406,7 @@ mod tests {
 
     #[test]
     fn the_key_table_has_the_extension_keys_and_no_duplicates() {
-        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "server-relight"] {
+        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "server-relight", "announce-achievements"] {
             assert!(find(key).is_some(), "{key}");
         }
         assert!(find("extended-view-distance").unwrap().extension && !find("pvp").unwrap().extension);

@@ -117,6 +117,10 @@ class Plan(unittest.TestCase):
         self.assertEqual(pl.test_args(p, ["checked", "release"]),
                          ["--profile", "checked", "--profile", "release", "-p", "client", "-p", "net", "-p", "server"])
 
+    def test_a_plan_of_bin_only_crates_has_no_doctests(self):
+        # (`cargo test --doc -p client` alone is an error: "no library targets found")
+        self.assertEqual(pl.test_args({"test_crates": ["client"]}, ["release"]), ["--profile", "release", "-p", "client", "--no-doc"])
+
     def test_is_data_file(self):
         self.assertTrue(pl.is_data_file("crates/client/testdata/a.txt"))
         self.assertFalse(pl.is_data_file("crates/client/src/a.rs"))

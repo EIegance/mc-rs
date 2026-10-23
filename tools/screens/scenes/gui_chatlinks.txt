@@ -1,0 +1,4 @@
+# GUI-AUDIT: ChatGui.getUriAt / ChatMessageUri: every third pixel of the open chat (the raw word and the URI)
+menu=chatlinks
+probe=1
+chatlines=<Oracle> look at www.example.com now|<Oracle> https://minecraft.net/store?source=demo is the shop|http://a.b is too short|see §awww.green.org§r and ftp://x.com and WWW.UPPER.COM|bad www.a.com/path?q=%zz and good www.a.com/p%20q#frag|<Notch> a really long line with a link at the very end that wraps around the box because it is long www.long-example-domain.net/some/long/path/that/is/long|tail http://127.0.0.1/ and sub.domain.example.org/x|www.test.com/a[b and end.com. and (www.paren.com) x

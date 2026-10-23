@@ -6,8 +6,7 @@
 //! it), signing sends `MC|BSign` (id 387, author, title), both only when something was typed (`dirty`). Escape closes without
 //! sending anything. [`BookScreen`] draws it and hands what it produced to the connection.
 //!
-//! Not ported: a right-to-left language (`isBidirectional()` adds a plain "_" cursor), a page that is not a string
-//! (a ClassCastException in vanilla).
+//! Not ported: a page that is not a string (a ClassCastException in vanilla).
 
 use crate::gui::{self, Button};
 use crate::player::{NetOut, SharedPlayer};
@@ -489,7 +488,8 @@ impl Screen for BookScreen {
             let indicator = ctx.lang.translate_format("book.pageIndicator", &[(st.current_page + 1).to_string().as_str(), st.page_count.to_string().as_str()]);
             let mut text = st.page_content().to_string_lossy();
             if st.unsigned {
-                text.push_str(cursor);
+                // (a right-to-left language: a plain underscore, `isBidirectional()`)
+                text.push_str(if ctx.font.is_bidirectional() { "_" } else { cursor });
             }
             let w = ctx.font.width(&indicator);
             ctx.font.draw(&mut ctx.res, &mut ctx.tess, &indicator, x0 - w + 192 - 44, y0 + 16, 0, false);

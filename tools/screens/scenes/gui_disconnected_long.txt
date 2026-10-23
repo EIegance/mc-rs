@@ -1,0 +1,3 @@
+# GUI-AUDIT: the disconnected screen with a long reason that wraps
+menu=disconnected
+text=disconnect.disconnected|disconnect.genericReason|You are not white-listed on this server and this reason is long enough to need two lines when drawn at this width!

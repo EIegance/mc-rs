@@ -1,0 +1,14 @@
+# GUI-AUDIT: Open to LAN: Creative, cheats on
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+ingui=lan
+do=click:100:110;click:290:110

@@ -1,0 +1,15 @@
+# GUI-AUDIT: the held item's name popup (timer 25)
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=8.0
+yaw=0
+pitch=-10
+time=6000
+weather=clear
+wait=200
+anim=0
+vignette=1
+opt.fancyGraphics=false
+hudstate=hotbar:0/276/1/0;name:25

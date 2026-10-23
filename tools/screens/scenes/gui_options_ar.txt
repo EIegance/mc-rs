@@ -1,0 +1,5 @@
+# GUI-AUDIT: Options in Arabic (a right-to-left language: the texts are reordered)
+menu=options
+opt.lang=ar_SA
+mouse=150:100
+vanilla_menus=1

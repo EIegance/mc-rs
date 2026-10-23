@@ -1,0 +1,7 @@
+# GUI-AUDIT: the title screen with the GUI scale 4 at 1280x720
+menu=title
+seed=5
+width=1280
+height=720
+opt.guiScale=4
+mask=700,100,1280,420
