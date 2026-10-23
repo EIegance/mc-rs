@@ -200,6 +200,23 @@ pub struct ClientSound {
 }
 
 impl ParticleManager {
+    /// Whether render layer `l` (0 the sheet, 1 the blocks atlas, 2 the items atlas, 3 the lit ones) holds a particle.
+    pub fn layer_has(&self, l: usize) -> bool {
+        !self.layers[l].is_empty()
+    }
+
+    /// SOD-8: the animated sprites of the blocks atlas the particles of layer 1 draw from (`anim_lazy`'s bits); every sprite when a particle there
+    /// does not say which sprite it has.
+    pub fn animated_block_sprites(&self) -> u64 {
+        if self.layers[1].iter().any(|p| !matches!(p.surface, fx::Surface::Block(_))) {
+            return crate::anim_lazy::ALL;
+        }
+        crate::anim_lazy::mask_of_names(self.layers[1].iter().map(|p| match p.surface {
+            fx::Surface::Block(name) => name,
+            _ => None,
+        }))
+    }
+
     pub fn new(seed: i64) -> Self {
         Self {
             layers: Default::default(),

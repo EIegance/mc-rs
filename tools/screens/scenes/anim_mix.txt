@@ -1,0 +1,21 @@
+# SOD-8: a Rust-only scene for the animation differential (MC_ANIM_RUN, tools/scripts/anim_check.py): the animated blocks of anim_blocks7 (water, lava, fire,
+# a portal) in the terrain, a burning zombie (the fire sprites of the entity) and dropped clocks, compasses, lava and water (the items atlas's needles, the
+# blocks atlas as items). It renders the saved world of anim_blocks7.
+world=anim
+golden=anim_blocks7
+rustonly=1
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.5
+y=9.0
+z=0.5
+yaw=0
+pitch=25
+anim=7
+e1=zombie 14.5 4.0 4.5 onfire=1 yaw=180
+e2=item 17.5 4.2 4.0 id=347 count=1 age=10 hover=0.5
+e3=item 19.0 4.2 4.0 id=345 count=1 age=20 hover=1.5
+e4=item 20.5 4.2 4.0 id=10 count=1 age=30 hover=2.5
+e5=item 22.0 4.2 4.0 id=8 count=1 age=40 hover=3.5

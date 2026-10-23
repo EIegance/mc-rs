@@ -1080,6 +1080,8 @@ fn render_on_fire(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
     let Some(atlas) = v.atlas else { return };
     let b = e.base();
     let (s0, s1) = (atlas.sprite("fire_layer_0"), atlas.sprite("fire_layer_1"));
+    crate::anim_lazy::use_gl_name(&s0.name);
+    crate::anim_lazy::use_gl_name(&s1.name);
     unsafe {
         gl::Disable(gl::LIGHTING);
         gl::PushMatrix();
@@ -3265,6 +3267,8 @@ fn render_falling_block(f: &mc_core::entity::FallingBlockEntity, d: (f64, f64, f
     if (v.block)(x, y, z).0 == f.block {
         return;
     }
+    // (SOD-8: the falling block may be any block)
+    crate::anim_lazy::use_gl_all();
     unsafe {
         gl::PushMatrix();
         gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);

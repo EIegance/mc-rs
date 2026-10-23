@@ -75,6 +75,9 @@ impl super::ParticleManager {
         self.math.set_seed(sp.math_seed);
         self.rnd.set_seed(sp.manager_seed);
         self.wrnd.set_seed(sp.world_seed);
+        // (the seeds of the particles a scene has no capture seed for: a Rust-only scene draws the same particles every run; a captured scene
+        // supplies one seed per particle, so this stream is not read)
+        self.seeder.set_seed(sp.manager_seed ^ 0x1234_5678);
         self.own_seeds = sp.seeds.iter().map(|s| s.0).collect();
         self.pin_ages = sp.seeds.iter().map(|s| s.1).collect();
         let saved = self.settings;

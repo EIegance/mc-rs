@@ -12,6 +12,7 @@
 //! other Rust players of a server (`MCRS|Skin`, an extension) unless `--no-share-skin` is given.
 
 mod alloc_count;
+mod anim_lazy;
 mod animal_models;
 mod atlas;
 mod atlas_mip;
@@ -179,6 +180,12 @@ pub struct Ctx {
     /// into the one atlas every block draws from, so the held and inventory blocks (the atlas copy of `bind_atlas_sprite`) follow
     /// it: the portal, fire, water and lava animate there too. A sprite not in here is still at its first frame.
     block_frames: HashMap<String, Vec<u8>>,
+    /// SOD-8 (`anim_lazy`): the sprites are brought up to date when a draw asks for their coordinates. For each animated block sprite that has
+    /// left frame 0 (by name): the strip frame the animation shows, and the one `atlases[0]` holds. Empty unless `lazy_on`.
+    lazy_blocks: HashMap<String, (usize, usize)>,
+    lazy_on: bool,
+    /// The compass and the clock picked a frame the items atlas does not hold yet.
+    lazy_special: [bool; 2],
     /// The animation tick a scene pinned the block atlas to (`pin_block_sprites`).
     pinned_block_anim: Option<i32>,
     /// The stitched blocks (0) and items (1) atlases as textures, built when an item or block sprite is first drawn
@@ -245,7 +252,13 @@ impl Ctx {
     /// sprite that is a texture already gets the new frame uploaded.
     pub fn tick_special_sprites(&mut self, world: Option<special_sprites::SpriteWorld>) {
         for name in self.special.tick(world) {
+            if self.lazy_on {
+                // (SOD-8: written when a draw asks for the sprite, `sync_lazy_sprite`)
+                self.lazy_special[usize::from(name == "clock")] = true;
+                continue;
+            }
             if let (Some((a, t)), Some((size, rgba))) = (self.atlases[1].as_ref(), self.special.current(name)) {
+                anim_lazy::count_ctx((size * size) as usize);
                 let s = a.sprite(name);
                 t.bind();
                 unsafe { gl::TexSubImage2D(gl::TEXTURE_2D, 0, s.x, s.y, size, size, gl::RGBA, gl::UNSIGNED_BYTE, rgba.as_ptr() as *const _) };
@@ -263,11 +276,125 @@ impl Ctx {
         if let Some((a, t)) = self.atlases[0].as_ref() {
             let s = a.sprite(name);
             if s.name == name {
+                anim_lazy::count_ctx((size * size) as usize);
                 t.bind();
                 unsafe { gl::TexSubImage2D(gl::TEXTURE_2D, 0, s.x, s.y, size, size, gl::RGBA, gl::UNSIGNED_BYTE, rgba.as_ptr() as *const _) };
             }
         }
         self.block_frames.insert(name.to_string(), rgba);
+    }
+
+    /// SOD-8: the lazy uploads start. `frames` are the strip frames the animation shows now, by sprite name; the atlas copy (if there is one)
+    /// holds them already, one made later is patched with them when it is made.
+    pub fn lazy_blocks_on(&mut self, frames: &[(String, usize)]) {
+        let held = self.atlases[0].is_some();
+        self.lazy_blocks.clear();
+        for (name, f) in frames {
+            if *f != 0 {
+                self.lazy_blocks.insert(name.clone(), (*f, if held { *f } else { 0 }));
+            }
+        }
+        self.block_frames.clear();
+        self.lazy_special = [false; 2];
+        self.lazy_on = true;
+    }
+
+    /// SOD-8: the lazy uploads stop. Every sprite is brought up to date in the atlas copies and the frames go back to the eager path's keeping
+    /// (`block_frames`, what a copy made later is patched with).
+    pub fn lazy_blocks_off(&mut self, atlas: &atlas::Atlas) {
+        if !self.lazy_on {
+            return;
+        }
+        for (name, (shown, held)) in std::mem::take(&mut self.lazy_blocks) {
+            let s = atlas.sprite(&name);
+            if s.name != name {
+                continue;
+            }
+            let Some(frame) = s.frames.get(shown) else { continue };
+            if shown != held {
+                if let Some((_, t)) = self.atlases[0].as_ref() {
+                    anim_lazy::count_ctx(frame.len());
+                    t.bind();
+                    atlas::upload_sub(frame, s.width, s.height, s.x, s.y);
+                }
+            }
+            if shown != 0 {
+                let rgba: Vec<u8> = frame.iter().flat_map(|&c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]).collect();
+                self.block_frames.insert(name, rgba);
+            }
+        }
+        for (k, name) in ["compass", "clock"].into_iter().enumerate() {
+            if std::mem::take(&mut self.lazy_special[k]) {
+                if let (Some((a, t)), Some((size, rgba))) = (self.atlases[1].as_ref(), self.special.current(name)) {
+                    let s = a.sprite(name);
+                    anim_lazy::count_ctx((size * size) as usize);
+                    t.bind();
+                    unsafe { gl::TexSubImage2D(gl::TEXTURE_2D, 0, s.x, s.y, size, size, gl::RGBA, gl::UNSIGNED_BYTE, rgba.as_ptr() as *const _) };
+                }
+            }
+        }
+        self.lazy_on = false;
+    }
+
+    /// SOD-8: a block sprite showed another frame at this tick (the animation moved on; nothing is written yet).
+    pub fn note_block_frame(&mut self, name: &str, frame: usize) {
+        if !self.lazy_on {
+            return;
+        }
+        match self.lazy_blocks.get_mut(name) {
+            Some(e) => e.0 = frame,
+            None => {
+                self.lazy_blocks.insert(name.to_string(), (frame, 0));
+            }
+        }
+    }
+
+    /// The animation starts over (the benchmark or a differential run takes a scene to live frames): the atlas copies are made again from the first
+    /// frames when a draw next needs them.
+    pub fn restart_block_animation(&mut self) {
+        for a in self.atlases.iter_mut() {
+            if let Some((_, t)) = a.take() {
+                t.delete();
+            }
+        }
+        self.block_frames.clear();
+        self.lazy_blocks.clear();
+        self.lazy_special = [false; 2];
+        self.pinned_block_anim = None;
+    }
+
+    /// SOD-8: brings the sprite called `name` of atlas copy `i` up to date before a draw samples it (the caller asked for its coordinates).
+    fn sync_lazy_sprite(&mut self, i: usize, name: Option<&str>) {
+        let Some(name) = name.filter(|_| self.lazy_on) else { return };
+        if i == 0 {
+            let Some(e) = self.lazy_blocks.get_mut(name).filter(|e| e.0 != e.1) else { return };
+            let Some((a, t)) = self.atlases[0].as_ref() else { return };
+            let s = a.sprite(name);
+            if s.name != name {
+                return;
+            }
+            let Some(frame) = s.frames.get(e.0) else { return };
+            anim_lazy::count_ctx(frame.len());
+            t.bind();
+            atlas::upload_sub(frame, s.width, s.height, s.x, s.y);
+            e.1 = e.0;
+        } else {
+            let k = match name {
+                "compass" => 0,
+                "clock" => 1,
+                _ => return,
+            };
+            if !self.lazy_special[k] {
+                return;
+            }
+            self.lazy_special[k] = false;
+            if let (Some((a, t)), Some((size, rgba))) = (self.atlases[1].as_ref(), self.special.current(name)) {
+                let s = a.sprite(name);
+                anim_lazy::count_ctx((size * size) as usize);
+                t.bind();
+                unsafe { gl::TexSubImage2D(gl::TEXTURE_2D, 0, s.x, s.y, size, size, gl::RGBA, gl::UNSIGNED_BYTE, rgba.as_ptr() as *const _) };
+            }
+        }
     }
 
     /// A scene pins every animated block sprite to the frame `anim % frames` (`SceneShot.pinSprites`): the atlas this context's
@@ -401,8 +528,23 @@ impl Ctx {
                         }
                     }
                 }
+                // (SOD-8: the frames the lazy path keeps, patched in as the eager ones are)
+                for (n, e) in self.lazy_blocks.iter_mut() {
+                    let s = a.sprite(n);
+                    if s.name == *n && s.frames.get(e.0).is_some_and(|f| f.len() == (s.width * s.height) as usize) {
+                        for py in 0..s.height as usize {
+                            let to = ((s.y as usize + py) * img.width as usize + s.x as usize) * 4;
+                            for px in 0..s.width as usize {
+                                let c = s.frames[e.0][py * s.width as usize + px];
+                                img.rgba[to + px * 4..to + px * 4 + 4].copy_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]);
+                            }
+                        }
+                        e.1 = e.0;
+                    }
+                }
             }
             if i == 1 {
+                self.lazy_special = [false; 2];
                 for n in ["compass", "clock"] {
                     if let Some((size, rgba)) = self.special.current(n) {
                         let s = a.sprite(n);
@@ -416,6 +558,7 @@ impl Ctx {
             let tex = Texture::upload(&img);
             self.atlases[i] = Some((a, tex));
         }
+        self.sync_lazy_sprite(i, name);
         let (a, tex) = self.atlases[i].as_ref().unwrap();
         tex.bind();
         let s = name.map_or_else(|| a.missing(), |n| a.sprite(n));
@@ -426,7 +569,11 @@ impl Ctx {
     /// atlas is made and bound when it does not exist yet).
     pub fn atlas_sprite_uv(&mut self, atlas: i32, name: Option<&str>) -> [f32; 4] {
         let i = usize::from(atlas != 0);
-        let Some((a, _)) = self.atlases[i].as_ref() else { return self.bind_atlas_sprite(atlas, name) };
+        if self.atlases[i].is_none() {
+            return self.bind_atlas_sprite(atlas, name);
+        }
+        self.sync_lazy_sprite(i, name);
+        let (a, _) = self.atlases[i].as_ref().unwrap();
         let s = name.map_or_else(|| a.missing(), |n| a.sprite(n));
         [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
     }
@@ -484,6 +631,8 @@ impl Ctx {
             }
         }
         self.block_frames.clear();
+        self.lazy_blocks.clear();
+        self.lazy_special = [false; 2];
         self.pinned_block_anim = None;
         self.special.reload(&mut self.res);
         // SoundEngine.reload
@@ -588,6 +737,8 @@ struct Gl {
 
 struct App {
     jar: PathBuf,
+    /// `MC_ANIM_RUN` (SOD-8): the scene runs with the animation live and its frames are hashed.
+    anim_run: Option<AnimRun>,
     /// The profile's name, skin, cape and the texture pack (`--username`, `--skin`, `--cape`, `--resourcepack`).
     setup: skins::Setup,
     game_dir: PathBuf,
@@ -738,6 +889,10 @@ impl App {
             Err(e) => {
                 eprintln!("[client] the Vulkan renderer cannot start ({e}); using OpenGL");
                 gfx_options::fall_back_to_gl();
+                // (SOD-8: the lazy sprite uploads are on by default with Vulkan only)
+                if std::env::var_os("MC_LAZY_ANIMATION").is_none() {
+                    anim_lazy::set_enabled(false);
+                }
                 None
             }
         }
@@ -1613,7 +1768,7 @@ impl App {
         let playing = self.stack.is_empty();
         // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the items atlas's compass and clock (the block atlas ticks in `Game::tick`)
         // (`animated_textures`, VK-D: off, the compass and the clock keep their first frame)
-        if !paused && gfx_options::animated_textures() {
+        if !paused && gfx_options::animated_textures() && self.anim_run.is_none() {
             let sprite_world = self.game.as_ref().and_then(|g| g.sprite_world());
             ctx.tick_special_sprites(sprite_world);
         }
@@ -2321,7 +2476,14 @@ impl App {
         }
         if let (Some(g), Some(s)) = (self.game.as_mut(), self.scene.as_ref()) {
             g.pin_camera(s.camera, s.last_camera);
-            g.pin_render_ticks(s.anim);
+            match self.anim_run.as_ref() {
+                // (SOD-8: the animation is live, one tick per frame; the rest of the frame stays as pinned)
+                Some(run) => {
+                    g.pin_render_clock(s.anim);
+                    run.tick(g, ctx);
+                }
+                None => g.pin_render_ticks(s.anim),
+            }
             g.pin_tables(s.table, (s.camera.0, s.camera.1, s.camera.2));
             g.pin_chest_lids(s.chest_lid);
         }
@@ -2422,6 +2584,28 @@ impl App {
                     event_loop.exit();
                     std::process::exit(if ok { 0 } else { 1 });
                 }
+                // `MC_ANIM_RUN=<frames>[:<out file>]` (SOD-8): the scene's frames with the animation running, a hash of each (see `AnimRun`)
+                let mut anim_going = false;
+                if let (Ok(spec), true) = (std::env::var("MC_ANIM_RUN"), self.scene.is_some()) {
+                    match self.anim_run.as_mut() {
+                        None => {
+                            // (the frame just drawn had the animation pinned: the run starts with the next one)
+                            if let (Some(g), Some(s)) = (self.game.as_mut(), self.scene.as_ref()) {
+                                g.pin_camera(s.camera, s.last_camera);
+                                g.start_live_animation(self.ctx.as_mut().unwrap());
+                            }
+                            self.anim_run = Some(AnimRun::new(&spec));
+                            anim_going = true;
+                        }
+                        Some(run) => {
+                            if run.finish_frame(dw, dh, frame_start.elapsed()) {
+                                event_loop.exit();
+                                std::process::exit(0);
+                            }
+                            anim_going = true;
+                        }
+                    }
+                }
                 // `MC_GFX_BENCH=<key>:N[:rounds]`: the frame time of the scene's own view with the key off and on (`MC_OCC_BENCH=N[...]`: the occlusion culling)
                 if let (Some((toggle, spec)), Some(s)) = (gfx_toggle_env("MC_GFX_BENCH", "MC_OCC_BENCH"), self.scene.clone()) {
                     if let Some(g) = self.game.as_mut() {
@@ -2430,11 +2614,13 @@ impl App {
                     event_loop.exit();
                     std::process::exit(0);
                 }
-                if let Err(e) = save_screenshot(&path, dw, dh) {
-                    fatal(&e);
+                if !anim_going {
+                    if let Err(e) = save_screenshot(&path, dw, dh) {
+                        fatal(&e);
+                    }
+                    event_loop.exit();
+                    return;
                 }
-                event_loop.exit();
-                return;
             }
         }
         if self.shot_plan.front().is_some_and(|(age, _)| self.game.as_ref().is_some_and(|g| g.age() >= *age)) {
@@ -3190,6 +3376,15 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (0, 0),
             exact: false,
         }),
+        // SOD-8: `MC_GFX_BENCH=lazy_animation:200:7` times the frame (and the sprite tick before it) with the lazy uploads off and on
+        "lazy_animation" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "uploaded bytes",
+            set: |on| anim_lazy::set_enabled(on),
+            counts: || (0, anim_lazy::stats().total_bytes()),
+            exact: false,
+        }),
         // VK-P: `particle_amount=<p>` switches the particles' amounts between the options' (on) and p per cent (off)
         _ if key.starts_with("particle_amount=") => {
             let pct: u8 = key["particle_amount=".len()..].trim().parse().ok().filter(|p| *p < 100)?;
@@ -3327,19 +3522,25 @@ fn gfx_bench(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &
     let rounds: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(5);
     let (dw, dh) = (ctx.display_width, ctx.display_height);
     g.pin_camera(s.camera, s.last_camera);
-    let run = |g: &mut game::Game, ctx: &mut Ctx, on: bool, frames: u32| -> (f64, f64) {
+    if toggle.key == "lazy_animation" {
+        // (a scene pins the animation: the sprites tick as in a game from here)
+        g.start_live_animation(ctx);
+    }
+    let mut ticked = 0u32;
+    let mut run = |g: &mut game::Game, ctx: &mut Ctx, on: bool, frames: u32| -> (f64, f64) {
         (toggle.set)(on);
         let (mut calls, mut total) = (0.0f64, 0.0f64);
         for _ in 0..frames {
             let t = std::time::Instant::now();
             // `animated_textures`: the cost is in the client tick (the sprites' tick and its uploads), which a bench frame stands for here
             // (one tick per frame, so the cost per tick; a real second has 20)
-            if toggle.key == "animated_textures" {
+            if toggle.key == "animated_textures" || toggle.key == "lazy_animation" {
                 g.tick_block_atlas(ctx);
                 if gfx_options::animated_textures() {
-                    let world = g.sprite_world();
+                    let world = g.sprite_world().or_else(|| anim_world(ticked));
                     ctx.tick_special_sprites(world);
                 }
+                ticked = ticked.wrapping_add(1);
             }
             unsafe {
                 gl::Viewport(0, 0, dw, dh);
@@ -3364,6 +3565,29 @@ fn gfx_bench(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &
     }
     let now = (toggle.counts)();
     let (tested, culled) = (now.0 - t0.0, now.1 - t0.1);
+    if toggle.key == "lazy_animation" {
+        // SOD-8: the bytes and copies one side writes per frame
+        let before = anim_lazy::stats();
+        run(g, ctx, false, n);
+        let mid = anim_lazy::stats();
+        run(g, ctx, true, n);
+        let after = anim_lazy::stats();
+        let (e, l) = (mid.since(&before), after.since(&mid));
+        let f = f64::from(n);
+        eprintln!(
+            "[gfx-bench] lazy_animation uploads per frame: off {:.0} bytes in {:.2} copies (gl {:.0}, terrain {:.0}, ctx {:.0}); on {:.0} bytes in {:.2} copies (gl {:.0}, terrain {:.0}, ctx {:.0})",
+            e.total_bytes() as f64 / f,
+            e.total_copies() as f64 / f,
+            e.gl_bytes as f64 / f,
+            e.terrain_bytes as f64 / f,
+            e.ctx_bytes as f64 / f,
+            l.total_bytes() as f64 / f,
+            l.total_copies() as f64 / f,
+            l.gl_bytes as f64 / f,
+            l.terrain_bytes as f64 / f,
+            l.ctx_bytes as f64 / f
+        );
+    }
     (toggle.set)(true);
     let median = |v: &mut Vec<f64>| {
         v.sort_by(|a, b| a.total_cmp(b));
@@ -3384,6 +3608,111 @@ fn gfx_bench(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &
         culled as f64 / per_frame,
         what = toggle.what
     );
+}
+
+/// What the compass and the clock read when a scene has no world: the time of day and the player's heading sweep with the tick, so the needles
+/// move (a differential run of the lazy uploads would see nothing else).
+fn anim_world(tick: u32) -> Option<special_sprites::SpriteWorld> {
+    let t = f64::from(tick);
+    Some(special_sprites::SpriteWorld {
+        time_of_day: ((t * 0.007) % 1.0) as f32,
+        natural: true,
+        spawn: (-40, 25),
+        player: (t * 0.05, 0.0, ((t * 3.7) % 360.0) as f32),
+    })
+}
+
+/// `MC_ANIM_RUN=<frames>[:<out file>]` (SOD-8): the scene runs with the animation live (the sprites tick once per frame as in a game, from their first
+/// frames) for `frames` frames; each finished frame's pixels are hashed and `<frame> <hash>` per frame goes to the file (or the log). A run with
+/// `MC_LAZY_ANIMATION=0` and one with `=1` must write the same lines (`tools/scripts/anim_check.py`). The upload counters and the frame times are printed.
+struct AnimRun {
+    frames: u32,
+    out: Option<PathBuf>,
+    /// The frames finished so far.
+    index: u32,
+    lines: String,
+    /// The main thread's time of each frame (the game's tick and the calls that draw it, not the read-back).
+    ms: Vec<f64>,
+    before: anim_lazy::Stats,
+}
+
+impl AnimRun {
+    fn new(spec: &str) -> AnimRun {
+        let mut it = spec.splitn(2, ':');
+        let frames = it.next().and_then(|v| v.parse().ok()).unwrap_or(200);
+        AnimRun { frames, out: it.next().map(PathBuf::from), index: 0, lines: String::new(), ms: Vec::new(), before: anim_lazy::stats() }
+    }
+
+    /// The start of a frame: one tick of the animation (the block atlas, the compass and the clock).
+    fn tick(&self, g: &mut game::Game, ctx: &mut Ctx) {
+        g.tick_block_atlas(ctx);
+        if gfx_options::animated_textures() {
+            let world = g.sprite_world().or_else(|| anim_world(self.index));
+            ctx.tick_special_sprites(world);
+        }
+    }
+
+    /// The end of a frame, before it is presented: hashes it. True when the last frame is in (the file is written).
+    fn finish_frame(&mut self, w: i32, h: i32, cpu: std::time::Duration) -> bool {
+        let mut px = vec![0u8; (w * h * 3) as usize];
+        unsafe {
+            gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
+            gl::ReadPixels(0, 0, w, h, gl::RGB, gl::UNSIGNED_BYTE, px.as_mut_ptr() as *mut _);
+        }
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in &px {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        // `MC_ANIM_DUMP=<dir>`: every frame as a PNG too (to look at the first frame two runs disagree on)
+        if let Ok(dir) = std::env::var("MC_ANIM_DUMP") {
+            let mut flipped = Vec::with_capacity(px.len());
+            for row in (0..h).rev() {
+                flipped.extend_from_slice(&px[(row * w * 3) as usize..((row + 1) * w * 3) as usize]);
+            }
+            let path = std::path::Path::new(&dir).join(format!("frame_{:03}.png", self.index));
+            if let Ok(file) = std::fs::File::create(&path) {
+                let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
+                enc.set_color(png::ColorType::Rgb);
+                enc.set_depth(png::BitDepth::Eight);
+                if let Ok(mut wr) = enc.write_header() {
+                    let _ = wr.write_image_data(&flipped);
+                }
+            }
+        }
+        self.lines.push_str(&format!("{} {hash:016x}\n", self.index));
+        self.ms.push(cpu.as_secs_f64() * 1000.0);
+        self.index += 1;
+        if self.index < self.frames {
+            return false;
+        }
+        let d = anim_lazy::stats().since(&self.before);
+        let n = f64::from(self.frames);
+        let mut ms = std::mem::take(&mut self.ms);
+        ms.sort_by(|a, b| a.total_cmp(b));
+        eprintln!(
+            "[anim-run] lazy={} {} frames: uploads {} bytes / {} copies ({:.0} bytes and {:.2} copies per frame; gl {}, terrain {}, ctx {} bytes); frame with tick (main thread): {:.3} ms median, calls only {:.3} ms median",
+            anim_lazy::enabled(),
+            self.frames,
+            d.total_bytes(),
+            d.total_copies(),
+            d.total_bytes() as f64 / n,
+            d.total_copies() as f64 / n,
+            d.gl_bytes,
+            d.terrain_bytes,
+            d.ctx_bytes,
+            ms[ms.len() / 2],
+            ms[ms.len() / 2]
+        );
+        match self.out.as_ref() {
+            Some(path) => {
+                if let Err(e) = std::fs::write(path, &self.lines) {
+                    fatal(&format!("MC_ANIM_RUN: {}: {e}", path.display()));
+                }
+            }
+            None => eprint!("{}", self.lines),
+        }
+        true
+    }
 }
 
 /// Reads the back buffer (bottom-up rows) and writes it as an RGB PNG. Errors are returned (F2 reports them on the
@@ -3481,6 +3810,9 @@ impl ApplicationHandler for App {
             res,
             special,
             atlases: [None, None],
+            lazy_blocks: HashMap::new(),
+            lazy_on: false,
+            lazy_special: [false; 2],
             block_frames: HashMap::new(),
             pinned_block_anim: None,
             local,
@@ -3778,6 +4110,14 @@ fn main() {
     ext_options::apply_live(None, &ext);
     // the graphics options file (`--graphics <path>` / `MC_GRAPHICS`, the launcher's `rust-graphics.txt`) and its `MC_GFX_<KEY>` overrides
     gfx_options::init_from_args(&args);
+    // SOD-8 (not vanilla; invisible): `MC_LAZY_ANIMATION=on|off`: animated sprites are written to a texture only when a draw samples them
+    {
+        let on = anim_lazy::parse(std::env::var("MC_LAZY_ANIMATION").ok().as_deref(), gfx_options::get().renderer == "vulkan" && anim_lazy::DEFAULT_ON_VULKAN);
+        anim_lazy::set_enabled(on);
+        if on {
+            eprintln!("[client] lazy animated sprite uploads on (invisible; MC_LAZY_ANIMATION=0 turns it off)");
+        }
+    }
     let uncapped = ext.uncapped_fps;
     if uncapped {
         eprintln!("[client] uncapped frame rate: no vsync, no frame sync (not vanilla; --uncapped-fps / MC_UNCAPPED_FPS)");
@@ -3804,6 +4144,7 @@ fn main() {
     };
     let mut app = App {
         jar: jar.into(),
+        anim_run: None,
         setup,
         game_dir,
         stats_dir: arg("--stats-dir").map(PathBuf::from),

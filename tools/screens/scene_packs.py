@@ -87,7 +87,39 @@ def gamma_files():
     }
 
 
+_HD_CACHE = {}
+
+
+def hd_files(size, frames=16):
+    """SOD-8 (the lazy animated-sprite uploads): an HD pack that animates the seven animated block sprites (water, lava, fire, the portal) at `size` x `size`
+    texels a frame, `frames` frames each (a moving gradient), a frame every 2 ticks. Not for a golden: the scenes `anim_hd*` are Rust-only."""
+    if (size, frames) not in _HD_CACHE:
+        files = {"pack.mcmeta": mcmeta("HD %d: the animated blocks at %d x %d" % (size, size, size))}
+        for seed, name in enumerate(["water_still", "water_flow", "lava_still", "lava_flow", "fire_layer_0", "fire_layer_1", "portal"]):
+            raw = bytearray()
+            for y in range(size * frames):
+                f, yy = divmod(y, size)
+                raw.append(0)
+                for x in range(size):
+                    v = (x * 3 + yy * 5 + f * 17 + seed * 40) % 256
+                    raw += bytes((v, v * 2 % 256, 255 - v, 255))
+
+            def chunk(kind, data):
+                body = kind + data
+                return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+            data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size * frames, 8, 6, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(bytes(raw), 1)) + chunk(b"IEND", b""))
+            files["assets/minecraft/textures/blocks/%s.png" % name] = data
+            files["assets/minecraft/textures/blocks/%s.png.mcmeta" % name] = b'{"animation":{"frametime":2}}'
+        _HD_CACHE[(size, frames)] = files
+    return _HD_CACHE[(size, frames)]
+
+
 PACKS = {
+    "hd64": ("hd64.zip", lambda: hd_files(64)),
+    "hd128": ("hd128.zip", lambda: hd_files(128)),
+    "hd256": ("hd256.zip", lambda: hd_files(256)),
     "alpha": ("alpha.zip", alpha_files),
     "beta": ("beta_pack_with_an_extremely_long_name_that_gets_cut", beta_files),
     "gamma": ("gamma.zip", gamma_files),

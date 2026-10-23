@@ -64,6 +64,9 @@ pub struct CompiledChunk {
     pub layers: [Option<TessBuffer>; 2],
     /// What the sink's converter made of the layers on a meshing worker (the native terrain's compact vertices); empty where it did not.
     pub prepared: [Option<Prepared>; 2],
+    /// SOD-8: per layer, the animated sprites the quads sample (a bit per animator slot, `anim_lazy::AnimGrid::scan`); None where the mesher did
+    /// not look (the lazy uploads were off): the section stands for every sprite.
+    pub anim: Option<[u64; 2]>,
 }
 
 impl Drop for CompiledChunk {
@@ -190,7 +193,12 @@ pub fn compile_chunk_in(
     if layers[0].is_none() && layers[1].is_none() {
         return None;
     }
-    Some(CompiledChunk { key, layers, prepared: [None, None] })
+    // SOD-8: which animated sprites each layer samples (a scan of the vertices' texture coordinates, only while the lazy uploads are on)
+    let anim = crate::anim_lazy::enabled().then(|| {
+        let grid = atlas.anim_grid();
+        layers.each_ref().map(|l| l.as_ref().map_or(0, |b| grid.scan(b)))
+    });
+    Some(CompiledChunk { key, layers, prepared: [None, None], anim })
 }
 
 /// Compiles the given sections; None where a section draws nothing. The results are in the order of `keys` (the
@@ -280,6 +288,8 @@ struct Slot {
     /// kept in step by `refresh_slot` so that the per-frame walks (`render_pass`, `chunk_counts`) read an array instead of hashing
     /// every slot (10 816 of them at "Far"; Q19).
     lists: [u32; 2],
+    /// SOD-8: the animated sprites of each layer's list (`CompiledChunk::anim`; every sprite where unknown), a copy kept in step by `refresh_slot`.
+    anim: [u64; 2],
 }
 
 /// `WorldRenderer`: the compiled sections and the camera-centred window over them.
@@ -289,6 +299,10 @@ pub struct WorldRenderer {
     /// The mip levels below the base the sink's atlas was given (F5; 0 = none).
     mip_levels: u32,
     sections: HashMap<(i32, i32, i32), SectionHandle>,
+    /// SOD-8: the animated sprites of the sections' layers (see `Slot::anim`).
+    section_anim: HashMap<(i32, i32, i32), [u64; 2]>,
+    /// SOD-8: the animated sprites the frame's block particles sample (`set_extra_sprites`).
+    extra_sprites: u64,
     /// Where the compiled sections live and are drawn from (slice VK8): the display lists (`GlTerrainSink`).
     sink: Box<dyn TerrainSink>,
     /// The visible sections of the pass being made (kept between frames to spare the allocation).
@@ -349,6 +363,8 @@ impl WorldRenderer {
             atlas_anim: anim,
             mip_levels: 0,
             sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
+            section_anim: HashMap::default(),
+            extra_sprites: 0,
             sink,
             pass_scratch: Vec::new(),
             view: None,
@@ -408,7 +424,7 @@ impl WorldRenderer {
             let x = i % self.count_x;
             let y = i / self.count_x % 16;
             let z = i / (self.count_x * 16);
-            self.slots.push(Slot { origin: (x * 16, y * 16, z * 16), lists: [0; 2] });
+            self.slots.push(Slot { origin: (x * 16, y * 16, z * 16), lists: [0; 2], anim: [0; 2] });
         }
         for i in 0..self.slots.len() {
             self.refresh_slot(i);
@@ -434,7 +450,9 @@ impl WorldRenderer {
     /// The slot's copy of its section's lists (see `Slot::lists`).
     fn refresh_slot(&mut self, i: usize) {
         let o = self.slots[i].origin;
-        self.slots[i].lists = self.sections.get(&(o.0 >> 4, o.1 >> 4, o.2 >> 4)).map_or([0; 2], |l| l.0);
+        let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
+        self.slots[i].lists = self.sections.get(&key).map_or([0; 2], |l| l.0);
+        self.slots[i].anim = self.section_anim.get(&key).copied().unwrap_or([0; 2]);
     }
 
     /// `WorldRenderer.reload()` for the current view distance: the window and the sort start over.
@@ -449,6 +467,7 @@ impl WorldRenderer {
         for (key, handle) in self.sections.drain() {
             self.sink.remove_section(key, handle);
         }
+        self.section_anim.clear();
         self.reload(self.view_distance);
     }
 
@@ -468,6 +487,7 @@ impl WorldRenderer {
         self.atlas_anim = anim;
         unsafe { gl::DeleteTextures(1, &self.atlas.0) };
         self.atlas = atlas.upload(anim);
+        crate::anim_lazy::refed(self.atlas);
         self.feed_atlas(atlas, Some(anim));
     }
 
@@ -476,6 +496,7 @@ impl WorldRenderer {
     pub fn reset_atlas_first_frames(&mut self, atlas: &Atlas) {
         unsafe { gl::DeleteTextures(1, &self.atlas.0) };
         self.atlas = atlas.upload_first_frames();
+        crate::anim_lazy::refed(self.atlas);
         self.atlas_anim = i32::MIN;
         self.feed_atlas(atlas, None);
     }
@@ -595,7 +616,9 @@ impl WorldRenderer {
         if let Some(old) = self.sections.remove(&key) {
             self.sink.remove_section(key, old);
         }
+        self.section_anim.remove(&key);
         if let Some(m) = mesh {
+            self.section_anim.insert(key, m.anim.unwrap_or([crate::anim_lazy::ALL; 2]));
             let handle = self.sink.upload_section(&SectionUpload { key, lod: 0, layers: [m.layers[0].as_ref(), m.layers[1].as_ref()], prepared: [m.prepared[0].as_ref(), m.prepared[1].as_ref()] });
             self.sections.insert(key, handle);
         }
@@ -717,6 +740,10 @@ impl WorldRenderer {
             self.sort_chunks(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32);
             self.sort_by_distance(pos);
         }
+        // SOD-8: the first pass of the frame (the opaque layer) makes the sprites current for all of the frame's terrain passes
+        if pass == 0 && crate::anim_lazy::active() {
+            self.bring_sprites_up_to_date(visible);
+        }
         // the chunks of this layer in sorted order (the sink groups them by render origin: the four ChunkRenderers)
         let mut draws = std::mem::take(&mut self.pass_scratch);
         draws.clear();
@@ -737,6 +764,67 @@ impl WorldRenderer {
         let count = draws.len() as i32;
         self.pass_scratch = draws;
         count
+    }
+
+    /// SOD-8: the animated sprites the frame's terrain passes sample are made current in the texture the sink draws from: its own image (the native
+    /// terrain records its image copies once per frame, before the first pass, so this is called at the frame's first pass and covers both layers)
+    /// or the GL atlas texture. A sprite counts as sampled when a visible section's layer has a quad on it, or a block particle of the frame has it
+    /// (`extra_sprites`). When the atlas has mip levels (F5: the filter reads texels round a quad's) every animated sprite is brought up to date.
+    fn bring_sprites_up_to_date(&mut self, visible: &dyn Fn((i32, i32, i32)) -> bool) {
+        let native = self.sink.wants_view();
+        let behind = crate::anim_lazy::pending_mask(native);
+        if behind == 0 {
+            return;
+        }
+        let mut mask = self.extra_sprites;
+        if self.mip_levels > 0 {
+            mask = crate::anim_lazy::ALL;
+        } else {
+            for &s in &self.sorted {
+                let slot = &self.slots[s];
+                if slot.lists[0] | slot.lists[1] == 0 {
+                    continue;
+                }
+                let o = slot.origin;
+                if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
+                    continue;
+                }
+                mask |= slot.anim[0] | slot.anim[1];
+                if mask & behind == behind {
+                    break;
+                }
+            }
+        }
+        if native {
+            let pending = crate::anim_lazy::take_terrain(mask);
+            if let (false, Some(atlas)) = (pending.is_empty(), crate::anim_lazy::atlas()) {
+                for &(i, frame) in &pending {
+                    crate::anim_lazy::count_terrain(atlas.sprites[i].frames[frame].len());
+                }
+                self.atlas_sprites_changed(&atlas, &pending);
+            }
+        } else {
+            crate::anim_lazy::use_gl_mask(mask);
+        }
+    }
+
+    /// SOD-8: every animated sprite is brought up to date in the native terrain's image (the lazy uploads are switched off).
+    pub fn flush_terrain_sprites(&mut self) {
+        if self.sink.wants_view() {
+            let pending = crate::anim_lazy::take_terrain(crate::anim_lazy::ALL);
+            if let (false, Some(atlas)) = (pending.is_empty(), crate::anim_lazy::atlas()) {
+                for &(i, frame) in &pending {
+                    crate::anim_lazy::count_terrain(atlas.sprites[i].frames[frame].len());
+                }
+                self.atlas_sprites_changed(&atlas, &pending);
+            }
+        }
+    }
+
+    /// SOD-8: something else the frame draws samples the terrain's atlas image (the block particles, with these animated sprites): the frame's first
+    /// terrain pass brings them up to date as well as those of the visible sections.
+    pub fn set_extra_sprites(&mut self, mask: u64) {
+        self.extra_sprites = mask;
     }
 
     /// The layer 0 counts of `WorldRenderer.renderChunks` (F3 `C:` / `F:` / `O:` / `E:`): every render chunk of the window
@@ -798,6 +886,8 @@ impl crate::occlusion::Source for WorldRenderer {
 
 impl Drop for WorldRenderer {
     fn drop(&mut self) {
+        // (SOD-8: the lazy uploads were bound to this renderer's texture)
+        crate::anim_lazy::disable_for(self.atlas);
         for (key, handle) in self.sections.drain() {
             self.sink.remove_section(key, handle);
         }
@@ -936,6 +1026,8 @@ mod tests {
             atlas_anim: 0,
             mip_levels: 0,
             sections: HashMap::default(),
+            section_anim: HashMap::default(),
+            extra_sprites: 0,
             sink,
             pass_scratch: Vec::new(),
             view: None,
@@ -954,6 +1046,77 @@ mod tests {
         };
         r.reload(view_distance);
         std::mem::ManuallyDrop::new(r)
+    }
+
+    /// A sink that draws without a GL texture (the native terrain): it keeps the atlas rectangles it is handed.
+    #[derive(Clone, Default)]
+    struct Native(std::rc::Rc<std::cell::RefCell<Vec<(u32, u32)>>>);
+
+    impl TerrainSink for Native {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            unreachable!("the tests insert handles directly")
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, _: &PassDraw) {}
+        fn wants_view(&self) -> bool {
+            true
+        }
+        fn atlas_region(&mut self, x: u32, y: u32, _: u32, _: u32, _: &[u8]) {
+            self.0.borrow_mut().push((x, y));
+        }
+    }
+
+    /// SOD-8: the first terrain pass of a frame writes the animated sprites that its visible sections' layers sample (both layers: the sink takes its
+    /// image copies once per frame, before the first pass) and those of the frame's block particles, once; the later passes of the frame and the frames
+    /// until the animation moves on write nothing; a sprite only an invisible section has waits until that section is seen.
+    #[test]
+    fn the_first_pass_brings_the_sprites_of_the_visible_sections_up_to_date() {
+        use crate::atlas::{Sprite, SpriteAnim};
+        let animated = |name: &str, x: i32, y: i32| {
+            let mut s = Sprite::test_sprite(name, x, y, 16);
+            s.frames = vec![vec![0; 256]; 2];
+            s.anim = Some(SpriteAnim { index: vec![0, 1], time: vec![-1, -1], default_time: 1, explicit: false });
+            s
+        };
+        // slots: water (sprite 0), lava (1), fire (2)
+        let atlas = std::sync::Arc::new(Atlas::test_atlas(64, 64, vec![animated("water", 16, 0), animated("lava", 32, 16), animated("fire", 0, 32), Sprite::test_sprite("missingno", 48, 48, 16)]));
+        crate::anim_lazy::enable(atlas, Texture(0), &[(0, 0), (1, 0), (2, 0)], true);
+        let rec = Native::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        let (a, b, c) = ((0, 4, 0), (1, 4, 0), (3, 4, 0));
+        for (key, lists, anim) in [(a, [7, 0], [0b001, 0]), (b, [0, 9], [0, 0b010]), (c, [8, 0], [0b100, 0])] {
+            r.sections.insert(key, SectionHandle(lists));
+            r.section_anim.insert(key, anim);
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let pass = |r: &mut WorldRenderer, layer: usize, visible: &dyn Fn((i32, i32, i32)) -> bool| r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, layer, visible);
+        let not_c = |k: (i32, i32, i32)| k != c;
+        // nothing is behind yet
+        pass(&mut r, 0, &not_c);
+        assert!(rec.0.borrow().is_empty());
+        // the animation moves on: water and lava change frame (fire too, but only the invisible section has it)
+        crate::anim_lazy::note_shown(&[(0, 1), (1, 1), (2, 1)]);
+        pass(&mut r, 0, &not_c);
+        assert_eq!(rec.0.borrow().as_slice(), &[(16, 0), (32, 16)], "water from section a's layer 0, lava from section b's layer 1; fire waits");
+        rec.0.borrow_mut().clear();
+        pass(&mut r, 1, &not_c);
+        pass(&mut r, 1, &not_c);
+        pass(&mut r, 0, &not_c);
+        assert!(rec.0.borrow().is_empty(), "nothing more until the animation moves");
+        // the section with the fire comes into view
+        pass(&mut r, 0, &|_| true);
+        assert_eq!(rec.0.borrow().as_slice(), &[(0, 32)]);
+        rec.0.borrow_mut().clear();
+        // block particles with the lava sprite: written although no section shows it
+        crate::anim_lazy::note_shown(&[(0, 0), (1, 0), (2, 0)]);
+        r.set_extra_sprites(0b010);
+        pass(&mut r, 0, &|_| false);
+        assert_eq!(rec.0.borrow().as_slice(), &[(32, 16)]);
+        r.set_extra_sprites(0);
+        crate::anim_lazy::disable();
     }
 
     #[test]
