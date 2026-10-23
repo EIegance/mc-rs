@@ -253,6 +253,10 @@ pub enum MenuEvent {
     /// The rework's table refused a click (ENCH-4): the reason for the player, a `mc_net::ench_channel` notice code and its text
     /// (an ext-capable client gets it as a `MCRS|Ench` Notice, a vanilla one as a chat line). Nothing was consumed.
     EnchantNotice { code: u8, text: String },
+    /// The rework's anvil finished `updateResult` (ENCH-5): the level cost as window property 0 (vanilla's server only sends it when
+    /// the window opens; a vanilla client computes its own result and must be told the real one), the result slot as it is now (a
+    /// vanilla client is sent it even when unchanged: it recomputed a vanilla result on every input change), and the line for its chat.
+    AnvilExt { levels: i32, result: Option<ItemStack>, quote_line: Option<String> },
 }
 
 
@@ -443,7 +447,7 @@ impl Menu<'_> {
     fn can_pick_up(&self, slot: usize) -> bool {
         if self.is_anvil_result(slot) {
             let a = &self.menu.anvil;
-            return (self.creative || a.xp_level >= a.repair_cost) && a.repair_cost > 0 && self.menu.grid[2].is_some();
+            return (self.creative || a.xp_level >= a.repair_cost) && a.repair_cost > 0 && self.menu.grid[2].is_some() && self.anvil_ext_result_valid();
         }
         true
     }
@@ -462,6 +466,9 @@ impl Menu<'_> {
 
     /// `AnvilMenu.updateResult()`: the output slot follows the inputs; the listeners are told at its end.
     fn anvil_update_result(&mut self) {
+        if let Some(cfg) = self.menu.ench_ext.as_ref().map(|e| e.cfg.clone()) {
+            return self.anvil_update_result_ext(&cfg);
+        }
         let (a, b) = (self.menu.grid[0].clone(), self.menu.grid[1].clone());
         let creative = self.creative;
         let (res, end) = crate::anvil::update_result(&mut self.menu.anvil, &a, &b, creative);
@@ -478,6 +485,50 @@ impl Menu<'_> {
         }
         self.remove(0, 1);
         true
+    }
+
+    /// `updateResult` of the enchanting rework's anvil (ENCH-5): `ench_ext::anvil` classifies and prices the two inputs; the
+    /// 40-level refusal is gone, the repair operations use the repair economy. It sets the same state vanilla's does (`repairCost`,
+    /// `minRepairItemCount`, the output slot) and tells the net layer the cost, the result and the notices.
+    fn anvil_update_result_ext(&mut self, cfg: &crate::ench_ext::EnchConfig) {
+        let (a, b) = (self.menu.grid[0].clone(), self.menu.grid[1].clone());
+        self.menu.anvil.repair_cost = 0;
+        let Some(left) = a else {
+            self.menu.grid[2] = None;
+            return;
+        };
+        self.menu.anvil.min_repair_item_count = 0;
+        let (_op, out) = crate::ench_ext::anvil::update(cfg, &left, b.as_ref(), &self.menu.anvil.item_name, self.creative, self.menu.anvil.xp_level);
+        self.menu.anvil.repair_cost = out.levels;
+        self.menu.anvil.min_repair_item_count = out.material_units;
+        self.menu.grid[2] = out.result.clone();
+        if out.end {
+            self.push_anvil_update();
+        }
+        // a refusal or note is told once, until it changes
+        let text = out.message.as_ref().map(|m| m.text.clone());
+        if text != self.menu.anvil.last_notice {
+            if let Some(m) = &out.message {
+                self.events.push(MenuEvent::EnchantNotice { code: m.code, text: m.text.clone() });
+            }
+            self.menu.anvil.last_notice = text;
+        }
+        self.events.push(MenuEvent::AnvilExt { levels: out.levels, result: out.result, quote_line: out.quote_line });
+    }
+
+    /// The take of the rework's anvil is allowed only for what the pure functions give for the inputs now (the exceptional check
+    /// and the quote are made again at take time): a result slot that is not that is never taken.
+    fn anvil_ext_result_valid(&self) -> bool {
+        let Some(e) = &self.menu.ench_ext else { return true };
+        let Some(left) = &self.menu.grid[0] else { return false };
+        let (_op, out) = crate::ench_ext::anvil::update(&e.cfg, left, self.menu.grid[1].as_ref(), &self.menu.anvil.item_name, self.creative, self.menu.anvil.xp_level);
+        let (Some(want), Some(have)) = (&out.result, &self.menu.grid[2]) else { return false };
+        want.id == have.id
+            && want.size == have.size
+            && want.metadata == have.metadata
+            && crate::world::World::item_nbt_matches(want.nbt.as_ref(), have.nbt.as_ref())
+            && out.levels == self.menu.anvil.repair_cost
+            && out.material_units == self.menu.anvil.min_repair_item_count
     }
 
     /// `AnvilMenu.setItemName(name)` (`MC|ItemName`).

@@ -214,6 +214,7 @@ impl Net {
                     self.enchant_data(idx, costs);
                 }
                 MenuEvent::EnchantNotice { code, text } => self.ench_notice(idx, code, &text),
+                MenuEvent::AnvilExt { levels, result, quote_line } => self.ench_anvil(idx, levels, result.as_ref(), quote_line),
                 MenuEvent::AddLevels(n) => {
                     with_player(world, eid, |w, p| w.player_add_levels(p, n));
                     // ServerPlayerEntity.addXp: lastSentXp = -1 (the experience packet follows in the player's tick)
@@ -1102,8 +1103,13 @@ impl Net {
         let id = sp.menu_counter;
         self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 8, displayName: mc_net::JString::from("Repairing"), size: 9, hasCustomName: true, ownerId: 0 });
         let eid = self.players[idx].eid;
+        let ench = self.ench_config.clone();
+        let capable = self.players[idx].ench_capable;
         with_player(world, eid, |_w, p| {
-            p.open_menu = Some(PlayerMenu::new(MenuKind::Anvil(pos.0, pos.1, pos.2)));
+            let mut m = PlayerMenu::new(MenuKind::Anvil(pos.0, pos.1, pos.2));
+            // the rework (ENCH-5): off = no state at all, the vanilla anvil for everybody
+            m.ench_ext = ench.map(|cfg| mc_core::menu::EnchExt { cfg, capable });
+            p.open_menu = Some(m);
         });
         let sp = &mut self.players[idx];
         if sp.open_id == 0 {

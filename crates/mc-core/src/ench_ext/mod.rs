@@ -3,6 +3,7 @@
 //! ENCH-1: the configuration. ENCH-2: the table and power functions. ENCH-3: the repair economy (`repair`: item history, price,
 //! quote). Nothing in the game calls them yet.
 
+pub mod anvil;
 pub mod config;
 pub mod num;
 pub mod power;
