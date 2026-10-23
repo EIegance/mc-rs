@@ -533,11 +533,13 @@ pub struct Walk {
     starts: Vec<((i32, i32, i32), Bits, Bits)>,
     /// Sections visited by the last walk (for the frame log).
     pub visited: u32,
+    /// The last walk's source cells, sorted.
+    pub sources: Vec<[i32; 3]>,
 }
 
 impl Default for Walk {
     fn default() -> Self {
-        Self { seams: true, reached: Vec::new(), sent: Vec::new(), touched: Vec::new(), queued: Vec::new(), enter: Vec::new(), queue: Default::default(), starts: Vec::new(), visited: 0 }
+        Self { seams: true, reached: Vec::new(), sent: Vec::new(), touched: Vec::new(), queued: Vec::new(), enter: Vec::new(), queue: Default::default(), starts: Vec::new(), visited: 0, sources: Vec::new() }
     }
 }
 
@@ -550,9 +552,15 @@ impl Walk {
     /// The walk from the eye: `lookup` gives a section of the render window (None: outside it, or above / below the world), `enter` whether
     /// the walk may go into a section (the frustum). Returns false (nothing touched) when the eye's own section is not in the window.
     /// `masks` gives the quads of a section with components (the start sections are flooded cell by cell from them).
+    ///
+    /// The sources: the cells that the box `eye +- core` touches (the near plane's reach, where nothing blocks), and the cells of the box
+    /// `eye +- radius` that they reach by crossings open both ways inside that box (`sources`: a later eye whose near cells are all among them
+    /// sees nothing more, see [`Done::holds`]). Rock beside an eye in a cave is not a source, so the walk does not see through it.
+    #[allow(clippy::too_many_arguments)]
     pub fn run<'a>(
         &mut self,
         eye: [f64; 3],
+        core: f64,
         radius: f64,
         slots: usize,
         lookup: impl Fn((i32, i32, i32)) -> Option<Section<'a>>,
@@ -572,8 +580,9 @@ impl Walk {
         self.enter.resize(slots, 0);
         self.queue.clear();
         self.starts.clear();
+        self.sources.clear();
         self.visited = 0;
-        if !eye.iter().all(|v| v.is_finite()) || !(radius.is_finite() && radius >= 0.0) {
+        if !eye.iter().all(|v| v.is_finite()) || !(radius.is_finite() && core.is_finite() && radius >= core && core >= 0.0) {
             return false;
         }
         let es = eye.map(|v| (v.floor() as i64 >> 4) as i32);
@@ -585,6 +594,45 @@ impl Walk {
         let hi = eye.map(|v| (v + radius).floor() as i32);
         // (outwards from the box's sections: a segment from any eye in the box moves +x only where x is at least the box's lowest section's)
         let (slo, shi) = (lo.map(|v| v >> 4), hi.map(|v| v >> 4));
+        // the sources: the core's cells, and the box's cells they reach by crossings open both ways
+        let seams = self.seams;
+        let blocks = |b: [i32; 3], dir: usize| -> bool {
+            let k = (b[0] >> 4, b[1] >> 4, b[2] >> 4);
+            if lookup(k).is_none_or(|s| s.vis.is_none()) {
+                return false;
+            }
+            let l = [b[0] & 15, b[1] & 15, b[2] & 15];
+            let a = dir >> 1;
+            if seams && (l[a] == if dir & 1 == 1 { 15 } else { 0 } || (0..3).any(|o| o != a && (l[o] == 0 || l[o] == 15))) {
+                return false;
+            }
+            masks(k).is_some_and(|m| m.get(dir, l[0], l[1], l[2]))
+        };
+        let (clo, chi) = (eye.map(|v| (v - core).floor() as i32), eye.map(|v| (v + core).floor() as i32));
+        for x in clo[0]..=chi[0] {
+            for y in clo[1]..=chi[1] {
+                for z in clo[2]..=chi[2] {
+                    self.sources.push([x, y, z]);
+                }
+            }
+        }
+        let mut next = 0;
+        while next < self.sources.len() {
+            let a = self.sources[next];
+            next += 1;
+            for d in 0..6 {
+                let mut b = a;
+                b[d >> 1] += if d & 1 == 1 { 1 } else { -1 };
+                if (0..3).any(|i| b[i] < lo[i] || b[i] > hi[i]) || self.sources.contains(&b) {
+                    continue;
+                }
+                // (moving `d` from a into b: b's quad that looks back at a; and back: a's quad that looks at b)
+                if !blocks(b, d ^ 1) && !blocks(a, d) {
+                    self.sources.push(b);
+                }
+            }
+        }
+        self.sources.sort_unstable();
         for sx in lo[0] >> 4..=hi[0] >> 4 {
             for sy in lo[1] >> 4..=hi[1] >> 4 {
                 for sz in lo[2] >> 4..=hi[2] >> 4 {
@@ -592,14 +640,13 @@ impl Walk {
                     let Some(sec) = lookup(key) else { continue };
                     let mut seed = [0u64; 64];
                     let o = [sx * 16, sy * 16, sz * 16];
-                    let r = |a: usize| (lo[a].max(o[a]) - o[a], hi[a].min(o[a] + 15) - o[a]);
-                    let ((x0, x1), (y0, y1), (z0, z1)) = (r(0), r(1), r(2));
-                    for y in y0..=y1 {
-                        for z in z0..=z1 {
-                            for x in x0..=x1 {
-                                set(&mut seed, cell(x, y, z));
-                            }
+                    for c in &self.sources {
+                        if (0..3).all(|i| c[i] >> 4 == o[i] >> 4) {
+                            set(&mut seed, cell(c[0] & 15, c[1] & 15, c[2] & 15));
                         }
+                    }
+                    if is_empty(&seed) {
+                        continue;
                     }
                     let cells = match sec.vis {
                         Some(_) => flood(&seed, &entry_masks(&quads(masks(key), self.seams))),
@@ -800,8 +847,9 @@ pub struct Job {
     pub seq: u64,
     /// The window's layout number (a slot holds another section after the window moved).
     pub epoch: u64,
-    /// The eye box: its centre and half size (the near plane's reach plus [`EYE_MARGIN`]).
+    /// The eye, its near plane's reach and the eye box's half size (the reach plus [`EYE_MARGIN`]).
     pub eye: [f64; 3],
+    pub core: f64,
     pub radius: f64,
     pub cone: Cone,
     /// The camera the frame is drawn at and the window's size (slots `count_x * 16 * count_z`).
@@ -820,17 +868,22 @@ pub struct Done {
     pub cone: Cone,
     /// Per slot: touched (false for every slot when the eye's section was not in the window: then nothing is left out, see `ok`).
     pub touched: Vec<bool>,
+    /// The source cells, sorted (see [`Walk::run`]).
+    pub sources: Vec<[i32; 3]>,
     pub ok: bool,
     pub visited: u32,
 }
 
 impl Done {
-    /// Whether the walk holds for a frame: the same window, an eye box (centre `eye`, half size `radius`) inside the walk's, the frustum's
-    /// corner rays inside its cone, and no section it touched changed since it was made in a way that can open a line of sight (`opened`: the
-    /// renderer's changes as (count, slot)).
+    /// Whether the walk holds for a frame: the same window, the cells the frame's near reach touches (`eye +- radius`) all sources of the walk,
+    /// the eye in the walk's eye box, the frustum's corner rays inside its cone, and no section it touched changed since it was made in a way
+    /// that can open a line of sight (`opened`: the renderer's changes as (count, slot)).
     pub fn holds(&self, epoch: u64, eye: [f64; 3], radius: f64, corners: &[[f64; 3]; 4], opened: &[(u64, usize)]) -> bool {
+        let (lo, hi) = (eye.map(|v| (v - radius).floor() as i32), eye.map(|v| (v + radius).floor() as i32));
+        let near_ok = (lo[0]..=hi[0]).all(|x| (lo[1]..=hi[1]).all(|y| (lo[2]..=hi[2]).all(|z| self.sources.binary_search(&[x, y, z]).is_ok())));
         self.ok
             && epoch == self.epoch
+            && near_ok
             && (0..3).map(|i| (eye[i] - self.eye[i]).abs()).fold(0f64, f64::max) + radius <= self.radius
             && corners.iter().all(|c| self.cone.holds(*c))
             && !opened.iter().any(|&(s, i)| s >= self.seq && self.touched.get(i).copied().unwrap_or(true))
@@ -851,6 +904,7 @@ pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
     let r = (3.0f64 * 10.0 * 10.0).sqrt() + EYE_MARGIN * 3f64.sqrt();
     let ok = walk.run(
         job.eye,
+        job.core,
         job.radius,
         job.origins.len(),
         |k| slot_of(k).map(|i| Section { slot: i, vis: job.vis[i].as_deref() }),
@@ -858,7 +912,7 @@ pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
         |k| job.cone.admits_ball(job.eye, [k.0 as f64 * 16.0 + 8.0, k.1 as f64 * 16.0 + 8.0, k.2 as f64 * 16.0 + 8.0], r),
     );
     let touched = (0..job.origins.len()).map(|i| ok && walk.touched(i)).collect();
-    Done { seq: job.seq, epoch: job.epoch, eye: job.eye, radius: job.radius, cone: job.cone, touched, ok, visited: walk.visited }
+    Done { seq: job.seq, epoch: job.epoch, eye: job.eye, radius: job.radius, cone: job.cone, touched, sources: walk.sources.clone(), ok, visited: walk.visited }
 }
 
 /// The thread that walks (one job at a time).
@@ -1108,6 +1162,7 @@ mod tests {
             let ok = w.run(
                 eye,
                 radius,
+                radius,
                 (n * n * n) as usize,
                 |k| {
                     if k.0 < 0 || k.1 < 0 || k.2 < 0 || k.0 >= n || k.1 >= n || k.2 >= n {
@@ -1296,6 +1351,7 @@ mod tests {
                 let r = (3.0f64 * 10.0 * 10.0).sqrt() + EYE_MARGIN * 3f64.sqrt();
                 assert!(walk.run(
                     eye,
+                    0.2,
                     radius,
                     (n * n * n) as usize,
                     |k| {
@@ -1318,10 +1374,14 @@ mod tests {
                             let lo = [sx as f64 * 16.0, sy as f64 * 16.0, sz as f64 * 16.0];
                             let hi = lo.map(|v| v + 16.0);
                             for _ in 0..150 {
-                                // an eye in the box, its near reach what is left of the box
+                                // an eye in the box whose near cells are all sources (else the walk does not hold for it)
                                 let e: [f64; 3] = std::array::from_fn(|i| eye[i] + (rng.f() * 2.0 - 1.0) * EYE_MARGIN);
-                                let off = (0..3).map(|i| (e[i] - eye[i]).abs()).fold(0f64, f64::max);
-                                let near = radius - off;
+                                let near = 0.2;
+                                let (nlo, nhi) = (e.map(|v| (v - near).floor() as i32), e.map(|v| (v + near).floor() as i32));
+                                let held = (nlo[0]..=nhi[0]).all(|x| (nlo[1]..=nhi[1]).all(|y| (nlo[2]..=nhi[2]).all(|z| walk.sources.binary_search(&[x, y, z]).is_ok())));
+                                if !held {
+                                    continue;
+                                }
                                 let p = [lo[0] + rng.f() * 16.0, lo[1] + rng.f() * 16.0, lo[2] + rng.f() * 16.0];
                                 let d = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
                                 if !cone.holds(d) {
@@ -1345,7 +1405,8 @@ mod tests {
         let corners = [[-0.5, -0.4, 1.0], [0.5, -0.4, 1.0], [-0.5, 0.4, 1.0], [0.5, 0.4, 1.0]];
         let cone = Cone::around(&corners, TURN_MARGIN);
         assert!(corners.iter().all(|c| cone.holds(*c)) && !cone.all);
-        let d = Done { seq: 5, epoch: 2, eye: [0.0, 0.0, 0.0], radius: 1.2, cone, touched: vec![true, false], ok: true, visited: 0 };
+        let sources: Vec<[i32; 3]> = (-2..=1).flat_map(|x| (-2..=1).flat_map(move |y| (-2..=1).map(move |z| [x, y, z]))).collect();
+        let d = Done { seq: 5, epoch: 2, eye: [0.0, 0.0, 0.0], radius: 1.2, cone, touched: vec![true, false], sources, ok: true, visited: 0 };
         assert!(d.holds(2, [0.5, 0.0, -0.5], 0.2, &corners, &[]));
         // another window, an eye too far for its near reach, a view turned too far
         assert!(!d.holds(3, [0.0; 3], 0.2, &corners, &[]));

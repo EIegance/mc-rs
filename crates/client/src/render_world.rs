@@ -943,6 +943,7 @@ impl WorldRenderer {
             seq: self.walk.seq,
             epoch: self.walk.epoch,
             eye: view.eye,
+            core: view.radius,
             radius,
             cone: crate::section_graph::Cone::around(corners, crate::section_graph::TURN_MARGIN),
             count: (self.count_x, self.count_z),
