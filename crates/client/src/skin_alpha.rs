@@ -60,7 +60,8 @@ mod tests {
     #[test]
     fn the_reference_splits_alpha_255_from_alpha_254() {
         // (the texture's alpha is a byte / 255; the vertex colour's alpha is 1.0)
-        assert!(255.0f32 / 255.0 > OPAQUE_REF);
-        assert!(254.0f32 / 255.0 < OPAQUE_REF);
+        let byte = |a: u8| f32::from(std::hint::black_box(a)) / 255.0;
+        assert!(byte(255) > OPAQUE_REF);
+        assert!(byte(254) < OPAQUE_REF);
     }
 }

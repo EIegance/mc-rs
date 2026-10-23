@@ -3775,7 +3775,7 @@ mod tests {
     /// EXT-SKINA: the blended passes come farthest first, equal distances in the batch's order.
     #[test]
     fn the_blended_passes_run_farthest_first() {
-        let player = |x: f64| match crate::scene_entities::build(&[format!("player {x} 4 0")]).remove(0) {
+        let player = |x: f64| match crate::scene_entities::own_player_at((x, 5.62, 0.0, 0.0, 0.0), (0.0, 0.0), (x, 5.62, 0.0)) {
             mc_core::entity::Entity::Player(p) => p,
             _ => panic!("a player"),
         };
