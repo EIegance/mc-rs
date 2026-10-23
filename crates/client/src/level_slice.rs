@@ -19,9 +19,9 @@ use mc_core::chunk::{Chunk, Section};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Cells round the section the slice holds (the AO samples are one cell away and their light is read with the neighbour rule one more).
-/// At most 16 (the window of columns, the sections one above and below). The bench tries other widths.
-static MARGIN: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(2);
+/// Cells round the section the slice holds (the face and AO samples are one cell away; the light neighbour rule reaches one more and falls back).
+/// At most 16 (the window of columns, the sections one above and below). The bench (SOD-1, aws, 7 rounds interleaved) found 1 the cheapest of 1, 2 and 3.
+static MARGIN: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
 
 pub fn set_margin(m: i32) {
     MARGIN.store(m.clamp(0, 16), Ordering::Relaxed);
@@ -107,6 +107,11 @@ impl LevelSlice {
         }
         let (wx0, wz0, win) = view.window.as_ref()?;
         if *wx0 != cx.wrapping_sub(1) || *wz0 != cz.wrapping_sub(1) {
+            return None;
+        }
+        // a section without a block draws nothing and the compile only scans it: no slice (building one would cost more than the scan)
+        let centre = win[4].and_then(|c| c.sections[sy as usize].as_ref())?;
+        if centre.blocks.iter().all(|&b| b == 0) && centre.add.as_ref().is_none_or(|a| a.iter().all(|&b| b == 0)) {
             return None;
         }
         let has_sky = view.has_sky;

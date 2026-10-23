@@ -115,14 +115,14 @@ impl ReadMode {
     }
 }
 
-/// `MC_MESH_BENCH_MODES=0,2:2,2:3`: the modes compared, `mode[:margin]` each (default `0,2:2`: direct against the slice).
+/// `MC_MESH_BENCH_MODES=0,2:1,2:2`: the modes compared, `mode[:margin]` each (default `0,2:1`: direct against the slice at the default margin).
 fn modes_from_env() -> Vec<ReadMode> {
-    let spec = std::env::var("MC_MESH_BENCH_MODES").unwrap_or_else(|_| "0,2:2".to_string());
+    let spec = std::env::var("MC_MESH_BENCH_MODES").unwrap_or_else(|_| "0,2:1".to_string());
     spec.split(',')
         .map(|m| {
             let mut it = m.split(':');
             let mode = it.next().unwrap().parse().unwrap();
-            ReadMode { mode, margin: it.next().map_or(2, |x| x.parse().unwrap()) }
+            ReadMode { mode, margin: it.next().map_or(1, |x| x.parse().unwrap()) }
         })
         .collect()
 }
@@ -195,7 +195,7 @@ fn measure(w: &BenchWorld, atlas: &Atlas, colors: &Colormaps, modes: &[ReadMode]
             a.compiled = v.len();
         }
     }
-    ReadMode { mode: 2, margin: 2 }.apply();
+    ReadMode { mode: 2, margin: 1 }.apply();
     let mut base: Option<(u64, u64)> = None;
     for (mode, a) in modes.iter().zip(&mut accs) {
         let med: Vec<u64> = a.per_key.iter_mut().map(|v| median(v)).collect();
@@ -385,7 +385,7 @@ fn level_slice_meshes_are_identical() {
     let worlds = if release { bench_worlds(5, 5) } else { bench_worlds(3, 2) };
     // (the sections compared per world after the edits)
     let samples = if release { 1700 } else { 120 };
-    let variants = [ReadMode { mode: 2, margin: 2 }, ReadMode { mode: 1, margin: 2 }, ReadMode { mode: 2, margin: 1 }, ReadMode { mode: 2, margin: 16 }];
+    let variants = [ReadMode { mode: 2, margin: 1 }, ReadMode { mode: 1, margin: 1 }, ReadMode { mode: 2, margin: 0 }, ReadMode { mode: 2, margin: 2 }, ReadMode { mode: 2, margin: 16 }];
     let (mut compared, mut drawn, mut escapes) = (0usize, 0usize, 0usize);
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     for w in &worlds {
@@ -418,7 +418,7 @@ fn level_slice_meshes_are_identical() {
             }
         }
     }
-    ReadMode { mode: 2, margin: 2 }.apply();
+    ReadMode { mode: 2, margin: 1 }.apply();
     eprintln!("level slice: {compared} sections identical in {} modes ({drawn} drawn, {escapes} reads outside their copy)", variants.len());
     assert!(compared > if release { 8000 } else { 300 } && drawn * 4 > compared);
 }
