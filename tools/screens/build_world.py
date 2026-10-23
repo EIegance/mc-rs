@@ -1387,7 +1387,7 @@ def world_ctm():
     wall (x 8..13, y 4..7, with a 2 x 1 hole at x 10..11, y 6) and a solid glass cube (x 16..18, y 4..6, z 9..11); a glass floor over a hollow
     (x 30..36, z 10..16, y 3, orange wool at the bottom); a wall of glass panes (x 42..47, y 4..7, a 2 x 1 hole) and a window of panes in a
     stone wall (stone x 52..62, y 4..8, panes x 54..60, y 5..7); the same two with iron bars (x 72..77, and stone x 82..92 with bars x 84..90);
-    a ring of glass panes (x 100..106, z 12..18, three high, a gap at z 18) and one of iron bars (x 110..116)."""
+    a ring of glass panes (x 100..106, z 12..18, three high, a gap at z 18) and one of iron bars (x 110..116); windows (see the end)."""
     w = World()
     # the backdrops
     for x0, x1 in ((6, 20), (40, 49), (50, 64), (70, 79), (80, 94)):
@@ -1411,6 +1411,14 @@ def world_ctm():
         w.fill(x0, 4, 12, x0 + 6, 6, 18, bid)
         w.fill(x0 + 1, 4, 13, x0 + 5, 6, 17, 0)
         w.fill(x0 + 3, 4, 18, x0 + 3, 6, 18, 0)
+    # windows in stone walls against a black wool backdrop (z 6): a 2 x 2 and a 5 x 4 of glass blocks (x 120..125 and 128..138), the same of panes
+    # (x 140..145 and 148..158)
+    w.fill(118, 4, 6, 160, 10, 6, 35, 15)
+    for bid, x0 in ((20, 120), (102, 140)):
+        w.fill(x0, 4, 10, x0 + 5, 7, 10, 1)
+        w.fill(x0 + 2, 5, 10, x0 + 3, 6, 10, bid)
+        w.fill(x0 + 8, 4, 10, x0 + 18, 9, 10, 1)
+        w.fill(x0 + 11, 5, 10, x0 + 15, 8, 10, bid)
     return w
 
 

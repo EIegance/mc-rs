@@ -2,9 +2,9 @@
 //!
 //! A glass face whose neighbour in the face's plane is glass too loses its border on that side, so a wall of glass is one seamless sheet; a pane
 //! or a bar next to the same pane or bar does the same where they join. The textures are made here from the vanilla ones when the block atlas is
-//! stitched (no image asset): of a tile (`glass`, `iron_bars`) the border band on each connected side is replaced by the mirrored band just inside
-//! it, and where two connected sides meet but the diagonal neighbour is not connected, the corner pixels keep the border (the "inner corner" dot of
-//! the 47-tile set). The tiles are sprites named `<base>_ctm_<key>` (see [`variant_name`]) that the atlas holds only while the option is on, so
+//! stitched (no image asset): of a tile (`glass`, `iron_bars`) the border ring on each connected side is made fully transparent (the interior, the
+//! streaks, stays), and where two connected sides meet but the diagonal neighbour is not connected, the corner pixel keeps the border (the "inner
+//! corner" dot of the 47-tile set). Only the outer boundary of a whole glass area keeps its frame, as in OptiFine / CTM-mod glass. The tiles are sprites named `<base>_ctm_<key>` (see [`variant_name`]) that the atlas holds only while the option is on, so
 //! with `connected_textures=off` the atlas, the meshes and the picture are the original's.
 //!
 //! The mesher (`block_renderer.rs`, shared by both renderers) picks the tile of a face from the neighbours: [`key`] turns the eight neighbours in
@@ -90,13 +90,16 @@ pub fn variant_name(base: &str, k: u8) -> String {
     format!("{base}_ctm_{k:02x}")
 }
 
-/// The tile `k` made of `src` (`w` x `w` ARGB pixels): see the module text. The border is `w / 16` pixels wide (at least one).
+/// The tile `k` made of `src` (`w` x `w` ARGB pixels): see the module text. The border ring is `w / 16` pixels wide (at least one). On a connected
+/// side its pixels are fully transparent (the interior, the streaks, stays); where a connected side meets an unconnected one, the corner pixels
+/// carry on the line of the unconnected side (the neighbouring pixel of that line); where two connected sides meet the corner is transparent too,
+/// unless the diagonal neighbour is not connected: then the original corner pixel stays (the inner-corner dot).
 pub fn make_variant(src: &[u32], w: i32, k: u8) -> Vec<u32> {
     assert_eq!(src.len(), (w * w) as usize, "a square tile");
     let b = (w / 16).max(1);
-    // the pixel just inside the border band that a band pixel is replaced by (the band mirrored about its inner edge)
-    let in_left = |p: i32| 2 * b - 1 - p;
-    let in_right = |p: i32| 2 * (w - b) - 1 - p;
+    // the pixel of the unconnected line that a corner pixel carries on: the band's own pixel next to the corner, mirrored about the band's inner edge
+    let along_left = |p: i32| 2 * b - 1 - p;
+    let along_right = |p: i32| 2 * (w - b) - 1 - p;
     let mut out = src.to_vec();
     for py in 0..w {
         for px in 0..w {
@@ -107,26 +110,24 @@ pub fn make_variant(src: &[u32], w: i32, k: u8) -> Vec<u32> {
             let hc = (left && k & LEFT != 0) || (right && k & RIGHT != 0);
             let vc = (top && k & UP != 0) || (bottom && k & DOWN != 0);
             let dot = (top && left && k & DOT_UL != 0) || (top && right && k & DOT_UR != 0) || (bottom && left && k & DOT_DL != 0) || (bottom && right && k & DOT_DR != 0);
-            let (mut sx, mut sy) = (px, py);
-            if (left || right) && (top || bottom) {
-                // a corner: both sides connected and the diagonal too: the inside; only one side: the line of the other side goes on
+            let corner = (left || right) && (top || bottom);
+            let o = (py * w + px) as usize;
+            if corner {
                 if hc && vc {
-                    if dot {
-                        continue;
+                    if !dot {
+                        out[o] = 0;
                     }
-                    sx = if left { in_left(px) } else { in_right(px) };
-                    sy = if top { in_left(py) } else { in_right(py) };
                 } else if hc {
-                    sx = if left { in_left(px) } else { in_right(px) };
+                    // (the line of the top / bottom border goes on to the edge)
+                    let sx = if left { along_left(px) } else { along_right(px) };
+                    out[o] = src[(py * w + sx) as usize];
                 } else if vc {
-                    sy = if top { in_left(py) } else { in_right(py) };
+                    let sy = if top { along_left(py) } else { along_right(py) };
+                    out[o] = src[(sy * w + px) as usize];
                 }
-            } else if (left || right) && hc {
-                sx = if left { in_left(px) } else { in_right(px) };
-            } else if (top || bottom) && vc {
-                sy = if top { in_left(py) } else { in_right(py) };
+            } else if ((left || right) && hc) || ((top || bottom) && vc) {
+                out[o] = 0;
             }
-            out[(py * w + px) as usize] = src[(sy * w + sx) as usize];
         }
     }
     out
@@ -182,11 +183,13 @@ mod tests {
         let t = tile();
         assert_eq!(make_variant(&t, 16, 0), t);
         let left = make_variant(&t, 16, LEFT);
-        for y in 0..16 {
-            // column 0 is column 1 (the interior mirrored), and the other sides keep their border
-            assert_eq!(at(&left, 0, y), at(&t, 1, y), "row {y}");
+        for y in 1..15 {
+            // column 0 is transparent, the interior is untouched
+            assert_eq!(at(&left, 0, y), 0, "row {y}");
+            for x in 1..15 {
+                assert_eq!(at(&left, x, y), at(&t, x, y));
+            }
         }
-        assert_eq!(at(&left, 0, 1), 5, "the highlight's mirror");
         assert_eq!(at(&left, 15, 8), 9);
         assert_eq!(at(&left, 8, 0), 9);
         assert_eq!(at(&left, 8, 15), 9);
@@ -196,19 +199,20 @@ mod tests {
     }
 
     #[test]
-    fn two_connected_sides_meeting_give_a_dot_or_a_seamless_corner() {
+    fn two_connected_sides_meeting_give_a_dot_or_a_transparent_corner() {
         let t = tile();
         let dot = make_variant(&t, 16, LEFT | UP | DOT_UL);
         assert_eq!(at(&dot, 0, 0), 9, "the dot");
-        assert_eq!(at(&dot, 1, 0), at(&t, 1, 1), "the top border is gone");
-        assert_eq!(at(&dot, 0, 1), at(&t, 1, 1), "the left border is gone");
+        assert_eq!(at(&dot, 1, 0), 0, "the top border is gone");
+        assert_eq!(at(&dot, 0, 1), 0, "the left border is gone");
         let seamless = make_variant(&t, 16, LEFT | UP);
-        assert_eq!(at(&seamless, 0, 0), at(&t, 1, 1), "no dot: the inside");
-        // all sides, all diagonals: nothing of the border is left
+        assert_eq!(at(&seamless, 0, 0), 0, "no dot: transparent");
+        // all sides, all diagonals: no border pixel is left, the interior is the glass's
         let all = make_variant(&t, 16, 15);
         for y in 0..16 {
             for x in 0..16 {
-                assert_ne!(at(&all, x, y), 9, "({x}, {y})");
+                let inside = (1..15).contains(&x) && (1..15).contains(&y);
+                assert_eq!(at(&all, x, y), if inside { at(&t, x, y) } else { 0 }, "({x}, {y})");
             }
         }
     }
@@ -227,7 +231,7 @@ mod tests {
         }
         let v = make_variant(&t, 32, RIGHT);
         for y in 4..28 {
-            assert_eq!((v[y * 32 + 30], v[y * 32 + 31]), (1, 1), "row {y}");
+            assert_eq!((v[y * 32 + 30], v[y * 32 + 31]), (0, 0), "row {y}");
             assert_eq!(v[y * 32], 9);
         }
     }

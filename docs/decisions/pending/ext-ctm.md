@@ -7,8 +7,10 @@ the original's atlas, meshes and picture**: the `ctm_*` scenes (8 oracle capture
 0.000 % off the original's with the option off.
 
 **How.**
-- Textures are generated, no asset: `ctm.rs`. A tile's border band (`w/16` px) on each connected side is replaced by the band mirrored just inside it;
-  where two connected sides meet and the diagonal neighbour is not connected the corner pixels keep the border (the inner-corner dot). Key = 4 side bits +
+- Textures are generated, no asset: `ctm.rs`. A tile's border ring (`w/16` px) on each connected side is made fully transparent (interior streaks stay, as in
+  OptiFine / CTM-mod glass; user feedback 2026-10-22 corrected a first version that mirrored the inner band); a corner next to one connected side carries the
+  unconnected line on; where two connected sides meet the corner is transparent too, except the original corner pixel stays (the inner-corner dot) when the
+  diagonal neighbour is not connected. Only the outer boundary of a glass area keeps its frame. Key = 4 side bits +
   4 dot bits, 47 valid keys = the 47-tile set. Sprites `glass_ctm_<key>` (glass blocks and panes) and `iron_bars_ctm_<key>` are stitched into the blocks
   atlas by `Atlas::stitch_with(.., level)` only when the level asks (`Atlas::ctm` records it; items atlas never). 94 tiles still fit the 512 x 512 atlas.
   The tiles are made of the loaded sprite, so a resource pack's glass is connected too; an animated or missing base gets none (the vanilla sprite is drawn).
@@ -22,8 +24,7 @@ the original's atlas, meshes and picture**: the `ctm_*` scenes (8 oracle capture
   the resource-reload path stitches the atlas again and meshes every section again (`apply_resource_reload` -> `Game::reload_resources`).
 - Pane top strips and end caps (`glass_pane_top` columns 7..9) are not changed (only the wall quads connect).
 
-**Findings.** Vanilla's glass.png border is irregular (gaps at (3,0), (6,15), (7,15), (10,15)); the connected tiles keep those gaps, so the line
-between connected faces is gone but an open border still shows them. Iron bars' texture has almost no border pixels: the bars change by ~0.5 % of a
+**Findings.** Vanilla's glass.png border is irregular (gaps at (3,0), (6,15), (7,15), (10,15)); the outer frame keeps those gaps. Iron bars' texture has almost no border pixels: the bars change by ~0.5 % of a
 frame (the cross-bars at block joins), far less than glass; the user judges from the screenshots whether bars need more (e.g. hand-made tiles).
 
 **Alternatives.** (a) Patch UVs without new tiles: not possible, the border is in the texture. (b) Variants always in the atlas: changes every sprite's
