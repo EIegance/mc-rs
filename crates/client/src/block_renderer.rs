@@ -296,6 +296,9 @@ pub struct BlockRenderer<'a, V: BlockView> {
     /// Option `slab_shading_fix` (VK-S, not vanilla): a hanging half block (a top slab, an upside-down stair) is lit by the cell under it as
     /// well (see [`Self::light_color`]). Off: vanilla's light, byte for byte. Taken from the option when the renderer is made.
     pub slab_fix: bool,
+    /// Option `cull_leaves` (LOWEND-1, not vanilla): with fancy leaves a leaf face is not made when this many blocks in front of it are all
+    /// leaves (0 = off: vanilla's faces, byte for byte; see `leaf_cull.rs`). Taken from the option when the renderer is made.
+    pub cull_leaves: u8,
     /// SOD-2: the light colour and ambient-occlusion light of the cells round the section being compiled, each computed once (see [`LightCache`]).
     light_cache: Option<LightCache>,
     /// SOD-3: the biome averages of the columns of the section being compiled, each worked out once (see [`TintCache`]).
@@ -539,6 +542,20 @@ fn slab_fix_now() -> bool {
     crate::gfx_options::slab_shading_fix()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The `cull_leaves` depth as a test sets it for its own thread, in place of the option (which is global to the test process).
+    pub static CULL_LEAVES_TEST: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+fn cull_leaves_now() -> u8 {
+    #[cfg(test)]
+    if let Some(v) = CULL_LEAVES_TEST.with(|c| c.get()) {
+        return v;
+    }
+    crate::leaf_cull::depth()
+}
+
 impl<'a, V: BlockView> BlockRenderer<'a, V> {
     pub fn new(world: &'a V, atlas: &'a Atlas, colors: &'a Colormaps, fancy: bool, ao_setting: i32) -> Self {
         Self {
@@ -549,6 +566,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             ao_setting,
             tess: Tesselator::new(),
             slab_fix: slab_fix_now(),
+            cull_leaves: cull_leaves_now(),
             light_cache: None,
             tint_cache: None,
             fluid_cache: None,
@@ -911,7 +929,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 if self.world.get_block(x, y, z) == id { false } else { base(self) }
             }
             18 => {
-                if !self.fancy && self.world.get_block(x, y, z) == id { false } else { base(self) }
+                if !self.fancy && self.world.get_block(x, y, z) == id {
+                    false
+                } else if self.fancy && self.cull_leaves > 0 && self.leaf_face_buried(x, y, z, face) {
+                    // `cull_leaves` (LOWEND-1, not vanilla): the blocks in front of the face are leaves, `cull_leaves` of them
+                    false
+                } else {
+                    base(self)
+                }
             }
             // IceBlock: the base rule with the face mirrored
             79 => {
@@ -972,6 +997,21 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             }
             _ => base(self),
         }
+    }
+
+    /// `cull_leaves` (LOWEND-1): whether the `cull_leaves` blocks from (x, y, z) (the leaf's neighbour) onwards in the direction of `face` are all
+    /// leaves (`CullLessLeaves.shouldCullSide`; depth 1 is CullLeaves' "the neighbour is a leaf"). A cell the slice does not hold is read the
+    /// ordinary way (the chunk path), and one that is not loaded is air, which ends the run.
+    fn leaf_face_buried(&self, x: i32, y: i32, z: i32, face: i32) -> bool {
+        let (dx, dy, dz) = match face {
+            0 => (0, -1, 0),
+            1 => (0, 1, 0),
+            2 => (0, 0, -1),
+            3 => (0, 0, 1),
+            4 => (-1, 0, 0),
+            _ => (1, 0, 0),
+        };
+        (0..i32::from(self.cull_leaves)).all(|i| self.world.get_block(x + dx * i, y + dy * i, z + dz * i) == 18)
     }
 
     /// `SlabBlock.shouldRenderFace` for a single slab.

@@ -66,6 +66,21 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
     note(ui, "OpenGL is the original renderer. Vulkan needs a Vulkan 1.2 card; without one the client starts OpenGL.", false);
     toggle(ui, &mut s.skin_transparency, "Skin transparency", "Semi-transparent pixels of a skin and its hat layer blend. Deleted pixels stay invisible.",
         "Not vanilla: 1.6.4 draws every visible skin pixel opaque (a texel under alpha 10 % is left out, the rest is solid). With this on, the Rust client blends the semi-transparent pixels of the players' skin and hat layers with what is behind them (the body under the hat, the world), in both renderers; fully deleted pixels (alpha 0) stay invisible as before. Off is vanilla's draw (--skin-transparency on|off, MC_SKIN_TRANSPARENCY). Can be switched in the game at once (Options > Extensions > Graphics).");
+    ui.horizontal(|ui| {
+        ui.label("Cull leaves");
+        let label = if s.cull_leaves == 0 { "Off".to_string() } else { s.cull_leaves.to_string() };
+        egui::ComboBox::from_id_salt("cull_leaves")
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.cull_leaves, 0, "Off");
+                for depth in 1..=game::CULL_LEAVES_MAX {
+                    ui.selectable_value(&mut s.cull_leaves, depth, depth.to_string());
+                }
+            })
+            .response
+            .on_hover_text("Not vanilla: with fancy leaves, the faces inside a canopy are not drawn, which saves the graphics card work on weak hardware. The number is how many leaf blocks in a row must lie in front of a face to hide it: 1 hides every face next to a leaf (like the CullLeaves mod), 2 to 4 keep that many outer layers (like Cull Less Leaves). Off draws every face, as the original does. Fast leaves are not affected. Written to rust-extensions.txt as cull_leaves=off|1|2|3|4; applies at once in the game's Options > Extensions > Graphics too.");
+    });
+    note(ui, "Fancy leaves skip the faces hidden inside the canopy. Off: all faces (vanilla).", true);
     ui.add_enabled_ui(s.graphics.renderer == "vulkan", |ui| {
         ui.horizontal(|ui| {
             ui.label("Render distance (Vulkan)");

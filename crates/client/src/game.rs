@@ -309,6 +309,8 @@ pub struct Game {
     /// LIVE-GFX: the `gfx_options` generations of `client_relight` and `slab_shading_fix` this game has applied (`reload_renderers` builds the
     /// sections again when one moved), and the mip levels and anisotropy the native terrain's atlas has (`apply_mip_options`).
     live_gen: (u64, u64),
+    /// LOWEND-1: the `leaf_cull::generation` this game has meshed with (`reload_renderers` meshes every section again when the depth changed).
+    leaf_gen: u64,
     mip_applied: (u8, u8),
     /// LIVE-GFX: which backend paths this game follows (`follow_backend_paths`): the world renders through the native terrain; the sky was
     /// compiled for `sky_path=native`.
@@ -562,6 +564,7 @@ impl Game {
             view_distance: ctx.options.window_key(),
             rd_pending: (0, 0),
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
+            leaf_gen: crate::leaf_cull::generation(),
             mip_applied: crate::vk_backend::terrain_filter_key(),
             terrain_native: crate::vk_backend::terrain_active(),
             sky_native: crate::vk_backend::sky_native(),
@@ -1065,6 +1068,12 @@ impl Game {
                 };
                 crate::client_light::restart(chunks, has_sky);
             }
+        }
+        // LOWEND-1: the leaf culling depth changed (Options > Extensions > Graphics): every section is meshed again with the new rule
+        let leaf_gen = crate::leaf_cull::generation();
+        if leaf_gen != self.leaf_gen {
+            self.leaf_gen = leaf_gen;
+            remesh = true;
         }
         if !remesh && o.fancy_graphics == self.fancy && o.ambient_occlusion == self.ao && o.advanced_opengl == self.advanced_opengl {
             return;

@@ -81,6 +81,7 @@ mod item_sink;
 mod potion_gui;
 mod keys;
 mod lan_screen;
+mod leaf_cull;
 mod level_slice;
 mod lang;
 mod map_render;
@@ -4100,6 +4101,10 @@ fn main() {
     // `--skin-transparency on|off` / `MC_SKIN_TRANSPARENCY` (not vanilla; off by default): semi-transparent skin pixels of the players blend
     if ext.skin_transparency {
         eprintln!("[client] semi-transparent skin pixels blend (not vanilla; --skin-transparency off / MC_SKIN_TRANSPARENCY=0 turns it off)");
+    }
+    // `--cull-leaves off|1..4` / `MC_CULL_LEAVES` (LOWEND-1, not vanilla; off by default): fancy leaves skip the faces hidden inside the canopy
+    if ext.cull_leaves > 0 {
+        eprintln!("[client] leaf culling depth {} (not vanilla; --cull-leaves off / MC_CULL_LEAVES=off turns it off)", ext.cull_leaves);
     }
     // `--vanilla-dimension-screen` / `MC_INSTANT_TRAVEL=0` (not vanilla; the default is instant travel): vanilla's downloading screen on a dimension change
     if !ext.instant_travel {

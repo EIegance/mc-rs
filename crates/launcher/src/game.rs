@@ -245,6 +245,9 @@ impl Layout {
             // the skin transparency (not vanilla, off by default): the flag and the variable, always set, for the same reason
             let skin_alpha = if settings.skin_transparency { "on" } else { "off" };
             cmd.args(["--skin-transparency", skin_alpha]).env("MC_SKIN_TRANSPARENCY", if settings.skin_transparency { "1" } else { "0" });
+            // the leaf culling depth (not vanilla, off by default): the flag and the variable, always set, for the same reason
+            let cull = cull_leaves_text(settings.cull_leaves);
+            cmd.args(["--cull-leaves", cull.as_str()]).env("MC_CULL_LEAVES", cull.as_str());
             // the flight recorder (not vanilla): the variables always set, so the launcher's own environment never leaks into an instance
             cmd.env("MC_FLIGHT_RECORDER", if settings.flight_recorder { "1" } else { "0" });
             cmd.env("MC_FLIGHT_SECONDS", settings.flight_seconds.clamp(*FLIGHT_SECONDS_RANGE.start(), *FLIGHT_SECONDS_RANGE.end()).to_string());
@@ -443,6 +446,14 @@ fn write_server_properties(dir: &Path, port: u16) -> Result<(), String> {
     std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())
 }
 
+/// The deepest `cull_leaves` setting (the client's `leaf_cull::MAX_DEPTH`).
+pub const CULL_LEAVES_MAX: u8 = 4;
+
+/// The text of a `cull_leaves` depth for the client: `off`, or `1` to `4` (more is 4).
+pub fn cull_leaves_text(depth: u8) -> String {
+    if depth == 0 { "off".to_string() } else { depth.min(CULL_LEAVES_MAX).to_string() }
+}
+
 /// The seconds the flight recorder keeps: the range of the setting and its default.
 pub const FLIGHT_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=120;
 pub const FLIGHT_SECONDS_DEFAULT: u32 = 30;
@@ -513,6 +524,9 @@ pub struct Settings {
     /// The Rust client's skin transparency (`--skin-transparency on|off`, `MC_SKIN_TRANSPARENCY`): semi-transparent pixels of the players' skin and
     /// hat layers blend; fully deleted pixels stay invisible. Not vanilla (the original draws every visible skin pixel opaque); off by default.
     pub skin_transparency: bool,
+    /// The Rust client's leaf culling (`--cull-leaves off|1..4`, `MC_CULL_LEAVES`; LOWEND-1): 0 is off (vanilla's faces), 1 to 4 hides the faces of
+    /// fancy leaves that have that many leaf blocks in a row in front of them (1 = CullLeaves, more = Cull Less Leaves). Not vanilla; off by default.
+    pub cull_leaves: u8,
     /// The single-player server's simulation distance (`MC_SIMULATION_DISTANCE`, D1; an extension, vanilla 1.6.4 has no such setting):
     /// the chunk radius around the player that gets random ticks (crops, fire, ice, leaves ...); the mob spawner's radius is one more.
     /// 7 = vanilla (the default), 1..=15. Not vanilla otherwise.
@@ -1197,6 +1211,7 @@ impl Default for Settings {
             flight_seconds: FLIGHT_SECONDS_DEFAULT,
             flight_key: "R".into(),
             skin_transparency: false,
+            cull_leaves: 0,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
@@ -1568,6 +1583,32 @@ pub(crate) mod tests {
         let s = Settings { skin_transparency: true, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(back.skin_transparency);
+    }
+
+    #[test]
+    fn the_leaf_culling_is_off_by_default_and_reaches_the_rust_client() {
+        // a launcher.json from before the setting loads with it off
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(old.cull_leaves == 0 && Settings::default().cull_leaves == 0);
+        assert_eq!((cull_leaves_text(0), cull_leaves_text(1), cull_leaves_text(4), cull_leaves_text(9)), ("off".into(), "1".into(), "4".into(), "4".into()));
+        let layout = scratch_layout("cull-leaves");
+        for (depth, flag) in [(0, "off"), (1, "1"), (3, "3"), (4, "4")] {
+            let settings = Settings { cull_leaves: depth, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            let args = args_of(&cmd);
+            let at = args.iter().position(|a| a == "--cull-leaves").expect("flag");
+            assert_eq!(args[at + 1], flag);
+            assert_eq!(env_of(&cmd, "MC_CULL_LEAVES"), vec![Some(std::ffi::OsString::from(flag))]);
+        }
+        // the Java builds know no such flag
+        let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
+        assert!(!args_of(&java).iter().any(|a| a == "--cull-leaves"));
+        assert!(env_of(&java, "MC_CULL_LEAVES").is_empty());
+        let _ = std::fs::remove_dir_all(&layout.root);
+        // and it survives a save and a load
+        let s = Settings { cull_leaves: 2, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.cull_leaves, 2);
     }
 
     #[test]
