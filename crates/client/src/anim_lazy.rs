@@ -213,9 +213,9 @@ impl AnimGrid {
         }
         let mut mask = 0u64;
         let mut last = (i32::MIN, 0, 0, 0);
-        for quad in b.data[..b.vertex_count as usize * 8].chunks_exact(32) {
+        for quad in b.data[..b.vertex_count as usize * 8].as_chunks::<32>().0 {
             let (mut u0, mut u1, mut v0, mut v1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-            for v in quad.chunks_exact(8) {
+            for v in quad.as_chunks::<8>().0 {
                 let (u, w) = (f32::from_bits(v[3]), f32::from_bits(v[4]));
                 u0 = u0.min(u);
                 u1 = u1.max(u);

@@ -727,9 +727,9 @@ fn animated_sprite_sets_match_a_brute_force_scan() {
     let brute = |b: &render_gl::TessBuffer| -> u64 {
         assert!(b.mode == 7 && b.vertex_count % 4 == 0, "mode {} vertices {}", b.mode, b.vertex_count);
         let mut mask = 0u64;
-        for quad in b.data[..b.vertex_count as usize * 8].chunks_exact(32) {
+        for quad in b.data[..b.vertex_count as usize * 8].as_chunks::<32>().0 {
             let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-            for v in quad.chunks_exact(8) {
+            for v in quad.as_chunks::<8>().0 {
                 // (a batch that never set a texture coordinate samples (0, 0))
                 let (u, w) = if b.textured { (f64::from(f32::from_bits(v[3])), f64::from(f32::from_bits(v[4]))) } else { (0.0, 0.0) };
                 (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(w), v1.max(w));
@@ -771,10 +771,10 @@ fn animated_sprite_sets_match_a_brute_force_scan() {
                 }
                 scan_ns += started.elapsed().as_nanos();
                 let reported = c.anim.expect("compiled with the lazy uploads on");
-                for l in 0..2 {
-                    let want = c.layers[l].as_ref().map_or(0, |b| brute(b));
+                for (l, layer) in c.layers.iter().enumerate() {
+                    let want = layer.as_ref().map_or(0, brute);
                     assert_eq!(reported[l], want, "{}: section {key:?} layer {l}: reported {:#b}, brute force {:#b}", w.name, reported[l], want);
-                    layers += c.layers[l].is_some() as usize;
+                    layers += layer.is_some() as usize;
                     bits_seen |= want;
                 }
                 compared += 1;
