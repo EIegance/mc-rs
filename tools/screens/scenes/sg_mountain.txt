@@ -1,0 +1,11 @@
+# SOD-6 (the section graph): the foot of the 139-block mountain beside the spawn of seed 25, looking at it
+seed=25
+x=-248.5
+y=80.62
+z=275.5
+yaw=170
+pitch=-5
+time=6000
+weather=clear
+wait=200
+opt.viewDistance=0

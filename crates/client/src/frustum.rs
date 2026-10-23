@@ -7,6 +7,8 @@ pub struct Frustum {
     planes: [[f32; 4]; 6],
     /// The model-view matrix the planes were made with (the camera's; `occlusion` takes the eye from it).
     model: [f32; 16],
+    /// The projection matrix they were made with (SOD-6 takes the near plane's reach from it).
+    projection: [f32; 16],
 }
 
 impl Frustum {
@@ -35,12 +37,17 @@ impl Frustum {
             }
             planes[i] = v;
         }
-        Self { planes, model: *model }
+        Self { planes, model: *model, projection: *projection }
     }
 
     /// The model-view matrix the planes were made with.
     pub fn model(&self) -> &[f32; 16] {
         &self.model
+    }
+
+    /// The projection matrix the planes were made with.
+    pub fn projection(&self) -> &[f32; 16] {
+        &self.projection
     }
 
     /// `FrustumData.contains`: false when all eight corners are behind one plane. Boxes are relative to the camera.

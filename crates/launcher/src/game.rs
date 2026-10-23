@@ -600,6 +600,13 @@ pub struct GraphicsSettings {
     /// `gpu_culling` (VK11, Vulkan renderer): the frustum and facing tests of the native terrain run in a compute pass, the opaque draws are
     /// `vkCmdDrawIndexedIndirectCount`. The picture is the same; [`GPU_CULLING_DEFAULT`] (the client's `gfx_options::GPU_CULLING_DEFAULT`).
     pub gpu_culling: bool,
+    /// `section_graph` (SOD-6, Vulkan renderer) and `section_graph_gl` (the OpenGL renderer): terrain sections that no line of sight from the eye
+    /// reaches past the drawn solid faces are not drawn. The picture is the same; [`SECTION_GRAPH_DEFAULT`] / off (the OpenGL renderer's call
+    /// sequence is the parity reference).
+    pub section_graph: bool,
+    pub section_graph_gl: bool,
+    /// `vk_watertight_seams` (SOD-6b, Vulkan renderer; not vanilla): the terrain's vertices are seam-exact, [`VK_WATERTIGHT_DEFAULT`].
+    pub vk_watertight_seams: bool,
     /// `emu_thread` (EP2, Vulkan renderer): the GL emulator's work on a worker thread. The picture is the same; [`EMU_THREAD_DEFAULT`].
     pub emu_thread: bool,
     /// `render_distance` (VK-RD, Vulkan renderer): chunks drawn, 2 to 32 ([`RENDER_DISTANCE_RANGE`]), instead of the game's Far / Normal / Short /
@@ -891,7 +898,7 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 19] = [
+pub const GRAPHICS_KEYS: [&str; 22] = [
     "renderer",
     "particle_culling",
     "client_relight",
@@ -902,6 +909,9 @@ pub const GRAPHICS_KEYS: [&str; 19] = [
     "frame_limiter",
     "limiter_point",
     "gpu_culling",
+    "section_graph",
+    "section_graph_gl",
+    "vk_watertight_seams",
     "emu_thread",
     "render_distance",
     "vk_tier",
@@ -922,6 +932,12 @@ pub const GL_RENDER_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 2..=16;
 
 /// The default of `gpu_culling` (the client's `gfx_options::GPU_CULLING_DEFAULT`).
 pub const GPU_CULLING_DEFAULT: bool = true;
+
+/// The default of `section_graph` (the client's `gfx_options::SECTION_GRAPH_DEFAULT`).
+pub const SECTION_GRAPH_DEFAULT: bool = true;
+
+/// The default of `vk_watertight_seams` (the client's `gfx_options::VK_WATERTIGHT_DEFAULT`).
+pub const VK_WATERTIGHT_DEFAULT: bool = true;
 
 /// The default of `emu_thread` (the client's `gfx_options::EMU_THREAD_DEFAULT`).
 pub const EMU_THREAD_DEFAULT: bool = true;
@@ -986,6 +1002,9 @@ impl Default for GraphicsSettings {
             frame_limiter: FrameLimiter::default(),
             limiter_point: LimiterPoint::default(),
             gpu_culling: GPU_CULLING_DEFAULT,
+            section_graph: SECTION_GRAPH_DEFAULT,
+            section_graph_gl: false,
+            vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
             emu_thread: EMU_THREAD_DEFAULT,
             render_distance: RENDER_DISTANCE_DEFAULT,
             render_distance_gl: None,
@@ -1027,6 +1046,9 @@ impl GraphicsSettings {
         v.push(("frame_limiter", self.frame_limiter.key().to_string()));
         v.push(("limiter_point", self.limiter_point.key().to_string()));
         v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
+        v.push(("section_graph", if self.section_graph { "on" } else { "off" }.to_string()));
+        v.push(("section_graph_gl", if self.section_graph_gl { "on" } else { "off" }.to_string()));
+        v.push(("vk_watertight_seams", if self.vk_watertight_seams { "on" } else { "off" }.to_string()));
         v.push(("emu_thread", if self.emu_thread { "on" } else { "off" }.to_string()));
         v.push(("render_distance", self.render_distance.clamp(*RENDER_DISTANCE_RANGE.start(), *RENDER_DISTANCE_RANGE.end()).to_string()));
         if let Some(gl) = self.render_distance_gl {
@@ -1097,6 +1119,9 @@ impl GraphicsSettings {
             g.limiter_point = [LimiterPoint::BeforePresent, LimiterPoint::BeforeInput, LimiterPoint::AfterPresent][i];
         }
         g.gpu_culling = flag("gpu_culling").unwrap_or(g.gpu_culling);
+        g.section_graph = flag("section_graph").unwrap_or(g.section_graph);
+        g.section_graph_gl = flag("section_graph_gl").unwrap_or(g.section_graph_gl);
+        g.vk_watertight_seams = flag("vk_watertight_seams").unwrap_or(g.vk_watertight_seams);
         g.emu_thread = flag("emu_thread").unwrap_or(g.emu_thread);
         if let Some(n) = get("render_distance").and_then(|v| v.parse::<i64>().ok()) {
             g.render_distance = n.clamp(i64::from(*RENDER_DISTANCE_RANGE.start()), i64::from(*RENDER_DISTANCE_RANGE.end())) as u32;
@@ -1770,7 +1795,8 @@ pub(crate) mod tests {
     fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nemu_thread=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
+        let sg = if SECTION_GRAPH_DEFAULT { "on" } else { "off" };
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nsection_graph={sg}\nsection_graph_gl=off\nvk_watertight_seams=on\nemu_thread=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };

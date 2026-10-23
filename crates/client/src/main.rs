@@ -95,6 +95,7 @@ mod menu_scene;
 mod mob_models;
 mod name_target;
 mod occlusion;
+mod section_graph;
 mod occlusion_audit;
 mod multiplayer;
 mod server_ping;
@@ -2579,8 +2580,16 @@ impl App {
                 // `MC_GFX_DIFF=<key>:N[:seed[:radius[:vertical radius]]]`: N random cameras round the scene's, each drawn with the boolean graphics key off and on
                 // (`MC_OCC_DIFF=N[...]` is the same for the occlusion culling)
                 if let (Some((toggle, spec)), Some(s)) = (gfx_toggle_env("MC_GFX_DIFF", "MC_OCC_DIFF"), self.scene.clone()) {
+                    // (the Vulkan renderer: every frame of the diff is a frame of its own, so a frame's terrain passes stay within its limit)
+                    let vk = self.vk.as_ref();
+                    let mut next_frame = || {
+                        if let Some(v) = vk {
+                            v.end_frame();
+                            v.begin_frame();
+                        }
+                    };
                     let ok = match self.game.as_mut() {
-                        Some(g) => gfx_diff(self.ctx.as_mut().unwrap(), g, &s, &toggle, &spec),
+                        Some(g) => gfx_diff(self.ctx.as_mut().unwrap(), g, &s, &toggle, &spec, &mut next_frame),
                         None => false,
                     };
                     event_loop.exit();
@@ -3351,6 +3360,19 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (occlusion::TESTED.load(Ordering::Relaxed), occlusion::CULLED.load(Ordering::Relaxed)),
             exact: true,
         }),
+        // SOD-6: `MC_GFX_DIFF=section_graph:2000:7` draws random cameras with the section graph held back and with it
+        "section_graph" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "sections",
+            set: |on| {
+                // (each frame of the test has another camera: the walk is made for it, on this thread)
+                section_graph::set_sync(true);
+                section_graph::set_suspended(!on);
+            },
+            counts: || (section_graph::TESTED.load(Ordering::Relaxed), section_graph::CULLED.load(Ordering::Relaxed)),
+            exact: true,
+        }),
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",
@@ -3411,7 +3433,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, particle_culling, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;
@@ -3421,7 +3443,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
 /// `MC_GFX_DIFF`: the proof that a graphics key changes no pixel. `spec` is `N[:seed[:radius[:vertical radius]]]`. Draws the world from N random
 /// cameras (the scene's position moved by up to `radius` blocks, 12 by default, any yaw and pitch) twice, with the key off and on, and compares
 /// the two frames byte for byte. Prints the result and returns whether all were identical (and the key really skipped something).
-fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &GfxToggle, spec: &str) -> bool {
+fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &GfxToggle, spec: &str, next_frame: &mut dyn FnMut()) -> bool {
     let tag = format!("{}-diff", toggle.tag);
     if !toggle.exact {
         fatal(&format!("MC_GFX_DIFF: '{}' changes the picture on purpose (use MC_GFX_BENCH, or the look scenes)", toggle.key));
@@ -3449,7 +3471,8 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
         }
         px
     };
-    let frame = |g: &mut game::Game, ctx: &mut Ctx, on: bool| {
+    let mut frame = |g: &mut game::Game, ctx: &mut Ctx, on: bool| {
+        next_frame();
         (toggle.set)(on);
         unsafe {
             gl::Viewport(0, 0, dw, dh);
@@ -3459,6 +3482,7 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
         read()
     };
     let (mut same, mut differ) = (0u32, 0u32);
+    let only: Option<u32> = std::env::var("MC_GFX_DIFF_ONLY").ok().and_then(|v| v.trim().parse().ok());
     let t0 = (toggle.counts)();
     for i in 0..n {
         let mut cam = (
@@ -3472,6 +3496,10 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
             // (the first one is the scene's own camera)
             cam = s.camera;
         }
+        // (`MC_GFX_DIFF_ONLY=<i>`: only camera i is drawn, to look at one difference again)
+        if only.is_some_and(|o| o != i) {
+            continue;
+        }
         g.pin_camera(cam, cam);
         let plain = frame(g, ctx, false);
         let culled = frame(g, ctx, true);
@@ -3482,6 +3510,26 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
             let at = plain.iter().zip(&culled).position(|(a, b)| a != b).unwrap_or(0) / 3;
             let bad = plain.chunks(3).zip(culled.chunks(3)).filter(|(a, b)| a != b).count();
             eprintln!("[{tag}] camera {i} {cam:?}: {bad} pixels differ, the first at ({}, {})", at as i32 % dw, at as i32 / dw);
+            if only.is_some() {
+                // (looking at one camera again: where the first differing pixel is in the world, in each frame, from the depth buffer)
+                let (px, py) = (at as i32 % dw, at as i32 / dw);
+                for on in [false, true] {
+                    frame(g, ctx, on);
+                    let mut depth = 0f32;
+                    unsafe { gl::ReadPixels(px, py, 1, 1, gl::DEPTH_COMPONENT, gl::FLOAT, &mut depth as *mut f32 as *mut _) };
+                    let (pm, mm) = cam_matrix::matrices();
+                    let f = |m: &[f32; 16]| -> rod_fix::Mat { std::array::from_fn(|k| m[k] as f64) };
+                    if let Some(inv) = rod_fix::invert(&rod_fix::mul(&f(&pm), &f(&mm))) {
+                        let c = (cam.0, cam.1, cam.2);
+                        let at = |z: f64| {
+                            let ndc = [2.0 * (px as f64 + 0.5) / dw as f64 - 1.0, 2.0 * (py as f64 + 0.5) / dh as f64 - 1.0, z, 1.0];
+                            let v: [f64; 4] = std::array::from_fn(|r| (0..4).map(|k| inv[k * 4 + r] * ndc[k]).sum());
+                            [v[0] / v[3] + c.0, v[1] / v[3] + c.1, v[2] / v[3] + c.2]
+                        };
+                        eprintln!("[{tag}]   {} depth {depth}: world {:?}, the pixel's ray from {:?} through {:?}", if on { "culled" } else { "plain" }, at(2.0 * depth as f64 - 1.0), at(-1.0), at(0.99));
+                    }
+                }
+            }
             if differ <= 3 {
                 // the frames and where they differ (red on the plain one), next to the game dir
                 let mut marked = plain.clone();

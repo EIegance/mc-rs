@@ -138,6 +138,7 @@ impl OpaqueMap {
 /// One bit per cell and face direction: a quad covering the whole face of the cell (a unit square on a cell boundary plane,
 /// opaque texture), drawn in the opaque terrain pass, whose front side looks away from the cell. Directions are
 /// `axis * 2 + positive` (x: 0 / 1 for the -x / +x face, y: 2 / 3, z: 4 / 5). Cell index `(y * 16 + z) * 16 + x`.
+#[derive(Clone)]
 pub struct FaceMasks {
     /// A direction without a drawn face has no table (most sections have faces in two or three directions: 1.5 KB instead of 3 KB).
     bits: [Option<Box<[u64; 64]>>; 6],
@@ -151,10 +152,26 @@ impl FaceMasks {
         Box::new(Self { bits: Default::default() })
     }
 
+    /// No face drawn (SOD-6's tests build their own).
+    #[cfg(test)]
+    pub fn empty() -> Box<Self> {
+        Self::new()
+    }
+
+    /// The cells with a face in direction `dir` (None: none), cell index `(y * 16 + z) * 16 + x` (SOD-6's graph reads them whole).
+    pub fn dir_bits(&self, dir: usize) -> Option<&[u64; 64]> {
+        self.bits[dir].as_deref()
+    }
+
     #[inline]
     pub fn get(&self, dir: usize, x: i32, y: i32, z: i32) -> bool {
         let i = ((y << 4 | z) << 4 | x) as usize;
         self.bits[dir].as_ref().is_some_and(|t| t[i >> 6] >> (i & 63) & 1 != 0)
+    }
+
+    #[cfg(test)]
+    pub fn set_bit(&mut self, dir: usize, x: i32, y: i32, z: i32) {
+        self.set(dir, x, y, z);
     }
 
     fn set(&mut self, dir: usize, x: i32, y: i32, z: i32) {
