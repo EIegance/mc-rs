@@ -234,8 +234,7 @@ fn books_get_no_offers_and_no_click_succeeds() {
     v.run(false, |m| m.set_item(0, Some(ItemStack::new(BOOK, 1, 0))));
     assert!(v.menu.enchant.costs.iter().all(|&c| c > 0));
     // table.books = true brings the vanilla book route back
-    let mut cfg = EnchConfig::default();
-    cfg.table_books = true;
+    let cfg = EnchConfig { table_books: true, ..EnchConfig::default() };
     let mut r = rig(Some(true), cfg);
     r.run(false, |m| m.set_item(0, Some(ItemStack::new(BOOK, 1, 0))));
     r.menu.lapis = lapis(3);
