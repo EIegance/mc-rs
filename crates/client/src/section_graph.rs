@@ -828,7 +828,7 @@ impl Cone {
         let mut wide = [[0f64; 3]; 4];
         for (w, c) in wide.iter_mut().zip(&cyc) {
             let t = dot(*c, axis).clamp(-1.0, 1.0).acos() + widen;
-            if !(t < limit) {
+            if t.is_nan() || t >= limit {
                 return Cone::ALL;
             }
             let Some(perp) = unit([0, 1, 2].map(|i| c[i] - axis[i] * dot(*c, axis))) else { return Cone::ALL };
