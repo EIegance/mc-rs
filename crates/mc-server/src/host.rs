@@ -47,6 +47,8 @@ pub struct HostConfig {
     pub monster_spawn_max_light: i32,
     /// The extension `server-relight` (P7-14, SRL-1): the server relights stale light and resends it. Default false (vanilla); applied to the three dimensions.
     pub server_relight: bool,
+    /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
+    pub announce_achievements: bool,
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
@@ -211,6 +213,7 @@ impl Host {
         server.net().player_dir = Some(dir.join("players"));
         server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
         server.net().allow_flight = cfg.allow_flight;
+        server.net().announce_achievements = cfg.announce_achievements;
         server.net().nether_allowed = cfg.allow_nether;
         // (hidden test hook of tests/crash_safety.rs: MC_SERVE_TEST_PANIC_TICK=N makes server tick N panic)
         if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {
@@ -664,6 +667,7 @@ mod tests {
             simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
             monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
             server_relight: false,
+            announce_achievements: false,
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,

@@ -111,6 +111,9 @@ pub struct DedicatedSettings {
     /// The extension `share-skins` (not a vanilla property): whether the server relays the skins Rust clients upload (`skin_share`). Default true;
     /// read (and written back) only when the file has it, so the file stays what vanilla writes.
     pub share_skins: bool,
+    /// The extension `announce-achievements` (EXT-ACH; not a vanilla property): a player's first achievement is announced in chat to
+    /// everyone. Default false (vanilla: no line); read (and written back) only when the file has it.
+    pub announce_achievements: bool,
     pub max_players: i32,
     pub white_list: bool,
     /// None when the command line named the world.
@@ -181,6 +184,7 @@ impl DedicatedSettings {
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
+        let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -225,6 +229,7 @@ impl DedicatedSettings {
             max_lod_render_distance,
             simulation_distance,
             share_skins,
+            announce_achievements,
             max_players,
             white_list,
             level_name,
@@ -273,6 +278,9 @@ impl DedicatedSettings {
         }
         if self.monster_spawn_max_light != mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT {
             v.push(format!("monster-spawn-max-light={}: an extension: hostile mobs spawn only at a light of at most this (vanilla 1.6.4: at most 7, drawn at random); above 7 it changes nothing", self.monster_spawn_max_light));
+        }
+        if self.announce_achievements {
+            v.push("announce-achievements=true: an extension: a player's first achievement is announced in chat to everyone (vanilla: no line)".to_string());
         }
         if self.server_relight {
             v.push("server-relight=true: an extension: the server relights stale light and resends it; changes mob spawning / grass / snow where light was wrong".to_string());

@@ -97,6 +97,7 @@ pub const PERFORMANCE: &[Row] = &[
 /// Single-player world.
 pub const WORLD: &[Row] = &[
     row("simulation_distance", "Simulation", Control::Slider { min: ext::SIMULATION_DISTANCE_RANGE.0, max: ext::SIMULATION_DISTANCE_RANGE.1, step: 1 }, When::NextWorld, None, "Single-player only: the radius in chunks where crops, fire, ice and leaves tick (mobs spawn one chunk further). Vanilla 1.6.4 has no such setting: it is 7. Applies when the next world is opened."),
+    row("announce_achievements", "Announce Achievements", Control::Toggle, When::NextWorld, None, "Single-player only: when a player earns an achievement for the first time, the chat tells everyone (\"<player> has just earned the achievement [X]\"). Off, as in vanilla: no line."),
     row("server_view_distance", "Server View", Control::Slider { min: ext::SERVER_VIEW_DISTANCE_RANGE.0, max: ext::SERVER_VIEW_DISTANCE_RANGE.1, step: 1 }, When::NextWorld, None, "Single-player only: how many chunks around the player the integrated server sends (vanilla 10, whatever the render distance in the game's options). Applies when the next world is opened."),
 ];
 
@@ -232,6 +233,7 @@ mod tests {
             ("uncapped_fps", "uncapped_fps"),
             ("simulation_distance", "simulation_distance"),
             ("server_view_distance", "server_view_distance"),
+            ("announce_achievements", "announce_achievements"),
             ("flight_recorder", "flight_recorder"),
             ("flight_seconds", "flight_seconds"),
             ("flight_key", "flight_key"),

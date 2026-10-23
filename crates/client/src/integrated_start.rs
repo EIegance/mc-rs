@@ -88,6 +88,7 @@ fn host_config(ctx: &Ctx, dir: PathBuf, name: &str, level: &LevelData) -> HostCo
         // (`ChunkMap::new` asserts 3..=32, 15 at most without the extension; the host clamps the simulation distance itself)
         view_distance: view.clamp(3, max_view),
         simulation_distance: simulation,
+        announce_achievements: ext.announce_achievements,
         ..HostConfig::integrated(dir, name, level.game_type, ctx.options.difficulty, ctx.game_dir.clone())
     }
 }
