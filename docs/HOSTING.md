@@ -63,6 +63,10 @@ Spawning and spawn point (extensions, not vanilla):
   player gets a chat line `<player> has just earned the achievement [X]` (X in green). The server keeps each player's earned ids in
   `players/<name>.achievements`; a repeat is not announced. Off: vanilla (no line). openInventory is not announced (a local statistic, never
   sent to the server). Vanilla clients see the line too; they show no hover text.
+- `enchanting-rework` (default `false`; ENCH-1, not vanilla; read only when the file has it): the enchanting / anvil / repair rework
+  (docs/extensions/enchanting-rework-design.md). Its numbers are `enchanting-rework.properties` next to `server.properties`, read only when the
+  switch is on: a missing file is written with every default, missing keys are appended, unknown keys are reported and ignored, an invalid value
+  stops the start with its line number. In this build the switch only loads the parameters (nothing uses them yet). Off: vanilla.
 - `/setworldspawn [x y z]` (console, op at level 2, or rcon; no coordinates = the executor's block, the console's is 0 0 0) sets the
   world spawn of the overworld, saves it with the level data and tells every player. It is not listed by `/help` or tab completion,
   so the vanilla help output is unchanged. Vanilla 1.6.4 has no such command: a vanilla client sees only the chat reply.

@@ -18,6 +18,7 @@ pub mod flat;
 pub mod inventory;
 pub mod anvil;
 pub mod enchant;
+pub mod ench_ext;
 pub mod game_rules;
 pub mod item_display_names;
 pub mod lang_names;
