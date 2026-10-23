@@ -491,13 +491,13 @@ fn apply_attributes(body: &mut PlayerEntity, entries: &[WireAttribute]) {
         let mods = mods_of(wire);
         match name.as_str() {
             "generic.movementSpeed" => {
-                body.living.speed_mods = mods;
+                body.living.speed_mods = mods.into();
                 body.living.speed_dirty = true;
             }
             "generic.maxHealth" => {
                 body.living.max_health = mc_core::entity::attribute_value(*base, &mods) as f32;
                 body.living.health_base = Some(*base);
-                body.living.health_mods = mods;
+                body.living.health_mods = mods.into();
             }
             "generic.attackDamage" => body.attack_mods = mods,
             _ => {}

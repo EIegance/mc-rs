@@ -1565,6 +1565,96 @@ pub enum TargetGoal {
     TrackIronGolem { target: Option<u64>, time_without_visibility: i32, nav_flag: i32, nav_cooldown: i32 },
 }
 
+/// A heavy field of a mob (its goals, navigation, attribute modifiers) as the entity tick hands it over (SP15): the tick works on a
+/// copy of the entity (`World::tick_entity_with`) while the map keeps the state the tick began with, which other entities' queries
+/// read. Cloning the heavy fields every tick was a third of the cost of that copy, and nothing reads them through the map slot of
+/// the entity being ticked, so the working copy takes the real value (an exchange) and the slot keeps a hollow husk until the
+/// tick puts the working copy back. Reading a hollow field is a bug in the port (it would have been the pre-tick value): it panics.
+pub struct Held<T> {
+    v: T,
+    hollow: bool,
+}
+
+impl<T> Held<T> {
+    pub const fn new(v: T) -> Self {
+        Self { v, hollow: false }
+    }
+
+    /// `self` takes the value of `src`; `src` keeps `self`'s old one as a hollow husk (never read).
+    pub fn exchange(&mut self, src: &mut Held<T>) {
+        assert!(!src.hollow, "SP15: the heavy part of an entity that is being ticked was handed over twice");
+        std::mem::swap(&mut self.v, &mut src.v);
+        self.hollow = false;
+        src.hollow = true;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read_hollow() -> ! {
+        panic!("SP15: a heavy part (goals, navigation, attribute modifiers) of the entity being ticked was read through the entity map")
+    }
+}
+
+impl<T> std::ops::Deref for Held<T> {
+    type Target = T;
+    #[inline]
+    fn deref(&self) -> &T {
+        if self.hollow {
+            Self::read_hollow();
+        }
+        &self.v
+    }
+}
+
+impl<T> std::ops::DerefMut for Held<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        if self.hollow {
+            Self::read_hollow();
+        }
+        &mut self.v
+    }
+}
+
+impl<T: Clone> Clone for Held<T> {
+    fn clone(&self) -> Self {
+        if self.hollow {
+            Self::read_hollow();
+        }
+        Self { v: self.v.clone(), hollow: false }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        if source.hollow {
+            Self::read_hollow();
+        }
+        self.hollow = false;
+        self.v.clone_from(&source.v);
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Held<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.hollow {
+            f.write_str("Held(hollow)")
+        } else {
+            self.v.fmt(f)
+        }
+    }
+}
+
+impl<T: Default> Default for Held<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
+impl<T> From<T> for Held<T> {
+    fn from(v: T) -> Self {
+        Self::new(v)
+    }
+}
+
 /// The target selector: the same `GoalSelector.tick` logic over [`TargetGoal`]s.
 #[derive(Debug, Default)]
 pub struct TargetSelector {
@@ -2139,11 +2229,11 @@ pub struct PathMob {
     pub base: EntityBase,
     pub living: LivingBase,
     pub mob: MobBase,
-    pub nav: crate::world::ai::Navigation,
+    pub nav: Held<crate::world::ai::Navigation>,
     pub mv: crate::world::ai::MoveControl,
     pub look: crate::world::ai::LookControl,
-    pub goals: GoalSelector,
-    pub targets: TargetSelector,
+    pub goals: Held<GoalSelector>,
+    pub targets: Held<TargetSelector>,
     pub flap_progress: f32,
     pub flap_speed: f32,
     pub last_flap_speed: f32,
@@ -2229,6 +2319,14 @@ impl Clone for PathMob {
 
     /// Field by field, so the buffers `self` holds are reused (the entity tick keeps a scratch copy: `World::tick_entity_with`).
     fn clone_from(&mut self, source: &Self) {
+        self.clone_light(source);
+        self.clone_heavy(source);
+    }
+}
+
+impl PathMob {
+    /// Every field but the heavy ones (`Held`), field by field so the buffers `self` holds are reused.
+    pub fn clone_light(&mut self, source: &Self) {
         // (every field named, so a new one is a compile error here)
         let PathMob {
             kind: _,
@@ -2272,13 +2370,10 @@ impl Clone for PathMob {
         } = source;
         self.kind.clone_from(&source.kind);
         self.base.clone_from(&source.base);
-        self.living.clone_from(&source.living);
+        self.living.clone_light(&source.living);
         self.mob.clone_from(&source.mob);
-        self.nav.clone_from(&source.nav);
         self.mv.clone_from(&source.mv);
         self.look.clone_from(&source.look);
-        self.goals.clone_from(&source.goals);
-        self.targets.clone_from(&source.targets);
         self.flap_progress.clone_from(&source.flap_progress);
         self.flap_speed.clone_from(&source.flap_speed);
         self.last_flap_speed.clone_from(&source.last_flap_speed);
@@ -2308,6 +2403,22 @@ impl Clone for PathMob {
         self.vil.clone_from(&source.vil);
         self.silverfish_delay.clone_from(&source.silverfish_delay);
         self.witch.clone_from(&source.witch);
+    }
+
+    /// The heavy fields (the navigation, the goal and target selectors and the attribute modifier lists).
+    pub fn clone_heavy(&mut self, source: &Self) {
+        self.nav.clone_from(&source.nav);
+        self.goals.clone_from(&source.goals);
+        self.targets.clone_from(&source.targets);
+        self.living.clone_heavy(&source.living);
+    }
+
+    /// The entity tick's working copy (`self`, a scratch one) takes the heavy fields of the entity in the map and leaves it hollow ones.
+    pub fn exchange_heavy(&mut self, src: &mut Self) {
+        self.nav.exchange(&mut src.nav);
+        self.goals.exchange(&mut src.goals);
+        self.targets.exchange(&mut src.targets);
+        self.living.exchange_heavy(&mut src.living);
     }
 }
 
@@ -2896,10 +3007,10 @@ pub struct LivingBase {
     /// The `followRange` attribute's base and modifiers (the navigation uses the computed value), the zombie's
     /// reinforcement chance, the attack damage base (monsters), what `MobEntity` keeps for NBT.
     pub follow_base: f64,
-    pub follow_mods: ModList,
+    pub follow_mods: Held<ModList>,
     /// The movement-speed attribute's modifiers (the sprinting boost) and whether the attribute changed since the
     /// tracker last sent it (`ServerAttributeContainer`'s changed set).
-    pub speed_mods: ModList,
+    pub speed_mods: Held<ModList>,
     pub speed_dirty: bool,
     /// The maximum health attribute changed since the tracker last sent it (a wolf being tamed).
     pub max_health_dirty: bool,
@@ -2923,23 +3034,23 @@ pub struct LivingBase {
     /// The maximum health attribute's base when it has modifiers (a leader zombie's "Leader zombie bonus"), and those
     /// modifiers; `max_health` is the computed value.
     pub health_base: Option<f64>,
-    pub health_mods: ModList,
+    pub health_mods: Held<ModList>,
     /// The base of the `zombie.spawnReinforcements` attribute and its modifiers (the leader bonus, the reinforcement charges).
     pub reinforcements: f64,
     /// The zombie's `(attackTarget, walkTarget)` as its AI left them this tick (the mob fields live outside this struct while the
     /// move runs): what `ZombieEntity.takeDamage` reads when a fall, a fire or the like hurts it.
     pub view_attack_target: Option<u64>,
     pub view_walk_target: Option<u64>,
-    pub reinforce_mods: ModList,
+    pub reinforce_mods: Held<ModList>,
     pub attack_damage: Option<f64>,
     /// The attack damage modifiers of the held tool or weapon (a mob's `LivingEntity.tick` equipment sync applies them).
-    pub attack_mods: ModList,
+    pub attack_mods: Held<ModList>,
     pub pickup_loot: bool,
     /// The `KNOCKBACK_RESISTANCE` attribute's value (a zombie's spawn bonus) and its modifiers.
     pub kb_resist: f64,
     /// `generic.knockbackResistance`'s base value (0 unless a save file says otherwise).
     pub kb_base: f64,
-    pub kb_mods: ModList,
+    pub kb_mods: Held<ModList>,
     pub custom_name: mc_jvm::JString,
     pub custom_name_visible: bool,
     /// `MobEntity.leashed` and `leashHolder` (an entity id, its network id for the packets, and what `writeCustomNbt` saves of
@@ -3154,6 +3265,14 @@ impl Clone for LivingBase {
 
     /// Field by field, so the buffers `self` holds are reused (the entity tick keeps a scratch copy: `World::tick_entity_with`).
     fn clone_from(&mut self, source: &Self) {
+        self.clone_light(source);
+        self.clone_heavy(source);
+    }
+}
+
+impl LivingBase {
+    /// Every field but the attribute modifier lists (`Held`), field by field so the buffers `self` holds are reused.
+    pub fn clone_light(&mut self, source: &Self) {
         // (every field named, so a new one is a compile error here)
         let LivingBase {
             health: _,
@@ -3403,8 +3522,6 @@ impl Clone for LivingBase {
         self.creeper_dir.clone_from(&source.creeper_dir);
         self.ai_enabled.clone_from(&source.ai_enabled);
         self.follow_base.clone_from(&source.follow_base);
-        self.follow_mods.clone_from(&source.follow_mods);
-        self.speed_mods.clone_from(&source.speed_mods);
         self.speed_dirty.clone_from(&source.speed_dirty);
         self.max_health_dirty.clone_from(&source.max_health_dirty);
         self.is_witch.clone_from(&source.is_witch);
@@ -3417,17 +3534,13 @@ impl Clone for LivingBase {
         self.fire_protection.clone_from(&source.fire_protection);
         self.is_ocelot.clone_from(&source.is_ocelot);
         self.health_base.clone_from(&source.health_base);
-        self.health_mods.clone_from(&source.health_mods);
         self.reinforcements.clone_from(&source.reinforcements);
         self.view_attack_target.clone_from(&source.view_attack_target);
         self.view_walk_target.clone_from(&source.view_walk_target);
-        self.reinforce_mods.clone_from(&source.reinforce_mods);
         self.attack_damage.clone_from(&source.attack_damage);
-        self.attack_mods.clone_from(&source.attack_mods);
         self.pickup_loot.clone_from(&source.pickup_loot);
         self.kb_resist.clone_from(&source.kb_resist);
         self.kb_base.clone_from(&source.kb_base);
-        self.kb_mods.clone_from(&source.kb_mods);
         self.custom_name.clone_from(&source.custom_name);
         self.custom_name_visible.clone_from(&source.custom_name_visible);
         self.leashed.clone_from(&source.leashed);
@@ -3459,6 +3572,26 @@ impl Clone for LivingBase {
         self.math_field_2.clone_from(&source.math_field_2);
         self.random.clone_from(&source.random);
         self.hazard_ops.clone_from(&source.hazard_ops);
+    }
+
+    /// The attribute modifier lists.
+    pub fn clone_heavy(&mut self, source: &Self) {
+        self.follow_mods.clone_from(&source.follow_mods);
+        self.speed_mods.clone_from(&source.speed_mods);
+        self.health_mods.clone_from(&source.health_mods);
+        self.reinforce_mods.clone_from(&source.reinforce_mods);
+        self.attack_mods.clone_from(&source.attack_mods);
+        self.kb_mods.clone_from(&source.kb_mods);
+    }
+
+    /// The tick's working copy takes the attribute modifier lists of the entity in the map (see [`Held`]).
+    pub fn exchange_heavy(&mut self, src: &mut Self) {
+        self.follow_mods.exchange(&mut src.follow_mods);
+        self.speed_mods.exchange(&mut src.speed_mods);
+        self.health_mods.exchange(&mut src.health_mods);
+        self.reinforce_mods.exchange(&mut src.reinforce_mods);
+        self.attack_mods.exchange(&mut src.attack_mods);
+        self.kb_mods.exchange(&mut src.kb_mods);
     }
 }
 
@@ -3700,8 +3833,8 @@ impl LivingBase {
             creeper_dir: -1,
             ai_enabled: true,
             follow_base: 16.0,
-            follow_mods: ModList::new(),
-            speed_mods: ModList::new(),
+            follow_mods: ModList::new().into(),
+            speed_mods: ModList::new().into(),
             speed_dirty: false,
             max_health_dirty: false,
             is_witch: false,
@@ -3714,16 +3847,16 @@ impl LivingBase {
             fire_protection: 0,
             is_ocelot: false,
             health_base: None,
-            health_mods: ModList::new(),
+            health_mods: ModList::new().into(),
             kb_resist: 0.0,
             kb_base: 0.0,
-            kb_mods: ModList::new(),
+            kb_mods: ModList::new().into(),
             reinforcements: 0.0,
             view_attack_target: None,
             view_walk_target: None,
-            reinforce_mods: ModList::new(),
+            reinforce_mods: ModList::new().into(),
             attack_damage: None,
-            attack_mods: ModList::new(),
+            attack_mods: ModList::new().into(),
             pickup_loot: false,
             custom_name: mc_jvm::JString::new(),
             custom_name_visible: false,
@@ -4417,5 +4550,35 @@ mod mod_list_tests {
         other.push(m(1, X));
         other.push(m(1, Y));
         assert_eq!(ids(&other), vec![X, Y]);
+    }
+
+    #[test]
+    fn a_held_value_moves_to_the_working_copy_and_the_map_keeps_a_husk_that_cannot_be_read() {
+        let mut map: Held<Vec<i32>> = Held::new(vec![1, 2, 3]);
+        let mut working: Held<Vec<i32>> = Held::new(vec![9]);
+        working.exchange(&mut map);
+        assert_eq!(*working, vec![1, 2, 3]);
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| map.len()));
+        assert!(read.is_err(), "a hollow value is not readable");
+        let cloned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| map.clone()));
+        assert!(cloned.is_err(), "a hollow value is not cloneable");
+        assert_eq!(format!("{map:?}"), "Held(hollow)");
+        // handing it back (what a panicking tick does) makes both sides whole again
+        map.exchange(&mut working);
+        assert_eq!(*map, vec![1, 2, 3]);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| working.len())).is_err());
+        // clone_from refills a husk
+        working.clone_from(&map);
+        assert_eq!(*working, vec![1, 2, 3]);
+    }
+
+    #[test]
+    #[should_panic(expected = "handed over twice")]
+    fn a_husk_cannot_be_handed_over_again() {
+        let mut map: Held<i32> = Held::new(1);
+        let mut a: Held<i32> = Held::new(2);
+        let mut b: Held<i32> = Held::new(3);
+        a.exchange(&mut map);
+        b.exchange(&mut map);
     }
 }
