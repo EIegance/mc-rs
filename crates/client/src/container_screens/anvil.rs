@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(p.lines.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" "), "Enchanted books cannot be applied to exceptional items");
         assert!(p.lines.iter().all(|(t, c)| *c == RED && five(t) <= 160));
         // the word wrap itself: greedy, whole words, at most the lines asked for
-        assert_eq!(wrap("aa bb cc dd", 8, &|t| t.len() as i32, 2), vec!["aa bb", "cc dd"]);
+        assert_eq!(wrap("aa bb cc dd", 8, &|t| t.len() as i32, 2), vec!["aa bb cc", "dd"]);
         assert_eq!(wrap("aa bb cc dd", 5, &|t| t.len() as i32, 3), vec!["aa bb", "cc dd"]);
         assert_eq!(wrap("aaaaaaaaaa b", 3, &|t| t.len() as i32, 5), vec!["aaaaaaaaaa", "b"]);
         assert_eq!(wrap("a b c d", 1, &|t| t.len() as i32, 2), vec!["a", "b"]);
