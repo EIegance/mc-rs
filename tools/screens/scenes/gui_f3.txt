@@ -18,5 +18,8 @@ e2=zombie 163.5 69.0 300.5 yaw=190
 e3=cow 156.5 69.0 296.5 yaw=60
 mask=0,0,440,19
 mask=400,0,853,45
+# the render-count digits of the C: line (x 200-440, line 2): the client's performance layer (player builds; land.py's perf-layer
+# screens pass) builds sections on worker threads, so the counts at the frame differ from vanilla's while the picture is identical
+mask=200,19,440,29
 vignette=1
 anim=0
