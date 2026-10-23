@@ -1,0 +1,4 @@
+# GUI-AUDIT: Edit Server Info with an address typed, Tab to the other field
+menu=add_server
+do=type:Home;key:15;type:localhost:25565
+name=

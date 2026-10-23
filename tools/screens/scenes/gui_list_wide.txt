@@ -1,0 +1,19 @@
+# GUI-AUDIT: the player list with 30 slots: two columns
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=8.0
+yaw=0
+pitch=-10
+time=6000
+weather=clear
+wait=200
+anim=0
+vignette=1
+opt.fancyGraphics=false
+hudstate=hotbar:0/276/1/0;hotbar:1/4/64/0;hotbar:2/260/9/0;hotbar:4/297/5/0;name:0
+plist=30;Oracle:0;player0:0;player1:40;player2:80;player3:120;player4:160;player5:200;player6:240;player7:280;player8:320;player9:360;player10:400;player11:440;player12:480;player13:520;player14:560;player15:600;player16:640;player17:680;player18:720;player19:760;player20:800;player21:840;player22:880;player23:920;player24:960;player25:1000;player26:1040;player27:1080;player28:1120
+scoreboard=s/S/0/player3:5
+width=1280
+height=720

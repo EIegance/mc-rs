@@ -1,0 +1,3 @@
+# GUI-AUDIT: the end poem scrolling (ticks 700)
+menu=credits
+do=tick:700

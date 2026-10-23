@@ -58,9 +58,65 @@ pub fn civil(local_ms: i64) -> (i64, u32, u32, u32, u32) {
     (y, m, d, (sod / 3600) as u32, (sod % 3600 / 60) as u32)
 }
 
+/// (year, month 1..12, day, hour, minute) of the local time at `utc_ms`, with the time zone's rules AT THAT DATE (Java's `Calendar` and
+/// `SimpleDateFormat` use the zone's offset of the date, not today's: a world last played in November reads "2:13 PM" in a zone that is on
+/// daylight time now). Windows: the dynamic time zone's year rules (`SystemTimeToTzSpecificLocalTimeEx`); elsewhere UTC.
+#[cfg(windows)]
+pub fn local_civil(utc_ms: i64) -> (i64, u32, u32, u32, u32) {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[repr(C)]
+    struct DynamicTimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: SystemTime,
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: SystemTime,
+        daylight_bias: i32,
+        time_zone_key_name: [u16; 128],
+        dynamic_daylight_time_disabled: u8,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDynamicTimeZoneInformation(info: *mut DynamicTimeZoneInformation) -> u32;
+        fn SystemTimeToTzSpecificLocalTimeEx(info: *const DynamicTimeZoneInformation, utc: *const SystemTime, local: *mut SystemTime) -> i32;
+    }
+    let (y, m, d, h, min) = civil(utc_ms);
+    if !(1601..=30000).contains(&y) {
+        return (y, m, d, h, min);
+    }
+    let utc = SystemTime { year: y as u16, month: m as u16, day: d as u16, hour: h as u16, minute: min as u16, ..Default::default() };
+    let mut info: DynamicTimeZoneInformation = unsafe { std::mem::zeroed() };
+    let mut local = SystemTime::default();
+    let ok = unsafe {
+        GetDynamicTimeZoneInformation(&mut info);
+        SystemTimeToTzSpecificLocalTimeEx(&info, &utc, &mut local)
+    };
+    if ok == 0 {
+        return civil(utc_ms + local_offset_minutes() * 60_000);
+    }
+    (i64::from(local.year), u32::from(local.month), u32::from(local.day), u32::from(local.hour), u32::from(local.minute))
+}
+
+#[cfg(not(windows))]
+pub fn local_civil(utc_ms: i64) -> (i64, u32, u32, u32, u32) {
+    civil(utc_ms)
+}
+
 /// `new SimpleDateFormat().format(new Date(ms))` in the en_US locale: `M/d/yy h:mm a`.
 pub fn format_date(ms: i64) -> String {
-    let (y, m, d, h, min) = civil(ms + local_offset_minutes() * 60_000);
+    let (y, m, d, h, min) = local_civil(ms);
     let h12 = if h % 12 == 0 { 12 } else { h % 12 };
     let ampm = if h < 12 { "AM" } else { "PM" };
     format!("{m}/{d}/{:02} {h12}:{min:02} {ampm}", y.rem_euclid(100))

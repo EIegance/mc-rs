@@ -1,0 +1,4 @@
+# GUI-AUDIT: Options (vanilla's entries), the mouse on Video Settings
+menu=options
+mouse=100:138
+vanilla_menus=1

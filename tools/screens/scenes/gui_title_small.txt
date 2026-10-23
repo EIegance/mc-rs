@@ -1,0 +1,7 @@
+# GUI-AUDIT: the title screen in a small window (GUI scale 1, 400x300)
+menu=title
+seed=3
+width=400
+height=300
+mouse=150:100
+mask=150,20,400,200

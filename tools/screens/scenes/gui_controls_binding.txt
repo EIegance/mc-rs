@@ -1,0 +1,5 @@
+# GUI-AUDIT: Controls: the first key's button clicked (waiting for a key: > W <), then the mouse elsewhere
+menu=controls
+do=click:90:50
+mouse=300:200
+vanilla_menus=1

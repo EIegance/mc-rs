@@ -1,0 +1,3 @@
+# GUI-AUDIT: Create New World: Hardcore game mode on the first page
+menu=create_world
+do=click:213:125

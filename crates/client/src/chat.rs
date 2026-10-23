@@ -1,7 +1,8 @@
 //! `ChatGui` (the chat lines above the hotbar: 100 kept, 200 ticks visible, the last 20 fading) and `ChatScreen` (the input
 //! line, the history of sent lines, Page Up / Down and the wheel scrolling, Tab completion), bug-for-bug.
 //!
-//! Not ported: the clickable links (`getUriAt`, `ConfirmChatLinkScreen`, `chatLinks`).
+//! The links in the chat: `ChatGui.getUriAt` / `ChatMessageUri` find the word under the mouse, `ChatScreen.mouseClicked` asks for it
+//! when `chatLinks` is on and opens `ConfirmChatLinkScreen` (or the browser at once when `chatLinksPrompt` is off).
 
 use crate::font::TextRenderer;
 use crate::gui;
@@ -59,6 +60,32 @@ pub struct ChatGui {
 }
 
 impl ChatGui {
+    /// `ChatGui.getUriAt(x, y)` with the raw window pixels of the mouse (`Mouse.getX()` / `getY()`, the origin at the bottom left) and the
+    /// GUI scale factor: the word under it as `ChatMessageUri` reads it (`rawUri`), `None` when the chat is closed or no line is there.
+    pub fn raw_uri_at(&self, font: &TextRenderer, o: &GameOptions, scale: i32, x: i32, y: i32) -> Option<String> {
+        if !self.focused {
+            return None;
+        }
+        let chat_scale = o.chat_scale;
+        // (`x / scale - 3`: int division, then the float `var6 / var5` floored)
+        let var6 = x / scale - 3;
+        let var7 = y / scale - 25;
+        let var10 = (var6 as f32 / chat_scale).floor() as i32;
+        let var11 = (var7 as f32 / chat_scale).floor() as i32;
+        if var10 < 0 || var11 < 0 {
+            return None;
+        }
+        let lines = (self.visible_lines(o)).min(self.trimmed.len() as i32);
+        let fh = font.font_height;
+        if var10 <= (Self::width(o) as f32 / chat_scale).floor() as i32 && var11 < fh * lines + lines {
+            let index = var11 / (fh + 1) + self.scroll;
+            // (`trimmedMessages.get(index)`: an index past the end is an exception in vanilla; here no link)
+            let message = self.trimmed.get(index as usize)?;
+            return Some(find_uri(font, &message.text, var10));
+        }
+        None
+    }
+
     /// `ChatGui.getWidth(chatWidth)`.
     pub fn width_of(chat_width: f32) -> i32 {
         (chat_width * (320 - 40) as f32 + 40_f32).floor() as i32
@@ -251,6 +278,92 @@ impl ChatGui {
     }
 }
 
+/// `ChatMessageUri.findUri()`: the word of `text` the mouse is on (`width` pixels from the left edge of the line), formatting codes removed:
+/// from after the last space of the text trimmed to `width` to the next space.
+fn find_uri(font: &TextRenderer, text: &str, width: i32) -> String {
+    let trimmed: Vec<char> = font.trim(text, width, false).chars().collect();
+    let chars: Vec<char> = text.chars().collect();
+    let start = trimmed.iter().rposition(|&c| c == ' ').map_or(0, |i| i + 1);
+    let end = chars.iter().skip(start).position(|&c| c == ' ').map_or(chars.len(), |i| i + start);
+    strip_formatting(&chars[start.min(chars.len())..end.max(start.min(chars.len()))].iter().collect::<String>())
+}
+
+/// `ChatMessageUri.getUri()`: the link the word is, as the text `new URI(...)` makes of it (`http://` is added when the word has no scheme),
+/// or `None` for a word that is not one (`URI_PATTERN` is `^(?:(https?)://)?([-\w_\.]{2,}\.[a-z]{2,4})(/\S*)?$`) or that `URI` refuses.
+pub fn link_of(raw: &str) -> Option<String> {
+    let (scheme, rest) = if let Some(r) = raw.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = raw.strip_prefix("http://") {
+        (true, r)
+    } else {
+        (false, raw)
+    };
+    // the host part: `[-\w_.]` up to the first `/` (or the end), ending in `.xx` .. `.xxxx` after at least two characters
+    let host_end = rest.find('/').unwrap_or(rest.len());
+    let (host, path) = rest.split_at(host_end);
+    if !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+        return None;
+    }
+    let dot = host.rfind('.')?;
+    let tld = &host[dot + 1..];
+    if dot < 2 || !(2..=4).contains(&tld.len()) || !tld.chars().all(|c| c.is_ascii_lowercase()) {
+        return None;
+    }
+    // `\S*`: no white space (`[ \t\n\x0B\f\r]`)
+    if path.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')) {
+        return None;
+    }
+    // `new URI(text)`: the characters of the path, query and fragment must be legal (an escape is `%` and two hex digits)
+    let b: Vec<char> = path.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let ok = c.is_ascii_alphanumeric()
+            || matches!(c, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')' | ';' | '/' | '?' | ':' | '@' | '&' | '=' | '+' | '$' | ',' | '#')
+            || (c as u32 > 127 && !c.is_control() && !c.is_whitespace());
+        if c == '%' {
+            if !(b.get(i + 1).is_some_and(|h| h.is_ascii_hexdigit()) && b.get(i + 2).is_some_and(|h| h.is_ascii_hexdigit())) {
+                return None;
+            }
+            i += 3;
+            continue;
+        }
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    Some(if scheme { raw.to_string() } else { format!("http://{raw}") })
+}
+
+/// `Desktop.getDesktop().browse(uri)`: the system's browser opens the link (not in tests; a failure is only printed, as `printStackTrace`).
+pub fn open_link(link: &str) {
+    eprintln!("[client] opening {link}");
+    #[cfg(test)]
+    {
+        OPENED.with(|o| o.borrow_mut().push(link.to_string()));
+    }
+    #[cfg(not(test))]
+    {
+        if std::env::var_os("MC_NO_OPEN").is_some() {
+            return;
+        }
+        #[cfg(windows)]
+        let result = std::process::Command::new("rundll32").arg("url.dll,FileProtocolHandler").arg(link).spawn();
+        #[cfg(not(windows))]
+        let result = std::process::Command::new("xdg-open").arg(link).spawn();
+        if let Err(e) = result {
+            eprintln!("[client] could not open the link: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The links `open_link` was asked for in this test.
+    static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
 /// The alpha of a line `age` ticks old (`ChatGui.render`): none once it is 200 ticks old (unless the chat is open), full for the
 /// first 180 and fading (squared) over the last 20, then scaled by the chat opacity option.
 pub fn line_alpha(age: i32, focused: bool, opacity: f32) -> Option<i32> {
@@ -281,6 +394,8 @@ pub struct ChatScreen {
     message_history: Vec<String>,
     initial: String,
     field: TextField,
+    /// `uri`: the link the confirm screen is asked about.
+    uri: Option<String>,
 }
 
 impl ChatScreen {
@@ -296,6 +411,7 @@ impl ChatScreen {
             message_history: Vec::new(),
             initial: initial.to_string(),
             field: TextField::new(0, 0, 0, 0),
+            uri: None,
         }
     }
 
@@ -473,8 +589,34 @@ impl Screen for ChatScreen {
     }
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
-        // (a click on a link in the chat is not ported)
+        if button == 0 && ctx.options.chat_links {
+            let scale = crate::gui_scale_factor(ctx.display_width, ctx.display_height, ctx.options.gui_scale);
+            let raw = self.chat.borrow().raw_uri_at(&ctx.font, &ctx.options, scale, ctx.mouse_px.0, ctx.mouse_px.1);
+            if let Some(raw) = raw {
+                if let Some(link) = link_of(&raw) {
+                    if ctx.options.chat_links_prompt {
+                        self.uri = Some(link);
+                        return Action::Open(Box::new(crate::screen::ConfirmChatLinkScreen::new(ctx, &raw, 0, false)));
+                    }
+                    open_link(&link);
+                    return Action::None;
+                }
+            }
+        }
         self.field.mouse_clicked(ctx, mouse_x, mouse_y, button);
+        Action::None
+    }
+
+    /// `confirmResult(result, id)`: the link is opened when the player said yes; the screen is opened again (and starts over).
+    fn confirm_result(&mut self, _ctx: &mut Ctx, result: bool, id: i32) -> Action {
+        if id == 0 {
+            if result {
+                if let Some(link) = self.uri.as_deref() {
+                    open_link(link);
+                }
+            }
+            self.uri = None;
+        }
         Action::None
     }
 
@@ -662,6 +804,54 @@ mod tests {
     fn formatting_codes_are_stripped_as_vanilla_does() {
         assert_eq!(strip_formatting("\u{a7}ehello \u{a7}Rworld\u{a7}"), "hello world\u{a7}");
         assert_eq!(strip_formatting("\u{a7}zkept"), "\u{a7}zkept");
+    }
+
+    /// The words `ChatMessageUri.getUri()` accepts and refuses (the same answers as the original on the scene `gui_chatlinks`).
+    #[test]
+    fn a_link_is_a_word_of_the_uri_pattern_whose_uri_is_legal() {
+        assert_eq!(link_of("www.example.com").as_deref(), Some("http://www.example.com"));
+        assert_eq!(link_of("https://minecraft.net/store?source=demo").as_deref(), Some("https://minecraft.net/store?source=demo"));
+        assert_eq!(link_of("www.a.com/p%20q#frag").as_deref(), Some("http://www.a.com/p%20q#frag"));
+        // (a scheme needs a dotted host; the top level domain is two to four lower case letters)
+        assert_eq!(link_of("http://127.0.0.1/"), None);
+        assert_eq!(link_of("http://a.b"), None);
+        assert_eq!(link_of("WWW.UPPER.COM"), None);
+        assert_eq!(link_of("ftp://x.com"), None);
+        assert_eq!(link_of("end.com."), None);
+        assert_eq!(link_of("(www.paren.com)"), None);
+        // (`new URI` refuses a bad escape and a bracket in the path)
+        assert_eq!(link_of("www.a.com/path?q=%zz"), None);
+        assert_eq!(link_of("www.test.com/a[b"), None);
+        assert_eq!(link_of("a.b.example.org/x").as_deref(), Some("http://a.b.example.org/x"));
+    }
+
+    /// `ChatMessageUri.findUri()`: the start is after the last space of the text trimmed to the mouse, the end at the next space.
+    #[test]
+    fn the_word_under_the_mouse_is_found_from_the_text_trimmed_to_the_mouse() {
+        let widths = |c: char| if c == ' ' { 4 } else { 6 };
+        let trim = |text: &str, width: i32| {
+            let mut total = 0;
+            let mut out = String::new();
+            for c in text.chars() {
+                total += widths(c);
+                if total > width {
+                    break;
+                }
+                out.push(c);
+            }
+            out
+        };
+        let text = "see www.a.com now";
+        let at = |w: i32| {
+            let t: Vec<char> = trim(text, w).chars().collect();
+            let chars: Vec<char> = text.chars().collect();
+            let start = t.iter().rposition(|&c| c == ' ').map_or(0, |i| i + 1);
+            let end = chars.iter().skip(start).position(|&c| c == ' ').map_or(chars.len(), |i| i + start);
+            chars[start..end].iter().collect::<String>()
+        };
+        assert_eq!(at(3), "see");
+        assert_eq!(at(30), "www.a.com");
+        assert_eq!(at(200), "now");
     }
 
     #[test]

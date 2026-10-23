@@ -1,0 +1,4 @@
+# GUI-AUDIT: Video Settings (vanilla's entries)
+menu=video
+mouse=100:100
+vanilla_menus=1

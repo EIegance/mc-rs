@@ -1,0 +1,15 @@
+# GUI-AUDIT: the survival HUD, everything full, a few hotbar stacks
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=8.0
+yaw=0
+pitch=-10
+time=6000
+weather=clear
+wait=200
+anim=0
+vignette=1
+opt.fancyGraphics=false
+hudstate=hotbar:0/276/1/0;hotbar:1/4/64/0;hotbar:2/260/9/0;hotbar:4/297/5/0;name:0

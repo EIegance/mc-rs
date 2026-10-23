@@ -1,0 +1,3 @@
+# GUI-AUDIT: the credits (end poem) after 100 ticks
+menu=credits
+do=tick:100

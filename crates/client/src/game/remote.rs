@@ -2496,14 +2496,97 @@ impl Game {
 }
 
 impl Game {
-    /// `GameGui.render`'s player list (the key held, a server game): the names in columns of at most 20 slots, each with its
-    /// ping bars. (The scoreboard's list objective and the teams' colours are not ported: no objective, no team.)
-    pub(super) fn render_player_list(&self, ctx: &mut Ctx, width: i32) {
-        let Some(r) = self.remote.as_ref() else { return };
-        if !self.list_playing || !ctx.keys_down.contains(&ctx.options.keys[11].code) {
+    /// `world.getScoreboard()`: the server's (packets 206 to 209), or a scene's.
+    pub(super) fn scoreboard(&self) -> Option<&std::rc::Rc<std::cell::RefCell<mc_core::scoreboard::Scoreboard>>> {
+        self.remote.as_ref().map(|r| &r.net.scoreboard).or(self.scene_scoreboard.as_ref())
+    }
+
+    /// `scoreboard=` of a viewed scene (GUI-AUDIT, SceneShot's `SceneScoreboard`): see [`crate::hud_scene::build_scoreboard`].
+    pub fn set_scene_scoreboard(&mut self, spec: &str) {
+        let sb = crate::hud_scene::build_scoreboard(spec).unwrap_or_else(|e| crate::fatal(&format!("scoreboard: {e}")));
+        self.scene_scoreboard = Some(std::rc::Rc::new(std::cell::RefCell::new(sb)));
+    }
+
+    /// `plist=<max>;<name>:<ping>;...` of a viewed scene: the player list is drawn (as with the key held) for these players.
+    pub fn set_scene_player_list(&mut self, spec: &str) {
+        let mut it = spec.split(';');
+        let max = it.next().and_then(|m| m.trim().parse::<i32>().ok()).unwrap_or_else(|| crate::fatal("plist=<max>;<name>:<ping>;..."));
+        let players = it
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| {
+                let (n, ping) = p.trim().split_once(':').unwrap_or_else(|| crate::fatal("plist=<max>;<name>:<ping>;..."));
+                (n.to_string(), ping.parse::<i32>().unwrap_or(0))
+            })
+            .collect();
+        self.scene_list = Some((max, players));
+    }
+
+    /// `GameGui.renderSidebarObjective` for the objective in display slot 1: the title bar, and the scores (up to 15) as rows from the bottom
+    /// of the right edge up, each owner's team display name and the score in red. (In the original the method's parameters are called
+    /// `width, height` but receive the screen's height and width: its centre line is the screen's vertical middle.)
+    pub(super) fn render_sidebar(&self, ctx: &mut Ctx, width: i32, height: i32) {
+        let Some(sb) = self.scoreboard() else { return };
+        let sb = sb.borrow();
+        let Some(obj) = sb.get_display_objective(1) else { return };
+        let scores = sb.scores_of_objective(obj);
+        if scores.len() > 15 {
             return;
         }
-        let max = r.info.max_players;
+        let fh = ctx.font.font_height;
+        let title = sb.objective(obj).display_name.to_string_lossy();
+        let team_name = |sb: &mc_core::scoreboard::Scoreboard, owner: &mc_jvm::JString| match sb.team_of_member(owner) {
+            Some(t) => sb.team(t).member_display_name(&owner.to_string_lossy()),
+            None => owner.to_string_lossy(),
+        };
+        let mut widest = ctx.font.width(&title);
+        for (owner, value) in &scores {
+            let line = format!("{}: \u{a7}c{value}", team_name(&sb, owner));
+            widest = widest.max(ctx.font.width(&line));
+        }
+        let total = scores.len() as i32 * fh;
+        let y_mid = height / 2 + total / 3;
+        let margin = 3;
+        let left = width - widest - margin;
+        let n = scores.len() as i32;
+        for (i, (owner, value)) in scores.iter().enumerate() {
+            let row = i as i32 + 1;
+            let name = team_name(&sb, owner);
+            let points = format!("\u{a7}c{value}");
+            let y = y_mid - row * fh;
+            let right = width - margin + 2;
+            crate::gui::fill(&mut ctx.tess, left - 2, y, right, y + fh, 1342177280);
+            ctx.font.draw(&mut ctx.res, &mut ctx.tess, &name, left, y, 553648127, false);
+            let w = ctx.font.width(&points);
+            ctx.font.draw(&mut ctx.res, &mut ctx.tess, &points, right - w, y, 553648127, false);
+            if row == n {
+                crate::gui::fill(&mut ctx.tess, left - 2, y - fh - 1, right, y - 1, 1610612736);
+                crate::gui::fill(&mut ctx.tess, left - 2, y - 1, right, y, 1342177280);
+                let w = ctx.font.width(&title);
+                ctx.font.draw(&mut ctx.res, &mut ctx.tess, &title, left + widest / 2 - w / 2, y - fh, 553648127, false);
+            }
+        }
+    }
+
+    /// `GameGui.render`'s player list (the key held, a server game): the names in columns of at most 20 slots, each with its team's display
+    /// name, its score of the list objective (display slot 0) and its ping bars. The integrated server's game shows it only with other
+    /// players online or a list objective.
+    pub(super) fn render_player_list(&self, ctx: &mut Ctx, width: i32) {
+        // (a server game's table, or a scene's `plist=`, whose key is held)
+        let (players, max, integrated): (Vec<(String, i32)>, i32, bool) = match (self.remote.as_ref(), self.scene_list.as_ref()) {
+            (Some(r), _) => {
+                if !self.list_playing || !ctx.keys_down.contains(&ctx.options.keys[11].code) {
+                    return;
+                }
+                (r.net.online.iter().map(|o| (o.name.clone(), o.ping)).collect(), r.info.max_players, ctx.integrated)
+            }
+            (None, Some((max, players))) => (players.clone(), *max, true),
+            _ => return,
+        };
+        let scoreboard = self.scoreboard();
+        let list_objective = scoreboard.and_then(|s| s.borrow().get_display_objective(0));
+        if integrated && players.len() <= 1 && list_objective.is_none() {
+            return;
+        }
         let mut rows = max;
         let mut columns = 1;
         while rows > 20 {
@@ -2531,19 +2614,37 @@ impl Game {
                 gl::Color4f(1.0, 1.0, 1.0, 1.0);
                 gl::Enable(gl::ALPHA_TEST);
             }
-            if let Some(o) = r.net.online.get(i as usize) {
-                ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &o.name, x, y, 16777215);
+            if let Some((name, ping)) = players.get(i as usize) {
+                let owner = mc_jvm::JString::from(name.as_str());
+                let display = scoreboard
+                    .and_then(|s| {
+                        let sb = s.borrow();
+                        sb.team_of_member(&owner).map(|t| sb.team(t).member_display_name(name))
+                    })
+                    .unwrap_or_else(|| name.clone());
+                ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &display, x, y, 16777215);
+                if let Some(obj) = list_objective {
+                    let from = x + ctx.font.width(&display) + 5;
+                    let to = x + cell - 12 - 5;
+                    if to - from > 5 {
+                        // (`getScore(name, objective)` makes a zero score for a player that has none)
+                        let value = scoreboard.map_or(0, |s| s.borrow_mut().get_score(&owner, obj));
+                        let text = format!("\u{a7}e{value}");
+                        let w = ctx.font.width(&text);
+                        ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &text, to - w, y, 16777215);
+                    }
+                }
                 unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
                 ctx.bind("textures/gui/icons.png");
-                let bars = if o.ping < 0 {
+                let bars = if *ping < 0 {
                     5
-                } else if o.ping < 150 {
+                } else if *ping < 150 {
                     0
-                } else if o.ping < 300 {
+                } else if *ping < 300 {
                     1
-                } else if o.ping < 600 {
+                } else if *ping < 600 {
                     2
-                } else if o.ping < 1000 {
+                } else if *ping < 1000 {
                     3
                 } else {
                     4

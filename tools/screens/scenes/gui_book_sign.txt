@@ -1,0 +1,17 @@
+# GUI-AUDIT: a book and quill, the Sign button pressed (title page)
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+ingui=book
+book=unsigned
+pages=Hello|Second
+do=click:150:205;type:My Title
+mouse=-1:-1

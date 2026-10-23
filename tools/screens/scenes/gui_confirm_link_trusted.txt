@@ -1,0 +1,4 @@
+# GUI-AUDIT: ConfirmChatLinkScreen, trusted (the title screen's notice: Open / Copy / Cancel)
+menu=confirm_link
+text=http://tinyurl.com/javappc
+trusted=1

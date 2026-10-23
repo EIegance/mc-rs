@@ -1,0 +1,17 @@
+# GUI-AUDIT: a written book (read only)
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+ingui=book
+book=read
+pages=Chapter one. It was a dark night and the page is quite full of words that wrap onto the next lines again and again.|Page two
+title=The Book
+mouse=190:150

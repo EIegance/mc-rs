@@ -236,6 +236,164 @@ impl Screen for ConfirmScreen {
 
 }
 
+/// `FatalErrorScreen(title, description)` (`GuiErrorScreen`): a blue-grey gradient, two lines and a Cancel button that goes back to the game or the
+/// title screen. Escape does nothing.
+pub struct FatalErrorScreen {
+    base: Base,
+    title: String,
+    description: String,
+}
+
+impl FatalErrorScreen {
+    pub fn new(title: &str, description: &str) -> Self {
+        Self { base: Base::default(), title: title.into(), description: description.into() }
+    }
+}
+
+impl Screen for FatalErrorScreen {
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
+        self.base.set_size(width, height);
+        self.base.buttons.push(Button::new(0, width / 2 - 100, 140, &ctx.lang.translate("gui.cancel")));
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        gui::fill_gradient(&mut ctx.tess, 0.0, 0, 0, self.base.width, self.base.height, -12574688, -11530224);
+        gui::draw_centered_string(ctx, &self.title.clone(), self.base.width / 2, 90, 16777215);
+        gui::draw_centered_string(ctx, &self.description.clone(), self.base.width / 2, 110, 16777215);
+        self.base.render_buttons(ctx, mouse_x, mouse_y);
+    }
+
+    fn key_pressed(&mut self, _ctx: &mut Ctx, _chr: char, _key: i32) -> Action {
+        Action::None
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        if self.base.clicked(ctx, mouse_x, mouse_y, button).is_empty() {
+            Action::None
+        } else {
+            Action::Close
+        }
+    }
+}
+
+/// `OutOfMemoryScreen`: what the original shows when the JVM runs out of memory (the port cannot run out the same way; the screen is kept for the
+/// scenes and for a caller that wants it).
+pub struct OutOfMemoryScreen {
+    base: Base,
+}
+
+impl OutOfMemoryScreen {
+    pub fn new() -> Self {
+        Self { base: Base::default() }
+    }
+}
+
+impl Default for OutOfMemoryScreen {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Screen for OutOfMemoryScreen {
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
+        self.base.set_size(width, height);
+        self.base.buttons.push(Button::option(0, width / 2 - 155, height / 4 + 120 + 12, &ctx.lang.translate("gui.toMenu")));
+        self.base.buttons.push(Button::option(1, width / 2 - 155 + 160, height / 4 + 120 + 12, &ctx.lang.translate("menu.quit")));
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        render_background(ctx, self.base.width, self.base.height);
+        let (w, h) = (self.base.width, self.base.height);
+        gui::draw_centered_string(ctx, "Out of memory!", w / 2, h / 4 - 60 + 20, 16777215);
+        let lines: [(&str, i32); 9] = [
+            ("Minecraft has run out of memory.", 0),
+            ("This could be caused by a bug in the game or by the", 18),
+            ("Java Virtual Machine not being allocated enough", 27),
+            ("memory. If you are playing in a web browser, try", 36),
+            ("downloading the game and playing it offline.", 45),
+            ("To prevent level corruption, the current game has quit.", 63),
+            ("We've tried to free up enough memory to let you go back to", 81),
+            ("the main menu and back to playing, but this may not have worked.", 90),
+            ("Please restart the game if you see this message again.", 99),
+        ];
+        for (text, dy) in lines {
+            gui::draw_string(ctx, text, w / 2 - 140, h / 4 - 60 + 60 + dy, 10526880);
+        }
+        self.base.render_buttons(ctx, mouse_x, mouse_y);
+    }
+
+    fn key_pressed(&mut self, _ctx: &mut Ctx, _chr: char, _key: i32) -> Action {
+        Action::None
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        match self.base.clicked(ctx, mouse_x, mouse_y, button).first() {
+            Some(0) => Action::Title,
+            Some(1) => Action::Quit,
+            _ => Action::None,
+        }
+    }
+}
+
+/// `ConfirmChatLinkScreen(listener, link, id, trusted)`: the link under a "Yes / Copy / No" row and a warning line. Copy puts the link on the
+/// clipboard and answers "no" (`confirmResult(false, id)`).
+pub struct ConfirmChatLinkScreen {
+    base: Base,
+    title: String,
+    link: String,
+    confirm: String,
+    abort: String,
+    copy: String,
+    warning: String,
+    id: i32,
+}
+
+impl ConfirmChatLinkScreen {
+    pub fn new(ctx: &Ctx, link: &str, id: i32, trusted: bool) -> Self {
+        let t = |k: &str| ctx.lang.translate(k);
+        Self {
+            base: Base::default(),
+            title: t(if trusted { "chat.link.confirmTrusted" } else { "chat.link.confirm" }),
+            link: link.to_string(),
+            confirm: t(if trusted { "chat.link.open" } else { "gui.yes" }),
+            abort: t(if trusted { "gui.cancel" } else { "gui.no" }),
+            copy: t("chat.copy"),
+            warning: t("chat.link.warning"),
+            id,
+        }
+    }
+}
+
+impl Screen for ConfirmChatLinkScreen {
+    fn init(&mut self, _ctx: &mut Ctx, width: i32, height: i32) {
+        self.base.set_size(width, height);
+        self.base.buttons.push(Button::sized(0, width / 3 - 83, height / 6 + 96, 100, 20, &self.confirm));
+        self.base.buttons.push(Button::sized(2, width / 3 - 83 + 105, height / 6 + 96, 100, 20, &self.copy));
+        self.base.buttons.push(Button::sized(1, width / 3 - 83 + 210, height / 6 + 96, 100, 20, &self.abort));
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        render_background(ctx, self.base.width, self.base.height);
+        gui::draw_centered_string(ctx, &self.title.clone(), self.base.width / 2, 70, 16777215);
+        gui::draw_centered_string(ctx, &self.link.clone(), self.base.width / 2, 90, 16777215);
+        self.base.render_buttons(ctx, mouse_x, mouse_y);
+        // (`noWarning()` is only the title screen's PowerPC / Java 1.5 notice, which Java 8 never shows)
+        gui::draw_centered_string(ctx, &self.warning.clone(), self.base.width / 2, 110, 16764108);
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        match self.base.clicked(ctx, mouse_x, mouse_y, button).first() {
+            Some(&id) => {
+                if id == 2 {
+                    crate::clipboard::set(&self.link);
+                }
+                Action::Confirm(id == 0, self.id)
+            }
+            None => Action::None,
+        }
+    }
+}
+
 /// A screen with a title, a few lines of text and a "Done" button: used where vanilla opens something that is not
 /// ported yet (so the menu can be explored without dead buttons).
 pub struct MessageScreen {

@@ -1,0 +1,16 @@
+# GUI-AUDIT: the pause menu in a 400x300 window (GUI scale 1)
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+ingui=gamemenu
+width=400
+height=300
+mouse=-1:-1

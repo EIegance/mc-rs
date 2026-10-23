@@ -215,6 +215,12 @@ pub struct SceneExtra {
     pub toast: Option<(usize, i64, bool)>,
     /// `vignette=<any>` (A2b): the vignette's brightness is 0 at the start of every frame (`GameGui.vignetteBrightness` eases per frame).
     pub vignette_pin: bool,
+    /// `hudstate=` (GUI-AUDIT, `hud_scene.rs`): the survival player's status bars, experience, item name and overlay message.
+    pub hudstate: Option<String>,
+    /// `scoreboard=` (GUI-AUDIT): objectives, scores and teams of the viewed world's scoreboard (see `hud_scene::build_scoreboard`).
+    pub scoreboard: Option<String>,
+    /// `plist=<max>;<name>:<ping>;...` (GUI-AUDIT): the player list with its key held.
+    pub plist: Option<String>,
     pub hotbar: Option<Vec<(i32, i32, i32, i32)>>,
     pub hotbar_selected: usize,
     pub night_vision: Option<i32>,
@@ -268,6 +274,9 @@ pub struct SceneExtra {
     /// `optgui=options|controls|video|ext[:<page>]:<mouseX>:<mouseY>`: Options, Controls, Video Settings or an Extensions screen open over the world, the
     /// mouse pinned there (the oracle's SceneShot opens vanilla's three the same way; the `ext` pages are Rust-only scenes).
     pub optgui: Option<Box<(String, i32, i32)>>,
+    /// `ingui=gamemenu|death|chat|sleep|lan|book` (GUI-AUDIT) with `mouse=`, `do=`, `text=`, `chatlines=`, `score=`, `hardcore=`, `book=`, `pages=`,
+    /// `title=`: a screen of the game open over the world, held still (SceneShot's `InGui.java` opens the original's).
+    pub ingui: Option<Box<crate::menu_scene::MenuSpec>>,
     /// `zoomheld=1` (Rust-only scenes): the zoom key counts as held in the frame (EXT-ZOOM).
     pub zoom_held: bool,
     /// `flatgui=customize|presets:<mouseX>:<mouseY>:<selected or -1>:<generator options>` (F1-FLAT2) and `flatscroll=<amount>`: the superflat
@@ -349,6 +358,18 @@ pub struct SceneHand {
     pub cast: bool,
 }
 
+/// `SelectWorldScreen.createDeleteWorldConfirmationScreen(parent, worldName, index)`.
+pub fn delete_confirm_screen(ctx: &Ctx, world_name: &str, index: i32) -> ConfirmScreen {
+    let t = |k: &str| ctx.lang.translate(k);
+    ConfirmScreen::new(
+        t("selectWorld.deleteQuestion"),
+        format!("'{world_name}' {}", t("selectWorld.deleteWarning")),
+        t("selectWorld.deleteButton"),
+        t("gui.cancel"),
+        index,
+    )
+}
+
 pub struct SelectWorldScreen {
     base: Base,
     title: String,
@@ -399,6 +420,13 @@ impl Screen for SelectWorldScreen {
         self.title = ctx.lang.translate("selectWorld.title");
         let saves = saves_dir(ctx);
         let _ = std::fs::create_dir_all(&saves);
+        // (`getAll()` throws when the saves folder is no readable directory: `openScreen(new FatalErrorScreen("Unable to load words", message))`)
+        if std::fs::read_dir(&saves).is_err() {
+            ctx.pending = Some(Action::Replace(Box::new(crate::screen::FatalErrorScreen::new(
+                "Unable to load words",
+                "Unable to read or access folder where game worlds are saved!",
+            ))));
+        }
         self.saves = list_saves(&saves);
         self.selected = -1;
         self.list = ListWidget::new(width, height, 32, height - 64, 36);
@@ -464,14 +492,7 @@ impl Screen for SelectWorldScreen {
                 2 => {
                     let name = self.world_name(ctx, sel as usize);
                     self.deleting = true;
-                    let t = |k: &str| ctx.lang.translate(k);
-                    return Action::Open(Box::new(ConfirmScreen::new(
-                        t("selectWorld.deleteQuestion"),
-                        format!("'{name}' {}", t("selectWorld.deleteWarning")),
-                        t("selectWorld.deleteButton"),
-                        t("gui.cancel"),
-                        sel,
-                    )));
+                    return Action::Open(Box::new(delete_confirm_screen(ctx, &name, sel)));
                 }
                 1 => return self.select(sel as usize),
                 3 => return Action::Open(Box::new(CreateWorldScreen::new(ctx))),

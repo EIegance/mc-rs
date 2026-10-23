@@ -1,0 +1,5 @@
+# GUI-AUDIT: Options: Difficulty clicked twice (Normal), FOV slider clicked at the middle
+menu=options
+do=click:310:100;click:310:100;click:130:60
+mouse=-1:-1
+vanilla_menus=1

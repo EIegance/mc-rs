@@ -1,0 +1,4 @@
+# GUI-AUDIT: Create New World with a typed name (the folder line)
+menu=create_world
+do=type:Hello  World
+mouse=-1:-1

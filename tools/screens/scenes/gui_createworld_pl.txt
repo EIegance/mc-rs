@@ -1,0 +1,3 @@
+# GUI-AUDIT: Create World in Polish (unicode glyphs for the Latin letters with accents)
+menu=create_world
+opt.lang=pl_PL

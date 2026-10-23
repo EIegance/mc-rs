@@ -1,0 +1,17 @@
+# GUI-AUDIT: the hardcore death screen after 20 ticks
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+ingui=death
+score=0
+hardcore=1
+do=tick:20
+mouse=213:110

@@ -1,0 +1,4 @@
+# GUI-AUDIT: a plain confirm screen
+menu=confirm
+text=Title of it|Description of it
+mouse=170:140
