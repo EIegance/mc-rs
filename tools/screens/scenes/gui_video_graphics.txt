@@ -1,0 +1,5 @@
+# GUI-AUDIT: Video Settings: the first option (Graphics) clicked once, the slider dragged by a click at 3/4
+menu=video
+do=click:100:30;click:310:60
+mouse=-1:-1
+vanilla_menus=1

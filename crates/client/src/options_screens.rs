@@ -191,6 +191,10 @@ impl VideoOptionsScreen {
 
     /// The slider's text and knob from the options now.
     fn refresh_fps(&mut self) {
+        // (the parity mode `vanilla_menus` has no frame rate slider)
+        if !self.base.buttons.iter().any(|b| b.id == Self::FPS_SLIDER) {
+            return;
+        }
         let cur = crate::gfx_options::current();
         let row = Self::fps_row();
         let b = self.base.button(Self::FPS_SLIDER);

@@ -2500,7 +2500,7 @@ impl Game {
     /// `width, height` but receive the screen's height and width: its centre line is the screen's vertical middle.)
     pub(super) fn render_sidebar(&self, ctx: &mut Ctx, width: i32, height: i32) {
         let Some(sb) = self.scoreboard() else { return };
-        let mut sb = sb.borrow_mut();
+        let sb = sb.borrow();
         let Some(obj) = sb.get_display_objective(1) else { return };
         let scores = sb.scores_of_objective(obj);
         if scores.len() > 15 {

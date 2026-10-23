@@ -1,0 +1,5 @@
+# GUI-AUDIT: Controls: a key assigned (the key code 31 = S to the first binding), duplicate keys in red
+menu=controls
+do=click:90:50;key:31
+mouse=300:200
+vanilla_menus=1
