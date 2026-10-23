@@ -124,8 +124,37 @@ impl World {
         }
         self.living_check_water_pub(&mut p.base, &mut p.living);
         p.base.first_tick = false;
+        // (a remote player's eyes are at 1.82, `RemoteClientPlayerEntity.getEyeHeight`; an invulnerable one never drowns)
+        let invulnerable = p.abilities.invulnerable;
+        let breathes = p.living.has_effect(super::effects::WATER_BREATHING) || invulnerable;
+        let under = p.living.is_alive(&p.base) && self.is_submerged_in_water_eyes(&p.base, p.base.y + 1.82f32 as f64);
+        self.client_drown_tick(&p.base, &mut p.living.breath, &p.living.random, &p.inventory.armor, under.then_some((!breathes, !breathes)));
         self.remote_mob_move = false;
         ClientOut { sounds: std::mem::take(&mut self.remote_sounds), particles: std::mem::take(&mut self.remote_particles) }
+    }
+
+    /// `LivingEntity.baseTick`'s drowning on a client (`isMultiplayer`) for the entity the client ticks - a mob, a bat or another player. The
+    /// air is `getBreath()`: synced data 1, which the client counts down between the server's packets. `rule` is `None` out of the water (or
+    /// dead): the air is 300. Under water it is `Some((update, drowns))`: the air goes down by one a tick unless Respiration saves it
+    /// (`update`); at -20 it is 0 again, 8 `bubble`s come from the body (three float differences each, the entity's own Random) and DROWN 2
+    /// hurts - a client's `takeDamage` is false, so that is all (`drowns`).
+    pub(super) fn client_drown_tick(&mut self, e: &EntityBase, breath: &mut i32, random: &mc_jvm::JavaRandom, equipment: &[Option<crate::item::ItemStack>], rule: Option<(bool, bool)>) {
+        let Some((update, drowns)) = rule else {
+            *breath = 300;
+            return;
+        };
+        if update {
+            *breath = super::protection::update_breath_underwater(equipment, *breath, random);
+        }
+        if drowns && *breath == -20 {
+            *breath = 0;
+            for _ in 0..8 {
+                let dx = random.next_float() - random.next_float();
+                let dy = random.next_float() - random.next_float();
+                let dz = random.next_float() - random.next_float();
+                self.client_particle(ClientParticle { name: "bubble".into(), pos: (e.x + dx as f64, e.y + dy as f64, e.z + dz as f64), vel: (e.velocity_x, e.velocity_y, e.velocity_z) });
+            }
+        }
     }
 
     /// `PlayerEntity.tick` of another player's body whose flag 4 (`isUsingItem`) is set, in the last 25 ticks of the use, every fourth:
@@ -144,6 +173,9 @@ impl World {
         self.remote_mob_move = true;
         self.living_check_water_pub(&mut b.base, &mut b.living);
         b.base.first_tick = false;
+        let (update, drowns) = breath_flags(&b.living);
+        let under = b.living.is_alive(&b.base) && self.is_submerged_in_water(&b.base, &b.living);
+        self.client_drown_tick(&b.base, &mut b.living.breath, &b.living.random, &b.living.equipment, under.then_some((update, drowns)));
         self.client_living_physics(&mut b.base, &mut b.living, lerped, None);
         if b.roosting {
             b.base.velocity_x = 0.0;
@@ -266,8 +298,11 @@ impl World {
             self.remote_particles.push(cp);
         }
         self.living_check_water_pub(&mut c.base, &mut c.living);
-        // (the end of `Entity.baseTick`)
+        // (the end of `Entity.baseTick`, then `LivingEntity.baseTick`'s drowning)
         c.base.first_tick = false;
+        let (update, drowns) = breath_flags(&c.living);
+        let under = c.living.is_alive(&c.base) && self.is_submerged_in_water(&c.base, &c.living);
+        self.client_drown_tick(&c.base, &mut c.living.breath, &c.living.random, &c.living.equipment, under.then_some((update, drowns)));
         // MobEntity.baseTick: the client plays the ambient sound of its copy as well (`isMultiplayer` does not guard it), and draws for it
         if c.living.is_alive(&c.base) {
             let delay = c.mob.ambient_sound_delay;
@@ -692,6 +727,13 @@ impl World {
 }
 
 /// `WitherEntity.getHeadX/Y/Z(i)`: head 0 is the body's top, the side heads sit 1.3 to either side of it.
+/// The breathing conditions of a mob or a bat (`LivingEntity.baseTick` and the class's `canBreatheUnderwater`): `(update, drowns)` - a water
+/// mob, a water-breathing one and (for the air's count) an iron golem keep their air.
+fn breath_flags(l: &LivingBase) -> (bool, bool) {
+    let breathes = l.has_effect(super::effects::WATER_BREATHING);
+    (!l.water_mob && !breathes && !l.is_iron_golem, !l.water_mob && !breathes)
+}
+
 fn wither_head_pos(e: &EntityBase, body_yaw: f32, head: i32) -> (f64, f64, f64) {
     if head <= 0 {
         return (e.x, e.y + 3.0, e.z);

@@ -2975,6 +2975,9 @@ pub struct LivingBase {
     pub step_volume: f32,
     pub sends_sounds: bool,
     pub checks_fall: bool,
+    /// The client's own player: `Entity.move` runs `LivingEntity.checkFallDamage`'s accounting (the water check, the fall distance) as the original does,
+    /// before the block collisions (a cobweb resets the distance after it); the landing's sounds are played by the game afterwards (`landed_fall`).
+    pub client_fall: bool,
     /// `PlayerEntity.sleeping` (players only): `isDead()` for the movement input, and no suffocation.
     pub sleeping: bool,
     pub pushes: bool,
@@ -3137,6 +3140,7 @@ impl Clone for LivingBase {
             step_volume: self.step_volume.clone(),
             sends_sounds: self.sends_sounds.clone(),
             checks_fall: self.checks_fall.clone(),
+            client_fall: self.client_fall.clone(),
             sleeping: self.sleeping.clone(),
             pushes: self.pushes.clone(),
             movement_speed: self.movement_speed.clone(),
@@ -3294,6 +3298,7 @@ impl Clone for LivingBase {
             step_volume: _,
             sends_sounds: _,
             checks_fall: _,
+            client_fall: _,
             sleeping: _,
             pushes: _,
             movement_speed: _,
@@ -3445,6 +3450,7 @@ impl Clone for LivingBase {
         self.step_volume.clone_from(&source.step_volume);
         self.sends_sounds.clone_from(&source.sends_sounds);
         self.checks_fall.clone_from(&source.checks_fall);
+        self.client_fall.clone_from(&source.client_fall);
         self.sleeping.clone_from(&source.sleeping);
         self.pushes.clone_from(&source.pushes);
         self.movement_speed.clone_from(&source.movement_speed);
@@ -3741,6 +3747,7 @@ impl LivingBase {
             step_volume: 0.15f32,
             sends_sounds: false,
             checks_fall: true,
+            client_fall: false,
             sleeping: false,
             pushes: true,
             movement_speed: 0.7f32 as f64,

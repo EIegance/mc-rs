@@ -42,6 +42,16 @@ impl World {
         }
     }
 
+    /// The rest of `Entity.checkFallDamage` for a body with `client_fall` (the accounting ran inside its move): on a landing
+    /// `LivingEntity.takeFallDamage`'s sounds.
+    pub fn player_client_landed(&mut self, p: &mut PlayerEntity) {
+        let d = p.base.landed_fall;
+        if d > 0.0 {
+            p.base.landed_fall = 0.0;
+            self.player_client_fall_sounds(p, d);
+        }
+    }
+
     /// `PlayerEntity.takeFallDamage` (nothing for a player that may fly) -> `LivingEntity.takeFallDamage`.
     fn player_client_fall_sounds(&mut self, p: &mut PlayerEntity, distance: f32) {
         if p.abilities.allow_flying {

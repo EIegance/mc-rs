@@ -1,0 +1,20 @@
+# MVAUDIT (check_move_audit.py): ladders2, 300 live ticks of scripted input; generated, do not edit
+username=Mover
+world=movecourse
+seed=1
+x=273.5
+y=5.620001
+z=260.31
+yaw=75.75
+pitch=4.5
+tpfeet=1
+time=6000
+weather=clear
+wait=430
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:f;3:;6:f;27:;29:f;45:;47:fj;80:fls;90:f;157:;159:f;196:frj;207:f;210:;211:f;225:;226:f;228:;231:f;253:;256:f;270:;272:fj;290:f;293:;296:f
+simlook=1:75.75,4.5;24:75.75,58.25;43:75.75,0.25;155:165.75,0.25;217:216.75,0.25;218:222.75,0.25;219:228.75,0.25;220:234.75,0.25;221:240.75,0.25;222:246.75,0.25;223:201.75,0.25;290:201.75,31.5
+simuse=1:0
+simfreeze=300

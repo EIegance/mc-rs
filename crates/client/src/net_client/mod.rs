@@ -189,6 +189,9 @@ pub enum Event {
     /// `handleEntityData` (40) of the player's own entity: bit 0 of its synced flags (0), `Entity.getFlag(0)`, which `isOnFire()` reads
     /// on a client (the timer is 0 there: `Entity.baseTick`) - the first person fire overlay and the F5 flames.
     SelfFire(bool),
+    /// Bit 3 of the same flags (0), `Entity.isSprinting()`: the server's sprint flag, which it echoes a tick or two after a movement action (4 / 5) and
+    /// which overwrites the client's own flag (the raw `DataWatcher` value: no speed modifier, no sprint timer).
+    SelfSprint(bool),
     /// Synced data 9 of the local player (`LivingEntity.getStuckArrows`): the arrows its body shows in the third person views.
     SelfArrows(i32),
     /// Synced data 1 of the local player (`Entity.getAir`, a short): the server's breath, which `GameGui` draws the bubbles from.
@@ -329,6 +332,11 @@ impl Remote {
     /// The block bounds this game's world shares with the integrated server's worlds, if there is one.
     pub fn shared_block_bounds(&self) -> Option<mc_core::world::BlockBounds> {
         self.conn.shared_block_bounds()
+    }
+
+    /// See [`Connection::live_owner_flags`].
+    pub fn live_owner_flags(&self) -> Option<i32> {
+        self.conn.live_owner_flags()
     }
 
     /// The handshake of `ConnectScreen` (`HandshakePacket(78, username, address, port)`) over the opened socket.
@@ -730,6 +738,7 @@ impl Remote {
                 if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
                     let (mut color, mut ambient, mut invisible, mut burning, mut arrows) = (None, None, None, None, None);
                     let (mut air, mut flags, mut absorption, mut score) = (None, None, None, None);
+                    let mut sprint = None;
                     for e in p.dataEntries.iter().flatten().flatten() {
                         match (e.id, &e.value) {
                             (6, Some(mc_net::packets::SyncedValue::Float(h))) => ev.push(Event::SelfHealthData(*h)),
@@ -745,6 +754,7 @@ impl Remote {
                                 invisible = Some(*b & 0x20 != 0);
                                 // `Entity.isOnFire`: bit 0 of the same byte
                                 burning = Some(*b & 1 != 0);
+                                sprint = Some(*b & 8 != 0);
                             }
                             _ => {}
                         }
@@ -760,6 +770,9 @@ impl Remote {
                     }
                     if let Some(v) = burning {
                         ev.push(Event::SelfFire(v));
+                    }
+                    if let Some(v) = sprint {
+                        ev.push(Event::SelfSprint(v));
                     }
                     if let Some(v) = air {
                         ev.push(Event::SelfAir(v));
@@ -1083,6 +1096,12 @@ impl Remote {
             self.sent.yaw = yaw;
             self.sent.pitch = pitch;
         }
+    }
+
+    /// `MC_TRACE_P86` (MVAUDIT harness): what `sendMovement` last remembered (the original logs its `sent*` fields in the same order).
+    pub fn sent_trace(&self, on_ground: bool) -> String {
+        let s = &self.sent;
+        format!("{},{},{},{},{},{},{},{},{},{}", s.x, s.min_y, s.y, s.z, s.yaw, s.pitch, on_ground, s.sneaking, s.sprinting, s.ticks_since_position)
     }
 
     /// `handlePlayerMove`'s answer: the packet goes back with the position the body took (`sentX` and the others stay).
@@ -2227,6 +2246,66 @@ mod tests {
         });
         run(&mut remote, &mut server, 10, &mut arrows);
         assert_eq!(arrows.last(), Some(&3), "the count came to the own player: {arrows:?}");
+    }
+
+    /// MVAUDIT: the server's sprint flag reaches the client as `SelfSprint`, and over the memory connection the value to apply is the server's
+    /// CURRENT flags byte (`owner_flags`: the original's packet holds the server's live `SyncedData` entry), not the packet's.
+    #[test]
+    fn the_servers_sprint_flag_is_an_event_and_its_live_value_is_published_to_the_pipe() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut server = IntegratedServer::open(IntegratedConfig::new(host_config(tmp.path()), "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        let mut world = live_client_world();
+        let mut at = None;
+        let mut sprint: Vec<bool> = Vec::new();
+        let mut run = |remote: &mut Remote, server: &mut IntegratedServer, n: usize, sprint: &mut Vec<bool>| {
+            for _ in 0..n {
+                if let Some((x, eye_y, feet_y, z, yaw, pitch)) = at {
+                    remote.send_movement(x, feet_y, eye_y, z, yaw, pitch, true, false, false);
+                }
+                server.step();
+                for e in remote.tick(&mut world) {
+                    match e {
+                        Event::Teleport { x, eye_y, feet_y, z, yaw, pitch } => at = Some((x, eye_y, feet_y, z, yaw, pitch)),
+                        Event::SelfSprint(v) => sprint.push(v),
+                        _ => {}
+                    }
+                }
+            }
+        };
+        run(&mut remote, &mut server, 10, &mut sprint);
+        sprint.clear();
+        assert_eq!(remote.live_owner_flags().map(|f| f & 8), Some(0), "not sprinting");
+        let eid = server.host.server.net().players[0].eid;
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| match w.entity_map.get_mut(&eid) {
+            Some(mc_core::entity::Entity::Player(p)) => mc_core::world::World::player_set_sprinting(p, true),
+            _ => panic!("the player is in the overworld"),
+        });
+        run(&mut remote, &mut server, 6, &mut sprint);
+        assert_eq!(sprint, vec![true], "the flag byte is sent once");
+        assert_eq!(remote.live_owner_flags().map(|f| f & 8), Some(8), "the server's flags byte now");
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| match w.entity_map.get_mut(&eid) {
+            Some(mc_core::entity::Entity::Player(p)) => mc_core::world::World::player_set_sprinting(p, false),
+            _ => panic!("the player is in the overworld"),
+        });
+        run(&mut remote, &mut server, 6, &mut sprint);
+        assert_eq!(sprint, vec![true, false]);
+        assert_eq!(remote.live_owner_flags().map(|f| f & 8), Some(0));
     }
 
     /// The synced data of the own entity the client's `PlayerEntity` reads: the air (1, the bubbles), the cape bit (16), the absorption

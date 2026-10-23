@@ -95,6 +95,15 @@ impl Connection {
         }
     }
 
+    /// An integrated game: the server's current flags byte of the player (its `SyncedData` entries are what an `EntityDataPacket` carries over the
+    /// memory connection: the objects themselves).
+    pub fn live_owner_flags(&self) -> Option<i32> {
+        match &self.transport {
+            Transport::Memory(pipe) => pipe.owner_flags(),
+            Transport::Tcp(_) => None,
+        }
+    }
+
     /// Queues a packet (id, body).
     pub fn send(&mut self, p: &dyn Packet) {
         let mut o = Out::new();

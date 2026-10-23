@@ -173,7 +173,15 @@ impl World {
     /// world's Random, `getX() + nextFloat()` being a float sum), counts the delay down and turns the display mob by
     /// `1000.0F / (delay + 200.0F)`.
     pub(super) fn client_spawner_tick(&mut self, x: i32, y: i32, z: i32) {
-        let Some(BlockEntity::MobSpawner(s)) = self.get_block_entity(x, y, z) else { return };
+        let Some(mut s) = self.spawner_at(x, y, z) else { return };
+        let made = self.client_spawner_step(&mut s, x, y, z);
+        self.client_particles.extend(made);
+        self.spawner_persist(&s, x, y, z, SpawnerOwner::Block);
+    }
+
+    /// `MobSpawner.tick()` on a client for the spawner `s` at (x, y, z): the block's (`client_spawner_tick`) and a spawner minecart's, which
+    /// runs the same (`SpawnerMinecartEntity.tick` after `MinecartEntity.tick`, at the cart's floored place). Returns the smoke and flame.
+    pub fn client_spawner_step(&mut self, s: &mut MobSpawner, x: i32, y: i32, z: i32) -> Vec<super::client_ticks::ClientParticle> {
         let range = s.required_player_range as f64;
         // isNearPlayer: getNearestPlayer(x + 0.5, y + 0.5, z + 0.5, requiredPlayerRange)
         let (cx, cy, cz) = (x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5);
@@ -182,20 +190,22 @@ impl World {
             range < 0.0 || dx * dx + dy * dy + dz * dz < range * range
         });
         if !near {
-            return;
+            return Vec::new();
         }
         let r = &self.random;
         let fx = (x as f32 + r.next_float()) as f64;
         let fy = (y as f32 + r.next_float()) as f64;
         let fz = (z as f32 + r.next_float()) as f64;
-        self.client_particles.push(super::client_ticks::ClientParticle { name: "smoke".into(), pos: (fx, fy, fz), vel: (0.0, 0.0, 0.0) });
-        self.client_particles.push(super::client_ticks::ClientParticle { name: "flame".into(), pos: (fx, fy, fz), vel: (0.0, 0.0, 0.0) });
-        let Some(BlockEntity::MobSpawner(s)) = self.get_block_entity(x, y, z) else { return };
+        let made = vec![
+            super::client_ticks::ClientParticle { name: "smoke".into(), pos: (fx, fy, fz), vel: (0.0, 0.0, 0.0) },
+            super::client_ticks::ClientParticle { name: "flame".into(), pos: (fx, fy, fz), vel: (0.0, 0.0, 0.0) },
+        ];
         if s.delay > 0 {
             s.delay -= 1;
         }
         s.last_rotation = s.rotation;
         s.rotation = (s.rotation + (1000.0f32 / (s.delay as f32 + 200.0f32)) as f64) % 360.0;
+        made
     }
 
     /// `MobSpawner.tick()` on the server for the spawner `s` at the position `getX/getY/getZ` gives.

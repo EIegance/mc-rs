@@ -1,0 +1,20 @@
+# MVAUDIT (check_move_audit.py): slipperyS2, 300 live ticks of scripted input; generated, do not edit
+username=Mover
+world=movecourse_survival
+seed=1
+x=361.5
+y=5.620001
+z=270.69
+yaw=-100.0
+pitch=15.0
+tpfeet=1
+time=6000
+weather=clear
+wait=430
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:f;4:;7:f;33:fls;50:f;72:s;103:f;104:;105:f;107:;108:f;109:;110:ls;128:;130:f;132:;135:f;137:;140:f;142:;145:f;147:;148:bj;181:f;201:fj;221:ls;234:fsj;240:j;275:frs;285:f;287:;289:fj
+simlook=1:-100.0,15.0;33:-55.0,15.0;72:-10.0,15.0;103:80.0,8.75;128:22.5,8.75;130:112.5,8.75;221:292.5,8.75;234:465.25,8.75;285:420.25,-23.75
+simuse=1:0
+simfreeze=300
