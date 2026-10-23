@@ -218,6 +218,7 @@ pub fn wrap(text: &str, max: i32, width: &dyn Fn(&str) -> i32, max_lines: usize)
 }
 
 /// The panel for the inputs as the screen sees them. `width` measures a text in pixels (the band is 160 wide).
+#[allow(clippy::too_many_arguments)]
 pub fn panel(cfg: &mc_core::ench_ext::EnchConfig, lang: &Lang, left: &ItemStack, right: Option<&ItemStack>, name: &Option<String>, creative: bool, level: i32, width: &dyn Fn(&str) -> i32) -> Panel {
     use mc_core::ench_ext::anvil::{full_repair, pct, update, NameChange, OpKind};
     let (op, out) = update(cfg, left, right, name, creative, level);
@@ -396,7 +397,7 @@ mod tests {
         let sword = ItemStack::new(276, 1, 0);
         let name = Some("Excalibur".to_string());
         let r = panel(&cfg, &lang, &sword, None, &name, false, 30, &five);
-        assert_eq!(r.lines, vec![cost_line(&lang, r.outcome.levels, false, 30, true).map(|(t, c)| (t, c)).unwrap()]);
+        assert_eq!(r.lines, vec![cost_line(&lang, r.outcome.levels, false, 30, true).unwrap()]);
         assert_eq!(r.tooltip, Vec::<String>::new());
         // a book on an item with a high prior work: 40 levels or more is offered and quoted, no refusal text
         let mut worn = ench_pick(0, &[]);

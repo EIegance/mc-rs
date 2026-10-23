@@ -323,13 +323,16 @@ pub enum SceneScreen {
     Stats(String),
 }
 
+/// The right input of a scene's anvil: (id, count, damage, enchantments).
+pub type SceneAnvilRight = (i32, i32, i32, Vec<(i32, i32)>);
+
 /// A scene's open anvil screen (see [`SceneExtra::anvil`]).
 #[derive(Clone, Debug, Default)]
 pub struct SceneAnvil {
     pub mouse: (i32, i32),
     /// (id, damage, enchantments): the right one's enchantments are the stored ones of an enchanted book.
     pub left: (i32, i32, Vec<(i32, i32)>),
-    pub right: Option<(i32, i32, i32, Vec<(i32, i32)>)>,
+    pub right: Option<SceneAnvilRight>,
     pub name: Option<String>,
     pub level: i32,
     pub rework: bool,
