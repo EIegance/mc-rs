@@ -15,6 +15,12 @@ rand = "0.8"
 socket2 = { version = "0.5", features = ["all"] }
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
+[build-dependencies]
+png = "0.18.1"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [dev-dependencies]
 mc-golden = { path = "../mc-golden" }
 

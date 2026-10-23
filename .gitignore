@@ -21,6 +21,8 @@
 /crash-reports/
 /screenshots/
 /dist/
+# the user's own art (the exe and window icons, build-support/icon.rs): never committed
+/.gib/
 /options.txt
 /server.properties
 /eula.txt
