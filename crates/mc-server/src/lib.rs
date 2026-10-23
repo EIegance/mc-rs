@@ -32,6 +32,8 @@ pub mod rcon;
 pub mod settings;
 pub mod console;
 pub mod interact;
+pub mod achievement_ext;
+pub mod ench_config_file;
 pub mod chat;
 pub mod commands;
 pub use mc_core::item_display_names as item_names;
@@ -325,6 +327,12 @@ pub struct Net {
     pub(crate) block_source: Option<commands::BlockSource>,
     /// `share-skins` (extension): the server takes the skins of registered Rust clients and relays them (`skin_share`).
     pub share_skins: bool,
+    /// `announce-achievements` (EXT-ACH, extension, default off): a first achievement is announced in chat (`achievement_ext.rs`).
+    pub announce_achievements: bool,
+    /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
+    pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
+    /// The achievements each player has earned on this server (`achievement_ext`), loaded on the player's first earn.
+    pub(crate) achievement_records: std::collections::HashMap<String, std::collections::BTreeSet<i32>>,
     /// The command registry (built on first use), and the English text of the server's language (the console log).
     pub(crate) registry: Option<Box<commands::Registry>>,
     pub lang: commands::Lang,
@@ -458,6 +466,9 @@ impl Net {
             command_blocks: false,
             block_source: None,
             share_skins: true,
+            announce_achievements: false,
+            ench_config: None,
+            achievement_records: std::collections::HashMap::new(),
             registry: None,
             lang: commands::Lang::default(),
             console_lines: Vec::new(),

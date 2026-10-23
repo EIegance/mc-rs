@@ -780,7 +780,7 @@ impl World {
         }
         if e.base().in_chunk {
             e.base_mut().ticks += 1;
-            match &mut e {
+            let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut e {
                 Entity::Player(p) if p.base.vehicle.is_some() => {
                     // Entity.rideTick: the vehicle moves the rider
                     let mut tick = |w: &mut World, pl: &mut PlayerEntity| w.player_server_tick(pl, &mut player_tick);
@@ -804,6 +804,11 @@ impl World {
                 Entity::PathMob(c) => self.animal_tick(c),
                 Entity::EnderEye(e) => self.ender_eye_tick(e),
                 Entity::Crystal(c) => self.crystal_tick(c),
+            }));
+            if let Err(p) = ticked {
+                // the map keeps the husks of the heavy fields otherwise (the crash save reads this entity): they go back
+                self.entity_tick_unwound(id, &mut e);
+                std::panic::resume_unwind(p);
             }
         }
         // World.tickEntity: a position that became NaN or infinite goes back to where the tick began, an angle to the last one
@@ -899,16 +904,35 @@ impl World {
     }
 
     /// A copy of the entity `id` to tick (the map keeps the old state, which others read meanwhile): the state of an entity of the
-    /// same kind that an earlier tick replaced is overwritten (`Clone::clone_from` reuses its buffers), else a fresh clone.
+    /// same kind that an earlier tick replaced is overwritten (`Clone::clone_from` reuses its buffers), else a fresh clone. A mob's heavy
+    /// fields (goals, navigation, attribute modifiers: [`Held`](crate::entity::Held)) are not copied but handed over: the working copy
+    /// owns the real ones and the map's entity keeps hollow husks until the tick puts the working copy back.
     fn entity_working_copy(&mut self, id: u64) -> Entity {
-        let src = &self.entity_map[&id];
-        let d = std::mem::discriminant(src);
-        if let Some(i) = self.entity_scratch.iter().rposition(|s| std::mem::discriminant(s) == d) {
-            let mut e = self.entity_scratch.swap_remove(i);
-            e.clone_from(src);
-            e
-        } else {
-            src.clone()
+        let src = self.entity_map.get_mut(&id).expect("the entity to tick");
+        let d = std::mem::discriminant(&*src);
+        let mut w = match self.entity_scratch.iter().rposition(|s| std::mem::discriminant(s) == d) {
+            Some(i) => {
+                let mut e = self.entity_scratch.swap_remove(i);
+                if let (Entity::PathMob(a), Entity::PathMob(b)) = (&mut e, &mut *src) {
+                    a.clone_light(b);
+                } else {
+                    e.clone_from(src);
+                }
+                e
+            }
+            None => src.clone(),
+        };
+        if let (Entity::PathMob(a), Entity::PathMob(b)) = (&mut w, src) {
+            a.exchange_heavy(b);
+        }
+        w
+    }
+
+    /// The tick of the working copy `e` of entity `id` panicked: its heavy fields (see [`Held`](crate::entity::Held)) go back to the entity in
+    /// the map, which the panic's crash save reads next.
+    fn entity_tick_unwound(&mut self, id: u64, e: &mut Entity) {
+        if let (Some(Entity::PathMob(husk)), Entity::PathMob(w)) = (self.entity_map.get_mut(&id), e) {
+            husk.exchange_heavy(w);
         }
     }
 
@@ -1977,7 +2001,7 @@ impl World {
         // the entity is ticked on a copy (tick_entity): the blocks it touches (plates, tripwire, buttons) look the
         // entities up in the map, so its live state goes there first - vanilla's block sees the moved entity
         if let Some(live) = self.entity_map.get_mut(&e.id) {
-            *live.base_mut() = e.clone();
+            live.base_mut().clone_from(e);
         }
         let x0 = floor_d(e.shape.min_x + 0.001);
         let y0 = floor_d(e.shape.min_y + 0.001);

@@ -115,6 +115,20 @@ fn main() {
     if simulation != mc_core::world::VANILLA_SIMULATION_DISTANCE {
         eprintln!("**** simulation-distance={simulation} is an extension (vanilla 1.6.4 ticks and spawns within 7 / 8 chunks of a player).");
     }
+    // the extension `enchanting-rework` (ENCH-1): its parameter file sits next to server.properties, read only when the switch is on
+    let enchanting_rework = s.enchanting_rework.then(|| {
+        let loaded = mc_server::ench_config_file::load_or_create(&files.join(mc_server::ench_config_file::FILE_NAME)).unwrap_or_else(|errs| {
+            for e in errs {
+                eprintln!("{e}");
+            }
+            eprintln!("Fix those lines (or remove the file to get the defaults) and start again.");
+            std::process::exit(1);
+        });
+        for n in &loaded.notes {
+            eprintln!("(note) {n}");
+        }
+        std::sync::Arc::new(loaded.config)
+    });
     let max = max_arg.unwrap_or(s.max_players);
     let spawn_protection = spawn_protection_arg.unwrap_or(s.spawn_protection);
     let motd = motd_arg.unwrap_or_else(|| s.motd.clone());
@@ -152,6 +166,8 @@ fn main() {
         simulation_distance: simulation,
         monster_spawn_max_light: s.monster_spawn_max_light,
         server_relight: s.server_relight,
+        announce_achievements: s.announce_achievements,
+        enchanting_rework,
         max_players: max,
         spawn_protection,
         allow_flight,
@@ -181,6 +197,7 @@ fn main() {
         net.world_height = s.max_build_height;
         net.command_blocks = s.enable_command_block;
         net.share_skins = s.share_skins;
+        net.announce_achievements = s.announce_achievements;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
         net.enforce_whitelist = s.white_list;
         net.properties = Some(props);

@@ -235,16 +235,16 @@ pub fn save_entity(world: &mut World, id: u64, if_not_mount: bool) -> Option<Nbt
 /// order they were registered in): name, base, modifiers.
 fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, ModList)> {
     let mut all: Vec<(&'static str, f64, ModList)> = vec![
-        ("generic.maxHealth", l.horse.as_ref().and_then(|h| h.max_health_base).unwrap_or_else(|| l.max_health_base()), l.health_mods.clone()),
-        ("generic.knockbackResistance", l.kb_base, l.kb_mods.clone()),
-        ("generic.movementSpeed", l.movement_speed, l.speed_mods.clone()),
-        ("generic.followRange", l.follow_base, l.follow_mods.clone()),
+        ("generic.maxHealth", l.horse.as_ref().and_then(|h| h.max_health_base).unwrap_or_else(|| l.max_health_base()), (*l.health_mods).clone()),
+        ("generic.knockbackResistance", l.kb_base, (*l.kb_mods).clone()),
+        ("generic.movementSpeed", l.movement_speed, (*l.speed_mods).clone()),
+        ("generic.followRange", l.follow_base, (*l.follow_mods).clone()),
     ];
     if let Some(d) = l.attack_damage {
-        all.push(("generic.attackDamage", d, l.attack_mods.clone()));
+        all.push(("generic.attackDamage", d, (*l.attack_mods).clone()));
     }
     if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman)) {
-        all.push(("zombie.spawnReinforcements", l.reinforcements, l.reinforce_mods.clone()));
+        all.push(("zombie.spawnReinforcements", l.reinforcements, (*l.reinforce_mods).clone()));
     }
     if let Some(h) = &l.horse {
         all.push(("horse.jumpStrength", h.jump_base, h.jump_mods.clone()));
@@ -815,7 +815,7 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                     let mods = with(&l.health_mods, mods);
                     l.max_health = crate::entity::attribute_value(base, &mods) as f32;
                     l.health_base = Some(base);
-                    l.health_mods = mods;
+                    l.health_mods = mods.into();
                     if let Some(h) = l.horse.as_mut() {
                         // (a horse keeps the double: a foal's base is a third of a sum)
                         h.max_health_base = Some(base);
@@ -827,27 +827,27 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                     let mods = with(&l.kb_mods, mods);
                     l.kb_base = base;
                     l.kb_resist = crate::entity::attribute_value(base, &mods).min(1.0);
-                    l.kb_mods = mods;
+                    l.kb_mods = mods.into();
                 }
                 "generic.movementSpeed" => {
                     l.movement_speed = keep(l.movement_speed);
-                    l.speed_mods = with(&l.speed_mods, mods);
+                    l.speed_mods = with(&l.speed_mods, mods).into();
                     l.speed_dirty = true;
                 }
                 "generic.followRange" => {
                     l.follow_base = keep(l.follow_base);
-                    l.follow_mods = with(&l.follow_mods, mods);
+                    l.follow_mods = with(&l.follow_mods, mods).into();
                 }
                 // (only the entities that register an attack damage attribute have one: the others "ignore the unknown attribute")
                 "generic.attackDamage" => {
                     if let Some(cur) = l.attack_damage {
                         l.attack_damage = Some(keep(cur));
-                        l.attack_mods = with(&l.attack_mods, mods);
+                        l.attack_mods = with(&l.attack_mods, mods).into();
                     }
                 }
                 "zombie.spawnReinforcements" => {
                     l.reinforcements = keep(l.reinforcements);
-                    l.reinforce_mods = with(&l.reinforce_mods, mods);
+                    l.reinforce_mods = with(&l.reinforce_mods, mods).into();
                 }
                 "horse.jumpStrength" => {
                     if let Some(h) = l.horse.as_mut() {
@@ -1565,10 +1565,10 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     }
     let attrs = vec![
         // (a Health Boost effect is a modifier of the maximum health: the base stays what it was)
-        ("generic.maxHealth", l.max_health_base(), without.health_mods.clone()),
-        ("generic.knockbackResistance", l.kb_base, without.kb_mods.clone()),
+        ("generic.maxHealth", l.max_health_base(), (*without.health_mods).clone()),
+        ("generic.knockbackResistance", l.kb_base, (*without.kb_mods).clone()),
         // (the sprinting boost is not serialized (`setSerialize(false)`): a Modifiers list is written, without it)
-        ("generic.movementSpeed", l.movement_speed, without.speed_mods.clone()),
+        ("generic.movementSpeed", l.movement_speed, (*without.speed_mods).clone()),
         ("generic.attackDamage", p.attack_base, attack),
     ];
     let list = attribute_list(&attrs);
@@ -1649,7 +1649,7 @@ pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Opti
     p.living.pitch = pitch % 360.0f32;
     p.living.breath = get_short(n, "Air").ok()? as i32;
     p.living.attack_damage = Some(p.attack_base);
-    p.living.attack_mods = std::mem::take(&mut p.attack_mods);
+    p.living.attack_mods = std::mem::take(&mut p.attack_mods).into();
     read_living(&mut p.living, n)?;
     // (the player keeps its attack damage attribute apart from the LivingBase: `read_living` put it where a mob's goes)
     if let Some(base) = p.living.attack_damage.take() {

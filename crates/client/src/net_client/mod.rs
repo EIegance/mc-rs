@@ -1618,6 +1618,8 @@ mod tests {
             simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
             monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
             server_relight: false,
+            announce_achievements: false,
+            enchanting_rework: None,
             max_players: 8,
             spawn_protection: 0,
             allow_flight: true,

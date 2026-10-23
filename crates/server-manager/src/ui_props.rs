@@ -141,7 +141,7 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.label("Built-in extensions of this port's server. Vanilla clients keep working with all of them; vanilla 1.6.4 servers do not know the keys.");
         ui.add_space(6.0);
-        for key in ["extended-view-distance", "max-lod-render-distance", "simulation-distance", "monster-spawn-max-light", "server-relight", "share-skins"] {
+        for key in ["extended-view-distance", "max-lod-render-distance", "simulation-distance", "monster-spawn-max-light", "server-relight", "share-skins", "announce-achievements", "enchanting-rework"] {
             let def = props::find(key).expect("a known key");
             ui.group(|ui| {
                 ui.horizontal(|ui| {
