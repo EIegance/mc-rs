@@ -85,6 +85,7 @@ pub const RENDERER: &[Row] = &[
 
 /// Performance: culling and the frame rate (the particle amounts are their own screen, [`PARTICLES`]).
 pub const PERFORMANCE: &[Row] = &[
+    row("lazy_animation", "Lazy Animated Textures", Control::Toggle, false, false, "Not vanilla, and you cannot see it: an animated texture (water, lava, fire, the portal, the clock and the compass) is written to the graphics card only when something drawn shows it, instead of every frame it changes. The picture is the same. Default: on with Vulkan, off with OpenGL."),
     row("particle_culling", "Particle Culling", Control::Toggle, false, false, "Particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles."),
     row("fps_limit", "Max FPS", Control::Fps, false, false, "10 to 260, then Unlimited. Game Setting follows the Max Framerate option of Video Settings (none, Balanced 120, Power saver 35)."),
     row("frame_limiter", "Frame Limiter", Control::Choice(FRAME_LIMITERS), false, false, "Smooth: absolute-deadline pacing on a high-resolution timer with a short spin at the end, like NVIDIA's or RTSS's limiter (flat frame times, no pixel changes). Vanilla: the original's sleep sync."),

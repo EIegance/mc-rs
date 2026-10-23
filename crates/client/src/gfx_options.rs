@@ -19,6 +19,9 @@
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
+//! - `lazy_animation=on|off` (SOD-8, not vanilla, invisible): animated textures are written to the graphics card only when something drawn shows them
+//!   (`anim_lazy.rs`); the picture is the same. Default `on` with `vulkan`, `off` with `gl` ([`default_lazy_animation`]). `MC_LAZY_ANIMATION` wins
+//!   over the file. Applies at once when set in game.
 //! - `client_relight=off`: draw with light recomputed from the blocks (`client_light.rs`: vanilla's light rule, stale values gone; a fallback for vanilla servers, edited by hand in the file: its launcher and in-game checkboxes went with SRL-4, the server extension `server-relight` replaced them)
 //!   instead of the light the world holds. Server games only; the world's own light and the server are untouched.
 //! - `slab_shading_fix=off` (VK-S): a face next to a half block that hangs from above (a top slab, an upside-down stair) is lit by the light
@@ -58,8 +61,8 @@ use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint}
 pub const BOOL_KEYS: [(&str, bool); 4] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false), ("slab_shading_fix", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 15] =
-    ["renderer", "particle_culling", "rod_fix", "client_relight", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path", "gui_path", "sky_path", "item_path", "render_distance", "render_distance_gl"];
+const KNOWN_KEYS: [&str; 16] =
+    ["renderer", "particle_culling", "rod_fix", "lazy_animation", "client_relight", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path", "gui_path", "sky_path", "item_path", "render_distance", "render_distance_gl"];
 
 /// How the Vulkan renderer draws a subsystem (`terrain_path`, `particle_path`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +113,8 @@ pub struct GfxOptions {
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
     pub rod_fix: bool,
+    /// `lazy_animation` (SOD-8; the default follows `renderer`, [`default_lazy_animation`]): animated sprites are written only when drawn.
+    pub lazy_animation: bool,
     /// `client_relight`.
     pub client_relight: bool,
     /// `slab_shading_fix` (VK-S).
@@ -156,6 +161,7 @@ impl Default for GfxOptions {
             emu_thread: EMU_THREAD_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
+            lazy_animation: default_lazy_animation("gl"),
             client_relight: false,
             slab_shading_fix: false,
             weather_opacity: 100,
@@ -177,6 +183,30 @@ impl Default for GfxOptions {
 /// The default of `rod_fix` for a renderer: off in the vanilla-exact GL renderer, on in the Vulkan one (decision Q2 of the track).
 pub fn default_rod_fix(renderer: &str) -> bool {
     renderer == "vulkan"
+}
+
+/// The default of `lazy_animation` for a renderer: on with the Vulkan renderer (SOD-8), off with GL (it runs vanilla's upload sequence).
+pub fn default_lazy_animation(renderer: &str) -> bool {
+    renderer == "vulkan" && crate::anim_lazy::DEFAULT_ON_VULKAN
+}
+
+/// `lazy_animation` from the file / environment: `MC_LAZY_ANIMATION` (the bench tools' variable) wins over the file, then the key's `on` / `off`;
+/// a bad value warns and keeps the renderer's default.
+fn resolve_lazy_animation(env: &dyn Fn(&str) -> Option<String>, value: &dyn Fn(&str) -> Option<String>, renderer: &str, warnings: &mut Vec<String>) -> bool {
+    let default = default_lazy_animation(renderer);
+    if let Some(v) = env("MC_LAZY_ANIMATION") {
+        return crate::anim_lazy::parse(Some(&v), default);
+    }
+    match value("lazy_animation") {
+        None => default,
+        Some(v) => match parse_bool(&v) {
+            Some(b) => b,
+            None => {
+                warnings.push(format!("lazy_animation '{v}' is not on or off, using {}", if default { "on" } else { "off" }));
+                default
+            }
+        },
+    }
 }
 
 /// The live values of the boolean keys (what the render code reads); seeded from the parsed options, changed by [`set_bool`].
@@ -256,6 +286,8 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("rod_fix '{v}' is not on or off, using {}", if o.rod_fix { "on" } else { "off" })),
         }
     }
+    // (SOD-8: the default follows the renderer too; `MC_LAZY_ANIMATION` wins over the file)
+    o.lazy_animation = resolve_lazy_animation(env, &value, &o.renderer, warnings);
     if let Some(v) = value("client_relight") {
         match parse_bool(&v) {
             Some(b) => o.client_relight = b,
@@ -402,6 +434,7 @@ pub fn fall_back_to_gl() {
     let mut g = global();
     let eff = g.store.effective(true);
     seed_live(&eff);
+    crate::anim_lazy::set_enabled(eff.lazy_animation);
     g.set_current(eff);
 }
 
@@ -918,7 +951,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "emu_thread", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "emu_thread", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -970,6 +1003,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
         ("particle_culling".into(), onoff(o.particle_culling)),
         ("client_relight".into(), onoff(o.client_relight)),
         ("rod_fix".into(), onoff(o.rod_fix)),
+        ("lazy_animation".into(), onoff(o.lazy_animation)),
         ("slab_shading_fix".into(), onoff(o.slab_shading_fix)),
     ];
     if let Some(l) = o.fps_limit {
@@ -1190,8 +1224,13 @@ pub fn edit_many(edits: &[(&str, Option<&str>)]) {
         changed |= g.store.set(k, *v);
     }
     if changed {
+        let was = g.current.lazy_animation;
         let eff = g.store.effective(FALLEN_BACK.load(Ordering::Relaxed));
         apply_live(&eff);
+        // (SOD-8: the lazy sprite uploads follow the option; the game reads the switch every frame)
+        if eff.lazy_animation != was {
+            crate::anim_lazy::set_enabled(eff.lazy_animation);
+        }
         g.set_current(eff);
     }
 }
@@ -1397,6 +1436,28 @@ particle_culling=off", &[]);
         assert_eq!((o.terrain_path, o.particle_path), (DrawPath::Native, DrawPath::Native));
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("particle_path"), "{w:?}");
+    }
+
+    #[test]
+    fn lazy_animation_follows_the_renderer_the_key_and_the_environment() {
+        assert!(!default_lazy_animation("gl") && default_lazy_animation("vulkan") == crate::anim_lazy::DEFAULT_ON_VULKAN);
+        assert!(!options("", &[]).0.lazy_animation);
+        assert!(options("lazy_animation=on", &[]).0.lazy_animation);
+        assert!(!options("lazy_animation=off", &[]).0.lazy_animation);
+        assert!(!options("lazy_animation=on", &[("MC_LAZY_ANIMATION", "0")]).0.lazy_animation);
+        assert!(options("lazy_animation=off", &[("MC_LAZY_ANIMATION", "yes")]).0.lazy_animation);
+        assert!(options("lazy_animation=off", &[("MC_GFX_LAZY_ANIMATION", "on")]).0.lazy_animation);
+        assert!(!options("", &[("MC_LAZY_ANIMATION", "maybe")]).0.lazy_animation);
+        let (o, w) = options("lazy_animation=maybe", &[]);
+        assert_eq!((o.lazy_animation, w.len()), (false, 1));
+        assert!(w[0].contains("lazy_animation"), "{w:?}");
+        // the renderer's default, and the renderer that fell back to GL
+        let none = |_: &str| None;
+        assert!(!gl_fallback("renderer=vulkan", &none).lazy_animation);
+        assert!(gl_fallback("renderer=vulkan
+lazy_animation=on", &none).lazy_animation);
+        let (o, _) = options("renderer=vulkan", &[]);
+        assert_eq!(o.lazy_animation, o.renderer == "vulkan" && crate::anim_lazy::DEFAULT_ON_VULKAN);
     }
 
     #[test]
