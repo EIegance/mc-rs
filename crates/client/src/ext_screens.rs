@@ -83,7 +83,7 @@ impl Page {
         match self {
             Page::Hub => &[
                 ("Gameplay...", Target::Page(Page::Gameplay), "Ctrl to sprint, instant dimension travel, the statistics per world and sharing your skin."),
-                ("Graphics...", Target::Page(Page::Graphics), "How far entities are drawn, skin transparency, and the way to the Rust Graphics screens."),
+                ("Graphics...", Target::Page(Page::Graphics), "How far entities are drawn, skin transparency, leaf culling, and the way to the Rust Graphics screens."),
                 ("Performance...", Target::Page(Page::Performance), "The performance layer, the chunk fill order, occlusion culling and the frame rate caps."),
                 ("Single-Player World...", Target::Page(Page::World), "The simulation distance and the view distance of the single-player server."),
                 ("Flight Recorder...", Target::Page(Page::Flight), "The recording of the last seconds that F3 + a key saves, for bug reports."),

@@ -67,6 +67,8 @@ pub const FLIGHT_LETTERS: &[(&str, &str)] = &[
     ("Z", "Z"),
 ];
 
+const CULL_LEAVES_DEPTHS: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
+
 /// Gameplay.
 pub const GAMEPLAY: &[Row] = &[
     row("ctrl_sprint", "Ctrl to Sprint", Control::Toggle, When::Now, None, "Holding Left Ctrl while moving forward starts the sprint, besides the double tap of forward. Vanilla: the double tap only."),
@@ -88,6 +90,7 @@ pub const GRAPHICS: &[Row] = &[
         "How far mobs, items and chests are drawn, as a share of vanilla's. 100% is vanilla: the original draws a dropped item within 16 blocks, a pig within 58 and a chest within 64. Higher stretches every such limit.",
     ),
     row("skin_transparency", "Skin Transparency", Control::Toggle, When::Now, None, "Semi-transparent pixels of a player's skin and hat layer blend with what is behind them (the body under the hat, the world). Fully deleted pixels stay invisible either way. Off is vanilla's draw, where every visible pixel is opaque."),
+    row("cull_leaves", "Cull Leaves", Control::Choice(CULL_LEAVES_DEPTHS), When::Now, None, "Fancy leaves skip the faces hidden inside the canopy. The number is how many leaf blocks in a row must lie in front of a face to hide it: 1 hides every face next to a leaf, 4 keeps the outer layers. Off draws them all, as the original does."),
 ];
 
 /// Performance.
@@ -247,6 +250,7 @@ mod tests {
             ("flight_seconds", "flight_seconds"),
             ("flight_key", "flight_key"),
             ("skin_transparency", "skin_transparency"),
+            ("cull_leaves", "cull_leaves"),
         ] {
             assert!(all_rows().any(|r| r.key == key), "{launcher_setting} has no row ({key})");
         }
@@ -380,7 +384,7 @@ mod tests {
         for key in ["stats_per_world", "share_skin", "simulation_distance", "server_view_distance", "fill_order"] {
             assert!(row(key).tooltip(&o).contains("next world or server"), "{key}");
         }
-        for key in ["ctrl_sprint", "instant_travel", "entity_distance", "skin_transparency", "occlusion_culling", "background_fps", "uncapped_fps", "flight_recorder", "flight_seconds", "flight_key"] {
+        for key in ["ctrl_sprint", "instant_travel", "entity_distance", "skin_transparency", "cull_leaves", "occlusion_culling", "background_fps", "uncapped_fps", "flight_recorder", "flight_seconds", "flight_key"] {
             assert!(!row(key).tooltip(&o).contains("Takes effect"), "{key} applies at once");
         }
         // only the performance layer is not applied at once or at the next world
