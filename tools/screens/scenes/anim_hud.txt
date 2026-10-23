@@ -1,0 +1,17 @@
+# SOD-8: a Rust-only scene for the animation differential (MC_ANIM_RUN, tools/scripts/anim_check.py): a hotbar with the clock, the compass and animated
+# blocks (the GUI's atlas copies) over the animated blocks of anim_blocks7, whose saved world it renders.
+world=anim
+golden=anim_blocks7
+rustonly=1
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.5
+y=9.0
+z=0.5
+yaw=0
+pitch=25
+anim=7
+hotbar=347:1:0:0,345:1:0:0,8:1:0:0,10:1:0:0,90:1:0:0,51:1:0:0
+hotbarsel=0

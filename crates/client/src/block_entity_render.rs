@@ -294,6 +294,8 @@ fn render_moving_block(v: &View, m: &mc_core::block_entity::MovingRef, d: (f64, 
     let f = if m.extending { progress - 1.0f32 } else { 1.0f32 - progress };
     let f = f.to_owned();
     let (ox, oy, oz) = (f * X_OFFSET[m.facing as usize] as f32, f * Y_OFFSET[m.facing as usize] as f32, f * Z_OFFSET[m.facing as usize] as f32);
+    // (SOD-8: the moving block may be any block)
+    crate::anim_lazy::use_gl_all();
     unsafe {
         gl::BindTexture(gl::TEXTURE_2D, t.atlas_id);
     }

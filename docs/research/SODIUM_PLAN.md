@@ -135,7 +135,7 @@ Legend:
 
 | # | technique | lossless? | 1.6.4? | GL | VK | done here | gain | effort | parity risks and the exact form |
 |---|---|---|---|---|---|---|---|---|---|
-| X1 | **Animated sprites uploaded only when visible** (`mixin/features/textures/animations/tracking/*`: sprites marked active by the chunk mesh, particles, GUI, fluids) | **exact form** | yes: `TextureMap.updateAnimations` ticks and uploads every animated sprite each tick | GL: opt-in (uploads are in the trace) | yes | not yet (VK-D only has the `animated_textures` freeze toggle) | vanilla 16x: < 0.05 ms est.; HD packs: large | S-M | Every sprite's `frameCounter` still ticks, so the animation phase is vanilla's. A sprite becomes "used" when a drawn section's sprite set includes it (the mesher records the animated sprite ids per layer), or when a particle, item, entity or GUI draw uses it. Upload the current frame before the first draw that needs it. Clock / compass (`TextureClock`, `TextureCompass`) follow the same rule |
+| X1 | **Animated sprites uploaded only when visible** (`mixin/features/textures/animations/tracking/*`: sprites marked active by the chunk mesh, particles, GUI, fluids) | **exact form** | yes: `TextureMap.updateAnimations` ticks and uploads every animated sprite each tick | GL: opt-in (uploads are in the trace) | yes | **done** SOD-8 (`anim_lazy.rs`; VK-D's `animated_textures` is the freeze toggle) | vanilla 16x: no CPU change, bytes -50 % in view and -100 % out of view; HD 128: 0.63 -> 0.41 ms (section 5.2) | S-M | Every sprite's `frameCounter` still ticks, so the animation phase is vanilla's. A sprite becomes "used" when a drawn section's sprite set includes it (the mesher records the animated sprite ids per layer), or when a particle, item, entity or GUI draw uses it. Upload the current frame before the first draw that needs it. Clock / compass (`TextureClock`, `TextureCompass`) follow the same rule |
 | X2 | **Lightmap upload only when dirty** | yes | 1.6.4 updates once a tick | yes | yes | **done** (PERF 16.2 fix 3) | 0.28 ms | - | - |
 | X3 | **Clouds**: geometry cached, pointer writes (`CloudRendererMixin`, 0.4.7) | yes | 1.6.4 rebuilds fancy clouds every frame | GL-no | yes | **done** N5 (`l_clouds` 0.185 -> 0.075 ms; the shader scroll was not exact, so built once per frame for both passes) | - | - | - |
 | X4 | **Sky / stars** static buffers | yes | yes | GL-no | yes | **done** N5 (sky lists 169 -> 1 draw) | - | - | the under-water sky skip is not exact (C4s) |
@@ -180,7 +180,7 @@ Legend:
 | translucency | per-section quad sort (BSP / topo / distance) | vanilla order (no sort), by design | correct for 1.6.4 |
 | meshing | flat slices, light / colour caches, worker pool with estimators | vanilla's renderer, `ChunkMapView` lookups, exact mesh-ahead on workers | **gap**: SOD-1..4, SOD-12 |
 | entities / GUI / particles | CPU intrinsics | instanced / batched GPU paths (N1-N3, N5, VK12) | ours further |
-| textures | visible-only animation uploads | all uploads (vanilla) | **gap**: SOD-8 |
+| textures | visible-only animation uploads | all uploads (vanilla); lazy uploads with `MC_LAZY_ANIMATION` | **done** (SOD-8) |
 
 ### 3.1 The 1.6.4 differences that shape every port
 
@@ -232,7 +232,7 @@ Each slice keeps the GL scenes at 0.000 % and `gltrace.py` at `GLTRACE OK`. Vulk
 | **SOD-5** | M | **Exact palette vertex** (16-20 B): per-section `f32` palettes in a storage buffer; the vertex holds u16 indices + colour + light. The encoder self-checks and falls back to 28 B per section. M1's buffer device address / vertex pulling reads it; the VK11 cull table is unchanged | Vulkan | VKDIFF landed | Vulkan frames byte-identical to the 28 B path (`MC_GFX_DIFF=vertex_palette`, look gate unchanged per scene); vertex bytes / section in stats |
 | **SOD-6** | L | **Exact visibility-graph culling** (details below) | Vulkan; GL opt-in perf-layer key, default off | SOD-0; C1 `FaceMasks` | `MC_GFX_DIFF=section_graph:2000:seed` on cave / mountain / village worlds; a brute-force ray test; F3 counters unchanged; compile order unchanged (`mesh_order_log`) |
 | **SOD-7** | M | **Translucent pass on the GPU in vanilla order**: a prefix-sum compaction over the game's list (3 small dispatches), command order = list order across region arenas | Vulkan | VK11 | translucent scenes (`water`, `view_water`, ice) byte-identical to VK11's CPU path |
-| **SOD-8** | S-M | **Animated sprites uploaded only when used**: per-layer animated-sprite sets from the mesher, use marks from particles / items / GUI / entities, a lazy upload before the first use, one batched copy per frame | Vulkan; GL opt-in | - | `part_*`, `view_water`, lava / fire / portal / clock / compass scenes byte-identical over 200 frames (animation phase); upload bytes per frame |
+| **SOD-8** | S-M | **Animated sprites uploaded only when used**: per-layer animated-sprite sets from the mesher, use marks from particles / items / GUI / entities, a lazy upload before the first use, one batched copy per frame | Vulkan; GL opt-in | - | `part_*`, `view_water`, lava / fire / portal / clock / compass scenes byte-identical over 200 frames (animation phase); upload bytes per frame | **Done 2026-10-23** (`anim_lazy.rs`, `MC_LAZY_ANIMATION`, default on with Vulkan: the mesher's per-layer sprite sets come from a scan of the vertices' u / v (`CompiledChunk::anim`, +2.2 % of a compile, equal to a brute force over 5 299 sections); the frame's first terrain pass writes the sprites of the visible sections of both layers (the native terrain copies its atlas once per frame, before the first pass) and of the frame's block particles; the GL texture, the GUI / hand copies and the compass / clock are written when a draw asks for the sprite. Frame hashes identical over 200 frames in `anim_*`, `view_*`, `portal_*`, `part_*`, `hud_anim_a3`, `ents_items` and a 53-scene sweep, Vulkan and GL; section 5.2)
 | **SOD-9** | S | **Graph -> entity / block-entity dry-draw**: C1's `Query::is_hidden` also accepts "every section the bounds touch is unreached by SOD-6" | both with C1 | SOD-6 | C1's random-camera differential (`MC_OCC_DIFF`) |
 | **SOD-10** | S-M | **Early-Z split of layer 0** (solid without `discard` + cutout), with the coplanar-order guard | Vulkan | measure first (only when GPU-bound) | `MC_GFX_DIFF` + look gate; a mesh-level unit test for the guard |
 | **SOD-11** | S | **Fully-fogged sections pipeline** (depth + fog colour) | Vulkan | SOD-0 shows GPU time beyond the fog | `MC_GFX_DIFF` at Far / view 32 with each fog mode |
@@ -404,6 +404,31 @@ SOD-2 (light / AO input cache over the SOD-1 level slice), VM idle, two runs 7 r
 
 Solid-only sections (explore p50) 579 -> 529 us; sections that draw nothing 22.3 -> 22.8 us (noise). The identity test is `light_cache_meshes_are_identical`;
 the bench modes are now `mode:margin:cache` (`MC_MESH_BENCH_MODES`, default `2:1:0,2:1:1`).
+
+### 5.2 Measured: lazy animated-sprite uploads (SOD-8, PC, RTX 4060 Ti, Vulkan, release)
+
+How: `python -I tools/scripts/anim_check.py --renderers vulkan --frames 300 --rounds 5 anim_blocks7 anim_away anim_hd64 anim_hd64_away anim_hd128 anim_hd128_away anim_hd256 anim_hd256_away`.
+The client runs the scene with the animation live (`MC_ANIM_RUN=<frames>:<file>`: one tick of every sprite per frame, each finished frame hashed) once with
+`MC_LAZY_ANIMATION=0` and once with `=1`; the hash lists are identical in every row. `anim_blocks7` has water, lava, fire and a portal in view, `anim_away` is the same
+world seen from behind them (no section with an animated sprite in view); `anim_hd<N>` runs them with a fixture pack whose seven animated block sprites are N x N texels
+(16 frames; `tools/screens/scene_packs.py`). Upload bytes per frame are the GL atlas texture, the native terrain's image and the GUI copies together; time is the main
+thread per frame (tick and draw calls). Medians of 5 interleaved rounds:
+
+| scene | bytes / frame eager | lazy | main thread ms eager | lazy |
+|---|---|---|---|---|
+| anim_blocks7 (vanilla 16 x 16, in view) | 19 115 | 9 557 | 0.341 | 0.332 |
+| anim_away (vanilla, out of view) | 19 115 | 0 | 0.325 | 0.325 |
+| anim_hd64 | 114 688 | 57 344 | 0.379 | 0.342 |
+| anim_hd64_away | 114 688 | 0 | 0.366 | 0.324 |
+| anim_hd128 | 458 752 | 229 376 | 0.626 | 0.405 |
+| anim_hd128_away | 458 752 | 0 | 0.602 | 0.324 |
+| anim_hd256 | 1 835 008 | 917 504 | 1.749 | 0.697 |
+| anim_hd256_away | 1 835 008 | 0 | 1.727 | 0.324 |
+
+In view, half the bytes go: the eager path also writes every frame into the GL atlas texture (entities, the hand and particles sample it), which the lazy path writes
+only when a draw samples the sprite. With vanilla textures the main thread saves nothing measurable (a frame's uploads are 1 KB each); with an HD pack it saves up to
+1.4 ms a frame (256 x 256) and out of view the frame costs what a frame without animation does. The vertex scan in the mesher is 2.2 % of a compile (9 146 ns of
+410 794 ns per section, 5 299 sections of the bench worlds with water, lava, fire and portal blocks scattered in; `animated_sprite_sets_match_a_brute_force_scan`).
 
 ---
 

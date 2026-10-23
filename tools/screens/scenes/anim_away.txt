@@ -1,0 +1,15 @@
+# SOD-8: a Rust-only scene for the animation differential: the camera of anim_blocks7 moved behind the animated blocks, looking away, so no section with an
+# animated sprite is in view (the sprites tick on and nothing uploads them). It renders the saved world of anim_blocks7.
+world=anim
+golden=anim_blocks7
+rustonly=1
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.5
+y=9.0
+z=28.5
+yaw=0
+pitch=10
+anim=7

@@ -498,3 +498,91 @@ fn light_cache_meshes_are_identical() {
     eprintln!("light cache: {compared} sections identical in {} modes ({drawn} drawn, {with_fix} with the slab fix, {with_overlay} with the relight overlay)", variants.len());
     assert!(compared > if release { 8000 } else { 300 } && drawn * 4 > compared);
 }
+
+/// SOD-8's gate: the animated sprites a compiled section reports per layer (`CompiledChunk::anim`, `AnimGrid::scan` on the mesher's vertices) are exactly
+/// those whose rectangle a quad's texel footprint touches, worked out here the long way (every quad against every animated sprite's rectangle, no grid).
+/// Every bench world, plain and with water, lava, fire and portal blocks scattered through it, so that every animated block sprite occurs.
+#[test]
+fn animated_sprite_sets_match_a_brute_force_scan() {
+    let _g = MODES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((atlas, colors)) = resources() else {
+        eprintln!("no client jar: skipped");
+        return;
+    };
+    crate::anim_lazy::set_enabled(true);
+    let release = !cfg!(debug_assertions);
+    let worlds = if release { bench_worlds(5, 5) } else { bench_worlds(3, 2) };
+    let samples = if release { 1200 } else { 100 };
+    let animated: Vec<&crate::atlas::Sprite> = atlas.sprites.iter().filter(|s| s.anim.is_some()).collect();
+    assert!(animated.len() >= 7, "the water, lava, fire and portal sprites are animated");
+    let brute = |b: &render_gl::TessBuffer| -> u64 {
+        assert!(b.mode == 7 && b.vertex_count % 4 == 0, "mode {} vertices {}", b.mode, b.vertex_count);
+        let mut mask = 0u64;
+        for quad in b.data[..b.vertex_count as usize * 8].chunks_exact(32) {
+            let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            for v in quad.chunks_exact(8) {
+                // (a batch that never set a texture coordinate samples (0, 0))
+                let (u, w) = if b.textured { (f64::from(f32::from_bits(v[3])), f64::from(f32::from_bits(v[4]))) } else { (0.0, 0.0) };
+                (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(w), v1.max(w));
+            }
+            let (x0, x1) = ((u0 * f64::from(atlas.width) - 0.001).floor() as i32, (u1 * f64::from(atlas.width) + 0.001).floor() as i32);
+            let (y0, y1) = ((v0 * f64::from(atlas.height) - 0.001).floor() as i32, (v1 * f64::from(atlas.height) + 0.001).floor() as i32);
+            for (k, s) in animated.iter().enumerate() {
+                if x1 >= s.x && x0 < s.x + s.width && y1 >= s.y && y0 < s.y + s.height {
+                    mask |= 1u64 << k.min(63);
+                }
+            }
+        }
+        mask
+    };
+    let mut rng = Rng(0xA5A5_1234_9E37_79B9);
+    let (mut compared, mut layers, mut bits_seen) = (0usize, 0usize, 0u64);
+    let (mut compile_ns, mut scan_ns) = (0u128, 0u128);
+    for w in &worlds {
+        let mut scattered = w.chunks.clone();
+        // water, lava, fire and portal blocks in random cells of the timed sections
+        for _ in 0..w.keys.len() * 6 {
+            let (cx, sy, cz) = w.keys[rng.below(w.keys.len())];
+            if let Some(Some(s)) = scattered.get_mut(&(cx, cz)).map(|c| c.sections[sy as usize].as_mut()) {
+                s.set_block(rng.below(16) as i32, rng.below(16) as i32, rng.below(16) as i32, [8, 9, 10, 11, 51, 90][rng.below(6)]);
+            }
+        }
+        for (chunks, picks) in [(&w.chunks, w.keys.len().min(samples / 2)), (&scattered, samples)] {
+            for _ in 0..picks {
+                let key = w.keys[rng.below(w.keys.len())];
+                let (fancy, ao) = [(true, 2), (false, 0)][rng.below(2)];
+                let started = Instant::now();
+                let compiled = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, true, key);
+                compile_ns += started.elapsed().as_nanos();
+                let Some(c) = compiled else { continue };
+                // (the scan alone, for its share of the compile)
+                let started = Instant::now();
+                for l in c.layers.iter().flatten() {
+                    std::hint::black_box(atlas.anim_grid().scan(l));
+                }
+                scan_ns += started.elapsed().as_nanos();
+                let reported = c.anim.expect("compiled with the lazy uploads on");
+                for l in 0..2 {
+                    let want = c.layers[l].as_ref().map_or(0, |b| brute(b));
+                    assert_eq!(reported[l], want, "{}: section {key:?} layer {l}: reported {:#b}, brute force {:#b}", w.name, reported[l], want);
+                    layers += c.layers[l].is_some() as usize;
+                    bits_seen |= want;
+                }
+                compared += 1;
+            }
+        }
+    }
+    crate::anim_lazy::set_enabled(false);
+    let report = format!(
+        "animated sprite sets: {compared} sections ({layers} layers) match; the sprites seen (bits) {bits_seen:#b}; the scan is {:.2} % of a compile ({} ns of {} ns per compared section)",
+        scan_ns as f64 * 100.0 / compile_ns as f64,
+        scan_ns / compared as u128,
+        compile_ns / compared as u128
+    );
+    eprintln!("{report}");
+    // (a passing test's output is not shown by the test runner: with `MC_MESH_BENCH=1` the figures come as the failure message)
+    assert!(std::env::var("MC_MESH_BENCH").is_ok_and(|v| v == "1").then_some(()).is_none(), "{report}");
+    assert!(compared > if release { 4000 } else { 200 });
+    // (water, lava and fire / portal, at least, were met)
+    assert!(bits_seen.count_ones() >= 4, "{bits_seen:#b}");
+}

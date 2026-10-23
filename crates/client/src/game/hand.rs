@@ -625,6 +625,7 @@ impl Game {
         let name = crate::block_render_table::by_id(id).and_then(|b| b.sprite(2, 0));
         let s = self.atlas.sprite(name.unwrap_or("missingno"));
         let (u0, u1, v0, v1) = (s.u_min() as f64, s.u_max() as f64, s.v_min() as f64, s.v_max() as f64);
+        crate::anim_lazy::use_gl_name(&s.name);
         unsafe {
             gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
             gl::Color4f(0.1, 0.1, 0.1, 0.5);
@@ -680,6 +681,7 @@ impl Game {
         }
         let s = self.atlas.sprite("fire_layer_1");
         let (u0, u1, v0, v1) = (s.u_min() as f64, s.u_max() as f64, s.v_min() as f64, s.v_max() as f64);
+        crate::anim_lazy::use_gl_name(&s.name);
         let var3 = 1.0f32;
         for k in 0..2 {
             let side = (k * 2 - 1) as f32;

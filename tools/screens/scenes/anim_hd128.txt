@@ -1,0 +1,16 @@
+# SOD-8: anim_blocks7 with an HD pack (tools/screens/scene_packs.py `hd128`: the seven animated block sprites at 128 x 128 texels a frame), a Rust-only scene for the animation differential and its bench.
+world=anim
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.5
+y=9.0
+z=0.5
+yaw=0
+pitch=25
+anim=7
+golden=anim_blocks7
+rustonly=1
+packs=hd128
+opt.skin=hd128.zip

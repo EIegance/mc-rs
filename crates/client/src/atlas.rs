@@ -231,6 +231,11 @@ impl AtlasAnimator {
         changed
     }
 
+    /// SOD-8: `(sprite index, strip frame the animation shows)` for every animated sprite, in slot order (the bit order of `anim_lazy`).
+    pub fn strip_frames(&self) -> Vec<(usize, usize)> {
+        self.sprites.iter().map(|st| (st.0, st.3)).collect()
+    }
+
     /// [`advance`](Self::advance) when `enabled`, nothing otherwise (the animated sprites stand still, their counters too).
     pub fn advance_enabled(&mut self, enabled: bool, atlas: &Atlas) -> Vec<(usize, usize)> {
         if enabled {
@@ -446,6 +451,8 @@ pub struct Atlas {
     pub sprites: Vec<Sprite>,
     index: HashMap<String, usize, std::hash::BuildHasherDefault<NameHasher>>,
     missing: usize,
+    /// SOD-8: where the animated sprites lie, for the mesher's per-section sprite sets (made on first use).
+    grid: std::sync::OnceLock<crate::anim_lazy::AnimGrid>,
 }
 
 /// `TextureUtil.MISSING_DATA`: the 16 x 16 magenta and black checkerboard.
@@ -515,7 +522,7 @@ impl Atlas {
     pub fn test_atlas(width: i32, height: i32, sprites: Vec<Sprite>) -> Atlas {
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
         let missing = sprites.len() - 1;
-        Atlas { width, height, sprites, index, missing }
+        Atlas { width, height, sprites, index, missing, grid: Default::default() }
     }
 
     /// Loads and stitches the sprites of `ATLAS_SPRITES` from the resources (`TextureAtlas.loadAndStitch`); a
@@ -576,12 +583,22 @@ impl Atlas {
         }
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
         let missing = sprites.len() - 1;
-        Atlas { width, height, sprites, index, missing }
+        Atlas { width, height, sprites, index, missing, grid: Default::default() }
     }
 
     /// `TextureAtlas.getSprite(name)`: the sprite, or `missingno`.
     pub fn sprite(&self, name: &str) -> &Sprite {
         &self.sprites[self.index.get(name).copied().unwrap_or(self.missing)]
+    }
+
+    /// The index of the sprite called `name` in `sprites` (None: not in this atlas).
+    pub fn sprite_index(&self, name: &str) -> Option<usize> {
+        self.index.get(name).copied()
+    }
+
+    /// SOD-8: the animated sprites on a grid (see `anim_lazy`).
+    pub fn anim_grid(&self) -> &crate::anim_lazy::AnimGrid {
+        self.grid.get_or_init(|| crate::anim_lazy::AnimGrid::build(self))
     }
 
     /// The `missingno` sprite.
@@ -738,7 +755,7 @@ mod tests {
         let fire = SpriteAnim { index: vec![1, 0], time: vec![-1, -1], default_time: 1, explicit: true };
         let sprites = vec![sprite("water", 3, Some(water)), sprite("still", 1, None), sprite("fire", 2, Some(fire)), sprite("missingno", 1, None)];
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
-        Atlas { width: 4, height: 4, sprites, index, missing: 3 }
+        Atlas { width: 4, height: 4, sprites, index, missing: 3, grid: Default::default() }
     }
 
     /// LIVE-GFX: the frames the animation shows now (what an atlas uploaded again from its first frames gets back on top): the sprites that left frame 0.

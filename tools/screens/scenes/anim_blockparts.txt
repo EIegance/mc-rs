@@ -1,0 +1,19 @@
+# SOD-8: block particles (layer 1, the blocks atlas) beside the animated blocks, a Rust-only scene for the animation differential: tile cracks of fire,
+# a portal, lava and water.
+world=anim
+golden=anim_blocks7
+rustonly=1
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.5
+y=9.0
+z=0.5
+yaw=0
+pitch=25
+anim=7
+p1=tilecrack_51_0 17.5 6.5 5.5 0.0 0.0 0.0 age=0
+p2=tilecrack_90_1 19.5 6.5 5.5 0.0 0.0 0.0 age=0
+p3=tilecrack_11_0 15.5 6.5 5.5 0.0 0.0 0.0 age=0
+p4=tilecrack_9_0 13.5 6.5 5.5 0.0 0.0 0.0 age=0

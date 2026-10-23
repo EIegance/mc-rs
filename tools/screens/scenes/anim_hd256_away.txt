@@ -1,0 +1,16 @@
+# SOD-8: anim_away with the HD pack hd256: no animated sprite in view, so nothing is uploaded; a Rust-only scene.
+world=anim
+golden=anim_blocks7
+rustonly=1
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.5
+y=9.0
+z=28.5
+yaw=0
+pitch=10
+anim=7
+packs=hd256
+opt.skin=hd256.zip

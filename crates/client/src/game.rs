@@ -155,6 +155,12 @@ pub struct Game {
     atlas: Arc<Atlas>,
     /// `TextureAtlas.animatedSprites` with their `activeFrame` / `frameTicks`; a scene that pins the frames switches it off.
     atlas_anim: crate::atlas::AtlasAnimator,
+    /// SOD-8 (`anim_lazy`): the lazy sprite uploads are set up for this game (the hub and the context follow `anim_lazy::enabled`).
+    lazy_anim: bool,
+    /// SOD-8: the animated sprites the frame's block particles sample (`anim_lazy`'s bits).
+    particle_sprites: u64,
+    /// The animation differential drives the block atlas's ticks (`start_live_animation`): the game's own tick leaves them alone.
+    anim_driven: bool,
     anim_pinned: bool,
     /// The scene's animation tick, handed to the context's held / inventory block sprites at the next world render.
     pin_block_anim: Option<i32>,
@@ -471,6 +477,9 @@ impl Game {
             renderer,
             atlas,
             atlas_anim,
+            lazy_anim: false,
+            particle_sprites: 0,
+            anim_driven: false,
             anim_pinned: false,
             pin_block_anim: None,
             tables_pinned: false,
@@ -766,13 +775,66 @@ impl Game {
 
     /// `TextureAtlas.bindAndTick` of the blocks atlas: every animated sprite ticks and a changed frame is uploaded (nothing with `animated_textures` off).
     pub fn tick_block_atlas(&mut self, ctx: &mut Ctx) {
+        self.sync_lazy_animation(ctx);
+        if self.lazy_anim {
+            // SOD-8: every sprite ticks (the animation phase is vanilla's) and the bind is the same; the frames are written when a draw samples them
+            let changed = self.atlas_anim.advance_enabled(crate::gfx_options::animated_textures(), &self.atlas);
+            self.renderer.atlas_texture().bind();
+            crate::anim_lazy::note_shown(&changed);
+            for &(i, frame) in &changed {
+                ctx.note_block_frame(&self.atlas.sprites[i].name, frame);
+            }
+            return;
+        }
         let changed = self.atlas_anim.tick(&self.atlas, self.renderer.atlas_texture(), crate::gfx_options::animated_textures());
         // (VK9: the native terrain re-reads the sprites whose frame changed; the GL path ignores it)
         self.renderer.atlas_sprites_changed(&self.atlas, &changed);
+        for &(i, frame) in &changed {
+            let texels = self.atlas.sprites[i].frames[frame].len();
+            crate::anim_lazy::count_gl(texels);
+            if self.renderer.wants_view() {
+                crate::anim_lazy::count_terrain(texels);
+            }
+        }
         for (i, frame) in changed {
             let s = &self.atlas.sprites[i];
             ctx.set_block_frame(&s.name, s.width, &s.frames[frame]);
         }
+    }
+
+    /// SOD-8: follows the switch of the lazy sprite uploads (`anim_lazy::enabled`; never for a scene that pins the animation). Switching on seeds the
+    /// hub and the context from the animator (every destination holds what the eager path left in it); switching off first brings every
+    /// destination up to date, so the eager path goes on from the same textures.
+    pub fn sync_lazy_animation(&mut self, ctx: &mut Ctx) {
+        let want = crate::anim_lazy::enabled() && (!self.anim_pinned || self.anim_driven);
+        if want == self.lazy_anim {
+            return;
+        }
+        if want {
+            let frames = self.atlas_anim.strip_frames();
+            crate::anim_lazy::enable(self.atlas.clone(), self.renderer.atlas_texture(), &frames, true);
+            let named: Vec<(String, usize)> = frames.iter().map(|&(i, f)| (self.atlas.sprites[i].name.clone(), f)).collect();
+            ctx.lazy_blocks_on(&named);
+        } else {
+            crate::anim_lazy::flush_all_gl();
+            self.renderer.flush_terrain_sprites();
+            ctx.lazy_blocks_off(&self.atlas);
+            crate::anim_lazy::disable();
+        }
+        self.lazy_anim = want;
+    }
+
+    /// The animation runs live from its first frames: a viewed scene pins it (`pin_render_ticks`), the animation benchmark and the animation
+    /// differential run need the sprites to tick as in a game. The atlas is uploaded again from the first frames and the animator starts over.
+    pub fn start_live_animation(&mut self, ctx: &mut Ctx) {
+        self.anim_driven = false;
+        self.sync_lazy_animation(ctx);
+        // (the scene stays pinned otherwise: the torch flicker, the tables; only the sprites' ticks come from the driver)
+        self.anim_driven = true;
+        self.pin_block_anim = None;
+        self.renderer.reset_atlas_first_frames(&self.atlas);
+        self.atlas_anim = crate::atlas::AtlasAnimator::new(&self.atlas);
+        ctx.restart_block_animation();
     }
 
     pub fn tick(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
@@ -804,12 +866,14 @@ impl Game {
         self.particles.settings.particles = ctx.options.particles;
         self.reload_renderers(ctx);
         // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the block atlas's animated sprites
-        if !paused && !self.anim_pinned {
+        if !paused && !self.anim_pinned && !self.anim_driven {
             // (`animated_textures`, VK-D: off, the sprites keep the frame the atlas was uploaded with - frame 0 - and no tick uploads one)
             self.tick_block_atlas(ctx);
             self.renderer.atlas_texture().bind();
             // `MC_ATLAS_DUMP=<dir>`: the atlas texture as the GPU holds it after every tick (raw: width, height as u32, RGBA), for checks
             if let Some(dir) = std::env::var("MC_ATLAS_DUMP").ok().filter(|_| self.age < 80) {
+                // (SOD-8: with the lazy uploads the texture is current only for what was drawn: bring it up to date, so the dump is the animation's phase)
+                crate::anim_lazy::flush_all_gl();
                 let (w, h) = (self.atlas.width, self.atlas.height);
                 let mut px = vec![0u8; (w * h * 4) as usize];
                 unsafe { gl::GetTexImage(gl::TEXTURE_2D, 0, gl::RGBA, gl::UNSIGNED_BYTE, px.as_mut_ptr() as *mut _) };
@@ -1043,6 +1107,10 @@ impl Game {
     /// The atlas holds the first frames (the world renderer just uploaded it): the frames the animator shows are uploaded over them, into the GL
     /// texture and the terrain sink, as a tick that changed them would (`tick_block_atlas`; the context's copy for the GUI never lost them).
     fn put_back_shown_frames(&mut self) {
+        if self.lazy_anim {
+            // SOD-8: the world renderer told the hub its textures hold the first frames again; what the animation shows is pending
+            return;
+        }
         let shown = self.atlas_anim.shown();
         if shown.is_empty() {
             return;
@@ -1078,6 +1146,9 @@ impl Game {
         self.colors = colors;
         self.renderer.replace_atlas(&self.atlas);
         self.atlas_anim = crate::atlas::AtlasAnimator::new(&self.atlas);
+        if self.lazy_anim {
+            crate::anim_lazy::new_atlas(self.atlas.clone(), self.renderer.atlas_texture(), &self.atlas_anim.strip_frames());
+        }
         self.rebuild_chunks(ctx);
     }
 
@@ -1207,6 +1278,11 @@ impl Game {
             None => &self.view_chunks,
         };
         crate::block_entity_render::pin_tables(chunks, camera, ticks, seed);
+    }
+
+    /// `pin_render_ticks` without the animated sprites: the clouds' drift is the scene's, the sprites tick on (`start_live_animation`).
+    pub fn pin_render_clock(&mut self, ticks: i32) {
+        self.render_ticks = ticks;
     }
 
     /// A scene pins `WorldRenderer.ticks` (the clouds' drift) to its `anim`.
@@ -2013,6 +2089,7 @@ impl Game {
     /// the sky, the clouds, the terrain through the lightmap, the entities, the translucent pass (fancy: a depth-only
     /// pass first), the target's outline and the mining crack.
     pub fn render_world(&mut self, ctx: &mut Ctx, partial: f32) {
+        self.sync_lazy_animation(ctx);
         // (the players' name tags read the scoreboard: their team's prefix and suffix, the score below the name)
         crate::entity_render::set_scoreboard(self.scoreboard().cloned());
         crate::frame_log::lap("l_pre");
@@ -2153,6 +2230,9 @@ impl Game {
         self.set_terrain_view();
         // (a live world: the slots `sortChunks` recycles start over, as `RenderChunk.setOrigin` does)
         self.renderer.set_reset_recycled(self.remote.is_some());
+        // (SOD-8: block particles sample the terrain's atlas image too, and it takes its copies before the frame's first terrain pass)
+        self.particle_sprites = if self.particles.layer_has(1) { self.particles.animated_block_sprites() } else { 0 };
+        self.renderer.set_extra_sprites(self.particle_sprites);
         crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 0, &|k| self.mesh.is_visible(k)));
         self.reset_recycled_sections();
         if crate::mesh_order_log::enabled() {
@@ -2340,6 +2420,11 @@ impl Game {
         let atlas_tex = self.renderer.atlas_id();
         // taken out while the light of the cells is read from the game
         let mut pm = std::mem::take(&mut self.particles);
+        if pm.layer_has(1) {
+            // SOD-8: the block particles sample the blocks atlas (the GL texture here; the terrain's image for the native pass was made current with the
+            // frame's first terrain pass)
+            crate::anim_lazy::use_gl_mask(self.particle_sprites);
+        }
         pm.settings.camera = cam;
         if pm.sink.wants_view() {
             // the native Vulkan pass cannot read the GL state: it gets the world camera, the fog and the lightmap as the terrain does
@@ -2728,6 +2813,8 @@ impl Game {
         let id = view.get_block(pos.0, pos.1, pos.2);
         let sprite = self.atlas.sprite(&format!("destroy_stage_{stage}"));
         let mut r = crate::block_renderer::BlockRenderer::new(&view, &self.atlas, &self.colors, self.fancy, self.ao);
+        // (SOD-8: the block's own special renderer may sample any sprite)
+        crate::anim_lazy::use_gl_all();
         unsafe {
             gl::Enable(gl::BLEND);
             gl::BlendFunc(gl::DST_COLOR, gl::SRC_COLOR);
@@ -3250,6 +3337,7 @@ impl Game {
     /// a portal.
     fn render_portal_overlay(&self, ctx: &mut Ctx, mut portal_time: f32, width: i32, height: i32) {
         portal_time = portal_overlay_alpha(portal_time);
+        crate::anim_lazy::use_gl_name("portal");
         unsafe {
             gl::Disable(gl::ALPHA_TEST);
             gl::Disable(gl::DEPTH_TEST);
