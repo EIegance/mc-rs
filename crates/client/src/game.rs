@@ -3939,7 +3939,7 @@ impl Screen for GameMenuScreen {
                 }
                 4 => return Action::ResumeGame,
                 5 => return Action::Open(Box::new(crate::stats_screens::AchievementsScreen::new())),
-                6 => return Action::Open(Box::new(crate::stats_screens::StatsScreen::new())),
+                6 => return Action::Open(crate::stats_screens::open("general")),
                 7 => return self.open_to_lan(ctx),
                 _ => {}
             }
