@@ -272,7 +272,9 @@ def ipow(x, n):
 
 def quality(ents, c=DEFAULTS):
     g = c["quality_level_exponent"]
-    q = sum(c["quality_value"][e] * ipow(lvl / MAX_LEVEL[e], g) for e, lvl in ents)
+    q = 0.0
+    for e, lvl in ents:  # plain left-to-right adds: Python >= 3.12's sum() of floats is compensated (not what Rust does)
+        q += c["quality_value"][e] * ipow(lvl / MAX_LEVEL[e], g)
     return q + c["quality_extra_bonus"] * (len(ents) - 1)
 
 
@@ -331,7 +333,9 @@ def bonus_roll(rng, ents, c=DEFAULTS):
 
 
 def power(ents, c=DEFAULTS):
-    s = sum(c["power_weight"][e] * ipow(lvl / MAX_LEVEL[e], 2) for e, lvl in ents)
+    s = 0.0
+    for e, lvl in ents:  # plain left-to-right adds (see quality)
+        s += c["power_weight"][e] * ipow(lvl / MAX_LEVEL[e], 2)
     return s, s / (s + c["power_k"])
 
 
