@@ -1836,6 +1836,52 @@ mod tests {
         assert!(pipe.stop_requested(), "the owner's quit packet was handled and stopped the server");
     }
 
+    /// `MCRS|Ench` (ENCH-4): the Rust client lists the channel in its REGISTER, the integrated server (rework on) answers with the Config,
+    /// the client reports it and acknowledges it only when `ench_ack` is set (its table screen has the lapis layout from ENCH-6 on); with
+    /// the rework off the server sends nothing and the player stays unregistered.
+    #[test]
+    fn the_rework_config_is_sent_to_a_registered_client_and_acked_only_when_the_client_has_the_layout() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let text = mc_core::ench_ext::EnchConfig::default().to_text();
+        for (on, ack) in [(true, false), (true, true), (false, true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let pipe = MemoryPipe::new();
+            let mut host = host_config(tmp.path());
+            host.enchanting_rework = on.then(|| std::sync::Arc::new(mc_core::ench_ext::EnchConfig::default()));
+            let mut server = IntegratedServer::open(IntegratedConfig::new(host, "McLocal"), pipe.clone()).expect("the world opens");
+            server.step();
+            let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+            remote.ench_ack = ack;
+            let mut steps = 0;
+            loop {
+                server.step();
+                steps += 1;
+                match remote.pump_login() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                    Err(f) => panic!("the login failed: {f:?}"),
+                }
+            }
+            let mut world = live_client_world();
+            let mut got = Vec::new();
+            for _ in 0..20 {
+                server.step();
+                for e in remote.tick(&mut world) {
+                    if let Event::EnchConfig { text } = e {
+                        got.push(text);
+                    }
+                }
+            }
+            let p = &server.host.server.net().players[0];
+            assert_eq!(got, if on { vec![text.clone()] } else { vec![] }, "rework {on}");
+            assert_eq!((p.ench_registered, p.ench_capable), (on, on && ack), "rework {on}, ack {ack}");
+            remote.disconnect();
+            server.step();
+            server.step();
+            server.shutdown();
+        }
+    }
+
     /// "Open to LAN" (`IntegratedServer.publish`): the listener on a free port (the loopback here), a second player joining it through the
     /// ordinary handshake and key exchange, in the game mode the screen chose and without cheats; chat goes both ways through the connection
     /// phase of the tick (the pipe's owner and the socket's guest are in one game); the guest leaving does not stop the server, the owner
