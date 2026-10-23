@@ -400,6 +400,8 @@ fn world(ui: &mut Ui, p: Palette, s: &mut Settings) {
         "Not vanilla: \"<player> has just earned the achievement [X]\" in the chat, for the first time each achievement is earned in the single-player world or on a server run with announce-achievements=true. Takes effect at the next world load.");
     toggle(ui, &mut s.enchanting_rework, "Enchanting rework", "Reworks the enchanting table, the anvil and repair costs in the single-player world. Vanilla: off.",
         "Not vanilla: a cheaper table with lapis in its own slot, quality-biased offers, rare levels above vanilla and repair costs that grow with wear. The numbers are in enchanting-rework.properties in the game folder (written on first use). Takes effect at the next world load.");
+    toggle(ui, &mut s.enchanting_hints, "Enchanting hints", "The rework's extra texts: costs, lapis, anvil quotes, refusals, repair debt. Off: only what vanilla shows.",
+        "Not vanilla: with the enchanting rework on, the table's option tooltips (levels and lapis), the anvil's material and experience quote, \"Too Expensive!\", the refusal texts and the extra lines on a worn item and on the result. Off (the default) shows only vanilla's texts; the purple level colour stays. Applies at once in the game.");
 }
 
 /// The flight recorder: for bugs that happen once in a while (the Rust client only).

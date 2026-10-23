@@ -25,6 +25,11 @@ thread_local! {
     static SITE: std::cell::Cell<Option<(i32, i32, i32)>> = const { std::cell::Cell::new(None) };
 }
 
+/// The config of a server that talks (`messages.hints=true`): chat quotes, refusal texts and Notice packets are sent only then.
+fn hinted() -> EnchConfig {
+    EnchConfig { messages_hints: true, ..EnchConfig::default() }
+}
+
 fn server(cfg: Option<EnchConfig>) -> Server {
     SITE.with(|c| c.set(None));
     let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
@@ -200,7 +205,7 @@ fn cursor(server: &mut Server, idx: usize) -> Option<ItemStack> {
 
 #[test]
 fn a_capable_client_gets_the_real_cost_and_the_take_consumes_exactly_the_quote() {
-    let mut server = server(Some(EnchConfig::default()));
+    let mut server = server(Some(hinted()));
     let (idx, anvil) = join(&mut server, "rust", true);
     assert!(server.net().players[idx].ench_capable);
     give(&mut server, idx, 0, heavy(1561));
@@ -227,7 +232,7 @@ fn a_capable_client_gets_the_real_cost_and_the_take_consumes_exactly_the_quote()
 
 #[test]
 fn a_vanilla_client_is_resent_the_result_and_told_the_quote_in_chat() {
-    let mut server = server(Some(EnchConfig::default()));
+    let mut server = server(Some(hinted()));
     let (idx, anvil) = join(&mut server, "vanilla", false);
     assert!(!server.net().players[idx].ench_capable);
     give(&mut server, idx, 0, heavy(1561));
@@ -258,7 +263,7 @@ fn a_vanilla_client_is_resent_the_result_and_told_the_quote_in_chat() {
 
 #[test]
 fn costs_above_39_levels_are_offered_and_payable_with_a_chat_note_for_vanilla_clients() {
-    let mut server = server(Some(EnchConfig::default()));
+    let mut server = server(Some(hinted()));
     let (idx, anvil) = join(&mut server, "vanilla", false);
     let mut tool = ItemStack::new(PICKAXE, 1, 0);
     for (e, l) in [(EFFICIENCY, 5), (UNBREAKING, 3)] {
@@ -286,7 +291,7 @@ fn costs_above_39_levels_are_offered_and_payable_with_a_chat_note_for_vanilla_cl
 #[test]
 fn a_book_on_an_exceptional_item_is_refused_with_a_notice_or_a_chat_line() {
     for rust in [true, false] {
-        let mut server = server(Some(EnchConfig::default()));
+        let mut server = server(Some(hinted()));
         let (idx, anvil) = join(&mut server, "p", rust);
         let mut ex = ItemStack::new(PICKAXE, 1, 0);
         add_enchantment(&mut ex, EFFICIENCY, 6);
@@ -339,7 +344,7 @@ fn the_extension_off_is_vanilla_too_expensive_and_sends_nothing_extra() {
 
 #[test]
 fn chat_quotes_are_at_most_one_a_second_and_can_be_switched_off() {
-    let cfg = EnchConfig { anvil_vanilla_chat_quotes: false, ..EnchConfig::default() };
+    let cfg = EnchConfig { anvil_vanilla_chat_quotes: false, ..hinted() };
     let mut server = server(Some(cfg));
     let (idx, anvil) = join(&mut server, "vanilla", false);
     give(&mut server, idx, 0, heavy(1561));
@@ -350,4 +355,45 @@ fn chat_quotes_are_at_most_one_a_second_and_can_be_switched_off() {
     place(&mut server, idx);
     assert!(chats(&since(&mut server, idx, from)).is_empty(), "anvil.vanilla-chat-quotes=false");
     assert_eq!(prop0(&since(&mut server, idx, from)).last(), Some(&4), "the property and the result are still sent");
+}
+
+/// `messages.hints=false` (the default): the server says nothing on the anvil, to either kind of client. The cost property and the result
+/// slot are still sent (the screens need them); only the chat quotes, the refusal texts and the Notice packets stay away.
+#[test]
+fn with_messages_off_the_anvil_says_nothing() {
+    assert!(!EnchConfig::default().messages_hints);
+    for rust in [true, false] {
+        // a refused book, and a quote of a repair
+        let mut server = default_server();
+        let (idx, anvil) = join(&mut server, "p", rust);
+        let mut ex = ItemStack::new(PICKAXE, 1, 0);
+        add_enchantment(&mut ex, EFFICIENCY, 6);
+        let mut book = ItemStack::new(403, 1, 0);
+        add_stored_enchantment(&mut book, UNBREAKING, 1);
+        give(&mut server, idx, 0, ex);
+        give(&mut server, idx, 1, book);
+        set_level(&mut server, idx, 100);
+        open(&mut server, idx, anvil);
+        let from = sent(&mut server, idx);
+        place(&mut server, idx);
+        let packets = since(&mut server, idx, from);
+        assert!(chats(&packets).is_empty() && ench_messages(&packets).is_empty(), "rust {rust}: a refusal is silent");
+        assert!(with_player(&mut server, idx, |p| p.open_menu.as_ref().unwrap().grid[2].is_none()));
+
+        let mut server = default_server();
+        let (idx, anvil) = join(&mut server, "p", rust);
+        give(&mut server, idx, 0, heavy(1561));
+        give(&mut server, idx, 1, ItemStack::new(DIAMOND, 64, 0));
+        set_level(&mut server, idx, 30);
+        open(&mut server, idx, anvil);
+        let from = sent(&mut server, idx);
+        place(&mut server, idx);
+        let packets = since(&mut server, idx, from);
+        assert!(chats(&packets).is_empty() && ench_messages(&packets).is_empty(), "rust {rust}: a quote is silent");
+        assert_eq!(prop0(&packets).last(), Some(&4), "the cost property is still sent");
+    }
+}
+
+fn default_server() -> Server {
+    server(Some(EnchConfig::default()))
 }

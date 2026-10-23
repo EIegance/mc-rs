@@ -121,6 +121,9 @@ pub struct EnchConfig {
     pub policy_item_enchant_merge: bool,
     pub anvil_vanilla_chat_quotes: bool,
     pub display_lore_marker: bool,
+    /// `messages.hints` (user 2026-10-23, default false): the chat quote lines, the refusal texts and the Notice packets the server sends
+    /// players. Off: vanilla's silence (a refused operation just shows no result).
+    pub messages_hints: bool,
 }
 
 impl Default for EnchConfig {
@@ -170,6 +173,7 @@ impl Default for EnchConfig {
             policy_item_enchant_merge: true,
             anvil_vanilla_chat_quotes: true,
             display_lore_marker: false,
+            messages_hints: false,
         }
     }
 }
@@ -327,6 +331,7 @@ impl EnchConfig {
             "policy.item-enchant-merge" => self.policy_item_enchant_merge = parse_bool(v)?,
             "anvil.vanilla-chat-quotes" => self.anvil_vanilla_chat_quotes = parse_bool(v)?,
             "display.lore-marker" => self.display_lore_marker = parse_bool(v)?,
+            "messages.hints" => self.messages_hints = parse_bool(v)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -383,6 +388,7 @@ impl EnchConfig {
         put("policy.item-enchant-merge", flag(self.policy_item_enchant_merge));
         put("anvil.vanilla-chat-quotes", flag(self.anvil_vanilla_chat_quotes));
         put("display.lore-marker", flag(self.display_lore_marker));
+        put("messages.hints", flag(self.messages_hints));
         e.sort();
         e
     }
@@ -507,6 +513,7 @@ mod tests {
             bonus_eligible: [true; 22],
             policy_item_enchant_merge: false,
             display_lore_marker: true,
+            messages_hints: true,
             ..EnchConfig::default()
         };
         c.weight[3] = 0;
@@ -522,8 +529,8 @@ mod tests {
     #[test]
     fn the_text_has_every_key_once_and_sorted() {
         let entries = EnchConfig::default().entries();
-        // 3 + 3 + 2 + 22 weights + 5 bias + 2 quality + 22 values + 3 bonus + 22 power + 1 k + 6 m0 + 1 x0 + 6 + 5 merge + 5 policy + 2
-        assert_eq!(entries.len(), 3 + 3 + 2 + 22 + 5 + 2 + 22 + 3 + 22 + 1 + 6 + 1 + 6 + 5 + 5 + 2);
+        // 3 + 3 + 2 + 22 weights + 5 bias + 2 quality + 22 values + 3 bonus + 22 power + 1 k + 6 m0 + 1 x0 + 6 + 5 merge + 5 policy + 2 + 1 messages
+        assert_eq!(entries.len(), 3 + 3 + 2 + 22 + 5 + 2 + 22 + 3 + 22 + 1 + 6 + 1 + 6 + 5 + 5 + 2 + 1);
         let keys: Vec<&String> = entries.iter().map(|(k, _)| k).collect();
         let mut sorted = keys.clone();
         sorted.sort();

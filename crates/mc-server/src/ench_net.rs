@@ -42,7 +42,12 @@ impl Net {
     }
 
     /// A line of chat for the player alone (a system message, like the death messages).
+    ///
+    /// Every such line is a hint: only with `messages.hints=true` (default off, as vanilla says nothing).
     pub(crate) fn ench_chat(&mut self, idx: usize, text: &str) {
+        if !self.ench_config.as_ref().is_some_and(|c| c.messages_hints) {
+            return;
+        }
         let json = crate::commands::Tx::lit(text).to_json();
         let tick = self.ticks;
         self.send_chat(idx, tick, &ChatMessage { message: JString::from(json.as_str()), system: true });
@@ -79,7 +84,12 @@ impl Net {
     }
 
     /// The reason a click was refused: a `Notice` for an ext-capable client (its UI shows it), a chat line for a vanilla one.
+    ///
+    /// Nothing at all without `messages.hints=true`.
     pub(crate) fn ench_notice(&mut self, idx: usize, code: u8, text: &str) {
+        if !self.ench_config.as_ref().is_some_and(|c| c.messages_hints) {
+            return;
+        }
         if self.players[idx].ench_capable {
             if let Ok(d) = ch::encode_notice(code, text) {
                 self.ench_send(idx, d);

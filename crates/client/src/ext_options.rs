@@ -42,7 +42,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 19] = [
+pub const KEYS: [&str; 20] = [
     "ctrl_sprint",
     "instant_travel",
     "stats_per_world",
@@ -58,6 +58,7 @@ pub const KEYS: [&str; 19] = [
     "server_view_distance",
     "announce_achievements",
     "enchanting_rework",
+    "enchanting_hints",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -99,6 +100,9 @@ pub struct ExtOptions {
     /// The single-player server runs the enchanting / anvil / repair rework (`enchanting-rework`, ENCH-1; default off). Its parameters are
     /// `<game dir>/enchanting-rework.properties`.
     pub enchanting_rework: bool,
+    /// The enchanting rework's extra texts (costs and lapis in the table's tooltips, the anvil's quotes, refusals and result lines, repair debt on
+    /// items) are shown; off, the screens show only what vanilla shows (`enchanting_hints`, user 2026-10-23; default off). Applies live.
+    pub enchanting_hints: bool,
     /// The flight recorder (`MC_FLIGHT_RECORDER`), the seconds it keeps (`MC_FLIGHT_SECONDS`) and the letter of F3 + letter (`MC_FLIGHT_KEY`).
     pub flight_recorder: bool,
     pub flight_seconds: u32,
@@ -127,6 +131,7 @@ impl Default for ExtOptions {
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
             enchanting_rework: false,
+            enchanting_hints: false,
             flight_recorder: true,
             flight_seconds: 30,
             flight_key: 'R',
@@ -170,6 +175,7 @@ impl ExtOptions {
             "server_view_distance" => self.server_view_distance.to_string(),
             "announce_achievements" => on_off(self.announce_achievements),
             "enchanting_rework" => on_off(self.enchanting_rework),
+            "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
             "flight_key" => self.flight_key.to_string(),
@@ -207,6 +213,7 @@ impl ExtOptions {
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
+            "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "flight_recorder" => parse_bool(value).map(|v| self.flight_recorder = v).is_some(),
             "flight_seconds" => parse_number(value, FLIGHT_SECONDS_RANGE).map(|v| self.flight_seconds = v).is_some(),
@@ -302,6 +309,10 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     let occlusion_env = env("MC_OCCLUSION_CULLING");
     if occlusion_arg.is_some() || occlusion_env.is_some() {
         o.occlusion_culling = occlusion::parse(occlusion_arg.as_deref(), occlusion_env.as_deref());
+    }
+    // (no flag: the scenes of the enchanting screens set it, `env.MC_ENCHANTING_HINTS=1`)
+    if let Some(on) = env("MC_ENCHANTING_HINTS").and_then(|e| parse_bool(&e)) {
+        o.enchanting_hints = on;
     }
     let skin_arg = arg("--skin-transparency");
     let skin_env = env("MC_SKIN_TRANSPARENCY");
@@ -403,6 +414,11 @@ pub fn init(game_dir: &Path, args: &[String]) -> ExtOptions {
 /// The options now.
 pub fn current() -> ExtOptions {
     with_store(|s| s.current())
+}
+
+/// The enchanting rework's extra texts are shown (`enchanting_hints`; off: the table and the anvil show only vanilla's texts).
+pub fn enchanting_hints() -> bool {
+    current().enchanting_hints
 }
 
 /// How many edits have changed the options (a consumer that keeps a copy looks again when it moved).
@@ -510,6 +526,7 @@ mod tests {
             server_view_distance: 5,
             announce_achievements: false,
             enchanting_rework: true,
+            enchanting_hints: true,
             flight_recorder: false,
             flight_seconds: 60,
             flight_key: 'M',
@@ -526,6 +543,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// `enchanting_hints` is off by default (user 2026-10-23), on from the file or `MC_ENCHANTING_HINTS` (what the scenes of the screens use).
+    #[test]
+    fn enchanting_hints_are_off_by_default() {
+        assert!(!ExtOptions::default().enchanting_hints);
+        assert!(!resolve(&[], &no_env, &HashMap::new()).enchanting_hints);
+        assert!(resolve(&[], &no_env, &parse_file("enchanting_hints=on")).enchanting_hints);
+        let env = |k: &str| (k == "MC_ENCHANTING_HINTS").then(|| "1".to_string());
+        assert!(resolve(&[], &env, &HashMap::new()).enchanting_hints);
+        let off = |k: &str| (k == "MC_ENCHANTING_HINTS").then(|| "0".to_string());
+        assert!(!resolve(&[], &off, &parse_file("enchanting_hints=on")).enchanting_hints);
     }
 
     #[test]
@@ -646,8 +675,8 @@ mod tests {
             }
             .to_string())
         };
-        // (an old file with other values is not looked at: the launcher's say wins; `enchanting_rework` has no flag, so it comes from the file)
-        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on")), sample());
+        // (an old file with other values is not looked at: the launcher's say wins; `enchanting_rework` and `enchanting_hints` have no flag, so they come from the file)
+        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on\nenchanting_hints=on")), sample());
     }
 
     #[test]

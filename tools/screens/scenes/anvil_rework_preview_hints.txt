@@ -1,0 +1,20 @@
+# ENCH hints variant of anvil_rework_preview: the same scene with the client option enchanting_hints on (cost / lapis tooltips, anvil quotes, refusal texts, result lines). anvil_rework_preview itself is the default, hints off (vanilla texts only).
+# ENCH-6: Rust-only: only the damaged pickaxe in the anvil: the preview of a full repair with its material (spec 7), the mouse away from the slots.
+world=ents_survival
+golden=ench_gui_15
+rustonly=1
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+anvilgui=20:20
+anvilleft=278:900:32-3
+anvillevel=12
+anvilrework=1
+invitems=0:276:1:0,1:257:1:0,2:340:3:0,3:307:1:0
+env.MC_ENCHANTING_HINTS=1
