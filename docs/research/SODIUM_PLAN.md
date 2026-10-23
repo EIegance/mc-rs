@@ -226,7 +226,7 @@ Each slice keeps the GL scenes at 0.000 % and `gltrace.py` at `GLTRACE OK`. Vulk
 |---|---|---|---|---|---|
 | **SOD-0** | S | **Measurement first.** A `mesh_bench` example: `compile_all` and per-section ns over fixed worlds (explore, forest, jungle, ocean, cave, superflat), median of 7. The cave / mountain occlusion scenes and view 16 / 24 / 32 fly paths of section 5. F3 / stats: sections listed vs drawn, vertex bytes, arena slack | - | - | numbers only. **Done 2026-10-23: the mesher part** (`mesh_bench.rs`, section 5.1); the fly paths and F3 counters are left |
 | **SOD-1** | M | **Level slice for the mesher.** Flat arrays for the 3 x 3 x 3 sections around the built one (ids, metadata, block and sky light, biome ids). Built once per compile, from the world or from `MeshInput`; `ChunkMapView` reads go through it, with the out-of-slice escape fallback. Also a **clone cache** shared by neighbouring `MeshInput`s (Sodium's LRU idea) | both | SOD-0 | `CompiledChunk` byte-identical old vs new over every scene world and 10 k random sections; `gltrace` 40/40; screens 0.000 % **Done 2026-10-23** (`level_slice.rs`: ids, metadata, the light values the mesher asks for and biome ids of the section plus 1 cell; -15 % per section on terrain, -6 % superflat; byte-identical over 15 055 sections in 5 modes; section 5.1). The clone cache is left for SOD-12 |
-| **SOD-2** | S-M | **Light / AO input cache** (20^3 lazily filled `i32`s: `light_color` with the neighbour rule, `ao_light`, flags) **+ per-face corner reuse**. 1.6.4 maths unchanged | both | SOD-1 | as SOD-1, plus a unit test: cache vs direct over random worlds with slabs, stairs, farmland, `slab_shading_fix` on / off, relight overlay on / off |
+| **SOD-2** | S-M | **Light / AO input cache** (20^3 lazily filled `i32`s: `light_color` with the neighbour rule, `ao_light`, flags) **+ per-face corner reuse**. 1.6.4 maths unchanged | both | SOD-1 | as SOD-1, plus a unit test: cache vs direct over random worlds with slabs, stairs, farmland, `slab_shading_fix` on / off, relight overlay on / off **Done 2026-10-23** (`LightCache` in `block_renderer.rs`: 20^3 lazily filled entries of `light_color` and `ao_light`, one lookup per `sample`; -16.6 to -21.2 % `compile_all` on top of SOD-1, byte-identical over the bench worlds with every AO / fast-fancy / `slab_shading_fix` / relight-overlay combination; section 5.1). A separate per-face corner reuse was not needed: vanilla's corner rules reuse already, and the cache serves every other repeat |
 | **SOD-3** | S | **Biome tint cache** (grass, foliage, water; 18 x 18 per compile; 1.6.4's 3 x 3 integer average) | both | SOD-1 | as SOD-1 (biome-border worlds) |
 | **SOD-4** | S | **Fluid corner-height cache** | both | SOD-1 | as SOD-1 (oceans, rivers, lava falls) |
 | **SOD-5** | M | **Exact palette vertex** (16-20 B): per-section `f32` palettes in a storage buffer; the vertex holds u16 indices + colour + light. The encoder self-checks and falls back to 28 B per section. M1's buffer device address / vertex pulling reads it; the VK11 cull table is unchanged | Vulkan | VKDIFF landed | Vulkan frames byte-identical to the 28 B path (`MC_GFX_DIFF=vertex_palette`, look gate unchanged per scene); vertex bytes / section in stats |
@@ -390,6 +390,20 @@ so such a section gets none. Where the rest of the time goes (tesselating, AO, t
 `level_slice_meshes_are_identical` compared 15 055 sections (plain and after random edits: blocks incl. ids above 255 and unregistered, metadata, block and sky light,
 removed sections, height map entries, biomes; fancy and fast graphics, AO 0/1/2, with and without sky) between direct reads and five slice modes (full and ids-only,
 margins 0, 1, 2, 16), from the chunk map and from a `MeshInput`-style copy (the escaped-read flag equal too): byte-identical.
+
+SOD-2 (light / AO input cache over the SOD-1 level slice), VM idle, two runs 7 rounds each (second within 0.1 point), the slice without the cache against with it:
+
+| world | `compile_all` | per-section sum | `compile_all` us before -> after |
+|---|---|---|---|
+| explore | -19.7 % | -21.0 % | 2 148 885 -> 1 723 523 |
+| forest | -17.3 % | -17.4 % | 892 933 -> 737 726 |
+| jungle | -21.2 % | -21.5 % | 991 972 -> 782 037 |
+| ocean | -16.6 % | -16.4 % | 910 265 -> 759 212 |
+| cave | -20.0 % | -19.3 % | 2 122 470 -> 1 698 630 |
+| superflat | -17.9 % | -17.3 % | 839 029 -> 688 726 |
+
+Solid-only sections (explore p50) 579 -> 529 us; sections that draw nothing 22.3 -> 22.8 us (noise). The identity test is `light_cache_meshes_are_identical`;
+the bench modes are now `mode:margin:cache` (`MC_MESH_BENCH_MODES`, default `2:1:0,2:1:1`).
 
 ---
 

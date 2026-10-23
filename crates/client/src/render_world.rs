@@ -138,6 +138,8 @@ pub fn compile_chunk_in(
     // SOD-1: the cells the compile reads, copied flat once (the reads go through it; the mesh is the same)
     view.slice = crate::level_slice::LevelSlice::build(&view, cx, sy, cz);
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
+    // SOD-2: the light and ambient-occlusion inputs of the cells round the section, each worked out once
+    r.enable_light_cache(cx.wrapping_mul(16), sy * 16, cz.wrapping_mul(16));
     // (the vertex buffers come from the pool and go back to it: `CompiledChunk` gives its layers' back when it is dropped)
     drop(r.tess.set_buffer(crate::buf_pool::take()));
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
