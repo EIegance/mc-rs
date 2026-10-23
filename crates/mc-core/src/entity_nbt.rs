@@ -1569,7 +1569,7 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
         ("generic.knockbackResistance", l.kb_base, (*without.kb_mods).clone()),
         // (the sprinting boost is not serialized (`setSerialize(false)`): a Modifiers list is written, without it)
         ("generic.movementSpeed", l.movement_speed, (*without.speed_mods).clone()),
-        ("generic.attackDamage", p.attack_base, attack.into()),
+        ("generic.attackDamage", p.attack_base, attack),
     ];
     let list = attribute_list(&attrs);
     n.put("Attributes", list);
