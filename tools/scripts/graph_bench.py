@@ -6,7 +6,8 @@ Each run is `perf_bench.py run rust` at a place of the bench world (seed 4242: `
 fly; `cave` stands in a cave 50 blocks under the ground and looks round; `mountain` stands at the foot of the hills south-west of the spawn and
 looks round) with the render distance `MC_GFX_RENDER_DISTANCE`, `MC_GPU_TIMER=1` and `MC_GFX_SECTION_GRAPH=off|on`; the rounds alternate off
 and on. Printed per place, view and setting (medians over the rounds of the measured phase's means): frame ms (wall), main-thread CPU ms,
-GPU ms, the sections the opaque pass drew (`#terrain_drawn`), the graph's walk (span `graph`, ms) and the sections it visited.
+GPU ms, the sections the opaque pass drew (`#terrain_drawn`), the main thread's graph span (ms) and the sections the walks visited. `block` runs the graph
+with `MC_SECTION_GRAPH_SEAMS=block` (the quads at the section seams block): not exact, what the graph would give if the seams could not crack.
 """
 import argparse
 import os
@@ -22,9 +23,9 @@ import perf_bench as pb  # noqa: E402
 
 PLACES = {
     # x, y, z (the eye), warm, spin, fly
-    "surface": (0.5, 100.0, 0.5, 1200, 200, 400),
-    "cave": (-55.5, 17.5, 165.5, 1200, 400, 0),
-    "mountain": (-35.5, 63.5, 256.5, 1200, 400, 0),
+    "surface": (0.5, 100.0, 0.5, 900, 200, 400),
+    "cave": (-55.5, 21.5, 169.5, 900, 300, 0),
+    "mountain": (-35.5, 63.5, 256.5, 900, 300, 0),
 }
 
 
@@ -79,20 +80,21 @@ def main():
     ap.add_argument("--views", default="16,24,32")
     ap.add_argument("--places", default="surface,cave,mountain")
     ap.add_argument("--renderer", default="vulkan")
+    ap.add_argument("--settings", default="off,on,block", help="off, on (exact), block (on with MC_SECTION_GRAPH_SEAMS=block: not exact, what watertight seams would allow)")
     a = ap.parse_args()
     res = {}
     for rnd in range(a.rounds):
         for place in a.places.split(","):
             x, y, z, warm, spin, fly = PLACES[place]
             for view in map(int, a.views.split(",")):
-                order = ("off", "on") if rnd % 2 == 0 else ("on", "off")
+                order = a.settings.split(",") if rnd % 2 == 0 else a.settings.split(",")[::-1]
                 for setting in order:
                     tag = f"sg-{place}-{view}-{setting}-{rnd}"
                     key = "MC_GFX_SECTION_GRAPH" if a.renderer == "vulkan" else "MC_GFX_SECTION_GRAPH_GL"
                     cmd = [sys.executable, "-I", str(HERE / "perf_bench.py"), "run", "rust", "--exe", a.exe, "--tag", tag, "--view", "15", "--render", "0",
                            "--x", str(x), "--y", str(y), "--z", str(z), "--warm", str(warm), "--spin", str(spin), "--fly", str(fly), "--timeout", "900",
                            "--env", f"MC_GFX_RENDERER={a.renderer}", "--env", f"MC_GFX_RENDER_DISTANCE={view}", "--env", "MC_GPU_TIMER=1",
-                           "--env", f"{key}={setting}"]
+                           "--env", f"{key}={'off' if setting == 'off' else 'on'}"] + (["--env", "MC_SECTION_GRAPH_SEAMS=block"] if setting == "block" else [])
                     waited = wait_idle()
                     if waited:
                         print(f"{tag}: waited {waited} s for another client to finish" if waited > 0 else f"{tag}: another client still runs, measured anyway", flush=True)

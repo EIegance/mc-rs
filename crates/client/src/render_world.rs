@@ -309,6 +309,8 @@ struct GraphRun {
     /// The changes that can open a line of sight (a section whose blocking quads changed or went), as (count, slot), since the oldest walk that
     /// may still be used.
     opened: Vec<(u64, usize)>,
+    /// When the last walk was handed to the worker.
+    sent: Option<std::time::Instant>,
 }
 
 /// SOD-6: the camera of a frame's terrain passes as the section graph needs it (`WorldRenderer::set_graph_view`).
@@ -899,11 +901,15 @@ impl WorldRenderer {
         }
         let holds = |run: &GraphRun| run.done.as_ref().is_some_and(|d| d.holds(run.epoch, view.eye, view.radius, &corners, &run.opened));
         let good = holds(&self.walk);
-        // a new walk: none holds, or the eye or the view near the edge of the one in use, or a change that may open a line of sight since it was made
+        // a new walk: none holds, or the eye or the view near the edge of the one in use, or a section changed since it was made (one that got quads
+        // may hide more: a walk made while the world was loading would hold on, drawing everything)
+        // (a walk that holds is made again for the sections that changed since at most every 100 ms: while chunks load and light changes,
+        // sections are meshed again every frame, and the copy of the window is not free)
+        let recent = self.walk.sent.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(100));
         let fresh = self.walk.done.as_ref().is_some_and(|d| {
             let moved = (0..3).map(|i| (view.eye[i] - d.eye[i]).abs()).fold(0f64, f64::max);
-            let turned = crate::section_graph::Cone::around(&corners, crate::section_graph::TURN_MARGIN * 0.5);
-            moved <= crate::section_graph::EYE_MARGIN * 0.5 && corners.iter().all(|c| d.cone.holds(*c)) && turned.within(&d.cone) && !self.walk.opened.iter().any(|&(s, _)| s >= d.seq)
+            let turned = crate::section_graph::Cone::around(&corners, crate::section_graph::margins().1 * 0.5);
+            moved <= crate::section_graph::margins().0 * 0.5 && corners.iter().all(|c| d.cone.holds(*c)) && turned.within(&d.cone) && (self.walk.seq == d.seq || (good && recent))
         });
         if sync || !good || !fresh {
             let busy = self.walk.worker.as_ref().is_some_and(|w| w.busy());
@@ -919,6 +925,7 @@ impl WorldRenderer {
                     return holds(&self.walk);
                 }
                 self.walk.worker.get_or_insert_with(crate::section_graph::Worker::new).send(job);
+                self.walk.sent = Some(std::time::Instant::now());
                 crate::frame_log::count("#graph_jobs", 1);
             }
         }
@@ -927,7 +934,7 @@ impl WorldRenderer {
 
     /// SOD-6: a walk's copy of the window: the slots' sections and components, the quads of the sections the eye box touches.
     fn graph_job(&self, view: &GraphView, corners: &[[f64; 3]; 4]) -> crate::section_graph::Job {
-        let radius = view.radius + crate::section_graph::EYE_MARGIN;
+        let radius = view.radius + crate::section_graph::margins().0;
         let (lo, hi) = (view.eye.map(|v| ((v - radius).floor() as i32) >> 4), view.eye.map(|v| ((v + radius).floor() as i32) >> 4));
         let mut masks = Vec::new();
         for x in lo[0]..=hi[0] {
@@ -945,7 +952,7 @@ impl WorldRenderer {
             eye: view.eye,
             core: view.radius,
             radius,
-            cone: crate::section_graph::Cone::around(corners, crate::section_graph::TURN_MARGIN),
+            cone: crate::section_graph::Cone::around(corners, crate::section_graph::margins().1),
             count: (self.count_x, self.count_z),
             origins: self.slots.iter().map(|s| s.origin).collect(),
             vis: self.slots.iter().map(|s| if s.lists[0] != 0 { s.graph.vis.clone() } else { None }).collect(),
