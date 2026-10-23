@@ -1094,7 +1094,7 @@ impl Net {
 
     /// `ServerPlayerEntity.openAnvilMenu(x, y, z)`: `OpenInventoryMenu` (type 8, "Repairing", 9 slots, a custom name), the
     /// menu, `addListener` (the slots and cursor, the changed slots, then the repair cost as window property 0).
-    pub(crate) fn open_anvil(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+    pub fn open_anvil(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
         // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
         // the player's own menu's sync state is the one saved before the first replacement)
         let tick = self.ticks;
