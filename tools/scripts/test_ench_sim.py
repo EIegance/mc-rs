@@ -140,15 +140,27 @@ class ConfigGoldenTest(unittest.TestCase):
 class QuoteGoldenTest(unittest.TestCase):
     def test_rust_quote_golden_equals_the_script(self):
         """crates/mc-core/tests/ench_quote_golden.txt (pinned by the Rust test `golden_quotes_equal_the_script`) == `ench_sim.py golden` quote lines."""
-        import argparse
         import contextlib
         import io
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            s.cmd_golden(argparse.Namespace(seed=164))
+            s.cmd_golden(type("A", (), {"seed": 164})())
         want = "".join(line + "\n" for line in buf.getvalue().splitlines() if line.startswith("quote "))
         golden = Path(__file__).resolve().parents[2] / "crates" / "mc-core" / "tests" / "ench_quote_golden.txt"
         self.assertEqual(golden.read_text(encoding="utf-8").replace("\r\n", "\n"), want)
+
+
+class TableGoldenTest(unittest.TestCase):
+    def test_rust_table_golden_is_what_the_sim_prints(self):
+        """crates/mc-core/tests/ench_golden.txt (replayed by crates/mc-core/tests/ench_table.rs) == `ench_sim.py golden` ench lines, seed 164."""
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            s.cmd_golden(type("A", (), {"seed": 164})())
+        want = [ln for ln in buf.getvalue().splitlines() if ln.startswith("ench ")]
+        golden = Path(__file__).resolve().parents[2] / "crates" / "mc-core" / "tests" / "ench_golden.txt"
+        self.assertEqual(golden.read_text(encoding="utf-8").splitlines(), want)
 
 
 if __name__ == "__main__":

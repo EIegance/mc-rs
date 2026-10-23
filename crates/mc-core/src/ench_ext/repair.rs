@@ -10,7 +10,7 @@
 use super::config::EnchConfig;
 use crate::item::ItemStack;
 use crate::nbt::{Nbt, NbtCompound};
-use mc_jvm::soft_math::exp2;
+use super::num::{exp2, LN_2};
 use mc_jvm::strict_math::log;
 
 /// Micro-bars in one full durability bar (the debt unit).
@@ -153,7 +153,7 @@ impl Curve {
         let v = if self.g == 1.0 {
             SCALE as f64 * self.k * x
         } else {
-            let pow = exp2(x * (log(self.g) / std::f64::consts::LN_2));
+            let pow = exp2(x * (log(self.g) / LN_2));
             SCALE as f64 * self.k * (pow - 1.0) / (self.g - 1.0)
         };
         if v < PRICE_LIMIT { Some(v.floor() as i64) } else { None }
