@@ -3006,6 +3006,7 @@ impl Game {
                     crate::entity_render::set_camera_entity(false);
                 }
             }
+            crate::entity_render::render_translucent_skins(ctx, &view);
             crate::entity_render::end();
             if let Some(q) = occlusion.as_ref() {
                 crate::frame_log::count("#occ_tested", q.tested.get() as u64);
@@ -3078,6 +3079,8 @@ impl Game {
         }
         // the particles of picked-up entities (`EntityPickupParticle`: `ParticleManager.renderLit`, after `renderEntities`)
         self.render_pickups(ctx, &view, cam, partial);
+        // (EXT-SKINA: the players' semi-transparent skin pixels, over everything the batch drew)
+        crate::entity_render::render_translucent_skins(ctx, &view);
         crate::entity_render::end();
         if let Some(q) = occlusion.as_ref() {
             crate::frame_log::count("#occ_tested", q.tested.get() as u64);

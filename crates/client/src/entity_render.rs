@@ -272,6 +272,104 @@ pub fn set_camera_entity(on: bool) {
     CAMERA_ENTITY.with(|c| c.set(on));
 }
 
+thread_local! {
+    /// EXT-SKINA (`skin_alpha`): the player being drawn in the batch's normal pass has its model split in two, so this pass draws only the
+    /// texels of alpha 255 (the rest waits in [`DEFERRED_SKINS`]).
+    static SKIN_SPLIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// EXT-SKINA: the player being drawn is the deferred blended pass (`render_translucent_skins`): the model is drawn once, blended, for
+    /// the texels under alpha 255, and nothing else of the renderer is.
+    static TRANSLUCENT_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// EXT-SKINA: the players of this batch whose blended pass waits until every entity has been drawn.
+    static DEFERRED_SKINS: RefCell<Vec<DeferredSkin>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A player whose semi-transparent skin pixels are drawn after the batch (`skin_alpha`).
+struct DeferredSkin {
+    player: Box<mc_core::entity::PlayerEntity>,
+    own: bool,
+    /// The squared distance to the camera: the farthest is blended first.
+    dist2: f64,
+}
+
+/// Which pass of a player's skin the renderer is in (`skin_alpha`; the other kinds always draw `Normal`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SkinPass {
+    /// Vanilla's draw: the alpha test `GREATER 0.1`, no blending.
+    Normal,
+    /// The opaque half: only the texels of alpha 255.
+    Opaque,
+    /// The blended half, after the batch: the texels under alpha 255.
+    Blended,
+}
+
+fn skin_pass(k: &Kind) -> SkinPass {
+    if !matches!(k, Kind::Player) {
+        SkinPass::Normal
+    } else if TRANSLUCENT_PASS.with(|c| c.get()) {
+        SkinPass::Blended
+    } else if SKIN_SPLIT.with(|c| c.get()) {
+        SkinPass::Opaque
+    } else {
+        SkinPass::Normal
+    }
+}
+
+/// The state of the blended skin pass: blending on (`SRC_ALPHA, ONE_MINUS_SRC_ALPHA`), the alpha test passing what the opaque pass left,
+/// the depth test on and the depth writes off, so that the body behind a blended pixel stays.
+fn begin_blended_skin() {
+    unsafe {
+        gl::Enable(gl::ALPHA_TEST);
+        gl::AlphaFunc(gl::LESS, crate::skin_alpha::OPAQUE_REF);
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::DepthMask(gl::FALSE);
+    }
+}
+
+/// Back to the state the batch runs in (`begin_unlit`).
+fn end_blended_skin() {
+    unsafe {
+        gl::DepthMask(gl::TRUE);
+        gl::Disable(gl::BLEND);
+        gl::AlphaFunc(gl::GREATER, 0.1);
+    }
+}
+
+/// The blended passes run farthest first (a stable sort: players at the same distance keep the batch's order).
+fn sort_far_first(queue: &mut [DeferredSkin]) {
+    queue.sort_by(|a, b| b.dist2.total_cmp(&a.dist2));
+}
+
+/// EXT-SKINA: draws the blended half of every player the batch drew with `skin_alpha` on, farthest first, once the batch's other entities
+/// are drawn (so a blended pixel is composited over the opaque ones whatever the order of the entities: P7-12's order is not touched).
+/// The lights are the standard ones again (`Lighting.turnOn()`): a stuck-arrow player earlier in the batch leaves them flipped for the
+/// ones after it, and the blended texels of the players are not part of that leak.
+pub fn render_translucent_skins(ctx: &mut Ctx, v: &View) {
+    let mut queue = DEFERRED_SKINS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    if queue.is_empty() {
+        return;
+    }
+    sort_far_first(&mut queue);
+    lighting::turn_on();
+    unsafe {
+        gl::Enable(gl::TEXTURE_2D);
+        gl::DepthFunc(gl::LEQUAL);
+    }
+    TRANSLUCENT_PASS.with(|c| c.set(true));
+    for q in &queue {
+        let e = Entity::Player(q.player.clone());
+        let p = position(&e, v.partial);
+        let d = (p.0 - v.cam.0, p.1 - v.cam.1, p.2 - v.cam.2);
+        set_entity_light(&e, v);
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        CAMERA_ENTITY.with(|c| c.set(q.own));
+        render_player(ctx, &q.player, p, d, v, 1.0);
+    }
+    CAMERA_ENTITY.with(|c| c.set(false));
+    TRANSLUCENT_PASS.with(|c| c.set(false));
+    unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+}
+
 /// The texture of a player: the profile's skin for the player with the profile's name, the skin another Rust player shared
 /// (`MCRS|Skin`) for that player, Steve for everyone else.
 fn player_skin(ctx: &Ctx, name: &str) -> &'static str {
@@ -300,7 +398,19 @@ pub fn render_right_arm(_ctx: &mut Ctx) {
     RENDERERS.with(|cell| {
         let mut guard = cell.borrow_mut();
         let r = guard.get_or_insert_with(Renderers::new);
-        r.player.render_right_arm();
+        if crate::skin_alpha::enabled() {
+            // (EXT-SKINA: the arm's opaque texels, then its blended ones over them)
+            unsafe {
+                gl::Enable(gl::ALPHA_TEST);
+                gl::AlphaFunc(gl::GREATER, crate::skin_alpha::OPAQUE_REF);
+            }
+            r.player.render_right_arm();
+            begin_blended_skin();
+            r.player.render_right_arm();
+            end_blended_skin();
+        } else {
+            r.player.render_right_arm();
+        }
     });
 }
 
@@ -358,6 +468,7 @@ fn enderman_shake(d: (f64, f64, f64)) -> (f64, f64, f64) {
 
 /// The state the batch of entities needs: `Lighting.turnOn()`, the texture and alpha test on, blending off.
 pub fn begin() {
+    DEFERRED_SKINS.with(|q| q.borrow_mut().clear());
     restart_enderman_random();
     crate::rod_fix::begin();
     lighting::turn_on();
@@ -760,36 +871,16 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             render_living(ctx, Kind::Bat { roosting: b.roosting }, &b.base, &b.living, false, d, v, bright, &Equip::default())
         }
         Entity::Player(pl) => {
-            // The cape: `PlayerRenderer.renderSpecials`' conditions (a cape exists for this name, the cape bit of the
-            // synced flags byte 16 is clear) and `capeX - x` with the interpolation both ends use.
-            let t = v.partial;
-            let cape_now = (
-                lerp_d(pl.cape[0], pl.cape[3], t),
-                lerp_d(pl.cape[1], pl.cape[4], t),
-                lerp_d(pl.cape[2], pl.cape[5], t),
-            );
-            let own_cape = ctx.local.cape && pl.name == ctx.local.name && pl.player_flags & 2 == 0;
-            ctx.look = Some(PlayerLook {
-                skin: player_skin(ctx, &pl.name),
-                cape: own_cape,
-                cape_offset: (cape_now.0 - p.0, cape_now.1 - p.1, cape_now.2 - p.2),
-                bob: lerp_f(pl.last_bob, pl.bob, t),
-                walk: lerp_f(pl.base.walk_distance, pl.base.walk_distance, t),
-                // (`isAlive() && isSleeping()`; the bed is read where the player lies)
-                sleeping: (pl.living.sleeping && pl.living.health > 0.0).then(|| sleep_pose(pl.sleeping_pos.map(|(x, y, z)| (v.block)(x, y, z).1 & 3))),
-            });
-            let eq = player_equip(pl);
-            NAME.with(|n| {
-                let mut n = n.borrow_mut();
-                let info = n.get_or_insert_with(NameInfo::default);
-                info.raw_name.clone_from(&pl.name);
-                info.name = player_display_name(&pl.name);
-                info.show = !CAMERA_ENTITY.with(|c| c.get());
-                info.hides_cape = pl.player_flags & 2 != 0;
-                info.player = true;
-            });
-            render_living(ctx, Kind::Player, &pl.base, &pl.living, false, d, v, bright, &eq);
-            ctx.look = None;
+            // (EXT-SKINA, `skin_alpha`: with the option on the model of a player in the batch is drawn in two halves, the opaque texels now and
+            // the blended ones after the batch; a spawner's or a menu's player (`at`), an invisible one and a hidden (dry) one are not split)
+            let split = crate::skin_alpha::enabled() && at.is_none() && !pl.base.invisible && !crate::entity_model::is_dry();
+            SKIN_SPLIT.with(|c| c.set(split));
+            render_player(ctx, pl, p, d, v, bright);
+            SKIN_SPLIT.with(|c| c.set(false));
+            if split {
+                let own = CAMERA_ENTITY.with(|c| c.get());
+                DEFERRED_SKINS.with(|q| q.borrow_mut().push(DeferredSkin { player: pl.clone(), own, dist2: d.0 * d.0 + d.1 * d.1 + d.2 * d.2 }));
+            }
         }
         Entity::Item(it) => render_item(ctx, it, d, v, bright),
         Entity::XpOrb(o) => render_xp_orb(ctx, o, d, v, bright),
@@ -820,6 +911,41 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
     }
     post_render(ctx, e, d, v);
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+}
+
+/// `PlayerRenderer.render` of one player (the cape's offset, the look, the name, then the living renderer); also the deferred blended pass of
+/// `skin_alpha`, which runs the same code up to the model and stops there.
+fn render_player(ctx: &mut Ctx, pl: &mc_core::entity::PlayerEntity, p: (f64, f64, f64), d: (f64, f64, f64), v: &View, bright: f32) {
+    // The cape: `PlayerRenderer.renderSpecials`' conditions (a cape exists for this name, the cape bit of the
+    // synced flags byte 16 is clear) and `capeX - x` with the interpolation both ends use.
+    let t = v.partial;
+    let cape_now = (
+        lerp_d(pl.cape[0], pl.cape[3], t),
+        lerp_d(pl.cape[1], pl.cape[4], t),
+        lerp_d(pl.cape[2], pl.cape[5], t),
+    );
+    let own_cape = ctx.local.cape && pl.name == ctx.local.name && pl.player_flags & 2 == 0;
+    ctx.look = Some(PlayerLook {
+        skin: player_skin(ctx, &pl.name),
+        cape: own_cape,
+        cape_offset: (cape_now.0 - p.0, cape_now.1 - p.1, cape_now.2 - p.2),
+        bob: lerp_f(pl.last_bob, pl.bob, t),
+        walk: lerp_f(pl.base.walk_distance, pl.base.walk_distance, t),
+        // (`isAlive() && isSleeping()`; the bed is read where the player lies)
+        sleeping: (pl.living.sleeping && pl.living.health > 0.0).then(|| sleep_pose(pl.sleeping_pos.map(|(x, y, z)| (v.block)(x, y, z).1 & 3))),
+    });
+    let eq = player_equip(pl);
+    NAME.with(|n| {
+        let mut n = n.borrow_mut();
+        let info = n.get_or_insert_with(NameInfo::default);
+        info.raw_name.clone_from(&pl.name);
+        info.name = player_display_name(&pl.name);
+        info.show = !CAMERA_ENTITY.with(|c| c.get());
+        info.hides_cape = pl.player_flags & 2 != 0;
+        info.player = true;
+    });
+    render_living(ctx, Kind::Player, &pl.base, &pl.living, false, d, v, bright, &eq);
+    ctx.look = None;
 }
 
 /// `EntityRenderer.shadowSize` and `shadowDarkness` of the entity's renderer (the renderer's constructor, `VillagerRenderer.applyScale`),
@@ -2075,6 +2201,19 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         (Kind::Horse(h), _) => bind_horse(ctx, &h),
         _ => ctx.bind(k.texture()),
     }
+    let skin = skin_pass(&k);
+    if skin == SkinPass::Blended {
+        // (EXT-SKINA, the batch's last act: the blended texels of this player and nothing else; the end of the renderer's state)
+        begin_blended_skin();
+        draw_main(r, &k, &a);
+        end_blended_skin();
+        unsafe {
+            gl::Disable(RESCALE_NORMAL);
+            gl::Enable(gl::CULL_FACE);
+            gl::PopMatrix();
+        }
+        return;
+    }
     if base.invisible {
         // LivingEntityRenderer.renderModel: only `setupAnimation` (the pose the layers and held items use); nothing is drawn
         unsafe {
@@ -2086,6 +2225,11 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
             gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE);
             gl::DepthMask(gl::TRUE);
         }
+    } else if skin == SkinPass::Opaque {
+        // (EXT-SKINA: only the texels of alpha 255 now)
+        unsafe { gl::AlphaFunc(gl::GREATER, crate::skin_alpha::OPAQUE_REF) };
+        draw_main(r, &k, &a);
+        unsafe { gl::AlphaFunc(gl::GREATER, 0.1) };
     } else {
         draw_main(r, &k, &a);
     }
@@ -3611,6 +3755,40 @@ mod tests {
     fn info(e: &mc_core::entity::Entity, target: Option<u64>) -> NameInfo {
         let mc_core::entity::Entity::PathMob(m) = e else { panic!("a mob") };
         mob_name_info(&m.living, &m.base, "Pig", target)
+    }
+
+    /// EXT-SKINA: a player's pass follows the two flags (and only a player's), so the option off (no flag set) is vanilla's draw.
+    #[test]
+    fn a_players_skin_pass_follows_the_flags_and_other_kinds_never_split() {
+        assert_eq!(skin_pass(&Kind::Player), SkinPass::Normal);
+        SKIN_SPLIT.with(|c| c.set(true));
+        assert_eq!(skin_pass(&Kind::Player), SkinPass::Opaque);
+        assert_eq!(skin_pass(&Kind::Cow), SkinPass::Normal);
+        TRANSLUCENT_PASS.with(|c| c.set(true));
+        assert_eq!(skin_pass(&Kind::Player), SkinPass::Blended, "the blended pass wins");
+        assert_eq!(skin_pass(&Kind::Cow), SkinPass::Normal);
+        SKIN_SPLIT.with(|c| c.set(false));
+        TRANSLUCENT_PASS.with(|c| c.set(false));
+        assert_eq!(skin_pass(&Kind::Player), SkinPass::Normal);
+    }
+
+    /// EXT-SKINA: the blended passes come farthest first, equal distances in the batch's order.
+    #[test]
+    fn the_blended_passes_run_farthest_first() {
+        let player = |x: f64| match crate::scene_entities::own_player_at((x, 5.62, 0.0, 0.0, 0.0), (0.0, 0.0), (x, 5.62, 0.0)) {
+            mc_core::entity::Entity::Player(p) => p,
+            _ => panic!("a player"),
+        };
+        let mut q: Vec<DeferredSkin> = [(3.0, 1), (9.0, 2), (3.0, 3), (5.0, 4)]
+            .iter()
+            .map(|&(d, id)| {
+                let mut p = player(0.0);
+                p.base.id = id;
+                DeferredSkin { player: p, own: false, dist2: d }
+            })
+            .collect();
+        sort_far_first(&mut q);
+        assert_eq!(q.iter().map(|d| d.player.base.id).collect::<Vec<_>>(), [2, 4, 1, 3]);
     }
 
     /// The upside-down names compare the stripped name without building it.
