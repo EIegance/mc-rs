@@ -95,7 +95,7 @@ mod tests {
         let l = load_or_create(&f).unwrap();
         assert_eq!(l.config.table_cost_max, 12);
         assert!(l.notes.iter().any(|n| n.contains("line 3: unknown key 'bogus' ignored")), "{:?}", l.notes);
-        assert!(l.notes.iter().any(|n| n.contains("added 109 missing key(s)")), "{:?}", l.notes);
+        assert!(l.notes.iter().any(|n| n.contains("added 110 missing key(s)")), "{:?}", l.notes);
         let text = std::fs::read_to_string(&f).unwrap();
         assert!(text.starts_with("# mine\ntable.cost.max = 12\nbogus=1\n"), "{text}");
         assert!(text.contains("\ntable.cost.min=1\n") && text.contains("\nbias.candidates=3\n"));

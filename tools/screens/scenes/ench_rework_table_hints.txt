@@ -1,0 +1,26 @@
+# ENCH hints variant of ench_rework_table: the same scene with the client option enchanting_hints on (cost / lapis tooltips, anvil quotes, refusal texts, result lines). ench_rework_table itself is the default, hints off (vanilla texts only).
+# ENCH-6: a Rust-only scene (the original has no enchanting rework): the extension's table of an ext-capable client over the saved world of
+# ench_gui_15. A sword in the item slot (15, 47), 3 lapis lazuli in the lapis slot (35, 47), the offers 5 / 15 / 30 for a player at level 20
+# (costs 2 / 5 / 10 levels and 1 / 2 / 3 lapis: all three buttons lit, the mouse on the second one with its tooltip).
+# `rustonly=1` keeps it out of the oracle / diff runs of screens.py.
+world=ents_survival
+golden=ench_gui_15
+rustonly=1
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+enchgui=225:78
+enchcosts=5:15:30
+enchseed=123456789
+enchitem=276
+enchlevel=20
+enchrework=3
+enchbook=1.5:1.7:1.0:1.0
+invitems=0:276:1:0,1:257:1:0,2:340:3:0,3:307:1:0
+env.MC_ENCHANTING_HINTS=1
