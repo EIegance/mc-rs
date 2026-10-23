@@ -16,7 +16,13 @@ use std::collections::{BTreeMap, HashMap};
 pub fn stack_of(i: &Option<NetItem>) -> Option<ItemStack> {
     i.as_ref().map(|n| {
         let mut s = ItemStack::new(n.id, n.size, n.metadata);
-        s.nbt = n.nbt.as_ref().map(|c| c.compound.clone());
+        // (the tag keeps the name it was written under, "tag": `NbtCompound.equals` compares names, so a stack read from the wire matches the
+        // server's own copy of the item, e.g. the anvil's result against what the client works out)
+        s.nbt = n.nbt.as_ref().map(|c| {
+            let mut tag = c.compound.clone();
+            tag.name = c.name.clone();
+            tag
+        });
         s
     })
 }
@@ -1699,6 +1705,21 @@ impl Entities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stack read from the wire keeps its tag's name ("tag"), so it matches the server's own copy (`NbtCompound.equals` compares names)
+    /// and goes back out under the same name.
+    #[test]
+    fn a_stack_from_the_wire_keeps_the_name_of_its_tag() {
+        let mut tag = mc_core::nbt::NbtCompound::new();
+        tag.put("RepairCost", mc_core::nbt::Nbt::Int(3));
+        let wire = NetItem { id: 278, size: 1, metadata: 5, nbt: Some(mc_core::nbt::NamedCompound { name: mc_net::JString::from("tag"), compound: tag.clone() }) };
+        let s = stack_of(&Some(wire)).expect("a stack");
+        assert_eq!(s.nbt.as_ref().map(|t| t.name.to_string()), Some("tag".to_string()));
+        let mut named = tag;
+        named.name = mc_net::JString::from("tag");
+        assert!(mc_core::world::World::item_nbt_matches(s.nbt.as_ref(), Some(&named)));
+        assert_eq!(net_item(&s).nbt.map(|n| n.name.to_string()), Some("tag".to_string()));
+    }
 
     fn world() -> World {
         let mut w = World::new(true);

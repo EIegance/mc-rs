@@ -307,9 +307,48 @@ fn enchantment_lines(stack: &ItemStack, lang: &Lang) -> Vec<String> {
             let Nbt::Compound(c) = e else { return None };
             let (id, lvl) = (short(c, "id"), short(c, "lvl"));
             let key = enchantment_key(id)?;
-            Some(format!("{} {}", lang.translate(&key), lang.translate(&format!("enchantment.level.{lvl}"))))
+            let rework = rework_tooltips();
+            let numeral_key = format!("enchantment.level.{lvl}");
+            let mut numeral = lang.translate(&numeral_key);
+            // (the rework: a level past the language file's X is written in roman numerals; vanilla prints the key)
+            if rework && numeral == numeral_key && lvl > 0 {
+                numeral = roman(lvl);
+            }
+            // (the rework: a level above the enchantment's vanilla maximum is light purple)
+            let purple = rework && mc_core::ench_ext::power::vanilla_max(id).is_some_and(|max| lvl > max);
+            Some(format!("{}{} {}", if purple { "\u{a7}d" } else { "" }, lang.translate(&key), numeral))
         })
         .collect()
+}
+
+thread_local! {
+    // (per thread: the game draws and handles the server's packets on one thread, and the unit tests run on their own)
+    static REWORK_TOOLTIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// ENCH-6: the server this game is on runs the enchanting rework (its `MCRS|Ench` Config arrived), so enchantment lines above the vanilla
+/// maximum are purple (spec 3.2). Off, as in vanilla, everything stays grey.
+pub fn set_rework_tooltips(on: bool) {
+    REWORK_TOOLTIPS.with(|c| c.set(on));
+}
+
+pub fn rework_tooltips() -> bool {
+    REWORK_TOOLTIPS.with(|c| c.get())
+}
+
+/// Roman numerals for an enchantment level (1 up to 3999; larger numbers are written in decimal).
+pub fn roman(mut n: i32) -> String {
+    if !(1..4000).contains(&n) {
+        return n.to_string();
+    }
+    let mut s = String::new();
+    for (v, r) in [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] {
+        while n >= v {
+            s.push_str(r);
+            n -= v;
+        }
+    }
+    s
 }
 
 /// `Lighting`: the two GUI / item lights.
@@ -1362,6 +1401,30 @@ mod tests {
         assert_eq!(t[0], plain[0]);
         assert_eq!(t[1], "Sharpness II");
         assert_eq!(&t[2..], &plain[1..]);
+    }
+
+    /// ENCH-6 (spec 3.2): with the rework's Config a level above the enchantment's vanilla maximum is light purple (and past the language
+    /// file's X in roman numerals); a vanilla level stays as it is, and without the rework (vanilla) nothing changes at all.
+    #[test]
+    fn above_vanilla_levels_are_purple_only_with_the_rework() {
+        let lang = Lang::load(b"item.swordDiamond.name=Diamond Sword\nenchantment.damage.all=Sharpness\nenchantment.digging=Efficiency\nenchantment.durability=Unbreaking\nenchantment.level.5=V\nenchantment.level.7=VII\n");
+        let mut sword = ItemStack::new(276, 1, 0);
+        mc_core::enchant::add_enchantment(&mut sword, 16, 5);
+        let mut tool = ItemStack::new(278, 1, 0);
+        mc_core::enchant::add_enchantment(&mut tool, 32, 7);
+        mc_core::enchant::add_enchantment(&mut tool, 34, 12);
+        // (vanilla: grey, the raw key for a level the file lacks)
+        assert!(!rework_tooltips());
+        assert_eq!(tooltip(&tool, false, &lang)[1..3], ["Efficiency VII", "Unbreaking enchantment.level.12"]);
+        set_rework_tooltips(true);
+        let t = tooltip(&tool, false, &lang);
+        assert_eq!(t[1..3], ["\u{a7}dEfficiency VII", "\u{a7}dUnbreaking XII"]);
+        // Sharpness V is the vanilla maximum: not purple
+        assert_eq!(tooltip(&sword, false, &lang)[1], "Sharpness V");
+        set_rework_tooltips(false);
+        assert_eq!(roman(4), "IV");
+        assert_eq!(roman(1994), "MCMXCIV");
+        assert_eq!(roman(0), "0");
     }
 
     #[test]
