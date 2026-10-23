@@ -134,9 +134,14 @@ pub fn render_labels(ctx: &mut Ctx, st: &ContainerState, player: &SharedPlayer) 
     // the rework (ENCH-6): the quote panel of the server's Config instead of the vanilla line ("Too Expensive!" is never shown)
     if let Some(panel) = open_panel(ctx, player) {
         // (debug only: the client's quote against the server's window property 0; the server stays authoritative either way)
-        thread_local! { static LOGGED: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) }; }
-        if panel.outcome.result.is_some() && panel.outcome.levels != cost && LOGGED.with(|l| l.replace((panel.outcome.levels, cost))) != (panel.outcome.levels, cost) && std::env::var_os("MC_ENCH_DEBUG").is_some() {
-            eprintln!("[ench] the anvil quote {} levels differs from the server's {cost} ({:?})", panel.outcome.levels, panel.op.kind);
+        // (a difference that lasts: the server's property is in flight for a moment after every click)
+        thread_local! { static FRAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+        if panel.outcome.result.is_some() && panel.outcome.levels != cost {
+            if FRAMES.with(|f| f.replace(f.get() + 1)) == 90 && std::env::var_os("MC_ENCH_DEBUG").is_some() {
+                eprintln!("[ench] the anvil quote {} levels differs from the server's {cost} ({:?})", panel.outcome.levels, panel.op.kind);
+            }
+        } else {
+            FRAMES.with(|f| f.set(0));
         }
         let n = panel.lines.len();
         for (i, (text, color)) in panel.lines.iter().enumerate() {
