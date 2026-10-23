@@ -135,6 +135,8 @@ pub fn compile_chunk_in(
     };
     let mut view = ChunkMapView::around_with(chunks, has_sky, cx, cz, light);
     view.bound = bound;
+    // SOD-1: the cells the compile reads, copied flat once (the reads go through it; the mesh is the same)
+    view.slice = crate::level_slice::LevelSlice::build(&view, cx, sy, cz);
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
     // (the vertex buffers come from the pool and go back to it: `CompiledChunk` gives its layers' back when it is dropped)
     drop(r.tess.set_buffer(crate::buf_pool::take()));

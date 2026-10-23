@@ -79,6 +79,7 @@ mod item_sink;
 mod potion_gui;
 mod keys;
 mod lan_screen;
+mod level_slice;
 mod lang;
 mod map_render;
 #[cfg(feature = "perf-layer")]

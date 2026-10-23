@@ -239,9 +239,11 @@ Each slice keeps the GL scenes at 0.000 % and `gltrace.py` at `GLTRACE OK`. Vulk
 | **SOD-12** | M | **Mesh-ahead scheduling**: a cost estimator per section kind (empty, solid, fluid, foliage) for the guesses, worker wake-up by budget, per-thread scratch, clone-cache reuse. Vanilla's picks and upload order untouched | both (perf layer) | SOD-1 | `mesh_order_log` identical; screens 0.000 %; 1 % lows in `fly` / chunk-load storm |
 | **SOD-13** | M / L | **M2 two-phase Hi-Z** (already planned), now behind the graph, with the tie-order rule of C6s | Vulkan modern | SOD-6, VK11 | as M2 |
 | **SOD-14** | S | GL `KHR_no_error` context as a player-build option | GL opt-in | - | screens 0.000 % with it on; FPS A/B |
+| **SOD-E** | S to measure, M to build | **CPU back-face culling of entity cuboids and item quads** (Flerovium-style: a cuboid's faces that show their back to the eye are not submitted). Exact form and hooks in 4.3 | Vulkan (N1 / N3 sinks); GL opt-in only, default off | SOD-1..4 landed; an entity vertex bench (SOD-0 style: `n1_mobs`, `occl_open`, `ep_shadows`, 130 dropped items) shows vertex work as the limit | `MC_GFX_DIFF=entity_backface` byte-identical on the entity and item scenes with random cameras; a unit test of the face test against a software rasteriser's window-space area (rotated, mirrored, near-plane cases) |
 
 **Order.** SOD-0 -> SOD-1 -> (SOD-2, SOD-3, SOD-4 in parallel: separate functions, then one merge) -> SOD-6 -> SOD-5 ->
-SOD-8 -> SOD-9 -> SOD-12 -> SOD-7. Then SOD-10 / SOD-11 / SOD-13 only if SOD-0 shows the GPU as the limit.
+SOD-8 -> SOD-9 -> SOD-12 -> SOD-7. SOD-E comes after SOD-1..4 (user, 2026-10-22), and only if its entity vertex bench shows a gain. Then SOD-10 / SOD-11 / SOD-13 only
+if SOD-0 shows the GPU as the limit.
 
 ### 4.1 Which slices may speed up the OpenGL renderer, and where GL stays vanilla
 
@@ -288,6 +290,40 @@ SOD-8 -> SOD-9 -> SOD-12 -> SOD-7. Then SOD-10 / SOD-11 / SOD-13 only if SOD-0 s
    - Unit: the BFS result vs brute-force rays from random eyes in random worlds (no false negative allowed).
    - Picture: `MC_GFX_DIFF=section_graph` random cameras on cave, ravine, mountain and village worlds, all byte-identical.
    - Mutants for the direction mask, the eye box and the closed-face rule.
+
+### 4.3 SOD-E in detail (CPU back-face culling of entity cuboids and item quads)
+
+What Flerovium does: when it writes a model cuboid into the vertex buffer it skips the faces whose outward normal points away from the camera, so
+fewer vertices are built and sent. Here the picture must stay byte-identical, so the rule below is the exact form.
+
+1. **Which faces may be skipped.** A face is skipped only when all of these hold at the draw:
+   - The cull state is on with `glCullFace(BACK)` and `glFrontFace(CCW)`. This is read from the emulator's tracked state at the draw, never from the
+     renderer's code (renderers switch it around parts: the block entities, the vehicles and the mooshroom's mushrooms enable or disable it). Cull off means every face stays.
+   - The eye is behind the face's plane by a margin. The test uses the face's first triangle after the instance transform, in eye space:
+     `dot(cross(p1 - p0, p2 - p0), p0) > eps * |cross| * |p0|`, with `eps` larger than the float error of the matrix chain. It takes the transformed
+     vertices, not the stored normal, so a mirrored transform (negative determinant) flips the result exactly as the GPU's window-space area does.
+   - Faces within the margin of edge-on stay drawn: the GPU decides them as before. A face that crosses the near plane is back-facing everywhere if the eye
+     is behind its plane, so clipping does not change the answer.
+   - Nothing reads the skipped face: no depth, no blending (a back face of a blended part is culled by the GPU too, so it is not in the picture), no stencil.
+     Lighting uses the vertex normal of the face itself.
+2. **Where it hooks.**
+   - N1 instanced parts (`vk_entity_sink.rs`, `entity_model.rs` `Part::call_list`): a part mesh is static in a device buffer and an instance carries only a
+     transform. A per-face skip needs a mask per instance: six facing buckets per mesh, like VK10's terrain buckets (an instance joins the draw list of
+     each face it shows), or, better, the face test inside the instance culling compute pass of M2 / VK11, so no CPU work.
+   - N3 items (`item_sink.rs`): the extruded slab of a sprite is two big faces (front, back) and the edge strips. One big face is always a back face from
+     any eye, so a slab is halved by one comparison; the strips are tested one by one. The block-item faces collected between state changes are tested per face.
+   - GL path: **not by default.** The parts are display lists (compiled once, replayed by `glCallList`), and GL's call sequence is the parity reference. The
+     hardware already discards the back faces before rasterisation. A CPU test would need six sub-lists per part and changes the trace. An opt-in perf-layer
+     key at most, and only if a measurement shows it pays.
+3. **Expected gain: small, and it may end at no gain.** The GPU already culls back faces for free; what a CPU test saves is vertex-shader work (half of a
+   cuboid's 24 vertices) and, for Flerovium, the CPU cost of writing them. Our parts are static GPU meshes: 462 mobs are about 66 k vertices, which a GPU
+   shades in well under a millisecond; the VK profile says the entity cost is state switches and per-draw work, not vertex count. A CPU mask per instance costs
+   more than it saves. So the plan is measure first: an entity vertex bench (the scenes above with vertex-shader time from `MC_GPU_TIMER`, and the instance
+   count). Build the compute-pass form (no CPU cost) only if vertex work is a measured share of the entity GPU time; otherwise record "no gain" and close it.
+4. **Proof.** `MC_GFX_DIFF=entity_backface` (option on vs off, byte-identical frames) on `n1_mobs`, `occl_open`, `ep_shadows`, the dropped-item and item-frame
+   scenes with random cameras (close to a part, inside a large part, behind a mirrored model); the look gate unchanged; and a unit test of the face test against a
+   software rasteriser (window-space signed area in `f64`) over random cuboids, rotations, mirrored transforms and near-plane crossings: no skipped face may be
+   front-facing in the reference, and every face the reference culls and is outside the margin must be skipped.
 
 ---
 

@@ -78,6 +78,8 @@ pub struct ChunkMapView<'a> {
     /// The client relight's light (`client_light.rs`, option `client_relight`): read in place of the chunks' light where it has the
     /// chunk; `None` with the option off (vanilla's light).
     pub overlay: Option<crate::client_light::OverlayRef<'a>>,
+    /// SOD-1: the cells in and round the section being compiled, copied flat (`level_slice.rs`); a read inside is answered from it, the rest as before.
+    pub slice: Option<crate::level_slice::LevelSlice>,
 }
 
 /// What a copied part of the world holds (see [`ChunkMapView::bound`]), and whether a read went outside it.
@@ -90,7 +92,7 @@ pub struct ViewBound {
 impl<'a> ChunkMapView<'a> {
     /// A view of the map.
     pub fn new(chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) -> Self {
-        Self { chunks, has_sky, window: None, bound: None, overlay: crate::client_light::read() }
+        Self { chunks, has_sky, window: None, bound: None, overlay: crate::client_light::read(), slice: None }
     }
 
     /// A view with the chunks round (cx, cz) looked up once.
@@ -105,7 +107,7 @@ impl<'a> ChunkMapView<'a> {
             let (dx, dz) = ((i % 3) as i32 - 1, (i / 3) as i32 - 1);
             *slot = chunks.get(&(cx.wrapping_add(dx), cz.wrapping_add(dz)));
         }
-        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)), bound: None, overlay }
+        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)), bound: None, overlay, slice: None }
     }
 
     /// A read of the section of block y (0..256) of a chunk that is there: flagged when a bounded view's copy does not
@@ -137,6 +139,9 @@ impl<'a> ChunkMapView<'a> {
 
     /// `WorldChunk.getLightAt(type, x, y, z)` (y already clamped to 0..255); an `EmptyChunk` gives 0.
     fn light(&self, sky: bool, x: i32, y: i32, z: i32) -> i32 {
+        if let Some(v) = self.slice.as_ref().and_then(|s| s.light(sky, x, y, z)) {
+            return v;
+        }
         let Some(c) = self.chunk(x, z) else { return 0 };
         self.touch(y);
         if let Some(v) = self.overlay.as_ref().and_then(|o| o.get(if sky { Kind::Sky } else { Kind::Block }, x, y, z)) {
@@ -197,6 +202,9 @@ impl ChunkMapView<'_> {
         if y >= 256 {
             return 15;
         }
+        if let Some(v) = self.slice.as_ref().and_then(|s| s.raw(x, y, z)) {
+            return v;
+        }
         let Some(c) = self.chunk(x, z) else { return 0 };
         self.touch(y);
         if let Some(o) = self.overlay.as_ref() {
@@ -225,6 +233,9 @@ impl BlockView for ChunkMapView<'_> {
         if !(0..256).contains(&y) {
             return 0;
         }
+        if let Some(v) = self.slice.as_ref().and_then(|s| s.block(x, y, z)) {
+            return v;
+        }
         self.touch(y);
         self.chunk(x, z).map_or(0, |c| c.get_block(x & 15, y, z & 15))
     }
@@ -232,6 +243,9 @@ impl BlockView for ChunkMapView<'_> {
     fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
         if !(0..256).contains(&y) {
             return 0;
+        }
+        if let Some(v) = self.slice.as_ref().and_then(|s| s.metadata(x, y, z)) {
+            return v;
         }
         self.touch(y);
         self.chunk(x, z).map_or(0, |c| c.get_metadata(x & 15, y, z & 15))
@@ -253,6 +267,9 @@ impl BlockView for ChunkMapView<'_> {
     }
 
     fn biome(&self, x: i32, z: i32) -> &'static Biome {
+        if let Some(id) = self.slice.as_ref().and_then(|s| s.biome_id(x, z)) {
+            return Biome::by_id(id as i32).unwrap_or(Biome::get(1));
+        }
         let id = self.chunk(x, z).map_or(1, |c| c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied().unwrap_or(1));
         Biome::by_id(id as i32).unwrap_or(Biome::get(1))
     }
