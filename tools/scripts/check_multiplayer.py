@@ -108,6 +108,10 @@ class RustServer:
         else:
             (self.work / "world").mkdir(parents=True)
         extra = ["--spawn-protection", "0"] if self.world_src is not None else []
+        if os.environ.get("MCR_ENCH_REWORK") == "1":
+            # the enchanting rework (extension, ENCH-4/5): `server.properties` next to the world with the switch on (check_containers.py --ench)
+            (self.work / "server.properties").write_text("online-mode=false\nenchanting-rework=true\n", encoding="utf-8")
+            extra += ["--files", str(self.work)]
         self.proc = Proc([str(self.exe), "--world", str(self.work / "world"), "--port", str(self.port), "--seed", str(self.seed),
                           "--view", "4", *extra], self.work / "server.log", stdin=True)
 

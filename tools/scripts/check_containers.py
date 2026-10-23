@@ -343,7 +343,15 @@ def main():
     ap.add_argument("--seed", type=int, default=3)
     ap.add_argument("--tag", default="", help="suffix of the transcript file name")
     ap.add_argument("--compare", nargs=2, metavar=("A", "B"))
+    ap.add_argument("--ench", action="store_true", help="the rust server with the enchanting rework on (`enchanting-rework=true`, ENCH-4/5): the scripted client is not ext-capable, so it plays as a vanilla client at the extended table / anvil")
     a = ap.parse_args()
+    if a.ench:
+        if a.server != "rust":
+            print("--ench needs --server rust", file=sys.stderr)
+            return 2
+        import os
+        os.environ["MCR_ENCH_REWORK"] = "1"
+        a.tag = a.tag or "-ench"
     if a.compare:
         return compare(*a.compare)
     a.no_build = True if a.no_build else False

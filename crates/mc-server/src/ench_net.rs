@@ -48,6 +48,36 @@ impl Net {
         self.send_chat(idx, tick, &ChatMessage { message: JString::from(json.as_str()), system: true });
     }
 
+    /// The rework's anvil finished `updateResult` (ENCH-5, `MenuEvent::AnvilExt`): window property 0 is the real level cost (vanilla's
+    /// server sends it only when the window opens, and a vanilla client works out its own); a client that did not acknowledge the
+    /// Config (vanilla, or a Rust client before its anvil UI) is also sent the result slot even when it did not change, because it
+    /// recomputed a vanilla result locally on every input change, and gets the quote as a chat line (`anvil.vanilla-chat-quotes`,
+    /// when the line changed, at most one a second).
+    pub(crate) fn ench_anvil(&mut self, idx: usize, levels: i32, result: Option<&mc_core::item::ItemStack>, quote_line: Option<String>) {
+        let tick = self.ticks;
+        let id = self.menu_id(idx);
+        let capable = self.players[idx].ench_capable;
+        if !capable {
+            self.send(idx, tick, &mc_net::packets_gen::InventoryMenuSlotContent { menuId: id, slot: 2, item: result.map(crate::tracker::net_item) });
+        }
+        self.send(idx, tick, &mc_net::packets_gen::InventoryMenuData { menuId: id, dataId: 0, value: levels });
+        let chat = self.ench_config.as_ref().is_some_and(|c| c.anvil_vanilla_chat_quotes);
+        if capable || !chat {
+            return;
+        }
+        let Some(line) = quote_line else {
+            // no quote now: the same quote later is news again
+            self.players[idx].ench_quote_text.clear();
+            return;
+        };
+        let p = &self.players[idx];
+        if line != p.ench_quote_text && i64::from(tick) - i64::from(p.ench_quote_tick) >= 20 {
+            self.players[idx].ench_quote_text = line.clone();
+            self.players[idx].ench_quote_tick = tick;
+            self.ench_chat(idx, &line);
+        }
+    }
+
     /// The reason a click was refused: a `Notice` for an ext-capable client (its UI shows it), a chat line for a vanilla one.
     pub(crate) fn ench_notice(&mut self, idx: usize, code: u8, text: &str) {
         if self.players[idx].ench_capable {
