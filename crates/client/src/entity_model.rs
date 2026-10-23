@@ -113,7 +113,7 @@ pub fn with_dry<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-fn is_dry() -> bool {
+pub(crate) fn is_dry() -> bool {
     DRY.get()
 }
 

@@ -14,3 +14,4 @@ server_view_distance=5
 flight_recorder=off
 flight_seconds=60
 flight_key=M
+skin_transparency=on
