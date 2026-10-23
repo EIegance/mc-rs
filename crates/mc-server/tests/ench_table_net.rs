@@ -20,6 +20,11 @@ thread_local! {
     static SITE: std::cell::Cell<Option<(i32, i32, i32)>> = const { std::cell::Cell::new(None) };
 }
 
+/// The config of a server that talks (`messages.hints=true`): chat lines and Notice packets are sent only then.
+fn hinted() -> EnchConfig {
+    EnchConfig { messages_hints: true, ..EnchConfig::default() }
+}
+
 fn server(cfg: Option<EnchConfig>) -> Server {
     SITE.with(|c| c.set(None));
     let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
@@ -331,7 +336,7 @@ fn a_capable_client_gets_two_slots_the_lapis_slot_and_offer_levels() {
 
 #[test]
 fn a_refusal_is_a_notice_for_a_capable_client_and_a_chat_line_for_a_vanilla_one() {
-    let mut server = server(Some(EnchConfig::default()));
+    let mut server = server(Some(hinted()));
     let (rust, table) = join(&mut server, "rust", true);
     let (van, _) = join(&mut server, "van", false);
     for idx in [rust, van] {
@@ -367,7 +372,7 @@ fn a_refusal_is_a_notice_for_a_capable_client_and_a_chat_line_for_a_vanilla_one(
 
 #[test]
 fn a_vanilla_client_gets_the_level_cost_a_chat_line_and_pays_lapis_from_its_inventory() {
-    let mut server = server(Some(EnchConfig::default()));
+    let mut server = server(Some(hinted()));
     let (van, table) = join(&mut server, "van", false);
     give(&mut server, van, 0, ItemStack::new(278, 1, 0), 12);
     give(&mut server, van, 1, lapis(1), 12);
@@ -399,7 +404,7 @@ fn a_vanilla_client_gets_the_level_cost_a_chat_line_and_pays_lapis_from_its_inve
 #[test]
 fn the_vanilla_client_policies_refuse_and_vanilla() {
     // refuse: no window for a vanilla client, one chat line; a capable client still gets it
-    let cfg = EnchConfig { table_vanilla_clients: VanillaClients::Refuse, ..Default::default() };
+    let cfg = EnchConfig { table_vanilla_clients: VanillaClients::Refuse, ..hinted() };
     let mut server = server(Some(cfg));
     let (van, table) = join(&mut server, "van", false);
     let (rust, _) = join(&mut server, "rust", true);
@@ -453,4 +458,38 @@ fn a_book_gets_no_offers_at_the_extended_table() {
     assert_eq!(level(&mut server, van), 30);
     assert_eq!(inv_lapis(&mut server, van), 9);
     assert!(with_player(&mut server, van, |p| p.open_menu.as_ref().unwrap().grid[0].as_ref().is_some_and(|s| s.id == 340 && s.nbt.is_none())));
+}
+
+/// `messages.hints=false` (the default): no chat line and no Notice at the table, whatever the client (the vanilla client's lapis hint, the
+/// refusal of a short option, the `refuse` policy's line). The refusal itself still happens.
+#[test]
+fn with_messages_off_the_table_says_nothing() {
+    let cfg = EnchConfig { table_vanilla_clients: VanillaClients::Refuse, ..Default::default() };
+    let mut server = server_with(cfg);
+    let (van, table) = join(&mut server, "van", false);
+    let from = sent(&mut server, van);
+    open_table(&mut server, van, table);
+    let packets = since(&mut server, van, from);
+    assert!(opens(&packets).is_empty() && chats(&packets).is_empty(), "refused, without a line");
+
+    let mut server = server_with(EnchConfig::default());
+    let (rust, table) = join(&mut server, "rust", true);
+    let (van, _) = join(&mut server, "van", false);
+    for idx in [rust, van] {
+        give(&mut server, idx, 0, ItemStack::new(278, 1, 0), 30);
+        give(&mut server, idx, 1, lapis(2), 30);
+        let from = sent(&mut server, idx);
+        open_table(&mut server, idx, table);
+        assert!(chats(&since(&mut server, idx, from)).is_empty(), "player {idx}: no lapis hint");
+    }
+    click(&mut server, rust, 29, 0, 1);
+    place_pickaxe(&mut server, rust);
+    place_pickaxe(&mut server, van);
+    for idx in [rust, van] {
+        let from = sent(&mut server, idx);
+        button(&mut server, idx, 2);
+        let packets = since(&mut server, idx, from);
+        assert!(!table_item_enchanted(&mut server, idx), "player {idx}: refused");
+        assert!(chats(&packets).is_empty() && ench_messages(&packets).is_empty(), "player {idx}: silently");
+    }
 }

@@ -86,6 +86,7 @@ pub const RENDERER: &[Row] = &[
 
 /// Performance: culling and the frame rate (the particle amounts are their own screen, [`PARTICLES`]).
 pub const PERFORMANCE: &[Row] = &[
+    row("lazy_animation", "Lazy Animated Textures", Control::Toggle, false, false, "Not vanilla, and you cannot see it: an animated texture (water, lava, fire, the portal, the clock and the compass) is written to the graphics card only when something drawn shows it, instead of every frame it changes. The picture is the same. Default: on with Vulkan, off with OpenGL."),
     row("particle_culling", "Particle Culling", Control::Toggle, false, false, "Particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles."),
     row("section_graph_gl", "Graph Culling (OpenGL)", Control::Toggle, false, false, "With the OpenGL renderer: terrain sections that no line of sight from the eye can reach past the solid faces drawn in front of them are not drawn. The picture is the same, but the OpenGL renderer then no longer makes the original's exact sequence of draw calls (it is the parity reference), so this is off by default. The Vulkan renderer has its own switch (Renderer screen)."),
     row("fps_limit", "Max FPS", Control::Fps, false, false, "10 to 260, then Unlimited. Game Setting follows the Max Framerate option of Video Settings (none, Balanced 120, Power saver 35)."),

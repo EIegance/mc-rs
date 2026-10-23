@@ -14,6 +14,7 @@ simulation_distance=12
 server_view_distance=5
 announce_achievements=off
 enchanting_rework=on
+enchanting_hints=on
 flight_recorder=off
 flight_seconds=60
 flight_key=M

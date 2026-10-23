@@ -23,6 +23,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     let o = resolve(&sample_map(), &no_env, &mut Vec::new());
     assert_eq!(o.renderer, if cfg!(feature = "vulkan") { "vulkan" } else { "gl" });
     assert_eq!((o.particle_culling, o.client_relight, o.gpu_culling, o.rod_fix, o.slab_shading_fix), (false, true, false, false, true));
+    assert!(!o.lazy_animation);
     assert_eq!(o.emu_thread, !EMU_THREAD_DEFAULT);
     assert_eq!((o.section_graph, o.section_graph_gl), (!SECTION_GRAPH_DEFAULT, true));
     assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));

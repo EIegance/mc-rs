@@ -5,6 +5,22 @@ diamonds and iron ingots, a diamond pickaxe and sword, an iron chestplate, two e
 Rust client first, then a vanilla client on the same server. Write what you see next to each line; a difference from
 what is written here goes to QUEUE (not into the code: the numbers are tuned with the knobs at the end).
 
+**Text switches.** The extra texts are off by default (user 2026-10-23): the Rust client's **Enchanting Hints** (Options >
+Extensions > Gameplay, applies at once) and the server's `messages.hints` in `enchanting-rework.properties`. Do the lists
+below that mention tooltips, quotes, panels, notices or chat lines with both ON (section 0 checks the default, OFF).
+
+## 0. Hints off (the default)
+
+- [ ] Table (Rust client): the options show only the offer level and the glyphs; no hover text on an option or on the empty lapis
+      slot. An option you cannot pay (levels or lapis) is dark and a click does nothing.
+- [ ] Anvil: only vanilla's "Enchantment Cost: N", green when you can pay and red when not, also at 40 levels or more (never
+      "Too Expensive!"); no material / XP quote lines, nothing when an item is alone in the anvil, no extra lines in the result's
+      tooltip, no refusal text (a refused book or merge simply shows no result).
+- [ ] Items have no extra tooltip lines; above-vanilla levels are still purple.
+- [ ] Vanilla client: no chat line when the table opens, none for a quote, none for a refusal.
+- [ ] Switch **Enchanting Hints** on in the options: the tooltips, quote panel and refusal texts of sections 1 and 2 appear at
+      once. Set `messages.hints=true` and restart: the chat lines and notices of section 3 appear.
+
 ## 1. Enchanting table (Rust client)
 
 - [ ] The table has a **lapis slot** under the item slot. An item in the item slot shows three options with a level cost
@@ -53,13 +69,13 @@ The quote panel shows the operation, the XP cost and the materials, before the t
 Join with an original 1.6.4 client on the same server.
 
 - [ ] Table, default setting (`table.vanilla-clients=inventory-lapis`): the table has one slot; the green number is the
-      level cost; the lapis comes from the vanilla client's inventory. One chat line at opening explains it.
-- [ ] `table.vanilla-clients=refuse`: the vanilla client gets one chat line and no window; a Rust client still gets the
+      level cost; the lapis comes from the vanilla client's inventory. With `messages.hints=true` one chat line at opening explains it.
+- [ ] `table.vanilla-clients=refuse`: the vanilla client gets no window (and, with `messages.hints=true`, one chat line); a Rust client still gets the
       table.
 - [ ] `table.vanilla-clients=vanilla`: the vanilla client gets the table with the cost as its number, and books show as
       vanilla does.
 - [ ] Anvil: the vanilla client shows "Too Expensive!" above 39 where the extension applies, but the take works when the
-      player has the levels. With `anvil.vanilla-chat-quotes=true` one chat line per changed quote appears
+      player has the levels. With `messages.hints=true` and `anvil.vanilla-chat-quotes=true` one chat line per changed quote appears
       (for example `Anvil: 8 x Diamond -> +41 % durability, 5 levels`).
 - [ ] Vanilla enchanted items on the vanilla client look as usual (above-vanilla levels are plain numerals there).
 - [ ] No crash, no desync: the vanilla client's inventory and the anvil's slots stay in step after several operations.

@@ -569,6 +569,13 @@ same three-offset shadow, same colours: 0x80FF20 green, 0xFF6060 red):
   the cost line position in red, e.g. `Books cannot enchant exceptional items`.
 - Rename-only: exactly vanilla (one line, vanilla cost); the panel shows nothing extra.
 
+> **Hints switch (user 2026-10-23).** Every extra text of 6.1, 6.2 and the server's chat / Notice lines (2.1, 2.3) is a *hint*
+> and is **off by default**: client option `enchanting_hints` (Options > Extensions > Gameplay, launcher Extensions page,
+> `rust-extensions.txt`) and server key `messages.hints` (`enchanting-rework.properties`). Off, the text is vanilla's: the table
+> shows the offer level and the glyphs only (the dark style of an unaffordable option stays: vanilla greys options too), the anvil
+> shows only "Enchantment Cost: N" (green / red, never "Too Expensive!"), no quote panel, no refusal text, no extra tooltip line.
+> The purple above-vanilla levels (2.2) are not hints and stay.
+
 ### 6.2 Enchanting table (Rust client, extension on)
 
 1.8-style slot placement on the 1.6.4 texture: the item slot moves from (25, 47) to (15, 47), the lapis slot is at

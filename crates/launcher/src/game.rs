@@ -524,6 +524,8 @@ pub struct Settings {
     pub announce_achievements: bool,
     /// `enchanting-rework` (ENCH-1, not vanilla; default off): the single-player server runs the enchanting / anvil / repair rework.
     pub enchanting_rework: bool,
+    /// `enchanting_hints` (not vanilla; default off): the rework's extra texts (costs, quotes, refusals, repair debt) are shown in the Rust client.
+    pub enchanting_hints: bool,
     /// The performance layer's chunk fill order (`MC_FILL_ORDER`, slice C2): false = "vanilla-like" (the default): new chunks fill in nearest-first,
     /// looking-direction-first like the original's (`DirtyChunkSorter`); true = "fastest": each section is meshed as its chunk arrives, which
     /// shows the server's square spiral as strips. Only matters with the performance layer on. The picture once filled is the same.
@@ -568,6 +570,9 @@ pub struct GraphicsSettings {
     /// `rod_fix` (VK-R, not vanilla): the fishing line leaves the rod's tip as drawn. Off with the GL renderer (exactly vanilla), on
     /// with the Vulkan one ([`rod_fix_default`]).
     pub rod_fix: bool,
+    /// `lazy_animation` (SOD-8, not vanilla, invisible): animated textures are written to the graphics card only when drawn. Off with the GL
+    /// renderer, on with the Vulkan one ([`lazy_animation_default`]).
+    pub lazy_animation: bool,
     /// `slab_shading_fix` (VK-S, not vanilla): a top slab or an upside-down stair also takes the light of its open lower half, so the walls
     /// and ceilings beside it lose the black band vanilla draws. Off: the vanilla look.
     pub slab_shading_fix: bool,
@@ -877,11 +882,12 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 20] = [
+pub const GRAPHICS_KEYS: [&str; 21] = [
     "renderer",
     "particle_culling",
     "client_relight",
     "rod_fix",
+    "lazy_animation",
     "slab_shading_fix",
     "fps_limit",
     "frame_limiter",
@@ -958,6 +964,11 @@ pub fn rod_fix_default(renderer: &str) -> bool {
     renderer == "vulkan"
 }
 
+/// The default of `lazy_animation` for a renderer (the client's `gfx_options::default_lazy_animation`): off for `gl`, on for `vulkan`.
+pub fn lazy_animation_default(renderer: &str) -> bool {
+    renderer == "vulkan"
+}
+
 impl Default for GraphicsSettings {
     fn default() -> Self {
         Self {
@@ -965,6 +976,7 @@ impl Default for GraphicsSettings {
             particle_culling: true,
             client_relight: false,
             rod_fix: rod_fix_default(GRAPHICS_RENDERERS[0]),
+            lazy_animation: lazy_animation_default(GRAPHICS_RENDERERS[0]),
             slab_shading_fix: false,
             fps_limit: None,
             frame_limiter: FrameLimiter::default(),
@@ -1004,6 +1016,7 @@ impl GraphicsSettings {
             ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string()),
             ("client_relight", if self.client_relight { "on" } else { "off" }.to_string()),
             ("rod_fix", if self.rod_fix { "on" } else { "off" }.to_string()),
+        ("lazy_animation", if self.lazy_animation { "on" } else { "off" }.to_string()),
             ("slab_shading_fix", if self.slab_shading_fix { "on" } else { "off" }.to_string()),
         ];
         if let Some(limit) = self.fps_limit {
@@ -1067,6 +1080,8 @@ impl GraphicsSettings {
         }
         // (the default of rod_fix follows the renderer chosen above)
         g.rod_fix = flag("rod_fix").unwrap_or_else(|| rod_fix_default(&g.renderer));
+        // (the default of lazy_animation follows the renderer too)
+        g.lazy_animation = flag("lazy_animation").unwrap_or_else(|| lazy_animation_default(&g.renderer));
         g.particle_culling = flag("particle_culling").unwrap_or(g.particle_culling);
         g.client_relight = flag("client_relight").unwrap_or(g.client_relight);
         g.slab_shading_fix = flag("slab_shading_fix").unwrap_or(g.slab_shading_fix);
@@ -1202,6 +1217,7 @@ impl Default for Settings {
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
             enchanting_rework: false,
+            enchanting_hints: false,
             fast_chunk_fill: false,
             share_skin: true,
             stats_per_world: true,

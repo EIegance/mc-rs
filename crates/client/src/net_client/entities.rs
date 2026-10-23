@@ -174,8 +174,9 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
         kv.insert(k.to_string(), v);
     };
     let flags = byte(d, 0).unwrap_or(0);
+    // (the burning flag: `Entity.isOnFire` on a client is `getFlag(0)`, the timer stays 0 there - see scene_entities)
     if flags & 1 != 0 {
-        put("onfire", "1".into());
+        put("burning", "1".into());
     }
     if flags & 2 != 0 {
         put("sneak", "1".into());
@@ -755,7 +756,9 @@ impl Entities {
                 if let Some(h) = float(&r.data, 6) {
                     m.living.health = h;
                 }
-                m.base.on_fire_timer = if byte(&r.data, 0).unwrap_or(0) & 1 != 0 { 1 } else { 0 };
+                // (`Entity.isOnFire` on a client: the synced flag 0 bit 0; the timer is 0 there)
+                m.base.fire_flag = byte(&r.data, 0).unwrap_or(0) & 1 != 0;
+                m.base.on_fire_timer = 0;
                 // MobEntity: the custom name (10) and its visibility (11)
                 if let Some(SyncedValue::Str(n)) = r.data.get(&10) {
                     m.living.custom_name = n.clone();
@@ -2707,6 +2710,55 @@ mod tests {
         // the server's next count replaces the client's
         e.data(5, &entry(1, SyncedValue::Short(250)));
         assert_eq!(breath(&e), 250);
+    }
+
+    /// `Entity.isOnFire` of a remote mob on a client is `!immuneToFire && (onFireTimer > 0 || getFlag(0))`, and the client's timer is never
+    /// positive after a tick (`Entity.baseTick` zeroes it, `move` sets it to -1): so the flames are the synced flag alone. A burning zombie
+    /// that walks into water keeps them (`checkWaterCollisions` only zeroes the timer, which the flag does not read) until the server's data
+    /// packet clears the flag - also when another packet with the flag still set arrives in the water.
+    #[test]
+    fn a_burning_remote_mob_keeps_its_flames_in_the_water_until_the_flag_drops() {
+        let mut w = world();
+        floor(&mut w);
+        for x in 10..40 {
+            for z in 0..40 {
+                for y in 4..12 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 54, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &entry(0, SyncedValue::Byte(1))));
+        let burning = |e: &Entities| crate::entity_render::is_on_fire(&e.map[&5].entity);
+        let timer_ok = |e: &Entities| e.map[&5].entity.base().on_fire_timer <= 0;
+        assert!(burning(&e), "spawned burning by the flag");
+        for _ in 0..3 {
+            e.tick(&mut w);
+            assert!(burning(&e) && timer_ok(&e), "on the land");
+        }
+        // (a server move into the water: the teleport packet's position)
+        e.teleport(&mut w, 5, (12 * 32, 4 * 32, 8 * 32), 0, 0);
+        // (the position eases over the teleport's steps: the first tick is still on the land)
+        let mut wet_ticks = 0;
+        for _ in 0..4 {
+            e.tick(&mut w);
+            let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+            wet_ticks += usize::from(m.living.in_water);
+            assert!(burning(&e) && timer_ok(&e), "the flames stay until the flag drops, wet or not");
+        }
+        assert!(wet_ticks >= 3, "the mob walked into the water: {wet_ticks} wet ticks");
+        // a packet that still has the flag set, received in the water: the flames stay (the rebuilt mob reads the flag too)
+        e.data(5, &entry(0, SyncedValue::Byte(1)));
+        assert!(burning(&e), "after a packet with the flag set");
+        for _ in 0..3 {
+            e.tick(&mut w);
+            assert!(burning(&e) && timer_ok(&e), "still burning in the water");
+        }
+        // the server's packet with the flag clear puts it out
+        e.data(5, &entry(0, SyncedValue::Byte(0)));
+        assert!(!burning(&e), "the flag dropped: out");
+        e.tick(&mut w);
+        assert!(!burning(&e) && timer_ok(&e), "and it stays out");
     }
 
     /// A mob out of the water has its air back at 300, whatever the packet said, and draws no bubbles.

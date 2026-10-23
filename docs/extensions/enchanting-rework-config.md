@@ -106,6 +106,19 @@ A switched-off policy makes its operation a "no result" for everyone (the vanill
 
 The purple above-vanilla levels in the tooltip (2.2) are not a key: they are always on when the extension is on.
 
+### Messages and hints (user 2026-10-23: the text is vanilla unless you ask)
+
+| Key | Default | Meaning | Slice |
+|---|---|---|---|
+| `messages.hints` | false | The server's own words: the chat lines to vanilla clients (the quote of an anvil repair, the "Too Expensive" note, the table's lapis explanation, the `table.vanilla-clients=refuse` line) and the refusal texts ("Not enough experience levels ...", "Not enough lapis lazuli ...", the exceptional-item refusals), for a vanilla client as a chat line and for a Rust client as a Notice packet. Off: none of them is sent; a refused click just does nothing, as in vanilla. The cost in window property 0 and the result slot are still sent. `anvil.vanilla-chat-quotes` only matters while this is on. | hints |
+
+The Rust client has the matching switch for what its screens draw: Options > Extensions > Gameplay > **Enchanting Hints**
+(`enchanting_hints` in `rust-extensions.txt`, launcher Extensions page "Enchanting hints"; off by default, applies at once). Off: the
+table shows only the offer levels and the glyphs (an unaffordable option stays dark), the anvil shows only vanilla's green / red
+"Enchantment Cost: N" (never "Too Expensive!"), no quote panel, no refusal text and no extra tooltip lines. On: the cost and lapis
+tooltips, the anvil's material / XP quote, the refusal texts and the result's tooltip lines (ENCH-6). The purple above-vanilla
+levels stay either way. The two switches are independent.
+
 ## Files and reference values
 
 - Design defaults and the simulation that produced them: `tools/scripts/ench_sim.py` (`python -I tools/scripts/ench_sim.py all`;
