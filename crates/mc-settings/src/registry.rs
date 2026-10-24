@@ -64,6 +64,7 @@ const fn ends(s: Setting, low: Option<End>, high: Option<End>) -> Setting {
     Setting { control: Control::Slider { min, max, step, unit, low, high, file_div }, ..s }
 }
 
+const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const TIERS: &[(&str, &str)] = &[("auto", "Auto"), ("baseline", "Baseline"), ("modern", "Modern")];
 const PATHS: &[(&str, &str)] = &[("native", "Native"), ("emulated", "Emulated")];
@@ -283,6 +284,9 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_UPSCALER"])
         .hint("How the smaller picture is stretched to the window."),
+    choice("rain_radius", LowEnd, "Rain", RAIN_RADII, "fancy", Live)
+        .env(&["MC_GFX_RAIN_RADIUS"])
+        .hint("Fast draws the falling rain and snow over the smaller radius of fast graphics, 11 x 11 columns instead of 21 x 21; the splashes and sounds stay."),
     // ---- Low-End > Particles ----
     pct("particle_amount_block_break", Particles, "Block Break").env(&["MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK"]).hint(PARTICLE_HINT),
     pct("particle_amount_explosion", Particles, "Explosion").env(&["MC_GFX_PARTICLE_AMOUNT_EXPLOSION"]).hint(PARTICLE_HINT),
