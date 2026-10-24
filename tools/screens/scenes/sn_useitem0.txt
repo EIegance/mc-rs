@@ -1,0 +1,23 @@
+# SNDAUDIT (check_sound_audit.py): useitem0, 280 live ticks of scripted input; generated, do not edit
+username=Hearer
+world=soundcourse_survival
+seed=1
+x=366.5
+y=5.620001
+z=278.5
+yaw=0.0
+pitch=0.0
+tpfeet=1
+time=6000
+weather=clear
+wait=410
+partial=0.5
+sim=100
+simlive=1
+sndlog=1
+simkeys=1:
+simlook=1:0.0,-10.0;259:0.0,45.0;271:0.0,50.0
+simuse=1:0;4:1;44:0;54:1;94:0;104:1;144:0;154:1;155:0;163:1;164:0;174:1;175:0;183:1;184:0;194:1;195:0;203:1;204:0;214:1;239:0;261:1;262:0;271:1;272:0
+simfreeze=280
+simslot=1:0;2:0;3:0;52:1;53:1;102:2;103:2;152:3;153:3;172:4;173:4;192:5;193:5;212:6;213:6;259:7;260:7
+cmds=/give Hearer 322 1 0;/give Hearer 373 1 8193;/give Hearer 335 1 0;/give Hearer 332 3;/give Hearer 368 3;/give Hearer 384 3;/give Hearer 261 1;/give Hearer 259 1;/give Hearer 262 16

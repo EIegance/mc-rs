@@ -29,12 +29,13 @@ pub struct Interaction {
     /// `miningSoundTimer`: the hit sound plays on every 4th tick of the dig.
     sound_timer: f32,
     /// The hit sounds of the dig since the game last took them (`soundEngine.play(stepSound, ...)`): name, x, y, z, volume, pitch.
+    #[cfg(test)]
     pub hits: Vec<(&'static str, f32, f32, f32, f32, f32)>,
 }
 
 impl Default for Interaction {
     fn default() -> Self {
-        Self { target: (-1, -1, -1), tool: None, progress: 0.0, cooldown: 0, mining: false, selected: 0, own_id: 0, marks: Default::default(), broken: Vec::new(), sound_timer: 0.0, hits: Vec::new() }
+        Self { target: (-1, -1, -1), tool: None, progress: 0.0, cooldown: 0, mining: false, selected: 0, own_id: 0, marks: Default::default(), broken: Vec::new(), sound_timer: 0.0, #[cfg(test)] hits: Vec::new() }
     }
 }
 
@@ -51,6 +52,12 @@ impl Interaction {
     /// The dig state for the flight recorder: target, progress, cooldown, whether it is mining.
     pub fn flight_state(&self) -> String {
         format!("{} at {},{},{} progress {:.3} cooldown {} slot {}", if self.mining { "mining" } else { "idle" }, self.target.0, self.target.1, self.target.2, self.progress, self.cooldown, self.selected)
+    }
+
+    /// SNDAUDIT trace (`dig=` of the `[p86]` line): `miningProgress`, `miningSoundTimer`, `miningCooldown`, `isMiningBlock` and the target cell, as the
+    /// original's `SceneShot` reads them.
+    pub fn dig_trace(&self) -> String {
+        format!("{:?},{:?},{},{},{},{},{}", self.progress, self.sound_timer, self.cooldown, self.mining, self.target.0, self.target.1, self.target.2)
     }
 
     /// `world.updateBlockMiningProgress(player.networkId, x, y, z, stage)`.
@@ -216,7 +223,11 @@ impl Interaction {
             if self.sound_timer % 4.0f32 == 0.0f32 {
                 if let Some(blk) = mc_core::block::by_id(id) {
                     let s = &blk.sounds;
-                    self.hits.push((s.step_sound, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 8.0f32, s.pitch * 0.5f32));
+                    let hit = (s.step_sound, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 8.0f32, s.pitch * 0.5f32);
+                    // (played at once, as `tickBlockMining` does: the block's break sound comes after it in the same call)
+                    crate::sound::with(|e| e.play(hit.0, hit.1, hit.2, hit.3, hit.4, hit.5));
+                    #[cfg(test)]
+                    self.hits.push(hit);
                 }
             }
             self.sound_timer += 1.0f32;
@@ -408,6 +419,23 @@ mod tests {
             }
         }
         assert!(at.len() >= 2 && at[0] == 0 && at.windows(2).all(|p| p[1] - p[0] == 4), "{at:?}");
+    }
+
+    /// SNDAUDIT: the dig's hit sound is made inside `tickBlockMining`, before the block's break sound of the very same call (it used to be queued
+    /// for the frame and came after it).
+    #[test]
+    fn the_hit_sound_comes_before_the_break_sound_of_the_same_tick() {
+        crate::sound::install_test_engine_with(&["step/grass1.ogg", "dig/grass1.ogg"]);
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = setup();
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w, &mut b, false, 8, 64, 8, 4);
+        // the tick that finishes the block is also a tick of the hit sound (the timer stands at a multiple of 4)
+        inter.progress = 0.999;
+        inter.sound_timer = 8.0;
+        inter.tick(&mut net, &mut w, &mut b, false, 8, 64, 8, 4);
+        assert_eq!(w.get_block(8, 64, 8), 0, "the block broke");
+        assert_eq!(crate::sound::test_played_names(), ["step.grass", "dig.grass"]);
     }
 
     #[test]

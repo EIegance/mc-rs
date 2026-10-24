@@ -19,6 +19,8 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
         EntityEvent::WorldEvent { event, x, y, z, data, .. } => {
             let (xd, yd, zd) = (x as f64, y as f64, z as f64);
             let c = (xd + 0.5, yd + 0.5, zd + 0.5);
+            // (`x + 0.5F` of the fizz and the anvil events is float arithmetic: an int past 2^24 loses its half block)
+            let cf = ((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
             // `(var7.nextFloat() - var7.nextFloat()) * 0.2F + 1.0F`
             let spread = |rng: &JavaRandom| (rng.next_float() - rng.next_float()) * 0.2f32 + 1.0f32;
             let door = |rng: &JavaRandom| rng.next_float() * 0.1f32 + 0.9f32;
@@ -34,7 +36,7 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
                 }
                 1004 => {
                     let p = 2.6f32 + (rng.next_float() - rng.next_float()) * 0.8f32;
-                    at(e, c, "random.fizz", 0.5, p)
+                    at(e, cf, "random.fizz", 0.5, p)
                 }
                 1005 => {
                     let rec = data.checked_sub(2256).and_then(|i| RECORDS.get(i as usize).copied());
@@ -54,9 +56,9 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
                 1015 => at(e, c, "mob.bat.takeoff", 0.05, spread(rng)),
                 1016 => at(e, c, "mob.zombie.infect", 2.0, spread(rng)),
                 1017 => at(e, c, "mob.zombie.unfect", 2.0, spread(rng)),
-                1020 => at(e, c, "random.anvil_break", 1.0, door(rng)),
-                1021 => at(e, c, "random.anvil_use", 1.0, door(rng)),
-                1022 => at(e, c, "random.anvil_land", 0.3, door(rng)),
+                1020 => at(e, cf, "random.anvil_break", 1.0, door(rng)),
+                1021 => at(e, cf, "random.anvil_use", 1.0, door(rng)),
+                1022 => at(e, cf, "random.anvil_land", 0.3, door(rng)),
                 2001 => block_break(e, data & 4095, x, y, z),
                 2002 => at(e, c, "random.glass", 1.0, door(rng)),
                 _ => {}
@@ -243,6 +245,20 @@ mod tests {
         assert_eq!(p.pitch, raw.clamp(0.5, 2.0));
         assert_eq!(p.pitch, 2.0, "2.6 +- 0.8 is above paulscode's ceiling");
         assert_eq!(p.pos, Some([1.5, 2.5, 3.5]));
+    }
+
+    /// SNDAUDIT: `x + 0.5F` of the fizz and the anvil events is float arithmetic (the int goes to a float first): past 2^24 the half block is lost,
+    /// while the other events (`x + 0.5`) add in double.
+    #[test]
+    fn the_fizz_and_anvil_events_add_their_half_block_in_float() {
+        let mut e = engine();
+        let rng = JavaRandom::new(9);
+        let x = 16_777_217; // 2^24 + 1: not a float
+        let cam = (x as f64, 2.0, 3.0);
+        play_event(&mut e, cam, &EntityEvent::WorldEvent { event: 1004, x, y: 2, z: 3, data: 0, except: None }, &rng);
+        assert_eq!(e.log.last().and_then(|p| p.pos).map(|p| p[0]), Some(16_777_216.0), "(x as float) + 0.5F");
+        play_event(&mut e, cam, &EntityEvent::WorldEvent { event: 1003, x, y: 2, z: 3, data: 0, except: None }, &rng);
+        assert_eq!(e.log.last().and_then(|p| p.pos).map(|p| p[0]), Some(16_777_218.0), "x + 0.5 in double, then to a float");
     }
 
     #[test]

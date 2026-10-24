@@ -2011,6 +2011,13 @@ impl App {
                     }
                 }
             }
+            // sndev:TYPE,X,Y,Z,DATA,GLOBAL,SEED (SNDAUDIT): a packet 61 handled by the world renderer's event code, world Random seeded
+            "sndev" => {
+                let n = nums(arg);
+                if let Some(g) = self.game.as_mut() {
+                    g.script_sound_event(&n);
+                }
+            }
             "look" => {
                 let n = nums(arg);
                 if let Some(g) = self.game.as_mut() {
@@ -2076,6 +2083,20 @@ impl App {
                 }
                 if let Some(ctx) = self.ctx.as_mut() {
                     ctx.mouse_right = f.get(3) == Some(&"1");
+                }
+                // (SNDAUDIT: a field `slot=N` selects the hotbar slot and a field `ev=TYPE,X,Y,Z,DATA,GLOBAL,SEED[;...]` hands world events (packet 61) to the
+                // world renderer's code, both in this very step - a step of their own would cost a tick)
+                if let Some(s) = f.iter().skip(4).find_map(|p| p.strip_prefix("slot=")) {
+                    if let Some(g) = self.game.as_ref() {
+                        g.player.borrow_mut().select(s.parse().unwrap_or(0));
+                    }
+                }
+                if let Some(evs) = f.iter().skip(4).find_map(|p| p.strip_prefix("ev=")) {
+                    for e in evs.split(';').filter(|e| !e.is_empty()) {
+                        if let Some(g) = self.game.as_mut() {
+                            g.script_sound_event(&nums(e));
+                        }
+                    }
                 }
                 // (a field `lmb=HOLD,CLICK` (check_dig_hold.py): the left button held for the tick, and a click of it queued for it)
                 if let Some(m) = f.iter().skip(4).find_map(|p| p.strip_prefix("lmb=")) {
