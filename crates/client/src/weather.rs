@@ -106,6 +106,12 @@ pub fn rain_alpha(rain: f32, percent: u8) -> f32 {
     }
 }
 
+/// The column radius of the rain and snow draw: vanilla's 5, or 10 with fancy graphics; LOWEND-5 (`rain_radius=fast`, not vanilla) keeps
+/// 5 also under fancy graphics. Only the draw reads it: `tickRain` (the splashes and the sound) reads the fancy flag itself.
+pub fn column_radius(fancy: bool, fast_rain: bool) -> i32 {
+    if fancy && !fast_rain { 10 } else { 5 }
+}
+
 pub fn render_snow_and_rain(ctx: &mut Ctx, lightmap: &LightMapTexture, w: &Weather) {
     let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Sky);
     // (EXT-RAIN: the alpha of the streaks times the weather_opacity option; 100 % is `w.rain` itself)
@@ -132,15 +138,10 @@ pub fn render_snow_and_rain(ctx: &mut Ctx, lightmap: &LightMapTexture, w: &Weath
     let var11 = w.prev.1 + (w.pos.1 - w.prev.1) * tick_delta as f64;
     let var13 = w.prev.2 + (w.pos.2 - w.prev.2) * tick_delta as f64;
     let var15 = var11.floor() as i32;
-    let mut var16 = 5;
-    if w.fancy {
-        var16 = 10;
-    }
     let mut var18 = -1;
     let var19 = w.ticks as f32 + tick_delta;
-    if w.fancy {
-        var16 = 10;
-    }
+    // (vanilla sets 5 and then 10 for fancy graphics, twice; LOWEND-5: the `rain_radius` option `fast` keeps 5 under fancy graphics)
+    let var16 = column_radius(w.fancy, crate::gfx_options::fast_rain());
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
     for var20 in var45 - var16..=var45 + var16 {
         for var21 in var43 - var16..=var43 + var16 {
@@ -244,7 +245,18 @@ pub fn render_snow_and_rain(ctx: &mut Ctx, lightmap: &LightMapTexture, w: &Weath
 
 #[cfg(test)]
 mod tests {
-    use super::rain_alpha;
+    use super::{column_radius, rain_alpha};
+
+    #[test]
+    fn the_column_radius_is_vanillas_unless_the_fast_rain_option_is_on() {
+        // (fancy, option) -> radius: only fancy graphics with `rain_radius=fast` differ from vanilla
+        assert_eq!(column_radius(true, false), 10);
+        assert_eq!(column_radius(false, false), 5);
+        assert_eq!(column_radius(false, true), 5);
+        assert_eq!(column_radius(true, true), 5);
+        assert_eq!((2 * column_radius(true, false) + 1).pow(2), 441);
+        assert_eq!((2 * column_radius(true, true) + 1).pow(2), 121);
+    }
 
     #[test]
     fn the_default_keeps_the_rain_alpha_bit_for_bit() {
