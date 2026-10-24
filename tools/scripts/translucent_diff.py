@@ -7,7 +7,7 @@ For each scene the Rust client loads the scene's world as screens.py does (`rend
 and once with the ordered compaction on the GPU (`vk_gpu_translucent`, SOD-7), compares the two frames byte for byte and exits
 (crates/client/src/main.rs `gfx_diff`). Prints the client's summary line per scene and ends with `TRANSLUCENT DIFF OK n/n` or
 `TRANSLUCENT DIFF FAILED ...`. A scene passes when every camera is identical and the GPU made the commands of some translucent sections.
-`--gpu-culling off` would turn the whole GPU path off (then the switch does nothing and the run fails).
+`--gpu-culling off` keeps the opaque pass on the CPU (deterministic order): the cleanest proof, the translucent switch still works without the GPU culling.
 """
 import argparse
 import os
@@ -27,6 +27,8 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--radius", type=float, default=None)
     ap.add_argument("--vradius", type=float, default=None)
+    ap.add_argument("--gpu-culling", choices=["on", "off"], default="on", help="gpu_culling for the run. off: the opaque pass is VK10's CPU list, whose order is deterministic: "
+                    "the unordered atomic append of VK11's opaque pass flips coplanar ties by itself (a pixel in a few of 300 cameras, with or without this switch)")
     ap.add_argument("scenes", nargs="+")
     a = ap.parse_args()
     spec = f"vk_gpu_translucent:{a.n}:{a.seed}"
@@ -36,7 +38,7 @@ def main():
             spec += f":{a.vradius}"
     os.environ["MC_GFX_DIFF"] = spec
     os.environ["MC_GFX_RENDERER"] = "vulkan"
-    os.environ["MC_GFX_GPU_CULLING"] = "on"
+    os.environ["MC_GFX_GPU_CULLING"] = a.gpu_culling
     bad = []
     for name in a.scenes:
         try:

@@ -13,7 +13,7 @@
 //! - `particle_path=native|emulated` (VK7b, `renderer=vulkan` only): the same for the particles (instanced billboards or the emulator's immediate mode).
 //! - `gpu_culling=on|off` (VK11, `renderer=vulkan` only): the native terrain's frustum and facing tests run in a compute pass and the opaque draws are
 //!   `vkCmdDrawIndexedIndirectCount` (`render-vk`'s `gpucull`); `off` keeps VK10's CPU draw lists. The picture is the same; default [`GPU_CULLING_DEFAULT`].
-//! - `vk_gpu_translucent=on|off` (SOD-7, `renderer=vulkan` with the native terrain and `gpu_culling`): the blended translucent pass (water, ice, glass) and its
+//! - `vk_gpu_translucent=on|off` (SOD-7, `renderer=vulkan` with the native terrain, a device with `drawIndirectCount`): the blended translucent pass (water, ice, glass) and its
 //!   depth-only twin are made on the GPU too, in the game's order (an ordered compaction over the list, `render-vk`'s `gpuorder`; quads are never sorted).
 //!   The picture is the same; default [`VK_GPU_TRANSLUCENT_DEFAULT`]. Applies at once.
 //! - `section_graph=on|off` (SOD-6, `renderer=vulkan`): sections that no line of sight from the eye reaches past the drawn opaque faces are
@@ -117,7 +117,7 @@ pub struct GfxOptions {
     pub particle_culling: bool,
     /// `gpu_culling` (VK11; only the Vulkan renderer's native terrain reads it).
     pub gpu_culling: bool,
-    /// `vk_gpu_translucent` (SOD-7; only the Vulkan renderer's native terrain reads it, and only with `gpu_culling`).
+    /// `vk_gpu_translucent` (SOD-7; only the Vulkan renderer's native terrain reads it).
     pub vk_gpu_translucent: bool,
     /// `section_graph` (SOD-6; the Vulkan renderer's) and `section_graph_gl` (the OpenGL renderer's).
     pub section_graph: bool,

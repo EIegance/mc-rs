@@ -169,7 +169,8 @@ pub struct DrawOptions {
     /// Needs `drawIndirectCount`; `bucket_skip` and `cull` then switch the shader's tests, `indirect` and `group` do not matter to those passes.
     pub gpu_cull: bool,
     /// Make the commands of the blended translucent pass on the GPU too, in the game's order (SOD-7, `gpuorder`: a prefix-sum compaction over the
-    /// list, no sorting). Needs `gpu_cull` (and so `drawIndirectCount`); `cull` switches the frustum test.
+    /// list, no sorting), its depth-only twin too. Needs `drawIndirectCount` but not `gpu_cull` (the opaque pass may stay on the CPU path, whose order
+    /// is deterministic: that is how the picture is proven); `cull` switches the frustum test.
     pub gpu_translucent: bool,
 }
 
@@ -658,16 +659,16 @@ impl Terrain {
         self.lock().opts.gpu_cull = on;
     }
 
-    /// Turns the ordered translucent pass on the GPU (SOD-7, `gpuorder`) on or off, from the next pass on. It rides on the GPU culling
-    /// ([`Terrain::set_gpu_culling`]): without that (or `drawIndirectCount`) the CPU path draws the blended pass.
+    /// Turns the ordered translucent pass on the GPU (SOD-7, `gpuorder`) on or off, from the next pass on. It needs `drawIndirectCount`; without it the
+    /// CPU path draws the blended pass. It does not need the GPU culling ([`Terrain::set_gpu_culling`]) of the opaque pass.
     pub fn set_gpu_translucent(&self, on: bool) {
         self.lock().opts.gpu_translucent = on;
     }
 
-    /// Whether the blended translucent pass is made by the GPU now: both switches on, the device able, no failure so far.
+    /// Whether the translucent passes are made by the GPU now: the switch on, the device able, no failure so far.
     pub fn gpu_translucent_active(&self) -> bool {
         let g = self.lock();
-        g.opts.gpu_cull && g.opts.gpu_translucent && !g.gpu_failed && g.dev.has_indirect_count()
+        g.opts.gpu_translucent && !g.gpu_failed && g.dev.has_indirect_count()
     }
 
     /// Whether the GPU culling is on, usable and has not failed: the opaque and the depth-only passes are made by it.
@@ -1771,7 +1772,7 @@ impl Inner {
     /// Off: the blended pass is the CPU path's, the depth-only pass the unordered culling's. (Both depend on the order where two quads of different
     /// sections tie in depth: the later draw wins, so the depth-only pass is ordered too.)
     fn ordered_pass(&self, params: &PassParams) -> bool {
-        self.opts.gpu_cull && self.opts.gpu_translucent && !self.gpu_failed && self.dev.has_indirect_count() && params.layer == 1
+        self.opts.gpu_translucent && !self.gpu_failed && self.dev.has_indirect_count() && params.layer == 1
     }
 
     /// Records the compute culling of the passes `range` into `cmd` (outside the rendering scope) and keeps what their draws need.
@@ -2003,7 +2004,7 @@ impl Inner {
         self.slots[slot].ring.begin(&dev, tag);
         let indirect = self.opts.indirect && dev.has_indirect_draws();
         // (with the GPU culling on, the passes made on the CPU draw with `vkCmdDrawIndexedIndirectCount` too: see `emit`)
-        let counted = indirect && self.opts.gpu_cull && !self.gpu_failed && dev.has_indirect_count();
+        let counted = indirect && (self.opts.gpu_cull || self.opts.gpu_translucent) && !self.gpu_failed && dev.has_indirect_count();
         let mut total = DrawStats::default();
         for i in from..self.passes.len() {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);

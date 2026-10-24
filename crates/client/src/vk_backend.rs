@@ -319,6 +319,9 @@ mod real {
             if paths.gpu_culling && !terrain.gpu_culling_active() {
                 eprintln!("[client] gpu_culling is on but the device lacks drawIndirectCount: the CPU draw lists are used");
             }
+            if paths.vk_gpu_translucent && !terrain.gpu_translucent_active() {
+                eprintln!("[client] vk_gpu_translucent is on but the device lacks drawIndirectCount: the CPU draw lists are used");
+            }
             renderer.set_world_pass(terrain.clone());
             *TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(terrain);
             TERRAIN_ON.store(true, std::sync::atomic::Ordering::Relaxed);

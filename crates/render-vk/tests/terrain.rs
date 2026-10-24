@@ -991,6 +991,7 @@ fn the_ordered_translucent_pass_never_changes_the_picture() {
         ("cpu all", DrawOptions::default()),
         ("gpu culling, cpu blended", GPU),
         ("gpu ordered", GPU_ORDERED),
+        ("gpu ordered, cpu opaque", DrawOptions { gpu_cull: false, ..GPU_ORDERED }),
         ("gpu ordered, no culling", DrawOptions { cull: false, ..GPU_ORDERED }),
         ("gpu ordered, no bucket skip", DrawOptions { bucket_skip: false, ..GPU_ORDERED }),
     ];
@@ -1008,7 +1009,8 @@ fn the_ordered_translucent_pass_never_changes_the_picture() {
             assert!(diff == 0, "pose {pose} ({cam:?}), {name}: the picture changed ({diff} pixels of {})", got.rgba.len() / 4);
             let f = t.stats().frame;
             // the opaque and the depth-only pass are the unordered culling's, the blended one is the ordered pass' when it is on
-            assert_eq!(f.gpu_passes, if opts.gpu_translucent { 3 } else if opts.gpu_cull { 2 } else { 0 }, "{name}: {f:?}");
+            let want_passes = u32::from(opts.gpu_cull) * (1 + u32::from(!opts.gpu_translucent)) + 2 * u32::from(opts.gpu_translucent);
+            assert_eq!(f.gpu_passes, want_passes, "{name}: {f:?}");
             if opts.gpu_translucent {
                 segments += u64::from(f.gpu_regions);
             }
