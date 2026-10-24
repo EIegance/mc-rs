@@ -1,11 +1,11 @@
 //! ENCH-4 through the real packet path (queued packets 102 / 108 / 250 -> `handle_incoming` -> the logs of what the server sent): the
 //! `MCRS|Ench` handshake (REGISTER -> Config -> Ack), the table window of an ext-capable client (2 slots announced, 38 contents, lapis slot 37,
-//! offer levels as properties), of a vanilla client (9, 37, the level cost as property, a chat line, lapis from the inventory), the click
+//! offer levels as properties), of a vanilla client (9, 37, the needed level as property, a chat line, lapis from the inventory), the click
 //! outcomes (levels and lapis only on success, a Notice or a chat line on a refusal), the three `table.vanilla-clients` policies, and
 //! the switch off (not one extension byte, the vanilla window for everybody).
 
 use mc_core::biome_layer::WorldGeneratorType;
-use mc_core::ench_ext::table::table_cost;
+use mc_core::ench_ext::table::{table_cost, table_required};
 use mc_core::ench_ext::{EnchConfig, VanillaClients};
 use mc_core::entity::{Entity, PlayerEntity};
 use mc_core::item::ItemStack;
@@ -308,8 +308,8 @@ fn a_capable_client_gets_two_slots_the_lapis_slot_and_offer_levels() {
     let mut server = server(Some(EnchConfig::default()));
     let (rust, table) = join(&mut server, "rust", true);
     assert!(server.net().players[rust].ench_capable);
-    give(&mut server, rust, 0, ItemStack::new(278, 1, 0), 12);
-    give(&mut server, rust, 1, lapis(5), 12);
+    give(&mut server, rust, 0, ItemStack::new(278, 1, 0), 30);
+    give(&mut server, rust, 1, lapis(5), 30);
     let from = sent(&mut server, rust);
     open_table(&mut server, rust, table);
     let packets = since(&mut server, rust, from);
@@ -328,7 +328,7 @@ fn a_capable_client_gets_two_slots_the_lapis_slot_and_offer_levels() {
     let from = sent(&mut server, rust);
     button(&mut server, rust, 2);
     assert!(table_item_enchanted(&mut server, rust));
-    assert_eq!(level(&mut server, rust), 2);
+    assert_eq!(level(&mut server, rust), 20, "level 30 needs level 30 held and takes 10");
     let packets = since(&mut server, rust, from);
     assert!(slot_updates(&packets).contains(&(37, Some((351, 2)))), "{:?}", slot_updates(&packets));
     assert!(ench_messages(&packets).is_empty() && chats(&packets).is_empty());
@@ -374,9 +374,9 @@ fn a_refusal_is_a_notice_for_a_capable_client_and_a_chat_line_for_a_vanilla_one(
 fn a_vanilla_client_gets_the_level_cost_a_chat_line_and_pays_lapis_from_its_inventory() {
     let mut server = server(Some(hinted()));
     let (van, table) = join(&mut server, "van", false);
-    give(&mut server, van, 0, ItemStack::new(278, 1, 0), 12);
-    give(&mut server, van, 1, lapis(1), 12);
-    give(&mut server, van, 20, lapis(4), 12);
+    give(&mut server, van, 0, ItemStack::new(278, 1, 0), 30);
+    give(&mut server, van, 1, lapis(1), 30);
+    give(&mut server, van, 20, lapis(4), 30);
     let from = sent(&mut server, van);
     open_table(&mut server, van, table);
     let packets = since(&mut server, van, from);
@@ -384,17 +384,18 @@ fn a_vanilla_client_gets_the_level_cost_a_chat_line_and_pays_lapis_from_its_inve
     assert_eq!(contents(&packets), vec![37], "the vanilla layout");
     let lines = chats(&packets);
     assert_eq!(lines.len(), 1);
-    assert!(lines[0].contains("Enchanting: options cost 1 / 2 / 3 lapis lazuli from your inventory; the green number is the level cost."), "{lines:?}");
+    assert!(lines[0].contains("Enchanting: options cost 1 / 2 / 3 lapis lazuli from your inventory; the green number is the level you need; fewer levels are taken."), "{lines:?}");
     place_pickaxe(&mut server, van);
     let props = properties(&since(&mut server, van, from));
     let offers = with_player(&mut server, van, |p| p.open_menu.as_ref().unwrap().enchant.costs);
     let cfg = EnchConfig::default();
-    assert_eq!(props, offers.map(|o| table_cost(&cfg, o)), "the property is the extension's level cost");
-    assert_eq!(props[2], 10);
+    assert_eq!(props, offers.map(|o| table_required(&cfg, o)), "the property is the level the offer needs (its own level)");
+    assert_eq!(props[2], 30);
+    assert_eq!(table_cost(&cfg, 30), 10);
     let from = sent(&mut server, van);
     button(&mut server, van, 2);
     assert!(table_item_enchanted(&mut server, van));
-    assert_eq!(level(&mut server, van), 2, "10 levels");
+    assert_eq!(level(&mut server, van), 20, "needs 30, takes 10 levels");
     assert_eq!(inv_lapis(&mut server, van), 2, "3 of 5 lapis, the first slot first");
     let updates = slot_updates(&since(&mut server, van, from));
     assert!(updates.contains(&(29, None)), "the inventory slot that held 1 lapis is emptied on the client: {updates:?}");

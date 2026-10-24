@@ -941,7 +941,7 @@ impl Net {
         self.menu_update_listeners(world, idx);
         self.enchant_data(idx, [0; 3]);
         if let Some([a, b, c]) = hint {
-            self.ench_chat(idx, &format!("Enchanting: options cost {a} / {b} / {c} lapis lazuli from your inventory; the green number is the level cost."));
+            self.ench_chat(idx, &format!("Enchanting: options cost {a} / {b} / {c} lapis lazuli from your inventory; the green number is the level you need; fewer levels are taken."));
         }
     }
 
