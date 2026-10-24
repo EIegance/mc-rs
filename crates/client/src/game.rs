@@ -1654,7 +1654,7 @@ impl Game {
         #[cfg(feature = "perf-layer")]
         if let (Some(a), Some(w)) = (self.mesh_ahead.as_mut(), self.world.as_ref()) {
             let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer() };
-            a.predict(&self.mesh, self.pos, w.chunk_map(), &env);
+            crate::frame_log::span("ahead_predict", || a.predict(&self.mesh, self.pos, w.chunk_map(), &env));
         }
         crate::frame_log::count("#dirty", self.mesh.len() as u64);
     }
@@ -1718,7 +1718,7 @@ impl Game {
         if let Some(a) = self.mesh_ahead.as_mut() {
             let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer() };
             let (u0, r0, l0) = (a.used, a.refused, a.late);
-            let ready: Vec<Option<Option<render_world::CompiledChunk>>> = take.iter().map(|&k| a.take(k, w.chunk_map(), &env)).collect();
+            let ready: Vec<Option<Option<render_world::CompiledChunk>>> = crate::frame_log::span("ahead_take", || take.iter().map(|&k| a.take(k, w.chunk_map(), &env)).collect());
             crate::frame_log::count("#ahead_used", a.used - u0);
             crate::frame_log::count("#ahead_refused", a.refused - r0);
             crate::frame_log::count("#ahead_late", a.late - l0);
