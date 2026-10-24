@@ -202,6 +202,19 @@ fn fog_curve_amount(x: f32) -> f32 {
 // enough that the filter's footprint at the level in use (a texel of level l is 2^l atlas texels) never reads the neighbouring tile: at the
 // tile's edge the colour is the edge texel's own, as if the tile were padded by replication. The tiles are a grid of `misc.z` texels from the
 // atlas' origin, except the few bigger sprites the uniform lists. The gradients are those of the unclamped uv.
+//
+// Anisotropic filtering (`anisotropic`, `cam_frac.w` = the most taps, 0 or 1 = off) is done here and not by the sampler: the hardware spreads
+// its taps along the long axis of the pixel's footprint by as much as the footprint is long, far beyond the margin one clamp of the centre can
+// keep inside the tile, so the neighbouring sprite showed as a line along the edges of planks, water and the like (worse the higher the level).
+// Here every tap is clamped into the tile on its own, which is the same as padding the sprite with its own edge texels. The taps follow the
+// GL_EXT_texture_filter_anisotropic rules: N = min(ceil(Pmax / Pmin), max) equal taps spread along the long axis, each read at level
+// log2(Pmax / N) (trilinear; magnification stays nearest).
+fn tile_clamp(px: vec2<f32>, origin: vec2<f32>, edge: f32, m: f32) -> vec2<f32> {
+    // (a margin of half the tile or more pins the lookup to the middle)
+    let k = min(m, 0.5 * edge);
+    return clamp(px, origin + vec2<f32>(k), origin + vec2<f32>(edge - k));
+}
+
 fn atlas_color(uv: vec2<f32>) -> vec4<f32> {
     let levels = pass_u.misc.w;
     if levels < 0.5 {
@@ -209,16 +222,37 @@ fn atlas_color(uv: vec2<f32>) -> vec4<f32> {
     }
     let gx = dpdx(uv);
     let gy = dpdy(uv);
-    var at = uv;
     let tile = pass_u.misc.z;
+    let max_taps = min(pass_u.cam_frac.w, 16.0);
+    if tile < 0.5 && max_taps < 1.5 {
+        return textureSampleGrad(atlas, atlas_sampler, uv, gx, gy);
+    }
+    let size = vec2<f32>(textureDimensions(atlas, 0));
+    let px = uv * size;
+    let ax = gx * size;
+    let ay = gy * size;
+    let lx = length(ax);
+    let ly = length(ay);
+    var major = ax;
+    var pmax = lx;
+    var pmin = ly;
+    if ly > lx {
+        major = ay;
+        pmax = ly;
+        pmin = lx;
+    }
+    var taps = 1.0;
+    if max_taps > 1.5 {
+        taps = clamp(ceil(pmax / max(pmin, 1.0e-6)), 1.0, max_taps);
+    }
+    // the level read (the plain chain's log2 of the long axis, lower with taps), and the half footprint of its bilinear filter in atlas texels
+    let lod = clamp(log2(max(pmax / taps, 1.0e-6)), 0.0, levels - 1.0);
+    let m = 0.5 * exp2(ceil(lod));
+    var origin = vec2<f32>(0.0);
+    var edge = 0.0;
     if tile > 0.5 {
-        let size = vec2<f32>(textureDimensions(atlas, 0));
-        let px = uv * size;
-        let rho = max(length(gx * size), length(gy * size));
-        let l = clamp(ceil(log2(max(rho, 1.0))), 0.0, levels - 1.0);
-        let m = 0.5 * exp2(l);
-        var origin = floor(px / tile) * tile;
-        var edge = tile;
+        origin = floor(px / tile) * tile;
+        edge = tile;
         for (var i = 0u; i < 8u; i = i + 1u) {
             let b = pass_u.big[i];
             if b.z > 0.5 && all(px >= b.xy) && all(px < b.xy + vec2<f32>(b.z)) {
@@ -226,9 +260,17 @@ fn atlas_color(uv: vec2<f32>) -> vec4<f32> {
                 edge = b.z;
             }
         }
-        at = clamp(px, origin + vec2<f32>(m), origin + vec2<f32>(edge - m)) / size;
     }
-    return textureSampleGrad(atlas, atlas_sampler, at, gx, gy);
+    var sum = vec4<f32>(0.0);
+    let n = u32(taps);
+    for (var i = 0u; i < n; i = i + 1u) {
+        var at = px + major * ((f32(i) + 0.5) / taps - 0.5);
+        if tile > 0.5 {
+            at = tile_clamp(at, origin, edge, m);
+        }
+        sum = sum + textureSampleLevel(atlas, atlas_sampler, at / size, lod);
+    }
+    return sum / taps;
 }
 
 @fragment
