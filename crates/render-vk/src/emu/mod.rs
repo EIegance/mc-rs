@@ -28,6 +28,7 @@ pub mod gui;
 pub mod lighting;
 pub mod lines;
 pub mod list;
+pub mod marks;
 pub mod matrix;
 pub mod merge;
 pub mod pipeline;

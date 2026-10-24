@@ -144,6 +144,9 @@ fn span_timed<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
 /// stretch of code without wrapping it in closures (Q19). Nothing when the log is off.
 pub fn lap(name: &'static str) {
     let _untracked = crate::alloc_count::untracked();
+    if name != "cpu_other" {
+        crate::gpu_marks::mark(name);
+    }
     LOG.with(|l| {
         if let Some(log) = l.borrow_mut().as_mut() {
             let now = cycles();

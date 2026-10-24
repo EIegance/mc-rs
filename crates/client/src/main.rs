@@ -28,6 +28,7 @@ mod fog_curve_screen;
 mod fog_options;
 mod mip_options;
 mod rod_fix;
+mod gpu_marks;
 mod gpu_timer;
 mod bg_fps;
 mod ctrl_sprint;
@@ -2474,6 +2475,7 @@ impl App {
         if let Some(v) = self.vk.as_ref() {
             v.begin_frame();
         }
+        gpu_marks::begin();
         unsafe {
             gl::PushMatrix();
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -2526,6 +2528,7 @@ impl App {
                 s.render(ctx, mouse_x, mouse_y, partial);
             }
         });
+        gpu_marks::mark("gui");
         // `Minecraft.runGameLoop`: `toast.render()` after the screen
         client_stats::render_toast(ctx, sw, sh);
         if !item_render::lighting::LEFT_ON.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -2540,6 +2543,7 @@ impl App {
             gl::PopMatrix();
             gl::Flush();
         }
+        gpu_marks::end();
         if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
             self.handle(a, event_loop);
         }
