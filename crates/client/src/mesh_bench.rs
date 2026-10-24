@@ -796,6 +796,9 @@ fn animated_sprite_sets_match_a_brute_force_scan() {
     assert!(bits_seen.count_ones() >= 4, "{bits_seen:#b}");
 }
 
+mod hash;
+mod blend;
+
 /// SOD-12's gate for the per-thread scratch: the caches' storage kept between compiles (`block_renderer::scratch`) changes no byte. Every bench world,
 /// plain and after random edits, meshed with the storage allocated anew for each compile and then with it kept and reset, the sections in a random
 /// order of kinds (a fluid section after a plain one, so a stale cell would show), fast and fancy graphics, AO 0 / 1 / 2, and from a `MeshInput`-style

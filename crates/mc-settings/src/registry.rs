@@ -81,6 +81,8 @@ const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block +
 const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear")];
 const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
+/// (the radius of the square of biome columns: 1 is vanilla's 3 x 3)
+const BIOME_BLEND: &[(&str, &str)] = &[("0", "Off"), ("1", "3x3"), ("2", "5x5"), ("3", "7x7"), ("4", "9x9"), ("5", "11x11"), ("6", "13x13"), ("7", "15x15")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 /// The letters F3 + letter does not already use in 1.6.4 (`ext_rows::FLIGHT_LETTERS`).
 const FLIGHT_KEYS: &[(&str, &str)] = &[
@@ -137,6 +139,9 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_ANISOTROPIC"])
         .hint("Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps."),
+    choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
+        .env(&["MC_GFX_BIOME_BLEND"])
+        .hint("How many neighbouring columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off keeps each column's own."),
     tog("slab_shading_fix", Video, "Slab Shading Fix", "off", Live)
         .env(&["MC_GFX_SLAB_SHADING_FIX"])
         .hint("A top slab or an upside-down stair takes the light of the open half under it, as vanilla does not."),
