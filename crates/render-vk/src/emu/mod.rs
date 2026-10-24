@@ -428,9 +428,10 @@ pub struct EmuOptions {
     pub profile_every: Option<u32>,
     /// `vk_tier` (`MC_VK_TIER`, else the client's option): the modern tier uses the bindless entity textures where the device can.
     pub tier: TierRequest,
-    /// `MC_EMU_ENTITY_INDIRECT=1`: a bindless entity batch is drawn by one `vkCmdDrawIndexedIndirect` instead of one `vkCmdDrawIndexed` per run
-    /// of one mesh. The same picture; it costs more CPU on the one driver measured (N1c), so it is off. (EP, 2026-10-21: with batches of ~31 runs
-    /// in a 500-mob scene the emulator's recording time drops 0.28 -> 0.17 ms per frame, but the frame's CPU time does not move: still off.)
+    /// `entity_indirect` (SOD-16; `MC_EMU_ENTITY_INDIRECT=0|1` wins): a bindless entity batch is drawn by one `vkCmdDrawIndexedIndirect` per arena
+    /// chunk instead of one `vkCmdDrawIndexed` per run of one mesh. The same commands in the same order, so the same picture; it takes a mob scene
+    /// from 1 200-3 200 draw calls to about 100 per frame, which is what a weak graphics card's driver pays for. (N1c / EP measured no CPU win on
+    /// the one desktop driver; the client's option defaults to on.) Only a bindless batch (the modern tier) can use it.
     pub entity_indirect: bool,
     /// Merge consecutive draws under the same state into one draw (`gui_path=native`, N2; `MC_EMU_MERGE_DRAWS=0|1` wins): see `merge`.
     pub merge_draws: bool,
@@ -468,6 +469,14 @@ pub fn set_thread_request(on: bool) {
     THREAD_REQUEST.store(1 + u8::from(on), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// What the client chose for `entity_indirect`: 0 not set, 1 off, 2 on.
+static ENTITY_INDIRECT_REQUEST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets whether the next emulator draws a bindless entity batch by one indirect call (the client's `entity_indirect`; `MC_EMU_ENTITY_INDIRECT` wins).
+pub fn set_entity_indirect_request(on: bool) {
+    ENTITY_INDIRECT_REQUEST.store(1 + u8::from(on), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// (draws, lists): the request of [`set_merge_request`], else off.
 fn merge_request() -> (bool, bool) {
     let v = MERGE_REQUEST.load(std::sync::atomic::Ordering::Relaxed);
@@ -486,7 +495,7 @@ impl EmuOptions {
             static_blend: std::env::var("MC_EMU_EDS3").is_ok_and(|v| v.trim() == "0"),
             profile_every: profile::parse_every(std::env::var("MC_EMU_PROFILE").ok().as_deref()),
             tier: crate::caps::tier_request(),
-            entity_indirect: std::env::var("MC_EMU_ENTITY_INDIRECT").is_ok_and(|v| v.trim() == "1"),
+            entity_indirect: env_flag("MC_EMU_ENTITY_INDIRECT").unwrap_or(ENTITY_INDIRECT_REQUEST.load(std::sync::atomic::Ordering::Relaxed) == 2),
             merge_draws: env_flag("MC_EMU_MERGE_DRAWS").unwrap_or(merge_request().0),
             merge_lists: env_flag("MC_EMU_MERGE_LISTS").unwrap_or(merge_request().1),
             thread: env_flag("MC_EMU_THREAD").unwrap_or(THREAD_REQUEST.load(std::sync::atomic::Ordering::Relaxed) == 2),
@@ -583,6 +592,13 @@ impl Emu {
             i.merge.draws = draws;
             i.merge.lists = lists;
         });
+    }
+
+    /// LIVE-GFX: another `entity_indirect` while the game runs. It takes its place in the command stream like any call, so it holds from the
+    /// next batch on (both forms draw the same picture). `MC_EMU_ENTITY_INDIRECT` still wins.
+    pub fn set_entity_indirect(&self, on: bool) {
+        let on = env_flag("MC_EMU_ENTITY_INDIRECT").unwrap_or(on);
+        self.push_or_run(move |i| i.ent.indirect = on);
     }
 
     /// LIVE-GFX: installs `pass` as the renderer's world pass (the native terrain made while the game runs) at this point of the command stream,

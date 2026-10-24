@@ -83,6 +83,7 @@ pub const RENDERER: &[Row] = &[
     row("section_graph", "Graph Culling", Control::Toggle, true, false, "Terrain sections that no line of sight from the eye can reach past the solid faces drawn in front of them (caves behind rock, valleys behind mountains) are not drawn. Every frame is pixel-identical to drawing them. It saves GPU time underground and in mountains."),
     row("vk_watertight_seams", "Watertight Seams", Control::Toggle, true, false, "Not vanilla: the terrain's vertices are placed exactly, so no pixel shows through where two sections meet (the original sparkles there now and then). Graph Culling then also uses the faces on a section's edge and leaves out many more sections. With the native terrain only. Off is the original's picture."),
     row("emu_thread", "Emulator Thread", Control::Toggle, true, false, "The GL emulator's work (state, batching, recording the Vulkan commands) runs on a worker thread, which also submits and presents the frames; the main thread only queues the GL calls and goes on to the next frame. The picture is the same."),
+    row("entity_indirect", "Indirect Entity Draws", Control::Toggle, true, false, "A batch of mobs, items and item frames is one indirect draw instead of one draw per mesh: about a hundred draw calls a frame instead of a thousand or more, which a weak graphics card's driver feels. Needs the modern tier (bindless entity textures). The picture is the same."),
 ];
 
 /// Performance: culling and the frame rate (the particle amounts are their own screen, [`PARTICLES`]).

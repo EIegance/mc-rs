@@ -3391,6 +3391,16 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (0, 0),
             exact: true,
         }),
+        // SOD-16: `MC_GFX_DIFF=entity_indirect:2000:1` draws random cameras with one draw per mesh and with one indirect call per batch. The switch goes
+        // to the emulator at once, in the stream's order (the option reaches it a frame later); the counts are (entity batches, of them indirect)
+        "entity_indirect" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "entity batches",
+            set: vk_backend::set_entity_indirect_now,
+            counts: vk_backend::entity_batch_counts,
+            exact: true,
+        }),
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",
