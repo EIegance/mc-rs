@@ -19,7 +19,7 @@ MUTS = [
     (F, '        if let Some(from) = s.open.pop() {', '        if let Some(from) = s.open.last().copied() {'),
     (F, '        s.b.max_open = s.b.max_open.max(s.open.len() as u32);', '        s.b.max_open = 0;'),
     # the last value of a per-unit capability wins
-    (F, '            if *slot != NONE {\n                self.b.uops[*slot as usize].1 = true;\n            }', '            if *slot != NONE && false {\n                self.b.uops[*slot as usize].1 = true;\n            }'),
+    (F, '            if *slot != NONE {\n                self.b.uops[*slot as usize].1 = true;\n                self.b.live_uops -= 1;\n            }', '            if *slot != NONE && false {\n                self.b.uops[*slot as usize].1 = true;\n                self.b.live_uops -= 1;\n            }'),
     (F, '            let slot = &mut self.last[k][op.unit().index()];', '            let slot = &mut self.last[k][0];'),
     # a capability that sets what is set
     (F, '                if i.comp.is_none() && i.enable_is_noop(cap, on) {\n                    continue;\n                }\n                i.epoch += 1;\n                i.c_enable(cap, on);\n            }\n            T_BLEND', '                i.epoch += 1;\n                i.c_enable(cap, on);\n            }\n            T_BLEND'),
@@ -31,7 +31,7 @@ MUTS = [
     (F, '                let m = r.u32();\n                i.epoch += 1;\n                i.c_cull_face(m);', '                let m = r.u32();\n                i.c_cull_face(m);'),
     (F, '            if i.comp.is_some() || a != g::TEXTURE_2D || i.st.bound.get(i.st.active_unit) != Some(&b) {\n                i.epoch += 1;\n            }', ''),
     # what is collected, and what is encoded
-    (F, '            if *dead {\n                continue;\n            }\n            match *op {', '            match *op {'),
+    (F, '            if *dead {\n                continue;\n            }\n            let mut rec = [0u8; UOP_BYTES];', '            let mut rec = [0u8; UOP_BYTES];'),
     (F, '        out[count_at] = n;', '        out[count_at] = n.saturating_sub(1);'),
     (F, '                let [a, b, c] = r.bytes();\n                i.c_normal3b(a as i8, b as i8, c as i8);', '                let [a, b, c] = r.bytes();\n                i.c_normal3b(a as i8, c as i8, b as i8);'),
     (F, '    let unit = target.wrapping_sub(g::TEXTURE0);\n    if unit > 1 {', '    let unit = target.wrapping_sub(g::TEXTURE0);\n    if unit > 2 {'),
