@@ -25,6 +25,7 @@ pub static PAGES: &[Page] = &[
     page(Video, "Video", None, "Video..."),
     page(Fog, "Fog", Some(Video), "Fog..."),
     page(Details, "Details", Some(Video), "Details..."),
+    page(Fixes, "Fixes", Some(Video), "Fixes..."),
     page(Performance, "Performance", None, "Performance..."),
     page(FrameRate, "Frame Rate", Some(Performance), "Frame Rate..."),
     page(Vulkan, "Vulkan", Some(Performance), "Vulkan..."),
@@ -142,16 +143,6 @@ pub static SETTINGS: &[Setting] = &[
     choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
         .env(&["MC_GFX_BIOME_BLEND"])
         .hint("How many neighbouring columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off keeps each column's own."),
-    tog("slab_shading_fix", Video, "Slab Shading Fix", "off", Live)
-        .env(&["MC_GFX_SLAB_SHADING_FIX"])
-        .hint("A top slab or an upside-down stair takes the light of the open half under it, as vanilla does not."),
-    Setting::new("rod_fix", Video, "Fishing Line Fix", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
-        .env(&["MC_GFX_ROD_FIX"])
-        .hint("The fishing line leaves the tip of the rod instead of vanilla's approximate place; off with OpenGL, on with Vulkan."),
-    tog("vk_watertight_seams", Video, "Watertight Seams", "on", Live)
-        .vk()
-        .env(&["MC_GFX_VK_WATERTIGHT_SEAMS"])
-        .hint("The terrain's vertices are placed exactly, so no pixel shows through where two sections meet."),
     // ---- Video > Fog ----
     choice("fog_mode", Fog, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])
@@ -179,6 +170,20 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Off keeps water, lava, fire, the portal, the compass and the clock on their first frame."),
     tog("name_tags", Details, "Name Tags", "on", Live).env(&["MC_GFX_NAME_TAGS"]).hint("Off draws no name tags above players and named mobs."),
     tog("beacon_beam", Details, "Beacon Beams", "on", Live).env(&["MC_GFX_BEACON_BEAM"]).hint("Off leaves out the beam above a beacon."),
+    // ---- Video > Fixes ----
+    tog("slab_shading_fix", Fixes, "Slab Shading Fix", "off", Live)
+        .env(&["MC_GFX_SLAB_SHADING_FIX"])
+        .hint("A top slab or an upside-down stair takes the light of the open half under it, as vanilla does not."),
+    Setting::new("rod_fix", Fixes, "Fishing Line Fix", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
+        .env(&["MC_GFX_ROD_FIX"])
+        .hint("The fishing line leaves the tip of the rod instead of vanilla's approximate place; off with OpenGL, on with Vulkan."),
+    tog("vk_watertight_seams", Fixes, "Watertight Seams", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_WATERTIGHT_SEAMS"])
+        .hint("The terrain's vertices are placed exactly, so no pixel shows through where two sections meet."),
+    tog("item_model_fix", Fixes, "Item Model Fix", "on", Live)
+        .env(&["MC_ITEM_MODEL_FIX"])
+        .hint("Held and dropped items are built without the thin gaps along their edges."),
     // ---- Performance ----
     choice("renderer", Performance, "Renderer", RENDERERS, "gl", Restart)
         .env(&["MC_GFX_RENDERER"])

@@ -19,6 +19,9 @@ for both clients (opt.skin=alpha.zip selects one at the start); respacks=<mouseX
 world, the mouse pinned; respackselect=<N> (Rust only) clicks entry N of that screen in the running game (0 = Default) instead of
 starting with the pack selected; golden=<scene> compares with another scene's capture (the scene is not captured itself);
 rustonly=1 (with golden=<scene> for the saved world): a Rust-only scene, left out of the default scene list and never compared.
+lookmask=1 (with rustonly=1 and golden=<scene>, GFXFIX-1): a Rust-only scene of an option that changes the look and is ON by default; it IS
+compared with the golden scene's capture, in the default list, and passes when every pixel outside its mask= boxes is identical (the boxes
+cover the item: only the item's pixels change). Every other scene runs with VANILLA_LOOK_ENV (such options off), so it compares vanilla with vanilla.
 Menus (EXT-UI parity): optgui=options|controls|video:<mouseX>:<mouseY> opens vanilla's screen over the world (both clients; the Rust client also
 takes ext[:<page>]), vanilla_menus=1 makes the Rust client draw Options / Video / Controls without its own entries (the oracle scenes menu_*
 use it); env.<NAME>=<value> sets an environment variable for the Rust client only; zoomheld=1 (Rust only) counts the zoom key as held.
@@ -80,6 +83,11 @@ GOLD = o.GOLDEN / "screens"  # captures go here: the worktree's overlay (golden_
 GOLD_SHARED = golden_paths.shared_dir(s.ROOT) / "screens"  # a scene without an overlay copy is read from here
 RUN = s.ROOT / "run" / "screens"
 VERBOSE = False
+
+# Look-changing options that are ON by default in the Rust client: every scene runs with them off (before its own `env.` lines), so a parity
+# scene still compares vanilla against vanilla. The scenes of the option itself set `env.<name>=on` (GFXFIX-1: Item Model Fix). One entry
+# per such option, in both spellings (MC_OPT_<KEY> beats the old variable).
+VANILLA_LOOK_ENV = {"MC_OPT_ITEM_MODEL_FIX": "off", "MC_ITEM_MODEL_FIX": "0"}
 
 # fixed for every capture (scenes may override): no sound, no pause when the window is not focused, no view bobbing,
 # no particles (rain splashes and smoke spawn from unseeded Randoms: not reproducible)
@@ -229,7 +237,7 @@ def render_rust_menu(name, path, keys, opts, exe):
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--menu", str(path),
            "--screenshot", str(out), "--frames", keys.get("frames", "6"), "--width", keys.get("width", "854"), "--height", keys.get("height", "480"),
            "--username", keys.get("username", "Oracle")]
-    env = {**os.environ, "MC_NO_FOCUS": "1"}
+    env = {**os.environ, "MC_NO_FOCUS": "1", **VANILLA_LOOK_ENV}
     env.update({k[4:]: v for k, v in keys.items() if k.startswith("env.")})
     r = bgproc.run_background(cmd, cwd=game, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (RUN / name / "rust.log").write_text(r.stdout, encoding="utf-8")
@@ -275,7 +283,7 @@ def render_rust(name, exe):
         out.unlink()
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--scene", str(path),
            "--screenshot", str(out), "--width", keys.get("width", "854"), "--height", keys.get("height", "480")]
-    env = {**os.environ, "MC_NO_FOCUS": "1"}
+    env = {**os.environ, "MC_NO_FOCUS": "1", **VANILLA_LOOK_ENV}
     # `env.<NAME>=<value>` lines: environment variables of the Rust client only (e.g. env.MC_GFX_WEATHER_OPACITY=50; the original ignores them)
     env.update({k[4:]: v for k, v in keys.items() if k.startswith("env.")})
     if "# offscreen" in (gold / "chunks.txt").read_text(encoding="utf-8"):
@@ -337,7 +345,7 @@ def diff_scene(name, tol):
     """One scene's verdict: True when it matches. Prints its line; a missing file or a size difference fails the scene."""
     if "outlinedump" in load_scene(name)[1]:
         return diff_outline(name)
-    if "rustonly" in load_scene(name)[1]:
+    if "rustonly" in load_scene(name)[1] and "lookmask" not in load_scene(name)[1]:
         print(f"{name:14} rust-only scene, nothing to compare ({RUN / name / 'rust.png'})")
         return True
     if "probe" in load_scene(name)[1]:
@@ -400,7 +408,7 @@ def main(argv):
         del names[i:i + 2]
     # (a `simlive=` scene logs live frames, not a still: check_crouch_live.py runs it by name)
     # (a `rustonly=1` scene has no oracle capture: it is rendered when named, e.g. the particle culling's bench scene part_storm)
-    names = names or sorted(p.stem for p in SCENES.glob("*.txt") if "simlive=" not in p.read_text(encoding="utf-8") and "rustonly=" not in p.read_text(encoding="utf-8"))
+    names = names or sorted(p.stem for p in SCENES.glob("*.txt") if "simlive=" not in p.read_text(encoding="utf-8") and ("rustonly=" not in p.read_text(encoding="utf-8") or "lookmask=" in p.read_text(encoding="utf-8")))
     if cmd == "oracle":
         cp = compile_shot()
         from concurrent.futures import ThreadPoolExecutor

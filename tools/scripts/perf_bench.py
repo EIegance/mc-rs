@@ -122,7 +122,7 @@ def run(a):
         else:
             cmd = [a.exe, "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--integrated", str(game / "saves" / "bench"),
                    "--username", "Bench", "--no-tips", "--width", str(a.width), "--height", str(a.height)]
-            env = dict(os.environ, MC_BENCH_SPEC=str(spec), MC_FRAME_LOG=str(RESULTS / f"{tag}.frames"), MC_NO_FOCUS="1",
+            env = dict(os.environ, MC_BENCH_SPEC=str(spec), MC_FRAME_LOG=str(RESULTS / f"{tag}.frames"), MC_NO_FOCUS="1", MC_OPT_ITEM_MODEL_FIX="off",
                        MC_INTEGRATED_VIEW=str(a.view), **dict(kv.split("=", 1) for kv in a.env))
         with open(log, "w", encoding="utf-8") as lf:
             proc = bgproc.popen_background(cmd, cwd=game, env=env, stdout=lf, stderr=subprocess.STDOUT)
