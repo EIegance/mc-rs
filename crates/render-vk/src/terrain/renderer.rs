@@ -88,6 +88,9 @@ pub struct TerrainStats {
     /// Sections the blended translucent passes listed since the start, and those of them whose commands the GPU made in the game's order (SOD-7).
     pub total_translucent_sections: u64,
     pub total_ordered_sections: u64,
+    /// Regions the GPU-made opaque passes drew since the start, and those of them drawn nearest first (SOD-15).
+    pub total_opaque_regions: u64,
+    pub total_sorted_regions: u64,
 }
 
 impl TerrainStats {
@@ -193,18 +196,23 @@ pub struct DrawOptions {
     /// list, no sorting), its depth-only twin too. Needs `drawIndirectCount` but not `gpu_cull` (the opaque pass may stay on the CPU path, whose order
     /// is deterministic: that is how the picture is proven); `cull` switches the frustum test.
     pub gpu_translucent: bool,
+    /// Draw the regions of the GPU-made opaque pass (layer 0) nearest first by the distance from the eye to the region's box (SOD-15), so the
+    /// depth test rejects hidden fragments early. Without it the regions follow their slots. Only the order of the draws changes. The CPU grouped
+    /// pass sorts its groups the same way (a stable sort: equal distances keep the list's order, the first section's place, ghosts included).
+    pub front_to_back: bool,
 }
 
 impl Default for DrawOptions {
     fn default() -> Self {
-        DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: false, gpu_translucent: false }
+        DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: false, gpu_translucent: false, front_to_back: false }
     }
 }
 
 impl DrawOptions {
     /// The defaults, with `MC_VK_TERRAIN_INDIRECT`, `_BUCKETS`, `_CULL` and `_GROUP` set to `0` turning the switch off, and
     /// `MC_VK_TERRAIN_GPU=1` turning the GPU culling on (the client's `gpu_culling` key does that too: `Terrain::set_gpu_culling`) and
-    /// `MC_VK_TERRAIN_GPU_TRANSLUCENT=1` the ordered translucent pass (`Terrain::set_gpu_translucent`).
+    /// `MC_VK_TERRAIN_GPU_TRANSLUCENT=1` the ordered translucent pass (`Terrain::set_gpu_translucent`) and
+    /// `MC_VK_TERRAIN_FRONT_TO_BACK=1` the near-to-far regions of the opaque pass (`Terrain::set_front_to_back`).
     pub fn from_env() -> DrawOptions {
         let on = |name: &str| std::env::var(name).map_or(true, |v| v.trim() != "0");
         DrawOptions {
@@ -214,6 +222,7 @@ impl DrawOptions {
             group: on("MC_VK_TERRAIN_GROUP"),
             gpu_cull: std::env::var("MC_VK_TERRAIN_GPU").is_ok_and(|v| v.trim() == "1"),
             gpu_translucent: std::env::var("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_ok_and(|v| v.trim() == "1"),
+            front_to_back: std::env::var("MC_VK_TERRAIN_FRONT_TO_BACK").is_ok_and(|v| v.trim() == "1"),
         }
     }
 }
@@ -725,6 +734,11 @@ impl Terrain {
     /// CPU path draws the blended pass. It does not need the GPU culling ([`Terrain::set_gpu_culling`]) of the opaque pass.
     pub fn set_gpu_translucent(&self, on: bool) {
         self.lock().opts.gpu_translucent = on;
+    }
+
+    /// Draws the regions of the GPU-made opaque pass nearest first (SOD-15), from the next pass on. Only the order of the draws changes.
+    pub fn set_front_to_back(&self, on: bool) {
+        self.lock().opts.front_to_back = on;
     }
 
     /// Whether the translucent passes are made by the GPU now: the switch on, the device able, no failure so far.
@@ -2023,6 +2037,7 @@ impl Inner {
         let cam = params.cam;
         let keys = (0..regions as u32).map(|rs| self.book.region_in_slot(rs)).collect();
         let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: list.len() as u32, regions_out: 0, infos: infos.clone(), keys, ordered: false, made_by: i };
+        let mut near: Vec<f64> = Vec::new();
         for (rs, info) in infos.iter().enumerate() {
             if info.cap == 0 {
                 continue;
@@ -2038,6 +2053,11 @@ impl Inner {
                 }
             }
             plan.regions.push(RegionDraw { arena: arena.buf.buffer, cmd_offset: u64::from(info.base) * draw::CMD_SIZE as u64, count_offset: rs as u64 * 4, cap: info.cap, region_slot: rs as u32 });
+            near.push(region_distance_sq(key, cam));
+        }
+        // SOD-15: the opaque layer nearest region first (the depth test then rejects the hidden fragments early); the slot breaks ties
+        if self.opts.front_to_back && layer == 0 {
+            sort_front_to_back(&mut plan.regions, &near);
         }
         Ok(Some(plan))
     }
@@ -2237,6 +2257,12 @@ impl Inner {
                     self.stats.total_translucent_sections += u64::from(r.listed);
                     self.stats.total_ordered_sections += u64::from(r.listed);
                 }
+                if layer == 0 {
+                    self.stats.total_opaque_regions += u64::from(r.gpu_regions);
+                    if self.opts.front_to_back {
+                        self.stats.total_sorted_regions += u64::from(r.gpu_regions);
+                    }
+                }
                 total.add(&r);
                 continue;
             }
@@ -2248,6 +2274,12 @@ impl Inner {
             let r = r?;
             if layer == 1 && !depth_only {
                 self.stats.total_translucent_sections += u64::from(r.listed);
+            }
+            if layer == 0 && self.opts.group {
+                self.stats.total_opaque_regions += u64::from(r.regions);
+                if self.opts.front_to_back {
+                    self.stats.total_sorted_regions += u64::from(r.regions);
+                }
             }
             total.add(&r);
         }
@@ -2334,6 +2366,23 @@ fn draw_pass_gpu(dev: &Device, cmd: vk::CommandBuffer, plan: &PassPlan) -> DrawS
     }
     st.regions = plan.regions.len() as u32 + plan.regions_out;
     st
+}
+
+/// The squared distance from the eye (`cam`, the camera in world blocks) to a region's box: x and z span the region's 128 blocks, y the world's 256.
+fn region_distance_sq(key: RegionKey, cam: (f64, f64, f64)) -> f64 {
+    let gap = |lo: f64, hi: f64, at: f64| (lo - at).max(at - hi).max(0.0);
+    let (x0, z0) = (f64::from(key.0 * 128), f64::from(key.1 * 128));
+    let (dx, dy, dz) = (gap(x0, x0 + 128.0, cam.0), gap(0.0, 256.0, cam.1), gap(z0, z0 + 128.0, cam.2));
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Puts `regions` in the order of `dist` (parallel to it), nearest first; equal distances keep the regions' slot order.
+fn sort_front_to_back(regions: &mut [RegionDraw], dist: &[f64]) {
+    debug_assert_eq!(regions.len(), dist.len());
+    let mut order: Vec<usize> = (0..regions.len()).collect();
+    order.sort_by(|&a, &b| dist[a].total_cmp(&dist[b]).then(regions[a].region_slot.cmp(&regions[b].region_slot)));
+    let sorted: Vec<RegionDraw> = order.iter().map(|&i| regions[i]).collect();
+    regions.copy_from_slice(&sorted);
 }
 
 /// A box that holds nothing (the open run of the ordered translucent pass has no section yet).
@@ -2477,6 +2526,11 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
         emit(env, ring, b, &scratch.run, &mut bound, &mut st)?;
         scratch.run.clear();
     }
+    // SOD-15: the opaque layer's groups nearest region first (equal distances keep the list's order: the sort is stable)
+    if grouped && layer == 0 && env.opts.front_to_back {
+        let eye = params.cam;
+        scratch.groups[..scratch.active].sort_by(|a, b| region_distance_sq(a.region, eye).total_cmp(&region_distance_sq(b.region, eye)));
+    }
     for g in &scratch.groups[..scratch.active] {
         emit(env, ring, g.buffer, &g.cmds, &mut bound, &mut st)?;
     }
@@ -2612,6 +2666,35 @@ mod tests {
     /// The first frame number (counting submitted frames) at whose begin `tag` is released.
     fn released_at(tag: u64, f: usize) -> u64 {
         (0..).find(|&s| tag <= release_threshold(s, f)).unwrap()
+    }
+
+    fn region(slot: u32) -> RegionDraw {
+        RegionDraw { arena: vk::Buffer::null(), cmd_offset: u64::from(slot) * 100, count_offset: u64::from(slot) * 4, cap: 1, region_slot: slot }
+    }
+
+    #[test]
+    fn the_distance_to_a_region_is_the_distance_to_its_box() {
+        // inside the box (x 128..256, y 0..256, z -128..0): 0
+        assert_eq!(region_distance_sq((1, -1), (200.0, 64.0, -50.0)), 0.0);
+        // beside it in x only, above it in y only, and a corner
+        assert_eq!(region_distance_sq((1, -1), (100.0, 64.0, -50.0)), 28.0 * 28.0);
+        assert_eq!(region_distance_sq((1, -1), (200.0, 300.0, -50.0)), 44.0 * 44.0);
+        assert_eq!(region_distance_sq((1, -1), (260.0, -10.0, 5.0)), 4.0 * 4.0 + 10.0 * 10.0 + 5.0 * 5.0);
+        // the other side
+        assert_eq!(region_distance_sq((0, 0), (-3.0, 128.0, 131.0)), 3.0 * 3.0 + 3.0 * 3.0);
+    }
+
+    #[test]
+    fn regions_are_drawn_nearest_first_and_equal_distances_keep_the_slot_order() {
+        let mut regions: Vec<RegionDraw> = [5, 2, 9, 0, 7].into_iter().map(region).collect();
+        sort_front_to_back(&mut regions, &[9.0, 1.0, 4.0, 1.0, 0.0]);
+        // 7 (0), then 0 and 2 (1, the slot decides), then 9 (4), then 5 (9)
+        assert_eq!(regions.iter().map(|r| r.region_slot).collect::<Vec<_>>(), [7, 0, 2, 9, 5]);
+        // the commands travel with their regions
+        assert!(regions.iter().all(|r| r.cmd_offset == u64::from(r.region_slot) * 100 && r.count_offset == u64::from(r.region_slot) * 4));
+        let mut none: Vec<RegionDraw> = Vec::new();
+        sort_front_to_back(&mut none, &[]);
+        assert!(none.is_empty());
     }
 
     #[test]

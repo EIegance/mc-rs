@@ -195,6 +195,29 @@ mod real {
         }
     }
 
+    /// The opaque terrain's nearest-first order (`vk_opaque_front_to_back`, SOD-15) on or off, whatever the options say (the `MC_GFX_DIFF` / `MC_GFX_BENCH`
+    /// harness). False without a native terrain.
+    pub fn set_front_to_back(on: bool) -> bool {
+        match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(t) => {
+                t.set_front_to_back(on);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Regions the GPU-made opaque passes drew since the start, and those drawn nearest first.
+    pub fn front_to_back_totals() -> (u64, u64) {
+        match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(t) => {
+                let s = if render_vk::emu::active_threaded() { t.ended_frame_stats() } else { t.stats() };
+                (s.total_opaque_regions, s.total_sorted_regions)
+            }
+            None => (0, 0),
+        }
+    }
+
     /// The camera's matrices taken on the emulator's side for the native terrain's next passes (`Emu::snapshot_camera`, EMU-RT2); false
     /// without an emulator (the caller reads them with `glGetFloatv`).
     pub fn snapshot_camera() -> bool {
@@ -379,6 +402,10 @@ mod real {
             if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {
                 terrain.set_gpu_translucent(paths.vk_gpu_translucent);
             }
+            // `vk_opaque_front_to_back` (SOD-15): the opaque regions nearest first (the environment variable of the bench tools wins)
+            if std::env::var_os("MC_VK_TERRAIN_FRONT_TO_BACK").is_none() {
+                terrain.set_front_to_back(paths.vk_opaque_front_to_back);
+            }
             // `vk_vertex_palette` (SOD-5): the sections are uploaded as 16-byte palette vertices (nothing is uploaded yet)
             terrain.set_vertex_palette(paths.vk_vertex_palette);
             if paths.gpu_culling && !terrain.gpu_culling_active() {
@@ -504,6 +531,13 @@ mod real {
                     }
                 }
             }
+            if now.vk_opaque_front_to_back != was.vk_opaque_front_to_back {
+                if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    if std::env::var_os("MC_VK_TERRAIN_FRONT_TO_BACK").is_none() {
+                        t.set_front_to_back(now.vk_opaque_front_to_back);
+                    }
+                }
+            }
             if now.vk_watertight_seams != was.vk_watertight_seams {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     t.set_watertight(now.vk_watertight_seams);
@@ -595,6 +629,9 @@ mod real {
                         terrain.set_gpu_culling(now.gpu_culling);
                     }
                     terrain.set_watertight(now.vk_watertight_seams);
+                    if std::env::var_os("MC_VK_TERRAIN_FRONT_TO_BACK").is_none() {
+                        terrain.set_front_to_back(now.vk_opaque_front_to_back);
+                    }
                     if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {
                         terrain.set_gpu_translucent(now.vk_gpu_translucent);
                     }
@@ -705,7 +742,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -743,6 +780,15 @@ mod none {
     }
 
     pub fn translucent_totals() -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// No Vulkan in this build: no native terrain.
+    pub fn set_front_to_back(_on: bool) -> bool {
+        false
+    }
+
+    pub fn front_to_back_totals() -> (u64, u64) {
         (0, 0)
     }
 
@@ -861,7 +907,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{dry_begin, dry_end, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{dry_begin, dry_end, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;
