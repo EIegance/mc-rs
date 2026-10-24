@@ -490,7 +490,10 @@ mod streams {
         e.dry_end();
         unsafe { e.EndList() };
         assert!(e.dry_begin() && recording(&e));
+        unsafe { e.Enable(gl::BLEND) };
+        assert!(pending(&e));
         e.dry_end();
+        assert!(!pending(&e), "the run was handed over when the sink closed");
         assert!(!recording(&e) && !active());
     }
 }
