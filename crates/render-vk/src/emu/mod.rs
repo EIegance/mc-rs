@@ -808,6 +808,9 @@ impl Emu {
     #[track_caller]
     pub fn run<R>(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut g = self.lock();
+        if self.profiling {
+            profile::note_site(std::panic::Location::caller());
+        }
         // (a command that may change what a draw looks like ends the native entity batch's claim on "the same state")
         g.epoch += 1;
         Self::run_locked(&mut g, tag, f)
@@ -818,6 +821,9 @@ impl Emu {
     #[track_caller]
     pub fn run_pure<R>(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut g = self.lock();
+        if self.profiling {
+            profile::note_site(std::panic::Location::caller());
+        }
         Self::run_locked(&mut g, tag, f)
     }
 
@@ -837,6 +843,9 @@ impl Emu {
     pub fn post_pure(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
         // (SOD-17: the calls the dry sink collected come first)
         self.dry_flush();
+        if self.profiling {
+            profile::note_site(std::panic::Location::caller());
+        }
         if let Some(t) = self.thread() {
             // (on a thread that is not the queue's the command runs there, after what was handed over)
             if t.is_owner() {
@@ -856,14 +865,18 @@ impl Emu {
 
     /// [`Emu::post_pure`] of a command that reads `payload` (copied into the queue when threaded; the epoch is the command's business).
     #[inline]
+    #[track_caller]
     pub fn post_with(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
         self.dry_flush();
+        if self.profiling {
+            profile::note_site(std::panic::Location::caller());
+        }
         self.post_with_unchecked(tag, payload, f);
     }
 
     /// [`Emu::post_with`] without the check for a pending dry run (the run's own command).
     #[inline]
-    pub(super) fn post_with_unchecked(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
+    pub(crate) fn post_with_unchecked(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
         if let Some(t) = self.thread() {
             if t.is_owner() {
                 if self.profiling {

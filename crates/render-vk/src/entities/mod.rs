@@ -31,6 +31,9 @@ pub mod batch;
 pub mod instance;
 pub mod mesh;
 pub mod mstack;
+pub mod walk;
+#[cfg(test)]
+mod walk_tests;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -558,6 +561,10 @@ impl Emu {
     /// An op of a native matrix region of a threaded emulator (`emu_thread`), queued: see [`Inner::region_op`].
     pub fn region(&self, op: mstack::RegionOp, tag: usize) {
         use mstack::RegionOp as Op;
+        // (SOD-18: with `vk_native_model_walk` the ops wait in a buffer of this thread and reach the worker as one command)
+        if self.walk_take(op, tag) {
+            return;
+        }
         // (EMU-RT2: one closure per kind of op, holding only the op's arguments: the push, the pop and the region's ends are one word of the
         // queue, a draw two, a transform three, instead of four each; every word written is a cache line the worker reads)
         match op {
