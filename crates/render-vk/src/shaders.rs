@@ -25,6 +25,11 @@ pub fn terrain_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain.spv")))
 }
 
+/// Render Scale's upscale pass (LOWEND-2): entry points `vs_main` and `fs_main` (`upscale.wgsl`).
+pub fn upscale_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/upscale.spv")))
+}
+
 /// The terrain's culling compute shader: entry point `cs_main` (`terrain_cull.wgsl`, VK11).
 pub fn terrain_cull_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain_cull.spv")))

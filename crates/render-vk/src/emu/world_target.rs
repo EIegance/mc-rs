@@ -1,0 +1,516 @@
+//! Render Scale (LOWEND-2; **not vanilla**, Rust-only, off by default): the 3D world is drawn into an offscreen colour + depth target of a
+//! share of the window's size and stretched over the frame; the GUI is drawn on the frame itself afterwards, at the window's size.
+//!
+//! The client calls [`world_begin`] before `Game::render_world` and [`world_end`] after it (both only with a scale under 100 %: at 100 %
+//! nothing is recorded, the frame is the old frame). Both are commands of the GL stream ([`super::in_stream`]), so a threaded emulator runs
+//! them in order with the draws. Between the two, `FrameState.ctx` holds the world target's views, images and extent: every pass that reads
+//! the frame's targets (terrain, particles, entities, marks, mid-frame clears) follows without knowing. The game keeps calling
+//! `glViewport(0, 0, display_w, display_h)`; [`scale_viewport`] shrinks it while the world target is bound, and lines (the block outline)
+//! keep their pixel width on the frame ([`line_width`]).
+//!
+//! One target pair per frame slot (the upscale pass of frame N may still read its image while frame N + 1 draws the next one). A change of
+//! the window size or of the scale makes them again after `vkDeviceWaitIdle` (rare, and simpler than retiring them one by one).
+
+use std::sync::Arc;
+
+use ash::vk;
+
+use super::rec::FrameState;
+use super::Inner;
+use crate::device::{Device, Target};
+use crate::error::{VkCtx, VkError};
+use crate::frame::{FrameCtx, DEPTH_FORMAT};
+use crate::shaders::upscale_spirv;
+
+/// How the world target is stretched over the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upscaler {
+    /// The source texel under the pixel centre: crisp, best at 50 %.
+    Nearest,
+    /// A linear-clamp sample at the pixel centre.
+    Bilinear,
+}
+
+impl Upscaler {
+    fn mode(self) -> u32 {
+        match self {
+            Upscaler::Nearest => 0,
+            Upscaler::Bilinear => 1,
+        }
+    }
+}
+
+/// The smallest share (per cent) the option allows.
+pub const MIN_PERCENT: u32 = 25;
+
+/// The world target's size for a frame of `frame` pixels at `percent` per cent: `round(size * percent / 100)`, at least 1.
+pub fn world_extent(frame: (u32, u32), percent: u32) -> (u32, u32) {
+    let p = u64::from(percent.clamp(MIN_PERCENT, 100));
+    let f = |n: u32| ((u64::from(n) * p + 50) / 100).max(1) as u32;
+    (f(frame.0), f(frame.1))
+}
+
+/// The game's viewport `[x, y, w, h]` (in frame pixels) in the world target: x and y round down, w and h to the nearest, at least 1.
+pub fn scale_viewport(vp: [i32; 4], percent: u32) -> [i32; 4] {
+    let p = i64::from(percent.clamp(MIN_PERCENT, 100));
+    let floor = |n: i32| (i64::from(n) * p).div_euclid(100) as i32;
+    let round = |n: i32| ((i64::from(n) * p + 50).div_euclid(100) as i32).max(1);
+    [floor(vp[0]), floor(vp[1]), round(vp[2]), round(vp[3])]
+}
+
+/// A line's width in the world target: `width * scale` (at least 1 pixel), so the outline keeps its width on the frame.
+pub fn line_width(width: f32, percent: u32) -> f32 {
+    if percent >= 100 {
+        return width.max(1.0);
+    }
+    (width * (percent.clamp(MIN_PERCENT, 100) as f32 / 100.0)).max(1.0)
+}
+
+/// What a frame in the world scope remembers: the frame's own context (restored by [`world_end`]) and the share.
+#[derive(Clone, Copy, Debug)]
+pub struct WorldScope {
+    pub saved: FrameCtx,
+    pub percent: u32,
+}
+
+const PUSH_BYTES: u32 = 20;
+
+fn push_bytes(src: (u32, u32), dst: (u32, u32), upscaler: Upscaler) -> [u8; PUSH_BYTES as usize] {
+    let mut b = [0u8; PUSH_BYTES as usize];
+    for (i, v) in [src.0 as f32, src.1 as f32, dst.0 as f32, dst.1 as f32].into_iter().enumerate() {
+        b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    b[16..20].copy_from_slice(&upscaler.mode().to_le_bytes());
+    b
+}
+
+struct WorldSlot {
+    color: Target,
+    depth: Target,
+    set: vk::DescriptorSet,
+}
+
+/// The world targets of the frame slots, the upscale pipeline and its descriptors.
+pub struct WorldTargets {
+    device: Arc<Device>,
+    color_format: vk::Format,
+    size: (u32, u32),
+    slots: Vec<WorldSlot>,
+    shader: vk::ShaderModule,
+    set_layout: vk::DescriptorSetLayout,
+    layout: vk::PipelineLayout,
+    pipeline: vk::Pipeline,
+    sampler: vk::Sampler,
+    pool: vk::DescriptorPool,
+}
+
+impl WorldTargets {
+    fn new(device: &Arc<Device>, color_format: vk::Format, frames: usize) -> Result<WorldTargets, VkError> {
+        let mut me = WorldTargets {
+            device: device.clone(),
+            color_format,
+            size: (0, 0),
+            slots: Vec::new(),
+            shader: vk::ShaderModule::null(),
+            set_layout: vk::DescriptorSetLayout::null(),
+            layout: vk::PipelineLayout::null(),
+            pipeline: vk::Pipeline::null(),
+            sampler: vk::Sampler::null(),
+            pool: vk::DescriptorPool::null(),
+        };
+        // (on an error from here `Drop` destroys what exists)
+        me.init(frames)?;
+        Ok(me)
+    }
+
+    fn init(&mut self, frames: usize) -> Result<(), VkError> {
+        let d = self.device.raw().clone();
+        let spirv = upscale_spirv();
+        self.shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spirv), None) }.ctx("vkCreateShaderModule")?;
+        let bindings = [
+            vk::DescriptorSetLayoutBinding::default().binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default().binding(1).descriptor_type(vk::DescriptorType::SAMPLER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        ];
+        self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }
+            .ctx("vkCreateDescriptorSetLayout")?;
+        let set_layouts = [self.set_layout];
+        let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::FRAGMENT).offset(0).size(PUSH_BYTES)];
+        self.layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&ranges), None) }
+            .ctx("vkCreatePipelineLayout")?;
+        let sampler = vk::SamplerCreateInfo::default()
+            .mag_filter(vk::Filter::LINEAR)
+            .min_filter(vk::Filter::LINEAR)
+            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .min_lod(0.0)
+            .max_lod(0.0);
+        self.sampler = unsafe { d.create_sampler(&sampler, None) }.ctx("vkCreateSampler")?;
+        let sizes = [
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(frames as u32),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(frames as u32),
+        ];
+        self.pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(frames as u32).pool_sizes(&sizes), None) }
+            .ctx("vkCreateDescriptorPool")?;
+        let stages = [
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_main"),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(c"fs_main"),
+        ];
+        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+        let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).cull_mode(vk::CullModeFlags::NONE).line_width(1.0);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        // (the scope has a depth attachment; the pass neither tests nor writes it)
+        let depth_state = vk::PipelineDepthStencilStateCreateInfo::default();
+        let attachment = [vk::PipelineColorBlendAttachmentState::default().blend_enable(false).color_write_mask(vk::ColorComponentFlags::RGBA)];
+        let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachment);
+        let states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states);
+        let color_formats = [self.color_format];
+        let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats).depth_attachment_format(DEPTH_FORMAT);
+        let pci = [vk::GraphicsPipelineCreateInfo::default()
+            .push_next(&mut rendering)
+            .stages(&stages)
+            .vertex_input_state(&vertex_input)
+            .input_assembly_state(&input_assembly)
+            .viewport_state(&viewport)
+            .rasterization_state(&raster)
+            .multisample_state(&multisample)
+            .depth_stencil_state(&depth_state)
+            .color_blend_state(&blend)
+            .dynamic_state(&dynamic)
+            .layout(self.layout)];
+        self.pipeline = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
+        // (the slots' images are made by `resize`)
+        self.slots = (0..frames).map(|_| WorldSlot { color: Target::null(), depth: Target::null(), set: vk::DescriptorSet::null() }).collect();
+        Ok(())
+    }
+
+    /// Makes the target pairs `size` big (after the device is idle, when they existed) and points the descriptor sets at their colour images.
+    fn resize(&mut self, size: (u32, u32)) -> Result<(), VkError> {
+        if self.size == size {
+            return Ok(());
+        }
+        let d = self.device.raw().clone();
+        // SAFETY: the device is alive; the call only waits
+        unsafe {
+            let _ = d.device_wait_idle();
+        }
+        self.free_images();
+        self.size = (0, 0);
+        let extent = vk::Extent2D { width: size.0, height: size.1 };
+        for i in 0..self.slots.len() {
+            let color = self.device.create_target(
+                extent,
+                self.color_format,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+                vk::ImageAspectFlags::COLOR,
+                "render scale colour",
+            )?;
+            self.slots[i].color = color;
+            let depth = self.device.create_target(extent, DEPTH_FORMAT, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT, vk::ImageAspectFlags::DEPTH, "render scale depth")?;
+            self.slots[i].depth = depth;
+        }
+        unsafe { d.reset_descriptor_pool(self.pool, vk::DescriptorPoolResetFlags::empty()) }.ctx("vkResetDescriptorPool")?;
+        let layouts = vec![self.set_layout; self.slots.len()];
+        let sets = unsafe { d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&layouts)) }
+            .ctx("vkAllocateDescriptorSets")?;
+        for (slot, set) in self.slots.iter_mut().zip(sets) {
+            slot.set = set;
+            let image = [vk::DescriptorImageInfo::default().image_view(slot.color.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+            let sampler = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
+            let writes = [
+                vk::WriteDescriptorSet::default().dst_set(set).dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image),
+                vk::WriteDescriptorSet::default().dst_set(set).dst_binding(1).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sampler),
+            ];
+            unsafe { d.update_descriptor_sets(&writes, &[]) };
+        }
+        self.size = size;
+        Ok(())
+    }
+
+    fn free_images(&mut self) {
+        for s in &mut self.slots {
+            self.device.destroy_target(&mut s.color);
+            self.device.destroy_target(&mut s.depth);
+            s.set = vk::DescriptorSet::null();
+        }
+    }
+
+    /// The bytes the targets hold now (colour 4 bytes, depth 4 bytes a pixel, per slot).
+    pub fn bytes(&self) -> u64 {
+        u64::from(self.size.0) * u64::from(self.size.1) * 8 * self.slots.len() as u64
+    }
+}
+
+impl Drop for WorldTargets {
+    fn drop(&mut self) {
+        let d = self.device.raw().clone();
+        // SAFETY: the device is alive (this holds a reference); the objects are destroyed once, after the device is idle
+        unsafe {
+            let _ = d.device_wait_idle();
+            self.free_images();
+            if self.pipeline != vk::Pipeline::null() {
+                d.destroy_pipeline(self.pipeline, None);
+            }
+            if self.pool != vk::DescriptorPool::null() {
+                d.destroy_descriptor_pool(self.pool, None);
+            }
+            if self.sampler != vk::Sampler::null() {
+                d.destroy_sampler(self.sampler, None);
+            }
+            if self.layout != vk::PipelineLayout::null() {
+                d.destroy_pipeline_layout(self.layout, None);
+            }
+            if self.set_layout != vk::DescriptorSetLayout::null() {
+                d.destroy_descriptor_set_layout(self.set_layout, None);
+            }
+            if self.shader != vk::ShaderModule::null() {
+                d.destroy_shader_module(self.shader, None);
+            }
+        }
+    }
+}
+
+fn image_barrier(image: vk::Image, aspect: vk::ImageAspectFlags, from: vk::ImageLayout, to: vk::ImageLayout, src: (vk::PipelineStageFlags, vk::AccessFlags), dst: (vk::PipelineStageFlags, vk::AccessFlags)) -> (vk::ImageMemoryBarrier<'static>, vk::PipelineStageFlags, vk::PipelineStageFlags) {
+    let b = vk::ImageMemoryBarrier::default()
+        .src_access_mask(src.1)
+        .dst_access_mask(dst.1)
+        .old_layout(from)
+        .new_layout(to)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .image(image)
+        .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(aspect).level_count(1).layer_count(1));
+    (b, src.0, dst.0)
+}
+
+impl Inner {
+    /// [`world_begin`] on the state at hand.
+    pub fn world_begin(&mut self, percent: u32) {
+        if percent >= 100 {
+            return;
+        }
+        // (the entity parts and merged draws drawn so far belong to the frame's own scope)
+        self.flush_batches();
+        let Inner { gpu, frame, world, unsup, .. } = self;
+        let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return };
+        if frame.world.is_some() {
+            return;
+        }
+        let device = Arc::clone(&gpu.device);
+        let ctx = frame.ctx;
+        let size = world_extent((ctx.extent.width, ctx.extent.height), percent);
+        if world.as_ref().is_none_or(|t| t.color_format != ctx.color_format || t.slots.len() != ctx.frames_in_flight) {
+            *world = None;
+            match WorldTargets::new(&device, ctx.color_format, ctx.frames_in_flight) {
+                Ok(t) => *world = Some(Box::new(t)),
+                Err(e) => {
+                    unsup.error("the render scale pipeline", &e);
+                    return;
+                }
+            }
+        }
+        let Some(t) = world.as_mut() else { return };
+        let before = t.size;
+        if let Err(e) = t.resize(size) {
+            t.size = (0, 0);
+            unsup.error("the render scale targets", &e);
+            return;
+        }
+        if before != size {
+            eprintln!(
+                "[render-vk] render scale {percent} %: the world is drawn at {}x{} for a {}x{} frame ({:.1} MiB of targets)",
+                size.0,
+                size.1,
+                ctx.extent.width,
+                ctx.extent.height,
+                t.bytes() as f64 / (1024.0 * 1024.0)
+            );
+        }
+        let Some(slot) = t.slots.get(ctx.slot) else { return };
+        frame.end_rendering(&device);
+        let (c, cs, cd) = image_barrier(
+            slot.color.image,
+            vk::ImageAspectFlags::COLOR,
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            (vk::PipelineStageFlags::TOP_OF_PIPE, vk::AccessFlags::empty()),
+            (vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::COLOR_ATTACHMENT_READ),
+        );
+        let fragment_tests = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+        let (dp, ds, dd) = image_barrier(
+            slot.depth.image,
+            vk::ImageAspectFlags::DEPTH,
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+            (vk::PipelineStageFlags::TOP_OF_PIPE, vk::AccessFlags::empty()),
+            (fragment_tests, vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE),
+        );
+        // SAFETY: `ctx.cmd` is recording outside a rendering scope; the images are the slot's own
+        unsafe {
+            device.raw().cmd_pipeline_barrier(ctx.cmd, cs, cd, vk::DependencyFlags::empty(), &[], &[], &[c]);
+            device.raw().cmd_pipeline_barrier(ctx.cmd, ds, dd, vk::DependencyFlags::empty(), &[], &[], &[dp]);
+        }
+        frame.world = Some(WorldScope { saved: ctx, percent });
+        frame.ctx.extent = vk::Extent2D { width: size.0, height: size.1 };
+        frame.ctx.color_view = slot.color.view;
+        frame.ctx.color_image = slot.color.image;
+        frame.ctx.depth_view = slot.depth.view;
+        frame.ctx.depth_image = slot.depth.image;
+        frame.reset_bound();
+        frame.begin_rendering(&device, false);
+    }
+
+    /// [`world_end`] on the state at hand.
+    pub fn world_end(&mut self, upscaler: Upscaler) {
+        self.flush_batches();
+        let Inner { gpu, frame, world, .. } = self;
+        let (Some(gpu), Some(frame), Some(t)) = (gpu.as_ref(), frame.as_mut(), world.as_ref()) else { return };
+        let Some(scope) = frame.world else { return };
+        let device = Arc::clone(&gpu.device);
+        let world_ctx = frame.ctx;
+        frame.end_rendering(&device);
+        let (c, cs, cd) = image_barrier(
+            world_ctx.color_image,
+            vk::ImageAspectFlags::COLOR,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            (vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags::COLOR_ATTACHMENT_WRITE),
+            (vk::PipelineStageFlags::FRAGMENT_SHADER, vk::AccessFlags::SHADER_READ),
+        );
+        // (the frame's own earlier writes, before the pass overwrites every pixel)
+        let attachments = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+        let memory = [vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE)
+            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ)];
+        let cmd = scope.saved.cmd;
+        // SAFETY: `cmd` is recording outside a rendering scope
+        unsafe {
+            device.raw().cmd_pipeline_barrier(cmd, cs, cd, vk::DependencyFlags::empty(), &[], &[], &[c]);
+            device.raw().cmd_pipeline_barrier(cmd, attachments, attachments, vk::DependencyFlags::empty(), &memory, &[], &[]);
+        }
+        frame.ctx = scope.saved;
+        frame.world = None;
+        frame.reset_bound();
+        // the colour is overwritten whole; the GUI clears the depth itself, so a cleared depth is what it expects
+        frame.begin_rendering_ops(&device, vk::AttachmentLoadOp::DONT_CARE, vk::AttachmentLoadOp::CLEAR);
+        let Some(slot) = t.slots.get(scope.saved.slot) else { return };
+        let ext = scope.saved.extent;
+        let raw = device.raw();
+        // SAFETY: a scope is open on `cmd`; the pipeline, layout and set are alive and made for this colour format
+        unsafe {
+            raw.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, t.pipeline);
+            raw.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: ext.width as f32, height: ext.height as f32, min_depth: 0.0, max_depth: 1.0 }]);
+            raw.cmd_set_scissor(cmd, 0, &[vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: ext }]);
+            raw.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, t.layout, 0, &[slot.set], &[]);
+            let pc = push_bytes(t.size, (ext.width, ext.height), upscaler);
+            raw.cmd_push_constants(cmd, t.layout, vk::ShaderStageFlags::FRAGMENT, 0, &pc);
+            raw.cmd_draw(cmd, 3, 1, 0, 0);
+        }
+        // (the pass bound its own pipeline, set and dynamic state)
+        frame.reset_bound();
+    }
+
+    /// The scale (per cent) the frame is drawn at now: 100 outside the world scope.
+    pub fn world_percent(&self) -> u32 {
+        self.frame.as_ref().and_then(|f| f.world).map_or(100, |w| w.percent)
+    }
+}
+
+impl FrameState {
+    /// The size of the frame's own target (the window's), whether or not the world target is bound.
+    pub fn native_extent(&self) -> vk::Extent2D {
+        self.world.map_or(self.ctx.extent, |w| w.saved.extent)
+    }
+
+    /// The share (per cent) the frame is drawn at: 100 unless the world target is bound.
+    pub fn percent(&self) -> u32 {
+        self.world.map_or(100, |w| w.percent)
+    }
+}
+
+/// Switches the frame to the world target (`percent` per cent of the window, 25 to 99) at this point of the GL stream: everything drawn
+/// until [`world_end`] goes to it. A no-op at 100.
+pub fn world_begin(percent: u32) {
+    if percent >= 100 {
+        return;
+    }
+    super::in_stream(move |inner| inner.world_begin(percent));
+}
+
+/// Ends the world scope at this point of the GL stream: the world target is stretched over the frame (`upscaler`) and the frame is back
+/// as the GUI draws on it. A no-op when no world scope is open.
+pub fn world_end(upscaler: Upscaler) {
+    super::in_stream(move |inner| inner.world_end(upscaler));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_world_size_is_the_rounded_share_and_never_zero() {
+        assert_eq!(world_extent((1920, 1080), 50), (960, 540));
+        assert_eq!(world_extent((1920, 1080), 75), (1440, 810));
+        assert_eq!(world_extent((3840, 2160), 100), (3840, 2160));
+        // odd sizes round to the nearest
+        assert_eq!(world_extent((855, 481), 50), (428, 241));
+        assert_eq!(world_extent((854, 480), 25), (214, 120));
+        assert_eq!(world_extent((1, 1), 25), (1, 1));
+        assert_eq!(world_extent((3, 3), 25), (1, 1));
+        // out of range is limited
+        assert_eq!(world_extent((100, 100), 5), (25, 25));
+        assert_eq!(world_extent((100, 100), 400), (100, 100));
+    }
+
+    #[test]
+    fn the_whole_frame_viewport_is_the_world_target() {
+        for (w, h) in [(1920, 1080), (855, 481), (1, 1), (3, 7), (4001, 2999)] {
+            for p in (25..=100).step_by(5) {
+                let (ew, eh) = world_extent((w, h), p);
+                assert_eq!(scale_viewport([0, 0, w as i32, h as i32], p), [0, 0, ew as i32, eh as i32], "{w}x{h} at {p} %");
+            }
+        }
+    }
+
+    #[test]
+    fn the_viewport_at_100_per_cent_is_the_game_s() {
+        assert_eq!(scale_viewport([0, 0, 854, 480], 100), [0, 0, 854, 480]);
+        assert_eq!(scale_viewport([13, 7, 100, 50], 100), [13, 7, 100, 50]);
+    }
+
+    #[test]
+    fn a_viewport_rounds_its_origin_down_and_its_size_to_the_nearest() {
+        assert_eq!(scale_viewport([5, 5, 11, 11], 50), [2, 2, 6, 6]);
+        assert_eq!(scale_viewport([-5, 0, 10, 10], 50), [-3, 0, 5, 5]);
+        // never empty
+        assert_eq!(scale_viewport([0, 0, 1, 1], 25), [0, 0, 1, 1]);
+        assert_eq!(scale_viewport([0, 0, 0, 0], 50)[2..], [1, 1]);
+    }
+
+    #[test]
+    fn a_line_keeps_its_width_on_the_frame() {
+        // GL's default width is 1; the emulator never draws thinner
+        assert_eq!(line_width(1.0, 100), 1.0);
+        assert_eq!(line_width(0.5, 100), 1.0);
+        assert_eq!(line_width(2.0, 100), 2.0);
+        assert_eq!(line_width(2.0, 50), 1.0);
+        assert_eq!(line_width(4.0, 50), 2.0);
+        assert_eq!(line_width(1.0, 50), 1.0);
+        assert_eq!(line_width(4.0, 75), 3.0);
+    }
+
+    #[test]
+    fn the_push_block_is_the_sizes_and_the_mode() {
+        let b = push_bytes((960, 540), (1920, 1080), Upscaler::Bilinear);
+        assert_eq!(f32::from_le_bytes(b[0..4].try_into().unwrap()), 960.0);
+        assert_eq!(f32::from_le_bytes(b[4..8].try_into().unwrap()), 540.0);
+        assert_eq!(f32::from_le_bytes(b[8..12].try_into().unwrap()), 1920.0);
+        assert_eq!(f32::from_le_bytes(b[12..16].try_into().unwrap()), 1080.0);
+        assert_eq!(u32::from_le_bytes(b[16..20].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(push_bytes((1, 1), (1, 1), Upscaler::Nearest)[16..20].try_into().unwrap()), 0);
+    }
+}
