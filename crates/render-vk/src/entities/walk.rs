@@ -210,7 +210,7 @@ impl Emu {
 impl Inner {
     /// Runs a batch of region ops ([`Emu::walk_flush`]): each as the queued op it stands for.
     pub fn region_batch(&mut self, bytes: &[u8], ops: u32) {
-        let mut w = bytes.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]));
+        let mut w = bytes.as_chunks::<4>().0.iter().map(|c| u32::from_ne_bytes(*c));
         let f = |w: &mut dyn Iterator<Item = u32>| f32::from_bits(w.next().expect("an argument of a region op"));
         for _ in 0..ops {
             let op = match w.next().expect("a region op") {

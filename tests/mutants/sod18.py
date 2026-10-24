@@ -8,8 +8,8 @@ MUTS = [
     (D, '        if crate::entities::walk::pending(self) || pending(self) {', '        if pending(self) {'),
     (D, '        if crate::entities::walk::pending(self) {\n            self.walk_flush();\n        }', ''),
     # the profile tag and the buffer's size
-    (W, '        } else if b.tag != tag || b.len + 5 > CAP {', '        } else if b.len + 5 > CAP {'),
-    (W, '        } else if b.tag != tag || b.len + 5 > CAP {', '        } else if b.tag != tag || b.len + 5 > CAP + 8 {'),
+    (W, '            if b.tag != tag || b.len + 5 > CAP {', '            if b.len + 5 > CAP {'),
+    (W, '            if b.tag != tag || b.len + 5 > CAP {', '            if b.tag != tag || b.len + 5 > CAP + 8 {'),
     # the regions inside the buffered one
     (W, '                if b.depth > 1 {', '                if b.depth > 2 {'),
     (W, '                b.depth -= 1;\n                if b.depth > 0 {', '                b.depth -= 1;\n                if b.depth > 1 {'),
