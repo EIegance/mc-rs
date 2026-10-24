@@ -157,8 +157,8 @@ impl Emu {
                     return true;
                 }
             }
-            // (a draw outside a region, or ops of a region that was not buffered: queued, after what waits)
-            _ if b.depth == 0 || !b.buffered => return false,
+            // (a draw outside a region, or ops of a region that was not buffered - the depth counts only the buffered ones: queued, after what waits)
+            _ if b.depth == 0 => return false,
             RegionOp::End => {
                 b.depth -= 1;
                 if b.depth > 0 {

@@ -15,7 +15,8 @@ MUTS = [
     (W, '                b.depth -= 1;\n                if b.depth > 0 {', '                b.depth -= 1;\n                if b.depth > 1 {'),
     # the mode a region keeps
     (W, '                    b.buffered = ENABLED.load(Ordering::Relaxed) && self.threaded();', '                    b.buffered = self.threaded();'),
-    (W, '            _ if b.depth == 0 || !b.buffered => return false,', '            _ if b.depth == 0 => return false,'),
+    # (`_ if b.depth == 0 || !b.buffered`: the second half was equivalent, the depth counts only buffered regions: removed)
+    (W, '            _ if b.depth == 0 => return false,', '            _ if false => return false,'),
     (W, '                if !b.buffered {\n                    return false;\n                }\n                b.depth += 1;', '                b.depth += 1;'),
     # handing the ops over
     (W, '        b.len = 0;\n        b.ops = 0;\n        b.emu = 0;', '        b.len = 0;\n        b.ops = 0;'),
