@@ -151,13 +151,14 @@ fn main() {
     let water: Vec<u32> = sections.iter().filter(|s| s.1[1] != 0).map(|s| s.1[1]).rev().collect();
     println!("scene: {} sections, {} with water, built in {:.1} s; target {}x{}", sections.len(), water.len(), t0.elapsed().as_secs_f64(), size.0, size.1);
 
-    let off = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false };
+    let off = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false, gpu_translucent: false };
     let modes = [
         ("per-section draws (VK7b)", off),
         ("+ indirect multi-draw", DrawOptions { indirect: true, group: true, ..off }),
         ("+ frustum octree", DrawOptions { indirect: true, group: true, cull: true, ..off }),
         ("+ facing buckets (all)", DrawOptions::default()),
         ("GPU culling (VK11)", DrawOptions { gpu_cull: true, ..DrawOptions::default() }),
+        ("+ GPU translucent (SOD-7)", DrawOptions { gpu_cull: true, gpu_translucent: true, ..DrawOptions::default() }),
     ];
     let proj = perspective(70.0, size.0 as f32 / size.1 as f32, 0.05, 16.0 * radius as f32 + 64.0);
     let fog = Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false };

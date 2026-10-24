@@ -102,6 +102,8 @@ pub struct Book {
     free_region_slots: Vec<u32>,
     /// Per table slot, bit `l` set while the section has layer `l` (the GPU culling's list filter; a read of one byte).
     layer_masks: Vec<u8>,
+    /// Per table slot, the region slot of the section (SOD-7: the translucent list is cut into runs of one region without a look at the record).
+    region_slot_of: Vec<u32>,
 }
 
 /// The new capacity of an arena that cannot hold `need` more vertices: at least half as much again.
@@ -130,6 +132,11 @@ impl Book {
     /// The layers (bit `l` = layer `l`) the section in table slot `slot` has; 0 for a free slot.
     pub fn layer_mask(&self, slot: u32) -> u8 {
         self.layer_masks.get(slot as usize).copied().unwrap_or(0)
+    }
+
+    /// The region slot (`Region::slot`) of the section in table slot `slot`; meaningful while the slot is in use.
+    pub fn region_slot_of(&self, slot: u32) -> u32 {
+        self.region_slot_of.get(slot as usize).copied().unwrap_or(u32::MAX)
     }
 
     /// The number of region slots ever made (the length of the GPU culling's per-region tables).
@@ -212,10 +219,12 @@ impl Book {
             None => {
                 self.slots.push(Some(rec));
                 self.layer_masks.push(0);
+                self.region_slot_of.push(0);
                 (self.slots.len() - 1) as u32
             }
         };
         self.layer_masks[slot as usize] = mask;
+        self.region_slot_of[slot as usize] = region_slot;
         self.by_key.insert(key, slot);
         Inserted { slot, region: region_key, region_slot }
     }

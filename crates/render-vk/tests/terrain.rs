@@ -527,7 +527,7 @@ fn layer_of(index: usize, words: Vec<u32>) -> Option<Arc<render_vk::terrain::Com
     Some(Arc::new(compact_layer(index, &words, n as i32, 7, true, true, true)))
 }
 
-const ALL_OFF: DrawOptions = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false };
+const ALL_OFF: DrawOptions = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false, gpu_translucent: false };
 
 type Scene = Vec<((i32, i32, i32), [u32; 2])>;
 
@@ -715,7 +715,7 @@ fn a_bucketed_translucent_layer_is_never_skipped_for_facing_away() {
 
 // ---- VK11: the GPU culling
 
-const GPU: DrawOptions = DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: true };
+const GPU: DrawOptions = DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: true, gpu_translucent: false };
 
 /// Turns the GPU culling on; false (after a note) on a device without `drawIndirectCount`, where the CPU path draws and there is nothing to test.
 fn gpu_available(t: &Terrain) -> bool {
@@ -948,4 +948,181 @@ fn the_culling_buffers_are_made_again_as_the_list_grows_and_every_frame_still_dr
         assert!(got.rgba == want.rgba, "step {step}: the picture changed with {} sections", handles.len());
     }
     finish(r, t, "gpu growth");
+}
+
+// ---- SOD-7: the translucent pass on the GPU, in the game's order
+
+const GPU_ORDERED: DrawOptions = DrawOptions { gpu_translucent: true, ..GPU };
+
+/// Turns the GPU culling and the ordered translucent pass on; false (after a note) on a device without `drawIndirectCount`.
+fn ordered_available(t: &Terrain) -> bool {
+    t.set_draw_options(GPU_ORDERED);
+    if t.gpu_translucent_active() {
+        return true;
+    }
+    assert!(!vulkan_required(), "drawIndirectCount is required here but missing");
+    eprintln!("SKIPPED: no drawIndirectCount");
+    false
+}
+
+/// A grid of sections with a few translucent quads each, spread over six regions (x 0..24 is three regions, z 0..12 two), two sections high.
+fn grid_scene(t: &Terrain, rng: &mut Rng, quads: usize) -> Scene {
+    let mut out = Vec::new();
+    for x in 0..24 {
+        for z in 0..12 {
+            for y in 0..2 {
+                let key = (x, y, z);
+                out.push((key, t.upload_section(key, 0, [layer_of(0, random_quads(rng, 8, 255)), layer_of(1, random_quads(rng, quads, 140))])));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_ordered_translucent_pass_never_changes_the_picture() {
+    let Some((mut r, t)) = setup() else { return };
+    if !ordered_available(&t) {
+        return;
+    }
+    let mut rng = Rng(0x0DDB_A11C_AFE5_0007);
+    let scene = random_scene(&t, &mut rng);
+    let variants = [
+        ("cpu all", DrawOptions::default()),
+        ("gpu culling, cpu blended", GPU),
+        ("gpu ordered", GPU_ORDERED),
+        ("gpu ordered, no culling", DrawOptions { cull: false, ..GPU_ORDERED }),
+        ("gpu ordered, no bucket skip", DrawOptions { bucket_skip: false, ..GPU_ORDERED }),
+    ];
+    let (mut coloured, mut segments) = (0usize, 0u64);
+    for pose in 0..24 {
+        let cam = (f64::from(rng.range(-20.0, 200.0)), f64::from(rng.range(-6.0, 30.0)), f64::from(rng.range(10.0, 130.0)));
+        let mv = look(rng.range(-3.2, 3.2), rng.range(-1.3, 1.3));
+        t.set_draw_options(ALL_OFF);
+        let want = world_frame(&mut r, &t, &scene, cam, mv);
+        coloured += usize::from(want.rgba.chunks(4).filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count() > 200);
+        for (name, opts) in variants {
+            t.set_draw_options(opts);
+            let got = world_frame(&mut r, &t, &scene, cam, mv);
+            let diff = got.rgba.chunks(4).zip(want.rgba.chunks(4)).filter(|(a, b)| a != b).count();
+            assert!(diff == 0, "pose {pose} ({cam:?}), {name}: the picture changed ({diff} pixels of {})", got.rgba.len() / 4);
+            let f = t.stats().frame;
+            // the opaque and the depth-only pass are the unordered culling's, the blended one is the ordered pass' when it is on
+            assert_eq!(f.gpu_passes, if opts.gpu_translucent { 3 } else if opts.gpu_cull { 2 } else { 0 }, "{name}: {f:?}");
+            if opts.gpu_translucent {
+                segments += u64::from(f.gpu_regions);
+            }
+        }
+    }
+    assert!(coloured >= 8, "only {coloured} of 24 poses show geometry");
+    assert!(segments > 0);
+    finish(r, t, "ordered options");
+}
+
+#[test]
+fn the_ordered_pass_makes_the_commands_of_the_list_in_the_lists_order() {
+    let Some((mut r, t)) = setup() else { return };
+    t.set_gpu_readback(true);
+    if !ordered_available(&t) {
+        return;
+    }
+    let mut rng = Rng(0xC0FF_EE00_0000_0042);
+    // 576 sections (more than four workgroups of the scan) in six regions: sorted near to far, the list changes region over and over
+    let scene = grid_scene(&t, &mut rng, 5);
+    let (mut commands, mut runs, mut multi) = (0usize, 0usize, 0usize);
+    for pose in 0..40 {
+        let cam = (f64::from(rng.range(-60.0, 400.0)), f64::from(rng.range(-6.0, 30.0)), f64::from(rng.range(-40.0, 230.0)));
+        let mv = look(rng.range(-3.2, 3.2), rng.range(-1.3, 1.3));
+        let _ = world_frame(&mut r, &t, &scene, cam, mv);
+        unsafe { r.device().raw().device_wait_idle() }.expect("wait idle");
+        let (_, water) = world_lists(&scene, cam);
+        let want = t.reference_ordered(&pass_params(1, false, cam, mv), &water);
+        // pass 1 is the depth-only water, pass 2 the blended water: the same list, the same commands
+        for pass in [1, 2] {
+            let got_segments = t.gpu_commands_ordered(pass);
+            let got: Vec<_> = got_segments.iter().flat_map(|(k, c)| c.iter().map(move |c| (*k, *c))).collect();
+            assert_eq!(got.len(), want.len(), "pose {pose} ({cam:?}), pass {pass}");
+            assert!(got.iter().zip(&want).all(|(a, b)| a.0 == b.0 && a.1 == b.1), "pose {pose} ({cam:?}), pass {pass}: the commands or their order differ");
+            commands += got.len();
+            runs += got_segments.len();
+            multi += got_segments.iter().filter(|(_, c)| c.len() > 1).count();
+        }
+    }
+    assert!(commands > 2000 && runs > 400 && multi > 100, "{commands} commands, {runs} segments, {multi} with more than one command");
+    finish(r, t, "ordered commands");
+}
+
+#[test]
+fn a_ghost_a_stale_handle_and_a_listing_many_times_draw_as_the_cpu_path_does() {
+    let Some((mut r, t)) = setup() else { return };
+    if !ordered_available(&t) {
+        return;
+    }
+    let mut rng = Rng(0x0BAD_CAFE_1234_5678);
+    let scene = random_scene(&t, &mut rng);
+    let stale = t.upload_section((20, 0, 0), 0, [None, layer_of(1, random_quads(&mut rng, 4, 140))]);
+    t.remove_section((20, 0, 0), stale);
+    for pose in 0..12 {
+        let cam = (f64::from(rng.range(-20.0, 200.0)), f64::from(rng.range(-6.0, 30.0)), f64::from(rng.range(10.0, 130.0)));
+        let mv = look(rng.range(-3.2, 3.2), rng.range(-1.3, 1.3));
+        let (_, water) = world_lists(&scene, cam);
+        // ghosts (they draw nothing), zeros, a removed section, and every third section listed twice
+        let mut list = vec![0, stale[1]];
+        for (i, &h) in water.iter().enumerate() {
+            if i % 4 == 1 {
+                list.push(h | render_vk::terrain::GHOST);
+            }
+            list.push(h);
+            if i % 3 == 0 {
+                list.push(h);
+            }
+        }
+        let passes = |list: &Vec<u32>| vec![(pass_params(1, true, cam, mv), list.clone()), (pass_params(1, false, cam, mv), list.clone())];
+        t.set_draw_options(ALL_OFF);
+        let want = frame(&mut r, &t, passes(&list));
+        t.set_draw_options(GPU_ORDERED);
+        let got = frame(&mut r, &t, passes(&list));
+        let diff = got.rgba.chunks(4).zip(want.rgba.chunks(4)).filter(|(a, b)| a != b).count();
+        assert_eq!(t.stats().frame.gpu_passes, 2);
+        // (VK11's unordered depth-only pass differs from the CPU path by a few pixels in pose 3, where quads of two sections tie in depth: the ordered
+        // pass does not)
+        assert!(diff == 0, "pose {pose} ({cam:?}): {diff} pixels differ");
+    }
+    finish(r, t, "ordered odd lists");
+}
+
+#[test]
+fn the_ordered_pass_survives_empty_lists_growing_lists_and_regions_that_come_and_go() {
+    let Some((mut r, t)) = setup() else { return };
+    if !ordered_available(&t) {
+        return;
+    }
+    let mut rng = Rng(0x1357_9BDF_0246_8ACE);
+    let cam = (8.0, 8.0, 200.0);
+    let mv = look(0.0, 0.0);
+    // nothing listed: nothing is drawn, nothing breaks
+    let f = frame(&mut r, &t, vec![(pass_params(1, false, cam, mv), vec![])]);
+    assert!(f.rgba.chunks(4).all(|p| p[..3] == [0, 0, 0]));
+    // lists of growing length (the buffers are made again), checked against the CPU path
+    let mut handles: Vec<u32> = Vec::new();
+    let (mut seen_many, mut coloured) = (0, false);
+    for step in 0..8u32 {
+        for _ in 0..(90 * (step + 1)) {
+            let i = handles.len() as u32;
+            let key = ((i % 12) as i32, ((i / 12) % 16) as i32, (i / 192) as i32);
+            handles.push(t.upload_section(key, 0, [None, layer_of(1, random_quads(&mut rng, 2, 120))])[1]);
+        }
+        let pass = |h: &Vec<u32>| vec![(pass_params(1, false, cam, mv), h.clone())];
+        t.set_draw_options(DrawOptions { cull: false, ..GPU_ORDERED });
+        let got = frame(&mut r, &t, pass(&handles));
+        let listed = t.stats().frame.gpu_listed as usize;
+        assert_eq!(listed, handles.len(), "step {step}");
+        seen_many = seen_many.max(listed);
+        coloured |= got.rgba.chunks(4).any(|p| p[..3] != [0, 0, 0]);
+        t.set_draw_options(ALL_OFF);
+        let want = frame(&mut r, &t, pass(&handles));
+        assert!(got.rgba == want.rgba, "step {step}: the picture changed with {} sections", handles.len());
+    }
+    assert!(seen_many > 1000 && coloured, "{seen_many} listed, coloured {coloured}");
+    finish(r, t, "ordered growth");
 }
