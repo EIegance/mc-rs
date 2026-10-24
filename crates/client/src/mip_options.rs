@@ -24,7 +24,7 @@ pub fn is_mip_key(key: &str) -> bool {
 pub struct MipOptions {
     /// `mipmap_levels`: 0 (off, vanilla) to [`MAX_LEVELS`] levels below the base.
     pub levels: u8,
-    /// `anisotropic`: 0 (off) or 2 / 4 / 8 / 16 samples at most (the device's limit caps it).
+    /// `anisotropic`: 0 (off) or 2 / 4 / 8 / 16 samples at most (taken by the terrain shader, inside each sprite).
     pub anisotropic: u8,
 }
 

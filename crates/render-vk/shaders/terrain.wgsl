@@ -206,7 +206,8 @@ fn fog_curve_amount(x: f32) -> f32 {
 // Anisotropic filtering (`anisotropic`, `cam_frac.w` = the most taps, 0 or 1 = off) is done here and not by the sampler: the hardware spreads
 // its taps along the long axis of the pixel's footprint by as much as the footprint is long, far beyond the margin one clamp of the centre can
 // keep inside the tile, so the neighbouring sprite showed as a line along the edges of planks, water and the like (worse the higher the level).
-// Here every tap is clamped into the tile on its own, which is the same as padding the sprite with its own edge texels. The taps follow the
+// Here every tap is kept inside the tile on its own (wrapped round into the sprite when it is beyond it, then clamped to the margin), so the
+// neighbouring sprite is never read. The taps follow the
 // GL_EXT_texture_filter_anisotropic rules: N = min(ceil(Pmax / Pmin), max) equal taps spread along the long axis, each read at level
 // log2(Pmax / N) (trilinear; magnification stays nearest).
 fn tile_clamp(px: vec2<f32>, origin: vec2<f32>, edge: f32, m: f32) -> vec2<f32> {
@@ -231,18 +232,30 @@ fn atlas_color(uv: vec2<f32>) -> vec4<f32> {
     let px = uv * size;
     let ax = gx * size;
     let ay = gy * size;
-    let lx = length(ax);
-    let ly = length(ay);
+    // the footprint of the pixel in atlas texels is the parallelogram of `ax` and `ay`: its long and short axes are the singular values of [ax ay] (the
+    // lengths of the two vectors alone would take a sliver, both vectors long and nearly parallel, for a square and blur it)
     var major = ax;
-    var pmax = lx;
-    var pmin = ly;
-    if ly > lx {
-        major = ay;
-        pmax = ly;
-        pmin = lx;
-    }
+    var pmax = max(length(ax), length(ay));
+    var pmin = min(length(ax), length(ay));
     var taps = 1.0;
     if max_taps > 1.5 {
+        let kxx = ax.x * ax.x + ay.x * ay.x;
+        let kyy = ax.y * ax.y + ay.y * ay.y;
+        let kxy = ax.x * ax.y + ay.x * ay.y;
+        let half = 0.5 * (kxx + kyy);
+        let disc = sqrt(0.25 * (kxx - kyy) * (kxx - kyy) + kxy * kxy);
+        let l1 = half + disc;
+        let c1 = vec2<f32>(l1 - kyy, kxy);
+        let c2 = vec2<f32>(kxy, l1 - kxx);
+        var dir = vec2<f32>(1.0, 0.0);
+        if dot(c1, c1) >= dot(c2, c2) && dot(c1, c1) > 0.0 {
+            dir = normalize(c1);
+        } else if dot(c2, c2) > 0.0 {
+            dir = normalize(c2);
+        }
+        pmax = sqrt(l1);
+        pmin = sqrt(max(half - disc, 0.0));
+        major = dir * pmax;
         taps = clamp(ceil(pmax / max(pmin, 1.0e-6)), 1.0, max_taps);
     }
     // the level read (the plain chain's log2 of the long axis, lower with taps), and the half footprint of its bilinear filter in atlas texels
@@ -266,7 +279,10 @@ fn atlas_color(uv: vec2<f32>) -> vec4<f32> {
     for (var i = 0u; i < n; i = i + 1u) {
         var at = px + major * ((f32(i) + 0.5) / taps - 0.5);
         if tile > 0.5 {
-            at = tile_clamp(at, origin, edge, m);
+            // (a tap beyond the sprite wraps round into it, as the next block of the same sprite would show, then keeps the margin; only a footprint
+            // longer than the sprite gets there, and clamping those taps to its edge texels instead would weigh the edge columns by the overshoot)
+            let rel = at - origin;
+            at = tile_clamp(origin + rel - edge * floor(rel / edge), origin, edge, m);
         }
         sum = sum + textureSampleLevel(atlas, atlas_sampler, at / size, lod);
     }
