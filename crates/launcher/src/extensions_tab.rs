@@ -237,7 +237,7 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
                         }
                     })
                     .response
-                    .on_hover_text("Not vanilla: keeps ground and walls seen at a shallow angle sharp. It works on the mipmaps, so it does nothing while Mipmaps is Off. The graphics card's limit caps it. anisotropic in rust-graphics.txt. The OpenGL renderer ignores it. Takes effect at the next start.");
+                    .on_hover_text("Not vanilla: keeps ground and walls seen at a shallow angle sharp. It works on the mipmaps, so it does nothing while Mipmaps is Off. anisotropic in rust-graphics.txt. The OpenGL renderer ignores it. Takes effect at the next start.");
             });
         });
     });
@@ -253,6 +253,10 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
             .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer the GL emulator's work (the GL state, the batching, recording the Vulkan commands) runs on a worker thread, which also submits and presents the frames, and the game's main thread only queues its GL calls and starts the next frame while the worker finishes the last one (at most one frame behind); what reads GL state back waits for the worker. Every frame is pixel-identical. Uses one more CPU core. Written to rust-graphics.txt (emu_thread=on|off). Takes effect at the next start.");
         ui.checkbox(&mut s.graphics.entity_indirect, "Indirect entity draws")
             .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer a batch of mobs, items and item frames is drawn by one indirect call (vkCmdDrawIndexedIndirect) per arena chunk instead of one draw per mesh, about a hundred draw calls a frame instead of a thousand or more; a weak graphics card's driver feels that. The same commands in the same order: every frame is pixel-identical. Needs the modern tier (bindless entity textures, see Tier); otherwise it does nothing. On by default. Written to rust-graphics.txt (entity_indirect=on|off). Takes effect at the next start.");
+        ui.checkbox(&mut s.graphics.vk_native_model_walk, "Batched model walk")
+            .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer and the worker thread, the matrix calls of a mob's model parts (move, turn, scale, draw, step back: most of what the game hands the emulator with a crowd of mobs) wait in a buffer and reach the worker as one command instead of one each. Needs \"GL emulator on a worker thread\". vk_native_model_walk in rust-graphics.txt.");
+        ui.checkbox(&mut s.graphics.vk_dry_entities_sink, "Cheap hidden entities")
+            .on_hover_text("Not vanilla, but you cannot see it: a mob or chest that is certainly behind terrain (Occlusion culling) still runs all of its code, but with the Vulkan renderer its graphics calls (20 to 40 per mob) no longer go one by one to the GL emulator: they are collected on the game's thread and the emulator gets only what the object changes for the next one, as a single command. Hundreds of hidden mobs (a cave full of them) cost the render thread a fraction of what they did. Every frame is pixel-identical. On by default. Written to rust-graphics.txt (vk_dry_entities_sink=on|off). Takes effect at the next start.");
         ui.horizontal(|ui| {
             ui.label("Tier");
             let g = &mut s.graphics;

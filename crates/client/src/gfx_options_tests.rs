@@ -30,6 +30,8 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (!SECTION_GRAPH_DEFAULT, true, !VK_WATERTIGHT_DEFAULT));
     assert_eq!(o.vk_vertex_palette, !VK_VERTEX_PALETTE_DEFAULT);
     assert_eq!(o.entity_indirect, !ENTITY_INDIRECT_DEFAULT);
+    assert_eq!(o.vk_dry_entities_sink, !VK_DRY_ENTITIES_SINK_DEFAULT);
+    assert_eq!(o.vk_native_model_walk, !VK_NATIVE_MODEL_WALK_DEFAULT);
     assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));
     assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
     assert_eq!((o.vk_tier, o.terrain_path, o.particle_path, o.entity_path), (VkTier::Baseline, DrawPath::Emulated, DrawPath::Emulated, DrawPath::Emulated));
@@ -220,6 +222,8 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.vk_opaque_front_to_back = !start.vk_opaque_front_to_back;
     live.emu_thread = !start.emu_thread;
     live.entity_indirect = !start.entity_indirect;
+    live.vk_dry_entities_sink = !start.vk_dry_entities_sink;
+    live.vk_native_model_walk = !start.vk_native_model_walk;
     live.client_relight = true;
     live.slab_shading_fix = true;
     live.frame_limiter = LimiterKind::Vanilla;
@@ -253,7 +257,7 @@ fn switching_relight_or_slab_moves_the_generations_the_game_follows() {
     edit_many(&[("rod_fix", Some("off"))]);
     assert_eq!((relight_generation(), slab_generation()), (r + 1, s + 2));
     // neither of them, nor the mip options, nor the limiter, asks for a restart
-    edit_many(&[("mipmap_levels", Some("3")), ("anisotropic", Some("8")), ("frame_limiter", Some("vanilla")), ("terrain_path", Some("emulated")), ("emu_thread", Some("on")), ("entity_indirect", Some("off"))]);
+    edit_many(&[("mipmap_levels", Some("3")), ("anisotropic", Some("8")), ("frame_limiter", Some("vanilla")), ("terrain_path", Some("emulated")), ("emu_thread", Some("on")), ("entity_indirect", Some("off")), ("vk_dry_entities_sink", Some("off")), ("vk_native_model_walk", Some("off"))]);
     assert!(pending_restart().is_empty(), "{:?}", pending_restart());
     assert_eq!(current().mip.levels, 3);
     edit_many(&[("vk_tier", Some("modern"))]);

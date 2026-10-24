@@ -21,6 +21,7 @@
 #![cfg_attr(not(feature = "gl-stub"), allow(dead_code))]
 
 pub mod draw;
+pub mod dry;
 pub mod flat;
 pub mod glenum;
 pub mod gpu;
@@ -264,6 +265,15 @@ impl Inner {
                 eprintln!("[emu-profile]   {n:6}  {w}");
             }
         }
+        if self.prof.enabled {
+            let why = dry::why_report();
+            if !why.is_empty() {
+                eprintln!("[emu-profile] what ended the dry sink's runs (whole run, by call site):");
+                for (at, n) in why.iter().take(25) {
+                    eprintln!("[emu-profile]   {n:8}  {at}");
+                }
+            }
+        }
         let summary = self.unsup.summary();
         if !summary.is_empty() || self.unsup.dropped_without_frame > 0 || self.unsup.swallowed_in_lists > 0 || self.unsup.errors > 0 {
             let list: Vec<String> = summary.iter().map(|(k, c)| format!("{k} x{c}")).collect();
@@ -353,7 +363,12 @@ pub struct Emu {
     /// `GL_UNPACK_ALIGNMENT` and `GL_UNPACK_ROW_LENGTH` as the GL thread's `glPixelStorei` calls left them (the worker's state at the same point
     /// of the stream): how many bytes a queued texture upload copies (EMU-RT).
     unpack: [std::sync::atomic::AtomicI32; 2],
+    /// Which emulator this is, for the game thread's buffers that belong to one (SOD-18: never reused, unlike an address).
+    id: u64,
 }
+
+/// The numbers [`Emu::id`] hands out.
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// What the GL thread and the render thread share about the frames the worker begins and ends (EMU-RT).
 #[derive(Default)]
@@ -561,7 +576,7 @@ impl Emu {
                 if pipe.is_some() { ", which also submits and presents the frames" } else { "" }
             );
         }
-        Ok(Emu { thread: thread.into(), inner, profiling: options.profile_every.is_some(), pipe: Mutex::new(pipe), unpack: unpack_default() })
+        Ok(Emu { thread: thread.into(), inner, profiling: options.profile_every.is_some(), pipe: Mutex::new(pipe), unpack: unpack_default(), id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) })
     }
 
     /// The profile report of the window so far (tests and debugging).
@@ -579,7 +594,7 @@ impl Emu {
     pub fn detached_with(threaded: bool) -> Emu {
         let inner = Arc::new(Mutex::new(Inner::new(None, Weak::new(), Profile::new(None))));
         let thread = new_thread(threaded, &inner);
-        Emu { thread: thread.into(), inner, profiling: false, pipe: Mutex::new(None), unpack: unpack_default() }
+        Emu { thread: thread.into(), inner, profiling: false, pipe: Mutex::new(None), unpack: unpack_default(), id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
 
     /// LIVE-GFX: another `gui_path` (`draws`) / `sky_path` (`lists`) while the game runs. It takes its place in the command stream like any
@@ -657,6 +672,12 @@ impl Emu {
         true
     }
 
+    /// This emulator's number (SOD-18).
+    #[inline(always)]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Whether the worker is a render thread (EMU-RT): the client queues the frame's begin and end ([`Emu::queue_begin_frame`],
     /// [`Emu::queue_end_frame`]) instead of calling the renderer's.
     pub fn pipelined(&self) -> bool {
@@ -665,6 +686,7 @@ impl Emu {
 
     /// Queues `f` for the worker (on the queue's thread), else runs it now under the lock after what was queued.
     fn push_or_run(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        self.dry_flush();
         if let Some(t) = self.thread().filter(|t| t.is_owner()) {
             t.push(f);
         } else {
@@ -771,6 +793,7 @@ impl Emu {
     /// Waits until the worker has run everything queued (the frames ended so far are presented): before the renderer goes away.
     #[track_caller]
     pub fn finish(&self) {
+        self.dry_flush();
         if let Some(t) = self.thread() {
             t.drain(std::panic::Location::caller());
         }
@@ -784,6 +807,7 @@ impl Emu {
     /// The state under the lock, after every queued command has run (a sync point when threaded).
     #[track_caller]
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.dry_flush();
         if let Some(t) = self.thread() {
             t.drain(std::panic::Location::caller());
         }
@@ -795,6 +819,9 @@ impl Emu {
     #[track_caller]
     pub fn run<R>(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut g = self.lock();
+        if self.profiling {
+            profile::note_site(std::panic::Location::caller());
+        }
         // (a command that may change what a draw looks like ends the native entity batch's claim on "the same state")
         g.epoch += 1;
         Self::run_locked(&mut g, tag, f)
@@ -805,11 +832,15 @@ impl Emu {
     #[track_caller]
     pub fn run_pure<R>(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut g = self.lock();
+        if self.profiling {
+            profile::note_site(std::panic::Location::caller());
+        }
         Self::run_locked(&mut g, tag, f)
     }
 
     /// [`Emu::run`] of a command with no result: queued for the worker when threaded, run now otherwise.
     #[inline]
+    #[track_caller]
     pub fn post(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
         self.post_pure(tag, move |i| {
             i.epoch += 1;
@@ -819,7 +850,13 @@ impl Emu {
 
     /// [`Emu::run_pure`] of a command with no result: queued for the worker when threaded, run now otherwise.
     #[inline]
+    #[track_caller]
     pub fn post_pure(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        // (SOD-17: the calls the dry sink collected come first)
+        self.dry_flush();
+        if self.profiling {
+            profile::note_site(std::panic::Location::caller());
+        }
         if let Some(t) = self.thread() {
             // (on a thread that is not the queue's the command runs there, after what was handed over)
             if t.is_owner() {
@@ -839,7 +876,18 @@ impl Emu {
 
     /// [`Emu::post_pure`] of a command that reads `payload` (copied into the queue when threaded; the epoch is the command's business).
     #[inline]
+    #[track_caller]
     pub fn post_with(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
+        self.dry_flush();
+        if self.profiling {
+            profile::note_site(std::panic::Location::caller());
+        }
+        self.post_with_unchecked(tag, payload, f);
+    }
+
+    /// [`Emu::post_with`] without the check for a pending dry run (the run's own command).
+    #[inline]
+    pub(crate) fn post_with_unchecked(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
         if let Some(t) = self.thread() {
             if t.is_owner() {
                 if self.profiling {
@@ -889,6 +937,7 @@ impl Emu {
 
     /// [`Emu::in_stream`] of a command that reads `payload` (copied into the queue when threaded).
     pub fn in_stream_with(&self, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
+        self.dry_flush();
         if let Some(t) = self.thread().filter(|t| t.is_owner()) {
             t.push_with(payload, f);
         } else {

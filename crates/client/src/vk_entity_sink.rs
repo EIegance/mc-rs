@@ -27,8 +27,13 @@ thread_local! {
     static MATRICES: UnsafeCell<PartMatrices> = const { UnsafeCell::new(PartMatrices::new()) };
 }
 
-/// With `emu_thread`: the regions open (their stack is the worker's; only the emulator's GL thread opens them, the queue checks that).
+/// With `emu_thread`: the regions open (their stack is the worker's; only the emulator's GL thread opens them, the queue checks that, so the
+/// counter is read and written, not added to: no atomic read-modify-write for each of the 9 000 regions of a frame).
 static DEPTH: AtomicU32 = AtomicU32::new(0);
+
+/// With `emu_thread`: the outermost region open waits in the emulator's batch (SOD-18), so the regions inside it need no ops: the worker's
+/// region only counts them (`render_vk::entities::walk`).
+static BATCHED: AtomicBool = AtomicBool::new(false);
 
 /// The sink's emulator is threaded (`emu_thread`): the regions are queued.
 static THREADED: AtomicBool = AtomicBool::new(false);
@@ -75,10 +80,22 @@ pub fn region_begin() -> bool {
     if !crate::entity_sink::native() {
         return false;
     }
+    // (SOD-17: inside a hidden entity whose GL calls the dry sink collects, the model code's matrix calls are plain GL calls, which it takes: a
+    // region is a native stack for the part draws, and a hidden entity has none)
+    if crate::vk_backend::dry_sink_active() {
+        return false;
+    }
     if THREADED.load(Ordering::Relaxed) {
         let Some(emu) = EMU.get() else { return false };
-        DEPTH.fetch_add(1, Ordering::Relaxed);
-        emu.region(RegionOp::Begin, render_gl::emu_tag::get() as usize);
+        let depth = DEPTH.load(Ordering::Relaxed);
+        DEPTH.store(depth + 1, Ordering::Relaxed);
+        if depth > 0 && BATCHED.load(Ordering::Relaxed) {
+            return true;
+        }
+        let batched = emu.region(RegionOp::Begin, render_gl::emu_tag::get() as usize);
+        if depth == 0 {
+            BATCHED.store(batched, Ordering::Relaxed);
+        }
         return true;
     }
     with(|m| {
@@ -101,7 +118,11 @@ pub fn region_begin() -> bool {
 #[inline]
 pub fn region_end() {
     if THREADED.load(Ordering::Relaxed) {
-        DEPTH.fetch_sub(1, Ordering::Relaxed);
+        let depth = DEPTH.load(Ordering::Relaxed);
+        DEPTH.store(depth.saturating_sub(1), Ordering::Relaxed);
+        if depth > 1 && BATCHED.load(Ordering::Relaxed) {
+            return;
+        }
         if let Some(emu) = EMU.get() {
             emu.region(RegionOp::End, render_gl::emu_tag::get() as usize);
         }

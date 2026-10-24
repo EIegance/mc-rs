@@ -75,6 +75,32 @@ pub struct Totals {
     pub merge_batches: u64,
     pub merge_glyphs: u64,
     pub tess_draws: u64,
+    /// The dry sink (SOD-17): runs handed over, the GL calls they absorbed and the commands they ran.
+    pub dry_batches: u64,
+    pub dry_absorbed: u64,
+    pub dry_ran: u64,
+    /// The model walk's batches (SOD-18): region ops that reached the worker as one command, and the ops in them.
+    pub walk_batches: u64,
+    pub walk_ops: u64,
+}
+
+/// SOD-18: the GL calls (and region ops) the game thread handed to the emulator, by the line of the forwarder that made them (only counted
+/// while profiling; the report lists the largest per frame).
+type SiteMap = std::collections::HashMap<(&'static str, u32), u64>;
+static SITES: std::sync::Mutex<Option<SiteMap>> = std::sync::Mutex::new(None);
+
+/// One call from `loc` (a `#[track_caller]` chain ending at the forwarder).
+pub fn note_site(loc: &'static std::panic::Location<'static>) {
+    let mut g = SITES.lock().unwrap_or_else(|e| e.into_inner());
+    *g.get_or_insert_with(Default::default).entry((loc.file(), loc.line())).or_default() += 1;
+}
+
+/// The sites counted since the last report, largest first, and starts over.
+fn take_sites() -> Vec<((&'static str, u32), u64)> {
+    let mut g = SITES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut v: Vec<_> = g.take().map(|m| m.into_iter().collect()).unwrap_or_default();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v
 }
 
 pub struct Profile {
@@ -242,12 +268,37 @@ impl Profile {
                 t.tess_draws as f64 / n
             ));
         }
+        if t.dry_batches > 0 {
+            s.push_str(&format!(
+                "[emu-profile]   dry sink: {:.0} runs/frame took {:.0} GL calls and ran {:.0} commands
+",
+                t.dry_batches as f64 / n,
+                t.dry_absorbed as f64 / n,
+                t.dry_ran as f64 / n
+            ));
+        }
+        if t.walk_batches > 0 {
+            s.push_str(&format!(
+                "[emu-profile]   model walk: {:.0} batches/frame took {:.0} region ops\n",
+                t.walk_batches as f64 / n,
+                t.walk_ops as f64 / n
+            ));
+        }
         if t.native_passes > 0 {
             s.push_str(&format!(
                 "[emu-profile]   native passes outside the emulator: {:.1}/frame, {:.3} ms/frame\n",
                 t.native_passes as f64 / n,
                 t.native_ns as f64 / 1e6 / n
             ));
+        }
+        let sites = take_sites();
+        if !sites.is_empty() {
+            let total: u64 = sites.iter().map(|x| x.1).sum();
+            s.push_str(&format!("[emu-profile]   calls handed over by the game thread: {:.0}/frame; the largest sites (file:line, per frame)\n", total as f64 / n));
+            for ((file, line), c) in sites.iter().take(45) {
+                let file = file.rsplit(['/', '\\']).next().unwrap_or(file);
+                s.push_str(&format!("[emu-profile]     site {file}:{line} {:.1}\n", *c as f64 / n));
+            }
         }
         s.push_str("[emu-profile]   subsystem        ms/frame   calls/frame  draws/frame  vertices/frame\n");
         for (tag, name) in TAG_NAMES.iter().enumerate() {

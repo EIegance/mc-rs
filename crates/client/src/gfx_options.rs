@@ -35,6 +35,12 @@
 //! - `entity_indirect=on|off` (SOD-16, `renderer=vulkan`, modern tier; the picture is the same): a batch of mobs, items and item frames is drawn by one
 //!   indirect call per arena chunk instead of one draw per mesh, about 100 draw calls a frame instead of 1 200-3 200, which is what a weak graphics card's
 //!   driver pays for. Default [`ENTITY_INDIRECT_DEFAULT`]. Applies at once.
+//! - `vk_dry_entities_sink=on|off` (SOD-17, `renderer=vulkan`; the picture is the same): an entity or block entity that the occlusion culling hides still
+//!   runs its renderer, but its GL calls go to a sink on the game's thread that hands the emulator only the net state change (`render-vk`'s `emu::dry`),
+//!   not 20-40 calls each. Default [`VK_DRY_ENTITIES_SINK_DEFAULT`]. Applies at once.
+//! - `vk_native_model_walk=on|off` (SOD-18, `renderer=vulkan` with `emu_thread`; the picture is the same): the matrix calls of a mob's model parts (push,
+//!   translate, rotate, scale, a part drawn, pop: three quarters of what the game thread hands the emulator with a crowd) wait in a buffer on the game's
+//!   thread and reach the worker as one command (`render-vk`'s `entities::walk`), not one command each. Default [`VK_NATIVE_MODEL_WALK_DEFAULT`]. Applies at once.
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
@@ -141,6 +147,10 @@ pub struct GfxOptions {
     pub emu_thread: bool,
     /// `entity_indirect` (SOD-16; only the Vulkan renderer's bindless entity batches read it).
     pub entity_indirect: bool,
+    /// `vk_dry_entities_sink` (SOD-17; only the Vulkan renderer's emulator reads it).
+    pub vk_dry_entities_sink: bool,
+    /// `vk_native_model_walk` (SOD-18; only the Vulkan renderer's threaded emulator reads it).
+    pub vk_native_model_walk: bool,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
@@ -198,6 +208,8 @@ impl Default for GfxOptions {
             section_graph_gl: false,
             emu_thread: EMU_THREAD_DEFAULT,
             entity_indirect: ENTITY_INDIRECT_DEFAULT,
+            vk_dry_entities_sink: VK_DRY_ENTITIES_SINK_DEFAULT,
+            vk_native_model_walk: VK_NATIVE_MODEL_WALK_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             lazy_animation: default_lazy_animation("gl"),
@@ -286,7 +298,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "vk_opaque_front_to_back" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "vk_opaque_front_to_back" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" && k != "vk_native_model_walk" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -348,6 +360,8 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_vertex_palette = resolve_switch(&value, "vk_vertex_palette", VK_VERTEX_PALETTE_DEFAULT, warnings);
     o.emu_thread = resolve_emu_thread(&value, warnings);
     o.entity_indirect = resolve_switch(&value, "entity_indirect", ENTITY_INDIRECT_DEFAULT, warnings);
+    o.vk_dry_entities_sink = resolve_switch(&value, "vk_dry_entities_sink", VK_DRY_ENTITIES_SINK_DEFAULT, warnings);
+    o.vk_native_model_walk = resolve_switch(&value, "vk_native_model_walk", VK_NATIVE_MODEL_WALK_DEFAULT, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
@@ -747,6 +761,14 @@ pub const VK_VERTEX_PALETTE_DEFAULT: bool = true;
 /// call instead of one draw per mesh. It only matters on the modern tier (bindless entity textures), and is ignored elsewhere.
 pub const ENTITY_INDIRECT_DEFAULT: bool = true;
 
+/// The default of `vk_dry_entities_sink` (SOD-17): on. A hidden entity's renderer leaves the emulator in the state its full call stream leaves
+/// (`render_vk::emu::dry`'s tests, `MC_GFX_DIFF=vk_dry_entities_sink`); only the Vulkan renderer reads it.
+pub const VK_DRY_ENTITIES_SINK_DEFAULT: bool = true;
+
+/// The default of `vk_native_model_walk` (SOD-18): on. The worker runs the same region ops in the same order, only as one command per batch
+/// (`render_vk::entities::walk`, `MC_GFX_DIFF=vk_native_model_walk`); only the Vulkan renderer with `emu_thread` reads it.
+pub const VK_NATIVE_MODEL_WALK_DEFAULT: bool = true;
+
 /// An on / off key from the file / environment value: a bad value warns and keeps the default.
 fn resolve_switch(value: &dyn Fn(&str) -> Option<String>, key: &str, default: bool, warnings: &mut Vec<String>) -> bool {
     match value(key) {
@@ -1043,7 +1065,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1124,6 +1146,8 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("vk_vertex_palette".into(), onoff(o.vk_vertex_palette)));
     v.push(("emu_thread".into(), onoff(o.emu_thread)));
     v.push(("entity_indirect".into(), onoff(o.entity_indirect)));
+    v.push(("vk_dry_entities_sink".into(), onoff(o.vk_dry_entities_sink)));
+    v.push(("vk_native_model_walk".into(), onoff(o.vk_native_model_walk)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -1797,6 +1821,36 @@ lazy_animation=on", &none).lazy_animation);
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("entity_indirect"), at("emu_thread") + 1);
+    }
+
+    #[test]
+    fn vk_dry_entities_sink_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_dry_entities_sink, VK_DRY_ENTITIES_SINK_DEFAULT);
+        let (o, w) = options("vk_dry_entities_sink=off", &[]);
+        assert_eq!((o.vk_dry_entities_sink, w.len()), (false, 0));
+        assert!(options("vk_dry_entities_sink=off", &[("MC_GFX_VK_DRY_ENTITIES_SINK", "on")]).0.vk_dry_entities_sink);
+        let (o, w) = options("vk_dry_entities_sink=maybe", &[]);
+        assert_eq!((o.vk_dry_entities_sink, w.len()), (VK_DRY_ENTITIES_SINK_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_dry_entities_sink: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_dry_entities_sink".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_dry_entities_sink"), at("entity_indirect") + 1);
+    }
+
+    #[test]
+    fn vk_native_model_walk_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_native_model_walk, VK_NATIVE_MODEL_WALK_DEFAULT);
+        let (o, w) = options("vk_native_model_walk=off", &[]);
+        assert_eq!((o.vk_native_model_walk, w.len()), (false, 0));
+        assert!(options("vk_native_model_walk=off", &[("MC_GFX_VK_NATIVE_MODEL_WALK", "on")]).0.vk_native_model_walk);
+        let (o, w) = options("vk_native_model_walk=maybe", &[]);
+        assert_eq!((o.vk_native_model_walk, w.len()), (VK_NATIVE_MODEL_WALK_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_native_model_walk: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_native_model_walk".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_native_model_walk"), at("vk_dry_entities_sink") + 1);
     }
 
     #[test]
