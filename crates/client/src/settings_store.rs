@@ -333,13 +333,11 @@ pub fn save_if_dirty() {
 }
 
 /// The word of a key in the file (`None`: the key has its default).
-#[cfg_attr(not(test), allow(dead_code))] // (SET-3's screens read it)
 pub fn value(key: &str) -> Option<String> {
     with(|s| s.get(key).map(str::to_string))
 }
 
 /// Option Hints (SET-3 reads it; off by default): the registry key `option_hints` has no typed view.
-#[cfg_attr(not(test), allow(dead_code))] // (SET-3's screens read it)
 pub fn option_hints() -> bool {
     value("option_hints").and_then(|v| parse_bool(&v)).unwrap_or(false)
 }

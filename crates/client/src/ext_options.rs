@@ -1,5 +1,5 @@
 //! The extension options that are not graphics (slice EXT-UI; **not vanilla**, Rust-only): the launcher's Extensions page, in the game.
-//! Options > Extensions... (`ext_screens.rs`) edits them. The values live in one place, here, and are read by the modules they belong to
+//! Options > Extensions... (`settings_screens.rs`) edits them. The values live in one place, here, and are read by the modules they belong to
 //! (`ctrl_sprint`, `instant_travel`, `entity_cull`, `occlusion`, `flight`, `bg_fps`, `integrated_start`, the stats store, the skin upload ...).
 //!
 //! SET-2: this module is the typed view [`ExtOptions`] of the one settings store (`settings_store.rs`, the file `rust-extensions.txt`, format 2:
@@ -406,6 +406,11 @@ pub fn init(game_dir: &Path, args: &[String]) -> ExtOptions {
 /// The options now.
 pub fn current() -> ExtOptions {
     with_state(|s| s.cur)
+}
+
+/// The options this run started with (what waits for a restart or the next world is measured against them).
+pub fn start() -> ExtOptions {
+    with_state(|s| s.start)
 }
 
 /// The enchanting rework's extra texts are shown (`enchanting_hints`; off: the table and the anvil show only vanilla's texts).
