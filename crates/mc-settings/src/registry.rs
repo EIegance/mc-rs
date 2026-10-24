@@ -194,6 +194,9 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new("lazy_animation", Performance, "Lazy Animation", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
         .env(&["MC_GFX_LAZY_ANIMATION", "MC_LAZY_ANIMATION"])
         .hint("An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan."),
+    tog("region_cull", Performance, "Region Culling", "on", Live)
+        .env(&["MC_GFX_REGION_CULL"])
+        .hint("Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical."),
     tog("section_graph", Performance, "Graph Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_SECTION_GRAPH"])

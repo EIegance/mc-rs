@@ -5,7 +5,7 @@
 //! the groups' boxes contain the sections' boxes and the margin covers the `f64` rounding (the tests below check it).
 
 use crate::frustum::{Class, Frustum};
-use crate::mesh_queue::{bounds, Key};
+use crate::mesh_queue::bounds;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The option `region_cull` (live).
@@ -64,8 +64,9 @@ impl<'a> RegionCuller<'a> {
         self.class_of_box(x, x, z, z, y0, y1)
     }
 
-    /// The per-section test `cull` runs (vanilla's).
-    pub fn visible(&self, key: Key) -> bool {
+    /// The per-section test `cull` runs (vanilla's); the tests' reference.
+    #[cfg(test)]
+    pub fn visible(&self, key: crate::mesh_queue::Key) -> bool {
         let (lo, hi) = bounds(key);
         self.frustum.is_visible(self.cam, lo, hi)
     }
