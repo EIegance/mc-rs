@@ -198,6 +198,26 @@ mod streams {
         e.run_pure(|| 0, |i| format!("{:?}|{}", i.st, i.lists.len()))
     }
 
+    /// The state without what never moves the epoch (the colour, normal, texture coordinates, the modelview matrices, the two selectors) and the
+    /// lighting (which follows the colour while `GL_COLOR_MATERIAL` is on), and the epoch.
+    fn shape(e: &Emu) -> (String, u64) {
+        e.run_pure(
+            || 0,
+            |i| {
+                let mut st = i.st.clone();
+                st.color = [0.0; 4];
+                st.normal = [0.0; 3];
+                st.texcoord = [[0.0; 2]; 2];
+                st.modelview = crate::emu::matrix::MatrixStack::new(32);
+                st.matrix_mode = 0;
+                st.active_unit = 0;
+                st.client_unit = 0;
+                st.light = Default::default();
+                (format!("{st:?}"), i.epoch)
+            },
+        )
+    }
+
     /// `parts`: the stream cut in pieces, each between its own `dry_begin` / `dry_end`.
     fn both_ways(calls: &[Call], threaded: bool, parts: usize) -> (String, String) {
         set_enabled(true);
@@ -207,12 +227,19 @@ mod streams {
             call(&plain, c);
         }
         let cut = calls.len().div_ceil(parts.max(1)).max(1);
+        let before = shape(&dry);
         for piece in calls.chunks(cut) {
             assert!(dry.dry_begin());
             for &c in piece {
                 call(&dry, c);
             }
             dry.dry_end();
+        }
+        // a stream that changed what a draw sees moved the epoch (a native entity batch under the old state must not go on)
+        let after = shape(&dry);
+        if before.0 != after.0 {
+            assert!(after.1 > before.1, "the state changed, the epoch did not move ({} -> {})
+{calls:?}", before.1, after.1);
         }
         (state(&plain), state(&dry))
     }
