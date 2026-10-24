@@ -375,6 +375,14 @@ launcher's build list has no Vulkan client.
 4. Details (sky, stars, clouds, name tags ...) under Low-End rather than Video.
 5. The file stores only non-default values (defaults changed later reach the player).
 
+### 5b. Decided (user, 2026-10-24)
+
+1. **Alternative A** (category hub).
+2. The 2..32 **Render Distance slider stays on Video Settings** and **Music & Sounds... stays on Options** (user: raising the render distance must need no extra step; Music & Sounds sits in Options as in modern Minecraft). Everything else non-vanilla leaves the vanilla screens. SET-4 keeps these two.
+3. Coordinator call: the **zoom key stays in Controls** (where players look for key bindings; OptiFine does the same).
+4. **Details (sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams) go under Video**, not Low-End.
+5. Coordinator call: the file stores only non-default values.
+
 ### 6. Implementation slices (Sonnet; in order)
 
 | Id | Size | What | Files | Tests |
