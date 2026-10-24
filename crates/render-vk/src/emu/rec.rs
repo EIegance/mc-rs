@@ -60,6 +60,8 @@ pub struct FrameState {
     prev_ub: Option<([u8; UB_SIZE], (vk::Buffer, u32))>,
     /// The descriptor set of the last uniform ring chunk bound.
     ubo_set: Option<(vk::Buffer, vk::DescriptorSet)>,
+    /// Render Scale (LOWEND-2): the world target is bound in place of the frame's (`ctx` is the target's; the frame's own is in here).
+    pub world: Option<super::world_target::WorldScope>,
 }
 
 /// The binding steps every draw goes through (the plain draw and the entity batches), on the frame's command buffer.
@@ -159,23 +161,28 @@ impl FrameState {
 
 impl FrameState {
     pub fn new(ctx: FrameCtx) -> FrameState {
-        FrameState { ctx, rendering: false, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None }
+        FrameState { ctx, rendering: false, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None, world: None }
     }
 
     /// Starts a rendering scope on the colour and depth targets: the first of the frame clears (colour black, depth 0 = far), the later
     /// ones keep what is there.
     pub fn begin_rendering(&mut self, device: &Device, load: bool) {
         let op = if load { vk::AttachmentLoadOp::LOAD } else { vk::AttachmentLoadOp::CLEAR };
+        self.begin_rendering_ops(device, op, op);
+    }
+
+    /// [`FrameState::begin_rendering`] with a load op for the colour and one for the depth.
+    pub fn begin_rendering_ops(&mut self, device: &Device, color_op: vk::AttachmentLoadOp, depth_op: vk::AttachmentLoadOp) {
         let color = [vk::RenderingAttachmentInfo::default()
             .image_view(self.ctx.color_view)
             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .load_op(op)
+            .load_op(color_op)
             .store_op(vk::AttachmentStoreOp::STORE)
             .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] } })];
         let depth = vk::RenderingAttachmentInfo::default()
             .image_view(self.ctx.depth_view)
             .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-            .load_op(op)
+            .load_op(depth_op)
             // (kept: a scope that ends for a texture upload or a read-back continues with the depth it had)
             .store_op(vk::AttachmentStoreOp::STORE)
             .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } });
@@ -209,10 +216,13 @@ impl FrameState {
     /// the full-target scissor. `false` for an empty viewport (nothing can be drawn).
     pub(crate) fn apply_viewport(&mut self, device: &Device, vp: Option<[i32; 4]>) -> bool {
         let ext = self.ctx.extent;
-        let [x, y, w, h] = vp.unwrap_or([0, 0, ext.width as i32, ext.height as i32]);
+        // (Render Scale: the game's viewport is in the window's pixels; the world target has a share of them)
+        let native = self.native_extent();
+        let [x, y, w, h] = vp.unwrap_or([0, 0, native.width as i32, native.height as i32]);
         if w <= 0 || h <= 0 {
             return false;
         }
+        let [x, y, w, h] = if self.world.is_some() { super::world_target::scale_viewport([x, y, w, h], self.percent()) } else { [x, y, w, h] };
         let v = [x as f32, ext.height as f32 - y as f32, w as f32, -(h as f32)];
         // SAFETY: `ctx.cmd` is recording; the pipelines have viewport and scissor dynamic
         unsafe {
@@ -507,8 +517,8 @@ impl Inner {
 
     /// Lines: one screen-space quad per segment, drawn in clip space.
     fn draw_lines(&mut self, a: &DrawArgs<'_>) {
-        let ext = match &self.frame {
-            Some(f) => f.ctx.extent,
+        let (ext, percent) = match &self.frame {
+            Some(f) => (f.native_extent(), f.percent()),
             None => {
                 self.unsup.dropped_without_frame += 1;
                 return;
@@ -519,7 +529,9 @@ impl Inner {
             return;
         }
         let mvp = self.st.projection.top().mul(self.st.modelview.top());
-        let params = LineParams { mvp, viewport: (vw as f32, vh as f32), width: self.st.line_width.max(1.0), flat: self.st.shade_flat };
+        // (Render Scale: in the world target the viewport and the width are the share of the frame's, so a line keeps its width on the frame)
+        let [_, _, vw, vh] = if percent < 100 { super::world_target::scale_viewport([0, 0, vw, vh], percent) } else { [0, 0, vw, vh] };
+        let params = LineParams { mvp, viewport: (vw as f32, vh as f32), width: super::world_target::line_width(self.st.line_width, percent), flat: self.st.shade_flat };
         let (quads, n) = lines::expand(a.mode, a.vertices, a.count, &params);
         if n == 0 {
             return;

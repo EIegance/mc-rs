@@ -40,6 +40,7 @@ pub mod ring;
 pub mod state;
 pub mod texture;
 pub mod thread;
+pub mod world_target;
 
 mod calls;
 #[cfg(feature = "gl-stub")]
@@ -175,6 +176,8 @@ pub struct Inner {
     pub camera: ([f32; 16], [f32; 16]),
     /// The cached fancy clouds' colour stream of the frame (SOD-20).
     pub cloud: cloud::CloudState,
+    /// Render Scale (LOWEND-2): the world targets, made on the first frame that needs them (`world_target`).
+    pub world: Option<Box<world_target::WorldTargets>>,
 }
 
 impl Inner {
@@ -201,6 +204,7 @@ impl Inner {
             saved_normals: Vec::new(),
             camera: ([0.0; 16], [0.0; 16]),
             cloud: cloud::CloudState::default(),
+            world: None,
         }
     }
 
@@ -292,6 +296,7 @@ impl Inner {
         }
         self.ent.drop_batch();
         self.frame = None;
+        self.world = None;
         self.pending.clear();
         self.comp = None;
         if let Some(mut g) = self.gpu.take() {

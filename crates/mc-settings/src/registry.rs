@@ -77,6 +77,7 @@ const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Pack"), ("glass",
 const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
 const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
 const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block + Sky")];
+const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear")];
 const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
@@ -274,6 +275,14 @@ pub static SETTINGS: &[Setting] = &[
     tog("potion_particles", LowEnd, "Potion Swirls", "on", Live)
         .env(&["MC_GFX_POTION_PARTICLES"])
         .hint("Off drops the swirls of mobs and witches that have a potion effect."),
+    slider("render_scale", LowEnd, "Render Scale", 25, 100, 5, "%", "100", Live)
+        .vk()
+        .env(&["MC_RENDER_SCALE"])
+        .hint("The world is drawn at this share of the window's size and stretched to fit; the menus stay sharp, 100% is the normal picture."),
+    choice("upscaler", LowEnd, "Upscaler", UPSCALERS, "bilinear", Live)
+        .vk()
+        .env(&["MC_UPSCALER"])
+        .hint("How the smaller picture is stretched to the window."),
     // ---- Low-End > Particles ----
     pct("particle_amount_block_break", Particles, "Block Break").env(&["MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK"]).hint(PARTICLE_HINT),
     pct("particle_amount_explosion", Particles, "Explosion").env(&["MC_GFX_PARTICLE_AMOUNT_EXPLOSION"]).hint(PARTICLE_HINT),

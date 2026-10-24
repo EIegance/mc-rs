@@ -83,6 +83,24 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
     note(ui, "Fancy leaves skip the faces hidden inside the canopy. Off: all faces (vanilla).", true);
     ui.add_enabled_ui(s.graphics.renderer == "vulkan", |ui| {
         ui.horizontal(|ui| {
+            ui.label("Render scale");
+            ui.add(egui::Slider::new(&mut s.render_scale, game::RENDER_SCALE_RANGE).step_by(5.0).suffix(" %"))
+                .on_hover_text("Not vanilla, Vulkan renderer only: the world is drawn at this share of the window's resolution and stretched to fit; the menus stay sharp. 100 % is off, the normal picture. Written to rust-extensions.txt as render_scale=25..100; applies at once in the game's Options > Extensions > Graphics too.");
+            let before = s.upscaler.clone();
+            egui::ComboBox::from_id_salt("upscaler")
+                .selected_text(game::UPSCALERS.iter().find(|(w, _)| *w == game::upscaler_word(&before)).map_or("Bilinear", |(_, l)| *l))
+                .show_ui(ui, |ui| {
+                    for (word, label) in game::UPSCALERS {
+                        ui.selectable_value(&mut s.upscaler, word.to_string(), label);
+                    }
+                })
+                .response
+                .on_hover_text("How the smaller picture is stretched to the window: Nearest keeps hard pixels (best at 50 %), Bilinear blends them. Written to rust-extensions.txt as upscaler=nearest|bilinear.");
+        });
+    });
+    note(ui, "Draws the world at a share of the window's resolution. 100 %: off.", true);
+    ui.add_enabled_ui(s.graphics.renderer == "vulkan", |ui| {
+        ui.horizontal(|ui| {
             ui.label("Render distance (Vulkan)");
             ui.add(egui::Slider::new(&mut s.graphics.render_distance, game::RENDER_DISTANCE_RANGE).custom_formatter(|v, _| format!("{} chunks", v as u32)))
                 .on_hover_text("Not vanilla: with the Vulkan renderer any number of chunks from 2 to 32, instead of the game's Far / Normal / Short / Tiny (16 / 8 / 4 / 2 chunks). In single player the integrated server sends as many chunks (over \"Server view distance\"); on a server the game draws what the server sends and never asks for more, so a server with a view distance of 10 shows 10 whatever this says. Larger values need more memory and a faster graphics card. The OpenGL renderer keeps the game's own option. Written to rust-graphics.txt (render_distance). Takes effect at the next start.");
