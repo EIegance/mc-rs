@@ -862,6 +862,12 @@ impl Game {
     }
 
     pub fn tick(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
+        self.tick_inner(ctx, playing, paused);
+        // (SNDAUDIT: the `[snd]` lines of the sound engine are stamped with the ticks completed so far, as `SoundLog.java` stamps them)
+        crate::sound::with(|e| e.trace_tick += 1);
+    }
+
+    fn tick_inner(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
         if self.age % PRUNE_TICKS == 0 {
             self.prune_render_window();
         }
@@ -1942,15 +1948,6 @@ impl Game {
         let mut breaks = Vec::new();
         if let Some(r) = self.remote.as_mut() {
             breaks.append(&mut r.inter.broken);
-            // the dig's hit sounds (`tickBlockMining`: `soundEngine.play`, no distance check)
-            let hits = std::mem::take(&mut r.inter.hits);
-            if !hits.is_empty() {
-                crate::sound::with(|e| {
-                    for (name, x, y, z, v, p) in hits {
-                        e.play(name, x, y, z, v, p);
-                    }
-                });
-            }
         }
         if breaks.is_empty() {
             return;

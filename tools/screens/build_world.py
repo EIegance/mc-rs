@@ -1323,6 +1323,20 @@ def world_movecourse(game_type=1):
     return w
 
 
+def world_soundcourse(game_type=1):
+    """SNDAUDIT (check_sound_audit.py): four arenas of floors, pillars and blocks (tools/screens/sound_course.py), every x / z shifted like `inblock`'s."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import sound_course
+    w = World()
+    w.generator = "default"
+    w.ring = 14
+    w.game_type = game_type
+    sound_course.apply(w)
+    return w
+
+
+WORLDS["soundcourse"] = (world_soundcourse, (270, 4, 270))
+WORLDS["soundcourse_survival"] = (lambda: world_soundcourse(0), (270, 4, 270))
 WORLDS["movecourse"] = (world_movecourse, (270, 4, 270))
 WORLDS["movecourse_survival"] = (lambda: world_movecourse(0), (270, 4, 270))
 
