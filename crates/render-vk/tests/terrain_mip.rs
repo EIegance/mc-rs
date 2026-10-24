@@ -282,9 +282,9 @@ fn the_anisotropy_is_the_requested_one_capped_by_the_device() {
     let limit = r.device().max_anisotropy();
     assert!(limit >= 1.0);
     let t16 = Terrain::with_filter(r.device().clone(), TerrainFilter { mip_levels: 2, anisotropy: 16 }).expect("terrain");
-    assert_eq!(t16.anisotropy_in_use(), 16f32.min(limit));
+    assert_eq!(t16.anisotropy_in_use(), 16.0, "the shader's taps, the device's limit ({limit}) does not matter");
     let t2 = Terrain::with_filter(r.device().clone(), TerrainFilter { mip_levels: 2, anisotropy: 2 }).expect("terrain");
-    assert_eq!(t2.anisotropy_in_use(), 2f32.min(limit));
+    assert_eq!(t2.anisotropy_in_use(), 2.0);
     // anisotropic filtering needs levels to act on: with none the sampler is the plain nearest one
     let plain = Terrain::with_filter(r.device().clone(), TerrainFilter { mip_levels: 0, anisotropy: 16 }).expect("terrain");
     assert_eq!(plain.anisotropy_in_use(), 1.0);
@@ -395,10 +395,11 @@ fn anisotropic_filtering_reads_a_finer_level_along_a_floor_than_the_plain_chain(
         return;
     }
     assert!(differ > 150, "only {differ} pixels differ with {used}x anisotropic filtering");
-    // the plain chain reads one level for the whole footprint, the one its long axis picks (the top ones: blue / white / yellow, no red or green); with
-    // anisotropic filtering the pixels near the camera take a finer one
-    let fine = |px: &[[u8; 4]]| px.iter().filter(|p| p[2] < 40 && p[0] + p[1] > 200).count() + px.iter().filter(|p| p[0] < 40 && p[2] < 40 && p[1] > 200).count();
-    assert!(fine(&aniso) > fine(&plain), "finer levels (red, green, yellow) in {} pixels with anisotropy, {} without", fine(&aniso), fine(&plain));
+    // the plain chain reads one level for the whole footprint, the one its long axis picks; with anisotropic filtering the pixels near the camera take a
+    // finer one: more pixels in the colours of the two finest levels (red, green), none of the blends is counted
+    let fine = |px: &[[u8; 4]]| px.iter().filter(|p| (p[0] > 150 && p[1] < 100 && p[2] < 100) || (p[1] > 150 && p[0] < 100 && p[2] < 100)).count();
+    eprintln!("fine-level pixels: {} with anisotropy, {} without", fine(&aniso), fine(&plain));
+    assert!(fine(&aniso) > fine(&plain), "finer levels (red, green) in {} pixels with anisotropy, {} without", fine(&aniso), fine(&plain));
 }
 
 /// The two frames after a switch (every pixel) and the sampler's anisotropy.
@@ -451,5 +452,82 @@ fn a_filter_switched_while_the_terrain_runs_draws_what_a_fresh_start_with_it_dra
         assert_eq!(used, fresh_used, "{what}: the sampler's anisotropy");
         assert!(a == fresh, "{what}: the first frame after the switch differs from a fresh start in {} pixels", a.iter().zip(&fresh).filter(|(x, y)| x != y).count());
         assert!(b == fresh, "{what}: the second frame after the switch differs from a fresh start");
+    }
+}
+
+// ---- AF seams: a floor of one-block quads that all show tile A (red), the rest of the atlas is green --------------------------------------------
+
+/// The 64 x 64 atlas of the seam tests: tile A (the origin) red, everything else opaque green, at every level.
+fn seam_level(level: u32) -> Vec<u8> {
+    let size = (ATLAS >> level) as usize;
+    let tile = (TILE >> level).max(1) as usize;
+    let mut out = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            out[(y * size + x) * 4..][..4].copy_from_slice(if x < tile && y < tile { &RED } else { &GREEN });
+        }
+    }
+    out
+}
+
+/// A floor of 16 x 50 quads of one block, each with tile A's uv rectangle, seen from `cam` (the floor is at y = 8). Returns the greatest green over
+/// the frame (green is a neighbour's colour bleeding in: every quad shows red only), the number of red pixels and the anisotropy the sampler uses.
+fn seam_floor(filter: TerrainFilter, cam: (f64, f64, f64), tiles: AtlasTiles) -> Option<(u8, usize, f32)> {
+    let mut r = renderer()?;
+    let t = Arc::new(Terrain::with_filter(r.device().clone(), filter).expect("terrain"));
+    r.set_world_pass(t.clone());
+    t.set_atlas_mipped(ATLAS, ATLAS, seam_level(0), tiles, (1..=4).map(seam_level).collect());
+    let ((u0, u1), (v0, v1)) = tile_a_uv();
+    let y = 8.0f32;
+    let mut words: Vec<u32> = Vec::new();
+    for xi in 0..16 {
+        for zi in -30..20 {
+            let (x0, x1, z0, z1) = (xi as f32, xi as f32 + 1.0, zi as f32, zi as f32 + 1.0);
+            let c = |x: f32, z: f32, u: f32, v: f32| [x.to_bits(), y.to_bits(), z.to_bits(), u.to_bits(), v.to_bits(), u32::from_le_bytes([255; 4]), 0, 0];
+            words.extend(c(x0, z1, u0, v0));
+            words.extend(c(x1, z1, u1, v0));
+            words.extend(c(x1, z0, u1, v1));
+            words.extend(c(x0, z0, u0, v1));
+        }
+    }
+    let n = words.len() / 8;
+    let h = t.upload_section((0, 0, 0), 0, [Some(Arc::new(compact(&words, n as i32, 7, true, true, true))), None])[0];
+    let f = frame(&mut r, &t, cam, &[h]);
+    let (mut green, mut red) = (0u8, 0usize);
+    for py in 0..H {
+        for px in 0..W {
+            let p = f.pixel(px, py);
+            if p[..3] == [0, 0, 0] {
+                continue;
+            }
+            green = green.max(p[1]);
+            if p[0] > 128 {
+                red += 1;
+            }
+        }
+    }
+    let used = t.anisotropy_in_use();
+    finish(r, t, "seam floor");
+    Some((green, red, used))
+}
+
+#[test]
+fn a_floor_of_one_tile_shows_no_neighbour_at_any_anisotropy() {
+    let cams = [(8.0, 8.5, 22.0), (8.3, 9.2, 21.7), (12.7, 10.0, 25.0), (7.4, 8.8, 23.0)];
+    let mut all = Vec::new();
+    for aniso in [0, 2, 4, 8, 16] {
+        let filter = TerrainFilter { mip_levels: 4, anisotropy: aniso };
+        let mut worst = 0u8;
+        for cam in cams {
+            let Some((green, red, used)) = seam_floor(filter, cam, AtlasTiles { tile: TILE, big: Vec::new() }) else { return };
+            eprintln!("aniso {aniso} (device {used}) cam {cam:?}: green {green} red-pixels {red}");
+            assert!(red > 300, "the floor is on screen: {red}");
+            worst = worst.max(green);
+        }
+        all.push((aniso, worst));
+    }
+    eprintln!("worst green per anisotropy: {all:?}");
+    for (aniso, worst) in all {
+        assert!(worst <= 4, "anisotropy {aniso}: the neighbouring tile bleeds in (green {worst})");
     }
 }

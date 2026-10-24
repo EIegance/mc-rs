@@ -1,0 +1,17 @@
+# AF seams (tools/scripts/af_seam_shots.py): a Rust-only scene of long strips of planks, water, leaves, glass and grass at a grazing angle (the synthetic
+# world `afseams`, whose capture dir the script builds). Anisotropic filtering must show no line of a neighbouring sprite along the strips' edges.
+world=afseams
+rustonly=1
+seed=1
+x=12.0
+y=4.9
+z=2.0
+yaw=0
+pitch=4
+time=6000
+weather=clear
+wait=100
+width=1280
+height=720
+opt.clouds=false
+opt.viewDistance=0

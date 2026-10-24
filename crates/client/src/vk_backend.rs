@@ -365,7 +365,7 @@ mod real {
                 eprintln!(
                     "[client] terrain mipmaps: {} level(s), anisotropic filtering {}",
                     mip.levels,
-                    if mip.effective_anisotropy() == 0 { "off".to_string() } else { format!("{}x (the device allows {}x)", mip.effective_anisotropy(), terrain.anisotropy_in_use()) }
+                    if mip.effective_anisotropy() == 0 { "off".to_string() } else { format!("{}x", terrain.anisotropy_in_use() as u32) }
                 );
             }
 

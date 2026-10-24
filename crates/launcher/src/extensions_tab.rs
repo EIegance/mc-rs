@@ -237,7 +237,7 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
                         }
                     })
                     .response
-                    .on_hover_text("Not vanilla: keeps ground and walls seen at a shallow angle sharp. It works on the mipmaps, so it does nothing while Mipmaps is Off. The graphics card's limit caps it. anisotropic in rust-graphics.txt. The OpenGL renderer ignores it. Takes effect at the next start.");
+                    .on_hover_text("Not vanilla: keeps ground and walls seen at a shallow angle sharp. It works on the mipmaps, so it does nothing while Mipmaps is Off. anisotropic in rust-graphics.txt. The OpenGL renderer ignores it. Takes effect at the next start.");
             });
         });
     });
