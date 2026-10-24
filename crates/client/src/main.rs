@@ -28,6 +28,7 @@ mod fog_curve_screen;
 mod fog_options;
 mod mip_options;
 mod rod_fix;
+mod gpu_marks;
 mod gpu_timer;
 mod bg_fps;
 mod ctrl_sprint;
@@ -2474,6 +2475,7 @@ impl App {
         if let Some(v) = self.vk.as_ref() {
             v.begin_frame();
         }
+        gpu_marks::begin();
         unsafe {
             gl::PushMatrix();
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -2526,6 +2528,7 @@ impl App {
                 s.render(ctx, mouse_x, mouse_y, partial);
             }
         });
+        gpu_marks::mark("gui");
         // `Minecraft.runGameLoop`: `toast.render()` after the screen
         client_stats::render_toast(ctx, sw, sh);
         if !item_render::lighting::LEFT_ON.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -2540,6 +2543,7 @@ impl App {
             gl::PopMatrix();
             gl::Flush();
         }
+        gpu_marks::end();
         if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
             self.handle(a, event_loop);
         }
@@ -3385,6 +3389,16 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             what: "frames",
             set: |on| gfx_options::edit("vk_vertex_palette", Some(if on { "on" } else { "off" })),
             counts: || (0, 0),
+            exact: true,
+        }),
+        // SOD-16: `MC_GFX_DIFF=entity_indirect:2000:1` draws random cameras with one draw per mesh and with one indirect call per batch. The switch goes
+        // to the emulator at once, in the stream's order (the option reaches it a frame later); the counts are (entity batches, of them indirect)
+        "entity_indirect" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "entity batches",
+            set: vk_backend::set_entity_indirect_now,
+            counts: vk_backend::entity_batch_counts,
             exact: true,
         }),
         "particle_culling" => Some(GfxToggle {

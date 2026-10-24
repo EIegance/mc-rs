@@ -245,6 +245,11 @@ Each slice keeps the GL scenes at 0.000 % and `gltrace.py` at `GLTRACE OK`. Vulk
 SOD-8 -> SOD-9 -> SOD-12 -> SOD-7. SOD-E comes after SOD-1..4 (user, 2026-10-22), and only if its entity vertex bench shows a gain. Then SOD-10 / SOD-11 / SOD-13 only
 if SOD-0 shows the GPU as the limit.
 
+**Order from 2026-10-23 on (profiling pass, `docs/research/SODIUM_GAPS.md`).** The remaining work is ranked by measurement for weak
+integrated GPUs. Next: SOD-15 (opaque regions near to far), SOD-10 (solid / cutout split; the terrain fragment pass is 63-87 % of the GPU
+frame at 4K), SOD-16 (entity batches as one indirect draw), SOD-17 (hidden entities bypass the emulator), SOD-18 (native model walk). Then
+SOD-19..22 and SOD-7 / SOD-9. SOD-11 and SOD-13 wait for a re-measure after SOD-15. The briefs are in SODIUM_GAPS section 6.
+
 ### 4.1 Which slices may speed up the OpenGL renderer, and where GL stays vanilla
 
 - **May take by default:** SOD-1..4 and SOD-12. They change how the mesher *reads* the world, not what it emits. The

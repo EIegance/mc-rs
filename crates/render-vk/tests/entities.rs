@@ -896,3 +896,83 @@ fn an_image_that_is_replaced_is_a_new_table_entry_not_a_stale_one() {
         rig.finish();
     }
 }
+
+/// What one run of `many_runs_scene` gave.
+struct ManyRuns {
+    picture: Vec<u8>,
+    bindless: bool,
+    batches: u64,
+    draws: u64,
+    indirect_calls: u64,
+}
+
+/// `parts` parts alternating between two meshes (so every part is a run of its own: `parts` commands in one bindless batch), as display lists
+/// and natively. 4 000 commands are 80 000 bytes, more than the first chunk of the indirect ring (64 KiB): the ring grows inside the frame.
+fn many_runs_scene(tier: Mode, parts: usize) -> Option<ManyRuns> {
+    let rig = Rig::new(tier, 96, 96)?;
+    let e = &rig.emu;
+    rig.begin();
+    setup_scene(&rig);
+    let quads = part_quads();
+    let small = &quads[..2];
+    compile_list(e, 11, &quads);
+    compile_list(e, 12, small);
+    let meshes = [register_mesh(e, &quads), register_mesh(e, small)];
+    let scene = |native: bool| unsafe {
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        for i in 0..parts {
+            let f = i as f32;
+            e.PushMatrix();
+            e.Translatef(-6.0 + (i % 5) as f32 * 3.0, 6.0 - (i / 5 % 5) as f32 * 3.0, -((i % 17) as f32) * 0.1);
+            e.Rotatef(10.0 + (i % 7) as f32 * 9.0, 0.3, 1.0, 0.1);
+            e.Color4f(1.0 - 0.01 * (i % 20) as f32, 0.7 + 0.01 * (i % 9) as f32, 0.9, 1.0);
+            e.MultiTexCoord2f(gl::TEXTURE1, 16.0 + f % 13.0 * 14.0, 200.0 - f % 11.0 * 17.0);
+            if native {
+                e.entity_draw(meshes[i % 2], 6);
+            } else {
+                e.CallList(11 + (i % 2) as u32);
+            }
+            e.PopMatrix();
+        }
+    };
+    scene(false);
+    let emulated = rig.read();
+    let (b0, d0, c0) = (rig.stat(|t| t.entity_batches), rig.stat(|t| t.entity_draws), rig.stat(|t| t.entity_indirect_calls));
+    scene(true);
+    let native = rig.read();
+    let run = ManyRuns {
+        bindless: e.bindless_active(),
+        batches: rig.stat(|t| t.entity_batches) - b0,
+        draws: rig.stat(|t| t.entity_draws) - d0,
+        indirect_calls: rig.stat(|t| t.entity_indirect_calls) - c0,
+        picture: native.clone(),
+    };
+    let (worst, differing) = max_diff(&emulated, &native);
+    assert!(worst <= 1, "{tier:?}: the instanced picture differs from the emulated one by {worst} at {differing} bytes");
+    rig.end();
+    rig.finish();
+    Some(run)
+}
+
+#[test]
+fn four_thousand_runs_in_one_batch_are_one_indirect_call_per_chunk_and_the_same_picture() {
+    const PARTS: usize = 4000;
+    let mut runs = Vec::new();
+    for tier in TIERS {
+        let Some(run) = many_runs_scene(tier, PARTS) else { return };
+        runs.push(run);
+    }
+    let (base, direct, indirect) = (&runs[0], &runs[1], &runs[2]);
+    let lit = base.picture.chunks(4).filter(|p| p[..3] != [26, 51, 77]).count();
+    assert!(lit > 1500, "the scene must show the parts ({lit} pixels)");
+    assert!(!base.bindless);
+    assert_eq!((base.batches, base.draws, base.indirect_calls), (1, PARTS as u64, 0));
+    if direct.bindless {
+        // one batch, one run per part: 4 000 direct draws, or one indirect call (commands as many as the runs, in a ring that grew)
+        assert_eq!((direct.batches, direct.draws, direct.indirect_calls), (1, PARTS as u64, 0));
+        assert_eq!((indirect.batches, indirect.draws, indirect.indirect_calls), (1, PARTS as u64, 1));
+    }
+    // the same picture, bit for bit
+    assert_eq!(max_diff(&base.picture, &direct.picture), (0, 0));
+    assert_eq!(max_diff(&base.picture, &indirect.picture), (0, 0));
+}

@@ -109,6 +109,19 @@ mod real {
         }
     }
 
+    /// `MC_GFX_DIFF=entity_indirect` (SOD-16): the emulator draws bindless entity batches by one indirect call (or one draw per mesh) from the next
+    /// batch on, at once instead of with the options a frame later.
+    pub fn set_entity_indirect_now(on: bool) {
+        if let Some(emu) = render_vk::emu::active() {
+            emu.set_entity_indirect(on);
+        }
+    }
+
+    /// (entity batches drawn, of them by one indirect call) since the start.
+    pub fn entity_batch_counts() -> (u64, u64) {
+        render_vk::entities::batch_counts()
+    }
+
     /// The F3 lines about the native terrain's last frame (VK10); none while the GL renderer runs or `terrain_path=emulated`.
     pub fn terrain_f3_lines() -> Vec<String> {
         if !terrain_active() {
@@ -322,6 +335,8 @@ mod real {
         render_vk::emu::set_merge_request(paths.gui_path == DrawPath::Native, paths.sky_path == DrawPath::Native);
         // `emu_thread` (EP2): the emulator's work on a worker thread (`MC_EMU_THREAD`, the bench tools' variable, wins)
         render_vk::emu::set_thread_request(paths.emu_thread);
+        // `entity_indirect` (SOD-16): a bindless entity batch is one indirect draw (`MC_EMU_ENTITY_INDIRECT`, the bench tools' variable, wins)
+        render_vk::emu::set_entity_indirect_request(paths.entity_indirect);
         crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
         SKY_NATIVE.store(paths.sky_path == DrawPath::Native, std::sync::atomic::Ordering::Relaxed);
         let gpu_us = renderer.gpu_us_counter();
@@ -429,6 +444,11 @@ mod real {
                     if emu.set_thread(now.emu_thread) {
                         crate::vk_entity_sink::set_threaded(emu.threaded());
                     }
+                }
+            }
+            if now.entity_indirect != was.entity_indirect {
+                if let Some(emu) = render_vk::emu::active() {
+                    emu.set_entity_indirect(now.entity_indirect);
                 }
             }
             if let Some(emu) = render_vk::emu::active() {
@@ -602,7 +622,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
+pub use real::{entity_batch_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -685,6 +705,14 @@ mod none {
         Vec::new()
     }
 
+    /// No Vulkan in this build: nothing to switch.
+    pub fn set_entity_indirect_now(_on: bool) {}
+
+    /// No Vulkan in this build: no entity batches.
+    pub fn entity_batch_counts() -> (u64, u64) {
+        (0, 0)
+    }
+
     /// No Vulkan in this build: no native particles.
     #[allow(dead_code)]
     pub fn particle_sink() -> Option<Box<dyn crate::particles::sink::ParticleSink>> {
@@ -721,7 +749,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
+pub use none::{entity_batch_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;
