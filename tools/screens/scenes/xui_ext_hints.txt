@@ -1,0 +1,16 @@
+# SET-3: a Rust-only scene (no oracle capture): Extensions > Quality of Life with Option Hints on (env.MC_OPT_OPTION_HINTS): the hover text of the button under the mouse (Ctrl to Sprint). The mouse is pinned.
+golden=menu_options
+rustonly=1
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+env.MC_OPT_OPTION_HINTS=on
+optgui=ext:qol:100:40

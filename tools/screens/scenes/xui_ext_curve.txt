@@ -1,4 +1,4 @@
-# VK-UI: a Rust-only scene (no oracle capture; `rustonly=1` keeps it out of the oracle / diff runs): Details (the mouse is on Fog Scale).
+# SET-3: a Rust-only scene (no oracle capture; `rustonly=1` keeps it out of the oracle / diff runs): the fog curve editor (Extensions > Video > Fog > Edit Fog Curve...; the mouse is on the second point).
 # It renders the saved world of `explore` with the screen open over it, the mouse pinned (tools/scripts/vk_ui_shots.py makes the pictures).
 golden=explore
 rustonly=1
@@ -13,4 +13,4 @@ weather=clear
 wait=100
 opt.clouds=false
 opt.viewDistance=0
-rustgfx=details:120:134
+optgui=ext:curve:142:178
