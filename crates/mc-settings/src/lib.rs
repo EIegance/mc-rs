@@ -34,6 +34,8 @@ pub enum PageId {
     Video,
     Fog,
     Details,
+    /// Video > Fixes: the look fixes that are not vanilla (Slab Shading, Fishing Line, Watertight Seams, Item Model Fix).
+    Fixes,
     Performance,
     FrameRate,
     Vulkan,

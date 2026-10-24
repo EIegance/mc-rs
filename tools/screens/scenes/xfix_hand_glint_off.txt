@@ -1,0 +1,14 @@
+# GFXFIX-1: the same view with the fix off (vanilla), for the side by side with xfix_hand_glint.
+golden=hand_sword
+rustonly=1
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=5
+time=6000
+weather=clear
+wait=200
+hand=399

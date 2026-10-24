@@ -51,9 +51,9 @@ pub fn set_native(on: bool) {
     NATIVE.store(on, Ordering::Relaxed);
 }
 
-/// The parameters of `draw_extruded`: its texture rectangle `u0 v0 u1 v1`, the resolution and the depth, as the bits of the floats (the key
-/// of a mesh).
-pub type ExtrudedKey = ([u32; 4], [i32; 2], u32);
+/// The parameters of `draw_extruded`: its texture rectangle `u0 v0 u1 v1`, the resolution and the depth, as the bits of the floats, and the
+/// geometry of the Item Model Fix (`FixedItem::id` and the coordinate mode; 0 is vanilla's slab): the key of a mesh.
+pub type ExtrudedKey = ([u32; 4], [i32; 2], u32, u64);
 
 thread_local! {
     /// The meshes made so far, by the sprite they extrude (the render thread's).
@@ -199,11 +199,11 @@ mod tests {
     #[test]
     fn an_extruded_sprite_is_six_batches_and_one_mesh_made_once() {
         let sink = Counting::default();
-        let key = ([0.25f32.to_bits(), 0.5f32.to_bits(), 0.3125f32.to_bits(), 0.5625f32.to_bits()], [16, 16], 0.0625f32.to_bits());
+        let key = ([0.25f32.to_bits(), 0.5f32.to_bits(), 0.3125f32.to_bits(), 0.5625f32.to_bits()], [16, 16], 0.0625f32.to_bits(), 0);
         let a = extruded_mesh(&sink, key, || slab(0.25, 16));
         let b = extruded_mesh(&sink, key, || panic!("the second draw of a sprite builds nothing"));
         assert_eq!(a, b);
-        let c = extruded_mesh(&sink, ([0; 4], [16, 16], 0), || slab(0.0, 16));
+        let c = extruded_mesh(&sink, ([0; 4], [16, 16], 0, 0), || slab(0.0, 16));
         assert_ne!(a, c);
         let r = sink.registered.lock().unwrap();
         assert_eq!(r.len(), 2);
