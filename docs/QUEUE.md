@@ -80,6 +80,7 @@ Rule: compare each against the original client/server with an oracle probe or sc
 | EXT-LIGHTOV | F9 light level overlay (lugosieben/lightoverlay look; red only at light 0 by default) | M | Sonnet | **landed 8d364280** |
 | EXT-CTM | Connected textures glass/panes/bars + resource-pack CTM (OptiFine/Continuity .properties; no overlay method yet) | M | Sonnet | **landed d5e0595c** |
 | EXT-ZOOM2 | Zoom amount, easing + speed, scroll while held (does not persist), hide crosshair/HUD; depth fog slider (0 = none) | M | Sonnet | done, in INTEG-1 |
+| LOWEND-FOG | Fog GPU savings for iGPUs (user 2026-10-24): measure fog cost at 4K; Sodium-style fog culling (skip sections fully past fog end), per-vertex fog factor, cheaper exp fog for water/lava; each an option with screenshots for the user; only what pays | M | Sonnet | next free slot |
 | ICONS | App icons for launcher / client / server / server manager from the user's PNGs (kept out of the repo in .gib/icons, embedded at build time when present) | S | Haiku | running |
 | SOD | Sodium-technique plan for 1.6.4 + Vulkan (docs/research/SODIUM_PLAN.md, slices SOD-0..): after the Vulkan renderer is fully native | L | Opus/Sonnet | planned |
 | EMU-RT | Vulkan: render thread (worker also submits/presents) on top of `emu_thread` (landed, default off: main thread -25 % CPU but uncapped fps -4 %) | M | Opus | todo |
