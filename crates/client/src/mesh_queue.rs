@@ -17,6 +17,8 @@
 // (position hashing: these sets and maps are only looked up, never iterated - the order lives in the columns' `seq`)
 use mc_core::pos_hash::PosMap as HashMap;
 
+use crate::frustum::Class;
+
 /// A section: chunk x, section y (0..16), chunk z.
 pub type Key = (i32, i32, i32);
 
@@ -500,6 +502,47 @@ impl MeshQueue {
                 st.visible = visible_in(key);
             }
             column = Some((col, states));
+        }
+        self.cull_step = self.cull_step.wrapping_add(1);
+    }
+
+    /// `cull` over whole columns (all 16 sections each) with SOD-19's region shortcut: `class_of(x, z, y0, y1)` classifies the box of the
+    /// sections `y0..y1` of column `(x, z)`. A group that is `Inside` the frustum gets `visible = true` and one that is `Outside` gets
+    /// `false` for every section `cull` would test, without `visible_in`; only a `Straddle` group runs the per-section test. The flags are
+    /// the ones `cull` leaves when `class_of` is right (a group is classified only when one of its sections is tested).
+    pub fn cull_classified(&mut self, columns: impl Iterator<Item = (i32, i32)>, mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, mut visible_in: impl FnMut(Key) -> bool) {
+        let step = self.cull_step;
+        let count = self.count;
+        for (x, z) in columns {
+            let states = self.state.entry((x, z)).or_default();
+            // the sections `cull` tests: not empty, and not visible or in this frame's 1/16
+            let (sx, sz) = (x.rem_euclid(count), z.rem_euclid(count));
+            let mut need = 0u16;
+            for (sy, st) in states.iter().enumerate() {
+                let idx = (sz * 16 + sy as i32) * count + sx;
+                if !st.is_empty() && (!st.visible || (idx.wrapping_add(step) & 15) == 0) {
+                    need |= 1 << sy;
+                }
+            }
+            if need == 0 {
+                continue;
+            }
+            let whole = class_of(x, z, 0, 16);
+            for q in 0..4 {
+                if (need >> (q * 4)) & 15 == 0 {
+                    continue;
+                }
+                let group = if whole == Class::Straddle { class_of(x, z, q * 4, q * 4 + 4) } else { whole };
+                for sy in q * 4..q * 4 + 4 {
+                    if need & (1 << sy) != 0 {
+                        states[sy as usize].visible = match group {
+                            Class::Inside => true,
+                            Class::Outside => false,
+                            Class::Straddle => visible_in((x, sy, z)),
+                        };
+                    }
+                }
+            }
         }
         self.cull_step = self.cull_step.wrapping_add(1);
     }

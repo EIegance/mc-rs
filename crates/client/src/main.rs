@@ -74,6 +74,7 @@ mod phase_log;
 #[cfg(feature = "perf-probe")]
 mod profile;
 mod frustum;
+mod region_cull;
 mod game;
 mod integrated_start;
 mod gui;

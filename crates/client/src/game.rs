@@ -1527,10 +1527,23 @@ impl Game {
                 cols.clear();
                 cols.extend(chunks.keys().copied());
                 self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
-                self.mesh.cull(cols.iter().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible);
+                if crate::region_cull::enabled() {
+                    // SOD-19: regions, columns and quarter columns that are wholly in or out set their flags without the per-section test
+                    let mut rc = crate::region_cull::RegionCuller::new(&frustum, cam);
+                    self.mesh.cull_classified(cols.iter().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), visible);
+                } else {
+                    self.mesh.cull(cols.iter().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible);
+                }
                 COLS.with(|c| *c.borrow_mut() = cols);
             }
-            None => self.mesh.cull(self.view_chunks.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible),
+            None => {
+                if crate::region_cull::enabled() {
+                    let mut rc = crate::region_cull::RegionCuller::new(&frustum, cam);
+                    self.mesh.cull_classified(self.view_chunks.keys().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), visible);
+                } else {
+                    self.mesh.cull(self.view_chunks.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible)
+                }
+            }
         }
         frustum
     }
