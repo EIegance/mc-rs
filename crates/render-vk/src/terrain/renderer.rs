@@ -226,12 +226,15 @@ struct Scratch {
     room: Vec<u32>,
 }
 
+/// A section layer's uploaded mesh and the palette form that went to the GPU for it (SOD-5), as the self-check keeps them.
+type CheckedMesh = (Arc<CompactLayer>, Option<Arc<PaletteForm>>);
+
 /// The self-check's state (`MC_VK_TERRAIN_CHECK=N`, `Terrain::set_self_check`).
 struct CheckState {
     /// Every this many frames the arenas are copied back and compared.
     every: u64,
     /// The mesh each live (table slot, layer) was uploaded for, and the palette form that went to the GPU (SOD-5).
-    data: HashMap<(u32, usize), (Arc<CompactLayer>, Option<Arc<PaletteForm>>)>,
+    data: HashMap<(u32, usize), CheckedMesh>,
     jobs: VecDeque<check::Job>,
     log: check::Log,
 }
