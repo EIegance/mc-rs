@@ -24,7 +24,7 @@
 //!
 //! The epoch (what the native entity batches compare, see [`super::Inner::epoch`]) moves on as the commands would have moved it, per surviving command.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::glenum as g;
@@ -170,109 +170,335 @@ struct Slots {
     shade: Option<u32>,
 }
 
+// the entries of the encoded slots
+const T_CAP: u8 = 0;
+const T_BLEND: u8 = 1;
+const T_DEPTH_FUNC: u8 = 2;
+const T_DEPTH_MASK: u8 = 3;
+const T_COLOR_MASK: u8 = 4;
+const T_CULL: u8 = 5;
+const T_ALPHA: u8 = 6;
+const T_SHADE: u8 = 7;
+const T_COLOR_F: u8 = 8;
+const T_COLOR_UB: u8 = 9;
+const T_NORMAL_F: u8 = 10;
+const T_NORMAL_B: u8 = 11;
+const T_TEX_COORD: u8 = 12;
+
+fn put_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_ne_bytes());
+}
+
+fn put_f32(out: &mut Vec<u8>, v: f32) {
+    out.extend_from_slice(&v.to_ne_bytes());
+}
+
 impl Slots {
-    /// The commands the slots stand for, each with the epoch rule of its `GlApi` method (`api.rs`: a state that moves what a draw looks like
-    /// moves the epoch unless it sets what is set; the colour, normal and texture coordinate never do).
-    fn apply(&self, i: &mut Inner) -> u32 {
-        let mut n = 0;
+    /// Appends the slots that were set: a count, then the entries.
+    fn write(&self, out: &mut Vec<u8>) {
+        let count_at = out.len();
+        out.push(0);
+        let mut n = 0u8;
         for (slot, v) in self.caps.iter().enumerate() {
-            if *v == 0 {
-                continue;
-            }
-            let (cap, on) = (CAP_OF[slot], *v == 2);
-            if i.comp.is_some() || !i.enable_is_noop(cap, on) {
-                i.epoch += 1;
-            }
-            i.c_enable(cap, on);
-            n += 1;
-        }
-        if let Some([s, d]) = self.blend {
-            if i.comp.is_some() || !(i.st.blend_src == s && i.st.blend_dst == d) {
-                i.epoch += 1;
-            }
-            i.c_blend_func(s, d);
-            n += 1;
-        }
-        if let Some(f) = self.depth_func {
-            if i.comp.is_some() || i.st.depth_func != f {
-                i.epoch += 1;
-            }
-            i.c_depth_func(f);
-            n += 1;
-        }
-        if let Some(m) = self.depth_mask {
-            if i.comp.is_some() || i.st.depth_mask != m {
-                i.epoch += 1;
-            }
-            i.c_depth_mask(u8::from(m));
-            n += 1;
-        }
-        if let Some([r, gr, b, a]) = self.color_mask {
-            i.epoch += 1;
-            i.c_color_mask(r, gr, b, a);
-            n += 1;
-        }
-        if let Some(m) = self.cull {
-            i.epoch += 1;
-            i.c_cull_face(m);
-            n += 1;
-        }
-        if let Some((f, r)) = self.alpha {
-            if i.comp.is_some() || !(i.st.alpha_func == f && i.st.alpha_ref.to_bits() == r.clamp(0.0, 1.0).to_bits()) {
-                i.epoch += 1;
-            }
-            i.c_alpha_func(f, r);
-            n += 1;
-        }
-        if let Some(m) = self.shade {
-            i.epoch += 1;
-            i.c_shade_model(m);
-            n += 1;
-        }
-        if let Some(c) = self.color {
-            match c {
-                Color::F([r, gr, b, a]) => i.c_color4f(r, gr, b, a),
-                Color::Ub([r, gr, b, a]) => i.c_color4ub(r, gr, b, a),
-            }
-            n += 1;
-        }
-        if let Some(v) = self.normal {
-            match v {
-                Normal::F([x, y, z]) => i.c_normal3f(x, y, z),
-                Normal::B([x, y, z]) => i.c_normal3b(x, y, z),
-            }
-            n += 1;
-        }
-        for (u, tc) in self.tex_coord.iter().enumerate() {
-            if let Some([s, t]) = *tc {
-                i.c_multi_tex_coord2f(g::TEXTURE0 + u as u32, s, t);
+            if *v != 0 {
+                out.extend_from_slice(&[T_CAP, slot as u8, *v]);
                 n += 1;
             }
         }
-        n
+        if let Some([s, d]) = self.blend {
+            out.push(T_BLEND);
+            put_u32(out, s);
+            put_u32(out, d);
+            n += 1;
+        }
+        if let Some(f) = self.depth_func {
+            out.push(T_DEPTH_FUNC);
+            put_u32(out, f);
+            n += 1;
+        }
+        if let Some(m) = self.depth_mask {
+            out.extend_from_slice(&[T_DEPTH_MASK, u8::from(m)]);
+            n += 1;
+        }
+        if let Some(m) = self.color_mask {
+            out.push(T_COLOR_MASK);
+            out.extend_from_slice(&m);
+            n += 1;
+        }
+        if let Some(m) = self.cull {
+            out.push(T_CULL);
+            put_u32(out, m);
+            n += 1;
+        }
+        if let Some((f, r)) = self.alpha {
+            out.push(T_ALPHA);
+            put_u32(out, f);
+            put_f32(out, r);
+            n += 1;
+        }
+        if let Some(m) = self.shade {
+            out.push(T_SHADE);
+            put_u32(out, m);
+            n += 1;
+        }
+        match self.color {
+            Some(Color::F(c)) => {
+                out.push(T_COLOR_F);
+                c.iter().for_each(|v| put_f32(out, *v));
+                n += 1;
+            }
+            Some(Color::Ub(c)) => {
+                out.push(T_COLOR_UB);
+                out.extend_from_slice(&c);
+                n += 1;
+            }
+            None => {}
+        }
+        match self.normal {
+            Some(Normal::F(v)) => {
+                out.push(T_NORMAL_F);
+                v.iter().for_each(|x| put_f32(out, *x));
+                n += 1;
+            }
+            Some(Normal::B(v)) => {
+                out.push(T_NORMAL_B);
+                out.extend_from_slice(&v.map(|b| b as u8));
+                n += 1;
+            }
+            None => {}
+        }
+        for (u, tc) in self.tex_coord.iter().enumerate() {
+            if let Some([s, tt]) = *tc {
+                out.extend_from_slice(&[T_TEX_COORD, u as u8]);
+                put_f32(out, s);
+                put_f32(out, tt);
+                n += 1;
+            }
+        }
+        out[count_at] = n;
     }
 }
 
-/// What a run leaves behind, handed to the emulator as one command.
-pub(super) struct Batch {
+/// A cursor over an encoded run.
+struct Reader<'a> {
+    p: &'a [u8],
+    at: usize,
+}
+
+impl Reader<'_> {
+    fn u8(&mut self) -> u8 {
+        self.at += 1;
+        self.p[self.at - 1]
+    }
+
+    fn bytes<const N: usize>(&mut self) -> [u8; N] {
+        self.at += N;
+        self.p[self.at - N..self.at].try_into().expect("an encoded run is as long as its entries say")
+    }
+
+    fn u32(&mut self) -> u32 {
+        u32::from_ne_bytes(self.bytes())
+    }
+
+    fn f32(&mut self) -> f32 {
+        f32::from_ne_bytes(self.bytes())
+    }
+}
+
+/// Runs the slots of an encoded run: the commands they stand for, each with the epoch rule of its `GlApi` method (`api.rs`: a state that moves what
+/// a draw looks like moves the epoch unless it sets what is set; the colour, normal and texture coordinate never do). Returns how many ran.
+fn apply_slots(i: &mut Inner, r: &mut Reader) -> u32 {
+    let mut n = 0;
+    for _ in 0..r.u8() {
+        match r.u8() {
+            T_CAP => {
+                let (slot, v) = (r.u8() as usize, r.u8());
+                let (cap, on) = (CAP_OF[slot], v == 2);
+                // (a capability that sets what is set does nothing else either, see `enable_is_noop`)
+                if i.comp.is_none() && i.enable_is_noop(cap, on) {
+                    continue;
+                }
+                i.epoch += 1;
+                i.c_enable(cap, on);
+            }
+            T_BLEND => {
+                let (s, d) = (r.u32(), r.u32());
+                if i.comp.is_some() || !(i.st.blend_src == s && i.st.blend_dst == d) {
+                    i.epoch += 1;
+                }
+                i.c_blend_func(s, d);
+            }
+            T_DEPTH_FUNC => {
+                let f = r.u32();
+                if i.comp.is_some() || i.st.depth_func != f {
+                    i.epoch += 1;
+                }
+                i.c_depth_func(f);
+            }
+            T_DEPTH_MASK => {
+                let m = r.u8() != 0;
+                if i.comp.is_some() || i.st.depth_mask != m {
+                    i.epoch += 1;
+                }
+                i.c_depth_mask(u8::from(m));
+            }
+            T_COLOR_MASK => {
+                let [a, b, c, d] = r.bytes();
+                i.epoch += 1;
+                i.c_color_mask(a, b, c, d);
+            }
+            T_CULL => {
+                let m = r.u32();
+                i.epoch += 1;
+                i.c_cull_face(m);
+            }
+            T_ALPHA => {
+                let (f, rf) = (r.u32(), r.f32());
+                if i.comp.is_some() || !(i.st.alpha_func == f && i.st.alpha_ref.to_bits() == rf.clamp(0.0, 1.0).to_bits()) {
+                    i.epoch += 1;
+                }
+                i.c_alpha_func(f, rf);
+            }
+            T_SHADE => {
+                let m = r.u32();
+                i.epoch += 1;
+                i.c_shade_model(m);
+            }
+            T_COLOR_F => {
+                let (a, b, c, d) = (r.f32(), r.f32(), r.f32(), r.f32());
+                i.c_color4f(a, b, c, d);
+            }
+            T_COLOR_UB => {
+                let [a, b, c, d] = r.bytes();
+                i.c_color4ub(a, b, c, d);
+            }
+            T_NORMAL_F => {
+                let (a, b, c) = (r.f32(), r.f32(), r.f32());
+                i.c_normal3f(a, b, c);
+            }
+            T_NORMAL_B => {
+                let [a, b, c] = r.bytes();
+                i.c_normal3b(a as i8, b as i8, c as i8);
+            }
+            T_TEX_COORD => {
+                let u = r.u8();
+                let (s, tt) = (r.f32(), r.f32());
+                i.c_multi_tex_coord2f(g::TEXTURE0 + u32::from(u), s, tt);
+            }
+            other => unreachable!("an encoded slot of kind {other}"),
+        }
+        n += 1;
+    }
+    n
+}
+
+/// The run being collected, as the game's thread keeps it (it is encoded into the emulator's queue when the run ends).
+struct Batch {
     mats: Vec<Mat>,
     /// Ranges `[from, to]` of `mats` (inclusive, outermost first) that are a balanced push .. pop and everything between.
     skips: Vec<(u32, u32)>,
     /// The deepest nesting of the pushes that were not popped yet.
     max_open: u32,
-    uops: Vec<UOp>,
-    /// The unit the run left active.
-    unit: Sym,
+    /// The per-unit operations in the order of the stream; a dead one was overwritten by a later one of the same capability and unit name.
+    uops: Vec<(UOp, bool)>,
     slots: Slots,
     /// GL calls the run absorbed (the profile).
     calls: u32,
 }
 
-/// The active texture unit while a batch is applied.
+impl Batch {
+    fn new() -> Batch {
+        Batch { mats: Vec::new(), skips: Vec::new(), max_open: 0, uops: Vec::new(), slots: Slots::default(), calls: 0 }
+    }
+
+    fn clear(&mut self) {
+        self.mats.clear();
+        self.skips.clear();
+        self.max_open = 0;
+        self.uops.clear();
+        self.slots = Slots::default();
+        self.calls = 0;
+    }
+
+    /// The run as the emulator's command reads it: header (calls, deepest nesting, the unit left active), slots, per-unit operations, matrix
+    /// commands (17 bytes each), skipped ranges. Only the work that is left: the slots that were set, the operations that were not overwritten.
+    fn encode(&self, unit: Sym, out: &mut Vec<u8>) {
+        out.clear();
+        put_u32(out, self.calls);
+        put_u32(out, self.max_open);
+        out.push(sym_byte(unit));
+        self.slots.write(out);
+        put_u32(out, self.uops.iter().filter(|(_, dead)| !dead).count() as u32);
+        for (op, dead) in &self.uops {
+            if *dead {
+                continue;
+            }
+            match *op {
+                UOp::Cap { cap, on, unit } => {
+                    out.extend_from_slice(&[0, sym_byte(unit)]);
+                    put_u32(out, cap);
+                    put_u32(out, u32::from(on));
+                }
+                UOp::Bind { target, name, unit } => {
+                    out.extend_from_slice(&[1, sym_byte(unit)]);
+                    put_u32(out, target);
+                    put_u32(out, name);
+                }
+            }
+        }
+        put_u32(out, self.mats.len() as u32);
+        for m in &self.mats {
+            let (tag, v) = match *m {
+                Mat::Push => (M_PUSH, [0.0; 4]),
+                Mat::Pop => (M_POP, [0.0; 4]),
+                Mat::Translate([x, y, z]) => (M_TRANSLATE, [x, y, z, 0.0]),
+                Mat::Scale([x, y, z]) => (M_SCALE, [x, y, z, 0.0]),
+                Mat::Rotate(v) => (M_ROTATE, v),
+                Mat::LoadIdentity => (M_IDENTITY, [0.0; 4]),
+                Mat::SetUnit(u) => (M_SET_UNIT, [f32::from(sym_byte(u)), 0.0, 0.0, 0.0]),
+            };
+            out.push(tag);
+            v.iter().for_each(|x| put_f32(out, *x));
+        }
+        put_u32(out, self.skips.len() as u32);
+        for &(a, b) in &self.skips {
+            put_u32(out, a);
+            put_u32(out, b);
+        }
+    }
+}
+
+const M_PUSH: u8 = 0;
+const M_POP: u8 = 1;
+const M_TRANSLATE: u8 = 2;
+const M_SCALE: u8 = 3;
+const M_ROTATE: u8 = 4;
+const M_IDENTITY: u8 = 5;
+const M_SET_UNIT: u8 = 6;
+/// The bytes of an encoded matrix command and of a per-unit operation.
+const MAT_BYTES: usize = 17;
+const UOP_BYTES: usize = 10;
+
+fn sym_byte(s: Sym) -> u8 {
+    match s {
+        Sym::Entry => 0,
+        Sym::Unit(n) => 1 + n,
+    }
+}
+
+fn sym_of(b: u8) -> Sym {
+    if b == 0 {
+        Sym::Entry
+    } else {
+        Sym::Unit(b - 1)
+    }
+}
+
+/// The active texture unit while a run is applied.
 struct Unit {
-    /// What `glActiveTexture` last set in this batch.
+    /// What `glActiveTexture` last set in this run.
     now: Sym,
-    /// The unit the emulator had when the batch began.
+    /// The unit the emulator had when the run began.
     entry: usize,
 }
 
@@ -290,148 +516,172 @@ impl Unit {
     }
 }
 
-impl Batch {
-    /// Applies the batch to the emulator's state (on the worker, or under the lock). Returns the number of commands it ran.
-    pub(super) fn apply(&self, i: &mut Inner) -> u32 {
-        let mut n = self.slots.apply(i);
-        let mut unit = Unit { now: Sym::Entry, entry: i.st.active_unit };
-        // (the skipped pairs are only skipped when no push of the stream could overflow the stack the commands go to, and the stack does not
-        // depend on the unit)
-        let skip = !self.skips.is_empty() && i.st.matrix_mode != g::TEXTURE && i.st.stack().is_some_and(|s| s.depth() + self.max_open as usize <= s.limit());
-        if skip {
-            let mut from = 0usize;
-            for &(a, b) in &self.skips {
-                n += self.run_mats(i, &mut unit, from..a as usize, true);
-                from = b as usize + 1;
+/// Applies an encoded run to the emulator's state (on the worker, or under the lock). Returns (GL calls the run absorbed, commands it ran).
+pub(super) fn apply_bytes(i: &mut Inner, p: &[u8]) -> (u32, u32) {
+    let mut r = Reader { p, at: 0 };
+    let calls = r.u32();
+    let max_open = r.u32() as usize;
+    let final_unit = sym_of(r.u8());
+    let mut n = apply_slots(i, &mut r);
+    let uops_n = r.u32() as usize;
+    let uops_at = r.at;
+    r.at += uops_n * UOP_BYTES;
+    let mats_n = r.u32() as usize;
+    let mats_at = r.at;
+    r.at += mats_n * MAT_BYTES;
+    let skips_n = r.u32() as usize;
+    let skips_at = r.at;
+    let mut unit = Unit { now: Sym::Entry, entry: i.st.active_unit };
+    // (the skipped pairs are only skipped when no push of the stream could overflow the stack the commands go to, and the stack does not depend on
+    // the unit)
+    let skip = skips_n > 0 && i.st.matrix_mode != g::TEXTURE && i.st.stack().is_some_and(|s| s.depth() + max_open <= s.limit());
+    if skip {
+        let mut from = 0usize;
+        let mut sr = Reader { p, at: skips_at };
+        for _ in 0..skips_n {
+            let (a, b) = (sr.u32() as usize, sr.u32() as usize);
+            n += run_mats(i, p, mats_at, from..a, &mut unit, true);
+            from = b + 1;
+        }
+        n += run_mats(i, p, mats_at, from..mats_n, &mut unit, true);
+    } else {
+        n += run_mats(i, p, mats_at, 0..mats_n, &mut unit, false);
+    }
+    let mut ur = Reader { p, at: uops_at };
+    for _ in 0..uops_n {
+        let (tag, to) = (ur.u8(), sym_of(ur.u8()));
+        let (a, b) = (ur.u32(), ur.u32());
+        unit.goto(i, to);
+        if tag == 0 {
+            let (cap, on) = (a, b != 0);
+            if i.comp.is_none() && i.enable_is_noop(cap, on) {
+                continue;
             }
-            n += self.run_mats(i, &mut unit, from..self.mats.len(), true);
+            i.epoch += 1;
+            i.c_enable(cap, on);
         } else {
-            n += self.run_mats(i, &mut unit, 0..self.mats.len(), false);
-        }
-        for op in &self.uops {
-            unit.goto(i, op.unit());
-            match *op {
-                UOp::Cap { cap, on, .. } => {
-                    if i.comp.is_some() || !i.enable_is_noop(cap, on) {
-                        i.epoch += 1;
-                    }
-                    i.c_enable(cap, on);
-                }
-                UOp::Bind { target, name, .. } => {
-                    // (BindTexture: moves the epoch unless it binds what is bound)
-                    if i.comp.is_some() || target != g::TEXTURE_2D || i.st.bound.get(i.st.active_unit) != Some(&name) {
-                        i.epoch += 1;
-                    }
-                    i.c_bind_texture(target, name);
-                }
+            // (BindTexture: moves the epoch unless it binds what is bound)
+            if i.comp.is_some() || a != g::TEXTURE_2D || i.st.bound.get(i.st.active_unit) != Some(&b) {
+                i.epoch += 1;
             }
-            n += 1;
+            i.c_bind_texture(a, b);
         }
-        unit.goto(i, self.unit);
-        n
+        n += 1;
     }
-
-    /// `mats[range]`; `skip_units`: the unit switches are not made here (the batch makes its own).
-    fn run_mats(&self, i: &mut Inner, unit: &mut Unit, range: std::ops::Range<usize>, skip_units: bool) -> u32 {
-        let mut n = 0;
-        for m in &self.mats[range] {
-            match *m {
-                Mat::SetUnit(to) => {
-                    if !skip_units {
-                        unit.goto(i, to);
-                        n += 1;
-                    }
-                }
-                _ => {
-                    apply_mat(i, m);
-                    n += 1;
-                }
-            }
-        }
-        n
-    }
+    unit.goto(i, final_unit);
+    (calls, n)
 }
 
-/// A matrix command as `GlApi` runs it (`call_mv`: pure for the modelview matrix, a state change for the others).
-fn apply_mat(i: &mut Inner, m: &Mat) {
-    if i.st.matrix_mode != g::MODELVIEW {
-        i.epoch += 1;
+/// The matrix commands `range` of the encoded ones; `skip_units`: the unit switches are not made here (the run makes its own).
+fn run_mats(i: &mut Inner, p: &[u8], mats_at: usize, range: std::ops::Range<usize>, unit: &mut Unit, skip_units: bool) -> u32 {
+    let mut r = Reader { p, at: mats_at + range.start * MAT_BYTES };
+    let mut n = 0;
+    for _ in range {
+        let tag = r.u8();
+        let [a, b, c, d] = [r.f32(), r.f32(), r.f32(), r.f32()];
+        if tag == M_SET_UNIT {
+            if !skip_units {
+                unit.goto(i, sym_of(a as u8));
+                n += 1;
+            }
+            continue;
+        }
+        // (`call_mv`: pure for the modelview matrix, a state change for the others)
+        if i.st.matrix_mode != g::MODELVIEW {
+            i.epoch += 1;
+        }
+        match tag {
+            M_PUSH => i.c_push_matrix(),
+            M_POP => i.c_pop_matrix(),
+            M_TRANSLATE => i.c_translate(a, b, c),
+            M_SCALE => i.c_scale(a, b, c),
+            M_ROTATE => i.c_rotate(a, b, c, d),
+            M_IDENTITY => i.c_load_identity(),
+            other => unreachable!("an encoded matrix command of kind {other}"),
+        }
+        n += 1;
     }
-    match *m {
-        Mat::Push => i.c_push_matrix(),
-        Mat::Pop => i.c_pop_matrix(),
-        Mat::Translate([x, y, z]) => i.c_translate(x, y, z),
-        Mat::Scale([x, y, z]) => i.c_scale(x, y, z),
-        Mat::Rotate([a, x, y, z]) => i.c_rotate(a, x, y, z),
-        Mat::LoadIdentity => i.c_load_identity(),
-        Mat::SetUnit(_) => unreachable!("a unit switch is not a matrix command"),
-    }
+    n
 }
 
 const NONE: u32 = u32::MAX;
 
-/// The run being collected.
+/// The run being collected: one per thread that holds the sink open (the game's), made at its first run.
 struct Sink {
-    mats: Vec<Mat>,
+    /// The emulator the run belongs to (its address).
+    emu: usize,
+    b: Batch,
+    /// The encoded run on its way into the queue.
+    scratch: Vec<u8>,
+    /// The indices in `b.mats` of the pushes that were not popped yet.
     open: Vec<u32>,
-    skips: Vec<(u32, u32)>,
-    max_open: u32,
-    /// The per-unit operations in the order of the stream; a dead one was overwritten by a later one of the same capability and unit name.
-    uops: Vec<(UOp, bool)>,
-    /// The index in `uops` of the last operation of each per-unit capability ([`unit_cap`]) under each unit name ([`Sym::index`]).
+    /// The index in `b.uops` of the last operation of each per-unit capability ([`unit_cap`]) under each unit name ([`Sym::index`]).
     last: [[u32; 3]; 5],
     /// The unit the run has made active so far.
     unit: Sym,
-    slots: Slots,
-    calls: u32,
-}
-
-impl Default for Sink {
-    fn default() -> Sink {
-        Sink {
-            mats: Vec::new(),
-            open: Vec::new(),
-            skips: Vec::new(),
-            max_open: 0,
-            uops: Vec::new(),
-            last: [[NONE; 3]; 5],
-            unit: Sym::Entry,
-            slots: Slots::default(),
-            calls: 0,
-        }
-    }
 }
 
 impl Sink {
-    fn take(&mut self) -> Option<Batch> {
-        if self.calls == 0 {
-            return None;
+    fn new() -> Sink {
+        Sink { emu: 0, b: Batch::new(), scratch: Vec::new(), open: Vec::new(), last: [[NONE; 3]; 5], unit: Sym::Entry }
+    }
+
+    /// Encodes the collected run into `scratch` and starts the next one; false when nothing was collected.
+    fn finish(&mut self) -> bool {
+        if self.b.calls == 0 {
+            return false;
         }
+        self.b.encode(self.unit, &mut self.scratch);
+        self.b.clear();
         self.open.clear();
         self.last = [[NONE; 3]; 5];
-        let unit = std::mem::replace(&mut self.unit, Sym::Entry);
-        Some(Batch {
-            mats: std::mem::take(&mut self.mats),
-            skips: std::mem::take(&mut self.skips),
-            max_open: std::mem::take(&mut self.max_open),
-            uops: std::mem::take(&mut self.uops).into_iter().filter(|(_, dead)| !dead).map(|(op, _)| op).collect(),
-            unit,
-            slots: std::mem::take(&mut self.slots),
-            calls: std::mem::take(&mut self.calls),
-        })
+        self.unit = Sym::Entry;
+        true
+    }
+
+    /// Appends a per-unit operation; one that sets a capability replaces the earlier one for the same unit name.
+    fn push_unit_op(&mut self, cap: Option<usize>, op: UOp) {
+        let at = self.b.uops.len() as u32;
+        if let Some(k) = cap {
+            let slot = &mut self.last[k][op.unit().index()];
+            if *slot != NONE {
+                self.b.uops[*slot as usize].1 = true;
+            }
+            *slot = at;
+        }
+        self.b.uops.push((op, false));
     }
 }
 
 thread_local! {
-    /// The emulator (its address) whose calls this thread collects now; 0: none.
+    /// The sink of this thread while it collects calls (null: it does not, or a display list is being compiled, which records its commands instead
+    /// of running them). Its `emu` says whose calls.
+    static REC: Cell<*mut Sink> = const { Cell::new(std::ptr::null_mut()) };
+    /// This thread's sink (made at the first run; lives as long as the process).
+    static MINE: Cell<*mut Sink> = const { Cell::new(std::ptr::null_mut()) };
+    /// The emulator whose sink this thread holds open; 0: none.
     static OWNER: Cell<usize> = const { Cell::new(0) };
-    /// The emulator the collected run belongs to when there is one (0: nothing is pending).
-    static DIRTY: Cell<usize> = const { Cell::new(0) };
+    /// The emulator a collected run is pending for on this thread; 0: nothing is pending.
+    static PEND: Cell<usize> = const { Cell::new(0) };
     /// How many [`Emu::dry_begin`] are open.
     static DEPTH: Cell<u32> = const { Cell::new(0) };
-    /// Between `glNewList` and `glEndList` the commands are recorded into the list, not run: nothing is collected then.
+    /// Between `glNewList` and `glEndList` the commands are recorded into the list, not run.
     static LIST_OPEN: Cell<bool> = const { Cell::new(false) };
-    static SINK: RefCell<Sink> = RefCell::new(Sink::default());
+}
+
+/// This thread's sink.
+fn mine() -> *mut Sink {
+    MINE.with(|m| {
+        if m.get().is_null() {
+            m.set(Box::into_raw(Box::new(Sink::new())));
+        }
+        m.get()
+    })
+}
+
+fn refresh_rec() {
+    let rec = if LIST_OPEN.with(|l| l.get()) || OWNER.with(|o| o.get()) == 0 { std::ptr::null_mut() } else { MINE.with(|m| m.get()) };
+    REC.with(|r| r.set(rec));
 }
 
 /// `vk_dry_entities_sink` (the client sets it at start and live).
@@ -482,13 +732,15 @@ fn me(emu: &Emu) -> usize {
 /// This thread collects the calls made to `emu`.
 #[inline(always)]
 pub(super) fn recording(emu: &Emu) -> bool {
-    OWNER.with(|o| o.get() == me(emu)) && !LIST_OPEN.with(|l| l.get())
+    let p = REC.with(|r| r.get());
+    // SAFETY: a non-null `REC` is this thread's sink, which is never freed
+    !p.is_null() && unsafe { (*p).emu } == me(emu)
 }
 
-/// A run for `emu` is pending.
+/// A run for `emu` is pending on this thread.
 #[inline(always)]
 pub(super) fn pending(emu: &Emu) -> bool {
-    DIRTY.with(|d| d.get() == me(emu))
+    PEND.with(|p| p.get()) == me(emu)
 }
 
 /// The client is inside a dry entity with the sink open (the native matrix regions are plain GL calls then).
@@ -498,25 +750,34 @@ pub fn active() -> bool {
 
 pub(super) fn set_list_open(open: bool) {
     LIST_OPEN.with(|l| l.set(open));
+    refresh_rec();
 }
 
+/// Runs `f` on the sink of this thread (only called while [`recording`] said so).
+#[inline(always)]
 fn with_sink(emu: &Emu, f: impl FnOnce(&mut Sink)) {
-    SINK.with(|s| f(&mut s.borrow_mut()));
-    DIRTY.with(|d| d.set(me(emu)));
+    let p = REC.with(|r| r.get());
+    // SAFETY: `recording` said this thread collects the calls: `REC` is its sink; `f` is one of the short closures below, which call nothing that
+    // reaches the sink again
+    f(unsafe { &mut *p });
+    PEND.with(|d| d.set(me(emu)));
 }
 
 impl Emu {
-    /// Opens the dry sink for the calls of this thread (nested opens count; the sink is not opened when `vk_dry_entities_sink` is off or a display
-    /// list is being compiled). Returns whether the calls are collected from now on.
+    /// Opens the dry sink for the calls of this thread (nested opens count; the sink is not opened when `vk_dry_entities_sink` is off or the
+    /// thread holds one for another emulator). Returns whether the calls are collected from now on.
     pub fn dry_begin(&self) -> bool {
         let depth = DEPTH.with(|d| {
             d.set(d.get() + 1);
             d.get()
         });
-        if depth != 1 || !enabled() || LIST_OPEN.with(|l| l.get()) || OWNER.with(|o| o.get() != 0) {
+        if depth != 1 || !enabled() || OWNER.with(|o| o.get() != 0) {
             return false;
         }
+        // SAFETY: this thread's sink, made by `mine` (never freed)
+        unsafe { (*mine()).emu = me(self) };
         OWNER.with(|o| o.set(me(self)));
+        refresh_rec();
         true
     }
 
@@ -528,8 +789,9 @@ impl Emu {
             v
         });
         if depth == 0 && OWNER.with(|o| o.get() == me(self)) {
-            OWNER.with(|o| o.set(0));
             self.dry_flush();
+            OWNER.with(|o| o.set(0));
+            refresh_rec();
         }
     }
 
@@ -539,25 +801,40 @@ impl Emu {
         if !pending(self) {
             return;
         }
-        DIRTY.with(|d| d.set(0));
-        let Some(batch) = SINK.with(|s| s.borrow_mut().take()) else { return };
-        RUNS.fetch_add(1, Ordering::Relaxed);
-        ABSORBED.fetch_add(u64::from(batch.calls), Ordering::Relaxed);
+        PEND.with(|d| d.set(0));
+        // SAFETY: `pending` says this thread has a run for this emulator: its sink
+        let sink = unsafe { &mut *mine() };
+        if !sink.finish() {
+            return;
+        }
+        // (one writer: the game's thread)
+        RUNS.store(RUNS.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
         if self.profiling {
             // (`MC_EMU_PROFILE`: which call ended the run, by the line in `api.rs` / `mod.rs` that made it)
             let at = std::panic::Location::caller();
             *WHY.lock().unwrap_or_else(|e| e.into_inner()).entry((at.file(), at.line())).or_insert(0) += 1;
         }
-        self.post_unchecked(tag_now, move |i| {
-            let absorbed = u64::from(batch.calls);
-            let ran = batch.apply(i);
+        let calls = u32::from_ne_bytes(sink.scratch[..4].try_into().expect("a header"));
+        ABSORBED.store(ABSORBED.load(Ordering::Relaxed) + u64::from(calls), Ordering::Relaxed);
+        self.post_with_unchecked(tag_now, &sink.scratch, |i, p| {
+            let (absorbed, ran) = apply_bytes(i, p);
             if i.prof.enabled {
                 let t = i.prof.totals_mut();
                 t.dry_batches += 1;
-                t.dry_absorbed += absorbed;
+                t.dry_absorbed += u64::from(absorbed);
                 t.dry_ran += u64::from(ran);
             }
         });
+    }
+
+    /// The run collected so far, encoded, with its number of skipped ranges (tests).
+    #[cfg(test)]
+    fn dry_take(&self) -> Option<(Vec<u8>, usize)> {
+        PEND.with(|d| d.set(0));
+        // SAFETY: this thread's sink
+        let sink = unsafe { &mut *mine() };
+        let skips = sink.b.skips.len();
+        sink.finish().then(|| (std::mem::take(&mut sink.scratch), skips))
     }
 }
 
@@ -568,9 +845,9 @@ impl Emu {
 pub(super) fn enable(emu: &Emu, cap: u32, on: bool) -> bool {
     let Some(slot) = cap_slot(cap) else { return false };
     with_sink(emu, |s| {
-        s.calls += 1;
+        s.b.calls += 1;
         match unit_cap(slot) {
-            None => s.slots.caps[slot] = 1 + u8::from(on),
+            None => s.b.slots.caps[slot] = 1 + u8::from(on),
             Some(k) => {
                 let unit = s.unit;
                 s.push_unit_op(Some(k), UOp::Cap { cap, on, unit });
@@ -578,21 +855,6 @@ pub(super) fn enable(emu: &Emu, cap: u32, on: bool) -> bool {
         }
     });
     true
-}
-
-impl Sink {
-    /// Appends a per-unit operation; one that sets a capability replaces the earlier one for the same unit name.
-    fn push_unit_op(&mut self, cap: Option<usize>, op: UOp) {
-        let at = self.uops.len() as u32;
-        if let Some(k) = cap {
-            let slot = &mut self.last[k][op.unit().index()];
-            if *slot != NONE {
-                self.uops[*slot as usize].1 = true;
-            }
-            *slot = at;
-        }
-        self.uops.push((op, false));
-    }
 }
 
 /// `glActiveTexture`; false for a unit above 1 (the usual path counts it as unsupported).
@@ -604,8 +866,8 @@ pub(super) fn active_texture(emu: &Emu, target: u32) -> bool {
     }
     with_sink(emu, |s| {
         s.unit = Sym::Unit(unit as u8);
-        s.mats.push(Mat::SetUnit(s.unit));
-        s.calls += 1;
+        s.b.mats.push(Mat::SetUnit(s.unit));
+        s.b.calls += 1;
     });
     true
 }
@@ -613,24 +875,24 @@ pub(super) fn active_texture(emu: &Emu, target: u32) -> bool {
 #[inline]
 pub(super) fn color(emu: &Emu, c: Color) {
     with_sink(emu, |s| {
-        s.slots.color = Some(c);
-        s.calls += 1;
+        s.b.slots.color = Some(c);
+        s.b.calls += 1;
     });
 }
 
 #[inline]
 pub(super) fn normal_f(emu: &Emu, n: [f32; 3]) {
     with_sink(emu, |s| {
-        s.slots.normal = Some(Normal::F(n));
-        s.calls += 1;
+        s.b.slots.normal = Some(Normal::F(n));
+        s.b.calls += 1;
     });
 }
 
 #[inline]
 pub(super) fn normal_b(emu: &Emu, n: [i8; 3]) {
     with_sink(emu, |s| {
-        s.slots.normal = Some(Normal::B(n));
-        s.calls += 1;
+        s.b.slots.normal = Some(Normal::B(n));
+        s.b.calls += 1;
     });
 }
 
@@ -641,8 +903,8 @@ pub(super) fn tex_coord(emu: &Emu, unit: u32, st: [f32; 2]) -> bool {
         return false;
     }
     with_sink(emu, |s| {
-        s.slots.tex_coord[unit as usize] = Some(st);
-        s.calls += 1;
+        s.b.slots.tex_coord[unit as usize] = Some(st);
+        s.b.calls += 1;
     });
     true
 }
@@ -650,56 +912,56 @@ pub(super) fn tex_coord(emu: &Emu, unit: u32, st: [f32; 2]) -> bool {
 #[inline]
 pub(super) fn blend_func(emu: &Emu, src: u32, dst: u32) {
     with_sink(emu, |s| {
-        s.slots.blend = Some([src, dst]);
-        s.calls += 1;
+        s.b.slots.blend = Some([src, dst]);
+        s.b.calls += 1;
     });
 }
 
 #[inline]
 pub(super) fn depth_func(emu: &Emu, f: u32) {
     with_sink(emu, |s| {
-        s.slots.depth_func = Some(f);
-        s.calls += 1;
+        s.b.slots.depth_func = Some(f);
+        s.b.calls += 1;
     });
 }
 
 #[inline]
 pub(super) fn depth_mask(emu: &Emu, flag: u8) {
     with_sink(emu, |s| {
-        s.slots.depth_mask = Some(flag != 0);
-        s.calls += 1;
+        s.b.slots.depth_mask = Some(flag != 0);
+        s.b.calls += 1;
     });
 }
 
 #[inline]
 pub(super) fn color_mask(emu: &Emu, m: [u8; 4]) {
     with_sink(emu, |s| {
-        s.slots.color_mask = Some(m);
-        s.calls += 1;
+        s.b.slots.color_mask = Some(m);
+        s.b.calls += 1;
     });
 }
 
 #[inline]
 pub(super) fn cull_face(emu: &Emu, mode: u32) {
     with_sink(emu, |s| {
-        s.slots.cull = Some(mode);
-        s.calls += 1;
+        s.b.slots.cull = Some(mode);
+        s.b.calls += 1;
     });
 }
 
 #[inline]
 pub(super) fn alpha_func(emu: &Emu, func: u32, r: f32) {
     with_sink(emu, |s| {
-        s.slots.alpha = Some((func, r));
-        s.calls += 1;
+        s.b.slots.alpha = Some((func, r));
+        s.b.calls += 1;
     });
 }
 
 #[inline]
 pub(super) fn shade_model(emu: &Emu, mode: u32) {
     with_sink(emu, |s| {
-        s.slots.shade = Some(mode);
-        s.calls += 1;
+        s.b.slots.shade = Some(mode);
+        s.b.calls += 1;
     });
 }
 
@@ -708,32 +970,32 @@ pub(super) fn bind_texture(emu: &Emu, target: u32, name: u32) {
     with_sink(emu, |s| {
         let unit = s.unit;
         s.push_unit_op(None, UOp::Bind { target, name, unit });
-        s.calls += 1;
+        s.b.calls += 1;
     });
 }
 
 #[inline]
 pub(super) fn push_matrix(emu: &Emu) {
     with_sink(emu, |s| {
-        s.open.push(s.mats.len() as u32);
-        s.max_open = s.max_open.max(s.open.len() as u32);
-        s.mats.push(Mat::Push);
-        s.calls += 1;
+        s.open.push(s.b.mats.len() as u32);
+        s.b.max_open = s.b.max_open.max(s.open.len() as u32);
+        s.b.mats.push(Mat::Push);
+        s.b.calls += 1;
     });
 }
 
 #[inline]
 pub(super) fn pop_matrix(emu: &Emu) {
     with_sink(emu, |s| {
-        let end = s.mats.len() as u32;
-        s.mats.push(Mat::Pop);
-        s.calls += 1;
+        let end = s.b.mats.len() as u32;
+        s.b.mats.push(Mat::Pop);
+        s.b.calls += 1;
         if let Some(from) = s.open.pop() {
             // (a pair inside this one is skipped with it)
-            while s.skips.last().is_some_and(|&(a, _)| a > from) {
-                s.skips.pop();
+            while s.b.skips.last().is_some_and(|&(a, _)| a > from) {
+                s.b.skips.pop();
             }
-            s.skips.push((from, end));
+            s.b.skips.push((from, end));
         }
     });
 }
@@ -742,8 +1004,8 @@ pub(super) fn pop_matrix(emu: &Emu) {
 #[inline]
 pub(super) fn matrix(emu: &Emu, op: Mat) {
     with_sink(emu, |s| {
-        s.mats.push(op);
-        s.calls += 1;
+        s.b.mats.push(op);
+        s.b.calls += 1;
     });
 }
 

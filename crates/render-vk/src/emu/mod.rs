@@ -837,12 +837,6 @@ impl Emu {
     pub fn post_pure(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
         // (SOD-17: the calls the dry sink collected come first)
         self.dry_flush();
-        self.post_unchecked(tag, f);
-    }
-
-    /// [`Emu::post_pure`] without the check for a pending dry run (the run's own command).
-    #[inline]
-    pub(super) fn post_unchecked(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
         if let Some(t) = self.thread() {
             // (on a thread that is not the queue's the command runs there, after what was handed over)
             if t.is_owner() {
@@ -864,6 +858,12 @@ impl Emu {
     #[inline]
     pub fn post_with(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
         self.dry_flush();
+        self.post_with_unchecked(tag, payload, f);
+    }
+
+    /// [`Emu::post_with`] without the check for a pending dry run (the run's own command).
+    #[inline]
+    pub(super) fn post_with_unchecked(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
         if let Some(t) = self.thread() {
             if t.is_owner() {
                 if self.profiling {

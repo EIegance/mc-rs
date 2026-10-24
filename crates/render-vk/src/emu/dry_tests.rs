@@ -301,19 +301,77 @@ mod streams {
             }
         }
         // what is pending: the calls the run absorbed, and what remains of them
-        let batch = SINK.with(|s| s.borrow_mut().take()).expect("a run");
-        assert_eq!(batch.calls, 25 * 50);
+        let (bytes, skips) = e.dry_take().expect("a run");
         // (the inner pair of every entity is inside its outer pair: one range each)
-        assert_eq!(batch.skips.len(), 50, "every entity's pair of pushes is skipped");
+        assert_eq!(skips, 50, "every entity's pair of pushes is skipped");
         let mut i = Inner::new(None, std::sync::Weak::new(), crate::emu::profile::Profile::new(None));
-        let ran = batch.apply(&mut i);
+        let (calls, ran) = apply_bytes(&mut i, &bytes);
+        assert_eq!(calls, 25 * 50);
         // the slots (cull, rescale, texture 2d, colour, normal, texture coordinates) and the 100 binds, none of the 350 matrix commands
         assert!(ran < 125, "{ran} commands ran");
         assert_eq!(*i.st.modelview.top(), crate::emu::matrix::Mat4::IDENTITY);
         assert_eq!(i.st.modelview.depth(), 1);
-        DIRTY.with(|d| d.set(0));
         e.dry_end();
         assert_eq!(state(&e), before, "nothing was left pending");
+    }
+
+    /// A timing, not a test: 480 hidden entities a frame, the game's thread and the worker, with the sink off and on (interleaved).
+    /// `cargo test --release -p render-vk --features gl-stub dry_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a timing"]
+    fn dry_cost() {
+        let _l = lock();
+        let e = Emu::detached_with(std::env::var("DRY_COST_THREADED").map_or(true, |v| v != "0"));
+        let calls: Vec<Vec<Call>> = (0..480).map(entity_calls).collect();
+        let mut res = [(0u128, 0u128); 2];
+        for round in 0..400 {
+            for (k, on) in [false, true].into_iter().enumerate() {
+                set_enabled(on);
+                let t0 = std::time::Instant::now();
+                for cs in &calls {
+                    e.dry_begin();
+                    for &c in cs {
+                        call(&e, c);
+                    }
+                    e.dry_end();
+                }
+                let main = t0.elapsed().as_nanos();
+                e.run_pure(|| 0, |_| ());
+                let all = t0.elapsed().as_nanos();
+                if round >= 50 {
+                    res[k].0 += main;
+                    res[k].1 += all;
+                }
+            }
+        }
+        // (only collecting and encoding: nothing reaches the emulator)
+        set_enabled(true);
+        let (mut rec, mut enc) = (0u128, 0u128);
+        for round in 0..400 {
+            let t0 = std::time::Instant::now();
+            let mut sum = 0usize;
+            for cs in &calls {
+                e.dry_begin();
+                for &c in cs {
+                    call(&e, c);
+                }
+                let t1 = std::time::Instant::now();
+                sum += e.dry_take().map_or(0, |(b, _)| b.len());
+                if round >= 50 {
+                    enc += t1.elapsed().as_nanos();
+                }
+                e.dry_end();
+            }
+            if round >= 50 {
+                rec += t0.elapsed().as_nanos();
+            }
+            std::hint::black_box(sum);
+        }
+        println!("collect+encode only: {:.0} ns per entity, of which encoding {:.0} (and its two clock reads)", rec as f64 / (350.0 * 480.0), enc as f64 / (350.0 * 480.0));
+        let n = 350.0 * 480.0;
+        for (k, name) in ["full", "sink"].into_iter().enumerate() {
+            println!("{name}: game thread {:.0} ns per entity, until the worker is done {:.0} ns per entity", res[k].0 as f64 / n, res[k].1 as f64 / n);
+        }
     }
 
     #[test]
@@ -326,8 +384,8 @@ mod streams {
         e.dry_end();
         set_enabled(true);
         unsafe { e.NewList(3, gl::COMPILE) };
-        assert!(!e.dry_begin(), "no collecting inside a display list");
-        assert!(!recording(&e));
+        e.dry_begin();
+        assert!(!recording(&e), "no collecting inside a display list");
         e.dry_end();
         unsafe { e.EndList() };
         assert!(e.dry_begin() && recording(&e));

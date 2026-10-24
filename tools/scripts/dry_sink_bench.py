@@ -35,12 +35,21 @@ def other_clients():
 
 
 def parse_log(path):
-    """{column: median} of a frame log (the per-frame spans in ms, the `#` counters as they are)."""
-    out = {}
+    """{column: median} over the frames after the first third of the run (the scene's loading and the first frames are out), from the per-frame
+    rows of a frame log: the spans in ms, the `#` counters as they are, `(wall per frame)` the frame's wall time."""
+    names, rows = None, []
     for l in Path(path).read_text(encoding="utf-8").splitlines():
-        m = re.match(r"(.+?)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)$", l)
-        if m:
-            out[m.group(1)] = float(m.group(3))
+        if l.startswith("names "):
+            names = ["(wall per frame)"] + l[len("names "):].split()
+        elif names and l[:1].isdigit():
+            rows.append([float(v) for v in l.split()[1:]])
+    out = {}
+    if names:
+        steady = rows[len(rows) // 3:]
+        for k, n in enumerate(names):
+            vals = [r[k] for r in steady if len(r) > k]
+            if vals:
+                out[n] = statistics.median(vals)
     return out
 
 

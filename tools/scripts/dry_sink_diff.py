@@ -6,7 +6,7 @@ For each scene the Rust client loads the scene's world as screens.py does (`rend
 and pitch, the position moved by up to `radius` blocks) once with the dry sink off (every GL call of a hidden entity reaches the emulator) and once
 with it on (the emulator gets the net state change), compares the two frames byte for byte and exits (crates/client/src/main.rs `gfx_diff`).
 Prints the client's summary line per scene and ends with `DRY SINK DIFF OK n/n` or `... FAILED ...`. A scene passes when every camera is identical
-and the sink really collected calls.
+and the sink really collected calls (`--allow-idle`: or nothing in the scene is ever hidden).
 
 `--force-dry` sets `MC_OCC_FORCE_DRY=1`: every entity and block entity the culling can judge is drawn dry, hidden or not, so the state they leave
 (for every kind of entity the scene has) reaches the rest of the frame; the frames lack the models, but sink on and off must draw the same one.
@@ -30,6 +30,7 @@ def main():
     ap.add_argument("--radius", type=float, default=None)
     ap.add_argument("--vradius", type=float, default=None)
     ap.add_argument("--force-dry", action="store_true", help="MC_OCC_FORCE_DRY=1: every judgeable entity is dry")
+    ap.add_argument("--allow-idle", action="store_true", help="a scene where nothing is hidden (the sink takes no call) is not a failure")
     ap.add_argument("--tier", default=None, help="MC_GFX_VK_TIER (auto, baseline, modern)")
     ap.add_argument("--emu-thread", choices=["on", "off"], default=None, help="MC_EMU_THREAD for the run")
     ap.add_argument("scenes", nargs="+")
@@ -63,7 +64,7 @@ def main():
             bad.append(name)
             continue
         n, same, differ, runs, calls = (int(v) for v in m[-1])
-        ok = differ == 0 and calls > 0 and same == n
+        ok = differ == 0 and (calls > 0 or a.allow_idle) and same == n
         print(f"{name:16} {n} cameras: {same} identical, {differ} differ; the sink took {calls} GL calls in {runs} runs  {'ok' if ok else 'FAILED'}", flush=True)
         if not ok:
             for line in log.splitlines():
