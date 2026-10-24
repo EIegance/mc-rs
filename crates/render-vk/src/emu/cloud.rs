@@ -282,7 +282,7 @@ pub fn reference(mesh: &Mesh, p: &CloudParams) -> Vec<u8> {
     let mut colors = vec![0u32; mesh.count];
     mesh.colors_into(&p.colors, &mut colors);
     let f = |b: &[u8], at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-    for (i, v) in mesh.bytes.chunks_exact(32).enumerate() {
+    for (i, v) in mesh.bytes.as_chunks::<32>().0.iter().enumerate() {
         let code = f(v, 4) as u32;
         let (yk, xk, zk) = (code % 3, code / 3 % 2, code / 6);
         let off = |at: usize| i16::from_le_bytes([v[at], v[at + 1]]);
@@ -357,7 +357,7 @@ impl Inner {
     fn cloud_fallback(&mut self, p: &CloudParams) {
         let mesh = Mesh::build(p.bottom, p.top);
         let bytes = reference(&mesh, p);
-        let words: Vec<u32> = bytes.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+        let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
         let f = super::gui::TessFlags { textured: true, colored: true, has_brightness: false, has_normals: true };
         // SAFETY: `words` holds `mesh.count` vertices of eight words
         unsafe { self.tess_draw(super::glenum::QUADS, &words, mesh.count as i32, f) };
@@ -457,7 +457,8 @@ mod tests {
         let at = |y: f32| CloudParams::new(y, [0.0; 2], [0.0; 2], [1.0; 3]);
         assert_eq!(at(0.0).variant(), 3);
         assert_eq!((at(-5.0).bottom, at(-5.0).top), (false, true));
-        assert_eq!((at(-5.5).bottom, at(-5.5).top), (true, true));
+        assert_eq!((at(-4.9).bottom, at(-4.9).top), (true, true));
+        assert_eq!((at(-5.5).bottom, at(-5.5).top), (false, true));
         assert_eq!((at(5.0).bottom, at(5.0).top), (true, true));
         assert_eq!((at(5.5).bottom, at(5.5).top), (true, false));
         // (the tests are `> -5` and `<= 5`: the edges)
@@ -467,7 +468,7 @@ mod tests {
     #[test]
     fn the_colours_are_the_tesselators_bytes() {
         // color(r, g, b, 0.8F): (int)(v * 255.0F) per byte
-        assert_eq!(pack_color(1.0, 0.5, 0.0, 0.8), 204 << 24 | 0 << 16 | 127 << 8 | 255);
+        assert_eq!(pack_color(1.0, 0.5, 0.0, 0.8), 204 << 24 | 127 << 8 | 255);
         let p = CloudParams::new(0.0, [0.0; 2], [0.0; 2], [0.9, 0.8, 0.7]);
         assert_eq!(p.colors[SHADE_TOP as usize], pack_color(0.9, 0.8, 0.7, 0.8));
         assert_eq!(p.colors[SHADE_BOTTOM as usize], pack_color(0.9 * 0.7, 0.8 * 0.7, 0.7 * 0.7, 0.8));

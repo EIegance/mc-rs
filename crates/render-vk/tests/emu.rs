@@ -1913,7 +1913,8 @@ fn the_cached_clouds_draw_what_the_tesselator_batch_draws() {
             e.Scalef(12.0, 1.0, 12.0);
         }
         let mesh = Mesh::build(p.bottom, p.top);
-        let words: Vec<u32> = reference(&mesh, p).chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+        let bytes = reference(&mesh, p);
+        let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
         let f = TessFlags { textured: true, colored: true, has_brightness: false, has_normals: true };
         for pass in 0..2 {
             unsafe { e.ColorMask(u8::from(pass == 1), u8::from(pass == 1), u8::from(pass == 1), u8::from(pass == 1)) };
@@ -1944,6 +1945,9 @@ fn the_cached_clouds_draw_what_the_tesselator_batch_draws() {
         assert!(a == b, "frame {i}: {} bytes differ ({p:?}, pitch {pitch})", a.iter().zip(&b).filter(|(x, y)| x != y).count());
     }
     assert!(drawn * 10 > frames * 8, "the clouds were seen in only {drawn} of {frames} frames");
+    // (the frames were drawn through the cached mesh, not the fallback)
+    let (draws, native) = render_vk::emu::cloud::counts();
+    assert!(native >= 2 * frames as u64 && native <= draws, "{native} of {draws} cloud passes from the mesh");
     rig.end();
     assert_eq!(rig.unsupported("a cloud draw"), 0);
     rig.finish();
