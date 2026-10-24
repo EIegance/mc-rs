@@ -221,6 +221,13 @@ pub struct SoundEngine {
     pub mix: Mix,
     pub log: Vec<Played>,
     pub print_log: bool,
+    /// SNDAUDIT (`MC_SOUND_TRACE` / `MC_TRACE_P86`): every call that reaches the engine, before any filter, as one `[snd]` line on stderr (the
+    /// original's `SoundLog.java` prints the same fields). `trace_tick` is the game tick (set by `Game::tick`), `in_net` is set while a packet's
+    /// sound is being handled (`ClientNetworkHandler` in the original).
+    pub trace_on: bool,
+    pub trace_tick: i64,
+    pub trace_bias: i32,
+    pub in_net: bool,
     /// The "Now playing: C418 - <disc>" text of a jukebox (`WorldRenderer.playRecordMusic` -> `GameGui.setRecordPlayingOverlay`), for
     /// the game to take and show.
     pub overlay: Option<String>,
@@ -278,12 +285,32 @@ impl SoundEngine {
             mix: Mix::default(),
             log: Vec::new(),
             print_log: false,
+            trace_on: std::env::var_os("MC_SOUND_TRACE").is_some() || std::env::var_os("MC_TRACE_P86").is_some(),
+            trace_tick: 0,
+            trace_bias: 0,
+            in_net: false,
             overlay: None,
             moving: Default::default(),
             ticks: 0,
             loop_started: BTreeMap::new(),
             loop_cat: BTreeMap::new(),
             carts: BTreeMap::new(),
+        }
+    }
+
+    /// SNDAUDIT: one `[snd]` line (see `trace_on`).
+    #[allow(clippy::too_many_arguments)]
+    fn trace(&self, kind: char, name: &str, pos: [f32; 3], volume: f32, pitch: f32, extra: &str) {
+        if self.trace_on {
+            eprintln!(
+                "[snd] jt={} b={} k={kind} n={} name={name} x={:?} y={:?} z={:?} vol={volume:?} pitch={pitch:?}{extra}",
+                self.trace_tick,
+                self.trace_bias,
+                self.in_net as i32,
+                pos[0],
+                pos[1],
+                pos[2]
+            );
         }
     }
 
@@ -364,6 +391,11 @@ impl SoundEngine {
 
     /// `play(id, x, y, z, volume, pitch)`: a sound at a place.
     pub fn play(&mut self, id: &str, x: f32, y: f32, z: f32, volume: f32, pitch: f32) {
+        self.trace('P', id, [x, y, z], volume, pitch, "");
+        self.play_inner(id, x, y, z, volume, pitch);
+    }
+
+    fn play_inner(&mut self, id: &str, x: f32, y: f32, z: f32, volume: f32, pitch: f32) {
         if self.sound_volume == 0.0 {
             return;
         }
@@ -393,6 +425,7 @@ impl SoundEngine {
 
     /// `play(id, volume, pitch)`: a GUI sound, without a place, a quarter as loud.
     pub fn play_gui(&mut self, id: &str, volume: f32, pitch: f32) {
+        self.trace('G', id, [0.0; 3], volume, pitch, "");
         if self.sound_volume == 0.0 {
             return;
         }
@@ -427,6 +460,7 @@ impl SoundEngine {
     /// older one). A source that is in `movingEvents` already is only moved.
     #[allow(clippy::too_many_arguments)]
     pub fn play_entity(&mut self, id: Option<&str>, key: i32, pos: [f32; 3], volume: f32, pitch: f32, priority: bool) {
+        self.trace('E', id.unwrap_or("null"), pos, volume, pitch, &format!(" id={key} prio={priority}"));
         if self.sound_volume == 0.0 && id.is_some() {
             return;
         }
@@ -520,6 +554,7 @@ impl SoundEngine {
     /// `playLater(...)`.
     #[allow(clippy::too_many_arguments)]
     pub fn play_later(&mut self, id: &str, x: f32, y: f32, z: f32, volume: f32, pitch: f32, delay: i32) {
+        self.trace('L', id, [x, y, z], volume, pitch, &format!(" delay={delay}"));
         self.delayed.push(Delayed { id: id.into(), x, y, z, volume, pitch, delay });
     }
 
@@ -536,7 +571,8 @@ impl SoundEngine {
             }
         });
         for (id, x, y, z, v, p) in due {
-            self.play(&id, x, y, z, v, p);
+            self.trace('D', &id, [x, y, z], v, p, "");
+            self.play_inner(&id, x, y, z, v, p);
         }
     }
 
@@ -562,6 +598,7 @@ impl SoundEngine {
 
     /// `playRecord(id, x, y, z)`: a jukebox (`None` stops it).
     pub fn play_record(&mut self, id: Option<&str>, x: f32, y: f32, z: f32) {
+        self.trace('R', id.unwrap_or("null"), [x, y, z], 0.0, 1.0, "");
         if self.sound_volume == 0.0 && id.is_some() {
             return;
         }
@@ -808,6 +845,26 @@ pub(crate) fn install_test_engine() {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, b"x").unwrap();
     set_engine(SoundEngine::scan(&d, Box::new(NullOutput::default()), 1));
+}
+
+/// Test support: installs a silent engine that knows the sound files `files` (`sound/<path>`, e.g. `step/grass1.ogg`), on this thread.
+#[cfg(test)]
+pub(crate) fn install_test_engine_with(files: &[&str]) {
+    let d = tempfile::tempdir().unwrap().keep();
+    for f in files {
+        let p = d.join("sound").join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"x").unwrap();
+    }
+    let mut e = SoundEngine::scan(&d, Box::new(NullOutput::default()), 1);
+    e.sound_volume = 1.0;
+    set_engine(e);
+}
+
+/// Test support: the names played so far on this thread's engine, in order.
+#[cfg(test)]
+pub(crate) fn test_played_names() -> Vec<String> {
+    with(|e| e.log.iter().map(|p| p.name.clone()).collect()).unwrap_or_default()
 }
 
 /// Test support: how many times `name` was played so far on this thread's engine.
