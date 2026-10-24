@@ -107,10 +107,17 @@ thread_local! {
 /// model parts' draw calls are left out. What the part lists do to the GL state (the current normal and texture coordinate) is
 /// done instead, so nothing that follows can tell.
 pub fn with_dry<R>(f: impl FnOnce() -> R) -> R {
-    let before = DRY.replace(true);
-    let r = f();
-    DRY.set(before);
-    r
+    // (SOD-17: with the Vulkan renderer and `vk_dry_entities_sink` the entity's GL calls are collected, and only the net change goes to the emulator)
+    struct Close(bool);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            crate::vk_backend::dry_end();
+            DRY.set(self.0);
+        }
+    }
+    let _close = Close(DRY.replace(true));
+    crate::vk_backend::dry_begin();
+    f()
 }
 
 pub(crate) fn is_dry() -> bool {

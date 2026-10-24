@@ -533,6 +533,10 @@ impl<'a> Query<'a> {
                 return false;
             }
         }
+        // (`MC_OCC_FORCE_DRY=1`, the dry sink's stress test: every entity the culling can judge is drawn dry, hidden or not)
+        if force_dry() {
+            return entity_bounds(e, partial).is_some();
+        }
         match entity_bounds(e, partial) {
             Some(b) => self.is_hidden(b),
             None => false,
@@ -544,11 +548,21 @@ impl<'a> Query<'a> {
         if !block_entity_eligible(e) {
             return false;
         }
+        if force_dry() {
+            return true;
+        }
         // (a double chest is one model over two blocks; the inflation covers the neighbour)
         let m = 1.25;
         let (x, y, z) = (pos.0 as f64, pos.1 as f64, pos.2 as f64);
         self.is_hidden([x - m, y - m, z - m, x + 1.0 + m, y + 1.0 + m, z + 1.0 + m])
     }
+}
+
+/// `MC_OCC_FORCE_DRY=1` (a debugging aid for the dry sink, `MC_GFX_DIFF=vk_dry_entities_sink`): every entity and block entity the culling can judge
+/// is drawn dry. The pictures lack their models, but the dry sink on and off must still draw the same one.
+fn force_dry() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_OCC_FORCE_DRY").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// `MC_OCC_ONLY_IDS` (a debugging aid): the entity ids that may be dried; None when it is not set.

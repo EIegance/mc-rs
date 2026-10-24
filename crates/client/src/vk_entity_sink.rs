@@ -75,6 +75,11 @@ pub fn region_begin() -> bool {
     if !crate::entity_sink::native() {
         return false;
     }
+    // (SOD-17: inside a hidden entity whose GL calls the dry sink collects, the model code's matrix calls are plain GL calls, which it takes: a
+    // region is a native stack for the part draws, and a hidden entity has none)
+    if crate::vk_backend::dry_sink_active() {
+        return false;
+    }
     if THREADED.load(Ordering::Relaxed) {
         let Some(emu) = EMU.get() else { return false };
         DEPTH.fetch_add(1, Ordering::Relaxed);

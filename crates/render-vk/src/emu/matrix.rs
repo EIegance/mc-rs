@@ -172,6 +172,11 @@ impl MatrixStack {
         self.items.len()
     }
 
+    /// How many matrices the stack holds at most.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
     /// `glPushMatrix`: copies the top.
     pub fn push(&mut self) -> Result<(), StackError> {
         if self.items.len() >= self.limit {

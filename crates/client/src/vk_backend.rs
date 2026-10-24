@@ -122,6 +122,35 @@ mod real {
         render_vk::entities::batch_counts()
     }
 
+    /// `MC_GFX_DIFF=vk_dry_entities_sink` (SOD-17): the sink on or off from the next hidden entity on.
+    pub fn set_dry_sink_now(on: bool) {
+        render_vk::emu::dry::set_enabled(on);
+    }
+
+    /// (GL calls the dry sink collected, runs it handed to the emulator) since the start.
+    pub fn dry_sink_counts() -> (u64, u64) {
+        render_vk::emu::dry::counts()
+    }
+
+    /// A hidden entity's renderer starts (`entity_model::with_dry`): its GL calls are collected until [`dry_end`] (every call is paired).
+    pub fn dry_begin() {
+        if let Some(e) = NORMAL_EMU.get() {
+            e.dry_begin();
+        }
+    }
+
+    /// The hidden entity's renderer ends: what it changes goes to the emulator.
+    pub fn dry_end() {
+        if let Some(e) = NORMAL_EMU.get() {
+            e.dry_end();
+        }
+    }
+
+    /// The GL calls of the model code are being collected (the native matrix regions are plain GL calls then).
+    pub fn dry_sink_active() -> bool {
+        render_vk::emu::dry::active()
+    }
+
     /// The F3 lines about the native terrain's last frame (VK10); none while the GL renderer runs or `terrain_path=emulated`.
     pub fn terrain_f3_lines() -> Vec<String> {
         if !terrain_active() {
@@ -337,6 +366,8 @@ mod real {
         render_vk::emu::set_thread_request(paths.emu_thread);
         // `entity_indirect` (SOD-16): a bindless entity batch is one indirect draw (`MC_EMU_ENTITY_INDIRECT`, the bench tools' variable, wins)
         render_vk::emu::set_entity_indirect_request(paths.entity_indirect);
+        // `vk_dry_entities_sink` (SOD-17): a hidden entity's GL calls are collected, the emulator gets the net state (`MC_EMU_DRY_SINK` wins)
+        render_vk::emu::dry::set_request(paths.vk_dry_entities_sink);
         crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
         SKY_NATIVE.store(paths.sky_path == DrawPath::Native, std::sync::atomic::Ordering::Relaxed);
         let gpu_us = renderer.gpu_us_counter();
@@ -450,6 +481,10 @@ mod real {
                 if let Some(emu) = render_vk::emu::active() {
                     emu.set_entity_indirect(now.entity_indirect);
                 }
+            }
+            if now.vk_dry_entities_sink != was.vk_dry_entities_sink {
+                // (read at the next hidden entity)
+                render_vk::emu::dry::set_request(now.vk_dry_entities_sink);
             }
             if let Some(emu) = render_vk::emu::active() {
                 if now.gui_path != was.gui_path || now.sky_path != was.sky_path {
@@ -622,7 +657,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{entity_batch_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
+pub use real::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -713,6 +748,28 @@ mod none {
         (0, 0)
     }
 
+    /// No Vulkan in this build: nothing to switch.
+    pub fn set_dry_sink_now(_on: bool) {}
+
+    /// No Vulkan in this build: no dry sink.
+    pub fn dry_sink_counts() -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// No Vulkan in this build: the hidden entity's GL calls go the usual way.
+    #[inline]
+    pub fn dry_begin() {}
+
+    /// No Vulkan in this build.
+    #[inline]
+    pub fn dry_end() {}
+
+    /// No Vulkan in this build.
+    #[inline]
+    pub fn dry_sink_active() -> bool {
+        false
+    }
+
     /// No Vulkan in this build: no native particles.
     #[allow(dead_code)]
     pub fn particle_sink() -> Option<Box<dyn crate::particles::sink::ParticleSink>> {
@@ -749,7 +806,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{entity_batch_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
+pub use none::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

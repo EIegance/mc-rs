@@ -29,6 +29,7 @@ fn sample_settings() -> GraphicsSettings {
         vk_vertex_palette: !VK_VERTEX_PALETTE_DEFAULT,
         emu_thread: false,
         entity_indirect: !ENTITY_INDIRECT_DEFAULT,
+        vk_dry_entities_sink: !VK_DRY_ENTITIES_SINK_DEFAULT,
         render_distance: 24,
         render_distance_gl: Some(12),
         vk_tier: VkTier::Baseline,
