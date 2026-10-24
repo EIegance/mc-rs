@@ -1,0 +1,22 @@
+# SNDAUDIT (check_sound_audit.py): portal0, 121 live ticks of scripted input; generated, do not edit
+username=Hearer
+world=soundcourse_survival
+seed=1
+x=294.5
+y=5.620001
+z=298.5
+yaw=-90.0
+pitch=0.0
+tpfeet=1
+time=6000
+weather=clear
+wait=251
+partial=0.5
+sim=100
+simlive=1
+sndlog=1
+simkeys=1:;6:f;32:;72:b;112:
+simlook=1:-90.0,0.0
+simuse=1:0
+simfreeze=121
+simslot=1:0;2:0;3:0;4:0;5:0

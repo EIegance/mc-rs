@@ -136,6 +136,10 @@ public final class SceneShot extends Minecraft {
     /** simattack=&lt;tick&gt;:&lt;hold&gt;,&lt;click&gt;;... (check_dig_hold.py): the attack key (left mouse button) held from live tick N on; a click (`KeyBinding.click`) only
      *  in the live tick named. The mouse counts as grabbed (`focused`), as in play. */
     private final java.util.TreeMap<Integer, int[]> simAttack = new java.util.TreeMap<Integer, int[]>();
+    /** simslot=&lt;tick&gt;:&lt;slot&gt;;... (SNDAUDIT): the selected hotbar slot from live tick N on (set before the tick reads the keys). */
+    private final java.util.TreeMap<Integer, Integer> simSlot = new java.util.TreeMap<Integer, Integer>();
+    /** sndev=&lt;tick&gt;:&lt;type&gt;:&lt;x&gt;:&lt;y&gt;:&lt;z&gt;:&lt;data&gt;:&lt;global 0|1&gt;:&lt;seed&gt;;... (SNDAUDIT): a packet 61's event handled by the world renderer at the start of live tick N, the world's Random seeded first. */
+    private final java.util.List<long[]> simSndEv = new java.util.ArrayList<long[]>();
     /** simwatch=&lt;x&gt;:&lt;y&gt;:&lt;z&gt;;... (P8-6b): more cells of the client world logged every live tick (id/metadata), besides the player's column. */
     private final java.util.ArrayList<int[]> simWatch = new java.util.ArrayList<int[]>();
 
@@ -177,6 +181,22 @@ public final class SceneShot extends Minecraft {
                     String[] kv = e.trim().split(":", -1);
                     String[] hc = kv[1].trim().split(",");
                     simAttack.put(Integer.parseInt(kv[0].trim()), new int[] {Integer.parseInt(hc[0].trim()), Integer.parseInt(hc[1].trim())});
+                }
+            }
+            for (String e : scene.getProperty("sndev", "").split(";")) {
+                if (!e.trim().isEmpty()) {
+                    String[] kv = e.trim().split(":", -1);
+                    long[] ev = new long[kv.length];
+                    for (int q = 0; q < kv.length; q++) {
+                        ev[q] = Long.parseLong(kv[q].trim());
+                    }
+                    simSndEv.add(ev);
+                }
+            }
+            for (String e : scene.getProperty("simslot", "").split(";")) {
+                if (!e.trim().isEmpty()) {
+                    String[] kv = e.trim().split(":", -1);
+                    simSlot.put(Integer.parseInt(kv[0].trim()), Integer.parseInt(kv[1].trim()));
                 }
             }
             for (String e : scene.getProperty("simuse", "").split(";")) {
@@ -317,6 +337,13 @@ public final class SceneShot extends Minecraft {
         phase = 2;
         ticksInWorld++;
         if (ticksInWorld == 1) {
+            if (scene.getProperty("sndlog") != null) {
+                try {
+                    SoundLog.install(this);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }
             resolveCamera();
             if (simBoundsLog) {
                 installUseLog();
@@ -373,6 +400,11 @@ public final class SceneShot extends Minecraft {
         }
     }
 
+    /** SNDAUDIT: the client ticks in the world so far (the stamp of a sound line: a sound made in the tick whose SIM line is s has stamp s + simBase - 1). */
+    int soundTicks() {
+        return ticksInWorld;
+    }
+
     private boolean simLive() {
         return simOn && ticksInWorld > simBase;
     }
@@ -417,6 +449,20 @@ public final class SceneShot extends Minecraft {
         if (le != null) {
             pl.yaw = le.getValue()[0];
             pl.pitch = le.getValue()[1];
+        }
+        for (long[] ev : simSndEv) {
+            if (ev[0] == s + 1) {
+                ((java.util.Random) Names.field(net.minecraft.world.World.class, "random").get(this.world)).setSeed(ev[7]);
+                if (ev[6] != 0) {
+                    this.worldRenderer.doGlobalEvent((int) ev[1], (int) ev[2], (int) ev[3], (int) ev[4], (int) ev[5]);
+                } else {
+                    this.worldRenderer.doEvent(this.player, (int) ev[1], (int) ev[2], (int) ev[3], (int) ev[4], (int) ev[5]);
+                }
+            }
+        }
+        java.util.Map.Entry<Integer, Integer> sle = simSlot.floorEntry(s + 1);
+        if (sle != null) {
+            pl.inventory.selectedSlot = sle.getValue();
         }
         java.util.Map.Entry<Integer, Boolean> ue = simUse.floorEntry(s + 1);
         this.options.useKey.pressed = ue != null && ue.getValue();
@@ -500,6 +546,15 @@ public final class SceneShot extends Minecraft {
             // (a scene whose hand is replaced)
         }
         b.append(" handh=").append(handHeight).append(" swing=").append(pl.attackAnimationProgress);
+        // (SNDAUDIT: the interaction manager's digging state, as the port's `dig_trace` prints it)
+        try {
+            Object im = this.interactionManager;
+            Class<?> ic = net.minecraft.client.ClientPlayerInteractionManager.class;
+            b.append(" dig=").append(rv(im, "miningProgress")).append(',').append(rv(im, "miningSoundTimer")).append(',').append(rv(im, "miningCooldown")).append(',')
+                .append(rv(im, "isMiningBlock")).append(',').append(rv(im, "targetBlockX")).append(',').append(rv(im, "targetBlockY")).append(',').append(rv(im, "targetBlockZ"));
+        } catch (Exception e) {
+            b.append(" dig=err");
+        }
         b.append(" held=").append(held == null ? "-" : held.id + "x" + held.size);
         // (P8-6b: the held stack's damage and the watched cells)
         b.append(" heldd=").append(held == null ? "-" : String.valueOf(held.getMetadata())).append(" watch=");
