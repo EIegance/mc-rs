@@ -142,6 +142,30 @@ mod real {
         render_vk::entities::walk::counts()
     }
 
+    /// `MC_GFX_DIFF=vk_cached_clouds` (SOD-20): the fancy clouds are drawn from the cached mesh (on) or as the tesselator batch of every frame (off).
+    pub fn set_cached_clouds_now(on: bool) {
+        // (`MC_EMU_CLOUD_CACHE=0|1`, the bench tools' variable, wins: a control run draws both frames the same way)
+        render_vk::emu::cloud::set_request(on);
+    }
+
+    /// (cloud passes drawn through the emulator's cloud path, of them from the cached mesh) since the start.
+    pub fn cloud_counts() -> (u64, u64) {
+        render_vk::emu::cloud::counts()
+    }
+
+    /// The fancy clouds are drawn from the cached mesh (`vk_cached_clouds`, with the emulator running).
+    pub fn cached_clouds() -> bool {
+        render_vk::emu::cloud::enabled() && NORMAL_EMU.get().is_some()
+    }
+
+    /// One pass of the fancy clouds from the cached mesh (`sky_render`): the height `var12`, the scroll `var22` / `var23`, the texture offset
+    /// `var37` / `var39` and the cloud colour. Only after [`cached_clouds`] gave true.
+    pub fn cloud_pass(y: f32, scroll: [f32; 2], uv: [f32; 2], rgb: [f32; 3]) {
+        if let Some(e) = NORMAL_EMU.get() {
+            e.cloud_draw(render_vk::emu::cloud::CloudParams::new(y, scroll, uv, rgb), render_gl::emu_tag::get() as usize);
+        }
+    }
+
     /// A hidden entity's renderer starts (`entity_model::with_dry`): its GL calls are collected until [`dry_end`] (every call is paired).
     pub fn dry_begin() {
         if let Some(e) = NORMAL_EMU.get() {
@@ -486,6 +510,8 @@ mod real {
         render_vk::emu::dry::set_request(paths.vk_dry_entities_sink);
         // `vk_native_model_walk` (SOD-18): the model code's matrix ops reach the worker in batches (`MC_EMU_MODEL_WALK` wins)
         render_vk::entities::walk::set_request(paths.vk_native_model_walk);
+        // `vk_cached_clouds` (SOD-20): the fancy clouds from a cached mesh, the scroll in the vertex shader (`MC_EMU_CLOUD_CACHE` wins)
+        render_vk::emu::cloud::set_request(paths.vk_cached_clouds);
         crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
         SKY_NATIVE.store(paths.sky_path == DrawPath::Native, std::sync::atomic::Ordering::Relaxed);
         let gpu_us = renderer.gpu_us_counter();
@@ -620,6 +646,10 @@ mod real {
                 if let Some(emu) = render_vk::emu::active() {
                     emu.set_entity_indirect(now.entity_indirect);
                 }
+            }
+            if now.vk_cached_clouds != was.vk_cached_clouds {
+                // (read at the next frame's clouds)
+                render_vk::emu::cloud::set_request(now.vk_cached_clouds);
             }
             if now.vk_dry_entities_sink != was.vk_dry_entities_sink {
                 // (read at the next hidden entity)
@@ -809,7 +839,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -938,6 +968,24 @@ mod none {
     /// No Vulkan in this build: nothing to switch.
     pub fn set_dry_sink_now(_on: bool) {}
 
+    /// No Vulkan in this build: nothing to switch.
+    pub fn set_cached_clouds_now(_on: bool) {}
+
+    /// No Vulkan in this build: no cached clouds.
+    pub fn cloud_counts() -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// No Vulkan in this build: the clouds are the tesselator batches.
+    #[inline]
+    pub fn cached_clouds() -> bool {
+        false
+    }
+
+    /// No Vulkan in this build.
+    #[inline]
+    pub fn cloud_pass(_y: f32, _scroll: [f32; 2], _uv: [f32; 2], _rgb: [f32; 3]) {}
+
     /// No Vulkan in this build: no dry sink.
     pub fn dry_sink_counts() -> (u64, u64) {
         (0, 0)
@@ -996,7 +1044,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

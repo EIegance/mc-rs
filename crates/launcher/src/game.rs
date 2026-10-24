@@ -627,6 +627,8 @@ pub struct GraphicsSettings {
     pub vk_dry_entities_sink: bool,
     /// `vk_native_model_walk` (SOD-18, Vulkan renderer with the worker thread): the model code's matrix ops reach the emulator in batches. The picture is the same; [`VK_NATIVE_MODEL_WALK_DEFAULT`].
     pub vk_native_model_walk: bool,
+    /// `vk_cached_clouds` (SOD-20, Vulkan renderer): the fancy clouds are a mesh kept on the graphics card, the scroll is added by its vertex shader. The picture is the same; [`VK_CACHED_CLOUDS_DEFAULT`].
+    pub vk_cached_clouds: bool,
     /// `render_distance` (VK-RD, Vulkan renderer): chunks drawn, 2 to 32 ([`RENDER_DISTANCE_RANGE`]), instead of the game's Far / Normal / Short /
     /// Tiny presets (16 / 8 / 4 / 2 chunks). It is also the single-player server's view distance (over `server_view_distance`), and on a server the
     /// client draws what the server sends. The OpenGL renderer keeps the presets and ignores it.
@@ -996,7 +998,7 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 29] = [
+pub const GRAPHICS_KEYS: [&str; 30] = [
     "renderer",
     "particle_culling",
     "client_relight",
@@ -1018,6 +1020,7 @@ pub const GRAPHICS_KEYS: [&str; 29] = [
     "entity_indirect",
     "vk_dry_entities_sink",
     "vk_native_model_walk",
+    "vk_cached_clouds",
     "render_distance",
     "vk_tier",
     "terrain_path",
@@ -1064,6 +1067,8 @@ pub const VK_DRY_ENTITIES_SINK_DEFAULT: bool = true;
 
 /// The default of `vk_native_model_walk` (the client's `gfx_options::VK_NATIVE_MODEL_WALK_DEFAULT`).
 pub const VK_NATIVE_MODEL_WALK_DEFAULT: bool = true;
+/// The default of `vk_cached_clouds` (the client's `gfx_options::VK_CACHED_CLOUDS_DEFAULT`).
+pub const VK_CACHED_CLOUDS_DEFAULT: bool = true;
 
 /// The default of `emu_thread` (the client's `gfx_options::EMU_THREAD_DEFAULT`).
 pub const EMU_THREAD_DEFAULT: bool = true;
@@ -1139,6 +1144,7 @@ impl Default for GraphicsSettings {
             entity_indirect: ENTITY_INDIRECT_DEFAULT,
             vk_dry_entities_sink: VK_DRY_ENTITIES_SINK_DEFAULT,
             vk_native_model_walk: VK_NATIVE_MODEL_WALK_DEFAULT,
+            vk_cached_clouds: VK_CACHED_CLOUDS_DEFAULT,
             render_distance: RENDER_DISTANCE_DEFAULT,
             render_distance_gl: None,
             vk_tier: VkTier::default(),
@@ -1192,6 +1198,7 @@ impl GraphicsSettings {
         v.push(("entity_indirect", if self.entity_indirect { "on" } else { "off" }.to_string()));
         v.push(("vk_dry_entities_sink", if self.vk_dry_entities_sink { "on" } else { "off" }.to_string()));
         v.push(("vk_native_model_walk", if self.vk_native_model_walk { "on" } else { "off" }.to_string()));
+        v.push(("vk_cached_clouds", if self.vk_cached_clouds { "on" } else { "off" }.to_string()));
         v.push(("render_distance", self.render_distance.clamp(*RENDER_DISTANCE_RANGE.start(), *RENDER_DISTANCE_RANGE.end()).to_string()));
         if let Some(gl) = self.render_distance_gl {
             v.push(("render_distance_gl", gl.clamp(*GL_RENDER_DISTANCE_RANGE.start(), *GL_RENDER_DISTANCE_RANGE.end()).to_string()));
@@ -1274,6 +1281,7 @@ impl GraphicsSettings {
         g.entity_indirect = flag("entity_indirect").unwrap_or(g.entity_indirect);
         g.vk_dry_entities_sink = flag("vk_dry_entities_sink").unwrap_or(g.vk_dry_entities_sink);
         g.vk_native_model_walk = flag("vk_native_model_walk").unwrap_or(g.vk_native_model_walk);
+        g.vk_cached_clouds = flag("vk_cached_clouds").unwrap_or(g.vk_cached_clouds);
         if let Some(n) = get("render_distance").and_then(|v| v.parse::<i64>().ok()) {
             g.render_distance = n.clamp(i64::from(*RENDER_DISTANCE_RANGE.start()), i64::from(*RENDER_DISTANCE_RANGE.end())) as u32;
         }
@@ -1965,7 +1973,7 @@ pub(crate) mod tests {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
         let sg = if SECTION_GRAPH_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nvk_gpu_translucent=on\nvk_opaque_front_to_back=on\nvk_solid_split=off\nsection_graph={sg}\nsection_graph_gl=off\nvk_watertight_seams=on\nvk_vertex_palette=on\nemu_thread=on\nentity_indirect=on\nvk_dry_entities_sink=on\nvk_native_model_walk=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nvk_gpu_translucent=on\nvk_opaque_front_to_back=on\nvk_solid_split=off\nsection_graph={sg}\nsection_graph_gl=off\nvk_watertight_seams=on\nvk_vertex_palette=on\nemu_thread=on\nentity_indirect=on\nvk_dry_entities_sink=on\nvk_native_model_walk=on\nvk_cached_clouds=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };

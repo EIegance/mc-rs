@@ -20,6 +20,7 @@
 // (without the `gl-stub` feature nothing calls the GL commands, which are the users of most of the recording code)
 #![cfg_attr(not(feature = "gl-stub"), allow(dead_code))]
 
+pub mod cloud;
 pub mod draw;
 pub mod dry;
 pub mod flat;
@@ -172,6 +173,8 @@ pub struct Inner {
     /// The projection and modelview matrices as `glGetFloatv(GL_PROJECTION_MATRIX / GL_MODELVIEW_MATRIX)` gave them at the last
     /// [`Emu::snapshot_camera`]: what the native terrain's queued passes draw with (EMU-RT2; read at the point where the game reads them).
     pub camera: ([f32; 16], [f32; 16]),
+    /// The cached fancy clouds' colour stream of the frame (SOD-20).
+    pub cloud: cloud::CloudState,
 }
 
 impl Inner {
@@ -197,6 +200,7 @@ impl Inner {
             regions: Box::default(),
             saved_normals: Vec::new(),
             camera: ([0.0; 16], [0.0; 16]),
+            cloud: cloud::CloudState::default(),
         }
     }
 
