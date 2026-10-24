@@ -445,30 +445,37 @@ mod streams {
                 }
             }
         }
-        // (only collecting and encoding: nothing reaches the emulator)
+        // (only collecting, and collecting and encoding: nothing reaches the emulator)
         set_enabled(true);
-        let (mut rec, mut enc) = (0u128, 0u128);
+        let mut parts = [0u128; 2];
         for round in 0..400 {
-            let t0 = std::time::Instant::now();
-            let mut sum = 0usize;
-            for cs in &calls {
-                e.dry_begin();
-                for &c in cs {
-                    call(&e, c);
+            for (k, encode) in [false, true].into_iter().enumerate() {
+                let t0 = std::time::Instant::now();
+                let mut sum = 0usize;
+                for cs in &calls {
+                    e.dry_begin();
+                    for &c in cs {
+                        call(&e, c);
+                    }
+                    if encode {
+                        // (the scratch buffer goes back, as the flush leaves it)
+                        sum += e.dry_take().map_or(0, |(b, _)| {
+                            let n = b.len();
+                            unsafe { &mut *mine() }.scratch = b;
+                            n
+                        });
+                    } else {
+                        e.dry_discard();
+                    }
+                    e.dry_end();
                 }
-                let t1 = std::time::Instant::now();
-                sum += e.dry_take().map_or(0, |(b, _)| b.len());
                 if round >= 50 {
-                    enc += t1.elapsed().as_nanos();
+                    parts[k] += t0.elapsed().as_nanos();
                 }
-                e.dry_end();
+                std::hint::black_box(sum);
             }
-            if round >= 50 {
-                rec += t0.elapsed().as_nanos();
-            }
-            std::hint::black_box(sum);
         }
-        println!("collect+encode only: {:.0} ns per entity, of which encoding {:.0} (and its two clock reads)", rec as f64 / (350.0 * 480.0), enc as f64 / (350.0 * 480.0));
+        println!("collect only: {:.0} ns per entity, collect and encode: {:.0}", parts[0] as f64 / (350.0 * 480.0), parts[1] as f64 / (350.0 * 480.0));
         let n = 350.0 * 480.0;
         for (k, name) in ["full", "sink"].into_iter().enumerate() {
             println!("{name}: game thread {:.0} ns per entity, until the worker is done {:.0} ns per entity", res[k].0 as f64 / n, res[k].1 as f64 / n);
@@ -493,7 +500,7 @@ mod streams {
         unsafe { e.Enable(gl::BLEND) };
         assert!(pending(&e));
         e.dry_end();
-        assert!(!pending(&e), "the run was handed over when the sink closed");
+        assert!(!pending(&e) && e.dry_take().is_none(), "the run was handed over when the sink closed");
         assert!(!recording(&e) && !active());
     }
 }

@@ -402,6 +402,8 @@ struct Batch {
     max_open: u32,
     /// The per-unit operations in the order of the stream; a dead one was overwritten by a later one of the same capability and unit name.
     uops: Vec<(UOp, bool)>,
+    /// How many of `uops` are alive.
+    live_uops: u32,
     slots: Slots,
     /// GL calls the run absorbed (the profile).
     calls: u32,
@@ -409,7 +411,7 @@ struct Batch {
 
 impl Batch {
     fn new() -> Batch {
-        Batch { mats: Vec::new(), skips: Vec::new(), max_open: 0, uops: Vec::new(), slots: Slots::default(), calls: 0 }
+        Batch { mats: Vec::new(), skips: Vec::new(), max_open: 0, uops: Vec::new(), live_uops: 0, slots: Slots::default(), calls: 0 }
     }
 
     fn clear(&mut self) {
@@ -417,6 +419,7 @@ impl Batch {
         self.skips.clear();
         self.max_open = 0;
         self.uops.clear();
+        self.live_uops = 0;
         self.slots = Slots::default();
         self.calls = 0;
     }
@@ -425,27 +428,27 @@ impl Batch {
     /// commands (17 bytes each), skipped ranges. Only the work that is left: the slots that were set, the operations that were not overwritten.
     fn encode(&self, unit: Sym, out: &mut Vec<u8>) {
         out.clear();
+        // (room for the whole run at once: the entries below are written without growing the buffer)
+        out.reserve(48 + 240 + self.uops.len() * UOP_BYTES + self.mats.len() * MAT_BYTES + self.skips.len() * 8);
         put_u32(out, self.calls);
         put_u32(out, self.max_open);
         out.push(sym_byte(unit));
         self.slots.write(out);
-        put_u32(out, self.uops.iter().filter(|(_, dead)| !dead).count() as u32);
+        put_u32(out, self.live_uops);
         for (op, dead) in &self.uops {
             if *dead {
                 continue;
             }
-            match *op {
-                UOp::Cap { cap, on, unit } => {
-                    out.extend_from_slice(&[0, sym_byte(unit)]);
-                    put_u32(out, cap);
-                    put_u32(out, u32::from(on));
-                }
-                UOp::Bind { target, name, unit } => {
-                    out.extend_from_slice(&[1, sym_byte(unit)]);
-                    put_u32(out, target);
-                    put_u32(out, name);
-                }
-            }
+            let mut rec = [0u8; UOP_BYTES];
+            let (tag, unit, a, b) = match *op {
+                UOp::Cap { cap, on, unit } => (0, unit, cap, u32::from(on)),
+                UOp::Bind { target, name, unit } => (1, unit, target, name),
+            };
+            rec[0] = tag;
+            rec[1] = sym_byte(unit);
+            rec[2..6].copy_from_slice(&a.to_ne_bytes());
+            rec[6..10].copy_from_slice(&b.to_ne_bytes());
+            out.extend_from_slice(&rec);
         }
         put_u32(out, self.mats.len() as u32);
         for m in &self.mats {
@@ -458,8 +461,12 @@ impl Batch {
                 Mat::LoadIdentity => (M_IDENTITY, [0.0; 4]),
                 Mat::SetUnit(u) => (M_SET_UNIT, [f32::from(sym_byte(u)), 0.0, 0.0, 0.0]),
             };
-            out.push(tag);
-            v.iter().for_each(|x| put_f32(out, *x));
+            let mut rec = [0u8; MAT_BYTES];
+            rec[0] = tag;
+            for (k, x) in v.iter().enumerate() {
+                rec[1 + k * 4..5 + k * 4].copy_from_slice(&x.to_ne_bytes());
+            }
+            out.extend_from_slice(&rec);
         }
         put_u32(out, self.skips.len() as u32);
         for &(a, b) in &self.skips {
@@ -647,10 +654,12 @@ impl Sink {
             let slot = &mut self.last[k][op.unit().index()];
             if *slot != NONE {
                 self.b.uops[*slot as usize].1 = true;
+                self.b.live_uops -= 1;
             }
             *slot = at;
         }
         self.b.uops.push((op, false));
+        self.b.live_uops += 1;
     }
 }
 
@@ -662,8 +671,6 @@ thread_local! {
     static MINE: Cell<*mut Sink> = const { Cell::new(std::ptr::null_mut()) };
     /// The emulator whose sink this thread holds open; 0: none.
     static OWNER: Cell<usize> = const { Cell::new(0) };
-    /// The emulator a collected run is pending for on this thread; 0: nothing is pending.
-    static PEND: Cell<usize> = const { Cell::new(0) };
     /// How many [`Emu::dry_begin`] are open.
     static DEPTH: Cell<u32> = const { Cell::new(0) };
     /// Between `glNewList` and `glEndList` the commands are recorded into the list, not run.
@@ -738,10 +745,10 @@ pub(super) fn recording(emu: &Emu) -> bool {
     !p.is_null() && unsafe { (*p).emu } == me(emu)
 }
 
-/// A run for `emu` is pending on this thread.
+/// This thread holds the sink open for `emu`, so a run may be pending (the flush finds out; nothing in the sink is quick to ask).
 #[inline(always)]
 pub(super) fn pending(emu: &Emu) -> bool {
-    PEND.with(|p| p.get()) == me(emu)
+    OWNER.with(|o| o.get()) == me(emu)
 }
 
 /// The client is inside a dry entity with the sink open (the native matrix regions are plain GL calls then).
@@ -756,12 +763,11 @@ pub(super) fn set_list_open(open: bool) {
 
 /// Runs `f` on the sink of this thread (only called while [`recording`] said so).
 #[inline(always)]
-fn with_sink(emu: &Emu, f: impl FnOnce(&mut Sink)) {
+fn with_sink(_emu: &Emu, f: impl FnOnce(&mut Sink)) {
     let p = REC.with(|r| r.get());
     // SAFETY: `recording` said this thread collects the calls: `REC` is its sink; `f` is one of the short closures below, which call nothing that
     // reaches the sink again
     f(unsafe { &mut *p });
-    PEND.with(|d| d.set(me(emu)));
 }
 
 impl Emu {
@@ -802,8 +808,7 @@ impl Emu {
         if !pending(self) {
             return;
         }
-        PEND.with(|d| d.set(0));
-        // SAFETY: `pending` says this thread has a run for this emulator: its sink
+        // SAFETY: `pending` says this thread holds the sink open for this emulator: its sink
         let sink = unsafe { &mut *mine() };
         if !sink.finish() {
             return;
@@ -828,10 +833,20 @@ impl Emu {
         });
     }
 
+    /// The run collected so far, dropped (the timing test).
+    #[cfg(test)]
+    fn dry_discard(&self) {
+        // SAFETY: this thread's sink
+        let sink = unsafe { &mut *mine() };
+        sink.b.clear();
+        sink.open.clear();
+        sink.last = [[NONE; 3]; 5];
+        sink.unit = Sym::Entry;
+    }
+
     /// The run collected so far, encoded, with its number of skipped ranges (tests).
     #[cfg(test)]
     fn dry_take(&self) -> Option<(Vec<u8>, usize)> {
-        PEND.with(|d| d.set(0));
         // SAFETY: this thread's sink
         let sink = unsafe { &mut *mine() };
         let skips = sink.b.skips.len();
