@@ -197,6 +197,8 @@ Common rules for every brief:
 - **Bench.** `#g_l_terrain` in `forest` / `sg_village` / `explore` at 4K. Expected: -10 to -30 % terrain GPU in foliage, more on tile-based
   and Intel GPUs (an estimate). The CPU cost of a sort over at most a few hundred regions is negligible.
 
+  **Done** (`vk_opaque_front_to_back`, default on; `docs/decisions/pending/sod15-opaque-front-to-back.md`): CPU lists 39 999 of 40 000 cameras byte-identical (10 scenes x 2 x 2 000), the GPU path within its own atomic-order noise plus a few 1-3 pixel ties; look gate unchanged; GPU ms of the opaque pass at 1080p / 4K: sg_mountain -34 / -27 %, occl_caves -12 / -13 %, sg_village -15 / -4 %, forest +2 / -8 %, caves and flat scenes 0 (the card is not fill-bound; user game running, noisy).
+
 ### SOD-10 (S-M): solid quads without `discard` (re-ranked: measured first)
 
 Already specified in SODIUM_PLAN T11 / section 4. Measured justification: terrain is 63-87 % of the 4K GPU frame.

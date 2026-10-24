@@ -1117,9 +1117,9 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     .into()));
     v.push(("gpu_culling".into(), onoff(o.gpu_culling)));
     v.push(("vk_gpu_translucent".into(), onoff(o.vk_gpu_translucent)));
+    v.push(("vk_opaque_front_to_back".into(), onoff(o.vk_opaque_front_to_back)));
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
-    v.push(("vk_opaque_front_to_back".into(), onoff(o.vk_opaque_front_to_back)));
     v.push(("vk_watertight_seams".into(), onoff(o.vk_watertight_seams)));
     v.push(("vk_vertex_palette".into(), onoff(o.vk_vertex_palette)));
     v.push(("emu_thread".into(), onoff(o.emu_thread)));

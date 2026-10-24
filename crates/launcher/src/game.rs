@@ -1077,9 +1077,9 @@ impl GraphicsSettings {
         v.push(("limiter_point", self.limiter_point.key().to_string()));
         v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
         v.push(("vk_gpu_translucent", if self.vk_gpu_translucent { "on" } else { "off" }.to_string()));
+        v.push(("vk_opaque_front_to_back", if self.vk_opaque_front_to_back { "on" } else { "off" }.to_string()));
         v.push(("section_graph", if self.section_graph { "on" } else { "off" }.to_string()));
         v.push(("section_graph_gl", if self.section_graph_gl { "on" } else { "off" }.to_string()));
-        v.push(("vk_opaque_front_to_back", if self.vk_opaque_front_to_back { "on" } else { "off" }.to_string()));
         v.push(("vk_watertight_seams", if self.vk_watertight_seams { "on" } else { "off" }.to_string()));
         v.push(("vk_vertex_palette", if self.vk_vertex_palette { "on" } else { "off" }.to_string()));
         v.push(("emu_thread", if self.emu_thread { "on" } else { "off" }.to_string()));
