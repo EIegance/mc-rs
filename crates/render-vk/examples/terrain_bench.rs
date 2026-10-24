@@ -213,6 +213,8 @@ fn main() {
     let modes = [
         ("+ facing buckets (all)", DrawOptions::default()),
         ("GPU culling (VK11)", DrawOptions { gpu_cull: true, ..DrawOptions::default() }),
+        // every section drawn whole, nothing culled: the vertex fetch is the load (what a weak GPU with little memory bandwidth feels)
+        ("no culling (vertex-bound)", DrawOptions { indirect: true, bucket_skip: false, cull: false, group: true, gpu_cull: false }),
     ];
     let all_modes = {
         let off = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false };
