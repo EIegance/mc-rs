@@ -132,20 +132,21 @@ fn nearest_scene(thread: bool) {
     rig.setup_2d();
     rig.emu.world_begin(50);
     rig.setup_2d();
-    // frame units 5..11: the world target (16 x 16) covers 2.5..5.5, so its texels 2, 3 and 4 have their centres inside
-    rig.quad([0.0, 1.0, 0.0], 5.0, 5.0, 11.0, 11.0);
+    // frame units 7.25..11.75: the world target (16 x 16) covers 3.625..5.875, so its texels 4 and 5 have their centres inside (no centre on an
+    // edge: nothing for the rasteriser's tie rules to decide)
+    rig.quad([0.0, 1.0, 0.0], 7.25, 7.25, 11.75, 11.75);
     rig.emu.world_end(Upscaler::Nearest);
     // the GUI, on the frame itself: a white column one pixel wide
     rig.setup_2d_gui();
     rig.quad([1.0, 1.0, 1.0], 20.0, 0.0, 21.0, 32.0);
     let p = rig.read();
-    // nearest: the green is 2 x 2 blocks, frame pixels 4..=9 (texels 2, 3, 4 doubled)
-    for y in [4, 7, 9] {
-        for x in [4, 5, 8, 9] {
+    // nearest: the green is 2 x 2 blocks, frame pixels 8..=11 (texels 4 and 5 doubled); a native draw would have started at pixel 7
+    for y in [8, 9, 10, 11] {
+        for x in [8, 9, 10, 11] {
             expect_px(&p, x, y, GREEN);
         }
     }
-    for (x, y) in [(3, 6), (10, 6), (6, 3), (6, 10), (0, 0), (31, 31), (15, 15)] {
+    for (x, y) in [(7, 9), (12, 9), (9, 7), (9, 12), (7, 7), (0, 0), (31, 31), (15, 15)] {
         expect_px(&p, x, y, BLACK);
     }
     // the GUI is native: one pixel wide, not two

@@ -610,6 +610,39 @@ mod tests {
         assert!(!resolve(&[], &off, &parse_file("enchanting_hints=on")).enchanting_hints);
     }
 
+    /// Render Scale (LOWEND-2) is off by default (100, bilinear), read from the file, the variable and the flag (the flag wins), limited to its
+    /// range, and a change reaches the module that draws.
+    #[test]
+    fn render_scale_is_off_by_default_and_follows_file_variable_and_flag() {
+        let d = ExtOptions::default();
+        assert_eq!((d.render_scale, d.upscaler), (100, 1));
+        assert_eq!(d.get("render_scale").as_deref(), Some("100"));
+        assert_eq!(d.get("upscaler").as_deref(), Some("bilinear"));
+        let file = parse_file("render_scale=50\nupscaler=nearest");
+        let o = resolve(&[], &no_env, &file);
+        assert_eq!((o.render_scale, o.upscaler), (50, 0));
+        let env = |k: &str| match k {
+            "MC_RENDER_SCALE" => Some("75".to_string()),
+            "MC_UPSCALER" => Some("bilinear".to_string()),
+            _ => None,
+        };
+        let o = resolve(&[], &env, &file);
+        assert_eq!((o.render_scale, o.upscaler), (75, 1), "the variable wins over the file");
+        let args: Vec<String> = ["--render-scale", "30", "--upscaler", "nearest"].map(String::from).to_vec();
+        let o = resolve(&args, &env, &file);
+        assert_eq!((o.render_scale, o.upscaler), (30, 0), "the flag wins over the variable");
+        // out of range is limited; garbage in the file keeps the value
+        let mut o = ExtOptions::default();
+        assert!(o.set("render_scale", "5") && o.render_scale == 25);
+        assert!(o.set("render_scale", "400 %") && o.render_scale == 100);
+        assert!(!o.set("render_scale", "half") && !o.set("upscaler", "fsr") && o.render_scale == 100 && o.upscaler == 1);
+        // a change is a live change of the module that draws
+        let new = ExtOptions { render_scale: 60, upscaler: 0, ..d };
+        assert_eq!(live_changes(Some(&d), &new), vec![Live::RenderScale(60), Live::Upscaler(0)]);
+        assert!(live_changes(Some(&d), &d).is_empty());
+        assert!(live_changes(None, &d).contains(&Live::RenderScale(100)));
+    }
+
     #[test]
     fn the_game_writes_the_sample_file_line_for_line_and_reads_it_back() {
         let text = sample().file_text();
@@ -773,7 +806,7 @@ mod tests {
         // at start all but the flight recorder, which `flight::init_with` starts
         assert_eq!(
             live_changes(None, &o),
-            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0)]
+            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0), Live::RenderScale(100), Live::Upscaler(1)]
         );
         assert!(live_changes(Some(&o), &o).is_empty());
         let mut n = o;
