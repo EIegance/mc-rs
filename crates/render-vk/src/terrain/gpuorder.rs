@@ -180,6 +180,7 @@ impl GpuOrder {
 
     /// Records the three dispatches of pass number `index` of the frame slot `slot` into `cmd` (outside any rendering scope) over `list` and
     /// makes the commands visible to the indirect draws. Returns the buffers the draws read.
+    #[allow(clippy::too_many_arguments)]
     pub fn record(&mut self, dev: &Device, cmd: vk::CommandBuffer, slot: usize, index: usize, cull_table: vk::Buffer, pass: &CullPass, list: &OrderedList) -> Result<OrderedBufs, VkError> {
         while self.slots.len() <= slot {
             self.slots.push(SlotBufs::default());
