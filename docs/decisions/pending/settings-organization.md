@@ -384,6 +384,7 @@ launcher's build list has no Vulkan client.
 3. Coordinator call: the **zoom key stays in Controls** (where players look for key bindings; OptiFine does the same).
 4. **Details (sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams) go under Video**, not Low-End.
 5. Coordinator call: the file stores only non-default values.
+6. (user, 2026-10-24 evening) Video Settings KEEPS a "Rust Graphics..." button in the slot it had: a second way into the same registry pages (opens Extensions > Video, Done returns to Video Settings). SET-4 restores it; it is the one deliberate extra on a vanilla screen besides 5b.2.
 
 ### 6. Implementation slices (Sonnet; in order)
 

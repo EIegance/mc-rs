@@ -1,4 +1,4 @@
-# EXT-UI: a Rust-only scene (no oracle capture): Extensions, the hub. The mouse is pinned.
+# SET-3: a Rust-only scene (no oracle capture): Options > Extensions..., the hub of category buttons (the mouse is on Music & Sounds...). The mouse is pinned.
 golden=menu_options
 rustonly=1
 world=packs
@@ -12,4 +12,4 @@ time=6000
 weather=clear
 wait=200
 anim=0
-optgui=ext:300:100
+optgui=ext:300:60

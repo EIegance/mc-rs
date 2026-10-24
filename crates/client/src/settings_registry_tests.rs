@@ -3,8 +3,10 @@
 
 use crate::ext_options::{self as ext, ExtOptions};
 use crate::gfx_options::{self as gfx, GfxOptions};
-use crate::{ext_rows, gfx_rows};
-use mc_settings::{setting, Apply, Control, End, Renderer, Setting, Side, SETTINGS};
+use mc_settings::{setting, Control, End, Setting, Side, SETTINGS};
+
+/// The notches of the Max FPS slider before Unlimited: Game Setting, 10 to 260 in tens, Unlimited (the index of Unlimited).
+const FPS_NOTCHES: i32 = 27;
 
 /// The keys the registry does not take from the code: the Option Hints switch is new in the registry (SET-3 reads it).
 const REGISTRY_ONLY: &[&str] = &["option_hints"];
@@ -69,34 +71,9 @@ fn ranges_choices_and_apply_times_are_the_codes() {
     assert_eq!((slider("fog_scale").0, slider("fog_scale").1), ((lo * 100.0).round() as i32, (hi * 100.0).round() as i32));
     // (Max FPS: 10 to 260 in tens, Game Setting at the left, Unlimited at the right; FPS_NOTCHES is the index of Unlimited)
     let (min, max, step, low, high) = slider("fps_limit");
-    assert_eq!(((max - min) / step + 2, low, high), (gfx_rows::FPS_NOTCHES, Some(End::GameSetting), Some(End::Unlimited)));
+    assert_eq!(((max - min) / step + 2, low, high), (FPS_NOTCHES, Some(End::GameSetting), Some(End::Unlimited)));
     for g in gfx::PARTICLE_GROUPS {
         assert_eq!(slider(&format!("particle_amount_{g}")).0..=slider(&format!("particle_amount_{g}")).1, 0..=100);
-    }
-
-    for r in gfx_rows::all_rows() {
-        let s = setting(r.key).unwrap_or_else(|| panic!("{} has a row but no registry entry", r.key));
-        if let (gfx_rows::Control::Choice(rows), Control::Choice(reg)) = (r.control, s.control) {
-            assert_eq!(rows.iter().map(|c| c.0).collect::<Vec<_>>(), reg.iter().map(|c| c.0).collect::<Vec<_>>(), "choices of {}", r.key);
-        }
-        assert_eq!(s.apply == Apply::Restart, r.restart, "restart of {}", r.key);
-        // (the Vulkan-only rows; the registry also marks the per-renderer partner keys)
-        if r.vulkan_only {
-            assert_eq!(s.renderer, Renderer::Vulkan, "{}", r.key);
-        }
-    }
-    for r in ext_rows::all_rows() {
-        let s = setting(r.key).unwrap();
-        if let (ext_rows::Control::Choice(rows), Control::Choice(reg)) = (r.control, s.control) {
-            assert_eq!(rows.iter().map(|c| c.0).collect::<Vec<_>>(), reg.iter().map(|c| c.0).collect::<Vec<_>>(), "choices of {}", r.key);
-        }
-        let want = match r.when {
-            ext_rows::When::Now => Apply::Live,
-            ext_rows::When::NextWorld => Apply::NextWorld,
-            ext_rows::When::NextStart => Apply::Restart,
-        };
-        assert_eq!(s.apply, want, "apply time of {}", r.key);
-        assert_eq!(s.needs, r.needs, "needs of {}", r.key);
     }
 }
 
@@ -116,5 +93,18 @@ fn the_old_environment_names_are_in_the_code() {
     for k in gfx::file_order() {
         let s: &Setting = setting(&k).unwrap();
         assert!(s.env_aliases.contains(&format!("MC_GFX_{}", k.to_ascii_uppercase()).as_str()), "{k}");
+    }
+}
+
+#[test]
+fn the_capture_key_offers_the_letters_f3_does_not_use() {
+    let Control::Choice(list) = setting("flight_key").unwrap().control else { panic!("Capture Key is a choice") };
+    let letters: String = list.iter().map(|(v, _)| *v).collect();
+    for c in 'A'..='Z' {
+        assert_eq!(letters.contains(c), !ext::FLIGHT_KEYS_TAKEN.contains(c), "{c}");
+    }
+    for (v, l) in list {
+        assert_eq!(*l, format!("F3 + {v}"));
+        assert!(crate::flight::letter_code(v.chars().next().unwrap()).is_some(), "{v}");
     }
 }

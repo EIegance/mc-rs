@@ -41,6 +41,16 @@ fn expected() -> HashMap<String, String> {
     m
 }
 
+/// Keys added after launcher.json lost its graphics fields: the old json never had them, so only the files carry them.
+const NOT_IN_LAUNCHER_JSON: [&str; 2] = ["rain_radius", "item_model_fix"];
+
+fn without_new_keys(mut m: HashMap<String, String>) -> HashMap<String, String> {
+    for k in NOT_IN_LAUNCHER_JSON {
+        assert!(m.remove(k).is_some(), "{k} is not in the samples");
+    }
+    m
+}
+
 fn read_map(dir: &Path) -> HashMap<String, String> {
     parse_file(&std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(), &mut Vec::new())
 }
@@ -169,18 +179,13 @@ fn the_launcher_written_files_migrate_into_format_2_without_losing_a_value() {
 #[test]
 fn an_old_launcher_json_migrates_into_format_2_without_losing_a_value() {
     let json: serde_json::Value = serde_json::from_str(LAUNCHER_JSON).unwrap();
-    // every key of the samples is read out of the json fields (before the defaults are dropped); `item_model_fix` came after the launcher's own
-    // settings (SET-5) and has no field in an old launcher.json
+    // every key of the samples is read out of the json fields (before the defaults are dropped)
     let all = legacy::launcher_json_values(&json);
-    let mut want = sample_map();
-    assert!(want.remove("item_model_fix").is_some());
-    assert_eq!(diff(&want, &all), "");
+    assert_eq!(diff(&without_new_keys(sample_map()), &all), "");
     let dir = tempfile::tempdir().unwrap();
     let (_, opened) = ExtStore::open(dir.path(), Some(&json), unknown());
     assert!(matches!(opened, Opened::Migrated(_)));
-    let mut want = expected();
-    assert!(want.remove("item_model_fix").is_some());
-    assert_eq!(diff(&want, &read_map(dir.path())), "");
+    assert_eq!(diff(&without_new_keys(expected()), &read_map(dir.path())), "");
 }
 
 #[test]

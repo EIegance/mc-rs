@@ -41,7 +41,7 @@ CASES = {
     "terrain_path": ({"terrain_path": ("native", "emulated")}, {}, ["plains", "forest", "water", "vkd_clouds", "ents_items"]),
     "particle_path": ({"particle_path": ("native", "emulated")}, {}, ["part_smoke", "part_break", "part_tile", "part_misc"]),
     "entity_path": ({"entity_path": ("native", "emulated")}, {}, ["ents_hostile", "ents_items", "chest_open", "hand_sword", "n1_mobs"]),
-    "gui_path": ({"gui_path": ("native", "emulated")}, {}, ["hud_hotbar", "vkui_hub", "inv_items_atlas", "stats_general", "ach_toast_mid"]),
+    "gui_path": ({"gui_path": ("native", "emulated")}, {}, ["hud_hotbar", "xui_ext_hub", "inv_items_atlas", "stats_general", "ach_toast_mid"]),
     "item_path": ({"item_path": ("native", "emulated")}, {}, ["ents_items", "hand_sword", "n3_items", "n3_inv_blocks"]),
     "sky_path": ({"sky_path": ("native", "emulated")}, {}, ["vkd_sky", "vkd_clouds", "sunset", "night"]),
     "gpu_culling": ({"gpu_culling": ("on", "off")}, {}, ["plains", "forest", "mip_far"]),

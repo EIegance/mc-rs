@@ -13,4 +13,4 @@ weather=clear
 wait=100
 opt.clouds=false
 opt.viewDistance=0
-rustgfx=video:290:44
+optgui=video:290:44

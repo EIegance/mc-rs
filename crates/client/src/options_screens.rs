@@ -37,7 +37,7 @@ impl OptionsScreen {
         [Opt::Music, Opt::Sound, Opt::InvertMouse, Opt::Sensitivity, Opt::Fov, Opt::Difficulty, Opt::Touchscreen];
     /// The id of the "Music & Sounds..." button (EXT-SND; clear of the ids of the options, `Opt::by_id`).
     const MUSIC_AND_SOUNDS: i32 = 106;
-    /// EXT-UI: the id of the "Extensions..." button (not vanilla; the Rust client's options that are not graphics, `ext_screens.rs`). The last row
+    /// EXT-UI: the id of the "Extensions..." button (not vanilla; the hub of the Rust client's options, `settings_screens.rs`). The last row
     /// is split: Extensions... on the left, Done on the right (no other place is free on this screen).
     const EXTENSIONS: i32 = 107;
 
@@ -101,8 +101,8 @@ impl Screen for OptionsScreen {
                 103 => Some(Box::new(ChatOptionsScreen::new())),
                 104 => Some(Box::new(SnooperScreen::new())),
                 105 => Some(Box::new(crate::resource_pack_screen::ResourcePacksScreen::new())),
-                Self::EXTENSIONS => Some(Box::new(crate::ext_screens::ExtScreen::new(crate::ext_screens::Page::Hub))),
-                Self::MUSIC_AND_SOUNDS => Some(Box::new(crate::gfx_screens::RustGraphicsScreen::new(crate::gfx_screens::Page::Sounds))),
+                Self::EXTENSIONS => Some(Box::new(crate::settings_screens::SettingsScreen::hub())),
+                Self::MUSIC_AND_SOUNDS => Some(Box::new(crate::settings_screens::SettingsScreen::page(mc_settings::PageId::Sounds))),
                 200 => {
                     ctx.options.save();
                     return Action::Back;
@@ -127,21 +127,19 @@ pub struct VideoOptionsScreen {
     title: String,
 }
 
-/// One button of Video Settings: a vanilla option, or one of the two the Rust client adds (VK-UI): "Use VSync" moved to where "3D Anaglyph" was, the
-/// frame rate slider where "Advanced OpenGL" was, "Rust Graphics..." in the last place (those two options keep their values in options.txt and
-/// have no button).
+/// One button of Video Settings: a vanilla option, or one of the two the Rust client adds (VK-UI): "Use VSync" moved to where "3D Anaglyph" was and the
+/// frame rate slider where "Advanced OpenGL" was (those two options keep their values in options.txt and have no button). SET-3 took the
+/// "Rust Graphics..." button out (the Extensions hub of Options replaces it); SET-4 puts vanilla's screen back.
 #[derive(Clone, Copy)]
 enum Slot {
     Opt(Opt),
-    /// "Rust Graphics...": the entry to `gfx_screens.rs`.
-    Rust,
     /// The frame rate slider (`fps_limit`).
     Fps,
 }
 
 impl VideoOptionsScreen {
     /// The buttons in reading order (two columns). The render distance is a slider (2 to 16 chunks with OpenGL, 2 to 32 with Vulkan).
-    const SLOTS: [Slot; 14] = [
+    const SLOTS: [Slot; 13] = [
         Slot::Opt(Opt::Graphics),
         Slot::Opt(Opt::RenderDistance),
         Slot::Opt(Opt::AmbientOcclusion),
@@ -155,7 +153,6 @@ impl VideoOptionsScreen {
         Slot::Opt(Opt::Particles),
         Slot::Opt(Opt::UseServerTextures),
         Slot::Opt(Opt::UseFullscreen),
-        Slot::Rust,
     ];
 
     /// Vanilla's `VIDEO_OPTIONS` (the parity mode, `options::vanilla_menus`).
@@ -180,13 +177,12 @@ impl VideoOptionsScreen {
         Self { base: Base::default(), title: "Video Settings".into() }
     }
 
-    /// The ids of the "Rust Graphics..." button and the frame rate slider (clear of the ids of the options, `Opt::by_id`).
-    const RUST_GRAPHICS: i32 = 300;
+    /// The id of the frame rate slider (clear of the ids of the options, `Opt::by_id`).
     const FPS_SLIDER: i32 = 301;
 
-    /// The row of `fps_limit` (the same the Performance screen of Rust Graphics shows).
-    fn fps_row() -> &'static crate::gfx_rows::Row {
-        crate::gfx_rows::PERFORMANCE.iter().find(|r| r.key == "fps_limit").expect("the Max FPS row")
+    /// The registry row of `fps_limit` (the same Max FPS slider the Extensions > Performance > Frame Rate page shows).
+    fn fps_row() -> &'static mc_settings::Setting {
+        mc_settings::setting("fps_limit").expect("the Max FPS row")
     }
 
     /// The slider's text and knob from the options now.
@@ -195,20 +191,20 @@ impl VideoOptionsScreen {
         if !self.base.buttons.iter().any(|b| b.id == Self::FPS_SLIDER) {
             return;
         }
-        let cur = crate::gfx_options::current();
+        let (env, values) = (crate::settings_screens::env(), crate::settings_screens::snapshot());
         let row = Self::fps_row();
         let b = self.base.button(Self::FPS_SLIDER);
-        b.message = row.text(&cur);
+        b.message = crate::settings_model::text(row, env, &values);
         if !b.dragging {
-            b.slider = Some(row.slider_pos(&cur));
+            b.slider = Some(crate::settings_model::slider_pos(row, env, &values));
         }
     }
 
     /// The frame rate slider's knob moved: `fps_limit` is set (no key at the left end: the Performance button below decides again).
     fn fps_moved(&mut self) {
         let Some(pos) = self.base.button(Self::FPS_SLIDER).slider else { return };
-        if let Some(edit) = Self::fps_row().slider_edit(pos) {
-            if Self::fps_row().value(&crate::gfx_options::current()) != edit.value().map(str::to_string) {
+        if let Some((_, edit)) = crate::settings_model::slider_edit(Self::fps_row(), crate::settings_screens::env(), pos) {
+            if crate::settings_screens::snapshot().get("fps_limit") != edit.value() {
                 crate::gfx_options::edit("fps_limit", edit.value());
                 self.refresh_fps();
             }
@@ -217,15 +213,13 @@ impl VideoOptionsScreen {
 
     /// The hover text of a button the Rust client added or changed.
     fn tip(id: i32) -> Option<String> {
-        if id == Self::RUST_GRAPHICS {
-            Some("Settings of the Rust client: renderer, performance, details, lighting and fog. Not part of vanilla Minecraft.".to_string())
-        } else if id == Self::FPS_SLIDER {
+        if id == Self::FPS_SLIDER {
             Some(format!(
                 "{}\n\u{a7}7The left end leaves the decision to the Performance button; moving the slider overrides it, and pressing Performance gives the decision back.",
                 Self::fps_row().hint
             ))
         } else if id == Opt::RenderDistance.id() {
-            Some("Chunks drawn: any number from 2 to 16 with OpenGL (16 is Far), 2 to 32 with the Vulkan renderer. The nearest of Far / Normal / Short / Tiny goes to options.txt, the exact number to rust-graphics.txt. In single player the integrated server sends as many chunks; on a server the game draws what the server sends and never asks for more.".to_string())
+            Some("Chunks drawn: any number from 2 to 16 with OpenGL (16 is Far), 2 to 32 with the Vulkan renderer. The nearest of Far / Normal / Short / Tiny goes to options.txt, the exact number to rust-extensions.txt. In single player the integrated server sends as many chunks; on a server the game draws what the server sends and never asks for more.".to_string())
         } else {
             None
         }
@@ -238,17 +232,16 @@ impl Screen for VideoOptionsScreen {
         self.title = ctx.lang.translate("options.videoTitle");
         self.base.buttons.push(Button::new(200, width / 2 - 100, height / 6 + 168, &ctx.lang.translate("gui.done")));
         // is64BitJava: the port is a 64-bit program, so the far-render-distance warning never shows
-        let cur = crate::gfx_options::current();
-        let slots = if crate::options::vanilla_menus() { &Self::VANILLA_SLOTS } else { &Self::SLOTS };
+        let (env, values) = (crate::settings_screens::env(), crate::settings_screens::snapshot());
+        let slots: &[Slot] = if crate::options::vanilla_menus() { &Self::VANILLA_SLOTS } else { &Self::SLOTS };
         for (i, slot) in slots.iter().enumerate() {
             let i = i as i32;
             let (x, y) = (width / 2 - 155 + i % 2 * 160, height / 7 + 24 * (i >> 1));
             match *slot {
                 Slot::Opt(o) => self.base.buttons.push(option_widget(ctx, o, x, y)),
-                Slot::Rust => self.base.buttons.push(Button::option(Self::RUST_GRAPHICS, x, y, "Rust Graphics...")),
                 Slot::Fps => {
                     let row = Self::fps_row();
-                    self.base.buttons.push(Button::slider(Self::FPS_SLIDER, x, y, &row.text(&cur), row.slider_pos(&cur)));
+                    self.base.buttons.push(Button::slider(Self::FPS_SLIDER, x, y, &crate::settings_model::text(row, env, &values), crate::settings_model::slider_pos(row, env, &values)));
                 }
             }
         }
@@ -265,7 +258,7 @@ impl Screen for VideoOptionsScreen {
         self.base.render_buttons(ctx, mouse_x, mouse_y);
         let hovered = self.base.buttons.iter().find(|b| mouse_x >= b.x && mouse_y >= b.y && mouse_x < b.x + b.width && mouse_y < b.y + b.height).map(|b| b.id);
         if let Some(text) = hovered.and_then(Self::tip) {
-            crate::gfx_screens::draw_tooltip(ctx, &text, mouse_x, mouse_y, self.base.width, self.base.height);
+            crate::settings_screens::draw_tooltip(ctx, &text, mouse_x, mouse_y, self.base.width, self.base.height);
         }
     }
 
@@ -276,10 +269,6 @@ impl Screen for VideoOptionsScreen {
             if id == 200 {
                 ctx.options.save();
                 return Action::Back;
-            }
-            if id == Self::RUST_GRAPHICS {
-                ctx.options.save();
-                return Action::Open(Box::new(crate::gfx_screens::RustGraphicsScreen::new(crate::gfx_screens::Page::Hub)));
             }
             if id == Self::FPS_SLIDER {
                 self.fps_moved();
@@ -306,7 +295,7 @@ impl Screen for VideoOptionsScreen {
         crate::gfx_options::save_if_dirty();
     }
 
-    /// `screen:rust` / `screen:done` (`MC_MENU_DO`, scripted runs): a click on "Rust Graphics..." (VK-UI) / Done; `screen:fps=0.3` / `screen:rd=0.5` put the frame rate /
+    /// `screen:done` (`MC_MENU_DO`, scripted runs): a click on Done; `screen:fps=0.3` / `screen:rd=0.5` put the frame rate /
     /// render distance slider's knob there.
     fn script_screen(&mut self, ctx: &mut Ctx, what: &str) -> Option<Action> {
         if let Some(pos) = what.strip_prefix("fps=").and_then(|p| p.trim().parse::<f32>().ok()) {
@@ -322,12 +311,10 @@ impl Screen for VideoOptionsScreen {
             b.message = message;
             return Some(Action::None);
         }
-        let id = if what.eq_ignore_ascii_case("rust") {
-            Self::RUST_GRAPHICS
-        } else if what.eq_ignore_ascii_case("done") {
+        let id = if what.eq_ignore_ascii_case("done") {
             200
         } else {
-            eprintln!("[client] screen:{what}: Video Settings has only the steps `rust`, `done`, `fps=<0..1>` and `rd=<0..1>`");
+            eprintln!("[client] screen:{what}: Video Settings has only the steps `done`, `fps=<0..1>` and `rd=<0..1>`");
             return Some(Action::None);
         };
         let b = self.base.button(id);
@@ -341,13 +328,11 @@ mod video_tests {
     use super::*;
 
     #[test]
-    fn video_settings_has_the_vanilla_buttons_but_anaglyph_and_advanced_opengl_and_the_two_rust_ones_in_their_places() {
+    fn video_settings_has_the_vanilla_buttons_but_anaglyph_and_advanced_opengl_and_the_frame_rate_slider_in_its_place() {
         let slots = VideoOptionsScreen::SLOTS;
-        assert_eq!(slots.len(), 14);
+        assert_eq!(slots.len(), 13);
         // "3D Anaglyph" (left column, third row) and "Advanced OpenGL" (right column, fourth row) were: Use VSync moved up, the frame rate slider
         assert!(matches!(slots[4], Slot::Opt(Opt::EnableVsync)) && matches!(slots[7], Slot::Fps));
-        // the bottom right place, where Use VSync was
-        assert!(matches!(slots[13], Slot::Rust));
         let opts: Vec<Opt> = slots.iter().filter_map(|s| if let Slot::Opt(o) = s { Some(*o) } else { None }).collect();
         assert_eq!(opts.len(), 12);
         assert!(!opts.contains(&Opt::Anaglyph) && !opts.contains(&Opt::AdvancedOpengl));
@@ -371,15 +356,15 @@ mod video_tests {
         }
         // the render distance is a slider, the Performance button a plain one, and the two new ids are clear of the options' ids
         assert!(Opt::RenderDistance.is_float() && !Opt::FramerateLimit.is_float());
-        assert!(Opt::by_id(VideoOptionsScreen::RUST_GRAPHICS).is_none() && Opt::by_id(VideoOptionsScreen::FPS_SLIDER).is_none());
+        assert!(Opt::by_id(VideoOptionsScreen::FPS_SLIDER).is_none());
         // (the two options without a button keep their values: they are still options)
         assert!(Opt::by_id(Opt::Anaglyph.id()).is_some() && Opt::by_id(Opt::AdvancedOpengl.id()).is_some());
     }
 
     #[test]
-    fn the_frame_rate_slider_is_the_max_fps_row_of_the_performance_screen() {
+    fn the_frame_rate_slider_is_the_max_fps_row_of_the_frame_rate_page() {
         assert_eq!(VideoOptionsScreen::fps_row().key, "fps_limit");
-        assert!(VideoOptionsScreen::fps_row().is_slider());
+        assert!(crate::settings_model::is_slider(VideoOptionsScreen::fps_row()));
         assert!(VideoOptionsScreen::tip(VideoOptionsScreen::FPS_SLIDER).unwrap().contains("Performance"));
         assert!(VideoOptionsScreen::tip(Opt::RenderDistance.id()).unwrap().contains("options.txt"));
         assert!(VideoOptionsScreen::tip(Opt::Graphics.id()).is_none());
