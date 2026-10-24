@@ -1,4 +1,4 @@
-# EXT-UI: a Rust-only scene (no oracle capture): Video Settings with the Rust layout (frame rate slider, render distance slider). The mouse is pinned.
+# EXT-UI / SET-4: a Rust-only scene (no oracle capture): Video Settings with the Rust client's additions: the render distance slider and the Rust Graphics... button (the row below the grid, left of Done). The mouse is pinned.
 golden=menu_options
 rustonly=1
 world=packs

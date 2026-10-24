@@ -103,6 +103,12 @@ pub fn slot(width: i32, height: i32, k: usize) -> (i32, i32) {
     (width / 2 - 155 + k as i32 % 2 * 160, height / 6 - 12 + 24 * (k as i32 >> 1))
 }
 
+/// What Done does on every screen of the tree: back one screen. A page opened from Video Settings (its "Rust Graphics..." button) returns to
+/// Video Settings; the hub returns to Options.
+pub fn done_action() -> Action {
+    Action::Back
+}
+
 /// `(x, y, width)` of a bottom row button.
 pub type Rect = (i32, i32, i32);
 
@@ -280,7 +286,7 @@ impl Screen for SettingsScreen {
             match id {
                 DONE => {
                     ctx.options.save();
-                    return Action::Back;
+                    return done_action();
                 }
                 DEFAULTS => {
                     let t = |k: &str| ctx.lang.translate(k);
