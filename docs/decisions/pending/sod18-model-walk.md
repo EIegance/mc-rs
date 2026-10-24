@@ -32,7 +32,7 @@ GL replay that no longer exists; here main (1.0-1.2 ms) and the worker (0.9-1.0 
 - Look gate (`vk_look.py`, 16 entity scenes): the same table off and on. `live_gfx_check.py --cases vk_native_model_walk` (switched while running, 4 scenes, both ways): 0 pixels.
 - GL renderer: nothing in this slice runs with `renderer=gl` (the client's changes are option parsing, Vulkan-only `vk_entity_sink` / `vk_backend` code, tools); no trace was re-recorded.
 - Tests: `entities/walk_tests.rs` (random region scripts with nested regions, tag changes and commands between them: modelview / colour / epoch equal with the key on and off, exact op and batch counts, flush
-  before a sync read, the mode a region keeps, a walk longer than the buffer), `gfx_options` / launcher key tests. Mutants `tests/mutants/sod18.py`: 16 of 16 killed (a 17th, an equivalent clause, was removed).
+  before a sync read, the mode a region keeps, a walk longer than the buffer), `gfx_options` / launcher key tests. Mutants `tests/mutants/sod18.py`: 17 of 17 killed (an equivalent clause, `|| !b.buffered`, was removed from the code).
 
 **Open.** The visible entity's other 14 000 GL calls a frame (colour 3 900, enable / disable 3 700, active texture 1 900 ...) are still one queue entry each; a visible-entity form of the dry sink
 (state collected, applied at the first part draw, coalescing across mobs) is the next step and needs the sink to take region ops and draws in order. `Ctx::bind` hashes the texture path with SipHash
