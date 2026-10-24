@@ -31,7 +31,7 @@ MUTS = [
     (G, '        self.words.push(slot);\n        self.words.push(seg.first);', '        self.words.push(slot);\n        self.words.push(self.words.len() as u32 / 2);'),
     (G, '            run += u32::from(entries[i].0 != 0);', '            run += 1;'),
     (G, 'let seg_at = sums[seg / g] + rank[seg];', 'let seg_at = rank[seg];'),
-    (R, 'self.opts.gpu_cull && self.opts.gpu_translucent && !self.gpu_failed && self.dev.has_indirect_count() && params.layer == 1', 'self.opts.gpu_cull && !self.gpu_failed && self.dev.has_indirect_count() && params.layer == 1'),
+    (R, 'self.opts.gpu_translucent && !self.gpu_failed && self.dev.has_indirect_count() && params.layer == 1', '!self.gpu_failed && self.dev.has_indirect_count() && params.layer == 1'),
     (R, '            if handle & GHOST != 0 {\n                continue;\n            }\n            let Some(s) = handle.checked_sub(1) else { continue };\n            if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {\n                continue;\n            }\n            let rs', '            let Some(s) = (handle & !GHOST).checked_sub(1) else { continue };\n            if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {\n                continue;\n            }\n            let rs'),
     (R, 'Some((r, listed)) if r == rs => {', 'Some((r, listed)) if r != rs => {'),
     (R, 'if self.opts.cull && frustum.classify(lo, hi) == Class::Out {\n                                    regions_out += 1;', 'if self.opts.cull && frustum.classify(lo, hi) != Class::Out {\n                                    regions_out += 1;'),
@@ -39,4 +39,9 @@ MUTS = [
     (R, 'cmd_offset: u64::from(g.first) * draw::CMD_SIZE as u64, count_offset: u64::from(g.first) * 4, cap: g.len,', 'cmd_offset: 0, count_offset: u64::from(g.first) * 4, cap: g.len,'),
     (R, '        if !self.opts.cull {\n            cull.planes = [[0.0, 0.0, 0.0, 1.0]; 6];\n        }\n        let order =', '        let order ='),
     (B, '        self.region_slot_of[slot as usize] = region_slot;', '        self.region_slot_of[slot as usize] = 0;'),
+    (R, '        seg.len -= n;', '        seg.len -= 0;'),
+    (R, 'run_box.1[a] = run_box.1[a].max(o + f64::from(bounds[3 + a]) / 1024.0 + super::octree::SECTION_SLACK);', 'run_box.1[a] = run_box.1[a].max(o + f64::from(bounds[a]) / 1024.0 + super::octree::SECTION_SLACK);'),
+    (R, 'frustum.classify(run_box.0, run_box.1) != Class::Out {', 'frustum.classify(run_box.0, run_box.1) == Class::Out {'),
+    (R, 'a.cam == b.cam && a.proj == b.proj && a.model_view == b.model_view && other.draws == me.draws', 'a.cam == b.cam && a.proj == b.proj && a.model_view == b.model_view'),
+    (B, '        self.key_of[slot as usize] = key;', '        self.key_of[slot as usize] = (0, 0, 0);'),
 ]

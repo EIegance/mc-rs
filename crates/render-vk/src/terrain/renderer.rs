@@ -714,7 +714,7 @@ impl Terrain {
             .iter()
             .map(|r| Segment { first: (r.cmd_offset / draw::CMD_SIZE as u64) as u32, len: r.cap, region_slot: r.region_slot, arena: r.arena })
             .collect();
-        let per_segment = order.read_back(slot, pass, &segments);
+        let per_segment = order.read_back(slot, plan.made_by, &segments);
         per_segment.into_iter().zip(&segments).filter_map(|(cmds, s)| plan.keys.get(s.region_slot as usize).copied().flatten().map(|k| (k, cmds))).collect()
     }
 
@@ -1846,7 +1846,7 @@ impl Inner {
         // the draws: every region that has room for commands and whose box the frustum does not rule out (a section's vertices stay within 32 blocks of its origin)
         let cam = params.cam;
         let keys = (0..regions as u32).map(|rs| self.book.region_in_slot(rs)).collect();
-        let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: list.len() as u32, regions_out: 0, infos: infos.clone(), keys };
+        let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: list.len() as u32, regions_out: 0, infos: infos.clone(), keys, ordered: false, made_by: i };
         for (rs, info) in infos.iter().enumerate() {
             if info.cap == 0 {
                 continue;
@@ -1874,6 +1874,10 @@ impl Inner {
         if self.index_buf.is_none() {
             return Ok(None);
         }
+        // the depth-only pass and the blended pass of the game's flow list the same sections for the same camera: the second one draws what the first made
+        if let Some(plan) = self.shared_ordered_plan(i) {
+            return Ok(Some(plan));
+        }
         if self.order.is_none() {
             let mut g = GpuOrder::new(&self.dev)?;
             g.set_readback(self.gpu_readback);
@@ -1894,8 +1898,11 @@ impl Inner {
         list.clear();
         let bit = 1u8 << layer;
         let mut regions_out = 0u32;
-        // (the region of the open run and whether its entries are listed)
+        // (the region of the open run and whether its entries are listed; the box of the open run's vertices, camera-relative)
         let mut open: Option<(u32, bool)> = None;
+        let mut run_box = EMPTY_BOX;
+        // (the entries before the open run)
+        let mut run_start = 0usize;
         for &handle in &self.passes[i].draws {
             if handle & GHOST != 0 {
                 continue;
@@ -1933,15 +1940,31 @@ impl Inner {
                         }
                     }
                     let listed = state[at] == 1;
+                    // (the run that ends here: a box wholly outside the frustum holds only sections the shader would cull, so the run is left out)
+                    regions_out += u32::from(close_run(list, run_start, &run_box, &frustum, self.opts.cull));
+                    run_box = EMPTY_BOX;
+                    run_start = list.len();
                     open = Some((rs, listed));
                     if !listed {
                         continue;
                     }
-                    list.open(rs, arenas[at]);
+                    // (a run goes on in the segment before it when that is of this region: what lay between and was left out changes no order, and the
+                    // CPU path joins such runs too)
+                    if list.segments.last().is_none_or(|g| g.region_slot != rs) {
+                        list.open(rs, arenas[at]);
+                    }
                 }
+            }
+            let key = self.book.key_of(s);
+            let bounds = self.book.bounds_of(s, layer);
+            for a in 0..3 {
+                let o = f64::from([key.0, key.1, key.2][a].wrapping_mul(16)) - [cam.0, cam.1, cam.2][a];
+                run_box.0[a] = run_box.0[a].min(o + f64::from(bounds[a]) / 1024.0 - super::octree::SECTION_SLACK);
+                run_box.1[a] = run_box.1[a].max(o + f64::from(bounds[3 + a]) / 1024.0 + super::octree::SECTION_SLACK);
             }
             list.push(s);
         }
+        regions_out += u32::from(close_run(list, run_start, &run_box, &frustum, self.opts.cull));
         if list.is_empty() {
             return Ok(Some(PassPlan { regions_out, ..PassPlan::default() }));
         }
@@ -1957,7 +1980,19 @@ impl Inner {
             .iter()
             .map(|g| RegionDraw { arena: g.arena, cmd_offset: u64::from(g.first) * draw::CMD_SIZE as u64, count_offset: u64::from(g.first) * 4, cap: g.len, region_slot: g.region_slot })
             .collect();
-        Ok(Some(PassPlan { cmds: bufs.cmds, counts: bufs.counts, regions: draws, listed: list.len() as u32, regions_out, infos: Vec::new(), keys }))
+        Ok(Some(PassPlan { cmds: bufs.cmds, counts: bufs.counts, regions: draws, listed: list.len() as u32, regions_out, infos: Vec::new(), keys, ordered: true, made_by: i }))
+    }
+
+    /// The plan of an earlier ordered pass of the frame that listed the same sections for the same camera (the game's depth-only and blended
+    /// translucent passes do), else None.
+    fn shared_ordered_plan(&self, i: usize) -> Option<PassPlan> {
+        let me = &self.passes[i];
+        (0..i).rev().find_map(|j| {
+            let other = &self.passes[j];
+            let plan = other.plan.as_ref().filter(|p| p.ordered)?;
+            let (a, b) = (&other.params, &me.params);
+            (a.layer == b.layer && a.cam == b.cam && a.proj == b.proj && a.model_view == b.model_view && other.draws == me.draws).then(|| plan.clone())
+        })
     }
 
     /// Draws the queued passes from index `from` on.
@@ -2120,6 +2155,26 @@ fn draw_pass_gpu(dev: &Device, cmd: vk::CommandBuffer, plan: &PassPlan) -> DrawS
     }
     st.regions = plan.regions.len() as u32 + plan.regions_out;
     st
+}
+
+/// A box that holds nothing (the open run of the ordered translucent pass has no section yet).
+const EMPTY_BOX: ([f64; 3], [f64; 3]) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+
+/// Ends the open run of an ordered list, the entries from number `run_start` on: when `cull` is on and the run's box lies wholly outside the
+/// frustum its entries are taken out of the list again (a segment left with none goes too). Returns whether they were.
+fn close_run(list: &mut OrderedList, run_start: usize, run_box: &([f64; 3], [f64; 3]), frustum: &Frustum, cull: bool) -> bool {
+    if !cull || list.len() <= run_start || run_box.0[0] > run_box.1[0] || frustum.classify(run_box.0, run_box.1) != Class::Out {
+        return false;
+    }
+    let n = (list.len() - run_start) as u32;
+    list.words.truncate(run_start * 2);
+    if let Some(seg) = list.segments.last_mut() {
+        seg.len -= n;
+        if seg.len == 0 {
+            list.segments.pop();
+        }
+    }
+    true
 }
 
 /// A section handle (or a client id, `Terrain::draw_pass_ids_in_frame`) with this bit is a *ghost* (SOD-6, the game's section graph left the

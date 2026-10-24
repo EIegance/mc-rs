@@ -295,6 +295,11 @@ pub struct PassPlan {
     /// The segment of every region slot and the region in it (what the tests read the commands back with).
     pub infos: Vec<RegionInfo>,
     pub keys: Vec<Option<RegionKey>>,
+    /// Made by the ordered translucent pass (`gpuorder`): `regions` are its segments, in the order they are drawn, and a later pass of the frame with the same
+    /// list and camera draws the same commands.
+    pub ordered: bool,
+    /// For an ordered plan: the number of the pass whose buffers hold the commands (a pass that shares the plan of an earlier one has another number).
+    pub made_by: usize,
 }
 
 /// The buffers one pass of one frame slot uses.
