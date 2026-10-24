@@ -97,8 +97,9 @@ fn batched_ops_leave_what_queued_ops_leave() {
             })
             .sum();
         assert_eq!(batched.3 .0 as usize, ops, "every op but the inner regions' travelled in a batch (seed {seed})");
-        // one batch per region at most (a command follows each), more where the tag changed
-        assert!(batched.3 .1 as usize >= regions.len() && batched.3 .1 as usize <= regions.len() * 2, "{:?}", batched.3);
+        // one batch per region (a command follows each), and one more where the tag changes inside it (the regions 4, 9, ... from their ninth op on)
+        let changes = regions.iter().enumerate().filter(|(k, r)| k % 5 == 4 && r.len() > 8).count();
+        assert_eq!(batched.3 .1 as usize, regions.len() + changes, "seed {seed}");
     }
     set_enabled(false);
 }

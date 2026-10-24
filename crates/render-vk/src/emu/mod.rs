@@ -363,7 +363,12 @@ pub struct Emu {
     /// `GL_UNPACK_ALIGNMENT` and `GL_UNPACK_ROW_LENGTH` as the GL thread's `glPixelStorei` calls left them (the worker's state at the same point
     /// of the stream): how many bytes a queued texture upload copies (EMU-RT).
     unpack: [std::sync::atomic::AtomicI32; 2],
+    /// Which emulator this is, for the game thread's buffers that belong to one (SOD-18: never reused, unlike an address).
+    id: u64,
 }
+
+/// The numbers [`Emu::id`] hands out.
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// What the GL thread and the render thread share about the frames the worker begins and ends (EMU-RT).
 #[derive(Default)]
@@ -571,7 +576,7 @@ impl Emu {
                 if pipe.is_some() { ", which also submits and presents the frames" } else { "" }
             );
         }
-        Ok(Emu { thread: thread.into(), inner, profiling: options.profile_every.is_some(), pipe: Mutex::new(pipe), unpack: unpack_default() })
+        Ok(Emu { thread: thread.into(), inner, profiling: options.profile_every.is_some(), pipe: Mutex::new(pipe), unpack: unpack_default(), id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) })
     }
 
     /// The profile report of the window so far (tests and debugging).
@@ -589,7 +594,7 @@ impl Emu {
     pub fn detached_with(threaded: bool) -> Emu {
         let inner = Arc::new(Mutex::new(Inner::new(None, Weak::new(), Profile::new(None))));
         let thread = new_thread(threaded, &inner);
-        Emu { thread: thread.into(), inner, profiling: false, pipe: Mutex::new(None), unpack: unpack_default() }
+        Emu { thread: thread.into(), inner, profiling: false, pipe: Mutex::new(None), unpack: unpack_default(), id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
 
     /// LIVE-GFX: another `gui_path` (`draws`) / `sky_path` (`lists`) while the game runs. It takes its place in the command stream like any
@@ -665,6 +670,12 @@ impl Emu {
             eprintln!("[render-vk] emu_thread off: the emulator's work runs on the game's thread");
         }
         true
+    }
+
+    /// This emulator's number (SOD-18).
+    #[inline(always)]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
 
     /// Whether the worker is a render thread (EMU-RT): the client queues the frame's begin and end ([`Emu::queue_begin_frame`],

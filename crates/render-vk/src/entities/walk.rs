@@ -72,7 +72,7 @@ struct Buf {
     /// The profile tag of the ops waiting.
     tag: usize,
     /// The emulator the ops are for (its address; 0: none waiting).
-    emu: usize,
+    emu: u64,
 }
 
 thread_local! {
@@ -80,8 +80,8 @@ thread_local! {
 }
 
 #[inline(always)]
-fn me(emu: &Emu) -> usize {
-    emu as *const Emu as usize
+fn me(emu: &Emu) -> u64 {
+    emu.id()
 }
 
 /// Ops of this thread wait for `emu`.
