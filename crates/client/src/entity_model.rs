@@ -1322,6 +1322,21 @@ mod tests {
         (a - b).abs() < 1e-6
     }
 
+    /// SOD-17: the dry mode ends with the closure, nested or when it panics (the sink the Vulkan renderer opens is closed by the same guard).
+    #[test]
+    fn dry_mode_ends_with_its_closure_even_by_a_panic() {
+        assert!(!is_dry());
+        with_dry(|| {
+            assert!(is_dry());
+            with_dry(|| assert!(is_dry()));
+            assert!(is_dry(), "an inner dry mode leaves the outer one on");
+        });
+        assert!(!is_dry());
+        let r = std::panic::catch_unwind(|| with_dry(|| panic!("a renderer failed")));
+        assert!(r.is_err());
+        assert!(!is_dry());
+    }
+
     /// The pig's head box `addBox(-4, -4, -8, 8, 8, 8)` at (0, 0) of a 64 x 32 texture: the front (face 4, `z` min)
     /// maps the 8..16 x 8..16 texels, as Java's `Box` constructor builds it.
     #[test]

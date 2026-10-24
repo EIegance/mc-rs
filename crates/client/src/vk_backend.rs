@@ -764,11 +764,6 @@ mod none {
     #[inline]
     pub fn dry_end() {}
 
-    /// No Vulkan in this build.
-    #[inline]
-    pub fn dry_sink_active() -> bool {
-        false
-    }
 
     /// No Vulkan in this build: no native particles.
     #[allow(dead_code)]
@@ -806,7 +801,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
+pub use none::{dry_begin, dry_end, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

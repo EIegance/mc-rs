@@ -1,8 +1,9 @@
 //! SOD-17: the dry sink. An entity (or block entity) that the occlusion culling hides is drawn *dry*: its renderer runs as always (the poses it
 //! keeps, the textures it loads, the GL state it sets) and only the model parts' draws are left out. Every GL call of that renderer still went to
 //! the emulator, though: `occl_caves` made 17 601 calls for 6 draws. While the client holds the sink open ([`Emu::dry_begin`] .. [`Emu::dry_end`]),
-//! the calls of this thread that are in the list below are not queued; they are collected here, and only what outlives the entity is handed to the
-//! emulator, as one command, when the sink closes or the next call that is not in the list needs the emulator's state.
+//! the calls of this thread that are in the list below are not queued; they are collected here (on the game's thread, in buffers nobody else touches),
+//! and only what outlives the entity is encoded into the emulator's queue as one command ([`Batch::encode`], [`apply_bytes`]), when the sink closes or
+//! the next call that is not in the list needs the emulator's state. The worker then runs a handful of commands instead of 20-40 per entity.
 //!
 //! **Exact by construction.** The state the emulator ends in after the batch is the state the full call stream leaves (`dry_tests.rs` runs random
 //! call streams both ways and compares the whole [`super::state::GlState`], with a threaded and an unthreaded emulator):
@@ -713,7 +714,7 @@ static WHY: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32), u64
 /// The call sites that ended runs, most frequent first (the profile's exit summary).
 pub fn why_report() -> Vec<(String, u64)> {
     let mut v: Vec<(String, u64)> = WHY.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|((f, l), n)| (format!("{f}:{l}"), *n)).collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.sort_by_key(|a| std::cmp::Reverse(a.1));
     v
 }
 
