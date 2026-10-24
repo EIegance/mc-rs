@@ -37,6 +37,8 @@ mod entity_cull;
 mod uncapped;
 mod ext_options;
 mod ext_rows;
+#[cfg(test)]
+mod settings_registry_tests;
 mod ext_screens;
 mod frame_limiter;
 mod debug_info;
