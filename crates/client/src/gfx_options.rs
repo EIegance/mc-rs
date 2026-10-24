@@ -24,7 +24,7 @@
 //!   changes. Default [`VK_OPAQUE_FRONT_TO_BACK_DEFAULT`]. Applies at once.
 //! - `vk_solid_split=on|off` (SOD-10, `renderer=vulkan` with the native terrain; the picture is the same): the opaque terrain's quads that no alpha test can discard
 //!   (their texels are opaque in every frame and at every mip level) are drawn first by a fragment shader without `discard`, so a graphics card can test and write
-//!   depth before it runs the shader (early-Z). Default [`VK_SOLID_SPLIT_DEFAULT`]. Applies at once (the sections are meshed again).
+//!   depth before it runs the shader (early-Z). Default [`VK_SOLID_SPLIT_DEFAULT`] (off: no gain on a discrete card). Applies at once (the sections are meshed again).
 //! - `vk_watertight_seams=on|off` (SOD-6b, `renderer=vulkan` with the native terrain; NOT vanilla): the terrain's vertices are placed from their absolute
 //!   position alone, so neighbouring sections' shared corners are bit-identical and the 1-pixel cracks of the original's per-section matrices (and its
 //!   sparkle) are gone; the section graph then lets the faces on a section's box block (much more culling). Default [`VK_WATERTIGHT_DEFAULT`] (on); off is the
@@ -701,9 +701,10 @@ pub const VK_GPU_TRANSLUCENT_DEFAULT: bool = true;
 /// the picture is the same (`MC_GFX_DIFF=vk_opaque_front_to_back`, the CPU lists as the deterministic gate).
 pub const VK_OPAQUE_FRONT_TO_BACK_DEFAULT: bool = true;
 
-/// The default of `vk_solid_split` (SOD-10): on. The opaque terrain's solid quads are drawn without the alpha test (early-Z); the picture is the same
-/// (`MC_GFX_DIFF=vk_solid_split`, the CPU lists as the deterministic gate).
-pub const VK_SOLID_SPLIT_DEFAULT: bool = true;
+/// The default of `vk_solid_split` (SOD-10): off. The opaque terrain's solid quads are drawn without the alpha test (early-Z); the picture is the same
+/// (`MC_GFX_DIFF=vk_solid_split`, the CPU lists as the deterministic gate), but on the dev PC's RTX 4060 Ti the second pass costs more than early-Z saves
+/// (`docs/decisions/pending/sod10-solid-split.md`). It is there for the weak and integrated cards it is meant for.
+pub const VK_SOLID_SPLIT_DEFAULT: bool = false;
 
 // ---- M0: the tier of the Vulkan renderer (a separate block; docs/decisions/pending/n1c-bindless-entities.md) ----
 

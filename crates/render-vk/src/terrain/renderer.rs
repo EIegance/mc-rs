@@ -1320,16 +1320,18 @@ impl Inner {
         }
         // SOD-10: the opaque layer as a solid pass and a cut-out pass, solid first (the order of the section's draws that the split keeps, see `solid`)
         if params.layer == 0 && !params.depth_only {
-            if self.opts.solid_split {
-                if self.solid_usable(&params) {
-                    self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: true, draws: draws.to_vec(), plan: None });
-                    // (the second pass shares the list; the list is copied again: a pass owns its draws)
-                    if self.passes.len() < MAX_PASSES {
-                        self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), plan: None });
-                    }
-                    return;
-                }
+            let usable = self.opts.solid_split && self.solid_usable(&params);
+            if self.opts.solid_split && !usable {
                 self.stats.total_solid_refused += 1;
+            }
+            if self.book.solid_quads() > 0 {
+                // (sections with solid buckets are drawn in that order whatever the option says; the solid pass has no alpha test only when it is usable.
+                // The list is copied for the second pass: a pass owns its draws)
+                self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: usable, draws: draws.to_vec(), plan: None });
+                if self.passes.len() < MAX_PASSES {
+                    self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), plan: None });
+                }
+                return;
             }
             self.passes.push(QueuedPass { params, buckets: draw::ALL_BUCKETS, solid: false, draws: draws.to_vec(), plan: None });
             return;

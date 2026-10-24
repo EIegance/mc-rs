@@ -6,7 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::alloc::RangeAlloc;
-use super::vertex::{CompactLayer, BUCKETS};
+use super::vertex::{CompactLayer, BUCKETS, SOLID_FIRST};
 
 /// Section coordinates (chunk x, section y, chunk z).
 pub type SectionKey = (i32, i32, i32);
@@ -49,6 +49,18 @@ impl LayerShape {
     /// Quads in all buckets.
     pub fn quads(&self) -> u32 {
         self.bucket_quads.iter().sum()
+    }
+
+    /// Quads in the solid buckets (SOD-10).
+    pub fn solid_quads(&self) -> u32 {
+        self.bucket_quads[SOLID_FIRST..].iter().sum()
+    }
+}
+
+impl SectionRec {
+    /// Quads in the solid buckets of the section's opaque layer.
+    pub fn solid_quads(&self) -> u64 {
+        u64::from(self.shapes[0].solid_quads())
     }
 }
 
@@ -113,6 +125,8 @@ pub struct Book {
     bounds_of: [Vec<[i16; 6]>; LAYERS],
     /// The palettes of the sections (SOD-5), one buffer for all regions: counted in `u32` words.
     palette: RangeAlloc,
+    /// Quads in the solid buckets of the opaque layers of the live sections (SOD-10).
+    solid_quads: u64,
 }
 
 impl Default for Book {
@@ -130,6 +144,7 @@ impl Default for Book {
             key_of: Vec::new(),
             bounds_of: Default::default(),
             palette: RangeAlloc::new(INITIAL_PALETTE_WORDS),
+            solid_quads: 0,
         }
     }
 }
@@ -204,6 +219,11 @@ impl Book {
         self.regions.get(&key)
     }
 
+    /// Quads in the solid buckets of the live sections' opaque layers (SOD-10): nonzero while some section was meshed with the split.
+    pub fn solid_quads(&self) -> u64 {
+        self.solid_quads
+    }
+
     pub fn regions(&self) -> impl Iterator<Item = (&RegionKey, &Region)> {
         self.regions.iter()
     }
@@ -249,6 +269,7 @@ impl Book {
         let mask = places.iter().enumerate().fold(0u8, |m, (l, p)| m | u8::from(p.is_some()) << l);
         let facing_mask = shapes.map(|s| s.facing_mask);
         let rec = SectionRec { key, lod, region: region_key, places, pal: [None; LAYERS], shapes, facing_mask, first_drawn };
+        self.solid_quads += rec.solid_quads();
         let slot = match self.free_slots.pop() {
             Some(s) => {
                 self.slots[s as usize] = Some(rec);
@@ -309,6 +330,7 @@ impl Book {
     /// Removes the section in `slot`: its ranges and its slot come back once the frames up to `tag` are done. Returns the record.
     pub fn remove(&mut self, slot: u32, tag: u64) -> Option<SectionRec> {
         let rec = self.slots.get_mut(slot as usize)?.take()?;
+        self.solid_quads -= rec.solid_quads();
         self.layer_masks[slot as usize] = 0;
         self.by_key.remove(&rec.key);
         if let Some(region) = self.regions.get_mut(&rec.region) {

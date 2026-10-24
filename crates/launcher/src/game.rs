@@ -964,7 +964,7 @@ pub const VK_GPU_TRANSLUCENT_DEFAULT: bool = true;
 pub const VK_OPAQUE_FRONT_TO_BACK_DEFAULT: bool = true;
 
 /// The default of `vk_solid_split` (the client's `gfx_options::VK_SOLID_SPLIT_DEFAULT`).
-pub const VK_SOLID_SPLIT_DEFAULT: bool = true;
+pub const VK_SOLID_SPLIT_DEFAULT: bool = false;
 
 /// The default of `section_graph` (the client's `gfx_options::SECTION_GRAPH_DEFAULT`).
 pub const SECTION_GRAPH_DEFAULT: bool = true;
@@ -1862,7 +1862,7 @@ pub(crate) mod tests {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
         let sg = if SECTION_GRAPH_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nvk_gpu_translucent=on\nvk_opaque_front_to_back=on\nvk_solid_split=on\nsection_graph={sg}\nsection_graph_gl=off\nvk_watertight_seams=on\nvk_vertex_palette=on\nemu_thread=on\nentity_indirect=on\nvk_dry_entities_sink=on\nvk_native_model_walk=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nvk_gpu_translucent=on\nvk_opaque_front_to_back=on\nvk_solid_split=off\nsection_graph={sg}\nsection_graph_gl=off\nvk_watertight_seams=on\nvk_vertex_palette=on\nemu_thread=on\nentity_indirect=on\nvk_dry_entities_sink=on\nvk_native_model_walk=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };
