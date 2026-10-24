@@ -170,14 +170,18 @@ impl Emu {
         if b.len == 0 {
             b.emu = me(self);
             b.tag = tag;
-        } else if b.tag != tag || b.len + 5 > CAP {
-            // (the profile tag moved on: the ops waiting are charged to theirs; or the buffer is full)
-            self.walk_flush();
-            let b = BUF.with(|b| unsafe { &mut *b.get() });
-            b.emu = me(self);
-            b.tag = tag;
-            b.put(op);
-            return true;
+        } else {
+            // (the client has one emulator; ops waiting for another one would be handed to this one)
+            debug_assert_eq!(b.emu, me(self), "ops wait for another emulator");
+            if b.tag != tag || b.len + 5 > CAP {
+                // (the profile tag moved on: the ops waiting are charged to theirs; or the buffer is full)
+                self.walk_flush();
+                let b = BUF.with(|b| unsafe { &mut *b.get() });
+                b.emu = me(self);
+                b.tag = tag;
+                b.put(op);
+                return true;
+            }
         }
         b.put(op);
         true
