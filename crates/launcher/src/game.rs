@@ -248,6 +248,11 @@ impl Layout {
             // the leaf culling depth (not vanilla, off by default): the flag and the variable, always set, for the same reason
             let cull = cull_leaves_text(settings.cull_leaves);
             cmd.args(["--cull-leaves", cull.as_str()]).env("MC_CULL_LEAVES", cull.as_str());
+            // the render scale and its upscaler (LOWEND-2, not vanilla, Vulkan renderer only; 100 % is off): flags and variables, always set
+            let scale = render_scale_clamped(settings.render_scale).to_string();
+            cmd.args(["--render-scale", scale.as_str()]).env("MC_RENDER_SCALE", scale.as_str());
+            let upscaler = upscaler_word(&settings.upscaler);
+            cmd.args(["--upscaler", upscaler]).env("MC_UPSCALER", upscaler);
             // the flight recorder (not vanilla): the variables always set, so the launcher's own environment never leaks into an instance
             cmd.env("MC_FLIGHT_RECORDER", if settings.flight_recorder { "1" } else { "0" });
             cmd.env("MC_FLIGHT_SECONDS", settings.flight_seconds.clamp(*FLIGHT_SECONDS_RANGE.start(), *FLIGHT_SECONDS_RANGE.end()).to_string());
@@ -455,6 +460,22 @@ pub fn cull_leaves_text(depth: u8) -> String {
     if depth == 0 { "off".to_string() } else { depth.min(CULL_LEAVES_MAX).to_string() }
 }
 
+/// The share of the window's size the Vulkan renderer draws the world at (Render Scale, LOWEND-2), in per cent: the range of the setting.
+pub const RENDER_SCALE_RANGE: std::ops::RangeInclusive<u32> = 25..=100;
+
+/// A render scale limited to its range.
+pub fn render_scale_clamped(percent: u32) -> u32 {
+    percent.clamp(*RENDER_SCALE_RANGE.start(), *RENDER_SCALE_RANGE.end())
+}
+
+/// The upscalers of the client (`render_scale.rs`): file words and labels.
+pub const UPSCALERS: [(&str, &str); 2] = [("nearest", "Nearest"), ("bilinear", "Bilinear")];
+
+/// The client's word of an upscaler setting: `nearest`, else `bilinear`.
+pub fn upscaler_word(text: &str) -> &'static str {
+    if text.trim().eq_ignore_ascii_case("nearest") { "nearest" } else { "bilinear" }
+}
+
 /// The seconds the flight recorder keeps: the range of the setting and its default.
 pub const FLIGHT_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=120;
 pub const FLIGHT_SECONDS_DEFAULT: u32 = 30;
@@ -528,6 +549,11 @@ pub struct Settings {
     /// The Rust client's leaf culling (`--cull-leaves off|1..4`, `MC_CULL_LEAVES`; LOWEND-1): 0 is off (vanilla's faces), 1 to 4 hides the faces of
     /// fancy leaves that have that many leaf blocks in a row in front of them (1 = CullLeaves, more = Cull Less Leaves). Not vanilla; off by default.
     pub cull_leaves: u8,
+    /// The Rust client's Render Scale (`--render-scale 25..100`, `MC_RENDER_SCALE`; LOWEND-2, Vulkan renderer only): the world is drawn at this
+    /// share of the window's size and stretched to fit, the menus stay sharp. 100 is off (the default). Not vanilla.
+    pub render_scale: u32,
+    /// How Render Scale stretches the smaller picture (`--upscaler nearest|bilinear`, `MC_UPSCALER`). Bilinear by default.
+    pub upscaler: String,
     /// The single-player server's simulation distance (`MC_SIMULATION_DISTANCE`, D1; an extension, vanilla 1.6.4 has no such setting):
     /// the chunk radius around the player that gets random ticks (crops, fire, ice, leaves ...); the mob spawner's radius is one more.
     /// 7 = vanilla (the default), 1..=15. Not vanilla otherwise.
@@ -1386,6 +1412,8 @@ impl Default for Settings {
             flight_key: "R".into(),
             skin_transparency: false,
             cull_leaves: 0,
+            render_scale: 100,
+            upscaler: "bilinear".into(),
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
@@ -1783,6 +1811,37 @@ pub(crate) mod tests {
         let s = Settings { cull_leaves: 2, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert_eq!(back.cull_leaves, 2);
+    }
+
+    #[test]
+    fn the_render_scale_is_off_by_default_and_reaches_the_rust_client() {
+        // a launcher.json from before the setting loads with it off and bilinear
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(old.render_scale == 100 && old.upscaler == "bilinear" && Settings::default().render_scale == 100);
+        assert_eq!((render_scale_clamped(5), render_scale_clamped(50), render_scale_clamped(500)), (25, 50, 100));
+        assert_eq!((upscaler_word("Nearest"), upscaler_word("bilinear"), upscaler_word("fsr")), ("nearest", "bilinear", "bilinear"));
+        let layout = scratch_layout("render-scale");
+        for (scale, upscaler) in [(100, "bilinear"), (75, "bilinear"), (50, "nearest"), (10, "nearest")] {
+            let settings = Settings { render_scale: scale, upscaler: upscaler.into(), ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            let args = args_of(&cmd);
+            let flag = render_scale_clamped(scale).to_string();
+            let at = args.iter().position(|a| a == "--render-scale").expect("flag");
+            assert_eq!(args[at + 1], flag);
+            assert_eq!(env_of(&cmd, "MC_RENDER_SCALE"), vec![Some(std::ffi::OsString::from(flag))]);
+            let at = args.iter().position(|a| a == "--upscaler").expect("flag");
+            assert_eq!(args[at + 1], upscaler);
+            assert_eq!(env_of(&cmd, "MC_UPSCALER"), vec![Some(std::ffi::OsString::from(upscaler))]);
+        }
+        // the Java builds know no such flag
+        let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
+        assert!(!args_of(&java).iter().any(|a| a == "--render-scale" || a == "--upscaler"));
+        assert!(env_of(&java, "MC_RENDER_SCALE").is_empty() && env_of(&java, "MC_UPSCALER").is_empty());
+        let _ = std::fs::remove_dir_all(&layout.root);
+        // and it survives a save and a load
+        let s = Settings { render_scale: 60, upscaler: "nearest".into(), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!((back.render_scale, back.upscaler.as_str()), (60, "nearest"));
     }
 
     #[test]

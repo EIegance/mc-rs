@@ -216,6 +216,23 @@ mod real {
         TERRAIN_ON.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Render Scale (LOWEND-2): whether the emulator runs, so the world can be drawn into a smaller target.
+    pub fn world_scale_available() -> bool {
+        render_vk::emu::active().is_some()
+    }
+
+    /// Render Scale: the frame draws into the world target (`percent` per cent of the window) from this point of the GL stream until [`world_end`].
+    pub fn world_begin(percent: u8) {
+        render_vk::emu::world_target::world_begin(u32::from(percent));
+    }
+
+    /// Render Scale: the world target is stretched over the frame (`upscaler` as `render_scale::upscaler`: 0 nearest, 1 bilinear) and the GUI is
+    /// drawn on the frame itself after it.
+    pub fn world_end(upscaler: u8) {
+        let u = if upscaler == 0 { render_vk::emu::world_target::Upscaler::Nearest } else { render_vk::emu::world_target::Upscaler::Bilinear };
+        render_vk::emu::world_target::world_end(u);
+    }
+
     /// Whether the particles draw through the native pass now.
     pub fn particles_native() -> bool {
         PARTICLES_ON.load(std::sync::atomic::Ordering::Relaxed)
@@ -721,7 +738,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, world_begin, world_end, world_scale_available, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -769,6 +786,15 @@ mod none {
     pub fn terrain_active() -> bool {
         false
     }
+
+    /// No Vulkan in this build: no render scale.
+    pub fn world_scale_available() -> bool {
+        false
+    }
+
+    pub fn world_begin(_percent: u8) {}
+
+    pub fn world_end(_upscaler: u8) {}
 
     /// No Vulkan in this build: no emulator to take the camera.
     pub fn snapshot_camera() -> bool {
@@ -885,7 +911,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, world_begin, world_end, world_scale_available, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

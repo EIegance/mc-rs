@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, leaf_cull, occlusion, skin_alpha, uncapped};
+use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, leaf_cull, occlusion, render_scale, skin_alpha, uncapped};
 
 /// The file in the game folder.
 pub const FILE_NAME: &str = "rust-extensions.txt";
@@ -42,7 +42,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 21] = [
+pub const KEYS: [&str; 23] = [
     "ctrl_sprint",
     "instant_travel",
     "stats_per_world",
@@ -64,6 +64,8 @@ pub const KEYS: [&str; 21] = [
     "flight_key",
     "skin_transparency",
     "cull_leaves",
+    "render_scale",
+    "upscaler",
 ];
 
 /// The options.
@@ -114,6 +116,11 @@ pub struct ExtOptions {
     /// Leaf culling depth for fancy leaves (`--cull-leaves`, `MC_CULL_LEAVES`): 0 is off (vanilla's faces), 1 to 4 the number of leaf blocks in front
     /// of a leaf face that hide it (`leaf_cull.rs`).
     pub cull_leaves: u8,
+    /// Render Scale (LOWEND-2, Vulkan renderer; `--render-scale`, `MC_RENDER_SCALE`): the world is drawn at this share of the window's size, 25 to
+    /// 100 per cent, and stretched over the frame; 100 is off (`render_scale.rs`).
+    pub render_scale: u8,
+    /// How the smaller picture is stretched: 0 nearest, 1 bilinear (`--upscaler`, `MC_UPSCALER`).
+    pub upscaler: u8,
 }
 
 impl Default for ExtOptions {
@@ -141,6 +148,8 @@ impl Default for ExtOptions {
             flight_key: 'R',
             skin_transparency: false,
             cull_leaves: 0,
+            render_scale: 100,
+            upscaler: 1,
         }
     }
 }
@@ -186,6 +195,8 @@ impl ExtOptions {
             "flight_key" => self.flight_key.to_string(),
             "skin_transparency" => on_off(self.skin_transparency),
             "cull_leaves" => leaf_cull::depth_text(self.cull_leaves),
+            "render_scale" => self.render_scale.to_string(),
+            "upscaler" => render_scale::upscaler_text(self.upscaler).to_string(),
             _ => return None,
         })
     }
@@ -222,6 +233,8 @@ impl ExtOptions {
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
+            "render_scale" => render_scale::parse_percent(value).map(|v| self.render_scale = v).is_some(),
+            "upscaler" => render_scale::parse_upscaler(value).map(|v| self.upscaler = v).is_some(),
             "flight_recorder" => parse_bool(value).map(|v| self.flight_recorder = v).is_some(),
             "flight_seconds" => parse_number(value, FLIGHT_SECONDS_RANGE).map(|v| self.flight_seconds = v).is_some(),
             "flight_key" => match value.chars().next().map(|c| c.to_ascii_uppercase()) {
@@ -330,6 +343,16 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     let cull_env = env("MC_CULL_LEAVES");
     if cull_arg.is_some() || cull_env.is_some() {
         o.cull_leaves = leaf_cull::parse(cull_arg.as_deref(), cull_env.as_deref());
+    }
+    let scale_arg = arg("--render-scale");
+    let scale_env = env("MC_RENDER_SCALE");
+    if scale_arg.is_some() || scale_env.is_some() {
+        o.render_scale = render_scale::parse(scale_arg.as_deref(), scale_env.as_deref());
+    }
+    let upscaler_arg = arg("--upscaler");
+    let upscaler_env = env("MC_UPSCALER");
+    if upscaler_arg.is_some() || upscaler_env.is_some() {
+        o.upscaler = render_scale::parse_upscaler_arg(upscaler_arg.as_deref(), upscaler_env.as_deref());
     }
     let bg_arg = arg("--bg-fps");
     let bg_env = env("MC_BG_FPS");
@@ -472,6 +495,8 @@ pub fn apply_live(old: Option<&ExtOptions>, new: &ExtOptions) {
             Live::Occlusion(on) => occlusion::set_enabled(on),
             Live::SkinTransparency(on) => skin_alpha::set_enabled(on),
             Live::CullLeaves(depth) => leaf_cull::set_depth(depth),
+            Live::RenderScale(percent) => render_scale::set(percent),
+            Live::Upscaler(index) => render_scale::set_upscaler(index),
             Live::Flight { on, seconds, key } => flight::configure(on, seconds, key),
         }
     }
@@ -486,6 +511,8 @@ pub enum Live {
     Occlusion(bool),
     SkinTransparency(bool),
     CullLeaves(u8),
+    RenderScale(u8),
+    Upscaler(u8),
     Flight { on: bool, seconds: u32, key: char },
 }
 
@@ -509,6 +536,12 @@ pub fn live_changes(old: Option<&ExtOptions>, new: &ExtOptions) -> Vec<Live> {
     }
     if old.is_none_or(|o| o.cull_leaves != new.cull_leaves) {
         v.push(Live::CullLeaves(new.cull_leaves));
+    }
+    if old.is_none_or(|o| o.render_scale != new.render_scale) {
+        v.push(Live::RenderScale(new.render_scale));
+    }
+    if old.is_none_or(|o| o.upscaler != new.upscaler) {
+        v.push(Live::Upscaler(new.upscaler));
     }
     if old.is_some_and(|o| (o.flight_recorder, o.flight_seconds, o.flight_key) != (new.flight_recorder, new.flight_seconds, new.flight_key)) {
         v.push(Live::Flight { on: new.flight_recorder, seconds: new.flight_seconds, key: new.flight_key });
@@ -549,6 +582,8 @@ mod tests {
             flight_key: 'M',
             skin_transparency: true,
             cull_leaves: 3,
+            render_scale: 75,
+            upscaler: 0,
         }
     }
 

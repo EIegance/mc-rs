@@ -87,6 +87,7 @@ mod potion_gui;
 mod keys;
 mod lan_screen;
 mod leaf_cull;
+mod render_scale;
 mod level_slice;
 mod lang;
 mod map_render;
@@ -2527,7 +2528,17 @@ impl App {
             g.audio_frame(partial);
             // (EXT-ZOOM: the zoom key zooms the world only while no screen is open)
             g.set_zoom(self.stack.is_empty() && (crate::zoom::held(ctx) || self.scene.as_ref().is_some_and(|s| s.extra.zoom_held)));
+            // (LOWEND-2, not vanilla; Vulkan only: the world goes to a smaller target that is stretched over the frame, the GUI after it is native.
+            // At 100 % nothing is recorded: the frame is the old frame.)
+            let scaled = render_scale::active();
+            if scaled {
+                vk_backend::world_begin(render_scale::get());
+            }
             frame_log::span("world", || g.render_world(ctx, partial));
+            if scaled {
+                vk_backend::world_end(render_scale::upscaler());
+                frame_log::lap("l_upscale");
+            }
         }
         unsafe {
             gl::Viewport(0, 0, dw, dh);
@@ -4379,6 +4390,14 @@ fn main() {
     // `--cull-leaves off|1..4` / `MC_CULL_LEAVES` (LOWEND-1, not vanilla; off by default): fancy leaves skip the faces hidden inside the canopy
     if ext.cull_leaves > 0 {
         eprintln!("[client] leaf culling depth {} (not vanilla; --cull-leaves off / MC_CULL_LEAVES=off turns it off)", ext.cull_leaves);
+    }
+    // `--render-scale 25..100` / `MC_RENDER_SCALE` (LOWEND-2, not vanilla; Vulkan only; 100 is off): the world is drawn smaller and stretched
+    if ext.render_scale < 100 {
+        eprintln!(
+            "[client] render scale {} % with the {} upscaler (not vanilla; Vulkan only; --render-scale 100 / MC_RENDER_SCALE=100 turns it off)",
+            ext.render_scale,
+            render_scale::upscaler_text(ext.upscaler)
+        );
     }
     // `--vanilla-dimension-screen` / `MC_INSTANT_TRAVEL=0` (not vanilla; the default is instant travel): vanilla's downloading screen on a dimension change
     if !ext.instant_travel {

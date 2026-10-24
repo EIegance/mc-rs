@@ -69,6 +69,8 @@ pub const FLIGHT_LETTERS: &[(&str, &str)] = &[
 
 const CULL_LEAVES_DEPTHS: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 
+const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear")];
+
 /// Gameplay.
 pub const GAMEPLAY: &[Row] = &[
     row("ctrl_sprint", "Ctrl to Sprint", Control::Toggle, When::Now, None, "Holding Left Ctrl while moving forward starts the sprint, besides the double tap of forward. Vanilla: the double tap only."),
@@ -91,6 +93,8 @@ pub const GRAPHICS: &[Row] = &[
     ),
     row("skin_transparency", "Skin Transparency", Control::Toggle, When::Now, None, "Semi-transparent pixels of a player's skin and hat layer blend with what is behind them (the body under the hat, the world). Fully deleted pixels stay invisible either way. Off is vanilla's draw, where every visible pixel is opaque."),
     row("cull_leaves", "Cull Leaves", Control::Choice(CULL_LEAVES_DEPTHS), When::Now, None, "Fancy leaves skip the faces hidden inside the canopy. The number is how many leaf blocks in a row must lie in front of a face to hide it: 1 hides every face next to a leaf, 4 keeps the outer layers. Off draws them all, as the original does."),
+    row("render_scale", "Render Scale", Control::Slider { min: 25, max: 100, step: 5 }, When::Now, None, "The world is drawn at this share of the window's resolution and stretched to fit; the menus stay sharp. Vulkan renderer only. Off is the normal picture."),
+    row("upscaler", "Upscaler", Control::Choice(UPSCALERS), When::Now, None, "How the smaller picture is stretched to the window."),
 ];
 
 /// Performance.
@@ -143,6 +147,8 @@ impl Row {
             }
             Control::Slider { .. } => match (self.key, value.as_str()) {
                 ("entity_distance", v) => format!("{v}%"),
+                ("render_scale", "100") => "Off".to_string(),
+                ("render_scale", v) => format!("{v}%"),
                 ("background_fps", "0") => "Off".to_string(),
                 ("background_fps", v) => format!("{v} fps"),
                 ("flight_seconds", v) => format!("{v} s"),
@@ -251,6 +257,8 @@ mod tests {
             ("flight_key", "flight_key"),
             ("skin_transparency", "skin_transparency"),
             ("cull_leaves", "cull_leaves"),
+            ("render_scale", "render_scale"),
+            ("upscaler", "upscaler"),
         ] {
             assert!(all_rows().any(|r| r.key == key), "{launcher_setting} has no row ({key})");
         }
@@ -384,7 +392,7 @@ mod tests {
         for key in ["stats_per_world", "share_skin", "simulation_distance", "server_view_distance", "fill_order"] {
             assert!(row(key).tooltip(&o).contains("next world or server"), "{key}");
         }
-        for key in ["ctrl_sprint", "instant_travel", "entity_distance", "skin_transparency", "cull_leaves", "occlusion_culling", "background_fps", "uncapped_fps", "flight_recorder", "flight_seconds", "flight_key"] {
+        for key in ["ctrl_sprint", "instant_travel", "entity_distance", "skin_transparency", "cull_leaves", "render_scale", "upscaler", "occlusion_culling", "background_fps", "uncapped_fps", "flight_recorder", "flight_seconds", "flight_key"] {
             assert!(!row(key).tooltip(&o).contains("Takes effect"), "{key} applies at once");
         }
         // only the performance layer is not applied at once or at the next world
