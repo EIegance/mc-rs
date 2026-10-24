@@ -398,14 +398,14 @@ pub fn draw_tooltip(ctx: &mut Ctx, text: &str, mouse_x: i32, mouse_y: i32, width
 mod tests {
     use super::*;
 
-    const PAGES: [Page; 8] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Fog, Page::Sounds];
+    const PAGES: [Page; 9] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Fog, Page::Zoom, Page::Sounds];
 
     #[test]
     fn every_page_has_a_name_and_the_scene_and_open_names_find_it() {
         for p in PAGES {
             assert!(!p.title().is_empty());
         }
-        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog), ("Sounds", Page::Sounds)] {
+        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog), ("zoom", Page::Zoom), ("Sounds", Page::Sounds)] {
             assert_eq!(Page::parse(name), Some(page), "{name}");
         }
         assert_eq!(Page::parse("curve"), None, "the curve editor is not a page of rows");
@@ -416,7 +416,7 @@ mod tests {
     fn the_hub_leads_to_every_group_and_nothing_else_has_a_row_on_it() {
         let hub = Page::Hub.navs();
         let targets: Vec<Page> = hub.iter().filter_map(|n| if let Target::Page(p) = n.1 { Some(p) } else { None }).collect();
-        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Fog]);
+        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Fog, Page::Zoom]);
         assert!(Page::Hub.rows().is_empty());
         // the particle amounts are one level below Performance, the curve editor below Fog
         assert_eq!(Page::Performance.navs().len(), 1);

@@ -1945,7 +1945,7 @@ pub(crate) mod tests {
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
         // the base keys first, then the particle keys (VK-P)
         assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
-        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 4 + SOUND_LEVELS.len() + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 4 + ZOOM_KEYS.len() + 1 + SOUND_LEVELS.len() + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
     }
 
     #[test]
