@@ -1902,7 +1902,7 @@ pub(crate) mod tests {
             for (aniso, _) in ANISOTROPIC_CHOICES {
                 let g = GraphicsSettings { mip: MipSettings { levels: levels.into(), anisotropic: aniso.into() }, ..GraphicsSettings::default() };
                 let text = g.file_text();
-                assert!(text.ends_with(&format!("mipmap_levels={levels}\nanisotropic={aniso}\n")), "{text}");
+                assert!(text.contains(&format!("mipmap_levels={levels}\nanisotropic={aniso}\nlight_overlay=")), "{text}");
                 assert_eq!(GraphicsSettings::from_file_text(&text).mip, g.mip);
             }
         }
