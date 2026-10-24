@@ -1,0 +1,13 @@
+# EXT-CTM: a close view of the glass wall of the scene ctm_glass_wall (connected_textures=glass+panes; Rust only)
+golden=ctm_glass_wall
+rustonly=1
+seed=1
+x=11.0
+y=6.0
+z=12.5
+yaw=180
+pitch=0
+time=6000
+weather=clear
+wait=60
+env.MC_GFX_CONNECTED_TEXTURES=glass+panes

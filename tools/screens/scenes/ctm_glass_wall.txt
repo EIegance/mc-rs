@@ -1,0 +1,11 @@
+# EXT-CTM (connected_textures): a wall of glass blocks with a hole, and a glass cube; world 'ctm'. The original's picture (this scene) is what the option off must draw; ctm_glass_wall_on is the same view with glass+panes
+world=ctm
+seed=1
+x=13.0
+y=6.2
+z=17.5
+yaw=180
+pitch=8
+time=6000
+weather=clear
+wait=60

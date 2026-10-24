@@ -1,0 +1,256 @@
+//! EXT-CTM (not vanilla; an extension): OptiFine-style connected textures for glass, glass panes and iron bars.
+//!
+//! A glass face whose neighbour in the face's plane is glass too loses its border on that side, so a wall of glass is one seamless sheet; a pane
+//! or a bar next to the same pane or bar does the same where they join. The textures are made here from the vanilla ones when the block atlas is
+//! stitched (no image asset): of a tile (`glass`, `iron_bars`) the border ring on each connected side is made fully transparent (the interior, the
+//! streaks, stays), and where two connected sides meet but the diagonal neighbour is not connected, the corner pixel keeps the border (the "inner
+//! corner" dot of the 47-tile set). Only the outer boundary of a whole glass area keeps its frame, as in OptiFine / CTM-mod glass. The tiles are sprites named `<base>_ctm_<key>` (see [`variant_name`]) that the atlas holds only while the option is on, so
+//! with `connected_textures=off` the atlas, the meshes and the picture are the original's.
+//!
+//! The mesher (`block_renderer.rs`, shared by both renderers) picks the tile of a face from the neighbours: [`key`] turns the eight neighbours in
+//! the face's plane into the tile's number.
+
+/// `connected_textures`: which blocks get connected textures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CtmLevel {
+    /// Vanilla: every block face has its own border.
+    #[default]
+    Off,
+    /// Only what the resource pack's CTM files say (`ctm_pack.rs`); none of the built-in looks.
+    Pack,
+    /// Glass blocks.
+    Glass,
+    /// Glass blocks, glass panes and iron bars.
+    GlassPanes,
+}
+
+impl CtmLevel {
+    /// `off`, `glass` or `glass+panes` (any case; `glass_panes` / `glass-panes` too).
+    pub fn parse(v: &str) -> Option<CtmLevel> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "off" | "false" | "no" | "0" => Some(CtmLevel::Off),
+            "pack" | "packs" | "resource pack" => Some(CtmLevel::Pack),
+            "glass" => Some(CtmLevel::Glass),
+            "glass+panes" | "glass_panes" | "glass-panes" | "glass panes" => Some(CtmLevel::GlassPanes),
+            _ => None,
+        }
+    }
+
+    /// The value in the options file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CtmLevel::Off => "off",
+            CtmLevel::Pack => "pack",
+            CtmLevel::Glass => "glass",
+            CtmLevel::GlassPanes => "glass+panes",
+        }
+    }
+}
+
+/// The sprites that get connected variants, and the level that makes them (`glass` is the face of the glass block and of the pane).
+pub const BASES: [(&str, CtmLevel); 2] = [("glass", CtmLevel::Glass), ("iron_bars", CtmLevel::GlassPanes)];
+
+/// The tile key bits: a connected side (the neighbour in that direction of the texture is the same block), ...
+pub const LEFT: u8 = 1;
+pub const RIGHT: u8 = 2;
+pub const UP: u8 = 4;
+pub const DOWN: u8 = 8;
+/// ... and a corner that keeps its border pixels: both sides at the corner are connected but the diagonal neighbour is not.
+pub const DOT_UL: u8 = 16;
+pub const DOT_UR: u8 = 32;
+pub const DOT_DL: u8 = 64;
+pub const DOT_DR: u8 = 128;
+
+/// The key of the tile for the eight neighbours of a face in its plane (true = the same block): `l r u d` the sides, then `ul ur dl dr` the
+/// diagonals, all as seen on the texture.
+#[allow(clippy::too_many_arguments)]
+pub fn key(l: bool, r: bool, u: bool, d: bool, ul: bool, ur: bool, dl: bool, dr: bool) -> u8 {
+    let mut k = 0;
+    for (on, bit) in [(l, LEFT), (r, RIGHT), (u, UP), (d, DOWN)] {
+        if on {
+            k |= bit;
+        }
+    }
+    for (on, bit) in [(l && u && !ul, DOT_UL), (r && u && !ur, DOT_UR), (l && d && !dl, DOT_DL), (r && d && !dr, DOT_DR)] {
+        if on {
+            k |= bit;
+        }
+    }
+    k
+}
+
+/// Whether `k` is a key [`key`] can make: a corner keeps its border only when both its sides are connected.
+pub fn is_valid(k: u8) -> bool {
+    [(DOT_UL, LEFT | UP), (DOT_UR, RIGHT | UP), (DOT_DL, LEFT | DOWN), (DOT_DR, RIGHT | DOWN)].iter().all(|&(dot, sides)| k & dot == 0 || k & sides == sides)
+}
+
+/// All the keys: 47 tiles.
+pub fn valid_keys() -> Vec<u8> {
+    (0..=255u8).filter(|&k| is_valid(k)).collect()
+}
+
+/// The name of the sprite with the tile `k` of `base`.
+pub fn variant_name(base: &str, k: u8) -> String {
+    format!("{base}_ctm_{k:02x}")
+}
+
+/// The tile `k` made of `src` (`w` x `w` ARGB pixels): see the module text. The border ring is `w / 16` pixels wide (at least one). On a connected
+/// side its pixels are fully transparent (the interior, the streaks, stays); where a connected side meets an unconnected one, the corner pixels
+/// carry on the line of the unconnected side (the neighbouring pixel of that line); where two connected sides meet the corner is transparent too,
+/// unless the diagonal neighbour is not connected: then the original corner pixel stays (the inner-corner dot).
+pub fn make_variant(src: &[u32], w: i32, k: u8) -> Vec<u32> {
+    assert_eq!(src.len(), (w * w) as usize, "a square tile");
+    let b = (w / 16).max(1);
+    // the pixel of the unconnected line that a corner pixel carries on: the band's own pixel next to the corner, mirrored about the band's inner edge
+    let along_left = |p: i32| 2 * b - 1 - p;
+    let along_right = |p: i32| 2 * (w - b) - 1 - p;
+    let mut out = src.to_vec();
+    for py in 0..w {
+        for px in 0..w {
+            let left = px < b;
+            let right = px >= w - b;
+            let top = py < b;
+            let bottom = py >= w - b;
+            let hc = (left && k & LEFT != 0) || (right && k & RIGHT != 0);
+            let vc = (top && k & UP != 0) || (bottom && k & DOWN != 0);
+            let dot = (top && left && k & DOT_UL != 0) || (top && right && k & DOT_UR != 0) || (bottom && left && k & DOT_DL != 0) || (bottom && right && k & DOT_DR != 0);
+            let corner = (left || right) && (top || bottom);
+            let o = (py * w + px) as usize;
+            if corner {
+                if hc && vc {
+                    if !dot {
+                        out[o] = 0;
+                    }
+                } else if hc {
+                    // (the line of the top / bottom border goes on to the edge)
+                    let sx = if left { along_left(px) } else { along_right(px) };
+                    out[o] = src[(py * w + sx) as usize];
+                } else if vc {
+                    let sy = if top { along_left(py) } else { along_right(py) };
+                    out[o] = src[(sy * w + px) as usize];
+                }
+            } else if ((left || right) && hc) || ((top || bottom) && vc) {
+                out[o] = 0;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 16 x 16 tile: border pixels 9, inside 1, and the pixel at (1, 1) 5 (a highlight).
+    fn tile() -> Vec<u32> {
+        let mut t = vec![1u32; 256];
+        for i in 0..16 {
+            for edge in [(i, 0), (i, 15), (0, i), (15, i)] {
+                t[edge.1 * 16 + edge.0] = 9;
+            }
+        }
+        t[16 + 1] = 5;
+        t
+    }
+
+    fn at(t: &[u32], x: usize, y: usize) -> u32 {
+        t[y * 16 + x]
+    }
+
+    #[test]
+    fn there_are_47_tiles_and_every_key_that_can_occur_is_one_of_them() {
+        let keys = valid_keys();
+        assert_eq!(keys.len(), 47);
+        for bits in 0..256u32 {
+            let (l, r, u, d, ul, ur, dl, dr) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0, bits & 16 != 0, bits & 32 != 0, bits & 64 != 0, bits & 128 != 0);
+            assert!(keys.contains(&key(l, r, u, d, ul, ur, dl, dr)), "{bits}");
+        }
+        let names: std::collections::HashSet<String> = keys.iter().map(|&k| variant_name("glass", k)).collect();
+        assert_eq!(names.len(), 47);
+        assert_eq!(variant_name("glass", 0), "glass_ctm_00");
+        assert_eq!(variant_name("iron_bars", 0xff), "iron_bars_ctm_ff");
+    }
+
+    #[test]
+    fn a_corner_keeps_its_border_only_where_two_connected_sides_meet_at_an_unconnected_diagonal() {
+        // all eight neighbours: seamless; the diagonal missing: that corner is a dot; a side alone: no dot
+        assert_eq!(key(true, true, true, true, true, true, true, true), 15);
+        assert_eq!(key(true, true, true, true, false, true, true, true), 15 | DOT_UL);
+        assert_eq!(key(true, false, true, false, false, false, false, false), LEFT | UP | DOT_UL);
+        assert_eq!(key(true, false, false, false, false, false, false, false), LEFT);
+        // (a diagonal that is the same block without its sides changes nothing)
+        assert_eq!(key(false, false, false, false, true, true, true, true), 0);
+    }
+
+    #[test]
+    fn no_connection_is_the_vanilla_tile_and_a_connected_side_loses_its_border() {
+        let t = tile();
+        assert_eq!(make_variant(&t, 16, 0), t);
+        let left = make_variant(&t, 16, LEFT);
+        for y in 1..15 {
+            // column 0 is transparent, the interior is untouched
+            assert_eq!(at(&left, 0, y), 0, "row {y}");
+            for x in 1..15 {
+                assert_eq!(at(&left, x, y), at(&t, x, y));
+            }
+        }
+        assert_eq!(at(&left, 15, 8), 9);
+        assert_eq!(at(&left, 8, 0), 9);
+        assert_eq!(at(&left, 8, 15), 9);
+        // the corner at the connected side takes the line of the other side on: (0, 0) is the top border's pixel (1, 0)
+        assert_eq!(at(&left, 0, 0), 9);
+        assert_eq!(at(&left, 0, 15), 9);
+    }
+
+    #[test]
+    fn two_connected_sides_meeting_give_a_dot_or_a_transparent_corner() {
+        let t = tile();
+        let dot = make_variant(&t, 16, LEFT | UP | DOT_UL);
+        assert_eq!(at(&dot, 0, 0), 9, "the dot");
+        assert_eq!(at(&dot, 1, 0), 0, "the top border is gone");
+        assert_eq!(at(&dot, 0, 1), 0, "the left border is gone");
+        let seamless = make_variant(&t, 16, LEFT | UP);
+        assert_eq!(at(&seamless, 0, 0), 0, "no dot: transparent");
+        // all sides, all diagonals: no border pixel is left, the interior is the glass's
+        let all = make_variant(&t, 16, 15);
+        for y in 0..16 {
+            for x in 0..16 {
+                let inside = (1..15).contains(&x) && (1..15).contains(&y);
+                assert_eq!(at(&all, x, y), if inside { at(&t, x, y) } else { 0 }, "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn larger_tiles_use_a_wider_border() {
+        // 32 x 32: the border band is 2 pixels
+        let mut t = vec![1u32; 32 * 32];
+        for i in 0..32usize {
+            for k in 0..2usize {
+                t[k * 32 + i] = 9;
+                t[(31 - k) * 32 + i] = 9;
+                t[i * 32 + k] = 9;
+                t[i * 32 + 31 - k] = 9;
+            }
+        }
+        let v = make_variant(&t, 32, RIGHT);
+        for y in 4..28 {
+            assert_eq!((v[y * 32 + 30], v[y * 32 + 31]), (0, 0), "row {y}");
+            assert_eq!(v[y * 32], 9);
+        }
+    }
+
+    #[test]
+    fn the_level_reads_its_words() {
+        assert_eq!(CtmLevel::parse("off"), Some(CtmLevel::Off));
+        assert_eq!(CtmLevel::parse(" Glass "), Some(CtmLevel::Glass));
+        assert_eq!(CtmLevel::parse("glass+panes"), Some(CtmLevel::GlassPanes));
+        assert_eq!(CtmLevel::parse("glass_panes"), Some(CtmLevel::GlassPanes));
+        assert_eq!(CtmLevel::parse("sometimes"), None);
+        assert_eq!(CtmLevel::parse("pack"), Some(CtmLevel::Pack));
+        for l in [CtmLevel::Off, CtmLevel::Pack, CtmLevel::Glass, CtmLevel::GlassPanes] {
+            assert_eq!(CtmLevel::parse(l.as_str()), Some(l));
+        }
+        assert!(CtmLevel::Off < CtmLevel::Pack && CtmLevel::Pack < CtmLevel::Glass && CtmLevel::Glass < CtmLevel::GlassPanes);
+    }
+}

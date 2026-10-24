@@ -1412,6 +1412,49 @@ def world_afwalls():
 WORLDS["afwalls"] = (world_afwalls, (9, 4, 0))
 
 
+def world_ctm():
+    """EXT-CTM (connected textures, the `ctm_*` scenes): in a row along x at z 10, each against a blue wool backdrop at z 6 (y 4..9): a glass
+    wall (x 8..13, y 4..7, with a 2 x 1 hole at x 10..11, y 6) and a solid glass cube (x 16..18, y 4..6, z 9..11); a glass floor over a hollow
+    (x 30..36, z 10..16, y 3, orange wool at the bottom); a wall of glass panes (x 42..47, y 4..7, a 2 x 1 hole) and a window of panes in a
+    stone wall (stone x 52..62, y 4..8, panes x 54..60, y 5..7); the same two with iron bars (x 72..77, and stone x 82..92 with bars x 84..90);
+    a ring of glass panes (x 100..106, z 12..18, three high, a gap at z 18) and one of iron bars (x 110..116); windows (see the end)."""
+    w = World()
+    # the backdrops
+    for x0, x1 in ((6, 20), (40, 49), (50, 64), (70, 79), (80, 94)):
+        w.fill(x0, 4, 6, x1, 9, 6, 35, 11)
+    # glass wall with a hole, glass cube
+    w.fill(8, 4, 10, 13, 7, 10, 20)
+    w.fill(10, 6, 10, 11, 6, 10, 0)
+    w.fill(16, 4, 9, 18, 6, 11, 20)
+    # glass floor over a hollow of 2 blocks
+    w.fill(29, 1, 9, 37, 2, 17, 0)
+    w.fill(29, 0, 9, 37, 0, 17, 35, 1)
+    w.fill(30, 3, 10, 36, 3, 16, 20)
+    # walls of panes (102) and bars (101) with a hole, and windows in stone walls
+    for bid, x0, x1, sx0, sx1, wx0, wx1 in ((102, 42, 47, 52, 62, 54, 60), (101, 72, 77, 82, 92, 84, 90)):
+        w.fill(x0, 4, 10, x1, 7, 10, bid)
+        w.fill(x0 + 2, 6, 10, x0 + 3, 6, 10, 0)
+        w.fill(sx0, 4, 10, sx1, 8, 10, 1)
+        w.fill(wx0, 5, 10, wx1, 7, 10, bid)
+    # rings of panes and bars
+    for bid, x0 in ((102, 100), (101, 110)):
+        w.fill(x0, 4, 12, x0 + 6, 6, 18, bid)
+        w.fill(x0 + 1, 4, 13, x0 + 5, 6, 17, 0)
+        w.fill(x0 + 3, 4, 18, x0 + 3, 6, 18, 0)
+    # windows in stone walls against a black wool backdrop (z 6): a 2 x 2 and a 5 x 4 of glass blocks (x 120..125 and 128..138), the same of panes
+    # (x 140..145 and 148..158)
+    w.fill(118, 4, 6, 160, 10, 6, 35, 15)
+    for bid, x0 in ((20, 120), (102, 140)):
+        w.fill(x0, 4, 10, x0 + 5, 7, 10, 1)
+        w.fill(x0 + 2, 5, 10, x0 + 3, 6, 10, bid)
+        w.fill(x0 + 8, 4, 10, x0 + 18, 9, 10, 1)
+        w.fill(x0 + 11, 5, 10, x0 + 15, 8, 10, bid)
+    return w
+
+
+WORLDS["ctm"] = (world_ctm, (13, 4, 13))
+
+
 def main():
     name, dest = sys.argv[1], sys.argv[2]
     fn, spawn = WORLDS[name]

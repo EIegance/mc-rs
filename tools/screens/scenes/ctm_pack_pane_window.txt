@@ -1,0 +1,16 @@
+# EXT-CTM packs: ctm_pane_window with the fixture pack `ctm` (tools/screens/scene_packs.py: a connected glass look from optifine/ctm .properties files), connected_textures=pack (Rust only)
+golden=ctm_pane_window
+rustonly=1
+world=ctm
+seed=1
+x=57.0
+y=6.0
+z=17.0
+yaw=180
+pitch=5
+time=6000
+weather=clear
+wait=60
+packs=ctm
+opt.skin=ctm.zip
+env.MC_GFX_CONNECTED_TEXTURES=pack
