@@ -286,7 +286,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("How the smaller picture is stretched to the window."),
     choice("rain_radius", LowEnd, "Rain", RAIN_RADII, "fancy", Live)
         .env(&["MC_GFX_RAIN_RADIUS"])
-        .hint("Fast draws the falling rain and snow over the smaller radius of fast graphics, 11 x 11 columns instead of 21 x 21; the splashes and sounds stay."),
+        .hint("Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay."),
     // ---- Low-End > Particles ----
     pct("particle_amount_block_break", Particles, "Block Break").env(&["MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK"]).hint(PARTICLE_HINT),
     pct("particle_amount_explosion", Particles, "Explosion").env(&["MC_GFX_PARTICLE_AMOUNT_EXPLOSION"]).hint(PARTICLE_HINT),
