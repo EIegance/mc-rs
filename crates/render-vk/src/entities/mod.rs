@@ -468,6 +468,7 @@ impl Inner {
                 }
                 unsafe { raw.cmd_draw_indexed_indirect(cmd, ring.buffer, ring.offset + u64::from(call.first) * u64::from(INDIRECT_STRIDE), call.count, INDIRECT_STRIDE) };
             }
+            prof.totals_mut().entity_vk_draws += calls.len() as u64;
             ent.call_buf = calls;
             prof.totals_mut().entity_indirect_calls += 1;
             INDIRECT_BATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -481,6 +482,7 @@ impl Inner {
                 }
                 unsafe { raw.cmd_draw_indexed(cmd, m.vertices / 4 * 6, r.count, 0, (m.offset / VERTEX_STRIDE as u64) as i32, base + r.first_instance) };
                 prof.draw(cur.tag, u64::from(m.vertices) * u64::from(r.count));
+                prof.totals_mut().entity_vk_draws += 1;
             }
         }
         let t = prof.totals_mut();

@@ -5,7 +5,7 @@
 
 Each run is `screens.render_rust` of the scene (a copy of its file with the size set, drawn offscreen with `MC_SCENE_FBO=1`; the world is the scene's
 golden one) with `MC_FRAME_LOG`, `MC_GPU_TIMER=1` and the frame limiter off. The two variants alternate inside every round; the table gives the median
-over the rounds of the per-frame medians: wall ms, the main thread's CPU ms, the emulator's render thread ms (`#emu_worker_us`) and the GPU ms
+over the rounds of the per-frame medians: wall ms, the main thread's CPU ms, the emulator's render thread ms (`#emu_worker_us`: busy plus waits; `emu_worker_cpu`: its CPU time) and the GPU ms
 (`#gpu_us`, the whole frame). `--profile` adds one run per variant with `MC_EMU_PROFILE=100` and prints draws per frame and indirect calls per frame.
 The PC is shared (the user's game, other agents' clients): a line says how many other `mc-client` processes ran at the start of every round; mark such
 rounds noisy.
@@ -103,10 +103,10 @@ def main(argv):
                         rows[name].append(spans)
                         print(f"  {scene} {size} round {rnd + 1} {name}: wall {spans.get('(wall per frame)', 0):.3f} ms, gpu {spans.get('#gpu_us', 0) / 1000:.3f} ms", flush=True)
                 print(f"\n{scene} {size}: medians of {a.rounds} interleaved rounds (other mc-client processes at the start of each round: {noisy})")
-                print(f"{'variant':9} {'wall ms':>8} {'cpu ms':>8} {'entities ms':>11} {'render thr ms':>13} {'gpu ms':>7}")
+                print(f"{'variant':9} {'wall ms':>8} {'cpu ms':>8} {'entities ms':>11} {'rthread ms':>10} {'rt cpu ms':>9} {'gpu ms':>7}")
                 for name, _ in VARIANTS:
                     med = lambda key: statistics.median(r.get(key, 0.0) for r in rows[name])  # noqa: E731
-                    print(f"{name:9} {med('(wall per frame)'):8.3f} {med('cpu_total'):8.3f} {med('entities'):11.3f} {med('#emu_worker_us') / 1000:13.3f} {med('#gpu_us') / 1000:7.3f}")
+                    print(f"{name:9} {med('(wall per frame)'):8.3f} {med('cpu_total'):8.3f} {med('entities'):11.3f} {med('#emu_worker_us') / 1000:10.3f} {med('emu_worker_cpu'):9.3f} {med('#gpu_us') / 1000:7.3f}")
                 if a.profile:
                     for name, flag in VARIANTS:
                         _, text = one(scene, exe, flag, True)

@@ -228,6 +228,8 @@ Already specified in SODIUM_PLAN T11 / section 4. Measured justification: terrai
 
   Expected: dev PC render thread -0.1 to -0.3 ms; on iGPUs the draw overhead of 1 000-3 000 draws (est. 3-15 ms) mostly gone.
 
+  **Done** (`entity_indirect`, default on; `docs/decisions/pending/sod16-entity-indirect.md`): 12 scenes x 2 000 cameras byte-identical, draws per frame 1 171 -> 95 (n1_mobs), 3 316 -> 108 (occl_open); GPU ms on the dev PC unchanged (not draw-bound).
+
 ### SOD-17 (M): hidden entities bypass the emulator (exact Entity Culling)
 
 - **What.** C1 (`crates/client/src/occlusion.rs`, `Query::is_hidden`; the dry hooks in `entity_model.rs` `Part::call_list` /
