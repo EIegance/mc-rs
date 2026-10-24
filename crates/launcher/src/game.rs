@@ -289,6 +289,7 @@ impl Layout {
                 .chain(details.iter().map(|(key, _)| *key))
                 .chain(FogSettings::default().entries().iter().map(|(key, _)| *key))
                 .chain(MipSettings::default().entries().iter().map(|(key, _)| *key))
+                .chain(LightOverlaySettings::default().entries().iter().map(|(key, _)| *key))
             {
                 cmd.env_remove(format!("MC_GFX_{}", key.to_ascii_uppercase()));
             }
@@ -664,6 +665,59 @@ pub struct GraphicsSettings {
     pub fog: FogSettings,
     /// Mipmaps and anisotropic filtering of the Vulkan terrain (F5, not vanilla; both off by default).
     pub mip: MipSettings,
+    /// The light level overlay (EXT-LIGHTOV, not vanilla; off by default): the game's F9 key flips `on`.
+    pub light_overlay: LightOverlaySettings,
+}
+
+/// The `light_overlay_mode` choices: the file's value and the launcher's label. The first is the default.
+pub const OVERLAY_MODES: [(&str, &str); 4] = [("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
+/// The `light_overlay_source` choices: the file's value and the label. The first is the default.
+pub const OVERLAY_SOURCES: [(&str, &str); 2] = [("block", "Block light"), ("both", "Block and sky light")];
+/// The `light_overlay_radius` range in blocks, and its default.
+pub const OVERLAY_RADIUS_RANGE: std::ops::RangeInclusive<u8> = 4..=32;
+pub const OVERLAY_RADIUS_DEFAULT: u8 = 16;
+/// The highest `light_overlay_red` (1.6.4's spawn rule: a mob spawns at light 7 or less).
+pub const OVERLAY_RED_MAX: u8 = 7;
+
+/// The light level overlay keys of the Rust client (EXT-LIGHTOV). Nested in [`GraphicsSettings`] with serde defaults.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LightOverlaySettings {
+    /// `light_overlay`: shown from the start (the key flips it in the game).
+    pub on: bool,
+    /// `light_overlay_mode`: one of [`OVERLAY_MODES`]; anything else is written as `cross`.
+    pub mode: String,
+    /// `light_overlay_radius`: in blocks, written within [`OVERLAY_RADIUS_RANGE`].
+    pub radius: u8,
+    /// `light_overlay_red`: red at or below this light level, 0 to [`OVERLAY_RED_MAX`].
+    pub red_max: u8,
+    /// `light_overlay_source`: one of [`OVERLAY_SOURCES`]; anything else is written as `block`.
+    pub source: String,
+    /// `light_overlay_hide_safe`: only the red marks.
+    pub hide_safe: bool,
+}
+
+impl Default for LightOverlaySettings {
+    fn default() -> Self {
+        Self { on: false, mode: OVERLAY_MODES[0].0.to_string(), radius: OVERLAY_RADIUS_DEFAULT, red_max: 0, source: OVERLAY_SOURCES[0].0.to_string(), hide_safe: false }
+    }
+}
+
+impl LightOverlaySettings {
+    /// The `key=value` pairs of the six keys, in the order of the file.
+    pub fn entries(&self) -> Vec<(&'static str, String)> {
+        let onoff = |b: bool| if b { "on" } else { "off" }.to_string();
+        let mode = OVERLAY_MODES.iter().find(|(k, _)| *k == self.mode).unwrap_or(&OVERLAY_MODES[0]).0;
+        let source = OVERLAY_SOURCES.iter().find(|(k, _)| *k == self.source).unwrap_or(&OVERLAY_SOURCES[0]).0;
+        vec![
+            ("light_overlay", onoff(self.on)),
+            ("light_overlay_mode", mode.to_string()),
+            ("light_overlay_radius", self.radius.clamp(*OVERLAY_RADIUS_RANGE.start(), *OVERLAY_RADIUS_RANGE.end()).to_string()),
+            ("light_overlay_red", self.red_max.min(OVERLAY_RED_MAX).to_string()),
+            ("light_overlay_source", source.to_string()),
+            ("light_overlay_hide_safe", onoff(self.hide_safe)),
+        ]
+    }
 }
 
 /// The `mipmap_levels` choices: the file's value and the launcher's label. The first is the default (off: vanilla has no mipmaps).
@@ -1088,6 +1142,7 @@ impl Default for GraphicsSettings {
             details: DetailSettings::default(),
             fog: FogSettings::default(),
             mip: MipSettings::default(),
+            light_overlay: LightOverlaySettings::default(),
         }
     }
 }
@@ -1140,6 +1195,7 @@ impl GraphicsSettings {
         v.extend(self.details.entries());
         v.extend(self.fog.entries());
         v.extend(self.mip.entries());
+        v.extend(self.light_overlay.entries());
         v
     }
 
@@ -1262,6 +1318,21 @@ impl GraphicsSettings {
         if let Some(a) = get("anisotropic").map(|v| v.to_ascii_lowercase()).map(|v| v.trim_end_matches('x').to_string()).and_then(|v| ANISOTROPIC_CHOICES.iter().find(|(k, _)| *k == v)) {
             g.mip.anisotropic = a.0.to_string();
         }
+        let l = &mut g.light_overlay;
+        l.on = flag("light_overlay").unwrap_or(l.on);
+        if let Some(m) = get("light_overlay_mode").map(|v| v.to_ascii_lowercase()).and_then(|v| OVERLAY_MODES.iter().find(|(k, _)| *k == v)) {
+            l.mode = m.0.to_string();
+        }
+        if let Some(r) = get("light_overlay_radius").and_then(|v| v.trim().parse::<u8>().ok()).filter(|r| OVERLAY_RADIUS_RANGE.contains(r)) {
+            l.radius = r;
+        }
+        if let Some(r) = get("light_overlay_red").and_then(|v| v.trim().parse::<u8>().ok()).filter(|r| *r <= OVERLAY_RED_MAX) {
+            l.red_max = r;
+        }
+        if let Some(s) = get("light_overlay_source").map(|v| v.to_ascii_lowercase()).and_then(|v| OVERLAY_SOURCES.iter().find(|(k, _)| *k == v)) {
+            l.source = s.0.to_string();
+        }
+        l.hide_safe = flag("light_overlay_hide_safe").unwrap_or(l.hide_safe);
         g
     }
 
@@ -1773,7 +1844,7 @@ pub(crate) mod tests {
     fn the_graphics_file_lists_every_key() {
         let text = GraphicsSettings::default().file_text();
         assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nconnected_textures=off\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nconnected_textures=off\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\nlight_overlay=off\nlight_overlay_mode=cross\nlight_overlay_radius=16\nlight_overlay_red=0\nlight_overlay_source=block\nlight_overlay_hide_safe=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
@@ -1831,7 +1902,7 @@ pub(crate) mod tests {
             for (aniso, _) in ANISOTROPIC_CHOICES {
                 let g = GraphicsSettings { mip: MipSettings { levels: levels.into(), anisotropic: aniso.into() }, ..GraphicsSettings::default() };
                 let text = g.file_text();
-                assert!(text.ends_with(&format!("mipmap_levels={levels}\nanisotropic={aniso}\n")), "{text}");
+                assert!(text.contains(&format!("mipmap_levels={levels}\nanisotropic={aniso}\nlight_overlay=")), "{text}");
                 assert_eq!(GraphicsSettings::from_file_text(&text).mip, g.mip);
             }
         }
@@ -1932,7 +2003,7 @@ pub(crate) mod tests {
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
         // the base keys first, then the particle keys (VK-P)
         assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
-        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 5 + SOUND_LEVELS.len() + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 5 + SOUND_LEVELS.len() + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len() + LightOverlaySettings::default().entries().len());
     }
 
     #[test]

@@ -846,6 +846,25 @@ pub struct World {
     liquid_distance: [[i32; 4]; 2],
 }
 
+/// `World.hasSolidTop` on a block's id and metadata (the cell's own, no world): a solid cube, an upside-down stair or slab, a hopper, a full snow layer.
+/// The client's light overlay asks it of the cells it reads from the chunks.
+pub fn block_has_solid_top(id: i32, meta: i32) -> bool {
+    let Some(b) = block::by_id(id) else { return false };
+    if b.material.props().solid_blocking && b.is_cube {
+        true
+    } else if b.class == "StairsBlock" {
+        meta & 4 == 4
+    } else if b.class == "StoneSlabBlock" || b.class == "WoodenSlabBlock" {
+        meta & 8 == 8
+    } else if b.class == "HopperBlock" {
+        true
+    } else if b.class == "SnowLayerBlock" {
+        meta & 7 == 7
+    } else {
+        false
+    }
+}
+
 impl World {
     /// For live play (not the oracle): vanilla's unseeded Randoms - the static `Item.random` (seeded once at class
     /// load) and each dispenser's `new Random()` - seeded from `seed` (a time value, as `new Random()` uses
@@ -1186,21 +1205,11 @@ impl World {
     /// `hasSolidTop(x, y, z)`: solid-blocking full cubes, upside-down stairs, top slabs, hoppers, full snow layers.
     pub fn has_solid_top(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
-        let Some(b) = block::by_id(id) else { return false };
-        let meta = self.get_block_metadata(x, y, z);
-        if b.material.props().solid_blocking && b.is_cube {
-            true
-        } else if b.class == "StairsBlock" {
-            meta & 4 == 4
-        } else if b.class == "StoneSlabBlock" || b.class == "WoodenSlabBlock" {
-            meta & 8 == 8
-        } else if b.class == "HopperBlock" {
-            true
-        } else if b.class == "SnowLayerBlock" {
-            meta & 7 == 7
-        } else {
-            false
+        if block::by_id(id).is_none() {
+            return false;
         }
+        let meta = self.get_block_metadata(x, y, z);
+        block_has_solid_top(id, meta)
     }
 
     /// `getBiome(x, z)`: the loaded chunk's biome byte (`WorldChunk.getBiomeAt`; unregistered ids give PLAINS; a byte

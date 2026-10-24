@@ -1,0 +1,13 @@
+# EXT-LIGHTOV: a Rust-only scene: the light level overlay on (crosses, red at light 0 only); the same view without it is the scene `plains`.
+golden=plains
+rustonly=1
+env.MC_GFX_LIGHT_OVERLAY=on
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=180
+pitch=45
+time=6000
+weather=clear
+wait=200

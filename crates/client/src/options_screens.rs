@@ -397,7 +397,7 @@ impl ControlsScreen {
         Self { base: Base::default(), title: "Controls".into(), selected: -1 }
     }
 
-    /// The key bindings listed: all, or vanilla's fourteen in the parity mode (`options::vanilla_menus`; the zoom key is the fifteenth).
+    /// The key bindings listed: all, or vanilla's fourteen in the parity mode (`options::vanilla_menus`; the zoom key is the fifteenth, the light overlay key the sixteenth).
     fn rows(ctx: &Ctx) -> usize {
         if crate::options::vanilla_menus() { ctx.options.keys.len().min(14) } else { ctx.options.keys.len() }
     }
@@ -407,10 +407,11 @@ impl ControlsScreen {
         if Self::rows(ctx) > 14 { 22 } else { 24 }
     }
 
-    /// The label of key `i`: its name translated ("Zoom" for the Rust client's own key, which no language file knows).
+    /// The label of key `i`: its name translated ("Zoom" and "Light Overlay" for the Rust client's own keys, which no language file knows).
     fn label(ctx: &Ctx, i: usize) -> String {
         match ctx.options.keys[i].name {
             "key.zoom" => "Zoom".to_string(),
+            crate::light_overlay::KEY_NAME => "Light Overlay".to_string(),
             name => ctx.lang.translate(name),
         }
     }
