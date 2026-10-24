@@ -191,6 +191,16 @@ pub(crate) fn creature_can_spawn(world: &mut World, x: i32, y: i32, z: i32) -> b
     below != 7 && !world.is_solid_block(x, y, z) && !world.get_material(x, y, z).props().liquid && !world.is_solid_block(x, y + 1, z)
 }
 
+/// [`creature_can_spawn`] on the cells' ids (the block below with its metadata, the feet, the head): the client's light overlay asks it of the
+/// cells it reads from the chunks. A solid top below (not bedrock), no solid block or liquid at the feet, no solid block at the head.
+pub fn spawn_cells_ok(below_id: i32, below_meta: i32, feet_id: i32, head_id: i32) -> bool {
+    if !crate::world::block_has_solid_top(below_id, below_meta) {
+        return false;
+    }
+    let liquid = feet_id != 0 && crate::block::by_id(feet_id).expect("registered").material.props().liquid;
+    below_id != 7 && !crate::block::is_solid(feet_id) && !liquid && !crate::block::is_solid(head_id)
+}
+
 /// `SheepEntity.pickColor(World.random)`: white mostly; black, grey, light grey, brown, and pink with 1/500.
 pub(crate) fn sheep_color(world: &World) -> i32 {
     let r = world.random.next_int_bounded(100);

@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 pub mod audio;
 mod hand;
+mod light_overlay;
 pub mod horse_jump;
 pub mod message_line;
 mod play;
@@ -224,6 +225,8 @@ pub struct Game {
     pub scene_name_tags: bool,
     /// A scene with the block outline drawn (`outline=x:y:z`, D209; the HUD stays off).
     pub scene_outline: bool,
+    /// The light level overlay's cells and geometry (EXT-LIGHTOV; empty while it is off).
+    light_overlay: crate::light_overlay::State,
     /// A scene's `crack=x:y:z:stage` (`WorldRenderer.updateBlockMiningProgress` made by the scene, not by mining).
     pub scene_crack: Option<((i32, i32, i32), i32)>,
     /// A scene with the HUD drawn (`hotbar=...`, D209).
@@ -521,6 +524,7 @@ impl Game {
             scene_entities: Vec::new(),
             scene_name_tags: false,
             scene_outline: false,
+            light_overlay: Default::default(),
             scene_crack: None,
             scene_hud: false,
             scene_vignette_pin: false,
@@ -2383,6 +2387,8 @@ impl Game {
                 render_world::draw_outline(b, cam);
             }
         }
+        // the light level overlay (EXT-LIGHTOV, not vanilla; off by default: one options read)
+        self.render_light_overlay(cam);
         // `renderMiningProgress`: every player's crack (this player's from its own mining, the others' from packet 55), or a scene's
         let cracks: Vec<((i32, i32, i32), i32)> = match self.remote.as_ref() {
             Some(r) => r.inter.marks.visible(cam),

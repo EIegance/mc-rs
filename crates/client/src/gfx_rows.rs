@@ -17,6 +17,8 @@ pub enum Control {
     Fps,
     /// A slider: the fog's reach, 25 to 400 per cent in steps of 5.
     FogScale,
+    /// A slider over whole numbers, `lo` to `hi` (the light overlay's radius and threshold).
+    Range(i32, i32),
 }
 
 /// One button of a settings screen.
@@ -67,6 +69,8 @@ const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const MIPMAP_LEVELS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
+const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
+const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block + Sky")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 
 /// Renderer: the renderer and the Vulkan paths.
@@ -153,6 +157,16 @@ pub const FOG: &[Row] = &[
     row("weather_opacity", "Rain and Snow", Control::Percent, false, false, "Not vanilla unless 100%: the alpha of the rain and snow falling around you, as a share of vanilla's (0% draws none). The splashes are not changed. Applies at once."),
 ];
 
+/// Light Overlay (EXT-LIGHTOV): no hover text (the labels say it).
+pub const LIGHT_OVERLAY: &[Row] = &[
+    row("light_overlay", "Light Overlay", Control::Toggle, false, false, ""),
+    row("light_overlay_mode", "Style", Control::Choice(OVERLAY_MODES), false, false, ""),
+    row("light_overlay_radius", "Radius", Control::Range(crate::light_overlay::RADIUS_RANGE.0 as i32, crate::light_overlay::RADIUS_RANGE.1 as i32), false, false, ""),
+    row("light_overlay_red", "Red At Or Below", Control::Range(0, crate::light_overlay::RED_MAX as i32), false, false, ""),
+    row("light_overlay_source", "Light", Control::Choice(OVERLAY_SOURCES), false, false, ""),
+    row("light_overlay_hide_safe", "Hide Safe", Control::Toggle, false, false, ""),
+];
+
 /// Music & Sounds (EXT-SND): the volume level of each sound category. All at 100% is vanilla.
 pub const SOUNDS: &[Row] = &[
     row("sound_master", "Master Volume", Control::Percent, false, false, "Not vanilla unless 100%: scales every sound and the music, on top of the Music and Sound sliders of Options."),
@@ -169,7 +183,7 @@ pub const SOUNDS: &[Row] = &[
 /// Every row of every screen.
 #[cfg(test)]
 pub fn all_rows() -> impl Iterator<Item = &'static Row> {
-    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, FOG, SOUNDS].into_iter().flatten()
+    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, FOG, SOUNDS, LIGHT_OVERLAY].into_iter().flatten()
 }
 
 fn choice_label(choices: &[(&str, &'static str)], value: &str) -> Option<&'static str> {
@@ -216,6 +230,7 @@ impl Row {
                 n => (n * 10).to_string(),
             },
             Control::FogScale => format!("{}%", self.fog_scale_percent(value.as_deref())),
+            Control::Range(lo, hi) => value.as_deref().and_then(|v| v.parse::<i32>().ok()).unwrap_or(lo).clamp(lo, hi).to_string(),
         };
         format!("{}: {shown}", self.label)
     }
@@ -227,7 +242,7 @@ impl Row {
     }
 
     pub fn is_slider(&self) -> bool {
-        matches!(self.control, Control::Percent | Control::Fps | Control::FogScale)
+        matches!(self.control, Control::Percent | Control::Fps | Control::FogScale | Control::Range(..))
     }
 
     /// The knob position (0 to 1) of a slider row. 
@@ -240,6 +255,7 @@ impl Row {
                 let (lo, hi, _) = FOG_SCALE_PERCENT;
                 (self.fog_scale_percent(value.as_deref()) - lo) as f32 / (hi - lo) as f32
             }
+            Control::Range(lo, hi) => (value.as_deref().and_then(|v| v.parse::<i32>().ok()).unwrap_or(lo).clamp(lo, hi) - lo) as f32 / (hi - lo) as f32,
             Control::Toggle | Control::Choice(_) => 0.0,
         }
     }
@@ -259,6 +275,7 @@ impl Row {
                 let pct = lo + ((pos * (hi - lo) as f32) / step as f32).round() as i32 * step;
                 Edit::Set(gfx_options::fog_scale_text(pct.min(hi) as f32 / 100.0))
             }
+            Control::Range(lo, hi) => Edit::Set((lo + (pos * (hi - lo) as f32).round() as i32).to_string()),
             Control::Toggle | Control::Choice(_) => return None,
         })
     }
@@ -317,7 +334,8 @@ mod tests {
         for r in all_rows() {
             assert!(order.iter().any(|k| k == r.key), "{} is not in the file order", r.key);
             assert!(seen.insert(r.key), "{} twice", r.key);
-            assert!(!r.hint.is_empty() && !r.label.is_empty());
+            // (the light overlay's rows have no hover text)
+            assert!((!r.hint.is_empty() || r.key.starts_with("light_overlay")) && !r.label.is_empty());
         }
         // (the keys without a row: client_relight is a fallback for vanilla servers, left in the file by hand since the server's
         // `server-relight` (P7-14) replaced its checkbox; fog_curve has the editor, the render distances the sliders of Video Settings)

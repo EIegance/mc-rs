@@ -1,0 +1,17 @@
+# EXT-LIGHTOV: a Rust-only scene: the overlay as numbers, block and sky light, red at 7 or less (1.6.4 rule), at night.
+golden=plains
+rustonly=1
+env.MC_GFX_LIGHT_OVERLAY=on
+env.MC_GFX_LIGHT_OVERLAY_MODE=number
+env.MC_GFX_LIGHT_OVERLAY_SOURCE=both
+env.MC_GFX_LIGHT_OVERLAY_RED=7
+env.MC_GFX_LIGHT_OVERLAY_RADIUS=8
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=180
+pitch=60
+time=18000
+weather=clear
+wait=200

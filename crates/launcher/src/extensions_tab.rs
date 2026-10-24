@@ -136,6 +136,37 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
         ui.checkbox(&mut s.graphics.zoom_key, "Zoom key (hold C)")
             .on_hover_text("Not vanilla: while the zoom key is held (C by default; rebind it under Controls in the game) the view zooms: the field of view is a quarter and the mouse turns a quarter as fast. Off: the key does nothing. Written to rust-graphics.txt (zoom_key=on|off). Takes effect at the next start.");
     });
+    theme::collapsing(ui, "Light overlay", "ext_light_overlay", |ui| {
+        let l = &mut s.graphics.light_overlay;
+        ui.checkbox(&mut l.on, "Light overlay (F9 in the game)");
+        ui.horizontal(|ui| {
+            ui.label("Style");
+            let label = game::OVERLAY_MODES.iter().find(|(k, _)| *k == l.mode).map_or(game::OVERLAY_MODES[0].1, |(_, label)| *label);
+            egui::ComboBox::from_id_salt("light_overlay_mode").selected_text(label).show_ui(ui, |ui| {
+                for (key, label) in game::OVERLAY_MODES {
+                    ui.selectable_value(&mut l.mode, key.to_string(), label);
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label("Radius");
+            ui.add(egui::Slider::new(&mut l.radius, game::OVERLAY_RADIUS_RANGE).suffix(" blocks"));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Red at or below");
+            ui.add(egui::Slider::new(&mut l.red_max, 0..=game::OVERLAY_RED_MAX));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Light");
+            let label = game::OVERLAY_SOURCES.iter().find(|(k, _)| *k == l.source).map_or(game::OVERLAY_SOURCES[0].1, |(_, label)| *label);
+            egui::ComboBox::from_id_salt("light_overlay_source").selected_text(label).show_ui(ui, |ui| {
+                for (key, label) in game::OVERLAY_SOURCES {
+                    ui.selectable_value(&mut l.source, key.to_string(), label);
+                }
+            });
+        });
+        ui.checkbox(&mut l.hide_safe, "Hide safe marks");
+    });
     theme::collapsing(ui, "Sound volumes", "ext_sound", |ui| {
         note(ui, "Volume per kind of sound, like the modern game's Music & Sounds screen (in the game: Options > Music & Sounds...). 100 % everywhere is vanilla; each level multiplies the game's Music and Sound sliders.", false);
         egui::Grid::new("sound_levels").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {

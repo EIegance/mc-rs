@@ -69,6 +69,9 @@
 //!   the Music and Sound sliders of options.txt. Apply at once when set in game.
 //! - `zoom_key=on|off` (EXT-ZOOM, default on): holding the zoom key (`key.zoom` of the controls, C) divides the FOV by 4 and the mouse by 4
 //!   (`zoom.rs`); off: the key does nothing.
+//! - `light_overlay=on|off`, `light_overlay_mode`, `light_overlay_radius`, `light_overlay_red`, `light_overlay_source`, `light_overlay_hide_safe`
+//!   (EXT-LIGHTOV, `light_overlay.rs`, default off): the light level overlay on the top faces of the blocks a mob could spawn on; the key
+//!   `key.lightoverlay` (F9) flips `light_overlay`. Applies at once.
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
@@ -181,6 +184,8 @@ pub struct GfxOptions {
     pub fog: crate::fog_options::FogOptions,
     /// `mipmap_levels` and `anisotropic` (F5; only the Vulkan renderer's native terrain reads them).
     pub mip: crate::mip_options::MipOptions,
+    /// The `light_overlay*` keys (EXT-LIGHTOV, not vanilla; `light_overlay.rs`): the light level overlay, off by default.
+    pub light_overlay: crate::light_overlay::OverlayOptions,
 }
 
 impl Default for GfxOptions {
@@ -221,6 +226,7 @@ impl Default for GfxOptions {
             render_distance_gl: None,
             fog: crate::fog_options::FogOptions::default(),
             mip: crate::mip_options::MipOptions::default(),
+            light_overlay: crate::light_overlay::OverlayOptions::default(),
         }
     }
 }
@@ -292,7 +298,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" && k != "vk_native_model_walk" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::light_overlay::is_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" && k != "vk_native_model_walk" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -384,6 +390,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     }
     o.fog = crate::fog_options::resolve(&value, warnings);
     o.mip = crate::mip_options::resolve(&value, warnings);
+    o.light_overlay = crate::light_overlay::resolve(&value, warnings);
     o
 }
 
@@ -1065,6 +1072,7 @@ pub fn file_order() -> Vec<String> {
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
+    v.extend(crate::light_overlay::KEYS.iter().map(|k| k.to_string()));
     v
 }
 
@@ -1168,6 +1176,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("fog_curve".into(), o.fog.curve.to_string()));
     v.push(("mipmap_levels".into(), crate::mip_options::levels_text(o.mip.levels)));
     v.push(("anisotropic".into(), crate::mip_options::anisotropic_text(o.mip.anisotropic)));
+    v.extend(crate::light_overlay::entries(&o.light_overlay));
     v
 }
 

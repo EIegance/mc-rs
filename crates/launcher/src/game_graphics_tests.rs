@@ -60,6 +60,7 @@ fn sample_settings() -> GraphicsSettings {
         },
         fog: FogSettings { mode: "curve".into(), start: "0.2".into(), curve: "0:0.1,0.3:0.2,0.6:0.5,1:1".into() },
         mip: MipSettings { levels: "3".into(), anisotropic: "8".into() },
+        light_overlay: LightOverlaySettings { on: true, mode: "number".into(), radius: 24, red_max: 3, source: "both".into(), hide_safe: true },
     }
 }
 

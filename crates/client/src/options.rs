@@ -296,6 +296,7 @@ impl GameOptions {
                 k("key.pickItem", -98),
                 k("key.command", 53),
                 k("key.zoom", 46),
+                k(crate::light_overlay::KEY_NAME, crate::light_overlay::DEFAULT_KEY),
             ],
             difficulty: 2,
             last_server: String::new(),

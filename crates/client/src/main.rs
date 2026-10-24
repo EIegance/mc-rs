@@ -26,6 +26,7 @@ mod gfx_screens;
 mod fog_curve_edit;
 mod fog_curve_screen;
 mod fog_options;
+mod light_overlay;
 mod mip_options;
 mod rod_fix;
 mod gpu_marks;
@@ -1743,6 +1744,8 @@ impl App {
                         let ctx = self.ctx.as_mut().unwrap();
                         ctx.perf.overlay = !ctx.perf.overlay;
                     }
+                    // the light overlay key (F9; EXT-LIGHTOV, not vanilla: the parity mode has none)
+                    c if c == self.ctx.as_ref().unwrap().options.keys[light_overlay::KEY_INDEX].code && !options::vanilla_menus() => light_overlay::toggle(),
                     // the inventory key (E)
                     c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),
                     // the chat key (T) and the command key (/): `new ChatScreen()` / `new ChatScreen("/")`

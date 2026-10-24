@@ -30,6 +30,8 @@ pub enum Page {
     Details,
     Lighting,
     Fog,
+    /// The light level overlay (EXT-LIGHTOV).
+    LightOverlay,
     /// Options > "Music & Sounds..." (EXT-SND): not below the hub, opened from the Options screen.
     Sounds,
 }
@@ -53,6 +55,7 @@ impl Page {
             Page::Details => "Details",
             Page::Lighting => "Lighting",
             Page::Fog => "Fog",
+            Page::LightOverlay => "Light Overlay",
             Page::Sounds => "Music & Sounds",
         }
     }
@@ -67,6 +70,7 @@ impl Page {
             "details" => Page::Details,
             "lighting" => Page::Lighting,
             "fog" => Page::Fog,
+            "lightoverlay" | "light_overlay" | "light" => Page::LightOverlay,
             "sounds" | "sound" | "music" => Page::Sounds,
             _ => return None,
         })
@@ -81,6 +85,7 @@ impl Page {
             Page::Details => rows::DETAILS,
             Page::Lighting => rows::LIGHTING,
             Page::Fog => rows::FOG,
+            Page::LightOverlay => rows::LIGHT_OVERLAY,
             Page::Sounds => rows::SOUNDS,
         }
     }
@@ -94,6 +99,7 @@ impl Page {
                 ("Details...", Target::Page(Page::Details), "Sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams, the FPS counter, the fog's reach and the fishing line."),
                 ("Lighting...", Target::Page(Page::Lighting), "The shading beside half blocks."),
                 ("Fog...", Target::Page(Page::Fog), "Fog presets and your own fog curve."),
+                ("Light Overlay...", Target::Page(Page::LightOverlay), ""),
             ],
             Page::Performance => &[("Particle Amounts...", Target::Page(Page::Particles), "How many of each kind of particle are kept, and the switches for potion swirls and far block chips.")],
             Page::Fog => &[("Edit Fog Curve...", Target::Curve, "A graph of the fog against the distance: click to add a point, drag to move it, right-click to remove it. Vulkan renderer only.")],
@@ -275,7 +281,7 @@ impl Screen for RustGraphicsScreen {
         }
         // the hover text (also of a greyed button)
         let hovered = self.base.buttons.iter().find(|b| mouse_x >= b.x && mouse_y >= b.y && mouse_x < b.x + b.width && mouse_y < b.y + b.height).map(|b| b.id);
-        if let Some(text) = hovered.and_then(|id| self.tip(id)) {
+        if let Some(text) = hovered.and_then(|id| self.tip(id)).filter(|t| !t.is_empty()) {
             draw_tooltip(ctx, &text, mouse_x, mouse_y, self.base.width, self.base.height);
         }
     }
@@ -391,14 +397,14 @@ pub fn draw_tooltip(ctx: &mut Ctx, text: &str, mouse_x: i32, mouse_y: i32, width
 mod tests {
     use super::*;
 
-    const PAGES: [Page; 8] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Fog, Page::Sounds];
+    const PAGES: [Page; 9] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Fog, Page::LightOverlay, Page::Sounds];
 
     #[test]
     fn every_page_has_a_name_and_the_scene_and_open_names_find_it() {
         for p in PAGES {
             assert!(!p.title().is_empty());
         }
-        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog), ("Sounds", Page::Sounds)] {
+        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog), ("Light_Overlay", Page::LightOverlay), ("Sounds", Page::Sounds)] {
             assert_eq!(Page::parse(name), Some(page), "{name}");
         }
         assert_eq!(Page::parse("curve"), None, "the curve editor is not a page of rows");
@@ -409,7 +415,7 @@ mod tests {
     fn the_hub_leads_to_every_group_and_nothing_else_has_a_row_on_it() {
         let hub = Page::Hub.navs();
         let targets: Vec<Page> = hub.iter().filter_map(|n| if let Target::Page(p) = n.1 { Some(p) } else { None }).collect();
-        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Fog]);
+        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Fog, Page::LightOverlay]);
         assert!(Page::Hub.rows().is_empty());
         // the particle amounts are one level below Performance, the curve editor below Fog
         assert_eq!(Page::Performance.navs().len(), 1);
