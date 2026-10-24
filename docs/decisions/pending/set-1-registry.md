@@ -4,7 +4,7 @@ What: `crates/mc-settings` (no dependencies) holds `Setting`, `Page`, the enums 
 and `ext_options::KEYS`, the new `option_hints` switch, and the dedicated server's extension keys. Nothing reads it yet (SET-2 onwards).
 The client (`settings_registry_tests.rs`) and the Server Manager (`props.rs` test) have it as a dev-dependency only.
 
-Tree as built (design 3b adjusted by 5b): Video (Draw Distance x2 keys, Entity Distance, Rain and Snow, Skin Transparency, Mipmaps, Anisotropic
+Tree as built (design 3b adjusted by 5b): Video (Draw Distance x2 keys, Entity Distance, Rain and Snow, Skin Transparency, Connected (EXT-CTM), Mipmaps, Anisotropic
 Filter, Slab Shading Fix, Fishing Line Fix, Watertight Seams + Fog... + Details...), Fog 4, Details 7 (sky ... beacon beam; the FPS Counter
 moved to Quality of Life as 3b has it), Performance 7 + Frame Rate... + Vulkan..., Frame Rate 5, Vulkan 8 (incl. SOD-18 `vk_native_model_walk`),
 Low-End 3 + Particles..., Particles 10, Music & Sounds 9, Quality of Life 8, Gameplay 5, Advanced 6 + Flight Recorder..., Flight Recorder 3,
@@ -20,6 +20,7 @@ Adjustments to design 3a, and why:
 - **Label "Draw Distance"** instead of "Render Distance": "Render Distance: Game Setting" is 150 px, the button text has 148. The vanilla slider on
   Video Settings (5b.2) keeps its own text. Say if another word is wanted ("Render Dist."); the test pins the fit.
 - The dedicated server's keys keep `server.properties`' hyphens (`extended-view-distance`); the integrated ones carry `Side::Integrated { server_key }`.
+- **Label "Connected"** for `connected_textures`: "Connected Textures: Glass + Panes" is 179 px. Video is now exactly 12 (10 controls + Fog... + Details...).
 - `client_relight` is **live** (LIVE-GFX re-meshes on a change), not "start" as the inventory table says.
 
 Defaults are the game's (`GfxOptions::default()`, `ExtOptions::default()`; a client test compares every key). Game and launcher disagree on

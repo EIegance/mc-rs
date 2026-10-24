@@ -70,6 +70,7 @@ const LIMITERS: &[(&str, &str)] = &[("smooth", "Smooth"), ("vanilla", "Vanilla")
 const LIMITER_POINTS: &[(&str, &str)] = &[("before_present", "Before Present"), ("before_input", "Before Input"), ("after_present", "After Present")];
 const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"), ("curve", "Custom Curve")];
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
+const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Resource Pack"), ("glass", "Glass"), ("glass+panes", "Glass + Panes")];
 const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
@@ -117,6 +118,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("skin_transparency", Video, "Skin Transparency", "off", Live)
         .env(&["MC_SKIN_TRANSPARENCY"])
         .hint("Semi-transparent pixels of a player's skin blend with what is behind them; off is vanilla's opaque draw."),
+    choice("connected_textures", Video, "Connected", CONNECTED, "off", Live)
+        .env(&["MC_GFX_CONNECTED_TEXTURES"])
+        .hint("OptiFine-style connected textures: glass, panes and iron bars join into one sheet, or a resource pack's rules apply."),
     choice("mipmap_levels", Video, "Mipmaps", MIPMAPS, "0", Live)
         .vk()
         .env(&["MC_GFX_MIPMAP_LEVELS"])
