@@ -75,6 +75,10 @@ pub struct Totals {
     pub merge_batches: u64,
     pub merge_glyphs: u64,
     pub tess_draws: u64,
+    /// The dry sink (SOD-17): runs handed over, the GL calls they absorbed and the commands they ran.
+    pub dry_batches: u64,
+    pub dry_absorbed: u64,
+    pub dry_ran: u64,
 }
 
 pub struct Profile {
@@ -240,6 +244,15 @@ impl Profile {
                 t.merge_batches as f64 / n,
                 t.merge_glyphs as f64 / n,
                 t.tess_draws as f64 / n
+            ));
+        }
+        if t.dry_batches > 0 {
+            s.push_str(&format!(
+                "[emu-profile]   dry sink: {:.0} runs/frame took {:.0} GL calls and ran {:.0} commands
+",
+                t.dry_batches as f64 / n,
+                t.dry_absorbed as f64 / n,
+                t.dry_ran as f64 / n
             ));
         }
         if t.native_passes > 0 {

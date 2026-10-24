@@ -16,6 +16,7 @@ vk_watertight_seams=off
 vk_vertex_palette=off
 emu_thread=off
 entity_indirect=off
+vk_dry_entities_sink=off
 render_distance=24
 render_distance_gl=12
 vk_tier=baseline

@@ -28,7 +28,7 @@ LAYER_DIR = Path("U:/mcwt/n1-vklayer/x/Library/bin")
 
 ALL_NATIVE = {"terrain_path": ("native", "emulated"), "particle_path": ("native", "emulated"), "entity_path": ("native", "emulated"),
               "gui_path": ("native", "emulated"), "item_path": ("native", "emulated"), "sky_path": ("native", "emulated"),
-              "gpu_culling": ("on", "off"), "emu_thread": ("off", "on"), "entity_indirect": ("on", "off")}
+              "gpu_culling": ("on", "off"), "emu_thread": ("off", "on"), "entity_indirect": ("on", "off"), "vk_dry_entities_sink": ("on", "off")}
 
 # name -> (options {key: (A, B)}, fixed options of both runs, scenes)
 CASES = {
@@ -46,6 +46,7 @@ CASES = {
     "gpu_culling": ({"gpu_culling": ("on", "off")}, {}, ["plains", "forest", "mip_far"]),
     "emu_thread": ({"emu_thread": ("off", "on")}, {}, ["ents_hostile", "hud_hotbar", "part_smoke", "forest"]),
     "entity_indirect": ({"entity_indirect": ("on", "off")}, {"vk_tier": "modern"}, ["ents_hostile", "ents_items", "n1_mobs", "occl_zoo2"]),
+    "vk_dry_entities_sink": ({"vk_dry_entities_sink": ("on", "off")}, {}, ["occl_caves", "occl_zoo2", "occl_chests", "occl_names"]),
     "all_paths": (ALL_NATIVE, {}, ["ents_items", "part_smoke", "hud_hotbar", "vkd_sky", "forest", "n3_items"]),
 }
 

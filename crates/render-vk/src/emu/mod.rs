@@ -21,6 +21,7 @@
 #![cfg_attr(not(feature = "gl-stub"), allow(dead_code))]
 
 pub mod draw;
+pub mod dry;
 pub mod flat;
 pub mod glenum;
 pub mod gpu;
@@ -262,6 +263,15 @@ impl Inner {
             eprintln!("[emu-profile] why entity batches ended (parts under another state, whole run):");
             for (w, n) in why.iter().take(25) {
                 eprintln!("[emu-profile]   {n:6}  {w}");
+            }
+        }
+        if self.prof.enabled {
+            let why = dry::why_report();
+            if !why.is_empty() {
+                eprintln!("[emu-profile] what ended the dry sink's runs (whole run, by call site):");
+                for (at, n) in why.iter().take(25) {
+                    eprintln!("[emu-profile]   {n:8}  {at}");
+                }
             }
         }
         let summary = self.unsup.summary();
@@ -665,6 +675,7 @@ impl Emu {
 
     /// Queues `f` for the worker (on the queue's thread), else runs it now under the lock after what was queued.
     fn push_or_run(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        self.dry_flush();
         if let Some(t) = self.thread().filter(|t| t.is_owner()) {
             t.push(f);
         } else {
@@ -771,6 +782,7 @@ impl Emu {
     /// Waits until the worker has run everything queued (the frames ended so far are presented): before the renderer goes away.
     #[track_caller]
     pub fn finish(&self) {
+        self.dry_flush();
         if let Some(t) = self.thread() {
             t.drain(std::panic::Location::caller());
         }
@@ -784,6 +796,7 @@ impl Emu {
     /// The state under the lock, after every queued command has run (a sync point when threaded).
     #[track_caller]
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.dry_flush();
         if let Some(t) = self.thread() {
             t.drain(std::panic::Location::caller());
         }
@@ -810,6 +823,7 @@ impl Emu {
 
     /// [`Emu::run`] of a command with no result: queued for the worker when threaded, run now otherwise.
     #[inline]
+    #[track_caller]
     pub fn post(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
         self.post_pure(tag, move |i| {
             i.epoch += 1;
@@ -819,7 +833,10 @@ impl Emu {
 
     /// [`Emu::run_pure`] of a command with no result: queued for the worker when threaded, run now otherwise.
     #[inline]
+    #[track_caller]
     pub fn post_pure(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        // (SOD-17: the calls the dry sink collected come first)
+        self.dry_flush();
         if let Some(t) = self.thread() {
             // (on a thread that is not the queue's the command runs there, after what was handed over)
             if t.is_owner() {
@@ -840,6 +857,13 @@ impl Emu {
     /// [`Emu::post_pure`] of a command that reads `payload` (copied into the queue when threaded; the epoch is the command's business).
     #[inline]
     pub fn post_with(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
+        self.dry_flush();
+        self.post_with_unchecked(tag, payload, f);
+    }
+
+    /// [`Emu::post_with`] without the check for a pending dry run (the run's own command).
+    #[inline]
+    pub(super) fn post_with_unchecked(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
         if let Some(t) = self.thread() {
             if t.is_owner() {
                 if self.profiling {
@@ -889,6 +913,7 @@ impl Emu {
 
     /// [`Emu::in_stream`] of a command that reads `payload` (copied into the queue when threaded).
     pub fn in_stream_with(&self, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
+        self.dry_flush();
         if let Some(t) = self.thread().filter(|t| t.is_owner()) {
             t.push_with(payload, f);
         } else {
