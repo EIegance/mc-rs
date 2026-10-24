@@ -16,6 +16,8 @@ pub type RegionKey = (i32, i32);
 pub const LAYERS: usize = 2;
 /// The first capacity of an arena: 64 Ki vertices = 1 MiB.
 pub const INITIAL_ARENA_VERTICES: u32 = 1 << 16;
+/// The first capacity of the palette buffer: 64 Ki words = 256 KiB.
+pub const INITIAL_PALETTE_WORDS: u32 = 1 << 16;
 
 pub fn region_of(key: SectionKey) -> RegionKey {
     (key.0 >> 3, key.2 >> 3)
@@ -56,6 +58,8 @@ pub struct SectionRec {
     pub lod: u8,
     pub region: RegionKey,
     pub places: [Option<Place>; LAYERS],
+    /// Where each layer's palette is in the palette buffer (SOD-5; counted in `u32` words; `None` in the 28-byte vertex mode).
+    pub pal: [Option<Place>; LAYERS],
     pub shapes: [LayerShape; LAYERS],
     pub facing_mask: [u8; LAYERS],
     /// Seconds since the terrain was made, when the section was made drawable (the fade of VK-F1 reads it).
@@ -88,7 +92,6 @@ pub struct Inserted {
     pub region_slot: u32,
 }
 
-#[derive(Default)]
 pub struct Book {
     slots: Vec<Option<SectionRec>>,
     /// Slots ready for reuse.
@@ -102,6 +105,24 @@ pub struct Book {
     free_region_slots: Vec<u32>,
     /// Per table slot, bit `l` set while the section has layer `l` (the GPU culling's list filter; a read of one byte).
     layer_masks: Vec<u8>,
+    /// The palettes of the sections (SOD-5), one buffer for all regions: counted in `u32` words.
+    palette: RangeAlloc,
+}
+
+impl Default for Book {
+    fn default() -> Book {
+        Book {
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            held_slots: VecDeque::new(),
+            by_key: HashMap::new(),
+            regions: HashMap::new(),
+            region_slots: Vec::new(),
+            free_region_slots: Vec::new(),
+            layer_masks: Vec::new(),
+            palette: RangeAlloc::new(INITIAL_PALETTE_WORDS),
+        }
+    }
 }
 
 /// The new capacity of an arena that cannot hold `need` more vertices: at least half as much again.
@@ -203,7 +224,7 @@ impl Book {
         let region_slot = region.slot;
         let mask = places.iter().enumerate().fold(0u8, |m, (l, p)| m | u8::from(p.is_some()) << l);
         let facing_mask = shapes.map(|s| s.facing_mask);
-        let rec = SectionRec { key, lod, region: region_key, places, shapes, facing_mask, first_drawn };
+        let rec = SectionRec { key, lod, region: region_key, places, pal: [None; LAYERS], shapes, facing_mask, first_drawn };
         let slot = match self.free_slots.pop() {
             Some(s) => {
                 self.slots[s as usize] = Some(rec);
@@ -220,6 +241,36 @@ impl Book {
         Inserted { slot, region: region_key, region_slot }
     }
 
+    /// The palette buffer's logical capacity in words.
+    pub fn palette_capacity(&self) -> u32 {
+        self.palette.capacity()
+    }
+
+    /// Words of palettes in use by live sections.
+    pub fn palette_live_words(&self) -> u32 {
+        self.palette.live()
+    }
+
+    /// Reserves `words` words of the palette buffer for layer `layer` of the section in `slot` (SOD-5), growing the logical buffer when it is full (the
+    /// caller makes the buffer behind it match: [`Book::palette_capacity`]). A palette the layer already had is freed first. `None` for a slot with no section.
+    pub fn set_palette(&mut self, slot: u32, layer: usize, words: u32, tag: u64) -> Option<Place> {
+        let old = self.slots.get_mut(slot as usize)?.as_mut()?.pal[layer].take();
+        if let Some(p) = old {
+            self.palette.free_after(p.first, p.count, tag);
+        }
+        let first = match self.palette.alloc(words) {
+            Some(f) => f,
+            None => {
+                let grown = grown_capacity(self.palette.capacity(), words);
+                self.palette.grow(grown);
+                self.palette.alloc(words).expect("a grown palette buffer has room for the allocation that made it grow")
+            }
+        };
+        let place = Place { first, count: words };
+        self.slots.get_mut(slot as usize)?.as_mut()?.pal[layer] = Some(place);
+        Some(place)
+    }
+
     /// Removes the section in `slot`: its ranges and its slot come back once the frames up to `tag` are done. Returns the record.
     pub fn remove(&mut self, slot: u32, tag: u64) -> Option<SectionRec> {
         let rec = self.slots.get_mut(slot as usize)?.take()?;
@@ -233,6 +284,9 @@ impl Book {
                     region.layer_sections[l] -= 1;
                 }
             }
+        }
+        for p in rec.pal.iter().flatten() {
+            self.palette.free_after(p.first, p.count, tag);
         }
         self.held_slots.push_back((tag, slot));
         Some(rec)
@@ -248,6 +302,7 @@ impl Book {
             self.held_slots.pop_front();
             self.free_slots.push(slot);
         }
+        self.palette.release_upto(tag);
         let mut gone = Vec::new();
         for (key, region) in self.regions.iter_mut() {
             for a in &mut region.arenas {
