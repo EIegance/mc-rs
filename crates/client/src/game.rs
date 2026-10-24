@@ -188,6 +188,8 @@ pub struct Game {
     fog: [f32; 3],
     /// The fog `setup_fog` last set (what the native terrain reads, there being no GL state to read back).
     fog_state: Cell<crate::terrain_sink::FogState>,
+    /// The end of the sky's own fog this frame (`setupFog(-1)`, 0.8 of the render distance); None when `renderSky` is not called (LOWEND-FOG's exact culling).
+    sky_fog_end: Cell<Option<f32>>,
     /// `GameRenderer.fogBrightness` / `lastFogBrightness` (smoothed per tick towards the camera cell's brightness).
     fog_brightness: f32,
     last_fog_brightness: f32,
@@ -507,6 +509,7 @@ impl Game {
             lightmap: render_gl::LightMapTexture::new(),
             sky_renderer: crate::sky_render::SkyRenderer::new(),
             fog: [0.0; 3],
+            sky_fog_end: Cell::new(None),
             fog_state: Cell::new(crate::terrain_sink::FogState { kind: crate::terrain_sink::FogKind::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false }),
             fog_brightness: 0.0,
             last_fog_brightness: 0.0,
@@ -2244,6 +2247,7 @@ impl Game {
         crate::cam_matrix::end();
         self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
         crate::frame_log::lap("l_camera");
+        self.sky_fog_end.set(None);
         if ctx.options.view_preset() < 2 {
             self.setup_fog(ctx, -1, cam);
             self.sky_renderer.render_sky(ctx, &env, self.pos.1, partial);
@@ -2289,6 +2293,16 @@ impl Game {
         // SOD-6: the section graph's camera for the frame's terrain passes
         let graph_view = self.graph_view(ctx, cam, &frustum);
         self.renderer.set_graph_view(graph_view);
+        // LOWEND-FOG: the native Vulkan terrain leaves out the sections wholly past the linear fog's end (the GL renderer keeps vanilla's lists)
+        let fog_cull = if crate::vk_backend::terrain_active() {
+            let f = self.fog_state.get();
+            let facts = crate::fog_cull::FogFacts { linear: f.kind == crate::terrain_sink::FogKind::Linear, radial: f.radial, start: f.start, end: f.end };
+            let sky = crate::fog_cull::sky_of(env.dimension, self.sky_fog_end.get());
+            crate::fog_cull::Plan::new(crate::fog_cull::mode(), facts, sky)
+        } else {
+            None
+        };
+        self.renderer.set_fog_cull(fog_cull);
         crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 0, &|k| self.mesh.is_visible(k)));
         self.reset_recycled_sections();
         if crate::mesh_order_log::enabled() {
@@ -2738,6 +2752,9 @@ impl Game {
                     rec = (crate::terrain_sink::FogKind::Linear, var10 * 0.05, var10.min(192.0) * 0.5, 0.0);
                 }
             }
+        }
+        if mode < 0 {
+            self.sky_fog_end.set(Some(rec.2));
         }
         self.fog_state.set(crate::terrain_sink::FogState {
             kind: rec.0,

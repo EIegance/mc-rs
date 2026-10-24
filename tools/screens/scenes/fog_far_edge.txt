@@ -1,0 +1,14 @@
+# LOWEND-FOG: the camera of `fog_far` where `fog_cull=on` changed the most pixels of 400 random cameras (43 of 409920: sky behind a hill past the fog end).
+golden=fog_far
+rustonly=1
+seed=4242
+time=6000
+weather=clear
+wait=100
+opt.clouds=false
+opt.viewDistance=0
+x=-12.226953933954892
+y=80.91749398240026
+z=6.450510475080117
+yaw=101.64862
+pitch=-19.569794

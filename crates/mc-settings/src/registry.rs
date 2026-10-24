@@ -66,6 +66,7 @@ const fn ends(s: Setting, low: Option<End>, high: Option<End>) -> Setting {
 }
 
 const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
+const FOG_CULLS: &[(&str, &str)] = &[("off", "Off"), ("exact", "Exact"), ("on", "On")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const TIERS: &[(&str, &str)] = &[("auto", "Auto"), ("baseline", "Baseline"), ("modern", "Modern")];
 const PATHS: &[(&str, &str)] = &[("native", "Native"), ("emulated", "Emulated")];
@@ -297,6 +298,10 @@ pub static SETTINGS: &[Setting] = &[
     choice("rain_radius", LowEnd, "Rain", RAIN_RADII, "fancy", Live)
         .env(&["MC_GFX_RAIN_RADIUS"])
         .hint("Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay."),
+    choice("fog_cull", LowEnd, "Fog Culling", FOG_CULLS, "exact", Live)
+        .vk()
+        .env(&["MC_GFX_FOG_CULL"])
+        .hint("Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows)."),
     // ---- Low-End > Particles ----
     pct("particle_amount_block_break", Particles, "Block Break").env(&["MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK"]).hint(PARTICLE_HINT),
     pct("particle_amount_explosion", Particles, "Explosion").env(&["MC_GFX_PARTICLE_AMOUNT_EXPLOSION"]).hint(PARTICLE_HINT),

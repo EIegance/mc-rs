@@ -408,6 +408,8 @@ pub struct WorldRenderer {
     /// SOD-6: the camera of the next frame's passes (None: no graph this frame), the walk of the frame's first pass, and whether that walk
     /// holds for the frame's passes.
     graph_view: Option<GraphView>,
+    /// LOWEND-FOG: the sections the frame's terrain passes leave out because they are wholly past the fog end (`fog_cull`).
+    fog_cull: Option<crate::fog_cull::Plan>,
     walk: GraphRun,
     /// A live world (not a viewed scene): a slot that `sortChunks` gives another origin is blank until its section is compiled again
     /// (`RenderChunk.setOrigin` -> `reset()`, `markDirty()`), whatever the port still holds for that position (slice P6-7).
@@ -465,6 +467,7 @@ impl WorldRenderer {
             graph_seams: crate::section_graph::seams_open(),
             graph_seams_gen: crate::section_graph::seams_generation(),
             graph_view: None,
+            fog_cull: None,
             walk: GraphRun::default(),
             reset_recycled: false,
             recycled: Vec::new(),
@@ -868,6 +871,7 @@ impl WorldRenderer {
         }
         let use_graph = self.walk.used && crate::section_graph::active();
         let mut graph_culled = 0u64;
+        let mut fog_culled = 0u64;
         // the chunks of this layer in sorted order (the sink groups them by render origin: the four ChunkRenderers)
         let mut draws = std::mem::take(&mut self.pass_scratch);
         draws.clear();
@@ -886,6 +890,10 @@ impl WorldRenderer {
             // (it stays in the list as a ghost: the sinks draw their groups in the order of their first sections, see `SectionDraw::ghost`)
             let ghost = use_graph && !self.graph_drawn(s);
             graph_culled += u64::from(ghost);
+            // LOWEND-FOG: a section wholly past the fog end is fog colour, nothing to draw (a ghost too: it keeps its place in the order)
+            let fogged = !ghost && self.fog_cull.is_some_and(|p| p.culls(cam, o));
+            fog_culled += u64::from(fogged);
+            let ghost = ghost || fogged;
             draws.push(SectionDraw { handle: list, origin: o, lod: 0, ghost });
         }
         if use_graph {
@@ -900,7 +908,12 @@ impl WorldRenderer {
         let count = draws.len() as i32;
         if pass == 0 {
             // (the sections the opaque pass drew: SOD-6's benches compare it with the graph on and off)
-            crate::frame_log::count("#terrain_drawn", draws.len() as u64 - graph_culled);
+            crate::frame_log::count("#terrain_drawn", draws.len() as u64 - graph_culled - fog_culled);
+            if self.fog_cull.is_some() {
+                crate::fog_cull::TESTED.fetch_add(draws.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                crate::fog_cull::CULLED.fetch_add(fog_culled, std::sync::atomic::Ordering::Relaxed);
+            }
+            crate::frame_log::count("#fog_culled", fog_culled);
         }
         self.pass_scratch = draws;
         count
@@ -911,6 +924,11 @@ impl WorldRenderer {
         if self.opaque.is_none() && wants_faces() {
             self.opaque = Some(crate::occlusion::OpaqueMap::from_atlas(atlas));
         }
+    }
+
+    /// LOWEND-FOG: the plan of the frame's terrain passes for the sections wholly past the fog end (None: every section is drawn).
+    pub fn set_fog_cull(&mut self, plan: Option<crate::fog_cull::Plan>) {
+        self.fog_cull = plan;
     }
 
     /// SOD-6: the camera of the frame's next terrain passes; the first of them walks the section graph from it (None: they draw every
@@ -1338,6 +1356,7 @@ mod tests {
             graph_seams: crate::section_graph::seams_open(),
             graph_seams_gen: crate::section_graph::seams_generation(),
             graph_view: None,
+            fog_cull: None,
             walk: GraphRun::default(),
             reset_recycled: false,
             recycled: Vec::new(),
