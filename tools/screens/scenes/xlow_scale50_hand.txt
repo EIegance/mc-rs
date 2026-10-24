@@ -1,0 +1,17 @@
+# LOWEND-2: a Rust-only scene (Vulkan renderer): Render Scale 50 % with the nearest upscaler; the same view at 100 % is the scene `hand_sword`. The GUI stays at the window's resolution.
+golden=hand_sword
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+env.MC_RENDER_SCALE=50
+env.MC_UPSCALER=nearest
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=5
+time=6000
+weather=clear
+wait=200
+hand=276

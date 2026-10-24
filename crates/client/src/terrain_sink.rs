@@ -141,6 +141,9 @@ pub trait TerrainSink {
     /// A rectangle of one level of the atlas changed (an animated sprite's next frame; the base level is level 0), in place of
     /// [`atlas_region`](Self::atlas_region) when the atlas has mip levels.
     fn atlas_mip_region(&mut self, _region: &crate::atlas_mip::MipRegion) {}
+    /// The sprites of the atlas that are fully opaque in every animation frame (`[x, y, width, height]` in texels; SOD-10: the quads inside them are solid and need
+    /// no alpha test), with the atlas' size. Sent with every atlas the sink gets, before the sections made from it. Only for a sink that `wants_view`.
+    fn atlas_opaque(&mut self, _width: u32, _height: u32, _rects: &[[i32; 4]]) {}
     /// The converter the meshing workers run on their results, if the sink has one.
     #[allow(dead_code)] // asked for by the performance layer's workers
     fn preparer(&self) -> Option<Arc<dyn SectionPreparer>> {

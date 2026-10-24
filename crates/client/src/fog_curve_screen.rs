@@ -1,4 +1,4 @@
-//! The fog curve editor (slice VK-UI; **not vanilla**, an extension): Options > Video Settings > Rust Graphics... > Fog > Edit Fog Curve...
+//! The fog curve editor (slice VK-UI; **not vanilla**, an extension): Options > Extensions... > Video... > Fog... > Edit Fog Curve...
 //!
 //! A graph in the style of the vanilla screens (a dark panel with a grey frame, a grid, the vanilla font): the horizontal axis is the distance from
 //! the player to the end of the render distance (0 to 1), the vertical axis the fog amount (0 none to 1.0 full). The curve is the line through the
@@ -9,7 +9,7 @@
 use crate::fog_curve_edit::{AddError, CurveEdit, Graph};
 use crate::fog_options::MAX_CURVE_POINTS;
 use crate::gfx_options;
-use crate::gfx_rows::{self as rows, Edit};
+use crate::settings_model as model;
 use crate::gui::{self, Button};
 use crate::screen::{render_background, Action, Base, Screen};
 use crate::Ctx;
@@ -49,7 +49,8 @@ impl FogCurveScreen {
     }
 
     fn mode_text() -> String {
-        rows::FOG[0].text(&gfx_options::current())
+        let values = crate::settings_screens::snapshot();
+        model::text(mc_settings::setting("fog_mode").expect("the Fog Mode row"), crate::settings_screens::env(), &values)
     }
 
     fn pixel_of(&self) -> impl Fn(f32, f32) -> (f32, f32) {
@@ -97,7 +98,7 @@ impl FogCurveScreen {
     }
 
     fn cycle_mode(&mut self) {
-        if let Some(Edit::Set(v)) = rows::FOG[0].click(&gfx_options::current(), gfx_options::vulkan_built()) {
+        if let Some(v) = model::next_choice("fog_mode", &crate::settings_screens::snapshot()) {
             gfx_options::edit("fog_mode", Some(&v));
         }
         self.base.button(MODE).message = Self::mode_text();

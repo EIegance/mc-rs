@@ -1,29 +1,22 @@
 //! The extension options that are not graphics (slice EXT-UI; **not vanilla**, Rust-only): the launcher's Extensions page, in the game.
-//! Options > Extensions... (`ext_screens.rs`) edits them. The values live in one place, here, and are read by the modules they belong to
+//! Options > Extensions... (`settings_screens.rs`) edits them. The values live in one place, here, and are read by the modules they belong to
 //! (`ctrl_sprint`, `instant_travel`, `entity_cull`, `occlusion`, `flight`, `bg_fps`, `integrated_start`, the stats store, the skin upload ...).
 //!
-//! Where a value comes from at start, highest first: the command line flag, the environment variable (the launcher always sets both from
-//! its own settings, so a game it starts begins with the launcher's values), the file `rust-extensions.txt` in the game folder (the game's
-//! own edits; a game started by hand), the default. An edit in the game is written to the file at once, under the header [`GAME_MARKER`]: the
-//! launcher takes such a file over (`launcher::ext_file`), so the next launch starts with it. Graphics options have their own file
-//! (`gfx_options.rs`) and stay on the Rust Graphics screens.
+//! SET-2: this module is the typed view [`ExtOptions`] of the one settings store (`settings_store.rs`, the file `rust-extensions.txt`, format 2:
+//! only the keys that differ from the default). Where a value comes from at start, highest first: `MC_OPT_<KEY>`, the command line flag, the old
+//! environment variable (the launcher sets both from its own settings, so a game it starts begins with the launcher's values), the file, the
+//! default. An edit in the game goes into the store's map and is written to the file at once; graphics options are the other view
+//! (`gfx_options.rs`).
 //!
 //! What a change does: most apply at once (`apply_live`); the stats scope, the chunk fill order, the single-player server's distances and
-//! the skin upload are read when the next world or server is opened; the performance layer needs a new start.
+//! the skin upload are read when the next world or server is opened; the performance layer needs a new start (the registry's apply times).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, leaf_cull, occlusion, skin_alpha, uncapped};
-
-/// The file in the game folder.
-pub const FILE_NAME: &str = "rust-extensions.txt";
-
-/// The first line of a file the game wrote. The launcher takes the values of such a file over and writes its own header back; it is the
-/// same text as `gfx_options::GAME_MARKER` and `launcher::game::GAME_MARKER`.
-pub const GAME_MARKER: &str = "# written by the game";
+use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, leaf_cull, occlusion, render_scale, skin_alpha, uncapped};
 
 /// The entity render distance in per cent of vanilla's (`--entity-distance` is a factor).
 pub const ENTITY_DISTANCE_RANGE: (u32, u32) = (100, 400);
@@ -42,7 +35,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 21] = [
+pub const KEYS: [&str; 23] = [
     "ctrl_sprint",
     "instant_travel",
     "stats_per_world",
@@ -64,6 +57,8 @@ pub const KEYS: [&str; 21] = [
     "flight_key",
     "skin_transparency",
     "cull_leaves",
+    "render_scale",
+    "upscaler",
 ];
 
 /// The options.
@@ -114,6 +109,11 @@ pub struct ExtOptions {
     /// Leaf culling depth for fancy leaves (`--cull-leaves`, `MC_CULL_LEAVES`): 0 is off (vanilla's faces), 1 to 4 the number of leaf blocks in front
     /// of a leaf face that hide it (`leaf_cull.rs`).
     pub cull_leaves: u8,
+    /// Render Scale (LOWEND-2, Vulkan renderer; `--render-scale`, `MC_RENDER_SCALE`): the world is drawn at this share of the window's size, 25 to
+    /// 100 per cent, and stretched over the frame; 100 is off (`render_scale.rs`).
+    pub render_scale: u8,
+    /// How the smaller picture is stretched: 0 nearest, 1 bilinear (`--upscaler`, `MC_UPSCALER`).
+    pub upscaler: u8,
 }
 
 impl Default for ExtOptions {
@@ -141,6 +141,8 @@ impl Default for ExtOptions {
             flight_key: 'R',
             skin_transparency: false,
             cull_leaves: 0,
+            render_scale: 100,
+            upscaler: 1,
         }
     }
 }
@@ -186,6 +188,8 @@ impl ExtOptions {
             "flight_key" => self.flight_key.to_string(),
             "skin_transparency" => on_off(self.skin_transparency),
             "cull_leaves" => leaf_cull::depth_text(self.cull_leaves),
+            "render_scale" => self.render_scale.to_string(),
+            "upscaler" => render_scale::upscaler_text(self.upscaler).to_string(),
             _ => return None,
         })
     }
@@ -222,6 +226,8 @@ impl ExtOptions {
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
+            "render_scale" => render_scale::parse_percent(value).map(|v| self.render_scale = v).is_some(),
+            "upscaler" => render_scale::parse_upscaler(value).map(|v| self.upscaler = v).is_some(),
             "flight_recorder" => parse_bool(value).map(|v| self.flight_recorder = v).is_some(),
             "flight_seconds" => parse_number(value, FLIGHT_SECONDS_RANGE).map(|v| self.flight_seconds = v).is_some(),
             "flight_key" => match value.chars().next().map(|c| c.to_ascii_uppercase()) {
@@ -235,33 +241,10 @@ impl ExtOptions {
         }
     }
 
-    /// The text of the file: the game's header, then the keys in [`KEYS`] order.
-    pub fn file_text(&self) -> String {
-        let mut out = format!("{GAME_MARKER} (Options > Extensions...); the launcher takes these values over the next time it starts the game\n");
-        for k in KEYS {
-            out.push_str(&format!("{k}={}\n", self.get(k).unwrap_or_default()));
-        }
-        out
-    }
-
-    /// The keys whose change only a restart applies, that differ between `self` (the start) and `now`.
+    /// The keys whose change only a restart applies (the registry's `Apply::Restart` rows), that differ between `self` (the start) and `now`.
     pub fn restart_keys(&self, now: &ExtOptions) -> Vec<&'static str> {
-        let mut v = Vec::new();
-        if self.perf_layer != now.perf_layer {
-            v.push("perf_layer");
-        }
-        v
+        crate::settings_store::keys_applying(mc_settings::Apply::Restart).into_iter().filter(|k| KEYS.contains(k) && self.get(k) != now.get(k)).collect()
     }
-}
-
-/// The key=value lines of a file's text (keys in lower case; comment lines and lines without `=` are skipped).
-pub fn parse_file(text: &str) -> HashMap<String, String> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
-        .collect()
 }
 
 /// The options a start gets: the defaults, then the file, then the environment and the command line (see the module docs). Each module's own
@@ -331,6 +314,16 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     if cull_arg.is_some() || cull_env.is_some() {
         o.cull_leaves = leaf_cull::parse(cull_arg.as_deref(), cull_env.as_deref());
     }
+    let scale_arg = arg("--render-scale");
+    let scale_env = env("MC_RENDER_SCALE");
+    if scale_arg.is_some() || scale_env.is_some() {
+        o.render_scale = render_scale::parse(scale_arg.as_deref(), scale_env.as_deref());
+    }
+    let upscaler_arg = arg("--upscaler");
+    let upscaler_env = env("MC_UPSCALER");
+    if upscaler_arg.is_some() || upscaler_env.is_some() {
+        o.upscaler = render_scale::parse_upscaler_arg(upscaler_arg.as_deref(), upscaler_env.as_deref());
+    }
     let bg_arg = arg("--bg-fps");
     let bg_env = env("MC_BG_FPS");
     if bg_arg.is_some() || bg_env.is_some() {
@@ -364,68 +357,60 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
 
 // ---- the store ---------------------------------------------------------------------------------------------------------------------
 
-/// The options of a run: what it started with (for what waits for a restart), what they are now, and the file the edits go to.
-pub struct Store {
+/// [`resolve`] over the settings store: its map is the file, the old variables (and `MC_OPT_<KEY>` over them, and over the flags) come from `env`.
+pub fn resolve_store(store: &crate::settings_store::Store, args: &[String], env: &dyn Fn(&str) -> Option<String>) -> ExtOptions {
+    let named = store.env(env);
+    let mut o = resolve(args, &named, store.map());
+    for k in KEYS {
+        if let Some(v) = env(&crate::settings_store::opt_var(k)) {
+            o.set(k, &v);
+        }
+    }
+    o
+}
+
+/// The options of a run: what it started with (for what waits for a restart) and what they are now.
+struct State {
     start: ExtOptions,
     cur: ExtOptions,
-    path: Option<PathBuf>,
 }
 
-impl Store {
-    pub fn new(start: ExtOptions, path: Option<PathBuf>) -> Self {
-        Self { start, cur: start, path }
-    }
-
-    pub fn current(&self) -> ExtOptions {
-        self.cur
-    }
-
-    /// Sets a key; true when the options changed.
-    pub fn edit(&mut self, key: &str, value: &str) -> bool {
-        let old = self.cur;
-        self.cur.set(key, value) && self.cur != old
-    }
-
-    /// The keys changed in this run that only a restart applies.
-    pub fn pending_restart(&self) -> Vec<&'static str> {
-        self.start.restart_keys(&self.cur)
-    }
-
-    /// Writes the file (a temporary file, then a rename, so the launcher never reads half a file). Nothing without a path.
-    pub fn save(&self) -> std::io::Result<()> {
-        let Some(path) = &self.path else { return Ok(()) };
-        let tmp = path.with_extension("txt.tmp");
-        std::fs::write(&tmp, self.cur.file_text())?;
-        std::fs::rename(&tmp, path)
-    }
-}
-
-static STATE: Mutex<Option<Store>> = Mutex::new(None);
+static STATE: Mutex<Option<State>> = Mutex::new(None);
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 
 fn env_lookup(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> R {
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     // (a run that never called `init`, a test: the environment only, nothing written)
-    let store = g.get_or_insert_with(|| Store::new(resolve(&[], &env_lookup, &HashMap::new()), None));
-    f(store)
+    let state = g.get_or_insert_with(|| {
+        let store = crate::settings_store::with(|s| s.clone());
+        let start = resolve_store(&store, &[], &env_lookup);
+        State { start, cur: start }
+    });
+    f(state)
 }
 
-/// Reads the file in `game_dir` and resolves the options of this start with the command line and the environment. Once, at start.
+/// Opens the settings store in `game_dir` (`rust-extensions.txt`, migrating today's files, see `settings_store.rs`) and resolves the options of this
+/// start with the command line and the environment. Once, at start.
 pub fn init(game_dir: &Path, args: &[String]) -> ExtOptions {
-    let path = game_dir.join(FILE_NAME);
-    let file = std::fs::read_to_string(&path).map(|t| parse_file(&t)).unwrap_or_default();
-    let start = resolve(args, &env_lookup, &file);
-    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Store::new(start, Some(path)));
+    crate::settings_store::init(game_dir, args);
+    let store = crate::settings_store::with(|s| s.clone());
+    let start = resolve_store(&store, args, &env_lookup);
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { start, cur: start });
     start
 }
 
 /// The options now.
 pub fn current() -> ExtOptions {
-    with_store(|s| s.current())
+    with_state(|s| s.cur)
+}
+
+/// The options this run started with (what waits for a restart or the next world is measured against them).
+pub fn start() -> ExtOptions {
+    with_state(|s| s.start)
 }
 
 /// The enchanting rework's extra texts are shown (`enchanting_hints`; off: the table and the anvil show only vanilla's texts).
@@ -440,23 +425,47 @@ pub fn epoch() -> u64 {
 
 /// The keys changed in this run that only a restart applies.
 pub fn pending_restart() -> Vec<&'static str> {
-    with_store(|s| s.pending_restart())
+    with_state(|s| s.start.restart_keys(&s.cur))
 }
 
 /// Sets a key as the Extensions screens do: the change applies where it can at once (`apply_live`) and is written to the file.
 pub fn edit(key: &str, value: &str) {
-    let (old, new) = with_store(|s| {
-        let old = s.current();
-        if s.edit(key, value) {
-            if let Err(e) = s.save() {
-                eprintln!("[client] extension options: cannot write {FILE_NAME}: {e}");
-            }
+    let (old, new) = with_state(|s| {
+        let old = s.cur;
+        if s.cur.set(key, value) && s.cur != old {
+            let word = s.cur.get(key.trim().to_ascii_lowercase().as_str()).unwrap_or_else(|| value.trim().to_string());
+            crate::settings_store::with(|st| {
+                st.set(key, Some(&word));
+                if let Err(e) = st.save() {
+                    eprintln!("[client] extension options: cannot write {}: {e}", crate::settings_store::FILE_NAME);
+                }
+            });
         }
-        (old, s.current())
+        (old, s.cur)
     });
     if old != new {
         EPOCH.fetch_add(1, Ordering::Relaxed);
         eprintln!("[client] extension option {key} = {}", new.get(key).unwrap_or_default());
+        apply_live(Some(&old), &new);
+    }
+}
+
+/// The file changed on disk (`settings_store::poll`): `changed` are the keys that differ. Each extension key takes the file's word, or its default
+/// when the file no longer lists it, as an edit does.
+pub fn reapply(changed: &[String]) {
+    let store = crate::settings_store::with(|s| s.clone());
+    let (old, new) = with_state(|s| {
+        let old = s.cur;
+        for k in changed.iter().filter(|k| KEYS.contains(&k.as_str())) {
+            let word = store.get(k).map(str::to_string).or_else(|| mc_settings::setting(k).and_then(|d| d.default_value(false, cfg!(feature = "perf-layer"))).map(str::to_string));
+            if let Some(w) = word {
+                s.cur.set(k, &w);
+            }
+        }
+        (old, s.cur)
+    });
+    if old != new {
+        EPOCH.fetch_add(1, Ordering::Relaxed);
         apply_live(Some(&old), &new);
     }
 }
@@ -472,6 +481,8 @@ pub fn apply_live(old: Option<&ExtOptions>, new: &ExtOptions) {
             Live::Occlusion(on) => occlusion::set_enabled(on),
             Live::SkinTransparency(on) => skin_alpha::set_enabled(on),
             Live::CullLeaves(depth) => leaf_cull::set_depth(depth),
+            Live::RenderScale(percent) => render_scale::set(percent),
+            Live::Upscaler(index) => render_scale::set_upscaler(index),
             Live::Flight { on, seconds, key } => flight::configure(on, seconds, key),
         }
     }
@@ -486,6 +497,8 @@ pub enum Live {
     Occlusion(bool),
     SkinTransparency(bool),
     CullLeaves(u8),
+    RenderScale(u8),
+    Upscaler(u8),
     Flight { on: bool, seconds: u32, key: char },
 }
 
@@ -510,6 +523,12 @@ pub fn live_changes(old: Option<&ExtOptions>, new: &ExtOptions) -> Vec<Live> {
     if old.is_none_or(|o| o.cull_leaves != new.cull_leaves) {
         v.push(Live::CullLeaves(new.cull_leaves));
     }
+    if old.is_none_or(|o| o.render_scale != new.render_scale) {
+        v.push(Live::RenderScale(new.render_scale));
+    }
+    if old.is_none_or(|o| o.upscaler != new.upscaler) {
+        v.push(Live::Upscaler(new.upscaler));
+    }
     if old.is_some_and(|o| (o.flight_recorder, o.flight_seconds, o.flight_key) != (new.flight_recorder, new.flight_seconds, new.flight_key)) {
         v.push(Live::Flight { on: new.flight_recorder, seconds: new.flight_seconds, key: new.flight_key });
     }
@@ -524,6 +543,10 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    fn parse_file(text: &str) -> HashMap<String, String> {
+        crate::settings_store::parse_file(text, &mut Vec::new())
     }
 
     fn sample() -> ExtOptions {
@@ -549,18 +572,13 @@ mod tests {
             flight_key: 'M',
             skin_transparency: true,
             cull_leaves: 3,
+            render_scale: 75,
+            upscaler: 0,
         }
     }
 
     fn body(text: &str) -> Vec<&str> {
         text.lines().skip(1).collect()
-    }
-
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("mc-ext-options-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
     }
 
     /// `enchanting_hints` is off by default (user 2026-10-23), on from the file or `MC_ENCHANTING_HINTS` (what the scenes of the screens use).
@@ -575,12 +593,54 @@ mod tests {
         assert!(!resolve(&[], &off, &parse_file("enchanting_hints=on")).enchanting_hints);
     }
 
+    /// Render Scale (LOWEND-2) is off by default (100, bilinear), read from the file, the variable and the flag (the flag wins), limited to its
+    /// range, and a change reaches the module that draws.
     #[test]
-    fn the_game_writes_the_sample_file_line_for_line_and_reads_it_back() {
-        let text = sample().file_text();
-        assert!(text.starts_with(GAME_MARKER));
-        assert_eq!(body(&text), body(SAMPLE), "the launcher's tests pin the same lines");
+    fn render_scale_is_off_by_default_and_follows_file_variable_and_flag() {
+        let d = ExtOptions::default();
+        assert_eq!((d.render_scale, d.upscaler), (100, 1));
+        assert_eq!(d.get("render_scale").as_deref(), Some("100"));
+        assert_eq!(d.get("upscaler").as_deref(), Some("bilinear"));
+        let file = parse_file("render_scale=50\nupscaler=nearest");
+        let o = resolve(&[], &no_env, &file);
+        assert_eq!((o.render_scale, o.upscaler), (50, 0));
+        let env = |k: &str| match k {
+            "MC_RENDER_SCALE" => Some("75".to_string()),
+            "MC_UPSCALER" => Some("bilinear".to_string()),
+            _ => None,
+        };
+        let o = resolve(&[], &env, &file);
+        assert_eq!((o.render_scale, o.upscaler), (75, 1), "the variable wins over the file");
+        let args: Vec<String> = ["--render-scale", "30", "--upscaler", "nearest"].map(String::from).to_vec();
+        let o = resolve(&args, &env, &file);
+        assert_eq!((o.render_scale, o.upscaler), (30, 0), "the flag wins over the variable");
+        // out of range is limited; garbage in the file keeps the value
+        let mut o = ExtOptions::default();
+        assert!(o.set("render_scale", "5") && o.render_scale == 25);
+        assert!(o.set("render_scale", "400 %") && o.render_scale == 100);
+        assert!(!o.set("render_scale", "half") && !o.set("upscaler", "fsr") && o.render_scale == 100 && o.upscaler == 1);
+        // a change is a live change of the module that draws
+        let new = ExtOptions { render_scale: 60, upscaler: 0, ..d };
+        assert_eq!(live_changes(Some(&d), &new), vec![Live::RenderScale(60), Live::Upscaler(0)]);
+        assert!(live_changes(Some(&d), &d).is_empty());
+        assert!(live_changes(None, &d).contains(&Live::RenderScale(100)));
+    }
+
+    #[test]
+    fn the_sample_file_gives_the_sample_options_and_the_store_writes_back_only_what_differs_from_the_default() {
         assert_eq!(resolve(&[], &no_env, &parse_file(SAMPLE)), sample());
+        let store = crate::settings_store::Store::new(parse_file(SAMPLE), None);
+        let text = store.text();
+        assert!(text.starts_with(crate::settings_store::FORMAT_HEADER), "{text}");
+        // (the keys of the sample that are at the game's default are not written: the sample says stats_per_world=off, and occlusion_culling=off
+        // is the default of a build without the performance layer)
+        let d = ExtOptions::default();
+        let mut want: Vec<String> = body(SAMPLE).into_iter().filter(|l| l.split_once('=').is_some_and(|(k, v)| d.get(k).as_deref() != Some(v))).map(str::to_string).collect();
+        // (in the registry's order, which groups the keys by page)
+        let place = |l: &String| mc_settings::SETTINGS.iter().position(|s| l.split_once('=').is_some_and(|(k, _)| k == s.key));
+        want.sort_by_key(place);
+        let got: Vec<String> = text.lines().filter(|l| !l.starts_with('#')).map(str::to_string).collect();
+        assert_eq!(got, want, "the launcher's tests pin the same lines");
         assert_eq!(resolve(&[], &no_env, &parse_file(&text)), sample());
     }
 
@@ -670,7 +730,7 @@ mod tests {
     #[test]
     fn the_launchers_flags_and_variables_give_its_settings() {
         // what `launcher::game::client_command` passes for the sample settings (the values it always sets)
-        let args: Vec<String> = ["--ctrl-sprint", "--modern-stats-screen", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on", "--cull-leaves", "3"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["--ctrl-sprint", "--modern-stats-screen", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on", "--cull-leaves", "3", "--render-scale", "75", "--upscaler", "nearest"].iter().map(|s| s.to_string()).collect();
         let env = |n: &str| {
             Some(match n {
                 "MC_BG_FPS" => "20",
@@ -682,6 +742,8 @@ mod tests {
                 "MC_OCCLUSION_CULLING" => "0",
                 "MC_SKIN_TRANSPARENCY" => "1",
                 "MC_CULL_LEAVES" => "off",
+                "MC_RENDER_SCALE" => "75",
+                "MC_UPSCALER" => "nearest",
                 "MC_FLIGHT_RECORDER" => "0",
                 "MC_FLIGHT_SECONDS" => "60",
                 "MC_FLIGHT_KEY" => "M",
@@ -700,35 +762,37 @@ mod tests {
 
     #[test]
     fn a_perf_layer_switched_in_the_game_waits_for_a_restart_and_nothing_else_does() {
-        let mut s = Store::new(ExtOptions::default(), None);
-        assert!(s.pending_restart().is_empty());
-        assert!(s.edit("ctrl_sprint", "on") && s.edit("flight_seconds", "90") && s.edit("simulation_distance", "9"));
-        assert!(s.pending_restart().is_empty());
-        assert!(s.edit("perf_layer", "off"));
-        assert_eq!(s.pending_restart(), ["perf_layer"]);
-        assert!(s.edit("perf_layer", "on"));
-        assert!(s.pending_restart().is_empty(), "back to what the run started with");
-        assert!(!s.edit("perf_layer", "on"), "no change");
-        assert!(!s.edit("perf_layer", "later"), "not a value");
+        let start = ExtOptions::default();
+        let mut cur = start;
+        assert!(start.restart_keys(&cur).is_empty());
+        assert!(cur.set("ctrl_sprint", "on") && cur.set("flight_seconds", "90") && cur.set("simulation_distance", "9") && cur.set("fill_order", "fast"));
+        assert!(start.restart_keys(&cur).is_empty(), "the registry's next-world keys need no restart");
+        assert!(cur.set("perf_layer", "off"));
+        assert_eq!(start.restart_keys(&cur), ["perf_layer"]);
+        assert!(cur.set("perf_layer", "on"));
+        assert!(start.restart_keys(&cur).is_empty(), "back to what the run started with");
+        assert!(!cur.set("perf_layer", "later"), "not a value");
     }
 
     #[test]
-    fn an_edit_is_written_atomically_and_the_next_start_reads_it() {
-        let dir = temp("save");
-        let path = dir.join(FILE_NAME);
-        let mut s = Store::new(ExtOptions::default(), Some(path.clone()));
-        assert!(s.edit("entity_distance", "300"));
-        assert!(s.edit("flight_key", "m"));
-        s.save().unwrap();
-        assert!(!dir.join("rust-extensions.txt.tmp").exists(), "the temporary file is renamed away");
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with(GAME_MARKER), "{text}");
-        let again = resolve(&[], &no_env, &parse_file(&text));
-        assert_eq!((again.entity_distance, again.flight_key), (300, 'M'));
-        assert_eq!(again, s.current());
-        // no file path, nothing written
-        assert!(Store::new(ExtOptions::default(), None).save().is_ok());
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn mc_opt_beats_the_flag_the_old_variable_and_the_file() {
+        use crate::settings_store::Store;
+        let store = Store::new(parse_file("entity_distance=150
+ctrl_sprint=off"), None);
+        let args: Vec<String> = ["--entity-distance", "2"].map(String::from).to_vec();
+        let env = |n: &str| match n {
+            "MC_ENTITY_DISTANCE" => Some("3".to_string()),
+            "MC_OPT_ENTITY_DISTANCE" => Some("250".to_string()),
+            "MC_OPT_FLIGHT_KEY" => Some("k".to_string()),
+            "MC_OPT_CTRL_SPRINT" => Some("on".to_string()),
+            _ => None,
+        };
+        let o = resolve_store(&store, &args, &env);
+        assert_eq!((o.entity_distance, o.flight_key, o.ctrl_sprint), (250, 'K', true));
+        // without it the flag, the variable and the file apply as before
+        assert_eq!(resolve_store(&store, &args, &no_env).entity_distance, 200);
+        assert_eq!(resolve_store(&store, &[], &|n: &str| (n == "MC_ENTITY_DISTANCE").then(|| "3".to_string())).entity_distance, 300);
+        assert_eq!(resolve_store(&store, &[], &no_env).entity_distance, 150);
     }
 
     #[test]
@@ -738,7 +802,7 @@ mod tests {
         // at start all but the flight recorder, which `flight::init_with` starts
         assert_eq!(
             live_changes(None, &o),
-            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0)]
+            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0), Live::RenderScale(100), Live::Upscaler(1)]
         );
         assert!(live_changes(Some(&o), &o).is_empty());
         let mut n = o;

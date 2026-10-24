@@ -9,9 +9,11 @@
 
 #![windows_subsystem = "windows"]
 
-mod ext_file;
+mod build_features;
+mod ext_store;
 mod extensions_tab;
 mod game;
+mod legacy;
 mod packs;
 mod profile_stats;
 mod profiles;
@@ -78,8 +80,13 @@ struct App {
     store: ProfileStore,
     /// The settings as last written, so only changes are saved.
     saved_settings: String,
-    /// When the game's graphics file was last looked at (seconds of the egui clock).
-    graphics_polled: f64,
+    /// The game folder's `rust-extensions.txt`, the one file of the Rust client's options (SET-5); none without a project folder.
+    ext: Option<ext_store::ExtStore>,
+    ext_tab: extensions_tab::ExtensionsTab,
+    /// What the Rust client of the build list was built with, once its executable is read (in the background).
+    features: Option<std::sync::mpsc::Receiver<build_features::BuildFeatures>>,
+    /// When the file was last looked at (seconds of the egui clock).
+    ext_polled: f64,
     client: Option<Running>,
     server: Option<Running>,
     show_server_log: bool,
@@ -110,7 +117,25 @@ impl App {
             sync_profile(&mut settings, &store);
         }
         let saved_settings = serde_json::to_string(&settings).unwrap_or_default();
-        Self {
+        // the options of the Rust client are the game folder's `rust-extensions.txt`: a launcher.json (or files) from before moves into it, once
+        let (ext, migrated) = match &layout {
+            Ok(l) => {
+                let json = std::fs::read_to_string(l.settings_file()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+                let (ext, opened) = ext_store::ExtStore::open(&l.game_dir(Build::Rust, game::Side::Client), json.as_ref(), build_features::BuildFeatures::default());
+                (Some(ext), matches!(opened, ext_store::Opened::Migrated(_)))
+            }
+            Err(_) => (None, false),
+        };
+        let features = layout.as_ref().ok().map(|l| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (root, ctx) = (l.root.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Layout { root }.rust_features());
+                ctx.request_repaint();
+            });
+            rx
+        });
+        let app = Self {
             tab: Tab::Play,
             worlds: tabs::WorldsTab::default(),
             nbt: tabs::NbtTab::default(),
@@ -119,7 +144,10 @@ impl App {
             settings,
             store,
             saved_settings,
-            graphics_polled: f64::NEG_INFINITY,
+            ext,
+            ext_tab: extensions_tab::ExtensionsTab::default(),
+            features,
+            ext_polled: f64::NEG_INFINITY,
             client: None,
             server: None,
             show_server_log: false,
@@ -127,19 +155,33 @@ impl App {
             shots: shots::Shots::from_env(),
             textures: theme::Textures::new(ctx),
             applied_dark: None,
+        };
+        if migrated {
+            // (launcher.json loses its copy of the options now, so a later reset of the file cannot bring old values back)
+            app.save_settings();
         }
+        app
     }
 
-    /// What the game's Rust Graphics screens saved in `rust-graphics.txt`, and its Extensions screens in `rust-extensions.txt`, become the launcher's settings (at most twice a second).
-    fn read_back_graphics(&mut self, ctx: &egui::Context) {
+    /// What the game saved in `rust-extensions.txt` shows in the Extensions tab (looked at most twice a second), and the build list's features arrive.
+    fn read_back_extensions(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.features {
+            if let Ok(f) = rx.try_recv() {
+                if let Some(ext) = self.ext.as_mut() {
+                    ext.set_build(f);
+                }
+                self.features = None;
+            }
+        }
         let now = ctx.input(|i| i.time);
-        if now - self.graphics_polled < 0.5 {
+        if now - self.ext_polled < 0.5 {
             return;
         }
-        self.graphics_polled = now;
-        if let Ok(layout) = &self.layout {
-            layout.adopt_game_graphics(&mut self.settings);
-            layout.adopt_game_extensions(&mut self.settings);
+        self.ext_polled = now;
+        if let Some(ext) = self.ext.as_mut() {
+            if ext.reload_if_changed() {
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -163,8 +205,6 @@ impl App {
 
     fn play(&mut self, ctx: &egui::Context) {
         let Ok(layout) = &self.layout else { return };
-        layout.adopt_game_graphics(&mut self.settings);
-        layout.adopt_game_extensions(&mut self.settings);
         let server_up = self.server.as_mut().is_some_and(|s| s.is_running());
         let connect = (self.settings.join_local_server && server_up).then(|| format!("localhost:{}", self.settings.server_port));
         let ctx2 = ctx.clone();
@@ -184,7 +224,6 @@ impl App {
     /// Starts the Rust port on a save in its saves folder (`open` is `play:<folder>`).
     fn open_in_rust(&mut self, ctx: &egui::Context, open: &str) {
         let Ok(layout) = &self.layout else { return };
-        layout.adopt_game_graphics(&mut self.settings);
         let ctx2 = ctx.clone();
         let title = format!("Client - Rust port ({})", open.trim_start_matches("play:"));
         let result = layout
@@ -343,7 +382,11 @@ impl eframe::App for App {
         let ctx = &ctx;
         let client_running = self.client.as_mut().is_some_and(|c| c.is_running());
         let server_running = self.server.as_mut().is_some_and(|s| s.is_running());
-        self.read_back_graphics(ctx);
+        self.read_back_extensions(ctx);
+        if self.tab == Tab::Extensions {
+            // (a value changed in the game shows here within half a second)
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if let Some(s) = self.shots.as_mut() {
             const PAGES: [(&str, Tab, f32); 6] = [
                 ("play", Tab::Play, 640.0),
@@ -356,6 +399,8 @@ impl eframe::App for App {
             let i = s.frame(ctx, &PAGES.map(|p| (p.0, p.2)));
             self.tab = PAGES[i].1;
             theme::EXPAND_ALL.store(PAGES[i].0 == "extensions-open", std::sync::atomic::Ordering::Relaxed);
+            // (the second capture of the Extensions tab shows a page with sub-pages and greyed rows)
+            self.ext_tab.select(if PAGES[i].0 == "extensions-open" { mc_settings::PageId::Performance } else { mc_settings::PageId::Video });
             ctx.all_styles_mut(|s| s.animation_time = 0.0);
         }
         let p = theme::palette(self.settings.launcher_dark);
@@ -439,7 +484,12 @@ impl eframe::App for App {
                 }
                 Tab::Extensions => {
                     let dir = layout.game_dir(game::Build::Rust, game::Side::Client);
-                    extensions_tab::show(ui, p, &mut self.settings, Some(dir.as_path()))
+                    match self.ext.as_mut() {
+                        Some(ext) => self.ext_tab.show(ui, p, ext, self.settings.build, Some(dir.as_path())),
+                        None => {
+                            ui.label("No project folder found.");
+                        }
+                    }
                 }
                 _ => self.nbt.show(ui),
             });

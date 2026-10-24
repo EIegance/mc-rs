@@ -883,6 +883,18 @@ impl Game {
         self.remote.as_ref().map_or(0, |r| r.teleports)
     }
 
+    /// Scripted runs (`sndev:TYPE,X,Y,Z,DATA,GLOBAL,SEED`, SNDAUDIT): the world event of a packet 61, handled as `WorldRenderer.doEvent` /
+    /// `doGlobalEvent` do, with the world's Random seeded first (the original's harness seeds `world.random` the same way).
+    pub fn script_sound_event(&mut self, n: &[f64]) {
+        let g = |i: usize| n.get(i).copied().unwrap_or(0.0);
+        let (event, x, y, z, data) = (g(0) as i32, g(1) as i32, g(2) as i32, g(3) as i32, g(4) as i32);
+        self.drop_random.set_seed(g(6) as i64);
+        let heard = if g(5) != 0.0 { EntityEvent::GlobalEvent { event, x, y, z, data } } else { EntityEvent::WorldEvent { event, x, y, z, data, except: None } };
+        let camera = self.pos;
+        let rng = &self.drop_random;
+        crate::sound::with(|e| super::audio::play_event(e, camera, &heard, rng));
+    }
+
     pub fn script_pin(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) {
         let Some(b) = self.body.as_mut() else { return };
         World::update_position_and_angles(&mut b.base, &mut b.living, x, y, z, yaw, pitch);
@@ -1001,9 +1013,10 @@ impl Game {
             b.base.distance_moved, b.base.in_cobweb, self.walk.double_tap_sprint_time, self.walk.sprint_timer, b.pressed_jump_twice_timer, World::walk_attribute(b)
         );
         eprintln!(
-            "[p86] x={} y={} z={} minY={} ground={} vx={} vy={} vz={} yaw={} pitch={} col={col} held={held} heldd={heldd} watch={watch} handh={} swing={} {mv}{extra}",
+            "[p86] x={} y={} z={} minY={} ground={} vx={} vy={} vz={} yaw={} pitch={} col={col} held={held} heldd={heldd} watch={watch} handh={} swing={} jt={} dig={} {mv}{extra}",
             b.base.x, b.base.y, b.base.z, b.base.shape.min_y, b.base.on_ground, b.base.velocity_x, b.base.velocity_y, b.base.velocity_z, b.base.yaw, b.living.pitch,
-            self.hand.height, b.living.attack_animation_progress
+            self.hand.height, b.living.attack_animation_progress, crate::sound::with(|e| e.trace_tick).unwrap_or(-1),
+            self.remote.as_ref().map_or(String::new(), |r| r.inter.dig_trace())
         );
     }
 
@@ -1511,6 +1524,9 @@ impl Game {
         self.remote = Some(r);
         // (the use timer ran in the body's tick, and the server's status 9 may have finished the item)
         self.sync_use_to_body();
+        // (SNDAUDIT: the right button is read at the end of this tick, which the original reads at the start of the next one: the sounds it makes are
+        // stamped `b=1`, the harness counts them in the next tick)
+        crate::sound::with(|e| e.trace_bias = 1);
         if playing && ctx.mouse_right && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) && self.remote.as_ref().is_some_and(|r| r.use_state.is_none()) {
             self.use_item();
         }
@@ -1535,6 +1551,7 @@ impl Game {
             }
             self.sync_use_to_body();
         }
+        crate::sound::with(|e| e.trace_bias = 0);
         if let Some(b) = self.body.as_ref() {
             self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration, e.permanent)).collect();
         }
@@ -2066,7 +2083,11 @@ impl Game {
                 let heard = if global { EntityEvent::GlobalEvent { event, x, y, z, data } } else { EntityEvent::WorldEvent { event, x, y, z, data, except: None } };
                 let camera = self.pos;
                 let rng = &self.drop_random;
-                crate::sound::with(|e| super::audio::play_event(e, camera, &heard, rng));
+                crate::sound::with(|e| {
+                    e.in_net = true;
+                    super::audio::play_event(e, camera, &heard, rng);
+                    e.in_net = false;
+                });
                 self.take_record_overlay();
                 if !global {
                     let colors = self.colors.clone();
@@ -2143,6 +2164,8 @@ impl Game {
             Event::SelfStatus(status) => {
                 // `LivingEntity.doEvent` 2 / 3: the hurt / death sound; `PlayerEntity.doEvent` 9: `finishUsingItem` on the client
                 if let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) {
+                    // (the sounds these make are asked for inside `ClientNetworkHandler`, i.e. at once, as a packet's: played here, not with the tick's)
+                    let before = w.heard.len();
                     match status {
                         2 | 3 => {
                             if trace_health() {
@@ -2161,6 +2184,17 @@ impl Game {
                         }
                         _ => {}
                     }
+                    if w.heard.len() > before {
+                        let made: Vec<EntityEvent> = w.heard.drain(before..).collect();
+                        let (camera, rng) = (self.pos, &self.drop_random);
+                        crate::sound::with(|e| {
+                            e.in_net = true;
+                            for ev in &made {
+                                super::audio::play_event(e, camera, ev, rng);
+                            }
+                            e.in_net = false;
+                        });
+                    }
                 }
             }
             Event::ArrowHit => {
@@ -2168,12 +2202,20 @@ impl Game {
                 if let Some(b) = self.body.as_ref() {
                     let (x, y, z) = (b.base.x, b.base.y + 0.12f32 as f64, b.base.z);
                     let camera = self.pos;
-                    crate::sound::with(|e| e.client_play(camera, x, y, z, "random.successful_hit", 0.18, 0.45, false));
+                    crate::sound::with(|e| {
+                        e.in_net = true;
+                        e.client_play(camera, x, y, z, "random.successful_hit", 0.18, 0.45, false);
+                        e.in_net = false;
+                    });
                 }
             }
             Event::Sound { name, x, y, z, volume, pitch } => {
                 let camera = self.pos;
-                crate::sound::with(|e| e.client_play(camera, x, y, z, &name, volume, pitch, false));
+                crate::sound::with(|e| {
+                    e.in_net = true;
+                    e.client_play(camera, x, y, z, &name, volume, pitch, false);
+                    e.in_net = false;
+                });
             }
             Event::Particle { name, x, y, z, vx, vy, vz } => {
                 if let Some(w) = self.world.as_mut() {

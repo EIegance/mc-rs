@@ -441,6 +441,7 @@ dependencies = [
  "mc-jvm",
  "mc-net",
  "mc-server",
+ "mc-settings",
  "png",
  "rand",
  "raw-window-handle",
@@ -1468,6 +1469,7 @@ dependencies = [
  "eframe",
  "mc-core",
  "mc-jvm",
+ "mc-settings",
  "png",
  "rfd",
  "serde",
@@ -1650,6 +1652,10 @@ dependencies = [
  "winresource",
  "zip",
 ]
+
+[[package]]
+name = "mc-settings"
+version = "0.1.0"
 
 [[package]]
 name = "memchr"
@@ -2848,6 +2854,7 @@ name = "server-manager"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "mc-settings",
  "png",
  "rfd",
  "serde",

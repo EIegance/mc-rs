@@ -279,6 +279,8 @@ impl SkyRenderer {
     /// `renderClouds(tickDelta)`: `cam` is the camera's interpolated position (`lastX + (x - lastX) * tickDelta`
     /// for x / z, `prevY + (y - prevY) * tickDelta` for y), `ticks` the world renderer's tick counter.
     pub fn render_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32, fancy: bool) {
+        // (`MC_GFX_DIFF=vk_cached_clouds` draws the clouds at other times too)
+        let ticks = ticks.wrapping_add(DIFF_TICKS.load(std::sync::atomic::Ordering::Relaxed));
         let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Sky);
         if env.dimension != 0 {
             return;
@@ -337,7 +339,6 @@ impl SkyRenderer {
         unsafe { gl::Disable(gl::CULL_FACE) };
         let var2 = cam.1 as f32;
         let var4 = 12.0f32;
-        let var5 = 4.0f32;
         let var6 = (ticks as f32 + partial) as f64;
         let var8 = (cam.0 + var6 * 0.03f32 as f64) / var4 as f64;
         let var10 = cam.2 / var4 as f64 + 0.33f32 as f64;
@@ -357,79 +358,26 @@ impl SkyRenderer {
         let var39 = var36.floor() as i32 as f32 * var41;
         let var22 = (var35 - var35.floor()) as f32;
         let var23 = (var36 - var36.floor()) as f32;
-        let var24 = 8;
         let var25 = 4;
-        let var26 = 9.765625E-4f32;
         unsafe { gl::Scalef(var4, 1.0, var4) };
+        let fv = FancyVars { var12, var16, var17, var18, var22, var23, var37, var39 };
         // one cell of the 8 x 8 grid: its faces, as one tesselator batch (`var28`, `var29`: the cell)
-        let cell = |t: &mut render_gl::Tesselator, var28: i32, var29: i32| {
-            let var30 = (var28 * var24) as f32;
-            let var31 = (var29 * var24) as f32;
-            let var32 = var30 - var22;
-            let var33 = var31 - var23;
-            let u = |a: f32| ((var30 + a) * var41 + var37) as f64;
-            let v = |a: f32| ((var31 + a) * var41 + var39) as f64;
-            let p = var24 as f32;
-            if var12 > -var5 - 1.0 {
-                t.color_f(var16 * 0.7, var17 * 0.7, var18 * 0.7, 0.8);
-                t.normal(0.0, -1.0, 0.0);
-                t.vertex_uv((var32 + 0.0) as f64, (var12 + 0.0) as f64, (var33 + p) as f64, u(0.0), v(p));
-                t.vertex_uv((var32 + p) as f64, (var12 + 0.0) as f64, (var33 + p) as f64, u(p), v(p));
-                t.vertex_uv((var32 + p) as f64, (var12 + 0.0) as f64, (var33 + 0.0) as f64, u(p), v(0.0));
-                t.vertex_uv((var32 + 0.0) as f64, (var12 + 0.0) as f64, (var33 + 0.0) as f64, u(0.0), v(0.0));
-            }
-            if var12 <= var5 + 1.0 {
-                t.color_f(var16, var17, var18, 0.8);
-                t.normal(0.0, 1.0, 0.0);
-                t.vertex_uv((var32 + 0.0) as f64, (var12 + var5 - var26) as f64, (var33 + p) as f64, u(0.0), v(p));
-                t.vertex_uv((var32 + p) as f64, (var12 + var5 - var26) as f64, (var33 + p) as f64, u(p), v(p));
-                t.vertex_uv((var32 + p) as f64, (var12 + var5 - var26) as f64, (var33 + 0.0) as f64, u(p), v(0.0));
-                t.vertex_uv((var32 + 0.0) as f64, (var12 + var5 - var26) as f64, (var33 + 0.0) as f64, u(0.0), v(0.0));
-            }
-            t.color_f(var16 * 0.9, var17 * 0.9, var18 * 0.9, 0.8);
-            if var28 > -1 {
-                t.normal(-1.0, 0.0, 0.0);
-                for var34 in 0..var24 {
-                    let a = var34 as f32;
-                    t.vertex_uv((var32 + a + 0.0) as f64, (var12 + 0.0) as f64, (var33 + p) as f64, u(a + 0.5), v(p));
-                    t.vertex_uv((var32 + a + 0.0) as f64, (var12 + var5) as f64, (var33 + p) as f64, u(a + 0.5), v(p));
-                    t.vertex_uv((var32 + a + 0.0) as f64, (var12 + var5) as f64, (var33 + 0.0) as f64, u(a + 0.5), v(0.0));
-                    t.vertex_uv((var32 + a + 0.0) as f64, (var12 + 0.0) as f64, (var33 + 0.0) as f64, u(a + 0.5), v(0.0));
+        let cell = |t: &mut render_gl::Tesselator, var28: i32, var29: i32| fancy_cell(t, &fv, var28, var29);
+        if native_clouds() && crate::vk_backend::cached_clouds() {
+            // SOD-20 (`vk_cached_clouds`, Vulkan only): the 64 cells are a mesh kept on the graphics card, whose vertex shader adds the scroll (`var22`,
+            // `var23`, the height `var12` and the texture offset `var37`, `var39`) with the operations above, in their order; the colour is the
+            // tesselator's bytes of the four face groups. Each pass is one draw of that mesh, as each pass drew the batch of the next branch.
+            for var27 in 0..2 {
+                unsafe {
+                    if var27 == 0 {
+                        gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE);
+                    } else {
+                        gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE);
+                    }
                 }
+                crate::vk_backend::cloud_pass(var12, [var22, var23], [var37, var39], [var16, var17, var18]);
             }
-            if var28 <= 1 {
-                t.normal(1.0, 0.0, 0.0);
-                for var42 in 0..var24 {
-                    let a = var42 as f32;
-                    t.vertex_uv((var32 + a + 1.0 - var26) as f64, (var12 + 0.0) as f64, (var33 + p) as f64, u(a + 0.5), v(p));
-                    t.vertex_uv((var32 + a + 1.0 - var26) as f64, (var12 + var5) as f64, (var33 + p) as f64, u(a + 0.5), v(p));
-                    t.vertex_uv((var32 + a + 1.0 - var26) as f64, (var12 + var5) as f64, (var33 + 0.0) as f64, u(a + 0.5), v(0.0));
-                    t.vertex_uv((var32 + a + 1.0 - var26) as f64, (var12 + 0.0) as f64, (var33 + 0.0) as f64, u(a + 0.5), v(0.0));
-                }
-            }
-            t.color_f(var16 * 0.8, var17 * 0.8, var18 * 0.8, 0.8);
-            if var29 > -1 {
-                t.normal(0.0, 0.0, -1.0);
-                for var43 in 0..var24 {
-                    let a = var43 as f32;
-                    t.vertex_uv((var32 + 0.0) as f64, (var12 + var5) as f64, (var33 + a + 0.0) as f64, u(0.0), v(a + 0.5));
-                    t.vertex_uv((var32 + p) as f64, (var12 + var5) as f64, (var33 + a + 0.0) as f64, u(p), v(a + 0.5));
-                    t.vertex_uv((var32 + p) as f64, (var12 + 0.0) as f64, (var33 + a + 0.0) as f64, u(p), v(a + 0.5));
-                    t.vertex_uv((var32 + 0.0) as f64, (var12 + 0.0) as f64, (var33 + a + 0.0) as f64, u(0.0), v(a + 0.5));
-                }
-            }
-            if var29 <= 1 {
-                t.normal(0.0, 0.0, 1.0);
-                for var44 in 0..var24 {
-                    let a = var44 as f32;
-                    t.vertex_uv((var32 + 0.0) as f64, (var12 + var5) as f64, (var33 + a + 1.0 - var26) as f64, u(0.0), v(a + 0.5));
-                    t.vertex_uv((var32 + p) as f64, (var12 + var5) as f64, (var33 + a + 1.0 - var26) as f64, u(p), v(a + 0.5));
-                    t.vertex_uv((var32 + p) as f64, (var12 + 0.0) as f64, (var33 + a + 1.0 - var26) as f64, u(p), v(a + 0.5));
-                    t.vertex_uv((var32 + 0.0) as f64, (var12 + 0.0) as f64, (var33 + a + 1.0 - var26) as f64, u(0.0), v(a + 0.5));
-                }
-            }
-        };
-        if native_clouds() {
+        } else if native_clouds() {
             // N5 (`sky_path=native`, Vulkan only): both passes draw the same vertices, and every cell's batch has the same state and flags
             // (a colour, a normal and texture coordinates before every vertex), so the 64 cells are built once as one batch and each pass
             // draws it: the triangles, their order and their state are the 64 draws' (one draw of them is what the emulator's merging makes)
@@ -478,6 +426,93 @@ impl SkyRenderer {
     }
 }
 
+/// What `renderFancyClouds` computed before its cells: the height of the clouds (`var12`), their colour, the scroll inside the cell and the texture offset.
+#[derive(Clone, Copy)]
+pub struct FancyVars {
+    pub var12: f32,
+    pub var16: f32,
+    pub var17: f32,
+    pub var18: f32,
+    pub var22: f32,
+    pub var23: f32,
+    pub var37: f32,
+    pub var39: f32,
+}
+
+/// One cell of `renderFancyClouds`' 8 x 8 grid (`var28`, `var29`): its faces in the tesselator.
+pub fn fancy_cell(t: &mut render_gl::Tesselator, fv: &FancyVars, var28: i32, var29: i32) {
+    let FancyVars { var12, var16, var17, var18, var22, var23, var37, var39 } = *fv;
+    let var5 = 4.0f32;
+    let var24 = 8;
+    let var26 = 9.765625E-4f32;
+    let var41 = 0.00390625f32;
+    let var30 = (var28 * var24) as f32;
+    let var31 = (var29 * var24) as f32;
+    let var32 = var30 - var22;
+    let var33 = var31 - var23;
+    let u = |a: f32| ((var30 + a) * var41 + var37) as f64;
+    let v = |a: f32| ((var31 + a) * var41 + var39) as f64;
+    let p = var24 as f32;
+    if var12 > -var5 - 1.0 {
+        t.color_f(var16 * 0.7, var17 * 0.7, var18 * 0.7, 0.8);
+        t.normal(0.0, -1.0, 0.0);
+        t.vertex_uv((var32 + 0.0) as f64, (var12 + 0.0) as f64, (var33 + p) as f64, u(0.0), v(p));
+        t.vertex_uv((var32 + p) as f64, (var12 + 0.0) as f64, (var33 + p) as f64, u(p), v(p));
+        t.vertex_uv((var32 + p) as f64, (var12 + 0.0) as f64, (var33 + 0.0) as f64, u(p), v(0.0));
+        t.vertex_uv((var32 + 0.0) as f64, (var12 + 0.0) as f64, (var33 + 0.0) as f64, u(0.0), v(0.0));
+    }
+    if var12 <= var5 + 1.0 {
+        t.color_f(var16, var17, var18, 0.8);
+        t.normal(0.0, 1.0, 0.0);
+        t.vertex_uv((var32 + 0.0) as f64, (var12 + var5 - var26) as f64, (var33 + p) as f64, u(0.0), v(p));
+        t.vertex_uv((var32 + p) as f64, (var12 + var5 - var26) as f64, (var33 + p) as f64, u(p), v(p));
+        t.vertex_uv((var32 + p) as f64, (var12 + var5 - var26) as f64, (var33 + 0.0) as f64, u(p), v(0.0));
+        t.vertex_uv((var32 + 0.0) as f64, (var12 + var5 - var26) as f64, (var33 + 0.0) as f64, u(0.0), v(0.0));
+    }
+    t.color_f(var16 * 0.9, var17 * 0.9, var18 * 0.9, 0.8);
+    if var28 > -1 {
+        t.normal(-1.0, 0.0, 0.0);
+        for var34 in 0..var24 {
+            let a = var34 as f32;
+            t.vertex_uv((var32 + a + 0.0) as f64, (var12 + 0.0) as f64, (var33 + p) as f64, u(a + 0.5), v(p));
+            t.vertex_uv((var32 + a + 0.0) as f64, (var12 + var5) as f64, (var33 + p) as f64, u(a + 0.5), v(p));
+            t.vertex_uv((var32 + a + 0.0) as f64, (var12 + var5) as f64, (var33 + 0.0) as f64, u(a + 0.5), v(0.0));
+            t.vertex_uv((var32 + a + 0.0) as f64, (var12 + 0.0) as f64, (var33 + 0.0) as f64, u(a + 0.5), v(0.0));
+        }
+    }
+    if var28 <= 1 {
+        t.normal(1.0, 0.0, 0.0);
+        for var42 in 0..var24 {
+            let a = var42 as f32;
+            t.vertex_uv((var32 + a + 1.0 - var26) as f64, (var12 + 0.0) as f64, (var33 + p) as f64, u(a + 0.5), v(p));
+            t.vertex_uv((var32 + a + 1.0 - var26) as f64, (var12 + var5) as f64, (var33 + p) as f64, u(a + 0.5), v(p));
+            t.vertex_uv((var32 + a + 1.0 - var26) as f64, (var12 + var5) as f64, (var33 + 0.0) as f64, u(a + 0.5), v(0.0));
+            t.vertex_uv((var32 + a + 1.0 - var26) as f64, (var12 + 0.0) as f64, (var33 + 0.0) as f64, u(a + 0.5), v(0.0));
+        }
+    }
+    t.color_f(var16 * 0.8, var17 * 0.8, var18 * 0.8, 0.8);
+    if var29 > -1 {
+        t.normal(0.0, 0.0, -1.0);
+        for var43 in 0..var24 {
+            let a = var43 as f32;
+            t.vertex_uv((var32 + 0.0) as f64, (var12 + var5) as f64, (var33 + a + 0.0) as f64, u(0.0), v(a + 0.5));
+            t.vertex_uv((var32 + p) as f64, (var12 + var5) as f64, (var33 + a + 0.0) as f64, u(p), v(a + 0.5));
+            t.vertex_uv((var32 + p) as f64, (var12 + 0.0) as f64, (var33 + a + 0.0) as f64, u(p), v(a + 0.5));
+            t.vertex_uv((var32 + 0.0) as f64, (var12 + 0.0) as f64, (var33 + a + 0.0) as f64, u(0.0), v(a + 0.5));
+        }
+    }
+    if var29 <= 1 {
+        t.normal(0.0, 0.0, 1.0);
+        for var44 in 0..var24 {
+            let a = var44 as f32;
+            t.vertex_uv((var32 + 0.0) as f64, (var12 + var5) as f64, (var33 + a + 1.0 - var26) as f64, u(0.0), v(a + 0.5));
+            t.vertex_uv((var32 + p) as f64, (var12 + var5) as f64, (var33 + a + 1.0 - var26) as f64, u(p), v(a + 0.5));
+            t.vertex_uv((var32 + p) as f64, (var12 + 0.0) as f64, (var33 + a + 1.0 - var26) as f64, u(p), v(a + 0.5));
+            t.vertex_uv((var32 + 0.0) as f64, (var12 + 0.0) as f64, (var33 + a + 1.0 - var26) as f64, u(0.0), v(a + 0.5));
+        }
+    }
+}
+
 impl Drop for SkyRenderer {
     fn drop(&mut self) {
         unsafe { gl::DeleteLists(self.stars, 3) };
@@ -490,6 +525,14 @@ static NATIVE_CLOUDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 fn native_clouds() -> bool {
     NATIVE_CLOUDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `MC_GFX_DIFF=vk_cached_clouds`: ticks added to the world renderer's counter for the clouds (the scroll follows the time).
+static DIFF_TICKS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Sets the ticks the diff harness adds to the clouds' clock.
+pub fn set_diff_ticks(ticks: i32) {
+    DIFF_TICKS.store(ticks, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Turns the native clouds on (the Vulkan renderer with `sky_path=native`).
@@ -543,4 +586,67 @@ fn render_stars(t: &mut Tesselator) {
         }
     }
     t.end();
+}
+
+#[cfg(all(test, feature = "vulkan"))]
+mod tests {
+    use super::*;
+    use render_vk::emu::cloud::{reference, CloudParams, Mesh};
+
+    /// The tesselator batch of `renderFancyClouds`' 64 cells, as the original makes it.
+    fn original_batch(fv: &FancyVars) -> Vec<u8> {
+        let mut t = render_gl::Tesselator::new();
+        t.begin();
+        for var28 in -3..=4 {
+            for var29 in -3..=4 {
+                fancy_cell(&mut t, fv, var28, var29);
+            }
+        }
+        let b = t.take();
+        assert_eq!(b.vertex_count as usize * 8, b.data.len());
+        b.data.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    /// A small deterministic generator (xorshift).
+    fn rng(mut s: u64) -> impl FnMut() -> f64 {
+        move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// The cached mesh with the scroll of the vertex stage (`render_vk::emu::cloud::reference`, which the shader repeats) is the batch of the
+    /// original byte for byte: every vertex, normal and colour, for random heights (all four face sets), scrolls, texture offsets and colours.
+    #[test]
+    fn the_cached_cloud_mesh_with_its_scroll_is_the_original_batch() {
+        let mut r = rng(0x9E37_79B9_7F4A_7C15);
+        let mut meshes: [Option<Mesh>; 4] = Default::default();
+        for i in 0..600 {
+            // the height `128 - cameraY + 0.33`: the camera far below, in, above and far above the clouds; the edges of the two switches
+            let var12 = match i % 7 {
+                0 => 5.0,
+                1 => -5.0,
+                2 => 5.000001,
+                3 => -5.000001,
+                _ => ((r() * 40.0 - 20.0) as f32) + 0.33,
+            };
+            // the scroll `var22` in [0, 1) (also its extremes), the texture offset `var37` a multiple of 1 / 256 below 8
+            let var22 = [0.0, 0.999_999_94, (r() as f32).min(0.999_999_94)][i % 3];
+            let var23 = [(r() as f32).min(0.999_999_94), 0.0, 0.5][i % 3];
+            let var37 = (r() * 2048.0).floor() as f32 * 0.00390625;
+            let var39 = (r() * 2048.0).floor() as f32 * 0.00390625;
+            let rgb = if i % 11 == 0 { [1.0, 1.0, 1.0] } else { [r() as f32, r() as f32, r() as f32] };
+            let fv = FancyVars { var12, var16: rgb[0], var17: rgb[1], var18: rgb[2], var22, var23, var37, var39 };
+            let p = CloudParams::new(var12, [var22, var23], [var37, var39], rgb);
+            let mesh = meshes[p.variant()].get_or_insert_with(|| Mesh::build(p.bottom, p.top));
+            let want = original_batch(&fv);
+            let got = reference(mesh, &p);
+            assert_eq!(got.len(), want.len(), "{i}: the vertex count ({var12})");
+            if let Some(at) = got.iter().zip(&want).position(|(a, b)| a != b) {
+                panic!("{i}: vertex {} byte {} differs ({var12}, {var22}, {var23}, {var37}, {var39}, {rgb:?})", at / 32, at % 32);
+            }
+        }
+    }
 }

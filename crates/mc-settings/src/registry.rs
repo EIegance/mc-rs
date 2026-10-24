@@ -1,0 +1,447 @@
+//! The table: the pages (the tree of 3b, adjusted by the user's decisions 5b: Details under Video) and every key of the extension files.
+//! Defaults are the game's own (`GfxOptions::default()`, `ExtOptions::default()`); where the launcher differs, [`LAUNCHER_DIFFERENCES`] lists it.
+//! The order of [`SETTINGS`] is the order of the file and of the pages.
+
+use super::DefaultValue::{ByBuild, ByRenderer, Fixed};
+use super::Apply::{Live, NextWorld, Restart};
+use super::PageId::*;
+use super::{Apply, Control, End, Page, PageId, Setting, Shown};
+
+/// Where the launcher's own default differs from the game's. SET-5 migrates with these in mind: the launcher wrote every key at each launch,
+/// so a launcher value equal to the game's default cannot be told from a chosen one, and these three cannot be dropped as defaults.
+/// `(key, the launcher's default, why)`.
+pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
+    ("stats_per_world", "on", "the game starts with it off, the launcher passes on at every launch"),
+    ("occlusion_culling", "on", "the game follows the build (on only with the performance layer), the launcher always says on"),
+    ("render_distance", "12", "the game has no key (Video Settings' preset decides), the launcher writes 12"),
+];
+
+const fn page(id: PageId, title: &'static str, parent: Option<PageId>, nav: &'static str) -> Page {
+    Page { id, title, parent, nav, dedicated_only: false }
+}
+
+/// The pages. A page without a parent is a button of the hub (Music & Sounds is also the button of Options, decision 5b.2).
+pub static PAGES: &[Page] = &[
+    page(Video, "Video", None, "Video..."),
+    page(Fog, "Fog", Some(Video), "Fog..."),
+    page(Details, "Details", Some(Video), "Details..."),
+    page(Performance, "Performance", None, "Performance..."),
+    page(FrameRate, "Frame Rate", Some(Performance), "Frame Rate..."),
+    page(Vulkan, "Vulkan", Some(Performance), "Vulkan..."),
+    page(LowEnd, "Low-End", None, "Low-End..."),
+    page(Particles, "Particles", Some(LowEnd), "Particles..."),
+    page(Sounds, "Music & Sounds", None, "Music & Sounds..."),
+    page(QualityOfLife, "Quality of Life", None, "Quality of Life..."),
+    page(Zoom, "Zoom", Some(QualityOfLife), "Zoom..."),
+    page(LightOverlay, "Light Overlay", Some(QualityOfLife), "Light Overlay..."),
+    page(Gameplay, "Gameplay", None, "Gameplay..."),
+    page(Advanced, "Advanced", None, "Advanced..."),
+    page(FlightRecorder, "Flight Recorder", Some(Advanced), "Flight Recorder..."),
+    Page { id: Server, title: "Server", parent: None, nav: "Server...", dedicated_only: true },
+];
+
+const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
+    Setting::new(key, page, label, Control::Toggle, Fixed(default), apply)
+}
+
+const fn choice(key: &'static str, page: PageId, label: &'static str, list: &'static [(&'static str, &'static str)], default: &'static str, apply: Apply) -> Setting {
+    Setting::new(key, page, label, Control::Choice(list), Fixed(default), apply)
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn slider(key: &'static str, page: PageId, label: &'static str, min: i32, max: i32, step: i32, unit: &'static str, default: &'static str, apply: Apply) -> Setting {
+    Setting::new(key, page, label, Control::Slider { min, max, step, unit, low: None, high: None, file_div: 1 }, Fixed(default), apply)
+}
+
+/// A 0 to 100 per cent slider at 100.
+const fn pct(key: &'static str, page: PageId, label: &'static str) -> Setting {
+    slider(key, page, label, 0, 100, 1, "%", "100", Live)
+}
+
+/// A slider with extra notches at its ends.
+const fn ends(s: Setting, low: Option<End>, high: Option<End>) -> Setting {
+    let Control::Slider { min, max, step, unit, file_div, .. } = s.control else { panic!("ends() needs a slider") };
+    Setting { control: Control::Slider { min, max, step, unit, low, high, file_div }, ..s }
+}
+
+const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
+const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
+const TIERS: &[(&str, &str)] = &[("auto", "Auto"), ("baseline", "Baseline"), ("modern", "Modern")];
+const PATHS: &[(&str, &str)] = &[("native", "Native"), ("emulated", "Emulated")];
+const FILL_ORDERS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("fast", "Fastest")];
+const LIMITERS: &[(&str, &str)] = &[("smooth", "Smooth"), ("vanilla", "Vanilla")];
+const LIMITER_POINTS: &[(&str, &str)] = &[("before_present", "Before Present"), ("before_input", "Before Input"), ("after_present", "After Present")];
+const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"), ("curve", "Custom Curve")];
+const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
+/// (value names short enough for "Connected Tex.: Glass+Panes" in 148 px)
+const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Pack"), ("glass", "Glass"), ("glass+panes", "Glass+Panes")];
+const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
+const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
+const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block + Sky")];
+const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear")];
+const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
+const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
+const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
+/// The letters F3 + letter does not already use in 1.6.4 (`ext_rows::FLIGHT_LETTERS`).
+const FLIGHT_KEYS: &[(&str, &str)] = &[
+    ("E", "F3 + E"),
+    ("G", "F3 + G"),
+    ("I", "F3 + I"),
+    ("J", "F3 + J"),
+    ("K", "F3 + K"),
+    ("L", "F3 + L"),
+    ("M", "F3 + M"),
+    ("N", "F3 + N"),
+    ("O", "F3 + O"),
+    ("Q", "F3 + Q"),
+    ("R", "F3 + R"),
+    ("U", "F3 + U"),
+    ("V", "F3 + V"),
+    ("W", "F3 + W"),
+    ("X", "F3 + X"),
+    ("Y", "F3 + Y"),
+    ("Z", "F3 + Z"),
+];
+
+/// Every key, in the order of the file.
+pub static SETTINGS: &[Setting] = &[
+    // ---- Video ----
+    ends(slider("render_distance", Video, "Render Dist.", 2, 32, 1, "", "", Live), Some(End::GameSetting), None)
+        .absent()
+        .vk()
+        .env(&["MC_GFX_RENDER_DISTANCE"])
+        .hint("How many chunks the Vulkan renderer draws; the leftmost notch follows Video Settings."),
+    ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
+        .absent()
+        .gl()
+        .shown(Shown::With("render_distance"))
+        .env(&["MC_GFX_RENDER_DISTANCE_GL"])
+        .hint("How many chunks the OpenGL renderer draws; the leftmost notch follows Video Settings."),
+    slider("entity_distance", Video, "Entity Distance", 100, 400, 5, "%", "100", Live)
+        .env(&["MC_ENTITY_DISTANCE"])
+        .hint("How far mobs, items and chests are drawn, as a share of vanilla's; 100% is vanilla."),
+    pct("weather_opacity", Video, "Rain and Snow")
+        .env(&["MC_GFX_WEATHER_OPACITY"])
+        .hint("How solid the falling rain and snow are drawn; 100% is vanilla."),
+    tog("skin_transparency", Video, "Skin Transparency", "off", Live)
+        .env(&["MC_SKIN_TRANSPARENCY"])
+        .hint("Semi-transparent pixels of a player's skin blend with what is behind them; off is vanilla's opaque draw."),
+    choice("connected_textures", Video, "Connected Tex.", CONNECTED, "off", Live)
+        .env(&["MC_GFX_CONNECTED_TEXTURES"])
+        .hint("OptiFine-style connected textures: glass, panes and iron bars join into one sheet, or a resource pack's rules apply."),
+    choice("mipmap_levels", Video, "Mipmaps", MIPMAPS, "0", Live)
+        .vk()
+        .env(&["MC_GFX_MIPMAP_LEVELS"])
+        .hint("Smaller copies of the terrain textures make distant ground and leaves shimmer less; off is vanilla."),
+    choice("anisotropic", Video, "Anisotropic Filter", ANISOTROPIC, "off", Live)
+        .vk()
+        .env(&["MC_GFX_ANISOTROPIC"])
+        .hint("Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps."),
+    tog("slab_shading_fix", Video, "Slab Shading Fix", "off", Live)
+        .env(&["MC_GFX_SLAB_SHADING_FIX"])
+        .hint("A top slab or an upside-down stair takes the light of the open half under it, as vanilla does not."),
+    Setting::new("rod_fix", Video, "Fishing Line Fix", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
+        .env(&["MC_GFX_ROD_FIX"])
+        .hint("The fishing line leaves the tip of the rod instead of vanilla's approximate place; off with OpenGL, on with Vulkan."),
+    tog("vk_watertight_seams", Video, "Watertight Seams", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_WATERTIGHT_SEAMS"])
+        .hint("The terrain's vertices are placed exactly, so no pixel shows through where two sections meet."),
+    // ---- Video > Fog ----
+    choice("fog_mode", Fog, "Fog Mode", FOG_MODES, "vanilla", Live)
+        .env(&["MC_GFX_FOG_MODE"])
+        .hint("Vanilla keeps the original's fog; Preset uses Fog Start; Custom Curve is drawn by the Vulkan renderer only."),
+    choice("fog_start", Fog, "Fog Start", FOG_STARTS, "0.8", Live)
+        .env(&["MC_GFX_FOG_START"])
+        .hint("With the Preset mode, where the fog begins as a share of the render distance; Off draws none."),
+    Setting::new("fog_scale", Fog, "Fog Scale", Control::Slider { min: 25, max: 400, step: 5, unit: "%", low: None, high: None, file_div: 100 }, Fixed("1"), Live)
+        .env(&["MC_GFX_FOG_SCALE"])
+        .hint("Where the fog over the render distance starts and ends, as a share of the game's own; 100% is vanilla."),
+    Setting::new("fog_curve", Fog, "Edit Fog Curve...", Control::FogCurve, Fixed("0.25:0,1:1"), Live)
+        .vk()
+        .env(&["MC_GFX_FOG_CURVE"])
+        .hint("Your own fog curve for the Custom Curve mode; the default is vanilla's linear fog."),
+    pct("depth_fog", Fog, "Depth Fog")
+        .env(&["MC_GFX_DEPTH_FOG"])
+        .hint("How far the fog colour darkens towards the void as you go down; 100% is vanilla, 0% keeps the surface colour."),
+    // ---- Video > Details ----
+    tog("sky", Details, "Sky", "on", Live).env(&["MC_GFX_SKY"]).hint("Off draws no sky planes, no dark disc at the horizon and no sunrise glow."),
+    tog("stars", Details, "Stars", "on", Live).env(&["MC_GFX_STARS"]).hint("Off leaves the stars out."),
+    tog("sun_moon", Details, "Sun and Moon", "on", Live).env(&["MC_GFX_SUN_MOON"]).hint("Off leaves the sun and the moon out."),
+    tog("clouds", Details, "Clouds", "on", Live).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says."),
+    tog("animated_textures", Details, "Animated Textures", "on", Live)
+        .env(&["MC_GFX_ANIMATED_TEXTURES"])
+        .hint("Off keeps water, lava, fire, the portal, the compass and the clock on their first frame."),
+    tog("name_tags", Details, "Name Tags", "on", Live).env(&["MC_GFX_NAME_TAGS"]).hint("Off draws no name tags above players and named mobs."),
+    tog("beacon_beam", Details, "Beacon Beams", "on", Live).env(&["MC_GFX_BEACON_BEAM"]).hint("Off leaves out the beam above a beacon."),
+    // ---- Performance ----
+    choice("renderer", Performance, "Renderer", RENDERERS, "gl", Restart)
+        .env(&["MC_GFX_RENDERER"])
+        .hint("OpenGL is the original-exact renderer; Vulkan is the fast one and needs a Vulkan 1.2 graphics card."),
+    tog("perf_layer", Performance, "Performance Layer", "on", Restart)
+        .env(&["MC_PERF_LAYER"])
+        .hint("Chunk generation, meshing and saving run on several threads; the game behaves the same."),
+    choice("fill_order", Performance, "Chunk Fill", FILL_ORDERS, "vanilla", NextWorld)
+        .needs("perf_layer")
+        .env(&["MC_FILL_ORDER"])
+        .hint("Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you."),
+    Setting::new("occlusion_culling", Performance, "Occlusion Culling", Control::Toggle, ByBuild { perf_layer: "on", faithful: "off" }, Live)
+        .env(&["MC_OCCLUSION_CULLING"])
+        .hint("Entities and chests wholly behind drawn terrain are skipped; every frame stays pixel-identical."),
+    tog("particle_culling", Performance, "Particle Culling", "on", Live)
+        .env(&["MC_GFX_PARTICLE_CULLING"])
+        .hint("Particles wholly outside the view are not built; every frame stays pixel-identical."),
+    Setting::new("lazy_animation", Performance, "Lazy Animation", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
+        .env(&["MC_GFX_LAZY_ANIMATION", "MC_LAZY_ANIMATION"])
+        .hint("An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan."),
+    tog("section_graph", Performance, "Graph Culling", "on", Live)
+        .vk()
+        .env(&["MC_GFX_SECTION_GRAPH"])
+        .hint("Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical."),
+    tog("section_graph_gl", Performance, "Graph Culling", "off", Live)
+        .gl()
+        .shown(Shown::With("section_graph"))
+        .env(&["MC_GFX_SECTION_GRAPH_GL"])
+        .hint("The same with OpenGL, which then no longer makes the original's exact draw calls."),
+    // ---- Performance > Frame Rate ----
+    ends(slider("fps_limit", FrameRate, "Max FPS", 10, 260, 10, "", "", Live), Some(End::GameSetting), Some(End::Unlimited))
+        .absent()
+        .env(&["MC_GFX_FPS_LIMIT"])
+        .hint("10 to 260 frames a second, or Unlimited; Game Setting follows Max Framerate in Video Settings."),
+    choice("frame_limiter", FrameRate, "Frame Limiter", LIMITERS, "smooth", Live)
+        .env(&["MC_GFX_FRAME_LIMITER"])
+        .hint("Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep."),
+    choice("limiter_point", FrameRate, "Limiter Point", LIMITER_POINTS, "before_present", Live)
+        .env(&["MC_GFX_LIMITER_POINT"])
+        .hint("Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap."),
+    ends(slider("background_fps", FrameRate, "Background FPS", 1, 60, 1, " fps", "0", Live), Some(End::Off), None)
+        .env(&["MC_BG_FPS"])
+        .hint("While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times."),
+    tog("uncapped_fps", FrameRate, "Uncapped FPS", "off", Live)
+        .env(&["MC_UNCAPPED_FPS"])
+        .hint("No vsync and no frame limit, for performance testing."),
+    // ---- Performance > Vulkan ----
+    choice("vk_tier", Vulkan, "Vulkan Tier", TIERS, "auto", Restart)
+        .vk()
+        .env(&["MC_GFX_VK_TIER"])
+        .hint("Auto uses the modern paths where the card can; Baseline never does; Modern insists."),
+    tog("gpu_culling", Vulkan, "GPU Culling", "on", Live)
+        .vk()
+        .env(&["MC_GFX_GPU_CULLING"])
+        .hint("The terrain's frustum and facing tests run in a compute shader."),
+    tog("vk_gpu_translucent", Vulkan, "GPU Translucent", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_GPU_TRANSLUCENT"])
+        .hint("The water, ice and glass pass is made by the compute shader too, in the same near-to-far order."),
+    tog("vk_opaque_front_to_back", Vulkan, "Near-to-Far Terrain", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_OPAQUE_FRONT_TO_BACK"])
+        .hint("The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same."),
+    tog("vk_solid_split", Vulkan, "Early-Z Terrain", "off", Live)
+        .vk()
+        .env(&["MC_GFX_VK_SOLID_SPLIT"])
+        .hint("Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same."),
+    tog("vk_vertex_palette", Vulkan, "Compact Vertices", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_VERTEX_PALETTE"])
+        .hint("Terrain vertices take 16 bytes on the graphics card instead of 28; changing it builds the sections again."),
+    tog("entity_indirect", Vulkan, "Indirect Entities", "on", Live)
+        .vk()
+        .env(&["MC_GFX_ENTITY_INDIRECT"])
+        .hint("A batch of mobs, items and item frames is one indirect draw instead of one per mesh."),
+    tog("emu_thread", Vulkan, "Emulator Thread", "on", Live)
+        .vk()
+        .env(&["MC_GFX_EMU_THREAD"])
+        .hint("The GL emulator's work runs on a worker thread while the main thread goes on to the next frame."),
+    tog("vk_dry_entities_sink", Vulkan, "Cheap Hidden Entities", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_DRY_ENTITIES_SINK"])
+        .hint("A mob hidden behind terrain passes only what it changes on to the emulator, in one command."),
+    tog("vk_native_model_walk", Vulkan, "Native Model Walk", "on", Live)
+        .vk()
+        .needs("emu_thread")
+        .env(&["MC_GFX_VK_NATIVE_MODEL_WALK"])
+        .hint("The matrix calls of a mob's model parts reach the emulator thread as one command per batch."),
+    tog("vk_cached_clouds", Vulkan, "Cached Clouds", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_CACHED_CLOUDS"])
+        .hint("The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same."),
+    // ---- Low-End ----
+    choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
+        .env(&["MC_CULL_LEAVES"])
+        .hint("Fancy leaves skip the faces hidden inside the canopy; the number is how many leaf blocks must lie in front."),
+    tog("far_block_particles", LowEnd, "Far Block Chips", "on", Live)
+        .env(&["MC_GFX_FAR_BLOCK_PARTICLES"])
+        .hint("Off drops the block-break chips farther than 8 blocks from the camera."),
+    tog("potion_particles", LowEnd, "Potion Swirls", "on", Live)
+        .env(&["MC_GFX_POTION_PARTICLES"])
+        .hint("Off drops the swirls of mobs and witches that have a potion effect."),
+    slider("render_scale", LowEnd, "Render Scale", 25, 100, 5, "%", "100", Live)
+        .vk()
+        .env(&["MC_RENDER_SCALE"])
+        .hint("The world is drawn at this share of the window's size and stretched to fit; the menus stay sharp, 100% is the normal picture."),
+    choice("upscaler", LowEnd, "Upscaler", UPSCALERS, "bilinear", Live)
+        .vk()
+        .env(&["MC_UPSCALER"])
+        .hint("How the smaller picture is stretched to the window."),
+    choice("rain_radius", LowEnd, "Rain", RAIN_RADII, "fancy", Live)
+        .env(&["MC_GFX_RAIN_RADIUS"])
+        .hint("Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay."),
+    // ---- Low-End > Particles ----
+    pct("particle_amount_block_break", Particles, "Block Break").env(&["MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK"]).hint(PARTICLE_HINT),
+    pct("particle_amount_explosion", Particles, "Explosion").env(&["MC_GFX_PARTICLE_AMOUNT_EXPLOSION"]).hint(PARTICLE_HINT),
+    pct("particle_amount_smoke", Particles, "Smoke").env(&["MC_GFX_PARTICLE_AMOUNT_SMOKE"]).hint(PARTICLE_HINT),
+    pct("particle_amount_water", Particles, "Water and Rain").env(&["MC_GFX_PARTICLE_AMOUNT_WATER"]).hint(PARTICLE_HINT),
+    pct("particle_amount_potion", Particles, "Potion Swirl").env(&["MC_GFX_PARTICLE_AMOUNT_POTION"]).hint(PARTICLE_HINT),
+    pct("particle_amount_crit", Particles, "Crit").env(&["MC_GFX_PARTICLE_AMOUNT_CRIT"]).hint(PARTICLE_HINT),
+    pct("particle_amount_portal", Particles, "Portal").env(&["MC_GFX_PARTICLE_AMOUNT_PORTAL"]).hint(PARTICLE_HINT),
+    pct("particle_amount_redstone", Particles, "Redstone Dust").env(&["MC_GFX_PARTICLE_AMOUNT_REDSTONE"]).hint(PARTICLE_HINT),
+    pct("particle_amount_flame", Particles, "Flame and Lava").env(&["MC_GFX_PARTICLE_AMOUNT_FLAME"]).hint(PARTICLE_HINT),
+    pct("particle_amount_other", Particles, "Other").env(&["MC_GFX_PARTICLE_AMOUNT_OTHER"]).hint(PARTICLE_HINT),
+    // ---- Music & Sounds ----
+    pct("sound_master", Sounds, "Master Volume").env(&["MC_GFX_SOUND_MASTER"]).hint("Scales every sound and the music, on top of the Music and Sound sliders of Options."),
+    pct("sound_music", Sounds, "Music").env(&["MC_GFX_SOUND_MUSIC"]).hint("The background music, on top of the Music slider of Options."),
+    pct("sound_jukebox", Sounds, "Jukebox/Note Blocks").env(&["MC_GFX_SOUND_JUKEBOX"]).hint("Records played by jukeboxes and the notes of note blocks."),
+    pct("sound_weather", Sounds, "Weather").env(&["MC_GFX_SOUND_WEATHER"]).hint("Rain and thunder."),
+    pct("sound_blocks", Sounds, "Blocks").env(&["MC_GFX_SOUND_BLOCKS"]).hint("Footsteps, digging and placing, doors, chests, pistons, fire, water, lava and explosions."),
+    pct("sound_hostile", Sounds, "Hostile Creatures").env(&["MC_GFX_SOUND_HOSTILE"]).hint("Zombies, skeletons, creepers, spiders, endermen, ghasts, blazes, slimes, witches and the bosses."),
+    pct("sound_friendly", Sounds, "Friendly Creatures").env(&["MC_GFX_SOUND_FRIENDLY"]).hint("Animals, villagers, iron golems, bats and minecarts."),
+    pct("sound_players", Sounds, "Players").env(&["MC_GFX_SOUND_PLAYERS"]).hint("Damage and falls, eating and drinking, experience, bows and tool breaks."),
+    pct("sound_ambient", Sounds, "Ambient/Environment").env(&["MC_GFX_SOUND_AMBIENT"]).hint("Cave noises, fireworks and the nether portal."),
+    // ---- Quality of Life ----
+    tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
+        .env(&["MC_CTRL_SPRINT"])
+        .hint("Holding Left Ctrl while moving forward starts the sprint, besides the double tap."),
+    tog("instant_travel", QualityOfLife, "Instant Travel", "on", Live)
+        .env(&["MC_INSTANT_TRAVEL"])
+        .hint("No Downloading terrain screen when you change dimension; off is vanilla's screen."),
+    tog("modern_stats_screen", QualityOfLife, "Modern Stats Screen", "off", Live)
+        .env(&["MC_MODERN_STATS_SCREEN"])
+        .hint("The Statistics button opens a modern-style screen with tabs and sortable columns."),
+    tog("stats_per_world", QualityOfLife, "Stats per World", "off", NextWorld)
+        .env(&["MC_STATS_PER_WORLD"])
+        .hint("Each world and server keeps its own achievements and statistics; off is vanilla's one record per user."),
+    tog("share_skin", QualityOfLife, "Share My Skin", "on", NextWorld)
+        .hint("Your skin is sent to the server, which hands it to the other Rust players; off sends nothing."),
+    tog("fps_overlay", QualityOfLife, "FPS Counter", "off", Live)
+        .env(&["MC_GFX_FPS_OVERLAY"])
+        .hint("A small frame-rate counter at the top left."),
+    tog("option_hints", QualityOfLife, "Option Hints", "off", Live)
+        .hint("Shows a one-sentence hint on hover for every extension option."),
+    // ---- Quality of Life > Zoom ----
+    tog("zoom_key", Zoom, "Zoom Key", "on", Live)
+        .env(&["MC_GFX_ZOOM_KEY"])
+        .hint("Holding the zoom key (C, set in Controls) zooms in; off disables it."),
+    slider("zoom_amount", Zoom, "Zoom Amount", 2, 10, 1, "x", "4", Live)
+        .env(&["MC_GFX_ZOOM_AMOUNT"])
+        .hint("How many times the view is magnified while the zoom key is held; 4x is the plain zoom."),
+    tog("zoom_easing", Zoom, "Zoom Easing", "off", Live)
+        .env(&["MC_GFX_ZOOM_EASING"])
+        .hint("The zoom glides in and out instead of jumping."),
+    slider("zoom_easing_speed", Zoom, "Easing Speed", 1, 10, 1, "", "5", Live)
+        .needs("zoom_easing")
+        .env(&["MC_GFX_ZOOM_EASING_SPEED"])
+        .hint("How fast the glide is; higher is quicker."),
+    tog("zoom_scroll", Zoom, "Scroll to Zoom", "off", Live)
+        .env(&["MC_GFX_ZOOM_SCROLL"])
+        .hint("While the zoom key is held the mouse wheel sets the zoom amount instead of the hotbar slot."),
+    choice("zoom_hide", Zoom, "Zoom Hides", ZOOM_HIDES, "nothing", Live)
+        .env(&["MC_GFX_ZOOM_HIDE"])
+        .hint("What the HUD leaves out while zoomed: the crosshair, everything else, or both."),
+    // ---- Quality of Life > Light Overlay ----
+    tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY"])
+        .hint("Shows the light level on the blocks a mob could spawn on; the key (F9, set in Controls) flips it."),
+    choice("light_overlay_mode", LightOverlay, "Style", OVERLAY_MODES, "cross", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY_MODE"])
+        .hint("How a mark looks: a cross, a thin carpet, the light level as digits or a small floating box."),
+    slider("light_overlay_radius", LightOverlay, "Radius", 4, 32, 1, "", "16", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY_RADIUS"])
+        .hint("How far round the camera, in blocks, the marks are drawn."),
+    slider("light_overlay_red", LightOverlay, "Red At Or Below", 0, 7, 1, "", "0", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY_RED"])
+        .hint("Marks at or below this light level are red; 0 is the modern spawn rule, 7 is 1.6.4's."),
+    choice("light_overlay_source", LightOverlay, "Light", OVERLAY_SOURCES, "block", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY_SOURCE"])
+        .hint("The level is the block light alone, or the larger of it and the sky light less the time of day's darkness."),
+    tog("light_overlay_hide_safe", LightOverlay, "Hide Safe", "off", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY_HIDE_SAFE"])
+        .hint("Only the red marks are drawn."),
+    // ---- Gameplay ----
+    slider("simulation_distance", Gameplay, "Simulation", 1, 15, 1, "", "7", NextWorld)
+        .integrated("simulation-distance")
+        .env(&["MC_SIMULATION_DISTANCE"])
+        .hint("Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7."),
+    slider("server_view_distance", Gameplay, "Server View", 3, 15, 1, "", "10", NextWorld)
+        .integrated("view-distance")
+        .env(&["MC_INTEGRATED_VIEW"])
+        .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10."),
+    tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
+        .integrated("announce-achievements")
+        .hint("The chat tells everyone when a player earns an achievement for the first time."),
+    tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
+        .integrated("enchanting-rework")
+        .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties."),
+    tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
+        .env(&["MC_ENCHANTING_HINTS"])
+        .hint("With the rework on, the table and the anvil spell out what it changes."),
+    // ---- Advanced ----
+    choice("terrain_path", Advanced, "Terrain", PATHS, "native", Live)
+        .vk()
+        .env(&["MC_GFX_TERRAIN_PATH"])
+        .hint("Native is the Vulkan renderer's own terrain pass; Emulated goes through the GL emulator, for comparison."),
+    choice("particle_path", Advanced, "Particles", PATHS, "native", Live)
+        .vk()
+        .env(&["MC_GFX_PARTICLE_PATH"])
+        .hint("Native draws particles as instanced billboards; Emulated goes through the GL emulator."),
+    choice("entity_path", Advanced, "Entities", PATHS, "native", Live)
+        .vk()
+        .env(&["MC_GFX_ENTITY_PATH"])
+        .hint("Native draws model parts as instances of device meshes; Emulated uses one display list per part."),
+    choice("gui_path", Advanced, "GUI and Text", PATHS, "native", Live)
+        .vk()
+        .env(&["MC_GFX_GUI_PATH"])
+        .hint("Native hands glyphs and GUI batches to the Vulkan renderer whole; Emulated sends every GL call."),
+    choice("sky_path", Advanced, "Sky", PATHS, "native", Live)
+        .vk()
+        .env(&["MC_GFX_SKY_PATH"])
+        .hint("Native draws the sky's display lists as a few draws; Emulated draws one per tile."),
+    choice("item_path", Advanced, "Items", PATHS, "native", Live)
+        .vk()
+        .env(&["MC_GFX_ITEM_PATH"])
+        .hint("Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them."),
+    tog("client_relight", Advanced, "Client Relight", "off", Live)
+        .shown(Shown::FileOnly)
+        .env(&["MC_GFX_CLIENT_RELIGHT"])
+        .hint("The client repairs stale light itself on servers that do not (the server's server-relight does it better)."),
+    // ---- Advanced > Flight Recorder ----
+    tog("flight_recorder", FlightRecorder, "Flight Recorder", "on", Live)
+        .env(&["MC_FLIGHT_RECORDER"])
+        .hint("Keeps the last seconds of the game in memory; F3 plus the capture key, or a crash, writes them to a file."),
+    slider("flight_seconds", FlightRecorder, "Seconds Kept", 5, 120, 5, " s", "30", Live)
+        .needs("flight_recorder")
+        .env(&["MC_FLIGHT_SECONDS"])
+        .hint("How much history a capture holds; the memory grows with it."),
+    choice("flight_key", FlightRecorder, "Capture Key", FLIGHT_KEYS, "R", Live)
+        .needs("flight_recorder")
+        .env(&["MC_FLIGHT_KEY"])
+        .hint("The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered."),
+    // ---- Server (dedicated server.properties only; the integrated ones are above with `Side::Integrated`) ----
+    tog("extended-view-distance", Server, "Extended View Distance", "false", Restart)
+        .dedicated()
+        .hint("Lets view-distance go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth."),
+    slider("max-lod-render-distance", Server, "Max LOD Distance", 0, 80, 1, "", "0", Restart)
+        .dedicated()
+        .hint("Groundwork for a level-of-detail renderer: stored, nothing uses it yet; 0 is off."),
+    slider("monster-spawn-max-light", Server, "Monster Spawn Light", 0, 15, 1, "", "7", Restart)
+        .dedicated()
+        .hint("Hostile mobs spawn only where the light is at most this; 7 is vanilla, 0 only in complete darkness."),
+    tog("server-relight", Server, "Server Relight", "false", Restart)
+        .dedicated()
+        .hint("The server repairs the stale light vanilla leaves and resends it to clients."),
+    tog("share-skins", Server, "Share Skins", "true", Restart)
+        .dedicated()
+        .hint("Rust-client players see each other's skins; vanilla clients never do."),
+];
+
+const PARTICLE_HINT: &str = "The share of this group's particles that are drawn; 100% is vanilla.";

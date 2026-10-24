@@ -1,9 +1,10 @@
-//! The Rust client's graphics options file (client performance / Vulkan track, decision D6; **not vanilla**, an extension).
+//! The Rust client's graphics options (client performance / Vulkan track, decision D6; **not vanilla**, an extension).
 //!
-//! The launcher writes `<game dir>/rust-graphics.txt` (`key=value` lines, `#` starts a comment) before each Rust launch and passes
-//! `--graphics <path>` (or sets `MC_GRAPHICS`). Every key can be overridden by the environment variable `MC_GFX_<KEY>` (upper case),
-//! which wins over the file: for tests and benches. A missing file or key takes the default; an unknown key or an unusable value gets
-//! one warning on stderr. The options are read once, at the first use (`init_from_args` at start-up).
+//! SET-2: the values live in the one settings store (`settings_store.rs`, the file `<game dir>/rust-extensions.txt`, format 2: only the keys that
+//! differ from the default). This module is the typed view of its graphics keys, [`GfxOptions`]; `key=value` lines, `#` starts a comment. Every key
+//! can be overridden by the environment variable `MC_OPT_<KEY>` or its old name `MC_GFX_<KEY>` (upper case), which wins over the file: for tests and
+//! benches. A missing key takes the default; an unknown key or an unusable value gets one warning on stderr. The options are read once, at the first
+//! use (`init_from_args` at start-up); the in-game screens and a launcher edit of the file change them while the client runs ([`edit_many`]).
 //!
 //! Keys (the defaults keep the vanilla look):
 //! - `renderer=gl|vulkan`: `gl` (default) is the vanilla-exact renderer; `vulkan` needs a build with the cargo feature `vulkan` and a
@@ -19,6 +20,12 @@
 //! - `section_graph=on|off` (SOD-6, `renderer=vulkan`): sections that no line of sight from the eye reaches past the drawn opaque faces are
 //!   left out of the terrain passes (`section_graph.rs`). The picture is the same; default [`SECTION_GRAPH_DEFAULT`] (off). `section_graph_gl=on|off`:
 //!   the same for the `gl` renderer, default off (the GL renderer's call sequence is the parity reference). Both apply at once.
+//! - `vk_opaque_front_to_back=on|off` (SOD-15, `renderer=vulkan` with the native terrain and `gpu_culling`; the picture is the same): the opaque terrain's regions are
+//!   drawn nearest first (by the distance from the eye to the region's box), so the depth test rejects hidden fragments early. Only the order of the draws
+//!   changes. Default [`VK_OPAQUE_FRONT_TO_BACK_DEFAULT`]. Applies at once.
+//! - `vk_solid_split=on|off` (SOD-10, `renderer=vulkan` with the native terrain; the picture is the same): the opaque terrain's quads that no alpha test can discard
+//!   (their texels are opaque in every frame and at every mip level) are drawn first by a fragment shader without `discard`, so a graphics card can test and write
+//!   depth before it runs the shader (early-Z). Default [`VK_SOLID_SPLIT_DEFAULT`] (off: no gain on a discrete card). Applies at once (the sections are meshed again).
 //! - `vk_watertight_seams=on|off` (SOD-6b, `renderer=vulkan` with the native terrain; NOT vanilla): the terrain's vertices are placed from their absolute
 //!   position alone, so neighbouring sections' shared corners are bit-identical and the 1-pixel cracks of the original's per-section matrices (and its
 //!   sparkle) are gone; the section graph then lets the faces on a section's box block (much more culling). Default [`VK_WATERTIGHT_DEFAULT`] (on); off is the
@@ -38,6 +45,9 @@
 //! - `vk_native_model_walk=on|off` (SOD-18, `renderer=vulkan` with `emu_thread`; the picture is the same): the matrix calls of a mob's model parts (push,
 //!   translate, rotate, scale, a part drawn, pop: three quarters of what the game thread hands the emulator with a crowd) wait in a buffer on the game's
 //!   thread and reach the worker as one command (`render-vk`'s `entities::walk`), not one command each. Default [`VK_NATIVE_MODEL_WALK_DEFAULT`]. Applies at once.
+//! - `vk_cached_clouds=on|off` (SOD-20, `renderer=vulkan` with `sky_path=native`; the picture is the same): the fancy clouds' 64 cells are not built again every frame
+//!   (about 5 600 vertices a pass, written and uploaded twice): the mesh is made once on the graphics card and its vertex shader adds the scroll with the original's
+//!   `f32` operations in the original's order. Default [`VK_CACHED_CLOUDS_DEFAULT`]. Applies at once.
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
@@ -62,6 +72,7 @@
 //!   the end of this file): detail toggles, all vanilla by default except the Rust-only `fps_overlay` (off).
 //! - `fog_mode=vanilla|preset|curve`, `fog_start=off|0.8|0.6|0.4|0.2`, `fog_curve=x:y,...` (VK-FOG, `fog_options.rs`): OptiFine-style fog presets and a
 //!   custom fog curve (Vulkan only); vanilla's fog by default.
+//! - `rain_radius=fancy|fast` (LOWEND-5, default fancy = vanilla): under fancy graphics `fast` draws the rain and snow over the Fast radius (`weather.rs`, both renderers).
 //! - `weather_opacity=0..100` (EXT-RAIN, default 100 = vanilla): the alpha of the falling rain and snow (`weather.rs`, both renderers); the
 //!   splashes are not changed. Applies at once when set in game.
 //! - `sound_master`, `sound_music`, `sound_jukebox`, `sound_weather`, `sound_blocks`, `sound_hostile`, `sound_friendly`, `sound_players`,
@@ -69,6 +80,11 @@
 //!   the Music and Sound sliders of options.txt. Apply at once when set in game.
 //! - `zoom_key=on|off` (EXT-ZOOM, default on): holding the zoom key (`key.zoom` of the controls, C) divides the FOV by 4 and the mouse by 4
 //!   (`zoom.rs`); off: the key does nothing.
+//! - `zoom_amount=2..10` (EXT-ZOOM2, default 4), `zoom_easing=on|off` (default off), `zoom_easing_speed=1..10` (default 5), `zoom_scroll=on|off`
+//!   (default off), `zoom_hide=nothing|crosshair|hud|both` (default nothing): the zoom's divisor, its glide, the wheel while zoomed and what the
+//!   HUD leaves out (`zoom.rs`). The defaults are the zoom of EXT-ZOOM. Apply at once.
+//! - `depth_fog=0..100` (EXT-DEPTHFOG, default 100 = vanilla): how far the fog colour darkens towards the void at low Y (`depth_fog.rs`).
+//!   Applies at once.
 //! - `light_overlay=on|off`, `light_overlay_mode`, `light_overlay_radius`, `light_overlay_red`, `light_overlay_source`, `light_overlay_hide_safe`
 //!   (EXT-LIGHTOV, `light_overlay.rs`, default off): the light level overlay on the top faces of the blocks a mob could spawn on; the key
 //!   `key.lightoverlay` (F9) flips `light_overlay`. Applies at once.
@@ -84,13 +100,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint};
+#[cfg(test)]
+use crate::settings_store::parse_file;
 
 /// The boolean keys, in the order of [`LIVE`]. The second field is the default.
 pub const BOOL_KEYS: [(&str, bool); 4] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false), ("slab_shading_fix", false)];
-
-/// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 16] =
-    ["renderer", "particle_culling", "rod_fix", "lazy_animation", "client_relight", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path", "gui_path", "sky_path", "item_path", "render_distance", "render_distance_gl"];
 
 /// How the Vulkan renderer draws a subsystem (`terrain_path`, `particle_path`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +154,10 @@ pub struct GfxOptions {
     /// `section_graph` (SOD-6; the Vulkan renderer's) and `section_graph_gl` (the OpenGL renderer's).
     pub section_graph: bool,
     pub section_graph_gl: bool,
+    /// `vk_opaque_front_to_back` (SOD-15; only the Vulkan renderer's native terrain reads it).
+    pub vk_opaque_front_to_back: bool,
+    /// `vk_solid_split` (SOD-10; only the Vulkan renderer's native terrain reads it).
+    pub vk_solid_split: bool,
     /// `vk_watertight_seams` (SOD-6b; only the Vulkan renderer's native terrain reads it).
     pub vk_watertight_seams: bool,
     /// `vk_vertex_palette` (SOD-5; only the Vulkan renderer's native terrain reads it).
@@ -152,6 +170,8 @@ pub struct GfxOptions {
     pub vk_dry_entities_sink: bool,
     /// `vk_native_model_walk` (SOD-18; only the Vulkan renderer's threaded emulator reads it).
     pub vk_native_model_walk: bool,
+    /// `vk_cached_clouds` (SOD-20; only the Vulkan renderer's emulator reads it).
+    pub vk_cached_clouds: bool,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
@@ -170,10 +190,24 @@ pub struct GfxOptions {
     pub limiter_point: LimiterPoint,
     /// `weather_opacity` (EXT-RAIN, not vanilla): the rain and snow's alpha in per cent (100 = vanilla).
     pub weather_opacity: u8,
+    /// `rain_radius` (LOWEND-5, not vanilla): with fancy graphics the rain and snow are drawn over the Fast radius (5 columns, 11 x 11) instead of the fancy 10 (21 x 21).
+    pub fast_rain: bool,
     /// The `sound_<category>` levels in per cent (EXT-SND, not vanilla; 100 = vanilla), in the order of `sound_category::ALL`.
     pub sound_levels: crate::sound_category::Levels,
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
     pub zoom_key: bool,
+    /// `zoom_amount` (EXT-ZOOM2, not vanilla): the zoom's divisor, 2 to 10 (default 4).
+    pub zoom_amount: u8,
+    /// `zoom_easing` (EXT-ZOOM2): the zoom glides in and out (off by default).
+    pub zoom_easing: bool,
+    /// `zoom_easing_speed` (EXT-ZOOM2): 1 to 10 (default 5).
+    pub zoom_easing_speed: u8,
+    /// `zoom_scroll` (EXT-ZOOM2): the wheel sets the zoom amount while the zoom key is held (off by default: the wheel is the hotbar's).
+    pub zoom_scroll: bool,
+    /// `zoom_hide` (EXT-ZOOM2): what the HUD leaves out while zoomed.
+    pub zoom_hide: crate::zoom::Hide,
+    /// `depth_fog` (EXT-DEPTHFOG, not vanilla unless 100): the darkening of the fog colour towards the void, in per cent (100 = vanilla).
+    pub depth_fog: u8,
     /// `connected_textures` (EXT-CTM, not vanilla): connected textures for glass, panes and bars (off = vanilla).
     pub connected_textures: crate::ctm::CtmLevel,
     /// The particle options (VK-P): `particle_amount_<group>`, `potion_particles`, `far_block_particles`.
@@ -207,6 +241,8 @@ impl Default for GfxOptions {
             gpu_culling: GPU_CULLING_DEFAULT,
             vk_gpu_translucent: VK_GPU_TRANSLUCENT_DEFAULT,
             section_graph: SECTION_GRAPH_DEFAULT,
+            vk_opaque_front_to_back: VK_OPAQUE_FRONT_TO_BACK_DEFAULT,
+            vk_solid_split: VK_SOLID_SPLIT_DEFAULT,
             vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
             vk_vertex_palette: VK_VERTEX_PALETTE_DEFAULT,
             section_graph_gl: false,
@@ -214,14 +250,22 @@ impl Default for GfxOptions {
             entity_indirect: ENTITY_INDIRECT_DEFAULT,
             vk_dry_entities_sink: VK_DRY_ENTITIES_SINK_DEFAULT,
             vk_native_model_walk: VK_NATIVE_MODEL_WALK_DEFAULT,
+            vk_cached_clouds: VK_CACHED_CLOUDS_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             lazy_animation: default_lazy_animation("gl"),
             client_relight: false,
             slab_shading_fix: false,
             weather_opacity: 100,
+            fast_rain: false,
             sound_levels: crate::sound_category::VANILLA,
             zoom_key: true,
+            zoom_amount: crate::zoom::AMOUNT_DEFAULT,
+            zoom_easing: false,
+            zoom_easing_speed: crate::zoom::SPEED_DEFAULT,
+            zoom_scroll: false,
+            zoom_hide: crate::zoom::Hide::Nothing,
+            depth_fog: crate::depth_fog::DEFAULT,
             connected_textures: crate::ctm::CtmLevel::Off,
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
@@ -279,32 +323,13 @@ pub fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
-/// The `key=value` lines of an options file: keys lower-cased, values trimmed, blank lines and `#` comments skipped, the last
-/// duplicate wins. A line without `=` is reported (as a warning).
-pub fn parse_file(text: &str, warnings: &mut Vec<String>) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        match line.split_once('=') {
-            Some((k, v)) => {
-                map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-            }
-            None => warnings.push(format!("the line '{line}' is not key=value")),
-        }
-    }
-    map
-}
-
 /// The options of a file's `key=value` map with `env` (the `MC_GFX_<KEY>` variables) over it. Warnings (an unknown key, a bad value)
 /// are appended to `warnings`, one per cause.
 pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> GfxOptions {
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::light_overlay::is_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "connected_textures" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" && k != "vk_native_model_walk" {
+        if mc_settings::setting(k).is_none() {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -361,12 +386,15 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_gpu_translucent = resolve_switch(&value, "vk_gpu_translucent", VK_GPU_TRANSLUCENT_DEFAULT, warnings);
     o.section_graph = resolve_switch(&value, "section_graph", SECTION_GRAPH_DEFAULT, warnings);
     o.section_graph_gl = resolve_switch(&value, "section_graph_gl", false, warnings);
+    o.vk_opaque_front_to_back = resolve_switch(&value, "vk_opaque_front_to_back", VK_OPAQUE_FRONT_TO_BACK_DEFAULT, warnings);
+    o.vk_solid_split = resolve_switch(&value, "vk_solid_split", VK_SOLID_SPLIT_DEFAULT, warnings);
     o.vk_watertight_seams = resolve_switch(&value, "vk_watertight_seams", VK_WATERTIGHT_DEFAULT, warnings);
     o.vk_vertex_palette = resolve_switch(&value, "vk_vertex_palette", VK_VERTEX_PALETTE_DEFAULT, warnings);
     o.emu_thread = resolve_emu_thread(&value, warnings);
     o.entity_indirect = resolve_switch(&value, "entity_indirect", ENTITY_INDIRECT_DEFAULT, warnings);
     o.vk_dry_entities_sink = resolve_switch(&value, "vk_dry_entities_sink", VK_DRY_ENTITIES_SINK_DEFAULT, warnings);
     o.vk_native_model_walk = resolve_switch(&value, "vk_native_model_walk", VK_NATIVE_MODEL_WALK_DEFAULT, warnings);
+    o.vk_cached_clouds = resolve_switch(&value, "vk_cached_clouds", VK_CACHED_CLOUDS_DEFAULT, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
@@ -378,6 +406,13 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
         match parse_percent(&v) {
             Some(p) => o.weather_opacity = p,
             None => warnings.push(format!("weather_opacity '{v}' is not 0 to 100, using 100")),
+        }
+    }
+    if let Some(v) = value("rain_radius") {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "fancy" => o.fast_rain = false,
+            "fast" => o.fast_rain = true,
+            _ => warnings.push(format!("rain_radius '{v}' is not fancy or fast, using fancy")),
         }
     }
     for (key, slot) in crate::sound_category::KEYS.iter().zip(o.sound_levels.iter_mut()) {
@@ -400,10 +435,61 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("connected_textures '{v}' is not off, pack, glass or glass+panes, using off")),
         }
     }
+    resolve_zoom(&value, &mut o, warnings);
+    if let Some(v) = value("depth_fog") {
+        match parse_percent(&v) {
+            Some(p) => o.depth_fog = p,
+            None => warnings.push(format!("depth_fog '{v}' is not 0 to 100, using 100")),
+        }
+    }
     o.fog = crate::fog_options::resolve(&value, warnings);
     o.mip = crate::mip_options::resolve(&value, warnings);
     o.light_overlay = crate::light_overlay::resolve(&value, warnings);
     o
+}
+
+/// The zoom keys after `zoom_key` (EXT-ZOOM2): `zoom_amount`, `zoom_easing`, `zoom_easing_speed`, `zoom_scroll`, `zoom_hide`.
+#[cfg(test)]
+pub const ZOOM_KEYS: [&str; 5] = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide"];
+
+/// A whole number from `lo` to `hi`, with an optional unit after it (`4x`).
+fn parse_ranged(v: &str, lo: u8, hi: u8, unit: char) -> Option<u8> {
+    let n: u8 = v.trim().trim_end_matches(unit).trim().parse().ok()?;
+    (lo..=hi).contains(&n).then_some(n)
+}
+
+fn resolve_zoom(value: &dyn Fn(&str) -> Option<String>, o: &mut GfxOptions, warnings: &mut Vec<String>) {
+    use crate::zoom::{AMOUNT_RANGE, SPEED_RANGE};
+    if let Some(v) = value("zoom_amount") {
+        match parse_ranged(&v, AMOUNT_RANGE.0, AMOUNT_RANGE.1, 'x') {
+            Some(n) => o.zoom_amount = n,
+            None => warnings.push(format!("zoom_amount '{v}' is not {} to {}, using {}", AMOUNT_RANGE.0, AMOUNT_RANGE.1, o.zoom_amount)),
+        }
+    }
+    if let Some(v) = value("zoom_easing") {
+        match parse_bool(&v) {
+            Some(b) => o.zoom_easing = b,
+            None => warnings.push(format!("zoom_easing '{v}' is not on or off, using off")),
+        }
+    }
+    if let Some(v) = value("zoom_easing_speed") {
+        match parse_ranged(&v, SPEED_RANGE.0, SPEED_RANGE.1, ' ') {
+            Some(n) => o.zoom_easing_speed = n,
+            None => warnings.push(format!("zoom_easing_speed '{v}' is not {} to {}, using {}", SPEED_RANGE.0, SPEED_RANGE.1, o.zoom_easing_speed)),
+        }
+    }
+    if let Some(v) = value("zoom_scroll") {
+        match parse_bool(&v) {
+            Some(b) => o.zoom_scroll = b,
+            None => warnings.push(format!("zoom_scroll '{v}' is not on or off, using off")),
+        }
+    }
+    if let Some(v) = value("zoom_hide") {
+        match crate::zoom::Hide::parse(&v) {
+            Some(h) => o.zoom_hide = h,
+            None => warnings.push(format!("zoom_hide '{v}' is not nothing, crosshair, hud or both, using nothing")),
+        }
+    }
 }
 
 /// The frame limiter keys (VK-F).
@@ -428,39 +514,21 @@ fn resolve_frame_limiter(value: &dyn Fn(&str) -> Option<String>, o: &mut GfxOpti
     }
 }
 
-/// Reads the options from `path` (`None` or an unreadable file: no file) and the real environment.
-#[cfg(test)]
-pub fn load(path: Option<&std::path::Path>) -> GfxOptions {
-    load_full(path).0
-}
-
-/// [`load`], and the file's own `key=value` map too (what the in-game screens edit and write back, VK-UI).
-pub fn load_full(path: Option<&std::path::Path>) -> (GfxOptions, HashMap<String, String>) {
-    let mut warnings = Vec::new();
-    let text = match path {
-        Some(p) => match std::fs::read_to_string(p) {
-            Ok(t) => t,
-            Err(e) => {
-                if p.exists() {
-                    warnings.push(format!("{}: {e}", p.display()));
-                }
-                String::new()
-            }
-        },
-        None => String::new(),
-    };
-    let file = parse_file(&text, &mut warnings);
-    let o = resolve(&file, &|name| std::env::var(name).ok(), &mut warnings);
-    for w in warnings {
-        eprintln!("[client] graphics options: {w}");
+/// The options the store's map and `env` give: `MC_OPT_<KEY>` and the old `MC_GFX_<KEY>` variables over the file (silent for a key an edit touched),
+/// the renderer forced to GL when `gl` (the Vulkan renderer could not start). This is the typed view of the one settings store (SET-2).
+pub fn resolve_store(store: &crate::settings_store::Store, env: &dyn Fn(&str) -> Option<String>, gl: bool) -> GfxOptions {
+    let env = store.env(env);
+    if gl {
+        resolve_gl(store.map(), &env)
+    } else {
+        resolve(store.map(), &env, &mut Vec::new())
     }
-    (o, file)
 }
 
-/// The options file named by `--graphics <path>` or `MC_GRAPHICS` (the flag wins).
-pub fn path_from(args: &[String], env: Option<&str>) -> Option<std::path::PathBuf> {
-    let flag = args.iter().position(|a| a == "--graphics").and_then(|i| args.get(i + 1));
-    flag.map(std::path::PathBuf::from).or_else(|| env.filter(|v| !v.is_empty()).map(std::path::PathBuf::from))
+/// [`resolve_store`] over the process-wide store and the real environment.
+fn effective(gl: bool) -> GfxOptions {
+    let store = crate::settings_store::with(|s| s.clone());
+    resolve_store(&store, &|name| std::env::var(name).ok(), gl)
 }
 
 /// The live values of the boolean keys take the options' (and the renderer that runs is told).
@@ -492,20 +560,27 @@ fn apply_live(o: &GfxOptions) {
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
 }
 
-fn install(o: GfxOptions, file: HashMap<String, String>, path: Option<std::path::PathBuf>) -> &'static GfxOptions {
+fn install() -> &'static GfxOptions {
     OPTIONS.get_or_init(|| {
+        let mut warnings = Vec::new();
+        let store = crate::settings_store::with(|s| s.clone());
+        let o = resolve(store.map(), &store.env(&|name| std::env::var(name).ok()), &mut warnings);
+        for w in warnings {
+            eprintln!("[client] graphics options: {w}");
+        }
         seed_live(&o);
         let fog = Arc::new(o.fog.clone());
-        let _ = GLOBAL.set(Mutex::new(Global { store: Store::new(file, path), current: Arc::new(o.clone()), fog }));
+        let _ = GLOBAL.set(Mutex::new(Global { current: Arc::new(o.clone()), fog }));
         o
     })
 }
 
-/// Reads the options once, at start-up, from the command line and the environment.
+/// Reads the options once, at start-up, from the settings store (`rust-extensions.txt`; opened here when `ext_options::init` has not) and the
+/// environment.
 pub fn init_from_args(args: &[String]) -> &'static GfxOptions {
-    let path = path_from(args, std::env::var("MC_GRAPHICS").ok().as_deref());
-    let (o, file) = load_full(path.as_deref());
-    install(o, file, path)
+    let game_dir = args.iter().position(|a| a == "--gameDir").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    crate::settings_store::init(&game_dir, args);
+    install()
 }
 
 /// The Vulkan renderer could not start and the client runs on GL: the live values whose default follows the renderer (`rod_fix`) take
@@ -514,7 +589,7 @@ pub fn fall_back_to_gl() {
     FALLEN_BACK.store(true, Ordering::Relaxed);
     get();
     let mut g = global();
-    let eff = g.store.effective(true);
+    let eff = effective(true);
     seed_live(&eff);
     crate::anim_lazy::set_enabled(eff.lazy_animation);
     g.set_current(eff);
@@ -537,13 +612,9 @@ fn gl_fallback(text: &str, env: &dyn Fn(&str) -> Option<String>) -> GfxOptions {
     resolve_gl(&parse_file(text, &mut ignored), env)
 }
 
-/// The options as read at start-up (the file named by `MC_GRAPHICS` if `init_from_args` was not called).
+/// The options as read at start-up (from the settings store and the environment if `init_from_args` was not called).
 pub fn get() -> &'static GfxOptions {
-    OPTIONS.get().unwrap_or_else(|| {
-        let path = path_from(&[], std::env::var("MC_GRAPHICS").ok().as_deref());
-        let (o, file) = load_full(path.as_deref());
-        install(o, file, path)
-    })
+    OPTIONS.get().unwrap_or_else(install)
 }
 
 /// Whether particle frustum culling is on (the live value).
@@ -631,11 +702,6 @@ impl Default for Details {
     }
 }
 
-/// Whether `key` is one of the Details keys (so the options file does not warn about it).
-fn is_detail_key(key: &str) -> bool {
-    key == "fog_scale" || DETAIL_BOOL_KEYS.iter().any(|(k, _)| *k == key)
-}
-
 /// The Details options from the file / environment values: a bad value warns once and keeps the default.
 fn resolve_details(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> Details {
     let mut d = Details::default();
@@ -702,6 +768,15 @@ pub const GPU_CULLING_DEFAULT: bool = true;
 /// The default of `vk_gpu_translucent` (SOD-7): on. The translucent pass' commands are made by an ordered compaction on the GPU; every frame is
 /// byte-identical to the CPU path's (`MC_GFX_DIFF=vk_gpu_translucent`), and the render thread saves the draw list it built per section.
 pub const VK_GPU_TRANSLUCENT_DEFAULT: bool = true;
+
+/// The default of `vk_opaque_front_to_back` (SOD-15): on. The GPU-made opaque pass draws its regions nearest first so early-Z rejects hidden fragments;
+/// the picture is the same (`MC_GFX_DIFF=vk_opaque_front_to_back`, the CPU lists as the deterministic gate).
+pub const VK_OPAQUE_FRONT_TO_BACK_DEFAULT: bool = true;
+
+/// The default of `vk_solid_split` (SOD-10): off. The opaque terrain's solid quads are drawn without the alpha test (early-Z); the picture is the same
+/// (`MC_GFX_DIFF=vk_solid_split`, the CPU lists as the deterministic gate), but on the dev PC's RTX 4060 Ti the second pass costs more than early-Z saves
+/// (`docs/decisions/pending/sod10-solid-split.md`). It is there for the weak and integrated cards it is meant for.
+pub const VK_SOLID_SPLIT_DEFAULT: bool = false;
 
 // ---- M0: the tier of the Vulkan renderer (a separate block; docs/decisions/pending/n1c-bindless-entities.md) ----
 
@@ -777,6 +852,9 @@ pub const VK_DRY_ENTITIES_SINK_DEFAULT: bool = true;
 /// The default of `vk_native_model_walk` (SOD-18): on. The worker runs the same region ops in the same order, only as one command per batch
 /// (`render_vk::entities::walk`, `MC_GFX_DIFF=vk_native_model_walk`); only the Vulkan renderer with `emu_thread` reads it.
 pub const VK_NATIVE_MODEL_WALK_DEFAULT: bool = true;
+/// The default of `vk_cached_clouds` (SOD-20): on. The fancy clouds are drawn from a mesh kept on the graphics card; every frame is byte-identical to the
+/// tesselator batch's (`MC_GFX_DIFF=vk_cached_clouds`); only the Vulkan renderer with `sky_path=native` reads it.
+pub const VK_CACHED_CLOUDS_DEFAULT: bool = true;
 
 /// An on / off key from the file / environment value: a bad value warns and keeps the default.
 fn resolve_switch(value: &dyn Fn(&str) -> Option<String>, key: &str, default: bool, warnings: &mut Vec<String>) -> bool {
@@ -822,6 +900,7 @@ fn resolve_emu_thread(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec
 pub const PARTICLE_GROUPS: [&str; 10] = ["block_break", "explosion", "smoke", "water", "potion", "crit", "portal", "redstone", "flame", "other"];
 
 /// Whether a key belongs to this block: `potion_particles`, `far_block_particles`, `particle_amount_<group>`.
+#[cfg(test)]
 pub fn is_particle_key(key: &str) -> bool {
     matches!(key, "potion_particles" | "far_block_particles") || key.strip_prefix("particle_amount_").is_some_and(|g| PARTICLE_GROUPS.contains(&g))
 }
@@ -921,6 +1000,11 @@ pub fn sound_levels() -> crate::sound_category::Levels {
 pub fn weather_opacity() -> u8 {
     current().weather_opacity
 }
+/// `rain_radius` now: whether the rain and snow are drawn over the Fast radius also under fancy graphics (LOWEND-5).
+pub fn fast_rain() -> bool {
+    current().fast_rain
+}
+
 /// The live `connected_textures` (a `CtmLevel` as a number): read when an atlas is stitched.
 static CTM_LIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -938,6 +1022,17 @@ pub fn connected_textures() -> crate::ctm::CtmLevel {
 /// `zoom_key` now: holding the zoom key zooms.
 pub fn zoom_key() -> bool {
     current().zoom_key
+}
+
+/// The zoom options now (EXT-ZOOM2): the amount, the glide, the wheel and what the HUD hides.
+pub fn zoom() -> crate::zoom::Options {
+    let o = current();
+    crate::zoom::Options { amount: o.zoom_amount, easing: o.zoom_easing, speed: o.zoom_easing_speed, scroll: o.zoom_scroll, hide: o.zoom_hide }
+}
+
+/// `depth_fog` now: the darkening of the fog colour towards the void, in per cent (100 = vanilla).
+pub fn depth_fog() -> u8 {
+    current().depth_fog
 }
 
 /// The sky planes, the horizon's dark disc and the sunrise glow are drawn.
@@ -1081,19 +1176,19 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 
 // ---- VK-UI: the in-game graphics screens edit the options file (a separate block; docs/decisions/pending/vk-ui.md) ----
 
-/// The first line of a file the game wrote. The launcher takes the values of such a file over (and writes its own header back), so what is
-/// set in the game's Rust Graphics screens is not lost when the launcher starts the game again. `launcher::game::GAME_MARKER` is the same text.
-pub const GAME_MARKER: &str = "# written by the game";
-
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
+#[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "connected_textures"].iter().map(|k| k.to_string()));
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(ZOOM_KEYS.iter().map(|k| k.to_string()));
+    v.push("depth_fog".to_string());
+    v.push("connected_textures".to_string());
     v.extend(crate::sound_category::KEYS.iter().map(|k| k.to_string()));
     v.push("fog_scale".to_string());
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
@@ -1163,6 +1258,8 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     .into()));
     v.push(("gpu_culling".into(), onoff(o.gpu_culling)));
     v.push(("vk_gpu_translucent".into(), onoff(o.vk_gpu_translucent)));
+    v.push(("vk_opaque_front_to_back".into(), onoff(o.vk_opaque_front_to_back)));
+    v.push(("vk_solid_split".into(), onoff(o.vk_solid_split)));
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
     v.push(("vk_watertight_seams".into(), onoff(o.vk_watertight_seams)));
@@ -1171,6 +1268,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("entity_indirect".into(), onoff(o.entity_indirect)));
     v.push(("vk_dry_entities_sink".into(), onoff(o.vk_dry_entities_sink)));
     v.push(("vk_native_model_walk".into(), onoff(o.vk_native_model_walk)));
+    v.push(("vk_cached_clouds".into(), onoff(o.vk_cached_clouds)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -1190,7 +1288,14 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("potion_particles".into(), onoff(o.particles.potion_particles)));
     v.push(("far_block_particles".into(), onoff(o.particles.far_block_particles)));
     v.push(("weather_opacity".into(), o.weather_opacity.to_string()));
+    v.push(("rain_radius".into(), if o.fast_rain { "fast" } else { "fancy" }.into()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
+    v.push(("zoom_amount".into(), o.zoom_amount.to_string()));
+    v.push(("zoom_easing".into(), onoff(o.zoom_easing)));
+    v.push(("zoom_easing_speed".into(), o.zoom_easing_speed.to_string()));
+    v.push(("zoom_scroll".into(), onoff(o.zoom_scroll)));
+    v.push(("zoom_hide".into(), o.zoom_hide.key().into()));
+    v.push(("depth_fog".into(), o.depth_fog.to_string()));
     v.push(("connected_textures".into(), o.connected_textures.as_str().into()));
     for (key, pct) in crate::sound_category::KEYS.iter().zip(o.sound_levels) {
         v.push((key.to_string(), pct.to_string()));
@@ -1209,97 +1314,13 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
 }
 
 /// The text of one key in `entries(o)`.
+#[cfg(test)]
 pub fn entry(o: &GfxOptions, key: &str) -> Option<String> {
     entries(o).into_iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
-/// The options file as the game edits it: the `key=value` map of the file (so a key the game does not know survives), whether it changed
-/// since it was written, and where it is. No path (a run without `--graphics`, a test): the edits last for the session only.
-pub struct Store {
-    file: HashMap<String, String>,
-    path: Option<std::path::PathBuf>,
-    dirty: bool,
-    /// The keys an edit touched: an `MC_GFX_<KEY>` variable of such a key no longer wins over the file (the edit is newer).
-    edited: std::collections::HashSet<String>,
-}
-
-impl Store {
-    pub fn new(file: HashMap<String, String>, path: Option<std::path::PathBuf>) -> Store {
-        Store { file, path, dirty: false, edited: Default::default() }
-    }
-
-    /// Sets a key (`None`: removes it). True when that changed the options: the map, or an environment variable that no longer wins.
-    pub fn set(&mut self, key: &str, value: Option<&str>) -> bool {
-        let key = key.trim().to_ascii_lowercase();
-        let first = self.edited.insert(key.clone());
-        let changed = match value {
-            Some(v) => self.file.insert(key, v.to_string()).as_deref() != Some(v),
-            None => self.file.remove(&key).is_some(),
-        };
-        self.dirty |= changed;
-        changed || first
-    }
-
-    /// Whether the map differs from the file on disk.
-    #[cfg(test)]
-    pub fn dirty(&self) -> bool {
-        self.dirty
-    }
-
-    pub fn path(&self) -> Option<&std::path::Path> {
-        self.path.as_deref()
-    }
-
-    /// The file's text: the marker line, then the known keys in [`file_order`], then the others sorted.
-    pub fn text(&self) -> String {
-        let mut out = format!("{GAME_MARKER} (Options > Video Settings > Rust Graphics...); the launcher takes these values over the next time it starts the game\n");
-        let order = file_order();
-        for k in &order {
-            if let Some(v) = self.file.get(k) {
-                out.push_str(&format!("{k}={v}\n"));
-            }
-        }
-        let mut rest: Vec<&String> = self.file.keys().filter(|k| !order.contains(k)).collect();
-        rest.sort();
-        for k in rest {
-            out.push_str(&format!("{k}={}\n", self.file[k]));
-        }
-        out
-    }
-
-    /// The options the map and `env` give, the renderer forced to GL when `gl` (the Vulkan renderer could not start).
-    pub fn effective_with(&self, env: &dyn Fn(&str) -> Option<String>, gl: bool) -> GfxOptions {
-        let env = |name: &str| match name.strip_prefix("MC_GFX_") {
-            Some(k) if self.edited.contains(&k.to_ascii_lowercase()) => None,
-            _ => env(name),
-        };
-        if gl {
-            resolve_gl(&self.file, &env)
-        } else {
-            resolve(&self.file, &env, &mut Vec::new())
-        }
-    }
-
-    /// [`Store::effective_with`] over the real environment.
-    pub fn effective(&self, gl: bool) -> GfxOptions {
-        self.effective_with(&|name| std::env::var(name).ok(), gl)
-    }
-
-    /// Writes the file when the map changed and there is a path. Ok(true): written.
-    pub fn save(&mut self) -> std::io::Result<bool> {
-        let Some(path) = self.path.clone() else { return Ok(false) };
-        if !self.dirty {
-            return Ok(false);
-        }
-        std::fs::write(&path, self.text())?;
-        self.dirty = false;
-        Ok(true)
-    }
-}
-
-/// The store, and the options as they are now (the start-up options with the edits of the in-game screens).
+/// The options as they are now (the start-up options with the edits of the in-game screens).
 struct Global {
-    store: Store,
     current: Arc<GfxOptions>,
     fog: Arc<crate::fog_options::FogOptions>,
 }
@@ -1377,36 +1398,45 @@ pub fn edit(key: &str, value: Option<&str>) {
 /// others. The file is written by the next [`save_if_dirty`].
 pub fn edit_many(edits: &[(&str, Option<&str>)]) {
     let mut g = global();
-    let mut changed = false;
-    for (k, v) in edits {
-        changed |= g.store.set(k, *v);
-    }
-    if changed {
-        let was = g.current.lazy_animation;
-        let eff = g.store.effective(FALLEN_BACK.load(Ordering::Relaxed));
-        apply_live(&eff);
-        apply_section_graph(&eff);
-        // (SOD-8: the lazy sprite uploads follow the option; the game reads the switch every frame)
-        if eff.lazy_animation != was {
-            crate::anim_lazy::set_enabled(eff.lazy_animation);
+    let changed = crate::settings_store::with(|s| {
+        let mut changed = false;
+        for (k, v) in edits {
+            changed |= s.set(k, *v);
         }
-        g.set_current(eff);
+        changed
+    });
+    if changed {
+        refresh(&mut g);
     }
 }
 
-/// Writes the options file if an edit changed it (a run without an options file keeps the edits for the session).
+/// The options now are those of the store again (an edit, or the file changed on disk): the live values and the generations follow.
+fn refresh(g: &mut Global) {
+    let was = g.current.lazy_animation;
+    let eff = effective(FALLEN_BACK.load(Ordering::Relaxed));
+    apply_live(&eff);
+    apply_section_graph(&eff);
+    // (SOD-8: the lazy sprite uploads follow the option; the game reads the switch every frame)
+    if eff.lazy_animation != was {
+        crate::anim_lazy::set_enabled(eff.lazy_animation);
+    }
+    g.set_current(eff);
+}
+
+/// The file changed on disk (`settings_store::poll`): the options are those of the store again.
+pub fn reapply() {
+    let mut g = global();
+    refresh(&mut g);
+}
+
+/// Writes the settings file if an edit changed it (a run without a file keeps the edits for the session).
 pub fn save_if_dirty() {
-    if OPTIONS.get().is_none() {
-        return;
-    }
-    if let Err(e) = global().store.save() {
-        eprintln!("[client] graphics options: cannot write the options file: {e}");
-    }
+    crate::settings_store::save_if_dirty();
 }
 
-/// Whether there is an options file the edits are written to.
+/// Whether there is a settings file the edits are written to.
 pub fn has_file() -> bool {
-    global().store.path().is_some()
+    crate::settings_store::has_file()
 }
 
 /// Whether the Vulkan renderer is the one running.
@@ -1420,23 +1450,22 @@ pub const fn vulkan_built() -> bool {
     cfg!(feature = "vulkan")
 }
 
-/// The keys whose edit needs a restart: the options now (as the file says them) against those the client started with.
+/// The keys whose edit needs a restart (the registry's `Apply::Restart` rows): the options now (as the file says them) against those the client
+/// started with.
 pub fn restart_keys(start: &GfxOptions, now: &GfxOptions) -> Vec<&'static str> {
-    let mut v = Vec::new();
-    let mut note = |differs: bool, key: &'static str| {
-        if differs {
-            v.push(key);
-        }
-    };
-    note(start.renderer != now.renderer, "renderer");
-    note(start.vk_tier != now.vk_tier, "vk_tier");
-    v
+    let now = entries(now);
+    entries(start)
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let s = mc_settings::setting(&k).filter(|s| s.apply == mc_settings::Apply::Restart)?;
+            (now.iter().find(|(nk, _)| *nk == k).map(|(_, nv)| nv) != Some(&v)).then_some(s.key)
+        })
+        .collect()
 }
 
 /// The keys changed in this session that only a restart applies (see [`restart_keys`]).
 pub fn pending_restart() -> Vec<&'static str> {
-    let g = global();
-    let now = g.store.effective(false);
+    let now = effective(false);
     restart_keys(get(), &now)
 }
 
@@ -1515,6 +1544,22 @@ mod tests {
     }
 
     #[test]
+    fn rain_radius_is_fancy_until_fast_is_asked_for() {
+        assert!(!GfxOptions::default().fast_rain);
+        assert!(options("rain_radius=fast", &[]).0.fast_rain);
+        assert!(options("rain_radius=FAST", &[]).0.fast_rain);
+        assert!(!options("rain_radius=fancy", &[]).0.fast_rain);
+        assert!(options("", &[("MC_GFX_RAIN_RADIUS", "fast")]).0.fast_rain);
+        assert!(!options("rain_radius=fast", &[("MC_GFX_RAIN_RADIUS", "fancy")]).0.fast_rain, "the variable wins over the file");
+        let (o, w) = options("rain_radius=huge", &[]);
+        assert!(!o.fast_rain && w.len() == 1 && w[0].contains("rain_radius"), "{w:?}");
+        let mut o = GfxOptions::default();
+        assert_eq!(entry(&o, "rain_radius").as_deref(), Some("fancy"));
+        o.fast_rain = true;
+        assert_eq!(entry(&o, "rain_radius").as_deref(), Some("fast"));
+    }
+
+    #[test]
     fn weather_opacity_is_a_percent_that_starts_at_100() {
         let (o, w) = options("", &[]);
         assert_eq!((o.weather_opacity, o.zoom_key, w.len()), (100, true, 0));
@@ -1535,6 +1580,30 @@ mod tests {
         let text = entries(&GfxOptions::default());
         assert!(text.contains(&("weather_opacity".to_string(), "100".to_string())) && text.contains(&("zoom_key".to_string(), "on".to_string())));
         assert!(file_order().contains(&"weather_opacity".to_string()) && file_order().contains(&"zoom_key".to_string()));
+    }
+
+    #[test]
+    fn the_zoom_keys_default_to_the_plain_zoom_and_parse_with_warnings() {
+        let (o, w) = options("", &[]);
+        assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog, w.len()), (4, false, 5, false, crate::zoom::Hide::Nothing, 100, 0));
+        let (o, w) = options("zoom_amount=8x\nzoom_easing=on\nzoom_easing_speed=3\nzoom_scroll=yes\nzoom_hide=HUD\ndepth_fog=0", &[]);
+        assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog, w.len()), (8, true, 3, true, crate::zoom::Hide::Hud, 0, 0));
+        assert_eq!(options("zoom_amount=3", &[("MC_GFX_ZOOM_AMOUNT", "9")]).0.zoom_amount, 9);
+        for (line, key) in [("zoom_amount=1", "zoom_amount"), ("zoom_amount=11", "zoom_amount"), ("zoom_easing=maybe", "zoom_easing"), ("zoom_easing_speed=0", "zoom_easing_speed"), ("zoom_scroll=2", "zoom_scroll"), ("zoom_hide=all", "zoom_hide"), ("depth_fog=101", "depth_fog")] {
+            let (o, w) = options(line, &[]);
+            assert_eq!(w.len(), 1, "{line}: {w:?}");
+            assert!(w[0].contains(key), "{w:?}");
+            assert_eq!(entries(&o), entries(&GfxOptions::default()), "{line}: a bad value keeps the default");
+        }
+        // the file text holds all six, in the order of the key list, right after zoom_key
+        let text = entries(&GfxOptions::default());
+        let order = file_order();
+        let at = order.iter().position(|k| k == "zoom_key").unwrap();
+        let wanted = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide", "depth_fog"];
+        assert_eq!(&order[at + 1..at + 7], wanted);
+        for (i, key) in wanted.iter().enumerate() {
+            assert_eq!(text.iter().position(|(k, _)| k == key), text.iter().position(|(k, _)| k == "zoom_key").map(|p| p + 1 + i));
+        }
     }
 
     #[test]
@@ -1713,23 +1782,6 @@ lazy_animation=on", &none).lazy_animation);
     }
 
     #[test]
-    fn the_path_comes_from_the_flag_or_the_environment() {
-        let args: Vec<String> = ["--jar", "x", "--graphics", "a.txt"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(path_from(&args, Some("b.txt")), Some("a.txt".into()));
-        assert_eq!(path_from(&[], Some("b.txt")), Some("b.txt".into()));
-        assert_eq!(path_from(&[], Some("")), None);
-        assert_eq!(path_from(&[], None), None);
-        // (a trailing flag has no value)
-        assert_eq!(path_from(&["--graphics".to_string()], None), None);
-    }
-
-    #[test]
-    fn a_missing_file_is_the_defaults() {
-        let o = load(Some(std::path::Path::new("definitely/not/here/rust-graphics.txt")));
-        assert!(o.renderer == "gl");
-    }
-
-    #[test]
     fn the_boolean_keys_are_switchable_at_run_time() {
         assert!(!set_bool("nope", false) && !set_bool("renderer", false));
         let before = particle_culling();
@@ -1832,6 +1884,36 @@ lazy_animation=on", &none).lazy_animation);
     }
 
     #[test]
+    fn vk_opaque_front_to_back_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_opaque_front_to_back, VK_OPAQUE_FRONT_TO_BACK_DEFAULT);
+        let (o, w) = options("vk_opaque_front_to_back=off", &[]);
+        assert_eq!((o.vk_opaque_front_to_back, w.len()), (false, 0));
+        assert!(options("vk_opaque_front_to_back=off", &[("MC_GFX_VK_OPAQUE_FRONT_TO_BACK", "on")]).0.vk_opaque_front_to_back);
+        let (o, w) = options("vk_opaque_front_to_back=maybe", &[]);
+        assert_eq!((o.vk_opaque_front_to_back, w.len()), (VK_OPAQUE_FRONT_TO_BACK_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_opaque_front_to_back: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_opaque_front_to_back".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_opaque_front_to_back"), at("vk_gpu_translucent") + 1);
+    }
+
+    #[test]
+    fn vk_solid_split_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_solid_split, VK_SOLID_SPLIT_DEFAULT);
+        let (o, w) = options("vk_solid_split=off", &[]);
+        assert_eq!((o.vk_solid_split, w.len()), (false, 0));
+        assert!(options("vk_solid_split=off", &[("MC_GFX_VK_SOLID_SPLIT", "on")]).0.vk_solid_split);
+        let (o, w) = options("vk_solid_split=maybe", &[]);
+        assert_eq!((o.vk_solid_split, w.len()), (VK_SOLID_SPLIT_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_solid_split: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_solid_split".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_solid_split"), at("vk_opaque_front_to_back") + 1);
+    }
+
+    #[test]
     fn vk_vertex_palette_takes_its_default_the_file_and_the_environment() {
         assert_eq!(GfxOptions::default().vk_vertex_palette, VK_VERTEX_PALETTE_DEFAULT);
         let (o, w) = options("vk_vertex_palette=off", &[]);
@@ -1889,6 +1971,21 @@ lazy_animation=on", &none).lazy_animation);
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("vk_native_model_walk"), at("vk_dry_entities_sink") + 1);
+    }
+
+    #[test]
+    fn vk_cached_clouds_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_cached_clouds, VK_CACHED_CLOUDS_DEFAULT);
+        let (o, w) = options("vk_cached_clouds=off", &[]);
+        assert_eq!((o.vk_cached_clouds, w.len()), (false, 0));
+        assert!(options("vk_cached_clouds=off", &[("MC_GFX_VK_CACHED_CLOUDS", "on")]).0.vk_cached_clouds);
+        let (o, w) = options("vk_cached_clouds=maybe", &[]);
+        assert_eq!((o.vk_cached_clouds, w.len()), (VK_CACHED_CLOUDS_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_cached_clouds: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_cached_clouds".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_cached_clouds"), at("vk_native_model_walk") + 1);
     }
 
     #[test]

@@ -21,8 +21,6 @@ mod buf_pool;
 mod flight;
 mod cam_matrix;
 mod gfx_options;
-mod gfx_rows;
-mod gfx_screens;
 mod fog_curve_edit;
 mod fog_curve_screen;
 mod fog_options;
@@ -40,8 +38,11 @@ mod instant_travel;
 mod entity_cull;
 mod uncapped;
 mod ext_options;
-mod ext_rows;
-mod ext_screens;
+mod settings_store;
+mod settings_model;
+mod settings_screens;
+#[cfg(test)]
+mod settings_registry_tests;
 mod frame_limiter;
 mod debug_info;
 mod block_render_table;
@@ -87,6 +88,7 @@ mod potion_gui;
 mod keys;
 mod lan_screen;
 mod leaf_cull;
+mod render_scale;
 mod level_slice;
 mod lang;
 mod map_render;
@@ -114,6 +116,7 @@ mod pickup_fx;
 mod player;
 mod rd_state;
 mod render_world;
+mod depth_fog;
 mod zoom;
 mod terrain_sink;
 mod vk_backend;
@@ -1430,16 +1433,6 @@ impl App {
                     self.pinned_mouse = Some((mx, my));
                     self.handle(Action::Open(Box::new(resource_pack_screen::ResourcePacksScreen::new())), event_loop);
                 }
-                // a scene's `rustgfx=<page>:<mouseX>:<mouseY>` (VK-UI): a Rust Graphics screen over the world, the mouse pinned
-                if let Some((page, mx, my)) = self.scene.as_ref().and_then(|s| s.extra.rustgfx.as_deref().cloned()) {
-                    self.pinned_mouse = Some((mx, my));
-                    let screen: Box<dyn screen::Screen> = match page.as_str() {
-                        "curve" => Box::new(fog_curve_screen::FogCurveScreen::new()),
-                        "video" => Box::new(options_screens::VideoOptionsScreen::new()),
-                        p => Box::new(gfx_screens::RustGraphicsScreen::new(gfx_screens::Page::parse(p).unwrap_or_else(|| fatal(&format!("rustgfx={p}: unknown page"))))),
-                    };
-                    self.handle(Action::Open(screen), event_loop);
-                }
                 // a scene's `optgui=<page>:<mouseX>:<mouseY>`: Options / Controls / Video Settings / an Extensions screen over the world, the mouse pinned
                 if let Some((page, mx, my)) = self.scene.as_ref().and_then(|s| s.extra.optgui.as_deref().cloned()) {
                     self.pinned_mouse = Some((mx, my));
@@ -1447,8 +1440,8 @@ impl App {
                         "options" => Box::new(options_screens::OptionsScreen::new()),
                         "controls" => Box::new(options_screens::ControlsScreen::new()),
                         "video" => Box::new(options_screens::VideoOptionsScreen::new()),
-                        p => match p.strip_prefix("ext").map(|n| ext_screens::Page::parse(n.trim_start_matches(':'))) {
-                            Some(Some(page)) => Box::new(ext_screens::ExtScreen::new(page)),
+                        p => match p.strip_prefix("ext").map(|n| settings_screens::SettingsScreen::named(n.trim_start_matches(':'))) {
+                            Some(Some(screen)) => screen,
                             _ => fatal(&format!("optgui={p}: unknown screen")),
                         },
                     };
@@ -1784,7 +1777,7 @@ impl App {
         // not taken by a list since the last render are lost
         if self.stack.is_empty() {
             if let Some(g) = self.game.as_mut() {
-                g.wheel(&ctx.wheel);
+                g.wheel(ctx, &ctx.wheel);
             }
         }
         ctx.wheel.clear();
@@ -1844,6 +1837,8 @@ impl App {
     /// EXT-UI: the extension options the Extensions screens changed since the last frame, put into the fields of the app that hold them (the
     /// background frame cap, the uncapped switch, the stats scope). The others are read where they are used.
     fn sync_ext_options(&mut self) {
+        // (SET-2: a launcher edit of rust-extensions.txt during play, looked for once a second)
+        settings_store::poll();
         let epoch = ext_options::epoch();
         if epoch == self.ext_epoch {
             return;
@@ -2004,6 +1999,13 @@ impl App {
                     }
                 }
             }
+            // sndev:TYPE,X,Y,Z,DATA,GLOBAL,SEED (SNDAUDIT): a packet 61 handled by the world renderer's event code, world Random seeded
+            "sndev" => {
+                let n = nums(arg);
+                if let Some(g) = self.game.as_mut() {
+                    g.script_sound_event(&n);
+                }
+            }
             "look" => {
                 let n = nums(arg);
                 if let Some(g) = self.game.as_mut() {
@@ -2069,6 +2071,20 @@ impl App {
                 }
                 if let Some(ctx) = self.ctx.as_mut() {
                     ctx.mouse_right = f.get(3) == Some(&"1");
+                }
+                // (SNDAUDIT: a field `slot=N` selects the hotbar slot and a field `ev=TYPE,X,Y,Z,DATA,GLOBAL,SEED[;...]` hands world events (packet 61) to the
+                // world renderer's code, both in this very step - a step of their own would cost a tick)
+                if let Some(s) = f.iter().skip(4).find_map(|p| p.strip_prefix("slot=")) {
+                    if let Some(g) = self.game.as_ref() {
+                        g.player.borrow_mut().select(s.parse().unwrap_or(0));
+                    }
+                }
+                if let Some(evs) = f.iter().skip(4).find_map(|p| p.strip_prefix("ev=")) {
+                    for e in evs.split(';').filter(|e| !e.is_empty()) {
+                        if let Some(g) = self.game.as_mut() {
+                            g.script_sound_event(&nums(e));
+                        }
+                    }
                 }
                 // (a field `lmb=HOLD,CLICK` (check_dig_hold.py): the left button held for the tick, and a click of it queued for it)
                 if let Some(m) = f.iter().skip(4).find_map(|p| p.strip_prefix("lmb=")) {
@@ -2526,8 +2542,19 @@ impl App {
         if let Some(g) = self.game.as_mut() {
             g.audio_frame(partial);
             // (EXT-ZOOM: the zoom key zooms the world only while no screen is open)
-            g.set_zoom(self.stack.is_empty() && (crate::zoom::held(ctx) || self.scene.as_ref().is_some_and(|s| s.extra.zoom_held)));
+            // (EXT-ZOOM2: a still scene lands the glide at once)
+            g.set_zoom(self.stack.is_empty() && (crate::zoom::held(ctx) || self.scene.as_ref().is_some_and(|s| s.extra.zoom_held)), self.scene.is_some());
+            // (LOWEND-2, not vanilla; Vulkan only: the world goes to a smaller target that is stretched over the frame, the GUI after it is native.
+            // At 100 % nothing is recorded: the frame is the old frame.)
+            let scaled = render_scale::active();
+            if scaled {
+                vk_backend::world_begin(render_scale::get());
+            }
             frame_log::span("world", || g.render_world(ctx, partial));
+            if scaled {
+                vk_backend::world_end(render_scale::upscaler());
+                frame_log::lap("l_upscale");
+            }
         }
         unsafe {
             gl::Viewport(0, 0, dw, dh);
@@ -3013,23 +3040,13 @@ impl App {
             "multiplayer" => Action::Open(Box::new(multiplayer::MultiplayerScreen::new())),
             "options" => Action::Open(Box::new(options_screens::OptionsScreen::new())),
             "video" => Action::Open(Box::new(options_screens::VideoOptionsScreen::new())),
-            // ext[:hub|gameplay|graphics|performance|world|flight] (EXT-UI): the Extensions screens
+            // ext[:hub|<page>|curve] (SET-3): the Extensions screens; the page is named by its title (video, performance, frame rate, vulkan, low-end,
+            // particles, sounds, qol, zoom, light overlay, gameplay, advanced, flight recorder, ...)
             o if o == "ext" || o.starts_with("ext:") => {
                 let page = o.strip_prefix("ext").unwrap_or("").trim_start_matches(':');
-                match ext_screens::Page::parse(page) {
-                    Some(p) => Action::Open(Box::new(ext_screens::ExtScreen::new(p))),
+                match settings_screens::SettingsScreen::named(page) {
+                    Some(screen) => Action::Open(screen),
                     None => fatal(&format!("--open {o}: unknown page")),
-                }
-            }
-            // rustgfx[:hub|renderer|performance|particles|details|lighting|fog|distance|curve] (VK-UI)
-            o if o.starts_with("rustgfx") => {
-                let page = o.strip_prefix("rustgfx").unwrap_or("").trim_start_matches(':');
-                match page {
-                    "curve" => Action::Open(Box::new(fog_curve_screen::FogCurveScreen::new())),
-                    _ => match gfx_screens::Page::parse(page) {
-                        Some(p) => Action::Open(Box::new(gfx_screens::RustGraphicsScreen::new(p))),
-                        None => fatal(&format!("--open {o}: unknown page")),
-                    },
                 }
             }
             "controls" => Action::Open(Box::new(options_screens::ControlsScreen::new())),
@@ -3222,11 +3239,6 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             Some(Box::new((it.next()?.trim().to_string(), mx, my)))
         }),
         zoom_held: keys.get("zoomheld").is_some_and(|v| v != "0"),
-        rustgfx: keys.get("rustgfx").and_then(|v| {
-            let mut it = v.split(':');
-            let page = it.next()?.trim().to_string();
-            Some(Box::new((page, it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?)))
-        }),
         ench: keys.get("enchgui").and_then(|v| {
             let (a, b) = v.split_once(':')?;
             let costs: Vec<i32> = keys.get("enchcosts").map_or_else(|| vec![0, 0, 0], |c| c.split(':').map(|n| n.trim().parse().unwrap_or(0)).collect());
@@ -3464,6 +3476,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::model_walk_counts,
             exact: true,
         }),
+        // SOD-20: `MC_GFX_DIFF=vk_cached_clouds:2000:1` draws random cameras and times with the clouds built as a tesselator batch every frame and from the
+        // cached mesh with the scroll in the vertex shader; the counts are (cloud passes through the emulator's cloud path, of them from the mesh)
+        "vk_cached_clouds" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "cloud passes",
+            verb: "from the cached mesh",
+            set: vk_backend::set_cached_clouds_now,
+            counts: vk_backend::cloud_counts,
+            exact: true,
+        }),
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",
@@ -3506,6 +3529,33 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::translucent_totals,
             exact: true,
         }),
+        // SOD-15: `MC_GFX_DIFF=vk_opaque_front_to_back:2000:7` draws random cameras with the GPU-made opaque pass' regions in slot order and nearest first;
+        // the counts are the opaque regions drawn and those drawn nearest first
+        "vk_opaque_front_to_back" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "opaque regions",
+            verb: "drawn nearest first",
+            set: |on| {
+                vk_backend::set_front_to_back(on);
+            },
+            counts: vk_backend::front_to_back_totals,
+            exact: true,
+        }),
+        // SOD-10: `MC_GFX_DIFF=vk_solid_split:2000:7` draws random cameras with every quad alpha tested (the sections meshed without the split), then (after meshing the
+        // world again) with the solid quads in their own pass without the alpha test, and compares the frames (see `palette_diff`); the counts are the opaque
+        // layer's quads uploaded and those of them in the solid buckets
+        "vk_solid_split" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "opaque quads",
+            verb: "solid",
+            set: |on| {
+                vk_backend::set_solid_split(on);
+            },
+            counts: vk_backend::solid_split_totals,
+            exact: true,
+        }),
         // SOD-8: `MC_GFX_BENCH=lazy_animation:200:7` times the frame (and the sprite tick before it) with the lazy uploads off and on
         "lazy_animation" => Some(GfxToggle {
             key: key.into(),
@@ -3541,7 +3591,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_cached_clouds, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;
@@ -3591,7 +3641,7 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
     };
     let (mut same, mut differ) = (0u32, 0u32);
     let only: Option<u32> = std::env::var("MC_GFX_DIFF_ONLY").ok().and_then(|v| v.trim().parse().ok());
-    if toggle.key == "vertex_palette" {
+    if toggle.key == "vertex_palette" || toggle.key == "vk_solid_split" {
         // the cameras of the other keys' loop below, made first
         let mut cams = Vec::new();
         for i in 0..n {
@@ -3604,9 +3654,11 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
             );
             cams.push(if i == 0 { s.camera } else { cam });
         }
-        return palette_diff(ctx, g, s, &cams, &mut frame, toggle.set, only);
+        return palette_diff(ctx, g, s, &cams, &mut frame, toggle, only);
     }
     let t0 = (toggle.counts)();
+    // (`MC_GFX_DIFF_SETTLE=1`: every frame of a pair is the second of its kind, after a frame of the same kind)
+    let settle = std::env::var("MC_GFX_DIFF_SETTLE").is_ok_and(|v| v.trim() == "1");
     for i in 0..n {
         let mut cam = (
             s.camera.0 + (next() * 2.0 - 1.0) * radius,
@@ -3624,7 +3676,18 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
             continue;
         }
         g.pin_camera(cam, cam);
+        if toggle.key == "vk_cached_clouds" {
+            // (the clouds at a random time of the world's first million ticks, a third of the cameras at tick 0)
+            sky_render::set_diff_ticks(if i % 3 == 0 { 0 } else { (next() * 1_000_000.0) as i32 });
+        }
+        if settle {
+            // (a frame the state of the culling and the animations settles on: the pair below is of frames after it)
+            frame(g, ctx, false);
+        }
         let plain = frame(g, ctx, false);
+        if settle {
+            frame(g, ctx, true);
+        }
         let culled = frame(g, ctx, true);
         if plain == culled {
             same += 1;
@@ -3702,15 +3765,19 @@ fn frame_hash(px: &[u8]) -> u64 {
 /// `MC_GFX_DIFF=vertex_palette:N[:seed[:radius[:vertical radius]]]` (SOD-5): the scene drawn from `cams` with the 28-byte terrain vertices, then with the
 /// palette vertices, every frame compared by its hash. Switching the key makes the terrain drop its sections and the game mesh them again, so the cameras
 /// are all drawn in one form first and then in the other (the picture does not depend on the order). Prints the terrain's vertex bytes of each form.
+/// `vk_solid_split` (SOD-10) is the same kind of switch (the sections are meshed again with the solid quads in their own buckets): the cameras are drawn
+/// with the split off, then on, and it prints the opaque quads uploaded and those of them solid.
 fn palette_diff(
     ctx: &mut Ctx,
     g: &mut game::Game,
     s: &worlds::SceneSpec,
     cams: &[(f64, f64, f64, f32, f32)],
     frame: &mut dyn FnMut(&mut game::Game, &mut Ctx, bool) -> Vec<u8>,
-    set: fn(bool),
+    toggle: &GfxToggle,
     only: Option<u32>,
 ) -> bool {
+    let set = toggle.set;
+    let solid = toggle.key == "vk_solid_split";
     let tag = "gfx-diff";
     let mut hashes: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
     let mut kept: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
@@ -3721,8 +3788,10 @@ fn palette_diff(
         .map(|v| v.split(',').map(|f| f.trim() == "on").collect())
         .filter(|f: &Vec<bool>| f.len() == 2)
         .unwrap_or_else(|| vec![false, true]);
+    let mut shares: Vec<(u64, u64)> = Vec::new();
     for (phase, on) in forms.iter().copied().enumerate() {
         set(on);
+        let t_start = vk_backend::solid_split_totals();
         // (the first frame applies the option to the backend, which drops the terrain's sections; the game then meshes them again)
         g.pin_camera(s.camera, s.camera);
         frame(g, ctx, on);
@@ -3742,7 +3811,13 @@ fn palette_diff(
                 kept[phase] = px;
             }
         }
-        stats.push(vk_backend::terrain_f3_lines().last().cloned().unwrap_or_default());
+        let t_end = vk_backend::solid_split_totals();
+        shares.push((t_end.0 - t_start.0, t_end.1 - t_start.1));
+        stats.push(if solid {
+            format!("{} opaque quads uploaded, {} solid", shares[phase].0, shares[phase].1)
+        } else {
+            vk_backend::terrain_f3_lines().last().cloned().unwrap_or_default()
+        });
     }
     let (mut same, mut differ) = (0u32, 0u32);
     for (i, (a, b)) in hashes[0].iter().zip(&hashes[1]).enumerate() {
@@ -3751,7 +3826,7 @@ fn palette_diff(
         } else {
             differ += 1;
             if differ <= 10 {
-                eprintln!("[{tag}] camera {i} {:?}: the palette vertex's frame differs", cams[i]);
+                eprintln!("[{tag}] camera {i} {:?}: the {} frame differs", cams[i], if solid { "split" } else { "palette vertex's" });
             }
         }
     }
@@ -3761,6 +3836,24 @@ fn palette_diff(
         let bad = kept[0].chunks(3).zip(kept[1].chunks(3)).filter(|(a, b)| a != b).count();
         let first = kept[0].chunks(3).zip(kept[1].chunks(3)).position(|(a, b)| a != b).unwrap_or(0);
         eprintln!("[{tag}] {bad} pixels differ, the first at ({}, {})", first as i32 % dw, first as i32 / dw);
+        // (where in the world the first differing pixel is, from the depth buffer of the last form's frame)
+        if let Some(cam) = only.and_then(|o| cams.get(o as usize)) {
+            g.pin_camera(*cam, *cam);
+            frame(g, ctx, true);
+            let (px, py) = (first as i32 % dw, first as i32 / dw);
+            let mut depth = 0f32;
+            unsafe { gl::ReadPixels(px, py, 1, 1, gl::DEPTH_COMPONENT, gl::FLOAT, &mut depth as *mut f32 as *mut _) };
+            let (pm, mm) = cam_matrix::matrices();
+            let f = |m: &[f32; 16]| -> rod_fix::Mat { std::array::from_fn(|k| m[k] as f64) };
+            if let Some(inv) = rod_fix::invert(&rod_fix::mul(&f(&pm), &f(&mm))) {
+                let at = |z: f64| {
+                    let ndc = [2.0 * (px as f64 + 0.5) / dw as f64 - 1.0, 2.0 * (py as f64 + 0.5) / dh as f64 - 1.0, z, 1.0];
+                    let v: [f64; 4] = std::array::from_fn(|r| (0..4).map(|k| inv[k * 4 + r] * ndc[k]).sum());
+                    [v[0] / v[3] + cam.0, v[1] / v[3] + cam.1, v[2] / v[3] + cam.2]
+                };
+                eprintln!("[{tag}]   depth {depth}: world {:?}", at(2.0 * depth as f64 - 1.0));
+            }
+        }
         let mut marked = kept[0].clone();
         for (k, (a, b)) in kept[0].chunks(3).zip(kept[1].chunks(3)).enumerate() {
             if a != b {
@@ -3781,6 +3874,14 @@ fn palette_diff(
                 }
             }
         }
+    }
+    if solid {
+        // (the quads each run's meshing uploaded: the first run has none solid, the second some)
+        let (first, second) = (shares[0], shares[1]);
+        eprintln!("[{tag}] alpha tested only: {}", stats[0]);
+        eprintln!("[{tag}] split: {}", stats[1]);
+        eprintln!("[{tag}] vk_solid_split {} cameras: {same} identical, {differ} differ; {} of {} opaque quads solid", same + differ, second.1, second.0);
+        return differ == 0 && same > 0 && (forms != [false, true] || (first.0 > 0 && first.1 == 0 && second.1 > 0));
     }
     eprintln!("[{tag}] 28-byte vertices: {}", stats[0]);
     eprintln!("[{tag}] palette vertices: {}", stats[1]);
@@ -4328,7 +4429,13 @@ static ALLOC: mc_core::memstat::CountingAlloc = mc_core::memstat::CountingAlloc;
 #[global_allocator]
 static ALLOC_COUNT: alloc_count::CountingAlloc = alloc_count::CountingAlloc;
 
+/// What this build has, as bytes in the executable: the launcher's Extensions tab reads them (without running the client) to hide the Vulkan rows
+/// of a build without the Vulkan renderer and to know the performance layer's defaults. `main` keeps them in the binary.
+const MARKER_VULKAN: &[u8] = if cfg!(feature = "vulkan") { b"mc-rs-feature:vulkan;" } else { b"" };
+const MARKER_PERF_LAYER: &[u8] = if cfg!(feature = "perf-layer") { b"mc-rs-feature:perf-layer;" } else { b"" };
+
 fn main() {
+    std::hint::black_box((MARKER_VULKAN, MARKER_PERF_LAYER));
     eprintln!("[client] mc164 Rust port v{}", env!("MC_VERSION"));
     frame_log::init();
     bench::init();
@@ -4354,8 +4461,9 @@ fn main() {
         Some("0") => false,
         _ => !args.iter().any(|a| a == "--user"),
     };
-    // EXT-UI: the extension options that are not graphics. A flag beats the environment (the launcher sets both), which beats the game's own
-    // `rust-extensions.txt` (the Options > Extensions... screens), which beats the defaults; see `ext_options.rs`. The module that reads each
+    // SET-2: one settings store (`rust-extensions.txt`, format 2: only the keys that differ from the default; today's `rust-graphics.txt` and the old
+    // extensions file are migrated at the first start, see `settings_store.rs`). EXT-UI: the extension options that are not graphics. `MC_OPT_<KEY>`
+    // beats a flag, which beats the environment (the launcher sets both), which beats the file (the Options > Extensions... screens), which beats the defaults; see `ext_options.rs`. The module that reads each
     // option keeps its own parser, so a start with no file reads flags and variables exactly as before.
     let ext = ext_options::init(&game_dir, &args);
     // (the performance layer reads `MC_PERF_LAYER` once, in the core: the game's own file says it by the variable)
@@ -4379,6 +4487,14 @@ fn main() {
     // `--cull-leaves off|1..4` / `MC_CULL_LEAVES` (LOWEND-1, not vanilla; off by default): fancy leaves skip the faces hidden inside the canopy
     if ext.cull_leaves > 0 {
         eprintln!("[client] leaf culling depth {} (not vanilla; --cull-leaves off / MC_CULL_LEAVES=off turns it off)", ext.cull_leaves);
+    }
+    // `--render-scale 25..100` / `MC_RENDER_SCALE` (LOWEND-2, not vanilla; Vulkan only; 100 is off): the world is drawn smaller and stretched
+    if ext.render_scale < 100 {
+        eprintln!(
+            "[client] render scale {} % with the {} upscaler (not vanilla; Vulkan only; --render-scale 100 / MC_RENDER_SCALE=100 turns it off)",
+            ext.render_scale,
+            render_scale::upscaler_text(ext.upscaler)
+        );
     }
     // `--vanilla-dimension-screen` / `MC_INSTANT_TRAVEL=0` (not vanilla; the default is instant travel): vanilla's downloading screen on a dimension change
     if !ext.instant_travel {

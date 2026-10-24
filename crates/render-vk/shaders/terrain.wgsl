@@ -298,6 +298,20 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     if (c.a <= pass_u.misc.x) {
         discard;
     }
+    return shade(f, c);
+}
+
+// The same without the alpha test (SOD-10): the solid quads' pass. The meshing workers only send a quad here when its texels, its vertex colours and
+// the lightmap make `c.a` 1.0 at every sample (terrain/solid.rs), so `discard` could never run; without it a GPU may test and write depth before
+// the shader (early-Z).
+@fragment
+fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
+    let t = atlas_color(f.uv);
+    let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    return shade(f, t * f.color * lm);
+}
+
+fn shade(f: VertexOut, c: vec4<f32>) -> vec4<f32> {
     let mode = pass_u.fog.w;
     let dist = f.fog_dist;
     var k = 1.0;

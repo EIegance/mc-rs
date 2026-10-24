@@ -22,6 +22,7 @@ pub mod gpuorder;
 pub mod octree;
 pub mod pass;
 pub mod renderer;
+pub mod solid;
 pub mod vertex;
 
 pub use book::{region_of, RegionKey, SectionKey, LAYERS};
