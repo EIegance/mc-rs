@@ -70,7 +70,7 @@ impl Rig {
     }
 
     fn with(w: u32, h: u32, options: EmuOptions) -> Option<Rig> {
-        let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+        let opts = RendererOptions { validation: std::env::var_os("MC_VK_NO_VALIDATION").is_none(), gpu_timer: false, want: PresentWant::Vsync };
         let r = match Renderer::new_offscreen(w, h, &opts) {
             Ok(r) => r,
             Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {
@@ -1864,4 +1864,91 @@ fn the_render_thread_draws_what_the_frames_of_the_gl_thread_draw() {
     let got = run(true).expect("a device for the second run too");
     assert_eq!(got.1, [0.25, 5.0, -1.0]);
     assert_eq!(got, want);
+}
+
+/// SOD-20: the cached fancy clouds (`emu::cloud`) draw the picture of the tesselator batch the original makes (`cloud::reference`, which the client's
+/// tests hold equal to that batch): over random scrolls, heights (both variants of the faces), texture offsets and colours, in the game's two passes
+/// (depth only, then colour), the frames are byte for byte the same.
+#[test]
+fn the_cached_clouds_draw_what_the_tesselator_batch_draws() {
+    use render_vk::emu::cloud::{reference, CloudParams, Mesh};
+    use render_vk::emu::gui::TessFlags;
+    let Some(rig) = Rig::new(320, 240) else { return };
+    let e = &rig.emu;
+    // a texture like clouds.png: white with a random alpha, 64 x 64, repeated
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let pixels: Vec<u8> = (0..64 * 64).flat_map(|_| [255, 255, 255, if next() < 0.5 { 0 } else { 255 }]).collect();
+    rig.begin();
+    texture(e, 64, 64, gl::RGBA, gl::UNSIGNED_BYTE, &pixels);
+    unsafe {
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::REPEAT as i32);
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::REPEAT as i32);
+        e.Enable(gl::TEXTURE_2D);
+    }
+    let draw = |native: bool, p: &CloudParams, pitch: f32| -> Vec<u8> {
+        unsafe {
+            e.Viewport(0, 0, rig.w as i32, rig.h as i32);
+            e.MatrixMode(gl::PROJECTION);
+            e.LoadIdentity();
+            e.MultMatrixf(frustum(-0.8, 0.8, -0.6, 0.6, 0.5, 400.0).as_ptr());
+            e.MatrixMode(gl::MODELVIEW);
+            e.LoadIdentity();
+            e.Rotatef(pitch, 1.0, 0.0, 0.0);
+            e.ClearColor(0.2, 0.3, 0.5, 1.0);
+            e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            e.Disable(gl::CULL_FACE);
+            e.Enable(gl::BLEND);
+            e.BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            e.Enable(gl::FOG);
+            e.Fogfv(gl::FOG_COLOR, [0.7f32, 0.8, 1.0, 1.0].as_ptr());
+            e.Fogi(gl::FOG_MODE, gl::LINEAR as i32);
+            e.Fogf(gl::FOG_START, 80.0);
+            e.Fogf(gl::FOG_END, 400.0);
+            e.Scalef(12.0, 1.0, 12.0);
+        }
+        let mesh = Mesh::build(p.bottom, p.top);
+        let bytes = reference(&mesh, p);
+        let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
+        let f = TessFlags { textured: true, colored: true, has_brightness: false, has_normals: true };
+        for pass in 0..2 {
+            unsafe { e.ColorMask(u8::from(pass == 1), u8::from(pass == 1), u8::from(pass == 1), u8::from(pass == 1)) };
+            if native {
+                e.cloud_draw(*p, 0);
+            } else {
+                unsafe { e.tess_draw(gl::QUADS, &words, mesh.count as i32, f, 0) };
+            }
+        }
+        unsafe { e.ColorMask(1, 1, 1, 1) };
+        rig.read().rgba
+    };
+    let mut drawn = 0;
+    let frames: usize = std::env::var("MC_CLOUD_TEST_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    for i in 0..frames {
+        // heights from well below the clouds to well above, both sides of the face switches (-5 and 5)
+        let y = [(next() * 16.0 - 8.0) as f32, 5.0, -5.0, 5.0 + f32::EPSILON * 8.0][if i % 6 == 0 { 1 + i / 6 % 3 } else { 0 }];
+        let scroll = [(next() * 8.0) as f32, (next() * 8.0) as f32];
+        let uv = [(next() * 255.0).floor() as f32 * 0.00390625, (next() * 255.0).floor() as f32 * 0.00390625];
+        let rgb = [next() as f32, next() as f32, next() as f32];
+        let p = CloudParams::new(y, scroll, uv, rgb);
+        // looking up at the clouds from below, or down at them from above
+        let pitch = if y >= 0.0 { -65.0 } else { 65.0 } + (next() * 20.0 - 10.0) as f32;
+        let a = draw(true, &p, pitch);
+        let b = draw(false, &p, pitch);
+        let lit = a.chunks(4).filter(|px| px[..3] != [51, 77, 128]).count();
+        drawn += usize::from(lit > 100);
+        assert!(a == b, "frame {i}: {} bytes differ ({p:?}, pitch {pitch})", a.iter().zip(&b).filter(|(x, y)| x != y).count());
+    }
+    assert!(drawn * 10 > frames * 8, "the clouds were seen in only {drawn} of {frames} frames");
+    // (the frames were drawn through the cached mesh, not the fallback)
+    let (draws, native) = render_vk::emu::cloud::counts();
+    assert!(native >= 2 * frames as u64 && native <= draws, "{native} of {draws} cloud passes from the mesh");
+    rig.end();
+    assert_eq!(rig.unsupported("a cloud draw"), 0);
+    rig.finish();
 }

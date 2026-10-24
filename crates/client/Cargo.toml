@@ -51,6 +51,7 @@ png = "0.18.1"
 winresource = "0.1"
 
 [dev-dependencies]
+mc-settings = { version = "0.1.0", path = "../mc-settings" }
 mc-golden = { version = "0.1.0", path = "../mc-golden" }
 mc-server = { version = "0.1.0", path = "../mc-server" }
 tempfile = "3.27.0"

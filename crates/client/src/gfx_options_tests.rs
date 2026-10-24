@@ -25,12 +25,15 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!((o.particle_culling, o.client_relight, o.gpu_culling, o.rod_fix, o.slab_shading_fix), (false, true, false, false, true));
     assert!(!o.lazy_animation);
     assert_eq!(o.vk_gpu_translucent, !VK_GPU_TRANSLUCENT_DEFAULT);
+    assert_eq!(o.vk_opaque_front_to_back, !VK_OPAQUE_FRONT_TO_BACK_DEFAULT);
+    assert_eq!(o.vk_solid_split, !VK_SOLID_SPLIT_DEFAULT);
     assert_eq!(o.emu_thread, !EMU_THREAD_DEFAULT);
     assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (!SECTION_GRAPH_DEFAULT, true, !VK_WATERTIGHT_DEFAULT));
     assert_eq!(o.vk_vertex_palette, !VK_VERTEX_PALETTE_DEFAULT);
     assert_eq!(o.entity_indirect, !ENTITY_INDIRECT_DEFAULT);
     assert_eq!(o.vk_dry_entities_sink, !VK_DRY_ENTITIES_SINK_DEFAULT);
     assert_eq!(o.vk_native_model_walk, !VK_NATIVE_MODEL_WALK_DEFAULT);
+    assert_eq!(o.vk_cached_clouds, !VK_CACHED_CLOUDS_DEFAULT);
     assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));
     assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
     assert_eq!((o.vk_tier, o.terrain_path, o.particle_path, o.entity_path), (VkTier::Baseline, DrawPath::Emulated, DrawPath::Emulated, DrawPath::Emulated));
@@ -39,6 +42,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert!(!o.particles.potion_particles && !o.particles.far_block_particles);
     assert_eq!(o.details.fog_scale, 1.5);
     assert_eq!(o.sound_levels, [90, 80, 70, 60, 50, 40, 30, 20, 10]);
+    assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog), (7, true, 8, true, crate::zoom::Hide::Both, 30));
     assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true]);
     assert_eq!((o.fog.mode, o.fog.start), (crate::fog_options::FogMode::Curve, crate::fog_options::FogStart::P02));
     assert_eq!(o.fog.curve.to_string(), "0:0.1,0.3:0.2,0.6:0.5,1:1");
@@ -219,10 +223,13 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.item_path = DrawPath::Emulated;
     live.gpu_culling = !start.gpu_culling;
     live.vk_gpu_translucent = !start.vk_gpu_translucent;
+    live.vk_opaque_front_to_back = !start.vk_opaque_front_to_back;
+    live.vk_solid_split = !start.vk_solid_split;
     live.emu_thread = !start.emu_thread;
     live.entity_indirect = !start.entity_indirect;
     live.vk_dry_entities_sink = !start.vk_dry_entities_sink;
     live.vk_native_model_walk = !start.vk_native_model_walk;
+    live.vk_cached_clouds = !start.vk_cached_clouds;
     live.client_relight = true;
     live.slab_shading_fix = true;
     live.frame_limiter = LimiterKind::Vanilla;
@@ -256,7 +263,7 @@ fn switching_relight_or_slab_moves_the_generations_the_game_follows() {
     edit_many(&[("rod_fix", Some("off"))]);
     assert_eq!((relight_generation(), slab_generation()), (r + 1, s + 2));
     // neither of them, nor the mip options, nor the limiter, asks for a restart
-    edit_many(&[("mipmap_levels", Some("3")), ("anisotropic", Some("8")), ("frame_limiter", Some("vanilla")), ("terrain_path", Some("emulated")), ("emu_thread", Some("on")), ("entity_indirect", Some("off")), ("vk_dry_entities_sink", Some("off")), ("vk_native_model_walk", Some("off"))]);
+    edit_many(&[("mipmap_levels", Some("3")), ("anisotropic", Some("8")), ("frame_limiter", Some("vanilla")), ("terrain_path", Some("emulated")), ("emu_thread", Some("on")), ("entity_indirect", Some("off")), ("vk_dry_entities_sink", Some("off")), ("vk_native_model_walk", Some("off")), ("vk_cached_clouds", Some("off"))]);
     assert!(pending_restart().is_empty(), "{:?}", pending_restart());
     assert_eq!(current().mip.levels, 3);
     edit_many(&[("vk_tier", Some("modern"))]);

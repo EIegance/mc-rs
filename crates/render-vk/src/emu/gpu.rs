@@ -72,6 +72,8 @@ pub struct Gpu {
     inst_sets: FxMap<u64, vk::DescriptorSet>,
     pub quad_ib: Buffer,
     pub quad_capacity: usize,
+    /// The cached fancy-cloud meshes by variant (SOD-20, `emu::cloud`): made at the first draw that needs one, kept until the device goes.
+    pub cloud_meshes: [Option<super::cloud::GpuMesh>; 4],
     pub slots: Vec<SlotRings>,
     oneshot_pool: vk::CommandPool,
     pub dead: Vec<(u64, Dead)>,
@@ -187,6 +189,7 @@ impl Gpu {
             inst_sets: FxMap::default(),
             quad_ib,
             quad_capacity: FIRST_QUAD_CAPACITY,
+            cloud_meshes: Default::default(),
             slots,
             oneshot_pool,
             dead: Vec::new(),
@@ -685,6 +688,9 @@ impl Gpu {
             s.indirect.destroy(&self.device);
         }
         self.quad_ib.destroy(&self.device);
+        for m in self.cloud_meshes.iter_mut().filter_map(Option::as_mut) {
+            m.buffer.destroy(&self.device);
+        }
         self.pipelines.destroy(&self.device);
         let raw = self.device.raw();
         unsafe {

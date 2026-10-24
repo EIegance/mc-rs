@@ -41,6 +41,7 @@ use super::gpucull::{self, CullPass, GpuCull, LayerEntry, PassPlan, RegionDraw};
 use super::gpuorder::{GpuOrder, OrderedList, Segment};
 use super::octree::{Class, Frustum, PassCull};
 use super::pass::{self, PassParams};
+use super::solid;
 use super::vertex::{self, CompactLayer, PaletteForm, PALETTE_VERTEX_SIZE, VERTEX_SIZE};
 use crate::device::{Device, Target};
 use crate::error::{VkCtx, VkError};
@@ -88,6 +89,15 @@ pub struct TerrainStats {
     /// Sections the blended translucent passes listed since the start, and those of them whose commands the GPU made in the game's order (SOD-7).
     pub total_translucent_sections: u64,
     pub total_ordered_sections: u64,
+    /// Regions the GPU-made opaque passes drew since the start, and those of them drawn nearest first (SOD-15).
+    pub total_opaque_regions: u64,
+    pub total_sorted_regions: u64,
+    /// SOD-10: the opaque passes drawn without the alpha test since the start, the opaque passes the solid quads could not be drawn without it in
+    /// (the pass could not be sure), and the quads uploaded to the opaque layer in all and in its solid buckets.
+    pub total_solid_passes: u64,
+    pub total_solid_refused: u64,
+    pub total_opaque_quads: u64,
+    pub total_solid_quads: u64,
 }
 
 impl TerrainStats {
@@ -193,18 +203,29 @@ pub struct DrawOptions {
     /// list, no sorting), its depth-only twin too. Needs `drawIndirectCount` but not `gpu_cull` (the opaque pass may stay on the CPU path, whose order
     /// is deterministic: that is how the picture is proven); `cull` switches the frustum test.
     pub gpu_translucent: bool,
+    /// Draw the regions of the GPU-made opaque pass (layer 0) nearest first by the distance from the eye to the region's box (SOD-15), so the
+    /// depth test rejects hidden fragments early. Without it the regions follow their slots. Only the order of the draws changes. The CPU grouped
+    /// pass sorts its groups the same way (a stable sort: equal distances keep the list's order, the first section's place, ghosts included).
+    pub front_to_back: bool,
+    /// Draw the opaque layer's solid quads (the sections' solid buckets, SOD-10) in a pass of their own, before the cut-out ones, with a fragment
+    /// shader without `discard` (early-Z). The meshing workers classify the quads while `solid::split_enabled` (`Terrain::set_solid_split`). Without
+    /// it one pass draws every bucket with the alpha test, as always. A pass that cannot be sure the solid quads pass the test (see
+    /// `Inner::solid_usable`) draws them with the alpha test too.
+    pub solid_split: bool,
 }
 
 impl Default for DrawOptions {
     fn default() -> Self {
-        DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: false, gpu_translucent: false }
+        DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: false, gpu_translucent: false, front_to_back: false, solid_split: false }
     }
 }
 
 impl DrawOptions {
     /// The defaults, with `MC_VK_TERRAIN_INDIRECT`, `_BUCKETS`, `_CULL` and `_GROUP` set to `0` turning the switch off, and
     /// `MC_VK_TERRAIN_GPU=1` turning the GPU culling on (the client's `gpu_culling` key does that too: `Terrain::set_gpu_culling`) and
-    /// `MC_VK_TERRAIN_GPU_TRANSLUCENT=1` the ordered translucent pass (`Terrain::set_gpu_translucent`).
+    /// `MC_VK_TERRAIN_GPU_TRANSLUCENT=1` the ordered translucent pass (`Terrain::set_gpu_translucent`) and
+    /// `MC_VK_TERRAIN_FRONT_TO_BACK=1` the near-to-far regions of the opaque pass (`Terrain::set_front_to_back`) and
+    /// `MC_VK_TERRAIN_SOLID_SPLIT=1` the solid quads without the alpha test (`Terrain::set_solid_split`).
     pub fn from_env() -> DrawOptions {
         let on = |name: &str| std::env::var(name).map_or(true, |v| v.trim() != "0");
         DrawOptions {
@@ -214,6 +235,8 @@ impl DrawOptions {
             group: on("MC_VK_TERRAIN_GROUP"),
             gpu_cull: std::env::var("MC_VK_TERRAIN_GPU").is_ok_and(|v| v.trim() == "1"),
             gpu_translucent: std::env::var("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_ok_and(|v| v.trim() == "1"),
+            front_to_back: std::env::var("MC_VK_TERRAIN_FRONT_TO_BACK").is_ok_and(|v| v.trim() == "1"),
+            solid_split: std::env::var("MC_VK_TERRAIN_SOLID_SPLIT").is_ok_and(|v| v.trim() == "1"),
         }
     }
 }
@@ -280,6 +303,10 @@ impl Pending {
 
 struct QueuedPass {
     params: PassParams,
+    /// The buckets of the layer this pass draws (SOD-10: the opaque layer may be drawn as a solid and a cut-out pass).
+    buckets: std::ops::Range<usize>,
+    /// The solid pass: no alpha test (pipeline variant [`VARIANT_SOLID`]).
+    solid: bool,
     draws: Vec<u32>,
     /// The GPU culling recorded for this pass (VK11): its draws replace the CPU draw list.
     plan: Option<PassPlan>,
@@ -441,9 +468,13 @@ fn retire_tag(submitted: u64, in_frame: bool) -> u64 {
     submitted + u64::from(in_frame)
 }
 
-/// The pipeline variant of a pass: 0 opaque and cut-out, 1 translucent, 2 translucent depth only.
-fn variant(layer: usize, depth_only: bool) -> u8 {
+/// The pipeline variant of the solid quads: the opaque layer's, with the fragment shader without the alpha test.
+const VARIANT_SOLID: u8 = 3;
+
+/// The pipeline variant of a pass: 0 opaque and cut-out, 1 translucent, 2 translucent depth only, [`VARIANT_SOLID`] the opaque layer's solid quads.
+fn variant(layer: usize, depth_only: bool, solid: bool) -> u8 {
     match (layer, depth_only) {
+        (0, _) if solid => VARIANT_SOLID,
         (0, _) => 0,
         (_, false) => 1,
         (_, true) => 2,
@@ -730,6 +761,18 @@ impl Terrain {
         self.lock().opts.gpu_translucent = on;
     }
 
+    /// Draws the regions of the GPU-made opaque pass nearest first (SOD-15), from the next pass on. Only the order of the draws changes.
+    pub fn set_front_to_back(&self, on: bool) {
+        self.lock().opts.front_to_back = on;
+    }
+
+    /// Draws the opaque layer's solid quads without the alpha test (SOD-10), from the next pass on, and has the meshing workers sort them into their own
+    /// buckets from now on (sections meshed before keep all their quads in the cut-out ones). Both are only a different way to the same picture.
+    pub fn set_solid_split(&self, on: bool) {
+        self.lock().opts.solid_split = on;
+        solid::set_split_enabled(on);
+    }
+
     /// Whether the translucent passes are made by the GPU now: the switch on, the device able, no failure so far.
     pub fn gpu_translucent_active(&self) -> bool {
         let g = self.lock();
@@ -791,7 +834,12 @@ impl Terrain {
 
     /// What the GPU culling should make for a pass over `handles`, computed on the CPU by the shader's Rust twin (tests): per region the commands.
     pub fn reference_commands(&self, params: &PassParams, handles: &[u32]) -> Vec<(RegionKey, Vec<DrawCmd>)> {
-        self.lock().reference_commands(params, handles)
+        self.lock().reference_commands(params, draw::ALL_BUCKETS, handles)
+    }
+
+    /// [`Terrain::reference_commands`] of a pass over the buckets `buckets` of the opaque layer (the solid pass, the cut-out one: SOD-10).
+    pub fn reference_commands_of(&self, params: &PassParams, buckets: std::ops::Range<usize>, handles: &[u32]) -> Vec<(RegionKey, Vec<DrawCmd>)> {
+        self.lock().reference_commands(params, buckets, handles)
     }
 
     /// The table slot of a section (tests and tools).
@@ -1106,6 +1154,10 @@ impl Inner {
         let counts = layers.each_ref().map(|l| l.as_ref().map(|l| l.vertex_count()));
         let facing = layers.each_ref().map(|l| l.as_ref().map_or(0, |l| l.facing_mask));
         let shapes = layers.each_ref().map(|l| l.as_ref().map_or_else(LayerShape::default, |l| LayerShape::of(l)));
+        if let Some(l) = layers[0].as_ref() {
+            self.stats.total_opaque_quads += u64::from(l.quads);
+            self.stats.total_solid_quads += u64::from(l.bucket_quads[vertex::SOLID_FIRST..].iter().sum::<u32>());
+        }
         let first_drawn = self.started.elapsed().as_secs_f32();
         let ins = self.book.insert(key, lod, counts, shapes, first_drawn, tag);
         self.ensure_table(self.book.slot_count());
@@ -1266,7 +1318,37 @@ impl Inner {
             }
             return;
         }
-        self.passes.push(QueuedPass { params, draws: draws.to_vec(), plan: None });
+        // SOD-10: the opaque layer as a solid pass and a cut-out pass, solid first (the order of the section's draws that the split keeps, see `solid`)
+        if params.layer == 0 && !params.depth_only {
+            let usable = self.opts.solid_split && self.solid_usable(&params);
+            if self.opts.solid_split && !usable {
+                self.stats.total_solid_refused += 1;
+            }
+            if self.book.solid_quads() > 0 {
+                // (sections with solid buckets are drawn in that order whatever the option says; the solid pass has no alpha test only when it is usable.
+                // The list is copied for the second pass: a pass owns its draws)
+                self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: usable, draws: draws.to_vec(), plan: None });
+                if self.passes.len() < MAX_PASSES {
+                    self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), plan: None });
+                }
+                return;
+            }
+            self.passes.push(QueuedPass { params, buckets: draw::ALL_BUCKETS, solid: false, draws: draws.to_vec(), plan: None });
+            return;
+        }
+        self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), plan: None });
+    }
+
+    /// Whether the fragment shader without `discard` gives the picture of the alpha-tested one for the solid quads in a pass over `params`. The meshing
+    /// workers made sure of the quad (texels with alpha 255 at every mip level, vertex alpha 255); the rest is the pass': `texel alpha * vertex alpha *
+    /// lightmap alpha = 1` must pass the test (`alpha_ref` below 1, the lightmap's alpha 255) and the atlas' mip levels must keep every tap inside the
+    /// sprite (no mip levels, or the tile grid the shader clamps to).
+    fn solid_usable(&self, params: &PassParams) -> bool {
+        // (not `Less`: a reference that is NaN cannot be trusted either)
+        if params.alpha_ref.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less) || params.lightmap.iter().any(|px| px >> 24 != 0xFF) {
+            return false;
+        }
+        self.atlas.as_ref().is_none_or(|a| a.mips == 0 || a.tiles.tile > 0)
     }
 
     // ---- the frame
@@ -1841,7 +1923,7 @@ impl Inner {
         }
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if palette { c"vs_pal" } else { c"vs_main" }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(c"fs_main"),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if variant == VARIANT_SOLID { c"fs_solid" } else { c"fs_main" }),
         ];
         let bindings = gpu::vertex_bindings(palette);
         let attributes = if palette { gpu::palette_vertex_attributes() } else { gpu::vertex_attributes() };
@@ -1851,7 +1933,7 @@ impl Inner {
         // GL: counter-clockwise faces are the front; the pass culls the back faces (layer 0) or nothing (layer 1)
         let raster = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(if variant == 0 { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
+            .cull_mode(if variant == 0 || variant == VARIANT_SOLID { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
@@ -1894,10 +1976,13 @@ impl Inner {
 
     /// What the compute pass should write for a pass over `handles`, by the Rust reference (`gpucull::reference_section`): per region the commands in the
     /// order of the list. The tests compare it with what the device made.
-    fn reference_commands(&self, params: &PassParams, handles: &[u32]) -> Vec<(RegionKey, Vec<DrawCmd>)> {
+    fn reference_commands(&self, params: &PassParams, buckets: std::ops::Range<usize>, handles: &[u32]) -> Vec<(RegionKey, Vec<DrawCmd>)> {
         let layer = params.layer;
         let frustum = Frustum::new(&params.proj, &params.model_view);
         let mut cull = CullPass::new(params, &frustum, self.opts.bucket_skip && layer == 0, handles.len() as u32, self.index_quads);
+        if layer == 0 {
+            cull = cull.with_buckets(buckets);
+        }
         if !self.opts.cull {
             cull.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
         }
@@ -2007,14 +2092,15 @@ impl Inner {
         }
         let params = &self.passes[i].params;
         let bucket_test = self.opts.bucket_skip && layer == 0;
+        let buckets = self.passes[i].buckets.clone();
         let frustum = Frustum::new(&params.proj, &params.model_view);
-        let mut cull = CullPass::new(params, &frustum, bucket_test, list.len() as u32, self.index_quads);
+        let mut cull = CullPass::new(params, &frustum, bucket_test, list.len() as u32, self.index_quads).with_buckets(buckets.clone());
         if !self.opts.cull {
             // (every plane lets everything through)
             cull.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
         }
-        // each region's segment of the commands: a section makes up to four with the bucket test, else one
-        let runs = if cull.eye.is_some() { gpucull::MAX_RUNS } else { 1 };
+        // each region's segment of the commands: a section makes up to four (over the seven cut-out buckets; three over the solid ones) with the bucket test, else one
+        let runs = if cull.eye.is_some() { gpucull::max_runs(&buckets) } else { 1 };
         let regions = self.book.region_slot_count();
         let room = &mut self.scratch.room;
         room.clear();
@@ -2026,6 +2112,7 @@ impl Inner {
         let cam = params.cam;
         let keys = (0..regions as u32).map(|rs| self.book.region_in_slot(rs)).collect();
         let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: list.len() as u32, regions_out: 0, infos: infos.clone(), keys, ordered: false, made_by: i };
+        let mut near: Vec<f64> = Vec::new();
         for (rs, info) in infos.iter().enumerate() {
             if info.cap == 0 {
                 continue;
@@ -2041,6 +2128,11 @@ impl Inner {
                 }
             }
             plan.regions.push(RegionDraw { arena: arena.buf.buffer, cmd_offset: u64::from(info.base) * draw::CMD_SIZE as u64, count_offset: rs as u64 * 4, cap: info.cap, region_slot: rs as u32 });
+            near.push(region_distance_sq(key, cam));
+        }
+        // SOD-15: the opaque layer nearest region first (the depth test then rejects the hidden fragments early); the slot breaks ties
+        if self.opts.front_to_back && layer == 0 {
+            sort_front_to_back(&mut plan.regions, &near);
         }
         Ok(Some(plan))
     }
@@ -2225,7 +2317,8 @@ impl Inner {
         let mut total = DrawStats::default();
         for i in from..self.passes.len() {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);
-            let pipeline = self.pipeline(variant(layer, depth_only), target.color_format)?;
+            let solid = self.passes[i].solid;
+            let pipeline = self.pipeline(variant(layer, depth_only, solid), target.color_format)?;
             unsafe {
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 d.cmd_set_viewport(cmd, 0, &[viewport]);
@@ -2240,17 +2333,35 @@ impl Inner {
                     self.stats.total_translucent_sections += u64::from(r.listed);
                     self.stats.total_ordered_sections += u64::from(r.listed);
                 }
+                if solid {
+                    self.stats.total_solid_passes += 1;
+                }
+                if layer == 0 {
+                    self.stats.total_opaque_regions += u64::from(r.gpu_regions);
+                    if self.opts.front_to_back {
+                        self.stats.total_sorted_regions += u64::from(r.gpu_regions);
+                    }
+                }
                 total.add(&r);
                 continue;
             }
             // (the handles leave the pass while it is drawn: the draw borrows the rest of the renderer)
             let draws = std::mem::take(&mut self.passes[i].draws);
             let env = PassEnv { dev: &dev, cmd, book: &self.book, phys: &self.phys, waiting: &waiting, index_quads: self.index_quads, opts: self.opts, indirect, counted };
-            let r = draw_pass(&env, &self.passes[i].params, &draws, &mut self.slots[slot].ring, &mut self.scratch);
+            if solid {
+                self.stats.total_solid_passes += 1;
+            }
+            let r = draw_pass(&env, &self.passes[i].params, self.passes[i].buckets.clone(), &draws, &mut self.slots[slot].ring, &mut self.scratch);
             self.passes[i].draws = draws;
             let r = r?;
             if layer == 1 && !depth_only {
                 self.stats.total_translucent_sections += u64::from(r.listed);
+            }
+            if layer == 0 && self.opts.group {
+                self.stats.total_opaque_regions += u64::from(r.regions);
+                if self.opts.front_to_back {
+                    self.stats.total_sorted_regions += u64::from(r.regions);
+                }
             }
             total.add(&r);
         }
@@ -2339,6 +2450,23 @@ fn draw_pass_gpu(dev: &Device, cmd: vk::CommandBuffer, plan: &PassPlan) -> DrawS
     st
 }
 
+/// The squared distance from the eye (`cam`, the camera in world blocks) to a region's box: x and z span the region's 128 blocks, y the world's 256.
+fn region_distance_sq(key: RegionKey, cam: (f64, f64, f64)) -> f64 {
+    let gap = |lo: f64, hi: f64, at: f64| (lo - at).max(at - hi).max(0.0);
+    let (x0, z0) = (f64::from(key.0 * 128), f64::from(key.1 * 128));
+    let (dx, dy, dz) = (gap(x0, x0 + 128.0, cam.0), gap(0.0, 256.0, cam.1), gap(z0, z0 + 128.0, cam.2));
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Puts `regions` in the order of `dist` (parallel to it), nearest first; equal distances keep the regions' slot order.
+fn sort_front_to_back(regions: &mut [RegionDraw], dist: &[f64]) {
+    debug_assert_eq!(regions.len(), dist.len());
+    let mut order: Vec<usize> = (0..regions.len()).collect();
+    order.sort_by(|&a, &b| dist[a].total_cmp(&dist[b]).then(regions[a].region_slot.cmp(&regions[b].region_slot)));
+    let sorted: Vec<RegionDraw> = order.iter().map(|&i| regions[i]).collect();
+    regions.copy_from_slice(&sorted);
+}
+
 /// A box that holds nothing (the open run of the ordered translucent pass has no section yet).
 const EMPTY_BOX: ([f64; 3], [f64; 3]) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
 
@@ -2366,7 +2494,7 @@ pub const GHOST: u32 = 1 << 31;
 
 /// The draws of one pass: `handles` are the game's list (section slot + 1, [`GHOST`] for a ghost), in the order it gave them. The pipeline, the descriptors and the
 /// index buffer are bound by the caller.
-fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut Ring, scratch: &mut Scratch) -> Result<DrawStats, VkError> {
+fn draw_pass(env: &PassEnv<'_>, params: &PassParams, buckets: std::ops::Range<usize>, handles: &[u32], ring: &mut Ring, scratch: &mut Scratch) -> Result<DrawStats, VkError> {
     let mut st = DrawStats::default();
     let layer = params.layer;
     // the opaque layer (and the depth-only pass) is order-insensitive: its sections are drawn region by region; the translucent colour pass
@@ -2456,7 +2584,7 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
             hint = at;
             let cmds = &mut scratch.groups[at].cmds;
             let before = cmds.len();
-            let sk = draw::section_commands(shape, first, slot, eye_local, &mut |c| cmds.push(c));
+            let sk = draw::section_commands(shape, first, slot, eye_local, buckets.clone(), &mut |c| cmds.push(c));
             st.buckets_skipped += sk.buckets;
             st.quads_skipped += sk.quads;
             st.drawn += u32::from(cmds.len() > before);
@@ -2470,7 +2598,7 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
             run_region = Some((rec.region, buffer));
             let before = scratch.run.len();
             let run = &mut scratch.run;
-            let sk = draw::section_commands(shape, first, slot, eye_local, &mut |c| run.push(c));
+            let sk = draw::section_commands(shape, first, slot, eye_local, buckets.clone(), &mut |c| run.push(c));
             st.buckets_skipped += sk.buckets;
             st.quads_skipped += sk.quads;
             st.drawn += u32::from(scratch.run.len() > before);
@@ -2479,6 +2607,11 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
     if let Some((_, b)) = run_region.take() {
         emit(env, ring, b, &scratch.run, &mut bound, &mut st)?;
         scratch.run.clear();
+    }
+    // SOD-15: the opaque layer's groups nearest region first (equal distances keep the list's order: the sort is stable)
+    if grouped && layer == 0 && env.opts.front_to_back {
+        let eye = params.cam;
+        scratch.groups[..scratch.active].sort_by(|a, b| region_distance_sq(a.region, eye).total_cmp(&region_distance_sq(b.region, eye)));
     }
     for g in &scratch.groups[..scratch.active] {
         emit(env, ring, g.buffer, &g.cmds, &mut bound, &mut st)?;
@@ -2611,6 +2744,35 @@ mod tests {
     /// The first frame number (counting submitted frames) at whose begin `tag` is released.
     fn released_at(tag: u64, f: usize) -> u64 {
         (0..).find(|&s| tag <= release_threshold(s, f)).unwrap()
+    }
+
+    fn region(slot: u32) -> RegionDraw {
+        RegionDraw { arena: vk::Buffer::null(), cmd_offset: u64::from(slot) * 100, count_offset: u64::from(slot) * 4, cap: 1, region_slot: slot }
+    }
+
+    #[test]
+    fn the_distance_to_a_region_is_the_distance_to_its_box() {
+        // inside the box (x 128..256, y 0..256, z -128..0): 0
+        assert_eq!(region_distance_sq((1, -1), (200.0, 64.0, -50.0)), 0.0);
+        // beside it in x only, above it in y only, and a corner
+        assert_eq!(region_distance_sq((1, -1), (100.0, 64.0, -50.0)), 28.0 * 28.0);
+        assert_eq!(region_distance_sq((1, -1), (200.0, 300.0, -50.0)), 44.0 * 44.0);
+        assert_eq!(region_distance_sq((1, -1), (260.0, -10.0, 5.0)), 4.0 * 4.0 + 10.0 * 10.0 + 5.0 * 5.0);
+        // the other side
+        assert_eq!(region_distance_sq((0, 0), (-3.0, 128.0, 131.0)), 3.0 * 3.0 + 3.0 * 3.0);
+    }
+
+    #[test]
+    fn regions_are_drawn_nearest_first_and_equal_distances_keep_the_slot_order() {
+        let mut regions: Vec<RegionDraw> = [5, 2, 9, 0, 7].into_iter().map(region).collect();
+        sort_front_to_back(&mut regions, &[9.0, 1.0, 4.0, 1.0, 0.0]);
+        // 7 (0), then 0 and 2 (1, the slot decides), then 9 (4), then 5 (9)
+        assert_eq!(regions.iter().map(|r| r.region_slot).collect::<Vec<_>>(), [7, 0, 2, 9, 5]);
+        // the commands travel with their regions
+        assert!(regions.iter().all(|r| r.cmd_offset == u64::from(r.region_slot) * 100 && r.count_offset == u64::from(r.region_slot) * 4));
+        let mut none: Vec<RegionDraw> = Vec::new();
+        sort_front_to_back(&mut none, &[]);
+        assert!(none.is_empty());
     }
 
     #[test]

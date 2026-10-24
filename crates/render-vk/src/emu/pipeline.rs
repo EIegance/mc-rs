@@ -44,6 +44,8 @@ pub struct PipelineKey {
     /// With `instanced`: the texture of a part is an index in the instance into the bindless arrays of set 4 (N1c, modern tier): the entry points
     /// `vs_inst_b` / `fs_inst_b` of the `emu_bindless` module.
     pub bindless: bool,
+    /// The vertex stage is `vs_cloud` (SOD-20, the cached fancy clouds: the scroll is added in the shader, the colour is a second vertex stream).
+    pub cloud: bool,
 }
 
 impl PipelineKey {
@@ -55,15 +57,21 @@ impl PipelineKey {
     /// The key for a blend function and colour write mask (neither is part of it with dynamic blend state).
     pub fn for_parts(color_format: vk::Format, blend: BlendKey, write_mask: u8, dynamic_blend: bool) -> PipelineKey {
         if dynamic_blend {
-            return PipelineKey { color_format: color_format.as_raw(), blend: BlendKey { enabled: false, src: 0, dst: 0 }, write_mask: 0xF, instanced: false, bindless: false };
+            return PipelineKey { color_format: color_format.as_raw(), blend: BlendKey { enabled: false, src: 0, dst: 0 }, write_mask: 0xF, instanced: false, bindless: false, cloud: false };
         }
         let blend = if blend.enabled { blend } else { BlendKey { enabled: false, src: 0, dst: 0 } };
-        PipelineKey { color_format: color_format.as_raw(), blend, write_mask, instanced: false, bindless: false }
+        PipelineKey { color_format: color_format.as_raw(), blend, write_mask, instanced: false, bindless: false, cloud: false }
     }
 
     /// The same key for the instanced vertex stage.
     pub fn instanced(mut self) -> PipelineKey {
         self.instanced = true;
+        self
+    }
+
+    /// The same key for the cloud vertex stage.
+    pub fn cloud(mut self) -> PipelineKey {
+        self.cloud = true;
         self
     }
 
@@ -331,6 +339,7 @@ pub fn create_pipeline(
             .name(match (key.instanced, key.bindless) {
                 (true, true) => c"vs_inst_b",
                 (true, false) => c"vs_inst",
+                (false, _) if key.cloud => c"vs_cloud",
                 (false, _) => c"vs_main",
             }),
         vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(module).name(if key.bindless && key.instanced {
@@ -339,9 +348,16 @@ pub fn create_pipeline(
             c"fs_main"
         }),
     ];
-    let bindings = [vk::VertexInputBindingDescription { binding: 0, stride: 32, input_rate: vk::VertexInputRate::VERTEX }];
+    let mut bindings = vec![vk::VertexInputBindingDescription { binding: 0, stride: 32, input_rate: vk::VertexInputRate::VERTEX }];
     // (the instanced stage reads the position, texture coordinate and normal only: the colour and lightmap coordinate are the instance's)
-    let attributes: Vec<_> = vertex_attributes().into_iter().filter(|a| !key.instanced || matches!(a.location, 0 | 1 | 3)).collect();
+    let mut attributes: Vec<_> = vertex_attributes().into_iter().filter(|a| !key.instanced || matches!(a.location, 0 | 1 | 3)).collect();
+    if key.cloud {
+        // (the clouds' colour comes from a second stream of four bytes per vertex, written each frame: the mesh itself never changes)
+        bindings.push(vk::VertexInputBindingDescription { binding: 1, stride: 4, input_rate: vk::VertexInputRate::VERTEX });
+        for a in attributes.iter_mut().filter(|a| a.location == 2) {
+            (a.binding, a.offset) = (1, 0);
+        }
+    }
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&bindings)
         .vertex_attribute_descriptions(&attributes);

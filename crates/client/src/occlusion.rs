@@ -84,20 +84,26 @@ pub struct OpaqueMap {
     holes: Vec<u32>,
 }
 
+/// The sprites of the atlas that are fully opaque in every animation frame, as `[x, y, width, height]` in texels (the occlusion culling's opaque
+/// pixels, and SOD-10's solid quads).
+pub fn opaque_rects(atlas: &Atlas) -> Vec<[i32; 4]> {
+    atlas
+        .sprites
+        .iter()
+        .filter(|s| !s.frames.is_empty() && s.width > 0 && s.height > 0)
+        .filter(|s| s.frames.iter().all(|f| f.iter().all(|&p| p >> 24 == 0xFF)))
+        .map(|s| [s.x, s.y, s.width, s.height])
+        .collect()
+}
+
 impl OpaqueMap {
     pub fn from_atlas(atlas: &Atlas) -> Self {
         let (w, h) = (atlas.width.max(1), atlas.height.max(1));
         // pixels start as not opaque; a sprite whose every frame is fully opaque makes its rectangle opaque
         let mut opaque = vec![false; (w * h) as usize];
-        for s in &atlas.sprites {
-            if s.frames.is_empty() || s.width <= 0 || s.height <= 0 {
-                continue;
-            }
-            if !s.frames.iter().all(|f| f.iter().all(|&p| p >> 24 == 0xFF)) {
-                continue;
-            }
-            for y in s.y.max(0)..(s.y + s.height).min(h) {
-                for x in s.x.max(0)..(s.x + s.width).min(w) {
+        for [sx, sy, sw, sh] in opaque_rects(atlas) {
+            for y in sy.max(0)..(sy + sh).min(h) {
+                for x in sx.max(0)..(sx + sw).min(w) {
                     opaque[(y * w + x) as usize] = true;
                 }
             }

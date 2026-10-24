@@ -5,8 +5,8 @@
 //! flags it passes: those win over the file in the game, so a launched game always starts with the launcher's values.
 
 use crate::game::{
-    cull_leaves_text, flight_key_letter, Build, Layout, Settings, Side, CULL_LEAVES_MAX, ENTITY_DISTANCE_RANGE, FLIGHT_SECONDS_RANGE, GAME_MARKER, SERVER_VIEW_DISTANCE_RANGE,
-    SIMULATION_DISTANCE_RANGE,
+    cull_leaves_text, flight_key_letter, render_scale_clamped, upscaler_word, Build, Layout, Settings, Side, CULL_LEAVES_MAX, ENTITY_DISTANCE_RANGE, FLIGHT_SECONDS_RANGE, GAME_MARKER,
+    SERVER_VIEW_DISTANCE_RANGE, SIMULATION_DISTANCE_RANGE, UPSCALERS,
 };
 
 /// The file the launcher writes into the Rust client's game folder.
@@ -62,6 +62,8 @@ impl Settings {
         line("flight_key", flight_key_letter(&self.flight_key).to_string());
         line("skin_transparency", word(self.skin_transparency).into());
         line("cull_leaves", cull_leaves_text(self.cull_leaves));
+        line("render_scale", render_scale_clamped(self.render_scale).to_string());
+        line("upscaler", upscaler_word(&self.upscaler).into());
         out
     }
 
@@ -103,6 +105,12 @@ impl Settings {
                     "off" | "0" => self.cull_leaves = 0,
                     n => self.cull_leaves = n.parse::<u8>().ok().filter(|n| (1..=CULL_LEAVES_MAX).contains(n)).unwrap_or(self.cull_leaves),
                 },
+                "render_scale" => self.render_scale = number.map_or(self.render_scale, render_scale_clamped),
+                "upscaler" => {
+                    if let Some((word, _)) = UPSCALERS.iter().find(|(w, _)| *w == value.to_ascii_lowercase()) {
+                        self.upscaler = (*word).to_string();
+                    }
+                }
                 "flight_recorder" => self.flight_recorder = on.unwrap_or(self.flight_recorder),
                 "flight_seconds" => self.flight_seconds = number.map_or(self.flight_seconds, |n| clamp(n, &FLIGHT_SECONDS_RANGE)),
                 "flight_key" if value.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) => self.flight_key = flight_key_letter(value).to_string(),
@@ -172,6 +180,8 @@ mod tests {
             flight_key: "M".into(),
             skin_transparency: true,
             cull_leaves: 3,
+            render_scale: 75,
+            upscaler: "nearest".into(),
             ..Settings::default()
         }
     }
@@ -212,6 +222,8 @@ mod tests {
             "flight_key=R",
             "skin_transparency=off",
             "cull_leaves=off",
+            "render_scale=100",
+            "upscaler=bilinear",
         ] {
             assert!(text.lines().any(|l| l == want), "{want} in {text}");
         }

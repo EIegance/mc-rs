@@ -181,6 +181,60 @@ fn vs_main(
     return o;
 }
 
+// The cached fancy clouds (SOD-20, `emu/cloud.rs`). The mesh is the clouds' 64 cells with the scroll left out; the vertex stage adds it with the
+// float operations of `renderFancyClouds`, in its order (an add or a subtract per step, so there is no product for the driver to fuse into a sum):
+//   position  x = ((cell - scroll x) + offset) [+ 1.0 - eps], z likewise, y = camera height [+ 4.0 [- eps]]
+//   texture   u = (cell + offset) * 0.00390625 [made on the CPU, in the mesh] + the integer part of the scroll
+// The vertex carries: pos.x / pos.z the cell's corner, pos.y the kind (y kind + 3 * x kind + 6 * z kind), light the offsets inside the cell, uv the
+// products. The draw's constants (push.rs of the emulator, `cloud::push`) are the scroll: normal.xyz = (scroll x, scroll z, camera height),
+// uv0 = the integer part of the scroll. The colour is the second stream (bound at location 2 by the pipeline). The rest of the stage is `vs_main`'s.
+const CLOUD_EPS: f32 = 0.0009765625;
+
+@vertex
+fn vs_cloud(
+    @location(0) pos: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) normal: vec4<f32>,
+    @location(4) light: vec2<i32>,
+) -> VsOut {
+    let code = u32(pos.y);
+    let yk = code % 3u;
+    let xk = (code / 3u) % 2u;
+    let zk = code / 6u;
+    var x = (pos.x - pc.normal.x) + f32(light.x);
+    if xk == 1u {
+        x = (x + 1.0) - CLOUD_EPS;
+    }
+    var z = (pos.z - pc.normal.y) + f32(light.y);
+    if zk == 1u {
+        z = (z + 1.0) - CLOUD_EPS;
+    }
+    var y = pc.normal.z;
+    if yk >= 1u {
+        y = y + 4.0;
+    }
+    if yk == 2u {
+        y = y - CLOUD_EPS;
+    }
+    var o: VsOut;
+    let obj = vec4<f32>(x, y, z, 1.0);
+    let eye = ub.mv * obj;
+    var clip = ub.proj * eye;
+    clip.z = (clip.w - clip.z) * 0.5;
+    o.pos = clip;
+    var base = pc.color;
+    if (pc.flags & FLAG_VERTEX_COLOR) != 0u {
+        base = color;
+    }
+    o.color = base;
+    let st = vec2<f32>(uv.x + pc.uv0.x, uv.y + pc.uv0.y);
+    o.uv0 = ub.tex0 * texgen(vec4<f32>(st, 0.0, 1.0), obj, eye);
+    o.uv1 = ub.tex1 * vec4<f32>(pc.uv1, 0.0, 1.0);
+    o.fog_dist = select(abs(eye.z), length(eye.xyz), (pc.flags & FLAG_RADIAL) != 0u);
+    return o;
+}
+
 // One model part of an entity (N1): the part's mesh (tesselator vertices: position, texture coordinates, normal), drawn once per instance.
 // The instance carries what changes from part to part under the same state: the modelview (3 rows; the game's modelview is affine), the
 // normal matrix (rows of the inverse of its 3x3, the GL_RESCALE_NORMAL factor in n0.w), the current colour and the lightmap coordinate.

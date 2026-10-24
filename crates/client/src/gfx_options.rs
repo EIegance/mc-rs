@@ -19,6 +19,12 @@
 //! - `section_graph=on|off` (SOD-6, `renderer=vulkan`): sections that no line of sight from the eye reaches past the drawn opaque faces are
 //!   left out of the terrain passes (`section_graph.rs`). The picture is the same; default [`SECTION_GRAPH_DEFAULT`] (off). `section_graph_gl=on|off`:
 //!   the same for the `gl` renderer, default off (the GL renderer's call sequence is the parity reference). Both apply at once.
+//! - `vk_opaque_front_to_back=on|off` (SOD-15, `renderer=vulkan` with the native terrain and `gpu_culling`; the picture is the same): the opaque terrain's regions are
+//!   drawn nearest first (by the distance from the eye to the region's box), so the depth test rejects hidden fragments early. Only the order of the draws
+//!   changes. Default [`VK_OPAQUE_FRONT_TO_BACK_DEFAULT`]. Applies at once.
+//! - `vk_solid_split=on|off` (SOD-10, `renderer=vulkan` with the native terrain; the picture is the same): the opaque terrain's quads that no alpha test can discard
+//!   (their texels are opaque in every frame and at every mip level) are drawn first by a fragment shader without `discard`, so a graphics card can test and write
+//!   depth before it runs the shader (early-Z). Default [`VK_SOLID_SPLIT_DEFAULT`] (off: no gain on a discrete card). Applies at once (the sections are meshed again).
 //! - `vk_watertight_seams=on|off` (SOD-6b, `renderer=vulkan` with the native terrain; NOT vanilla): the terrain's vertices are placed from their absolute
 //!   position alone, so neighbouring sections' shared corners are bit-identical and the 1-pixel cracks of the original's per-section matrices (and its
 //!   sparkle) are gone; the section graph then lets the faces on a section's box block (much more culling). Default [`VK_WATERTIGHT_DEFAULT`] (on); off is the
@@ -38,6 +44,9 @@
 //! - `vk_native_model_walk=on|off` (SOD-18, `renderer=vulkan` with `emu_thread`; the picture is the same): the matrix calls of a mob's model parts (push,
 //!   translate, rotate, scale, a part drawn, pop: three quarters of what the game thread hands the emulator with a crowd) wait in a buffer on the game's
 //!   thread and reach the worker as one command (`render-vk`'s `entities::walk`), not one command each. Default [`VK_NATIVE_MODEL_WALK_DEFAULT`]. Applies at once.
+//! - `vk_cached_clouds=on|off` (SOD-20, `renderer=vulkan` with `sky_path=native`; the picture is the same): the fancy clouds' 64 cells are not built again every frame
+//!   (about 5 600 vertices a pass, written and uploaded twice): the mesh is made once on the graphics card and its vertex shader adds the scroll with the original's
+//!   `f32` operations in the original's order. Default [`VK_CACHED_CLOUDS_DEFAULT`]. Applies at once.
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
@@ -69,6 +78,11 @@
 //!   the Music and Sound sliders of options.txt. Apply at once when set in game.
 //! - `zoom_key=on|off` (EXT-ZOOM, default on): holding the zoom key (`key.zoom` of the controls, C) divides the FOV by 4 and the mouse by 4
 //!   (`zoom.rs`); off: the key does nothing.
+//! - `zoom_amount=2..10` (EXT-ZOOM2, default 4), `zoom_easing=on|off` (default off), `zoom_easing_speed=1..10` (default 5), `zoom_scroll=on|off`
+//!   (default off), `zoom_hide=nothing|crosshair|hud|both` (default nothing): the zoom's divisor, its glide, the wheel while zoomed and what the
+//!   HUD leaves out (`zoom.rs`). The defaults are the zoom of EXT-ZOOM. Apply at once.
+//! - `depth_fog=0..100` (EXT-DEPTHFOG, default 100 = vanilla): how far the fog colour darkens towards the void at low Y (`depth_fog.rs`).
+//!   Applies at once.
 //! - `light_overlay=on|off`, `light_overlay_mode`, `light_overlay_radius`, `light_overlay_red`, `light_overlay_source`, `light_overlay_hide_safe`
 //!   (EXT-LIGHTOV, `light_overlay.rs`, default off): the light level overlay on the top faces of the blocks a mob could spawn on; the key
 //!   `key.lightoverlay` (F9) flips `light_overlay`. Applies at once.
@@ -140,6 +154,10 @@ pub struct GfxOptions {
     /// `section_graph` (SOD-6; the Vulkan renderer's) and `section_graph_gl` (the OpenGL renderer's).
     pub section_graph: bool,
     pub section_graph_gl: bool,
+    /// `vk_opaque_front_to_back` (SOD-15; only the Vulkan renderer's native terrain reads it).
+    pub vk_opaque_front_to_back: bool,
+    /// `vk_solid_split` (SOD-10; only the Vulkan renderer's native terrain reads it).
+    pub vk_solid_split: bool,
     /// `vk_watertight_seams` (SOD-6b; only the Vulkan renderer's native terrain reads it).
     pub vk_watertight_seams: bool,
     /// `vk_vertex_palette` (SOD-5; only the Vulkan renderer's native terrain reads it).
@@ -152,6 +170,8 @@ pub struct GfxOptions {
     pub vk_dry_entities_sink: bool,
     /// `vk_native_model_walk` (SOD-18; only the Vulkan renderer's threaded emulator reads it).
     pub vk_native_model_walk: bool,
+    /// `vk_cached_clouds` (SOD-20; only the Vulkan renderer's emulator reads it).
+    pub vk_cached_clouds: bool,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
@@ -174,6 +194,18 @@ pub struct GfxOptions {
     pub sound_levels: crate::sound_category::Levels,
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
     pub zoom_key: bool,
+    /// `zoom_amount` (EXT-ZOOM2, not vanilla): the zoom's divisor, 2 to 10 (default 4).
+    pub zoom_amount: u8,
+    /// `zoom_easing` (EXT-ZOOM2): the zoom glides in and out (off by default).
+    pub zoom_easing: bool,
+    /// `zoom_easing_speed` (EXT-ZOOM2): 1 to 10 (default 5).
+    pub zoom_easing_speed: u8,
+    /// `zoom_scroll` (EXT-ZOOM2): the wheel sets the zoom amount while the zoom key is held (off by default: the wheel is the hotbar's).
+    pub zoom_scroll: bool,
+    /// `zoom_hide` (EXT-ZOOM2): what the HUD leaves out while zoomed.
+    pub zoom_hide: crate::zoom::Hide,
+    /// `depth_fog` (EXT-DEPTHFOG, not vanilla unless 100): the darkening of the fog colour towards the void, in per cent (100 = vanilla).
+    pub depth_fog: u8,
     /// `connected_textures` (EXT-CTM, not vanilla): connected textures for glass, panes and bars (off = vanilla).
     pub connected_textures: crate::ctm::CtmLevel,
     /// The particle options (VK-P): `particle_amount_<group>`, `potion_particles`, `far_block_particles`.
@@ -207,6 +239,8 @@ impl Default for GfxOptions {
             gpu_culling: GPU_CULLING_DEFAULT,
             vk_gpu_translucent: VK_GPU_TRANSLUCENT_DEFAULT,
             section_graph: SECTION_GRAPH_DEFAULT,
+            vk_opaque_front_to_back: VK_OPAQUE_FRONT_TO_BACK_DEFAULT,
+            vk_solid_split: VK_SOLID_SPLIT_DEFAULT,
             vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
             vk_vertex_palette: VK_VERTEX_PALETTE_DEFAULT,
             section_graph_gl: false,
@@ -214,6 +248,7 @@ impl Default for GfxOptions {
             entity_indirect: ENTITY_INDIRECT_DEFAULT,
             vk_dry_entities_sink: VK_DRY_ENTITIES_SINK_DEFAULT,
             vk_native_model_walk: VK_NATIVE_MODEL_WALK_DEFAULT,
+            vk_cached_clouds: VK_CACHED_CLOUDS_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             lazy_animation: default_lazy_animation("gl"),
@@ -222,6 +257,12 @@ impl Default for GfxOptions {
             weather_opacity: 100,
             sound_levels: crate::sound_category::VANILLA,
             zoom_key: true,
+            zoom_amount: crate::zoom::AMOUNT_DEFAULT,
+            zoom_easing: false,
+            zoom_easing_speed: crate::zoom::SPEED_DEFAULT,
+            zoom_scroll: false,
+            zoom_hide: crate::zoom::Hide::Nothing,
+            depth_fog: crate::depth_fog::DEFAULT,
             connected_textures: crate::ctm::CtmLevel::Off,
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
@@ -304,7 +345,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::light_overlay::is_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "connected_textures" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" && k != "vk_native_model_walk" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::light_overlay::is_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && !is_zoom_key(k) && k != "depth_fog" && k != "connected_textures" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "vk_opaque_front_to_back" && k != "vk_solid_split" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" && k != "vk_native_model_walk" && k != "vk_cached_clouds" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -361,12 +402,15 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_gpu_translucent = resolve_switch(&value, "vk_gpu_translucent", VK_GPU_TRANSLUCENT_DEFAULT, warnings);
     o.section_graph = resolve_switch(&value, "section_graph", SECTION_GRAPH_DEFAULT, warnings);
     o.section_graph_gl = resolve_switch(&value, "section_graph_gl", false, warnings);
+    o.vk_opaque_front_to_back = resolve_switch(&value, "vk_opaque_front_to_back", VK_OPAQUE_FRONT_TO_BACK_DEFAULT, warnings);
+    o.vk_solid_split = resolve_switch(&value, "vk_solid_split", VK_SOLID_SPLIT_DEFAULT, warnings);
     o.vk_watertight_seams = resolve_switch(&value, "vk_watertight_seams", VK_WATERTIGHT_DEFAULT, warnings);
     o.vk_vertex_palette = resolve_switch(&value, "vk_vertex_palette", VK_VERTEX_PALETTE_DEFAULT, warnings);
     o.emu_thread = resolve_emu_thread(&value, warnings);
     o.entity_indirect = resolve_switch(&value, "entity_indirect", ENTITY_INDIRECT_DEFAULT, warnings);
     o.vk_dry_entities_sink = resolve_switch(&value, "vk_dry_entities_sink", VK_DRY_ENTITIES_SINK_DEFAULT, warnings);
     o.vk_native_model_walk = resolve_switch(&value, "vk_native_model_walk", VK_NATIVE_MODEL_WALK_DEFAULT, warnings);
+    o.vk_cached_clouds = resolve_switch(&value, "vk_cached_clouds", VK_CACHED_CLOUDS_DEFAULT, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
@@ -400,10 +444,64 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("connected_textures '{v}' is not off, pack, glass or glass+panes, using off")),
         }
     }
+    resolve_zoom(&value, &mut o, warnings);
+    if let Some(v) = value("depth_fog") {
+        match parse_percent(&v) {
+            Some(p) => o.depth_fog = p,
+            None => warnings.push(format!("depth_fog '{v}' is not 0 to 100, using 100")),
+        }
+    }
     o.fog = crate::fog_options::resolve(&value, warnings);
     o.mip = crate::mip_options::resolve(&value, warnings);
     o.light_overlay = crate::light_overlay::resolve(&value, warnings);
     o
+}
+
+/// The zoom keys after `zoom_key` (EXT-ZOOM2): `zoom_amount`, `zoom_easing`, `zoom_easing_speed`, `zoom_scroll`, `zoom_hide`.
+pub const ZOOM_KEYS: [&str; 5] = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide"];
+
+fn is_zoom_key(key: &str) -> bool {
+    ZOOM_KEYS.contains(&key)
+}
+
+/// A whole number from `lo` to `hi`, with an optional unit after it (`4x`).
+fn parse_ranged(v: &str, lo: u8, hi: u8, unit: char) -> Option<u8> {
+    let n: u8 = v.trim().trim_end_matches(unit).trim().parse().ok()?;
+    (lo..=hi).contains(&n).then_some(n)
+}
+
+fn resolve_zoom(value: &dyn Fn(&str) -> Option<String>, o: &mut GfxOptions, warnings: &mut Vec<String>) {
+    use crate::zoom::{AMOUNT_RANGE, SPEED_RANGE};
+    if let Some(v) = value("zoom_amount") {
+        match parse_ranged(&v, AMOUNT_RANGE.0, AMOUNT_RANGE.1, 'x') {
+            Some(n) => o.zoom_amount = n,
+            None => warnings.push(format!("zoom_amount '{v}' is not {} to {}, using {}", AMOUNT_RANGE.0, AMOUNT_RANGE.1, o.zoom_amount)),
+        }
+    }
+    if let Some(v) = value("zoom_easing") {
+        match parse_bool(&v) {
+            Some(b) => o.zoom_easing = b,
+            None => warnings.push(format!("zoom_easing '{v}' is not on or off, using off")),
+        }
+    }
+    if let Some(v) = value("zoom_easing_speed") {
+        match parse_ranged(&v, SPEED_RANGE.0, SPEED_RANGE.1, ' ') {
+            Some(n) => o.zoom_easing_speed = n,
+            None => warnings.push(format!("zoom_easing_speed '{v}' is not {} to {}, using {}", SPEED_RANGE.0, SPEED_RANGE.1, o.zoom_easing_speed)),
+        }
+    }
+    if let Some(v) = value("zoom_scroll") {
+        match parse_bool(&v) {
+            Some(b) => o.zoom_scroll = b,
+            None => warnings.push(format!("zoom_scroll '{v}' is not on or off, using off")),
+        }
+    }
+    if let Some(v) = value("zoom_hide") {
+        match crate::zoom::Hide::parse(&v) {
+            Some(h) => o.zoom_hide = h,
+            None => warnings.push(format!("zoom_hide '{v}' is not nothing, crosshair, hud or both, using nothing")),
+        }
+    }
 }
 
 /// The frame limiter keys (VK-F).
@@ -703,6 +801,15 @@ pub const GPU_CULLING_DEFAULT: bool = true;
 /// byte-identical to the CPU path's (`MC_GFX_DIFF=vk_gpu_translucent`), and the render thread saves the draw list it built per section.
 pub const VK_GPU_TRANSLUCENT_DEFAULT: bool = true;
 
+/// The default of `vk_opaque_front_to_back` (SOD-15): on. The GPU-made opaque pass draws its regions nearest first so early-Z rejects hidden fragments;
+/// the picture is the same (`MC_GFX_DIFF=vk_opaque_front_to_back`, the CPU lists as the deterministic gate).
+pub const VK_OPAQUE_FRONT_TO_BACK_DEFAULT: bool = true;
+
+/// The default of `vk_solid_split` (SOD-10): off. The opaque terrain's solid quads are drawn without the alpha test (early-Z); the picture is the same
+/// (`MC_GFX_DIFF=vk_solid_split`, the CPU lists as the deterministic gate), but on the dev PC's RTX 4060 Ti the second pass costs more than early-Z saves
+/// (`docs/decisions/pending/sod10-solid-split.md`). It is there for the weak and integrated cards it is meant for.
+pub const VK_SOLID_SPLIT_DEFAULT: bool = false;
+
 // ---- M0: the tier of the Vulkan renderer (a separate block; docs/decisions/pending/n1c-bindless-entities.md) ----
 
 /// `vk_tier`: how much of the hardware the Vulkan renderer's native paths may use.
@@ -777,6 +884,9 @@ pub const VK_DRY_ENTITIES_SINK_DEFAULT: bool = true;
 /// The default of `vk_native_model_walk` (SOD-18): on. The worker runs the same region ops in the same order, only as one command per batch
 /// (`render_vk::entities::walk`, `MC_GFX_DIFF=vk_native_model_walk`); only the Vulkan renderer with `emu_thread` reads it.
 pub const VK_NATIVE_MODEL_WALK_DEFAULT: bool = true;
+/// The default of `vk_cached_clouds` (SOD-20): on. The fancy clouds are drawn from a mesh kept on the graphics card; every frame is byte-identical to the
+/// tesselator batch's (`MC_GFX_DIFF=vk_cached_clouds`); only the Vulkan renderer with `sky_path=native` reads it.
+pub const VK_CACHED_CLOUDS_DEFAULT: bool = true;
 
 /// An on / off key from the file / environment value: a bad value warns and keeps the default.
 fn resolve_switch(value: &dyn Fn(&str) -> Option<String>, key: &str, default: bool, warnings: &mut Vec<String>) -> bool {
@@ -940,6 +1050,17 @@ pub fn zoom_key() -> bool {
     current().zoom_key
 }
 
+/// The zoom options now (EXT-ZOOM2): the amount, the glide, the wheel and what the HUD hides.
+pub fn zoom() -> crate::zoom::Options {
+    let o = current();
+    crate::zoom::Options { amount: o.zoom_amount, easing: o.zoom_easing, speed: o.zoom_easing_speed, scroll: o.zoom_scroll, hide: o.zoom_hide }
+}
+
+/// `depth_fog` now: the darkening of the fog colour towards the void, in per cent (100 = vanilla).
+pub fn depth_fog() -> u8 {
+    current().depth_fog
+}
+
 /// The sky planes, the horizon's dark disc and the sunrise glow are drawn.
 pub fn sky() -> bool {
     detail(0)
@@ -1088,12 +1209,15 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "connected_textures"].iter().map(|k| k.to_string()));
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(ZOOM_KEYS.iter().map(|k| k.to_string()));
+    v.push("depth_fog".to_string());
+    v.push("connected_textures".to_string());
     v.extend(crate::sound_category::KEYS.iter().map(|k| k.to_string()));
     v.push("fog_scale".to_string());
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
@@ -1163,6 +1287,8 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     .into()));
     v.push(("gpu_culling".into(), onoff(o.gpu_culling)));
     v.push(("vk_gpu_translucent".into(), onoff(o.vk_gpu_translucent)));
+    v.push(("vk_opaque_front_to_back".into(), onoff(o.vk_opaque_front_to_back)));
+    v.push(("vk_solid_split".into(), onoff(o.vk_solid_split)));
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
     v.push(("vk_watertight_seams".into(), onoff(o.vk_watertight_seams)));
@@ -1171,6 +1297,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("entity_indirect".into(), onoff(o.entity_indirect)));
     v.push(("vk_dry_entities_sink".into(), onoff(o.vk_dry_entities_sink)));
     v.push(("vk_native_model_walk".into(), onoff(o.vk_native_model_walk)));
+    v.push(("vk_cached_clouds".into(), onoff(o.vk_cached_clouds)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -1191,6 +1318,12 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("far_block_particles".into(), onoff(o.particles.far_block_particles)));
     v.push(("weather_opacity".into(), o.weather_opacity.to_string()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
+    v.push(("zoom_amount".into(), o.zoom_amount.to_string()));
+    v.push(("zoom_easing".into(), onoff(o.zoom_easing)));
+    v.push(("zoom_easing_speed".into(), o.zoom_easing_speed.to_string()));
+    v.push(("zoom_scroll".into(), onoff(o.zoom_scroll)));
+    v.push(("zoom_hide".into(), o.zoom_hide.key().into()));
+    v.push(("depth_fog".into(), o.depth_fog.to_string()));
     v.push(("connected_textures".into(), o.connected_textures.as_str().into()));
     for (key, pct) in crate::sound_category::KEYS.iter().zip(o.sound_levels) {
         v.push((key.to_string(), pct.to_string()));
@@ -1538,6 +1671,30 @@ mod tests {
     }
 
     #[test]
+    fn the_zoom_keys_default_to_the_plain_zoom_and_parse_with_warnings() {
+        let (o, w) = options("", &[]);
+        assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog, w.len()), (4, false, 5, false, crate::zoom::Hide::Nothing, 100, 0));
+        let (o, w) = options("zoom_amount=8x\nzoom_easing=on\nzoom_easing_speed=3\nzoom_scroll=yes\nzoom_hide=HUD\ndepth_fog=0", &[]);
+        assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog, w.len()), (8, true, 3, true, crate::zoom::Hide::Hud, 0, 0));
+        assert_eq!(options("zoom_amount=3", &[("MC_GFX_ZOOM_AMOUNT", "9")]).0.zoom_amount, 9);
+        for (line, key) in [("zoom_amount=1", "zoom_amount"), ("zoom_amount=11", "zoom_amount"), ("zoom_easing=maybe", "zoom_easing"), ("zoom_easing_speed=0", "zoom_easing_speed"), ("zoom_scroll=2", "zoom_scroll"), ("zoom_hide=all", "zoom_hide"), ("depth_fog=101", "depth_fog")] {
+            let (o, w) = options(line, &[]);
+            assert_eq!(w.len(), 1, "{line}: {w:?}");
+            assert!(w[0].contains(key), "{w:?}");
+            assert_eq!(entries(&o), entries(&GfxOptions::default()), "{line}: a bad value keeps the default");
+        }
+        // the file text holds all six, in the order of the key list, right after zoom_key
+        let text = entries(&GfxOptions::default());
+        let order = file_order();
+        let at = order.iter().position(|k| k == "zoom_key").unwrap();
+        let wanted = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide", "depth_fog"];
+        assert_eq!(&order[at + 1..at + 7], wanted);
+        for (i, key) in wanted.iter().enumerate() {
+            assert_eq!(text.iter().position(|(k, _)| k == key), text.iter().position(|(k, _)| k == "zoom_key").map(|p| p + 1 + i));
+        }
+    }
+
+    #[test]
     fn slab_shading_fix_is_off_unless_asked_for_and_has_its_own_switch() {
         assert!(!options("", &[]).0.slab_shading_fix);
         assert!(options("slab_shading_fix=on", &[]).0.slab_shading_fix);
@@ -1832,6 +1989,36 @@ lazy_animation=on", &none).lazy_animation);
     }
 
     #[test]
+    fn vk_opaque_front_to_back_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_opaque_front_to_back, VK_OPAQUE_FRONT_TO_BACK_DEFAULT);
+        let (o, w) = options("vk_opaque_front_to_back=off", &[]);
+        assert_eq!((o.vk_opaque_front_to_back, w.len()), (false, 0));
+        assert!(options("vk_opaque_front_to_back=off", &[("MC_GFX_VK_OPAQUE_FRONT_TO_BACK", "on")]).0.vk_opaque_front_to_back);
+        let (o, w) = options("vk_opaque_front_to_back=maybe", &[]);
+        assert_eq!((o.vk_opaque_front_to_back, w.len()), (VK_OPAQUE_FRONT_TO_BACK_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_opaque_front_to_back: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_opaque_front_to_back".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_opaque_front_to_back"), at("vk_gpu_translucent") + 1);
+    }
+
+    #[test]
+    fn vk_solid_split_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_solid_split, VK_SOLID_SPLIT_DEFAULT);
+        let (o, w) = options("vk_solid_split=off", &[]);
+        assert_eq!((o.vk_solid_split, w.len()), (false, 0));
+        assert!(options("vk_solid_split=off", &[("MC_GFX_VK_SOLID_SPLIT", "on")]).0.vk_solid_split);
+        let (o, w) = options("vk_solid_split=maybe", &[]);
+        assert_eq!((o.vk_solid_split, w.len()), (VK_SOLID_SPLIT_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_solid_split: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_solid_split".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_solid_split"), at("vk_opaque_front_to_back") + 1);
+    }
+
+    #[test]
     fn vk_vertex_palette_takes_its_default_the_file_and_the_environment() {
         assert_eq!(GfxOptions::default().vk_vertex_palette, VK_VERTEX_PALETTE_DEFAULT);
         let (o, w) = options("vk_vertex_palette=off", &[]);
@@ -1889,6 +2076,21 @@ lazy_animation=on", &none).lazy_animation);
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("vk_native_model_walk"), at("vk_dry_entities_sink") + 1);
+    }
+
+    #[test]
+    fn vk_cached_clouds_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_cached_clouds, VK_CACHED_CLOUDS_DEFAULT);
+        let (o, w) = options("vk_cached_clouds=off", &[]);
+        assert_eq!((o.vk_cached_clouds, w.len()), (false, 0));
+        assert!(options("vk_cached_clouds=off", &[("MC_GFX_VK_CACHED_CLOUDS", "on")]).0.vk_cached_clouds);
+        let (o, w) = options("vk_cached_clouds=maybe", &[]);
+        assert_eq!((o.vk_cached_clouds, w.len()), (VK_CACHED_CLOUDS_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_cached_clouds: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_cached_clouds".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_cached_clouds"), at("vk_native_model_walk") + 1);
     }
 
     #[test]

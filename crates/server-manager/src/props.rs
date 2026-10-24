@@ -405,6 +405,28 @@ mod tests {
         assert_eq!(f.to_bytes(), b"long=ab\\\n   cd\nb:3\nc 4\n");
     }
 
+    /// SET-1: every extension key of this table is a row of the `mc-settings` registry (a dedicated-only setting or the server key of an integrated
+    /// one), with the same default; and the registry names no server key this table lacks.
+    #[test]
+    fn the_extension_keys_are_the_registrys_server_keys() {
+        let registry = mc_settings::server_keys();
+        for d in KEYS.iter().filter(|d| d.extension) {
+            assert!(registry.contains(&d.key), "{} is an extension key here but not in mc-settings (add a row to crates/mc-settings/src/registry.rs)", d.key);
+            // (the dedicated-only rows carry the server's default; an integrated row's default is the single-player one, the same number)
+            let row = mc_settings::SETTINGS.iter().find(|s| s.key == d.key || matches!(s.side, mc_settings::Side::Integrated { server_key } if server_key == d.key)).unwrap();
+            let default = row.default_value(false, true).unwrap();
+            let same = match d.kind {
+                Kind::Bool => (default == "on" || default == "true") == (d.default == "true"),
+                _ => default == d.default,
+            };
+            assert!(same, "default of {}: the table says {:?}, mc-settings {default:?}", d.key, d.default);
+        }
+        for k in &registry {
+            // (view-distance is a vanilla key; the integrated server's view distance maps to it)
+            assert!(find(k).is_some_and(|d| d.extension || *k == "view-distance"), "{k} is in mc-settings but is no extension key here");
+        }
+    }
+
     #[test]
     fn the_key_table_has_the_extension_keys_and_no_duplicates() {
         for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "server-relight", "announce-achievements", "enchanting-rework"] {

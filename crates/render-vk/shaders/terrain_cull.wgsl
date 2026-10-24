@@ -4,9 +4,10 @@
 // its region's segment of the command buffer. The count of a region is its counter; the draw is vkCmdDrawIndexedIndirectCount over the segment.
 //
 // The maths is terrain/gpucull.rs `reference_section`, line for line (the unit tests compare them on a device and on the CPU).
-// The cull table (CPU-written when a section is uploaded): per section 36 words, a header (origin x y z, lod) and two layers of 16 words:
+// The cull table (CPU-written when a section is uploaded): per section 48 words, a header (origin x y z, lod) and two layers of 22 words:
 //   0 first vertex in the region's arena, 1 region slot, 2..5 the six plane bounds (i16 pairs), 5..7 bounds min (x|y, z), 7..9 bounds max,
-//   9..16 quads per bucket (+X +Y +Z -X -Y -Z, rest).
+//   9..22 quads per bucket: the cut-out ones (+X +Y +Z -X -Y -Z, rest), then the solid ones (+X +Y +Z -X -Y -Z; SOD-10). A pass draws a range of the
+//   buckets (`cam_floor.w`: first | end << 8): the cut-out ones, the solid ones, or all; a solid bucket shares its facing's plane bound.
 
 struct CullPass {
     // inward, normalised, camera-relative: inside when dot(n, p) + d >= 0
@@ -33,8 +34,8 @@ struct RegionInfo {
 @group(0) @binding(4) var<storage, read_write> cmds: array<u32>;
 @group(0) @binding(5) var<uniform> pass_u: CullPass;
 
-const ENTRY_WORDS: u32 = 36u;
-const LAYER_WORDS: u32 = 16u;
+const ENTRY_WORDS: u32 = 48u;
+const LAYER_WORDS: u32 = 22u;
 const MARGIN: f32 = 0.25;
 const BACK_MARGIN: f32 = 0.05;
 const SECTION_SLACK: f32 = 0.01;
@@ -64,9 +65,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let l = head + 4u + pass_u.misc.w * LAYER_WORDS;
+    let b_first = u32(pass_u.cam_floor.w) & 255u;
+    let b_end = (u32(pass_u.cam_floor.w) >> 8u) & 255u;
     var total = 0u;
-    for (var b = 0u; b < 7u; b++) {
-        total += cull_table[l + 9u + b];
+    var before = 0u;
+    for (var b = 0u; b < 13u; b++) {
+        let c = cull_table[l + 9u + b];
+        if (b < b_first) {
+            before += c;
+        } else if (b < b_end) {
+            total += c;
+        }
     }
     if (total == 0u || total > pass_u.misc.z) {
         return;
@@ -101,27 +110,32 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // the runs of facing buckets that can be seen (adjacent drawn buckets, empty ones between them included, are one command)
     let use_eye = pass_u.eye.w > 0.5;
     let eye = pass_u.eye.xyz - o;
-    var starts: array<u32, 4>;
-    var lens: array<u32, 4>;
+    var starts: array<u32, 8>;
+    var lens: array<u32, 8>;
     var n = 0u;
     var run_start = 0u;
     var run_len = 0u;
-    var at = 0u;
-    for (var b = 0u; b < 7u; b++) {
+    var at = before;
+    for (var b = b_first; b < b_end; b++) {
         let c = cull_table[l + 9u + b];
         if (c == 0u) {
             continue;
         }
         var drawn = true;
-        if (use_eye && b < 6u) {
-            let a = b % 3u;
-            let word = cull_table[l + 2u + b / 2u];
+        // (the facing of the bucket: the solid buckets follow the seven cut-out ones)
+        var f = b;
+        if (b >= 7u) {
+            f = b - 7u;
+        }
+        if (use_eye && f < 6u) {
+            let a = f % 3u;
+            let word = cull_table[l + 2u + f / 2u];
             var raw = lo16(word);
-            if ((b & 1u) == 1u) {
+            if ((f & 1u) == 1u) {
                 raw = hi16(word);
             }
             let plane = (raw * (1.0 / 1024.0) - 8.0) * SECTION_SCALE + 8.0;
-            if (b < 3u) {
+            if (f < 3u) {
                 drawn = eye[a] >= plane - BACK_MARGIN;
             } else {
                 drawn = eye[a] <= plane + BACK_MARGIN;

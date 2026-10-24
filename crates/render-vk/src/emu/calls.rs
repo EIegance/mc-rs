@@ -887,7 +887,7 @@ impl Inner {
             g::FOG_COLOR => st.fog.color.iter().map(|v| f64::from(*v)).collect(),
             g::VIEWPORT | g::SCISSOR_BOX => {
                 let whole = match &self.frame {
-                    Some(f) => [0, 0, f.ctx.extent.width as i32, f.ctx.extent.height as i32],
+                    Some(f) => [0, 0, f.native_extent().width as i32, f.native_extent().height as i32],
                     None => [0; 4],
                 };
                 let v = st.viewport.unwrap_or(whole);

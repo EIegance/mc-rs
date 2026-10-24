@@ -83,6 +83,24 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
     note(ui, "Fancy leaves skip the faces hidden inside the canopy. Off: all faces (vanilla).", true);
     ui.add_enabled_ui(s.graphics.renderer == "vulkan", |ui| {
         ui.horizontal(|ui| {
+            ui.label("Render scale");
+            ui.add(egui::Slider::new(&mut s.render_scale, game::RENDER_SCALE_RANGE).step_by(5.0).suffix(" %"))
+                .on_hover_text("Not vanilla, Vulkan renderer only: the world is drawn at this share of the window's resolution and stretched to fit; the menus stay sharp. 100 % is off, the normal picture. Written to rust-extensions.txt as render_scale=25..100; applies at once in the game's Options > Extensions > Graphics too.");
+            let before = s.upscaler.clone();
+            egui::ComboBox::from_id_salt("upscaler")
+                .selected_text(game::UPSCALERS.iter().find(|(w, _)| *w == game::upscaler_word(&before)).map_or("Bilinear", |(_, l)| *l))
+                .show_ui(ui, |ui| {
+                    for (word, label) in game::UPSCALERS {
+                        ui.selectable_value(&mut s.upscaler, word.to_string(), label);
+                    }
+                })
+                .response
+                .on_hover_text("How the smaller picture is stretched to the window: Nearest keeps hard pixels (best at 50 %), Bilinear blends them. Written to rust-extensions.txt as upscaler=nearest|bilinear.");
+        });
+    });
+    note(ui, "Draws the world at a share of the window's resolution. 100 %: off.", true);
+    ui.add_enabled_ui(s.graphics.renderer == "vulkan", |ui| {
+        ui.horizontal(|ui| {
             ui.label("Render distance (Vulkan)");
             ui.add(egui::Slider::new(&mut s.graphics.render_distance, game::RENDER_DISTANCE_RANGE).custom_formatter(|v, _| format!("{} chunks", v as u32)))
                 .on_hover_text("Not vanilla: with the Vulkan renderer any number of chunks from 2 to 32, instead of the game's Far / Normal / Short / Tiny (16 / 8 / 4 / 2 chunks). In single player the integrated server sends as many chunks (over \"Server view distance\"); on a server the game draws what the server sends and never asks for more, so a server with a view distance of 10 shows 10 whatever this says. Larger values need more memory and a faster graphics card. The OpenGL renderer keeps the game's own option. Written to rust-graphics.txt (render_distance). Takes effect at the next start.");
@@ -135,6 +153,28 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
         });
         ui.checkbox(&mut s.graphics.zoom_key, "Zoom key (hold C)")
             .on_hover_text("Not vanilla: while the zoom key is held (C by default; rebind it under Controls in the game) the view zooms: the field of view is a quarter and the mouse turns a quarter as fast. Off: the key does nothing. Written to rust-graphics.txt (zoom_key=on|off). Takes effect at the next start.");
+        // (EXT-ZOOM2: the rows of the in-game Zoom page; the defaults are the plain zoom)
+        ui.horizontal(|ui| {
+            ui.label("Zoom amount");
+            ui.add(egui::Slider::new(&mut s.graphics.zoom_amount, game::ZOOM_AMOUNT_RANGE.0..=game::ZOOM_AMOUNT_RANGE.1).suffix("x"));
+        });
+        ui.checkbox(&mut s.graphics.zoom_easing, "Zoom easing");
+        ui.add_enabled_ui(s.graphics.zoom_easing, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Easing speed");
+                ui.add(egui::Slider::new(&mut s.graphics.zoom_easing_speed, game::ZOOM_SPEED_RANGE.0..=game::ZOOM_SPEED_RANGE.1));
+            });
+        });
+        ui.checkbox(&mut s.graphics.zoom_scroll, "Scroll to zoom");
+        ui.horizontal(|ui| {
+            ui.label("Zoom hides");
+            let label = game::ZOOM_HIDES.iter().find(|(k, _)| *k == s.graphics.zoom_hide).map_or(game::ZOOM_HIDES[0].1, |(_, l)| *l);
+            egui::ComboBox::from_id_salt("zoom_hide").selected_text(label).show_ui(ui, |ui| {
+                for (key, label) in game::ZOOM_HIDES {
+                    ui.selectable_value(&mut s.graphics.zoom_hide, key.to_string(), label);
+                }
+            });
+        });
     });
     theme::collapsing(ui, "Light overlay", "ext_light_overlay", |ui| {
         let l = &mut s.graphics.light_overlay;
@@ -242,6 +282,10 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
                 ui.colored_label(theme::err(ui), format!("Not a valid curve ({e}); vanilla's fog curve is used instead."));
             }
         });
+        ui.horizontal(|ui| {
+            ui.label("Depth fog");
+            ui.add(egui::Slider::new(&mut s.graphics.depth_fog, 0..=100).suffix(" %"));
+        });
         let d = &mut s.graphics.details;
         ui.horizontal(|ui| {
             ui.label("Fog distance");
@@ -299,6 +343,10 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
             .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer the native terrain's frustum and facing tests run in a compute shader, which writes the draw commands the opaque terrain is drawn with (vkCmdDrawIndexedIndirectCount); the CPU only hands over the list of sections. Every frame is pixel-identical to the CPU draw lists. It needs a graphics card with drawIndirectCount (Vulkan 1.2); otherwise the CPU lists are used. The translucent (water, glass) pass is the next switch. On by default. Written to rust-graphics.txt (gpu_culling=on|off). Takes effect at the next start.");
         ui.checkbox(&mut s.graphics.vk_gpu_translucent, "GPU-driven translucent pass")
             .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer the draw commands of the water, ice and glass pass are made by a compute shader too, in the game's order: a prefix sum over the game's list of sections, nearest first, as the original draws it. Nothing is sorted and no quad moves, so every frame is pixel-identical to the CPU lists (proven over random cameras). It saves the main thread the draw list it builds per section. It needs a graphics card with drawIndirectCount (Vulkan 1.2); otherwise the CPU lists are used. On by default. Written to rust-graphics.txt (vk_gpu_translucent=on|off); also in the game (Rust Graphics > Performance). Applies at once.");
+        ui.checkbox(&mut s.graphics.vk_opaque_front_to_back, "Near-to-far opaque terrain")
+            .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer and the GPU-driven terrain culling the opaque terrain's regions are drawn nearest first (by the distance from the eye to the region), so the depth test throws away terrain hidden behind nearer terrain before it is shaded. Only the order of the draws changes; every frame is pixel-identical (proven over random cameras). It saves graphics time, most on weak and integrated graphics cards at high resolutions, in foliage. Written to rust-graphics.txt (vk_opaque_front_to_back=on|off). Applies at once. On by default.");
+        ui.checkbox(&mut s.graphics.vk_solid_split, "Early-Z terrain")
+            .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer the opaque terrain's quads that no alpha test can discard (stone, dirt, grass and the like: their texels are opaque in every animation frame and at every mip level) are drawn first, by a fragment shader without the alpha test, so a graphics card can test and write depth before it shades them; leaves, glass and the like keep the alpha test. A section in which a cut-out quad lies on an opaque one (the grass block's side overlay) keeps the original order. Every frame is pixel-identical (proven over random cameras). It is meant for weak and integrated graphics cards at high resolutions; a fast desktop card gains nothing from it, because the quads take a second pass. The sections are built again when it changes. Written to rust-graphics.txt (vk_solid_split=on|off); also in the game (Rust Graphics > Performance). Off by default: on a fast discrete card the second pass costs about what early-Z saves.");
         ui.checkbox(&mut s.graphics.emu_thread, "GL emulator on a worker thread")
             .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer the GL emulator's work (the GL state, the batching, recording the Vulkan commands) runs on a worker thread, which also submits and presents the frames, and the game's main thread only queues its GL calls and starts the next frame while the worker finishes the last one (at most one frame behind); what reads GL state back waits for the worker. Every frame is pixel-identical. Uses one more CPU core. Written to rust-graphics.txt (emu_thread=on|off). Takes effect at the next start.");
         ui.checkbox(&mut s.graphics.entity_indirect, "Indirect entity draws")
@@ -307,6 +355,8 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
             .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer and the worker thread, the matrix calls of a mob's model parts (move, turn, scale, draw, step back: most of what the game hands the emulator with a crowd of mobs) wait in a buffer and reach the worker as one command instead of one each. Needs \"GL emulator on a worker thread\". vk_native_model_walk in rust-graphics.txt.");
         ui.checkbox(&mut s.graphics.vk_dry_entities_sink, "Cheap hidden entities")
             .on_hover_text("Not vanilla, but you cannot see it: a mob or chest that is certainly behind terrain (Occlusion culling) still runs all of its code, but with the Vulkan renderer its graphics calls (20 to 40 per mob) no longer go one by one to the GL emulator: they are collected on the game's thread and the emulator gets only what the object changes for the next one, as a single command. Hundreds of hidden mobs (a cave full of them) cost the render thread a fraction of what they did. Every frame is pixel-identical. On by default. Written to rust-graphics.txt (vk_dry_entities_sink=on|off). Takes effect at the next start.");
+        ui.checkbox(&mut s.graphics.vk_cached_clouds, "Cached clouds")
+            .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer the fancy clouds are no longer built again every frame (their 64 cells, about 5 600 vertices a pass, written and sent to the graphics card twice). The cells are a mesh kept on the graphics card, and its vertex shader adds the clouds' slow drift with the same single-precision steps in the same order as the original's code, so every frame is pixel-identical (proven over random cameras and times). It saves the game's thread and the memory bandwidth, which weak and integrated graphics cards feel. Fancy graphics only; fast clouds are one small batch either way. On by default. Written to rust-graphics.txt (vk_cached_clouds=on|off); also in the game (Rust Graphics > Performance). Applies at once.");
         ui.horizontal(|ui| {
             ui.label("Tier");
             let g = &mut s.graphics;

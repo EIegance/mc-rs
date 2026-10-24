@@ -248,6 +248,11 @@ impl Layout {
             // the leaf culling depth (not vanilla, off by default): the flag and the variable, always set, for the same reason
             let cull = cull_leaves_text(settings.cull_leaves);
             cmd.args(["--cull-leaves", cull.as_str()]).env("MC_CULL_LEAVES", cull.as_str());
+            // the render scale and its upscaler (LOWEND-2, not vanilla, Vulkan renderer only; 100 % is off): flags and variables, always set
+            let scale = render_scale_clamped(settings.render_scale).to_string();
+            cmd.args(["--render-scale", scale.as_str()]).env("MC_RENDER_SCALE", scale.as_str());
+            let upscaler = upscaler_word(&settings.upscaler);
+            cmd.args(["--upscaler", upscaler]).env("MC_UPSCALER", upscaler);
             // the flight recorder (not vanilla): the variables always set, so the launcher's own environment never leaks into an instance
             cmd.env("MC_FLIGHT_RECORDER", if settings.flight_recorder { "1" } else { "0" });
             cmd.env("MC_FLIGHT_SECONDS", settings.flight_seconds.clamp(*FLIGHT_SECONDS_RANGE.start(), *FLIGHT_SECONDS_RANGE.end()).to_string());
@@ -284,7 +289,8 @@ impl Layout {
             for key in GRAPHICS_KEYS
                 .into_iter()
                 .chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key))
-                .chain(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "connected_textures", "render_distance_gl"])
+                .chain(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "connected_textures", "render_distance_gl", "depth_fog"])
+                .chain(ZOOM_KEYS)
                 .chain(SOUND_LEVELS.iter().map(|(key, _)| *key))
                 .chain(details.iter().map(|(key, _)| *key))
                 .chain(FogSettings::default().entries().iter().map(|(key, _)| *key))
@@ -455,6 +461,22 @@ pub fn cull_leaves_text(depth: u8) -> String {
     if depth == 0 { "off".to_string() } else { depth.min(CULL_LEAVES_MAX).to_string() }
 }
 
+/// The share of the window's size the Vulkan renderer draws the world at (Render Scale, LOWEND-2), in per cent: the range of the setting.
+pub const RENDER_SCALE_RANGE: std::ops::RangeInclusive<u32> = 25..=100;
+
+/// A render scale limited to its range.
+pub fn render_scale_clamped(percent: u32) -> u32 {
+    percent.clamp(*RENDER_SCALE_RANGE.start(), *RENDER_SCALE_RANGE.end())
+}
+
+/// The upscalers of the client (`render_scale.rs`): file words and labels.
+pub const UPSCALERS: [(&str, &str); 2] = [("nearest", "Nearest"), ("bilinear", "Bilinear")];
+
+/// The client's word of an upscaler setting: `nearest`, else `bilinear`.
+pub fn upscaler_word(text: &str) -> &'static str {
+    if text.trim().eq_ignore_ascii_case("nearest") { "nearest" } else { "bilinear" }
+}
+
 /// The seconds the flight recorder keeps: the range of the setting and its default.
 pub const FLIGHT_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=120;
 pub const FLIGHT_SECONDS_DEFAULT: u32 = 30;
@@ -528,6 +550,11 @@ pub struct Settings {
     /// The Rust client's leaf culling (`--cull-leaves off|1..4`, `MC_CULL_LEAVES`; LOWEND-1): 0 is off (vanilla's faces), 1 to 4 hides the faces of
     /// fancy leaves that have that many leaf blocks in a row in front of them (1 = CullLeaves, more = Cull Less Leaves). Not vanilla; off by default.
     pub cull_leaves: u8,
+    /// The Rust client's Render Scale (`--render-scale 25..100`, `MC_RENDER_SCALE`; LOWEND-2, Vulkan renderer only): the world is drawn at this
+    /// share of the window's size and stretched to fit, the menus stay sharp. 100 is off (the default). Not vanilla.
+    pub render_scale: u32,
+    /// How Render Scale stretches the smaller picture (`--upscaler nearest|bilinear`, `MC_UPSCALER`). Bilinear by default.
+    pub upscaler: String,
     /// The single-player server's simulation distance (`MC_SIMULATION_DISTANCE`, D1; an extension, vanilla 1.6.4 has no such setting):
     /// the chunk radius around the player that gets random ticks (crops, fire, ice, leaves ...); the mob spawner's radius is one more.
     /// 7 = vanilla (the default), 1..=15. Not vanilla otherwise.
@@ -609,6 +636,12 @@ pub struct GraphicsSettings {
     /// sequence is the parity reference).
     pub section_graph: bool,
     pub section_graph_gl: bool,
+    /// `vk_opaque_front_to_back` (SOD-15, Vulkan renderer): the opaque terrain's regions are drawn nearest first (early-Z); the picture is the same,
+    /// [`VK_OPAQUE_FRONT_TO_BACK_DEFAULT`] (the client's `gfx_options::VK_OPAQUE_FRONT_TO_BACK_DEFAULT`).
+    pub vk_opaque_front_to_back: bool,
+    /// `vk_solid_split` (SOD-10, Vulkan renderer): the opaque terrain's solid quads are drawn without the alpha test (early-Z); the picture is the same,
+    /// [`VK_SOLID_SPLIT_DEFAULT`] (the client's `gfx_options::VK_SOLID_SPLIT_DEFAULT`).
+    pub vk_solid_split: bool,
     /// `vk_watertight_seams` (SOD-6b, Vulkan renderer; not vanilla): the terrain's vertices are seam-exact, [`VK_WATERTIGHT_DEFAULT`].
     pub vk_watertight_seams: bool,
     /// `vk_vertex_palette` (SOD-5, Vulkan renderer): the terrain's vertices are 16 bytes (a palette of the exact values per section), [`VK_VERTEX_PALETTE_DEFAULT`].
@@ -621,6 +654,8 @@ pub struct GraphicsSettings {
     pub vk_dry_entities_sink: bool,
     /// `vk_native_model_walk` (SOD-18, Vulkan renderer with the worker thread): the model code's matrix ops reach the emulator in batches. The picture is the same; [`VK_NATIVE_MODEL_WALK_DEFAULT`].
     pub vk_native_model_walk: bool,
+    /// `vk_cached_clouds` (SOD-20, Vulkan renderer): the fancy clouds are a mesh kept on the graphics card, the scroll is added by its vertex shader. The picture is the same; [`VK_CACHED_CLOUDS_DEFAULT`].
+    pub vk_cached_clouds: bool,
     /// `render_distance` (VK-RD, Vulkan renderer): chunks drawn, 2 to 32 ([`RENDER_DISTANCE_RANGE`]), instead of the game's Far / Normal / Short /
     /// Tiny presets (16 / 8 / 4 / 2 chunks). It is also the single-player server's view distance (over `server_view_distance`), and on a server the
     /// client draws what the server sends. The OpenGL renderer keeps the presets and ignores it.
@@ -657,6 +692,18 @@ pub struct GraphicsSettings {
     pub sound_levels: [u8; SOUND_LEVELS.len()],
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key (C, rebindable in the game's Controls) zooms; on by default.
     pub zoom_key: bool,
+    /// `zoom_amount` (EXT-ZOOM2, not vanilla): the zoom's divisor, 2 to 10 (4 is the plain zoom).
+    pub zoom_amount: u8,
+    /// `zoom_easing` (EXT-ZOOM2): the zoom glides in and out; off by default.
+    pub zoom_easing: bool,
+    /// `zoom_easing_speed` (EXT-ZOOM2): 1 to 10.
+    pub zoom_easing_speed: u8,
+    /// `zoom_scroll` (EXT-ZOOM2): the wheel sets the zoom amount while the zoom key is held; off by default (the wheel is the hotbar's).
+    pub zoom_scroll: bool,
+    /// `zoom_hide` (EXT-ZOOM2): what the HUD leaves out while zoomed, one of [`ZOOM_HIDES`].
+    pub zoom_hide: String,
+    /// `depth_fog` (EXT-DEPTHFOG, not vanilla unless 100): the darkening of the fog colour towards the void in per cent (100 = vanilla).
+    pub depth_fog: u8,
     /// `connected_textures` (EXT-CTM, not vanilla): connected textures for glass (and panes and bars); off = vanilla.
     pub connected_textures: ConnectedTextures,
     /// The "Details" toggles (VK-D, not vanilla; all vanilla by default).
@@ -842,6 +889,17 @@ pub struct DetailSettings {
 }
 
 /// The range of the fog slider, in percent (the client's `gfx_options::FOG_SCALE_RANGE` times 100).
+/// The keys of the zoom after `zoom_key` (EXT-ZOOM2; the client's `gfx_options::ZOOM_KEYS`).
+pub const ZOOM_KEYS: [&str; 5] = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide"];
+/// The range of the zoom amount (the client's `zoom::AMOUNT_RANGE`) and its default.
+pub const ZOOM_AMOUNT_RANGE: (u8, u8) = (2, 10);
+pub const ZOOM_AMOUNT_DEFAULT: u8 = 4;
+/// The range of the easing speed (the client's `zoom::SPEED_RANGE`) and its default.
+pub const ZOOM_SPEED_RANGE: (u8, u8) = (1, 10);
+pub const ZOOM_SPEED_DEFAULT: u8 = 5;
+/// The choices of `zoom_hide`: what the HUD leaves out while zoomed (file value, label).
+pub const ZOOM_HIDES: [(&str, &str); 4] = [("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Crosshair and HUD")];
+
 pub const FOG_SCALE_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 25..=400;
 
 /// The `fog_scale` value for a percentage (clamped to the slider's range): `100` -> `1`, `85` -> `0.85`, `250` -> `2.5`.
@@ -990,7 +1048,7 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 27] = [
+pub const GRAPHICS_KEYS: [&str; 30] = [
     "renderer",
     "particle_culling",
     "client_relight",
@@ -1002,6 +1060,8 @@ pub const GRAPHICS_KEYS: [&str; 27] = [
     "limiter_point",
     "gpu_culling",
     "vk_gpu_translucent",
+    "vk_opaque_front_to_back",
+    "vk_solid_split",
     "section_graph",
     "section_graph_gl",
     "vk_watertight_seams",
@@ -1010,6 +1070,7 @@ pub const GRAPHICS_KEYS: [&str; 27] = [
     "entity_indirect",
     "vk_dry_entities_sink",
     "vk_native_model_walk",
+    "vk_cached_clouds",
     "render_distance",
     "vk_tier",
     "terrain_path",
@@ -1033,6 +1094,12 @@ pub const GPU_CULLING_DEFAULT: bool = true;
 /// The default of `vk_gpu_translucent` (the client's `gfx_options::VK_GPU_TRANSLUCENT_DEFAULT`).
 pub const VK_GPU_TRANSLUCENT_DEFAULT: bool = true;
 
+/// The default of `vk_opaque_front_to_back` (the client's `gfx_options::VK_OPAQUE_FRONT_TO_BACK_DEFAULT`).
+pub const VK_OPAQUE_FRONT_TO_BACK_DEFAULT: bool = true;
+
+/// The default of `vk_solid_split` (the client's `gfx_options::VK_SOLID_SPLIT_DEFAULT`).
+pub const VK_SOLID_SPLIT_DEFAULT: bool = false;
+
 /// The default of `section_graph` (the client's `gfx_options::SECTION_GRAPH_DEFAULT`).
 pub const SECTION_GRAPH_DEFAULT: bool = true;
 
@@ -1050,6 +1117,8 @@ pub const VK_DRY_ENTITIES_SINK_DEFAULT: bool = true;
 
 /// The default of `vk_native_model_walk` (the client's `gfx_options::VK_NATIVE_MODEL_WALK_DEFAULT`).
 pub const VK_NATIVE_MODEL_WALK_DEFAULT: bool = true;
+/// The default of `vk_cached_clouds` (the client's `gfx_options::VK_CACHED_CLOUDS_DEFAULT`).
+pub const VK_CACHED_CLOUDS_DEFAULT: bool = true;
 
 /// The default of `emu_thread` (the client's `gfx_options::EMU_THREAD_DEFAULT`).
 pub const EMU_THREAD_DEFAULT: bool = true;
@@ -1115,6 +1184,8 @@ impl Default for GraphicsSettings {
             limiter_point: LimiterPoint::default(),
             gpu_culling: GPU_CULLING_DEFAULT,
             vk_gpu_translucent: VK_GPU_TRANSLUCENT_DEFAULT,
+            vk_opaque_front_to_back: VK_OPAQUE_FRONT_TO_BACK_DEFAULT,
+            vk_solid_split: VK_SOLID_SPLIT_DEFAULT,
             section_graph: SECTION_GRAPH_DEFAULT,
             section_graph_gl: false,
             vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
@@ -1123,6 +1194,7 @@ impl Default for GraphicsSettings {
             entity_indirect: ENTITY_INDIRECT_DEFAULT,
             vk_dry_entities_sink: VK_DRY_ENTITIES_SINK_DEFAULT,
             vk_native_model_walk: VK_NATIVE_MODEL_WALK_DEFAULT,
+            vk_cached_clouds: VK_CACHED_CLOUDS_DEFAULT,
             render_distance: RENDER_DISTANCE_DEFAULT,
             render_distance_gl: None,
             vk_tier: VkTier::default(),
@@ -1138,6 +1210,12 @@ impl Default for GraphicsSettings {
             weather_opacity: 100,
             sound_levels: [100; SOUND_LEVELS.len()],
             zoom_key: true,
+            zoom_amount: ZOOM_AMOUNT_DEFAULT,
+            zoom_easing: false,
+            zoom_easing_speed: ZOOM_SPEED_DEFAULT,
+            zoom_scroll: false,
+            zoom_hide: ZOOM_HIDES[0].0.to_string(),
+            depth_fog: 100,
             connected_textures: ConnectedTextures::Off,
             details: DetailSettings::default(),
             fog: FogSettings::default(),
@@ -1166,6 +1244,8 @@ impl GraphicsSettings {
         v.push(("limiter_point", self.limiter_point.key().to_string()));
         v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
         v.push(("vk_gpu_translucent", if self.vk_gpu_translucent { "on" } else { "off" }.to_string()));
+        v.push(("vk_opaque_front_to_back", if self.vk_opaque_front_to_back { "on" } else { "off" }.to_string()));
+        v.push(("vk_solid_split", if self.vk_solid_split { "on" } else { "off" }.to_string()));
         v.push(("section_graph", if self.section_graph { "on" } else { "off" }.to_string()));
         v.push(("section_graph_gl", if self.section_graph_gl { "on" } else { "off" }.to_string()));
         v.push(("vk_watertight_seams", if self.vk_watertight_seams { "on" } else { "off" }.to_string()));
@@ -1174,6 +1254,7 @@ impl GraphicsSettings {
         v.push(("entity_indirect", if self.entity_indirect { "on" } else { "off" }.to_string()));
         v.push(("vk_dry_entities_sink", if self.vk_dry_entities_sink { "on" } else { "off" }.to_string()));
         v.push(("vk_native_model_walk", if self.vk_native_model_walk { "on" } else { "off" }.to_string()));
+        v.push(("vk_cached_clouds", if self.vk_cached_clouds { "on" } else { "off" }.to_string()));
         v.push(("render_distance", self.render_distance.clamp(*RENDER_DISTANCE_RANGE.start(), *RENDER_DISTANCE_RANGE.end()).to_string()));
         if let Some(gl) = self.render_distance_gl {
             v.push(("render_distance_gl", gl.clamp(*GL_RENDER_DISTANCE_RANGE.start(), *GL_RENDER_DISTANCE_RANGE.end()).to_string()));
@@ -1190,6 +1271,12 @@ impl GraphicsSettings {
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
         v.push(("weather_opacity", self.weather_opacity.to_string()));
         v.push(("zoom_key", if self.zoom_key { "on" } else { "off" }.to_string()));
+        v.push(("zoom_amount", self.zoom_amount.clamp(ZOOM_AMOUNT_RANGE.0, ZOOM_AMOUNT_RANGE.1).to_string()));
+        v.push(("zoom_easing", if self.zoom_easing { "on" } else { "off" }.to_string()));
+        v.push(("zoom_easing_speed", self.zoom_easing_speed.clamp(ZOOM_SPEED_RANGE.0, ZOOM_SPEED_RANGE.1).to_string()));
+        v.push(("zoom_scroll", if self.zoom_scroll { "on" } else { "off" }.to_string()));
+        v.push(("zoom_hide", ZOOM_HIDES.iter().find(|(k, _)| *k == self.zoom_hide).unwrap_or(&ZOOM_HIDES[0]).0.to_string()));
+        v.push(("depth_fog", self.depth_fog.min(100).to_string()));
         v.push(("connected_textures", self.connected_textures.key().to_string()));
         v.extend(SOUND_LEVELS.iter().zip(self.sound_levels).map(|((key, _), pct)| (*key, pct.to_string())));
         v.extend(self.details.entries());
@@ -1248,12 +1335,15 @@ impl GraphicsSettings {
         g.vk_gpu_translucent = flag("vk_gpu_translucent").unwrap_or(g.vk_gpu_translucent);
         g.section_graph = flag("section_graph").unwrap_or(g.section_graph);
         g.section_graph_gl = flag("section_graph_gl").unwrap_or(g.section_graph_gl);
+        g.vk_opaque_front_to_back = flag("vk_opaque_front_to_back").unwrap_or(g.vk_opaque_front_to_back);
+        g.vk_solid_split = flag("vk_solid_split").unwrap_or(g.vk_solid_split);
         g.vk_watertight_seams = flag("vk_watertight_seams").unwrap_or(g.vk_watertight_seams);
         g.vk_vertex_palette = flag("vk_vertex_palette").unwrap_or(g.vk_vertex_palette);
         g.emu_thread = flag("emu_thread").unwrap_or(g.emu_thread);
         g.entity_indirect = flag("entity_indirect").unwrap_or(g.entity_indirect);
         g.vk_dry_entities_sink = flag("vk_dry_entities_sink").unwrap_or(g.vk_dry_entities_sink);
         g.vk_native_model_walk = flag("vk_native_model_walk").unwrap_or(g.vk_native_model_walk);
+        g.vk_cached_clouds = flag("vk_cached_clouds").unwrap_or(g.vk_cached_clouds);
         if let Some(n) = get("render_distance").and_then(|v| v.parse::<i64>().ok()) {
             g.render_distance = n.clamp(i64::from(*RENDER_DISTANCE_RANGE.start()), i64::from(*RENDER_DISTANCE_RANGE.end())) as u32;
         }
@@ -1279,6 +1369,15 @@ impl GraphicsSettings {
             g.weather_opacity = p;
         }
         g.zoom_key = flag("zoom_key").unwrap_or(g.zoom_key);
+        let ranged = |key: &str, lo: u8, hi: u8, unit: char| get(key).and_then(|v| v.trim_end_matches(unit).trim().parse::<u8>().ok()).filter(|n| (lo..=hi).contains(n));
+        g.zoom_amount = ranged("zoom_amount", ZOOM_AMOUNT_RANGE.0, ZOOM_AMOUNT_RANGE.1, 'x').unwrap_or(g.zoom_amount);
+        g.zoom_easing = flag("zoom_easing").unwrap_or(g.zoom_easing);
+        g.zoom_easing_speed = ranged("zoom_easing_speed", ZOOM_SPEED_RANGE.0, ZOOM_SPEED_RANGE.1, ' ').unwrap_or(g.zoom_easing_speed);
+        g.zoom_scroll = flag("zoom_scroll").unwrap_or(g.zoom_scroll);
+        if let Some(h) = get("zoom_hide").map(|v| v.trim().to_ascii_lowercase()).and_then(|v| ZOOM_HIDES.iter().find(|(k, _)| *k == v)) {
+            g.zoom_hide = h.0.to_string();
+        }
+        g.depth_fog = ranged("depth_fog", 0, 100, '%').unwrap_or(g.depth_fog);
         if let Some(i) = choice("connected_textures", &["off", "pack", "glass", "glass+panes"]) {
             g.connected_textures = [ConnectedTextures::Off, ConnectedTextures::Pack, ConnectedTextures::Glass, ConnectedTextures::GlassPanes][i];
         }
@@ -1386,6 +1485,8 @@ impl Default for Settings {
             flight_key: "R".into(),
             skin_transparency: false,
             cull_leaves: 0,
+            render_scale: 100,
+            upscaler: "bilinear".into(),
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
@@ -1786,6 +1887,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_render_scale_is_off_by_default_and_reaches_the_rust_client() {
+        // a launcher.json from before the setting loads with it off and bilinear
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(old.render_scale == 100 && old.upscaler == "bilinear" && Settings::default().render_scale == 100);
+        assert_eq!((render_scale_clamped(5), render_scale_clamped(50), render_scale_clamped(500)), (25, 50, 100));
+        assert_eq!((upscaler_word("Nearest"), upscaler_word("bilinear"), upscaler_word("fsr")), ("nearest", "bilinear", "bilinear"));
+        let layout = scratch_layout("render-scale");
+        for (scale, upscaler) in [(100, "bilinear"), (75, "bilinear"), (50, "nearest"), (10, "nearest")] {
+            let settings = Settings { render_scale: scale, upscaler: upscaler.into(), ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            let args = args_of(&cmd);
+            let flag = render_scale_clamped(scale).to_string();
+            let at = args.iter().position(|a| a == "--render-scale").expect("flag");
+            assert_eq!(args[at + 1], flag);
+            assert_eq!(env_of(&cmd, "MC_RENDER_SCALE"), vec![Some(std::ffi::OsString::from(flag))]);
+            let at = args.iter().position(|a| a == "--upscaler").expect("flag");
+            assert_eq!(args[at + 1], upscaler);
+            assert_eq!(env_of(&cmd, "MC_UPSCALER"), vec![Some(std::ffi::OsString::from(upscaler))]);
+        }
+        // the Java builds know no such flag
+        let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
+        assert!(!args_of(&java).iter().any(|a| a == "--render-scale" || a == "--upscaler"));
+        assert!(env_of(&java, "MC_RENDER_SCALE").is_empty() && env_of(&java, "MC_UPSCALER").is_empty());
+        let _ = std::fs::remove_dir_all(&layout.root);
+        // and it survives a save and a load
+        let s = Settings { render_scale: 60, upscaler: "nearest".into(), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!((back.render_scale, back.upscaler.as_str()), (60, "nearest"));
+    }
+
+    #[test]
     fn the_graphics_options_default_to_particle_culling_on_and_round_trip() {
         // a launcher.json from before the group loads with the defaults, and so does a group missing a key
         let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
@@ -1822,7 +1954,7 @@ pub(crate) mod tests {
         let text = g.file_text();
         assert!(text.contains("particle_amount_block_break=0\n") && text.contains("particle_amount_smoke=50\n"), "{text}");
         // (the particle keys are followed by the Details keys)
-        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nweather_opacity=100\nzoom_key=on\nconnected_textures=off\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\n"), "{text}");
+        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nweather_opacity=100\nzoom_key=on\nzoom_amount=4\nzoom_easing=off\nzoom_easing_speed=5\nzoom_scroll=off\nzoom_hide=nothing\ndepth_fog=100\nconnected_textures=off\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\n"), "{text}");
         assert_eq!(PARTICLE_AMOUNTS.len(), 10);
     }
 
@@ -1844,7 +1976,7 @@ pub(crate) mod tests {
     fn the_graphics_file_lists_every_key() {
         let text = GraphicsSettings::default().file_text();
         assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nconnected_textures=off\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\nlight_overlay=off\nlight_overlay_mode=cross\nlight_overlay_radius=16\nlight_overlay_red=0\nlight_overlay_source=block\nlight_overlay_hide_safe=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nzoom_amount=4\nzoom_easing=off\nzoom_easing_speed=5\nzoom_scroll=off\nzoom_hide=nothing\ndepth_fog=100\nconnected_textures=off\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\nlight_overlay=off\nlight_overlay_mode=cross\nlight_overlay_radius=16\nlight_overlay_red=0\nlight_overlay_source=block\nlight_overlay_hide_safe=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
@@ -1945,7 +2077,7 @@ pub(crate) mod tests {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
         let sg = if SECTION_GRAPH_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nvk_gpu_translucent=on\nsection_graph={sg}\nsection_graph_gl=off\nvk_watertight_seams=on\nvk_vertex_palette=on\nemu_thread=on\nentity_indirect=on\nvk_dry_entities_sink=on\nvk_native_model_walk=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nvk_gpu_translucent=on\nvk_opaque_front_to_back=on\nvk_solid_split=off\nsection_graph={sg}\nsection_graph_gl=off\nvk_watertight_seams=on\nvk_vertex_palette=on\nemu_thread=on\nentity_indirect=on\nvk_dry_entities_sink=on\nvk_native_model_walk=on\nvk_cached_clouds=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };
@@ -2003,7 +2135,7 @@ pub(crate) mod tests {
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
         // the base keys first, then the particle keys (VK-P)
         assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
-        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 5 + SOUND_LEVELS.len() + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len() + LightOverlaySettings::default().entries().len());
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 5 + ZOOM_KEYS.len() + 1 + SOUND_LEVELS.len() + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len() + LightOverlaySettings::default().entries().len());
     }
 
     #[test]
