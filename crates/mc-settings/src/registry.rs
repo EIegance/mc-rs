@@ -233,6 +233,11 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_VK_DRY_ENTITIES_SINK"])
         .hint("A mob hidden behind terrain passes only what it changes on to the emulator, in one command."),
+    tog("vk_native_model_walk", Vulkan, "Native Model Walk", "on", Live)
+        .vk()
+        .needs("emu_thread")
+        .env(&["MC_GFX_VK_NATIVE_MODEL_WALK"])
+        .hint("The matrix calls of a mob's model parts reach the emulator thread as one command per batch."),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
         .env(&["MC_CULL_LEAVES"])
