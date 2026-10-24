@@ -554,6 +554,43 @@ mod tests {
         }
     }
 
+    /// Every sprite of the real items atlas (1.6.4's own textures): the walls cover each exposed segment once, the planes are increasing and map back
+    /// to the texel edges, and the quads per slab are counted (vanilla: 66). Prints min / mean / max (`--nocapture`).
+    #[test]
+    fn every_vanilla_item_sprite_builds_a_closed_slab() {
+        let jar = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor-private/1.6.4/client.jar");
+        if !jar.exists() {
+            eprintln!("no client jar: skipped");
+            return;
+        }
+        let mut res = crate::resources::Resources::open(&jar).expect("resources");
+        let atlas = crate::atlas::Atlas::stitch_items(&mut res, 16384);
+        let (mut n, mut min, mut max, mut sum) = (0usize, usize::MAX, 0usize, 0usize);
+        for sprite in atlas.sprites.iter().filter(|s| s.width == 16 && s.height == 16) {
+            let Some(mask) = Mask::from_sprite(sprite) else { continue };
+            let uv = [sprite.u_max(), sprite.v_min(), sprite.u_min(), sprite.v_max()];
+            let it = FixedItem::new(Rc::new(mask), sprite, atlas.width, atlas.height, uv, (16, 16));
+            let cells = it.drawn_cells(16, 16);
+            check_runs(&cells, 16, 16);
+            let (xs, ys) = it.planes(16, 16);
+            assert!(xs.windows(2).all(|p| p[0] < p[1]) && ys.windows(2).all(|p| p[0] < p[1]), "{}: planes {xs:?} {ys:?}", sprite.name);
+            for (k, x) in xs.iter().enumerate().skip(1).take(15) {
+                let u = f64::from(uv[0]) + (f64::from(uv[2]) - f64::from(uv[0])) * f64::from(*x);
+                let want = f64::from(sprite.x + 16 - k as i32) / f64::from(atlas.width);
+                assert!((u - want).abs() < 2e-6 * want.max(1e-3), "{} x_{k}: {u} vs {want}", sprite.name);
+            }
+            let quads: usize = 2 + it.side_quads(16, 16, uv, 0.0625, UvMode::Texel).iter().map(Vec::len).sum::<usize>();
+            let glint: usize = 2 + it.side_quads(16, 16, [0.0, 0.0, 1.0, 1.0], 0.0625, UvMode::Linear).iter().map(Vec::len).sum::<usize>();
+            assert_eq!(quads, glint, "{}: the glint draws the item's own geometry", sprite.name);
+            n += 1;
+            sum += quads;
+            min = min.min(quads);
+            max = max.max(quads);
+        }
+        assert!(n > 100, "{n} sprites");
+        eprintln!("[item_model_fix] quads per slab over {n} item sprites: min {min}, mean {:.1}, max {max} (vanilla: 66)", sum as f64 / n as f64);
+    }
+
     #[test]
     fn the_id_tells_geometries_apart_and_is_never_zero() {
         let (a, _) = item(vec![true; 256]);
