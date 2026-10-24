@@ -1,0 +1,13 @@
+seed=1
+x=440.5
+y=85
+z=410.5
+yaw=225
+pitch=25
+time=6000
+weather=clear
+wait=400
+width=1280
+height=720
+opt.viewDistance=1
+opt.ao=0

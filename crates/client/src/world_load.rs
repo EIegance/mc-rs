@@ -271,6 +271,8 @@ fn load(dir: &Path, tx: &mpsc::Sender<Progress>, scene: &crate::worlds::SceneSpe
     let mut regions: HashMap<(i32, i32), Option<RegionFile<MemFile>>> = HashMap::new();
     let mut chunks = mc_core::pos_hash::ChunkMap::default();
     let mut failed = 0;
+    // (GFXFIX-3) the original client's own light for these chunks, over the saved (server) light
+    let client_light = scene.client_light.as_ref().and_then(|p| nbt::read_compressed(&std::fs::read(p).ok()?).ok());
     for (cx, cz) in wanted {
         {
             let region = regions.entry((cx >> 5, cz >> 5)).or_insert_with(|| {
@@ -286,6 +288,9 @@ fn load(dir: &Path, tx: &mpsc::Sender<Progress>, scene: &crate::worlds::SceneSpe
                         // a scene draws the block entities (chests, signs, skulls, ...): the view-only load drops
                         // them, so the few kinds the renderers read are rebuilt from the stored list
                         attach_block_entities(&mut c, &root.compound);
+                        if let Some(l) = client_light.as_ref().and_then(|l| l.compound.get_compound(&format!("c{cx}_{cz}"))) {
+                            apply_client_light(&mut c, l);
+                        }
                         chunks.insert((cx, cz), c);
                     }
                     _ => failed += 1,
@@ -326,6 +331,23 @@ fn load(dir: &Path, tx: &mpsc::Sender<Progress>, scene: &crate::worlds::SceneSpe
             temperature: 0.8,
         },
     })
+}
+
+/// `clientlight.nbt` of one chunk (`sky<i>` / `blk<i>`: the 2048 light bytes of section i as the client's `ChunkNibbleStorage` held them):
+/// replaces the saved light of the sections the client had (the saved world has the server's).
+fn apply_client_light(c: &mut Chunk, l: &mc_core::nbt::NbtCompound) {
+    use mc_core::nbt::Nbt;
+    for (i, sec) in c.sections.iter_mut().enumerate() {
+        let Some(sec) = sec else { continue };
+        if let Some(Nbt::ByteArray(v)) = l.get(&format!("sky{i}")) {
+            if sec.sky_light.is_some() {
+                sec.sky_light = Some(v.clone());
+            }
+        }
+        if let Some(Nbt::ByteArray(v)) = l.get(&format!("blk{i}")) {
+            sec.block_light = v.clone();
+        }
+    }
 }
 
 /// A scene's `mb<N>`: the MOVING_BLOCK and the block entity `PistonBaseBlock.onEvent` makes, with the progress pinned.
