@@ -292,6 +292,9 @@ pub struct Game {
     render_counts: crate::debug_info::RenderCounts,
     /// `Minecraft.useKeyCooldown`: holding the right button uses again every fourth tick.
     use_key_cooldown: i32,
+    /// `Minecraft.attackCooldown`: 10 after a left click that hit nothing (survival); while it runs the left button neither clicks nor digs. The
+    /// button not being held resets it every tick.
+    attack_cooldown: i32,
     /// The game is on a server's world (an integrated one too): the pick is the world's ray trace.
     server_world: bool,
     /// `ItemInHandRenderer`: the stack shown in the hand and the equip animation.
@@ -559,6 +562,7 @@ impl Game {
             sign_sessions: Vec::new(),
             render_counts: Default::default(),
             use_key_cooldown: 0,
+            attack_cooldown: 0,
             server_world: false,
             hand: Default::default(),
             last_yaw: 0.0,
@@ -1950,7 +1954,7 @@ impl Game {
         // `Minecraft.runTick`: while `player.hasItemInUse()` the attack clicks are consumed and dropped (`handleMouseClick(0)` never
         // runs: no swing, no attack, no start of mining). The held button still ticks the mining (`handleMouseDown`), not gated here.
         let using = self.body.as_ref().is_some_and(|b| b.item_in_use.is_some());
-        if self.remote.is_some() && attack_click_runs(using) {
+        if self.remote.is_some() && attack_click_runs(using) && self.attack_cooldown <= 0 {
             self.remote_break_block();
         }
     }

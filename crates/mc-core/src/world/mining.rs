@@ -316,6 +316,45 @@ impl World {
         }
     }
 
+    /// The client's own `Block.use` (`ClientPlayerInteractionManager.useBlock` runs it before the packet goes out) for the blocks whose `use`
+    /// has no `isMultiplayer` guard: a wooden door, trap door or fence gate flips at once, a button is pressed, a repeater's delay and a
+    /// comparator's mode go on, a cake is eaten (the body's hunger), a plant goes into an empty flower pot (one less in the hand). The
+    /// containers, the note block, the lever, the bed, the cauldron, the jukebox and the fence (leads) answer true and do nothing here. The
+    /// sounds of the six-argument `World.playSound` are silent in a client's world (the caller plays the door event 1003 itself).
+    pub fn client_block_use(&mut self, x: i32, y: i32, z: i32, yaw: f32, p: &mut PlayerEntity) {
+        let id = self.get_block(x, y, z);
+        if id <= 0 {
+            return;
+        }
+        let Some(b) = crate::block::by_id(id) else { return };
+        let heard = self.heard.len();
+        match b.class {
+            "DoorBlock" if b.material != Material::Iron => self.door_use(x, y, z, None),
+            "TrapdoorBlock" if b.material != Material::Iron => self.trapdoor_use(x, y, z, None),
+            "FenceGateBlock" => self.fence_gate_use(x, y, z, -1, yaw),
+            "StoneButtonBlock" | "WoodenButtonBlock" => self.button_use(id, x, y, z),
+            "RepeaterBlock" => self.repeater_use(x, y, z),
+            "ComparatorBlock" => self.comparator_use(id == 150, x, y, z),
+            "CakeBlock" => self.cake_use(x, y, z, p),
+            // `TntBlock.use` with flint and steel in hand: `ignite` does nothing on a client (`!isMultiplayer`), but the block goes (`removeBlock`) and the
+            // stack wears by 1 (`takeDamageAndBreak`; a break is the local player's `random.break`)
+            "TntBlock" => {
+                let sel = p.selected_slot as usize;
+                if p.inventory.items[sel].as_ref().is_some_and(|s| s.id == 259) {
+                    self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                    let mut stack = p.inventory.items[sel].take().expect("the flint and steel");
+                    self.stack_take_damage_and_break(p, &mut stack, 1);
+                    p.inventory.items[sel] = if stack.size > 0 { Some(stack) } else { None };
+                }
+            }
+            "FlowerPotBlock" => {
+                self.flower_pot_use(x, y, z, p);
+            }
+            _ => {}
+        }
+        self.heard.truncate(heard);
+    }
+
     /// `RedstoneOreBlock.interact` (`startMining`, `onSteppedOn`, `use`): `addParticles`, then unlit ore (73) becomes lit ore (74, flags 3).
     pub(super) fn redstone_ore_interact(&mut self, x: i32, y: i32, z: i32) {
         self.redstone_ore_particles(x, y, z);

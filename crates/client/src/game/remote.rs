@@ -318,17 +318,6 @@ pub(super) fn right_click_block(
     // server, and the items that leave it to the server answer true or false as their `isMultiplayer` test says: `Item.useOn` is false for the rest)
     let mut used = None;
     let mut predicted = None;
-    // `TntBlock.use` with flint and steel (the client's own `Block.use`): `ignite` does nothing on a client (`!isMultiplayer`), but the block
-    // goes (`world.removeBlock`) and the stack wears by 1 (`takeDamageAndBreak`; a break is the local player's `random.break`)
-    let mut own = own;
-    if sent && block_uses && held.as_ref().is_some_and(|s| s.id == 259) && world.get_block(at.0, at.1, at.2) == 46 {
-        crate::net_client::chunks::set_block(world, at.0, at.1, at.2, 0, 0);
-        if let (Some(s), Some(body)) = (held.as_ref(), own.as_deref_mut()) {
-            let mut stack = s.clone();
-            world.stack_take_damage_and_break(body, &mut stack, 1);
-            used = Some(stack);
-        }
-    }
     if let (true, false, Some(s), Some(body)) = (sent, block_uses, held.as_ref().filter(|s| s.id >= 256 || (1..256).contains(&s.id) && mc_core::world::mining::is_placeable_item(s.id)), own) {
         let others = blocking_boxes(net, None);
         let mut all = others.clone();
@@ -418,6 +407,13 @@ pub(super) fn tick_riding(r: &mut RemoteGame, w: &mut World, b: &mut PlayerEntit
 }
 
 /// The `ClientWorld` of a login: `new ClientWorld(handler, settings, dimension, difficulty)` with the spawn point at (8, 64, 8).
+/// What the chunk renderer (and every `addCollisions`) leaves in the shared `Block` objects of the blocks that set their bounds apart from the
+/// constructor's: `BrewingStandBlock.resetShape()` ends both `tesselateBrewingStand` and `addCollisions`, so a stand a player can click has the
+/// base plate (0.125 high) as its bounds - the ray passes over it to the floor behind (the original's pick, INTERACT-AUDIT `hand_brewing`).
+pub fn renderer_shapes(w: &mut World) {
+    w.block_bounds.insert(117, [0.0, 0.0, 0.0, 1.0, 0.125, 1.0]);
+}
+
 pub fn client_world(info: &LoginInfo) -> World {
     let mut w = World::new(info.dimension != -1 && info.dimension != 1);
     // (the client relight's overlay belongs to one world: a login or a dimension change starts it over)
@@ -435,6 +431,7 @@ pub fn client_world(info: &LoginInfo) -> World {
     // the renderer follows the changes the packets make: a world made at a dimension change needs it as much as the first (without
     // it the blocks changed in the Nether or the End were stored and never meshed)
     w.track_dirty = true;
+    renderer_shapes(&mut w);
     w
 }
 
@@ -677,6 +674,9 @@ impl Game {
         // (an integrated server's world and this one are one JVM's: the block objects, and what the rays and the collisions left in them, are shared)
         if let (Some(b), Some(w)) = (net.shared_block_bounds(), self.world.as_mut()) {
             w.share_block_bounds(b);
+        }
+        if let Some(w) = self.world.as_mut() {
+            renderer_shapes(w);
         }
         self.server_world = true;
         self.remote = Some(Box::new(RemoteGame::new(net, info)));
@@ -1316,14 +1316,24 @@ impl Game {
             r.inter.update_slot(&mut r.net, selected);
         }
         let holding = playing && ctx.mouse_down && !self.is_dead();
-        match (holding, self.tick_pick) {
-            (true, Some(h)) => {
-                let creative = self.player.borrow().creative;
-                self.remote_parts(|r, w, b| r.inter.tick(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
-                self.swing_arm();
-                self.hit_particles(h);
+        // `handleMouseDown`: the button not held resets the cooldown; while it runs nothing else happens (not even the stop of a dig)
+        if !holding {
+            self.attack_cooldown = 0;
+        }
+        if self.attack_cooldown <= 0 {
+            match (holding, self.tick_pick) {
+                (true, Some(h)) => {
+                    let creative = self.player.borrow().creative;
+                    self.remote_parts(|r, w, b| r.inter.tick(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
+                    self.swing_arm();
+                    self.hit_particles(h);
+                }
+                _ => self.remote_stop_mining(),
             }
-            _ => self.remote_stop_mining(),
+        }
+        // (`Minecraft.runTick`: `if (attackCooldown > 0) attackCooldown--` comes before the next tick's clicks)
+        if self.attack_cooldown > 0 {
+            self.attack_cooldown -= 1;
         }
         let Some(mut r) = self.remote.take() else { return };
         ctx.stats.borrow_mut().creative = self.player.borrow().creative;
@@ -1994,6 +2004,9 @@ impl Game {
                     if let (Some(b), Some(w)) = (r.net.shared_block_bounds(), self.world.as_mut()) {
                         w.share_block_bounds(b);
                     }
+                    if let Some(w) = self.world.as_mut() {
+                        renderer_shapes(w);
+                    }
                     self.mesh = MeshQueue::new(render_world::chunk_count(ctx.options.window_key()));
                     // (the new world's renderers: nothing of the old dimension stays drawn)
                     self.renderer.clear_world();
@@ -2293,8 +2306,14 @@ impl Game {
             self.predict_entity_click(id, true);
             return;
         }
-        let Some(h) = self.target else { return };
         let creative = self.player.borrow().creative;
+        let Some(h) = self.target else {
+            // `crosshairTarget == null`: `if (hasAttackCooldown()) attackCooldown = 10`
+            if !creative {
+                self.attack_cooldown = 10;
+            }
+            return;
+        };
         self.remote_parts(|r, w, b| r.inter.start(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
     }
 
@@ -2352,8 +2371,21 @@ impl Game {
                         w.client_block_touched(h.x, h.y, h.z);
                     }
                 }
+                // `Block.use` of the blocks with no `isMultiplayer` guard (a door, a gate, a button, a repeater, a cake, a flower pot ...) runs
+                // before the packet is made: the packet carries the stack as that left it (`player.inventory.getSelectedItem()`)
+                let mut held_now = held.clone();
+                if block_uses {
+                    let yaw = self.yaw;
+                    self.remote_parts(|_, w, b| w.client_block_use(h.x, h.y, h.z, yaw, b));
+                    held_now = self.player.borrow().selected_stack().cloned();
+                    // (the stack object stays in the slot, worn or smaller: the hand does not take it for another item)
+                    if let Some(s) = held_now.as_ref() {
+                        let sel = self.player.borrow().selected;
+                        self.hand.adopt_in_place(sel, s);
+                    }
+                }
                 let click = match (self.remote.as_mut(), self.world.as_deref_mut()) {
-                    (Some(r), Some(w)) => right_click_block(&mut r.inter, &mut r.net, w, self.body.as_deref_mut(), slot, &held, block_uses, (h.x, h.y, h.z, h.face), (h.fx, h.fy, h.fz)),
+                    (Some(r), Some(w)) => right_click_block(&mut r.inter, &mut r.net, w, self.body.as_deref_mut(), slot, &held_now, block_uses, (h.x, h.y, h.z, h.face), (h.fx, h.fy, h.fz)),
                     _ => RightClick::default(),
                 };
                 air_sent = click.air;
@@ -2375,7 +2407,9 @@ impl Game {
                 let mut hand_drop = false;
                 if let Some(before) = held.as_ref() {
                     let after = click.used.as_ref().filter(|_| !creative);
-                    hand_drop = block_click_hand(before.size, after.map_or(before.size, |a| a.size), creative);
+                    // (the stack the client's `Block.use` used up: `Minecraft.handleMouseClick` reads the same object's size afterwards)
+                    let size_now = held_now.as_ref().map_or(0, |s| s.size);
+                    hand_drop = block_click_hand(before.size, after.map_or(size_now, |a| a.size), creative);
                     if let Some(after) = after {
                         let mut p = self.player.borrow_mut();
                         let sel = p.selected;

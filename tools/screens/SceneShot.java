@@ -139,6 +139,20 @@ public final class SceneShot extends Minecraft {
     /** simwatch=&lt;x&gt;:&lt;y&gt;:&lt;z&gt;;... (P8-6b): more cells of the client world logged every live tick (id/metadata), besides the player's column. */
     private final java.util.ArrayList<int[]> simWatch = new java.util.ArrayList<int[]>();
 
+    /** simpkt=1 (INTERACT-AUDIT): every packet the client sends is logged as `PKT id=.. len=.. hex=..` (the wire bytes of `Packet.write`; a use packet also its exact cursor). */
+    private boolean simPkt;
+    private boolean pktInstalled;
+    /** simscreens=1 (INTERACT-AUDIT): the screens the server opens in the live ticks (a container window, the sign editor) are opened, as in play. */
+    private boolean simScreens;
+    private Object pktReal;
+    /** simsrv=1 (INTERACT-AUDIT): the integrated server's watched cells, the player's inventory and the entity count, logged as `SRVST` when they change. */
+    private boolean simSrv;
+    private double srvAtX, srvAtZ;
+    private java.util.HashSet<Object> srvKnown;
+    private String lastSrv = "";
+    /** simesc=&lt;tick&gt;;... (INTERACT-AUDIT): the open container screen is closed (the escape key: `closeMenu` sends the close packet) at that live tick. */
+    private final java.util.TreeSet<Integer> simEsc = new java.util.TreeSet<Integer>();
+
     private SceneShot(Session s, File gameDir, File assets, Properties scene, File out) {
         super(s, Integer.parseInt(scene.getProperty("width", "854")), Integer.parseInt(scene.getProperty("height", "480")),
               false, false, gameDir, assets, new File(gameDir, "resourcepacks"), Proxy.NO_PROXY, "1.6.4");
@@ -177,6 +191,18 @@ public final class SceneShot extends Minecraft {
                     String[] kv = e.trim().split(":", -1);
                     String[] hc = kv[1].trim().split(",");
                     simAttack.put(Integer.parseInt(kv[0].trim()), new int[] {Integer.parseInt(hc[0].trim()), Integer.parseInt(hc[1].trim())});
+                }
+            }
+            simPkt = scene.getProperty("simpkt") != null && !scene.getProperty("simpkt").trim().equals("0");
+            simSrv = scene.getProperty("simsrv") != null && !scene.getProperty("simsrv").trim().equals("0");
+            if (simSrv && scene.getProperty("simsrv").contains(":")) {
+                srvAtX = Double.parseDouble(scene.getProperty("simsrv").split(":")[0].trim());
+                srvAtZ = Double.parseDouble(scene.getProperty("simsrv").split(":")[1].trim());
+            }
+            simScreens = scene.getProperty("simscreens") != null && !scene.getProperty("simscreens").trim().equals("0");
+            for (String e : scene.getProperty("simesc", "").split(";")) {
+                if (!e.trim().isEmpty()) {
+                    simEsc.add(Integer.parseInt(e.trim()));
                 }
             }
             for (String e : scene.getProperty("simuse", "").split(";")) {
@@ -279,7 +305,7 @@ public final class SceneShot extends Minecraft {
             });
             return;
         }
-        if (phase >= 1 && this.world != null && !allowScreen) {
+        if (phase >= 1 && this.world != null && !allowScreen && !(simScreens && simLive())) {
             // in the world: never a screen (no pause menu, no downloading-terrain screen once there)
             if (this.screen != null) {
                 this.screen.removed();
@@ -397,6 +423,20 @@ public final class SceneShot extends Minecraft {
                 + " limbSwing=" + pl.walkAnimationProgress + " yaw=" + pl.yaw + " bodyYaw=" + pl.bodyYaw + " lastBodyYaw=" + pl.lastBodyYaw + " ticks=" + pl.ticks
                 + " pitch=" + pl.pitch + " lastPitch=" + pl.lastPitch + " lastYaw=" + pl.lastYaw + " ground=" + pl.onGround + " vy=" + pl.velocityY + " minY=" + pl.shape.minY + " blk=" + this.world.getBlock(MathHelper.floor(pl.x), 3, MathHelper.floor(pl.z)) + " noClip=" + pl.noClip + " fly=" + pl.abilities.flying + simMove(pl) + simColumn(pl) + simTarget());
         }
+        if (s == 0 && simPkt) {
+            installPktLog();
+        }
+        if (s >= 0 && simSrv && !simFrozen) {
+            simSrvState(s);
+        }
+        if (simEsc.contains(s + 1) && this.screen != null) {
+            // (the escape key: a container screen closes the menu, which sends the close packet; any other screen just closes - the sign editor sends its text then)
+            if (this.screen instanceof net.minecraft.client.gui.screen.game.inventory.InventoryMenuScreen) {
+                this.player.closeMenu();
+            } else {
+                this.openScreen(null);
+            }
+        }
         if (s >= simFreeze && s >= 1 && !simFrozen) {
             simFrozen = true;
             System.out.println("SIM frozen after live tick " + s);
@@ -428,6 +468,126 @@ public final class SceneShot extends Minecraft {
             if (exact != null && exact[1] == 1) {
                 net.minecraft.client.options.KeyBinding.click(this.options.attackKey.keyCode);
             }
+        }
+    }
+
+    /** simpkt=1: the connection of the client's network handler is wrapped by a proxy that logs every packet sent (the bytes the wire would carry). */
+    private void installPktLog() throws Exception {
+        if (pktInstalled) {
+            return;
+        }
+        pktInstalled = true;
+        final net.minecraft.client.network.handler.ClientNetworkHandler nh = this.player.networkHandler;
+        final Field f = Names.field(net.minecraft.client.network.handler.ClientNetworkHandler.class, "connection");
+        final Object real = f.get(nh);
+        pktReal = real;
+        final java.lang.reflect.Method send = Names.method(net.minecraft.network.Connection.class, "send", net.minecraft.network.packet.Packet.class);
+        Object proxy = java.lang.reflect.Proxy.newProxyInstance(real.getClass().getClassLoader(), new Class<?>[] {net.minecraft.network.Connection.class},
+            new java.lang.reflect.InvocationHandler() {
+                public Object invoke(Object p, java.lang.reflect.Method m, Object[] a) throws Throwable {
+                    if (m.equals(send)) {
+                        pktLog((net.minecraft.network.packet.Packet) a[0]);
+                    }
+                    try {
+                        return m.invoke(real, a);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                }
+            });
+        f.set(nh, proxy);
+    }
+
+    private void pktLog(net.minecraft.network.packet.Packet pk) {
+        try {
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            pk.write(new java.io.DataOutputStream(bo));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : bo.toByteArray()) {
+                hex.append(String.format("%02x", b & 255));
+            }
+            String extra = "";
+            if (pk instanceof net.minecraft.network.packet.PlayerUsePacket) {
+                net.minecraft.network.packet.PlayerUsePacket u = (net.minecraft.network.packet.PlayerUsePacket) pk;
+                extra = " cur=" + Integer.toHexString(Float.floatToIntBits(u.getFaceX())) + "," + Integer.toHexString(Float.floatToIntBits(u.getFaceY())) + "," + Integer.toHexString(Float.floatToIntBits(u.getFaceZ()));
+            }
+            System.out.println("PKT id=" + pk.getId() + " len=" + bo.size() + " hex=" + hex + extra);
+        } catch (Exception e) {
+            System.out.println("PKT id=" + pk.getId() + " err=" + e);
+        }
+    }
+
+    private static String stackText(net.minecraft.item.ItemStack st) {
+        return st == null ? "-" : st.id + "x" + st.size + "d" + st.getMetadata() + (st.getNbt() != null ? "t" : "");
+    }
+
+    /** simsrv=1: the integrated server's view (a read of its last state from this thread): watched cells, the player's inventory, food, the entity count. */
+    private void simSrvState(int s) {
+        try {
+            IntegratedServer srv = (IntegratedServer) Names.field(Minecraft.class, "server").get(this);
+            net.minecraft.server.world.ServerWorld sw = srv == null ? null : srv.worlds[0];
+            if (sw == null || sw.players.isEmpty()) {
+                return;
+            }
+            net.minecraft.entity.living.player.PlayerEntity sp = sw.players.get(0);
+            StringBuilder b = new StringBuilder(" cells=");
+            for (int[] c : simWatch) {
+                b.append(sw.getBlock(c[0], c[1], c[2])).append('/').append(sw.getBlockMetadata(c[0], c[1], c[2])).append(',');
+            }
+            b.append(" inv=");
+            for (int i = 0; i < sp.inventory.items.length; i++) {
+                if (sp.inventory.items[i] != null) {
+                    b.append(i).append(':').append(stackText(sp.inventory.items[i])).append(',');
+                }
+            }
+            for (int i = 0; i < sp.inventory.armor.length; i++) {
+                if (sp.inventory.armor[i] != null) {
+                    b.append('a').append(i).append(':').append(stackText(sp.inventory.armor[i])).append(',');
+                }
+            }
+            b.append(" food=").append(sp.getHungerManager().getFoodLevel());
+            int n = 0;
+            // (the entities that were not there at the first sample: what the click made; the wandering mobs of the spots around are not counted)
+            boolean first = srvKnown == null;
+            if (first) {
+                srvKnown = new java.util.HashSet<Object>();
+            }
+            for (int i = 0; i < sw.entities.size(); i++) {
+                net.minecraft.entity.Entity e = sw.entities.get(i);
+                if (first) {
+                    srvKnown.add(e);
+                } else if (!(e instanceof net.minecraft.entity.living.player.PlayerEntity) && !srvKnown.contains(e)
+                    && (e.x - srvAtX) * (e.x - srvAtX) + (e.z - srvAtZ) * (e.z - srvAtZ) <= 64.0) {
+                    n++;
+                }
+            }
+            b.append(" ents=").append(n);
+            if (s == 0 || s == 3) {
+                // (INTERACT-AUDIT: what stands round the spot, to see why a mob was not under the crosshair)
+                StringBuilder eb = new StringBuilder();
+                for (int i = 0; i < sw.entities.size(); i++) {
+                    net.minecraft.entity.Entity e = sw.entities.get(i);
+                    if (!(e instanceof net.minecraft.entity.living.player.PlayerEntity) && (e.x - srvAtX) * (e.x - srvAtX) + (e.z - srvAtZ) * (e.z - srvAtZ) <= 36.0) {
+                        eb.append(Names.simpleName(e.getClass())).append('@').append(e.x).append(',').append(e.y).append(',').append(e.z).append(';');
+                    }
+                }
+                System.out.println("SRVENTS s=" + s + " " + eb);
+                StringBuilder cb = new StringBuilder();
+                for (int i = 0; i < this.world.entities.size(); i++) {
+                    net.minecraft.entity.Entity e = this.world.entities.get(i);
+                    if (!(e instanceof net.minecraft.entity.living.player.PlayerEntity) && (e.x - srvAtX) * (e.x - srvAtX) + (e.z - srvAtZ) * (e.z - srvAtZ) <= 36.0) {
+                        cb.append(Names.simpleName(e.getClass())).append('@').append(e.x).append(',').append(e.y).append(',').append(e.z).append(';');
+                    }
+                }
+                System.out.println("CLIENTENTS s=" + s + " " + cb);
+            }
+            String now = b.toString();
+            if (!now.equals(lastSrv)) {
+                lastSrv = now;
+                System.out.println("SRVST s=" + s + now);
+            }
+        } catch (Exception e) {
+            // (a read that raced the server thread: the next tick's will do)
         }
     }
 
@@ -763,7 +923,10 @@ public final class SceneShot extends Minecraft {
             }
         }
         for (Entity e : others) {
-            this.world.removeEntity(e.networkId);
+            // (INTERACT-AUDIT, simpkt=1: the entities the server tells about stay - they are what the clicks are made on)
+            if (!(simOn && simPkt)) {
+                this.world.removeEntity(e.networkId);
+            }
         }
         if (!entitiesCreated && ticksInWorld >= 30) {
             entitiesCreated = true;
@@ -1056,7 +1219,7 @@ public final class SceneShot extends Minecraft {
         int wait = Integer.parseInt(scene.getProperty("wait", "200"));
         if (savePhase == 0 && commandStep >= commands.size() && ticksInWorld >= wait) {
             // pause the integrated server as the pause menu does: it saves the world and stops ticking
-            ((LocalConnection) this.player.networkHandler.getConnection()).setPaused(true);
+            ((LocalConnection) (pktReal != null ? pktReal : this.player.networkHandler.getConnection())).setPaused(true);
             savePhase = 1;
             System.out.println("SceneShot: pause requested at tick " + ticksInWorld);
         }

@@ -467,6 +467,7 @@ impl Link {
             }
         };
         self.pipe.0.owner_flags.store(flags, Ordering::SeqCst);
+        trace_server_state(server, conn);
         let net = server.net();
         let mut out = Vec::new();
         let mut closed = false;
@@ -822,6 +823,72 @@ impl Handle {
 
     pub fn is_finished(&self) -> bool {
         self.join.as_ref().is_none_or(|j| j.is_finished())
+    }
+}
+
+/// `MC_TRACE_SRV=1` (INTERACT-AUDIT harness; the cells are `MC_TRACE_P86_WATCH`, `x:y:z;...`): the server's watched cells, the owner's inventory, food
+/// and the number of non-player entities, printed as `[psrv] ...` whenever they change (the original's `SRVST` of `SceneShot`'s `simsrv`).
+fn trace_server_state(server: &mut Server, conn: u32) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    if !*ON.get_or_init(|| std::env::var_os("MC_TRACE_SRV").is_some()) {
+        return;
+    }
+    let Some(eid) = server.net().players.iter().find(|p| p.conn == conn).map(|p| p.eid) else { return };
+    let mut s = String::from(" cells=");
+    for c in std::env::var("MC_TRACE_P86_WATCH").unwrap_or_default().split(';').filter(|c| !c.is_empty()) {
+        let n: Vec<i32> = c.split(':').filter_map(|v| v.parse().ok()).collect();
+        if let [x, y, z] = n[..] {
+            s.push_str(&format!("{}/{},", server.world.get_block(x, y, z), server.world.get_block_metadata(x, y, z)));
+        }
+    }
+    let text = |st: &Option<mc_core::item::ItemStack>| st.as_ref().map(|st| format!("{}x{}d{}{}", st.id, st.size, st.metadata, if st.nbt.is_some() { "t" } else { "" }));
+    s.push_str(" inv=");
+    if let Some(mc_core::entity::Entity::Player(p)) = server.world.entity_map.get(&eid) {
+        for (i, st) in p.inventory.items.iter().enumerate() {
+            if let Some(t) = text(st) {
+                s.push_str(&format!("{i}:{t},"));
+            }
+        }
+        for (i, st) in p.inventory.armor.iter().enumerate() {
+            if let Some(t) = text(st) {
+                s.push_str(&format!("a{i}:{t},"));
+            }
+        }
+        s.push_str(&format!(" food={}", p.food_level));
+    }
+    // (the entities that were not there at the first sample, within 8 blocks of `MC_TRACE_SRV_AT=x,z`: what the click made; the wandering mobs of
+    // the spots around are not counted)
+    static KNOWN: std::sync::Mutex<Option<std::collections::HashSet<u64>>> = std::sync::Mutex::new(None);
+    let at: Vec<f64> = std::env::var("MC_TRACE_SRV_AT").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect();
+    let mut known = KNOWN.lock().unwrap();
+    let n = if let Some(set) = known.as_ref() {
+        server
+            .world
+            .entity_map
+            .iter()
+            .filter(|(id, e)| !matches!(e, mc_core::entity::Entity::Player(_)) && !set.contains(id))
+            .filter(|(_, e)| at.len() != 2 || (e.base().x - at[0]).powi(2) + (e.base().z - at[1]).powi(2) <= 64.0)
+            .count()
+    } else {
+        // (the first sample is taken once the player stands at its spot: the world around it has loaded its entities by then)
+        let near = match server.world.entity_map.get(&eid) {
+            Some(mc_core::entity::Entity::Player(p)) => at.len() != 2 || (p.base.x - at[0]).powi(2) + (p.base.z - at[1]).powi(2) <= 6.25,
+            _ => false,
+        };
+        // (and 35 ticks later: the original's trace starts 100 ticks into its world, the chunks round the spot have loaded their mobs)
+        static NEAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if near && NEAR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 35 {
+            *known = Some(server.world.entity_map.keys().copied().collect());
+        }
+        0
+    };
+    drop(known);
+    s.push_str(&format!(" ents={n}"));
+    let mut last = LAST.lock().unwrap();
+    if *last != s {
+        eprintln!("[psrv]{s}");
+        *last = s;
     }
 }
 
