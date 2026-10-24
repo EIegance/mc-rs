@@ -3429,6 +3429,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::dry_sink_counts,
             exact: true,
         }),
+        // SOD-18: `MC_GFX_DIFF=vk_native_model_walk:2000:1` draws random cameras with the model code's matrix ops queued one by one and in batches;
+        // the counts are (region ops handed over in batches, batches)
+        "vk_native_model_walk" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "region ops (first number: the batches)",
+            set: vk_backend::set_model_walk_now,
+            verb: "batched",
+            counts: vk_backend::model_walk_counts,
+            exact: true,
+        }),
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",

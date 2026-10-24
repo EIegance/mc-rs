@@ -803,8 +803,22 @@ impl Emu {
     }
 
     /// Hands the pending run to the emulator as one command (a no-op when nothing is pending).
+    #[inline(always)]
     #[track_caller]
     pub(super) fn dry_flush(&self) {
+        // (the common case, a command with nothing waiting before it, is two thread-local reads)
+        if crate::entities::walk::pending(self) || pending(self) {
+            self.dry_flush_slow();
+        }
+    }
+
+    #[inline(never)]
+    #[track_caller]
+    fn dry_flush_slow(&self) {
+        // (SOD-18: the model walk's ops that wait on this thread come first; they were made before anything the sink collected)
+        if crate::entities::walk::pending(self) {
+            self.walk_flush();
+        }
         if !pending(self) {
             return;
         }

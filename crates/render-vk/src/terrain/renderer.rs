@@ -456,13 +456,17 @@ pub struct Terrain {
     ids: Mutex<IdAlloc>,
 }
 
-/// The anisotropy a sampler is made with: the request (0 and 1 are off) limited to the device's `maxSamplerAnisotropy`.
-fn sampler_anisotropy(requested: u32, device_limit: f32) -> f32 {
-    (requested as f32).clamp(1.0, device_limit.max(1.0))
+/// The most taps of the terrain shader's anisotropic filtering (`atlas_color` in `terrain.wgsl`; the same 16 the options offer).
+pub const MAX_ANISOTROPY: f32 = 16.0;
+
+/// The anisotropy the terrain shader uses: the request (0 and 1 are off) limited to [`MAX_ANISOTROPY`]. (The device does not matter: the filtering is done
+/// in the fragment shader, tap by tap inside the sprite, not by the sampler, see `atlas_color`.)
+fn sampler_anisotropy(requested: u32) -> f32 {
+    (requested as f32).clamp(1.0, MAX_ANISOTROPY)
 }
 
-/// The atlas sampler for `filter` and the anisotropy it uses (1.0 = off): nearest and repeat without mip levels (`TextureUtil.uploadImage`), else
-/// [`mipped_atlas_sampler`] with the anisotropy the device allows.
+/// The atlas sampler for `filter` and the anisotropy the shader uses (1.0 = off): nearest and repeat without mip levels (`TextureUtil.uploadImage`), else
+/// [`mipped_atlas_sampler`].
 fn make_atlas_sampler(dev: &Device, filter: TerrainFilter) -> Result<(vk::Sampler, f32), VkError> {
     let d = dev.raw();
     if filter.mip_levels == 0 {
@@ -476,17 +480,16 @@ fn make_atlas_sampler(dev: &Device, filter: TerrainFilter) -> Result<(vk::Sample
             .max_lod(0.0);
         return Ok((unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")?, 1.0));
     }
-    // with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between levels; the
-    // anisotropy from the device's limit. The lod range is open: the view limits it to the levels the atlas image has
-    let anisotropy = sampler_anisotropy(filter.anisotropy, dev.max_anisotropy());
-    let info = mipped_atlas_sampler(anisotropy);
-    Ok((unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")?, anisotropy))
+    // with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between levels. The lod range is open:
+    // the view limits it to the levels the atlas image has. Anisotropic filtering is the shader's (its taps stay inside their sprite)
+    let info = mipped_atlas_sampler();
+    Ok((unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")?, sampler_anisotropy(filter.anisotropy)))
 }
 
 /// The atlas sampler of a terrain with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between
-/// levels, repeat (`TextureUtil.uploadImage`), the anisotropy given (1 or less = off). The lod range is open: the view limits it to the levels the
-/// atlas image has.
-fn mipped_atlas_sampler(anisotropy: f32) -> vk::SamplerCreateInfo<'static> {
+/// levels, repeat (`TextureUtil.uploadImage`). The lod range is open: the view limits it to the levels the atlas image has. No hardware anisotropy:
+/// the hardware's taps run beyond the sprite into its neighbours in the atlas (lines along block edges), so the shader takes them itself.
+fn mipped_atlas_sampler() -> vk::SamplerCreateInfo<'static> {
     vk::SamplerCreateInfo::default()
         .mag_filter(vk::Filter::NEAREST)
         .min_filter(vk::Filter::LINEAR)
@@ -494,8 +497,8 @@ fn mipped_atlas_sampler(anisotropy: f32) -> vk::SamplerCreateInfo<'static> {
         .address_mode_u(vk::SamplerAddressMode::REPEAT)
         .address_mode_v(vk::SamplerAddressMode::REPEAT)
         .address_mode_w(vk::SamplerAddressMode::REPEAT)
-        .anisotropy_enable(anisotropy > 1.0)
-        .max_anisotropy(anisotropy.max(1.0))
+        .anisotropy_enable(false)
+        .max_anisotropy(1.0)
         .min_lod(0.0)
         .max_lod(vk::LOD_CLAMP_NONE)
 }
@@ -541,7 +544,7 @@ impl Terrain {
         self.lock().filter.mip_levels
     }
 
-    /// The anisotropy the atlas sampler uses (1.0 = off): the filter's, capped by the device.
+    /// The anisotropy the terrain shader uses (1.0 = off): the filter's, at most 16 (not the device's limit: the shader filters, see `atlas_color`).
     pub fn anisotropy_in_use(&self) -> f32 {
         self.lock().anisotropy
     }
@@ -2194,7 +2197,7 @@ impl Inner {
             for (i, p) in self.passes.iter().enumerate().skip(from) {
                 let at = i * UNIFORM_STRIDE as usize;
                 let mut block = pass::uniform_bytes_for(&p.params, self.watertight);
-                pass::set_mip_lanes(&mut block, mip_tiles, mip_levels);
+                pass::set_mip_lanes(&mut block, mip_tiles, mip_levels, if mip_levels > 0 { self.anisotropy } else { 1.0 });
                 if self.palette {
                     pass::set_layer_lane(&mut block, p.params.layer);
                 }
@@ -2584,27 +2587,23 @@ impl WorldPass for Terrain {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_mipped_atlas_sampler_is_nearest_up_close_linear_between_levels_and_anisotropic_on_request() {
+    fn the_mipped_atlas_sampler_is_nearest_up_close_linear_between_levels_and_has_no_hardware_anisotropy() {
         use super::mipped_atlas_sampler;
         use ash::vk;
-        let on = mipped_atlas_sampler(8.0);
-        assert_eq!((on.mag_filter, on.min_filter, on.mipmap_mode), (vk::Filter::NEAREST, vk::Filter::LINEAR, vk::SamplerMipmapMode::LINEAR));
-        assert_eq!((on.anisotropy_enable, on.max_anisotropy), (vk::TRUE, 8.0));
-        assert_eq!((on.min_lod, on.max_lod), (0.0, vk::LOD_CLAMP_NONE));
-        assert_eq!((on.address_mode_u, on.address_mode_v), (vk::SamplerAddressMode::REPEAT, vk::SamplerAddressMode::REPEAT));
-        let off = mipped_atlas_sampler(1.0);
-        assert_eq!((off.anisotropy_enable, off.max_anisotropy), (vk::FALSE, 1.0));
+        let s = mipped_atlas_sampler();
+        assert_eq!((s.mag_filter, s.min_filter, s.mipmap_mode), (vk::Filter::NEAREST, vk::Filter::LINEAR, vk::SamplerMipmapMode::LINEAR));
+        assert_eq!((s.anisotropy_enable, s.max_anisotropy), (vk::FALSE, 1.0), "the taps are the shader's, inside the sprite");
+        assert_eq!((s.min_lod, s.max_lod), (0.0, vk::LOD_CLAMP_NONE));
+        assert_eq!((s.address_mode_u, s.address_mode_v), (vk::SamplerAddressMode::REPEAT, vk::SamplerAddressMode::REPEAT));
     }
 
     #[test]
-    fn the_sampler_anisotropy_is_the_request_capped_by_the_device() {
+    fn the_shader_anisotropy_is_the_request_up_to_sixteen() {
         use super::sampler_anisotropy;
-        assert_eq!(sampler_anisotropy(16, 16.0), 16.0);
-        assert_eq!(sampler_anisotropy(16, 8.0), 8.0, "a device that allows less");
-        assert_eq!(sampler_anisotropy(4, 16.0), 4.0);
-        assert_eq!((sampler_anisotropy(0, 16.0), sampler_anisotropy(1, 16.0)), (1.0, 1.0), "off");
-        assert_eq!(sampler_anisotropy(16, 1.0), 1.0, "no anisotropic filtering on the device");
-        assert_eq!(sampler_anisotropy(16, 0.0), 1.0, "a limit that is not a limit");
+        assert_eq!(sampler_anisotropy(16), 16.0);
+        assert_eq!(sampler_anisotropy(4), 4.0);
+        assert_eq!((sampler_anisotropy(0), sampler_anisotropy(1)), (1.0, 1.0), "off");
+        assert_eq!(sampler_anisotropy(64), 16.0, "no more taps than the options offer");
     }
 
     use super::*;

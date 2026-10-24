@@ -164,8 +164,13 @@ pub const MAX_BIG_TILES: usize = 8;
 /// has none and the shader samples level 0 as before). `uniform_bytes` leaves both 0.
 pub const UNIFORM_OFF_MIP: usize = 184;
 
-/// Writes the atlas mip lanes of a pass block made by [`uniform_bytes`] (F5): the tile edge, the levels the image has and the big sprites' rectangles.
-pub fn set_mip_lanes(block: &mut [u8], tiles: &AtlasTiles, levels: u32) {
+/// Where the shader's most anisotropic taps go: `cam_frac.w` (1 or less = no anisotropic filtering, as the lane is 0 in a block of a plain atlas).
+pub const UNIFORM_OFF_ANISOTROPY: usize = 140;
+
+/// Writes the atlas mip lanes of a pass block made by [`uniform_bytes`] (F5): the tile edge, the levels the image has, the most anisotropic taps and the
+/// big sprites' rectangles.
+pub fn set_mip_lanes(block: &mut [u8], tiles: &AtlasTiles, levels: u32, anisotropy: f32) {
+    block[UNIFORM_OFF_ANISOTROPY..UNIFORM_OFF_ANISOTROPY + 4].copy_from_slice(&anisotropy.to_le_bytes());
     block[UNIFORM_OFF_MIP..UNIFORM_OFF_MIP + 4].copy_from_slice(&(tiles.tile as f32).to_le_bytes());
     block[UNIFORM_OFF_MIP + 4..UNIFORM_OFF_MIP + 8].copy_from_slice(&(levels as f32).to_le_bytes());
     for (i, r) in tiles.big.iter().take(MAX_BIG_TILES).enumerate() {
@@ -503,12 +508,13 @@ mod tests {
         // (the mip lanes are zero until the renderer sets them: the atlas is read at level 0)
         assert_eq!([f(184), f(188)], [0.0, 0.0]);
         let mut b = b;
-        set_mip_lanes(&mut b, &AtlasTiles { tile: 16, big: vec![[32, 0, 32], [0, 64, 48]] }, 5);
+        set_mip_lanes(&mut b, &AtlasTiles { tile: 16, big: vec![[32, 0, 32], [0, 64, 48]] }, 5, 8.0);
         let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         assert_eq!([f(176), f(180), f(184), f(188)], [0.1, 1.0, 16.0, 5.0], "the lanes sit after the alpha reference and the radial flag");
         assert_eq!(UNIFORM_OFF_MIP + 8, UNIFORM_OFF_CURVE, "and before the fog curve");
         let big = |i: usize| [f(UNIFORM_OFF_BIG + i * 16), f(UNIFORM_OFF_BIG + i * 16 + 4), f(UNIFORM_OFF_BIG + i * 16 + 8)];
         assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
+        assert_eq!(f(UNIFORM_OFF_ANISOTROPY), 8.0, "cam_frac.w");
         assert_eq!(UNIFORM_OFF_BIG, 320);
         assert_eq!(UNIFORM_SIZE, 448 + 16 + 25 * 16);
     }
