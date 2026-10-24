@@ -38,6 +38,10 @@ pub enum PageId {
     Particles,
     Sounds,
     QualityOfLife,
+    /// Quality of Life > Zoom: the zoom key and what the zoom does (EXT-ZOOM, EXT-ZOOM2).
+    Zoom,
+    /// Quality of Life > Light Overlay (EXT-LIGHTOV).
+    LightOverlay,
     Gameplay,
     Advanced,
     FlightRecorder,

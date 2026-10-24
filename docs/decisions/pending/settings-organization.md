@@ -224,6 +224,8 @@ Extensions
   (FileOnly: client_relight)
 ```
 
+Added by INTEG-1 (2026-10-24, keys that landed after this design): Vulkan page also holds `vk_opaque_front_to_back`, `vk_solid_split`, `vk_cached_clouds` (11 controls); Fog holds `depth_fog` (5); Quality of Life gets two sub-pages, Zoom... (`zoom_key` moved there with `zoom_amount`, `zoom_easing`, `zoom_easing_speed`, `zoom_scroll`, `zoom_hide`) and Light Overlay... (the six `light_overlay*` keys). Labels: "Connected Tex." (values Off, Pack, Glass, Glass+Panes) and "Render Dist." ("Render Distance: Game Setting" is 150 px, over the 148 px limit).
+
 Page sizes: Video 10, Fog 4, Performance 9, Frame Rate 5, Vulkan 6, Low-End 5, Particles 10, Details 7, Music & Sounds 9,
 Quality of Life 9, Gameplay 5, Advanced 7, Flight 3 - all within 12. Label renames to fit `Label: Value` in a 150 px button:
 "Lazy Animated Textures" -> "Lazy Animation", "Indirect Entity Draws" -> "Indirect Entities", "Graph Culling (OpenGL)" merged.

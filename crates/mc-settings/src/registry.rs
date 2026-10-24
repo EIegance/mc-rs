@@ -32,6 +32,8 @@ pub static PAGES: &[Page] = &[
     page(Particles, "Particles", Some(LowEnd), "Particles..."),
     page(Sounds, "Music & Sounds", None, "Music & Sounds..."),
     page(QualityOfLife, "Quality of Life", None, "Quality of Life..."),
+    page(Zoom, "Zoom", Some(QualityOfLife), "Zoom..."),
+    page(LightOverlay, "Light Overlay", Some(QualityOfLife), "Light Overlay..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
     page(Advanced, "Advanced", None, "Advanced..."),
     page(FlightRecorder, "Flight Recorder", Some(Advanced), "Flight Recorder..."),
@@ -70,7 +72,11 @@ const LIMITERS: &[(&str, &str)] = &[("smooth", "Smooth"), ("vanilla", "Vanilla")
 const LIMITER_POINTS: &[(&str, &str)] = &[("before_present", "Before Present"), ("before_input", "Before Input"), ("after_present", "After Present")];
 const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"), ("curve", "Custom Curve")];
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
-const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Resource Pack"), ("glass", "Glass"), ("glass+panes", "Glass + Panes")];
+/// (value names short enough for "Connected Tex.: Glass+Panes" in 148 px)
+const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Pack"), ("glass", "Glass"), ("glass+panes", "Glass+Panes")];
+const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
+const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
+const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block + Sky")];
 const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
@@ -98,12 +104,12 @@ const FLIGHT_KEYS: &[(&str, &str)] = &[
 /// Every key, in the order of the file.
 pub static SETTINGS: &[Setting] = &[
     // ---- Video ----
-    ends(slider("render_distance", Video, "Draw Distance", 2, 32, 1, "", "", Live), Some(End::GameSetting), None)
+    ends(slider("render_distance", Video, "Render Dist.", 2, 32, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
         .hint("How many chunks the Vulkan renderer draws; the leftmost notch follows Video Settings."),
-    ends(slider("render_distance_gl", Video, "Draw Distance", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
+    ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
         .gl()
         .shown(Shown::With("render_distance"))
@@ -118,7 +124,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("skin_transparency", Video, "Skin Transparency", "off", Live)
         .env(&["MC_SKIN_TRANSPARENCY"])
         .hint("Semi-transparent pixels of a player's skin blend with what is behind them; off is vanilla's opaque draw."),
-    choice("connected_textures", Video, "Connected", CONNECTED, "off", Live)
+    choice("connected_textures", Video, "Connected Tex.", CONNECTED, "off", Live)
         .env(&["MC_GFX_CONNECTED_TEXTURES"])
         .hint("OptiFine-style connected textures: glass, panes and iron bars join into one sheet, or a resource pack's rules apply."),
     choice("mipmap_levels", Video, "Mipmaps", MIPMAPS, "0", Live)
@@ -153,6 +159,9 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_FOG_CURVE"])
         .hint("Your own fog curve for the Custom Curve mode; the default is vanilla's linear fog."),
+    pct("depth_fog", Fog, "Depth Fog")
+        .env(&["MC_GFX_DEPTH_FOG"])
+        .hint("How far the fog colour darkens towards the void as you go down; 100% is vanilla, 0% keeps the surface colour."),
     // ---- Video > Details ----
     tog("sky", Details, "Sky", "on", Live).env(&["MC_GFX_SKY"]).hint("Off draws no sky planes, no dark disc at the horizon and no sunrise glow."),
     tog("stars", Details, "Stars", "on", Live).env(&["MC_GFX_STARS"]).hint("Off leaves the stars out."),
@@ -222,6 +231,14 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_VK_GPU_TRANSLUCENT"])
         .hint("The water, ice and glass pass is made by the compute shader too, in the same near-to-far order."),
+    tog("vk_opaque_front_to_back", Vulkan, "Near-to-Far Terrain", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_OPAQUE_FRONT_TO_BACK"])
+        .hint("The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same."),
+    tog("vk_solid_split", Vulkan, "Early-Z Terrain", "off", Live)
+        .vk()
+        .env(&["MC_GFX_VK_SOLID_SPLIT"])
+        .hint("Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same."),
     tog("vk_vertex_palette", Vulkan, "Compact Vertices", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_VERTEX_PALETTE"])
@@ -243,6 +260,10 @@ pub static SETTINGS: &[Setting] = &[
         .needs("emu_thread")
         .env(&["MC_GFX_VK_NATIVE_MODEL_WALK"])
         .hint("The matrix calls of a mob's model parts reach the emulator thread as one command per batch."),
+    tog("vk_cached_clouds", Vulkan, "Cached Clouds", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_CACHED_CLOUDS"])
+        .hint("The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same."),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
         .env(&["MC_CULL_LEAVES"])
@@ -278,9 +299,6 @@ pub static SETTINGS: &[Setting] = &[
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
         .env(&["MC_CTRL_SPRINT"])
         .hint("Holding Left Ctrl while moving forward starts the sprint, besides the double tap."),
-    tog("zoom_key", QualityOfLife, "Zoom Key", "on", Live)
-        .env(&["MC_GFX_ZOOM_KEY"])
-        .hint("Holding the zoom key (C, set in Controls) zooms in; off disables it."),
     tog("instant_travel", QualityOfLife, "Instant Travel", "on", Live)
         .env(&["MC_INSTANT_TRAVEL"])
         .hint("No Downloading terrain screen when you change dimension; off is vanilla's screen."),
@@ -297,6 +315,45 @@ pub static SETTINGS: &[Setting] = &[
         .hint("A small frame-rate counter at the top left."),
     tog("option_hints", QualityOfLife, "Option Hints", "off", Live)
         .hint("Shows a one-sentence hint on hover for every extension option."),
+    // ---- Quality of Life > Zoom ----
+    tog("zoom_key", Zoom, "Zoom Key", "on", Live)
+        .env(&["MC_GFX_ZOOM_KEY"])
+        .hint("Holding the zoom key (C, set in Controls) zooms in; off disables it."),
+    slider("zoom_amount", Zoom, "Zoom Amount", 2, 10, 1, "x", "4", Live)
+        .env(&["MC_GFX_ZOOM_AMOUNT"])
+        .hint("How many times the view is magnified while the zoom key is held; 4x is the plain zoom."),
+    tog("zoom_easing", Zoom, "Zoom Easing", "off", Live)
+        .env(&["MC_GFX_ZOOM_EASING"])
+        .hint("The zoom glides in and out instead of jumping."),
+    slider("zoom_easing_speed", Zoom, "Easing Speed", 1, 10, 1, "", "5", Live)
+        .needs("zoom_easing")
+        .env(&["MC_GFX_ZOOM_EASING_SPEED"])
+        .hint("How fast the glide is; higher is quicker."),
+    tog("zoom_scroll", Zoom, "Scroll to Zoom", "off", Live)
+        .env(&["MC_GFX_ZOOM_SCROLL"])
+        .hint("While the zoom key is held the mouse wheel sets the zoom amount instead of the hotbar slot."),
+    choice("zoom_hide", Zoom, "Zoom Hides", ZOOM_HIDES, "nothing", Live)
+        .env(&["MC_GFX_ZOOM_HIDE"])
+        .hint("What the HUD leaves out while zoomed: the crosshair, everything else, or both."),
+    // ---- Quality of Life > Light Overlay ----
+    tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY"])
+        .hint("Shows the light level on the blocks a mob could spawn on; the key (F9, set in Controls) flips it."),
+    choice("light_overlay_mode", LightOverlay, "Style", OVERLAY_MODES, "cross", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY_MODE"])
+        .hint("How a mark looks: a cross, a thin carpet, the light level as digits or a small floating box."),
+    slider("light_overlay_radius", LightOverlay, "Radius", 4, 32, 1, "", "16", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY_RADIUS"])
+        .hint("How far round the camera, in blocks, the marks are drawn."),
+    slider("light_overlay_red", LightOverlay, "Red At Or Below", 0, 7, 1, "", "0", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY_RED"])
+        .hint("Marks at or below this light level are red; 0 is the modern spawn rule, 7 is 1.6.4's."),
+    choice("light_overlay_source", LightOverlay, "Light", OVERLAY_SOURCES, "block", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY_SOURCE"])
+        .hint("The level is the block light alone, or the larger of it and the sky light less the time of day's darkness."),
+    tog("light_overlay_hide_safe", LightOverlay, "Hide Safe", "off", Live)
+        .env(&["MC_GFX_LIGHT_OVERLAY_HIDE_SAFE"])
+        .hint("Only the red marks are drawn."),
     // ---- Gameplay ----
     slider("simulation_distance", Gameplay, "Simulation", 1, 15, 1, "", "7", NextWorld)
         .integrated("simulation-distance")
