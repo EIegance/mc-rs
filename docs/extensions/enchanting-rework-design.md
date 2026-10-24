@@ -129,14 +129,14 @@ shift-click from 37 goes to the inventory (`moveItem(1, 37, true)`); closing dro
 
 Window properties 0..2:
 - ext-capable client: the OFFER level L (as vanilla: "power"); the client derives cost and lapis from the Config.
-- vanilla client: the extension's level COST (`table_cost(L)`, 1..10), because the vanilla client's own button check
-  is `xpLevel >= property` and the click must be sendable by a player who can pay. The green number a vanilla player
-  sees is therefore the cost, not the power. On opening the table a vanilla player gets one chat line:
-  `Enchanting: options cost 1 / 2 / 3 lapis lazuli from your inventory; the green number is the level cost.`
+- vanilla client: the level the offer NEEDS (`table_required(L)` = L; user 2026-10-24: a level 30 offer needs level 30
+  held, though only `table_cost(L)` is taken), so the vanilla client's own button check `xpLevel >= property` is the
+  rework's rule and the green number is the vanilla one. On opening the table a vanilla player gets one chat line:
+  `Enchanting: options cost 1 / 2 / 3 lapis lazuli from your inventory; the green number is the level you need; fewer levels are taken.`
 
 Click (Packet108, server, both kinds of client), in this order (nothing is consumed before the last step):
 1. `costs[id] > 0`, the item present and `table_accepts` (books are refused: they get no offers at all, see 2.4).
-2. `xpLevel >= table_cost(L)` or creative.
+2. `xpLevel >= table_required(L)` (= L, the offer's own level) or creative; only `table_cost(L)` is taken (step 5).
 3. lapis: ext-capable: slot 37 holds >= `lapis(id)`; vanilla: the main inventory (slots 0..35, `PlayerInventory`
    order) holds >= `lapis(id)` in total; creative needs none. Failure: `Notice` / chat
    `Not enough lapis lazuli: this option needs 3.`, nothing changes, the menu still updates its listeners (as vanilla

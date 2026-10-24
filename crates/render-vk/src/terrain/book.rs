@@ -105,6 +105,12 @@ pub struct Book {
     free_region_slots: Vec<u32>,
     /// Per table slot, bit `l` set while the section has layer `l` (the GPU culling's list filter; a read of one byte).
     layer_masks: Vec<u8>,
+    /// Per table slot, the region slot of the section (SOD-7: the translucent list is cut into runs of one region without a look at the record).
+    region_slot_of: Vec<u32>,
+    /// Per table slot, the section's key (SOD-7: the ordered translucent pass boxes the runs of its list without a look at the record).
+    key_of: Vec<SectionKey>,
+    /// Per layer and table slot, the vertex bounds of the layer (min xyz, max xyz; 1/1024 block, section-relative; zeros while the layer is absent).
+    bounds_of: [Vec<[i16; 6]>; LAYERS],
     /// The palettes of the sections (SOD-5), one buffer for all regions: counted in `u32` words.
     palette: RangeAlloc,
 }
@@ -120,6 +126,9 @@ impl Default for Book {
             region_slots: Vec::new(),
             free_region_slots: Vec::new(),
             layer_masks: Vec::new(),
+            region_slot_of: Vec::new(),
+            key_of: Vec::new(),
+            bounds_of: Default::default(),
             palette: RangeAlloc::new(INITIAL_PALETTE_WORDS),
         }
     }
@@ -151,6 +160,21 @@ impl Book {
     /// The layers (bit `l` = layer `l`) the section in table slot `slot` has; 0 for a free slot.
     pub fn layer_mask(&self, slot: u32) -> u8 {
         self.layer_masks.get(slot as usize).copied().unwrap_or(0)
+    }
+
+    /// The region slot (`Region::slot`) of the section in table slot `slot`; meaningful while the slot is in use.
+    pub fn region_slot_of(&self, slot: u32) -> u32 {
+        self.region_slot_of.get(slot as usize).copied().unwrap_or(u32::MAX)
+    }
+
+    /// The key of the section in table slot `slot`; meaningful while the slot is in use.
+    pub fn key_of(&self, slot: u32) -> SectionKey {
+        self.key_of.get(slot as usize).copied().unwrap_or_default()
+    }
+
+    /// The vertex bounds of layer `layer` of the section in table slot `slot` (`LayerShape::bounds_min` then `bounds_max`).
+    pub fn bounds_of(&self, slot: u32, layer: usize) -> [i16; 6] {
+        self.bounds_of[layer].get(slot as usize).copied().unwrap_or_default()
     }
 
     /// The number of region slots ever made (the length of the GPU culling's per-region tables).
@@ -233,10 +257,21 @@ impl Book {
             None => {
                 self.slots.push(Some(rec));
                 self.layer_masks.push(0);
+                self.region_slot_of.push(0);
+                self.key_of.push(key);
+                for b in &mut self.bounds_of {
+                    b.push([0; 6]);
+                }
                 (self.slots.len() - 1) as u32
             }
         };
         self.layer_masks[slot as usize] = mask;
+        self.region_slot_of[slot as usize] = region_slot;
+        self.key_of[slot as usize] = key;
+        for (l, b) in self.bounds_of.iter_mut().enumerate() {
+            let s = &shapes[l];
+            b[slot as usize] = if places[l].is_some() { [s.bounds_min[0], s.bounds_min[1], s.bounds_min[2], s.bounds_max[0], s.bounds_max[1], s.bounds_max[2]] } else { [0; 6] };
+        }
         self.by_key.insert(key, slot);
         Inserted { slot, region: region_key, region_slot }
     }

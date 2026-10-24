@@ -4,6 +4,7 @@
 //! - `alloc`, `book`: the arena sub-allocator and the section / region / table-slot bookkeeping, without Vulkan (unit-tested).
 //! - `octree`, `draw`: the draw list (VK10): the region octree's frustum culling, the facing buckets, the indirect commands and their ring.
 //! - `gpucull`: the same decisions on the GPU (VK11): a compute pass writes the commands and the counts, `vkCmdDrawIndexedIndirectCount` draws them.
+//! - `gpuorder`: the blended translucent pass on the GPU in the game's order (SOD-7): a prefix-sum compaction over the list.
 //! - `pass`: the maths from the game's GL matrices and fog to the shader's uniform block (reverse-Z depth).
 //! - `renderer`: the Vulkan side, [`Terrain`]: arenas, staging, the section table, pipelines, the draws. It is a
 //!   [`WorldPass`](crate::frame::WorldPass) of the frame loop.
@@ -17,6 +18,7 @@ pub mod check;
 pub mod draw;
 pub mod gpu;
 pub mod gpucull;
+pub mod gpuorder;
 pub mod octree;
 pub mod pass;
 pub mod renderer;

@@ -40,13 +40,20 @@ pub fn is_lapis(s: &ItemStack) -> bool {
 }
 
 /// The hover text of an option of the rework's table (design 6.2): `10 levels, 3 Lapis Lazuli` in grey, the part the player lacks in
-/// red with what they have: `3 Lapis Lazuli (you have 1)`. A creative player pays neither.
+/// red with what they have: `3 Lapis Lazuli (you have 1)`; an offer needs its own level held (`10 levels, needs level 30 (you
+/// have 12)`) though only the cost is taken. A creative player pays neither.
 pub fn option_tooltip(c: &mc_core::ench_ext::table::OptionCheck, lapis_name: &str) -> String {
     if c.creative {
         return "\u{a7}7No cost in creative mode".to_string();
     }
     let levels = format!("{} level{}", c.levels, if c.levels == 1 { "" } else { "s" });
-    let levels = if c.levels_ok() { format!("\u{a7}7{levels}") } else { format!("\u{a7}c{levels} (you have {})", c.have_levels) };
+    let levels = if c.levels_ok() {
+        format!("\u{a7}7{levels}")
+    } else if c.required > c.levels {
+        format!("\u{a7}c{levels}, needs level {} (you have {})", c.required, c.have_levels)
+    } else {
+        format!("\u{a7}c{levels} (you have {})", c.have_levels)
+    };
     let lapis = format!("{} {lapis_name}", c.lapis);
     let lapis = if c.lapis_ok() { format!("\u{a7}7{lapis}") } else { format!("\u{a7}c{lapis} (you have {})", c.have_lapis) };
     format!("{levels}\u{a7}7, {lapis}")
@@ -428,11 +435,14 @@ mod tests {
     #[test]
     fn the_option_tooltip() {
         use mc_core::ench_ext::table::OptionCheck;
-        let c = OptionCheck { levels: 10, lapis: 3, have_levels: 12, have_lapis: 3, creative: false };
+        let c = OptionCheck { levels: 10, required: 30, lapis: 3, have_levels: 30, have_lapis: 3, creative: false };
         assert_eq!(option_tooltip(&c, "Lapis Lazuli"), "\u{a7}710 levels\u{a7}7, \u{a7}73 Lapis Lazuli");
+        // a level 30 offer costs 10 levels but needs level 30
+        let short = OptionCheck { have_levels: 12, ..c };
+        assert_eq!(option_tooltip(&short, "Lapis Lazuli"), "\u{a7}c10 levels, needs level 30 (you have 12)\u{a7}7, \u{a7}73 Lapis Lazuli");
         let c = OptionCheck { have_lapis: 1, ..c };
         assert_eq!(option_tooltip(&c, "Lapis Lazuli"), "\u{a7}710 levels\u{a7}7, \u{a7}c3 Lapis Lazuli (you have 1)");
-        let c = OptionCheck { levels: 1, have_levels: 0, lapis: 1, have_lapis: 9, creative: false };
+        let c = OptionCheck { levels: 1, required: 1, have_levels: 0, lapis: 1, have_lapis: 9, creative: false };
         assert_eq!(option_tooltip(&c, "Lapis Lazuli"), "\u{a7}c1 level (you have 0)\u{a7}7, \u{a7}71 Lapis Lazuli");
         assert_eq!(option_tooltip(&OptionCheck { creative: true, ..c }, "Lapis Lazuli"), "\u{a7}7No cost in creative mode");
     }

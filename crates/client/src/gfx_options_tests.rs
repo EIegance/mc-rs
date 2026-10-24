@@ -24,6 +24,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.renderer, if cfg!(feature = "vulkan") { "vulkan" } else { "gl" });
     assert_eq!((o.particle_culling, o.client_relight, o.gpu_culling, o.rod_fix, o.slab_shading_fix), (false, true, false, false, true));
     assert!(!o.lazy_animation);
+    assert_eq!(o.vk_gpu_translucent, !VK_GPU_TRANSLUCENT_DEFAULT);
     assert_eq!(o.emu_thread, !EMU_THREAD_DEFAULT);
     assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (!SECTION_GRAPH_DEFAULT, true, !VK_WATERTIGHT_DEFAULT));
     assert_eq!(o.vk_vertex_palette, !VK_VERTEX_PALETTE_DEFAULT);
@@ -215,6 +216,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.sky_path = DrawPath::Emulated;
     live.item_path = DrawPath::Emulated;
     live.gpu_culling = !start.gpu_culling;
+    live.vk_gpu_translucent = !start.vk_gpu_translucent;
     live.emu_thread = !start.emu_thread;
     live.entity_indirect = !start.entity_indirect;
     live.vk_dry_entities_sink = !start.vk_dry_entities_sink;

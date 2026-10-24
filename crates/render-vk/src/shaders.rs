@@ -30,6 +30,11 @@ pub fn terrain_cull_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain_cull.spv")))
 }
 
+/// The ordered translucent compaction (SOD-7): entry points `cs_flag`, `cs_scan` and `cs_scatter` (`terrain_order.wgsl`).
+pub fn terrain_order_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain_order.spv")))
+}
+
 /// The push-constant block of `tri.wgsl` (std430 layout: colour 0..16, offset 16..24, z 24..28, size 32).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
