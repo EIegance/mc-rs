@@ -1,0 +1,221 @@
+//! Structure of the table: unique keys, page sizes, labels that fit a button, valid defaults. The link to the code's own key lists is tested where
+//! those lists live (`crates/client` for `gfx_options::file_order()`, `ext_options::KEYS` and the defaults, `crates/server-manager` for the
+//! `server.properties` extension keys), so a new option cannot be forgotten.
+
+use super::*;
+use std::collections::HashSet;
+
+/// The advance width in GUI pixels of the characters 32 to 126 in 1.6.4's `textures/font/ascii.png` (including the pixel after the glyph; a
+/// space is 4), measured from the jar's sheet with `TextRenderer.init()`'s rule (the rightmost non-empty column + 1, plus the spacing). The
+/// client's own `font.rs` needs a GL context for its texture, so this crate's test carries the table (it has no dependency to reach it by).
+const ASCII_WIDTHS: [i32; 95] = [
+    4, 2, 5, 6, 6, 6, 6, 3, 5, 5, 5, 6, 2, 6, 2, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 2, 2, 5, 6, 5, 6, 7, 6, 6, 6, 6, 6, 6, 6, 6, 4, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
+    6, 6, 6, 6, 6, 6, 6, 4, 6, 4, 6, 6, 3, 6, 6, 6, 6, 6, 5, 6, 6, 2, 6, 5, 3, 6, 6, 6, 6, 6, 6, 6, 4, 6, 6, 6, 6, 6, 6, 5, 2, 5, 7,
+];
+
+fn width(text: &str) -> i32 {
+    text.chars()
+        .map(|c| {
+            let code = c as usize;
+            assert!((32..=126).contains(&code), "{text:?} has a character outside the ASCII sheet: {c:?}");
+            ASCII_WIDTHS[code - 32]
+        })
+        .sum()
+}
+
+#[test]
+fn width_table_is_the_vanilla_one() {
+    // (spot checks of well-known 1.6.4 widths: i 2, l 3, t 4, f and k 5, a 6, space 4)
+    assert_eq!([width("i"), width("l"), width("t"), width("f"), width("k"), width("a"), width(" ")], [2, 3, 4, 5, 5, 6, 4]);
+    assert_eq!(width("Done"), 6 + 6 + 6 + 6);
+}
+
+#[test]
+fn keys_are_unique() {
+    let mut seen = HashSet::new();
+    for s in SETTINGS {
+        assert!(seen.insert(s.key), "key {} twice", s.key);
+    }
+    let mut ids = HashSet::new();
+    for p in PAGES {
+        assert!(ids.insert(p.id), "page {:?} twice", p.id);
+    }
+    assert!(SETTINGS.len() > 85, "the table lost rows: {}", SETTINGS.len());
+}
+
+#[test]
+fn every_page_exists_and_the_tree_is_reachable_from_the_hub() {
+    for s in SETTINGS {
+        assert!(PAGES.iter().any(|p| p.id == s.page), "{} is on a page that is not in PAGES", s.key);
+    }
+    for p in PAGES {
+        // the parent chain ends at a hub page (no cycle, no missing parent)
+        let mut at = p;
+        for _ in 0..PAGES.len() {
+            match at.parent {
+                None => break,
+                Some(parent) => at = page(parent),
+            }
+        }
+        assert!(at.parent.is_none(), "{:?} is not reachable from the hub", p.id);
+        assert!(top_pages().any(|t| t.id == at.id));
+        // every page has something on it
+        assert!(page_settings(p.id).next().is_some() || children(p.id).next().is_some(), "{:?} is empty", p.id);
+        // a dedicated-only page holds exactly the dedicated server's keys, and no other page holds one
+        for s in SETTINGS.iter().filter(|s| s.page == p.id) {
+            assert_eq!(p.dedicated_only, s.side == Side::Dedicated, "{} on {:?}", s.key, p.id);
+        }
+    }
+}
+
+#[test]
+fn a_page_has_at_most_twelve_controls_and_navs() {
+    for p in PAGES {
+        let n = page_settings(p.id).count() + children(p.id).count();
+        assert!(n <= MAX_CONTROLS, "{:?} has {n} controls and navs (at most {MAX_CONTROLS})", p.id);
+    }
+}
+
+#[test]
+fn labels_are_unique_on_a_page_and_not_empty() {
+    for p in PAGES {
+        let mut seen = HashSet::new();
+        for s in page_settings(p.id) {
+            assert!(!s.label.is_empty(), "{}", s.key);
+            assert!(seen.insert(s.label), "label {:?} twice on {:?}", s.label, p.id);
+        }
+        for c in children(p.id) {
+            assert!(seen.insert(c.nav), "nav {:?} clashes on {:?}", c.nav, p.id);
+        }
+    }
+    // the partner key of a two-renderer row says the same as its button
+    for s in SETTINGS {
+        if let Shown::With(other) = s.shown {
+            let o = setting(other).unwrap_or_else(|| panic!("{} is shown with {other}, which is not a key", s.key));
+            assert_eq!((o.page, o.label, o.apply), (s.page, s.label, s.apply), "{} and {other} share a button", s.key);
+            assert!(o.shown == Shown::Everywhere && o.renderer != s.renderer);
+        }
+    }
+}
+
+#[test]
+fn labels_fit_a_button_with_every_value() {
+    for s in SETTINGS.iter().filter(|s| s.has_button()) {
+        let texts = s.value_texts();
+        if texts.is_empty() {
+            assert!(width(s.label) <= BUTTON_TEXT_WIDTH, "{} ({})", s.label, s.key);
+        }
+        for v in texts {
+            let t = format!("{}: {v}", s.label);
+            assert!(width(&t) <= BUTTON_TEXT_WIDTH, "{t:?} is {} px (key {}), the button has {BUTTON_TEXT_WIDTH}", width(&t), s.key);
+        }
+    }
+    for p in PAGES {
+        assert!(width(p.nav) <= BUTTON_TEXT_WIDTH, "{:?}", p.nav);
+        assert!(p.nav.starts_with(p.title) && p.nav.ends_with("..."), "{:?} for {:?}", p.nav, p.title);
+    }
+}
+
+#[test]
+fn defaults_are_valid_values() {
+    for s in SETTINGS {
+        match s.default {
+            DefaultValue::Absent => {
+                let Control::Slider { low: Some(End::GameSetting), .. } = s.control else { panic!("{} is absent by default but has no Game Setting notch", s.key) };
+            }
+            _ => {
+                for v in s.default_values() {
+                    assert!(s.accepts(v), "default {v:?} of {} is not a value of its control", s.key);
+                }
+            }
+        }
+        if let Control::Slider { min, max, step, file_div, .. } = s.control {
+            assert!(min < max && step > 0 && file_div > 0 && (max - min) % step == 0, "{}", s.key);
+        }
+        if let Control::Choice(list) = s.control {
+            let values: HashSet<_> = list.iter().map(|(v, _)| *v).collect();
+            let labels: HashSet<_> = list.iter().map(|(_, l)| *l).collect();
+            assert!(values.len() == list.len() && labels.len() == list.len() && list.len() >= 2, "{}", s.key);
+        }
+    }
+    // a value outside the control is refused
+    assert!(!setting("sky").unwrap().accepts("maybe") && !setting("sound_master").unwrap().accepts("101"));
+    assert!(setting("fps_limit").unwrap().accepts("unlimited") && setting("fps_limit").unwrap().accepts("130") && !setting("fps_limit").unwrap().accepts("135"));
+    assert!(setting("fog_scale").unwrap().accepts("0.85") && !setting("fog_scale").unwrap().accepts("4.5"));
+    assert!(setting("background_fps").unwrap().accepts("0") && setting("share-skins").unwrap().accepts("true"));
+}
+
+#[test]
+fn a_renderer_dependent_default_differs_between_the_renderers() {
+    for s in SETTINGS {
+        if let DefaultValue::ByRenderer { gl, vk } = s.default {
+            assert_ne!(gl, vk, "{}", s.key);
+        }
+        if let DefaultValue::ByBuild { perf_layer, faithful } = s.default {
+            assert_ne!(perf_layer, faithful, "{}", s.key);
+        }
+    }
+    assert_eq!(setting("rod_fix").unwrap().default_value(false, true), Some("off"));
+    assert_eq!(setting("rod_fix").unwrap().default_value(true, true), Some("on"));
+    assert_eq!(setting("fps_limit").unwrap().default_value(true, true), None);
+}
+
+#[test]
+fn hints_are_one_short_sentence() {
+    for s in SETTINGS {
+        let h = s.hint;
+        assert!(!h.is_empty(), "{} has no hint", s.key);
+        assert!(h.ends_with('.') && !h.trim_end_matches('.').contains(". ") && !h.contains('\n'), "{}: {h:?} is not one sentence", s.key);
+        assert!(h.len() <= 125, "{}: the hint is {} characters, keep it short", s.key, h.len());
+    }
+}
+
+#[test]
+fn environment_aliases_are_well_formed() {
+    let mut seen = HashSet::new();
+    for s in SETTINGS {
+        for e in s.env_aliases {
+            assert!(e.starts_with("MC_") && e.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'), "{e}");
+            assert!(seen.insert(*e), "{e} names two keys");
+            // the generic scheme is MC_GFX_<KEY>
+            if let Some(k) = e.strip_prefix("MC_GFX_") {
+                assert_eq!(k.to_ascii_lowercase(), s.key, "{e} on {}", s.key);
+            }
+        }
+        // a dedicated server key is edited in server.properties: no variable
+        if s.side == Side::Dedicated {
+            assert!(s.env_aliases.is_empty(), "{}", s.key);
+        }
+    }
+}
+
+#[test]
+fn dependencies_and_server_keys_are_consistent() {
+    for s in SETTINGS {
+        if let Some(need) = s.needs {
+            let n = setting(need).unwrap_or_else(|| panic!("{} needs {need}, which is not a key", s.key));
+            assert!(matches!(n.control, Control::Toggle) && n.page == s.page, "{} needs {need}", s.key);
+        }
+    }
+    let servers = server_keys();
+    let unique: HashSet<_> = servers.iter().collect();
+    assert_eq!(unique.len(), servers.len(), "{servers:?}");
+    for k in &servers {
+        // a server key is not also a client key
+        assert!(setting(k).is_none_or(|s| s.side == Side::Dedicated), "{k}");
+    }
+    for (key, launcher, why) in LAUNCHER_DIFFERENCES {
+        let s = setting(key).unwrap_or_else(|| panic!("{key}"));
+        // (occlusion_culling: the launcher's `on` is the game's default in a build with the performance layer, so it differs only in the faithful core)
+        let differs = matches!(s.default, DefaultValue::ByBuild { .. }) || !s.default_values().contains(launcher);
+        assert!(!why.is_empty() && differs, "{key}: the launcher's default is the game's");
+    }
+}
+
+#[test]
+fn the_flight_letters_are_the_ones_f3_does_not_use() {
+    let Control::Choice(list) = setting("flight_key").unwrap().control else { panic!() };
+    for (v, _) in list {
+        assert!(v.len() == 1 && !"STFAHBPCD".contains(v), "{v}");
+    }
+}
