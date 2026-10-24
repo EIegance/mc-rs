@@ -73,6 +73,8 @@
 //! - `fog_mode=vanilla|preset|curve`, `fog_start=off|0.8|0.6|0.4|0.2`, `fog_curve=x:y,...` (VK-FOG, `fog_options.rs`): OptiFine-style fog presets and a
 //!   custom fog curve (Vulkan only); vanilla's fog by default.
 //! - `rain_radius=fancy|fast` (LOWEND-5, default fancy = vanilla): under fancy graphics `fast` draws the rain and snow over the Fast radius (`weather.rs`, both renderers).
+//! - `biome_blend=0..7` (GFXFIX-2, default 1 = vanilla's 3 x 3): the radius of the square of biome columns grass, leaves and water average (0 = no blend,
+//!   7 = 15 x 15; `biome_blend.rs`), both renderers. Applies at once when set in game (the sections are meshed again).
 //! - `weather_opacity=0..100` (EXT-RAIN, default 100 = vanilla): the alpha of the falling rain and snow (`weather.rs`, both renderers); the
 //!   splashes are not changed. Applies at once when set in game.
 //! - `sound_master`, `sound_music`, `sound_jukebox`, `sound_weather`, `sound_blocks`, `sound_hostile`, `sound_friendly`, `sound_players`,
@@ -192,6 +194,8 @@ pub struct GfxOptions {
     pub weather_opacity: u8,
     /// `rain_radius` (LOWEND-5, not vanilla): with fancy graphics the rain and snow are drawn over the Fast radius (5 columns, 11 x 11) instead of the fancy 10 (21 x 21).
     pub fast_rain: bool,
+    /// `biome_blend` (GFXFIX-2, not vanilla unless 1): the radius of the biome colour average, 0 to 7.
+    pub biome_blend: u8,
     /// The `sound_<category>` levels in per cent (EXT-SND, not vanilla; 100 = vanilla), in the order of `sound_category::ALL`.
     pub sound_levels: crate::sound_category::Levels,
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
@@ -258,6 +262,7 @@ impl Default for GfxOptions {
             slab_shading_fix: false,
             weather_opacity: 100,
             fast_rain: false,
+            biome_blend: crate::biome_blend::VANILLA,
             sound_levels: crate::sound_category::VANILLA,
             zoom_key: true,
             zoom_amount: crate::zoom::AMOUNT_DEFAULT,
@@ -415,6 +420,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             _ => warnings.push(format!("rain_radius '{v}' is not fancy or fast, using fancy")),
         }
     }
+    if let Some(v) = value("biome_blend") {
+        match crate::biome_blend::parse_radius(&v) {
+            Some(r) => o.biome_blend = r,
+            None => warnings.push(format!("biome_blend '{v}' is not 0 to 7, using 1")),
+        }
+    }
     for (key, slot) in crate::sound_category::KEYS.iter().zip(o.sound_levels.iter_mut()) {
         if let Some(v) = value(key) {
             match parse_percent(&v) {
@@ -556,6 +567,7 @@ fn apply_live(o: &GfxOptions) {
     LIVE[2].store(o.client_relight, Ordering::Relaxed);
     LIVE[3].store(o.slab_shading_fix, Ordering::Relaxed);
     seed_details(&o.details);
+    crate::biome_blend::set_radius(o.biome_blend);
     RD_LIVE.store(o.render_distance.unwrap_or(0), Ordering::Relaxed);
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
 }
@@ -1185,7 +1197,7 @@ pub fn file_order() -> Vec<String> {
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "biome_blend", "zoom_key"].iter().map(|k| k.to_string()));
     v.extend(ZOOM_KEYS.iter().map(|k| k.to_string()));
     v.push("depth_fog".to_string());
     v.push("connected_textures".to_string());
@@ -1289,6 +1301,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("far_block_particles".into(), onoff(o.particles.far_block_particles)));
     v.push(("weather_opacity".into(), o.weather_opacity.to_string()));
     v.push(("rain_radius".into(), if o.fast_rain { "fast" } else { "fancy" }.into()));
+    v.push(("biome_blend".into(), o.biome_blend.to_string()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
     v.push(("zoom_amount".into(), o.zoom_amount.to_string()));
     v.push(("zoom_easing".into(), onoff(o.zoom_easing)));
@@ -1557,6 +1570,22 @@ mod tests {
         assert_eq!(entry(&o, "rain_radius").as_deref(), Some("fancy"));
         o.fast_rain = true;
         assert_eq!(entry(&o, "rain_radius").as_deref(), Some("fast"));
+    }
+
+    #[test]
+    fn biome_blend_is_vanillas_3x3_until_a_radius_is_asked_for() {
+        assert_eq!(GfxOptions::default().biome_blend, 1);
+        for r in 0..=7u8 {
+            assert_eq!(options(&format!("biome_blend={r}"), &[]).0.biome_blend, r);
+        }
+        assert_eq!(options("", &[("MC_GFX_BIOME_BLEND", "5")]).0.biome_blend, 5);
+        assert_eq!(options("biome_blend=2", &[("MC_GFX_BIOME_BLEND", "6")]).0.biome_blend, 6, "the variable wins over the file");
+        let (o, w) = options("biome_blend=8", &[]);
+        assert!(o.biome_blend == 1 && w.len() == 1 && w[0].contains("biome_blend"), "{w:?}");
+        let mut o = GfxOptions::default();
+        assert_eq!(entry(&o, "biome_blend").as_deref(), Some("1"));
+        o.biome_blend = 7;
+        assert_eq!(entry(&o, "biome_blend").as_deref(), Some("7"));
     }
 
     #[test]

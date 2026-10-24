@@ -89,6 +89,7 @@ mod potion_gui;
 mod keys;
 mod lan_screen;
 mod leaf_cull;
+mod biome_blend;
 mod render_scale;
 mod level_slice;
 mod lang;

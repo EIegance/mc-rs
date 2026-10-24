@@ -316,6 +316,8 @@ pub struct Game {
     live_gen: (u64, u64),
     /// LOWEND-1: the `leaf_cull::generation` this game has meshed with (`reload_renderers` meshes every section again when the depth changed).
     leaf_gen: u64,
+    /// GFXFIX-2: the `biome_blend::generation` this game has meshed with.
+    blend_gen: u64,
     /// SOD-5: the `vk_backend::vertex_palette_generation` this game has meshed with (the terrain drops its sections when the vertex form changes).
     palette_gen: u64,
     /// SOD-10: the `vk_backend::solid_split_generation` this game has meshed with (the solid quads are in their own buckets from the change on).
@@ -576,6 +578,7 @@ impl Game {
             rd_pending: (0, 0),
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
             leaf_gen: crate::leaf_cull::generation(),
+            blend_gen: crate::biome_blend::generation(),
             palette_gen: crate::vk_backend::vertex_palette_generation(),
             solid_gen: crate::vk_backend::solid_split_generation(),
             mip_applied: crate::vk_backend::terrain_filter_key(),
@@ -1105,6 +1108,12 @@ impl Game {
         let leaf_gen = crate::leaf_cull::generation();
         if leaf_gen != self.leaf_gen {
             self.leaf_gen = leaf_gen;
+            remesh = true;
+        }
+        // GFXFIX-2: the biome blend radius changed (Video > Biome Blend): every section is meshed again with the new square
+        let blend_gen = crate::biome_blend::generation();
+        if blend_gen != self.blend_gen {
+            self.blend_gen = blend_gen;
             remesh = true;
         }
         // SOD-5: `vk_vertex_palette` changed: the native terrain dropped every section (its arenas changed their vertex form), mesh them all again
