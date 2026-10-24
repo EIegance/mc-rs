@@ -1,0 +1,208 @@
+//! EXT-CTM (not vanilla): the tile of a glass, pane or bar face under connected textures (`ctm.rs`). The mesher asks only when the atlas it draws
+//! with holds the variants (`Atlas::ctm`, set when the `connected_textures` option was on at the stitch), so with the option off nothing here runs.
+
+use super::*;
+
+impl<'a, V: BlockView> BlockRenderer<'a, V> {
+    /// The directions of a face's texture as the vanilla face tesselators lay it out (rotation 0): where the texture's left edge and its top edge
+    /// are in the world, as unit steps. Seen from outside every side face is unmirrored; the top and bottom faces map u to +x and v to +z.
+    pub(super) fn ctm_face_axes(face: i32) -> ((i32, i32, i32), (i32, i32, i32)) {
+        match face {
+            0 | 1 => ((-1, 0, 0), (0, 0, -1)),
+            2 => ((1, 0, 0), (0, 1, 0)),
+            3 => ((-1, 0, 0), (0, 1, 0)),
+            4 => ((0, 0, -1), (0, 1, 0)),
+            _ => ((0, 0, 1), (0, 1, 0)),
+        }
+    }
+
+    /// The tile of `base` for a face of the block `id` at (x, y, z) whose texture has its left edge on the `left` side and its top on the `up`
+    /// side: a side is connected when the cell there holds the same block, a corner dot stays where two connected sides meet at a cell that is
+    /// not. `base` itself where there is no variant (nothing connected, or the atlas has none for it).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ctm_tile<'s>(&self, base: &'s Sprite, id: i32, x: i32, y: i32, z: i32, left: (i32, i32, i32), up: (i32, i32, i32)) -> &'s Sprite
+    where
+        'a: 's,
+    {
+        // (`a` steps to the left, `b` up)
+        let same = |a: i32, b: i32| self.world.get_block(x + a * left.0 + b * up.0, y + a * left.1 + b * up.1, z + a * left.2 + b * up.2) == id;
+        let k = crate::ctm::key(same(1, 0), same(-1, 0), same(0, 1), same(0, -1), same(1, 1), same(-1, 1), same(1, -1), same(-1, -1));
+        if k == 0 {
+            return base;
+        }
+        self.atlas.try_sprite(&crate::ctm::variant_name(&base.name, k)).unwrap_or(base)
+    }
+
+    /// The sprite of the glass block's face `face` (0 down, 1 up, 2 north, 3 south, 4 west, 5 east) with the connected texture.
+    pub(super) fn ctm_glass_face(&self, base: &'a Sprite, id: i32, x: i32, y: i32, z: i32, face: i32) -> &'a Sprite {
+        let (left, up) = Self::ctm_face_axes(face);
+        self.ctm_tile(base, id, x, y, z, left, up)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctm::{self, CtmLevel};
+    use std::collections::HashMap;
+
+    /// A world of a few cells (block ids only); every other cell is air.
+    #[derive(Default)]
+    struct Cells(HashMap<(i32, i32, i32), i32>);
+
+    impl BlockView for Cells {
+        fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
+            self.0.get(&(x, y, z)).copied().unwrap_or(0)
+        }
+        fn get_metadata(&self, _: i32, _: i32, _: i32) -> i32 {
+            0
+        }
+        fn comparator_output(&self, _: i32, _: i32, _: i32) -> i32 {
+            0
+        }
+        fn light_color(&self, _: i32, _: i32, _: i32, _: i32) -> i32 {
+            15 << 20
+        }
+        fn biome(&self, _: i32, _: i32) -> &'static Biome {
+            Biome::get(1)
+        }
+        fn raw_brightness(&self, _: i32, _: i32, _: i32) -> i32 {
+            15
+        }
+    }
+
+    fn colors() -> Colormaps {
+        Colormaps { grass: vec![0xFFFFFF; 65536], foliage: vec![0xFFFFFF; 65536] }
+    }
+
+    /// An atlas with `glass`, its 47 tiles, `glass_pane_top` and `missingno`, each a 4 x 4 cell of its own, as stitched with `level`.
+    fn atlas(level: CtmLevel) -> Atlas {
+        let mut names = vec!["glass".to_string()];
+        names.extend(ctm::valid_keys().into_iter().map(|k| ctm::variant_name("glass", k)));
+        names.push("glass_pane_top".into());
+        names.push("missingno".into());
+        let sprites = names.iter().enumerate().map(|(i, n)| Sprite::test_sprite_uv(n, (i as i32 % 16) * 4, (i as i32 / 16) * 4, 4, 64, 64)).collect();
+        let mut a = Atlas::test_atlas(64, 64, sprites);
+        a.ctm = level;
+        a
+    }
+
+    fn row_of(id: i32, n: i32) -> Cells {
+        Cells((0..n).map(|x| ((x, 0, 0), id)).collect())
+    }
+
+    /// The name of the sprite whose texture rectangle holds the (u, v) of a vertex.
+    fn sprite_at(a: &Atlas, u: f32, v: f32) -> String {
+        let s = a.sprites.iter().find(|s| s.u_min() <= u && u <= s.u_max() && s.v_min() <= v && v <= s.v_max()).expect("a sprite holds it");
+        s.name.clone()
+    }
+
+    /// The sprites the vertices of a mesh name, with how many vertices each has.
+    fn used(a: &Atlas, data: &[u32]) -> std::collections::BTreeMap<String, usize> {
+        let mut m = std::collections::BTreeMap::new();
+        for v in data.chunks(8) {
+            *m.entry(sprite_at(a, f32::from_bits(v[3]), f32::from_bits(v[4]))).or_insert(0) += 1;
+        }
+        m
+    }
+
+    #[test]
+    fn a_glass_face_takes_the_tile_of_the_sides_where_glass_continues() {
+        let (a, c) = (atlas(CtmLevel::Glass), colors());
+        let w = row_of(20, 3);
+        let r = BlockRenderer::new(&w, &a, &c, true, 0);
+        let name = |x: i32, face: i32| r.sprite_world(20, x, 0, 0, face).name.clone();
+        // a row along x: seen from the north the texture's left is +x (the vanilla north face is unmirrored from outside), from the south -x
+        assert_eq!(name(1, 2), "glass_ctm_03", "the middle: both sides");
+        assert_eq!(name(0, 2), "glass_ctm_01", "the west end, seen from the north: the glass is on its left");
+        assert_eq!(name(0, 3), "glass_ctm_02", "the same block seen from the south: on its right");
+        assert_eq!(name(2, 2), "glass_ctm_02");
+        assert_eq!(name(1, 1), "glass_ctm_03", "the top: u runs along +x");
+        assert_eq!(name(1, 0), "glass_ctm_03", "the bottom too");
+        // the faces at the end of the row look along it: no neighbour in their plane
+        assert_eq!(name(0, 4), "glass", "the west face of the end block: nothing connected, the vanilla sprite");
+    }
+
+    #[test]
+    fn a_corner_dot_stays_where_two_connected_sides_meet_at_an_empty_diagonal() {
+        let (a, c) = (atlas(CtmLevel::Glass), colors());
+        // an L in the z = 0 plane: (0,0) (1,0) (0,1); the cell (1,1) is empty
+        let w = Cells([((0, 0, 0), 20), ((1, 0, 0), 20), ((0, 1, 0), 20)].into_iter().collect());
+        let r = BlockRenderer::new(&w, &a, &c, true, 0);
+        // seen from the north: left +x, up +y: (1, 0) is on the left, (0, 1) above, the diagonal (1, 1) empty: the upper left corner keeps its dot
+        assert_eq!(r.sprite_world(20, 0, 0, 0, 2).name, ctm::variant_name("glass", ctm::LEFT | ctm::UP | ctm::DOT_UL));
+        // with the diagonal there too: no dot
+        let mut w2 = w;
+        w2.0.insert((1, 1, 0), 20);
+        let r = BlockRenderer::new(&w2, &a, &c, true, 0);
+        assert_eq!(r.sprite_world(20, 0, 0, 0, 2).name, ctm::variant_name("glass", ctm::LEFT | ctm::UP));
+    }
+
+    #[test]
+    fn with_the_option_off_or_for_another_block_nothing_changes() {
+        let c = colors();
+        let w = row_of(20, 3);
+        let a = atlas(CtmLevel::Off);
+        assert_eq!(BlockRenderer::new(&w, &a, &c, true, 0).sprite_world(20, 1, 0, 0, 2).name, "glass", "an atlas without the tiles");
+        // (a mesher given a forced sprite - a piston's moving block - keeps it too)
+        let a = atlas(CtmLevel::Glass);
+        let mut r = BlockRenderer::new(&w, &a, &c, true, 0);
+        r.set_forced_sprite(Some(a.sprite("missingno")));
+        assert_eq!(r.sprite_world(20, 1, 0, 0, 2).name, "glass");
+        // another block of the row is not glass: stone is not drawn with the glass tiles
+        let w = Cells([((0, 0, 0), 20), ((1, 0, 0), 1), ((2, 0, 0), 20)].into_iter().collect());
+        let r = BlockRenderer::new(&w, &a, &c, true, 0);
+        assert_eq!(r.sprite_world(20, 0, 0, 0, 2).name, "glass");
+    }
+
+    /// The glass tiles the wall quads of a pane at (x, 0, 0) of a row of panes use.
+    fn pane_tiles(level: CtmLevel, panes: i32, x: i32) -> std::collections::BTreeMap<String, usize> {
+        let (a, c) = (atlas(level), colors());
+        let w = row_of(102, panes);
+        let mut r = BlockRenderer::new(&w, &a, &c, true, 0);
+        r.tess.begin();
+        assert!(r.tesselate_in_world(102, x, 0, 0));
+        let mut m = used(&a, &r.tess.take().data);
+        // (the pane's top and bottom strips and its end caps use the pane's own top sprite, `missingno` here: not wall quads)
+        m.retain(|k, _| k.starts_with("glass") && k != "glass_pane_top");
+        m
+    }
+
+    #[test]
+    fn the_wall_quads_of_a_pane_use_the_tile_whose_left_edge_is_where_the_quads_u_min_is() {
+        let tile = |k: u8| ctm::variant_name("glass", k);
+        // the middle pane of three along x: the front and the back quad are both joined on both sides
+        let m = pane_tiles(CtmLevel::GlassPanes, 3, 1);
+        assert_eq!(m, [(tile(3), 8)].into_iter().collect(), "{m:?}");
+        // the west end: it has only an east arm. The front quad (left = west) is joined on its right, the back quad (left = east) on its left
+        let m = pane_tiles(CtmLevel::GlassPanes, 3, 0);
+        assert_eq!(m, [(tile(ctm::RIGHT), 4), (tile(ctm::LEFT), 4)].into_iter().collect(), "{m:?}");
+        // the east end: the mirror image
+        let m = pane_tiles(CtmLevel::GlassPanes, 3, 2);
+        assert_eq!(m, [(tile(ctm::LEFT), 4), (tile(ctm::RIGHT), 4)].into_iter().collect(), "{m:?}");
+        // a lone pane has nothing joined: the vanilla sprite
+        let m = pane_tiles(CtmLevel::GlassPanes, 1, 0);
+        assert_eq!(m, [("glass".to_string(), 16)].into_iter().collect(), "{m:?}");
+    }
+
+    #[test]
+    fn panes_keep_the_vanilla_sprite_at_level_glass() {
+        let m = pane_tiles(CtmLevel::Glass, 3, 1);
+        assert_eq!(m, [("glass".to_string(), 8)].into_iter().collect(), "{m:?}");
+    }
+
+    #[test]
+    fn a_pane_in_a_z_run_pairs_its_quads_the_other_way_round() {
+        // the arms of the z plane: the front quad's left edge is the north end, the back quad's the south end
+        let (a, c) = (atlas(CtmLevel::GlassPanes), colors());
+        let w = Cells((0..3).map(|z| ((0, 0, z), 102)).collect());
+        let mut r = BlockRenderer::new(&w, &a, &c, true, 0);
+        r.tess.begin();
+        assert!(r.tesselate_in_world(102, 0, 0, 0));
+        let mut m = used(&a, &r.tess.take().data);
+        m.retain(|k, _| k.starts_with("glass") && k != "glass_pane_top");
+        // the north end has a south arm: front quad (left = north) is joined on its right = south, the back quad (left = south) on its left
+        let tile = |k: u8| ctm::variant_name("glass", k);
+        assert_eq!(m, [(tile(ctm::RIGHT), 4), (tile(ctm::LEFT), 4)].into_iter().collect(), "{m:?}");
+    }
+}

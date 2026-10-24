@@ -67,6 +67,7 @@ const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const MIPMAP_LEVELS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
+const CONNECTED_TEXTURES: &[(&str, &str)] = &[("off", "Off"), ("glass", "Glass"), ("glass+panes", "Glass + Panes")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 
 /// Renderer: the renderer and the Vulkan paths.
@@ -153,6 +154,11 @@ pub const FOG: &[Row] = &[
     row("weather_opacity", "Rain and Snow", Control::Percent, false, false, "Not vanilla unless 100%: the alpha of the rain and snow falling around you, as a share of vanilla's (0% draws none). The splashes are not changed. Applies at once."),
 ];
 
+/// Textures (EXT-CTM): connected textures.
+pub const TEXTURES: &[Row] = &[
+    row("connected_textures", "Connected Textures", Control::Choice(CONNECTED_TEXTURES), false, false, "Not vanilla unless Off: like OptiFine's connected textures, glass next to glass drops its border on that side, so a wall or floor of glass is one seamless sheet. Glass + Panes does the same for glass panes and iron bars where they join. The textures are made from the original ones. Applies at once (the textures are loaded again, which takes a moment)."),
+];
+
 /// Music & Sounds (EXT-SND): the volume level of each sound category. All at 100% is vanilla.
 pub const SOUNDS: &[Row] = &[
     row("sound_master", "Master Volume", Control::Percent, false, false, "Not vanilla unless 100%: scales every sound and the music, on top of the Music and Sound sliders of Options."),
@@ -169,7 +175,7 @@ pub const SOUNDS: &[Row] = &[
 /// Every row of every screen.
 #[cfg(test)]
 pub fn all_rows() -> impl Iterator<Item = &'static Row> {
-    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, FOG, SOUNDS].into_iter().flatten()
+    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, TEXTURES, FOG, SOUNDS].into_iter().flatten()
 }
 
 fn choice_label(choices: &[(&str, &'static str)], value: &str) -> Option<&'static str> {

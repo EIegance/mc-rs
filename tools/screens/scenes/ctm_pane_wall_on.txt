@@ -1,0 +1,14 @@
+# EXT-CTM: ctm_pane_wall with connected_textures=glass+panes (Rust only, the saved world of ctm_pane_wall)
+golden=ctm_pane_wall
+rustonly=1
+world=ctm
+seed=1
+x=44.5
+y=6.2
+z=16.0
+yaw=180
+pitch=8
+time=6000
+weather=clear
+wait=60
+env.MC_GFX_CONNECTED_TEXTURES=glass+panes

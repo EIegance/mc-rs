@@ -767,11 +767,6 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 (self.sprite(id, 0, var66), self.atlas.sprite(if id == 101 { "iron_bars" } else { "glass_pane_top" }))
             }
         };
-        let var67 = var64.u_min() as f64;
-        let var16 = var64.get_u(8.0) as f64;
-        let var18 = var64.u_max() as f64;
-        let var20 = var64.v_min() as f64;
-        let var22 = var64.v_max() as f64;
         let var24 = var65.get_u(7.0) as f64;
         let var26 = var65.get_u(9.0) as f64;
         let var28 = var65.v_min() as f64;
@@ -794,16 +789,35 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         let var57 = self.pane_connects_to(id, self.world.get_block(x + 1, y, z));
         let var58 = self.should_render_face(id, x, y + 1, z, 1);
         let var59 = self.should_render_face(id, x, y - 1, z, 0);
+        // The wall quads' texture coordinates `(u at the left, at the middle, at the right, v at the top, at the bottom)` of the tile the quad
+        // is drawn with: the pane texture, or (EXT-CTM, `connected_textures=glass+panes`) the tile whose border is dropped where the
+        // neighbouring pane in the quad's plane is the same block. `a`: the tile for a quad whose left edge is on the west (x plane) or north
+        // (z plane) side, `b`: on the east or south side; vanilla draws each plane's two quads mirrored, and the groups below pick the one whose
+        // left edge is where the quad's u_min is.
+        let uv = |s: &Sprite| (s.u_min() as f64, s.get_u(8.0) as f64, s.u_max() as f64, s.v_min() as f64, s.v_max() as f64);
+        let (xa, xb, za, zb) = if self.forced_sprite.is_none() && self.ctm >= crate::ctm::CtmLevel::GlassPanes {
+            let up = (0, 1, 0);
+            let (w, e, n, so) = ((-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1));
+            (
+                uv(self.ctm_tile(var64, id, x, y, z, w, up)),
+                uv(self.ctm_tile(var64, id, x, y, z, e, up)),
+                uv(self.ctm_tile(var64, id, x, y, z, n, up)),
+                uv(self.ctm_tile(var64, id, x, y, z, so, up)),
+            )
+        } else {
+            let t = uv(var64);
+            (t, t, t, t)
+        };
         if (!var56 || !var57) && (var56 || var57 || var54 || var55) {
             if var56 && !var57 {
-                self.tess.vertex_uv(var34, yd + 1.0, var42, var67, var20);
-                self.tess.vertex_uv(var34, yd + 0.0, var42, var67, var22);
-                self.tess.vertex_uv(var36, yd + 0.0, var42, var16, var22);
-                self.tess.vertex_uv(var36, yd + 1.0, var42, var16, var20);
-                self.tess.vertex_uv(var36, yd + 1.0, var42, var67, var20);
-                self.tess.vertex_uv(var36, yd + 0.0, var42, var67, var22);
-                self.tess.vertex_uv(var34, yd + 0.0, var42, var16, var22);
-                self.tess.vertex_uv(var34, yd + 1.0, var42, var16, var20);
+                self.tess.vertex_uv(var34, yd + 1.0, var42, xa.0, xa.3);
+                self.tess.vertex_uv(var34, yd + 0.0, var42, xa.0, xa.4);
+                self.tess.vertex_uv(var36, yd + 0.0, var42, xa.1, xa.4);
+                self.tess.vertex_uv(var36, yd + 1.0, var42, xa.1, xa.3);
+                self.tess.vertex_uv(var36, yd + 1.0, var42, xb.0, xb.3);
+                self.tess.vertex_uv(var36, yd + 0.0, var42, xb.0, xb.4);
+                self.tess.vertex_uv(var34, yd + 0.0, var42, xb.1, xb.4);
+                self.tess.vertex_uv(var34, yd + 1.0, var42, xb.1, xb.3);
                 if !var55 && !var54 {
                     self.tess.vertex_uv(var36, yd + 1.0, var52, var24, var28);
                     self.tess.vertex_uv(var36, yd + 0.0, var52, var24, var32);
@@ -835,14 +849,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     self.tess.vertex_uv(var36, yd - 0.01, var50, var24, var30);
                 }
             } else if !var56 && var57 {
-                self.tess.vertex_uv(var36, yd + 1.0, var42, var16, var20);
-                self.tess.vertex_uv(var36, yd + 0.0, var42, var16, var22);
-                self.tess.vertex_uv(var38, yd + 0.0, var42, var18, var22);
-                self.tess.vertex_uv(var38, yd + 1.0, var42, var18, var20);
-                self.tess.vertex_uv(var38, yd + 1.0, var42, var16, var20);
-                self.tess.vertex_uv(var38, yd + 0.0, var42, var16, var22);
-                self.tess.vertex_uv(var36, yd + 0.0, var42, var18, var22);
-                self.tess.vertex_uv(var36, yd + 1.0, var42, var18, var20);
+                self.tess.vertex_uv(var36, yd + 1.0, var42, xa.1, xa.3);
+                self.tess.vertex_uv(var36, yd + 0.0, var42, xa.1, xa.4);
+                self.tess.vertex_uv(var38, yd + 0.0, var42, xa.2, xa.4);
+                self.tess.vertex_uv(var38, yd + 1.0, var42, xa.2, xa.3);
+                self.tess.vertex_uv(var38, yd + 1.0, var42, xb.1, xb.3);
+                self.tess.vertex_uv(var38, yd + 0.0, var42, xb.1, xb.4);
+                self.tess.vertex_uv(var36, yd + 0.0, var42, xb.2, xb.4);
+                self.tess.vertex_uv(var36, yd + 1.0, var42, xb.2, xb.3);
                 if !var55 && !var54 {
                     self.tess.vertex_uv(var36, yd + 1.0, var50, var24, var28);
                     self.tess.vertex_uv(var36, yd + 0.0, var50, var24, var32);
@@ -875,14 +889,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 }
             }
         } else {
-            self.tess.vertex_uv(var34, yd + 1.0, var42, var67, var20);
-            self.tess.vertex_uv(var34, yd + 0.0, var42, var67, var22);
-            self.tess.vertex_uv(var38, yd + 0.0, var42, var18, var22);
-            self.tess.vertex_uv(var38, yd + 1.0, var42, var18, var20);
-            self.tess.vertex_uv(var38, yd + 1.0, var42, var67, var20);
-            self.tess.vertex_uv(var38, yd + 0.0, var42, var67, var22);
-            self.tess.vertex_uv(var34, yd + 0.0, var42, var18, var22);
-            self.tess.vertex_uv(var34, yd + 1.0, var42, var18, var20);
+            self.tess.vertex_uv(var34, yd + 1.0, var42, xa.0, xa.3);
+            self.tess.vertex_uv(var34, yd + 0.0, var42, xa.0, xa.4);
+            self.tess.vertex_uv(var38, yd + 0.0, var42, xa.2, xa.4);
+            self.tess.vertex_uv(var38, yd + 1.0, var42, xa.2, xa.3);
+            self.tess.vertex_uv(var38, yd + 1.0, var42, xb.0, xb.3);
+            self.tess.vertex_uv(var38, yd + 0.0, var42, xb.0, xb.4);
+            self.tess.vertex_uv(var34, yd + 0.0, var42, xb.2, xb.4);
+            self.tess.vertex_uv(var34, yd + 1.0, var42, xb.2, xb.3);
             if var58 {
                 self.tess.vertex_uv(var34, yd + 1.0 + 0.01, var52, var26, var32);
                 self.tess.vertex_uv(var38, yd + 1.0 + 0.01, var52, var26, var28);
@@ -948,14 +962,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         }
         if (!var54 || !var55) && (var56 || var57 || var54 || var55) {
             if var54 && !var55 {
-                self.tess.vertex_uv(var36, yd + 1.0, var40, var67, var20);
-                self.tess.vertex_uv(var36, yd + 0.0, var40, var67, var22);
-                self.tess.vertex_uv(var36, yd + 0.0, var42, var16, var22);
-                self.tess.vertex_uv(var36, yd + 1.0, var42, var16, var20);
-                self.tess.vertex_uv(var36, yd + 1.0, var42, var67, var20);
-                self.tess.vertex_uv(var36, yd + 0.0, var42, var67, var22);
-                self.tess.vertex_uv(var36, yd + 0.0, var40, var16, var22);
-                self.tess.vertex_uv(var36, yd + 1.0, var40, var16, var20);
+                self.tess.vertex_uv(var36, yd + 1.0, var40, za.0, za.3);
+                self.tess.vertex_uv(var36, yd + 0.0, var40, za.0, za.4);
+                self.tess.vertex_uv(var36, yd + 0.0, var42, za.1, za.4);
+                self.tess.vertex_uv(var36, yd + 1.0, var42, za.1, za.3);
+                self.tess.vertex_uv(var36, yd + 1.0, var42, zb.0, zb.3);
+                self.tess.vertex_uv(var36, yd + 0.0, var42, zb.0, zb.4);
+                self.tess.vertex_uv(var36, yd + 0.0, var40, zb.1, zb.4);
+                self.tess.vertex_uv(var36, yd + 1.0, var40, zb.1, zb.3);
                 if !var57 && !var56 {
                     self.tess.vertex_uv(var46, yd + 1.0, var42, var24, var28);
                     self.tess.vertex_uv(var46, yd + 0.0, var42, var24, var32);
@@ -987,14 +1001,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     self.tess.vertex_uv(var48, yd - 0.005, var42, var24, var28);
                 }
             } else if !var54 && var55 {
-                self.tess.vertex_uv(var36, yd + 1.0, var42, var16, var20);
-                self.tess.vertex_uv(var36, yd + 0.0, var42, var16, var22);
-                self.tess.vertex_uv(var36, yd + 0.0, var44, var18, var22);
-                self.tess.vertex_uv(var36, yd + 1.0, var44, var18, var20);
-                self.tess.vertex_uv(var36, yd + 1.0, var44, var16, var20);
-                self.tess.vertex_uv(var36, yd + 0.0, var44, var16, var22);
-                self.tess.vertex_uv(var36, yd + 0.0, var42, var18, var22);
-                self.tess.vertex_uv(var36, yd + 1.0, var42, var18, var20);
+                self.tess.vertex_uv(var36, yd + 1.0, var42, za.1, za.3);
+                self.tess.vertex_uv(var36, yd + 0.0, var42, za.1, za.4);
+                self.tess.vertex_uv(var36, yd + 0.0, var44, za.2, za.4);
+                self.tess.vertex_uv(var36, yd + 1.0, var44, za.2, za.3);
+                self.tess.vertex_uv(var36, yd + 1.0, var44, zb.1, zb.3);
+                self.tess.vertex_uv(var36, yd + 0.0, var44, zb.1, zb.4);
+                self.tess.vertex_uv(var36, yd + 0.0, var42, zb.2, zb.4);
+                self.tess.vertex_uv(var36, yd + 1.0, var42, zb.2, zb.3);
                 if !var57 && !var56 {
                     self.tess.vertex_uv(var48, yd + 1.0, var42, var24, var28);
                     self.tess.vertex_uv(var48, yd + 0.0, var42, var24, var32);
@@ -1027,14 +1041,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 }
             }
         } else {
-            self.tess.vertex_uv(var36, yd + 1.0, var44, var67, var20);
-            self.tess.vertex_uv(var36, yd + 0.0, var44, var67, var22);
-            self.tess.vertex_uv(var36, yd + 0.0, var40, var18, var22);
-            self.tess.vertex_uv(var36, yd + 1.0, var40, var18, var20);
-            self.tess.vertex_uv(var36, yd + 1.0, var40, var67, var20);
-            self.tess.vertex_uv(var36, yd + 0.0, var40, var67, var22);
-            self.tess.vertex_uv(var36, yd + 0.0, var44, var18, var22);
-            self.tess.vertex_uv(var36, yd + 1.0, var44, var18, var20);
+            self.tess.vertex_uv(var36, yd + 1.0, var44, zb.0, zb.3);
+            self.tess.vertex_uv(var36, yd + 0.0, var44, zb.0, zb.4);
+            self.tess.vertex_uv(var36, yd + 0.0, var40, zb.2, zb.4);
+            self.tess.vertex_uv(var36, yd + 1.0, var40, zb.2, zb.3);
+            self.tess.vertex_uv(var36, yd + 1.0, var40, za.0, za.3);
+            self.tess.vertex_uv(var36, yd + 0.0, var40, za.0, za.4);
+            self.tess.vertex_uv(var36, yd + 0.0, var44, za.2, za.4);
+            self.tess.vertex_uv(var36, yd + 1.0, var44, za.2, za.3);
             if var58 {
                 self.tess.vertex_uv(var48, yd + 1.0 + 0.005, var44, var26, var32);
                 self.tess.vertex_uv(var48, yd + 1.0 + 0.005, var40, var26, var28);
