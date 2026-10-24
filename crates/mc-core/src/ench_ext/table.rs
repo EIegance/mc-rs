@@ -22,16 +22,23 @@ pub fn table_cost(cfg: &EnchConfig, offer: i32) -> i32 {
     (num / (2 * (cap - 1))) as i32
 }
 
+/// Levels a player must HAVE to take an offer of level `offer`: the offer's level itself (a level 30 offer needs level 30),
+/// though only [`table_cost`] levels are taken. Never below the cost (for configs whose cost exceeds the offer).
+pub fn table_required(cfg: &EnchConfig, offer: i32) -> i32 {
+    offer.max(table_cost(cfg, offer))
+}
+
 /// Lapis taken by option `option` (0, 1, 2 = the three buttons, by position).
 pub fn lapis_cost(cfg: &EnchConfig, option: usize) -> i32 {
     cfg.table_lapis[option]
 }
 
 /// What one option of the table asks and what the player has (the client's disabled state and tooltip; the server's click checks the same
-/// two numbers: `table_cost` levels, `lapis_cost` lapis; a creative player pays neither).
+/// numbers: `table_required` levels held, `table_cost` levels taken, `lapis_cost` lapis; a creative player pays neither).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OptionCheck {
     pub levels: i32,
+    pub required: i32,
     pub lapis: i32,
     pub have_levels: i32,
     pub have_lapis: i32,
@@ -40,7 +47,7 @@ pub struct OptionCheck {
 
 impl OptionCheck {
     pub fn levels_ok(&self) -> bool {
-        self.creative || self.have_levels >= self.levels
+        self.creative || self.have_levels >= self.required.max(self.levels)
     }
 
     pub fn lapis_ok(&self) -> bool {
@@ -54,7 +61,7 @@ impl OptionCheck {
 
 /// [`OptionCheck`] of option `option` offering level `offer` for a player with `have_levels` levels and `have_lapis` lapis in reach.
 pub fn option_check(cfg: &EnchConfig, offer: i32, option: usize, have_levels: i32, have_lapis: i32, creative: bool) -> OptionCheck {
-    OptionCheck { levels: table_cost(cfg, offer), lapis: lapis_cost(cfg, option), have_levels, have_lapis, creative }
+    OptionCheck { levels: table_cost(cfg, offer), required: table_required(cfg, offer), lapis: lapis_cost(cfg, option), have_levels, have_lapis, creative }
 }
 
 /// `is_enchantable(stack)` and not a book (unless `table.books`): a refused stack gets costs `[0, 0, 0]` (design 2.4).

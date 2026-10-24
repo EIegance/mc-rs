@@ -856,12 +856,15 @@ mod tests {
         player.borrow_mut().click_open_menu(29, 0, 1);
         assert_eq!(player.borrow().open_slot(37).map(|s| (s.id, s.size)), Some((351, 5)));
         assert_eq!(player.borrow().open_slot(0).map(|s| s.id), Some(276));
-        // the options: option 0 asks table_cost(5) levels and 1 lapis, option 2 asks table_cost(30) levels and 3
+        // the options: option 0 asks table_cost(5) levels and 1 lapis, option 2 asks table_cost(30) levels and 3; each needs its
+        // offer's level held (level 5 / level 30), though only the cost is taken
         let (c0, c2) = (table::table_cost(&cfg, 5), table::table_cost(&cfg, 30));
         assert!(c2 > c0);
         let buttons = |p: &SandboxPlayer| p.net_out.iter().filter(|n| matches!(n, NetOut::Button { .. })).count();
         let mut pl = player.borrow_mut();
-        pl.xp_level = c0;
+        pl.xp_level = c2;
+        assert_eq!(pl.ench_option(2).map(|c| (c.levels, c.required, c.levels_ok())), Some((c2, 30, false)), "level 30 offer: cost {c2}, needs 30");
+        pl.xp_level = 5;
         assert_eq!(pl.ench_option(0).map(|c| (c.levels, c.lapis, c.ok())), Some((c0, 1, true)));
         assert_eq!(pl.ench_option(2).map(|c| (c.levels, c.lapis, c.levels_ok(), c.lapis_ok())), Some((c2, 3, false, true)));
         pl.click_open_menu_button(2);

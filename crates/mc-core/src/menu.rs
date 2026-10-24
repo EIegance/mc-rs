@@ -177,11 +177,12 @@ impl PlayerMenu {
         self.main_start() + 36
     }
 
-    /// The three window properties the client is told (`EnchantingTableMenu.updateListeners`): the offer levels, except for a
-    /// vanilla client of an extended table, which gets the level cost of each offer (its own button check is `xpLevel >= property`).
+    /// The three window properties the client is told (`EnchantingTableMenu.updateListeners`): the offer levels, also for a
+    /// vanilla client of an extended table, whose own button check `xpLevel >= property` is then the rework's requirement (an
+    /// offer of level L needs level L; only `table_cost` levels are taken).
     pub fn window_costs(&self) -> [i32; 3] {
         match &self.ench_ext {
-            Some(e) if !e.capable => self.enchant.costs.map(|c| if c > 0 { crate::ench_ext::table::table_cost(&e.cfg, c) } else { 0 }),
+            Some(e) if !e.capable => self.enchant.costs.map(|c| if c > 0 { crate::ench_ext::table::table_required(&e.cfg, c) } else { 0 }),
             _ => self.enchant.costs,
         }
     }
@@ -818,8 +819,9 @@ impl Menu<'_> {
             return false;
         }
         let levels = table::table_cost(&cfg, offer);
-        if !(self.creative || xp_level >= levels) {
-            self.events.push(MenuEvent::EnchantNotice { code: crate::ench_ext::notice::LEVELS, text: format!("Not enough experience levels: this option needs {levels}.") });
+        let required = table::table_required(&cfg, offer);
+        if !(self.creative || xp_level >= required) {
+            self.events.push(MenuEvent::EnchantNotice { code: crate::ench_ext::notice::LEVELS, text: format!("Not enough experience levels: this option needs level {required}.") });
             return false;
         }
         let lapis = table::lapis_cost(&cfg, id as usize);

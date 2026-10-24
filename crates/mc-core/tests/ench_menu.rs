@@ -3,7 +3,7 @@
 //! Random), books getting no offers, the lapis slot 37 of an ext-capable client (placing, shift-click both ways, close), the
 //! inventory lapis of a vanilla client and its window properties, and the extension off being the vanilla menu.
 
-use mc_core::ench_ext::table::{lapis_cost, table_cost};
+use mc_core::ench_ext::table::{lapis_cost, table_cost, table_required};
 use mc_core::ench_ext::{notice, EnchConfig};
 use mc_core::inventory::PlayerInventory;
 use mc_core::item::ItemStack;
@@ -90,13 +90,14 @@ fn the_offer_levels_are_vanillas_and_the_costs_come_from_the_config() {
     assert_eq!(v.menu.enchant.costs, offers);
     assert_eq!(table_cost(&r.cfg, 30), 10);
     assert_eq!(lapis_cost(&r.cfg, 2), 3);
-    // the capable client is told the offers, a vanilla one the level costs
+    // both clients are told the offer levels: a vanilla client's own check (`xpLevel >= property`) is then the rework's
+    // requirement, an offer of level L needs level L held (only table_cost levels are taken)
     assert_eq!(r.menu.window_costs(), offers);
     let mut vc = rig(Some(false), EnchConfig::default());
     vc.put_item(DIAMOND_PICKAXE);
     assert_eq!(vc.menu.enchant.costs, offers);
-    assert_eq!(vc.menu.window_costs(), offers.map(|o| table_cost(&vc.cfg, o)));
-    assert_eq!(vc.menu.window_costs()[2], 10);
+    assert_eq!(vc.menu.window_costs(), offers.map(|o| table_required(&vc.cfg, o)));
+    assert_eq!(vc.menu.window_costs()[2], 30);
 }
 
 #[test]
@@ -105,9 +106,9 @@ fn a_click_consumes_levels_and_lapis_only_on_success() {
     r.put_item(DIAMOND_PICKAXE);
     r.run(false, |m| m.set_item(37, lapis(5)));
     assert_eq!(r.menu.lapis.as_ref().map(|s| s.size), Some(5));
-    let (ok, events) = r.click(false, 12, 2);
+    let (ok, events) = r.click(false, 30, 2);
     assert!(ok);
-    assert_eq!(levels_taken(&events), vec![-10], "level 30 costs 10 levels, not 30");
+    assert_eq!(levels_taken(&events), vec![-10], "level 30 needs level 30 held but costs 10 levels, not 30");
     assert_eq!(r.menu.lapis.as_ref().map(|s| s.size), Some(2), "option 3 takes 3 lapis");
     assert!(r.enchanted());
     assert_eq!(r.menu.enchant.costs, [0; 3], "vanilla's onContentsChanged: an enchanted item has no offers (and draws nothing)");
@@ -116,7 +117,7 @@ fn a_click_consumes_levels_and_lapis_only_on_success() {
     let mut r = rig(Some(true), EnchConfig::default());
     r.put_item(DIAMOND_PICKAXE);
     r.run(false, |m| m.set_item(37, lapis(3)));
-    assert!(r.click(false, 10, 2).0);
+    assert!(r.click(false, 30, 2).0);
     assert!(r.menu.lapis.is_none());
 }
 
@@ -125,7 +126,8 @@ fn every_refusal_consumes_nothing_not_even_a_draw() {
     // (name, setup of the lapis slot, xp level, button, expected notice)
     type Case = (&'static str, Option<ItemStack>, i32, i32, Option<u8>);
     let cases: Vec<Case> = vec![
-        ("one level short", lapis(5), 9, 2, Some(notice::LEVELS)),
+        ("one level short", lapis(5), 29, 2, Some(notice::LEVELS)),
+        ("the cost but not the offer's level", lapis(5), 12, 2, Some(notice::LEVELS)),
         ("two lapis for a three lapis option", lapis(2), 30, 2, Some(notice::LAPIS)),
         ("no lapis", None, 30, 2, Some(notice::LAPIS)),
         ("green dye is not lapis", Some(ItemStack::new(351, 64, 2)), 30, 2, Some(notice::LAPIS)),
@@ -177,7 +179,7 @@ fn a_vanilla_client_pays_lapis_from_the_inventory_first_slots_first() {
     r.inv.items[20] = lapis(2);
     r.inv.items[30] = lapis(10);
     r.inv.items[31] = Some(ItemStack::new(351, 64, 3)); // cocoa beans, not lapis
-    let (ok, events) = r.click(false, 10, 2);
+    let (ok, events) = r.click(false, 30, 2);
     assert!(ok && r.enchanted());
     assert_eq!(levels_taken(&events), vec![-10]);
     assert!(r.inv.items[4].is_none() && r.inv.items[20].is_none(), "slots 4 and 20 are emptied first");
@@ -188,7 +190,7 @@ fn a_vanilla_client_pays_lapis_from_the_inventory_first_slots_first() {
     r.put_item(DIAMOND_PICKAXE);
     r.inv.items[0] = lapis(2);
     r.inv.items[35] = lapis(2);
-    assert!(r.click(false, 10, 2).0);
+    assert!(r.click(false, 30, 2).0);
     assert!(r.inv.items[0].is_none());
     assert_eq!(r.inv.items[35].as_ref().map(|s| s.size), Some(1));
 }
@@ -239,7 +241,7 @@ fn books_get_no_offers_and_no_click_succeeds() {
     r.run(false, |m| m.set_item(0, Some(ItemStack::new(BOOK, 1, 0))));
     r.menu.lapis = lapis(3);
     assert!(r.menu.enchant.costs.iter().all(|&c| c > 0));
-    assert!(r.click(false, 10, 2).0);
+    assert!(r.click(false, 30, 2).0);
     assert_eq!(r.menu.grid[0].as_ref().map(|s| s.id), Some(403), "an enchanted book");
 }
 
