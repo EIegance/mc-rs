@@ -87,6 +87,8 @@ mod lang;
 mod map_render;
 #[cfg(feature = "perf-layer")]
 mod mesh_ahead;
+#[cfg(all(test, feature = "perf-layer"))]
+mod mesh_cost;
 #[cfg(test)]
 mod mesh_bench;
 mod mesh_order_log;

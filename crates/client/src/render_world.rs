@@ -138,6 +138,44 @@ pub fn compile_chunk_in(
     };
     let mut view = ChunkMapView::around_with(chunks, has_sky, cx, cz, light);
     view.bound = bound;
+    compile_view(view, atlas, colors, fancy, ao, key)
+}
+
+/// [`compile_chunk_in`] over a window of nine columns given directly (index `(dz + 1) * 3 + dx + 1`, the columns round the section's), for a worker whose
+/// copy shares its columns with other copies (`mesh_ahead`'s clone cache). The view is bounded: a read outside the window or the bound's sections is
+/// flagged, and the map the view falls back to is empty (as a copy of the window alone was).
+#[cfg(feature = "perf-layer")]
+#[allow(clippy::too_many_arguments)]
+pub fn compile_chunk_window(
+    window: [Option<&Chunk>; 9],
+    atlas: &Atlas,
+    colors: &Colormaps,
+    fancy: bool,
+    ao: i32,
+    has_sky: bool,
+    key: (i32, i32, i32),
+    bound: &crate::block_renderer::ViewBound,
+    overlay: Option<&crate::client_light::LightMap>,
+) -> Option<CompiledChunk> {
+    let (cx, sy, cz) = key;
+    if !(0..16).contains(&sy) {
+        return None;
+    }
+    // a section that is not there is all air: the compile finds no block and begins no batch
+    if window[4].is_none_or(|c| c.sections[sy as usize].is_none()) {
+        return None;
+    }
+    let none = mc_core::pos_hash::ChunkMap::default();
+    let light = overlay.map(crate::client_light::OverlayRef::Copy);
+    let mut view = ChunkMapView::around_with(&none, has_sky, cx, cz, light);
+    view.window = Some((cx.wrapping_sub(1), cz.wrapping_sub(1), window));
+    view.bound = Some(bound);
+    compile_view(view, atlas, colors, fancy, ao, key)
+}
+
+/// The compile of section `key` through `view` (its window, bound and overlay set).
+fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, fancy: bool, ao: i32, key: (i32, i32, i32)) -> Option<CompiledChunk> {
+    let (cx, sy, cz) = key;
     // SOD-1: the cells the compile reads, copied flat once (the reads go through it; the mesh is the same)
     view.slice = crate::level_slice::LevelSlice::build(&view, cx, sy, cz);
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
