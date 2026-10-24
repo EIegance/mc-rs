@@ -17,8 +17,9 @@
 //! of that: the game's list is copied (filtered to the live sections that have the layer) into a buffer, a compute pass tests the frustum and
 //! the facing buckets and writes the commands and a count per region into buffers of its own, and each region is one
 //! `vkCmdDrawIndexedIndirectCount`. The compute pass is recorded outside the rendering scope (`record_transfers`, or the emulator's
-//! `upload_cmd`), the draws where the game draws the pass. The blended translucent pass keeps the game's back-to-front order, so it stays on the
-//! CPU path above.
+//! `upload_cmd`), the draws where the game draws the pass. The blended translucent pass keeps the game's back-to-front order: with
+//! `DrawOptions::gpu_translucent` (SOD-7, `gpuorder`) an ordered compaction (a prefix sum over the list) makes its commands in the list's order, else it
+//! stays on the CPU path above.
 //!
 //! Two ways to draw. As the frame's [`WorldPass`] (no emulator: tests, the VK9 frame) the renderer calls `record_transfers` and then
 //! `record_draws` once with every queued pass. Inside the GL emulator's frame (VK7b, [`Terrain::draw_pass_in_frame`]) each pass is
@@ -37,6 +38,7 @@ use super::check;
 use super::draw::{self, DrawCmd, Ring};
 use super::gpu::{self, align16, Buf};
 use super::gpucull::{self, CullPass, GpuCull, LayerEntry, PassPlan, RegionDraw};
+use super::gpuorder::{GpuOrder, OrderedList, Segment};
 use super::octree::{Class, Frustum, PassCull};
 use super::pass::{self, PassParams};
 use super::vertex::{self, CompactLayer, PaletteForm, PALETTE_VERTEX_SIZE, VERTEX_SIZE};
@@ -83,6 +85,9 @@ pub struct TerrainStats {
     /// Totals since the start.
     pub total_uploaded_bytes: u64,
     pub total_draws: u64,
+    /// Sections the blended translucent passes listed since the start, and those of them whose commands the GPU made in the game's order (SOD-7).
+    pub total_translucent_sections: u64,
+    pub total_ordered_sections: u64,
 }
 
 impl TerrainStats {
@@ -184,17 +189,22 @@ pub struct DrawOptions {
     /// Make the commands of the opaque and the depth-only pass on the GPU (VK11, `gpucull`) and draw them with `vkCmdDrawIndexedIndirectCount`.
     /// Needs `drawIndirectCount`; `bucket_skip` and `cull` then switch the shader's tests, `indirect` and `group` do not matter to those passes.
     pub gpu_cull: bool,
+    /// Make the commands of the blended translucent pass on the GPU too, in the game's order (SOD-7, `gpuorder`: a prefix-sum compaction over the
+    /// list, no sorting), its depth-only twin too. Needs `drawIndirectCount` but not `gpu_cull` (the opaque pass may stay on the CPU path, whose order
+    /// is deterministic: that is how the picture is proven); `cull` switches the frustum test.
+    pub gpu_translucent: bool,
 }
 
 impl Default for DrawOptions {
     fn default() -> Self {
-        DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: false }
+        DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: false, gpu_translucent: false }
     }
 }
 
 impl DrawOptions {
     /// The defaults, with `MC_VK_TERRAIN_INDIRECT`, `_BUCKETS`, `_CULL` and `_GROUP` set to `0` turning the switch off, and
-    /// `MC_VK_TERRAIN_GPU=1` turning the GPU culling on (the client's `gpu_culling` key does that too: `Terrain::set_gpu_culling`).
+    /// `MC_VK_TERRAIN_GPU=1` turning the GPU culling on (the client's `gpu_culling` key does that too: `Terrain::set_gpu_culling`) and
+    /// `MC_VK_TERRAIN_GPU_TRANSLUCENT=1` the ordered translucent pass (`Terrain::set_gpu_translucent`).
     pub fn from_env() -> DrawOptions {
         let on = |name: &str| std::env::var(name).map_or(true, |v| v.trim() != "0");
         DrawOptions {
@@ -203,6 +213,7 @@ impl DrawOptions {
             cull: on("MC_VK_TERRAIN_CULL"),
             group: on("MC_VK_TERRAIN_GROUP"),
             gpu_cull: std::env::var("MC_VK_TERRAIN_GPU").is_ok_and(|v| v.trim() == "1"),
+            gpu_translucent: std::env::var("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_ok_and(|v| v.trim() == "1"),
         }
     }
 }
@@ -224,6 +235,10 @@ struct Scratch {
     /// The GPU culling's list (table slots) and the room per region slot.
     list: Vec<u32>,
     room: Vec<u32>,
+    /// The ordered translucent pass' list and what a pass has found out about each region slot (0 not yet, 1 drawn from `region_arena`, 2 left out).
+    ordered: OrderedList,
+    region_state: Vec<u8>,
+    region_arena: Vec<vk::Buffer>,
 }
 
 /// A section layer's uploaded mesh and the palette form that went to the GPU for it (SOD-5), as the self-check keeps them.
@@ -343,6 +358,8 @@ struct Inner {
     cull_table: Buf,
     /// The GPU culling's pipeline and buffers, made at the first pass that uses it.
     gpu: Option<GpuCull>,
+    /// The ordered translucent pass' pipelines and buffers (SOD-7), made at the first pass that uses them.
+    order: Option<GpuOrder>,
     /// The GPU culling failed once (a buffer could not be made): the CPU path draws from then on.
     gpu_failed: bool,
     /// Microseconds spent recording the frame's culling dispatches (added to `DrawStats::record_us`).
@@ -704,6 +721,18 @@ impl Terrain {
         self.lock().opts.gpu_cull = on;
     }
 
+    /// Turns the ordered translucent pass on the GPU (SOD-7, `gpuorder`) on or off, from the next pass on. It needs `drawIndirectCount`; without it the
+    /// CPU path draws the blended pass. It does not need the GPU culling ([`Terrain::set_gpu_culling`]) of the opaque pass.
+    pub fn set_gpu_translucent(&self, on: bool) {
+        self.lock().opts.gpu_translucent = on;
+    }
+
+    /// Whether the translucent passes are made by the GPU now: the switch on, the device able, no failure so far.
+    pub fn gpu_translucent_active(&self) -> bool {
+        let g = self.lock();
+        g.opts.gpu_translucent && !g.gpu_failed && g.dev.has_indirect_count()
+    }
+
     /// Whether the GPU culling is on, usable and has not failed: the opaque and the depth-only passes are made by it.
     pub fn gpu_culling_active(&self) -> bool {
         let g = self.lock();
@@ -718,6 +747,9 @@ impl Terrain {
         if let Some(c) = g.gpu.as_mut() {
             c.set_readback(on);
         }
+        if let Some(c) = g.order.as_mut() {
+            c.set_readback(on);
+        }
     }
 
     /// The commands the GPU made for pass `pass` of the last frame, per region (keyed by the region), in the buffer's order. Needs
@@ -729,6 +761,29 @@ impl Terrain {
         let (Some(Some(plan)), Some(gpu)) = (g.last_plans.get(pass), g.gpu.as_mut()) else { return Vec::new() };
         let per_region = gpu.read_back(slot, pass, &plan.infos);
         per_region.into_iter().enumerate().filter_map(|(rs, cmds)| plan.keys.get(rs).copied().flatten().map(|k| (k, cmds))).collect()
+    }
+
+    /// The commands the ordered translucent pass made for pass `pass` of the last frame (needs [`Terrain::set_gpu_readback`] set before the frame,
+    /// and the frame done): one entry per segment (a run of the list in one region), in the order the segments are drawn, each with its commands in
+    /// the order they are drawn.
+    pub fn gpu_commands_ordered(&self, pass: usize) -> Vec<(RegionKey, Vec<DrawCmd>)> {
+        let mut g = self.lock();
+        let g = &mut *g;
+        let slot = g.last_slot;
+        let (Some(Some(plan)), Some(order)) = (g.last_plans.get(pass), g.order.as_mut()) else { return Vec::new() };
+        let segments: Vec<Segment> = plan
+            .regions
+            .iter()
+            .map(|r| Segment { first: (r.cmd_offset / draw::CMD_SIZE as u64) as u32, len: r.cap, region_slot: r.region_slot, arena: r.arena })
+            .collect();
+        let per_segment = order.read_back(slot, plan.made_by, &segments);
+        per_segment.into_iter().zip(&segments).filter_map(|(cmds, s)| plan.keys.get(s.region_slot as usize).copied().flatten().map(|k| (k, cmds))).collect()
+    }
+
+    /// What the ordered translucent pass should make for a pass over `handles`, by the Rust twin of the shader: the commands in the list's order,
+    /// each with its region (tests).
+    pub fn reference_ordered(&self, params: &PassParams, handles: &[u32]) -> Vec<(RegionKey, DrawCmd)> {
+        self.lock().reference_ordered(params, handles)
     }
 
     /// What the GPU culling should make for a pass over `handles`, computed on the CPU by the shader's Rust twin (tests): per region the commands.
@@ -827,6 +882,7 @@ impl Inner {
             palette: false,
             cull_table: Buf::new(&dev, "terrain cull table", (INITIAL_TABLE_ENTRIES * CULL_ENTRY_BYTES) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?,
             gpu: None,
+            order: None,
             gpu_failed: false,
             gpu_record_us: 0,
             gpu_readback: false,
@@ -1858,10 +1914,41 @@ impl Inner {
         out.into_iter().collect()
     }
 
-    /// Whether this pass is made on the GPU: the opaque layer and the depth-only pass, whose picture does not depend on the draw order. The
-    /// blended translucent pass keeps the game's order (CPU path).
+    /// [`Terrain::reference_ordered`]: `reference_commands` without the grouping by region.
+    fn reference_ordered(&self, params: &PassParams, handles: &[u32]) -> Vec<(RegionKey, DrawCmd)> {
+        let layer = params.layer;
+        let frustum = Frustum::new(&params.proj, &params.model_view);
+        let mut cull = CullPass::new(params, &frustum, false, handles.len() as u32, self.index_quads);
+        if !self.opts.cull {
+            cull.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
+        }
+        let mut out = Vec::new();
+        for &h in handles {
+            let Some(slot) = h.checked_sub(1) else { continue };
+            if self.book.layer_mask(slot) & (1 << layer) == 0 {
+                continue;
+            }
+            let Some(rec) = self.book.section(slot) else { continue };
+            let Some(region) = self.book.region(rec.region) else { continue };
+            let Some(entry) = self.cull_entry_of(slot, region.slot) else { continue };
+            if let Some((_, cmds)) = gpucull::reference_section(&cull, slot, &entry) {
+                out.extend(cmds.into_iter().map(|c| (rec.region, c)));
+            }
+        }
+        out
+    }
+
+    /// Whether this pass is made on the GPU by the unordered culling: the opaque layer and the depth-only pass, whose picture does not depend on the
+    /// draw order.
     fn gpu_pass(&self, params: &PassParams) -> bool {
         self.opts.gpu_cull && !self.gpu_failed && self.dev.has_indirect_count() && (params.layer == 0 || params.depth_only)
+    }
+
+    /// Whether this pass is a translucent one (the blended colour pass or its depth-only twin) and made on the GPU in the game's order (SOD-7).
+    /// Off: the blended pass is the CPU path's, the depth-only pass the unordered culling's. (Both depend on the order where two quads of different
+    /// sections tie in depth: the later draw wins, so the depth-only pass is ordered too.)
+    fn ordered_pass(&self, params: &PassParams) -> bool {
+        self.opts.gpu_translucent && !self.gpu_failed && self.dev.has_indirect_count() && params.layer == 1
     }
 
     /// Records the compute culling of the passes `range` into `cmd` (outside the rendering scope) and keeps what their draws need.
@@ -1870,10 +1957,11 @@ impl Inner {
         self.last_slot = slot;
         for i in range {
             self.passes[i].plan = None;
-            if !self.gpu_pass(&self.passes[i].params) {
+            let ordered = self.ordered_pass(&self.passes[i].params);
+            if !ordered && !self.gpu_pass(&self.passes[i].params) {
                 continue;
             }
-            match self.cull_pass(cmd, slot, i) {
+            match if ordered { self.cull_pass_ordered(cmd, slot, i) } else { self.cull_pass(cmd, slot, i) } {
                 Ok(plan) => self.passes[i].plan = plan,
                 Err(e) => {
                     eprintln!("[render-vk] terrain: the GPU culling failed, the CPU draws from now on: {e}");
@@ -1934,7 +2022,7 @@ impl Inner {
         // the draws: every region that has room for commands and whose box the frustum does not rule out (a section's vertices stay within 32 blocks of its origin)
         let cam = params.cam;
         let keys = (0..regions as u32).map(|rs| self.book.region_in_slot(rs)).collect();
-        let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: list.len() as u32, regions_out: 0, infos: infos.clone(), keys };
+        let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: list.len() as u32, regions_out: 0, infos: infos.clone(), keys, ordered: false, made_by: i };
         for (rs, info) in infos.iter().enumerate() {
             if info.cap == 0 {
                 continue;
@@ -1952,6 +2040,135 @@ impl Inner {
             plan.regions.push(RegionDraw { arena: arena.buf.buffer, cmd_offset: u64::from(info.base) * draw::CMD_SIZE as u64, count_offset: rs as u64 * 4, cap: info.cap, region_slot: rs as u32 });
         }
         Ok(Some(plan))
+    }
+
+    /// The ordered translucent pass' culling (SOD-7): the game's list cut into runs of one region (each with its arena), and the three compute
+    /// dispatches that make the commands in the list's order. The CPU decides what it can know without the GPU: the section is listed, has the layer,
+    /// its vertices are in the arena, its region has an arena and is not wholly outside the frustum (its sections would all be culled). The draws
+    /// are one `vkCmdDrawIndexedIndirectCount` per run.
+    fn cull_pass_ordered(&mut self, cmd: vk::CommandBuffer, slot: usize, i: usize) -> Result<Option<PassPlan>, VkError> {
+        if self.index_buf.is_none() {
+            return Ok(None);
+        }
+        // the depth-only pass and the blended pass of the game's flow list the same sections for the same camera: the second one draws what the first made
+        if let Some(plan) = self.shared_ordered_plan(i) {
+            return Ok(Some(plan));
+        }
+        if self.order.is_none() {
+            let mut g = GpuOrder::new(&self.dev)?;
+            g.set_readback(self.gpu_readback);
+            self.order = Some(g);
+        }
+        let layer = self.passes[i].params.layer;
+        let params = &self.passes[i].params;
+        let frustum = Frustum::new(&params.proj, &params.model_view);
+        let cam = params.cam;
+        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().map(|p| (p.slot, p.layer)).collect();
+        let regions = self.book.region_slot_count();
+        let (state, arenas) = (&mut self.scratch.region_state, &mut self.scratch.region_arena);
+        state.clear();
+        state.resize(regions, 0);
+        arenas.clear();
+        arenas.resize(regions, vk::Buffer::null());
+        let list = &mut self.scratch.ordered;
+        list.clear();
+        let bit = 1u8 << layer;
+        let mut regions_out = 0u32;
+        // (the region of the open run and whether its entries are listed; the box of the open run's vertices, camera-relative)
+        let mut open: Option<(u32, bool)> = None;
+        let mut run_box = EMPTY_BOX;
+        // (the entries before the open run)
+        let mut run_start = 0usize;
+        for &handle in &self.passes[i].draws {
+            if handle & GHOST != 0 {
+                continue;
+            }
+            let Some(s) = handle.checked_sub(1) else { continue };
+            if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {
+                continue;
+            }
+            let rs = self.book.region_slot_of(s);
+            match open {
+                Some((r, listed)) if r == rs => {
+                    if !listed {
+                        continue;
+                    }
+                }
+                _ => {
+                    let at = rs as usize;
+                    if at >= regions {
+                        continue;
+                    }
+                    if state[at] == 0 {
+                        state[at] = 2;
+                        if let Some(key) = self.book.region_in_slot(rs) {
+                            if let Some(arena) = self.phys.get(&(key, layer)) {
+                                // the region's box: a section's vertices stay within 32 blocks of its origin
+                                let lo = [f64::from(key.0 * 128) - cam.0 - 33.0, -cam.1 - 33.0, f64::from(key.1 * 128) - cam.2 - 33.0];
+                                let hi = [lo[0] + 128.0 + 66.0, lo[1] + 256.0 + 66.0, lo[2] + 128.0 + 66.0];
+                                if self.opts.cull && frustum.classify(lo, hi) == Class::Out {
+                                    regions_out += 1;
+                                } else {
+                                    state[at] = 1;
+                                    arenas[at] = arena.buf.buffer;
+                                }
+                            }
+                        }
+                    }
+                    let listed = state[at] == 1;
+                    // (the run that ends here: a box wholly outside the frustum holds only sections the shader would cull, so the run is left out)
+                    regions_out += u32::from(close_run(list, run_start, &run_box, &frustum, self.opts.cull));
+                    run_box = EMPTY_BOX;
+                    run_start = list.len();
+                    open = Some((rs, listed));
+                    if !listed {
+                        continue;
+                    }
+                    // (a run goes on in the segment before it when that is of this region: what lay between and was left out changes no order, and the
+                    // CPU path joins such runs too)
+                    if list.segments.last().is_none_or(|g| g.region_slot != rs) {
+                        list.open(rs, arenas[at]);
+                    }
+                }
+            }
+            let key = self.book.key_of(s);
+            let bounds = self.book.bounds_of(s, layer);
+            for a in 0..3 {
+                let o = f64::from([key.0, key.1, key.2][a].wrapping_mul(16)) - [cam.0, cam.1, cam.2][a];
+                run_box.0[a] = run_box.0[a].min(o + f64::from(bounds[a]) / 1024.0 - super::octree::SECTION_SLACK);
+                run_box.1[a] = run_box.1[a].max(o + f64::from(bounds[3 + a]) / 1024.0 + super::octree::SECTION_SLACK);
+            }
+            list.push(s);
+        }
+        regions_out += u32::from(close_run(list, run_start, &run_box, &frustum, self.opts.cull));
+        if list.is_empty() {
+            return Ok(Some(PassPlan { regions_out, ..PassPlan::default() }));
+        }
+        let mut cull = CullPass::new(&self.passes[i].params, &frustum, false, list.len() as u32, self.index_quads);
+        if !self.opts.cull {
+            cull.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
+        }
+        let order = self.order.as_mut().expect("the ordered pass was made above");
+        let bufs = order.record(&self.dev, cmd, slot, i, self.cull_table.buffer, &cull, list)?;
+        let keys = (0..regions as u32).map(|rs| self.book.region_in_slot(rs)).collect();
+        let draws = list
+            .segments
+            .iter()
+            .map(|g| RegionDraw { arena: g.arena, cmd_offset: u64::from(g.first) * draw::CMD_SIZE as u64, count_offset: u64::from(g.first) * 4, cap: g.len, region_slot: g.region_slot })
+            .collect();
+        Ok(Some(PassPlan { cmds: bufs.cmds, counts: bufs.counts, regions: draws, listed: list.len() as u32, regions_out, infos: Vec::new(), keys, ordered: true, made_by: i }))
+    }
+
+    /// The plan of an earlier ordered pass of the frame that listed the same sections for the same camera (the game's depth-only and blended
+    /// translucent passes do), else None.
+    fn shared_ordered_plan(&self, i: usize) -> Option<PassPlan> {
+        let me = &self.passes[i];
+        (0..i).rev().find_map(|j| {
+            let other = &self.passes[j];
+            let plan = other.plan.as_ref().filter(|p| p.ordered)?;
+            let (a, b) = (&other.params, &me.params);
+            (a.layer == b.layer && a.cam == b.cam && a.proj == b.proj && a.model_view == b.model_view && other.draws == me.draws).then(|| plan.clone())
+        })
     }
 
     /// Draws the queued passes from index `from` on.
@@ -2001,7 +2218,7 @@ impl Inner {
         self.slots[slot].ring.begin(&dev, tag);
         let indirect = self.opts.indirect && dev.has_indirect_draws();
         // (with the GPU culling on, the passes made on the CPU draw with `vkCmdDrawIndexedIndirectCount` too: see `emit`)
-        let counted = indirect && self.opts.gpu_cull && !self.gpu_failed && dev.has_indirect_count();
+        let counted = indirect && (self.opts.gpu_cull || self.opts.gpu_translucent) && !self.gpu_failed && dev.has_indirect_count();
         let mut total = DrawStats::default();
         for i in from..self.passes.len() {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);
@@ -2016,6 +2233,10 @@ impl Inner {
             if let Some(plan) = self.passes[i].plan.take() {
                 let r = draw_pass_gpu(&dev, cmd, &plan);
                 self.passes[i].plan = Some(plan);
+                if layer == 1 && !depth_only {
+                    self.stats.total_translucent_sections += u64::from(r.listed);
+                    self.stats.total_ordered_sections += u64::from(r.listed);
+                }
                 total.add(&r);
                 continue;
             }
@@ -2024,7 +2245,11 @@ impl Inner {
             let env = PassEnv { dev: &dev, cmd, book: &self.book, phys: &self.phys, waiting: &waiting, index_quads: self.index_quads, opts: self.opts, indirect, counted };
             let r = draw_pass(&env, &self.passes[i].params, &draws, &mut self.slots[slot].ring, &mut self.scratch);
             self.passes[i].draws = draws;
-            total.add(&r?);
+            let r = r?;
+            if layer == 1 && !depth_only {
+                self.stats.total_translucent_sections += u64::from(r.listed);
+            }
+            total.add(&r);
         }
         self.slots[slot].ring.flush(&dev);
         total.record_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX).saturating_add(self.gpu_record_us);
@@ -2109,6 +2334,26 @@ fn draw_pass_gpu(dev: &Device, cmd: vk::CommandBuffer, plan: &PassPlan) -> DrawS
     }
     st.regions = plan.regions.len() as u32 + plan.regions_out;
     st
+}
+
+/// A box that holds nothing (the open run of the ordered translucent pass has no section yet).
+const EMPTY_BOX: ([f64; 3], [f64; 3]) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+
+/// Ends the open run of an ordered list, the entries from number `run_start` on: when `cull` is on and the run's box lies wholly outside the
+/// frustum its entries are taken out of the list again (a segment left with none goes too). Returns whether they were.
+fn close_run(list: &mut OrderedList, run_start: usize, run_box: &([f64; 3], [f64; 3]), frustum: &Frustum, cull: bool) -> bool {
+    if !cull || list.len() <= run_start || run_box.0[0] > run_box.1[0] || frustum.classify(run_box.0, run_box.1) != Class::Out {
+        return false;
+    }
+    let n = (list.len() - run_start) as u32;
+    list.words.truncate(run_start * 2);
+    if let Some(seg) = list.segments.last_mut() {
+        seg.len -= n;
+        if seg.len == 0 {
+            list.segments.pop();
+        }
+    }
+    true
 }
 
 /// A section handle (or a client id, `Terrain::draw_pass_ids_in_frame`) with this bit is a *ghost* (SOD-6, the game's section graph left the
@@ -2282,6 +2527,9 @@ impl Drop for Inner {
         self.cull_table.destroy(&dev);
         self.pal.destroy(&dev);
         if let Some(mut g) = self.gpu.take() {
+            g.destroy(&dev);
+        }
+        if let Some(mut g) = self.order.take() {
             g.destroy(&dev);
         }
         if let Some(mut a) = self.atlas.take() {

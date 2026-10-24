@@ -13,6 +13,9 @@
 //! - `particle_path=native|emulated` (VK7b, `renderer=vulkan` only): the same for the particles (instanced billboards or the emulator's immediate mode).
 //! - `gpu_culling=on|off` (VK11, `renderer=vulkan` only): the native terrain's frustum and facing tests run in a compute pass and the opaque draws are
 //!   `vkCmdDrawIndexedIndirectCount` (`render-vk`'s `gpucull`); `off` keeps VK10's CPU draw lists. The picture is the same; default [`GPU_CULLING_DEFAULT`].
+//! - `vk_gpu_translucent=on|off` (SOD-7, `renderer=vulkan` with the native terrain, a device with `drawIndirectCount`): the blended translucent pass (water, ice, glass) and its
+//!   depth-only twin are made on the GPU too, in the game's order (an ordered compaction over the list, `render-vk`'s `gpuorder`; quads are never sorted).
+//!   The picture is the same; default [`VK_GPU_TRANSLUCENT_DEFAULT`]. Applies at once.
 //! - `section_graph=on|off` (SOD-6, `renderer=vulkan`): sections that no line of sight from the eye reaches past the drawn opaque faces are
 //!   left out of the terrain passes (`section_graph.rs`). The picture is the same; default [`SECTION_GRAPH_DEFAULT`] (off). `section_graph_gl=on|off`:
 //!   the same for the `gl` renderer, default off (the GL renderer's call sequence is the parity reference). Both apply at once.
@@ -120,6 +123,8 @@ pub struct GfxOptions {
     pub particle_culling: bool,
     /// `gpu_culling` (VK11; only the Vulkan renderer's native terrain reads it).
     pub gpu_culling: bool,
+    /// `vk_gpu_translucent` (SOD-7; only the Vulkan renderer's native terrain reads it).
+    pub vk_gpu_translucent: bool,
     /// `section_graph` (SOD-6; the Vulkan renderer's) and `section_graph_gl` (the OpenGL renderer's).
     pub section_graph: bool,
     pub section_graph_gl: bool,
@@ -180,6 +185,7 @@ impl Default for GfxOptions {
             item_path: DrawPath::Native,
             particle_culling: true,
             gpu_culling: GPU_CULLING_DEFAULT,
+            vk_gpu_translucent: VK_GPU_TRANSLUCENT_DEFAULT,
             section_graph: SECTION_GRAPH_DEFAULT,
             vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
             vk_vertex_palette: VK_VERTEX_PALETTE_DEFAULT,
@@ -274,7 +280,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -328,6 +334,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
         }
     }
     o.gpu_culling = resolve_gpu_culling(&value, warnings);
+    o.vk_gpu_translucent = resolve_switch(&value, "vk_gpu_translucent", VK_GPU_TRANSLUCENT_DEFAULT, warnings);
     o.section_graph = resolve_switch(&value, "section_graph", SECTION_GRAPH_DEFAULT, warnings);
     o.section_graph_gl = resolve_switch(&value, "section_graph_gl", false, warnings);
     o.vk_watertight_seams = resolve_switch(&value, "vk_watertight_seams", VK_WATERTIGHT_DEFAULT, warnings);
@@ -657,6 +664,10 @@ fn set_detail(key: &str, value: bool) -> bool {
 /// The default of `gpu_culling`: on, because the bench showed a gain (the bench world at view 10 and 16: +9 to +14 % fps over the CPU draw lists, see
 /// `docs/decisions/pending/vk11-gpu-culling.md`). The picture is the same either way; a device without `drawIndirectCount` uses the CPU lists.
 pub const GPU_CULLING_DEFAULT: bool = true;
+
+/// The default of `vk_gpu_translucent` (SOD-7): on. The translucent pass' commands are made by an ordered compaction on the GPU; every frame is
+/// byte-identical to the CPU path's (`MC_GFX_DIFF=vk_gpu_translucent`), and the render thread saves the draw list it built per section.
+pub const VK_GPU_TRANSLUCENT_DEFAULT: bool = true;
 
 // ---- M0: the tier of the Vulkan renderer (a separate block; docs/decisions/pending/n1c-bindless-entities.md) ----
 
@@ -1021,7 +1032,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1094,6 +1105,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     }
     .into()));
     v.push(("gpu_culling".into(), onoff(o.gpu_culling)));
+    v.push(("vk_gpu_translucent".into(), onoff(o.vk_gpu_translucent)));
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
     v.push(("vk_watertight_seams".into(), onoff(o.vk_watertight_seams)));
@@ -1713,6 +1725,21 @@ lazy_animation=on", &none).lazy_animation);
         let e = entries(&GfxOptions { vk_watertight_seams: false, ..GfxOptions::default() });
         assert!(e.contains(&("vk_watertight_seams".to_string(), "off".to_string())));
         assert!(file_order().contains(&"vk_watertight_seams".to_string()));
+    }
+
+    #[test]
+    fn vk_gpu_translucent_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_gpu_translucent, VK_GPU_TRANSLUCENT_DEFAULT);
+        let (o, w) = options("vk_gpu_translucent=off", &[]);
+        assert_eq!((o.vk_gpu_translucent, w.len()), (false, 0));
+        assert!(options("vk_gpu_translucent=off", &[("MC_GFX_VK_GPU_TRANSLUCENT", "on")]).0.vk_gpu_translucent);
+        let (o, w) = options("vk_gpu_translucent=maybe", &[]);
+        assert_eq!((o.vk_gpu_translucent, w.len()), (VK_GPU_TRANSLUCENT_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_gpu_translucent: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_gpu_translucent".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_gpu_translucent"), at("gpu_culling") + 1);
     }
 
     #[test]

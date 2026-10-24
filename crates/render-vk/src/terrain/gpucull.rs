@@ -12,7 +12,8 @@
 //!
 //! Order. The commands of a region come out in whatever order the invocations reach the counter. That only matters for the opaque and
 //! the depth-only layer, whose picture does not depend on the order (equal depths between different sections do not occur: sections are
-//! disjoint boxes). The blended translucent pass, whose order is vanilla's back-to-front, stays on VK10's CPU path.
+//! disjoint boxes). The blended translucent pass, whose order is vanilla's back-to-front, is `gpuorder`'s (SOD-7: an ordered compaction)
+//! or, with that off, VK10's CPU path.
 //!
 //! The functions here without Vulkan (the packing of the cull entry, the pass' uniform block and [`reference_section`], the shader's maths in
 //! Rust, `f32` operation for operation) are unit-tested against VK10's CPU path.
@@ -294,6 +295,11 @@ pub struct PassPlan {
     /// The segment of every region slot and the region in it (what the tests read the commands back with).
     pub infos: Vec<RegionInfo>,
     pub keys: Vec<Option<RegionKey>>,
+    /// Made by the ordered translucent pass (`gpuorder`): `regions` are its segments, in the order they are drawn, and a later pass of the frame with the same
+    /// list and camera draws the same commands.
+    pub ordered: bool,
+    /// For an ordered plan: the number of the pass whose buffers hold the commands (a pass that shares the plan of an earlier one has another number).
+    pub made_by: usize,
 }
 
 /// The buffers one pass of one frame slot uses.
@@ -327,7 +333,7 @@ pub struct GpuCull {
 }
 
 /// Bytes a buffer of `need` bytes is made with: at least 4 KiB, and a third more than asked for so a growing list does not reallocate each frame.
-fn grown(need: u64) -> u64 {
+pub(super) fn grown(need: u64) -> u64 {
     (need + need / 3).max(4096)
 }
 
@@ -384,7 +390,7 @@ impl GpuCull {
         self.readback = on;
     }
 
-    fn ensure(slot: &mut Option<Buf>, dev: &Device, name: &str, need: u64, usage: vk::BufferUsageFlags, loc: MemoryLocation) -> Result<(), VkError> {
+    pub(super) fn ensure(slot: &mut Option<Buf>, dev: &Device, name: &str, need: u64, usage: vk::BufferUsageFlags, loc: MemoryLocation) -> Result<(), VkError> {
         if slot.as_ref().is_some_and(|b| b.size >= need) {
             return Ok(());
         }

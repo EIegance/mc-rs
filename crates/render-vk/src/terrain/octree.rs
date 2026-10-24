@@ -21,7 +21,7 @@ const NODE_SLACK: f64 = 1.0;
 /// The most a section's vertices may leave its 16-block cell for the tree to handle it, in blocks (1/1024 units below).
 const FIT: f64 = 0.9;
 /// Added around a section's vertex bounds: the shader scales a section by 1.000001 about its centre, positions are rounded to 1/1024.
-const SECTION_SLACK: f64 = 0.01;
+pub const SECTION_SLACK: f64 = 0.01;
 
 /// Where a box is against the frustum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

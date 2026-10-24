@@ -1,5 +1,6 @@
-//! `cargo run --release -p render-vk --example terrain_bench -- [--radius N] [--frames N] [--rounds N] [--size WxH] [--validation] [--palette off|on|ab] [--geometry random|lattice]`
-//! (VK10's bench, VK11's GPU row, SOD-5's palette A/B).
+//! `cargo run --release -p render-vk --example terrain_bench -- [--radius N] [--frames N] [--rounds N] [--size WxH] [--validation] [--palette off|on|ab] [--geometry random|lattice] [--ocean]`
+//! (VK10's bench, VK11's GPU row, SOD-5's palette A/B, SOD-7's ordered translucent row; `--ocean`: every column has a flat water section of 256 surface
+//! quads, like an ocean, and the camera is above it).
 //!
 //! A dense synthetic terrain (every section of a (2 * radius + 1)^2 column grid, five sections high, a few hundred random axis-aligned quads
 //! each, one in eight with a translucent layer too) drawn by the native terrain into an offscreen target while the camera turns. Each
@@ -94,6 +95,16 @@ fn layer_words(rng: &mut Rng, quads: usize, alpha: u8, geometry: Geometry) -> Ve
         .collect()
 }
 
+/// An ocean section's water: the surface quad of every block of the 16 x 16 column, near the top of the section (vanilla's `RenderBlocks` for still water).
+fn ocean_words() -> Vec<u32> {
+    (0..256)
+        .flat_map(|i| {
+            let (x, z) = ((i % 16) as f32, (i / 16) as f32);
+            axis_quad(1, [x, x + 1.0, 0.0, 0.0, z, z + 1.0], 14.5, [0.25, 0.25], [255, 255, 255, 150])
+        })
+        .collect()
+}
+
 fn layer(index: usize, words: &[u32]) -> Arc<CompactLayer> {
     Arc::new(compact_layer(index, words, (words.len() / 8) as i32, 7, true, true, true))
 }
@@ -148,6 +159,7 @@ struct Acc {
 
 fn main() {
     let (mut radius, mut frames, mut rounds, mut size, mut validation) = (20i32, 150usize, 3usize, (1280u32, 720u32), false);
+    let mut ocean = false;
     let (mut palette, mut geometry) = ("off".to_string(), Geometry::Random);
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -161,6 +173,7 @@ fn main() {
                 size = (w.parse().expect("W"), h.parse().expect("H"));
             }
             "--validation" => validation = true,
+            "--ocean" => ocean = true,
             "--palette" => palette = it.next().expect("--palette off|on|ab"),
             "--geometry" => {
                 geometry = match it.next().expect("--geometry random|lattice").as_str() {
@@ -203,9 +216,9 @@ fn main() {
         for z in -radius..=radius {
             for y in 0..5 {
                 let quads = 150 + (rng.next() % 200) as usize;
-                let water = (x + z + y).rem_euclid(8) == 0;
+                let water = if ocean { y == 3 } else { (x + z + y).rem_euclid(8) == 0 };
                 let opaque = layer_words(&mut rng, quads, 255, geometry);
-                let translucent = water.then(|| layer_words(&mut rng, 24, 150, geometry));
+                let translucent = water.then(|| if ocean { ocean_words() } else { layer_words(&mut rng, 24, 150, geometry) });
                 scene.push(((x, y, z), opaque, translucent));
             }
         }
@@ -214,23 +227,27 @@ fn main() {
         ("+ facing buckets (all)", DrawOptions::default()),
         ("GPU culling (VK11)", DrawOptions { gpu_cull: true, ..DrawOptions::default() }),
         // every section drawn whole, nothing culled: the vertex fetch is the load (what a weak GPU with little memory bandwidth feels)
-        ("no culling (vertex-bound)", DrawOptions { indirect: true, bucket_skip: false, cull: false, group: true, gpu_cull: false }),
+        ("no culling (vertex-bound)", DrawOptions { indirect: true, bucket_skip: false, cull: false, group: true, gpu_cull: false, gpu_translucent: false }),
+        // SOD-7: the blended and the depth-only translucent pass made on the GPU in the game's order
+        ("+ GPU translucent (SOD-7)", DrawOptions { gpu_cull: true, gpu_translucent: true, ..DrawOptions::default() }),
     ];
     let all_modes = {
-        let off = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false };
+        let off = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false, gpu_translucent: false };
         [
             ("per-section draws (VK7b)", off),
             ("+ indirect multi-draw", DrawOptions { indirect: true, group: true, ..off }),
             ("+ frustum octree", DrawOptions { indirect: true, group: true, cull: true, ..off }),
             modes[0],
             modes[1],
+            modes[3],
         ]
     };
     // the palette A/B runs the last two modes only
     let run_modes: &[(&str, DrawOptions)] = if palette == "off" { &all_modes } else { &modes };
     let proj = perspective(70.0, size.0 as f32 / size.1 as f32, 0.05, 16.0 * radius as f32 + 64.0);
     let fog = Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false };
-    let cam = (0.0f64, 40.0f64, 0.0f64);
+    let eye_y = if ocean { 90 } else { 40 };
+    let cam = (0.0f64, f64::from(eye_y), 0.0f64);
     let pass = |layer: usize, depth_only: bool, mv: [f32; 16]| PassParams { layer, depth_only, cam, proj, model_view: mv, fog, alpha_ref: 0.1, lightmap: [0xFFFF_FFFF; 256] };
 
     // the CPU time the conversion takes with and without the palette form, per section (both layers of the scene, on this thread)
@@ -265,7 +282,7 @@ fn main() {
                 sections.push((*key, terrain.upload_section(*key, 0, layers)));
             }
             sections.sort_by_key(|&((x, y, z), _)| {
-                let (dx, dy, dz) = (x * 16 + 8, y * 16 + 8 - 40, z * 16 + 8);
+                let (dx, dy, dz) = (x * 16 + 8, y * 16 + 8 - eye_y, z * 16 + 8);
                 i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy) + i64::from(dz) * i64::from(dz)
             });
             let opaque: Vec<u32> = sections.iter().map(|s| s.1[0]).collect();

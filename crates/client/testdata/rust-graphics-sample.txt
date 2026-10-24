@@ -9,6 +9,7 @@ fps_limit=140
 frame_limiter=vanilla
 limiter_point=after_present
 gpu_culling=off
+vk_gpu_translucent=off
 section_graph=off
 section_graph_gl=on
 vk_watertight_seams=off

@@ -345,8 +345,17 @@ fn a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame_
     a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame_body(true);
 }
 
-fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(gpu: bool) {
+fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(gpu: bool, ordered: bool) {
     let Some(rig) = Rig::new_with(gpu) else { return };
+    if ordered {
+        // (SOD-7: the translucent pass' commands come from the ordered compaction, recorded into the frame's upload buffer)
+        rig.terrain.set_gpu_translucent(true);
+        if !rig.terrain.gpu_translucent_active() {
+            assert!(!vulkan_required(), "drawIndirectCount is required here but missing");
+            eprintln!("SKIPPED: no drawIndirectCount");
+            return;
+        }
+    }
     let a = rig.terrain.upload_section((0, 0, 0), 0, [rect_quad((4.0, 12.0), (4.0, 12.0), 8.0, RED_UV), None]);
     // a red quad at half alpha in the translucent layer, to the right
     let t = rig.terrain.upload_section((1, 0, 0), 0, [None, rect_quad_rgba((0.5, 2.5), (4.0, 12.0), 12.0, RED_UV, [255, 255, 255, 128])]);
@@ -367,12 +376,22 @@ fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(gpu: bo
 
 #[test]
 fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it() {
-    a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(false);
+    a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(false, false);
 }
 
 #[test]
 fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it_with_the_gpu_culling() {
-    a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(true);
+    a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(true, false);
+}
+
+#[test]
+fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it_with_the_ordered_translucent_pass() {
+    a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(true, true);
+}
+
+#[test]
+fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it_with_the_ordered_pass_and_the_cpu_opaque_pass() {
+    a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(false, true);
 }
 
 #[test]
