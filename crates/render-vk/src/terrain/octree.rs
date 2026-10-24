@@ -326,7 +326,7 @@ mod tests {
     }
 
     fn shape(rng: &mut Rng, nominal: bool) -> LayerShape {
-        let mut s = LayerShape { bucket_quads: [0, 0, 0, 0, 0, 0, 1], ..LayerShape::default() };
+        let mut s = LayerShape { bucket_quads: crate::terrain::vertex::cutout_buckets([0, 0, 0, 0, 0, 0, 1]), ..LayerShape::default() };
         for a in 0..3 {
             let (lo, hi) = if nominal {
                 // (up to the slack the tree accepts: a section whose geometry fills its cell's slack decides where the node boxes must end)
@@ -395,7 +395,7 @@ mod tests {
         let f = Frustum::new(&perspective(70.0, 1.0, 0.05, 1024.0), &look(0.0, 0.0));
         // the camera at the origin looking down -z: the region at z -256.. -128 is straight ahead; the one behind it (z 128 ..) is out
         let cam = (0.0, 100.0, 0.0);
-        let s = LayerShape { bucket_quads: [0, 0, 0, 0, 0, 0, 1], bounds_min: [0; 3], bounds_max: [16 * 1024; 3], ..LayerShape::default() };
+        let s = LayerShape { bucket_quads: crate::terrain::vertex::cutout_buckets([0, 0, 0, 0, 0, 0, 1]), bounds_min: [0; 3], bounds_max: [16 * 1024; 3], ..LayerShape::default() };
         let mut cull = PassCull::new(f.clone(), cam);
         for lx in 0..8 {
             for ly in 0..16 {
@@ -428,7 +428,7 @@ mod tests {
     fn the_node_boxes_are_grown_so_that_a_section_in_the_slack_is_not_lost() {
         // the view starts at x = 0; the section (0, 0, 0) has its geometry in x -0.9 .. -0.5: outside by more than the margin
         let f = ortho([0.0, -100.0, -100.0], [500.0, 100.0, 100.0]);
-        let mut s = LayerShape { bucket_quads: [0, 0, 0, 0, 0, 0, 1], bounds_min: [-921, 0, 0], bounds_max: [-512, 4096, 4096], ..LayerShape::default() };
+        let mut s = LayerShape { bucket_quads: crate::terrain::vertex::cutout_buckets([0, 0, 0, 0, 0, 0, 1]), bounds_min: [-921, 0, 0], bounds_max: [-512, 4096, 4096], ..LayerShape::default() };
         assert!(fits(&s));
         let mut tree = PassCull::new(f.clone(), (0.0, 0.0, 0.0));
         assert!(!brute_force_visible(&f, (0.0, 0.0, 0.0), (0, 0, 0), &s));
@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn a_section_that_sticks_out_of_its_cell_is_tested_alone() {
-        let mut s = LayerShape { bucket_quads: [0, 0, 0, 0, 0, 0, 1], bounds_min: [0; 3], bounds_max: [16 * 1024; 3], ..LayerShape::default() };
+        let mut s = LayerShape { bucket_quads: crate::terrain::vertex::cutout_buckets([0, 0, 0, 0, 0, 0, 1]), bounds_min: [0; 3], bounds_max: [16 * 1024; 3], ..LayerShape::default() };
         assert!(fits(&s));
         s.bounds_max[0] = (18 * 1024) as i16;
         assert!(!fits(&s));

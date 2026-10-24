@@ -26,22 +26,27 @@ use super::draw::DrawCmd;
 use super::gpu::Buf;
 use super::octree::Frustum;
 use super::pass::{self, PassParams};
-use super::vertex::BUCKETS;
+use super::vertex::{bucket_facing, BUCKETS};
 use crate::device::Device;
 use crate::error::{VkCtx, VkError};
 
 /// Words of a section's cull entry: a header (origin x y z, lod) and [`LAYERS`] layers of [`LAYER_WORDS`].
 pub const ENTRY_WORDS: usize = 4 + LAYERS * LAYER_WORDS;
 pub const ENTRY_BYTES: usize = ENTRY_WORDS * 4;
-pub const LAYER_WORDS: usize = 16;
+pub const LAYER_WORDS: usize = 9 + BUCKETS;
 /// Bytes of the pass' uniform block (`CullPass` of the shader).
 pub const UNIFORM_BYTES: usize = 6 * 16 + 4 * 16;
 /// Bytes between the uniform blocks of the passes of a frame (the largest `minUniformBufferOffsetAlignment` Vulkan allows).
 const UNIFORM_STRIDE: u64 = 256;
 /// Bytes of a command of the buffer.
 const CMD_BYTES: u64 = super::draw::CMD_SIZE as u64;
-/// Most commands one section makes in a layer: the seven buckets leave at most four runs.
+/// Most commands one section makes in a layer with the seven cut-out buckets: they leave at most four runs.
 pub const MAX_RUNS: u32 = 4;
+
+/// Most commands one section makes over the buckets `buckets`: runs of drawn buckets between skipped ones, so one more than half of them.
+pub fn max_runs(buckets: &std::ops::Range<usize>) -> u32 {
+    (buckets.len() as u32).div_ceil(2).max(1)
+}
 /// The only level of detail drawn today (the section table's `lod` field is honoured by both draw paths; a coarser mesh is another upload
 /// of a key with `lod > 0`, which no pass asks for yet).
 pub const DRAWN_LOD: u8 = 0;
@@ -129,6 +134,8 @@ pub struct CullPass {
     /// The most quads in a section's layer the index buffer covers.
     pub index_quads: u32,
     pub layer: u32,
+    /// The buckets of the layer this pass draws (SOD-10: the cut-out ones, the solid ones, or all).
+    pub buckets: std::ops::Range<usize>,
 }
 
 impl CullPass {
@@ -136,7 +143,23 @@ impl CullPass {
     pub fn new(params: &PassParams, frustum: &Frustum, bucket_test: bool, list_len: u32, index_quads: u32) -> CullPass {
         let (cam_floor, cam_frac) = pass::split_camera(params.cam);
         let eye = if bucket_test { pass::eye_position(&params.model_view).map(|e| e.map(|v| v as f32)) } else { None };
-        CullPass { planes: frustum.planes().map(|p| p.map(|v| v as f32)), cam_floor, cam_frac, eye, list_len, lod: u32::from(DRAWN_LOD), index_quads, layer: params.layer as u32 }
+        CullPass {
+            planes: frustum.planes().map(|p| p.map(|v| v as f32)),
+            cam_floor,
+            cam_frac,
+            eye,
+            list_len,
+            lod: u32::from(DRAWN_LOD),
+            index_quads,
+            layer: params.layer as u32,
+            buckets: super::draw::CUTOUT_BUCKETS,
+        }
+    }
+
+    /// The same pass over other buckets (the solid ones, or all).
+    pub fn with_buckets(mut self, buckets: std::ops::Range<usize>) -> CullPass {
+        self.buckets = buckets;
+        self
     }
 
     /// The bytes of the uniform block (std140: six `vec4` planes, then the camera, the eye and the counts, each a `vec4`).
@@ -155,7 +178,8 @@ impl CullPass {
         for v in self.cam_floor {
             put(v as u32);
         }
-        put(0);
+        // (w: the first bucket and the end of the range)
+        put(self.buckets.start as u32 | (self.buckets.end as u32) << 8);
         for v in self.cam_frac {
             put(v.to_bits());
         }
@@ -191,7 +215,7 @@ pub fn reference_section(pass: &CullPass, slot: u32, entry: &[u32; ENTRY_WORDS])
     }
     let l = 4 + pass.layer as usize * LAYER_WORDS;
     let q = &entry[l + 9..l + 9 + BUCKETS];
-    let total = q.iter().fold(0u32, |a, &b| a.wrapping_add(b));
+    let total = q[pass.buckets.clone()].iter().fold(0u32, |a, &b| a.wrapping_add(b));
     if total == 0 || total > pass.index_quads {
         return None;
     }
@@ -207,18 +231,22 @@ pub fn reference_section(pass: &CullPass, slot: u32, entry: &[u32; ENTRY_WORDS])
     }
     let eye = pass.eye.map(|e| [0, 1, 2].map(|a| e[a] - o[a]));
     let mut runs: Vec<(u32, u32)> = Vec::new();
-    let (mut run_start, mut run_len, mut at) = (0u32, 0u32, 0u32);
-    for (b, &c) in q.iter().enumerate() {
+    let (mut run_start, mut run_len) = (0u32, 0u32);
+    let mut at = q[..pass.buckets.start].iter().fold(0u32, |a, &b| a.wrapping_add(b));
+    for b in pass.buckets.clone() {
+        let c = q[b];
         if c == 0 {
             continue;
         }
         let mut drawn = true;
-        if let (Some(eye), true) = (eye, b < 6) {
-            let a = b % 3;
-            let word = entry[l + 2 + b / 2];
-            let raw = if b & 1 == 1 { hi16(word) } else { lo16(word) };
+        // (a solid bucket shares its facing's plane bound)
+        let f = bucket_facing(b);
+        if let (Some(eye), true) = (eye, f < 6) {
+            let a = f % 3;
+            let word = entry[l + 2 + f / 2];
+            let raw = if f & 1 == 1 { hi16(word) } else { lo16(word) };
             let plane = (raw * (1.0 / 1024.0) - 8.0) * SECTION_SCALE + 8.0;
-            drawn = if b < 3 { eye[a] >= plane - BACK_MARGIN } else { eye[a] <= plane + BACK_MARGIN };
+            drawn = if f < 3 { eye[a] >= plane - BACK_MARGIN } else { eye[a] <= plane + BACK_MARGIN };
         }
         if drawn {
             if run_len > 0 {
@@ -667,9 +695,10 @@ mod tests {
 
     #[test]
     fn a_cull_entry_packs_the_shaders_layout() {
-        let l = LayerEntry { first: 77, region: 5, planes: [-1, 2, 3, -4, 5, 16_384], bounds_min: [-2000, 3, -5], bounds_max: [16_000, 32_767, -32_768], quads: [1, 2, 3, 4, 5, 6, 7] };
+        let l = LayerEntry { first: 77, region: 5, planes: [-1, 2, 3, -4, 5, 16_384], bounds_min: [-2000, 3, -5], bounds_max: [16_000, 32_767, -32_768], quads: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] };
         let e = pack_entry([-32, 48, 1_000_000], 2, [Some(&l), None]);
-        assert_eq!(e.len(), 36);
+        assert_eq!(e.len(), 4 + 2 * LAYER_WORDS);
+        assert_eq!(LAYER_WORDS, 22);
         assert_eq!(e[..4], [(-32i32) as u32, 48, 1_000_000, 2]);
         // layer 0 at word 4: first, region, the planes as i16 pairs, bounds, quads at +9
         assert_eq!(e[4], 77);
@@ -677,9 +706,9 @@ mod tests {
         assert_eq!((lo16(e[6]), hi16(e[6]), lo16(e[7]), hi16(e[7]), lo16(e[8]), hi16(e[8])), (-1.0, 2.0, 3.0, -4.0, 5.0, 16_384.0));
         assert_eq!((lo16(e[9]), hi16(e[9]), lo16(e[10])), (-2000.0, 3.0, -5.0));
         assert_eq!((lo16(e[11]), hi16(e[11]), lo16(e[12])), (16_000.0, 32_767.0, -32_768.0));
-        assert_eq!(e[13..20], [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(e[13..26], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
         // layer 1 absent: zeros
-        assert!(e[20..].iter().all(|&w| w == 0));
+        assert!(e[26..].iter().all(|&w| w == 0));
         let bytes = entry_bytes(&e);
         assert_eq!(bytes.len(), ENTRY_BYTES);
         assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
@@ -691,13 +720,13 @@ mod tests {
         for (i, p) in planes.iter_mut().enumerate() {
             *p = [i as f32, 1.0 + i as f32, 2.0, 3.5];
         }
-        let c = CullPass { planes, cam_floor: [-3, 4, 5], cam_frac: [0.25, 0.5, 0.75], eye: Some([1.0, 2.0, 3.0]), list_len: 9, lod: 0, index_quads: 100, layer: 1 };
+        let c = CullPass { planes, cam_floor: [-3, 4, 5], cam_frac: [0.25, 0.5, 0.75], eye: Some([1.0, 2.0, 3.0]), list_len: 9, lod: 0, index_quads: 100, layer: 1, buckets: 7..13 };
         let b = c.to_bytes();
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!(b.len(), 160);
         assert_eq!(f32::from_bits(w(4 * 2 + 1)), 3.0, "plane 2, y");
         assert_eq!(f32::from_bits(w(23)), 3.5);
-        assert_eq!((w(24) as i32, w(25), w(26)), (-3, 4, 5));
+        assert_eq!((w(24) as i32, w(25), w(26), w(27)), (-3, 4, 5, 7 | 13 << 8), "the camera, then the bucket range in w");
         assert_eq!(f32::from_bits(w(29)), 0.5);
         assert_eq!((f32::from_bits(w(32)), f32::from_bits(w(34)), f32::from_bits(w(35))), (1.0, 3.0, 1.0), "the eye, then w = 1 for the back-facing test");
         assert_eq!((w(36), w(37), w(38), w(39)), (9, 0, 100, 1));
@@ -724,7 +753,9 @@ mod tests {
             let mv = look(rng.f(-3.2, 3.2) as f32, rng.f(-1.3, 1.3) as f32);
             let p = params(0, cam, mv);
             let frustum = Frustum::new(&p.proj, &p.model_view);
-            let cp = CullPass::new(&p, &frustum, true, 0, 1 << 20);
+            // (cut-out, solid and all buckets in turn)
+            let buckets = [crate::terrain::draw::CUTOUT_BUCKETS, crate::terrain::draw::SOLID_BUCKETS, crate::terrain::draw::ALL_BUCKETS][pose % 3].clone();
+            let cp = CullPass::new(&p, &frustum, true, 0, 1 << 20).with_buckets(buckets.clone());
             let eye = pass::eye_position(&mv).expect("a rotation has an eye");
             for _ in 0..400 {
                 let key = (rng.i(-14, 14) as i32, rng.i(0, 7) as i32, rng.i(-14, 14) as i32);
@@ -746,7 +777,7 @@ mod tests {
                     let edge_b = (0..6).any(|b| {
                         let plane = (f64::from(shape.planes[b]) / 1024.0 - 8.0) * 1.000001 + 8.0;
                         let m = if b < 3 { eye_local[b % 3] - (plane - 0.05) } else { (plane + 0.05) - eye_local[b % 3] };
-                        shape.bucket_quads[b] > 0 && m.abs() < 0.002
+                        (shape.bucket_quads[b] > 0 || shape.bucket_quads[b + 7] > 0) && m.abs() < 0.002
                     });
                     edge_f || edge_b
                 };
@@ -756,7 +787,7 @@ mod tests {
                 checked += 1;
                 let mut want = Vec::new();
                 if visible {
-                    section_commands(&LayerShape { ..shape }, place.first, slot, Some(eye_local), &mut |c| want.push(c));
+                    section_commands(&LayerShape { ..shape }, place.first, slot, Some(eye_local), buckets.clone(), &mut |c| want.push(c));
                 }
                 match got {
                     Some((region, cmds)) => {
@@ -826,7 +857,7 @@ mod tests {
     #[test]
     fn a_section_makes_at_most_four_commands() {
         // random eyes and planes skip some buckets and not others; the runs stay four at most
-        let shape = LayerShape { bucket_quads: [1; 7], bounds_max: [16_000; 3], ..LayerShape::default() };
+        let shape = LayerShape { bucket_quads: crate::terrain::vertex::cutout_buckets([1; 7]), bounds_max: [16_000; 3], ..LayerShape::default() };
         let mut best = 0;
         let mut rng = Rng(3);
         let p = params(0, (0.0, 0.0, 0.0), look(0.0, 0.0));
@@ -852,5 +883,35 @@ mod tests {
             }
         }
         assert!(best >= 3, "the random eyes reached {best} commands");
+    }
+
+    #[test]
+    fn a_section_makes_at_most_max_runs_commands_over_any_range_of_buckets() {
+        assert_eq!((max_runs(&(0..7)), max_runs(&(7..13)), max_runs(&(0..13))), (4, 3, 7));
+        let shape = LayerShape { bucket_quads: [1; BUCKETS], bounds_max: [16_000; 3], ..LayerShape::default() };
+        let mut rng = Rng(11);
+        let p = params(0, (0.0, 0.0, 0.0), look(0.0, 0.0));
+        let frustum = Frustum::new(&p.proj, &p.model_view);
+        for range in [0..7, 7..13, 0..13] {
+            let mut best = 0;
+            for _ in 0..3000 {
+                let mut cp = CullPass::new(&p, &frustum, true, 0, 1 << 20).with_buckets(range.clone());
+                cp.eye = Some([rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32]);
+                cp.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
+                let mut s = shape;
+                for pl in &mut s.planes {
+                    *pl = rng.i(0, 20_000) as i16;
+                }
+                let e = pack_entry([0, 0, -64], 0, [Some(&LayerEntry::of(&s, Place { first: 0, count: 52 }, 0)), None]);
+                if let Some((_, cmds)) = reference_section(&cp, 0, &e) {
+                    best = best.max(cmds.len());
+                    assert!(cmds.len() <= max_runs(&range) as usize, "{range:?}: {cmds:?}");
+                    // the commands stay inside the buckets of the range
+                    let (first, last) = (range.start as u32 * 4, range.end as u32 * 4);
+                    assert!(cmds.iter().all(|c| c.vertex_offset as u32 >= first && c.vertex_offset as u32 + c.quads() * 4 <= last), "{range:?}: {cmds:?}");
+                }
+            }
+            assert!(best + 1 >= max_runs(&range) as usize, "{range:?}: the random eyes reached {best} commands");
+        }
     }
 }

@@ -483,6 +483,7 @@ impl WorldRenderer {
         if !self.sink.wants_view() {
             return;
         }
+        self.sink.atlas_opaque(atlas.width as u32, atlas.height as u32, &crate::occlusion::opaque_rects(atlas));
         let levels = atlas.mip_level_cap(self.sink.mip_levels());
         if levels > 0 {
             let mips = match anim {

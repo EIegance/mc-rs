@@ -313,6 +313,8 @@ pub struct Game {
     leaf_gen: u64,
     /// SOD-5: the `vk_backend::vertex_palette_generation` this game has meshed with (the terrain drops its sections when the vertex form changes).
     palette_gen: u64,
+    /// SOD-10: the `vk_backend::solid_split_generation` this game has meshed with (the solid quads are in their own buckets from the change on).
+    solid_gen: u64,
     mip_applied: (u8, u8),
     /// LIVE-GFX: which backend paths this game follows (`follow_backend_paths`): the world renders through the native terrain; the sky was
     /// compiled for `sky_path=native`.
@@ -568,6 +570,7 @@ impl Game {
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
             leaf_gen: crate::leaf_cull::generation(),
             palette_gen: crate::vk_backend::vertex_palette_generation(),
+            solid_gen: crate::vk_backend::solid_split_generation(),
             mip_applied: crate::vk_backend::terrain_filter_key(),
             terrain_native: crate::vk_backend::terrain_active(),
             sky_native: crate::vk_backend::sky_native(),
@@ -1087,6 +1090,12 @@ impl Game {
         let palette_gen = crate::vk_backend::vertex_palette_generation();
         if palette_gen != self.palette_gen {
             self.palette_gen = palette_gen;
+            remesh = true;
+        }
+        // SOD-10: `vk_solid_split` changed: the sections are meshed again, with their solid quads in their own buckets or without
+        let solid_gen = crate::vk_backend::solid_split_generation();
+        if solid_gen != self.solid_gen {
+            self.solid_gen = solid_gen;
             remesh = true;
         }
         if !remesh && o.fancy_graphics == self.fancy && o.ambient_occlusion == self.ao && o.advanced_opengl == self.advanced_opengl {

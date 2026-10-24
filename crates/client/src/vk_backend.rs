@@ -218,6 +218,43 @@ mod real {
         }
     }
 
+    /// Counts the changes of `vk_solid_split` while the game runs (SOD-10): the meshing workers sort the solid quads into their own buckets from the change on, so
+    /// the game meshes every section again (`Game::reload_renderers`) to have all of them in the form the option names.
+    static SOLID_SPLIT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// How often `vk_solid_split` changed since the start.
+    pub fn solid_split_generation() -> u64 {
+        SOLID_SPLIT_GEN.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The solid quads' own pass (`vk_solid_split`, SOD-10) on or off, whatever the options say (the `MC_GFX_DIFF` / `MC_GFX_BENCH` harness; the game meshes
+    /// the sections again). False without a native terrain.
+    pub fn set_solid_split(on: bool) -> bool {
+        match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(t) => {
+                set_solid_split_of(&t, on);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn set_solid_split_of(t: &Arc<Terrain>, on: bool) {
+        t.set_solid_split(on);
+        SOLID_SPLIT_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Quads uploaded to the opaque layer since the start, and those of them in the solid buckets.
+    pub fn solid_split_totals() -> (u64, u64) {
+        match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(t) => {
+                let s = if render_vk::emu::active_threaded() { t.ended_frame_stats() } else { t.stats() };
+                (s.total_opaque_quads, s.total_solid_quads)
+            }
+            None => (0, 0),
+        }
+    }
+
     /// The camera's matrices taken on the emulator's side for the native terrain's next passes (`Emu::snapshot_camera`, EMU-RT2); false
     /// without an emulator (the caller reads them with `glGetFloatv`).
     pub fn snapshot_camera() -> bool {
@@ -406,6 +443,10 @@ mod real {
             if std::env::var_os("MC_VK_TERRAIN_FRONT_TO_BACK").is_none() {
                 terrain.set_front_to_back(paths.vk_opaque_front_to_back);
             }
+            // `vk_solid_split` (SOD-10): the solid quads without the alpha test (the environment variable of the bench tools wins)
+            if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
+                terrain.set_solid_split(paths.vk_solid_split);
+            }
             // `vk_vertex_palette` (SOD-5): the sections are uploaded as 16-byte palette vertices (nothing is uploaded yet)
             terrain.set_vertex_palette(paths.vk_vertex_palette);
             if paths.gpu_culling && !terrain.gpu_culling_active() {
@@ -538,6 +579,13 @@ mod real {
                     }
                 }
             }
+            if now.vk_solid_split != was.vk_solid_split {
+                if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
+                        set_solid_split_of(&t, now.vk_solid_split);
+                    }
+                }
+            }
             if now.vk_watertight_seams != was.vk_watertight_seams {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     t.set_watertight(now.vk_watertight_seams);
@@ -631,6 +679,9 @@ mod real {
                     terrain.set_watertight(now.vk_watertight_seams);
                     if std::env::var_os("MC_VK_TERRAIN_FRONT_TO_BACK").is_none() {
                         terrain.set_front_to_back(now.vk_opaque_front_to_back);
+                    }
+                    if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
+                        terrain.set_solid_split(now.vk_solid_split);
                     }
                     if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {
                         terrain.set_gpu_translucent(now.vk_gpu_translucent);
@@ -742,7 +793,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -790,6 +841,20 @@ mod none {
 
     pub fn front_to_back_totals() -> (u64, u64) {
         (0, 0)
+    }
+
+    /// No Vulkan in this build: no native terrain.
+    pub fn set_solid_split(_on: bool) -> bool {
+        false
+    }
+
+    pub fn solid_split_totals() -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// No Vulkan in this build: the solid split never changes.
+    pub fn solid_split_generation() -> u64 {
+        0
     }
 
     pub fn terrain_frame_figures() -> Option<(u64, u64)> {
@@ -907,7 +972,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{dry_begin, dry_end, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{dry_begin, dry_end, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

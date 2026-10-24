@@ -527,7 +527,7 @@ fn layer_of(index: usize, words: Vec<u32>) -> Option<Arc<render_vk::terrain::Com
     Some(Arc::new(compact_layer(index, &words, n as i32, 7, true, true, true)))
 }
 
-const ALL_OFF: DrawOptions = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false, gpu_translucent: false, front_to_back: false };
+const ALL_OFF: DrawOptions = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false, gpu_translucent: false, front_to_back: false, solid_split: false };
 
 type Scene = Vec<((i32, i32, i32), [u32; 2])>;
 
@@ -715,7 +715,7 @@ fn a_bucketed_translucent_layer_is_never_skipped_for_facing_away() {
 
 // ---- VK11: the GPU culling
 
-const GPU: DrawOptions = DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: true, gpu_translucent: false, front_to_back: false };
+const GPU: DrawOptions = DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: true, gpu_translucent: false, front_to_back: false, solid_split: false };
 
 /// Turns the GPU culling on; false (after a note) on a device without `drawIndirectCount`, where the CPU path draws and there is nothing to test.
 fn gpu_available(t: &Terrain) -> bool {
@@ -1195,4 +1195,121 @@ fn two_translucent_passes_of_one_camera_with_different_lists_each_draw_their_own
     }
     assert!(showing >= 4, "only {showing} of 16 poses show geometry");
     finish(r, t, "ordered two lists");
+}
+
+// ---- SOD-10: the solid quads without the alpha test
+
+/// The test atlas' opaque tiles (red, green, blue; the fourth quadrant is transparent).
+fn atlas_solid_map() -> render_vk::terrain::solid::SolidMap {
+    render_vk::terrain::solid::SolidMap::new(32, 32, &[[0, 0, 16, 16], [16, 0, 16, 16], [0, 16, 16, 16]])
+}
+
+/// Random axis-aligned quads of all four tiles (the transparent one discards everything), some with a vertex alpha of 100 (cut-out, no discard), and
+/// for a few of them a second quad on the same plane over the same box with another tile or alpha, before or after it: the overlay case of the grass block.
+fn mixed_quads(rng: &mut Rng, quads: usize) -> Vec<u32> {
+    let uvs = [RED_UV, GREEN_UV, BLUE_UV, CLEAR_UV];
+    let mut out = Vec::new();
+    for _ in 0..quads {
+        let f = rng.int(0, 5) as usize;
+        let span = |rng: &mut Rng| {
+            let lo = rng.range(1.0, 10.0);
+            (lo, lo + rng.range(0.5, 5.0))
+        };
+        let (x, y, z) = (span(rng), span(rng), span(rng));
+        let c = rng.range(1.0, 15.0);
+        let b = [x.0, x.1, y.0, y.1, z.0, z.1];
+        let alpha = |rng: &mut Rng| if rng.int(0, 3) == 0 { 100 } else { 255 };
+        let (a, uv) = (alpha(rng), uvs[rng.int(0, 3) as usize]);
+        let mut quad = axis_quad(f, b, c, uv, [255, 255, 255, a]);
+        if rng.int(0, 4) == 0 {
+            let other = axis_quad(f, b, c, uvs[rng.int(0, 2) as usize], [200, 255, 200, alpha(rng)]);
+            if rng.int(0, 1) == 0 {
+                quad.extend(other);
+            } else {
+                quad = [other, quad].concat();
+            }
+        }
+        out.extend(quad);
+    }
+    out
+}
+
+fn mixed_layer(words: &[u32], map: Option<&render_vk::terrain::solid::SolidMap>) -> Option<Arc<render_vk::terrain::CompactLayer>> {
+    let n = words.len() / 8;
+    Some(Arc::new(render_vk::terrain::vertex::compact_with_map(words, n as i32, 7, true, true, true, true, map)))
+}
+
+/// The opaque pass of the scene alone (the water passes make no difference to this test).
+fn opaque_frame(r: &mut Renderer, t: &Terrain, scene: &Scene, cam: (f64, f64, f64), mv: [f32; 16], lightmap: [u32; 256]) -> render_vk::Frame {
+    let (opaque, _) = world_lists(scene, cam);
+    let mut p = pass_params(0, false, cam, mv);
+    p.lightmap = lightmap;
+    frame(r, t, vec![(p, opaque)])
+}
+
+fn solid_split_never_changes_the_picture(gpu: bool) {
+    let Some((mut r, t)) = setup() else { return };
+    if gpu && !gpu_available(&t) {
+        return;
+    }
+    let mut rng = Rng(0x5011_D5B1_17ED_0010);
+    let map = atlas_solid_map();
+    // the scene's sections, keyed once; each is uploaded as it always was (every quad alpha tested) and again with the solid quads in their own buckets
+    let keys: Vec<(i32, i32, i32)> = [2, 3, 4, 7, 8, 9, 10].iter().flat_map(|&x| (2..5).map(move |z| (x, 0, z))).collect();
+    let words: Vec<Vec<u32>> = keys.iter().map(|_| mixed_quads(&mut rng, 60)).collect();
+    let upload = |map: Option<&render_vk::terrain::solid::SolidMap>| -> Scene { keys.iter().zip(&words).map(|(&k, w)| (k, t.upload_section(k, 0, [mixed_layer(w, map), None]))).collect() };
+    let base = if gpu { GPU } else { DrawOptions::default() };
+    let (mut coloured, mut solid_quads, mut kept_whole) = (0usize, 0u32, 0usize);
+    for w in &words {
+        let l = mixed_layer(w, Some(&map)).expect("a layer");
+        let solid: u32 = l.bucket_quads[render_vk::terrain::vertex::SOLID_FIRST..].iter().sum();
+        solid_quads += solid;
+        kept_whole += usize::from(solid == 0);
+    }
+    assert!(solid_quads > 100, "{solid_quads} solid quads");
+    assert!(kept_whole > 0 && kept_whole < keys.len(), "{kept_whole} of {} sections kept whole by the order guard", keys.len());
+    for pose in 0..24 {
+        let cam = (f64::from(rng.range(-20.0, 200.0)), f64::from(rng.range(-6.0, 30.0)), f64::from(rng.range(10.0, 130.0)));
+        let mv = look(rng.range(-3.2, 3.2), rng.range(-1.3, 1.3));
+        // the original: one alpha tested pass, every quad in the mesher's order inside its facing
+        let scene = upload(None);
+        t.set_draw_options(DrawOptions { solid_split: false, ..base });
+        let want = opaque_frame(&mut r, &t, &scene, cam, mv, [WHITE; 256]);
+        coloured += usize::from(want.rgba.chunks(4).filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count() > 200);
+        // the split: the solid quads first, without the alpha test
+        let scene = upload(Some(&map));
+        t.set_draw_options(DrawOptions { solid_split: true, ..base });
+        let passes_before = t.stats().total_solid_passes;
+        let got = opaque_frame(&mut r, &t, &scene, cam, mv, [WHITE; 256]);
+        let diff = got.rgba.chunks(4).zip(want.rgba.chunks(4)).filter(|(a, b)| a != b).count();
+        assert!(diff == 0, "pose {pose} ({cam:?}), gpu {gpu}: the split changed {diff} pixels");
+        assert_eq!(t.stats().total_solid_passes, passes_before + 1, "pose {pose}: a solid pass was drawn");
+        // the sections with solid quads, drawn as one pass over all their buckets (the split off): the same picture
+        t.set_draw_options(DrawOptions { solid_split: false, ..base });
+        let all = opaque_frame(&mut r, &t, &scene, cam, mv, [WHITE; 256]);
+        assert!(all.rgba == want.rgba, "pose {pose}: the sections with solid buckets, drawn whole, changed the picture");
+        // a lightmap with alpha < 255 could make the alpha test discard a solid quad: the solid pass is refused and the picture stays
+        t.set_draw_options(DrawOptions { solid_split: true, ..base });
+        let refused = t.stats().total_solid_refused;
+        let dim = [0xFEFF_FFFF; 256];
+        let got = opaque_frame(&mut r, &t, &scene, cam, mv, dim);
+        t.set_draw_options(DrawOptions { solid_split: false, ..base });
+        let want_dim = opaque_frame(&mut r, &t, &scene, cam, mv, dim);
+        assert!(got.rgba == want_dim.rgba, "pose {pose}: a refused solid pass changed the picture");
+        assert_eq!(t.stats().total_solid_refused, refused + 1);
+    }
+    assert!(coloured >= 8, "only {coloured} of 24 poses show geometry");
+    let st = t.stats();
+    assert!(st.total_solid_quads > 0 && st.total_solid_quads < st.total_opaque_quads, "{} of {} quads solid", st.total_solid_quads, st.total_opaque_quads);
+    finish(r, t, "solid split");
+}
+
+#[test]
+fn the_solid_split_never_changes_the_picture_on_the_cpu_lists() {
+    solid_split_never_changes_the_picture(false);
+}
+
+#[test]
+fn the_solid_split_never_changes_the_picture_on_the_gpu_lists() {
+    solid_split_never_changes_the_picture(true);
 }
