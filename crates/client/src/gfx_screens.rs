@@ -27,6 +27,7 @@ pub enum Page {
     Renderer,
     Performance,
     Particles,
+    Terrain,
     Details,
     Lighting,
     /// EXT-CTM: connected textures.
@@ -52,6 +53,7 @@ impl Page {
             Page::Renderer => "Renderer",
             Page::Performance => "Performance",
             Page::Particles => "Particle Amounts",
+            Page::Terrain => "Terrain Passes",
             Page::Details => "Details",
             Page::Lighting => "Lighting",
             Page::Textures => "Textures",
@@ -67,6 +69,7 @@ impl Page {
             "renderer" => Page::Renderer,
             "performance" => Page::Performance,
             "particles" => Page::Particles,
+            "terrain" => Page::Terrain,
             "details" => Page::Details,
             "lighting" => Page::Lighting,
             "textures" => Page::Textures,
@@ -82,6 +85,7 @@ impl Page {
             Page::Renderer => rows::RENDERER,
             Page::Performance => rows::PERFORMANCE,
             Page::Particles => rows::PARTICLES,
+            Page::Terrain => rows::TERRAIN,
             Page::Details => rows::DETAILS,
             Page::Lighting => rows::LIGHTING,
             Page::Textures => rows::TEXTURES,
@@ -100,6 +104,7 @@ impl Page {
                 ("Lighting...", Target::Page(Page::Lighting), "The shading beside half blocks."),
                 ("Textures...", Target::Page(Page::Textures), "Connected textures for glass, glass panes and iron bars, and from resource packs."),
                 ("Fog...", Target::Page(Page::Fog), "Fog presets and your own fog curve."),
+                ("Terrain Passes...", Target::Page(Page::Terrain), "The order the opaque terrain is drawn in and the early depth test of its solid quads (Vulkan renderer only)."),
             ],
             Page::Performance => &[("Particle Amounts...", Target::Page(Page::Particles), "How many of each kind of particle are kept, and the switches for potion swirls and far block chips.")],
             Page::Fog => &[("Edit Fog Curve...", Target::Curve, "A graph of the fog against the distance: click to add a point, drag to move it, right-click to remove it. Vulkan renderer only.")],
@@ -398,14 +403,14 @@ pub fn draw_tooltip(ctx: &mut Ctx, text: &str, mouse_x: i32, mouse_y: i32, width
 mod tests {
     use super::*;
 
-    const PAGES: [Page; 9] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Textures, Page::Fog, Page::Sounds];
+    const PAGES: [Page; 10] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Terrain, Page::Details, Page::Lighting, Page::Textures, Page::Fog, Page::Sounds];
 
     #[test]
     fn every_page_has_a_name_and_the_scene_and_open_names_find_it() {
         for p in PAGES {
             assert!(!p.title().is_empty());
         }
-        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("textures", Page::Textures), ("fog", Page::Fog), ("Sounds", Page::Sounds)] {
+        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("terrain", Page::Terrain), ("details", Page::Details), ("lighting", Page::Lighting), ("textures", Page::Textures), ("fog", Page::Fog), ("Sounds", Page::Sounds)] {
             assert_eq!(Page::parse(name), Some(page), "{name}");
         }
         assert_eq!(Page::parse("curve"), None, "the curve editor is not a page of rows");
@@ -416,7 +421,7 @@ mod tests {
     fn the_hub_leads_to_every_group_and_nothing_else_has_a_row_on_it() {
         let hub = Page::Hub.navs();
         let targets: Vec<Page> = hub.iter().filter_map(|n| if let Target::Page(p) = n.1 { Some(p) } else { None }).collect();
-        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Textures, Page::Fog]);
+        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Textures, Page::Fog, Page::Terrain]);
         assert!(Page::Hub.rows().is_empty());
         // the particle amounts are one level below Performance, the curve editor below Fog
         assert_eq!(Page::Performance.navs().len(), 1);
