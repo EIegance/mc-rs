@@ -28,4 +28,4 @@ Alternatives: scroll on by default (rejected: changes today's behaviour); easing
 and out); a separate fog colour for 0 (rejected: the term is the one place vanilla does it).
 
 Evidence: unit tests in `zoom.rs`, `depth_fog.rs`, `gfx_rows.rs`, `gfx_options.rs`; launcher sample-file tests; Rust-only scenes
-`xui_depthfog0` / `xui_depthfog100` (camera at y 24 in the plains world).
+`xui_depthfog0` / `xui_depthfog100` (camera at y -5, below the world: the horizon band of the sky is lit at 0 and black at 100).
