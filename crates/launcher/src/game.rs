@@ -609,6 +609,9 @@ pub struct GraphicsSettings {
     /// sequence is the parity reference).
     pub section_graph: bool,
     pub section_graph_gl: bool,
+    /// `vk_opaque_front_to_back` (SOD-15, Vulkan renderer): the opaque terrain's regions are drawn nearest first (early-Z); the picture is the same,
+    /// [`VK_OPAQUE_FRONT_TO_BACK_DEFAULT`] (the client's `gfx_options::VK_OPAQUE_FRONT_TO_BACK_DEFAULT`).
+    pub vk_opaque_front_to_back: bool,
     /// `vk_watertight_seams` (SOD-6b, Vulkan renderer; not vanilla): the terrain's vertices are seam-exact, [`VK_WATERTIGHT_DEFAULT`].
     pub vk_watertight_seams: bool,
     /// `vk_vertex_palette` (SOD-5, Vulkan renderer): the terrain's vertices are 16 bytes (a palette of the exact values per section), [`VK_VERTEX_PALETTE_DEFAULT`].
@@ -990,7 +993,7 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 27] = [
+pub const GRAPHICS_KEYS: [&str; 28] = [
     "renderer",
     "particle_culling",
     "client_relight",
@@ -1002,6 +1005,7 @@ pub const GRAPHICS_KEYS: [&str; 27] = [
     "limiter_point",
     "gpu_culling",
     "vk_gpu_translucent",
+    "vk_opaque_front_to_back",
     "section_graph",
     "section_graph_gl",
     "vk_watertight_seams",
@@ -1032,6 +1036,9 @@ pub const GPU_CULLING_DEFAULT: bool = true;
 
 /// The default of `vk_gpu_translucent` (the client's `gfx_options::VK_GPU_TRANSLUCENT_DEFAULT`).
 pub const VK_GPU_TRANSLUCENT_DEFAULT: bool = true;
+
+/// The default of `vk_opaque_front_to_back` (the client's `gfx_options::VK_OPAQUE_FRONT_TO_BACK_DEFAULT`).
+pub const VK_OPAQUE_FRONT_TO_BACK_DEFAULT: bool = true;
 
 /// The default of `section_graph` (the client's `gfx_options::SECTION_GRAPH_DEFAULT`).
 pub const SECTION_GRAPH_DEFAULT: bool = true;
@@ -1115,6 +1122,7 @@ impl Default for GraphicsSettings {
             limiter_point: LimiterPoint::default(),
             gpu_culling: GPU_CULLING_DEFAULT,
             vk_gpu_translucent: VK_GPU_TRANSLUCENT_DEFAULT,
+            vk_opaque_front_to_back: VK_OPAQUE_FRONT_TO_BACK_DEFAULT,
             section_graph: SECTION_GRAPH_DEFAULT,
             section_graph_gl: false,
             vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
@@ -1166,6 +1174,7 @@ impl GraphicsSettings {
         v.push(("limiter_point", self.limiter_point.key().to_string()));
         v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
         v.push(("vk_gpu_translucent", if self.vk_gpu_translucent { "on" } else { "off" }.to_string()));
+        v.push(("vk_opaque_front_to_back", if self.vk_opaque_front_to_back { "on" } else { "off" }.to_string()));
         v.push(("section_graph", if self.section_graph { "on" } else { "off" }.to_string()));
         v.push(("section_graph_gl", if self.section_graph_gl { "on" } else { "off" }.to_string()));
         v.push(("vk_watertight_seams", if self.vk_watertight_seams { "on" } else { "off" }.to_string()));
@@ -1248,6 +1257,7 @@ impl GraphicsSettings {
         g.vk_gpu_translucent = flag("vk_gpu_translucent").unwrap_or(g.vk_gpu_translucent);
         g.section_graph = flag("section_graph").unwrap_or(g.section_graph);
         g.section_graph_gl = flag("section_graph_gl").unwrap_or(g.section_graph_gl);
+        g.vk_opaque_front_to_back = flag("vk_opaque_front_to_back").unwrap_or(g.vk_opaque_front_to_back);
         g.vk_watertight_seams = flag("vk_watertight_seams").unwrap_or(g.vk_watertight_seams);
         g.vk_vertex_palette = flag("vk_vertex_palette").unwrap_or(g.vk_vertex_palette);
         g.emu_thread = flag("emu_thread").unwrap_or(g.emu_thread);
@@ -1945,7 +1955,7 @@ pub(crate) mod tests {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
         let sg = if SECTION_GRAPH_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nvk_gpu_translucent=on\nsection_graph={sg}\nsection_graph_gl=off\nvk_watertight_seams=on\nvk_vertex_palette=on\nemu_thread=on\nentity_indirect=on\nvk_dry_entities_sink=on\nvk_native_model_walk=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nvk_gpu_translucent=on\nvk_opaque_front_to_back=on\nsection_graph={sg}\nsection_graph_gl=off\nvk_watertight_seams=on\nvk_vertex_palette=on\nemu_thread=on\nentity_indirect=on\nvk_dry_entities_sink=on\nvk_native_model_walk=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };
