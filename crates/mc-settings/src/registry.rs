@@ -46,6 +46,7 @@ const fn choice(key: &'static str, page: PageId, label: &'static str, list: &'st
     Setting::new(key, page, label, Control::Choice(list), Fixed(default), apply)
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn slider(key: &'static str, page: PageId, label: &'static str, min: i32, max: i32, step: i32, unit: &'static str, default: &'static str, apply: Apply) -> Setting {
     Setting::new(key, page, label, Control::Slider { min, max, step, unit, low: None, high: None, file_div: 1 }, Fixed(default), apply)
 }
