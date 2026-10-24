@@ -11,7 +11,7 @@ use render_gl::gl::{self, types, GlApi};
 use render_gl::lens;
 
 use super::glenum as g;
-use super::{Emu, Inner};
+use super::{dry, Emu, Inner};
 use crate::frame::Renderer;
 
 fn tag_now() -> usize {
@@ -21,12 +21,14 @@ fn tag_now() -> usize {
 impl Emu {
     /// A command with no result (queued for the worker with `emu_thread`): see `Emu::post`.
     #[inline]
+    #[track_caller]
     fn call(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
         self.post(tag_now, f)
     }
 
     /// A command that changes nothing a native entity batch depends on (colour, normal, texture coordinates, vertices): see `Emu::post_pure`.
     #[inline]
+    #[track_caller]
     fn call_pure(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
         self.post_pure(tag_now, f)
     }
@@ -47,6 +49,7 @@ impl Emu {
 
     /// A matrix command: pure for the modelview matrix (a part's transforms), a state change for the others.
     #[inline]
+    #[track_caller]
     fn call_mv(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
         self.post_pure(tag_now, move |i| {
             if i.st.matrix_mode != g::MODELVIEW {
@@ -60,6 +63,7 @@ impl Emu {
     /// set already (EP2: the entity code turns on what is on, e.g. `glEnable(GL_ALPHA_TEST)` for every mob). Inside a display list it always
     /// counts.
     #[inline]
+    #[track_caller]
     fn call_set(&self, same: impl FnOnce(&Inner) -> bool + Send + 'static, f: impl FnOnce(&mut Inner) + Send + 'static) {
         self.post_pure(tag_now, move |i| {
             if i.comp.is_some() || !same(i) {
@@ -120,11 +124,17 @@ unsafe fn write_out<T: Copy + Default>(out: *mut T, n: usize, vals: impl Iterato
 
 impl GlApi for Emu {
     unsafe fn ActiveTexture(&self, texture: types::GLenum) {
+        if dry::recording(self) && dry::active_texture(self, texture) {
+            return;
+        }
         // (the unit selector changes no draw: a draw reads every unit's state, and the commands it steers count for themselves)
         self.call_set(move |_| true, move |i| i.c_active_texture(texture));
     }
 
     unsafe fn AlphaFunc(&self, func: types::GLenum, ref_: types::GLfloat) {
+        if dry::recording(self) {
+            return dry::alpha_func(self, func, ref_);
+        }
         self.call_set(move |i| i.st.alpha_func == func && i.st.alpha_ref.to_bits() == ref_.clamp(0.0, 1.0).to_bits(), move |i| i.c_alpha_func(func, ref_));
     }
 
@@ -145,6 +155,9 @@ impl GlApi for Emu {
     }
 
     unsafe fn BindTexture(&self, target: types::GLenum, texture: types::GLuint) {
+        if dry::recording(self) {
+            return dry::bind_texture(self, target, texture);
+        }
         // (binding the texture that is bound already changes nothing a batch depends on: the font binds its page before every glyph)
         self.post_pure(tag_now, move |i| {
             if i.comp.is_some() || target != g::TEXTURE_2D || i.st.bound.get(i.st.active_unit) != Some(&texture) {
@@ -155,6 +168,9 @@ impl GlApi for Emu {
     }
 
     unsafe fn BlendFunc(&self, sfactor: types::GLenum, dfactor: types::GLenum) {
+        if dry::recording(self) {
+            return dry::blend_func(self, sfactor, dfactor);
+        }
         self.call_set(move |i| i.st.blend_src == sfactor && i.st.blend_dst == dfactor, move |i| i.c_blend_func(sfactor, dfactor));
     }
 
@@ -191,18 +207,30 @@ impl GlApi for Emu {
     }
 
     unsafe fn Color3f(&self, red: types::GLfloat, green: types::GLfloat, blue: types::GLfloat) {
+        if dry::recording(self) {
+            return dry::color(self, dry::Color::F([red, green, blue, 1.0]));
+        }
         self.call_pure(move |i| i.c_color4f(red, green, blue, 1.0));
     }
 
     unsafe fn Color4f(&self, red: types::GLfloat, green: types::GLfloat, blue: types::GLfloat, alpha: types::GLfloat) {
+        if dry::recording(self) {
+            return dry::color(self, dry::Color::F([red, green, blue, alpha]));
+        }
         self.call_pure(move |i| i.c_color4f(red, green, blue, alpha));
     }
 
     unsafe fn Color4ub(&self, red: types::GLubyte, green: types::GLubyte, blue: types::GLubyte, alpha: types::GLubyte) {
+        if dry::recording(self) {
+            return dry::color(self, dry::Color::Ub([red, green, blue, alpha]));
+        }
         self.call_pure(move |i| i.c_color4ub(red, green, blue, alpha));
     }
 
     unsafe fn ColorMask(&self, red: types::GLboolean, green: types::GLboolean, blue: types::GLboolean, alpha: types::GLboolean) {
+        if dry::recording(self) {
+            return dry::color_mask(self, [red, green, blue, alpha]);
+        }
         self.call(move |i| i.c_color_mask(red, green, blue, alpha));
     }
 
@@ -230,6 +258,9 @@ impl GlApi for Emu {
     }
 
     unsafe fn CullFace(&self, mode: types::GLenum) {
+        if dry::recording(self) {
+            return dry::cull_face(self, mode);
+        }
         self.call(move |i| i.c_cull_face(mode));
     }
 
@@ -244,14 +275,23 @@ impl GlApi for Emu {
     }
 
     unsafe fn DepthFunc(&self, func: types::GLenum) {
+        if dry::recording(self) {
+            return dry::depth_func(self, func);
+        }
         self.call_set(move |i| i.st.depth_func == func, move |i| i.c_depth_func(func));
     }
 
     unsafe fn DepthMask(&self, flag: types::GLboolean) {
+        if dry::recording(self) {
+            return dry::depth_mask(self, flag);
+        }
         self.call_set(move |i| i.st.depth_mask == (flag != 0), move |i| i.c_depth_mask(flag));
     }
 
     unsafe fn Disable(&self, cap: types::GLenum) {
+        if dry::recording(self) && dry::enable(self, cap, false) {
+            return;
+        }
         self.call_set(move |i| i.enable_is_noop(cap, false), move |i| i.c_enable(cap, false));
     }
 
@@ -265,6 +305,9 @@ impl GlApi for Emu {
     }
 
     unsafe fn Enable(&self, cap: types::GLenum) {
+        if dry::recording(self) && dry::enable(self, cap, true) {
+            return;
+        }
         self.call_set(move |i| i.enable_is_noop(cap, true), move |i| i.c_enable(cap, true));
     }
 
@@ -278,6 +321,7 @@ impl GlApi for Emu {
 
     unsafe fn EndList(&self) {
         self.call(move |i| i.c_end_list());
+        dry::set_list_open(false);
     }
 
     unsafe fn EndQuery(&self, _target: types::GLenum) {
@@ -459,6 +503,9 @@ impl GlApi for Emu {
     }
 
     unsafe fn LoadIdentity(&self) {
+        if dry::recording(self) {
+            return dry::matrix(self, dry::Mat::LoadIdentity);
+        }
         self.call_mv(move |i| i.c_load_identity());
     }
 
@@ -480,18 +527,28 @@ impl GlApi for Emu {
     }
 
     unsafe fn MultiTexCoord2f(&self, target: types::GLenum, s: types::GLfloat, t: types::GLfloat) {
+        if dry::recording(self) && dry::tex_coord(self, target.wrapping_sub(g::TEXTURE0), [s, t]) {
+            return;
+        }
         self.call_pure(move |i| i.c_multi_tex_coord2f(target, s, t));
     }
 
     unsafe fn NewList(&self, list: types::GLuint, mode: types::GLenum) {
         self.call(move |i| i.c_new_list(list, mode));
+        dry::set_list_open(true);
     }
 
     unsafe fn Normal3b(&self, nx: types::GLbyte, ny: types::GLbyte, nz: types::GLbyte) {
+        if dry::recording(self) {
+            return dry::normal_b(self, [nx, ny, nz]);
+        }
         self.call_pure(move |i| i.c_normal3b(nx, ny, nz));
     }
 
     unsafe fn Normal3f(&self, nx: types::GLfloat, ny: types::GLfloat, nz: types::GLfloat) {
+        if dry::recording(self) {
+            return dry::normal_f(self, [nx, ny, nz]);
+        }
         self.call_pure(move |i| i.c_normal3f(nx, ny, nz));
     }
 
@@ -514,10 +571,16 @@ impl GlApi for Emu {
     }
 
     unsafe fn PopMatrix(&self) {
+        if dry::recording(self) {
+            return dry::pop_matrix(self);
+        }
         self.call_mv(move |i| i.c_pop_matrix());
     }
 
     unsafe fn PushMatrix(&self) {
+        if dry::recording(self) {
+            return dry::push_matrix(self);
+        }
         self.call_mv(move |i| i.c_push_matrix());
     }
 
@@ -553,22 +616,37 @@ impl GlApi for Emu {
     }
 
     unsafe fn Rotatef(&self, angle: types::GLfloat, x: types::GLfloat, y: types::GLfloat, z: types::GLfloat) {
+        if dry::recording(self) {
+            return dry::matrix(self, dry::Mat::Rotate([angle, x, y, z]));
+        }
         self.call_mv(move |i| i.c_rotate(angle, x, y, z));
     }
 
     unsafe fn Scalef(&self, x: types::GLfloat, y: types::GLfloat, z: types::GLfloat) {
+        if dry::recording(self) {
+            return dry::matrix(self, dry::Mat::Scale([x, y, z]));
+        }
         self.call_mv(move |i| i.c_scale(x, y, z));
     }
 
     unsafe fn ShadeModel(&self, mode: types::GLenum) {
+        if dry::recording(self) {
+            return dry::shade_model(self, mode);
+        }
         self.call(move |i| i.c_shade_model(mode));
     }
 
     unsafe fn TexCoord2d(&self, s: types::GLdouble, t: types::GLdouble) {
+        if dry::recording(self) && dry::tex_coord(self, 0, [s as f32, t as f32]) {
+            return;
+        }
         self.call_pure(move |i| i.c_tex_coord2f(s as f32, t as f32));
     }
 
     unsafe fn TexCoord2f(&self, s: types::GLfloat, t: types::GLfloat) {
+        if dry::recording(self) && dry::tex_coord(self, 0, [s, t]) {
+            return;
+        }
         self.call_pure(move |i| i.c_tex_coord2f(s, t));
     }
 
@@ -640,6 +718,9 @@ impl GlApi for Emu {
     }
 
     unsafe fn Translatef(&self, x: types::GLfloat, y: types::GLfloat, z: types::GLfloat) {
+        if dry::recording(self) {
+            return dry::matrix(self, dry::Mat::Translate([x, y, z]));
+        }
         self.call_mv(move |i| i.c_translate(x, y, z));
     }
 

@@ -3416,6 +3416,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::entity_batch_counts,
             exact: true,
         }),
+        // SOD-17: `MC_GFX_DIFF=vk_dry_entities_sink:2000:1` draws random cameras with every hidden entity's GL calls going to the emulator one by one and
+        // with the dry sink; the counts are (GL calls the sink collected, its runs)
+        "vk_dry_entities_sink" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "GL calls (first number: the sink's runs)",
+            set: vk_backend::set_dry_sink_now,
+            verb: "collected",
+            counts: vk_backend::dry_sink_counts,
+            exact: true,
+        }),
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",
