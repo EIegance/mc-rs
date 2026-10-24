@@ -814,7 +814,10 @@ mod tests {
         let frustum = Frustum::new(&p.proj, &p.model_view);
         let cp = CullPass::new(&p, &frustum, false, 0, 1 << 20);
         assert_eq!(cp.eye, None);
-        let shape = random_shape(&mut rng, true);
+        let mut shape = random_shape(&mut rng, true);
+        // (the translucent layer is not bucketed: all its quads are in the last cut-out bucket)
+        let all = shape.quads();
+        shape.bucket_quads = crate::terrain::vertex::cutout_buckets([0, 0, 0, 0, 0, 0, all]);
         let l = LayerEntry::of(&shape, Place { first: 40, count: shape.quads() * 4 }, 1);
         let e = pack_entry([0, 0, 0], 0, [None, Some(&l)]);
         let (region, cmds) = reference_section(&cp, 9, &e).expect("in front of the camera");

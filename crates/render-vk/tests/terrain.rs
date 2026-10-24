@@ -829,13 +829,13 @@ fn a_handle_listed_many_times_cannot_overflow_its_regions_room() {
     let h = t.upload_section((0, 0, 0), 0, [layer(front_quad(4.0, 12.0, 8.0, RED_UV, [255; 4])), None]);
     let once = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![h[0]])]);
     assert!(near(once.pixel(W / 2, H / 2), [255, 0, 0], 2));
-    // the room of the region is four commands (one section); sixty listings of the section write at most that many
+    // the room of the region is seven commands (one section, a pass over the thirteen buckets); sixty listings of the section write at most that many
     let many = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![h[0]; 60])]);
     assert!(many.rgba == once.rgba);
     unsafe { r.device().raw().device_wait_idle() }.expect("wait idle");
     let made = t.gpu_commands(0);
     assert_eq!(made.len(), 1);
-    assert!(made[0].1.len() <= 4, "{:?}", made[0].1);
+    assert!(made[0].1.len() <= 7, "{:?}", made[0].1);
     finish(r, t, "gpu overflow");
 }
 
@@ -1259,15 +1259,14 @@ fn solid_split_never_changes_the_picture(gpu: bool) {
     let words: Vec<Vec<u32>> = keys.iter().map(|_| mixed_quads(&mut rng, 60)).collect();
     let upload = |map: Option<&render_vk::terrain::solid::SolidMap>| -> Scene { keys.iter().zip(&words).map(|(&k, w)| (k, t.upload_section(k, 0, [mixed_layer(w, map), None]))).collect() };
     let base = if gpu { GPU } else { DrawOptions::default() };
-    let (mut coloured, mut solid_quads, mut kept_whole) = (0usize, 0u32, 0usize);
+    let (mut coloured, mut solid_quads, mut quads) = (0usize, 0u32, 0u32);
     for w in &words {
         let l = mixed_layer(w, Some(&map)).expect("a layer");
-        let solid: u32 = l.bucket_quads[render_vk::terrain::vertex::SOLID_FIRST..].iter().sum();
-        solid_quads += solid;
-        kept_whole += usize::from(solid == 0);
+        solid_quads += l.bucket_quads[render_vk::terrain::vertex::SOLID_FIRST..].iter().sum::<u32>();
+        quads += l.quads;
     }
-    assert!(solid_quads > 100, "{solid_quads} solid quads");
-    assert!(kept_whole > 0 && kept_whole < keys.len(), "{kept_whole} of {} sections kept whole by the order guard", keys.len());
+    // (the overlays and the quads that touch a cut-out one drawn before them stay cut-out: some, not all, of the opaque tiles' quads are solid)
+    assert!(solid_quads > 100 && solid_quads < quads, "{solid_quads} of {quads} quads solid");
     for pose in 0..24 {
         let cam = (f64::from(rng.range(-20.0, 200.0)), f64::from(rng.range(-6.0, 30.0)), f64::from(rng.range(10.0, 130.0)));
         let mv = look(rng.range(-3.2, 3.2), rng.range(-1.3, 1.3));

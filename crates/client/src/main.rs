@@ -3763,6 +3763,24 @@ fn palette_diff(
         let bad = kept[0].chunks(3).zip(kept[1].chunks(3)).filter(|(a, b)| a != b).count();
         let first = kept[0].chunks(3).zip(kept[1].chunks(3)).position(|(a, b)| a != b).unwrap_or(0);
         eprintln!("[{tag}] {bad} pixels differ, the first at ({}, {})", first as i32 % dw, first as i32 / dw);
+        // (where in the world the first differing pixel is, from the depth buffer of the last form's frame)
+        if let Some(cam) = only.and_then(|o| cams.get(o as usize)) {
+            g.pin_camera(*cam, *cam);
+            frame(g, ctx, true);
+            let (px, py) = (first as i32 % dw, first as i32 / dw);
+            let mut depth = 0f32;
+            unsafe { gl::ReadPixels(px, py, 1, 1, gl::DEPTH_COMPONENT, gl::FLOAT, &mut depth as *mut f32 as *mut _) };
+            let (pm, mm) = cam_matrix::matrices();
+            let f = |m: &[f32; 16]| -> rod_fix::Mat { std::array::from_fn(|k| m[k] as f64) };
+            if let Some(inv) = rod_fix::invert(&rod_fix::mul(&f(&pm), &f(&mm))) {
+                let at = |z: f64| {
+                    let ndc = [2.0 * (px as f64 + 0.5) / dw as f64 - 1.0, 2.0 * (py as f64 + 0.5) / dh as f64 - 1.0, z, 1.0];
+                    let v: [f64; 4] = std::array::from_fn(|r| (0..4).map(|k| inv[k * 4 + r] * ndc[k]).sum());
+                    [v[0] / v[3] + cam.0, v[1] / v[3] + cam.1, v[2] / v[3] + cam.2]
+                };
+                eprintln!("[{tag}]   depth {depth}: world {:?}", at(2.0 * depth as f64 - 1.0));
+            }
+        }
         let mut marked = kept[0].clone();
         for (k, (a, b)) in kept[0].chunks(3).zip(kept[1].chunks(3)).enumerate() {
             if a != b {
