@@ -6,6 +6,7 @@ Renders the Rust-only scenes `vkui_video*` and `xui_ext_*` (tools/screens/scenes
 
   video, video_rd, video_fps   Options > Video Settings: the render distance slider, the frame rate slider where Advanced OpenGL was; video_vk: the render distance slider with Vulkan
   hub, ext_video, performance, vulkan, sounds, hints   the Extensions screens (SET-3), GL renderer (the Vulkan rows greyed with their status line); hints: Option Hints on, the hover text
+  *_grey                a build with Vulkan while the OpenGL renderer runs (`--vulkan-exe`): the Vulkan rows greyed, the status line Needs the Vulkan renderer.
   *_vk                  the same with the Vulkan renderer (`--vulkan-exe`, a client built with `--features vulkan`): nothing greyed
   curve_gl, curve_vk    the fog curve editor with a sample curve; with Vulkan the world behind is drawn with that curve's fog
 
@@ -31,9 +32,10 @@ VARIANTS = {
     "video": ("vkui_video", *GL),
     "hub": ("xui_ext_hub", *GL),
     "ext_video": ("xui_ext_video", *GL),
+    "ext_video_grey": ("xui_ext_video", "gl", {}, "vulkan"),
     "ext_video_vk": ("xui_ext_video", "vulkan", {}),
     "performance": ("xui_ext_performance", *GL),
-    "vulkan": ("xui_ext_vulkan", *GL),
+    "vulkan_grey": ("xui_ext_vulkan", "gl", {}, "vulkan"),
     "vulkan_vk": ("xui_ext_vulkan", "vulkan", {}),
     "sounds": ("xui_ext_sounds", *GL),
     "hints": ("xui_ext_hints", *GL),
@@ -57,13 +59,14 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     names = [n for n in a.only.split(",") if n] or [n for n, v in VARIANTS.items() if v[1] == "gl" or a.vulkan_exe]
     for name in names:
-        scene, renderer, opts = VARIANTS[name]
+        scene, renderer, opts, *build = VARIANTS[name]
+        build = build[0] if build else renderer
         for k in [k for k in os.environ if k.startswith("MC_GFX_")]:
             del os.environ[k]
         os.environ["MC_GFX_RENDERER"] = renderer
         for k, v in opts.items():
             os.environ["MC_GFX_" + k] = v
-        screens.render_rust(scene, Path(a.vulkan_exe if renderer == "vulkan" else a.exe))
+        screens.render_rust(scene, Path(a.vulkan_exe if build == "vulkan" else a.exe))
         dst = out / f"{name}.png"
         shutil.copyfile(screens.RUN / scene / "rust.png", dst)
         print(f"{name:14} -> {dst}", flush=True)
