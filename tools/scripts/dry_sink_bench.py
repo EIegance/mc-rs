@@ -35,8 +35,9 @@ def other_clients():
 
 
 def parse_log(path):
-    """{column: median} over the frames after the first third of the run (the scene's loading and the first frames are out), from the per-frame
-    rows of a frame log: the spans in ms, the `#` counters as they are, `(wall per frame)` the frame's wall time."""
+    """{column: median} over the rendered frames after the first third of the run, from the per-frame rows of a frame log: the spans in ms, the `#`
+    counters as they are, `(wall per frame)` the frame's wall time. A run also has frames with no world to draw (loading, waiting: about 0.1 ms
+    long), so only the frames whose `cpu_total` reaches half the run's 90th percentile count."""
     names, rows = None, []
     for l in Path(path).read_text(encoding="utf-8").splitlines():
         if l.startswith("names "):
@@ -46,6 +47,9 @@ def parse_log(path):
     out = {}
     if names:
         steady = rows[len(rows) // 3:]
+        k = names.index("cpu_total")
+        p90 = sorted(r[k] for r in steady)[int(len(steady) * 0.9)] if steady else 0.0
+        steady = [r for r in steady if r[k] >= p90 * 0.5] or steady
         for k, n in enumerate(names):
             vals = [r[k] for r in steady if len(r) > k]
             if vals:
