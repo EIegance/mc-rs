@@ -240,7 +240,9 @@ impl Screen for SettingsScreen {
                 _ => Button::option(id, x, y, ""),
             });
         }
-        let (defaults, done) = bottom_row(width, height, self.page.is_some());
+        // (a page of nothing but "..." buttons has no row to reset)
+        let resets = self.page.is_some_and(|p| !model::reset_edits(p, self.env).is_empty());
+        let (defaults, done) = bottom_row(width, height, resets);
         if let Some((x, y, w)) = defaults {
             self.base.buttons.push(Button::sized(DEFAULTS, x, y, w, 20, "Defaults"));
         }

@@ -198,7 +198,8 @@ fn defaults_resets_the_rows_of_its_page_and_nothing_else() {
         for p in PAGES.iter().filter(|p| !p.dedicated_only && page_visible(p.id, env)) {
             let edits = reset_edits(p.id, env);
             let page_keys: Vec<&str> = edits.iter().map(|(s, _)| s.key).collect();
-            assert!(!page_keys.is_empty(), "{}", p.title);
+            // (a page with nothing but "..." buttons, Advanced without Vulkan, has nothing to reset and no Defaults button)
+            assert!(!page_keys.is_empty() || !page_items(p.id, env).iter().any(|i| matches!(i, Item::Setting(_))), "{}", p.title);
             let mut v = start.clone();
             for (s, e) in &edits {
                 assert_eq!(*e, Edit::Default);
@@ -282,13 +283,13 @@ fn a_pair_of_renderer_keys_is_one_button_that_edits_the_running_renderers_key() 
 fn every_notch_of_every_slider_reads_back_as_itself() {
     for env in ENVS {
         for s in mc_settings::SETTINGS.iter().filter(|s| is_slider(s) && s.has_button()) {
-            let n = notches(s).unwrap();
+            let n = notches(target(s, env)).unwrap();
             let mut seen = Vec::new();
             for notch in 0..n.total() {
                 let edit = n.edit_of(notch);
                 let mut v = Values::defaults(env);
-                v.apply(s, &edit, env);
-                assert_eq!(n.notch_of(v.get(s.key)), notch, "{} notch {notch} ({edit:?})", s.key);
+                v.apply(target(s, env), &edit, env);
+                assert_eq!(n.notch_of(v.get(target(s, env).key)), notch, "{} notch {notch} ({edit:?})", s.key);
                 let t = text(s, env, &v);
                 assert!(t.starts_with(&format!("{}: ", s.label)), "{t}");
                 seen.push(t);
