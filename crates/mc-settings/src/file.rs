@@ -1,0 +1,215 @@
+//! The format of the one settings file, `<game dir>/rust-extensions.txt` (format 2), shared by the game's store (`crates/client/src/settings_store.rs`)
+//! and the launcher's (`crates/launcher/src/ext_store.rs`), so the two cannot drift apart: the words, the rule for what is a default, the text a
+//! file is written as, and the atomic write. Standard library only.
+//!
+//! The file: the header [`FORMAT_HEADER`], `# [Page]` comment lines, the keys of the registry in registry order, **only the keys whose value
+//! differs from the default** (so a default that changes later reaches a player who never touched the key), and the keys this build does not
+//! know at the end.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::{Setting, Side, SETTINGS};
+
+/// The file in the game folder.
+pub const FILE_NAME: &str = "rust-extensions.txt";
+/// The graphics file of format 1 (the launcher's and the game's).
+pub const LEGACY_GRAPHICS_FILE: &str = "rust-graphics.txt";
+/// The first line of a format-2 file.
+pub const FORMAT_HEADER: &str = "# Rust client extensions (format 2)";
+/// The first line of a format-1 file the game wrote: such a file holds the newest values.
+pub const GAME_MARKER: &str = "# written by the game";
+
+/// A boolean value: `on` / `off`, `true` / `false`, `1` / `0`, `yes` / `no`, any case.
+pub fn parse_bool(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" | "yes" => Some(true),
+        "off" | "false" | "0" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// The `key=value` lines of a file: keys lower-cased, values trimmed, blank lines and `#` comments skipped, the last duplicate wins. A line
+/// without `=` is reported (as a warning).
+pub fn parse_file(text: &str, warnings: &mut Vec<String>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match line.split_once('=') {
+            Some((k, v)) => {
+                map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+            None => warnings.push(format!("the line '{line}' is not key=value")),
+        }
+    }
+    map
+}
+
+/// Whether `text` is a format-2 file (its first non-blank line is the header).
+pub fn is_format2(text: &str) -> bool {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).is_some_and(|l| l.starts_with(FORMAT_HEADER))
+}
+
+/// The number a slider value stands for (`50`, `50%`, `4x`, `1.50`).
+fn number(v: &str) -> Option<f64> {
+    v.trim().trim_end_matches(['%', 'x']).trim().parse().ok()
+}
+
+/// Whether two words of `setting`'s file are the same value (`on` and `true`, `1.0` and `1`).
+pub fn same_value(setting: &Setting, a: &str, b: &str) -> bool {
+    use crate::Control;
+    let words = a.trim().eq_ignore_ascii_case(b.trim());
+    match setting.control {
+        Control::Toggle => matches!((parse_bool(a), parse_bool(b)), (Some(x), Some(y)) if x == y) || words,
+        Control::Slider { .. } => matches!((number(a), number(b)), (Some(x), Some(y)) if x == y) || words,
+        Control::Choice(_) | Control::FogCurve => words,
+    }
+}
+
+/// Whether `value` is the default of the registry row `setting` for a start with the Vulkan renderer (or not) in a build with the performance
+/// layer (or not).
+pub fn is_default(setting: &Setting, value: &str, vulkan: bool, perf_layer_build: bool) -> bool {
+    setting.default_value(vulkan, perf_layer_build).is_some_and(|d| same_value(setting, value, d))
+}
+
+/// Whether the file names the Vulkan renderer (the defaults of `rod_fix` and `lazy_animation` follow the renderer), and whether the build that
+/// reads it runs it (`vulkan_build`: a build without the Vulkan renderer starts `gl` whatever the file says).
+pub fn renderers(file: &HashMap<String, String>, vulkan_build: bool) -> (bool, bool) {
+    let named = file.get("renderer").is_some_and(|v| v.trim().eq_ignore_ascii_case("vulkan"));
+    (named, named && vulkan_build)
+}
+
+/// The text of the file for the `key=value` map `file`: the header, the keys of the registry that differ from their default in registry order (a
+/// `# [Page]` line where the page changes), then the keys the registry does not know, sorted. `is_default(setting, value, vulkan)` says whether
+/// a value is a default for a start with that renderer; a value is dropped only if it is one for the renderer the file names AND for the one the
+/// reading build runs (a file that names Vulkan keeps its `rod_fix=on` in a build without Vulkan, where the same word is not the default).
+pub fn text_of(file: &HashMap<String, String>, vulkan_build: bool, is_default: &dyn Fn(&Setting, &str, bool) -> bool) -> String {
+    let (named, runs) = renderers(file, vulkan_build);
+    let mut out = format!("{FORMAT_HEADER}\n# only the values that differ from the defaults are listed; a key left out has its default\n");
+    let mut page = None;
+    let mut known: HashSet<&str> = HashSet::new();
+    for s in SETTINGS.iter().filter(|s| s.side != Side::Dedicated) {
+        known.insert(s.key);
+        let Some(v) = file.get(s.key) else { continue };
+        if is_default(s, v, named) && (named == runs || is_default(s, v, runs)) {
+            continue;
+        }
+        if page != Some(s.page) {
+            page = Some(s.page);
+            out.push_str(&format!("# [{}]\n", crate::page(s.page).title));
+        }
+        out.push_str(&format!("{}={v}\n", s.key));
+    }
+    let mut rest: Vec<&String> = file.keys().filter(|k| !known.contains(k.as_str())).collect();
+    rest.sort();
+    for k in rest {
+        out.push_str(&format!("{k}={}\n", file[k]));
+    }
+    out
+}
+
+/// The name of the override variable of a key: `MC_OPT_CTRL_SPRINT`.
+pub fn opt_var(key: &str) -> String {
+    format!("MC_OPT_{}", key.to_ascii_uppercase())
+}
+
+/// Every environment variable that sets a client option: `MC_OPT_<KEY>` and the old names of the registry (`env_aliases`), for each client key.
+/// The launcher removes them from the game it starts, so the file is the only say.
+pub fn option_variables() -> Vec<String> {
+    let mut v: Vec<String> = SETTINGS.iter().filter(|s| s.side != Side::Dedicated).flat_map(|s| std::iter::once(opt_var(s.key)).chain(s.env_aliases.iter().map(|a| (*a).to_string()))).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// `<path>.old`
+pub fn old_name(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".old");
+    PathBuf::from(s)
+}
+
+/// The modification time of a file.
+pub fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Writes `text` to `path` through a temporary file and a rename, so a reader never sees half a file.
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("txt.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+    }
+
+    fn rule(s: &Setting, v: &str, vulkan: bool) -> bool {
+        is_default(s, v, vulkan, true)
+    }
+
+    #[test]
+    fn the_text_lists_only_what_differs_from_the_default_in_registry_order_with_unknown_keys_last() {
+        let m = map(&[("zoom_amount", "6"), ("sky", "on"), ("clouds", "off"), ("stars", "TRUE"), ("zzz", "1"), ("aaa", "2")]);
+        let text = text_of(&m, true, &rule);
+        assert_eq!(text.lines().next(), Some(FORMAT_HEADER));
+        let body: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(body, ["clouds=off", "zoom_amount=6", "aaa=2", "zzz=1"], "{text}");
+        assert!(is_format2(&text));
+        assert_eq!(parse_file(&text, &mut Vec::new()), map(&[("zoom_amount", "6"), ("clouds", "off"), ("zzz", "1"), ("aaa", "2")]));
+    }
+
+    #[test]
+    fn a_default_that_follows_the_renderer_is_dropped_only_where_the_reading_build_agrees() {
+        let m = map(&[("renderer", "vulkan"), ("rod_fix", "on")]);
+        assert!(text_of(&m, true, &rule).contains("renderer=vulkan\n") && !text_of(&m, true, &rule).contains("rod_fix"));
+        // a build without Vulkan starts OpenGL, where `on` is not the default
+        assert!(text_of(&m, false, &rule).contains("rod_fix=on"));
+        assert_eq!(renderers(&m, true), (true, true));
+        assert_eq!(renderers(&m, false), (true, false));
+    }
+
+    #[test]
+    fn the_same_value_in_other_words_is_a_default() {
+        let sky = crate::setting("sky").unwrap();
+        assert!(same_value(sky, "TRUE", "on") && same_value(sky, "1", "yes") && !same_value(sky, "off", "on"));
+        let fog = crate::setting("fog_scale").unwrap();
+        assert!(same_value(fog, "1.00", "1") && same_value(fog, "100%", "100") && !same_value(fog, "1.5", "1"));
+        assert_eq!(parse_bool(" Off "), Some(false));
+        assert_eq!(parse_bool("maybe"), None);
+    }
+
+    #[test]
+    fn every_old_variable_name_and_the_override_of_each_client_key_is_listed() {
+        let v = option_variables();
+        for name in ["MC_OPT_SKY", "MC_GFX_SKY", "MC_PERF_LAYER", "MC_BG_FPS", "MC_CTRL_SPRINT", "MC_LAZY_ANIMATION", "MC_OPT_SHARE_SKIN"] {
+            assert!(v.iter().any(|n| n == name), "{name}");
+        }
+        assert!(!v.iter().any(|n| n.contains("EXTENDED_VIEW")), "the dedicated server's keys are not the client's");
+        let mut sorted = v.clone();
+        sorted.dedup();
+        assert_eq!(sorted, v);
+    }
+
+    #[test]
+    fn writing_is_atomic_and_old_files_get_a_suffix() {
+        let dir = std::env::temp_dir().join(format!("mc-settings-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        write_atomic(&path, "a=1\n").unwrap();
+        write_atomic(&path, "a=2\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a=2\n");
+        assert!(!dir.join("rust-extensions.txt.tmp").exists() && modified(&path).is_some());
+        assert_eq!(old_name(&path).file_name().unwrap(), "rust-extensions.txt.old");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

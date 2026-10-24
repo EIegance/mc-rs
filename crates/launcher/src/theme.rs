@@ -347,19 +347,6 @@ pub fn section(ui: &mut Ui, p: Palette, title: &str) {
     painter.rect_filled(Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - 2.0), rect.max), 0.0, p.heading.gamma_multiply(0.5));
 }
 
-/// A one-line description under an option; `indent` lines it up with a checkbox's label.
-pub fn note(ui: &mut Ui, text: &str, indent: bool) {
-    ui.add_space(-4.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().interact_size.y = 0.0;
-        if indent {
-            ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
-        }
-        ui.label(egui::RichText::new(text).size(11.5).weak());
-    });
-    ui.add_space(4.0);
-}
-
 /// A section title for pages that do not pass the palette (it follows the panel's dark or light look).
 pub fn heading(ui: &mut Ui, title: &str) {
     section(ui, palette(ui.visuals().dark_mode), title);
@@ -417,6 +404,7 @@ fn glyph(c: char) -> [u8; 7] {
         '9' => [0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c],
         '.' => [0, 0, 0, 0, 0, 0x18, 0x18],
         '-' => [0, 0, 0, 0x1e, 0, 0, 0],
+        '&' => [0x0c, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0d],
         _ => [0; 7],
     }
 }

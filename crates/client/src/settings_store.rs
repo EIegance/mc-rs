@@ -23,77 +23,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Instant, SystemTime};
 
-use mc_settings::{Apply, Control, Setting, Side, SETTINGS};
+use mc_settings::{Apply, Setting, Side, SETTINGS};
 
-/// The file in the game folder.
-pub const FILE_NAME: &str = "rust-extensions.txt";
-/// The graphics file of format 1 (the launcher's and the game's).
-pub const LEGACY_GRAPHICS_FILE: &str = "rust-graphics.txt";
-/// The first line of a format-2 file.
-pub const FORMAT_HEADER: &str = "# Rust client extensions (format 2)";
-/// The first line of a format-1 file the game wrote (`launcher::game::GAME_MARKER` is the same text): such a file holds the newest values.
-pub const GAME_MARKER: &str = "# written by the game";
-
-// ---- text ---------------------------------------------------------------------------------------------------------------------------
-
-/// A boolean value: `on` / `off`, `true` / `false`, `1` / `0`, `yes` / `no`, any case.
-pub fn parse_bool(v: &str) -> Option<bool> {
-    match v.trim().to_ascii_lowercase().as_str() {
-        "on" | "true" | "1" | "yes" => Some(true),
-        "off" | "false" | "0" | "no" => Some(false),
-        _ => None,
-    }
-}
-
-/// The `key=value` lines of a file: keys lower-cased, values trimmed, blank lines and `#` comments skipped, the last duplicate wins. A line
-/// without `=` is reported (as a warning).
-pub fn parse_file(text: &str, warnings: &mut Vec<String>) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        match line.split_once('=') {
-            Some((k, v)) => {
-                map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-            }
-            None => warnings.push(format!("the line '{line}' is not key=value")),
-        }
-    }
-    map
-}
-
-/// Whether `text` is a format-2 file (its first non-blank line is the header).
-pub fn is_format2(text: &str) -> bool {
-    text.lines().map(str::trim).find(|l| !l.is_empty()).is_some_and(|l| l.starts_with(FORMAT_HEADER))
-}
-
-/// The number a slider value stands for (`50`, `50%`, `4x`, `1.50`).
-fn number(v: &str) -> Option<f64> {
-    v.trim().trim_end_matches(['%', 'x']).trim().parse().ok()
-}
-
-/// Whether two words of `setting`'s file are the same value (`on` and `true`, `1.0` and `1`).
-fn same_value(setting: &Setting, a: &str, b: &str) -> bool {
-    let words = a.trim().eq_ignore_ascii_case(b.trim());
-    match setting.control {
-        Control::Toggle => matches!((parse_bool(a), parse_bool(b)), (Some(x), Some(y)) if x == y) || words,
-        Control::Slider { .. } => matches!((number(a), number(b)), (Some(x), Some(y)) if x == y) || words,
-        Control::Choice(_) | Control::FogCurve => words,
-    }
-}
+pub use mc_settings::file::{is_format2, opt_var, parse_bool, parse_file, FILE_NAME, FORMAT_HEADER, GAME_MARKER, LEGACY_GRAPHICS_FILE};
+use mc_settings::file::{modified, old_name, write_atomic};
 
 /// Whether `value` is the default of the registry row `setting` for a start with the Vulkan renderer (or not) in this build.
 pub fn is_default(setting: &Setting, value: &str, vulkan: bool) -> bool {
-    setting.default_value(vulkan, cfg!(feature = "perf-layer")).is_some_and(|d| same_value(setting, value, d))
+    mc_settings::file::is_default(setting, value, vulkan, cfg!(feature = "perf-layer"))
 }
 
-/// Whether the file names the Vulkan renderer (the defaults of `rod_fix` and `lazy_animation` follow the renderer), and whether this build runs it
-/// (what `gfx_options::resolve` makes of the word: a build without the Vulkan renderer starts `gl`).
+/// Whether the file names the Vulkan renderer, and whether this build runs it (a build without the Vulkan renderer starts `gl`).
 fn renderers(file: &HashMap<String, String>) -> (bool, bool) {
-    let named = file.get("renderer").is_some_and(|v| v.trim().eq_ignore_ascii_case("vulkan"));
-    (named, named && cfg!(feature = "vulkan"))
+    mc_settings::file::renderers(file, cfg!(feature = "vulkan"))
 }
 
 // ---- the registry's lists -------------------------------------------------------------------------------------------------------------
@@ -105,11 +47,6 @@ pub fn keys_applying(apply: Apply) -> Vec<&'static str> {
 }
 
 // ---- environment --------------------------------------------------------------------------------------------------------------------
-
-/// The name of the override variable of a key: `MC_OPT_CTRL_SPRINT`.
-pub fn opt_var(key: &str) -> String {
-    format!("MC_OPT_{}", key.to_ascii_uppercase())
-}
 
 /// The registry key an old environment variable name belongs to.
 fn alias_key(name: &str) -> Option<&'static str> {
@@ -189,30 +126,7 @@ impl Store {
 
     /// [`Store::text`] with another rule for what is a default (a test of a changed default).
     pub fn text_with(&self, is_default: &dyn Fn(&Setting, &str, bool) -> bool) -> String {
-        // (a value is a default only if it is one for the renderer the file names and for the one this build runs: a file that names Vulkan keeps
-        // its `rod_fix=on` in a build without Vulkan, where the same word is not the default)
-        let (named, runs) = renderers(&self.file);
-        let mut out = format!("{FORMAT_HEADER}\n# only the values that differ from the defaults are listed; a key left out has its default\n");
-        let mut page = None;
-        let mut known: HashSet<&str> = HashSet::new();
-        for s in SETTINGS.iter().filter(|s| s.side != Side::Dedicated) {
-            known.insert(s.key);
-            let Some(v) = self.file.get(s.key) else { continue };
-            if is_default(s, v, named) && (named == runs || is_default(s, v, runs)) {
-                continue;
-            }
-            if page != Some(s.page) {
-                page = Some(s.page);
-                out.push_str(&format!("# [{}]\n", mc_settings::page(s.page).title));
-            }
-            out.push_str(&format!("{}={v}\n", s.key));
-        }
-        let mut rest: Vec<&String> = self.file.keys().filter(|k| !known.contains(k.as_str())).collect();
-        rest.sort();
-        for k in rest {
-            out.push_str(&format!("{k}={}\n", self.file[k]));
-        }
-        out
+        mc_settings::file::text_of(&self.file, cfg!(feature = "vulkan"), is_default)
     }
 
     /// Writes the file when the map changed and there is a path (a temporary file, then a rename, so the launcher never reads half a file).
@@ -250,16 +164,6 @@ impl Store {
     }
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("txt.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
-}
-
 // ---- opening and migrating -----------------------------------------------------------------------------------------------------------
 
 /// What opening the files found.
@@ -269,13 +173,6 @@ pub enum Opened {
     Plain,
     /// Today's files were read and format 2 written; these old files were kept as `.old`.
     Migrated(Vec<PathBuf>),
-}
-
-/// `<path>.old`
-fn old_name(path: &Path) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(".old");
-    PathBuf::from(s)
 }
 
 /// Opens the store of `path` (`rust-extensions.txt`), migrating today's files when it has no format-2 header: `legacy_graphics` are the places a

@@ -4456,7 +4456,13 @@ static ALLOC: mc_core::memstat::CountingAlloc = mc_core::memstat::CountingAlloc;
 #[global_allocator]
 static ALLOC_COUNT: alloc_count::CountingAlloc = alloc_count::CountingAlloc;
 
+/// What this build has, as bytes in the executable: the launcher's Extensions tab reads them (without running the client) to hide the Vulkan rows
+/// of a build without the Vulkan renderer and to know the performance layer's defaults. `main` keeps them in the binary.
+const MARKER_VULKAN: &[u8] = if cfg!(feature = "vulkan") { b"mc-rs-feature:vulkan;" } else { b"" };
+const MARKER_PERF_LAYER: &[u8] = if cfg!(feature = "perf-layer") { b"mc-rs-feature:perf-layer;" } else { b"" };
+
 fn main() {
+    std::hint::black_box((MARKER_VULKAN, MARKER_PERF_LAYER));
     eprintln!("[client] mc164 Rust port v{}", env!("MC_VERSION"));
     frame_log::init();
     bench::init();
