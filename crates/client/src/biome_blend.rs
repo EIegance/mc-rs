@@ -84,6 +84,7 @@ pub struct Sat {
 
 impl Sat {
     /// A table of an `n` x `n` window; `colour(x, z)` is the colour of the window's cell `(x, z)`.
+    #[cfg(test)]
     pub fn build(n: usize, colour: impl FnMut(usize, usize) -> i32) -> Self {
         let mut sat = Self::default();
         sat.rebuild(n, colour);
