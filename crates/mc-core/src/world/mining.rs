@@ -352,7 +352,10 @@ impl World {
             }
             _ => {}
         }
-        self.heard.truncate(heard);
+        // (the break sound of a flint and steel that wears out is the local player's own `playSound`: heard; the six-argument ones are not)
+        if b.class != "TntBlock" {
+            self.heard.truncate(heard);
+        }
     }
 
     /// `RedstoneOreBlock.interact` (`startMining`, `onSteppedOn`, `use`): `addParticles`, then unlit ore (73) becomes lit ore (74, flags 3).

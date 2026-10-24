@@ -242,7 +242,8 @@ def compare_all(name, v, p):
 def vanilla_log(name, recapture):
     for base_dir in ("golden-overlay", "golden"):
         log = ROOT / "oracle" / base_dir / "screens" / f"{PREFIX}{name}" / "client.log"
-        if log.exists() and not recapture:
+        # (a capture made before the harness logged the client's entities is stale)
+        if log.exists() and not recapture and "CLIENTENTS" in log.read_text(encoding="utf-8", errors="replace"):
             return log
     return None
 
@@ -281,6 +282,17 @@ def run_port(name, tag=""):
     return log
 
 
+def want_hits(name):
+    """How many entity packets (7) a case should send: one per click on a mob. The mobs wander (Random is not seeded in the original): a run in
+    which a mob was not under the crosshair is not comparable and is repeated."""
+    c = ic.CASES[name]
+    return (len(c["clicks"]) + len(c["lmb"]) + (1 if c["use_hold"] else 0)) if c["ents"] else None
+
+
+def hits(pkts):
+    return sum(1 for lst in pkts.values() for p in lst if p.startswith("7:"))
+
+
 def pick_names(a):
     if a.cases:
         return [c for c in a.cases.split(",") if c]
@@ -314,6 +326,13 @@ def main():
     todo = [n for n in names if vanilla_log(n, a.recapture) is None]
     if todo:
         subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "scripts" / "screens.py"), "oracle", "-j", str(a.j), *[f"{PREFIX}{n}" for n in todo]], cwd=ROOT, check=True, timeout=36000)
+    # (a mob that was not under the crosshair: capture again, up to 5 times)
+    for n in names:
+        w = want_hits(n)
+        for _ in range(5):
+            if w is None or vanilla_log(n, False) is None or hits(parse_vanilla(vanilla_log(n, False))[1]) >= w:
+                break
+            subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "scripts" / "screens.py"), "oracle", "-j", "1", f"{PREFIX}{n}"], cwd=ROOT, check=True, timeout=3600)
     if not a.no_build:
         import testpar
         env = testpar.cargo_env()
@@ -328,8 +347,13 @@ def main():
     def one(job):
         n, r = job
         v = parse_vanilla(vanilla_log(n, False))
-        plog = run_port(n, f"-{r}" if a.runs > 1 else "")
-        return n, v, parse_port(plog)
+        w = want_hits(n)
+        for attempt in range(5):
+            plog = run_port(n, f"-{r}" if a.runs > 1 else "")
+            pp = parse_port(plog)
+            if w is None or hits(pp[1]) >= w or hits(v[1]) < w:
+                break
+        return n, v, pp
 
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=max(1, a.pj)) as ex:

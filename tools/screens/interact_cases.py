@@ -35,6 +35,8 @@ NOSRV = ("col", "held", "heldd", "watch", "handh", "swing", "pkt")  # (drops tha
 
 def case(floor=GRASS, extra=(), tiles=(), ents=(), give="", yaw=EAST, pitch=P_T, clicks=(4,), use_hold=None, lmb=(), sneak=False, watch=((2, 4, 0),), mode="s", ticks=24, time=6000,
          esc=0, known="", local=False, compare=ALL, floor_meta=0, pin=None, looks=(), screens=True):
+    if lmb and tuple(clicks) == (4,):
+        clicks = ()
     return dict(floor=(floor, floor_meta), extra=list(extra), tiles=list(tiles), ents=list(ents), give=give, yaw=yaw, pitch=pitch, clicks=list(clicks), use_hold=use_hold,
                 lmb=list(lmb), sneak=sneak, watch=list(watch), mode=mode, ticks=ticks, time=time, esc=esc, known=known, local=local, compare=compare, esc_after=esc, looks=list(looks), screens=screens)
 

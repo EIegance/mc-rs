@@ -1334,10 +1334,13 @@ impl Game {
             self.attack_cooldown = 0;
         }
         if self.attack_cooldown <= 0 {
-            match (holding, self.tick_pick) {
+            // (`handleMouseDown` works on a BLOCK crosshair target only: with a mob in front of the block the dig stops and nothing swings)
+            let entity_ahead = holding && self.pick_remote_entity().is_some();
+            match (holding && !entity_ahead, self.tick_pick) {
                 (true, Some(h)) => {
                     let creative = self.player.borrow().creative;
                     self.remote_parts(|r, w, b| r.inter.tick(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
+                    self.adopt_selected_in_place();
                     self.swing_arm();
                     self.hit_particles(h);
                 }
@@ -1545,6 +1548,7 @@ impl Game {
                 // wears and takes its arrow here too; one that wears out is heard by its own player)
                 self.sync_use_to_body();
                 self.with_body(|w, b| w.player_client_stop_using_item(b));
+                self.adopt_selected_in_place();
             }
             if let Some(r) = self.remote.as_mut() {
                 r.use_state = None;
@@ -2335,6 +2339,18 @@ impl Game {
         taken
     }
 
+    /// The stack in the selected slot after the client's own call worked on it IN PLACE (a tool worn by a block, a bow worn by its shot, a
+    /// flower pot's plant): Java holds the same object, so `ItemInHandRenderer.tick` does not take it for another item.
+    fn adopt_selected_in_place(&mut self) {
+        let (sel, stack) = {
+            let p = self.player.borrow();
+            (p.selected, p.selected_stack().cloned())
+        };
+        if let Some(s) = stack {
+            self.hand.adopt_in_place(sel, &s);
+        }
+    }
+
     /// Left click in a server game: an entity is attacked (`attackEntity`); a block starts to be mined (`startMiningBlock`).
     pub(super) fn remote_break_block(&mut self) {
         // `handleMouseClick(0)`: `player.swingArm()` whatever the crosshair is on
@@ -2357,6 +2373,7 @@ impl Game {
             return;
         };
         self.remote_parts(|r, w, b| r.inter.start(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
+        self.adopt_selected_in_place();
     }
 
     /// Right click in a server game (`handleMouseClick(1)` for a block): `useBlock` sends the click with the held stack and runs the
@@ -2376,6 +2393,12 @@ impl Game {
         // it is not used); when `player.interact` answers true on the client's copy of it (a lead, a feeding, a milking, a cart, a villager ...)
         // the held item is not used in the air as well
         let mut entity_hit = false;
+        if super::trace_p86() {
+            if let Some(r) = self.remote.as_ref() {
+                let near: Vec<String> = r.net.entities.map.iter().filter(|(_, e)| (e.entity.base().x - self.pos.0).abs() < 6.0 && (e.entity.base().z - self.pos.2).abs() < 6.0).map(|(id, e)| format!("{id}@{:.2},{:.2},{:.2}", e.entity.base().x, e.entity.base().y, e.entity.base().z)).collect();
+                eprintln!("[client] click from {:?} yaw {} pitch {}: entities near {near:?}", self.pos, self.yaw, self.pitch);
+            }
+        }
         if let Some(id) = self.pick_remote_entity() {
             if let Some(r) = self.remote.as_mut() {
                 r.inter.interact_entity(&mut r.net, slot, id);
@@ -3722,24 +3745,23 @@ mod tests {
         /// one; the last point of wear breaks it and the local player hears `random.break` (the server's own goes to the others only).
         #[test]
         fn flint_and_steel_on_tnt_wears_and_a_broken_one_is_heard_locally() {
-            let (mut net, _peer) = remote();
             let (mut w, body) = setup(true);
             let mut body = body.unwrap();
             w.log_sounds = true;
             crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 46, 0);
-            let held = Some(ItemStack::new(259, 1, 3));
-            let mut inter = Interaction::default();
-            let rc = right_click_block(&mut inter, &mut net, &mut w, Some(&mut body), 0, &held, true, (12, 63, 12, 1), (0.5, 1.0, 0.5));
-            assert!(rc.sent && rc.took);
+            // (the client's own `Block.use`, run before the packet goes out: `World::client_block_use`)
+            let sel = body.selected_slot as usize;
+            body.inventory.items[sel] = Some(ItemStack::new(259, 1, 3));
+            w.client_block_use(12, 63, 12, 0.0, &mut body);
             assert_eq!(w.get_block(12, 63, 12), 0, "`world.removeBlock`");
-            let worn = rc.used.expect("the worn stack");
+            let worn = body.inventory.items[sel].clone().expect("the worn stack");
             assert_eq!((worn.size, worn.metadata), (1, 4));
             assert!(w.heard.is_empty(), "{:?}", w.heard);
             // the last point of wear
             crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 46, 0);
-            let held = Some(ItemStack::new(259, 1, 64));
-            let rc = right_click_block(&mut inter, &mut net, &mut w, Some(&mut body), 0, &held, true, (12, 63, 12, 1), (0.5, 1.0, 0.5));
-            assert_eq!(rc.used.map(|s| s.size), Some(0));
+            body.inventory.items[sel] = Some(ItemStack::new(259, 1, 64));
+            w.client_block_use(12, 63, 12, 0.0, &mut body);
+            assert!(body.inventory.items[sel].is_none());
             let names: Vec<&str> = w.heard.iter().filter_map(|e| if let EntityEvent::Sound { name, .. } = e { Some(*name) } else { None }).collect();
             assert_eq!(names, ["random.break"], "{:?}", w.heard);
         }

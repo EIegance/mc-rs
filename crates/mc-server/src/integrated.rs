@@ -878,8 +878,16 @@ fn trace_server_state(server: &mut Server, conn: u32) {
         };
         // (and 35 ticks later: the original's trace starts 100 ticks into its world, the chunks round the spot have loaded their mobs)
         static NEAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        if near && NEAR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 35 {
+        let seen = if near { NEAR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) } else { 0 };
+        if near && (seen == 0 || seen == 8) {
+            let list: Vec<String> = server.world.entity_map.iter().filter(|(_, e)| at.len() == 2 && (e.base().x - at[0]).powi(2) + (e.base().z - at[1]).powi(2) <= 400.0).map(|(id, e)| format!("{id}@{:.2},{:.2},{:.2}", e.base().x, e.base().y, e.base().z)).collect();
+            eprintln!("[psrv-ents] early {seen}: {list:?}");
+        }
+        if near && seen >= 35 {
             *known = Some(server.world.entity_map.keys().copied().collect());
+            // (the mobs round the spot, to see why a click found none)
+            let list: Vec<String> = server.world.entity_map.iter().filter(|(_, e)| at.len() == 2 && (e.base().x - at[0]).powi(2) + (e.base().z - at[1]).powi(2) <= 64.0).map(|(id, e)| format!("{id}@{:.2},{:.2},{:.2}", e.base().x, e.base().y, e.base().z)).collect();
+            eprintln!("[psrv-ents] {list:?}");
         }
         0
     };
