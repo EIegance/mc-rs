@@ -1128,3 +1128,38 @@ fn the_ordered_pass_survives_empty_lists_growing_lists_and_regions_that_come_and
     assert!(seen_many > 1000 && coloured, "{seen_many} listed, coloured {coloured}");
     finish(r, t, "ordered growth");
 }
+
+#[test]
+fn a_list_of_more_than_two_hundred_fifty_six_groups_is_scanned_in_chunks_and_keeps_every_command_in_order() {
+    let Some((mut r, t)) = setup() else { return };
+    t.set_gpu_readback(true);
+    if !ordered_available(&t) {
+        return;
+    }
+    // no culling: every listed section makes its command, so the commands are the list, in the list's order, over a scan of 258 groups (the
+    // second dispatch's chunks hold two or more group totals each)
+    t.set_draw_options(DrawOptions { cull: false, ..GPU_ORDERED });
+    let quad = || layer_of(1, axis_quad(2, [4.0, 12.0, 4.0, 12.0, 0.0, 0.0], 8.0, RED_UV, [255, 255, 255, 140]));
+    let mut handles = Vec::new();
+    for i in 0..33_000u32 {
+        let key = ((i % 64) as i32, ((i / 64) % 16) as i32, (i / 1024) as i32);
+        handles.push(t.upload_section(key, 0, [None, quad()])[1]);
+    }
+    // (the first 64 of every 128 reversed: the list is not the order of the table slots)
+    for chunk in handles.chunks_mut(128) {
+        let half = chunk.len().min(64);
+        chunk[..half].reverse();
+    }
+    let (cam, mv) = ((8.0, 8.0, 600.0), look(0.0, 0.0));
+    let params = pass_params(1, false, cam, mv);
+    let _ = frame(&mut r, &t, vec![(params.clone(), handles.clone())]);
+    unsafe { r.device().raw().device_wait_idle() }.expect("wait idle");
+    let want = t.reference_ordered(&params, &handles);
+    let segments = t.gpu_commands_ordered(0);
+    let got: Vec<_> = segments.iter().flat_map(|(k, c)| c.iter().map(move |c| (*k, *c))).collect();
+    assert_eq!(want.len(), handles.len());
+    assert_eq!(got.len(), want.len(), "{} segments", segments.len());
+    assert!(got.iter().zip(&want).all(|(a, b)| a.0 == b.0 && a.1 == b.1), "the commands or their order differ");
+    assert!(segments.len() > 500, "{} segments", segments.len());
+    finish(r, t, "ordered long list");
+}
