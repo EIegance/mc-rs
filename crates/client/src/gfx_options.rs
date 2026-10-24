@@ -19,6 +19,9 @@
 //! - `section_graph=on|off` (SOD-6, `renderer=vulkan`): sections that no line of sight from the eye reaches past the drawn opaque faces are
 //!   left out of the terrain passes (`section_graph.rs`). The picture is the same; default [`SECTION_GRAPH_DEFAULT`] (off). `section_graph_gl=on|off`:
 //!   the same for the `gl` renderer, default off (the GL renderer's call sequence is the parity reference). Both apply at once.
+//! - `vk_opaque_front_to_back=on|off` (SOD-15, `renderer=vulkan` with the native terrain and `gpu_culling`; the picture is the same): the opaque terrain's regions are
+//!   drawn nearest first (by the distance from the eye to the region's box), so the depth test rejects hidden fragments early. Only the order of the draws
+//!   changes. Default [`VK_OPAQUE_FRONT_TO_BACK_DEFAULT`]. Applies at once.
 //! - `vk_watertight_seams=on|off` (SOD-6b, `renderer=vulkan` with the native terrain; NOT vanilla): the terrain's vertices are placed from their absolute
 //!   position alone, so neighbouring sections' shared corners are bit-identical and the 1-pixel cracks of the original's per-section matrices (and its
 //!   sparkle) are gone; the section graph then lets the faces on a section's box block (much more culling). Default [`VK_WATERTIGHT_DEFAULT`] (on); off is the
@@ -128,6 +131,8 @@ pub struct GfxOptions {
     /// `section_graph` (SOD-6; the Vulkan renderer's) and `section_graph_gl` (the OpenGL renderer's).
     pub section_graph: bool,
     pub section_graph_gl: bool,
+    /// `vk_opaque_front_to_back` (SOD-15; only the Vulkan renderer's native terrain reads it).
+    pub vk_opaque_front_to_back: bool,
     /// `vk_watertight_seams` (SOD-6b; only the Vulkan renderer's native terrain reads it).
     pub vk_watertight_seams: bool,
     /// `vk_vertex_palette` (SOD-5; only the Vulkan renderer's native terrain reads it).
@@ -187,6 +192,7 @@ impl Default for GfxOptions {
             gpu_culling: GPU_CULLING_DEFAULT,
             vk_gpu_translucent: VK_GPU_TRANSLUCENT_DEFAULT,
             section_graph: SECTION_GRAPH_DEFAULT,
+            vk_opaque_front_to_back: VK_OPAQUE_FRONT_TO_BACK_DEFAULT,
             vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
             vk_vertex_palette: VK_VERTEX_PALETTE_DEFAULT,
             section_graph_gl: false,
@@ -280,7 +286,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "vk_opaque_front_to_back" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -337,6 +343,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_gpu_translucent = resolve_switch(&value, "vk_gpu_translucent", VK_GPU_TRANSLUCENT_DEFAULT, warnings);
     o.section_graph = resolve_switch(&value, "section_graph", SECTION_GRAPH_DEFAULT, warnings);
     o.section_graph_gl = resolve_switch(&value, "section_graph_gl", false, warnings);
+    o.vk_opaque_front_to_back = resolve_switch(&value, "vk_opaque_front_to_back", VK_OPAQUE_FRONT_TO_BACK_DEFAULT, warnings);
     o.vk_watertight_seams = resolve_switch(&value, "vk_watertight_seams", VK_WATERTIGHT_DEFAULT, warnings);
     o.vk_vertex_palette = resolve_switch(&value, "vk_vertex_palette", VK_VERTEX_PALETTE_DEFAULT, warnings);
     o.emu_thread = resolve_emu_thread(&value, warnings);
@@ -668,6 +675,10 @@ pub const GPU_CULLING_DEFAULT: bool = true;
 /// The default of `vk_gpu_translucent` (SOD-7): on. The translucent pass' commands are made by an ordered compaction on the GPU; every frame is
 /// byte-identical to the CPU path's (`MC_GFX_DIFF=vk_gpu_translucent`), and the render thread saves the draw list it built per section.
 pub const VK_GPU_TRANSLUCENT_DEFAULT: bool = true;
+
+/// The default of `vk_opaque_front_to_back` (SOD-15): on. The GPU-made opaque pass draws its regions nearest first so early-Z rejects hidden fragments;
+/// the picture is the same (`MC_GFX_DIFF=vk_opaque_front_to_back`, the CPU lists as the deterministic gate).
+pub const VK_OPAQUE_FRONT_TO_BACK_DEFAULT: bool = true;
 
 // ---- M0: the tier of the Vulkan renderer (a separate block; docs/decisions/pending/n1c-bindless-entities.md) ----
 
@@ -1032,7 +1043,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1108,6 +1119,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("vk_gpu_translucent".into(), onoff(o.vk_gpu_translucent)));
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
+    v.push(("vk_opaque_front_to_back".into(), onoff(o.vk_opaque_front_to_back)));
     v.push(("vk_watertight_seams".into(), onoff(o.vk_watertight_seams)));
     v.push(("vk_vertex_palette".into(), onoff(o.vk_vertex_palette)));
     v.push(("emu_thread".into(), onoff(o.emu_thread)));
@@ -1740,6 +1752,21 @@ lazy_animation=on", &none).lazy_animation);
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("vk_gpu_translucent"), at("gpu_culling") + 1);
+    }
+
+    #[test]
+    fn vk_opaque_front_to_back_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_opaque_front_to_back, VK_OPAQUE_FRONT_TO_BACK_DEFAULT);
+        let (o, w) = options("vk_opaque_front_to_back=off", &[]);
+        assert_eq!((o.vk_opaque_front_to_back, w.len()), (false, 0));
+        assert!(options("vk_opaque_front_to_back=off", &[("MC_GFX_VK_OPAQUE_FRONT_TO_BACK", "on")]).0.vk_opaque_front_to_back);
+        let (o, w) = options("vk_opaque_front_to_back=maybe", &[]);
+        assert_eq!((o.vk_opaque_front_to_back, w.len()), (VK_OPAQUE_FRONT_TO_BACK_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_opaque_front_to_back: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_opaque_front_to_back".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_opaque_front_to_back"), at("vk_gpu_translucent") + 1);
     }
 
     #[test]

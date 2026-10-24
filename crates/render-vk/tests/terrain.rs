@@ -527,7 +527,7 @@ fn layer_of(index: usize, words: Vec<u32>) -> Option<Arc<render_vk::terrain::Com
     Some(Arc::new(compact_layer(index, &words, n as i32, 7, true, true, true)))
 }
 
-const ALL_OFF: DrawOptions = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false, gpu_translucent: false };
+const ALL_OFF: DrawOptions = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false, gpu_translucent: false, front_to_back: false };
 
 type Scene = Vec<((i32, i32, i32), [u32; 2])>;
 
@@ -715,7 +715,7 @@ fn a_bucketed_translucent_layer_is_never_skipped_for_facing_away() {
 
 // ---- VK11: the GPU culling
 
-const GPU: DrawOptions = DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: true, gpu_translucent: false };
+const GPU: DrawOptions = DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: true, gpu_translucent: false, front_to_back: false };
 
 /// Turns the GPU culling on; false (after a note) on a device without `drawIndirectCount`, where the CPU path draws and there is nothing to test.
 fn gpu_available(t: &Terrain) -> bool {
@@ -743,6 +743,8 @@ fn the_gpu_culling_never_changes_the_picture() {
         ("gpu, no bucket skip", DrawOptions { bucket_skip: false, ..GPU }),
         ("gpu, no culling", DrawOptions { cull: false, ..GPU }),
         ("gpu, no culling, no bucket skip", DrawOptions { cull: false, bucket_skip: false, ..GPU }),
+        ("gpu, regions nearest first (SOD-15)", DrawOptions { front_to_back: true, ..GPU }),
+        ("gpu, regions nearest first, no culling", DrawOptions { front_to_back: true, cull: false, ..GPU }),
     ];
     let (mut coloured, mut regions) = (0usize, 0u64);
     for pose in 0..24 {
@@ -765,6 +767,8 @@ fn the_gpu_culling_never_changes_the_picture() {
     }
     assert!(coloured >= 8, "only {coloured} of 24 poses show geometry");
     assert!(regions > 0);
+    let st = t.stats();
+    assert!(st.total_sorted_regions > 0 && st.total_sorted_regions < st.total_opaque_regions, "{} of {} regions sorted", st.total_sorted_regions, st.total_opaque_regions);
     finish(r, t, "gpu options");
 }
 

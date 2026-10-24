@@ -3458,6 +3458,19 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::translucent_totals,
             exact: true,
         }),
+        // SOD-15: `MC_GFX_DIFF=vk_opaque_front_to_back:2000:7` draws random cameras with the GPU-made opaque pass' regions in slot order and nearest first;
+        // the counts are the opaque regions drawn and those drawn nearest first
+        "vk_opaque_front_to_back" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "opaque regions",
+            verb: "drawn nearest first",
+            set: |on| {
+                vk_backend::set_front_to_back(on);
+            },
+            counts: vk_backend::front_to_back_totals,
+            exact: true,
+        }),
         // SOD-8: `MC_GFX_BENCH=lazy_animation:200:7` times the frame (and the sprite tick before it) with the lazy uploads off and on
         "lazy_animation" => Some(GfxToggle {
             key: key.into(),
@@ -3493,7 +3506,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, vk_opaque_front_to_back, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;
