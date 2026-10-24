@@ -398,11 +398,104 @@ impl Entities {
                 }
                 false
             }
-            // HorseBaseEntity.interactMob: the feeding, the armour, the saddle and the chest go through the owner / sneak / temper state
-            // and the horse inventory menu; the common answer there is true. NOT PORTED on the client (docs/NOT_PORTED.md): the click is
-            // handled as before (the server's packet does the work, the held item is used in the air as well).
+            MobKind::Horse => self.horse_interact(id, kind, h),
             _ => false,
         }
+    }
+
+    /// `HorseBaseEntity.interactMob` on the client's copy: the answer (true for nearly every click on a tame or rideable adult: the inventory,
+    /// the food, the armour, the saddle and the mount itself - `putPlayerOnBack` only calls `startRiding` on a server) and the stack a food or a
+    /// chest uses up. The heal / grow-up / temper effects are the server's (synced data comes back); a client's horse has temper 0.
+    fn horse_interact(&mut self, id: i32, kind: MobKind, h: &mut Hand) -> bool {
+        let Some(r) = self.map.get(&id) else { return false };
+        let Entity::PathMob(m) = &r.entity else { return false };
+        let Some(hs) = m.living.horse.as_ref() else { return false };
+        let (htype, tame, saddled, has_chest) = (hs.htype, hs.flags & 2 != 0, hs.flags & 4 != 0, hs.flags & 8 != 0);
+        let angry_horse = htype == 3 || htype == 4;
+        let ridden = m.base.rider.is_some();
+        let (health, max_health) = (m.living.health, m.living.max_health);
+        let age = self.breeding_age(id);
+        let adult = age >= 0;
+        if h.id() == Some(SPAWN_EGG) {
+            return self.animal_interact(id, kind, h);
+        }
+        if !tame && angry_horse {
+            return false;
+        }
+        if tame && adult && h.p.base.sneaking {
+            return true;
+        }
+        if adult && ridden {
+            return self.animal_interact(id, kind, h);
+        }
+        if let Some(held) = h.id() {
+            let mut used = false;
+            if htype == 0 && matches!(held, 417..=419) {
+                return true;
+            }
+            if !angry_horse {
+                // (food, heal points, grow-up ticks, temper points)
+                let (heal, grow, temper) = match held {
+                    296 => (2.0f32, 60, 3),
+                    353 => (1.0, 30, 3),
+                    297 => (7.0, 180, 3),
+                    170 => (20.0, 180, 0),
+                    260 => (3.0, 60, 3),
+                    // GOLDEN_CARROT / GOLDEN_APPLE: also the love of a tame horse of age 0
+                    396 | 322 => {
+                        if tame && age == 0 {
+                            used = true;
+                            if let Some(Entity::PathMob(m)) = self.map.get_mut(&id).map(|r| &mut r.entity) {
+                                m.in_love = 600;
+                            }
+                        }
+                        if held == 396 { (4.0, 60, 5) } else { (10.0, 240, 10) }
+                    }
+                    _ => (0.0, 0, 0),
+                };
+                if health < max_health && heal > 0.0 {
+                    used = true;
+                }
+                if !adult && grow > 0 {
+                    used = true;
+                }
+                if temper > 0 && (used || !tame) && temper < 100 {
+                    used = true;
+                }
+            }
+            if !tame && !used {
+                if let Some(s) = h.held().cloned() {
+                    let mut s = s;
+                    if self.item_interact(id, &mut s) {
+                        return true;
+                    }
+                }
+                return true;
+            }
+            if !used && matches!(htype, 1 | 2) && !has_chest && held == 54 {
+                used = true;
+            }
+            if !used && adult && !saddled && held == SADDLE {
+                return true;
+            }
+            if used {
+                if !h.creative {
+                    h.dec();
+                    h.clear_if_empty();
+                }
+                return true;
+            }
+        }
+        if !adult || ridden {
+            return self.animal_interact(id, kind, h);
+        }
+        if let Some(mut s) = h.held().cloned() {
+            if self.item_interact(id, &mut s) {
+                return true;
+            }
+        }
+        // putPlayerOnBack: the rider is the server's
+        true
     }
 
     /// `CowEntity.interactMob`: an empty bucket (not in creative) becomes a milk bucket, or the milk is added to the inventory (dropped when

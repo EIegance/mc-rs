@@ -129,6 +129,19 @@ def compile_shot():
     return os.pathsep.join([str(jar), str(s.GAME / "client.jar"), *libs])
 
 
+def patch_level_spawn(level_dat, x, y, z):
+    """`SpawnX` / `SpawnY` / `SpawnZ` of a gzipped level.dat (int tags) set to x, y, z."""
+    import gzip
+    raw = bytearray(gzip.decompress(Path(level_dat).read_bytes()))
+    for name, v in (("SpawnX", x), ("SpawnY", y), ("SpawnZ", z)):
+        key = b"\x03\x00\x06" + name.encode()
+        at = raw.find(key)
+        if at < 0:
+            raise SystemExit(f"{level_dat}: no {name} tag")
+        raw[at + len(key):at + len(key) + 4] = int(v).to_bytes(4, "big", signed=True)
+    Path(level_dat).write_bytes(gzip.compress(bytes(raw)))
+
+
 _WORLD_LOCKS = {}
 _WORLDS_BUILT = set()
 
@@ -158,6 +171,10 @@ def capture(cp, name):
                 subprocess.run([sys.executable, "-I", str(SRC / "build_world.py"), keys["world"], str(built)], check=True)
                 _WORLDS_BUILT.add(keys["world"])
         shutil.copytree(built, game / "saves" / keys.get("save", "scene"))
+        if "spawn" in keys:
+            # spawn=x,y,z (INTERACT-AUDIT): the world spawn of this scene's copy: the player logs in near it (no far teleport: the entity tracker of the
+            # original sends no mob to a player who was teleported far)
+            patch_level_spawn(game / "saves" / keys.get("save", "scene") / "level.dat", *[int(float(v)) for v in keys["spawn"].split(",")])
     out = GOLD / name
     if out.exists():
         shutil.rmtree(out)
