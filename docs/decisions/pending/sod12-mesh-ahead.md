@@ -25,5 +25,12 @@ remaining mesh-ahead cost). The picks cannot depend on it (FIFO = pick order), s
 **Why not rely on dirty marks instead of comparing at `take`** (about a third of the remaining main-thread cost): a world change that is not marked
 would then put a stale mesh on screen; the compare is the proof the mesh equals the inline one.
 
-**Evidence.** See the report of the slice and `docs/research/SODIUM_PLAN.md` 5.3: `mesh_order` (picks with and without the workers identical over
-260 frames), `scratch_meshes_are_identical` (45 000 sections), `meshes_made_ahead_are_the_inline_meshes`, screens 42/42 at 0.000 % with the layer.
+**Evidence** (`docs/research/SODIUM_PLAN.md` 5.3). Sim of the main thread's cost per picked section: -41 % (6 picks a frame), -81 % (40 picks on 8
+workers), -65 % (12 picks on 3), -43 % (ocean). Real client at a 120 fps cap (clean rounds only: another agent's game on the GPU makes a round 10 x slower
+in the terrain pass), mesh time per compiled section -10 % (load) and -14 % (flight), mesh-ahead spans -34 % / -29 %, 1 % low 64 -> 66 fps (near the
+noise). Proofs: `meshes_made_ahead_are_the_inline_meshes` (also: the picks with and without workers are identical over 260 frames; a real run's
+`MC_MESH_ORDER_LOG` differs between two runs of the same exe at pick 15, so it cannot be diffed), `scratch_meshes_are_identical` (45 000 sections),
+screens 42/42 at 0.000 % with the layer.
+
+**Open.** `take`'s comparison of 27 sections with the world is now the largest part of the main-thread cost left (0.009 of 0.023 ms a section); a
+cheaper exact proof would need a change counter on sections. The client relight's per-copy light window is still cloned for each guess.

@@ -236,7 +236,7 @@ Each slice keeps the GL scenes at 0.000 % and `gltrace.py` at `GLTRACE OK`. Vulk
 | **SOD-9** | S | **Graph -> entity / block-entity dry-draw**: C1's `Query::is_hidden` also accepts "every section the bounds touch is unreached by SOD-6" | both with C1 | SOD-6 | C1's random-camera differential (`MC_OCC_DIFF`) |
 | **SOD-10** | S-M | **Early-Z split of layer 0** (solid without `discard` + cutout), with the coplanar-order guard | Vulkan | measure first (only when GPU-bound) | `MC_GFX_DIFF` + look gate; a mesh-level unit test for the guard |
 | **SOD-11** | S | **Fully-fogged sections pipeline** (depth + fog colour) | Vulkan | SOD-0 shows GPU time beyond the fog | `MC_GFX_DIFF` at Far / view 32 with each fog mode |
-| **SOD-12** | M | **Mesh-ahead scheduling**: a cost estimator per section kind (empty, solid, fluid, foliage) for the guesses, worker wake-up by budget, per-thread scratch, clone-cache reuse. Vanilla's picks and upload order untouched | both (perf layer) | SOD-1 | `mesh_order_log` identical; screens 0.000 %; 1 % lows in `fly` / chunk-load storm |
+| **SOD-12** | M | **Mesh-ahead scheduling**: a cost estimator per section kind (empty, solid, fluid, foliage) for the guesses, worker wake-up by budget, per-thread scratch, clone-cache reuse. Vanilla's picks and upload order untouched | both (perf layer) | SOD-1 | `mesh_order_log` identical; screens 0.000 %; 1 % lows in `fly` / chunk-load storm **Done 2026-10-23** (`mesh_ahead.rs`, `block_renderer::scratch`: the clone cache (column snapshots shared by the copies, LRU 256, dropped by the dirty marks, still compared with the world at `take`), a guess depth that follows the picks, per-thread storage for the mesher's caches; all default on. Main thread per picked section in the mesh-ahead sim -41 % (6 picks a frame) to -81 % (40 picks a frame on 8 workers); the real client at a 120 fps cap spends 10 % (load) to 14 % (flight) less main-thread time per compiled section, 1 % low 64 -> 66 fps and p99 9.96 -> 9.66 ms (small, near the noise). **The cost estimator did not pay and is not in the game** (`mesh_cost.rs`, test only: fitted R2 0.95, but the pass over the ids costs the main thread more than the choices save). Picks with and without workers identical over 260 frames, `CompiledChunk` identical over 45 000 sections (scratch) and 167 pipeline sections with edits; screens 42/42 at 0.000 %; section 5.3) |
 | **SOD-13** | M / L | **M2 two-phase Hi-Z** (already planned), now behind the graph, with the tie-order rule of C6s | Vulkan modern | SOD-6, VK11 | as M2 |
 | **SOD-14** | S | GL `KHR_no_error` context as a player-build option | GL opt-in | - | screens 0.000 % with it on; FPS A/B |
 | **SOD-E** | S to measure, M to build | **CPU back-face culling of entity cuboids and item quads** (Flerovium-style: a cuboid's faces that show their back to the eye are not submitted). Exact form and hooks in 4.3 | Vulkan (N1 / N3 sinks); GL opt-in only, default off | SOD-1..4 landed; an entity vertex bench (SOD-0 style: `n1_mobs`, `occl_open`, `ep_shadows`, 130 dropped items) shows vertex work as the limit | `MC_GFX_DIFF=entity_backface` byte-identical on the entity and item scenes with random cameras; a unit test of the face test against a software rasteriser's window-space area (rotated, mirrored, near-plane cases) |
@@ -449,6 +449,56 @@ In view, half the bytes go: the eager path also writes every frame into the GL a
 only when a draw samples the sprite. With vanilla textures the main thread saves nothing measurable (a frame's uploads are 1 KB each); with an HD pack it saves up to
 1.4 ms a frame (256 x 256) and out of view the frame costs what a frame without animation does. The vertex scan in the mesher is 2.2 % of a compile (9 146 ns of
 410 794 ns per section, 5 299 sections of the bench worlds with water, lava, fire and portal blocks scattered in; `animated_sprite_sets_match_a_brute_force_scan`).
+
+### 5.3 Measured: mesh-ahead scheduling (SOD-12, PC, release)
+
+**What changed.** (1) The nine columns of a guess's `MeshInput` are `Arc` snapshots of the whole column shared by the copies of neighbouring sections (`ColumnCache`, LRU of 256 columns,
+dropped when a section of the column is marked; `MeshInput::matches` still compares the copy with the world when the mesh is taken, so a stale snapshot costs a refused mesh, not a wrong
+one). Before, each guess cloned 27 sections (380 KB, 135 allocations) on the main thread. (2) The number of guesses in flight follows the sections the last 8 frames picked (1.5 x the most,
+four per worker at least, 16 at most; four per worker again when more than a fifth of the guesses taken were not done in time). With a fixed four per worker a frame that picks more
+sections than that meshes the rest inline on the main thread while the workers idle. At the 120 fps cap the load picks 76 sections in the worst 1 % of frames (169 at most), at 800 fps 1 (5 at most).
+(3) The light / tint / fluid caches of the mesher keep their arrays per thread (`block_renderer::scratch`). A section with no block is not copied.
+
+**Sim** (`ahead_bench` in `mesh_ahead.rs`: all sections of a generated area dirty, each simulated frame takes N picks with the real `MeshQueue::take_next`, takes the meshes made ahead or compiles inline,
+predicts the next picks, then sleeps 5 ms for the workers; the camera flies on; medians of 9 interleaved rounds, PC shared). Main thread milliseconds per picked section (compiling it inline: 0.21-0.35):
+
+| world, workers, picks a frame | old (4 per worker, 27 sections cloned) | clone cache | depth | both |
+|---|---|---|---|---|
+| explore, 8, 6 | 0.0391 | 0.0230 | 0.0380 | **0.0232** (-41 %) |
+| explore, 8, 40 | 0.0610 | 0.0552 | 0.0194 | **0.0116** (-81 %) |
+| jungle, 3, 12 | 0.0487 | 0.0422 | 0.0249 | **0.0169** (-65 %) |
+| ocean, 8, 12 | 0.0266 | 0.0149 | 0.0260 | **0.0152** (-43 %) |
+
+The copy is the part that goes (0.0227 -> 0.0034 ms per section in the explore world, 175 columns copied for 538 guesses); what is left is `take`'s comparison with the world (27 sections, 0.009) and
+`likely_next` (0.0065), both needed for the proof that the mesh equals the inline one. The depth matters when a frame picks more than 4 per worker (the "inline" part of the 40-pick row: 0.0476 -> 0.0027).
+The per-thread storage: -0.5 to -1.4 % of a compile (explore -0.96, jungle -0.56, ocean -1.42, superflat -0.88, fluid_soup +0.15; `scratch_bench`).
+
+**Real client** (perf_bench world, view 10, 120 fps cap, Vulkan, 63 s of load / 10 s spin / 20 s flight; `sumab` of three clean rounds, a round is clean when its terrain pass costs under 0.2 ms: another
+agent's game drawing at the same time makes it 10 x slower). 
+
+| | old build | same build, 3 switches off | new |
+|---|---|---|---|
+| load: `updatechunks` ms per compiled section (27 400 sections) | 0.265 (7 runs) | 0.257 (6) | **0.238** (5), -10 % |
+| load: `ahead_predict` + `ahead_take` ms in the phase | - | 803 | **528**, -34 % |
+| load: p99 frame ms, 1 % low fps | 9.96, 64 | 10.03, 63 | 9.66, 66 |
+| flight: `updatechunks` ms per compiled section (34 000) | 0.1595 | 0.1591 | **0.1377**, -14 % |
+| flight: `ahead_predict` + `ahead_take` ms in the phase | - | 438 | **310**, -29 % |
+| flight: p99 frame ms, 1 % low fps | 11.32, 85 | 11.50, 83 | 11.07, 86 |
+
+In every matched round the new build is below the old one (-7 to -14 % per section in the load). The meshes made ahead and used: 14 450 / 14 584 / 14 977 of 27 400 picks (the rest are
+sections with nothing to draw), refused 96 / 99 / 183 (deeper guesses are overtaken by more changes), late 25 / 29 / 15. Uncapped runs (800 fps, one pick a frame, so the depth stays at four per worker) were too noisy to read: other
+processes on the PC moved the same build by 30 % from one round to the next.
+
+**The cost estimator** (`mesh_cost.rs`): one pass over a section's ids counts the cells of five classes (air, solid cube, fluid, foliage, other) and the cells beside air along x and y; a linear
+model fitted to the compile times of 8 877 sections of the bench worlds gives R2 0.95 and a mean relative error of 12.5 % (the mean of each dominant class: R2 0.20, 58 %). As the scheduler (skip
+empties, bound the compile work in flight to a budget of 3 ms per worker) it brought nothing: 94 % of the guesses were used already, the workers have idle time, the picks do not depend on it (the
+queue is FIFO in pick order), and the pass costs 3-6 us a candidate, +7 % of the remaining mesh-ahead cost in the sim. Not in the game; `cost_model_fit` reproduces the fit.
+
+**Proofs.** `mesh_ahead::tests::meshes_made_ahead_are_the_inline_meshes` (260 frames of predict / take with the cache and the adaptive depth on, three edits of the world announced and unannounced:
+167 meshes equal the inline ones, 14 refused, and the sequence of picks equals that of a queue that never saw a worker), `a_copy_meshes_as_the_world_and_notices_changes` (1 744 sections through
+the cache and without it, stale snapshots refused), `mesh_bench::scratch_meshes_are_identical` (45 000 compiles of every bench world, plain and edited), screens `all` over 42 terrain scenes with the
+performance layer: 42/42 at 0.000 %. A real run's `MC_MESH_ORDER_LOG` cannot be diffed (two runs of the same exe already differ at pick 15: arrival timing); the picks come from `MeshQueue::take_next`,
+which this slice does not touch.
 
 ---
 
