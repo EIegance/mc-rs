@@ -1,0 +1,42 @@
+"""Mutants of the ordered translucent pass (SOD-7); tests: render-vk/terrain (tests/terrain.rs on lavapipe, unit tests of the model with render-vk/render_vk)."""
+S = 'crates/render-vk/shaders/terrain_order.wgsl'
+G = 'crates/render-vk/src/terrain/gpuorder.rs'
+R = 'crates/render-vk/src/terrain/renderer.rs'
+B = 'crates/render-vk/src/terrain/book.rs'
+MUTS = [
+    (S, 'if (cull_table[head + 3u] != pass_u.misc.y) {', 'if (cull_table[head + 3u] == pass_u.misc.y) {'),
+    (S, 'if (total == 0u || total > pass_u.misc.z) {', 'if (total == 0u) {'),
+    (S, '< -MARGIN) {\n            return 0u;', '< -MARGIN - 8.0) {\n            return 0u;'),
+    (S, 'select(lo.x, hi.x, pn.x >= 0.0)', 'select(hi.x, lo.x, pn.x >= 0.0)'),
+    (S, '    *first = cull_table[l];', '    *first = cull_table[l] + 4u;'),
+    (S, 'let l = head + 4u + pass_u.misc.w * LAYER_WORDS;', 'let l = head + 4u + LAYER_WORDS * 0u;'),
+    (S, '        flags[li] += add;', '        flags[li] = add;'),
+    (S, '    for (var d = 1u; d < GROUP; d = d << 1u) {', '    for (var d = 1u; d < GROUP / 2u; d = d << 1u) {'),
+    (S, 'scratch[i * 4u + 1u] = flags[li] - draws;', 'scratch[i * 4u + 1u] = flags[li];'),
+    (S, 'scratch[i * 4u] = quads * 6u;', 'scratch[i * 4u] = quads * 5u;'),
+    (S, 'sums[wg.x] = flags[li];', 'sums[wg.x] = flags[li] + 1u;'),
+    (S, '    var run = chunk_sums[li] - total;', '    var run = chunk_sums[li];'),
+    (S, '            sums[start + k] = run;\n            run += v;', '            sums[start + k] = run;'),
+    (S, 'let at = sums[i / GROUP] + scratch[i * 4u + 1u];', 'let at = scratch[i * 4u + 1u];'),
+    (S, 'let seg_at = sums[seg / GROUP] + scratch[seg * 4u + 1u];', 'let seg_at = scratch[seg * 4u + 1u];'),
+    (S, 'let w = (seg + at - seg_at) * 5u;', 'let w = (at - seg_at) * 5u;'),
+    (S, 'cmds[w + 4u] = list[i * 2u];', 'cmds[w + 4u] = list[i * 2u + 1u];'),
+    (S, 'cmds[w + 3u] = scratch[i * 4u + 2u];', 'cmds[w + 3u] = scratch[i * 4u + 2u] + 1u;'),
+    (S, 'counts[seg] = at + draws - seg_at;', 'counts[seg] = at - seg_at;'),
+    (S, 'if (i + 1u == n || list[(i + 1u) * 2u + 1u] != seg) {', 'if (i + 1u == n || list[(i + 1u) * 2u + 1u] == seg) {'),
+    (G, 'let groups = n.div_ceil(u64::from(GROUP)).max(1);', 'let groups = (n / u64::from(GROUP)).max(1);'),
+    (G, 'd.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipelines[2]);', 'd.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipelines[0]);'),
+    (G, 'GpuCull::ensure(&mut p.sums, dev, "terrain order sums", groups * 4,', 'GpuCull::ensure(&mut p.sums, dev, "terrain order sums", 4,'),
+    (G, 'Some(m) => segments.iter().map(|s| word(m, s.first as usize).min(s.len)).collect(),', 'Some(m) => segments.iter().map(|s| word(m, s.first as usize)).collect(),'),
+    (G, '        self.words.push(slot);\n        self.words.push(seg.first);', '        self.words.push(slot);\n        self.words.push(self.words.len() as u32 / 2);'),
+    (G, '            run += u32::from(entries[i].0 != 0);', '            run += 1;'),
+    (G, 'let seg_at = sums[seg / g] + rank[seg];', 'let seg_at = rank[seg];'),
+    (R, 'self.opts.gpu_cull && self.opts.gpu_translucent && !self.gpu_failed && self.dev.has_indirect_count() && params.layer == 1', 'self.opts.gpu_cull && !self.gpu_failed && self.dev.has_indirect_count() && params.layer == 1'),
+    (R, '            if handle & GHOST != 0 {\n                continue;\n            }\n            let Some(s) = handle.checked_sub(1) else { continue };\n            if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {\n                continue;\n            }\n            let rs', '            let Some(s) = (handle & !GHOST).checked_sub(1) else { continue };\n            if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {\n                continue;\n            }\n            let rs'),
+    (R, 'Some((r, listed)) if r == rs => {', 'Some((r, listed)) if r != rs => {'),
+    (R, 'if self.opts.cull && frustum.classify(lo, hi) == Class::Out {\n                                    regions_out += 1;', 'if self.opts.cull && frustum.classify(lo, hi) != Class::Out {\n                                    regions_out += 1;'),
+    (R, 'cmd_offset: u64::from(g.first) * draw::CMD_SIZE as u64, count_offset: u64::from(g.first) * 4, cap: g.len,', 'cmd_offset: u64::from(g.first) * draw::CMD_SIZE as u64, count_offset: 0, cap: g.len,'),
+    (R, 'cmd_offset: u64::from(g.first) * draw::CMD_SIZE as u64, count_offset: u64::from(g.first) * 4, cap: g.len,', 'cmd_offset: 0, count_offset: u64::from(g.first) * 4, cap: g.len,'),
+    (R, '        if !self.opts.cull {\n            cull.planes = [[0.0, 0.0, 0.0, 1.0]; 6];\n        }\n        let order =', '        let order ='),
+    (B, '        self.region_slot_of[slot as usize] = region_slot;', '        self.region_slot_of[slot as usize] = 0;'),
+]

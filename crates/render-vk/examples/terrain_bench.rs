@@ -1,4 +1,5 @@
-//! `cargo run --release -p render-vk --example terrain_bench -- [--radius N] [--frames N] [--rounds N] [--size WxH] [--validation]` (VK10's bench, VK11's GPU row).
+//! `cargo run --release -p render-vk --example terrain_bench -- [--radius N] [--frames N] [--rounds N] [--size WxH] [--ocean] [--validation]` (VK10's bench, VK11's GPU row,
+//! SOD-7's ordered translucent row; `--ocean`: every column has a flat water section, 256 surface quads, like an ocean).
 //!
 //! A dense synthetic terrain (every section of a (2 * radius + 1)^2 column grid, five sections high, a few hundred random axis-aligned quads
 //! each, one in eight with a translucent layer too) drawn by the native terrain into an offscreen target while the camera turns. Each
@@ -63,6 +64,17 @@ fn layer(rng: &mut Rng, index: usize, quads: usize, alpha: u8) -> Arc<CompactLay
     Arc::new(compact_layer(index, &words, (words.len() / 8) as i32, 7, true, true, true))
 }
 
+/// An ocean section's water: the surface quad of every block of the 16 x 16 column, near the top of the section (vanilla's `RenderBlocks` for still water).
+fn ocean_layer(index: usize) -> Arc<CompactLayer> {
+    let words: Vec<u32> = (0..256)
+        .flat_map(|i| {
+            let (x, z) = ((i % 16) as f32, (i / 16) as f32);
+            axis_quad(1, [x, x + 1.0, 0.0, 0.0, z, z + 1.0], 14.5, [0.25, 0.25], [255, 255, 255, 150])
+        })
+        .collect();
+    Arc::new(compact_layer(index, &words, (words.len() / 8) as i32, 7, true, true, true))
+}
+
 fn perspective(fov_deg: f32, aspect: f32, n: f32, f: f32) -> [f32; 16] {
     let t = 1.0 / (fov_deg.to_radians() / 2.0).tan();
     let mut m = [0f32; 16];
@@ -95,7 +107,7 @@ fn median(v: &mut [f64]) -> f64 {
 }
 
 fn main() {
-    let (mut radius, mut frames, mut rounds, mut size, mut validation) = (20i32, 150usize, 3usize, (1280u32, 720u32), false);
+    let (mut radius, mut frames, mut rounds, mut size, mut validation, mut ocean) = (20i32, 150usize, 3usize, (1280u32, 720u32), false, false);
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -108,6 +120,7 @@ fn main() {
                 size = (w.parse().expect("W"), h.parse().expect("H"));
             }
             "--validation" => validation = true,
+            "--ocean" => ocean = true,
             other => panic!("unknown argument {other}"),
         }
     }
@@ -137,14 +150,15 @@ fn main() {
         for z in -radius..=radius {
             for y in 0..5 {
                 let quads = 150 + (rng.next() % 200) as usize;
-                let water = (x + z + y).rem_euclid(8) == 0;
-                let layers = [Some(layer(&mut rng, 0, quads, 255)), water.then(|| layer(&mut rng, 1, 24, 150))];
+                let water = if ocean { y == 3 } else { (x + z + y).rem_euclid(8) == 0 };
+                let wet = water.then(|| if ocean { ocean_layer(1) } else { layer(&mut rng, 1, 24, 150) });
+                let layers = [Some(layer(&mut rng, 0, quads, 255)), wet];
                 sections.push(((x, y, z), terrain.upload_section((x, y, z), 0, layers)));
             }
         }
     }
     sections.sort_by_key(|&((x, y, z), _)| {
-        let (dx, dy, dz) = (x * 16 + 8, y * 16 + 8 - 40, z * 16 + 8);
+        let (dx, dy, dz) = (x * 16 + 8, y * 16 + 8 - if ocean { 90 } else { 40 }, z * 16 + 8);
         i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy) + i64::from(dz) * i64::from(dz)
     });
     let opaque: Vec<u32> = sections.iter().map(|s| s.1[0]).collect();
@@ -162,7 +176,7 @@ fn main() {
     ];
     let proj = perspective(70.0, size.0 as f32 / size.1 as f32, 0.05, 16.0 * radius as f32 + 64.0);
     let fog = Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false };
-    let cam = (0.0f64, 40.0f64, 0.0f64);
+    let cam = (0.0f64, if ocean { 90.0f64 } else { 40.0f64 }, 0.0f64);
     let pass = |layer: usize, depth_only: bool, mv: [f32; 16]| PassParams { layer, depth_only, cam, proj, model_view: mv, fog, alpha_ref: 0.1, lightmap: [0xFFFF_FFFF; 256] };
 
     #[derive(Default)]

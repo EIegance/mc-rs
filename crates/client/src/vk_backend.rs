@@ -113,6 +113,14 @@ mod real {
         }
     }
 
+    /// What the native terrain's passes of the last frame that ended cost the recording thread (microseconds, culling dispatches included) and how many
+    /// draw calls they made (the frame log's `#terrain_record_us` / `#terrain_calls`).
+    pub fn terrain_frame_figures() -> Option<(u64, u64)> {
+        let t = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let s = if render_vk::emu::active_threaded() { t.ended_frame_stats() } else { t.stats() };
+        Some((u64::from(s.frame.record_us), u64::from(s.frame.calls)))
+    }
+
     /// Sections the blended translucent passes listed since the start, and those whose commands the GPU made in the game's order.
     pub fn translucent_totals() -> (u64, u64) {
         match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
@@ -610,7 +618,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, translucent_totals, VkState};
+pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -644,6 +652,10 @@ mod none {
 
     pub fn translucent_totals() -> (u64, u64) {
         (0, 0)
+    }
+
+    pub fn terrain_frame_figures() -> Option<(u64, u64)> {
+        None
     }
 
     pub fn terrain_active() -> bool {
@@ -732,7 +744,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, translucent_totals, VkState};
+pub use none::{apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

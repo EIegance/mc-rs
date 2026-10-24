@@ -2684,6 +2684,11 @@ impl App {
             // (the worker thread's CPU time, its spins included: cycles, shown as ms like the main thread's spans)
             frame_log::count("emu_worker_cpu", worker_cycles);
         }
+        // (the native terrain's recording cost and draw calls of the last frame that ended, SOD-7's bench)
+        if let Some((record_us, calls)) = vk_backend::terrain_frame_figures() {
+            frame_log::count("#terrain_record_us", record_us);
+            frame_log::count("#terrain_calls", calls);
+        }
         // (the frame log's time axis: when the frame started and when its swap returned, microseconds since the start)
         frame_log::count("#swap_t_us", frame_limiter::micros_since_start());
         self.sync_frame_rate(pace);
