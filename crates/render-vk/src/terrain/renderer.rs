@@ -1344,8 +1344,8 @@ impl Inner {
     /// lightmap alpha = 1` must pass the test (`alpha_ref` below 1, the lightmap's alpha 255) and the atlas' mip levels must keep every tap inside the
     /// sprite (no mip levels, or the tile grid the shader clamps to).
     fn solid_usable(&self, params: &PassParams) -> bool {
-        // (`!(a < b)`: a reference that is NaN cannot be trusted either)
-        if !(params.alpha_ref < 1.0) || params.lightmap.iter().any(|px| px >> 24 != 0xFF) {
+        // (not `Less`: a reference that is NaN cannot be trusted either)
+        if params.alpha_ref.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less) || params.lightmap.iter().any(|px| px >> 24 != 0xFF) {
             return false;
         }
         self.atlas.as_ref().is_none_or(|a| a.mips == 0 || a.tiles.tile > 0)
