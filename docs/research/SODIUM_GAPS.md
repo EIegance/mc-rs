@@ -257,7 +257,7 @@ Already specified in SODIUM_PLAN T11 / section 4. Measured justification: terrai
   1280x720, 11 interleaved rounds, the user's game running): calls to the emulator 17 976 -> 839 a frame (346 runs took 16 506 calls and ran 2 182 commands), render thread 0.338 -> 0.193 ms, wall
   0.994 -> 0.942 ms, main entities span 0.563 -> 0.543 (equal: recording a call costs about what queueing it did, the model code and the occlusion test stay). 15 scenes x 1 500-2 000 random cameras
   byte-identical, also with every judgeable entity forced dry (`MC_OCC_FORCE_DRY=1`), baseline tier, `emu_thread` off; GL traces of the GL renderer equal to the merge-base's; unit tests of random
-  streams against the full call stream (state and epoch); 28 of 30 mutants killed, the 2 others equivalent.
+  streams against the full call stream (state and epoch); 29 of 30 mutants killed, the other is equivalent.
 
 ### SOD-18 (L): native model walk for visible entities (exact Sodium `EntityRenderer`)
 
