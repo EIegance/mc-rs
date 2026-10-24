@@ -25,7 +25,9 @@ use std::time::{Instant, SystemTime};
 
 use mc_settings::{Apply, Setting, Side, SETTINGS};
 
-pub use mc_settings::file::{is_format2, opt_var, parse_bool, parse_file, FILE_NAME, FORMAT_HEADER, GAME_MARKER, LEGACY_GRAPHICS_FILE};
+pub use mc_settings::file::{is_format2, opt_var, parse_bool, parse_file, FILE_NAME, GAME_MARKER, LEGACY_GRAPHICS_FILE};
+#[cfg(test)]
+pub use mc_settings::file::FORMAT_HEADER;
 use mc_settings::file::{modified, old_name, write_atomic};
 
 /// Whether `value` is the default of the registry row `setting` for a start with the Vulkan renderer (or not) in this build.
@@ -34,6 +36,7 @@ pub fn is_default(setting: &Setting, value: &str, vulkan: bool) -> bool {
 }
 
 /// Whether the file names the Vulkan renderer, and whether this build runs it (a build without the Vulkan renderer starts `gl`).
+#[cfg(test)]
 fn renderers(file: &HashMap<String, String>) -> (bool, bool) {
     mc_settings::file::renderers(file, cfg!(feature = "vulkan"))
 }
