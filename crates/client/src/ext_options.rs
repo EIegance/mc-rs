@@ -738,7 +738,7 @@ mod tests {
     #[test]
     fn the_launchers_flags_and_variables_give_its_settings() {
         // what `launcher::game::client_command` passes for the sample settings (the values it always sets)
-        let args: Vec<String> = ["--ctrl-sprint", "--modern-stats-screen", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on", "--cull-leaves", "3"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["--ctrl-sprint", "--modern-stats-screen", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on", "--cull-leaves", "3", "--render-scale", "75", "--upscaler", "nearest"].iter().map(|s| s.to_string()).collect();
         let env = |n: &str| {
             Some(match n {
                 "MC_BG_FPS" => "20",
@@ -750,6 +750,8 @@ mod tests {
                 "MC_OCCLUSION_CULLING" => "0",
                 "MC_SKIN_TRANSPARENCY" => "1",
                 "MC_CULL_LEAVES" => "off",
+                "MC_RENDER_SCALE" => "75",
+                "MC_UPSCALER" => "nearest",
                 "MC_FLIGHT_RECORDER" => "0",
                 "MC_FLIGHT_SECONDS" => "60",
                 "MC_FLIGHT_KEY" => "M",
