@@ -630,7 +630,10 @@ mod tests {
         // (the keys of the sample that are at the game's default are not written: the sample says stats_per_world=off, and occlusion_culling=off
         // is the default of a build without the performance layer)
         let d = ExtOptions::default();
-        let want: Vec<String> = body(SAMPLE).into_iter().filter(|l| l.split_once('=').is_some_and(|(k, v)| d.get(k).as_deref() != Some(v))).map(str::to_string).collect();
+        let mut want: Vec<String> = body(SAMPLE).into_iter().filter(|l| l.split_once('=').is_some_and(|(k, v)| d.get(k).as_deref() != Some(v))).map(str::to_string).collect();
+        // (in the registry's order, which groups the keys by page)
+        let place = |l: &String| mc_settings::SETTINGS.iter().position(|s| l.split_once('=').is_some_and(|(k, _)| k == s.key));
+        want.sort_by_key(place);
         let got: Vec<String> = text.lines().filter(|l| !l.starts_with('#')).map(str::to_string).collect();
         assert_eq!(got, want, "the launcher's tests pin the same lines");
         assert_eq!(resolve(&[], &no_env, &parse_file(&text)), sample());
