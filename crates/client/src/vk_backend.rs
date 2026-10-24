@@ -75,6 +75,27 @@ mod real {
     /// The emulator, whose work may run on a worker (`emu_thread`, which can change while the game runs): what [`push_current_normal`] queues on.
     static NORMAL_EMU: std::sync::OnceLock<Arc<render_vk::emu::Emu>> = std::sync::OnceLock::new();
 
+    /// Counts the changes of `vk_vertex_palette` while the game runs (SOD-5): the terrain drops its sections when the vertex form changes, so the
+    /// game meshes every section again (`Game::reload_renderers`).
+    static VERTEX_PALETTE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// How often `vk_vertex_palette` changed since the start.
+    pub fn vertex_palette_generation() -> u64 {
+        VERTEX_PALETTE_GEN.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Switches the terrain's vertex form (SOD-5) at once for the meshing workers (which form they make) and where the uploads are ordered for the
+    /// terrain itself (the emulator's command stream: the uploads queued before it are dropped by it, the ones after it are in the new form).
+    pub fn set_vertex_palette(t: &Arc<Terrain>, on: bool) {
+        render_vk::terrain::vertex::set_palette_encoding(on);
+        VERTEX_PALETTE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t = Arc::clone(t);
+        match render_vk::emu::active() {
+            Some(emu) => emu.in_stream(move |_| t.set_vertex_palette(on)),
+            None => t.set_vertex_palette(on),
+        }
+    }
+
     /// `glGetFloatv(GL_CURRENT_NORMAL)` for a later [`pop_current_normal`], queued for the emulator's worker (no sync point) when there is
     /// one: true then, and the caller does not read the normal.
     pub fn push_current_normal() -> bool {
@@ -281,6 +302,8 @@ mod real {
             }
             // `vk_watertight_seams` (SOD-6b): the vertices are placed seam-exact
             terrain.set_watertight(paths.vk_watertight_seams);
+            // `vk_vertex_palette` (SOD-5): the sections are uploaded as 16-byte palette vertices (nothing is uploaded yet)
+            terrain.set_vertex_palette(paths.vk_vertex_palette);
             if paths.gpu_culling && !terrain.gpu_culling_active() {
                 eprintln!("[client] gpu_culling is on but the device lacks drawIndirectCount: the CPU draw lists are used");
             }
@@ -395,6 +418,11 @@ mod real {
                     t.set_watertight(now.vk_watertight_seams);
                 }
             }
+            if now.vk_vertex_palette != was.vk_vertex_palette {
+                if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    set_vertex_palette(&t, now.vk_vertex_palette);
+                }
+            }
             if now.emu_thread != was.emu_thread {
                 // (between frames: nothing is begun, and turning it off runs what is queued first)
                 if let Some(emu) = &self.emu {
@@ -467,6 +495,7 @@ mod real {
                         terrain.set_gpu_culling(now.gpu_culling);
                     }
                     terrain.set_watertight(now.vk_watertight_seams);
+                    terrain.set_vertex_palette(now.vk_vertex_palette);
                     match render_vk::emu::active() {
                         Some(emu) => emu.set_world_pass(terrain.clone()),
                         None => self.lock().set_world_pass(terrain.clone()),
@@ -573,7 +602,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, VkState};
+pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -590,6 +619,11 @@ mod none {
         _uncapped: bool,
     ) -> Result<VkState, String> {
         Err("this build has no Vulkan renderer (cargo feature vulkan)".to_string())
+    }
+
+    /// No Vulkan in this build: the vertex form never changes.
+    pub fn vertex_palette_generation() -> u64 {
+        0
     }
 
     /// No Vulkan in this build: no custom fog curve.
@@ -687,7 +721,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, VkState};
+pub use none::{apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

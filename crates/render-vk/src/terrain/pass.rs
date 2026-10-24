@@ -176,6 +176,14 @@ pub fn set_mip_lanes(block: &mut [u8], tiles: &AtlasTiles, levels: u32) {
     }
 }
 
+/// Where the layer of the pass goes in the block (SOD-5): `grp.z`, which the palette vertex shader reads to pick the section's palette of that layer.
+pub const UNIFORM_OFF_LAYER: usize = UNIFORM_OFF_GRP + 8;
+
+/// Writes the pass' layer into a block made by [`uniform_bytes`] (the palette vertex's `vs_pal` picks the palette of that layer).
+pub fn set_layer_lane(block: &mut [u8], layer: usize) {
+    block[UNIFORM_OFF_LAYER..UNIFORM_OFF_LAYER + 4].copy_from_slice(&(layer as i32).to_le_bytes());
+}
+
 /// How the atlas is cut into tiles, for the shader that keeps a minified lookup inside its tile (F5). The default clamps nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AtlasTiles {

@@ -26,6 +26,7 @@ fn sample_settings() -> GraphicsSettings {
         section_graph: !SECTION_GRAPH_DEFAULT,
         section_graph_gl: true,
         vk_watertight_seams: !VK_WATERTIGHT_DEFAULT,
+        vk_vertex_palette: !VK_VERTEX_PALETTE_DEFAULT,
         emu_thread: false,
         render_distance: 24,
         render_distance_gl: Some(12),

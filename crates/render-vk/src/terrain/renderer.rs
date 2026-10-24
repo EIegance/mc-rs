@@ -32,14 +32,14 @@ use std::time::Instant;
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 
-use super::book::{Book, LayerShape, Place, RegionKey, SectionKey, LAYERS};
+use super::book::{Book, LayerShape, Place, RegionKey, SectionKey, INITIAL_PALETTE_WORDS, LAYERS};
 use super::check;
 use super::draw::{self, DrawCmd, Ring};
 use super::gpu::{self, align16, Buf};
 use super::gpucull::{self, CullPass, GpuCull, LayerEntry, PassPlan, RegionDraw};
 use super::octree::{Class, Frustum, PassCull};
 use super::pass::{self, PassParams};
-use super::vertex::{CompactLayer, VERTEX_SIZE};
+use super::vertex::{self, CompactLayer, PaletteForm, PALETTE_VERTEX_SIZE, VERTEX_SIZE};
 use crate::device::{Device, Target};
 use crate::error::{VkCtx, VkError};
 use crate::frame::{PassTarget, WorldPass};
@@ -66,6 +66,11 @@ pub struct TerrainStats {
     /// Vertices in use by the live sections, and the arenas' capacity in vertices, over both layers.
     pub live_vertices: u64,
     pub capacity_vertices: u64,
+    /// SOD-5: the bytes the live sections' vertices take on the GPU (`live_vertices` times the stride of the vertex in use) and the bytes of their
+    /// palettes (0 with the 28-byte vertex); the stride in use.
+    pub vertex_bytes: u64,
+    pub palette_bytes: u64,
+    pub vertex_stride: u32,
     /// The last frame's work.
     pub passes: u32,
     /// Draw calls (`vkCmdDrawIndexed*`) of the last frame.
@@ -81,9 +86,17 @@ pub struct TerrainStats {
 }
 
 impl TerrainStats {
+    /// Vertex and palette bytes of the live sections per section (SOD-5; 0 without a section).
+    pub fn vertex_bytes_per_section(&self) -> f64 {
+        if self.sections == 0 {
+            return 0.0;
+        }
+        (self.vertex_bytes + self.palette_bytes) as f64 / self.sections as f64
+    }
+
     /// The lines of the F3 screen about the native terrain's last frame (VK10): sections drawn / listed and culled, regions, draw calls and
-    /// commands, quads drawn and skipped.
-    pub fn f3_lines(&self) -> [String; 3] {
+    /// commands, quads drawn and skipped, and (SOD-5) the vertex form and its bytes a section.
+    pub fn f3_lines(&self) -> [String; 4] {
         let f = &self.frame;
         [
             if f.gpu_passes > 0 {
@@ -93,6 +106,14 @@ impl TerrainStats {
             },
             format!("VK draws: {} calls, {} commands, {} passes, {:.2} ms", f.calls, f.commands, self.passes, f64::from(f.record_us) / 1000.0),
             format!("VK quads: {} drawn, {} back-facing skipped", f.quads_drawn, f.quads_skipped),
+            format!(
+                "VK vertices: {} B each, {:.0} B a section ({} sections, {:.1} MB, palettes {:.1} MB)",
+                self.vertex_stride,
+                self.vertex_bytes_per_section(),
+                self.sections,
+                (self.vertex_bytes + self.palette_bytes) as f64 / 1e6,
+                self.palette_bytes as f64 / 1e6
+            ),
         ]
     }
 }
@@ -205,12 +226,15 @@ struct Scratch {
     room: Vec<u32>,
 }
 
+/// A section layer's uploaded mesh and the palette form that went to the GPU for it (SOD-5), as the self-check keeps them.
+type CheckedMesh = (Arc<CompactLayer>, Option<Arc<PaletteForm>>);
+
 /// The self-check's state (`MC_VK_TERRAIN_CHECK=N`, `Terrain::set_self_check`).
 struct CheckState {
     /// Every this many frames the arenas are copied back and compared.
     every: u64,
-    /// The mesh each live (table slot, layer) was uploaded for.
-    data: HashMap<(u32, usize), Arc<CompactLayer>>,
+    /// The mesh each live (table slot, layer) was uploaded for, and the palette form that went to the GPU (SOD-5).
+    data: HashMap<(u32, usize), CheckedMesh>,
     jobs: VecDeque<check::Job>,
     log: check::Log,
 }
@@ -220,6 +244,23 @@ struct Pending {
     layer: usize,
     first: u32,
     data: Arc<CompactLayer>,
+    /// The palette form to upload instead of `data.bytes`, with the word offset of its palette (SOD-5; None: the 28-byte vertices).
+    form: Option<(Arc<PaletteForm>, u32)>,
+}
+
+impl Pending {
+    /// The vertex bytes that go to the arena.
+    fn vertex_bytes(&self) -> &[u8] {
+        match &self.form {
+            Some((f, _)) => &f.vertices,
+            None => &self.data.bytes,
+        }
+    }
+
+    /// The bytes of the palette that go to the palette buffer.
+    fn palette_len(&self) -> usize {
+        self.form.as_ref().map_or(0, |(f, _)| f.values.len() * 4)
+    }
 }
 
 struct QueuedPass {
@@ -261,6 +302,8 @@ struct PhysArena {
     buf: Buf,
     /// The buffer's size in vertices.
     capacity: u32,
+    /// Bytes a vertex of the buffer takes: [`VERTEX_SIZE`] or [`PALETTE_VERTEX_SIZE`] (the mode the buffer was made in).
+    stride: u32,
 }
 
 #[derive(Default)]
@@ -291,6 +334,11 @@ struct Inner {
     light_ready: bool,
     table: Buf,
     table_entries: usize,
+    /// The sections' palettes (SOD-5), one buffer for all regions; `pal_capacity` words long.
+    pal: Buf,
+    pal_capacity: u32,
+    /// `vk_vertex_palette` (SOD-5): the sections are uploaded as 16-byte palette vertices. Changing it drops every section (the arenas change their stride).
+    palette: bool,
     /// The cull entries (`gpucull`), one per table slot: what the compute pass reads (host-visible, written when a section is uploaded).
     cull_table: Buf,
     /// The GPU culling's pipeline and buffers, made at the first pass that uses it.
@@ -632,6 +680,20 @@ impl Terrain {
         self.lock().watertight = on;
     }
 
+    /// The 16-byte palette vertex (`vk_vertex_palette`, SOD-5): the layers' x, y, z, u, v are fetched from a per-layer palette in a storage buffer,
+    /// exactly the mesher's own `f32` bits, so the picture is the same as with the 28-byte vertex. Changing it drops every section the terrain holds (the
+    /// arenas change their stride; a client uploads them again) and tells the meshing workers
+    /// ([`vertex::set_palette_encoding`]) which form to make. Call it where the uploads are ordered (the emulator's command stream).
+    pub fn set_vertex_palette(&self, on: bool) {
+        vertex::set_palette_encoding(on);
+        self.lock().set_vertex_palette(on);
+    }
+
+    /// Whether the palette vertex is on.
+    pub fn vertex_palette(&self) -> bool {
+        self.lock().palette
+    }
+
     /// Whether the seam-exact vertices are on.
     pub fn watertight(&self) -> bool {
         self.lock().watertight
@@ -693,7 +755,7 @@ impl Terrain {
         let mut g = self.lock();
         let Some(slot) = g.book.slot_of(key) else { return false };
         match g.check.as_mut() {
-            Some(c) => c.data.insert((slot, layer), mesh).is_some(),
+            Some(c) => c.data.insert((slot, layer), (mesh, None)).is_some(),
             None => false,
         }
     }
@@ -754,6 +816,15 @@ impl Inner {
             light_ready: false,
             table: Buf::new(&dev, "terrain section table", (INITIAL_TABLE_ENTRIES * TABLE_ENTRY_SIZE) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?,
             table_entries: INITIAL_TABLE_ENTRIES,
+            pal: Buf::new(
+                &dev,
+                "terrain palettes",
+                u64::from(INITIAL_PALETTE_WORDS) * 4,
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
+                MemoryLocation::GpuOnly,
+            )?,
+            pal_capacity: INITIAL_PALETTE_WORDS,
+            palette: false,
             cull_table: Buf::new(&dev, "terrain cull table", (INITIAL_TABLE_ENTRIES * CULL_ENTRY_BYTES) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?,
             gpu: None,
             gpu_failed: false,
@@ -843,6 +914,7 @@ impl Inner {
                 .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default().binding(6).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::VERTEX),
         ];
         self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }.ctx("vkCreateDescriptorSetLayout")?;
         let layouts = [self.set_layout];
@@ -850,7 +922,7 @@ impl Inner {
         let sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(16),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(16),
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(8),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(16),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).descriptor_count(8),
         ];
         self.pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(8).pool_sizes(&sizes), None) }.ctx("vkCreateDescriptorPool")?;
@@ -875,6 +947,9 @@ impl Inner {
                 s.capacity_vertices += u64::from(a.capacity());
             }
         }
+        s.vertex_stride = self.stride();
+        s.vertex_bytes = s.live_vertices * u64::from(s.vertex_stride);
+        s.palette_bytes = u64::from(self.book.palette_live_words()) * 4;
         s
     }
 
@@ -937,7 +1012,7 @@ impl Inner {
         }
     }
 
-    fn write_entry(&mut self, slot: u32, key: SectionKey, lod: u8, first_drawn: f32, facing: [u8; LAYERS]) {
+    fn write_entry(&mut self, slot: u32, key: SectionKey, lod: u8, first_drawn: f32, facing: [u8; LAYERS], pal: [u32; LAYERS]) {
         let at = slot as usize * TABLE_ENTRY_SIZE;
         let origin = [key.0.wrapping_mul(16), key.1.wrapping_mul(16), key.2.wrapping_mul(16)];
         let mut e = [0u8; TABLE_ENTRY_SIZE];
@@ -947,6 +1022,8 @@ impl Inner {
         e[12..16].copy_from_slice(&u32::from(lod).to_le_bytes());
         e[16..20].copy_from_slice(&first_drawn.to_le_bytes());
         e[20..24].copy_from_slice(&(u32::from(facing[0]) | u32::from(facing[1]) << 8).to_le_bytes());
+        e[24..28].copy_from_slice(&pal[0].to_le_bytes());
+        e[28..32].copy_from_slice(&pal[1].to_le_bytes());
         if let Some(m) = self.table.mapped() {
             if let Some(dst) = m.get_mut(at..at + TABLE_ENTRY_SIZE) {
                 dst.copy_from_slice(&e);
@@ -973,23 +1050,56 @@ impl Inner {
         let first_drawn = self.started.elapsed().as_secs_f32();
         let ins = self.book.insert(key, lod, counts, shapes, first_drawn, tag);
         self.ensure_table(self.book.slot_count());
-        self.write_entry(ins.slot, key, lod, first_drawn, facing);
+        // the palette forms (SOD-5): the worker made them, or they are made here (a layer prepared before the form changed)
+        let mut forms: [Option<(Arc<PaletteForm>, u32)>; LAYERS] = [None, None];
+        let mut pal_base = [0u32; LAYERS];
+        if self.palette {
+            for (l, data) in layers.iter().enumerate() {
+                let Some(data) = data else { continue };
+                let form = data.palette.clone().unwrap_or_else(|| Arc::new(vertex::encode_palette(&data.bytes)));
+                let place = self.book.set_palette(ins.slot, l, form.values.len() as u32, tag).expect("the section was just inserted");
+                pal_base[l] = form.base_word(place.first);
+                forms[l] = Some((form, place.first));
+            }
+        }
+        self.write_entry(ins.slot, key, lod, first_drawn, facing, pal_base);
         self.write_cull_entry(ins.slot, ins.region_slot);
         let mut handles = [0; LAYERS];
         for (l, data) in layers.into_iter().enumerate() {
             if let Some(ck) = self.check.as_mut() {
                 match data.as_ref() {
-                    Some(d) => ck.data.insert((ins.slot, l), d.clone()),
+                    Some(d) => ck.data.insert((ins.slot, l), (d.clone(), forms[l].as_ref().map(|f| f.0.clone()))),
                     None => ck.data.remove(&(ins.slot, l)),
                 };
             }
             let Some(data) = data else { continue };
             let place = self.book.section(ins.slot).and_then(|r| r.places[l]).expect("an inserted layer has a place");
             self.max_quads = self.max_quads.max(data.quads);
-            self.pending.push(Pending { slot: ins.slot, layer: l, first: place.first, data });
+            self.pending.push(Pending { slot: ins.slot, layer: l, first: place.first, data, form: forms[l].take() });
             handles[l] = ins.slot + 1;
         }
         handles
+    }
+
+    /// Switches the vertex form (see [`Terrain::set_vertex_palette`]): every section is removed (its ranges come back once the frames in flight are
+    /// done), the uploads waiting are dropped and the client ids forget their handles, so a stale removal or draw does nothing.
+    fn set_vertex_palette(&mut self, on: bool) {
+        if self.palette == on {
+            return;
+        }
+        self.palette = on;
+        let tag = self.tag();
+        let slots: Vec<u32> = self.book.live_sections().map(|(s, _)| s).collect();
+        for s in slots {
+            self.book.remove(s, tag);
+        }
+        self.pending.clear();
+        for h in self.ids.iter_mut() {
+            *h = [0; LAYERS];
+        }
+        if let Some(ck) = self.check.as_mut() {
+            ck.data.clear();
+        }
     }
 
     fn remove_section(&mut self, key: SectionKey, handle: [u32; LAYERS]) {
@@ -1182,7 +1292,7 @@ impl Inner {
             eprintln!("[terrain-log] frame {} passes {} {:?}", self.submitted, self.stats.passes, self.stats.frame);
         }
         self.stats.total_draws += u64::from(self.stats.draws);
-        self.ended_stats = self.stats;
+        self.ended_stats = self.stats();
         self.last_plans = self.passes.drain(..).map(|p| p.plan).collect();
         self.drawn = 0;
         self.transferred = false;
@@ -1225,27 +1335,62 @@ impl Inner {
     fn ensure_phys(&mut self, cmd: vk::CommandBuffer, region: RegionKey, layer: usize) -> Result<bool, VkError> {
         let Some(r) = self.book.region(region) else { return Ok(false) };
         let want = r.arenas[layer].capacity();
-        let have = self.phys.get(&(region, layer)).map_or(0, |p| p.capacity);
+        let stride = self.stride();
+        let have = self.phys.get(&(region, layer)).filter(|p| p.stride == stride).map_or(0, |p| p.capacity);
         if have >= want {
             return Ok(false);
         }
         let buf = Buf::new(
             &self.dev,
             "terrain arena",
-            u64::from(want) * VERTEX_SIZE as u64,
+            u64::from(want) * u64::from(stride),
             vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
             MemoryLocation::GpuOnly,
         )?;
-        let old = self.phys.insert((region, layer), PhysArena { buf, capacity: want });
+        let old = self.phys.insert((region, layer), PhysArena { buf, capacity: want, stride });
         let mut copied = false;
         if let Some(old) = old {
-            let copy = vk::BufferCopy::default().size(u64::from(old.capacity) * VERTEX_SIZE as u64);
-            let new = self.phys.get(&(region, layer)).map_or(vk::Buffer::null(), |p| p.buf.buffer);
-            unsafe { self.dev.raw().cmd_copy_buffer(cmd, old.buf.buffer, new, &[copy]) };
+            // (an arena of the other vertex form holds nothing that is alive: the sections were dropped when the form changed; frames in flight keep reading it)
+            if old.stride == stride {
+                let copy = vk::BufferCopy::default().size(u64::from(old.capacity) * u64::from(stride));
+                let new = self.phys.get(&(region, layer)).map_or(vk::Buffer::null(), |p| p.buf.buffer);
+                unsafe { self.dev.raw().cmd_copy_buffer(cmd, old.buf.buffer, new, &[copy]) };
+                copied = true;
+            }
             self.retire(Retired::Buf(old.buf));
-            copied = true;
         }
         Ok(copied)
+    }
+
+    /// The bytes a vertex takes in the arenas now.
+    fn stride(&self) -> u32 {
+        if self.palette {
+            PALETTE_VERTEX_SIZE as u32
+        } else {
+            VERTEX_SIZE as u32
+        }
+    }
+
+    /// The palette buffer made as big as the book's logical one (SOD-5); the old contents are copied. Returns whether they were (a transfer write the
+    /// frame's uploads must wait for).
+    fn ensure_palette(&mut self, cmd: vk::CommandBuffer) -> Result<bool, VkError> {
+        let want = self.book.palette_capacity();
+        if want <= self.pal_capacity {
+            return Ok(false);
+        }
+        let buf = Buf::new(
+            &self.dev,
+            "terrain palettes",
+            u64::from(want) * 4,
+            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
+            MemoryLocation::GpuOnly,
+        )?;
+        let old = std::mem::replace(&mut self.pal, buf);
+        let copy = vk::BufferCopy::default().size(u64::from(self.pal_capacity) * 4);
+        unsafe { self.dev.raw().cmd_copy_buffer(cmd, old.buffer, self.pal.buffer, &[copy]) };
+        self.pal_capacity = want;
+        self.retire(Retired::Buf(old));
+        Ok(true)
     }
 
     fn ensure_slot_staging(&mut self, slot: usize, bytes: u64) -> Result<(), VkError> {
@@ -1301,7 +1446,7 @@ impl Inner {
         // sizes
         let mut need: u64 = 0;
         for p in pending {
-            need += align16(p.data.bytes.len() as u64);
+            need += align16(p.vertex_bytes().len() as u64) + align16(p.palette_len() as u64);
         }
         let atlas_full = self
             .atlas
@@ -1325,7 +1470,7 @@ impl Inner {
         unsafe {
             d.cmd_pipeline_barrier(
                 cmd,
-                vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::VERTEX_INPUT | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::VERTEX_INPUT | vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER,
                 vk::PipelineStageFlags::TRANSFER,
                 vk::DependencyFlags::empty(),
                 &[mem],
@@ -1337,6 +1482,7 @@ impl Inner {
         for (region, layer) in keys {
             grown |= self.ensure_phys(cmd, region, layer)?;
         }
+        grown |= self.ensure_palette(cmd)?;
         if grown {
             // P8-4: the growth copy writes the whole old range of the new buffer, which the uploads below overwrite in part (a section made
             // in this frame can sit anywhere in the old capacity): without this barrier the two transfer writes are unordered, and on a GPU
@@ -1347,6 +1493,7 @@ impl Inner {
 
         // fill the staging buffer and record the copies
         let staging_buffer = self.slots[slot].staging.as_ref().map_or(vk::Buffer::null(), |b| b.buffer);
+        let pal_buffer = self.pal.buffer;
         let mut cursor: u64 = 0;
         let mut copies: HashMap<vk::Buffer, Vec<vk::BufferCopy>> = HashMap::new();
         let mut image_copies: Vec<(vk::Image, Vec<vk::BufferImageCopy>, bool, u32)> = Vec::new();
@@ -1356,14 +1503,23 @@ impl Inner {
             for p in pending {
                 let Some(rec) = self.book.section(p.slot) else { continue };
                 let Some(arena) = self.phys.get(&(rec.region, p.layer)) else { continue };
-                let n = p.data.bytes.len() as u64;
-                mapped[cursor as usize..(cursor + n) as usize].copy_from_slice(&p.data.bytes);
+                let bytes = p.vertex_bytes();
+                let n = bytes.len() as u64;
+                mapped[cursor as usize..(cursor + n) as usize].copy_from_slice(bytes);
                 copies.entry(arena.buf.buffer).or_default().push(vk::BufferCopy {
                     src_offset: cursor,
-                    dst_offset: u64::from(p.first) * VERTEX_SIZE as u64,
+                    dst_offset: u64::from(p.first) * u64::from(arena.stride),
                     size: n,
                 });
                 cursor += align16(n);
+                if let Some((form, first)) = &p.form {
+                    let n = form.values.len() as u64 * 4;
+                    for (i, w) in form.values.iter().enumerate() {
+                        mapped[cursor as usize + i * 4..cursor as usize + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+                    }
+                    copies.entry(pal_buffer).or_default().push(vk::BufferCopy { src_offset: cursor, dst_offset: u64::from(*first) * 4, size: n });
+                    cursor += align16(n);
+                }
             }
             if let Some(a) = self.atlas.as_mut() {
                 let mut regs = Vec::new();
@@ -1457,8 +1613,20 @@ impl Inner {
             }
         }
         // the copies into the buffers must finish before the vertex and index fetches
-        let mem = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::VERTEX_ATTRIBUTE_READ | vk::AccessFlags::INDEX_READ);
-        unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::VERTEX_INPUT, vk::DependencyFlags::empty(), &[mem], &[], &[]) };
+        let mem = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::VERTEX_ATTRIBUTE_READ | vk::AccessFlags::INDEX_READ | vk::AccessFlags::SHADER_READ);
+        unsafe {
+            d.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::VERTEX_INPUT | vk::PipelineStageFlags::VERTEX_SHADER,
+                vk::DependencyFlags::empty(),
+                &[mem],
+                &[],
+                &[],
+            )
+        };
         self.table.flush(&dev);
         self.stats.uploaded_bytes += staged;
         self.stats.total_uploaded_bytes += staged;
@@ -1499,12 +1667,14 @@ impl Inner {
                     continue;
                 }
                 ranges.entry((rec.region, l)).or_default().push((p.first, p.count, rec.key));
-                let Some(data) = self.check.as_ref().and_then(|c| c.data.get(&(*slot, l))).cloned() else { continue };
-                if data.vertex_count() != p.count || data.bytes.len() != p.count as usize * VERTEX_SIZE {
-                    found.push(format!("{:?} layer {l}: the range holds {} vertices but the mesh has {} ({} bytes)", rec.key, p.count, data.vertex_count(), data.bytes.len()));
+                let Some((data, form)) = self.check.as_ref().and_then(|c| c.data.get(&(*slot, l))).cloned() else { continue };
+                let stride = self.phys.get(&(rec.region, l)).map_or(VERTEX_SIZE, |a| a.stride as usize);
+                let uploaded = form.as_ref().map_or(&data.bytes, |f| &f.vertices);
+                if data.vertex_count() != p.count || uploaded.len() != p.count as usize * stride {
+                    found.push(format!("{:?} layer {l}: the range holds {} vertices but the mesh has {} ({} bytes of {stride})", rec.key, p.count, data.vertex_count(), uploaded.len()));
                     continue;
                 }
-                expect.push(check::Expect { key: rec.key, layer: l, region: rec.region, first: p.first, data });
+                expect.push(check::Expect { key: rec.key, layer: l, region: rec.region, first: p.first, data, form, stride });
             }
         }
         for ((region, l), list) in ranges.iter_mut() {
@@ -1532,7 +1702,7 @@ impl Inner {
         for k in &arenas {
             if let Some(a) = self.phys.get(k) {
                 at.push((*k, total));
-                total += u64::from(a.capacity) * VERTEX_SIZE as u64;
+                total += u64::from(a.capacity) * u64::from(a.stride);
             }
         }
         let buf = match Buf::new(&self.dev, "terrain check readback", total, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu) {
@@ -1547,7 +1717,7 @@ impl Inner {
         unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[mem], &[], &[]) };
         for (k, off) in &at {
             if let Some(a) = self.phys.get(k) {
-                let copy = vk::BufferCopy::default().dst_offset(*off).size(u64::from(a.capacity) * VERTEX_SIZE as u64);
+                let copy = vk::BufferCopy::default().dst_offset(*off).size(u64::from(a.capacity) * u64::from(a.stride));
                 unsafe { d.cmd_copy_buffer(cmd, a.buf.buffer, buf.buffer, &[copy]) };
             }
         }
@@ -1571,7 +1741,8 @@ impl Inner {
                 for e in &job.expect {
                     let Some(&start) = starts.get(&(e.region, e.layer)) else { continue };
                     let arena = &bytes[start as usize..];
-                    if let Some(v) = check::first_difference(arena, e.first, &e.data.bytes) {
+                    let uploaded = e.form.as_ref().map_or(&e.data.bytes, |f| &f.vertices);
+                    if let Some(v) = check::first_difference(arena, e.first, uploaded, e.stride) {
                         ck.log.report(
                             Some(job.frame),
                             format!("{:?} layer {} (region {:?}, range {}+{}): vertex {v} of the range differs from the mesh that was uploaded", e.key, e.layer, e.region, e.first, e.data.vertex_count()),
@@ -1591,25 +1762,30 @@ impl Inner {
         let light_info = [vk::DescriptorImageInfo::default().image_view(self.lightmap.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let table_info = [vk::DescriptorBufferInfo::default().buffer(self.table.buffer).range(vk::WHOLE_SIZE)];
         let uniform_info = [vk::DescriptorBufferInfo::default().buffer(uniforms.buffer).range(pass::UNIFORM_SIZE as u64)];
+        let pal_info = [vk::DescriptorBufferInfo::default().buffer(self.pal.buffer).range(vk::WHOLE_SIZE)];
         let writes = [
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&atlas_info),
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(2).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&light_info),
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(4).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&table_info),
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(5).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).buffer_info(&uniform_info),
+            vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(6).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&pal_info),
         ];
         unsafe { self.dev.raw().update_descriptor_sets(&writes, &[]) };
     }
 
     fn pipeline(&mut self, variant: u8, format: vk::Format) -> Result<vk::Pipeline, VkError> {
-        if let Some(p) = self.pipelines.get(&(variant, format)) {
+        // (the palette vertex has its own vertex input and entry point: bit 7 of the variant)
+        let palette = self.palette;
+        let key = (variant | if palette { 0x80 } else { 0 }, format);
+        if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
         let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_main"),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if palette { c"vs_pal" } else { c"vs_main" }),
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(c"fs_main"),
         ];
-        let bindings = gpu::vertex_bindings();
-        let attributes = gpu::vertex_attributes();
+        let bindings = gpu::vertex_bindings(palette);
+        let attributes = if palette { gpu::palette_vertex_attributes() } else { gpu::vertex_attributes() };
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default().vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&attributes);
         let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
         let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
@@ -1649,7 +1825,7 @@ impl Inner {
             .dynamic_state(&dynamic)
             .layout(self.pipeline_layout)];
         let p = unsafe { self.dev.raw().create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
-        self.pipelines.insert((variant, format), p);
+        self.pipelines.insert(key, p);
         Ok(p)
     }
 
@@ -1802,6 +1978,9 @@ impl Inner {
                 let at = i * UNIFORM_STRIDE as usize;
                 let mut block = pass::uniform_bytes_for(&p.params, self.watertight);
                 pass::set_mip_lanes(&mut block, mip_tiles, mip_levels);
+                if self.palette {
+                    pass::set_layer_lane(&mut block, p.params.layer);
+                }
                 mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&block);
             }
             u.flush(&dev);
@@ -2101,6 +2280,7 @@ impl Drop for Inner {
         }
         self.table.destroy(&dev);
         self.cull_table.destroy(&dev);
+        self.pal.destroy(&dev);
         if let Some(mut g) = self.gpu.take() {
             g.destroy(&dev);
         }
