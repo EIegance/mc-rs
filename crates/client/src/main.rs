@@ -3344,6 +3344,8 @@ struct GfxToggle {
     tag: &'static str,
     /// What the counts count.
     what: &'static str,
+    /// What happened to the counted ones ("skipped" when the key leaves things out).
+    verb: &'static str,
     set: fn(bool),
     counts: fn() -> (u64, u64),
     /// Whether switching it changes no pixel (so `MC_GFX_DIFF` applies); the Details keys (VK-D) change the picture on purpose.
@@ -3358,6 +3360,7 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             key: key.into(),
             tag: "occ",
             what: "objects",
+            verb: "skipped",
             set: |on| occlusion::set_suspended(!on),
             counts: || (occlusion::TESTED.load(Ordering::Relaxed), occlusion::CULLED.load(Ordering::Relaxed)),
             exact: true,
@@ -3367,6 +3370,7 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             key: key.into(),
             tag: "gfx",
             what: "sections",
+            verb: "skipped",
             set: |on| {
                 // (each frame of the test has another camera: the walk is made for it, on this thread)
                 section_graph::set_sync(true);
@@ -3379,6 +3383,7 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             key: key.into(),
             tag: "gfx",
             what: "particles",
+            verb: "skipped",
             set: |on| {
                 gfx_options::set_bool("particle_culling", on);
             },
@@ -3390,6 +3395,7 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             key: key.into(),
             tag: "gfx",
             what: "features",
+            verb: "skipped",
             set: if key == "clouds" {
                 |on| {
                     gfx_options::set_bool("clouds", on);
@@ -3402,11 +3408,25 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (0, 0),
             exact: false,
         }),
+        // SOD-7: `MC_GFX_DIFF=vk_gpu_translucent:300:7` draws random cameras with the translucent pass' commands made on the CPU and on the GPU (the
+        // ordered compaction); the counts are the translucent sections listed and those the GPU made the commands of
+        "vk_gpu_translucent" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "translucent sections",
+            verb: "made on the GPU",
+            set: |on| {
+                vk_backend::set_gpu_translucent(on);
+            },
+            counts: vk_backend::translucent_totals,
+            exact: true,
+        }),
         // SOD-8: `MC_GFX_BENCH=lazy_animation:200:7` times the frame (and the sprite tick before it) with the lazy uploads off and on
         "lazy_animation" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",
             what: "uploaded bytes",
+            verb: "skipped",
             set: |on| anim_lazy::set_enabled(on),
             counts: || (0, anim_lazy::stats().total_bytes()),
             exact: false,
@@ -3419,6 +3439,7 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
                 key: key.into(),
                 tag: "gfx",
                 what: "particles",
+            verb: "skipped",
                 set: |on| particles::bench_switch(on),
                 counts: particles::amount_counts,
                 // a dropped particle changes the picture (the Details keys do too)
@@ -3435,7 +3456,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;
@@ -3561,7 +3582,7 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
     (toggle.set)(true);
     let now = (toggle.counts)();
     let (tested, culled) = (now.0 - t0.0, now.1 - t0.1);
-    eprintln!("[{tag}] {} {n} cameras: {same} identical, {differ} differ; {culled} of {tested} {} skipped", toggle.key, toggle.what);
+    eprintln!("[{tag}] {} {n} cameras: {same} identical, {differ} differ; {culled} of {tested} {} {}", toggle.key, toggle.what, toggle.verb);
     differ == 0 && culled > 0
 }
 

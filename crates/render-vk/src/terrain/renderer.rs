@@ -80,6 +80,9 @@ pub struct TerrainStats {
     /// Totals since the start.
     pub total_uploaded_bytes: u64,
     pub total_draws: u64,
+    /// Sections the blended translucent passes listed since the start, and those of them whose commands the GPU made in the game's order (SOD-7).
+    pub total_translucent_sections: u64,
+    pub total_ordered_sections: u64,
 }
 
 impl TerrainStats {
@@ -2015,6 +2018,10 @@ impl Inner {
             if let Some(plan) = self.passes[i].plan.take() {
                 let r = draw_pass_gpu(&dev, cmd, &plan);
                 self.passes[i].plan = Some(plan);
+                if layer == 1 && !depth_only {
+                    self.stats.total_translucent_sections += u64::from(r.listed);
+                    self.stats.total_ordered_sections += u64::from(r.listed);
+                }
                 total.add(&r);
                 continue;
             }
@@ -2023,7 +2030,11 @@ impl Inner {
             let env = PassEnv { dev: &dev, cmd, book: &self.book, phys: &self.phys, waiting: &waiting, index_quads: self.index_quads, opts: self.opts, indirect, counted };
             let r = draw_pass(&env, &self.passes[i].params, &draws, &mut self.slots[slot].ring, &mut self.scratch);
             self.passes[i].draws = draws;
-            total.add(&r?);
+            let r = r?;
+            if layer == 1 && !depth_only {
+                self.stats.total_translucent_sections += u64::from(r.listed);
+            }
+            total.add(&r);
         }
         self.slots[slot].ring.flush(&dev);
         total.record_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX).saturating_add(self.gpu_record_us);

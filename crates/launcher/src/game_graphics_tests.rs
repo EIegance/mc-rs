@@ -23,6 +23,7 @@ fn sample_settings() -> GraphicsSettings {
         frame_limiter: FrameLimiter::Vanilla,
         limiter_point: LimiterPoint::AfterPresent,
         gpu_culling: false,
+        vk_gpu_translucent: !VK_GPU_TRANSLUCENT_DEFAULT,
         section_graph: !SECTION_GRAPH_DEFAULT,
         section_graph_gl: true,
         vk_watertight_seams: !VK_WATERTIGHT_DEFAULT,
