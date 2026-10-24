@@ -82,14 +82,14 @@ fn the_users_files_migrate_without_losing_a_changed_value() {
     let d = Dir::new();
     let g = d.write(LEGACY_GRAPHICS_FILE, &launcher_graphics());
     let e = d.write(FILE_NAME, EXTENSIONS_SAMPLE);
-    let (store, opened) = open(&e, &[g.clone()]);
+    let (store, opened) = open(&e, std::slice::from_ref(&g));
     let Opened::Migrated(kept) = opened else { panic!("not migrated") };
     assert_eq!(kept.len(), 2, "{kept:?}");
 
     // the same options as the old readers made of the two files
     assert_eq!(new_views(&store), old_views(&launcher_graphics(), EXTENSIONS_SAMPLE));
     // ... and as a later start reads from the new file alone
-    let (again, opened) = open(&e, &[g.clone()]);
+    let (again, opened) = open(&e, std::slice::from_ref(&g));
     assert_eq!(opened, Opened::Plain);
     assert_eq!(new_views(&again), old_views(&launcher_graphics(), EXTENSIONS_SAMPLE));
     assert_eq!(again.text(), store.text());
@@ -145,7 +145,7 @@ fn only_the_graphics_file_or_only_the_extensions_file_migrates_alone() {
     let d = Dir::new();
     let g = d.write(LEGACY_GRAPHICS_FILE, "# written by the launcher\nsky=off\nrender_distance=12\nstars=on\n");
     let e = d.path(FILE_NAME);
-    let (store, opened) = open(&e, &[g.clone()]);
+    let (store, opened) = open(&e, std::slice::from_ref(&g));
     assert!(matches!(opened, Opened::Migrated(_)));
     assert_eq!(keys_of(&d.read(FILE_NAME)), ["render_distance", "sky"], "stars=on is the default; the launcher's 12 is kept");
     assert_eq!(store.get("sky"), Some("off"));
