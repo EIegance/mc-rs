@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use super::book::{RegionKey, SectionKey};
 use super::gpu::Buf;
-use super::vertex::{CompactLayer, VERTEX_SIZE};
+use super::vertex::{CompactLayer, PaletteForm};
 
 /// The live ranges `(first, count, owner)` of one arena.
 pub type Ranges = Vec<(u32, u32, SectionKey)>;
@@ -26,6 +26,10 @@ pub struct Expect {
     pub region: RegionKey,
     pub first: u32,
     pub data: Arc<CompactLayer>,
+    /// The palette form that was uploaded instead of `data.bytes` (SOD-5).
+    pub form: Option<Arc<PaletteForm>>,
+    /// The bytes a vertex takes in the arena.
+    pub stride: usize,
 }
 
 /// One arena copy in flight: the buffer the arenas were copied into, where each one starts in it, and what is expected.
@@ -60,16 +64,16 @@ impl Log {
     }
 }
 
-/// The first vertex (index within the range) where `arena` differs from `mesh` for a range that starts at vertex `first`; `Some(0)` for a range
-/// that is not inside the arena's bytes.
-pub fn first_difference(arena: &[u8], first: u32, mesh: &[u8]) -> Option<usize> {
-    let from = first as usize * VERTEX_SIZE;
+/// The first vertex (index within the range) where `arena` differs from `mesh` for a range that starts at vertex `first`, with `stride` bytes a
+/// vertex; `Some(0)` for a range that is not inside the arena's bytes.
+pub fn first_difference(arena: &[u8], first: u32, mesh: &[u8], stride: usize) -> Option<usize> {
+    let from = first as usize * stride;
     let Some(got) = arena.get(from..from + mesh.len()) else { return Some(0) };
     if got == mesh {
         return None;
     }
     let at = got.iter().zip(mesh).position(|(a, b)| a != b).unwrap_or(0);
-    Some(at / VERTEX_SIZE)
+    Some(at / stride)
 }
 
 /// The pairs of ranges `(first, count, owner)` that overlap (sorted by start; each pair once, adjacent ranges do not overlap).
@@ -100,6 +104,7 @@ pub fn entry_matches(entry: &[u8], key: SectionKey, lod: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::vertex::VERTEX_SIZE;
     use super::*;
 
     #[test]
@@ -108,11 +113,18 @@ mod tests {
         let mut arena = vec![0u8; V * 8];
         let mesh: Vec<u8> = (0..V * 3).map(|i| i as u8 | 1).collect();
         arena[V * 2..V * 5].copy_from_slice(&mesh);
-        assert_eq!(first_difference(&arena, 2, &mesh), None);
+        assert_eq!(first_difference(&arena, 2, &mesh, V), None);
         arena[V * 4 + 3] ^= 0xFF;
-        assert_eq!(first_difference(&arena, 2, &mesh), Some(2), "the third vertex of the range");
-        assert_eq!(first_difference(&arena, 0, &mesh), Some(0), "another place");
-        assert_eq!(first_difference(&arena, 7, &mesh), Some(0), "a range that runs past the arena");
+        assert_eq!(first_difference(&arena, 2, &mesh, V), Some(2), "the third vertex of the range");
+        assert_eq!(first_difference(&arena, 0, &mesh, V), Some(0), "another place");
+        assert_eq!(first_difference(&arena, 7, &mesh, V), Some(0), "a range that runs past the arena");
+        // the 16-byte palette vertices: the same, counted in 16s
+        let mut small = vec![0u8; 16 * 8];
+        let few: Vec<u8> = (0..16 * 3).map(|i| i as u8 | 1).collect();
+        small[16 * 2..16 * 5].copy_from_slice(&few);
+        assert_eq!(first_difference(&small, 2, &few, 16), None);
+        small[16 * 4 + 3] ^= 0xFF;
+        assert_eq!(first_difference(&small, 2, &few, 16), Some(2));
     }
 
     #[test]

@@ -11,8 +11,9 @@ struct SectionEntry {
     lod: u32,
     first_drawn: f32,
     facing: u32,
-    pad0: u32,
-    pad1: u32,
+    // the palette vertex's palette (SOD-5): per layer the word offset in `palette`, with bit 31 set for a layer in the raw form; 0 in the 28-byte vertex mode
+    pal0: u32,
+    pal1: u32,
 }
 
 struct Pass {
@@ -42,6 +43,8 @@ struct Pass {
 @group(0) @binding(3) var light_sampler: sampler;
 @group(0) @binding(4) var<storage, read> table: array<SectionEntry>;
 @group(0) @binding(5) var<uniform> pass_u: Pass;
+// SOD-5: the distinct f32 values of the sections' layers (x, y, z, u, v of the palette vertex), bit-exact the mesher's own
+@group(0) @binding(6) var<storage, read> palette: array<f32>;
 
 struct VertexIn {
     @builtin(instance_index) section: u32,
@@ -69,11 +72,47 @@ fn fold(r: vec4<f32>, t: vec3<f32>) -> f32 {
     return (r.x * t.x) + (r.y * t.y) + (r.z * t.z) + r.w;
 }
 
+// The palette vertex (SOD-5): five u16 indices into the layer's palette instead of the five floats, the rest as in `VertexIn`.
+struct PaletteIn {
+    @builtin(instance_index) section: u32,
+    // the palette indices of x, y, z, u
+    @location(0) xyzu: vec4<u32>,
+    // the palette index of v
+    @location(1) v: u32,
+    @location(2) light: vec2<u32>,
+    @location(3) color: vec4<f32>,
+}
+
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
+    return place(v.section, v.pos, v.uv, v.color, v.light);
+}
+
+@vertex
+fn vs_pal(v: PaletteIn) -> VertexOut {
     let e = table[v.section];
+    // the layer of the pass (`grp.z`, set by the CPU): its palette
+    var base = e.pal0;
+    if pass_u.grp.z == 1 {
+        base = e.pal1;
+    }
+    var pos: vec3<f32>;
+    var uv: vec2<f32>;
+    if (base & 0x80000000u) == 0u {
+        pos = vec3<f32>(palette[base + v.xyzu.x], palette[base + v.xyzu.y], palette[base + v.xyzu.z]);
+        uv = vec2<f32>(palette[base + v.xyzu.w], palette[base + v.v]);
+    } else {
+        // the raw form: the vertex's number is in the first two slots, its five values are in the palette unshared
+        let at = (base & 0x7fffffffu) + (v.xyzu.x | (v.xyzu.y << 16u)) * 5u;
+        pos = vec3<f32>(palette[at], palette[at + 1u], palette[at + 2u]);
+        uv = vec2<f32>(palette[at + 3u], palette[at + 4u]);
+    }
+    return place(v.section, pos, uv, v.color, v.light);
+}
+
+fn place(section: u32, local: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, light: vec2<u32>) -> VertexOut {
+    let e = table[section];
     let origin = vec3<i32>(e.ox, e.oy, e.oz);
-    let local = v.pos;
     var out: VertexOut;
     if pass_u.cam_floor.w == 1 {
         // The original's chain of f32 operations (VKDIFF), the same sums in the same order as the GL matrix stack: the render origin's translation
@@ -131,9 +170,9 @@ fn vs_main(v: VertexIn) -> VertexOut {
         let eye = vec3<f32>(dot(pass_u.mv0, p), dot(pass_u.mv1, p), dot(pass_u.mv2, p));
         out.fog_dist = select(abs(eye.z), length(eye), pass_u.misc.y > 0.5);
     }
-    out.uv = v.uv;
-    out.color = v.color;
-    out.light = vec2<f32>(v.light);
+    out.uv = uv;
+    out.color = color;
+    out.light = vec2<f32>(light);
     return out;
 }
 

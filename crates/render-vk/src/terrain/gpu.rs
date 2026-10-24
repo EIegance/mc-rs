@@ -77,8 +77,30 @@ impl Buf {
 /// The stride of a compact vertex.
 pub const STRIDE: u32 = super::vertex::VERTEX_SIZE as u32;
 
-pub fn vertex_bindings() -> [vk::VertexInputBindingDescription; 1] {
-    [vk::VertexInputBindingDescription::default().binding(0).stride(STRIDE).input_rate(vk::VertexInputRate::VERTEX)]
+/// The stride of a palette vertex (SOD-5).
+pub const PALETTE_STRIDE: u32 = super::vertex::PALETTE_VERTEX_SIZE as u32;
+
+/// The stride of the vertices in use: the palette vertex or the 28-byte one.
+pub fn stride_of(palette: bool) -> u32 {
+    if palette {
+        PALETTE_STRIDE
+    } else {
+        STRIDE
+    }
+}
+
+pub fn vertex_bindings(palette: bool) -> [vk::VertexInputBindingDescription; 1] {
+    [vk::VertexInputBindingDescription::default().binding(0).stride(stride_of(palette)).input_rate(vk::VertexInputRate::VERTEX)]
+}
+
+/// The palette vertex (SOD-5): x, y, z, u palette indices (four `u16`), the v index, light (2 bytes), colour (4 bytes): see `vertex.rs`.
+pub fn palette_vertex_attributes() -> [vk::VertexInputAttributeDescription; 4] {
+    [
+        vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R16G16B16A16_UINT).offset(0),
+        vk::VertexInputAttributeDescription::default().location(1).binding(0).format(vk::Format::R16_UINT).offset(8),
+        vk::VertexInputAttributeDescription::default().location(2).binding(0).format(vk::Format::R8G8_UINT).offset(10),
+        vk::VertexInputAttributeDescription::default().location(3).binding(0).format(vk::Format::R8G8B8A8_UNORM).offset(12),
+    ]
 }
 
 /// Position (3 floats), light (2 bytes), uv (2 floats), colour (4 bytes): see `vertex.rs`.
@@ -136,6 +158,16 @@ mod tests {
         // x, y, z, light, uv, colour
         assert_eq!(a.iter().map(|a| a.offset).collect::<Vec<_>>(), vec![0, 12, 16, 24]);
         assert_eq!(a[0].format, vk::Format::R32G32B32_SFLOAT);
+    }
+
+    #[test]
+    fn the_palette_attributes_cover_the_sixteen_bytes_of_a_vertex_without_overlap() {
+        let a = palette_vertex_attributes();
+        assert_eq!((PALETTE_STRIDE, stride_of(true), stride_of(false)), (16, 16, 28));
+        // x y z u indices, v index, light, colour
+        assert_eq!(a.iter().map(|a| a.offset).collect::<Vec<_>>(), vec![0, 8, 10, 12]);
+        assert_eq!(a[0].format, vk::Format::R16G16B16A16_UINT);
+        assert_eq!(vertex_bindings(true)[0].stride, 16);
     }
 
     #[test]
