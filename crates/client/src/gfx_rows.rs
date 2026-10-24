@@ -83,7 +83,6 @@ pub const RENDERER: &[Row] = &[
     row("section_graph", "Graph Culling", Control::Toggle, true, false, "Terrain sections that no line of sight from the eye can reach past the solid faces drawn in front of them (caves behind rock, valleys behind mountains) are not drawn. Every frame is pixel-identical to drawing them. It saves GPU time underground and in mountains."),
     row("vk_watertight_seams", "Watertight Seams", Control::Toggle, true, false, "Not vanilla: the terrain's vertices are placed exactly, so no pixel shows through where two sections meet (the original sparkles there now and then). Graph Culling then also uses the faces on a section's edge and leaves out many more sections. With the native terrain only. Off is the original's picture."),
     row("emu_thread", "Emulator Thread", Control::Toggle, true, false, "The GL emulator's work (state, batching, recording the Vulkan commands) runs on a worker thread, which also submits and presents the frames; the main thread only queues the GL calls and goes on to the next frame. The picture is the same."),
-    row("entity_indirect", "Indirect Entity Draws", Control::Toggle, true, false, "A batch of mobs, items and item frames is one indirect draw instead of one draw per mesh: about a hundred draw calls a frame instead of a thousand or more, which a weak graphics card's driver feels. Needs the modern tier (bindless entity textures). The picture is the same."),
 ];
 
 /// Performance: culling and the frame rate (the particle amounts are their own screen, [`PARTICLES`]).
@@ -95,6 +94,7 @@ pub const PERFORMANCE: &[Row] = &[
     row("frame_limiter", "Frame Limiter", Control::Choice(FRAME_LIMITERS), false, false, "Smooth: absolute-deadline pacing on a high-resolution timer with a short spin at the end, like NVIDIA's or RTSS's limiter (flat frame times, no pixel changes). Vanilla: the original's sleep sync."),
     row("limiter_point", "Limiter Point", Control::Choice(LIMITER_POINTS), false, false, "Where the smooth limiter waits. Before Present: right before the buffer swap, the swaps are evenly spaced (flattest frame times). Before Input: at the start of the frame, the freshest input. After Present: right after the swap."),
     row("vk_vertex_palette", "Compact Vertices", Control::Toggle, true, false, "The terrain's vertices take 16 bytes on the graphics card instead of 28: each section keeps a palette of the exact values and a vertex holds indices into it. The picture is the same; it saves graphics memory and bandwidth, which helps on weak and integrated graphics cards. Changing it builds the world's sections again. With the native terrain only."),
+    row("entity_indirect", "Indirect Entity Draws", Control::Toggle, true, false, "A batch of mobs, items and item frames is one indirect draw instead of one draw per mesh: about a hundred draw calls a frame instead of a thousand or more, which a weak graphics card's driver feels. Needs the modern tier (bindless entity textures). The picture is the same."),
 ];
 
 /// The particle amounts: ten groups and two switches.
