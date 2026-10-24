@@ -2688,6 +2688,10 @@ impl App {
         if let Some((record_us, calls)) = vk_backend::terrain_frame_figures() {
             frame_log::count("#terrain_record_us", record_us);
             frame_log::count("#terrain_calls", calls);
+            // (running totals: the sections the blended passes listed, and those the GPU made the commands of)
+            let (listed, ordered) = vk_backend::translucent_totals();
+            frame_log::count("#translucent_listed", listed);
+            frame_log::count("#translucent_ordered", ordered);
         }
         // (the frame log's time axis: when the frame started and when its swap returned, microseconds since the start)
         frame_log::count("#swap_t_us", frame_limiter::micros_since_start());

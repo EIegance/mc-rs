@@ -1163,3 +1163,31 @@ fn a_list_of_more_than_two_hundred_fifty_six_groups_is_scanned_in_chunks_and_kee
     assert!(segments.len() > 500, "{} segments", segments.len());
     finish(r, t, "ordered long list");
 }
+
+#[test]
+fn two_translucent_passes_of_one_camera_with_different_lists_each_draw_their_own_sections() {
+    let Some((mut r, t)) = setup() else { return };
+    if !ordered_available(&t) {
+        return;
+    }
+    let mut rng = Rng(0x2468_ACE0_1357_9BDF);
+    let scene = random_scene(&t, &mut rng);
+    let mut showing = 0;
+    for pose in 0..16 {
+        let cam = (f64::from(rng.range(-20.0, 200.0)), f64::from(rng.range(-6.0, 30.0)), f64::from(rng.range(10.0, 130.0)));
+        let mv = look(rng.range(-3.2, 3.2), rng.range(-1.3, 1.3));
+        let (_, water) = world_lists(&scene, cam);
+        let (first, second) = water.split_at(water.len() / 2);
+        // (same camera and layer, other sections: the second pass may not draw the first one's commands)
+        let passes = || vec![(pass_params(1, false, cam, mv), first.to_vec()), (pass_params(1, false, cam, mv), second.to_vec()), (pass_params(1, false, cam, mv), water.clone())];
+        t.set_draw_options(ALL_OFF);
+        let want = frame(&mut r, &t, passes());
+        t.set_draw_options(GPU_ORDERED);
+        let got = frame(&mut r, &t, passes());
+        let diff = got.rgba.chunks(4).zip(want.rgba.chunks(4)).filter(|(a, b)| a != b).count();
+        assert!(diff == 0, "pose {pose} ({cam:?}): {diff} pixels differ");
+        showing += usize::from(want.rgba.chunks(4).filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count() > 200);
+    }
+    assert!(showing >= 4, "only {showing} of 16 poses show geometry");
+    finish(r, t, "ordered two lists");
+}
