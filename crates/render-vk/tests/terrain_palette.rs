@@ -224,13 +224,19 @@ fn the_palette_vertex_draws_the_same_pixels_as_the_28_byte_vertex() {
         assert!(pal_layers[0].0.as_ref().and_then(|a| a.palette.as_ref()).is_some_and(|p| !p.raw && p.values.len() < 3000));
         let pal = render(&mut r, &t, &pal_layers, views);
         assert_eq!(differing(&wide, &pal), 0, "watertight {watertight}: frames differ with worker-made palettes");
+        // back to the 28-byte vertices after a palette run (each form has its own pipeline and arenas)
+        t.set_vertex_palette(false);
+        let wide_again = render(&mut r, &t, &wide_layers, views);
+        assert_eq!(differing(&wide, &wide_again), 0, "watertight {watertight}: the 28-byte vertex draws differently after a palette run");
         // palettes made at the upload (the layers were prepared in the 28-byte mode)
+        t.set_vertex_palette(true);
         let late = render(&mut r, &t, &wide_layers, views);
         assert_eq!(differing(&wide, &late), 0, "watertight {watertight}: frames differ with palettes made at the upload");
         t.set_vertex_palette(false);
     }
     finish(r, t, "palette");
 }
+
 
 #[test]
 fn the_palette_vertex_is_smaller_and_changing_it_drops_the_sections() {

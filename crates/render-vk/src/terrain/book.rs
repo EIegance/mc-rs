@@ -395,6 +395,30 @@ mod tests {
     }
 
     #[test]
+    fn a_palette_is_held_back_with_its_section_and_the_buffer_grows_when_it_is_full() {
+        let mut b = Book::new();
+        let cap = b.palette_capacity();
+        let a = one(&mut b, (0, 0, 0), Some(10), Some(10), 0);
+        let p0 = b.set_palette(a.slot, 0, 300, 0).unwrap();
+        let p1 = b.set_palette(a.slot, 1, 40, 0).unwrap();
+        assert_eq!((p0.first, p1.first, b.palette_live_words()), (0, 300, 340));
+        assert_eq!(b.section(a.slot).unwrap().pal, [Some(p0), Some(p1)]);
+        // a second palette for the same layer frees the first (held back to frame 1)
+        let p0b = b.set_palette(a.slot, 0, 100, 1).unwrap();
+        assert_eq!(p0b.first, 340, "the old range is not reused before frame 1 is done");
+        b.remove(a.slot, 2);
+        b.release_upto(1);
+        let c = one(&mut b, (1, 0, 0), Some(10), None, 3);
+        assert_eq!(b.set_palette(c.slot, 0, 300, 3).unwrap().first, 0, "the first palette's range came back with frame 1");
+        b.release_upto(2);
+        assert_eq!(b.palette_live_words(), 300);
+        // a palette bigger than what is left grows the buffer by at least half
+        let big = b.set_palette(c.slot, 1, cap, 3).unwrap();
+        assert!(b.palette_capacity() >= cap + cap / 2 && big.count == cap, "{} -> {}", cap, b.palette_capacity());
+        assert_eq!(b.set_palette(99, 0, 4, 3), None, "no such section");
+    }
+
+    #[test]
     fn replacing_a_key_removes_the_old_section_first() {
         let mut b = Book::new();
         let a = one(&mut b, (0, 0, 0), Some(100), Some(10), 0);

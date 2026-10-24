@@ -1814,7 +1814,7 @@ impl Inner {
             .dynamic_state(&dynamic)
             .layout(self.pipeline_layout)];
         let p = unsafe { self.dev.raw().create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
-        self.pipelines.insert((variant, format), p);
+        self.pipelines.insert(key, p);
         Ok(p)
     }
 
