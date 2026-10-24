@@ -44,6 +44,7 @@ potion_particles=off
 far_block_particles=off
 weather_opacity=40
 rain_radius=fast
+fog_cull=on
 zoom_key=off
 zoom_amount=7
 zoom_easing=on

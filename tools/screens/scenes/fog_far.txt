@@ -1,0 +1,14 @@
+# LOWEND-FOG: a Rust-only scene for the fog culling at the farthest render distance: the perf bench world (seed 4242, `tools/scripts/fog_world.py` copies it
+# to this scene's golden dir) holds 15 chunks round the origin, more than the fog's 256 blocks. Daytime, clear, 100 blocks up like the bench's `surface`.
+rustonly=1
+seed=4242
+x=0.5
+y=100
+z=0.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=100
+opt.clouds=false
+opt.viewDistance=0

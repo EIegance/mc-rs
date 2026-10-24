@@ -1,0 +1,15 @@
+# LOWEND-FOG: the world of `fog_far` drawn as the Nether (`MC_SCENE_DIMENSION=-1`: no sky, the thick fog to 96 blocks); the fog culling is exact there.
+golden=fog_far
+rustonly=1
+seed=4242
+x=0.5
+y=100
+z=0.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=100
+opt.clouds=false
+opt.viewDistance=0
+env.MC_SCENE_DIMENSION=-1

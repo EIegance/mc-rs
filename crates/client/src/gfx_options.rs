@@ -73,6 +73,8 @@
 //! - `fog_mode=vanilla|preset|curve`, `fog_start=off|0.8|0.6|0.4|0.2`, `fog_curve=x:y,...` (VK-FOG, `fog_options.rs`): OptiFine-style fog presets and a
 //!   custom fog curve (Vulkan only); vanilla's fog by default.
 //! - `rain_radius=fancy|fast` (LOWEND-5, default fancy = vanilla): under fancy graphics `fast` draws the rain and snow over the Fast radius (`weather.rs`, both renderers).
+//! - `fog_cull=off|exact|on` (LOWEND-FOG, default exact): the native Vulkan terrain leaves out the sections wholly past the linear fog's end (`fog_cull.rs`):
+//!   `exact` where the picture stays the same (the Nether, the Short and Tiny render distances), `on` everywhere (the sky shows instead of fog colour where it draws), `off` draws all.
 //! - `weather_opacity=0..100` (EXT-RAIN, default 100 = vanilla): the alpha of the falling rain and snow (`weather.rs`, both renderers); the
 //!   splashes are not changed. Applies at once when set in game.
 //! - `sound_master`, `sound_music`, `sound_jukebox`, `sound_weather`, `sound_blocks`, `sound_hostile`, `sound_friendly`, `sound_players`,
@@ -192,6 +194,8 @@ pub struct GfxOptions {
     pub weather_opacity: u8,
     /// `rain_radius` (LOWEND-5, not vanilla): with fancy graphics the rain and snow are drawn over the Fast radius (5 columns, 11 x 11) instead of the fancy 10 (21 x 21).
     pub fast_rain: bool,
+    /// `fog_cull` (LOWEND-FOG, not vanilla): the terrain sections wholly past the fog end are left out.
+    pub fog_cull: crate::fog_cull::Mode,
     /// The `sound_<category>` levels in per cent (EXT-SND, not vanilla; 100 = vanilla), in the order of `sound_category::ALL`.
     pub sound_levels: crate::sound_category::Levels,
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
@@ -258,6 +262,7 @@ impl Default for GfxOptions {
             slab_shading_fix: false,
             weather_opacity: 100,
             fast_rain: false,
+            fog_cull: crate::fog_cull::Mode::Exact,
             sound_levels: crate::sound_category::VANILLA,
             zoom_key: true,
             zoom_amount: crate::zoom::AMOUNT_DEFAULT,
@@ -413,6 +418,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             "fancy" => o.fast_rain = false,
             "fast" => o.fast_rain = true,
             _ => warnings.push(format!("rain_radius '{v}' is not fancy or fast, using fancy")),
+        }
+    }
+    if let Some(v) = value("fog_cull") {
+        match crate::fog_cull::Mode::parse(&v) {
+            Some(m) => o.fog_cull = m,
+            None => warnings.push(format!("fog_cull '{v}' is not off, exact or on, using exact")),
         }
     }
     for (key, slot) in crate::sound_category::KEYS.iter().zip(o.sound_levels.iter_mut()) {
@@ -1005,6 +1016,11 @@ pub fn fast_rain() -> bool {
     current().fast_rain
 }
 
+/// `fog_cull` now (LOWEND-FOG).
+pub fn fog_cull() -> crate::fog_cull::Mode {
+    current().fog_cull
+}
+
 /// The live `connected_textures` (a `CtmLevel` as a number): read when an atlas is stitched.
 static CTM_LIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -1185,7 +1201,7 @@ pub fn file_order() -> Vec<String> {
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "fog_cull", "zoom_key"].iter().map(|k| k.to_string()));
     v.extend(ZOOM_KEYS.iter().map(|k| k.to_string()));
     v.push("depth_fog".to_string());
     v.push("connected_textures".to_string());
@@ -1289,6 +1305,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("far_block_particles".into(), onoff(o.particles.far_block_particles)));
     v.push(("weather_opacity".into(), o.weather_opacity.to_string()));
     v.push(("rain_radius".into(), if o.fast_rain { "fast" } else { "fancy" }.into()));
+    v.push(("fog_cull".into(), o.fog_cull.key().into()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
     v.push(("zoom_amount".into(), o.zoom_amount.to_string()));
     v.push(("zoom_easing".into(), onoff(o.zoom_easing)));
@@ -1557,6 +1574,23 @@ mod tests {
         assert_eq!(entry(&o, "rain_radius").as_deref(), Some("fancy"));
         o.fast_rain = true;
         assert_eq!(entry(&o, "rain_radius").as_deref(), Some("fast"));
+    }
+
+    #[test]
+    fn fog_cull_is_exact_until_asked_for() {
+        use crate::fog_cull::Mode;
+        assert_eq!(GfxOptions::default().fog_cull, Mode::Exact);
+        assert_eq!(options("fog_cull=off", &[]).0.fog_cull, Mode::Off);
+        assert_eq!(options("fog_cull=exact", &[]).0.fog_cull, Mode::Exact);
+        assert_eq!(options("fog_cull=ON", &[]).0.fog_cull, Mode::On);
+        assert_eq!(options("", &[("MC_GFX_FOG_CULL", "on")]).0.fog_cull, Mode::On);
+        assert_eq!(options("fog_cull=on", &[("MC_GFX_FOG_CULL", "off")]).0.fog_cull, Mode::Off, "the variable wins over the file");
+        let (o, w) = options("fog_cull=maybe", &[]);
+        assert!(o.fog_cull == Mode::Exact && w.len() == 1 && w[0].contains("fog_cull"), "{w:?}");
+        let mut o = GfxOptions::default();
+        assert_eq!(entry(&o, "fog_cull").as_deref(), Some("exact"));
+        o.fog_cull = Mode::On;
+        assert_eq!(entry(&o, "fog_cull").as_deref(), Some("on"));
     }
 
     #[test]
