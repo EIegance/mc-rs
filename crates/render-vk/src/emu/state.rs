@@ -323,7 +323,7 @@ impl GlState {
     }
 
     pub fn fog_enabled(&self) -> bool {
-        self.cap(g::FOG)
+        self.cap(g::FOG) && !crate::debug_no_fog()
     }
 
     /// `glActiveTexture`: a unit the emulator does not have (above 1) is `false`, and the commands that follow are ignored until a known unit.
