@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, occlusion, skin_alpha, uncapped};
+use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, leaf_cull, occlusion, skin_alpha, uncapped};
 
 /// The file in the game folder.
 pub const FILE_NAME: &str = "rust-extensions.txt";
@@ -42,7 +42,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 20] = [
+pub const KEYS: [&str; 21] = [
     "ctrl_sprint",
     "instant_travel",
     "stats_per_world",
@@ -63,6 +63,7 @@ pub const KEYS: [&str; 20] = [
     "flight_seconds",
     "flight_key",
     "skin_transparency",
+    "cull_leaves",
 ];
 
 /// The options.
@@ -110,6 +111,9 @@ pub struct ExtOptions {
     /// Semi-transparent skin pixels of the players' skin and hat layers are blended (`--skin-transparency`, `MC_SKIN_TRANSPARENCY`); alpha 0 stays
     /// invisible. Off is vanilla's draw (`skin_alpha.rs`).
     pub skin_transparency: bool,
+    /// Leaf culling depth for fancy leaves (`--cull-leaves`, `MC_CULL_LEAVES`): 0 is off (vanilla's faces), 1 to 4 the number of leaf blocks in front
+    /// of a leaf face that hide it (`leaf_cull.rs`).
+    pub cull_leaves: u8,
 }
 
 impl Default for ExtOptions {
@@ -136,6 +140,7 @@ impl Default for ExtOptions {
             flight_seconds: 30,
             flight_key: 'R',
             skin_transparency: false,
+            cull_leaves: 0,
         }
     }
 }
@@ -180,6 +185,7 @@ impl ExtOptions {
             "flight_seconds" => self.flight_seconds.to_string(),
             "flight_key" => self.flight_key.to_string(),
             "skin_transparency" => on_off(self.skin_transparency),
+            "cull_leaves" => leaf_cull::depth_text(self.cull_leaves),
             _ => return None,
         })
     }
@@ -215,6 +221,7 @@ impl ExtOptions {
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
+            "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
             "flight_recorder" => parse_bool(value).map(|v| self.flight_recorder = v).is_some(),
             "flight_seconds" => parse_number(value, FLIGHT_SECONDS_RANGE).map(|v| self.flight_seconds = v).is_some(),
             "flight_key" => match value.chars().next().map(|c| c.to_ascii_uppercase()) {
@@ -318,6 +325,11 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     let skin_env = env("MC_SKIN_TRANSPARENCY");
     if skin_arg.is_some() || skin_env.is_some() {
         o.skin_transparency = skin_alpha::parse(skin_arg.as_deref(), skin_env.as_deref());
+    }
+    let cull_arg = arg("--cull-leaves");
+    let cull_env = env("MC_CULL_LEAVES");
+    if cull_arg.is_some() || cull_env.is_some() {
+        o.cull_leaves = leaf_cull::parse(cull_arg.as_deref(), cull_env.as_deref());
     }
     let bg_arg = arg("--bg-fps");
     let bg_env = env("MC_BG_FPS");
@@ -459,6 +471,7 @@ pub fn apply_live(old: Option<&ExtOptions>, new: &ExtOptions) {
             Live::EntityDistance(percent) => entity_cull::set_factor(f64::from(percent) / 100.0),
             Live::Occlusion(on) => occlusion::set_enabled(on),
             Live::SkinTransparency(on) => skin_alpha::set_enabled(on),
+            Live::CullLeaves(depth) => leaf_cull::set_depth(depth),
             Live::Flight { on, seconds, key } => flight::configure(on, seconds, key),
         }
     }
@@ -472,6 +485,7 @@ pub enum Live {
     EntityDistance(u32),
     Occlusion(bool),
     SkinTransparency(bool),
+    CullLeaves(u8),
     Flight { on: bool, seconds: u32, key: char },
 }
 
@@ -492,6 +506,9 @@ pub fn live_changes(old: Option<&ExtOptions>, new: &ExtOptions) -> Vec<Live> {
     }
     if old.is_none_or(|o| o.skin_transparency != new.skin_transparency) {
         v.push(Live::SkinTransparency(new.skin_transparency));
+    }
+    if old.is_none_or(|o| o.cull_leaves != new.cull_leaves) {
+        v.push(Live::CullLeaves(new.cull_leaves));
     }
     if old.is_some_and(|o| (o.flight_recorder, o.flight_seconds, o.flight_key) != (new.flight_recorder, new.flight_seconds, new.flight_key)) {
         v.push(Live::Flight { on: new.flight_recorder, seconds: new.flight_seconds, key: new.flight_key });
@@ -531,6 +548,7 @@ mod tests {
             flight_seconds: 60,
             flight_key: 'M',
             skin_transparency: true,
+            cull_leaves: 3,
         }
     }
 
@@ -652,7 +670,7 @@ mod tests {
     #[test]
     fn the_launchers_flags_and_variables_give_its_settings() {
         // what `launcher::game::client_command` passes for the sample settings (the values it always sets)
-        let args: Vec<String> = ["--ctrl-sprint", "--modern-stats-screen", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["--ctrl-sprint", "--modern-stats-screen", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on", "--cull-leaves", "3"].iter().map(|s| s.to_string()).collect();
         let env = |n: &str| {
             Some(match n {
                 "MC_BG_FPS" => "20",
@@ -663,6 +681,7 @@ mod tests {
                 "MC_ENTITY_DISTANCE" => "2.5",
                 "MC_OCCLUSION_CULLING" => "0",
                 "MC_SKIN_TRANSPARENCY" => "1",
+                "MC_CULL_LEAVES" => "off",
                 "MC_FLIGHT_RECORDER" => "0",
                 "MC_FLIGHT_SECONDS" => "60",
                 "MC_FLIGHT_KEY" => "M",
@@ -719,7 +738,7 @@ mod tests {
         // at start all but the flight recorder, which `flight::init_with` starts
         assert_eq!(
             live_changes(None, &o),
-            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false)]
+            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0)]
         );
         assert!(live_changes(Some(&o), &o).is_empty());
         let mut n = o;
@@ -741,6 +760,10 @@ mod tests {
         let mut skin = o;
         skin.skin_transparency = true;
         assert_eq!(live_changes(Some(&o), &skin), [Live::SkinTransparency(true)]);
+        // the leaf culling depth applies at once (the game meshes the sections again)
+        let mut leaves = o;
+        leaves.cull_leaves = 2;
+        assert_eq!(live_changes(Some(&o), &leaves), [Live::CullLeaves(2)]);
         // any of the flight recorder's three values restarts it with all three
         let mut f = o;
         f.flight_seconds = 90;

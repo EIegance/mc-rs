@@ -309,6 +309,8 @@ pub struct Game {
     /// LIVE-GFX: the `gfx_options` generations of `client_relight` and `slab_shading_fix` this game has applied (`reload_renderers` builds the
     /// sections again when one moved), and the mip levels and anisotropy the native terrain's atlas has (`apply_mip_options`).
     live_gen: (u64, u64),
+    /// LOWEND-1: the `leaf_cull::generation` this game has meshed with (`reload_renderers` meshes every section again when the depth changed).
+    leaf_gen: u64,
     mip_applied: (u8, u8),
     /// LIVE-GFX: which backend paths this game follows (`follow_backend_paths`): the world renders through the native terrain; the sky was
     /// compiled for `sky_path=native`.
@@ -562,6 +564,7 @@ impl Game {
             view_distance: ctx.options.window_key(),
             rd_pending: (0, 0),
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
+            leaf_gen: crate::leaf_cull::generation(),
             mip_applied: crate::vk_backend::terrain_filter_key(),
             terrain_native: crate::vk_backend::terrain_active(),
             sky_native: crate::vk_backend::sky_native(),
@@ -1065,6 +1068,12 @@ impl Game {
                 };
                 crate::client_light::restart(chunks, has_sky);
             }
+        }
+        // LOWEND-1: the leaf culling depth changed (Options > Extensions > Graphics): every section is meshed again with the new rule
+        let leaf_gen = crate::leaf_cull::generation();
+        if leaf_gen != self.leaf_gen {
+            self.leaf_gen = leaf_gen;
+            remesh = true;
         }
         if !remesh && o.fancy_graphics == self.fancy && o.ambient_occlusion == self.ao && o.advanced_opengl == self.advanced_opengl {
             return;
@@ -2233,6 +2242,9 @@ impl Game {
         // (SOD-8: block particles sample the terrain's atlas image too, and it takes its copies before the frame's first terrain pass)
         self.particle_sprites = if self.particles.layer_has(1) { self.particles.animated_block_sprites() } else { 0 };
         self.renderer.set_extra_sprites(self.particle_sprites);
+        // SOD-6: the section graph's camera for the frame's terrain passes
+        let graph_view = self.graph_view(ctx, cam, &frustum);
+        self.renderer.set_graph_view(graph_view);
         crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 0, &|k| self.mesh.is_visible(k)));
         self.reset_recycled_sections();
         if crate::mesh_order_log::enabled() {
@@ -3215,6 +3227,22 @@ impl Game {
             }
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
+    }
+
+    /// SOD-6: the camera of the frame's terrain passes for the section graph (`section_graph`): None when the graph is off, in anaglyph
+    /// (two cameras draw the frame) or for matrices the graph cannot use (no inverse, not a perspective projection).
+    fn graph_view(&mut self, ctx: &Ctx, cam: (f64, f64, f64), frustum: &Frustum) -> Option<render_world::GraphView> {
+        if !crate::section_graph::wanted() {
+            return None;
+        }
+        // (switched on while the game runs: the sections meshed from now on have their faces)
+        self.renderer.ensure_faces(&self.atlas);
+        if !crate::section_graph::active() || ctx.options.anaglyph {
+            return None;
+        }
+        let eye = crate::occlusion::eye_from_matrix(frustum.model(), cam)?;
+        let radius = crate::section_graph::near_radius(frustum.projection(), frustum.model())?;
+        Some(render_world::GraphView { eye, radius, frustum: *frustum })
     }
 
     /// The occlusion query for the camera matrices as they stand (`occlusion`): None when the culling is off, the render window is not

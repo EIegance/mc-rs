@@ -24,5 +24,5 @@ pub mod vertex;
 
 pub use book::{region_of, RegionKey, SectionKey, LAYERS};
 pub use pass::{AtlasTiles, Fog, FogMode, PassParams, MAX_BIG_TILES};
-pub use renderer::{DrawOptions, DrawStats, Terrain, TerrainFilter, TerrainStats};
+pub use renderer::{DrawOptions, DrawStats, Terrain, TerrainFilter, TerrainStats, GHOST};
 pub use vertex::{compact, compact_layer, compact_with, CompactLayer, Facing};

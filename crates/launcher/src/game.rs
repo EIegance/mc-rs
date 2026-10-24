@@ -245,6 +245,9 @@ impl Layout {
             // the skin transparency (not vanilla, off by default): the flag and the variable, always set, for the same reason
             let skin_alpha = if settings.skin_transparency { "on" } else { "off" };
             cmd.args(["--skin-transparency", skin_alpha]).env("MC_SKIN_TRANSPARENCY", if settings.skin_transparency { "1" } else { "0" });
+            // the leaf culling depth (not vanilla, off by default): the flag and the variable, always set, for the same reason
+            let cull = cull_leaves_text(settings.cull_leaves);
+            cmd.args(["--cull-leaves", cull.as_str()]).env("MC_CULL_LEAVES", cull.as_str());
             // the flight recorder (not vanilla): the variables always set, so the launcher's own environment never leaks into an instance
             cmd.env("MC_FLIGHT_RECORDER", if settings.flight_recorder { "1" } else { "0" });
             cmd.env("MC_FLIGHT_SECONDS", settings.flight_seconds.clamp(*FLIGHT_SECONDS_RANGE.start(), *FLIGHT_SECONDS_RANGE.end()).to_string());
@@ -443,6 +446,14 @@ fn write_server_properties(dir: &Path, port: u16) -> Result<(), String> {
     std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())
 }
 
+/// The deepest `cull_leaves` setting (the client's `leaf_cull::MAX_DEPTH`).
+pub const CULL_LEAVES_MAX: u8 = 4;
+
+/// The text of a `cull_leaves` depth for the client: `off`, or `1` to `4` (more is 4).
+pub fn cull_leaves_text(depth: u8) -> String {
+    if depth == 0 { "off".to_string() } else { depth.min(CULL_LEAVES_MAX).to_string() }
+}
+
 /// The seconds the flight recorder keeps: the range of the setting and its default.
 pub const FLIGHT_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=120;
 pub const FLIGHT_SECONDS_DEFAULT: u32 = 30;
@@ -513,6 +524,9 @@ pub struct Settings {
     /// The Rust client's skin transparency (`--skin-transparency on|off`, `MC_SKIN_TRANSPARENCY`): semi-transparent pixels of the players' skin and
     /// hat layers blend; fully deleted pixels stay invisible. Not vanilla (the original draws every visible skin pixel opaque); off by default.
     pub skin_transparency: bool,
+    /// The Rust client's leaf culling (`--cull-leaves off|1..4`, `MC_CULL_LEAVES`; LOWEND-1): 0 is off (vanilla's faces), 1 to 4 hides the faces of
+    /// fancy leaves that have that many leaf blocks in a row in front of them (1 = CullLeaves, more = Cull Less Leaves). Not vanilla; off by default.
+    pub cull_leaves: u8,
     /// The single-player server's simulation distance (`MC_SIMULATION_DISTANCE`, D1; an extension, vanilla 1.6.4 has no such setting):
     /// the chunk radius around the player that gets random ticks (crops, fire, ice, leaves ...); the mob spawner's radius is one more.
     /// 7 = vanilla (the default), 1..=15. Not vanilla otherwise.
@@ -586,6 +600,13 @@ pub struct GraphicsSettings {
     /// `gpu_culling` (VK11, Vulkan renderer): the frustum and facing tests of the native terrain run in a compute pass, the opaque draws are
     /// `vkCmdDrawIndexedIndirectCount`. The picture is the same; [`GPU_CULLING_DEFAULT`] (the client's `gfx_options::GPU_CULLING_DEFAULT`).
     pub gpu_culling: bool,
+    /// `section_graph` (SOD-6, Vulkan renderer) and `section_graph_gl` (the OpenGL renderer): terrain sections that no line of sight from the eye
+    /// reaches past the drawn solid faces are not drawn. The picture is the same; [`SECTION_GRAPH_DEFAULT`] / off (the OpenGL renderer's call
+    /// sequence is the parity reference).
+    pub section_graph: bool,
+    pub section_graph_gl: bool,
+    /// `vk_watertight_seams` (SOD-6b, Vulkan renderer; not vanilla): the terrain's vertices are seam-exact, [`VK_WATERTIGHT_DEFAULT`].
+    pub vk_watertight_seams: bool,
     /// `emu_thread` (EP2, Vulkan renderer): the GL emulator's work on a worker thread. The picture is the same; [`EMU_THREAD_DEFAULT`].
     pub emu_thread: bool,
     /// `render_distance` (VK-RD, Vulkan renderer): chunks drawn, 2 to 32 ([`RENDER_DISTANCE_RANGE`]), instead of the game's Far / Normal / Short /
@@ -877,7 +898,7 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 19] = [
+pub const GRAPHICS_KEYS: [&str; 22] = [
     "renderer",
     "particle_culling",
     "client_relight",
@@ -888,6 +909,9 @@ pub const GRAPHICS_KEYS: [&str; 19] = [
     "frame_limiter",
     "limiter_point",
     "gpu_culling",
+    "section_graph",
+    "section_graph_gl",
+    "vk_watertight_seams",
     "emu_thread",
     "render_distance",
     "vk_tier",
@@ -908,6 +932,12 @@ pub const GL_RENDER_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 2..=16;
 
 /// The default of `gpu_culling` (the client's `gfx_options::GPU_CULLING_DEFAULT`).
 pub const GPU_CULLING_DEFAULT: bool = true;
+
+/// The default of `section_graph` (the client's `gfx_options::SECTION_GRAPH_DEFAULT`).
+pub const SECTION_GRAPH_DEFAULT: bool = true;
+
+/// The default of `vk_watertight_seams` (the client's `gfx_options::VK_WATERTIGHT_DEFAULT`).
+pub const VK_WATERTIGHT_DEFAULT: bool = true;
 
 /// The default of `emu_thread` (the client's `gfx_options::EMU_THREAD_DEFAULT`).
 pub const EMU_THREAD_DEFAULT: bool = true;
@@ -972,6 +1002,9 @@ impl Default for GraphicsSettings {
             frame_limiter: FrameLimiter::default(),
             limiter_point: LimiterPoint::default(),
             gpu_culling: GPU_CULLING_DEFAULT,
+            section_graph: SECTION_GRAPH_DEFAULT,
+            section_graph_gl: false,
+            vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
             emu_thread: EMU_THREAD_DEFAULT,
             render_distance: RENDER_DISTANCE_DEFAULT,
             render_distance_gl: None,
@@ -1013,6 +1046,9 @@ impl GraphicsSettings {
         v.push(("frame_limiter", self.frame_limiter.key().to_string()));
         v.push(("limiter_point", self.limiter_point.key().to_string()));
         v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
+        v.push(("section_graph", if self.section_graph { "on" } else { "off" }.to_string()));
+        v.push(("section_graph_gl", if self.section_graph_gl { "on" } else { "off" }.to_string()));
+        v.push(("vk_watertight_seams", if self.vk_watertight_seams { "on" } else { "off" }.to_string()));
         v.push(("emu_thread", if self.emu_thread { "on" } else { "off" }.to_string()));
         v.push(("render_distance", self.render_distance.clamp(*RENDER_DISTANCE_RANGE.start(), *RENDER_DISTANCE_RANGE.end()).to_string()));
         if let Some(gl) = self.render_distance_gl {
@@ -1083,6 +1119,9 @@ impl GraphicsSettings {
             g.limiter_point = [LimiterPoint::BeforePresent, LimiterPoint::BeforeInput, LimiterPoint::AfterPresent][i];
         }
         g.gpu_culling = flag("gpu_culling").unwrap_or(g.gpu_culling);
+        g.section_graph = flag("section_graph").unwrap_or(g.section_graph);
+        g.section_graph_gl = flag("section_graph_gl").unwrap_or(g.section_graph_gl);
+        g.vk_watertight_seams = flag("vk_watertight_seams").unwrap_or(g.vk_watertight_seams);
         g.emu_thread = flag("emu_thread").unwrap_or(g.emu_thread);
         if let Some(n) = get("render_distance").and_then(|v| v.parse::<i64>().ok()) {
             g.render_distance = n.clamp(i64::from(*RENDER_DISTANCE_RANGE.start()), i64::from(*RENDER_DISTANCE_RANGE.end())) as u32;
@@ -1197,6 +1236,7 @@ impl Default for Settings {
             flight_seconds: FLIGHT_SECONDS_DEFAULT,
             flight_key: "R".into(),
             skin_transparency: false,
+            cull_leaves: 0,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
@@ -1571,6 +1611,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_leaf_culling_is_off_by_default_and_reaches_the_rust_client() {
+        // a launcher.json from before the setting loads with it off
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(old.cull_leaves == 0 && Settings::default().cull_leaves == 0);
+        assert_eq!((cull_leaves_text(0), cull_leaves_text(1), cull_leaves_text(4), cull_leaves_text(9)), ("off".into(), "1".into(), "4".into(), "4".into()));
+        let layout = scratch_layout("cull-leaves");
+        for (depth, flag) in [(0, "off"), (1, "1"), (3, "3"), (4, "4")] {
+            let settings = Settings { cull_leaves: depth, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            let args = args_of(&cmd);
+            let at = args.iter().position(|a| a == "--cull-leaves").expect("flag");
+            assert_eq!(args[at + 1], flag);
+            assert_eq!(env_of(&cmd, "MC_CULL_LEAVES"), vec![Some(std::ffi::OsString::from(flag))]);
+        }
+        // the Java builds know no such flag
+        let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
+        assert!(!args_of(&java).iter().any(|a| a == "--cull-leaves"));
+        assert!(env_of(&java, "MC_CULL_LEAVES").is_empty());
+        let _ = std::fs::remove_dir_all(&layout.root);
+        // and it survives a save and a load
+        let s = Settings { cull_leaves: 2, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.cull_leaves, 2);
+    }
+
+    #[test]
     fn the_graphics_options_default_to_particle_culling_on_and_round_trip() {
         // a launcher.json from before the group loads with the defaults, and so does a group missing a key
         let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
@@ -1729,7 +1795,8 @@ pub(crate) mod tests {
     fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nemu_thread=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
+        let sg = if SECTION_GRAPH_DEFAULT { "on" } else { "off" };
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nsection_graph={sg}\nsection_graph_gl=off\nvk_watertight_seams=on\nemu_thread=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };

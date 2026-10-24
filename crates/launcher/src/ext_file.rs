@@ -5,7 +5,7 @@
 //! flags it passes: those win over the file in the game, so a launched game always starts with the launcher's values.
 
 use crate::game::{
-    flight_key_letter, Build, Layout, Settings, Side, ENTITY_DISTANCE_RANGE, FLIGHT_SECONDS_RANGE, GAME_MARKER, SERVER_VIEW_DISTANCE_RANGE,
+    cull_leaves_text, flight_key_letter, Build, Layout, Settings, Side, CULL_LEAVES_MAX, ENTITY_DISTANCE_RANGE, FLIGHT_SECONDS_RANGE, GAME_MARKER, SERVER_VIEW_DISTANCE_RANGE,
     SIMULATION_DISTANCE_RANGE,
 };
 
@@ -61,6 +61,7 @@ impl Settings {
         line("flight_seconds", clamp(self.flight_seconds, &FLIGHT_SECONDS_RANGE).to_string());
         line("flight_key", flight_key_letter(&self.flight_key).to_string());
         line("skin_transparency", word(self.skin_transparency).into());
+        line("cull_leaves", cull_leaves_text(self.cull_leaves));
         out
     }
 
@@ -98,6 +99,10 @@ impl Settings {
                 "enchanting_rework" => self.enchanting_rework = on.unwrap_or(self.enchanting_rework),
                 "enchanting_hints" => self.enchanting_hints = on.unwrap_or(self.enchanting_hints),
                 "skin_transparency" => self.skin_transparency = on.unwrap_or(self.skin_transparency),
+                "cull_leaves" => match value.to_ascii_lowercase().as_str() {
+                    "off" | "0" => self.cull_leaves = 0,
+                    n => self.cull_leaves = n.parse::<u8>().ok().filter(|n| (1..=CULL_LEAVES_MAX).contains(n)).unwrap_or(self.cull_leaves),
+                },
                 "flight_recorder" => self.flight_recorder = on.unwrap_or(self.flight_recorder),
                 "flight_seconds" => self.flight_seconds = number.map_or(self.flight_seconds, |n| clamp(n, &FLIGHT_SECONDS_RANGE)),
                 "flight_key" if value.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) => self.flight_key = flight_key_letter(value).to_string(),
@@ -166,6 +171,7 @@ mod tests {
             flight_seconds: 60,
             flight_key: "M".into(),
             skin_transparency: true,
+            cull_leaves: 3,
             ..Settings::default()
         }
     }
@@ -205,6 +211,7 @@ mod tests {
             "flight_seconds=30",
             "flight_key=R",
             "skin_transparency=off",
+            "cull_leaves=off",
         ] {
             assert!(text.lines().any(|l| l == want), "{want} in {text}");
         }

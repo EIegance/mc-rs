@@ -1,0 +1,17 @@
+# LOWEND-1: a Rust-only scene for cull_leaves=3 (fancy leaves, depth 3); the same view as leaves_big (cull_leaves off, vanilla), whose saved world it renders
+# `rustonly=1` keeps it out of the oracle / diff runs of screens.py
+golden=leaves_big
+rustonly=1
+seed=13
+x=60.5
+y=90.0
+z=136.5
+yaw=20
+pitch=5
+time=6000
+weather=clear
+wait=400
+width=2000
+height=1125
+opt.viewDistance=1
+env.MC_CULL_LEAVES=3

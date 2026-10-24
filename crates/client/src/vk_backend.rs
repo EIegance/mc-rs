@@ -279,6 +279,8 @@ mod real {
             if std::env::var_os("MC_VK_TERRAIN_GPU").is_none() {
                 terrain.set_gpu_culling(paths.gpu_culling);
             }
+            // `vk_watertight_seams` (SOD-6b): the vertices are placed seam-exact
+            terrain.set_watertight(paths.vk_watertight_seams);
             if paths.gpu_culling && !terrain.gpu_culling_active() {
                 eprintln!("[client] gpu_culling is on but the device lacks drawIndirectCount: the CPU draw lists are used");
             }
@@ -388,6 +390,11 @@ mod real {
                     }
                 }
             }
+            if now.vk_watertight_seams != was.vk_watertight_seams {
+                if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    t.set_watertight(now.vk_watertight_seams);
+                }
+            }
             if now.emu_thread != was.emu_thread {
                 // (between frames: nothing is begun, and turning it off runs what is queued first)
                 if let Some(emu) = &self.emu {
@@ -459,6 +466,7 @@ mod real {
                     if std::env::var_os("MC_VK_TERRAIN_GPU").is_none() {
                         terrain.set_gpu_culling(now.gpu_culling);
                     }
+                    terrain.set_watertight(now.vk_watertight_seams);
                     match render_vk::emu::active() {
                         Some(emu) => emu.set_world_pass(terrain.clone()),
                         None => self.lock().set_world_pass(terrain.clone()),

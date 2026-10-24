@@ -66,6 +66,21 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
     note(ui, "OpenGL is the original renderer. Vulkan needs a Vulkan 1.2 card; without one the client starts OpenGL.", false);
     toggle(ui, &mut s.skin_transparency, "Skin transparency", "Semi-transparent pixels of a skin and its hat layer blend. Deleted pixels stay invisible.",
         "Not vanilla: 1.6.4 draws every visible skin pixel opaque (a texel under alpha 10 % is left out, the rest is solid). With this on, the Rust client blends the semi-transparent pixels of the players' skin and hat layers with what is behind them (the body under the hat, the world), in both renderers; fully deleted pixels (alpha 0) stay invisible as before. Off is vanilla's draw (--skin-transparency on|off, MC_SKIN_TRANSPARENCY). Can be switched in the game at once (Options > Extensions > Graphics).");
+    ui.horizontal(|ui| {
+        ui.label("Cull leaves");
+        let label = if s.cull_leaves == 0 { "Off".to_string() } else { s.cull_leaves.to_string() };
+        egui::ComboBox::from_id_salt("cull_leaves")
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.cull_leaves, 0, "Off");
+                for depth in 1..=game::CULL_LEAVES_MAX {
+                    ui.selectable_value(&mut s.cull_leaves, depth, depth.to_string());
+                }
+            })
+            .response
+            .on_hover_text("Not vanilla: with fancy leaves, the faces inside a canopy are not drawn, which saves the graphics card work on weak hardware. The number is how many leaf blocks in a row must lie in front of a face to hide it: 1 hides every face next to a leaf (like the CullLeaves mod), 2 to 4 keep that many outer layers (like Cull Less Leaves). Off draws every face, as the original does. Fast leaves are not affected. Written to rust-extensions.txt as cull_leaves=off|1|2|3|4; applies at once in the game's Options > Extensions > Graphics too.");
+    });
+    note(ui, "Fancy leaves skip the faces hidden inside the canopy. Off: all faces (vanilla).", true);
     ui.add_enabled_ui(s.graphics.renderer == "vulkan", |ui| {
         ui.horizontal(|ui| {
             ui.label("Render distance (Vulkan)");
@@ -292,6 +307,12 @@ fn performance(ui: &mut Ui, p: Palette, s: &mut Settings) {
         "Not vanilla, but you cannot see it: entities and chests, signs and skulls that lie wholly behind terrain the frame draws are not drawn, which saves frame time with many mobs underground. Every frame is pixel-identical to rendering without it (--occlusion-culling on|off, MC_OCCLUSION_CULLING). Takes effect at the next start.");
     toggle(ui, &mut s.graphics.particle_culling, "Particle frustum culling", "Particles outside the view are not built. Pixel-identical.",
         "Not vanilla, but you cannot see it: particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles (smoke, explosions, block chips). Written to rust-graphics.txt (particle_culling=on|off). Takes effect at the next start.");
+    toggle(ui, &mut s.graphics.section_graph, "Graph culling of the terrain (Vulkan)", "Terrain sections hidden behind solid terrain are not drawn. Pixel-identical.",
+        "Not vanilla, but you cannot see it: with the Vulkan renderer, terrain sections that no line of sight from the eye can reach past the solid faces drawn in front of them (caves behind rock, valleys behind mountains: a third to two thirds of the sections) are not drawn. Every frame is pixel-identical to drawing them (proven over 20 000 random cameras). It saves GPU time and costs the main thread next to nothing (the walk runs on a worker). On by default. With Watertight seams (below) on it leaves out far more sections. Written to rust-graphics.txt (section_graph=on|off); also in the game (Rust Graphics > Renderer). Applies at once.");
+    toggle(ui, &mut s.graphics.vk_watertight_seams, "Watertight terrain seams (Vulkan)", "No pixel shows through where two terrain sections meet. Not vanilla.",
+        "Not vanilla: with the Vulkan renderer's native terrain the vertices are placed from their exact position, so neighbouring sections share their corners bit for bit and the rasteriser leaves no gap between them (the original draws every section with its own rounded matrix, so a pixel now and then shows what lies behind a seam, and scales each section by 1.000001). With it on, Graph culling can use the faces on a section's edge and leaves out far more sections. Off is the original's picture. On by default. Written to rust-graphics.txt (vk_watertight_seams=on|off); also in the game (Rust Graphics > Renderer). Applies at once.");
+    toggle(ui, &mut s.graphics.section_graph_gl, "Graph culling with OpenGL", "The same with the OpenGL renderer: same picture, but not the original's call sequence.",
+        "Not vanilla: the same culling with the OpenGL renderer. The picture is the same, but the OpenGL renderer then no longer makes the original's exact sequence of draw calls (it is the parity reference), so it is off by default. Written to rust-graphics.txt (section_graph_gl=on|off); also in the game (Rust Graphics > Performance). Applies at once.");
     // VK-F: the frame rate limit
     ui.horizontal(|ui| {
         let mut follow = s.graphics.fps_limit.is_none();
