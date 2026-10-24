@@ -97,6 +97,7 @@ pub const KEYS: [&str; 9] =
     ["sound_master", "sound_music", "sound_jukebox", "sound_weather", "sound_blocks", "sound_hostile", "sound_friendly", "sound_players", "sound_ambient"];
 
 /// Whether `key` is one of [`KEYS`].
+#[cfg(test)]
 pub fn is_key(key: &str) -> bool {
     KEYS.contains(&key)
 }

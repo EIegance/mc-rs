@@ -1,9 +1,10 @@
-//! The Rust client's graphics options file (client performance / Vulkan track, decision D6; **not vanilla**, an extension).
+//! The Rust client's graphics options (client performance / Vulkan track, decision D6; **not vanilla**, an extension).
 //!
-//! The launcher writes `<game dir>/rust-graphics.txt` (`key=value` lines, `#` starts a comment) before each Rust launch and passes
-//! `--graphics <path>` (or sets `MC_GRAPHICS`). Every key can be overridden by the environment variable `MC_GFX_<KEY>` (upper case),
-//! which wins over the file: for tests and benches. A missing file or key takes the default; an unknown key or an unusable value gets
-//! one warning on stderr. The options are read once, at the first use (`init_from_args` at start-up).
+//! SET-2: the values live in the one settings store (`settings_store.rs`, the file `<game dir>/rust-extensions.txt`, format 2: only the keys that
+//! differ from the default). This module is the typed view of its graphics keys, [`GfxOptions`]; `key=value` lines, `#` starts a comment. Every key
+//! can be overridden by the environment variable `MC_OPT_<KEY>` or its old name `MC_GFX_<KEY>` (upper case), which wins over the file: for tests and
+//! benches. A missing key takes the default; an unknown key or an unusable value gets one warning on stderr. The options are read once, at the first
+//! use (`init_from_args` at start-up); the in-game screens and a launcher edit of the file change them while the client runs ([`edit_many`]).
 //!
 //! Keys (the defaults keep the vanilla look):
 //! - `renderer=gl|vulkan`: `gl` (default) is the vanilla-exact renderer; `vulkan` needs a build with the cargo feature `vulkan` and a
@@ -98,13 +99,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint};
+#[cfg(test)]
+use crate::settings_store::parse_file;
 
 /// The boolean keys, in the order of [`LIVE`]. The second field is the default.
 pub const BOOL_KEYS: [(&str, bool); 4] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false), ("slab_shading_fix", false)];
-
-/// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 16] =
-    ["renderer", "particle_culling", "rod_fix", "lazy_animation", "client_relight", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path", "gui_path", "sky_path", "item_path", "render_distance", "render_distance_gl"];
 
 /// How the Vulkan renderer draws a subsystem (`terrain_path`, `particle_path`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,32 +319,13 @@ pub fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
-/// The `key=value` lines of an options file: keys lower-cased, values trimmed, blank lines and `#` comments skipped, the last
-/// duplicate wins. A line without `=` is reported (as a warning).
-pub fn parse_file(text: &str, warnings: &mut Vec<String>) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        match line.split_once('=') {
-            Some((k, v)) => {
-                map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-            }
-            None => warnings.push(format!("the line '{line}' is not key=value")),
-        }
-    }
-    map
-}
-
 /// The options of a file's `key=value` map with `env` (the `MC_GFX_<KEY>` variables) over it. Warnings (an unknown key, a bad value)
 /// are appended to `warnings`, one per cause.
 pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> GfxOptions {
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::light_overlay::is_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && !is_zoom_key(k) && k != "depth_fog" && k != "connected_textures" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "vk_opaque_front_to_back" && k != "vk_solid_split" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" && k != "vk_native_model_walk" && k != "vk_cached_clouds" {
+        if mc_settings::setting(k).is_none() {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -458,11 +438,8 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
 }
 
 /// The zoom keys after `zoom_key` (EXT-ZOOM2): `zoom_amount`, `zoom_easing`, `zoom_easing_speed`, `zoom_scroll`, `zoom_hide`.
+#[cfg(test)]
 pub const ZOOM_KEYS: [&str; 5] = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide"];
-
-fn is_zoom_key(key: &str) -> bool {
-    ZOOM_KEYS.contains(&key)
-}
 
 /// A whole number from `lo` to `hi`, with an optional unit after it (`4x`).
 fn parse_ranged(v: &str, lo: u8, hi: u8, unit: char) -> Option<u8> {
@@ -526,39 +503,21 @@ fn resolve_frame_limiter(value: &dyn Fn(&str) -> Option<String>, o: &mut GfxOpti
     }
 }
 
-/// Reads the options from `path` (`None` or an unreadable file: no file) and the real environment.
-#[cfg(test)]
-pub fn load(path: Option<&std::path::Path>) -> GfxOptions {
-    load_full(path).0
-}
-
-/// [`load`], and the file's own `key=value` map too (what the in-game screens edit and write back, VK-UI).
-pub fn load_full(path: Option<&std::path::Path>) -> (GfxOptions, HashMap<String, String>) {
-    let mut warnings = Vec::new();
-    let text = match path {
-        Some(p) => match std::fs::read_to_string(p) {
-            Ok(t) => t,
-            Err(e) => {
-                if p.exists() {
-                    warnings.push(format!("{}: {e}", p.display()));
-                }
-                String::new()
-            }
-        },
-        None => String::new(),
-    };
-    let file = parse_file(&text, &mut warnings);
-    let o = resolve(&file, &|name| std::env::var(name).ok(), &mut warnings);
-    for w in warnings {
-        eprintln!("[client] graphics options: {w}");
+/// The options the store's map and `env` give: `MC_OPT_<KEY>` and the old `MC_GFX_<KEY>` variables over the file (silent for a key an edit touched),
+/// the renderer forced to GL when `gl` (the Vulkan renderer could not start). This is the typed view of the one settings store (SET-2).
+pub fn resolve_store(store: &crate::settings_store::Store, env: &dyn Fn(&str) -> Option<String>, gl: bool) -> GfxOptions {
+    let env = store.env(env);
+    if gl {
+        resolve_gl(store.map(), &env)
+    } else {
+        resolve(store.map(), &env, &mut Vec::new())
     }
-    (o, file)
 }
 
-/// The options file named by `--graphics <path>` or `MC_GRAPHICS` (the flag wins).
-pub fn path_from(args: &[String], env: Option<&str>) -> Option<std::path::PathBuf> {
-    let flag = args.iter().position(|a| a == "--graphics").and_then(|i| args.get(i + 1));
-    flag.map(std::path::PathBuf::from).or_else(|| env.filter(|v| !v.is_empty()).map(std::path::PathBuf::from))
+/// [`resolve_store`] over the process-wide store and the real environment.
+fn effective(gl: bool) -> GfxOptions {
+    let store = crate::settings_store::with(|s| s.clone());
+    resolve_store(&store, &|name| std::env::var(name).ok(), gl)
 }
 
 /// The live values of the boolean keys take the options' (and the renderer that runs is told).
@@ -590,20 +549,27 @@ fn apply_live(o: &GfxOptions) {
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
 }
 
-fn install(o: GfxOptions, file: HashMap<String, String>, path: Option<std::path::PathBuf>) -> &'static GfxOptions {
+fn install() -> &'static GfxOptions {
     OPTIONS.get_or_init(|| {
+        let mut warnings = Vec::new();
+        let store = crate::settings_store::with(|s| s.clone());
+        let o = resolve(store.map(), &store.env(&|name| std::env::var(name).ok()), &mut warnings);
+        for w in warnings {
+            eprintln!("[client] graphics options: {w}");
+        }
         seed_live(&o);
         let fog = Arc::new(o.fog.clone());
-        let _ = GLOBAL.set(Mutex::new(Global { store: Store::new(file, path), current: Arc::new(o.clone()), fog }));
+        let _ = GLOBAL.set(Mutex::new(Global { current: Arc::new(o.clone()), fog }));
         o
     })
 }
 
-/// Reads the options once, at start-up, from the command line and the environment.
+/// Reads the options once, at start-up, from the settings store (`rust-extensions.txt`; opened here when `ext_options::init` has not) and the
+/// environment.
 pub fn init_from_args(args: &[String]) -> &'static GfxOptions {
-    let path = path_from(args, std::env::var("MC_GRAPHICS").ok().as_deref());
-    let (o, file) = load_full(path.as_deref());
-    install(o, file, path)
+    let game_dir = args.iter().position(|a| a == "--gameDir").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    crate::settings_store::init(&game_dir, args);
+    install()
 }
 
 /// The Vulkan renderer could not start and the client runs on GL: the live values whose default follows the renderer (`rod_fix`) take
@@ -612,7 +578,7 @@ pub fn fall_back_to_gl() {
     FALLEN_BACK.store(true, Ordering::Relaxed);
     get();
     let mut g = global();
-    let eff = g.store.effective(true);
+    let eff = effective(true);
     seed_live(&eff);
     crate::anim_lazy::set_enabled(eff.lazy_animation);
     g.set_current(eff);
@@ -635,13 +601,9 @@ fn gl_fallback(text: &str, env: &dyn Fn(&str) -> Option<String>) -> GfxOptions {
     resolve_gl(&parse_file(text, &mut ignored), env)
 }
 
-/// The options as read at start-up (the file named by `MC_GRAPHICS` if `init_from_args` was not called).
+/// The options as read at start-up (from the settings store and the environment if `init_from_args` was not called).
 pub fn get() -> &'static GfxOptions {
-    OPTIONS.get().unwrap_or_else(|| {
-        let path = path_from(&[], std::env::var("MC_GRAPHICS").ok().as_deref());
-        let (o, file) = load_full(path.as_deref());
-        install(o, file, path)
-    })
+    OPTIONS.get().unwrap_or_else(install)
 }
 
 /// Whether particle frustum culling is on (the live value).
@@ -727,11 +689,6 @@ impl Default for Details {
         }
         Self { fog_scale: 1.0, flags }
     }
-}
-
-/// Whether `key` is one of the Details keys (so the options file does not warn about it).
-fn is_detail_key(key: &str) -> bool {
-    key == "fog_scale" || DETAIL_BOOL_KEYS.iter().any(|(k, _)| *k == key)
 }
 
 /// The Details options from the file / environment values: a bad value warns once and keeps the default.
@@ -932,6 +889,7 @@ fn resolve_emu_thread(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec
 pub const PARTICLE_GROUPS: [&str; 10] = ["block_break", "explosion", "smoke", "water", "potion", "crit", "portal", "redstone", "flame", "other"];
 
 /// Whether a key belongs to this block: `potion_particles`, `far_block_particles`, `particle_amount_<group>`.
+#[cfg(test)]
 pub fn is_particle_key(key: &str) -> bool {
     matches!(key, "potion_particles" | "far_block_particles") || key.strip_prefix("particle_amount_").is_some_and(|g| PARTICLE_GROUPS.contains(&g))
 }
@@ -1202,11 +1160,8 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 
 // ---- VK-UI: the in-game graphics screens edit the options file (a separate block; docs/decisions/pending/vk-ui.md) ----
 
-/// The first line of a file the game wrote. The launcher takes the values of such a file over (and writes its own header back), so what is
-/// set in the game's Rust Graphics screens is not lost when the launcher starts the game again. `launcher::game::GAME_MARKER` is the same text.
-pub const GAME_MARKER: &str = "# written by the game";
-
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
+#[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
         ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
@@ -1346,93 +1301,8 @@ pub fn entry(o: &GfxOptions, key: &str) -> Option<String> {
     entries(o).into_iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
-/// The options file as the game edits it: the `key=value` map of the file (so a key the game does not know survives), whether it changed
-/// since it was written, and where it is. No path (a run without `--graphics`, a test): the edits last for the session only.
-pub struct Store {
-    file: HashMap<String, String>,
-    path: Option<std::path::PathBuf>,
-    dirty: bool,
-    /// The keys an edit touched: an `MC_GFX_<KEY>` variable of such a key no longer wins over the file (the edit is newer).
-    edited: std::collections::HashSet<String>,
-}
-
-impl Store {
-    pub fn new(file: HashMap<String, String>, path: Option<std::path::PathBuf>) -> Store {
-        Store { file, path, dirty: false, edited: Default::default() }
-    }
-
-    /// Sets a key (`None`: removes it). True when that changed the options: the map, or an environment variable that no longer wins.
-    pub fn set(&mut self, key: &str, value: Option<&str>) -> bool {
-        let key = key.trim().to_ascii_lowercase();
-        let first = self.edited.insert(key.clone());
-        let changed = match value {
-            Some(v) => self.file.insert(key, v.to_string()).as_deref() != Some(v),
-            None => self.file.remove(&key).is_some(),
-        };
-        self.dirty |= changed;
-        changed || first
-    }
-
-    /// Whether the map differs from the file on disk.
-    #[cfg(test)]
-    pub fn dirty(&self) -> bool {
-        self.dirty
-    }
-
-    pub fn path(&self) -> Option<&std::path::Path> {
-        self.path.as_deref()
-    }
-
-    /// The file's text: the marker line, then the known keys in [`file_order`], then the others sorted.
-    pub fn text(&self) -> String {
-        let mut out = format!("{GAME_MARKER} (Options > Video Settings > Rust Graphics...); the launcher takes these values over the next time it starts the game\n");
-        let order = file_order();
-        for k in &order {
-            if let Some(v) = self.file.get(k) {
-                out.push_str(&format!("{k}={v}\n"));
-            }
-        }
-        let mut rest: Vec<&String> = self.file.keys().filter(|k| !order.contains(k)).collect();
-        rest.sort();
-        for k in rest {
-            out.push_str(&format!("{k}={}\n", self.file[k]));
-        }
-        out
-    }
-
-    /// The options the map and `env` give, the renderer forced to GL when `gl` (the Vulkan renderer could not start).
-    pub fn effective_with(&self, env: &dyn Fn(&str) -> Option<String>, gl: bool) -> GfxOptions {
-        let env = |name: &str| match name.strip_prefix("MC_GFX_") {
-            Some(k) if self.edited.contains(&k.to_ascii_lowercase()) => None,
-            _ => env(name),
-        };
-        if gl {
-            resolve_gl(&self.file, &env)
-        } else {
-            resolve(&self.file, &env, &mut Vec::new())
-        }
-    }
-
-    /// [`Store::effective_with`] over the real environment.
-    pub fn effective(&self, gl: bool) -> GfxOptions {
-        self.effective_with(&|name| std::env::var(name).ok(), gl)
-    }
-
-    /// Writes the file when the map changed and there is a path. Ok(true): written.
-    pub fn save(&mut self) -> std::io::Result<bool> {
-        let Some(path) = self.path.clone() else { return Ok(false) };
-        if !self.dirty {
-            return Ok(false);
-        }
-        std::fs::write(&path, self.text())?;
-        self.dirty = false;
-        Ok(true)
-    }
-}
-
-/// The store, and the options as they are now (the start-up options with the edits of the in-game screens).
+/// The options as they are now (the start-up options with the edits of the in-game screens).
 struct Global {
-    store: Store,
     current: Arc<GfxOptions>,
     fog: Arc<crate::fog_options::FogOptions>,
 }
@@ -1510,36 +1380,45 @@ pub fn edit(key: &str, value: Option<&str>) {
 /// others. The file is written by the next [`save_if_dirty`].
 pub fn edit_many(edits: &[(&str, Option<&str>)]) {
     let mut g = global();
-    let mut changed = false;
-    for (k, v) in edits {
-        changed |= g.store.set(k, *v);
-    }
-    if changed {
-        let was = g.current.lazy_animation;
-        let eff = g.store.effective(FALLEN_BACK.load(Ordering::Relaxed));
-        apply_live(&eff);
-        apply_section_graph(&eff);
-        // (SOD-8: the lazy sprite uploads follow the option; the game reads the switch every frame)
-        if eff.lazy_animation != was {
-            crate::anim_lazy::set_enabled(eff.lazy_animation);
+    let changed = crate::settings_store::with(|s| {
+        let mut changed = false;
+        for (k, v) in edits {
+            changed |= s.set(k, *v);
         }
-        g.set_current(eff);
+        changed
+    });
+    if changed {
+        refresh(&mut g);
     }
 }
 
-/// Writes the options file if an edit changed it (a run without an options file keeps the edits for the session).
+/// The options now are those of the store again (an edit, or the file changed on disk): the live values and the generations follow.
+fn refresh(g: &mut Global) {
+    let was = g.current.lazy_animation;
+    let eff = effective(FALLEN_BACK.load(Ordering::Relaxed));
+    apply_live(&eff);
+    apply_section_graph(&eff);
+    // (SOD-8: the lazy sprite uploads follow the option; the game reads the switch every frame)
+    if eff.lazy_animation != was {
+        crate::anim_lazy::set_enabled(eff.lazy_animation);
+    }
+    g.set_current(eff);
+}
+
+/// The file changed on disk (`settings_store::poll`): the options are those of the store again.
+pub fn reapply() {
+    let mut g = global();
+    refresh(&mut g);
+}
+
+/// Writes the settings file if an edit changed it (a run without a file keeps the edits for the session).
 pub fn save_if_dirty() {
-    if OPTIONS.get().is_none() {
-        return;
-    }
-    if let Err(e) = global().store.save() {
-        eprintln!("[client] graphics options: cannot write the options file: {e}");
-    }
+    crate::settings_store::save_if_dirty();
 }
 
-/// Whether there is an options file the edits are written to.
+/// Whether there is a settings file the edits are written to.
 pub fn has_file() -> bool {
-    global().store.path().is_some()
+    crate::settings_store::has_file()
 }
 
 /// Whether the Vulkan renderer is the one running.
@@ -1553,23 +1432,22 @@ pub const fn vulkan_built() -> bool {
     cfg!(feature = "vulkan")
 }
 
-/// The keys whose edit needs a restart: the options now (as the file says them) against those the client started with.
+/// The keys whose edit needs a restart (the registry's `Apply::Restart` rows): the options now (as the file says them) against those the client
+/// started with.
 pub fn restart_keys(start: &GfxOptions, now: &GfxOptions) -> Vec<&'static str> {
-    let mut v = Vec::new();
-    let mut note = |differs: bool, key: &'static str| {
-        if differs {
-            v.push(key);
-        }
-    };
-    note(start.renderer != now.renderer, "renderer");
-    note(start.vk_tier != now.vk_tier, "vk_tier");
-    v
+    let now = entries(now);
+    entries(start)
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let s = mc_settings::setting(&k).filter(|s| s.apply == mc_settings::Apply::Restart)?;
+            (now.iter().find(|(nk, _)| *nk == k).map(|(_, nv)| nv) != Some(&v)).then_some(s.key)
+        })
+        .collect()
 }
 
 /// The keys changed in this session that only a restart applies (see [`restart_keys`]).
 pub fn pending_restart() -> Vec<&'static str> {
-    let g = global();
-    let now = g.store.effective(false);
+    let now = effective(false);
     restart_keys(get(), &now)
 }
 
@@ -1867,23 +1745,6 @@ lazy_animation=on", &none).lazy_animation);
         let (o, w) = options("particle_culling\n", &[]);
         assert!(o.particle_culling);
         assert_eq!(w.len(), 1);
-    }
-
-    #[test]
-    fn the_path_comes_from_the_flag_or_the_environment() {
-        let args: Vec<String> = ["--jar", "x", "--graphics", "a.txt"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(path_from(&args, Some("b.txt")), Some("a.txt".into()));
-        assert_eq!(path_from(&[], Some("b.txt")), Some("b.txt".into()));
-        assert_eq!(path_from(&[], Some("")), None);
-        assert_eq!(path_from(&[], None), None);
-        // (a trailing flag has no value)
-        assert_eq!(path_from(&["--graphics".to_string()], None), None);
-    }
-
-    #[test]
-    fn a_missing_file_is_the_defaults() {
-        let o = load(Some(std::path::Path::new("definitely/not/here/rust-graphics.txt")));
-        assert!(o.renderer == "gl");
     }
 
     #[test]

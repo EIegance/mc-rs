@@ -31,12 +31,8 @@ pub const KEY_NAME: &str = "key.lightoverlay";
 pub const DEFAULT_KEY: i32 = 67;
 
 /// The six keys of the options file, in the order the file lists them.
+#[cfg(test)]
 pub const KEYS: [&str; 6] = ["light_overlay", "light_overlay_mode", "light_overlay_radius", "light_overlay_red", "light_overlay_source", "light_overlay_hide_safe"];
-
-/// Whether `key` is one of the overlay's keys (so the options file does not warn about it).
-pub fn is_key(key: &str) -> bool {
-    KEYS.contains(&key)
-}
 
 /// The radius in blocks: the range and the default.
 pub const RADIUS_RANGE: (u8, u8) = (4, 32);

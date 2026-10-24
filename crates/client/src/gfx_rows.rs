@@ -351,7 +351,8 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gfx_options::{entries, file_order, parse_file, resolve, Store};
+    use crate::gfx_options::{entries, file_order, resolve, resolve_store};
+    use crate::settings_store::{parse_file, Store};
 
     fn opts(file: &str) -> GfxOptions {
         let mut w = Vec::new();
@@ -606,12 +607,12 @@ mod tests {
             }
             let edit = r.click(&o, true).unwrap();
             assert!(store.set(r.key, edit.value()), "{}", r.key);
-            let now = store.effective_with(&|_| None, false);
+            let now = resolve_store(&store, &|_| None, false);
             let after = entries(&now).into_iter().find(|(k, _)| k == r.key).map(|(_, v)| v);
             assert_eq!(after.as_deref(), edit.value(), "{}", r.key);
             assert_ne!(r.text(&now), r.text(&o), "{}", r.key);
         }
-        let sky = store.effective_with(&|_| None, false);
+        let sky = resolve_store(&store, &|_| None, false);
         assert!(!sky.details.flags[0], "sky is off");
         assert!(store.dirty());
     }
@@ -624,13 +625,13 @@ mod tests {
             let edit = r.slider_edit(pos).unwrap();
             store.set(key, edit.value());
         }
-        let o = store.effective_with(&|_| None, false);
+        let o = resolve_store(&store, &|_| None, false);
         assert_eq!(o.particles.amounts[5], 40);
         assert_eq!(o.fps_limit.and_then(|l| l.target()), Some(60));
         assert_eq!(o.details.fog_scale, 1.0);
         assert_eq!(o.zoom_amount, 8);
         // fps_limit back to Game Setting removes the key again
         store.set("fps_limit", row(PERFORMANCE, "fps_limit").slider_edit(0.0).unwrap().value());
-        assert_eq!(store.effective_with(&|_| None, false).fps_limit, None);
+        assert_eq!(resolve_store(&store, &|_| None, false).fps_limit, None);
     }
 }

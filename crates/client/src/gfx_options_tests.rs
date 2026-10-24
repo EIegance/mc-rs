@@ -1,6 +1,7 @@
 //! Tests of the options file editing (VK-UI): the store, the written file, the sample file the launcher's tests share.
 
 use super::*;
+use crate::settings_store::{self, Store, FORMAT_HEADER};
 
 /// The sample file of the launcher's and the client's tests (every key, none at its default).
 const SAMPLE: &str = include_str!("../testdata/rust-graphics-sample.txt");
@@ -61,15 +62,27 @@ fn the_options_write_the_sample_file_back_line_for_line() {
 }
 
 #[test]
-fn the_stores_file_is_the_sample_in_the_launchers_order_under_the_games_header() {
+fn the_stores_file_is_format_2_in_registry_order_with_only_what_differs_from_the_default() {
     let store = Store::new(sample_map(), None);
     let text = store.text();
-    assert!(text.starts_with(GAME_MARKER), "{text}");
-    assert_eq!(body(&text), body(SAMPLE));
+    assert!(text.starts_with(FORMAT_HEADER), "{text}");
+    let written: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    // the sample's keys that are not at their default, in the registry's order (the sample is in the launcher's order, which the registry keeps)
+    let want: Vec<String> = mc_settings::SETTINGS
+        .iter()
+        .filter(|s| s.side != mc_settings::Side::Dedicated)
+        .filter_map(|s| sample_map().get(s.key).map(|v| (s, v.clone())))
+        .filter(|(s, v)| !settings_store::is_default(s, v, true) || !settings_store::is_default(s, v, cfg!(feature = "vulkan")))
+        .map(|(s, v)| format!("{}={v}", s.key))
+        .collect();
+    assert_eq!(written, want);
     // a shuffled map writes the same order
     let mut shuffled: Vec<(String, String)> = sample_map().into_iter().collect();
     shuffled.reverse();
-    assert_eq!(body(&Store::new(shuffled.into_iter().collect(), None).text()), body(SAMPLE));
+    assert_eq!(Store::new(shuffled.into_iter().collect(), None).text(), text);
+    // and reading it back gives the options the sample gives
+    let back = resolve(&parse_file(&text, &mut Vec::new()), &no_env, &mut Vec::new());
+    assert_eq!(entries(&back), entries(&resolve(&sample_map(), &no_env, &mut Vec::new())));
 }
 
 #[test]
@@ -91,17 +104,17 @@ fn an_edit_changes_the_options_once_and_marks_the_file() {
     assert!(!store.dirty());
     assert!(store.set("sky", Some("off")));
     assert!(store.dirty());
-    assert!(!store.effective_with(&no_env, false).details.flags[0]);
+    assert!(!resolve_store(&store, &no_env, false).details.flags[0]);
     // the same value again changes nothing
     assert!(!store.set("sky", Some("off")));
     // keys are not case sensitive
     assert!(store.set(" SKY ", Some("on")));
-    assert!(store.effective_with(&no_env, false).details.flags[0]);
+    assert!(resolve_store(&store, &no_env, false).details.flags[0]);
     // None removes the key: the default is back
     assert!(store.set("fps_limit", Some("60")));
-    assert_eq!(store.effective_with(&no_env, false).fps_limit, Some(FpsLimit::Fps(60)));
+    assert_eq!(resolve_store(&store, &no_env, false).fps_limit, Some(FpsLimit::Fps(60)));
     assert!(store.set("fps_limit", None));
-    assert_eq!(store.effective_with(&no_env, false).fps_limit, None);
+    assert_eq!(resolve_store(&store, &no_env, false).fps_limit, None);
 }
 
 #[test]
@@ -112,18 +125,18 @@ fn an_edit_wins_over_an_environment_variable_of_its_key_and_only_of_its_key() {
         _ => None,
     };
     let mut store = Store::new(parse_file("sky=on", &mut Vec::new()), None);
-    let o = store.effective_with(&env, false);
+    let o = resolve_store(&store, &env, false);
     assert!(o.details.flags[0] && !o.details.flags[1]);
     // the file already says on, the environment says on: an edit to off wins
     assert!(store.set("sky", Some("off")));
-    let o = store.effective_with(&env, false);
+    let o = resolve_store(&store, &env, false);
     assert!(!o.details.flags[0], "the edit is newer than the environment");
     assert!(!o.details.flags[1], "the variable of the other key still applies");
     // an edit to a value the file already holds still frees the key from its variable
     let mut store = Store::new(parse_file("stars=on", &mut Vec::new()), None);
-    assert!(!store.effective_with(&env, false).details.flags[1]);
+    assert!(!resolve_store(&store, &env, false).details.flags[1]);
     assert!(store.set("stars", Some("on")), "the options change although the file does not");
-    assert!(store.effective_with(&env, false).details.flags[1]);
+    assert!(resolve_store(&store, &env, false).details.flags[1]);
     assert!(!store.dirty(), "the file is the same as on disk");
 }
 
@@ -131,7 +144,7 @@ fn an_edit_wins_over_an_environment_variable_of_its_key_and_only_of_its_key() {
 fn keys_the_game_does_not_know_survive_a_save_and_come_last() {
     let mut store = Store::new(parse_file("zzz_future=1\nsky=off\naaa_future=2\n", &mut Vec::new()), None);
     store.set("clouds", Some("off"));
-    let lines = body(&store.text()).iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    let lines = store.text().lines().filter(|l| !l.starts_with('#')).map(str::to_string).collect::<Vec<_>>();
     assert_eq!(lines, ["sky=off", "clouds=off", "aaa_future=2", "zzz_future=1"]);
 }
 
@@ -154,7 +167,7 @@ fn save_writes_when_the_map_changed_and_a_path_is_there_and_only_then() {
     store.set("sky", Some("off"));
     assert!(store.save().unwrap());
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.starts_with(GAME_MARKER) && text.contains("\nsky=off\n"), "{text}");
+    assert!(text.starts_with(FORMAT_HEADER) && text.contains("\nsky=off\n"), "{text}");
     // written once
     std::fs::remove_file(&path).unwrap();
     assert!(!store.save().unwrap());
@@ -176,7 +189,10 @@ fn what_the_game_wrote_loads_back_as_the_options_it_had() {
     }
     store.set("clouds", Some("on"));
     assert!(store.save().unwrap());
-    let (loaded, map) = load_full(Some(&path));
+    let (reopened, opened) = settings_store::open(&path, &[]);
+    assert_eq!(opened, settings_store::Opened::Plain, "a format-2 file is read as it is");
+    let loaded = resolve_store(&reopened, &no_env, false);
+    let map = reopened.map().clone();
     assert_eq!(loaded.render_distance, Some(9));
     assert_eq!(loaded.fps_limit, Some(FpsLimit::Unlimited));
     assert_eq!(loaded.fog.curve.to_string(), "0:0,0.5:0.25,1:1");
@@ -184,15 +200,15 @@ fn what_the_game_wrote_loads_back_as_the_options_it_had() {
     assert_eq!(loaded.particles.amounts[2], 75);
     assert_eq!(map.get("particle_amount_smoke").map(String::as_str), Some("75"));
     // (what a second run edits and writes is the same file again)
-    assert_eq!(Store::new(map, None).text(), store.text());
+    assert_eq!(reopened.text(), store.text());
 }
 
 #[test]
 fn the_gl_fallback_forces_the_renderer_over_the_file_and_the_environment() {
     let store = Store::new(parse_file("renderer=vulkan\nrod_fix=on\n", &mut Vec::new()), None);
     let env = |name: &str| (name == "MC_GFX_RENDERER").then(|| "vulkan".to_string());
-    assert_eq!(store.effective_with(&env, true).renderer, "gl");
-    assert!(store.effective_with(&env, true).rod_fix, "an explicit key stays");
+    assert_eq!(resolve_store(&store, &env, true).renderer, "gl");
+    assert!(resolve_store(&store, &env, true).rod_fix, "an explicit key stays");
 }
 
 #[test]
@@ -334,7 +350,7 @@ fn options_of(file: &str) -> (GfxOptions, Vec<String>) {
 #[test]
 fn the_games_header_is_the_one_the_launcher_looks_for() {
     // (the launcher's own tests pin its copy of the text to the same file: a change of one without the other cannot pass)
-    assert_eq!(GAME_MARKER, include_str!("../testdata/game-marker.txt").trim_end());
+    assert_eq!(settings_store::GAME_MARKER, include_str!("../testdata/game-marker.txt").trim_end());
 }
 
 #[test]
