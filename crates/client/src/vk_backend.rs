@@ -132,6 +132,16 @@ mod real {
         render_vk::emu::dry::counts()
     }
 
+    /// `MC_GFX_DIFF=vk_native_model_walk` (SOD-18): the model walk's ops batched or queued one by one from the next region on.
+    pub fn set_model_walk_now(on: bool) {
+        render_vk::entities::walk::set_enabled(on);
+    }
+
+    /// (region ops handed over in batches, batches) since the start.
+    pub fn model_walk_counts() -> (u64, u64) {
+        render_vk::entities::walk::counts()
+    }
+
     /// A hidden entity's renderer starts (`entity_model::with_dry`): its GL calls are collected until [`dry_end`] (every call is paired).
     pub fn dry_begin() {
         if let Some(e) = NORMAL_EMU.get() {
@@ -406,6 +416,8 @@ mod real {
         render_vk::emu::set_entity_indirect_request(paths.entity_indirect);
         // `vk_dry_entities_sink` (SOD-17): a hidden entity's GL calls are collected, the emulator gets the net state (`MC_EMU_DRY_SINK` wins)
         render_vk::emu::dry::set_request(paths.vk_dry_entities_sink);
+        // `vk_native_model_walk` (SOD-18): the model code's matrix ops reach the worker in batches (`MC_EMU_MODEL_WALK` wins)
+        render_vk::entities::walk::set_request(paths.vk_native_model_walk);
         crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
         SKY_NATIVE.store(paths.sky_path == DrawPath::Native, std::sync::atomic::Ordering::Relaxed);
         let gpu_us = renderer.gpu_us_counter();
@@ -530,6 +542,10 @@ mod real {
             if now.vk_dry_entities_sink != was.vk_dry_entities_sink {
                 // (read at the next hidden entity)
                 render_vk::emu::dry::set_request(now.vk_dry_entities_sink);
+            }
+            if now.vk_native_model_walk != was.vk_native_model_walk {
+                // (read at the next outermost region)
+                render_vk::entities::walk::set_request(now.vk_native_model_walk);
             }
             if let Some(emu) = render_vk::emu::active() {
                 if now.gui_path != was.gui_path || now.sky_path != was.sky_path {
@@ -705,7 +721,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -816,6 +832,14 @@ mod none {
         (0, 0)
     }
 
+    /// No Vulkan in this build: nothing to switch.
+    pub fn set_model_walk_now(_on: bool) {}
+
+    /// No Vulkan in this build: no batched model walk.
+    pub fn model_walk_counts() -> (u64, u64) {
+        (0, 0)
+    }
+
     /// No Vulkan in this build: the hidden entity's GL calls go the usual way.
     #[inline]
     pub fn dry_begin() {}
@@ -861,7 +885,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{dry_begin, dry_end, dry_sink_counts, entity_batch_counts, set_dry_sink_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;
