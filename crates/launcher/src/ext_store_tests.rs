@@ -169,13 +169,18 @@ fn the_launcher_written_files_migrate_into_format_2_without_losing_a_value() {
 #[test]
 fn an_old_launcher_json_migrates_into_format_2_without_losing_a_value() {
     let json: serde_json::Value = serde_json::from_str(LAUNCHER_JSON).unwrap();
-    // every key of the samples is read out of the json fields (before the defaults are dropped)
+    // every key of the samples is read out of the json fields (before the defaults are dropped); `item_model_fix` came after the launcher's own
+    // settings (SET-5) and has no field in an old launcher.json
     let all = legacy::launcher_json_values(&json);
-    assert_eq!(diff(&sample_map(), &all), "");
+    let mut want = sample_map();
+    assert!(want.remove("item_model_fix").is_some());
+    assert_eq!(diff(&want, &all), "");
     let dir = tempfile::tempdir().unwrap();
     let (_, opened) = ExtStore::open(dir.path(), Some(&json), unknown());
     assert!(matches!(opened, Opened::Migrated(_)));
-    assert_eq!(diff(&expected(), &read_map(dir.path())), "");
+    let mut want = expected();
+    assert!(want.remove("item_model_fix").is_some());
+    assert_eq!(diff(&want, &read_map(dir.path())), "");
 }
 
 #[test]

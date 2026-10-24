@@ -95,6 +95,7 @@ pub const GRAPHICS: &[Row] = &[
     row("cull_leaves", "Cull Leaves", Control::Choice(CULL_LEAVES_DEPTHS), When::Now, None, "Fancy leaves skip the faces hidden inside the canopy. The number is how many leaf blocks in a row must lie in front of a face to hide it: 1 hides every face next to a leaf, 4 keeps the outer layers. Off draws them all, as the original does."),
     row("render_scale", "Render Scale", Control::Slider { min: 25, max: 100, step: 5 }, When::Now, None, "The world is drawn at this share of the window's resolution and stretched to fit; the menus stay sharp. Vulkan renderer only. Off is the normal picture."),
     row("upscaler", "Upscaler", Control::Choice(UPSCALERS), When::Now, None, "How the smaller picture is stretched to the window."),
+    row("item_model_fix", "Item Model Fix", Control::Toggle, When::Now, None, "Held and dropped items are built without the thin gaps along their edges that 1.6.4 shows when an item is seen at a slant. The shape and the pixels of the item are the same. Off is vanilla's model."),
 ];
 
 /// Performance.

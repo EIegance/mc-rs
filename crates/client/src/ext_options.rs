@@ -768,7 +768,12 @@ mod tests {
             .to_string())
         };
         // (an old file with other values is not looked at: the launcher's say wins; `enchanting_rework` and `enchanting_hints` have no flag, so they come from the file)
-        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on\nenchanting_hints=on")), sample());
+        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on\nenchanting_hints=on")), {
+            // (`item_model_fix` has no launcher flag: it stays at its default, on)
+            let mut want = sample();
+            want.item_model_fix = true;
+            want
+        });
     }
 
     #[test]

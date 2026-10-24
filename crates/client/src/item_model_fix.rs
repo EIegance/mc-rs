@@ -9,7 +9,8 @@
 //!
 //! With the option on (and a solid mask known for the sprite) the front and back quads are vanilla's, and the four side batches hold only the
 //! exposed boundary segments, merged into runs, on the planes of the true texel edges. Every side quad is grown by [`EPS`] in z and along its run
-//! so it overlaps the front and back faces; the grown vertices keep the texture coordinates of the ungrown corner. The glint passes (255 / 256
+//! so it overlaps the front and back faces; the grown vertices keep the texture coordinates of the ungrown corner. The outermost planes are the
+//! front face's own edges 0 and 1 (the true outer texel edge lies 6e-4 outside it, where a wall would leave a gap). The glint passes (255 / 256
 //! strips in vanilla, which coincide with the item's 16 only at every 16th) draw the item's own geometry with the glint's coordinates, so the
 //! `EQUAL` depth test matches everywhere. Off, none of this code runs: `extruded_batches` is vanilla's, call for call.
 
