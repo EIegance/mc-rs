@@ -743,6 +743,7 @@ fn the_gpu_culling_never_changes_the_picture() {
         ("gpu, no bucket skip", DrawOptions { bucket_skip: false, ..GPU }),
         ("gpu, no culling", DrawOptions { cull: false, ..GPU }),
         ("gpu, no culling, no bucket skip", DrawOptions { cull: false, bucket_skip: false, ..GPU }),
+        ("cpu all, regions nearest first (SOD-15)", DrawOptions { front_to_back: true, ..DrawOptions::default() }),
         ("gpu, regions nearest first (SOD-15)", DrawOptions { front_to_back: true, ..GPU }),
         ("gpu, regions nearest first, no culling", DrawOptions { front_to_back: true, cull: false, ..GPU }),
     ];

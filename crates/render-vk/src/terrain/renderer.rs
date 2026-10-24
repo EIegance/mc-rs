@@ -198,7 +198,7 @@ pub struct DrawOptions {
     pub gpu_translucent: bool,
     /// Draw the regions of the GPU-made opaque pass (layer 0) nearest first by the distance from the eye to the region's box (SOD-15), so the
     /// depth test rejects hidden fragments early. Without it the regions follow their slots. Only the order of the draws changes. The CPU grouped
-    /// pass is not touched: its groups already follow the game's near-to-far list (each region at its first section, ghosts included).
+    /// pass sorts its groups the same way (a stable sort: equal distances keep the list's order, the first section's place, ghosts included).
     pub front_to_back: bool,
 }
 
@@ -2275,6 +2275,12 @@ impl Inner {
             if layer == 1 && !depth_only {
                 self.stats.total_translucent_sections += u64::from(r.listed);
             }
+            if layer == 0 && self.opts.group {
+                self.stats.total_opaque_regions += u64::from(r.regions);
+                if self.opts.front_to_back {
+                    self.stats.total_sorted_regions += u64::from(r.regions);
+                }
+            }
             total.add(&r);
         }
         self.slots[slot].ring.flush(&dev);
@@ -2519,6 +2525,11 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
     if let Some((_, b)) = run_region.take() {
         emit(env, ring, b, &scratch.run, &mut bound, &mut st)?;
         scratch.run.clear();
+    }
+    // SOD-15: the opaque layer's groups nearest region first (equal distances keep the list's order: the sort is stable)
+    if grouped && layer == 0 && env.opts.front_to_back {
+        let eye = params.cam;
+        scratch.groups[..scratch.active].sort_by(|a, b| region_distance_sq(a.region, eye).total_cmp(&region_distance_sq(b.region, eye)));
     }
     for g in &scratch.groups[..scratch.active] {
         emit(env, ring, g.buffer, &g.cmds, &mut bound, &mut st)?;
