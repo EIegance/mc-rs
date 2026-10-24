@@ -103,8 +103,11 @@ pub fn slot(width: i32, height: i32, k: usize) -> (i32, i32) {
     (width / 2 - 155 + k as i32 % 2 * 160, height / 6 - 12 + 24 * (k as i32 >> 1))
 }
 
+/// `(x, y, width)` of a bottom row button.
+pub type Rect = (i32, i32, i32);
+
 /// Defaults (left) and Done (right) of a page; Done alone, centred, on the hub. `(x, y, width)` each.
-pub fn bottom_row(width: i32, height: i32, defaults: bool) -> (Option<(i32, i32, i32)>, (i32, i32, i32)) {
+pub fn bottom_row(width: i32, height: i32, defaults: bool) -> (Option<Rect>, Rect) {
     let y = height / 6 + 168;
     if defaults {
         (Some((width / 2 - 155, y, 150)), (width / 2 + 5, y, 150))

@@ -59,8 +59,8 @@ fn the_ids_do_not_clash_with_the_games_options_or_each_other() {
     for id in [DONE, DEFAULTS, ITEM_ID, ITEM_ID + 11] {
         assert!(Opt::by_id(id).is_none(), "{id} is an option's id");
     }
-    assert!(DONE != DEFAULTS && DEFAULTS < ITEM_ID);
-    assert!(mc_settings::MAX_CONTROLS as i32 + ITEM_ID < RESET_ID);
+    const { assert!(DONE != DEFAULTS && DEFAULTS < ITEM_ID) };
+    const { assert!(mc_settings::MAX_CONTROLS as i32 + ITEM_ID < RESET_ID) };
 }
 
 #[test]
