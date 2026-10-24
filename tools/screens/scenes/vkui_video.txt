@@ -1,4 +1,4 @@
-# VK-UI: a Rust-only scene (no oracle capture; `rustonly=1` keeps it out of the oracle / diff runs): Video Settings, the mouse on the bottom right place (empty since SET-3 took the Rust Graphics... button out).
+# VK-UI: a Rust-only scene (no oracle capture; `rustonly=1` keeps it out of the oracle / diff runs): Video Settings, the mouse on the Rust Graphics... button (the row below the grid, left of Done).
 # It renders the saved world of `explore` with the screen open over it, the mouse pinned (tools/scripts/vk_ui_shots.py makes the pictures).
 golden=explore
 rustonly=1
@@ -13,4 +13,4 @@ weather=clear
 wait=100
 opt.clouds=false
 opt.viewDistance=0
-optgui=video:290:188
+optgui=video:130:218

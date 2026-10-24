@@ -27,8 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bgproc  # noqa: E402
 import setup_reference as s  # noqa: E402
 
-# Video Settings: the render distance slider (Vulkan: 2 + round(0.5 * 30) = 17 chunks) and the frame rate slider (notch 8 = 80)
-VIDEO_STEPS = ["screen:rd=0.5", "screen:fps=0.3", "screen:done"]
+# Video Settings: the render distance slider (Vulkan: 2 + round(0.5 * 30) = 17 chunks), then Rust Graphics... (the Extensions Video page) and its Done back here
+VIDEO_STEPS = ["screen:rd=0.5", "screen:rust", "screen:done", "screen:done"]
 
 # the Extensions hub (SET-3)
 EXT_STEPS = [
