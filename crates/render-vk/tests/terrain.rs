@@ -1282,7 +1282,8 @@ fn solid_split_never_changes_the_picture(gpu: bool) {
         let got = opaque_frame(&mut r, &t, &scene, cam, mv, [WHITE; 256]);
         let diff = got.rgba.chunks(4).zip(want.rgba.chunks(4)).filter(|(a, b)| a != b).count();
         assert!(diff == 0, "pose {pose} ({cam:?}), gpu {gpu}: the split changed {diff} pixels");
-        assert_eq!(t.stats().total_solid_passes, passes_before + 1, "pose {pose}: a solid pass was drawn");
+        // (the frame is recorded twice, the read-back mid-frame and the end: a solid pass each time)
+        assert_eq!(t.stats().total_solid_passes, passes_before + 2, "pose {pose}: a solid pass was drawn");
         // the sections with solid quads, drawn as one pass over all their buckets (the split off): the same picture
         t.set_draw_options(DrawOptions { solid_split: false, ..base });
         let all = opaque_frame(&mut r, &t, &scene, cam, mv, [WHITE; 256]);
