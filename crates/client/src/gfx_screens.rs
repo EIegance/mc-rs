@@ -30,6 +30,8 @@ pub enum Page {
     Details,
     Lighting,
     Fog,
+    /// The zoom key and what the zoom does (EXT-ZOOM2).
+    Zoom,
     /// Options > "Music & Sounds..." (EXT-SND): not below the hub, opened from the Options screen.
     Sounds,
 }
@@ -53,6 +55,7 @@ impl Page {
             Page::Details => "Details",
             Page::Lighting => "Lighting",
             Page::Fog => "Fog",
+            Page::Zoom => "Zoom",
             Page::Sounds => "Music & Sounds",
         }
     }
@@ -67,6 +70,7 @@ impl Page {
             "details" => Page::Details,
             "lighting" => Page::Lighting,
             "fog" => Page::Fog,
+            "zoom" => Page::Zoom,
             "sounds" | "sound" | "music" => Page::Sounds,
             _ => return None,
         })
@@ -81,6 +85,7 @@ impl Page {
             Page::Details => rows::DETAILS,
             Page::Lighting => rows::LIGHTING,
             Page::Fog => rows::FOG,
+            Page::Zoom => rows::ZOOM,
             Page::Sounds => rows::SOUNDS,
         }
     }
@@ -94,6 +99,7 @@ impl Page {
                 ("Details...", Target::Page(Page::Details), "Sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams, the FPS counter, the fog's reach and the fishing line."),
                 ("Lighting...", Target::Page(Page::Lighting), "The shading beside half blocks."),
                 ("Fog...", Target::Page(Page::Fog), "Fog presets and your own fog curve."),
+                ("Zoom...", Target::Page(Page::Zoom), ""),
             ],
             Page::Performance => &[("Particle Amounts...", Target::Page(Page::Particles), "How many of each kind of particle are kept, and the switches for potion swirls and far block chips.")],
             Page::Fog => &[("Edit Fog Curve...", Target::Curve, "A graph of the fog against the distance: click to add a point, drag to move it, right-click to remove it. Vulkan renderer only.")],
@@ -197,10 +203,11 @@ impl RustGraphicsScreen {
             if nav.1 == Target::Curve && !running {
                 t.push_str("\n\u{a7}cNeeds the Vulkan renderer; the OpenGL renderer is running.");
             }
-            return Some(t);
+            return Some(t).filter(|t| !t.is_empty());
         }
         if id >= ROW_ID {
-            return self.page.rows().get((id - ROW_ID) as usize).map(|r| r.tooltip(running, built));
+            // (a row without hover text, EXT-ZOOM2 and EXT-DEPTHFOG, shows no box)
+            return self.page.rows().get((id - ROW_ID) as usize).map(|r| r.tooltip(running, built)).filter(|t| !t.is_empty());
         }
         None
     }

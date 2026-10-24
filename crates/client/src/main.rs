@@ -110,6 +110,7 @@ mod pickup_fx;
 mod player;
 mod rd_state;
 mod render_world;
+mod depth_fog;
 mod zoom;
 mod terrain_sink;
 mod vk_backend;
@@ -1764,7 +1765,7 @@ impl App {
         // not taken by a list since the last render are lost
         if self.stack.is_empty() {
             if let Some(g) = self.game.as_mut() {
-                g.wheel(&ctx.wheel);
+                g.wheel(ctx, &ctx.wheel);
             }
         }
         ctx.wheel.clear();
@@ -2500,7 +2501,8 @@ impl App {
         if let Some(g) = self.game.as_mut() {
             g.audio_frame(partial);
             // (EXT-ZOOM: the zoom key zooms the world only while no screen is open)
-            g.set_zoom(self.stack.is_empty() && (crate::zoom::held(ctx) || self.scene.as_ref().is_some_and(|s| s.extra.zoom_held)));
+            // (EXT-ZOOM2: a still scene lands the glide at once)
+            g.set_zoom(self.stack.is_empty() && (crate::zoom::held(ctx) || self.scene.as_ref().is_some_and(|s| s.extra.zoom_held)), self.scene.is_some());
             frame_log::span("world", || g.render_world(ctx, partial));
         }
         unsafe {

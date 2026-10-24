@@ -135,6 +135,28 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
         });
         ui.checkbox(&mut s.graphics.zoom_key, "Zoom key (hold C)")
             .on_hover_text("Not vanilla: while the zoom key is held (C by default; rebind it under Controls in the game) the view zooms: the field of view is a quarter and the mouse turns a quarter as fast. Off: the key does nothing. Written to rust-graphics.txt (zoom_key=on|off). Takes effect at the next start.");
+        // (EXT-ZOOM2: the rows of the in-game Zoom page; the defaults are the plain zoom)
+        ui.horizontal(|ui| {
+            ui.label("Zoom amount");
+            ui.add(egui::Slider::new(&mut s.graphics.zoom_amount, game::ZOOM_AMOUNT_RANGE.0..=game::ZOOM_AMOUNT_RANGE.1).suffix("x"));
+        });
+        ui.checkbox(&mut s.graphics.zoom_easing, "Zoom easing");
+        ui.add_enabled_ui(s.graphics.zoom_easing, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Easing speed");
+                ui.add(egui::Slider::new(&mut s.graphics.zoom_easing_speed, game::ZOOM_SPEED_RANGE.0..=game::ZOOM_SPEED_RANGE.1));
+            });
+        });
+        ui.checkbox(&mut s.graphics.zoom_scroll, "Scroll to zoom");
+        ui.horizontal(|ui| {
+            ui.label("Zoom hides");
+            let label = game::ZOOM_HIDES.iter().find(|(k, _)| *k == s.graphics.zoom_hide).map_or(game::ZOOM_HIDES[0].1, |(_, l)| *l);
+            egui::ComboBox::from_id_salt("zoom_hide").selected_text(label).show_ui(ui, |ui| {
+                for (key, label) in game::ZOOM_HIDES {
+                    ui.selectable_value(&mut s.graphics.zoom_hide, key.to_string(), label);
+                }
+            });
+        });
     });
     theme::collapsing(ui, "Sound volumes", "ext_sound", |ui| {
         note(ui, "Volume per kind of sound, like the modern game's Music & Sounds screen (in the game: Options > Music & Sounds...). 100 % everywhere is vanilla; each level multiplies the game's Music and Sound sliders.", false);
@@ -189,6 +211,10 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
             if let Some(e) = game::fog_curve_error(&f.curve) {
                 ui.colored_label(theme::err(ui), format!("Not a valid curve ({e}); vanilla's fog curve is used instead."));
             }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Depth fog");
+            ui.add(egui::Slider::new(&mut s.graphics.depth_fog, 0..=100).suffix(" %"));
         });
         let d = &mut s.graphics.details;
         ui.horizontal(|ui| {

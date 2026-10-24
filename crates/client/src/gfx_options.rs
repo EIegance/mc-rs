@@ -69,6 +69,11 @@
 //!   the Music and Sound sliders of options.txt. Apply at once when set in game.
 //! - `zoom_key=on|off` (EXT-ZOOM, default on): holding the zoom key (`key.zoom` of the controls, C) divides the FOV by 4 and the mouse by 4
 //!   (`zoom.rs`); off: the key does nothing.
+//! - `zoom_amount=2..10` (EXT-ZOOM2, default 4), `zoom_easing=on|off` (default off), `zoom_easing_speed=1..10` (default 5), `zoom_scroll=on|off`
+//!   (default off), `zoom_hide=nothing|crosshair|hud|both` (default nothing): the zoom's divisor, its glide, the wheel while zoomed and what the
+//!   HUD leaves out (`zoom.rs`). The defaults are the zoom of EXT-ZOOM. Apply at once.
+//! - `depth_fog=0..100` (EXT-DEPTHFOG, default 100 = vanilla): how far the fog colour darkens towards the void at low Y (`depth_fog.rs`).
+//!   Applies at once.
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
@@ -168,6 +173,18 @@ pub struct GfxOptions {
     pub sound_levels: crate::sound_category::Levels,
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
     pub zoom_key: bool,
+    /// `zoom_amount` (EXT-ZOOM2, not vanilla): the zoom's divisor, 2 to 10 (default 4).
+    pub zoom_amount: u8,
+    /// `zoom_easing` (EXT-ZOOM2): the zoom glides in and out (off by default).
+    pub zoom_easing: bool,
+    /// `zoom_easing_speed` (EXT-ZOOM2): 1 to 10 (default 5).
+    pub zoom_easing_speed: u8,
+    /// `zoom_scroll` (EXT-ZOOM2): the wheel sets the zoom amount while the zoom key is held (off by default: the wheel is the hotbar's).
+    pub zoom_scroll: bool,
+    /// `zoom_hide` (EXT-ZOOM2): what the HUD leaves out while zoomed.
+    pub zoom_hide: crate::zoom::Hide,
+    /// `depth_fog` (EXT-DEPTHFOG, not vanilla unless 100): the darkening of the fog colour towards the void, in per cent (100 = vanilla).
+    pub depth_fog: u8,
     /// The particle options (VK-P): `particle_amount_<group>`, `potion_particles`, `far_block_particles`.
     pub particles: ParticleOptions,
     /// The "Details" toggles (VK-D).
@@ -212,6 +229,12 @@ impl Default for GfxOptions {
             weather_opacity: 100,
             sound_levels: crate::sound_category::VANILLA,
             zoom_key: true,
+            zoom_amount: crate::zoom::AMOUNT_DEFAULT,
+            zoom_easing: false,
+            zoom_easing_speed: crate::zoom::SPEED_DEFAULT,
+            zoom_scroll: false,
+            zoom_hide: crate::zoom::Hide::Nothing,
+            depth_fog: crate::depth_fog::DEFAULT,
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
             limiter_point: LimiterPoint::BeforePresent,
@@ -292,7 +315,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" && k != "vk_native_model_walk" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && !is_zoom_key(k) && k != "depth_fog" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" && k != "vk_native_model_walk" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -382,9 +405,63 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("zoom_key '{v}' is not on or off, using on")),
         }
     }
+    resolve_zoom(&value, &mut o, warnings);
+    if let Some(v) = value("depth_fog") {
+        match parse_percent(&v) {
+            Some(p) => o.depth_fog = p,
+            None => warnings.push(format!("depth_fog '{v}' is not 0 to 100, using 100")),
+        }
+    }
     o.fog = crate::fog_options::resolve(&value, warnings);
     o.mip = crate::mip_options::resolve(&value, warnings);
     o
+}
+
+/// The zoom keys after `zoom_key` (EXT-ZOOM2): `zoom_amount`, `zoom_easing`, `zoom_easing_speed`, `zoom_scroll`, `zoom_hide`.
+pub const ZOOM_KEYS: [&str; 5] = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide"];
+
+fn is_zoom_key(key: &str) -> bool {
+    ZOOM_KEYS.contains(&key)
+}
+
+/// A whole number from `lo` to `hi`, with an optional unit after it (`4x`).
+fn parse_ranged(v: &str, lo: u8, hi: u8, unit: char) -> Option<u8> {
+    let n: u8 = v.trim().trim_end_matches(unit).trim().parse().ok()?;
+    (lo..=hi).contains(&n).then_some(n)
+}
+
+fn resolve_zoom(value: &dyn Fn(&str) -> Option<String>, o: &mut GfxOptions, warnings: &mut Vec<String>) {
+    use crate::zoom::{AMOUNT_RANGE, SPEED_RANGE};
+    if let Some(v) = value("zoom_amount") {
+        match parse_ranged(&v, AMOUNT_RANGE.0, AMOUNT_RANGE.1, 'x') {
+            Some(n) => o.zoom_amount = n,
+            None => warnings.push(format!("zoom_amount '{v}' is not {} to {}, using {}", AMOUNT_RANGE.0, AMOUNT_RANGE.1, o.zoom_amount)),
+        }
+    }
+    if let Some(v) = value("zoom_easing") {
+        match parse_bool(&v) {
+            Some(b) => o.zoom_easing = b,
+            None => warnings.push(format!("zoom_easing '{v}' is not on or off, using off")),
+        }
+    }
+    if let Some(v) = value("zoom_easing_speed") {
+        match parse_ranged(&v, SPEED_RANGE.0, SPEED_RANGE.1, ' ') {
+            Some(n) => o.zoom_easing_speed = n,
+            None => warnings.push(format!("zoom_easing_speed '{v}' is not {} to {}, using {}", SPEED_RANGE.0, SPEED_RANGE.1, o.zoom_easing_speed)),
+        }
+    }
+    if let Some(v) = value("zoom_scroll") {
+        match parse_bool(&v) {
+            Some(b) => o.zoom_scroll = b,
+            None => warnings.push(format!("zoom_scroll '{v}' is not on or off, using off")),
+        }
+    }
+    if let Some(v) = value("zoom_hide") {
+        match crate::zoom::Hide::parse(&v) {
+            Some(h) => o.zoom_hide = h,
+            None => warnings.push(format!("zoom_hide '{v}' is not nothing, crosshair, hud or both, using nothing")),
+        }
+    }
 }
 
 /// The frame limiter keys (VK-F).
@@ -906,6 +983,17 @@ pub fn zoom_key() -> bool {
     current().zoom_key
 }
 
+/// The zoom options now (EXT-ZOOM2): the amount, the glide, the wheel and what the HUD hides.
+pub fn zoom() -> crate::zoom::Options {
+    let o = current();
+    crate::zoom::Options { amount: o.zoom_amount, easing: o.zoom_easing, speed: o.zoom_easing_speed, scroll: o.zoom_scroll, hide: o.zoom_hide }
+}
+
+/// `depth_fog` now: the darkening of the fog colour towards the void, in per cent (100 = vanilla).
+pub fn depth_fog() -> u8 {
+    current().depth_fog
+}
+
 /// The sky planes, the horizon's dark disc and the sunrise glow are drawn.
 pub fn sky() -> bool {
     detail(0)
@@ -1060,6 +1148,8 @@ pub fn file_order() -> Vec<String> {
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
     v.extend(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(ZOOM_KEYS.iter().map(|k| k.to_string()));
+    v.push("depth_fog".to_string());
     v.extend(crate::sound_category::KEYS.iter().map(|k| k.to_string()));
     v.push("fog_scale".to_string());
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
@@ -1156,6 +1246,12 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("far_block_particles".into(), onoff(o.particles.far_block_particles)));
     v.push(("weather_opacity".into(), o.weather_opacity.to_string()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
+    v.push(("zoom_amount".into(), o.zoom_amount.to_string()));
+    v.push(("zoom_easing".into(), onoff(o.zoom_easing)));
+    v.push(("zoom_easing_speed".into(), o.zoom_easing_speed.to_string()));
+    v.push(("zoom_scroll".into(), onoff(o.zoom_scroll)));
+    v.push(("zoom_hide".into(), o.zoom_hide.key().into()));
+    v.push(("depth_fog".into(), o.depth_fog.to_string()));
     for (key, pct) in crate::sound_category::KEYS.iter().zip(o.sound_levels) {
         v.push((key.to_string(), pct.to_string()));
     }
@@ -1470,6 +1566,30 @@ mod tests {
         let text = entries(&GfxOptions::default());
         assert!(text.contains(&("weather_opacity".to_string(), "100".to_string())) && text.contains(&("zoom_key".to_string(), "on".to_string())));
         assert!(file_order().contains(&"weather_opacity".to_string()) && file_order().contains(&"zoom_key".to_string()));
+    }
+
+    #[test]
+    fn the_zoom_keys_default_to_the_plain_zoom_and_parse_with_warnings() {
+        let (o, w) = options("", &[]);
+        assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog, w.len()), (4, false, 5, false, crate::zoom::Hide::Nothing, 100, 0));
+        let (o, w) = options("zoom_amount=8x\nzoom_easing=on\nzoom_easing_speed=3\nzoom_scroll=yes\nzoom_hide=HUD\ndepth_fog=0", &[]);
+        assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog, w.len()), (8, true, 3, true, crate::zoom::Hide::Hud, 0, 0));
+        assert_eq!(options("zoom_amount=3", &[("MC_GFX_ZOOM_AMOUNT", "9")]).0.zoom_amount, 9);
+        for (line, key) in [("zoom_amount=1", "zoom_amount"), ("zoom_amount=11", "zoom_amount"), ("zoom_easing=maybe", "zoom_easing"), ("zoom_easing_speed=0", "zoom_easing_speed"), ("zoom_scroll=2", "zoom_scroll"), ("zoom_hide=all", "zoom_hide"), ("depth_fog=101", "depth_fog")] {
+            let (o, w) = options(line, &[]);
+            assert_eq!(w.len(), 1, "{line}: {w:?}");
+            assert!(w[0].contains(key), "{w:?}");
+            assert_eq!(entries(&o), entries(&GfxOptions::default()), "{line}: a bad value keeps the default");
+        }
+        // the file text holds all six, in the order of the key list, right after zoom_key
+        let text = entries(&GfxOptions::default());
+        let order = file_order();
+        let at = order.iter().position(|k| k == "zoom_key").unwrap();
+        let wanted = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide", "depth_fog"];
+        assert_eq!(&order[at + 1..at + 7], wanted);
+        for (i, key) in wanted.iter().enumerate() {
+            assert_eq!(text.iter().position(|(k, _)| k == key), text.iter().position(|(k, _)| k == "zoom_key").map(|p| p + 1 + i));
+        }
     }
 
     #[test]

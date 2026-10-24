@@ -284,7 +284,8 @@ impl Layout {
             for key in GRAPHICS_KEYS
                 .into_iter()
                 .chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key))
-                .chain(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "render_distance_gl"])
+                .chain(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "render_distance_gl", "depth_fog"])
+                .chain(ZOOM_KEYS)
                 .chain(SOUND_LEVELS.iter().map(|(key, _)| *key))
                 .chain(details.iter().map(|(key, _)| *key))
                 .chain(FogSettings::default().entries().iter().map(|(key, _)| *key))
@@ -656,6 +657,18 @@ pub struct GraphicsSettings {
     pub sound_levels: [u8; SOUND_LEVELS.len()],
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key (C, rebindable in the game's Controls) zooms; on by default.
     pub zoom_key: bool,
+    /// `zoom_amount` (EXT-ZOOM2, not vanilla): the zoom's divisor, 2 to 10 (4 is the plain zoom).
+    pub zoom_amount: u8,
+    /// `zoom_easing` (EXT-ZOOM2): the zoom glides in and out; off by default.
+    pub zoom_easing: bool,
+    /// `zoom_easing_speed` (EXT-ZOOM2): 1 to 10.
+    pub zoom_easing_speed: u8,
+    /// `zoom_scroll` (EXT-ZOOM2): the wheel sets the zoom amount while the zoom key is held; off by default (the wheel is the hotbar's).
+    pub zoom_scroll: bool,
+    /// `zoom_hide` (EXT-ZOOM2): what the HUD leaves out while zoomed, one of [`ZOOM_HIDES`].
+    pub zoom_hide: String,
+    /// `depth_fog` (EXT-DEPTHFOG, not vanilla unless 100): the darkening of the fog colour towards the void in per cent (100 = vanilla).
+    pub depth_fog: u8,
     /// The "Details" toggles (VK-D, not vanilla; all vanilla by default).
     pub details: DetailSettings,
     /// The fog presets and the custom fog curve (VK-FOG, not vanilla; vanilla fog by default).
@@ -786,6 +799,17 @@ pub struct DetailSettings {
 }
 
 /// The range of the fog slider, in percent (the client's `gfx_options::FOG_SCALE_RANGE` times 100).
+/// The keys of the zoom after `zoom_key` (EXT-ZOOM2; the client's `gfx_options::ZOOM_KEYS`).
+pub const ZOOM_KEYS: [&str; 5] = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide"];
+/// The range of the zoom amount (the client's `zoom::AMOUNT_RANGE`) and its default.
+pub const ZOOM_AMOUNT_RANGE: (u8, u8) = (2, 10);
+pub const ZOOM_AMOUNT_DEFAULT: u8 = 4;
+/// The range of the easing speed (the client's `zoom::SPEED_RANGE`) and its default.
+pub const ZOOM_SPEED_RANGE: (u8, u8) = (1, 10);
+pub const ZOOM_SPEED_DEFAULT: u8 = 5;
+/// The choices of `zoom_hide`: what the HUD leaves out while zoomed (file value, label).
+pub const ZOOM_HIDES: [(&str, &str); 4] = [("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Crosshair and HUD")];
+
 pub const FOG_SCALE_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 25..=400;
 
 /// The `fog_scale` value for a percentage (clamped to the slider's range): `100` -> `1`, `85` -> `0.85`, `250` -> `2.5`.
@@ -1057,6 +1081,12 @@ impl Default for GraphicsSettings {
             weather_opacity: 100,
             sound_levels: [100; SOUND_LEVELS.len()],
             zoom_key: true,
+            zoom_amount: ZOOM_AMOUNT_DEFAULT,
+            zoom_easing: false,
+            zoom_easing_speed: ZOOM_SPEED_DEFAULT,
+            zoom_scroll: false,
+            zoom_hide: ZOOM_HIDES[0].0.to_string(),
+            depth_fog: 100,
             details: DetailSettings::default(),
             fog: FogSettings::default(),
             mip: MipSettings::default(),
@@ -1107,6 +1137,12 @@ impl GraphicsSettings {
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
         v.push(("weather_opacity", self.weather_opacity.to_string()));
         v.push(("zoom_key", if self.zoom_key { "on" } else { "off" }.to_string()));
+        v.push(("zoom_amount", self.zoom_amount.clamp(ZOOM_AMOUNT_RANGE.0, ZOOM_AMOUNT_RANGE.1).to_string()));
+        v.push(("zoom_easing", if self.zoom_easing { "on" } else { "off" }.to_string()));
+        v.push(("zoom_easing_speed", self.zoom_easing_speed.clamp(ZOOM_SPEED_RANGE.0, ZOOM_SPEED_RANGE.1).to_string()));
+        v.push(("zoom_scroll", if self.zoom_scroll { "on" } else { "off" }.to_string()));
+        v.push(("zoom_hide", ZOOM_HIDES.iter().find(|(k, _)| *k == self.zoom_hide).unwrap_or(&ZOOM_HIDES[0]).0.to_string()));
+        v.push(("depth_fog", self.depth_fog.min(100).to_string()));
         v.extend(SOUND_LEVELS.iter().zip(self.sound_levels).map(|((key, _), pct)| (*key, pct.to_string())));
         v.extend(self.details.entries());
         v.extend(self.fog.entries());
@@ -1194,6 +1230,15 @@ impl GraphicsSettings {
             g.weather_opacity = p;
         }
         g.zoom_key = flag("zoom_key").unwrap_or(g.zoom_key);
+        let ranged = |key: &str, lo: u8, hi: u8, unit: char| get(key).and_then(|v| v.trim_end_matches(unit).trim().parse::<u8>().ok()).filter(|n| (lo..=hi).contains(n));
+        g.zoom_amount = ranged("zoom_amount", ZOOM_AMOUNT_RANGE.0, ZOOM_AMOUNT_RANGE.1, 'x').unwrap_or(g.zoom_amount);
+        g.zoom_easing = flag("zoom_easing").unwrap_or(g.zoom_easing);
+        g.zoom_easing_speed = ranged("zoom_easing_speed", ZOOM_SPEED_RANGE.0, ZOOM_SPEED_RANGE.1, ' ').unwrap_or(g.zoom_easing_speed);
+        g.zoom_scroll = flag("zoom_scroll").unwrap_or(g.zoom_scroll);
+        if let Some(h) = get("zoom_hide").map(|v| v.trim().to_ascii_lowercase()).and_then(|v| ZOOM_HIDES.iter().find(|(k, _)| *k == v)) {
+            g.zoom_hide = h.0.to_string();
+        }
+        g.depth_fog = ranged("depth_fog", 0, 100, '%').unwrap_or(g.depth_fog);
         for ((key, _), slot) in SOUND_LEVELS.iter().zip(g.sound_levels.iter_mut()) {
             if let Some(p) = get(key).and_then(|v| v.trim_end_matches('%').trim().parse::<u8>().ok()).filter(|p| *p <= 100) {
                 *slot = p;
@@ -1719,7 +1764,7 @@ pub(crate) mod tests {
         let text = g.file_text();
         assert!(text.contains("particle_amount_block_break=0\n") && text.contains("particle_amount_smoke=50\n"), "{text}");
         // (the particle keys are followed by the Details keys)
-        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nweather_opacity=100\nzoom_key=on\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\n"), "{text}");
+        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nweather_opacity=100\nzoom_key=on\nzoom_amount=4\nzoom_easing=off\nzoom_easing_speed=5\nzoom_scroll=off\nzoom_hide=nothing\ndepth_fog=100\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\n"), "{text}");
         assert_eq!(PARTICLE_AMOUNTS.len(), 10);
     }
 
@@ -1741,7 +1786,7 @@ pub(crate) mod tests {
     fn the_graphics_file_lists_every_key() {
         let text = GraphicsSettings::default().file_text();
         assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nzoom_amount=4\nzoom_easing=off\nzoom_easing_speed=5\nzoom_scroll=off\nzoom_hide=nothing\ndepth_fog=100\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
