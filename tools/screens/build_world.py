@@ -1382,6 +1382,36 @@ def world_mp_containers():
 WORLDS["mp_containers"] = (world_mp_containers, (264, 4, 250))
 
 
+def world_afseams():
+    """AF seams (tools/scripts/af_seam_shots.py): long strips along z at ground level, each of one sprite, for a grazing view: oak planks (x 4..11),
+    still water (12..19), oak leaves (20..25), glass over dirt (26..31), the grass of the flat world (32..39), z 0..140."""
+    w = World()
+    w.fill(4, 3, 0, 11, 3, 140, 5, 0)
+    w.fill(12, 3, 0, 19, 3, 140, 9, 0)
+    w.fill(20, 3, 0, 25, 3, 140, 18, 0)
+    w.fill(26, 3, 0, 31, 3, 140, 20, 0)
+    w.set(40, 4, 140, 1)
+    return w
+
+
+WORLDS["afseams"] = (world_afseams, (22, 4, 0))
+
+
+def world_afwalls():
+    """AF seams, the walls (tools/scripts/af_seam_shots.py): a corridor along z (x 7..11 open, floor of the grass layer) between a wall of oak planks
+    (x 6, y 4..8), a wall of still water (x 12, y 4..8: its sides show the water sprite), a wall of oak leaves (x 5, behind the planks' row: not
+    seen) and, farther on, glass (x 12, z 70..140), seen at a grazing angle from inside, z 0..140."""
+    w = World()
+    w.fill(6, 4, 0, 6, 8, 140, 5, 0)
+    w.fill(12, 4, 0, 12, 8, 69, 9, 0)
+    w.fill(12, 4, 70, 12, 8, 140, 20, 0)
+    w.set(40, 4, 140, 1)
+    return w
+
+
+WORLDS["afwalls"] = (world_afwalls, (9, 4, 0))
+
+
 def main():
     name, dest = sys.argv[1], sys.argv[2]
     fn, spawn = WORLDS[name]

@@ -33,6 +33,7 @@ fn sample_settings() -> GraphicsSettings {
         emu_thread: false,
         entity_indirect: !ENTITY_INDIRECT_DEFAULT,
         vk_dry_entities_sink: !VK_DRY_ENTITIES_SINK_DEFAULT,
+        vk_native_model_walk: !VK_NATIVE_MODEL_WALK_DEFAULT,
         render_distance: 24,
         render_distance_gl: Some(12),
         vk_tier: VkTier::Baseline,
