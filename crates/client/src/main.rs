@@ -3617,8 +3617,15 @@ fn palette_diff(
 ) -> bool {
     let tag = "gfx-diff";
     let mut hashes: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
+    let mut kept: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
     let mut stats = Vec::new();
-    for (phase, on) in [false, true].into_iter().enumerate() {
+    // (`MC_PALETTE_DIFF_FORMS=off,off`: the two runs in the forms named, e.g. to see that the 28-byte frames repeat themselves)
+    let forms: Vec<bool> = std::env::var("MC_PALETTE_DIFF_FORMS")
+        .ok()
+        .map(|v| v.split(',').map(|f| f.trim() == "on").collect())
+        .filter(|f: &Vec<bool>| f.len() == 2)
+        .unwrap_or_else(|| vec![false, true]);
+    for (phase, on) in forms.iter().copied().enumerate() {
         set(on);
         // (the first frame applies the option to the backend, which drops the terrain's sections; the game then meshes them again)
         g.pin_camera(s.camera, s.camera);
@@ -3633,7 +3640,11 @@ fn palette_diff(
                 continue;
             }
             g.pin_camera(*cam, *cam);
-            hashes[phase].push(frame_hash(&frame(g, ctx, on)));
+            let px = frame(g, ctx, on);
+            hashes[phase].push(frame_hash(&px));
+            if only.is_some() {
+                kept[phase] = px;
+            }
         }
         stats.push(vk_backend::terrain_f3_lines().last().cloned().unwrap_or_default());
     }
@@ -3648,11 +3659,38 @@ fn palette_diff(
             }
         }
     }
+    if only.is_some() && !kept[0].is_empty() && kept[0] != kept[1] {
+        // (one camera looked at again: the frames and where they differ, next to the game dir)
+        let (dw, dh) = (ctx.display_width, ctx.display_height);
+        let bad = kept[0].chunks(3).zip(kept[1].chunks(3)).filter(|(a, b)| a != b).count();
+        let first = kept[0].chunks(3).zip(kept[1].chunks(3)).position(|(a, b)| a != b).unwrap_or(0);
+        eprintln!("[{tag}] {bad} pixels differ, the first at ({}, {})", first as i32 % dw, first as i32 / dw);
+        let mut marked = kept[0].clone();
+        for (k, (a, b)) in kept[0].chunks(3).zip(kept[1].chunks(3)).enumerate() {
+            if a != b {
+                marked[k * 3..k * 3 + 3].copy_from_slice(&[255, 0, 255]);
+            }
+        }
+        for (name, px) in [("wide", &kept[0]), ("palette", &kept[1]), ("marked", &marked)] {
+            let mut flipped = Vec::with_capacity(px.len());
+            for row in (0..dh).rev() {
+                flipped.extend_from_slice(&px[(row * dw * 3) as usize..((row + 1) * dw * 3) as usize]);
+            }
+            if let Ok(file) = std::fs::File::create(format!("{tag}-palette-{name}.png")) {
+                let mut enc = png::Encoder::new(std::io::BufWriter::new(file), dw as u32, dh as u32);
+                enc.set_color(png::ColorType::Rgb);
+                enc.set_depth(png::BitDepth::Eight);
+                if let Ok(mut w) = enc.write_header() {
+                    let _ = w.write_image_data(&flipped);
+                }
+            }
+        }
+    }
     eprintln!("[{tag}] 28-byte vertices: {}", stats[0]);
     eprintln!("[{tag}] palette vertices: {}", stats[1]);
     eprintln!("[{tag}] vertex_palette {} cameras: {same} identical, {differ} differ", same + differ);
     // (the second form must really be the palette: its vertices are 16 bytes)
-    differ == 0 && same > 0 && stats[1].contains("16 B") && stats[0].contains("28 B")
+    differ == 0 && same > 0 && (forms != [false, true] || (stats[1].contains("16 B") && stats[0].contains("28 B")))
 }
 
 /// `MC_GFX_BENCH=<key>:N[:rounds]`: draws the scene's frame N times (after a warm-up) with the key off and N times with it on,

@@ -1289,7 +1289,7 @@ impl Inner {
             eprintln!("[terrain-log] frame {} passes {} {:?}", self.submitted, self.stats.passes, self.stats.frame);
         }
         self.stats.total_draws += u64::from(self.stats.draws);
-        self.ended_stats = self.stats;
+        self.ended_stats = self.stats();
         self.last_plans = self.passes.drain(..).map(|p| p.plan).collect();
         self.drawn = 0;
         self.transferred = false;
