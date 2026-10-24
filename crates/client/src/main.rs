@@ -21,8 +21,6 @@ mod buf_pool;
 mod flight;
 mod cam_matrix;
 mod gfx_options;
-mod gfx_rows;
-mod gfx_screens;
 mod fog_curve_edit;
 mod fog_curve_screen;
 mod fog_options;
@@ -41,10 +39,10 @@ mod entity_cull;
 mod uncapped;
 mod ext_options;
 mod settings_store;
-mod ext_rows;
+mod settings_model;
+mod settings_screens;
 #[cfg(test)]
 mod settings_registry_tests;
-mod ext_screens;
 mod frame_limiter;
 mod debug_info;
 mod block_render_table;
@@ -1435,16 +1433,6 @@ impl App {
                     self.pinned_mouse = Some((mx, my));
                     self.handle(Action::Open(Box::new(resource_pack_screen::ResourcePacksScreen::new())), event_loop);
                 }
-                // a scene's `rustgfx=<page>:<mouseX>:<mouseY>` (VK-UI): a Rust Graphics screen over the world, the mouse pinned
-                if let Some((page, mx, my)) = self.scene.as_ref().and_then(|s| s.extra.rustgfx.as_deref().cloned()) {
-                    self.pinned_mouse = Some((mx, my));
-                    let screen: Box<dyn screen::Screen> = match page.as_str() {
-                        "curve" => Box::new(fog_curve_screen::FogCurveScreen::new()),
-                        "video" => Box::new(options_screens::VideoOptionsScreen::new()),
-                        p => Box::new(gfx_screens::RustGraphicsScreen::new(gfx_screens::Page::parse(p).unwrap_or_else(|| fatal(&format!("rustgfx={p}: unknown page"))))),
-                    };
-                    self.handle(Action::Open(screen), event_loop);
-                }
                 // a scene's `optgui=<page>:<mouseX>:<mouseY>`: Options / Controls / Video Settings / an Extensions screen over the world, the mouse pinned
                 if let Some((page, mx, my)) = self.scene.as_ref().and_then(|s| s.extra.optgui.as_deref().cloned()) {
                     self.pinned_mouse = Some((mx, my));
@@ -1452,8 +1440,8 @@ impl App {
                         "options" => Box::new(options_screens::OptionsScreen::new()),
                         "controls" => Box::new(options_screens::ControlsScreen::new()),
                         "video" => Box::new(options_screens::VideoOptionsScreen::new()),
-                        p => match p.strip_prefix("ext").map(|n| ext_screens::Page::parse(n.trim_start_matches(':'))) {
-                            Some(Some(page)) => Box::new(ext_screens::ExtScreen::new(page)),
+                        p => match p.strip_prefix("ext").map(|n| settings_screens::SettingsScreen::named(n.trim_start_matches(':'))) {
+                            Some(Some(screen)) => screen,
                             _ => fatal(&format!("optgui={p}: unknown screen")),
                         },
                     };
@@ -3052,23 +3040,13 @@ impl App {
             "multiplayer" => Action::Open(Box::new(multiplayer::MultiplayerScreen::new())),
             "options" => Action::Open(Box::new(options_screens::OptionsScreen::new())),
             "video" => Action::Open(Box::new(options_screens::VideoOptionsScreen::new())),
-            // ext[:hub|gameplay|graphics|performance|world|flight] (EXT-UI): the Extensions screens
+            // ext[:hub|<page>|curve] (SET-3): the Extensions screens; the page is named by its title (video, performance, frame rate, vulkan, low-end,
+            // particles, sounds, qol, zoom, light overlay, gameplay, advanced, flight recorder, ...)
             o if o == "ext" || o.starts_with("ext:") => {
                 let page = o.strip_prefix("ext").unwrap_or("").trim_start_matches(':');
-                match ext_screens::Page::parse(page) {
-                    Some(p) => Action::Open(Box::new(ext_screens::ExtScreen::new(p))),
+                match settings_screens::SettingsScreen::named(page) {
+                    Some(screen) => Action::Open(screen),
                     None => fatal(&format!("--open {o}: unknown page")),
-                }
-            }
-            // rustgfx[:hub|renderer|performance|particles|details|lighting|fog|distance|curve] (VK-UI)
-            o if o.starts_with("rustgfx") => {
-                let page = o.strip_prefix("rustgfx").unwrap_or("").trim_start_matches(':');
-                match page {
-                    "curve" => Action::Open(Box::new(fog_curve_screen::FogCurveScreen::new())),
-                    _ => match gfx_screens::Page::parse(page) {
-                        Some(p) => Action::Open(Box::new(gfx_screens::RustGraphicsScreen::new(p))),
-                        None => fatal(&format!("--open {o}: unknown page")),
-                    },
                 }
             }
             "controls" => Action::Open(Box::new(options_screens::ControlsScreen::new())),
@@ -3261,11 +3239,6 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             Some(Box::new((it.next()?.trim().to_string(), mx, my)))
         }),
         zoom_held: keys.get("zoomheld").is_some_and(|v| v != "0"),
-        rustgfx: keys.get("rustgfx").and_then(|v| {
-            let mut it = v.split(':');
-            let page = it.next()?.trim().to_string();
-            Some(Box::new((page, it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?)))
-        }),
         ench: keys.get("enchgui").and_then(|v| {
             let (a, b) = v.split_once(':')?;
             let costs: Vec<i32> = keys.get("enchcosts").map_or_else(|| vec![0, 0, 0], |c| c.split(':').map(|n| n.trim().parse().unwrap_or(0)).collect());

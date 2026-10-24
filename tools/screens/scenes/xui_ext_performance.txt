@@ -1,4 +1,4 @@
-# EXT-UI: a Rust-only scene (no oracle capture): Extensions > Performance. The mouse is pinned.
+# SET-3: a Rust-only scene (no oracle capture): Extensions > Performance (Defaults left of Done, the Frame Rate... and Vulkan... buttons). The mouse is pinned.
 golden=menu_options
 rustonly=1
 world=packs

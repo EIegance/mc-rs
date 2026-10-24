@@ -1314,6 +1314,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
 }
 
 /// The text of one key in `entries(o)`.
+#[cfg(test)]
 pub fn entry(o: &GfxOptions, key: &str) -> Option<String> {
     entries(o).into_iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }

@@ -111,6 +111,16 @@ impl Store {
         changed || first
     }
 
+    /// The word of `key` as the options read it: `MC_OPT_<KEY>` of `real` (silent for a key an edit touched), then the file (`None`: the default).
+    pub fn effective(&self, key: &str, real: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        if !self.edited.contains(key) {
+            if let Some(v) = real(&opt_var(key)) {
+                return Some(v);
+            }
+        }
+        self.file.get(key).cloned()
+    }
+
     /// The environment `real` as the typed views read it: the names they ask for are the old variables of the registry; `MC_OPT_<KEY>` of the key
     /// answers first; both are silent for a key an edit touched.
     pub fn env<'a>(&'a self, real: &'a dyn Fn(&str) -> Option<String>) -> impl Fn(&str) -> Option<String> + 'a {
@@ -333,15 +343,15 @@ pub fn save_if_dirty() {
 }
 
 /// The word of a key in the file (`None`: the key has its default).
-#[cfg_attr(not(test), allow(dead_code))] // (SET-3's screens read it)
+#[cfg(test)]
 pub fn value(key: &str) -> Option<String> {
     with(|s| s.get(key).map(str::to_string))
 }
 
-/// Option Hints (SET-3 reads it; off by default): the registry key `option_hints` has no typed view.
-#[cfg_attr(not(test), allow(dead_code))] // (SET-3's screens read it)
+/// Option Hints (the screens of `settings_screens.rs` read it; off by default): the registry key `option_hints` has no typed view. `MC_OPT_OPTION_HINTS` wins
+/// over the file until the key is edited in the game.
 pub fn option_hints() -> bool {
-    value("option_hints").and_then(|v| parse_bool(&v)).unwrap_or(false)
+    with(|s| s.effective("option_hints", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(false)
 }
 
 /// Looks at the file's modification time (at most once a second) and applies what a launcher edit changed: the keys that differ go through the

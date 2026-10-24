@@ -1,4 +1,4 @@
-"""The live check of the in-game Rust graphics screens (slice VK-UI): open the screens, change values, restart, the values are kept.
+"""The live check of the in-game Extensions screens (slices VK-UI, SET-3): open the screens, change values, restart, the values are kept.
 
     python -I tools/scripts/check_vk_ui_live.py [--exe EXE] [--keep]
 
@@ -6,9 +6,10 @@ Runs the Rust client (default: `target-vk/release/mc-client.exe`, a build with `
 folder with a `rust-extensions.txt` of format 2 (SET-2 / SET-5: the one settings file, only the values that differ from the default, so what the
 screens set is read back from it and a key at its default is not listed):
 
-  1. `--open video` with `MC_MENU_DO` steps: the render distance and frame rate sliders of Video Settings, then Rust Graphics... > Renderer, Performance
-     (Frame Limiter, Particle Amounts), Details (Sky, Clouds, Fog Scale) and Fog (mode, start, the curve editor: add, move, remove a point), Done all the way back;
-  2. a second start on the same file, `--open rustgfx:details` / `fog` / `distance` / `curve`, one picture each (`--screenshot`): the screens show what step 1 set;
+  1. `--open video` with `MC_MENU_DO` steps: the render distance and frame rate sliders of Video Settings; then `--open ext` (the Extensions hub, SET-3)
+     with steps through Performance (Frame Rate..., Vulkan...), Video (Details..., Fog... with the curve editor: add, move, remove a point) and
+     Low-End > Particles, Done all the way back;
+  2. a second start on the same file, `--open ext:details` / `fog` / `video` / `curve` / ..., one picture each (`--screenshot`): the screens show what step 1 set;
   3. the file the game wrote is checked key by key (and options.txt's `viewDistance`: the preset nearest to the slider), then the same with the OpenGL
      client (`--gl-exe`, default `target/release/mc-client.exe`): the slider's range is 2 to 16, a preset's distance writes no `render_distance_gl`.
 
@@ -26,21 +27,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bgproc  # noqa: E402
 import setup_reference as s  # noqa: E402
 
-STEPS = [
-    # Video Settings: the render distance slider (Vulkan: 2 + round(0.5 * 30) = 17 chunks) and the frame rate slider (notch 8 = 80)
-    "screen:rd=0.5", "screen:fps=0.3",
-    "screen:rust",
-    # Renderer: a restart-only key
-    "screen:Renderer...", "screen:Vulkan Tier", "screen:Done",
-    # Performance: a restart-only key, the particle amounts
-    "screen:Performance...", "screen:Frame Limiter", "screen:Particle Amounts...", "screen:Smoke=0.35", "screen:Done", "screen:Done",
-    # Details
-    "screen:Details...", "screen:Sky", "screen:Clouds", "screen:Fog Scale=0.4", "screen:Done",
-    # Fog: preset start, then the curve editor (its first edit makes the mode a custom curve)
-    "screen:Fog...", "screen:Fog Mode", "screen:Fog Start", "screen:Edit Fog Curve...",
+# Video Settings: the render distance slider (Vulkan: 2 + round(0.5 * 30) = 17 chunks) and the frame rate slider (notch 8 = 80)
+VIDEO_STEPS = ["screen:rd=0.5", "screen:fps=0.3", "screen:done"]
+
+# the Extensions hub (SET-3)
+EXT_STEPS = [
+    # Performance > Frame Rate: Frame Limiter (a choice); Performance > Vulkan: Vulkan Tier, a restart-only key
+    "screen:Performance...", "screen:Frame Rate...", "screen:Frame Limiter", "screen:Done", "screen:Vulkan...", "screen:Vulkan Tier", "screen:Done", "screen:Done",
+    # Video > Details: two toggles
+    "screen:Video...", "screen:Details...", "screen:Sky", "screen:Clouds", "screen:Done",
+    # Video > Fog: preset start, the scale, then the curve editor (its first edit makes the mode a custom curve)
+    "screen:Fog...", "screen:Fog Mode", "screen:Fog Start", "screen:Fog Scale=0.4", "screen:Edit Fog Curve...",
     "screen:add:0.5,0.9", "screen:add:0.8,0.2", "screen:move:1,0.3,0.5", "screen:remove:2", "screen:done", "screen:Done",
+    "screen:Done",  # Video
+    # Low-End > Particles: a percentage slider
+    "screen:Low-End...", "screen:Particles...", "screen:Smoke=0.35", "screen:Done", "screen:Done",
     "screen:Done",  # the hub
-    "screen:Done",  # Video Settings
 ]
 
 # what the file must say afterwards (the file below changes in exactly these keys)
@@ -136,7 +138,8 @@ def main():
     problems = []
     try:
         (game / "rust-extensions.txt").write_text(START_FILE, encoding="utf-8")
-        log = run(a.exe, game, ["--open", "video", "--screenshot", str(tmp / "step1.png")], menu_do=STEPS, frames=8 * len(STEPS) + 100)
+        log = run(a.exe, game, ["--open", "video", "--screenshot", str(tmp / "step1a.png")], menu_do=VIDEO_STEPS, frames=8 * len(VIDEO_STEPS) + 100)
+        log += run(a.exe, game, ["--open", "ext", "--screenshot", str(tmp / "step1b.png")], menu_do=EXT_STEPS, frames=8 * len(EXT_STEPS) + 100)
         (tmp / "step1.log").write_text(log, encoding="utf-8")
         if "no such button" in log or "no such step" in log or "panicked" in log:
             problems.append("step 1: " + "; ".join(l for l in log.splitlines() if "no such" in l or "panicked" in l))
@@ -151,8 +154,8 @@ def main():
             if k in got:
                 problems.append(f"{k}: file lists {got[k]!r}, but the key is at its default and must not be listed")
         # restart: the screens show what was set
-        for page in ("details", "fog", "distance", "curve", "performance", "renderer"):
-            log = run(a.exe, game, ["--open", f"rustgfx:{page}", "--screenshot", str(tmp / f"step2_{page}.png")], frames=40)
+        for page in ("details", "fog", "video", "curve", "performance", "vulkan", "frame rate", "particles"):
+            log = run(a.exe, game, ["--open", f"ext:{page}", "--screenshot", str(tmp / f"step2_{page.replace(chr(32), chr(95))}.png")], frames=40)
             if "panicked" in log:
                 problems.append(f"step 2 {page}: panicked")
         if view_distance(game) != "0":
