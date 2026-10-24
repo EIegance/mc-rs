@@ -4,7 +4,7 @@
 
 Renders the Rust-only scenes `vkui_video*` and `xui_ext_*` (tools/screens/scenes: a saved world with a screen open over it and the mouse pinned on a button) and writes `<out>/<name>.png` (default `docs/reports/vk-choices/vk-ui`):
 
-  video, video_rd, video_fps   Options > Video Settings: the render distance slider, the frame rate slider where Advanced OpenGL was; video_vk: the render distance slider with Vulkan
+  video, video_rd   Options > Video Settings: the Rust Graphics... button (the row below the grid), the render distance slider; video_vk: the render distance slider with Vulkan
   hub, ext_video, performance, vulkan, sounds, hints   the Extensions screens (SET-3), GL renderer (the Vulkan rows greyed with their status line); hints: Option Hints on, the hover text
   *_grey                a build with Vulkan while the OpenGL renderer runs (`--vulkan-exe`): the Vulkan rows greyed, the status line Needs the Vulkan renderer.
   *_vk                  the same with the Vulkan renderer (`--vulkan-exe`, a client built with `--features vulkan`): nothing greyed
@@ -40,7 +40,6 @@ VARIANTS = {
     "sounds": ("xui_ext_sounds", *GL),
     "hints": ("xui_ext_hints", *GL),
     "video_rd": ("vkui_video_rd", *GL),
-    "video_fps": ("vkui_video_fps", *GL),
     "video_vk": ("vkui_video_rd", "vulkan", {"RENDER_DISTANCE": "24"}),
     "curve_gl": ("xui_ext_curve", "gl", CURVE),
     "curve_vk": ("xui_ext_curve", "vulkan", CURVE),

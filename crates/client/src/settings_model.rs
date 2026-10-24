@@ -78,16 +78,6 @@ pub enum Edit {
     Default,
 }
 
-impl Edit {
-    /// The word to store, none for a removal. (`Default` is resolved by the caller.)
-    pub fn value(&self) -> Option<&str> {
-        match self {
-            Edit::Set(w) => Some(w),
-            Edit::Remove | Edit::Default => None,
-        }
-    }
-}
-
 /// One button of a page.
 #[derive(Clone, Copy, Debug)]
 pub enum Item {

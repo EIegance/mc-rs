@@ -1,4 +1,4 @@
-# EXT-UI: a Rust-only scene (no oracle capture): Controls with the zoom key row. The mouse is pinned.
+# EXT-UI / SET-4: a Rust-only scene (no oracle capture): Controls with the zoom and light overlay keys (sixteen rows at vanilla's 24 px, the top 12 px higher so Done fits). The mouse is pinned.
 golden=menu_options
 rustonly=1
 world=packs
