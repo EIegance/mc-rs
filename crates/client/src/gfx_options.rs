@@ -35,6 +35,9 @@
 //! - `vk_dry_entities_sink=on|off` (SOD-17, `renderer=vulkan`; the picture is the same): an entity or block entity that the occlusion culling hides still
 //!   runs its renderer, but its GL calls go to a sink on the game's thread that hands the emulator only the net state change (`render-vk`'s `emu::dry`),
 //!   not 20-40 calls each. Default [`VK_DRY_ENTITIES_SINK_DEFAULT`]. Applies at once.
+//! - `vk_cached_clouds=on|off` (SOD-20, `renderer=vulkan` with `sky_path=native`; the picture is the same): the fancy clouds' 64 cells are not built again every frame
+//!   (about 5 600 vertices a pass, written and uploaded twice): the mesh is made once on the graphics card and its vertex shader adds the scroll with the original's
+//!   `f32` operations in the original's order. Default [`VK_CACHED_CLOUDS_DEFAULT`]. Applies at once.
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
@@ -141,6 +144,8 @@ pub struct GfxOptions {
     pub entity_indirect: bool,
     /// `vk_dry_entities_sink` (SOD-17; only the Vulkan renderer's emulator reads it).
     pub vk_dry_entities_sink: bool,
+    /// `vk_cached_clouds` (SOD-20; only the Vulkan renderer's emulator reads it).
+    pub vk_cached_clouds: bool,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
@@ -198,6 +203,7 @@ impl Default for GfxOptions {
             emu_thread: EMU_THREAD_DEFAULT,
             entity_indirect: ENTITY_INDIRECT_DEFAULT,
             vk_dry_entities_sink: VK_DRY_ENTITIES_SINK_DEFAULT,
+            vk_cached_clouds: VK_CACHED_CLOUDS_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             lazy_animation: default_lazy_animation("gl"),
@@ -286,7 +292,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" && k != "vk_dry_entities_sink" && k != "vk_cached_clouds" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -348,6 +354,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.emu_thread = resolve_emu_thread(&value, warnings);
     o.entity_indirect = resolve_switch(&value, "entity_indirect", ENTITY_INDIRECT_DEFAULT, warnings);
     o.vk_dry_entities_sink = resolve_switch(&value, "vk_dry_entities_sink", VK_DRY_ENTITIES_SINK_DEFAULT, warnings);
+    o.vk_cached_clouds = resolve_switch(&value, "vk_cached_clouds", VK_CACHED_CLOUDS_DEFAULT, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
@@ -747,6 +754,10 @@ pub const ENTITY_INDIRECT_DEFAULT: bool = true;
 /// (`render_vk::emu::dry`'s tests, `MC_GFX_DIFF=vk_dry_entities_sink`); only the Vulkan renderer reads it.
 pub const VK_DRY_ENTITIES_SINK_DEFAULT: bool = true;
 
+/// The default of `vk_cached_clouds` (SOD-20): on. The fancy clouds are drawn from a mesh kept on the graphics card; every frame is byte-identical to the
+/// tesselator batch's (`MC_GFX_DIFF=vk_cached_clouds`); only the Vulkan renderer with `sky_path=native` reads it.
+pub const VK_CACHED_CLOUDS_DEFAULT: bool = true;
+
 /// An on / off key from the file / environment value: a bad value warns and keeps the default.
 fn resolve_switch(value: &dyn Fn(&str) -> Option<String>, key: &str, default: bool, warnings: &mut Vec<String>) -> bool {
     match value(key) {
@@ -1043,7 +1054,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_cached_clouds", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1124,6 +1135,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("emu_thread".into(), onoff(o.emu_thread)));
     v.push(("entity_indirect".into(), onoff(o.entity_indirect)));
     v.push(("vk_dry_entities_sink".into(), onoff(o.vk_dry_entities_sink)));
+    v.push(("vk_cached_clouds".into(), onoff(o.vk_cached_clouds)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -1797,6 +1809,21 @@ lazy_animation=on", &none).lazy_animation);
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("vk_dry_entities_sink"), at("entity_indirect") + 1);
+    }
+
+    #[test]
+    fn vk_cached_clouds_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_cached_clouds, VK_CACHED_CLOUDS_DEFAULT);
+        let (o, w) = options("vk_cached_clouds=off", &[]);
+        assert_eq!((o.vk_cached_clouds, w.len()), (false, 0));
+        assert!(options("vk_cached_clouds=off", &[("MC_GFX_VK_CACHED_CLOUDS", "on")]).0.vk_cached_clouds);
+        let (o, w) = options("vk_cached_clouds=maybe", &[]);
+        assert_eq!((o.vk_cached_clouds, w.len()), (VK_CACHED_CLOUDS_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_cached_clouds: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_cached_clouds".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_cached_clouds"), at("vk_dry_entities_sink") + 1);
     }
 
     #[test]

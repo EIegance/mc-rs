@@ -3427,6 +3427,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::dry_sink_counts,
             exact: true,
         }),
+        // SOD-20: `MC_GFX_DIFF=vk_cached_clouds:2000:1` draws random cameras and times with the clouds built as a tesselator batch every frame and from the
+        // cached mesh with the scroll in the vertex shader; the counts are (cloud passes through the emulator's cloud path, of them from the mesh)
+        "vk_cached_clouds" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "cloud passes",
+            verb: "from the cached mesh",
+            set: vk_backend::set_cached_clouds_now,
+            counts: vk_backend::cloud_counts,
+            exact: true,
+        }),
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",
@@ -3504,7 +3515,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, vk_cached_clouds, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;
@@ -3570,6 +3581,8 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
         return palette_diff(ctx, g, s, &cams, &mut frame, toggle.set, only);
     }
     let t0 = (toggle.counts)();
+    // (`MC_GFX_DIFF_SETTLE=1`: every frame of a pair is the second of its kind, after a frame of the same kind)
+    let settle = std::env::var("MC_GFX_DIFF_SETTLE").is_ok_and(|v| v.trim() == "1");
     for i in 0..n {
         let mut cam = (
             s.camera.0 + (next() * 2.0 - 1.0) * radius,
@@ -3587,7 +3600,18 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
             continue;
         }
         g.pin_camera(cam, cam);
+        if toggle.key == "vk_cached_clouds" {
+            // (the clouds at a random time of the world's first million ticks, a third of the cameras at tick 0)
+            sky_render::set_diff_ticks(if i % 3 == 0 { 0 } else { (next() * 1_000_000.0) as i32 });
+        }
+        if settle {
+            // (a frame the state of the culling and the animations settles on: the pair below is of frames after it)
+            frame(g, ctx, false);
+        }
         let plain = frame(g, ctx, false);
+        if settle {
+            frame(g, ctx, true);
+        }
         let culled = frame(g, ctx, true);
         if plain == culled {
             same += 1;

@@ -330,6 +330,15 @@ pub struct Prepared<'a> {
 
 /// Everything a draw does in Vulkan.
 fn draw_inner(gpu: &mut Gpu, frame: &mut FrameState, prof: &mut Profile, tag: usize, p: &Prepared<'_>) -> Result<(), VkError> {
+    draw_inner_with(gpu, frame, prof, tag, p, None)
+}
+
+/// A draw of the cached clouds (SOD-20): the mesh is `p.src`, the colours are the second vertex stream (a buffer and the byte offset in it).
+pub(crate) fn draw_with_stream(gpu: &mut Gpu, frame: &mut FrameState, prof: &mut Profile, tag: usize, p: &Prepared<'_>, stream: (vk::Buffer, u64)) -> Result<(), VkError> {
+    draw_inner_with(gpu, frame, prof, tag, p, Some(stream))
+}
+
+fn draw_inner_with(gpu: &mut Gpu, frame: &mut FrameState, prof: &mut Profile, tag: usize, p: &Prepared<'_>, stream: Option<(vk::Buffer, u64)>) -> Result<(), VkError> {
     let dev = Arc::clone(&gpu.device);
     let serial = frame.ctx.serial;
     let slot = frame.ctx.slot;
@@ -386,6 +395,9 @@ fn draw_inner(gpu: &mut Gpu, frame: &mut FrameState, prof: &mut Profile, tag: us
     if frame.bound.vbuf != vbuf {
         unsafe { raw.cmd_bind_vertex_buffers(cmd, 0, &[vbuf], &[0]) };
         frame.bound.vbuf = vbuf;
+    }
+    if let Some((buffer, offset)) = stream {
+        unsafe { raw.cmd_bind_vertex_buffers(cmd, 1, &[buffer], &[offset]) };
     }
     if p.prim == Prim::Quads {
         if frame.bound.ibuf != gpu.quad_ib.buffer {
