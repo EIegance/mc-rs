@@ -32,6 +32,8 @@ mod gpu_marks;
 mod gpu_timer;
 mod bg_fps;
 mod ctm;
+mod ctm_pack;
+mod ctm_pack_load;
 mod ctrl_sprint;
 mod instant_travel;
 mod entity_cull;

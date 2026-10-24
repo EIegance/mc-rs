@@ -1008,6 +1008,13 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             }
         }
         let meta = self.world.get_metadata(x, y, z);
+        if self.atlas.pack_ctm.is_some() && self.forced_sprite.is_none() {
+            // EXT-CTM: the resource pack's connected textures first
+            let base = self.sprite(id, face, meta);
+            if let Some(s) = self.pack_tile(base, id, x, y, z, face) {
+                return s;
+            }
+        }
         if id == 20 && self.ctm >= crate::ctm::CtmLevel::Glass && self.forced_sprite.is_none() {
             // EXT-CTM: the glass block's face with its border dropped where glass continues
             return self.ctm_glass_face(self.sprite(id, face, meta), id, x, y, z, face);

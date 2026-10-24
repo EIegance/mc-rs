@@ -6,9 +6,12 @@ data) into `<game dir>/resourcepacks/`, for the original client's capture and fo
                          (`gui.done`, `resourcePack.title`, `resourcePack.folderInfo`) and the list background
     beta   a folder      with a long name and a long description, no pack.png (the default pack's icon shows), a cobblestone texture
     gamma  gamma.zip     a pack.png and a description of exactly two lines; a leaves texture
+    ctm    ctm.zip       EXT-CTM connected textures in the OptiFine format: the 47 tiles of a glass look (a coloured pane with a frame on the
+                         sides that are not connected) for glass blocks (`method=ctm`), glass panes and iron bars
 
 Everything is deterministic (fixed zip times, no randomness). `python -I tools/screens/scene_packs.py DIR alpha beta` writes them.
 """
+import re
 import struct
 import sys
 import zlib
@@ -87,6 +90,43 @@ def gamma_files():
     }
 
 
+def ctm_index_map():
+    """CTM_INDEX of crates/client/src/ctm_pack.rs (256 neighbour combinations -> the 47 tiles), read from the Rust file."""
+    text = (Path(__file__).resolve().parents[2] / "crates" / "client" / "src" / "ctm_pack.rs").read_text(encoding="utf-8")
+    body = text.split("pub const CTM_INDEX: [u8; 256] = [", 1)[1].split("];", 1)[0]
+    nums = [int(n) for n in re.findall(r"\d+", body)]
+    assert len(nums) == 256
+    return nums
+
+
+def ctm_tile(connections, color, frame):
+    """One 16 x 16 tile of the 47: `color` inside, a 1 pixel `frame` on every side that is not connected, a 2 x 2 dot at a corner whose two sides are
+    connected but the cell between them is not. Bits: left 1, down 4, right 16, up 64; corners down-left 2, down-right 8, up-right 32, up-left 128."""
+    left, down, right, up = (connections & 1, connections & 4, connections & 16, connections & 64)
+    dl, dr, ur, ul = (connections & 2, connections & 8, connections & 32, connections & 128)
+
+    def px(x, y):
+        if (x == 0 and not left) or (x == 15 and not right) or (y == 0 and not up) or (y == 15 and not down):
+            return frame
+        for on_sides, diag, cx, cy in ((left and up, ul, x < 2, y < 2), (right and up, ur, x > 13, y < 2), (left and down, dl, x < 2, y > 13), (right and down, dr, x > 13, y > 13)):
+            if on_sides and not diag and cx and cy:
+                return frame
+        return color
+    return png(16, 16, px)
+
+
+def ctm_files():
+    index = ctm_index_map()
+    files = {"pack.mcmeta": mcmeta("CTM: a connected glass look")}
+    for t in range(47):
+        c = index.index(t)
+        files["assets/minecraft/optifine/ctm/glass/%d.png" % t] = ctm_tile(c, (150, 200, 255, 120), (20, 40, 110, 255))
+    files["assets/minecraft/optifine/ctm/glass/glass.properties"] = b"method=ctm\ntiles=0-46\nmatchBlocks=glass\n"
+    files["assets/minecraft/optifine/ctm/glass/pane.properties"] = b"method=ctm\ntiles=0-46\nmatchBlocks=glass_pane\n"
+    files["assets/minecraft/optifine/ctm/glass/bars.properties"] = b"method=ctm\ntiles=0-46\nmatchBlocks=iron_bars\n"
+    return files
+
+
 _HD_CACHE = {}
 
 
@@ -123,6 +163,7 @@ PACKS = {
     "alpha": ("alpha.zip", alpha_files),
     "beta": ("beta_pack_with_an_extremely_long_name_that_gets_cut", beta_files),
     "gamma": ("gamma.zip", gamma_files),
+    "ctm": ("ctm.zip", ctm_files),
 }
 
 

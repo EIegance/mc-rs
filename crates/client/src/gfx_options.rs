@@ -69,7 +69,7 @@
 //!   the Music and Sound sliders of options.txt. Apply at once when set in game.
 //! - `zoom_key=on|off` (EXT-ZOOM, default on): holding the zoom key (`key.zoom` of the controls, C) divides the FOV by 4 and the mouse by 4
 //!   (`zoom.rs`); off: the key does nothing.
-//! - `connected_textures=off|glass|glass+panes` (EXT-CTM, default off = vanilla): OptiFine-style connected textures (`ctm.rs`): glass next to glass
+//! - `connected_textures=off|pack|glass|glass+panes` (EXT-CTM, default off = vanilla): OptiFine-style connected textures (`ctm.rs`): glass next to glass
 //!   drops its border on that side; `glass+panes` does the same for glass panes and iron bars. The block atlas holds the variants made from the
 //!   vanilla textures only while it is on; applies at once when set in game (the atlas is stitched again and the sections meshed again).
 //!
@@ -391,7 +391,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     if let Some(v) = value("connected_textures") {
         match crate::ctm::CtmLevel::parse(&v) {
             Some(l) => o.connected_textures = l,
-            None => warnings.push(format!("connected_textures '{v}' is not off, glass or glass+panes, using off")),
+            None => warnings.push(format!("connected_textures '{v}' is not off, pack, glass or glass+panes, using off")),
         }
     }
     o.fog = crate::fog_options::resolve(&value, warnings);
@@ -921,8 +921,9 @@ static CTM_LIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(
 pub fn connected_textures() -> crate::ctm::CtmLevel {
     get();
     match CTM_LIVE.load(Ordering::Relaxed) {
-        1 => crate::ctm::CtmLevel::Glass,
-        2 => crate::ctm::CtmLevel::GlassPanes,
+        1 => crate::ctm::CtmLevel::Pack,
+        2 => crate::ctm::CtmLevel::Glass,
+        3 => crate::ctm::CtmLevel::GlassPanes,
         _ => crate::ctm::CtmLevel::Off,
     }
 }

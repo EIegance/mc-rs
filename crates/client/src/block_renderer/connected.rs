@@ -33,12 +33,76 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         self.atlas.try_sprite(&crate::ctm::variant_name(&base.name, k)).unwrap_or(base)
     }
 
+    /// The tile a resource pack's CTM rule (`ctm_pack.rs`) gives the face `face` of the block `id` at (x, y, z) whose sprite is `base`, if a rule
+    /// matches and has a tile for it. The rules are tried in their order (those for the sprite first, then those for the block); the first that
+    /// gives a tile wins.
+    pub(super) fn pack_tile(&self, base: &'a Sprite, id: i32, x: i32, y: i32, z: i32, face: i32) -> Option<&'a Sprite> {
+        let pack = self.atlas.pack_ctm.as_deref()?;
+        let meta = self.world.get_metadata(x, y, z);
+        let mut cands = pack.candidates(id, meta, &base.name).peekable();
+        cands.peek()?;
+        let (left, up) = Self::ctm_face_axes(face);
+        let frame = crate::ctm_pack::Frame { x, y, z, face: face as usize, left, up };
+        for rule in cands {
+            let biome = if rule.biomes.is_some() { self.world.biome(x, z).name } else { "" };
+            if !rule.applies(face as usize, meta, y, biome) {
+                continue;
+            }
+            let env = PackEnv { r: self, rule, id, meta, face, base, x, y, z };
+            let drop = || {
+                // (`linked`: how many of the up to 2 cells below are the same block)
+                let mut n = 0;
+                while n < 2 && self.world.get_block(x, y - 1 - n, z) == id && self.world.get_metadata(x, y - 1 - n, z) == meta {
+                    n += 1;
+                }
+                n
+            };
+            let Some(i) = crate::ctm_pack::pick(rule, &frame, &env, &drop) else { continue };
+            if let Some(Some(name)) = rule.tiles.get(i) {
+                if let Some(s) = self.atlas.try_sprite(name) {
+                    return Some(s);
+                }
+            }
+        }
+        None
+    }
+
     /// The sprite of the glass block's face `face` (0 down, 1 up, 2 north, 3 south, 4 west, 5 east) with the connected texture.
     pub(super) fn ctm_glass_face(&self, base: &'a Sprite, id: i32, x: i32, y: i32, z: i32, face: i32) -> &'a Sprite {
         let (left, up) = Self::ctm_face_axes(face);
         self.ctm_tile(base, id, x, y, z, left, up)
     }
 }
+
+/// What a CTM rule asks of the world: whether the cell at an offset from the block joins it.
+struct PackEnv<'r, 'a, V: BlockView> {
+    r: &'r BlockRenderer<'a, V>,
+    rule: &'r crate::ctm_pack::Rule,
+    id: i32,
+    meta: i32,
+    face: i32,
+    base: &'r Sprite,
+    x: i32,
+    y: i32,
+    z: i32,
+}
+
+impl<V: BlockView> crate::ctm_pack::Env for PackEnv<'_, '_, V> {
+    fn joins(&self, dx: i32, dy: i32, dz: i32) -> bool {
+        use crate::ctm_pack::Connect;
+        let (x, y, z) = (self.x + dx, self.y + dy, self.z + dz);
+        let nid = self.r.world.get_block(x, y, z);
+        match self.rule.connect {
+            Connect::Block => nid == self.id && self.r.world.get_metadata(x, y, z) == self.meta,
+            Connect::Material => nid != 0 && material(nid) == material(self.id),
+            // (a block whose face shows the same sprite)
+            Connect::Tile => nid != 0 && self.r.sprite(nid, self.face, self.r.world.get_metadata(x, y, z)).name == self.base.name,
+        }
+    }
+}
+
+#[cfg(test)]
+mod pack_tests;
 
 #[cfg(test)]
 mod tests {

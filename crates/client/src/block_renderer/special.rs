@@ -795,15 +795,22 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         // (z plane) side, `b`: on the east or south side; vanilla draws each plane's two quads mirrored, and the groups below pick the one whose
         // left edge is where the quad's u_min is.
         let uv = |s: &Sprite| (s.u_min() as f64, s.get_u(8.0) as f64, s.u_max() as f64, s.v_min() as f64, s.v_max() as f64);
-        let (xa, xb, za, zb) = if self.forced_sprite.is_none() && self.ctm >= crate::ctm::CtmLevel::GlassPanes {
+        let (xa, xb, za, zb) = if self.forced_sprite.is_none() && (self.ctm >= crate::ctm::CtmLevel::GlassPanes || self.atlas.pack_ctm.is_some()) {
             let up = (0, 1, 0);
             let (w, e, n, so) = ((-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1));
-            (
-                uv(self.ctm_tile(var64, id, x, y, z, w, up)),
-                uv(self.ctm_tile(var64, id, x, y, z, e, up)),
-                uv(self.ctm_tile(var64, id, x, y, z, n, up)),
-                uv(self.ctm_tile(var64, id, x, y, z, so, up)),
-            )
+            // (EXT-CTM: a resource pack's rule for the quad's face first - the quad with its left edge on the west faces south, on the east north,
+            // on the north west and on the south east - then the built-in tiles)
+            let tile = |face: i32, left: (i32, i32, i32)| -> &Sprite {
+                if let Some(s) = self.pack_tile(var64, id, x, y, z, face) {
+                    return s;
+                }
+                if self.ctm >= crate::ctm::CtmLevel::GlassPanes {
+                    self.ctm_tile(var64, id, x, y, z, left, up)
+                } else {
+                    var64
+                }
+            };
+            (uv(tile(3, w)), uv(tile(2, e)), uv(tile(4, n)), uv(tile(5, so)))
         } else {
             let t = uv(var64);
             (t, t, t, t)

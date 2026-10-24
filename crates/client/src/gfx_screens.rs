@@ -98,7 +98,7 @@ impl Page {
                 ("Performance...", Target::Page(Page::Performance), "Particle culling, the frame rate limit and the particle amounts."),
                 ("Details...", Target::Page(Page::Details), "Sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams, the FPS counter, the fog's reach and the fishing line."),
                 ("Lighting...", Target::Page(Page::Lighting), "The shading beside half blocks."),
-                ("Textures...", Target::Page(Page::Textures), "Connected textures for glass, glass panes and iron bars."),
+                ("Textures...", Target::Page(Page::Textures), "Connected textures for glass, glass panes and iron bars, and from resource packs."),
                 ("Fog...", Target::Page(Page::Fog), "Fog presets and your own fog curve."),
             ],
             Page::Performance => &[("Particle Amounts...", Target::Page(Page::Particles), "How many of each kind of particle are kept, and the switches for potion swirls and far block chips.")],
@@ -115,7 +115,7 @@ impl Page {
             Page::Lighting => &[
                 "Slab Shading Fix lights the faces beside a top slab or an upside-down stair with the light of the open half under it, so ceilings of slabs get no black band along the walls. The setting applies after the next start of the game.",
             ],
-            Page::Textures => &["Connected Textures makes seamless glass walls and floors, and panes and bars that join without a frame. The textures are made from the original ones; Off is the original picture. A change loads the textures again."],
+            Page::Textures => &["Connected Textures makes seamless glass walls and floors, and panes and bars that join without a frame, and uses the connected-texture files of the resource pack. Off is the original picture. A change loads the textures again."],
             Page::Sounds => &["Every level multiplies the Music and Sound sliders of Options; 100% everywhere is vanilla. Changes apply at once."],
             Page::Fog => &["Custom Curve is drawn by the Vulkan renderer only; the OpenGL renderer draws vanilla fog in that mode. Only the fog over the render distance changes."],
             _ => &[],

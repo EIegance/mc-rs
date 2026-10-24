@@ -864,6 +864,8 @@ pub enum ConnectedTextures {
     #[default]
     #[serde(rename = "off")]
     Off,
+    #[serde(rename = "pack")]
+    Pack,
     #[serde(rename = "glass")]
     Glass,
     #[serde(rename = "glass+panes")]
@@ -874,6 +876,7 @@ impl ConnectedTextures {
     pub fn key(self) -> &'static str {
         match self {
             Self::Off => "off",
+            Self::Pack => "pack",
             Self::Glass => "glass",
             Self::GlassPanes => "glass+panes",
         }
@@ -1220,8 +1223,8 @@ impl GraphicsSettings {
             g.weather_opacity = p;
         }
         g.zoom_key = flag("zoom_key").unwrap_or(g.zoom_key);
-        if let Some(i) = choice("connected_textures", &["off", "glass", "glass+panes"]) {
-            g.connected_textures = [ConnectedTextures::Off, ConnectedTextures::Glass, ConnectedTextures::GlassPanes][i];
+        if let Some(i) = choice("connected_textures", &["off", "pack", "glass", "glass+panes"]) {
+            g.connected_textures = [ConnectedTextures::Off, ConnectedTextures::Pack, ConnectedTextures::Glass, ConnectedTextures::GlassPanes][i];
         }
         for ((key, _), slot) in SOUND_LEVELS.iter().zip(g.sound_levels.iter_mut()) {
             if let Some(p) = get(key).and_then(|v| v.trim_end_matches('%').trim().parse::<u8>().ok()).filter(|p| *p <= 100) {

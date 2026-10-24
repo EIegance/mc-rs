@@ -67,7 +67,7 @@ const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const MIPMAP_LEVELS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
-const CONNECTED_TEXTURES: &[(&str, &str)] = &[("off", "Off"), ("glass", "Glass"), ("glass+panes", "Glass + Panes")];
+const CONNECTED_TEXTURES: &[(&str, &str)] = &[("off", "Off"), ("pack", "Resource Pack"), ("glass", "Glass"), ("glass+panes", "Glass + Panes")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 
 /// Renderer: the renderer and the Vulkan paths.
@@ -156,7 +156,7 @@ pub const FOG: &[Row] = &[
 
 /// Textures (EXT-CTM): connected textures.
 pub const TEXTURES: &[Row] = &[
-    row("connected_textures", "Connected Textures", Control::Choice(CONNECTED_TEXTURES), false, false, "Not vanilla unless Off: like OptiFine's connected textures, glass next to glass drops its border on that side, so a wall or floor of glass is one seamless sheet. Glass + Panes does the same for glass panes and iron bars where they join. The textures are made from the original ones. Applies at once (the textures are loaded again, which takes a moment)."),
+    row("connected_textures", "Connected Textures", Control::Choice(CONNECTED_TEXTURES), false, false, "Not vanilla unless Off: like OptiFine's connected textures, glass next to glass drops its border on that side, so a wall or floor of glass is one seamless sheet. Glass + Panes does the same for glass panes and iron bars where they join. Resource Pack uses only the connected-texture files of the resource pack (OptiFine and MCPatcher format); Glass and Glass + Panes use them too, where the pack has none the textures are made from the original ones. Applies at once (the textures are loaded again, which takes a moment)."),
 ];
 
 /// Music & Sounds (EXT-SND): the volume level of each sound category. All at 100% is vanilla.

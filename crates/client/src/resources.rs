@@ -55,6 +55,21 @@ impl Pack {
         }
     }
 
+    /// The names of the files whose path (from the pack root) starts with `prefix`.
+    pub fn names(&mut self, prefix: &str) -> Vec<String> {
+        if self.is_dir {
+            let mut out = Vec::new();
+            let base = self.path.clone();
+            // (the folder part of the prefix is walked; the rest filters)
+            let dir_part = prefix.rsplit_once('/').map_or("", |(d, _)| d);
+            walk_dir(&base, &base.join(dir_part), &mut out);
+            out.retain(|n| n.starts_with(prefix));
+            out
+        } else {
+            self.open_zip().map(|z| z.file_names().flatten().filter(|n| n.starts_with(prefix) && !n.ends_with('/')).map(|n| n.to_string()).collect()).unwrap_or_default()
+        }
+    }
+
     /// `close()`: a zip is closed and opened again by the next read.
     pub fn close(&mut self) {
         self.zip = None;
@@ -135,6 +150,19 @@ impl Resources {
         self.overrides.insert(key.to_string(), bytes);
     }
 
+    /// The paths (under `assets/minecraft/`) of the files of the packs over the default pack that start with `prefix` (the jar has none of the
+    /// optional folders this is for). Sorted, without repeats.
+    pub fn list(&mut self, prefix: &str) -> Vec<String> {
+        let full = format!("assets/minecraft/{prefix}");
+        let mut out: Vec<String> = Vec::new();
+        for p in self.selected.iter_mut().chain(self.extra.iter_mut()) {
+            out.extend(p.names(&full).into_iter().filter_map(|n| n.strip_prefix("assets/minecraft/").map(str::to_string)));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// A file at the jar root (`/font.txt`). The jar only: packs do not replace it.
     pub fn root(&mut self, name: &str) -> Result<Vec<u8>, String> {
         read_zip(&mut self.jar, name)
@@ -199,6 +227,19 @@ impl Resources {
             }
         }
         out
+    }
+}
+
+/// The files below `dir`, as paths from `root` with `/`.
+fn walk_dir(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk_dir(root, &p, out);
+        } else if let Ok(rel) = p.strip_prefix(root) {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
     }
 }
 

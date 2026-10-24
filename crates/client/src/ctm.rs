@@ -16,6 +16,8 @@ pub enum CtmLevel {
     /// Vanilla: every block face has its own border.
     #[default]
     Off,
+    /// Only what the resource pack's CTM files say (`ctm_pack.rs`); none of the built-in looks.
+    Pack,
     /// Glass blocks.
     Glass,
     /// Glass blocks, glass panes and iron bars.
@@ -27,6 +29,7 @@ impl CtmLevel {
     pub fn parse(v: &str) -> Option<CtmLevel> {
         match v.trim().to_ascii_lowercase().as_str() {
             "off" | "false" | "no" | "0" => Some(CtmLevel::Off),
+            "pack" | "packs" | "resource pack" => Some(CtmLevel::Pack),
             "glass" => Some(CtmLevel::Glass),
             "glass+panes" | "glass_panes" | "glass-panes" | "glass panes" => Some(CtmLevel::GlassPanes),
             _ => None,
@@ -37,6 +40,7 @@ impl CtmLevel {
     pub fn as_str(self) -> &'static str {
         match self {
             CtmLevel::Off => "off",
+            CtmLevel::Pack => "pack",
             CtmLevel::Glass => "glass",
             CtmLevel::GlassPanes => "glass+panes",
         }
@@ -243,9 +247,10 @@ mod tests {
         assert_eq!(CtmLevel::parse("glass+panes"), Some(CtmLevel::GlassPanes));
         assert_eq!(CtmLevel::parse("glass_panes"), Some(CtmLevel::GlassPanes));
         assert_eq!(CtmLevel::parse("sometimes"), None);
-        for l in [CtmLevel::Off, CtmLevel::Glass, CtmLevel::GlassPanes] {
+        assert_eq!(CtmLevel::parse("pack"), Some(CtmLevel::Pack));
+        for l in [CtmLevel::Off, CtmLevel::Pack, CtmLevel::Glass, CtmLevel::GlassPanes] {
             assert_eq!(CtmLevel::parse(l.as_str()), Some(l));
         }
-        assert!(CtmLevel::Off < CtmLevel::Glass && CtmLevel::Glass < CtmLevel::GlassPanes);
+        assert!(CtmLevel::Off < CtmLevel::Pack && CtmLevel::Pack < CtmLevel::Glass && CtmLevel::Glass < CtmLevel::GlassPanes);
     }
 }

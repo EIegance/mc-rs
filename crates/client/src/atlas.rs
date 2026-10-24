@@ -463,6 +463,8 @@ pub struct Atlas {
     grid: std::sync::OnceLock<crate::anim_lazy::AnimGrid>,
     /// EXT-CTM: the connected-texture variants this atlas was stitched with (`Off`: none, the original's atlas).
     pub ctm: crate::ctm::CtmLevel,
+    /// EXT-CTM: the connected-texture rules of the resource packs (`ctm_pack.rs`), whose tiles the atlas holds; None for the original's atlas.
+    pub pack_ctm: Option<std::sync::Arc<crate::ctm_pack::PackCtm>>,
 }
 
 /// `TextureUtil.MISSING_DATA`: the 16 x 16 magenta and black checkerboard.
@@ -562,7 +564,7 @@ impl Atlas {
     pub fn test_atlas(width: i32, height: i32, sprites: Vec<Sprite>) -> Atlas {
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
         let missing = sprites.len() - 1;
-        Atlas { width, height, sprites, index, missing, grid: Default::default(), ctm: crate::ctm::CtmLevel::Off }
+        Atlas { width, height, sprites, index, missing, grid: Default::default(), ctm: crate::ctm::CtmLevel::Off, pack_ctm: None }
     }
 
     /// Loads and stitches the sprites of `ATLAS_SPRITES` from the resources (`TextureAtlas.loadAndStitch`); a
@@ -591,6 +593,22 @@ impl Atlas {
         }
         let variants = ctm_variants(&sprites, ctm);
         sprites.extend(variants);
+        // EXT-CTM: the rules of the resource packs and the images of their tiles
+        let mut pack_ctm = None;
+        if dir == "blocks" && ctm >= crate::ctm::CtmLevel::Pack {
+            let (loaded, _) = crate::ctm_pack_load::load(res);
+            let area = |v: &[Sprite]| v.iter().map(|s| (s.width as i64) * (s.height as i64)).sum::<i64>();
+            let pack_area: i64 = loaded.sprites.iter().map(|(_, l)| (l.width as i64) * (l.width as i64)).sum();
+            if !loaded.pack.is_empty() && area(&sprites) + pack_area > (max_size as i64) * (max_size as i64) / 2 {
+                // (the stitcher would give up with a panic: the game keeps running without the pack's tiles)
+                eprintln!("Connected textures: the tiles of the resource pack do not fit the texture atlas, they are left out");
+            } else if !loaded.pack.is_empty() {
+                for (name, l) in loaded.sprites {
+                    sprites.push(Sprite { name, x: 0, y: 0, width: l.width, height: l.width, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: l.frames, frame_order: Vec::new(), anim: None, flip_h: false });
+                }
+                pack_ctm = Some(std::sync::Arc::new(loaded.pack));
+            }
+        }
         sprites.push(Sprite { name: "missingno".into(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![missing_frame()], frame_order: Vec::new(), anim: None, flip_h: false });
         let mut holders: Vec<Holder> = sprites
             .iter()
@@ -631,7 +649,7 @@ impl Atlas {
         }
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
         let missing = sprites.len() - 1;
-        Atlas { width, height, sprites, index, missing, grid: Default::default(), ctm }
+        Atlas { width, height, sprites, index, missing, grid: Default::default(), ctm, pack_ctm }
     }
 
     /// The sprite `name`, if the atlas has it (`sprite` answers `missingno` for a name it does not know).
@@ -846,7 +864,7 @@ mod tests {
         let fire = SpriteAnim { index: vec![1, 0], time: vec![-1, -1], default_time: 1, explicit: true };
         let sprites = vec![sprite("water", 3, Some(water)), sprite("still", 1, None), sprite("fire", 2, Some(fire)), sprite("missingno", 1, None)];
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
-        Atlas { width: 4, height: 4, sprites, index, missing: 3, grid: Default::default(), ctm: crate::ctm::CtmLevel::Off }
+        Atlas { width: 4, height: 4, sprites, index, missing: 3, grid: Default::default(), ctm: crate::ctm::CtmLevel::Off, pack_ctm: None }
     }
 
     /// LIVE-GFX: the frames the animation shows now (what an atlas uploaded again from its first frames gets back on top): the sprites that left frame 0.
