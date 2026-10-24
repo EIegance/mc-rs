@@ -284,7 +284,7 @@ impl Layout {
             for key in GRAPHICS_KEYS
                 .into_iter()
                 .chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key))
-                .chain(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "render_distance_gl"])
+                .chain(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "connected_textures", "render_distance_gl"])
                 .chain(SOUND_LEVELS.iter().map(|(key, _)| *key))
                 .chain(details.iter().map(|(key, _)| *key))
                 .chain(FogSettings::default().entries().iter().map(|(key, _)| *key))
@@ -656,6 +656,8 @@ pub struct GraphicsSettings {
     pub sound_levels: [u8; SOUND_LEVELS.len()],
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key (C, rebindable in the game's Controls) zooms; on by default.
     pub zoom_key: bool,
+    /// `connected_textures` (EXT-CTM, not vanilla): connected textures for glass (and panes and bars); off = vanilla.
+    pub connected_textures: ConnectedTextures,
     /// The "Details" toggles (VK-D, not vanilla; all vanilla by default).
     pub details: DetailSettings,
     /// The fog presets and the custom fog curve (VK-FOG, not vanilla; vanilla fog by default).
@@ -852,6 +854,31 @@ impl VkTier {
             Self::Auto => "auto",
             Self::Baseline => "baseline",
             Self::Modern => "modern",
+        }
+    }
+}
+
+/// The `connected_textures` choices (the client's `ctm::CtmLevel`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ConnectedTextures {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "pack")]
+    Pack,
+    #[serde(rename = "glass")]
+    Glass,
+    #[serde(rename = "glass+panes")]
+    GlassPanes,
+}
+
+impl ConnectedTextures {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Pack => "pack",
+            Self::Glass => "glass",
+            Self::GlassPanes => "glass+panes",
         }
     }
 }
@@ -1057,6 +1084,7 @@ impl Default for GraphicsSettings {
             weather_opacity: 100,
             sound_levels: [100; SOUND_LEVELS.len()],
             zoom_key: true,
+            connected_textures: ConnectedTextures::Off,
             details: DetailSettings::default(),
             fog: FogSettings::default(),
             mip: MipSettings::default(),
@@ -1107,6 +1135,7 @@ impl GraphicsSettings {
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
         v.push(("weather_opacity", self.weather_opacity.to_string()));
         v.push(("zoom_key", if self.zoom_key { "on" } else { "off" }.to_string()));
+        v.push(("connected_textures", self.connected_textures.key().to_string()));
         v.extend(SOUND_LEVELS.iter().zip(self.sound_levels).map(|((key, _), pct)| (*key, pct.to_string())));
         v.extend(self.details.entries());
         v.extend(self.fog.entries());
@@ -1194,6 +1223,9 @@ impl GraphicsSettings {
             g.weather_opacity = p;
         }
         g.zoom_key = flag("zoom_key").unwrap_or(g.zoom_key);
+        if let Some(i) = choice("connected_textures", &["off", "pack", "glass", "glass+panes"]) {
+            g.connected_textures = [ConnectedTextures::Off, ConnectedTextures::Pack, ConnectedTextures::Glass, ConnectedTextures::GlassPanes][i];
+        }
         for ((key, _), slot) in SOUND_LEVELS.iter().zip(g.sound_levels.iter_mut()) {
             if let Some(p) = get(key).and_then(|v| v.trim_end_matches('%').trim().parse::<u8>().ok()).filter(|p| *p <= 100) {
                 *slot = p;
@@ -1719,7 +1751,7 @@ pub(crate) mod tests {
         let text = g.file_text();
         assert!(text.contains("particle_amount_block_break=0\n") && text.contains("particle_amount_smoke=50\n"), "{text}");
         // (the particle keys are followed by the Details keys)
-        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nweather_opacity=100\nzoom_key=on\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\n"), "{text}");
+        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nweather_opacity=100\nzoom_key=on\nconnected_textures=off\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\n"), "{text}");
         assert_eq!(PARTICLE_AMOUNTS.len(), 10);
     }
 
@@ -1741,7 +1773,7 @@ pub(crate) mod tests {
     fn the_graphics_file_lists_every_key() {
         let text = GraphicsSettings::default().file_text();
         assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nconnected_textures=off\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
@@ -1900,7 +1932,7 @@ pub(crate) mod tests {
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
         // the base keys first, then the particle keys (VK-P)
         assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
-        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 4 + SOUND_LEVELS.len() + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 5 + SOUND_LEVELS.len() + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
     }
 
     #[test]

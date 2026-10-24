@@ -1,0 +1,12 @@
+# EXT-CTM: a close view of the pane wall of the scene ctm_pane_wall (the option off; Rust only)
+golden=ctm_pane_wall
+rustonly=1
+seed=1
+x=44.5
+y=6.0
+z=12.5
+yaw=180
+pitch=0
+time=6000
+weather=clear
+wait=60

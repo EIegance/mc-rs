@@ -31,6 +31,9 @@ mod rod_fix;
 mod gpu_marks;
 mod gpu_timer;
 mod bg_fps;
+mod ctm;
+mod ctm_pack;
+mod ctm_pack_load;
 mod ctrl_sprint;
 mod instant_travel;
 mod entity_cull;
@@ -619,6 +622,18 @@ impl Ctx {
         lang
     }
 
+    /// EXT-CTM (`connected_textures` changed): the blocks atlas is made again - this context's copy for the GUI is dropped, and the app (which sees
+    /// `resources_reloaded`) stitches the atlas the world draws with again and has the open world mesh its sections again.
+    pub fn reload_block_atlas(&mut self) {
+        if let Some((_, t)) = self.atlases[0].take() {
+            t.delete();
+        }
+        self.block_frames.clear();
+        self.pinned_block_anim = None;
+        self.resources_reloaded = true;
+        vk_backend::resources_reloaded();
+    }
+
     /// `Minecraft.reloadResources`: the pack list is rebuilt from the selection, then every listener reloads, in the order they were
     /// added: the language (`Locale`), the texture manager (every loaded texture and both atlases are made again from the packs,
     /// animations start over), the sound engine, the two text renderers (glyph sheet, widths, glyph sizes) and the grass and foliage
@@ -772,6 +787,8 @@ struct App {
     loading: Option<std::sync::mpsc::Receiver<world_load::Progress>>,
     colormaps: Option<std::sync::Arc<render_world::Colormaps>>,
     atlas: Option<std::sync::Arc<atlas::Atlas>>,
+    /// EXT-CTM: `gfx_options::ctm_generation` this app has applied (the block atlas is stitched again when the option moves it).
+    ctm_gen: u64,
     /// The cursor in LWJGL coordinates (origin bottom-left).
     mouse: (i32, i32),
     inputs: Vec<Input>,
@@ -2427,6 +2444,12 @@ impl App {
         // (LIVE-GFX: the Vulkan paths follow the options of the in-game screen between two frames)
         if let Some(v) = self.vk.as_ref() {
             v.apply_options();
+        }
+        // (EXT-CTM: the connected-texture variants are in the block atlas only while the option is on: it is stitched again, the world's sections
+        // are meshed again with it - the path of a resource reload for the blocks atlas)
+        if self.ctm_gen != gfx_options::ctm_generation() {
+            self.ctm_gen = gfx_options::ctm_generation();
+            self.ctx.as_mut().unwrap().reload_block_atlas();
         }
         let pace = self.pace();
         let ticks = {
@@ -4419,6 +4442,7 @@ fn main() {
         loading: None,
         colormaps: None,
         atlas: None,
+        ctm_gen: gfx_options::ctm_generation(),
         mouse: (0, 0),
         inputs: Vec::new(),
         fullscreen: false,
