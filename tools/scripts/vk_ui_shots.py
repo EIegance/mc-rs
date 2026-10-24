@@ -6,7 +6,7 @@ Renders the Rust-only scenes `vkui_*` (tools/screens/scenes: the saved world of 
 so the hover text shows) and writes `<out>/<name>.png` (default `docs/reports/vk-choices/vk-ui`):
 
   video, video_rd, video_fps   Options > Video Settings: "Rust Graphics..." bottom right, the render distance slider, the frame rate slider where Advanced OpenGL was; video_vk: the render distance slider with Vulkan
-  hub, renderer, performance, particles, details, lighting, fog   the sub-screens, GL renderer (the Vulkan-only rows greyed)
+  hub, renderer, performance, particles, details, lighting, textures, fog   the sub-screens, GL renderer (the Vulkan-only rows greyed)
   *_vk                  the same with the Vulkan renderer (`--vulkan-exe`, a client built with `--features vulkan`): nothing greyed
   curve_gl, curve_vk    the fog curve editor with a sample curve; with Vulkan the world behind is drawn with that curve's fog
 
@@ -37,6 +37,7 @@ VARIANTS = {
     "particles": ("vkui_particles", *GL),
     "details": ("vkui_details", *GL),
     "lighting": ("vkui_lighting", *GL),
+    "textures": ("vkui_textures", *GL),
     "fog": ("vkui_fog", *GL),
     "fog_vk": ("vkui_fog", "vulkan", {}),
     "video_rd": ("vkui_video_rd", *GL),

@@ -167,6 +167,27 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
         });
         ui.checkbox(&mut l.hide_safe, "Hide safe marks");
     });
+    theme::collapsing(ui, "Connected textures", "ext_ctm", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Connected textures");
+            let g = &mut s.graphics;
+            egui::ComboBox::from_id_salt("connected_textures")
+                .selected_text(match g.connected_textures {
+                    game::ConnectedTextures::Off => "Off",
+                    game::ConnectedTextures::Pack => "Resource pack",
+                    game::ConnectedTextures::Glass => "Glass",
+                    game::ConnectedTextures::GlassPanes => "Glass and panes",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut g.connected_textures, game::ConnectedTextures::Off, "Off (vanilla)");
+                    ui.selectable_value(&mut g.connected_textures, game::ConnectedTextures::Pack, "Resource pack");
+                    ui.selectable_value(&mut g.connected_textures, game::ConnectedTextures::Glass, "Glass");
+                    ui.selectable_value(&mut g.connected_textures, game::ConnectedTextures::GlassPanes, "Glass, panes and bars");
+                })
+                .response
+                .on_hover_text("Not vanilla unless Off: like OptiFine's connected textures, glass next to glass drops its border on that side, so a wall or floor of glass is one seamless sheet; Glass, panes and bars does the same for glass panes and iron bars where they join; Resource pack uses only the connected-texture files (OptiFine and MCPatcher format) of the selected resource pack, which the other two use as well. The textures are made from the original ones when the game loads its textures (no files are added). Both renderers. Written to rust-graphics.txt (connected_textures=off|pack|glass|glass+panes). Takes effect at the next start; in the game it applies at once (Options > Video Settings > Rust Graphics > Textures).");
+        });
+    });
     theme::collapsing(ui, "Sound volumes", "ext_sound", |ui| {
         note(ui, "Volume per kind of sound, like the modern game's Music & Sounds screen (in the game: Options > Music & Sounds...). 100 % everywhere is vanilla; each level multiplies the game's Music and Sound sliders.", false);
         egui::Grid::new("sound_levels").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {

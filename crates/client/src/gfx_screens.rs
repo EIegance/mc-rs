@@ -1,5 +1,5 @@
 //! The in-game Rust graphics screens (slice VK-UI; **not vanilla**, an extension of the client): Options > Video Settings > "Rust Graphics..."
-//! opens a menu of sub-screens (Renderer, Performance, Details, Lighting, Fog, Render Distance; Performance has the Particle Amounts below it and
+//! opens a menu of sub-screens (Renderer, Performance, Details, Lighting, Textures, Fog, Render Distance; Performance has the Particle Amounts below it and
 //! Fog the fog curve editor, `fog_curve_screen.rs`). They are in the style of the vanilla option screens (the dirt background, the option buttons
 //! and sliders, a Done button, the vanilla font) and are reached one level below Video Settings only.
 //!
@@ -29,6 +29,8 @@ pub enum Page {
     Particles,
     Details,
     Lighting,
+    /// EXT-CTM: connected textures.
+    Textures,
     Fog,
     /// The light level overlay (EXT-LIGHTOV).
     LightOverlay,
@@ -54,6 +56,7 @@ impl Page {
             Page::Particles => "Particle Amounts",
             Page::Details => "Details",
             Page::Lighting => "Lighting",
+            Page::Textures => "Textures",
             Page::Fog => "Fog",
             Page::LightOverlay => "Light Overlay",
             Page::Sounds => "Music & Sounds",
@@ -69,6 +72,7 @@ impl Page {
             "particles" => Page::Particles,
             "details" => Page::Details,
             "lighting" => Page::Lighting,
+            "textures" => Page::Textures,
             "fog" => Page::Fog,
             "lightoverlay" | "light_overlay" | "light" => Page::LightOverlay,
             "sounds" | "sound" | "music" => Page::Sounds,
@@ -84,6 +88,7 @@ impl Page {
             Page::Particles => rows::PARTICLES,
             Page::Details => rows::DETAILS,
             Page::Lighting => rows::LIGHTING,
+            Page::Textures => rows::TEXTURES,
             Page::Fog => rows::FOG,
             Page::LightOverlay => rows::LIGHT_OVERLAY,
             Page::Sounds => rows::SOUNDS,
@@ -98,6 +103,7 @@ impl Page {
                 ("Performance...", Target::Page(Page::Performance), "Particle culling, the frame rate limit and the particle amounts."),
                 ("Details...", Target::Page(Page::Details), "Sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams, the FPS counter, the fog's reach and the fishing line."),
                 ("Lighting...", Target::Page(Page::Lighting), "The shading beside half blocks."),
+                ("Textures...", Target::Page(Page::Textures), "Connected textures for glass, glass panes and iron bars, and from resource packs."),
                 ("Fog...", Target::Page(Page::Fog), "Fog presets and your own fog curve."),
                 ("Light Overlay...", Target::Page(Page::LightOverlay), ""),
             ],
@@ -115,6 +121,7 @@ impl Page {
             Page::Lighting => &[
                 "Slab Shading Fix lights the faces beside a top slab or an upside-down stair with the light of the open half under it, so ceilings of slabs get no black band along the walls. The setting applies after the next start of the game.",
             ],
+            Page::Textures => &["Connected Textures makes seamless glass walls and floors, and panes and bars that join without a frame, and uses the connected-texture files of the resource pack. Off is the original picture. A change loads the textures again."],
             Page::Sounds => &["Every level multiplies the Music and Sound sliders of Options; 100% everywhere is vanilla. Changes apply at once."],
             Page::Fog => &["Custom Curve is drawn by the Vulkan renderer only; the OpenGL renderer draws vanilla fog in that mode. Only the fog over the render distance changes."],
             _ => &[],
@@ -397,14 +404,14 @@ pub fn draw_tooltip(ctx: &mut Ctx, text: &str, mouse_x: i32, mouse_y: i32, width
 mod tests {
     use super::*;
 
-    const PAGES: [Page; 9] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Fog, Page::LightOverlay, Page::Sounds];
+    const PAGES: [Page; 10] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Textures, Page::Fog, Page::LightOverlay, Page::Sounds];
 
     #[test]
     fn every_page_has_a_name_and_the_scene_and_open_names_find_it() {
         for p in PAGES {
             assert!(!p.title().is_empty());
         }
-        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog), ("Light_Overlay", Page::LightOverlay), ("Sounds", Page::Sounds)] {
+        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("textures", Page::Textures), ("fog", Page::Fog), ("Light_Overlay", Page::LightOverlay), ("Sounds", Page::Sounds)] {
             assert_eq!(Page::parse(name), Some(page), "{name}");
         }
         assert_eq!(Page::parse("curve"), None, "the curve editor is not a page of rows");
@@ -415,7 +422,7 @@ mod tests {
     fn the_hub_leads_to_every_group_and_nothing_else_has_a_row_on_it() {
         let hub = Page::Hub.navs();
         let targets: Vec<Page> = hub.iter().filter_map(|n| if let Target::Page(p) = n.1 { Some(p) } else { None }).collect();
-        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Fog, Page::LightOverlay]);
+        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Textures, Page::Fog, Page::LightOverlay]);
         assert!(Page::Hub.rows().is_empty());
         // the particle amounts are one level below Performance, the curve editor below Fog
         assert_eq!(Page::Performance.navs().len(), 1);

@@ -1,0 +1,11 @@
+# EXT-CTM (connected_textures): a 2 x 2 and a 5 x 4 window of glass blocks in stone walls, black backdrop; world 'ctm'. The original's picture; ctm_glass_window_on is the same view with glass+panes
+world=ctm
+seed=1
+x=129.0
+y=6.8
+z=22.0
+yaw=180
+pitch=2
+time=6000
+weather=clear
+wait=60

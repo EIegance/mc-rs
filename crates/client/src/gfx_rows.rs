@@ -71,6 +71,7 @@ const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const MIPMAP_LEVELS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
 const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block + Sky")];
+const CONNECTED_TEXTURES: &[(&str, &str)] = &[("off", "Off"), ("pack", "Resource Pack"), ("glass", "Glass"), ("glass+panes", "Glass + Panes")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 
 /// Renderer: the renderer and the Vulkan paths.
@@ -167,6 +168,11 @@ pub const LIGHT_OVERLAY: &[Row] = &[
     row("light_overlay_hide_safe", "Hide Safe", Control::Toggle, false, false, ""),
 ];
 
+/// Textures (EXT-CTM): connected textures.
+pub const TEXTURES: &[Row] = &[
+    row("connected_textures", "Connected Textures", Control::Choice(CONNECTED_TEXTURES), false, false, "Not vanilla unless Off: like OptiFine's connected textures, glass next to glass drops its border on that side, so a wall or floor of glass is one seamless sheet. Glass + Panes does the same for glass panes and iron bars where they join. Resource Pack uses only the connected-texture files of the resource pack (OptiFine and MCPatcher format); Glass and Glass + Panes use them too, where the pack has none the textures are made from the original ones. Applies at once (the textures are loaded again, which takes a moment)."),
+];
+
 /// Music & Sounds (EXT-SND): the volume level of each sound category. All at 100% is vanilla.
 pub const SOUNDS: &[Row] = &[
     row("sound_master", "Master Volume", Control::Percent, false, false, "Not vanilla unless 100%: scales every sound and the music, on top of the Music and Sound sliders of Options."),
@@ -183,7 +189,7 @@ pub const SOUNDS: &[Row] = &[
 /// Every row of every screen.
 #[cfg(test)]
 pub fn all_rows() -> impl Iterator<Item = &'static Row> {
-    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, FOG, SOUNDS, LIGHT_OVERLAY].into_iter().flatten()
+    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, TEXTURES, FOG, SOUNDS, LIGHT_OVERLAY].into_iter().flatten()
 }
 
 fn choice_label(choices: &[(&str, &'static str)], value: &str) -> Option<&'static str> {
