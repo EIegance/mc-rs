@@ -13,7 +13,10 @@
 //! has its own default, range and renderer - and the OpenGL one is [`Shown::With`] the Vulkan one: one button, which edits the key of the
 //! running renderer. `KeyBinding` is not a control yet: the zoom key binding stays in Controls (decision 5b.3); the registry has only
 //! the `zoom_key` switch.
+//!
+//! [`file`] is the one format of `rust-extensions.txt` (parse, the default rule, the text written, the atomic write) for the game's and the launcher's store.
 
+pub mod file;
 mod registry;
 
 pub use registry::{LAUNCHER_DIFFERENCES, PAGES, SETTINGS};

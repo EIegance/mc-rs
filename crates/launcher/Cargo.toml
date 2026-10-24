@@ -13,6 +13,7 @@ path = "src/main.rs"
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "persistence"] }
 mc-core = { version = "0.1.0", path = "../mc-core" }
 mc-jvm = { version = "0.1.0", path = "../mc-jvm" }
+mc-settings = { version = "0.1.0", path = "../mc-settings" }
 png = "0.18.1"
 rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }

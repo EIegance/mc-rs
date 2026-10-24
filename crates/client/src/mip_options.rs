@@ -12,9 +12,11 @@ pub const MAX_LEVELS: u8 = 4;
 pub const ANISOTROPY_VALUES: [u8; 5] = [0, 2, 4, 8, 16];
 
 /// The two keys.
+#[cfg(test)]
 pub const KEYS: [&str; 2] = ["mipmap_levels", "anisotropic"];
 
 /// Whether `key` is one of the mipmap keys (so the options file does not warn about it).
+#[cfg(test)]
 pub fn is_mip_key(key: &str) -> bool {
     KEYS.contains(&key)
 }

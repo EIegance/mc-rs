@@ -200,6 +200,7 @@ pub struct FogOptions {
 }
 
 /// Whether `key` is one of the fog keys (so the options file does not warn about it).
+#[cfg(test)]
 pub fn is_fog_key(key: &str) -> bool {
     matches!(key, "fog_mode" | "fog_start" | "fog_curve")
 }

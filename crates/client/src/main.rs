@@ -40,6 +40,7 @@ mod instant_travel;
 mod entity_cull;
 mod uncapped;
 mod ext_options;
+mod settings_store;
 mod ext_rows;
 #[cfg(test)]
 mod settings_registry_tests;
@@ -1848,6 +1849,8 @@ impl App {
     /// EXT-UI: the extension options the Extensions screens changed since the last frame, put into the fields of the app that hold them (the
     /// background frame cap, the uncapped switch, the stats scope). The others are read where they are used.
     fn sync_ext_options(&mut self) {
+        // (SET-2: a launcher edit of rust-extensions.txt during play, looked for once a second)
+        settings_store::poll();
         let epoch = ext_options::epoch();
         if epoch == self.ext_epoch {
             return;
@@ -4453,7 +4456,13 @@ static ALLOC: mc_core::memstat::CountingAlloc = mc_core::memstat::CountingAlloc;
 #[global_allocator]
 static ALLOC_COUNT: alloc_count::CountingAlloc = alloc_count::CountingAlloc;
 
+/// What this build has, as bytes in the executable: the launcher's Extensions tab reads them (without running the client) to hide the Vulkan rows
+/// of a build without the Vulkan renderer and to know the performance layer's defaults. `main` keeps them in the binary.
+const MARKER_VULKAN: &[u8] = if cfg!(feature = "vulkan") { b"mc-rs-feature:vulkan;" } else { b"" };
+const MARKER_PERF_LAYER: &[u8] = if cfg!(feature = "perf-layer") { b"mc-rs-feature:perf-layer;" } else { b"" };
+
 fn main() {
+    std::hint::black_box((MARKER_VULKAN, MARKER_PERF_LAYER));
     eprintln!("[client] mc164 Rust port v{}", env!("MC_VERSION"));
     frame_log::init();
     bench::init();
@@ -4479,8 +4488,9 @@ fn main() {
         Some("0") => false,
         _ => !args.iter().any(|a| a == "--user"),
     };
-    // EXT-UI: the extension options that are not graphics. A flag beats the environment (the launcher sets both), which beats the game's own
-    // `rust-extensions.txt` (the Options > Extensions... screens), which beats the defaults; see `ext_options.rs`. The module that reads each
+    // SET-2: one settings store (`rust-extensions.txt`, format 2: only the keys that differ from the default; today's `rust-graphics.txt` and the old
+    // extensions file are migrated at the first start, see `settings_store.rs`). EXT-UI: the extension options that are not graphics. `MC_OPT_<KEY>`
+    // beats a flag, which beats the environment (the launcher sets both), which beats the file (the Options > Extensions... screens), which beats the defaults; see `ext_options.rs`. The module that reads each
     // option keeps its own parser, so a start with no file reads flags and variables exactly as before.
     let ext = ext_options::init(&game_dir, &args);
     // (the performance layer reads `MC_PERF_LAYER` once, in the core: the game's own file says it by the variable)
