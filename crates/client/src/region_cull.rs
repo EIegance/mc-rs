@@ -19,6 +19,15 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+/// `MC_REGION_CULL_CHECK=1` (a live proof, off by default): every `Inside` / `Outside` group is tested section by section with vanilla's test too;
+/// a difference panics, and the sections checked so far are printed from time to time.
+fn check_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_REGION_CULL_CHECK").is_ok_and(|v| v != "0" && !v.is_empty()))
+}
+
+static CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The columns along one side of a region.
 pub const REGION: i32 = 8;
 
@@ -45,6 +54,22 @@ impl<'a> RegionCuller<'a> {
 
     /// `class_of` of [`crate::mesh_queue::MeshQueue::cull_classified`]: the sections `y0..y1` of column `(x, z)`.
     pub fn class(&mut self, x: i32, z: i32, y0: i32, y1: i32) -> Class {
+        let class = self.class_unchecked(x, z, y0, y1);
+        if class != Class::Straddle && check_on() {
+            for y in y0..y1 {
+                let (lo, hi) = bounds((x, y, z));
+                assert_eq!(self.frustum.is_visible(self.cam, lo, hi), class == Class::Inside, "region_cull: {class:?} but section {:?} differs", (x, y, z));
+            }
+            let n = (y1 - y0) as u64;
+            let before = CHECKED.fetch_add(n, Ordering::Relaxed);
+            if before / 1_000_000 != (before + n) / 1_000_000 {
+                eprintln!("region_cull check: {} sections decided by a group, 0 differ from the per-section test", before + n);
+            }
+        }
+        class
+    }
+
+    fn class_unchecked(&mut self, x: i32, z: i32, y0: i32, y1: i32) -> Class {
         // the whole column first through its region (a column lies in one region)
         if y0 == 0 && y1 == 16 {
             let (rx, rz) = (x.div_euclid(REGION), z.div_euclid(REGION));
