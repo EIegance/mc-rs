@@ -342,6 +342,80 @@ mod streams {
         assert_eq!(state(&e), before, "nothing was left pending");
     }
 
+    /// The epoch moves for one call in a run as it moves for the call alone: the native entity batches compare it, so a state that a draw can see
+    /// must end it, and the colour, normal, texture coordinates and the modelview matrix (and the unit selectors) must not.
+    #[test]
+    fn a_single_call_moves_the_epoch_as_the_call_alone_does() {
+        let _l = lock();
+        set_enabled(true);
+        let calls = [
+            Call::Enable(gl::BLEND, true),
+            Call::Enable(gl::BLEND, false),
+            Call::Enable(gl::TEXTURE_2D, true),
+            Call::Enable(gl::TEXTURE_2D, false),
+            Call::Enable(gl::LIGHT0, true),
+            Call::Enable(gl::TEXTURE_GEN_S, true),
+            Call::Color4f([0.5, 0.25, 0.125, 1.0]),
+            Call::Color4ub([5, 6, 7, 8]),
+            Call::Normal3f([0.0, 1.0, 0.0]),
+            Call::Normal3b([1, 2, 3]),
+            Call::TexCoord2f([0.25, 0.5]),
+            Call::MultiTexCoord(1, [240.0, 16.0]),
+            Call::BlendFunc(gl::ONE, gl::ZERO),
+            Call::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA),
+            Call::DepthFunc(gl::LESS),
+            Call::DepthFunc(gl::EQUAL),
+            Call::DepthMask(0),
+            Call::DepthMask(1),
+            Call::ColorMask([1, 1, 1, 1]),
+            Call::ColorMask([0, 1, 1, 1]),
+            Call::CullFace(gl::BACK),
+            Call::CullFace(gl::FRONT),
+            Call::AlphaFunc(gl::ALWAYS, 0.0),
+            Call::AlphaFunc(gl::GREATER, 0.1),
+            Call::ShadeModel(gl::SMOOTH),
+            Call::ShadeModel(gl::FLAT),
+            Call::Bind(0),
+            Call::Bind(3),
+            Call::Push,
+            Call::Translate([1.0, 2.0, 3.0]),
+            Call::Rotate([30.0, 0.0, 1.0, 0.0]),
+            Call::Scale([2.0, 2.0, 2.0]),
+            Call::LoadIdentity,
+            Call::ActiveTexture(1),
+        ];
+        // (what the emulator is in when the call comes: nothing yet, another matrix stack, a state the call would set)
+        let setups: [&[Call]; 7] = [
+            &[],
+            &[Call::MatrixMode(gl::TEXTURE)],
+            &[Call::MatrixMode(gl::PROJECTION)],
+            &[Call::Enable(gl::BLEND, true), Call::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA), Call::DepthFunc(gl::EQUAL), Call::DepthMask(0)],
+            &[Call::Bind(3), Call::CullFace(gl::FRONT), Call::AlphaFunc(gl::GREATER, 0.1), Call::ShadeModel(gl::FLAT), Call::ColorMask([0, 1, 1, 1])],
+            &[Call::ActiveTexture(1)],
+            &[Call::ActiveTexture(1), Call::Enable(gl::TEXTURE_2D, true), Call::Bind(3)],
+        ];
+        let moved = |setup: &[Call], c: Call, dry: bool| {
+            let e = Emu::detached();
+            for &s in setup {
+                call(&e, s);
+            }
+            let before = e.run_pure(|| 0, |i| i.epoch);
+            if dry {
+                assert!(e.dry_begin());
+                call(&e, c);
+                e.dry_end();
+            } else {
+                call(&e, c);
+            }
+            e.run_pure(|| 0, |i| i.epoch) - before
+        };
+        for (k, setup) in setups.iter().enumerate() {
+            for &c in &calls {
+                assert_eq!(moved(setup, c, true), moved(setup, c, false), "setup {k}, {c:?}");
+            }
+        }
+    }
+
     /// A timing, not a test: 480 hidden entities a frame, the game's thread and the worker, with the sink off and on (interleaved).
     /// `cargo test --release -p render-vk --features gl-stub dry_cost -- --ignored --nocapture`
     #[test]
