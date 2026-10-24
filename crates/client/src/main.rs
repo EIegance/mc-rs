@@ -84,6 +84,7 @@ mod hud_scene;
 mod inventory_screen;
 mod item_atlas_table;
 mod item_gui_table;
+mod item_model_fix;
 mod item_render;
 mod item_sink;
 mod potion_gui;
@@ -209,6 +210,8 @@ pub struct Ctx {
     /// The stitched blocks (0) and items (1) atlases as textures, built when an item or block sprite is first drawn
     /// (`bind_atlas_sprite`): the coordinates of a sprite are the atlas's own, so the GPU samples exactly as the original's.
     atlases: [Option<(atlas::Atlas, Texture)>; 2],
+    /// GFXFIX-1: the solid masks of the sprites drawn as extruded items, by (atlas, sprite name); an atlas that is stitched again drops its own.
+    item_masks: HashMap<(usize, String), Option<std::rc::Rc<item_model_fix::Mask>>>,
     pub timer: timer::TickTimer,
     pub display_width: i32,
     /// `Mouse.getX()` / `getY()` at the last press, in window pixels with the origin at the bottom left (the chat's links read them raw).
@@ -535,6 +538,7 @@ impl Ctx {
         if self.atlases[i].is_none() {
             let a = if i == 0 { atlas::Atlas::stitch(&mut self.res, 16384) } else { atlas::Atlas::stitch_items(&mut self.res, 16384) };
             let mut img = a.first_frames_image();
+            self.item_masks.retain(|k, _| k.0 != i);
             if i == 0 {
                 for (n, rgba) in &self.block_frames {
                     let s = a.sprite(n);
@@ -594,6 +598,24 @@ impl Ctx {
         let (a, _) = self.atlases[i].as_ref().unwrap();
         let s = name.map_or_else(|| a.missing(), |n| a.sprite(n));
         [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
+    }
+
+    /// GFXFIX-1 (`item_model_fix`, not vanilla): the fixed geometry for the extruded sprite `name` of an atlas whose texture coordinates
+    /// `draw_extruded` gets as `uv` (`u0 v0 u1 v1`, the 16 x 16 strip grid), or None with the option off, for a missing sprite, or when the sprite
+    /// has no frame to build a mask from: the draw is then vanilla's. The atlas is made when it does not exist yet (the caller bound it).
+    pub fn item_fix(&mut self, atlas: i32, name: Option<&str>, uv: [f32; 4]) -> Option<item_model_fix::FixedItem> {
+        if !item_model_fix::enabled() {
+            return None;
+        }
+        let name = name?;
+        let i = usize::from(atlas != 0);
+        if self.atlases[i].is_none() {
+            self.bind_atlas_sprite(atlas, Some(name));
+        }
+        let (a, _) = self.atlases[i].as_ref()?;
+        let sprite = a.try_sprite(name)?;
+        let mask = self.item_masks.entry((i, name.to_string())).or_insert_with(|| item_model_fix::Mask::from_sprite(sprite).map(std::rc::Rc::new)).clone()?;
+        Some(item_model_fix::FixedItem::new(mask, sprite, a.width, a.height, uv, (16, 16)))
     }
 
     /// `Minecraft.getTime()`.
@@ -4216,6 +4238,7 @@ impl ApplicationHandler for App {
             res,
             special,
             atlases: [None, None],
+            item_masks: HashMap::new(),
             lazy_blocks: HashMap::new(),
             lazy_on: false,
             lazy_special: [false; 2],

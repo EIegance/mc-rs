@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, leaf_cull, occlusion, render_scale, skin_alpha, uncapped};
+use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, item_model_fix, leaf_cull, occlusion, render_scale, skin_alpha, uncapped};
 
 /// The entity render distance in per cent of vanilla's (`--entity-distance` is a factor).
 pub const ENTITY_DISTANCE_RANGE: (u32, u32) = (100, 400);
@@ -35,7 +35,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 23] = [
+pub const KEYS: [&str; 24] = [
     "ctrl_sprint",
     "instant_travel",
     "stats_per_world",
@@ -59,6 +59,7 @@ pub const KEYS: [&str; 23] = [
     "cull_leaves",
     "render_scale",
     "upscaler",
+    "item_model_fix",
 ];
 
 /// The options.
@@ -114,6 +115,9 @@ pub struct ExtOptions {
     pub render_scale: u8,
     /// How the smaller picture is stretched: 0 nearest, 1 bilinear (`--upscaler`, `MC_UPSCALER`).
     pub upscaler: u8,
+    /// Item Model Fix (GFXFIX-1; `MC_ITEM_MODEL_FIX`, default ON): held and dropped items are built on their real alpha edges, without the thin
+    /// gaps of 1.6.4's strips. Off is vanilla's slab, call for call (`item_model_fix.rs`).
+    pub item_model_fix: bool,
 }
 
 impl Default for ExtOptions {
@@ -143,6 +147,7 @@ impl Default for ExtOptions {
             cull_leaves: 0,
             render_scale: 100,
             upscaler: 1,
+            item_model_fix: true,
         }
     }
 }
@@ -190,6 +195,7 @@ impl ExtOptions {
             "cull_leaves" => leaf_cull::depth_text(self.cull_leaves),
             "render_scale" => self.render_scale.to_string(),
             "upscaler" => render_scale::upscaler_text(self.upscaler).to_string(),
+            "item_model_fix" => on_off(self.item_model_fix),
             _ => return None,
         })
     }
@@ -228,6 +234,7 @@ impl ExtOptions {
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
             "render_scale" => render_scale::parse_percent(value).map(|v| self.render_scale = v).is_some(),
             "upscaler" => render_scale::parse_upscaler(value).map(|v| self.upscaler = v).is_some(),
+            "item_model_fix" => parse_bool(value).map(|v| self.item_model_fix = v).is_some(),
             "flight_recorder" => parse_bool(value).map(|v| self.flight_recorder = v).is_some(),
             "flight_seconds" => parse_number(value, FLIGHT_SECONDS_RANGE).map(|v| self.flight_seconds = v).is_some(),
             "flight_key" => match value.chars().next().map(|c| c.to_ascii_uppercase()) {
@@ -323,6 +330,9 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     let upscaler_env = env("MC_UPSCALER");
     if upscaler_arg.is_some() || upscaler_env.is_some() {
         o.upscaler = render_scale::parse_upscaler_arg(upscaler_arg.as_deref(), upscaler_env.as_deref());
+    }
+    if let Some(on) = env("MC_ITEM_MODEL_FIX").and_then(|e| parse_bool(&e)) {
+        o.item_model_fix = on;
     }
     let bg_arg = arg("--bg-fps");
     let bg_env = env("MC_BG_FPS");
@@ -478,6 +488,7 @@ pub fn apply_live(old: Option<&ExtOptions>, new: &ExtOptions) {
             Live::CullLeaves(depth) => leaf_cull::set_depth(depth),
             Live::RenderScale(percent) => render_scale::set(percent),
             Live::Upscaler(index) => render_scale::set_upscaler(index),
+            Live::ItemModelFix(on) => item_model_fix::set_enabled(on),
             Live::Flight { on, seconds, key } => flight::configure(on, seconds, key),
         }
     }
@@ -494,6 +505,7 @@ pub enum Live {
     CullLeaves(u8),
     RenderScale(u8),
     Upscaler(u8),
+    ItemModelFix(bool),
     Flight { on: bool, seconds: u32, key: char },
 }
 
@@ -523,6 +535,9 @@ pub fn live_changes(old: Option<&ExtOptions>, new: &ExtOptions) -> Vec<Live> {
     }
     if old.is_none_or(|o| o.upscaler != new.upscaler) {
         v.push(Live::Upscaler(new.upscaler));
+    }
+    if old.is_none_or(|o| o.item_model_fix != new.item_model_fix) {
+        v.push(Live::ItemModelFix(new.item_model_fix));
     }
     if old.is_some_and(|o| (o.flight_recorder, o.flight_seconds, o.flight_key) != (new.flight_recorder, new.flight_seconds, new.flight_key)) {
         v.push(Live::Flight { on: new.flight_recorder, seconds: new.flight_seconds, key: new.flight_key });
@@ -569,6 +584,7 @@ mod tests {
             cull_leaves: 3,
             render_scale: 75,
             upscaler: 0,
+            item_model_fix: false,
         }
     }
 
@@ -797,7 +813,7 @@ ctrl_sprint=off"), None);
         // at start all but the flight recorder, which `flight::init_with` starts
         assert_eq!(
             live_changes(None, &o),
-            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0), Live::RenderScale(100), Live::Upscaler(1)]
+            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0), Live::RenderScale(100), Live::Upscaler(1), Live::ItemModelFix(true)]
         );
         assert!(live_changes(Some(&o), &o).is_empty());
         let mut n = o;
