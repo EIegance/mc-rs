@@ -441,6 +441,7 @@ dependencies = [
  "mc-jvm",
  "mc-net",
  "mc-server",
+ "mc-settings",
  "png",
  "rand",
  "raw-window-handle",
@@ -2852,6 +2853,7 @@ name = "server-manager"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "mc-settings",
  "png",
  "rfd",
  "serde",
