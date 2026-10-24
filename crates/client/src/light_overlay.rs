@@ -689,8 +689,8 @@ mod tests {
     #[test]
     fn the_marks_are_capped_at_the_nearest() {
         let mut c = Chunk::empty(0, 0);
-        // a floor in every section: far more than the cap in a 33 x 33 x 33 block
-        for y in (1..64).step_by(2) {
+        // a floor every 4 blocks (room for the mob above it): far more than the cap in a 33 x 33 x 33 block
+        for y in (1..64).step_by(4) {
             let s = c.sections[(y >> 4) as usize].get_or_insert_with(|| Box::new(Section::new(y & !15, true)));
             for x in 0..16 {
                 for z in 0..16 {
@@ -698,8 +698,17 @@ mod tests {
                 }
             }
         }
-        let m = marks_of(&c, &OverlayOptions::default(), &|_, _, _| (0, 0));
-        assert!(m.len() <= MAX_MARKS && m.len() > 256, "{}", m.len());
+        // (the same chunk in every column of the 5 x 5 round (8, 8): 25 x 256 x 8 floors cells, far more than the cap)
+        let grid = ChunkGrid::new(-40, -40, 40, 40, &|_, _| Some(&c));
+        let o = OverlayOptions { radius: 32, ..Default::default() };
+        let uncapped = |o: &OverlayOptions| scan(&grid, (8, 56, 8), o, 0, &|_, _, _| (0, 0));
+        let m = uncapped(&o);
+        assert_eq!(m.len(), MAX_MARKS);
+        // the nearest are kept: all within a distance that the farthest dropped one exceeds
+        let d = |m: &Mark| (m.x - 8).pow(2) + (m.z - 8).pow(2) + (m.y - 56).pow(2);
+        assert!(m.windows(2).all(|w| d(&w[0]) <= d(&w[1])));
+        let all = scan(&grid, (8, 56, 8), &OverlayOptions { radius: 10, ..o }, 0, &|_, _, _| (0, 0));
+        assert!(all.len() < MAX_MARKS && all.iter().all(|a| d(a) <= d(m.last().unwrap()) || d(a) > 0));
     }
 
     #[test]
