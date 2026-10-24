@@ -26,6 +26,7 @@ pub enum Page {
     Hub,
     Renderer,
     Performance,
+    Terrain,
     Particles,
     Details,
     Lighting,
@@ -49,6 +50,7 @@ impl Page {
             Page::Hub => "Rust Graphics",
             Page::Renderer => "Renderer",
             Page::Performance => "Performance",
+            Page::Terrain => "Terrain",
             Page::Particles => "Particle Amounts",
             Page::Details => "Details",
             Page::Lighting => "Lighting",
@@ -63,6 +65,7 @@ impl Page {
             "" | "hub" | "rustgfx" => Page::Hub,
             "renderer" => Page::Renderer,
             "performance" => Page::Performance,
+            "terrain" => Page::Terrain,
             "particles" => Page::Particles,
             "details" => Page::Details,
             "lighting" => Page::Lighting,
@@ -77,6 +80,7 @@ impl Page {
             Page::Hub => &[],
             Page::Renderer => rows::RENDERER,
             Page::Performance => rows::PERFORMANCE,
+            Page::Terrain => rows::TERRAIN,
             Page::Particles => rows::PARTICLES,
             Page::Details => rows::DETAILS,
             Page::Lighting => rows::LIGHTING,
@@ -91,6 +95,7 @@ impl Page {
             Page::Hub => &[
                 ("Renderer...", Target::Page(Page::Renderer), "The renderer (OpenGL or Vulkan) and the paths the Vulkan renderer draws with."),
                 ("Performance...", Target::Page(Page::Performance), "Particle culling, the frame rate limit and the particle amounts."),
+                ("Terrain...", Target::Page(Page::Terrain), "How the Vulkan terrain is made and drawn: compact vertices, the GPU-made translucent pass, nearest-first regions. The picture is the same."),
                 ("Details...", Target::Page(Page::Details), "Sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams, the FPS counter, the fog's reach and the fishing line."),
                 ("Lighting...", Target::Page(Page::Lighting), "The shading beside half blocks."),
                 ("Fog...", Target::Page(Page::Fog), "Fog presets and your own fog curve."),
@@ -391,14 +396,14 @@ pub fn draw_tooltip(ctx: &mut Ctx, text: &str, mouse_x: i32, mouse_y: i32, width
 mod tests {
     use super::*;
 
-    const PAGES: [Page; 8] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Fog, Page::Sounds];
+    const PAGES: [Page; 9] = [Page::Hub, Page::Renderer, Page::Performance, Page::Terrain, Page::Particles, Page::Details, Page::Lighting, Page::Fog, Page::Sounds];
 
     #[test]
     fn every_page_has_a_name_and_the_scene_and_open_names_find_it() {
         for p in PAGES {
             assert!(!p.title().is_empty());
         }
-        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog), ("Sounds", Page::Sounds)] {
+        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("terrain", Page::Terrain), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog), ("Sounds", Page::Sounds)] {
             assert_eq!(Page::parse(name), Some(page), "{name}");
         }
         assert_eq!(Page::parse("curve"), None, "the curve editor is not a page of rows");
@@ -409,7 +414,7 @@ mod tests {
     fn the_hub_leads_to_every_group_and_nothing_else_has_a_row_on_it() {
         let hub = Page::Hub.navs();
         let targets: Vec<Page> = hub.iter().filter_map(|n| if let Target::Page(p) = n.1 { Some(p) } else { None }).collect();
-        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Fog]);
+        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Terrain, Page::Details, Page::Lighting, Page::Fog]);
         assert!(Page::Hub.rows().is_empty());
         // the particle amounts are one level below Performance, the curve editor below Fog
         assert_eq!(Page::Performance.navs().len(), 1);

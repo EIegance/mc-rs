@@ -90,15 +90,19 @@ pub const PERFORMANCE: &[Row] = &[
     row("lazy_animation", "Lazy Animated Textures", Control::Toggle, false, false, "Not vanilla, and you cannot see it: an animated texture (water, lava, fire, the portal, the clock and the compass) is written to the graphics card only when something drawn shows it, instead of every frame it changes. The picture is the same. Default: on with Vulkan, off with OpenGL."),
     row("particle_culling", "Particle Culling", Control::Toggle, false, false, "Particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles."),
     row("section_graph_gl", "Graph Culling (OpenGL)", Control::Toggle, false, false, "With the OpenGL renderer: terrain sections that no line of sight from the eye can reach past the solid faces drawn in front of them are not drawn. The picture is the same, but the OpenGL renderer then no longer makes the original's exact sequence of draw calls (it is the parity reference), so this is off by default. The Vulkan renderer has its own switch (Renderer screen)."),
-    row("vk_gpu_translucent", "GPU Translucent", Control::Toggle, true, false, "The water, ice and glass pass is made by the compute shader too: it keeps the game's near-to-far order of the sections (nothing is sorted), so the picture is the same. Needs drawIndirectCount, otherwise the CPU lists are used. The OpenGL renderer has no such pass."),
-    row("vk_opaque_front_to_back", "Near-to-Far Terrain", Control::Toggle, true, false, "The opaque terrain's regions are drawn nearest first, so the depth test rejects the hidden fragments (terrain behind terrain) before they are shaded. Only the order of the draws changes, so the picture is the same; it saves graphics time, most on weak and integrated graphics cards at high resolutions. Needs GPU Culling and the native terrain."),
     row("fps_limit", "Max FPS", Control::Fps, false, false, "10 to 260, then Unlimited. Game Setting follows the Max Framerate option of Video Settings (none, Balanced 120, Power saver 35)."),
     row("vk_native_model_walk", "Batched Model Walk", Control::Toggle, true, false, "The matrix calls of a mob's model parts (move, turn, scale, draw, step back: most of what the game hands the emulator with a crowd of mobs) wait in a buffer and reach the render thread as one command instead of one each. Needs the render thread (Emulator Thread). The picture is the same."),
     row("frame_limiter", "Frame Limiter", Control::Choice(FRAME_LIMITERS), false, false, "Smooth: absolute-deadline pacing on a high-resolution timer with a short spin at the end, like NVIDIA's or RTSS's limiter (flat frame times, no pixel changes). Vanilla: the original's sleep sync."),
     row("limiter_point", "Limiter Point", Control::Choice(LIMITER_POINTS), false, false, "Where the smooth limiter waits. Before Present: right before the buffer swap, the swaps are evenly spaced (flattest frame times). Before Input: at the start of the frame, the freshest input. After Present: right after the swap."),
-    row("vk_vertex_palette", "Compact Vertices", Control::Toggle, true, false, "The terrain's vertices take 16 bytes on the graphics card instead of 28: each section keeps a palette of the exact values and a vertex holds indices into it. The picture is the same; it saves graphics memory and bandwidth, which helps on weak and integrated graphics cards. Changing it builds the world's sections again. With the native terrain only."),
     row("entity_indirect", "Indirect Entity Draws", Control::Toggle, true, false, "A batch of mobs, items and item frames is one indirect draw instead of one draw per mesh: about a hundred draw calls a frame instead of a thousand or more, which a weak graphics card's driver feels. Needs the modern tier (bindless entity textures). The picture is the same."),
     row("vk_dry_entities_sink", "Cheap Hidden Entities", Control::Toggle, true, false, "A mob or chest hidden behind terrain still runs all of its code, but its graphics calls no longer go one by one to the emulator: only what it changes for the next object is passed on, in one command. Hundreds of hidden mobs cost the render thread a fraction of what they did. The picture is the same."),
+];
+
+/// Terrain: how the Vulkan renderer's native terrain is made and drawn (every row is invisible: the picture is the same).
+pub const TERRAIN: &[Row] = &[
+    row("vk_gpu_translucent", "GPU Translucent", Control::Toggle, true, false, "The water, ice and glass pass is made by the compute shader too: it keeps the game's near-to-far order of the sections (nothing is sorted), so the picture is the same. Needs drawIndirectCount, otherwise the CPU lists are used. The OpenGL renderer has no such pass."),
+    row("vk_opaque_front_to_back", "Near-to-Far Terrain", Control::Toggle, true, false, "The opaque terrain's regions are drawn nearest first, so the depth test rejects the hidden fragments (terrain behind terrain) before they are shaded. Only the order of the draws changes, so the picture is the same; it saves graphics time, most on weak and integrated graphics cards at high resolutions. Needs GPU Culling and the native terrain."),
+    row("vk_vertex_palette", "Compact Vertices", Control::Toggle, true, false, "The terrain's vertices take 16 bytes on the graphics card instead of 28: each section keeps a palette of the exact values and a vertex holds indices into it. The picture is the same; it saves graphics memory and bandwidth, which helps on weak and integrated graphics cards. Changing it builds the world's sections again. With the native terrain only."),
 ];
 
 /// The particle amounts: ten groups and two switches.
@@ -170,7 +174,7 @@ pub const SOUNDS: &[Row] = &[
 /// Every row of every screen.
 #[cfg(test)]
 pub fn all_rows() -> impl Iterator<Item = &'static Row> {
-    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, FOG, SOUNDS].into_iter().flatten()
+    [RENDERER, PERFORMANCE, TERRAIN, PARTICLES, DETAILS, LIGHTING, FOG, SOUNDS].into_iter().flatten()
 }
 
 fn choice_label(choices: &[(&str, &'static str)], value: &str) -> Option<&'static str> {
