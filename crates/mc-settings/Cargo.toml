@@ -1,0 +1,6 @@
+[package]
+name = "mc-settings"
+description = "The one registry of the non-vanilla settings (extensions): pages, keys, labels, hints, defaults, when a change applies. Data only, no dependencies."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

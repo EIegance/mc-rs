@@ -441,6 +441,7 @@ dependencies = [
  "mc-jvm",
  "mc-net",
  "mc-server",
+ "mc-settings",
  "png",
  "rand",
  "raw-window-handle",
@@ -1652,6 +1653,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-settings"
+version = "0.1.0"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2848,6 +2853,7 @@ name = "server-manager"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "mc-settings",
  "png",
  "rfd",
  "serde",
