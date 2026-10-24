@@ -72,6 +72,7 @@
 //!   the end of this file): detail toggles, all vanilla by default except the Rust-only `fps_overlay` (off).
 //! - `fog_mode=vanilla|preset|curve`, `fog_start=off|0.8|0.6|0.4|0.2`, `fog_curve=x:y,...` (VK-FOG, `fog_options.rs`): OptiFine-style fog presets and a
 //!   custom fog curve (Vulkan only); vanilla's fog by default.
+//! - `rain_radius=fancy|fast` (LOWEND-5, default fancy = vanilla): under fancy graphics `fast` draws the rain and snow over the Fast radius (`weather.rs`, both renderers).
 //! - `weather_opacity=0..100` (EXT-RAIN, default 100 = vanilla): the alpha of the falling rain and snow (`weather.rs`, both renderers); the
 //!   splashes are not changed. Applies at once when set in game.
 //! - `sound_master`, `sound_music`, `sound_jukebox`, `sound_weather`, `sound_blocks`, `sound_hostile`, `sound_friendly`, `sound_players`,
@@ -189,6 +190,8 @@ pub struct GfxOptions {
     pub limiter_point: LimiterPoint,
     /// `weather_opacity` (EXT-RAIN, not vanilla): the rain and snow's alpha in per cent (100 = vanilla).
     pub weather_opacity: u8,
+    /// `rain_radius` (LOWEND-5, not vanilla): with fancy graphics the rain and snow are drawn over the Fast radius (5 columns, 11 x 11) instead of the fancy 10 (21 x 21).
+    pub fast_rain: bool,
     /// The `sound_<category>` levels in per cent (EXT-SND, not vanilla; 100 = vanilla), in the order of `sound_category::ALL`.
     pub sound_levels: crate::sound_category::Levels,
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
@@ -254,6 +257,7 @@ impl Default for GfxOptions {
             client_relight: false,
             slab_shading_fix: false,
             weather_opacity: 100,
+            fast_rain: false,
             sound_levels: crate::sound_category::VANILLA,
             zoom_key: true,
             zoom_amount: crate::zoom::AMOUNT_DEFAULT,
@@ -402,6 +406,13 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
         match parse_percent(&v) {
             Some(p) => o.weather_opacity = p,
             None => warnings.push(format!("weather_opacity '{v}' is not 0 to 100, using 100")),
+        }
+    }
+    if let Some(v) = value("rain_radius") {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "fancy" => o.fast_rain = false,
+            "fast" => o.fast_rain = true,
+            _ => warnings.push(format!("rain_radius '{v}' is not fancy or fast, using fancy")),
         }
     }
     for (key, slot) in crate::sound_category::KEYS.iter().zip(o.sound_levels.iter_mut()) {
@@ -989,6 +1000,11 @@ pub fn sound_levels() -> crate::sound_category::Levels {
 pub fn weather_opacity() -> u8 {
     current().weather_opacity
 }
+/// `rain_radius` now: whether the rain and snow are drawn over the Fast radius also under fancy graphics (LOWEND-5).
+pub fn fast_rain() -> bool {
+    current().fast_rain
+}
+
 /// The live `connected_textures` (a `CtmLevel` as a number): read when an atlas is stitched.
 static CTM_LIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -1169,7 +1185,7 @@ pub fn file_order() -> Vec<String> {
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "zoom_key"].iter().map(|k| k.to_string()));
     v.extend(ZOOM_KEYS.iter().map(|k| k.to_string()));
     v.push("depth_fog".to_string());
     v.push("connected_textures".to_string());
@@ -1272,6 +1288,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("potion_particles".into(), onoff(o.particles.potion_particles)));
     v.push(("far_block_particles".into(), onoff(o.particles.far_block_particles)));
     v.push(("weather_opacity".into(), o.weather_opacity.to_string()));
+    v.push(("rain_radius".into(), if o.fast_rain { "fast" } else { "fancy" }.into()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
     v.push(("zoom_amount".into(), o.zoom_amount.to_string()));
     v.push(("zoom_easing".into(), onoff(o.zoom_easing)));
@@ -1523,6 +1540,22 @@ mod tests {
         assert_eq!(entry(&GfxOptions::default(), "connected_textures").as_deref(), Some("off"));
         assert!(file_order().contains(&"connected_textures".to_string()));
         assert!(restart_keys(&GfxOptions::default(), &o).is_empty(), "applies at once");
+    }
+
+    #[test]
+    fn rain_radius_is_fancy_until_fast_is_asked_for() {
+        assert!(!GfxOptions::default().fast_rain);
+        assert!(options("rain_radius=fast", &[]).0.fast_rain);
+        assert!(options("rain_radius=FAST", &[]).0.fast_rain);
+        assert!(!options("rain_radius=fancy", &[]).0.fast_rain);
+        assert!(options("", &[("MC_GFX_RAIN_RADIUS", "fast")]).0.fast_rain);
+        assert!(!options("rain_radius=fast", &[("MC_GFX_RAIN_RADIUS", "fancy")]).0.fast_rain, "the variable wins over the file");
+        let (o, w) = options("rain_radius=huge", &[]);
+        assert!(!o.fast_rain && w.len() == 1 && w[0].contains("rain_radius"), "{w:?}");
+        let mut o = GfxOptions::default();
+        assert_eq!(entry(&o, "rain_radius").as_deref(), Some("fancy"));
+        o.fast_rain = true;
+        assert_eq!(entry(&o, "rain_radius").as_deref(), Some("fast"));
     }
 
     #[test]

@@ -70,6 +70,7 @@ const LIMITER_POINTS: &[(&str, &str)] = &[("before_present", "Before Present"), 
 const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"), ("curve", "Custom Curve")];
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
 const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
+const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const MIPMAP_LEVELS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
@@ -167,6 +168,7 @@ pub const FOG: &[Row] = &[
     row("fog_start", "Fog Start", Control::Choice(FOG_STARTS), false, false, "Preset mode: where the fog begins as a share of where it ends (the render distance). 0.8 starts late (thin fog), 0.2 starts early (the thickest). Off draws no fog over the render distance."),
     row("depth_fog", "Depth Fog", Control::Percent, false, false, ""),
     row("weather_opacity", "Rain and Snow", Control::Percent, false, false, "Not vanilla unless 100%: the alpha of the rain and snow falling around you, as a share of vanilla's (0% draws none). The splashes are not changed. Applies at once."),
+    row("rain_radius", "Rain", Control::Choice(RAIN_RADII), false, false, "Fast draws the falling rain and snow over the radius of fast graphics (11 x 11 columns instead of 21 x 21) also with fancy graphics, which is lighter for a weak graphics card. The splashes and the sound are not changed. Applies at once."),
 ];
 
 /// Light Overlay (EXT-LIGHTOV): no hover text (the labels say it).
@@ -562,7 +564,7 @@ mod tests {
         assert_eq!(r.text(&opts("depth_fog=0")), "Depth Fog: 0%");
         // (next to the other fog rows, before the rain)
         let keys: Vec<&str> = FOG.iter().map(|r| r.key).collect();
-        assert_eq!(keys, ["fog_mode", "fog_start", "depth_fog", "weather_opacity"]);
+        assert_eq!(keys, ["fog_mode", "fog_start", "depth_fog", "weather_opacity", "rain_radius"]);
     }
 
     #[test]
