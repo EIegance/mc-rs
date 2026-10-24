@@ -311,6 +311,8 @@ pub struct Game {
     live_gen: (u64, u64),
     /// LOWEND-1: the `leaf_cull::generation` this game has meshed with (`reload_renderers` meshes every section again when the depth changed).
     leaf_gen: u64,
+    /// SOD-5: the `vk_backend::vertex_palette_generation` this game has meshed with (the terrain drops its sections when the vertex form changes).
+    palette_gen: u64,
     mip_applied: (u8, u8),
     /// LIVE-GFX: which backend paths this game follows (`follow_backend_paths`): the world renders through the native terrain; the sky was
     /// compiled for `sky_path=native`.
@@ -565,6 +567,7 @@ impl Game {
             rd_pending: (0, 0),
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
             leaf_gen: crate::leaf_cull::generation(),
+            palette_gen: crate::vk_backend::vertex_palette_generation(),
             mip_applied: crate::vk_backend::terrain_filter_key(),
             terrain_native: crate::vk_backend::terrain_active(),
             sky_native: crate::vk_backend::sky_native(),
@@ -1048,6 +1051,11 @@ impl Game {
         }
     }
 
+    /// The diff harness' reload: what the options changed since the last tick (`MC_GFX_DIFF=vertex_palette`).
+    pub(crate) fn reload_renderers_now(&mut self, ctx: &Ctx) {
+        self.reload_renderers(ctx);
+    }
+
     /// `GameOptions.set` for graphics, ambient occlusion and advanced OpenGL: `WorldRenderer.reload()` - the chunk
     /// renderers are all dirty again (compiled with the new settings) and the sort starts over. A live world queues
     /// every section; a viewed one is compiled at once.
@@ -1073,6 +1081,12 @@ impl Game {
         let leaf_gen = crate::leaf_cull::generation();
         if leaf_gen != self.leaf_gen {
             self.leaf_gen = leaf_gen;
+            remesh = true;
+        }
+        // SOD-5: `vk_vertex_palette` changed: the native terrain dropped every section (its arenas changed their vertex form), mesh them all again
+        let palette_gen = crate::vk_backend::vertex_palette_generation();
+        if palette_gen != self.palette_gen {
+            self.palette_gen = palette_gen;
             remesh = true;
         }
         if !remesh && o.fancy_graphics == self.fancy && o.ambient_occlusion == self.ao && o.advanced_opengl == self.advanced_opengl {

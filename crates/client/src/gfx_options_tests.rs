@@ -26,6 +26,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert!(!o.lazy_animation);
     assert_eq!(o.emu_thread, !EMU_THREAD_DEFAULT);
     assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (!SECTION_GRAPH_DEFAULT, true, !VK_WATERTIGHT_DEFAULT));
+    assert_eq!(o.vk_vertex_palette, !VK_VERTEX_PALETTE_DEFAULT);
     assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));
     assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
     assert_eq!((o.vk_tier, o.terrain_path, o.particle_path, o.entity_path), (VkTier::Baseline, DrawPath::Emulated, DrawPath::Emulated, DrawPath::Emulated));

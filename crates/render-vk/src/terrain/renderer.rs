@@ -95,8 +95,8 @@ impl TerrainStats {
     }
 
     /// The lines of the F3 screen about the native terrain's last frame (VK10): sections drawn / listed and culled, regions, draw calls and
-    /// commands, quads drawn and skipped.
-    pub fn f3_lines(&self) -> [String; 3] {
+    /// commands, quads drawn and skipped, and (SOD-5) the vertex form and its bytes a section.
+    pub fn f3_lines(&self) -> [String; 4] {
         let f = &self.frame;
         [
             if f.gpu_passes > 0 {
@@ -106,6 +106,14 @@ impl TerrainStats {
             },
             format!("VK draws: {} calls, {} commands, {} passes, {:.2} ms", f.calls, f.commands, self.passes, f64::from(f.record_us) / 1000.0),
             format!("VK quads: {} drawn, {} back-facing skipped", f.quads_drawn, f.quads_skipped),
+            format!(
+                "VK vertices: {} B each, {:.0} B a section ({} sections, {:.1} MB, palettes {:.1} MB)",
+                self.vertex_stride,
+                self.vertex_bytes_per_section(),
+                self.sections,
+                (self.vertex_bytes + self.palette_bytes) as f64 / 1e6,
+                self.palette_bytes as f64 / 1e6
+            ),
         ]
     }
 }
