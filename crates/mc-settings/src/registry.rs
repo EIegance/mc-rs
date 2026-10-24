@@ -142,7 +142,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps."),
     choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
         .env(&["MC_GFX_BIOME_BLEND"])
-        .hint("How many neighbouring columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off keeps each column's own."),
+        .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none."),
     // ---- Video > Fog ----
     choice("fog_mode", Fog, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])

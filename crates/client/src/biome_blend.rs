@@ -54,7 +54,7 @@ fn split(c: i32) -> (i32, i32, i32) {
 /// The colour of per-channel sums over `n` columns, each channel divided by `n` (integer division) as `getColorTint` divides by 9.
 #[inline(always)]
 pub fn join(r: i32, g: i32, b: i32, n: i32) -> i32 {
-    (r / n & 0xFF) << 16 | (g / n & 0xFF) << 8 | b / n & 0xFF
+    ((r / n) & 0xFF) << 16 | ((g / n) & 0xFF) << 8 | ((b / n) & 0xFF)
 }
 
 /// The integer average of `colour_at(x', z')` over the (2r+1) x (2r+1) columns round `(x, z)`: the form of `getColorTint` for any radius, and
@@ -164,7 +164,7 @@ mod tests {
                     b += c & 0xFF;
                 }
             }
-            assert_eq!(average(1, x, z, colour), (r / 9 & 0xFF) << 16 | (g / 9 & 0xFF) << 8 | b / 9 & 0xFF);
+            assert_eq!(average(1, x, z, colour), ((r / 9) & 0xFF) << 16 | ((g / 9) & 0xFF) << 8 | ((b / 9) & 0xFF));
         }
     }
 
