@@ -103,24 +103,30 @@ pub struct Run {
     pub to: usize,
 }
 
+/// Whether a boundary segment is exposed towards `face`, from the cells on its two sides (`before`: left of an X boundary / below a Y boundary,
+/// `after`: right / above; outside the grid is transparent): `MinusX` / `MinusY` face away from a solid texel on the right / above, `PlusX` /
+/// `PlusY` away from one on the left / below.
+fn exposed(face: Face, before: bool, after: bool) -> bool {
+    match face {
+        Face::MinusX | Face::MinusY => after && !before,
+        Face::PlusX | Face::PlusY => before && !after,
+    }
+}
+
 /// The exposed boundary segments of `solid` (`gw` x `gh`, column `i` counted from `x = 0`, row `j` from `y = 0`; outside is transparent), merged
-/// into runs of the same facing: `MinusX`, `PlusX`, `PlusY`, `MinusY` order of the batches.
+/// into runs of the same facing, in the order of the batches (`MinusX`, `PlusX`, `PlusY`, `MinusY`). Between two solid texels there is no wall:
+/// the front and back faces and the walls round the outline close the slab.
 pub fn runs(solid: &[bool], gw: usize, gh: usize) -> Vec<Run> {
     let at = |i: isize, j: isize| i >= 0 && j >= 0 && (i as usize) < gw && (j as usize) < gh && solid[j as usize * gw + i as usize];
     let mut out = Vec::new();
-    // -X: the solid cell is on the right of boundary k
     for face in [Face::MinusX, Face::PlusX] {
         for k in 0..=gw {
+            let wanted = |j: usize| exposed(face, at(k as isize - 1, j as isize), at(k as isize, j as isize));
             let mut j = 0;
             while j < gh {
-                let (left, right) = (at(k as isize - 1, j as isize), at(k as isize, j as isize));
-                if (face == Face::MinusX && right && !left) || (face == Face::PlusX && left && !right) {
+                if wanted(j) {
                     let from = j;
-                    while j < gh {
-                        let (l, r) = (at(k as isize - 1, j as isize), at(k as isize, j as isize));
-                        if !((face == Face::MinusX && r && !l) || (face == Face::PlusX && l && !r)) {
-                            break;
-                        }
+                    while j < gh && wanted(j) {
                         j += 1;
                     }
                     out.push(Run { face, boundary: k, from, to: j });
@@ -130,18 +136,14 @@ pub fn runs(solid: &[bool], gw: usize, gh: usize) -> Vec<Run> {
             }
         }
     }
-    // +Y: the solid cell is below boundary k (row k - 1); -Y: above it (row k)
     for face in [Face::PlusY, Face::MinusY] {
         for k in 0..=gh {
+            let wanted = |i: usize| exposed(face, at(i as isize, k as isize - 1), at(i as isize, k as isize));
             let mut i = 0;
             while i < gw {
-                let exposed = |i: usize| {
-                    let (below, above) = (at(i as isize, k as isize - 1), at(i as isize, k as isize));
-                    (face == Face::PlusY && below && !above) || (face == Face::MinusY && above && !below)
-                };
-                if exposed(i) {
+                if wanted(i) {
                     let from = i;
-                    while i < gw && exposed(i) {
+                    while i < gw && wanted(i) {
                         i += 1;
                     }
                     out.push(Run { face, boundary: k, from, to: i });
@@ -212,7 +214,9 @@ impl FixedItem {
     }
 
     /// The planes of the boundaries in slab units: `x_k` for `k` in `0..=gw` and `y_j` for `j` in `0..=gh`, the true texel edges mapped through the
-    /// front face's linear map (computed in f64).
+    /// front face's linear map (computed in f64). The outermost edges of the sprite lie a hair outside the front face (its coordinates are inset by
+    /// 0.01 texel), where it has no pixels: they are clamped to the face's own edges 0 and 1, or a gap of up to 6e-4 would open between the face and
+    /// the outer wall.
     pub fn planes(&self, gw: i32, gh: i32) -> (Vec<f32>, Vec<f32>) {
         let [u0, v0, u1, v1] = self.uv.map(f64::from);
         let [sx, sy, sw, sh] = self.rect.map(f64::from);
@@ -222,14 +226,14 @@ impl FixedItem {
             .map(|k| {
                 let b = if flip_u { gw - k } else { k };
                 let edge = (sx + f64::from(b) * sw / f64::from(gw)) / aw;
-                ((edge - u0) / (u1 - u0)) as f32
+                ((edge - u0) / (u1 - u0)).clamp(0.0, 1.0) as f32
             })
             .collect();
         let ys = (0..=gh)
             .map(|j| {
                 let b = if y0_at_bottom { gh - j } else { j };
                 let edge = (sy + f64::from(b) * sh / f64::from(gh)) / ah;
-                ((edge - v1) / (v0 - v1)) as f32
+                ((edge - v1) / (v0 - v1)).clamp(0.0, 1.0) as f32
             })
             .collect();
         (xs, ys)
@@ -441,18 +445,18 @@ mod tests {
         let (it, uv) = item(vec![true; 256]);
         let (xs, ys) = it.planes(16, 16);
         let [u0, v0, u1, v1] = uv;
-        for (k, x) in xs.iter().enumerate() {
+        for (k, x) in xs.iter().enumerate().skip(1).take(15) {
             // x_k goes through the front face's map to the texel edge: (32 + 16 - k) / 256 (u runs backwards)
             let u = f64::from(u0) + (f64::from(u1) - f64::from(u0)) * f64::from(*x);
             let want = f64::from(32 + 16 - k as i32) / 256.0;
             assert!((u - want).abs() < 2.0 * f64::from(f32::EPSILON) * want, "x_{k}: {u} vs {want}");
         }
-        for (j, y) in ys.iter().enumerate() {
+        for (j, y) in ys.iter().enumerate().skip(1).take(15) {
             let v = f64::from(v1) + (f64::from(v0) - f64::from(v1)) * f64::from(*y);
             let want = f64::from(48 + 16 - j as i32) / 128.0;
             assert!((v - want).abs() < 2.0 * f64::from(f32::EPSILON) * want, "y_{j}: {v} vs {want}");
         }
-        assert!(xs[0] < 0.0 && xs[16] > 1.0, "the outer planes lie a hair outside the face: {} {}", xs[0], xs[16]);
+        assert!(xs[0] == 0.0 && xs[16] == 1.0 && ys[0] == 0.0 && ys[16] == 1.0, "the outer planes are the face's own edges: {xs:?} {ys:?}");
         assert!(xs.windows(2).all(|p| p[0] < p[1]) && ys.windows(2).all(|p| p[0] < p[1]));
     }
 

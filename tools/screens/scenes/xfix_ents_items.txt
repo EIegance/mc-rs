@@ -1,0 +1,45 @@
+# GFXFIX-1: the dropped items (flat items among blocks) with the fix.
+# A Rust-only scene that IS compared (lookmask=1): the Item Model Fix is on and every pixel outside the mask= boxes must equal the vanilla scene `ents_items`.
+golden=ents_items
+rustonly=1
+lookmask=1
+env.MC_OPT_ITEM_MODEL_FIX=on
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=14
+time=6000
+weather=clear
+wait=200
+e1=item 8.5 4.1 6.5 id=1 count=1 age=10 hover=0.5
+e2=item 10.0 4.1 6.5 id=1 count=3 age=20 hover=1.5
+e3=item 11.5 4.1 6.5 id=1 count=25 age=30 hover=2.5
+e4=item 13.0 4.1 6.5 id=276 count=1 age=40 hover=3.5
+e5=item 14.5 4.1 6.5 id=260 count=10 age=50 hover=4.5
+e6=item 16.0 4.1 6.5 id=17 count=45 age=60 hover=5.5
+e7=item 17.5 4.1 6.5 id=50 count=1 age=70 hover=0.2
+e8=item 19.0 4.1 6.5 id=6 count=2 age=80 hover=1.2
+e9=item 20.5 4.1 6.5 id=35 dmg=14 count=7 age=90 hover=2.2
+e10=item 22.0 4.1 6.5 id=298 count=1 age=100 hover=3.2
+e11=item 23.5 4.1 6.5 id=383 dmg=50 count=1 age=110 hover=4.2
+e12=item 9.0 4.1 4.5 id=373 dmg=0 count=1 age=5 hover=0.9
+e13=item 10.5 4.1 4.5 id=54 count=1 age=15 hover=1.9
+e14=xporb 12.5 4.6 4.5 xp=1 rt=10
+e15=xporb 13.5 4.6 4.5 xp=3 rt=20
+e16=xporb 14.5 4.6 4.5 xp=7 rt=30
+e17=xporb 15.5 4.6 4.5 xp=17 rt=40
+e18=xporb 16.5 4.6 4.5 xp=37 rt=50
+e19=xporb 17.5 4.6 4.5 xp=73 rt=60
+e20=xporb 18.5 4.6 4.5 xp=149 rt=70
+e21=arrow 20.0 4.4 4.5 yaw=30 pitch=20
+e22=arrow 21.0 4.4 4.5 yaw=120 pitch=-30 shake=4
+e23=tnt 22.5 4.5 4.5 fuse=40
+e24=tnt 24.0 4.5 4.5 fuse=34
+mask=204,216,212,224
+mask=326,211,334,219
+mask=495,217,503,225
+mask=813,232,821,240
+mask=821,223,829,231
