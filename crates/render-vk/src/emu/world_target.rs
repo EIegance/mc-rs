@@ -432,19 +432,34 @@ impl FrameState {
     }
 }
 
-/// Switches the frame to the world target (`percent` per cent of the window, 25 to 99) at this point of the GL stream: everything drawn
-/// until [`world_end`] goes to it. A no-op at 100.
-pub fn world_begin(percent: u32) {
-    if percent >= 100 {
-        return;
+impl super::Emu {
+    /// Switches the frame to the world target (`percent` per cent of the window, 25 to 99) at this point of the GL stream: everything drawn
+    /// until [`super::Emu::world_end`] goes to it. A no-op at 100.
+    pub fn world_begin(&self, percent: u32) {
+        if percent < 100 {
+            self.in_stream(move |inner| inner.world_begin(percent));
+        }
     }
-    super::in_stream(move |inner| inner.world_begin(percent));
+
+    /// Ends the world scope at this point of the GL stream: the world target is stretched over the frame (`upscaler`) and the frame is back
+    /// as the GUI draws on it. A no-op when no world scope is open.
+    pub fn world_end(&self, upscaler: Upscaler) {
+        self.in_stream(move |inner| inner.world_end(upscaler));
+    }
 }
 
-/// Ends the world scope at this point of the GL stream: the world target is stretched over the frame (`upscaler`) and the frame is back
-/// as the GUI draws on it. A no-op when no world scope is open.
+/// [`super::Emu::world_begin`] on the registered emulator (nothing without one).
+pub fn world_begin(percent: u32) {
+    if let Some(emu) = super::active() {
+        emu.world_begin(percent);
+    }
+}
+
+/// [`super::Emu::world_end`] on the registered emulator (nothing without one).
 pub fn world_end(upscaler: Upscaler) {
-    super::in_stream(move |inner| inner.world_end(upscaler));
+    if let Some(emu) = super::active() {
+        emu.world_end(upscaler);
+    }
 }
 
 #[cfg(test)]
