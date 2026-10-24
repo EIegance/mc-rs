@@ -280,7 +280,9 @@ pub struct Game {
     /// The sneak key was down at the last tick (a sneaking click with an item in hand does not use the block).
     sneaking: bool,
     /// EXT-ZOOM (not vanilla): the zoom key is held and no screen is open (`set_zoom`, from the frame): the world's FOV is a quarter.
-    zoom: bool,
+    zoom: crate::zoom::ZoomState,
+    /// EXT-ZOOM2: when `set_zoom` last ran (the glide's real-time step).
+    zoom_clock: Option<std::time::Instant>,
     /// A container menu was opened by the last click: the client opens its screen.
     screen_request: bool,
     /// The last use was a book (`openEditBookScreen`): `screen_request` is the book's screen, not a container's.
@@ -554,7 +556,8 @@ impl Game {
             mesh_ahead: None,
             mesh_hashes: None,
             sneaking: false,
-            zoom: false,
+            zoom: crate::zoom::ZoomState::default(),
+            zoom_clock: None,
             screen_request: false,
             book_request: false,
             sign_request: None,
@@ -689,9 +692,13 @@ impl Game {
         message_line::diagnostic(text);
     }
 
-    /// EXT-ZOOM (not vanilla): the frame says whether the world is zoomed now (`crate::zoom::held` and no screen open).
-    pub fn set_zoom(&mut self, zoomed: bool) {
-        self.zoom = zoomed;
+    /// EXT-ZOOM (not vanilla): the frame says whether the world is zoomed now (`crate::zoom::held` and no screen open). The zoom's divisor
+    /// follows (EXT-ZOOM2: the amount of the options or of the wheel, and the glide in real time when `zoom_easing` is on). `snap` (a still
+    /// scene) lands the glide at once.
+    pub fn set_zoom(&mut self, zoomed: bool, snap: bool) {
+        let now = std::time::Instant::now();
+        let dt = self.zoom_clock.replace(now).map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        self.zoom.frame(zoomed, &crate::gfx_options::zoom(), if snap { 1e9 } else { dt });
     }
 
     /// Mouse look (`GameRenderer.updateCameraAndRender`: sensitivity curve, then `Entity.updateLocalPlayerCamera` of the camera's player,
@@ -700,8 +707,8 @@ impl Game {
     pub fn look(&mut self, ctx: &Ctx, dx: f64, dy: f64) {
         let f = ctx.options.sensitivity * 0.6 + 0.2;
         let f = f * f * f * 8.0;
-        // (EXT-ZOOM: a quarter as fast while the zoom key is held; times exactly 1 otherwise)
-        let f = f * crate::zoom::mouse_factor(crate::zoom::held(ctx));
+        // (EXT-ZOOM: 1 / the zoom amount as fast while the zoom key is held; times exactly 1 otherwise)
+        let f = f * crate::zoom::mouse_factor(self.zoom.mouse_divisor(crate::zoom::held(ctx), &crate::gfx_options::zoom()));
         let (mx, my) = (dx as f32 * f, -dy as f32 * f);
         let inv = if ctx.options.invert_mouse { -1.0 } else { 1.0 };
         third_person::update_local_player_camera(&mut self.yaw, &mut self.pitch, &mut self.last_yaw, &mut self.last_pitch, mx, my * inv);
@@ -712,13 +719,17 @@ impl Game {
     }
 
     /// Mouse wheel over the game: the selected hotbar slot (vanilla: `inventory.changeCurrentItem`).
-    pub fn wheel(&mut self, events: &[i32]) {
-        let mut h = self.player.borrow_mut();
-        for &d in events {
-            let step = if d > 0 { -1 } else { 1 };
-            let s = (h.selected as i32 + step).rem_euclid(9) as usize;
-            h.select(s);
-        }
+    pub fn wheel(&mut self, ctx: &Ctx, events: &[i32]) {
+        // (EXT-ZOOM2: with the zoom key held and `zoom_scroll` on the wheel sets the zoom's amount, not the slot)
+        let player = &self.player;
+        crate::zoom::route_wheel(&mut self.zoom, crate::zoom::held(ctx), &crate::gfx_options::zoom(), events, |events| {
+            let mut h = player.borrow_mut();
+            for &d in events {
+                let step = if d > 0 { -1 } else { 1 };
+                let s = (h.selected as i32 + step).rem_euclid(9) as usize;
+                h.select(s);
+            }
+        });
     }
 
     pub fn select_slot(&mut self, i: usize) {
@@ -2114,9 +2125,9 @@ impl Game {
         if liquid != 0 && block::by_id(liquid).is_some_and(|b| b.material == mc_core::block::Material::Water) {
             fov = fov * 60.0 / 70.0;
         }
-        // (EXT-ZOOM: the world's FOV is divided by 4 while zoomed; the hand keeps its own)
+        // (EXT-ZOOM: the world's FOV is divided by the zoom's divisor (4 by default) while zoomed; the hand keeps its own)
         if fov_changed {
-            fov = crate::zoom::fov(fov, self.zoom);
+            fov = crate::zoom::fov(fov, self.zoom.divisor());
         }
         fov
     }
@@ -2544,7 +2555,8 @@ impl Game {
         g *= var28;
         b *= var28;
         let fog_size = if self.flat_world() { 1.0 } else { 0.03125 };
-        let mut var14 = cam.1 * fog_size;
+        // (EXT-DEPTHFOG: the option pulls the term towards 1; at 100 % it is vanilla's, untouched)
+        let mut var14 = crate::depth_fog::scale(cam.1 * fog_size, crate::gfx_options::depth_fog());
         // (Blindness: the fog colour fades with the time left, black while more than 20 ticks remain)
         if let Some(duration) = self.blindness_ticks() {
             if duration < 20 {
@@ -2553,15 +2565,7 @@ impl Game {
                 var14 = 0.0;
             }
         }
-        if var14 < 1.0 {
-            if var14 < 0.0 {
-                var14 = 0.0;
-            }
-            var14 *= var14;
-            r = (r as f64 * var14) as f32;
-            g = (g as f64 * var14) as f32;
-            b = (b as f64 * var14) as f32;
-        }
+        [r, g, b] = crate::depth_fog::darken([r, g, b], var14);
         if self.sky_darkness > 0.0 {
             let var30 = self.last_sky_darkness + (self.sky_darkness - self.last_sky_darkness) * partial;
             r = r * (1.0 - var30) + r * 0.7 * var30;
@@ -3654,6 +3658,10 @@ impl Game {
                 p.overlay_cooldown = *cooldown;
             }
         }
+        // (EXT-ZOOM2 `zoom_hide`: while the zoom key is held the crosshair and/or the hotbar, the status bars, the experience bar and the held
+        // item's name are left out; nothing else changes, so with `nothing` every call below is the same as before)
+        let zoom_hide = if self.zoom.is_held() { crate::gfx_options::zoom().hide } else { crate::zoom::Hide::Nothing };
+        let (no_crosshair, no_bars) = (zoom_hide.crosshair(), zoom_hide.hud());
         let p = self.player.borrow();
         let (selected, survival, ticks, armor) = (p.selected as i32, !p.creative, p.gui_ticks, p.armor_protection());
         let bars = self
@@ -3674,6 +3682,7 @@ impl Game {
         } else {
             std::array::from_fn(|i| p.inv.items[i].clone())
         };
+        let hotbar: [Option<ItemStack>; 9] = if no_bars { std::array::from_fn(|_| None) } else { hotbar };
         let pops: [i32; 9] = std::array::from_fn(|i| p.inv.pop[i]);
         let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
         // (a viewed scene never changes its selection: no held item's name)
@@ -3704,17 +3713,21 @@ impl Game {
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         ctx.bind("textures/gui/widgets.png");
         let offset = -90.0;
-        gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, height - 22, 0, 0, 182, 22);
-        gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91 - 1 + selected * 20, height - 22 - 1, 0, 22, 24, 22);
+        if !no_bars {
+            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, height - 22, 0, 0, 182, 22);
+            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91 - 1 + selected * 20, height - 22 - 1, 0, 22, 24, 22);
+        }
         ctx.bind("textures/gui/icons.png");
         unsafe {
             gl::Enable(gl::BLEND);
             gl::BlendFunc(gl::ONE_MINUS_DST_COLOR, gl::ONE_MINUS_SRC_COLOR);
         }
-        gui::draw_texture(&mut ctx.tess, offset, width / 2 - 7, height / 2 - 7, 0, 0, 16, 16);
+        if !no_crosshair {
+            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 7, height / 2 - 7, 0, 0, 16, 16);
+        }
         unsafe { gl::Disable(gl::BLEND) };
         // `renderBossBars`: the health bar of the dragon seen in the last 100 frames
-        if let Some(health) = crate::entity_render::boss_bar_tick() {
+        if let Some(health) = crate::entity_render::boss_bar_tick().filter(|_| !no_bars) {
             ctx.bind("textures/gui/icons.png");
             let (bw, bx, by) = (182, width / 2 - 91, 12);
             let filled = (health * (bw + 1) as f32) as i32;
@@ -3729,7 +3742,7 @@ impl Game {
             unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
             ctx.bind("textures/gui/icons.png");
         }
-        if survival {
+        if survival && !no_bars {
             self.render_status_bars(ctx, width, height, offset, armor, ticks, bars);
         }
         unsafe {
@@ -3769,7 +3782,9 @@ impl Game {
         // `GameGui.render` (P7-9): `glColor4f(1, 1, 1, 1)` after the sleep fade's `fill`, which leaves its black-blue colour current;
         // the experience bar's textured quads take the current colour (they were black for a moment after waking)
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
-        if let Some(size) = self.riding_jump_progress() {
+        if no_bars {
+            // (EXT-ZOOM2: no experience or jump bar)
+        } else if let Some(size) = self.riding_jump_progress() {
             // `isRidingRideableMob()`: the jump bar instead of the experience bar (any game mode)
             ctx.bind("textures/gui/icons.png");
             let y = height - 32 + 3;
@@ -3797,7 +3812,7 @@ impl Game {
                 ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, x, y, 8453920, false);
             }
         }
-        if ctx.options.held_item_tooltips {
+        if ctx.options.held_item_tooltips && !no_bars {
             if let Some((name, timer)) = tool {
                 let x = (width - ctx.font.width(&name)) / 2;
                 let mut y = height - 59;

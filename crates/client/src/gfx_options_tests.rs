@@ -42,6 +42,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert!(!o.particles.potion_particles && !o.particles.far_block_particles);
     assert_eq!(o.details.fog_scale, 1.5);
     assert_eq!(o.sound_levels, [90, 80, 70, 60, 50, 40, 30, 20, 10]);
+    assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog), (7, true, 8, true, crate::zoom::Hide::Both, 30));
     assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true]);
     assert_eq!((o.fog.mode, o.fog.start), (crate::fog_options::FogMode::Curve, crate::fog_options::FogStart::P02));
     assert_eq!(o.fog.curve.to_string(), "0:0.1,0.3:0.2,0.6:0.5,1:1");

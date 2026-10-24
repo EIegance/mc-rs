@@ -19,6 +19,8 @@ pub enum Control {
     FogScale,
     /// A slider over whole numbers, `lo` to `hi` (the light overlay's radius and threshold).
     Range(i32, i32),
+    /// A slider over the whole numbers `min` to `max`, shown with `suffix` (`4x`).
+    Steps { min: u8, max: u8, suffix: &'static str },
 }
 
 /// One button of a settings screen.
@@ -67,6 +69,7 @@ const FRAME_LIMITERS: &[(&str, &str)] = &[("smooth", "Smooth"), ("vanilla", "Van
 const LIMITER_POINTS: &[(&str, &str)] = &[("before_present", "Before Present"), ("before_input", "Before Input"), ("after_present", "After Present")];
 const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"), ("curve", "Custom Curve")];
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
+const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const MIPMAP_LEVELS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
@@ -162,6 +165,7 @@ pub const LIGHTING: &[Row] = &[
 pub const FOG: &[Row] = &[
     row("fog_mode", "Fog Mode", Control::Choice(FOG_MODES), false, false, "Vanilla: the original's fog. Preset: OptiFine's Fog Start. Custom Curve: your own curve (Edit Fog Curve), drawn by the Vulkan renderer only; the OpenGL renderer draws vanilla fog in this mode."),
     row("fog_start", "Fog Start", Control::Choice(FOG_STARTS), false, false, "Preset mode: where the fog begins as a share of where it ends (the render distance). 0.8 starts late (thin fog), 0.2 starts early (the thickest). Off draws no fog over the render distance."),
+    row("depth_fog", "Depth Fog", Control::Percent, false, false, ""),
     row("weather_opacity", "Rain and Snow", Control::Percent, false, false, "Not vanilla unless 100%: the alpha of the rain and snow falling around you, as a share of vanilla's (0% draws none). The splashes are not changed. Applies at once."),
 ];
 
@@ -180,6 +184,16 @@ pub const TEXTURES: &[Row] = &[
     row("connected_textures", "Connected Textures", Control::Choice(CONNECTED_TEXTURES), false, false, "Not vanilla unless Off: like OptiFine's connected textures, glass next to glass drops its border on that side, so a wall or floor of glass is one seamless sheet. Glass + Panes does the same for glass panes and iron bars where they join. Resource Pack uses only the connected-texture files of the resource pack (OptiFine and MCPatcher format); Glass and Glass + Panes use them too, where the pack has none the textures are made from the original ones. Applies at once (the textures are loaded again, which takes a moment)."),
 ];
 
+/// Zoom (EXT-ZOOM2): the zoom key and what the zoom does. The defaults are the plain zoom of EXT-ZOOM.
+pub const ZOOM: &[Row] = &[
+    row("zoom_key", "Zoom Key", Control::Toggle, false, false, ""),
+    row("zoom_amount", "Zoom Amount", Control::Steps { min: crate::zoom::AMOUNT_RANGE.0, max: crate::zoom::AMOUNT_RANGE.1, suffix: "x" }, false, false, ""),
+    row("zoom_easing", "Zoom Easing", Control::Toggle, false, false, ""),
+    row("zoom_easing_speed", "Easing Speed", Control::Steps { min: crate::zoom::SPEED_RANGE.0, max: crate::zoom::SPEED_RANGE.1, suffix: "" }, false, false, ""),
+    row("zoom_scroll", "Scroll to Zoom", Control::Toggle, false, false, ""),
+    row("zoom_hide", "Zoom Hides", Control::Choice(ZOOM_HIDES), false, false, ""),
+];
+
 /// Music & Sounds (EXT-SND): the volume level of each sound category. All at 100% is vanilla.
 pub const SOUNDS: &[Row] = &[
     row("sound_master", "Master Volume", Control::Percent, false, false, "Not vanilla unless 100%: scales every sound and the music, on top of the Music and Sound sliders of Options."),
@@ -196,7 +210,7 @@ pub const SOUNDS: &[Row] = &[
 /// Every row of every screen.
 #[cfg(test)]
 pub fn all_rows() -> impl Iterator<Item = &'static Row> {
-    [RENDERER, PERFORMANCE, TERRAIN, PARTICLES, DETAILS, LIGHTING, TEXTURES, FOG, SOUNDS, LIGHT_OVERLAY].into_iter().flatten()
+    [RENDERER, PERFORMANCE, TERRAIN, PARTICLES, DETAILS, LIGHTING, TEXTURES, FOG, ZOOM, SOUNDS, LIGHT_OVERLAY].into_iter().flatten()
 }
 
 fn choice_label(choices: &[(&str, &'static str)], value: &str) -> Option<&'static str> {
@@ -244,8 +258,14 @@ impl Row {
             },
             Control::FogScale => format!("{}%", self.fog_scale_percent(value.as_deref())),
             Control::Range(lo, hi) => value.as_deref().and_then(|v| v.parse::<i32>().ok()).unwrap_or(lo).clamp(lo, hi).to_string(),
+            Control::Steps { min, max, suffix } => format!("{}{suffix}", Row::steps_value(value.as_deref(), min, max)),
         };
         format!("{}: {shown}", self.label)
+    }
+
+    /// The whole number of a `Steps` row: the file's, within the range (the first of it when the file has none).
+    fn steps_value(value: Option<&str>, min: u8, max: u8) -> u8 {
+        value.and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(min).clamp(min, max)
     }
 
     fn fog_scale_percent(&self, value: Option<&str>) -> i32 {
@@ -255,7 +275,7 @@ impl Row {
     }
 
     pub fn is_slider(&self) -> bool {
-        matches!(self.control, Control::Percent | Control::Fps | Control::FogScale | Control::Range(..))
+        matches!(self.control, Control::Percent | Control::Fps | Control::FogScale | Control::Range(..) | Control::Steps { .. })
     }
 
     /// The knob position (0 to 1) of a slider row. 
@@ -269,6 +289,7 @@ impl Row {
                 (self.fog_scale_percent(value.as_deref()) - lo) as f32 / (hi - lo) as f32
             }
             Control::Range(lo, hi) => (value.as_deref().and_then(|v| v.parse::<i32>().ok()).unwrap_or(lo).clamp(lo, hi) - lo) as f32 / (hi - lo) as f32,
+            Control::Steps { min, max, .. } => f32::from(Row::steps_value(value.as_deref(), min, max) - min) / f32::from(max - min),
             Control::Toggle | Control::Choice(_) => 0.0,
         }
     }
@@ -289,6 +310,7 @@ impl Row {
                 Edit::Set(gfx_options::fog_scale_text(pct.min(hi) as f32 / 100.0))
             }
             Control::Range(lo, hi) => Edit::Set((lo + (pos * (hi - lo) as f32).round() as i32).to_string()),
+            Control::Steps { min, max, .. } => Edit::Set((i32::from(min) + (pos * f32::from(max - min)).round() as i32).to_string()),
             Control::Toggle | Control::Choice(_) => return None,
         })
     }
@@ -347,14 +369,13 @@ mod tests {
         for r in all_rows() {
             assert!(order.iter().any(|k| k == r.key), "{} is not in the file order", r.key);
             assert!(seen.insert(r.key), "{} twice", r.key);
-            // (the light overlay's rows have no hover text)
-            assert!((!r.hint.is_empty() || r.key.starts_with("light_overlay")) && !r.label.is_empty());
+            // (the light overlay's and the zoom's rows and the depth fog have no hover text)
+            assert!((!r.hint.is_empty() || r.key.starts_with("light_overlay") || r.key.starts_with("zoom_") || r.key == "depth_fog") && !r.label.is_empty());
         }
         // (the keys without a row: client_relight is a fallback for vanilla servers, left in the file by hand since the server's
         // `server-relight` (P7-14) replaced its checkbox; fog_curve has the editor, the render distances the sliders of Video Settings)
         let missing: Vec<&String> = order.iter().filter(|k| !seen.contains(k.as_str())).collect();
-        // (zoom_key has its button in the Controls screen, not on a page)
-        assert_eq!(missing, ["client_relight", "render_distance", "render_distance_gl", "zoom_key", "fog_curve"], "keys without a button");
+        assert_eq!(missing, ["client_relight", "render_distance", "render_distance_gl", "fog_curve"], "keys without a button");
     }
 
     #[test]
@@ -501,6 +522,49 @@ mod tests {
     }
 
     #[test]
+    fn the_zoom_page_has_its_rows_with_todays_zoom_as_the_default() {
+        let o = GfxOptions::default();
+        let texts: Vec<String> = ZOOM.iter().map(|r| r.text(&o)).collect();
+        assert_eq!(texts, ["Zoom Key: ON", "Zoom Amount: 4x", "Zoom Easing: OFF", "Easing Speed: 5", "Scroll to Zoom: OFF", "Zoom Hides: Nothing"]);
+        let amount = row(ZOOM, "zoom_amount");
+        assert_eq!((amount.slider_edit(0.0), amount.slider_edit(1.0)), (Some(Edit::Set("2".into())), Some(Edit::Set("10".into()))));
+        for n in 2..=10u8 {
+            let pos = f32::from(n - 2) / 8.0;
+            assert_eq!(amount.slider_edit(pos), Some(Edit::Set(n.to_string())));
+            let o = opts(&format!("zoom_amount={n}"));
+            assert_eq!(amount.text(&o), format!("Zoom Amount: {n}x"));
+            assert!((amount.slider_pos(&o) - pos).abs() < 1e-6);
+        }
+        let speed = row(ZOOM, "zoom_easing_speed");
+        assert_eq!((speed.slider_edit(0.0), speed.slider_edit(1.0), speed.slider_edit(0.5)), (Some(Edit::Set("1".into())), Some(Edit::Set("10".into())), Some(Edit::Set("6".into()))));
+        assert_eq!(speed.text(&opts("zoom_easing_speed=9")), "Easing Speed: 9");
+        // the hide row cycles through its four values
+        let hide = row(ZOOM, "zoom_hide");
+        let mut file = String::new();
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let o = opts(&file);
+            seen.push(hide.text(&o));
+            let Some(Edit::Set(v)) = hide.click(&o, true) else { panic!() };
+            file = format!("zoom_hide={v}");
+        }
+        assert_eq!(seen, ["Zoom Hides: Nothing", "Zoom Hides: Crosshair", "Zoom Hides: HUD", "Zoom Hides: Both", "Zoom Hides: Nothing"]);
+        assert_eq!(hide.tooltip(true, true), "");
+    }
+
+    #[test]
+    fn the_depth_fog_slider_is_a_percent_that_starts_at_vanilla() {
+        let r = row(FOG, "depth_fog");
+        assert_eq!(r.text(&opts("")), "Depth Fog: 100%");
+        assert_eq!(r.slider_pos(&opts("")), 1.0);
+        assert_eq!(r.slider_edit(0.0), Some(Edit::Set("0".into())));
+        assert_eq!(r.text(&opts("depth_fog=0")), "Depth Fog: 0%");
+        // (next to the other fog rows, before the rain)
+        let keys: Vec<&str> = FOG.iter().map(|r| r.key).collect();
+        assert_eq!(keys, ["fog_mode", "fog_start", "depth_fog", "weather_opacity"]);
+    }
+
+    #[test]
     fn the_percent_sliders_run_from_0_to_100() {
         let r = row(PARTICLES, "particle_amount_smoke");
         assert_eq!(r.text(&GfxOptions::default()), "Smoke: 100%");
@@ -555,7 +619,7 @@ mod tests {
     #[test]
     fn the_sliders_end_to_end_set_the_options() {
         let mut store = Store::new(Default::default(), None);
-        for (rows, key, pos) in [(PARTICLES, "particle_amount_crit", 0.4), (PERFORMANCE, "fps_limit", 6.0 / 27.0), (DETAILS, "fog_scale", 0.2)] {
+        for (rows, key, pos) in [(PARTICLES, "particle_amount_crit", 0.4), (PERFORMANCE, "fps_limit", 6.0 / 27.0), (DETAILS, "fog_scale", 0.2), (ZOOM, "zoom_amount", 0.75)] {
             let r = row(rows, key);
             let edit = r.slider_edit(pos).unwrap();
             store.set(key, edit.value());
@@ -564,6 +628,7 @@ mod tests {
         assert_eq!(o.particles.amounts[5], 40);
         assert_eq!(o.fps_limit.and_then(|l| l.target()), Some(60));
         assert_eq!(o.details.fog_scale, 1.0);
+        assert_eq!(o.zoom_amount, 8);
         // fps_limit back to Game Setting removes the key again
         store.set("fps_limit", row(PERFORMANCE, "fps_limit").slider_edit(0.0).unwrap().value());
         assert_eq!(store.effective_with(&|_| None, false).fps_limit, None);

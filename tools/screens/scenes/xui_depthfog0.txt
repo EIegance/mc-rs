@@ -1,0 +1,15 @@
+# EXT-DEPTHFOG: a Rust-only scene: the camera is low in the plains world (y -5, below the bottom of the world: no terrain, only the fog colour and the sky) with
+# depth_fog=0, so the fog colour is not darkened towards the void. The same view at the default 100 % (vanilla's dark fog) is `xui_depthfog100`.
+golden=plains
+rustonly=1
+env.MC_GFX_DEPTH_FOG=0
+seed=13
+x=156.5
+y=-5.0
+z=300.5
+yaw=180
+pitch=0
+time=6000
+weather=clear
+wait=200
+opt.viewDistance=0

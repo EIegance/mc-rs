@@ -50,6 +50,12 @@ fn sample_settings() -> GraphicsSettings {
         weather_opacity: 40,
         sound_levels: [90, 80, 70, 60, 50, 40, 30, 20, 10],
         zoom_key: false,
+        zoom_amount: 7,
+        zoom_easing: true,
+        zoom_easing_speed: 8,
+        zoom_scroll: true,
+        zoom_hide: "both".into(),
+        depth_fog: 30,
         connected_textures: ConnectedTextures::GlassPanes,
         details: DetailSettings {
             fog_scale_percent: 150,
