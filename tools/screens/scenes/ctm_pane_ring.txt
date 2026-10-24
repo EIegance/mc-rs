@@ -1,0 +1,11 @@
+# EXT-CTM (connected_textures): a ring of glass panes (corners, a gap) seen from outside and above; world 'ctm'. The original's picture (this scene) is what the option off must draw; ctm_pane_ring_on is the same view with glass+panes
+world=ctm
+seed=1
+x=103.0
+y=8.5
+z=25.0
+yaw=180
+pitch=25
+time=6000
+weather=clear
+wait=60

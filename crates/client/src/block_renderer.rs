@@ -47,6 +47,7 @@ impl ShapeMap {
     }
 }
 
+mod connected;
 mod generated;
 mod special;
 mod special2;
@@ -305,6 +306,8 @@ pub struct BlockRenderer<'a, V: BlockView> {
     tint_cache: Option<TintCache>,
     /// SOD-4: the corner heights of the fluids and the fluid light of the cells of the section being compiled, each worked out once (see [`FluidCache`]).
     fluid_cache: Option<FluidCache>,
+    /// EXT-CTM: the connected textures the atlas holds (`Atlas::ctm`); `Off` for the original's atlas.
+    ctm: crate::ctm::CtmLevel,
     forced_sprite: Option<&'a Sprite>,
     /// `PistonHeadBlock.forcedSprite`: the face of a piston head that looks forwards (the moving base shows its own top).
     piston_head_forced: Option<&'a Sprite>,
@@ -685,6 +688,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             light_cache: None,
             tint_cache: None,
             fluid_cache: None,
+            ctm: atlas.ctm,
             forced_sprite: None,
             piston_head_forced: None,
             render_flipped: false,
@@ -1003,7 +1007,19 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 return self.atlas.sprite(if id == 2 { "grass_side_snowed" } else { "mycelium_side_snowed" });
             }
         }
-        self.sprite(id, face, self.world.get_metadata(x, y, z))
+        let meta = self.world.get_metadata(x, y, z);
+        if self.atlas.pack_ctm.is_some() && self.forced_sprite.is_none() {
+            // EXT-CTM: the resource pack's connected textures first
+            let base = self.sprite(id, face, meta);
+            if let Some(s) = self.pack_tile(base, id, x, y, z, face) {
+                return s;
+            }
+        }
+        if id == 20 && self.ctm >= crate::ctm::CtmLevel::Glass && self.forced_sprite.is_none() {
+            // EXT-CTM: the glass block's face with its border dropped where glass continues
+            return self.ctm_glass_face(self.sprite(id, face, meta), id, x, y, z, face);
+        }
+        self.sprite(id, face, meta)
     }
 
     /// `Block.shouldRenderFace(world, x, y, z, face)` of the block `id` for its neighbour at (x, y, z).

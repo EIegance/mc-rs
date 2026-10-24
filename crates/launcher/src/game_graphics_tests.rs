@@ -47,6 +47,7 @@ fn sample_settings() -> GraphicsSettings {
         weather_opacity: 40,
         sound_levels: [90, 80, 70, 60, 50, 40, 30, 20, 10],
         zoom_key: false,
+        connected_textures: ConnectedTextures::GlassPanes,
         details: DetailSettings {
             fog_scale_percent: 150,
             sky: false,
