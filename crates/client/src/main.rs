@@ -3593,11 +3593,11 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
 /// A hash of a frame's pixels (for comparing two runs without keeping the frames).
 fn frame_hash(px: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64 ^ px.len() as u64;
-    let mut words = px.chunks_exact(8);
-    for w in &mut words {
-        h = (h ^ u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]])).wrapping_mul(0x100_0000_01b3).rotate_left(29);
+    let (words, rest) = px.as_chunks::<8>();
+    for w in words {
+        h = (h ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3).rotate_left(29);
     }
-    for &b in words.remainder() {
+    for &b in rest {
         h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
     }
     h

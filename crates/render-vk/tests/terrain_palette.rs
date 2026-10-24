@@ -144,7 +144,10 @@ fn params(layer: usize, depth_only: bool, cam: (f64, f64, f64), mv: [f32; 16], l
 }
 
 /// The scene's layers, built now (with whichever encoding is on).
-fn scene(wild_section: Option<usize>) -> Vec<(Option<Arc<CompactLayer>>, Option<Arc<CompactLayer>>)> {
+/// A section's two layers.
+type Layers = (Option<Arc<CompactLayer>>, Option<Arc<CompactLayer>>);
+
+fn scene(wild_section: Option<usize>) -> Vec<Layers> {
     let mut rng = Rng(0x5EED_0005);
     KEYS.iter()
         .enumerate()
@@ -159,7 +162,7 @@ fn scene(wild_section: Option<usize>) -> Vec<(Option<Arc<CompactLayer>>, Option<
 }
 
 /// Uploads the scene and draws it from `views` cameras; returns the frames' bytes.
-fn render(r: &mut Renderer, t: &Terrain, layers: &[(Option<Arc<CompactLayer>>, Option<Arc<CompactLayer>>)], views: usize) -> Vec<Vec<u8>> {
+fn render(r: &mut Renderer, t: &Terrain, layers: &[Layers], views: usize) -> Vec<Vec<u8>> {
     let mut handles = Vec::new();
     for (k, (a, b)) in KEYS.iter().zip(layers) {
         handles.push(t.upload_section(*k, 0, [a.clone(), b.clone()]));
@@ -175,7 +178,7 @@ fn render(r: &mut Renderer, t: &Terrain, layers: &[(Option<Arc<CompactLayer>>, O
     let mut frames = Vec::new();
     for _ in 0..views {
         let cam = (rng.range(-8.0, 30.0) as f64, rng.range(-8.0, 30.0) as f64, rng.range(-12.0, 30.0) as f64);
-        let mv = rotation(rng.range(0.0, 6.28), rng.range(-1.2, 1.2));
+        let mv = rotation(rng.range(0.0, std::f32::consts::TAU), rng.range(-1.2, 1.2));
         r.clear_color().set([0.0, 0.0, 0.0, 1.0]);
         assert!(r.begin_frame().expect("begin_frame"));
         t.queue_pass(params(0, false, cam, mv, light), &opaque);
