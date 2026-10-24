@@ -37,8 +37,8 @@ struct CullPass {
 @group(0) @binding(5) var<storage, read_write> counts: array<u32>;
 @group(0) @binding(6) var<uniform> pass_u: CullPass;
 
-const ENTRY_WORDS: u32 = 36u;
-const LAYER_WORDS: u32 = 16u;
+const ENTRY_WORDS: u32 = 48u;
+const LAYER_WORDS: u32 = 22u;
 const MARGIN: f32 = 0.25;
 const SECTION_SLACK: f32 = 0.01;
 const GROUP: u32 = 128u;

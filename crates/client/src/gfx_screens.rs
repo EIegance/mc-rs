@@ -105,7 +105,7 @@ impl Page {
             Page::Hub => &[
                 ("Renderer...", Target::Page(Page::Renderer), "The renderer (OpenGL or Vulkan) and the paths the Vulkan renderer draws with."),
                 ("Performance...", Target::Page(Page::Performance), "Particle culling, the frame rate limit and the particle amounts."),
-                ("Terrain...", Target::Page(Page::Terrain), "How the Vulkan terrain is made and drawn: compact vertices, the GPU-made translucent pass, nearest-first regions. The picture is the same."),
+                ("Terrain...", Target::Page(Page::Terrain), "How the Vulkan terrain is made and drawn: the GPU-made translucent pass, nearest-first regions, the early depth test, compact vertices. The picture is the same."),
                 ("Details...", Target::Page(Page::Details), "Sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams, the FPS counter, the fog's reach and the fishing line."),
                 ("Lighting...", Target::Page(Page::Lighting), "The shading beside half blocks."),
                 ("Textures...", Target::Page(Page::Textures), "Connected textures for glass, glass panes and iron bars, and from resource packs."),

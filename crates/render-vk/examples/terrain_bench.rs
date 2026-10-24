@@ -227,12 +227,12 @@ fn main() {
         ("+ facing buckets (all)", DrawOptions::default()),
         ("GPU culling (VK11)", DrawOptions { gpu_cull: true, ..DrawOptions::default() }),
         // every section drawn whole, nothing culled: the vertex fetch is the load (what a weak GPU with little memory bandwidth feels)
-        ("no culling (vertex-bound)", DrawOptions { indirect: true, bucket_skip: false, cull: false, group: true, gpu_cull: false, gpu_translucent: false, front_to_back: false }),
+        ("no culling (vertex-bound)", DrawOptions { indirect: true, bucket_skip: false, cull: false, group: true, gpu_cull: false, gpu_translucent: false, front_to_back: false, solid_split: false }),
         // SOD-7: the blended and the depth-only translucent pass made on the GPU in the game's order
         ("+ GPU translucent (SOD-7)", DrawOptions { gpu_cull: true, gpu_translucent: true, ..DrawOptions::default() }),
     ];
     let all_modes = {
-        let off = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false, gpu_translucent: false, front_to_back: false };
+        let off = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false, gpu_translucent: false, front_to_back: false, solid_split: false };
         [
             ("per-section draws (VK7b)", off),
             ("+ indirect multi-draw", DrawOptions { indirect: true, group: true, ..off }),

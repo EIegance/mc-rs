@@ -3519,6 +3519,20 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::front_to_back_totals,
             exact: true,
         }),
+        // SOD-10: `MC_GFX_DIFF=vk_solid_split:2000:7` draws random cameras with every quad alpha tested (the sections meshed without the split), then (after meshing the
+        // world again) with the solid quads in their own pass without the alpha test, and compares the frames (see `palette_diff`); the counts are the opaque
+        // layer's quads uploaded and those of them in the solid buckets
+        "vk_solid_split" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "opaque quads",
+            verb: "solid",
+            set: |on| {
+                vk_backend::set_solid_split(on);
+            },
+            counts: vk_backend::solid_split_totals,
+            exact: true,
+        }),
         // SOD-8: `MC_GFX_BENCH=lazy_animation:200:7` times the frame (and the sprite tick before it) with the lazy uploads off and on
         "lazy_animation" => Some(GfxToggle {
             key: key.into(),
@@ -3554,7 +3568,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, vk_opaque_front_to_back, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;
@@ -3604,7 +3618,7 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
     };
     let (mut same, mut differ) = (0u32, 0u32);
     let only: Option<u32> = std::env::var("MC_GFX_DIFF_ONLY").ok().and_then(|v| v.trim().parse().ok());
-    if toggle.key == "vertex_palette" {
+    if toggle.key == "vertex_palette" || toggle.key == "vk_solid_split" {
         // the cameras of the other keys' loop below, made first
         let mut cams = Vec::new();
         for i in 0..n {
@@ -3617,7 +3631,7 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
             );
             cams.push(if i == 0 { s.camera } else { cam });
         }
-        return palette_diff(ctx, g, s, &cams, &mut frame, toggle.set, only);
+        return palette_diff(ctx, g, s, &cams, &mut frame, toggle, only);
     }
     let t0 = (toggle.counts)();
     for i in 0..n {
@@ -3715,15 +3729,19 @@ fn frame_hash(px: &[u8]) -> u64 {
 /// `MC_GFX_DIFF=vertex_palette:N[:seed[:radius[:vertical radius]]]` (SOD-5): the scene drawn from `cams` with the 28-byte terrain vertices, then with the
 /// palette vertices, every frame compared by its hash. Switching the key makes the terrain drop its sections and the game mesh them again, so the cameras
 /// are all drawn in one form first and then in the other (the picture does not depend on the order). Prints the terrain's vertex bytes of each form.
+/// `vk_solid_split` (SOD-10) is the same kind of switch (the sections are meshed again with the solid quads in their own buckets): the cameras are drawn
+/// with the split off, then on, and it prints the opaque quads uploaded and those of them solid.
 fn palette_diff(
     ctx: &mut Ctx,
     g: &mut game::Game,
     s: &worlds::SceneSpec,
     cams: &[(f64, f64, f64, f32, f32)],
     frame: &mut dyn FnMut(&mut game::Game, &mut Ctx, bool) -> Vec<u8>,
-    set: fn(bool),
+    toggle: &GfxToggle,
     only: Option<u32>,
 ) -> bool {
+    let set = toggle.set;
+    let solid = toggle.key == "vk_solid_split";
     let tag = "gfx-diff";
     let mut hashes: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
     let mut kept: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
@@ -3734,8 +3752,10 @@ fn palette_diff(
         .map(|v| v.split(',').map(|f| f.trim() == "on").collect())
         .filter(|f: &Vec<bool>| f.len() == 2)
         .unwrap_or_else(|| vec![false, true]);
+    let mut shares: Vec<(u64, u64)> = Vec::new();
     for (phase, on) in forms.iter().copied().enumerate() {
         set(on);
+        let t_start = vk_backend::solid_split_totals();
         // (the first frame applies the option to the backend, which drops the terrain's sections; the game then meshes them again)
         g.pin_camera(s.camera, s.camera);
         frame(g, ctx, on);
@@ -3755,7 +3775,13 @@ fn palette_diff(
                 kept[phase] = px;
             }
         }
-        stats.push(vk_backend::terrain_f3_lines().last().cloned().unwrap_or_default());
+        let t_end = vk_backend::solid_split_totals();
+        shares.push((t_end.0 - t_start.0, t_end.1 - t_start.1));
+        stats.push(if solid {
+            format!("{} opaque quads uploaded, {} solid", shares[phase].0, shares[phase].1)
+        } else {
+            vk_backend::terrain_f3_lines().last().cloned().unwrap_or_default()
+        });
     }
     let (mut same, mut differ) = (0u32, 0u32);
     for (i, (a, b)) in hashes[0].iter().zip(&hashes[1]).enumerate() {
@@ -3764,7 +3790,7 @@ fn palette_diff(
         } else {
             differ += 1;
             if differ <= 10 {
-                eprintln!("[{tag}] camera {i} {:?}: the palette vertex's frame differs", cams[i]);
+                eprintln!("[{tag}] camera {i} {:?}: the {} frame differs", cams[i], if solid { "split" } else { "palette vertex's" });
             }
         }
     }
@@ -3774,6 +3800,24 @@ fn palette_diff(
         let bad = kept[0].chunks(3).zip(kept[1].chunks(3)).filter(|(a, b)| a != b).count();
         let first = kept[0].chunks(3).zip(kept[1].chunks(3)).position(|(a, b)| a != b).unwrap_or(0);
         eprintln!("[{tag}] {bad} pixels differ, the first at ({}, {})", first as i32 % dw, first as i32 / dw);
+        // (where in the world the first differing pixel is, from the depth buffer of the last form's frame)
+        if let Some(cam) = only.and_then(|o| cams.get(o as usize)) {
+            g.pin_camera(*cam, *cam);
+            frame(g, ctx, true);
+            let (px, py) = (first as i32 % dw, first as i32 / dw);
+            let mut depth = 0f32;
+            unsafe { gl::ReadPixels(px, py, 1, 1, gl::DEPTH_COMPONENT, gl::FLOAT, &mut depth as *mut f32 as *mut _) };
+            let (pm, mm) = cam_matrix::matrices();
+            let f = |m: &[f32; 16]| -> rod_fix::Mat { std::array::from_fn(|k| m[k] as f64) };
+            if let Some(inv) = rod_fix::invert(&rod_fix::mul(&f(&pm), &f(&mm))) {
+                let at = |z: f64| {
+                    let ndc = [2.0 * (px as f64 + 0.5) / dw as f64 - 1.0, 2.0 * (py as f64 + 0.5) / dh as f64 - 1.0, z, 1.0];
+                    let v: [f64; 4] = std::array::from_fn(|r| (0..4).map(|k| inv[k * 4 + r] * ndc[k]).sum());
+                    [v[0] / v[3] + cam.0, v[1] / v[3] + cam.1, v[2] / v[3] + cam.2]
+                };
+                eprintln!("[{tag}]   depth {depth}: world {:?}", at(2.0 * depth as f64 - 1.0));
+            }
+        }
         let mut marked = kept[0].clone();
         for (k, (a, b)) in kept[0].chunks(3).zip(kept[1].chunks(3)).enumerate() {
             if a != b {
@@ -3794,6 +3838,14 @@ fn palette_diff(
                 }
             }
         }
+    }
+    if solid {
+        // (the quads each run's meshing uploaded: the first run has none solid, the second some)
+        let (first, second) = (shares[0], shares[1]);
+        eprintln!("[{tag}] alpha tested only: {}", stats[0]);
+        eprintln!("[{tag}] split: {}", stats[1]);
+        eprintln!("[{tag}] vk_solid_split {} cameras: {same} identical, {differ} differ; {} of {} opaque quads solid", same + differ, second.1, second.0);
+        return differ == 0 && same > 0 && (forms != [false, true] || (first.0 > 0 && first.1 == 0 && second.1 > 0));
     }
     eprintln!("[{tag}] 28-byte vertices: {}", stats[0]);
     eprintln!("[{tag}] palette vertices: {}", stats[1]);

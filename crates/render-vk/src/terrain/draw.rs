@@ -11,7 +11,7 @@ use gpu_allocator::MemoryLocation;
 
 use super::book::LayerShape;
 use super::gpu::Buf;
-use super::vertex::BUCKETS;
+use super::vertex::{bucket_facing, BUCKETS, SOLID_FIRST};
 use crate::device::Device;
 use crate::error::VkError;
 
@@ -58,9 +58,16 @@ pub fn section_eye(eye_rel: [f64; 3], origin_rel: [f64; 3]) -> [f64; 3] {
     [eye_rel[0] - origin_rel[0], eye_rel[1] - origin_rel[1], eye_rel[2] - origin_rel[2]]
 }
 
-/// Whether some quad of bucket `b` (0..6: `+X +Y +Z -X -Y -Z`) can face an eye at `eye` (section-local blocks): false only when every quad
-/// of the bucket is behind the eye, which GL culls.
+/// The buckets of the pass that draws the cut-out quads (and the translucent layer), the solid ones, and all of them (a pass that treats the solid quads
+/// as cut-out ones: `vk_solid_split` off, or the solid pipeline not usable).
+pub const CUTOUT_BUCKETS: std::ops::Range<usize> = 0..SOLID_FIRST;
+pub const SOLID_BUCKETS: std::ops::Range<usize> = SOLID_FIRST..BUCKETS;
+pub const ALL_BUCKETS: std::ops::Range<usize> = 0..BUCKETS;
+
+/// Whether some quad of bucket `b` (`+X +Y +Z -X -Y -Z`, cut-out or solid: `bucket_facing(b) < 6`) can face an eye at `eye` (section-local blocks): false only
+/// when every quad of the facing is behind the eye, which GL culls. `planes` are the facings' (the solid quads' share the cut-out ones' bound).
 pub fn bucket_may_face(b: usize, planes: &[i16; 6], eye: [f64; 3]) -> bool {
+    let b = bucket_facing(b);
     let a = b % 3;
     // the plane, where the shader puts it: the section is scaled about its centre
     let plane = (f64::from(planes[b]) / 1024.0 - 8.0) * SECTION_SCALE + 8.0;
@@ -78,26 +85,26 @@ pub struct Skipped {
     pub quads: u32,
 }
 
-/// The draws of one layer of a section whose vertices start at `first` (vertex index in the arena), `slot` its table slot. With `eye` (the
-/// eye in the section's frame) the axis-aligned buckets that face away are left out; runs of buckets that are drawn and touch in memory
+/// The draws of the buckets `buckets` of one layer of a section whose vertices start at `first` (vertex index in the arena), `slot` its table slot. With
+/// `eye` (the eye in the section's frame) the axis-aligned buckets that face away are left out; runs of buckets that are drawn and touch in memory
 /// are one command. Returns what was left out.
-pub fn section_commands(shape: &LayerShape, first: u32, slot: u32, eye: Option<[f64; 3]>, push: &mut impl FnMut(DrawCmd)) -> Skipped {
+pub fn section_commands(shape: &LayerShape, first: u32, slot: u32, eye: Option<[f64; 3]>, buckets: std::ops::Range<usize>, push: &mut impl FnMut(DrawCmd)) -> Skipped {
     let mut skipped = Skipped::default();
     // the run being built: (first quad, quads)
     let mut run: Option<(u32, u32)> = None;
-    let mut at = 0u32;
+    let mut at: u32 = shape.bucket_quads[..buckets.start].iter().sum();
     let flush = |run: &mut Option<(u32, u32)>, push: &mut dyn FnMut(DrawCmd)| {
         if let Some((start, quads)) = run.take() {
             push(DrawCmd { index_count: quads * 6, vertex_offset: first.wrapping_add(start * 4) as i32, first_instance: slot });
         }
     };
-    for b in 0..BUCKETS {
+    for b in buckets {
         let c = shape.bucket_quads[b];
         if c == 0 {
             continue;
         }
         let drawn = match eye {
-            Some(e) if b < 6 => bucket_may_face(b, &shape.planes, e),
+            Some(e) if bucket_facing(b) < 6 => bucket_may_face(b, &shape.planes, e),
             _ => true,
         };
         if drawn {
@@ -204,14 +211,45 @@ impl Ring {
 mod tests {
     use super::*;
 
-    fn shape(q: [u32; BUCKETS], planes: [i16; 6]) -> LayerShape {
-        LayerShape { bucket_quads: q, planes, ..LayerShape::default() }
+    fn shape(q: [u32; 7], planes: [i16; 6]) -> LayerShape {
+        LayerShape { bucket_quads: crate::terrain::vertex::cutout_buckets(q), planes, ..LayerShape::default() }
     }
 
     fn cmds(s: &LayerShape, first: u32, slot: u32, eye: Option<[f64; 3]>) -> (Vec<DrawCmd>, Skipped) {
+        cmds_of(s, first, slot, eye, ALL_BUCKETS)
+    }
+
+    fn cmds_of(s: &LayerShape, first: u32, slot: u32, eye: Option<[f64; 3]>, buckets: std::ops::Range<usize>) -> (Vec<DrawCmd>, Skipped) {
         let mut v = Vec::new();
-        let sk = section_commands(s, first, slot, eye, &mut |c| v.push(c));
+        let sk = section_commands(s, first, slot, eye, buckets, &mut |c| v.push(c));
         (v, sk)
+    }
+
+    #[test]
+    fn the_solid_buckets_are_their_own_pass_behind_the_cutout_ones_in_memory() {
+        // cut-out: +X 2, +Y 1, rest 1 undefined (4 quads); solid: +X 3, -Z 2 (5 quads)
+        let mut s = shape([2, 1, 0, 0, 0, 0, 1], [8 * 1024; 6]);
+        s.bucket_quads[SOLID_FIRST] = 3;
+        s.bucket_quads[SOLID_FIRST + 5] = 2;
+        let eye = Some([20.0, 20.0, 2.0]);
+        // the cut-out pass: +X and +Y and the undefined bucket are one run; the solid quads are not in it
+        let (c, sk) = cmds_of(&s, 100, 4, eye, CUTOUT_BUCKETS);
+        assert_eq!(c, vec![DrawCmd { index_count: 24, vertex_offset: 100, first_instance: 4 }]);
+        assert_eq!(sk, Skipped::default());
+        // the solid pass starts after the 4 cut-out quads; -Z faces an eye at z 2 < 8, +X (x 20 >= 8) faces too: one run
+        let (c, _) = cmds_of(&s, 100, 4, eye, SOLID_BUCKETS);
+        assert_eq!(c, vec![DrawCmd { index_count: 30, vertex_offset: 116, first_instance: 4 }]);
+        // the eye behind the solid -Z quads: they are left out like the cut-out ones would be
+        let (c, sk) = cmds_of(&s, 100, 4, Some([20.0, 20.0, 20.0]), SOLID_BUCKETS);
+        assert_eq!(c, vec![DrawCmd { index_count: 18, vertex_offset: 116, first_instance: 4 }]);
+        assert_eq!(sk, Skipped { buckets: 1, quads: 2 });
+        // a pass over every bucket is one run when everything faces the eye
+        let (c, _) = cmds_of(&s, 0, 0, Some([20.0, 20.0, 2.0]), ALL_BUCKETS);
+        assert_eq!(c, vec![DrawCmd { index_count: 54, vertex_offset: 0, first_instance: 0 }]);
+        // with the solid quads of one facing behind the eye the two passes together draw what the one pass over all buckets draws
+        let all: u32 = cmds_of(&s, 0, 0, Some([20.0, 20.0, 20.0]), ALL_BUCKETS).0.iter().map(DrawCmd::quads).sum();
+        let split: u32 = [CUTOUT_BUCKETS, SOLID_BUCKETS].into_iter().flat_map(|r| cmds_of(&s, 0, 0, Some([20.0, 20.0, 20.0]), r).0).map(|c| c.quads()).sum();
+        assert_eq!(all, split);
     }
 
     #[test]
