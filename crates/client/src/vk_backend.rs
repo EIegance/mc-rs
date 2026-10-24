@@ -75,6 +75,27 @@ mod real {
     /// The emulator, whose work may run on a worker (`emu_thread`, which can change while the game runs): what [`push_current_normal`] queues on.
     static NORMAL_EMU: std::sync::OnceLock<Arc<render_vk::emu::Emu>> = std::sync::OnceLock::new();
 
+    /// Counts the changes of `vk_vertex_palette` while the game runs (SOD-5): the terrain drops its sections when the vertex form changes, so the
+    /// game meshes every section again (`Game::reload_renderers`).
+    static VERTEX_PALETTE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// How often `vk_vertex_palette` changed since the start.
+    pub fn vertex_palette_generation() -> u64 {
+        VERTEX_PALETTE_GEN.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Switches the terrain's vertex form (SOD-5) at once for the meshing workers (which form they make) and where the uploads are ordered for the
+    /// terrain itself (the emulator's command stream: the uploads queued before it are dropped by it, the ones after it are in the new form).
+    pub fn set_vertex_palette(t: &Arc<Terrain>, on: bool) {
+        render_vk::terrain::vertex::set_palette_encoding(on);
+        VERTEX_PALETTE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t = Arc::clone(t);
+        match render_vk::emu::active() {
+            Some(emu) => emu.in_stream(move |_| t.set_vertex_palette(on)),
+            None => t.set_vertex_palette(on),
+        }
+    }
+
     /// `glGetFloatv(GL_CURRENT_NORMAL)` for a later [`pop_current_normal`], queued for the emulator's worker (no sync point) when there is
     /// one: true then, and the caller does not read the normal.
     pub fn push_current_normal() -> bool {
@@ -86,6 +107,19 @@ mod real {
         if let Some(e) = NORMAL_EMU.get() {
             e.pop_current_normal();
         }
+    }
+
+    /// `MC_GFX_DIFF=entity_indirect` (SOD-16): the emulator draws bindless entity batches by one indirect call (or one draw per mesh) from the next
+    /// batch on, at once instead of with the options a frame later.
+    pub fn set_entity_indirect_now(on: bool) {
+        if let Some(emu) = render_vk::emu::active() {
+            emu.set_entity_indirect(on);
+        }
+    }
+
+    /// (entity batches drawn, of them by one indirect call) since the start.
+    pub fn entity_batch_counts() -> (u64, u64) {
+        render_vk::entities::batch_counts()
     }
 
     /// The F3 lines about the native terrain's last frame (VK10); none while the GL renderer runs or `terrain_path=emulated`.
@@ -316,6 +350,8 @@ mod real {
             if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {
                 terrain.set_gpu_translucent(paths.vk_gpu_translucent);
             }
+            // `vk_vertex_palette` (SOD-5): the sections are uploaded as 16-byte palette vertices (nothing is uploaded yet)
+            terrain.set_vertex_palette(paths.vk_vertex_palette);
             if paths.gpu_culling && !terrain.gpu_culling_active() {
                 eprintln!("[client] gpu_culling is on but the device lacks drawIndirectCount: the CPU draw lists are used");
             }
@@ -337,6 +373,8 @@ mod real {
         render_vk::emu::set_merge_request(paths.gui_path == DrawPath::Native, paths.sky_path == DrawPath::Native);
         // `emu_thread` (EP2): the emulator's work on a worker thread (`MC_EMU_THREAD`, the bench tools' variable, wins)
         render_vk::emu::set_thread_request(paths.emu_thread);
+        // `entity_indirect` (SOD-16): a bindless entity batch is one indirect draw (`MC_EMU_ENTITY_INDIRECT`, the bench tools' variable, wins)
+        render_vk::emu::set_entity_indirect_request(paths.entity_indirect);
         crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
         SKY_NATIVE.store(paths.sky_path == DrawPath::Native, std::sync::atomic::Ordering::Relaxed);
         let gpu_us = renderer.gpu_us_counter();
@@ -440,12 +478,22 @@ mod real {
                     t.set_watertight(now.vk_watertight_seams);
                 }
             }
+            if now.vk_vertex_palette != was.vk_vertex_palette {
+                if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    set_vertex_palette(&t, now.vk_vertex_palette);
+                }
+            }
             if now.emu_thread != was.emu_thread {
                 // (between frames: nothing is begun, and turning it off runs what is queued first)
                 if let Some(emu) = &self.emu {
                     if emu.set_thread(now.emu_thread) {
                         crate::vk_entity_sink::set_threaded(emu.threaded());
                     }
+                }
+            }
+            if now.entity_indirect != was.entity_indirect {
+                if let Some(emu) = render_vk::emu::active() {
+                    emu.set_entity_indirect(now.entity_indirect);
                 }
             }
             if let Some(emu) = render_vk::emu::active() {
@@ -515,6 +563,7 @@ mod real {
                     if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {
                         terrain.set_gpu_translucent(now.vk_gpu_translucent);
                     }
+                    terrain.set_vertex_palette(now.vk_vertex_palette);
                     match render_vk::emu::active() {
                         Some(emu) => emu.set_world_pass(terrain.clone()),
                         None => self.lock().set_world_pass(terrain.clone()),
@@ -621,7 +670,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, VkState};
+pub use real::{entity_batch_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -638,6 +687,11 @@ mod none {
         _uncapped: bool,
     ) -> Result<VkState, String> {
         Err("this build has no Vulkan renderer (cargo feature vulkan)".to_string())
+    }
+
+    /// No Vulkan in this build: the vertex form never changes.
+    pub fn vertex_palette_generation() -> u64 {
+        0
     }
 
     /// No Vulkan in this build: no custom fog curve.
@@ -711,6 +765,14 @@ mod none {
         Vec::new()
     }
 
+    /// No Vulkan in this build: nothing to switch.
+    pub fn set_entity_indirect_now(_on: bool) {}
+
+    /// No Vulkan in this build: no entity batches.
+    pub fn entity_batch_counts() -> (u64, u64) {
+        (0, 0)
+    }
+
     /// No Vulkan in this build: no native particles.
     #[allow(dead_code)]
     pub fn particle_sink() -> Option<Box<dyn crate::particles::sink::ParticleSink>> {
@@ -747,7 +809,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, VkState};
+pub use none::{entity_batch_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_gpu_translucent, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

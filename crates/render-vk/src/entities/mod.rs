@@ -105,6 +105,15 @@ pub struct EntityState {
     inst_set: Option<(vk::Buffer, vk::DescriptorSet)>,
 }
 
+/// Entity batches drawn since the start, and those of them drawn by one indirect call (`MC_GFX_DIFF=entity_indirect` shows that the switch did something).
+static BATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static INDIRECT_BATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// (entity batches drawn, of them drawn by one indirect call) since the start of the process.
+pub fn batch_counts() -> (u64, u64) {
+    (BATCHES.load(std::sync::atomic::Ordering::Relaxed), INDIRECT_BATCHES.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 impl Default for EntityState {
     fn default() -> Self {
         EntityState::new()
@@ -459,8 +468,10 @@ impl Inner {
                 }
                 unsafe { raw.cmd_draw_indexed_indirect(cmd, ring.buffer, ring.offset + u64::from(call.first) * u64::from(INDIRECT_STRIDE), call.count, INDIRECT_STRIDE) };
             }
+            prof.totals_mut().entity_vk_draws += calls.len() as u64;
             ent.call_buf = calls;
             prof.totals_mut().entity_indirect_calls += 1;
+            INDIRECT_BATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         } else {
             for r in &runs {
                 let m = &ent.meshes[r.mesh as usize];
@@ -471,11 +482,13 @@ impl Inner {
                 }
                 unsafe { raw.cmd_draw_indexed(cmd, m.vertices / 4 * 6, r.count, 0, (m.offset / VERTEX_STRIDE as u64) as i32, base + r.first_instance) };
                 prof.draw(cur.tag, u64::from(m.vertices) * u64::from(r.count));
+                prof.totals_mut().entity_vk_draws += 1;
             }
         }
         let t = prof.totals_mut();
         t.entity_batches += 1;
         t.entity_draws += runs.len() as u64;
+        BATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         ent.run_buf = runs;
         Ok(())
     }

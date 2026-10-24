@@ -13,6 +13,21 @@
 //!
 //! The bounds and the facing planes the culling reads stay `i16` in 1/1024 block (they only have to enclose the geometry).
 //!
+//! **The palette vertex (SOD-5, `vk_vertex_palette`).** 16 bytes instead of 28, with the exact same values: the section layer keeps one
+//! palette of the distinct `f32` bit patterns of its x, y, z, u and v, and a vertex stores five `u16` indices into it:
+//!
+//! | bytes | content |
+//! |---|---|
+//! | 0..10 | palette indices of x, y, z, u, v (`u16` each) |
+//! | 10, 11 | block light, sky light as `u8` |
+//! | 12..16 | r, g, b, a as `u8` |
+//!
+//! The shader fetches the `f32` from the palette (a storage buffer), so a value is the mesher's own bits and the matrix chain is the same
+//! as with the 28-byte vertex. [`encode_palette`] decodes nothing and rounds nothing: it dedups bit patterns. A layer with more than 65536 distinct
+//! values gets the *raw* form instead (the five values of every vertex, in the palette buffer, unshared; the vertex holds its number): bit-exact
+//! too, only bigger than the 28-byte vertex. That cannot happen with 1.6.4's meshes (a few hundred distinct values a layer), the form is there
+//! so that the encoder never has to refuse a layer.
+//!
 //! Quads stay in the mesher's order (a layer's quads are drawn in the order vanilla's display list draws them: translucent blending and
 //! equal-depth ties depend on it); each quad is classified by its facing, and the layer keeps the mask of facings it has.
 //!
@@ -22,8 +37,17 @@
 //! the last bucket. Each layer also keeps its vertices' bounds (the frustum test) and, per axis-aligned facing, the nearest plane of its
 //! quads (the back-face test).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 /// Bytes per vertex.
 pub const VERTEX_SIZE: usize = 28;
+/// Bytes per palette vertex (SOD-5).
+pub const PALETTE_VERTEX_SIZE: usize = 16;
+/// The most distinct values a layer's palette holds (`u16` indices).
+pub const PALETTE_MAX: usize = 1 << 16;
+/// Set in the palette base of a section's table entry when the layer is in the raw form (see the module doc).
+pub const PALETTE_RAW: u32 = 1 << 31;
 /// Position units per block.
 pub const POS_SCALE: f32 = 1024.0;
 /// `GL_QUADS`: the only mode a terrain batch has.
@@ -71,6 +95,42 @@ pub struct CompactLayer {
     /// The smallest and the largest position of the layer's vertices, per axis, in 1/1024 block (0 for an empty layer).
     pub bounds_min: [i16; 3],
     pub bounds_max: [i16; 3],
+    /// The same vertices as the palette form (SOD-5), made on the meshing worker while [`palette_encoding`] is on.
+    pub palette: Option<Arc<PaletteForm>>,
+}
+
+/// A layer's vertices as 16-byte palette vertices plus their palette (SOD-5, see the module doc).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaletteForm {
+    /// `4 * quads` vertices of [`PALETTE_VERTEX_SIZE`] bytes, in the order of [`CompactLayer::bytes`].
+    pub vertices: Vec<u8>,
+    /// The `f32` bit patterns the indices point at (or, with `raw`, five per vertex).
+    pub values: Vec<u32>,
+    /// More than [`PALETTE_MAX`] distinct values: the vertex holds its number (a `u32` in the first four bytes), the values are x, y, z, u, v of every vertex.
+    pub raw: bool,
+}
+
+impl PaletteForm {
+    /// The palette base word of the section table entry for a palette placed at `first` (a word offset in the palette buffer).
+    pub fn base_word(&self, first: u32) -> u32 {
+        first | if self.raw { PALETTE_RAW } else { 0 }
+    }
+
+    /// Bytes the form takes on the GPU: the vertices and the palette.
+    pub fn gpu_bytes(&self) -> usize {
+        self.vertices.len() + self.values.len() * 4
+    }
+}
+
+static ENCODE_PALETTE: AtomicBool = AtomicBool::new(false);
+
+/// Whether [`compact_layer`] also makes the palette form (SOD-5; set by `Terrain::set_vertex_palette`, read on the meshing workers).
+pub fn palette_encoding() -> bool {
+    ENCODE_PALETTE.load(Ordering::Relaxed)
+}
+
+pub fn set_palette_encoding(on: bool) {
+    ENCODE_PALETTE.store(on, Ordering::Relaxed);
 }
 
 /// Buckets of a bucketed layer: the six axis-aligned facings and the rest.
@@ -84,6 +144,117 @@ impl CompactLayer {
     pub fn is_empty(&self) -> bool {
         self.quads == 0
     }
+}
+
+/// Open-addressing set of `u32` keys with their index, for [`encode_palette`].
+struct ValueIndex {
+    /// (key, index + 1); 0 = empty slot
+    slots: Vec<(u32, u32)>,
+    shift: u32,
+    len: usize,
+}
+
+impl ValueIndex {
+    fn new() -> ValueIndex {
+        ValueIndex { slots: vec![(0, 0); 1 << 11], shift: 32 - 11, len: 0 }
+    }
+
+    fn grow(&mut self) {
+        let old = std::mem::take(&mut self.slots);
+        self.shift -= 1;
+        self.slots = vec![(0, 0); old.len() * 2];
+        let mask = self.slots.len() - 1;
+        for (key, id) in old.into_iter().filter(|s| s.1 != 0) {
+            let mut at = (key.wrapping_mul(0x9E37_79B1) >> self.shift) as usize;
+            while self.slots[at].1 != 0 {
+                at = (at + 1) & mask;
+            }
+            self.slots[at] = (key, id);
+        }
+    }
+
+    /// The index of `key`, adding it to `values` when it is new.
+    #[inline]
+    fn index(&mut self, key: u32, values: &mut Vec<u32>) -> u32 {
+        let mask = self.slots.len() - 1;
+        let mut at = (key.wrapping_mul(0x9E37_79B1) >> self.shift) as usize;
+        loop {
+            let (k, id) = self.slots[at];
+            if id == 0 {
+                values.push(key);
+                self.slots[at] = (key, values.len() as u32);
+                self.len += 1;
+                if self.len * 2 > self.slots.len() {
+                    self.grow();
+                }
+                return values.len() as u32 - 1;
+            }
+            if k == key {
+                return id - 1;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+}
+
+/// The palette form of 28-byte vertices (`wide`, [`CompactLayer::bytes`]): every x, y, z, u, v is looked up by its bits, so
+/// the palette holds exactly the values the vertices had and decoding gives them back bit for bit. More than [`PALETTE_MAX`] distinct values: the raw form.
+pub fn encode_palette(wide: &[u8]) -> PaletteForm {
+    let n = wide.len() / VERTEX_SIZE;
+    let mut index = ValueIndex::new();
+    let mut values: Vec<u32> = Vec::with_capacity(1024);
+    let mut vertices = Vec::with_capacity(n * PALETTE_VERTEX_SIZE);
+    for v in wide.as_chunks::<VERTEX_SIZE>().0 {
+        let word = |o: usize| u32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]]);
+        for o in [0usize, 4, 8, 16, 20] {
+            let i = index.index(word(o), &mut values);
+            vertices.extend_from_slice(&(i as u16).to_le_bytes());
+        }
+        if values.len() > PALETTE_MAX {
+            return encode_raw(wide);
+        }
+        vertices.extend_from_slice(&[v[12], v[13]]);
+        vertices.extend_from_slice(&v[24..28]);
+    }
+    PaletteForm { vertices, values, raw: false }
+}
+
+/// The raw form: no sharing, five values per vertex.
+fn encode_raw(wide: &[u8]) -> PaletteForm {
+    let n = wide.len() / VERTEX_SIZE;
+    let mut vertices = Vec::with_capacity(n * PALETTE_VERTEX_SIZE);
+    let mut values = Vec::with_capacity(n * 5);
+    for (k, v) in wide.as_chunks::<VERTEX_SIZE>().0.iter().enumerate() {
+        let word = |o: usize| u32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]]);
+        for o in [0usize, 4, 8, 16, 20] {
+            values.push(word(o));
+        }
+        vertices.extend_from_slice(&(k as u32).to_le_bytes());
+        vertices.extend_from_slice(&[0; 6]);
+        vertices.extend_from_slice(&[v[12], v[13]]);
+        vertices.extend_from_slice(&v[24..28]);
+    }
+    PaletteForm { vertices, values, raw: true }
+}
+
+/// The vertices of a palette form, decoded as the shader does.
+pub fn decode_palette(form: &PaletteForm) -> Vec<Vertex> {
+    form.vertices
+        .as_chunks::<PALETTE_VERTEX_SIZE>()
+        .0
+        .iter()
+        .map(|v| {
+            let idx = |o: usize| u16::from_le_bytes([v[o], v[o + 1]]) as usize;
+            let val = |i: usize| f32::from_bits(form.values[i]);
+            let (p, uv) = if form.raw {
+                let b = u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as usize * 5;
+                ([val(b), val(b + 1), val(b + 2)], [val(b + 3), val(b + 4)])
+            } else {
+                ([val(idx(0)), val(idx(2)), val(idx(4))], [val(idx(6)), val(idx(8))])
+            };
+            Vertex { pos: p, light: [v[10], v[11]], uv, rgba: [v[12], v[13], v[14], v[15]] }
+        })
+        .collect()
 }
 
 /// A vertex as the shader reads it (for the round-trip test and tools).
@@ -155,7 +326,11 @@ pub fn compact(data: &[u32], vertex_count: i32, mode: u32, textured: bool, color
 
 /// Converts the batch of terrain layer `layer` (0 opaque and cut-out: bucketed by facing; 1 translucent: the mesher's order).
 pub fn compact_layer(layer: usize, data: &[u32], vertex_count: i32, mode: u32, textured: bool, colored: bool, has_brightness: bool) -> CompactLayer {
-    compact_with(data, vertex_count, mode, textured, colored, has_brightness, layer == 0)
+    let mut c = compact_with(data, vertex_count, mode, textured, colored, has_brightness, layer == 0);
+    if palette_encoding() && !c.is_empty() {
+        c.palette = Some(Arc::new(encode_palette(&c.bytes)));
+    }
+    c
 }
 
 /// Converts a terrain batch. `data` is vanilla's interleaved layout, 8 words a vertex: position (3 floats), u, v (floats), colour
@@ -473,6 +648,110 @@ mod tests {
         qb.sort();
         assert_eq!(qa, qb);
         assert_eq!(a.bytes.len(), b.bytes.len());
+    }
+
+    /// Quads of random vertices: values of `distinct` kinds (positions and uv share the pool), random light and colour.
+    fn random_layer(n_quads: usize, pool: &[f32], seed: u64) -> CompactLayer {
+        let mut s = seed;
+        let mut next = move || {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            s.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let mut data = Vec::new();
+        for _ in 0..n_quads * 4 {
+            let rgba = (next() as u32).to_le_bytes();
+            let light = ((next() % 256) as u16, (next() % 256) as u16);
+            let mut f = || pool[(next() >> 20) as usize % pool.len()];
+            data.extend_from_slice(&vert([f(), f(), f()], [f(), f()], rgba, light));
+        }
+        compact_with(&data, (n_quads * 4) as i32, GL_QUADS, true, true, true, true)
+    }
+
+    #[test]
+    fn the_palette_form_decodes_to_the_same_bits_as_the_wide_vertices() {
+        // odd values on purpose: 1/9, the sprite coordinate that quantising moved, a NaN payload, -0.0, subnormals, infinities
+        let pool = [0.0, -0.0, 1.0, 1.0 / 9.0, 8.0 / 9.0 + 2.0, 0.125_019_53, 6.133_333, f32::from_bits(0x7fc0_1234), f32::from_bits(1), f32::INFINITY, -17.5, 255.9375];
+        let c = random_layer(200, &pool, 7);
+        let form = encode_palette(&c.bytes);
+        assert!(!form.raw);
+        assert_eq!(form.vertices.len(), c.bytes.len() / VERTEX_SIZE * PALETTE_VERTEX_SIZE);
+        assert!(form.values.len() <= pool.len(), "{} values for a pool of {}", form.values.len(), pool.len());
+        let (wide, pal) = (decode(&c.bytes), decode_palette(&form));
+        assert_eq!(wide.len(), pal.len());
+        for (i, (a, b)) in wide.iter().zip(&pal).enumerate() {
+            let bits = |v: &Vertex| [v.pos[0].to_bits(), v.pos[1].to_bits(), v.pos[2].to_bits(), v.uv[0].to_bits(), v.uv[1].to_bits()];
+            assert_eq!(bits(a), bits(b), "vertex {i}");
+            assert_eq!((a.light, a.rgba), (b.light, b.rgba), "vertex {i}");
+        }
+    }
+
+    #[test]
+    fn the_palette_holds_each_distinct_bit_pattern_once_in_first_use_order() {
+        let c = compact_with(&quad(top(), [[0.25, 0.75]; 4], [1, 2, 3, 4], (16, 224)), 4, GL_QUADS, true, true, true, false);
+        let form = encode_palette(&c.bytes);
+        // x: 1, 2 (then repeats); y: 3; z: 4, 3; u .25; v .75
+        let values: Vec<f32> = form.values.iter().map(|&b| f32::from_bits(b)).collect();
+        assert_eq!(values, vec![1.0, 3.0, 4.0, 0.25, 0.75, 2.0]);
+        let v0 = &form.vertices[..PALETTE_VERTEX_SIZE];
+        assert_eq!(&v0[..10], &[0, 0, 1, 0, 2, 0, 3, 0, 4, 0], "indices of x y z u v of the first vertex");
+        assert_eq!((v0[10], v0[11]), (16, 224));
+        assert_eq!(&v0[12..], &[1, 2, 3, 4]);
+        assert_eq!(form.gpu_bytes(), 4 * 16 + 6 * 4);
+        // -0.0 and 0.0 are different bit patterns: both stay
+        let z = compact_with(&quad([[0.0, -0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, -0.0, 0.0]], [[0.0; 2]; 4], [0; 4], (0, 0)), 4, GL_QUADS, true, true, true, false);
+        let zf = encode_palette(&z.bytes);
+        assert!(zf.values.contains(&(-0.0f32).to_bits()) && zf.values.contains(&0.0f32.to_bits()));
+        assert_eq!(decode_palette(&zf)[0].pos[1].to_bits(), (-0.0f32).to_bits());
+    }
+
+    #[test]
+    fn a_layer_with_more_than_65536_distinct_values_gets_the_raw_form_and_still_decodes_exactly() {
+        // 15000 quads of random floats: 5 distinct values a vertex
+        let mut s = 99u64;
+        let mut next = move || {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            f32::from_bits(0x3f80_0000 | ((s.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 41) as u32))
+        };
+        let n = 15_000;
+        let mut data = Vec::new();
+        for _ in 0..n * 4 {
+            data.extend_from_slice(&vert([next(), next(), next()], [next(), next()], [9, 8, 7, 6], (5, 4)));
+        }
+        let c = compact_with(&data, (n * 4) as i32, GL_QUADS, true, true, true, false);
+        let form = encode_palette(&c.bytes);
+        assert!(form.raw);
+        assert_eq!(form.values.len(), n * 4 * 5);
+        assert_eq!(form.vertices.len(), n * 4 * PALETTE_VERTEX_SIZE);
+        assert_eq!(form.base_word(10), 10 | PALETTE_RAW);
+        let (wide, pal) = (decode(&c.bytes), decode_palette(&form));
+        assert!(wide.iter().zip(&pal).all(|(a, b)| a.pos.map(f32::to_bits) == b.pos.map(f32::to_bits) && a.uv.map(f32::to_bits) == b.uv.map(f32::to_bits) && a.rgba == b.rgba && a.light == b.light));
+        // exactly 65536 distinct values still fit the 16-bit form
+        let pool: Vec<f32> = (0..PALETTE_MAX).map(|i| f32::from_bits(0x3f80_0000 + i as u32)).collect();
+        let mut data = Vec::new();
+        for q in 0..PALETTE_MAX / 5 + 1 {
+            for k in 0..4 {
+                let at = (q * 4 + k) * 5;
+                let g = |i: usize| pool[(at + i) % PALETTE_MAX];
+                data.extend_from_slice(&vert([g(0), g(1), g(2)], [g(3), g(4)], [0; 4], (0, 0)));
+            }
+        }
+        let c = compact_with(&data, (data.len() / 8) as i32, GL_QUADS, true, true, true, false);
+        let form = encode_palette(&c.bytes);
+        assert!(!form.raw && form.values.len() == PALETTE_MAX, "{} values, raw {}", form.values.len(), form.raw);
+        assert_eq!(decode_palette(&form)[3].pos.map(f32::to_bits), decode(&c.bytes)[3].pos.map(f32::to_bits));
+        assert_eq!(form.base_word(10), 10);
+    }
+
+    #[test]
+    fn compact_layer_makes_no_form_unless_the_encoding_is_switched_on() {
+        // (the switch is process-wide and only `tests/terrain_palette.rs` turns it on, in a process of its own)
+        let data = quad(top(), [[0.25, 0.75]; 4], [1, 2, 3, 4], (16, 224));
+        assert!(!palette_encoding());
+        assert!(compact_layer(0, &data, 4, GL_QUADS, true, true, true).palette.is_none());
     }
 
     #[test]

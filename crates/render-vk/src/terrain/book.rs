@@ -16,6 +16,8 @@ pub type RegionKey = (i32, i32);
 pub const LAYERS: usize = 2;
 /// The first capacity of an arena: 64 Ki vertices = 1 MiB.
 pub const INITIAL_ARENA_VERTICES: u32 = 1 << 16;
+/// The first capacity of the palette buffer: 64 Ki words = 256 KiB.
+pub const INITIAL_PALETTE_WORDS: u32 = 1 << 16;
 
 pub fn region_of(key: SectionKey) -> RegionKey {
     (key.0 >> 3, key.2 >> 3)
@@ -56,6 +58,8 @@ pub struct SectionRec {
     pub lod: u8,
     pub region: RegionKey,
     pub places: [Option<Place>; LAYERS],
+    /// Where each layer's palette is in the palette buffer (SOD-5; counted in `u32` words; `None` in the 28-byte vertex mode).
+    pub pal: [Option<Place>; LAYERS],
     pub shapes: [LayerShape; LAYERS],
     pub facing_mask: [u8; LAYERS],
     /// Seconds since the terrain was made, when the section was made drawable (the fade of VK-F1 reads it).
@@ -88,7 +92,6 @@ pub struct Inserted {
     pub region_slot: u32,
 }
 
-#[derive(Default)]
 pub struct Book {
     slots: Vec<Option<SectionRec>>,
     /// Slots ready for reuse.
@@ -108,6 +111,27 @@ pub struct Book {
     key_of: Vec<SectionKey>,
     /// Per layer and table slot, the vertex bounds of the layer (min xyz, max xyz; 1/1024 block, section-relative; zeros while the layer is absent).
     bounds_of: [Vec<[i16; 6]>; LAYERS],
+    /// The palettes of the sections (SOD-5), one buffer for all regions: counted in `u32` words.
+    palette: RangeAlloc,
+}
+
+impl Default for Book {
+    fn default() -> Book {
+        Book {
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            held_slots: VecDeque::new(),
+            by_key: HashMap::new(),
+            regions: HashMap::new(),
+            region_slots: Vec::new(),
+            free_region_slots: Vec::new(),
+            layer_masks: Vec::new(),
+            region_slot_of: Vec::new(),
+            key_of: Vec::new(),
+            bounds_of: Default::default(),
+            palette: RangeAlloc::new(INITIAL_PALETTE_WORDS),
+        }
+    }
 }
 
 /// The new capacity of an arena that cannot hold `need` more vertices: at least half as much again.
@@ -224,7 +248,7 @@ impl Book {
         let region_slot = region.slot;
         let mask = places.iter().enumerate().fold(0u8, |m, (l, p)| m | u8::from(p.is_some()) << l);
         let facing_mask = shapes.map(|s| s.facing_mask);
-        let rec = SectionRec { key, lod, region: region_key, places, shapes, facing_mask, first_drawn };
+        let rec = SectionRec { key, lod, region: region_key, places, pal: [None; LAYERS], shapes, facing_mask, first_drawn };
         let slot = match self.free_slots.pop() {
             Some(s) => {
                 self.slots[s as usize] = Some(rec);
@@ -252,6 +276,36 @@ impl Book {
         Inserted { slot, region: region_key, region_slot }
     }
 
+    /// The palette buffer's logical capacity in words.
+    pub fn palette_capacity(&self) -> u32 {
+        self.palette.capacity()
+    }
+
+    /// Words of palettes in use by live sections.
+    pub fn palette_live_words(&self) -> u32 {
+        self.palette.live()
+    }
+
+    /// Reserves `words` words of the palette buffer for layer `layer` of the section in `slot` (SOD-5), growing the logical buffer when it is full (the
+    /// caller makes the buffer behind it match: [`Book::palette_capacity`]). A palette the layer already had is freed first. `None` for a slot with no section.
+    pub fn set_palette(&mut self, slot: u32, layer: usize, words: u32, tag: u64) -> Option<Place> {
+        let old = self.slots.get_mut(slot as usize)?.as_mut()?.pal[layer].take();
+        if let Some(p) = old {
+            self.palette.free_after(p.first, p.count, tag);
+        }
+        let first = match self.palette.alloc(words) {
+            Some(f) => f,
+            None => {
+                let grown = grown_capacity(self.palette.capacity(), words);
+                self.palette.grow(grown);
+                self.palette.alloc(words).expect("a grown palette buffer has room for the allocation that made it grow")
+            }
+        };
+        let place = Place { first, count: words };
+        self.slots.get_mut(slot as usize)?.as_mut()?.pal[layer] = Some(place);
+        Some(place)
+    }
+
     /// Removes the section in `slot`: its ranges and its slot come back once the frames up to `tag` are done. Returns the record.
     pub fn remove(&mut self, slot: u32, tag: u64) -> Option<SectionRec> {
         let rec = self.slots.get_mut(slot as usize)?.take()?;
@@ -265,6 +319,9 @@ impl Book {
                     region.layer_sections[l] -= 1;
                 }
             }
+        }
+        for p in rec.pal.iter().flatten() {
+            self.palette.free_after(p.first, p.count, tag);
         }
         self.held_slots.push_back((tag, slot));
         Some(rec)
@@ -280,6 +337,7 @@ impl Book {
             self.held_slots.pop_front();
             self.free_slots.push(slot);
         }
+        self.palette.release_upto(tag);
         let mut gone = Vec::new();
         for (key, region) in self.regions.iter_mut() {
             for a in &mut region.arenas {
@@ -369,6 +427,30 @@ mod tests {
         let n3 = one(&mut b, (4, 0, 0), Some(50), None, 4);
         assert_eq!(n3.slot, 0);
         assert_eq!(b.section(n3.slot).unwrap().places[0], Some(Place { first: 0, count: 50 }), "the best fit is the freed hole");
+    }
+
+    #[test]
+    fn a_palette_is_held_back_with_its_section_and_the_buffer_grows_when_it_is_full() {
+        let mut b = Book::new();
+        let cap = b.palette_capacity();
+        let a = one(&mut b, (0, 0, 0), Some(10), Some(10), 0);
+        let p0 = b.set_palette(a.slot, 0, 300, 0).unwrap();
+        let p1 = b.set_palette(a.slot, 1, 40, 0).unwrap();
+        assert_eq!((p0.first, p1.first, b.palette_live_words()), (0, 300, 340));
+        assert_eq!(b.section(a.slot).unwrap().pal, [Some(p0), Some(p1)]);
+        // a second palette for the same layer frees the first (held back to frame 1)
+        let p0b = b.set_palette(a.slot, 0, 100, 1).unwrap();
+        assert_eq!(p0b.first, 340, "the old range is not reused before frame 1 is done");
+        b.remove(a.slot, 2);
+        b.release_upto(1);
+        let c = one(&mut b, (1, 0, 0), Some(10), None, 3);
+        assert_eq!(b.set_palette(c.slot, 0, 300, 3).unwrap().first, 0, "the first palette's range came back with frame 1");
+        b.release_upto(2);
+        assert_eq!(b.palette_live_words(), 300);
+        // a palette bigger than what is left grows the buffer by at least half
+        let big = b.set_palette(c.slot, 1, cap, 3).unwrap();
+        assert!(b.palette_capacity() >= cap + cap / 2 && big.count == cap, "{} -> {}", cap, b.palette_capacity());
+        assert_eq!(b.set_palette(99, 0, 4, 3), None, "no such section");
     }
 
     #[test]

@@ -94,6 +94,8 @@ pub const PERFORMANCE: &[Row] = &[
     row("fps_limit", "Max FPS", Control::Fps, false, false, "10 to 260, then Unlimited. Game Setting follows the Max Framerate option of Video Settings (none, Balanced 120, Power saver 35)."),
     row("frame_limiter", "Frame Limiter", Control::Choice(FRAME_LIMITERS), false, false, "Smooth: absolute-deadline pacing on a high-resolution timer with a short spin at the end, like NVIDIA's or RTSS's limiter (flat frame times, no pixel changes). Vanilla: the original's sleep sync."),
     row("limiter_point", "Limiter Point", Control::Choice(LIMITER_POINTS), false, false, "Where the smooth limiter waits. Before Present: right before the buffer swap, the swaps are evenly spaced (flattest frame times). Before Input: at the start of the frame, the freshest input. After Present: right after the swap."),
+    row("vk_vertex_palette", "Compact Vertices", Control::Toggle, true, false, "The terrain's vertices take 16 bytes on the graphics card instead of 28: each section keeps a palette of the exact values and a vertex holds indices into it. The picture is the same; it saves graphics memory and bandwidth, which helps on weak and integrated graphics cards. Changing it builds the world's sections again. With the native terrain only."),
+    row("entity_indirect", "Indirect Entity Draws", Control::Toggle, true, false, "A batch of mobs, items and item frames is one indirect draw instead of one draw per mesh: about a hundred draw calls a frame instead of a thousand or more, which a weak graphics card's driver feels. Needs the modern tier (bindless entity textures). The picture is the same."),
 ];
 
 /// The particle amounts: ten groups and two switches.

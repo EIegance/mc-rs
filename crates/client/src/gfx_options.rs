@@ -23,9 +23,15 @@
 //!   position alone, so neighbouring sections' shared corners are bit-identical and the 1-pixel cracks of the original's per-section matrices (and its
 //!   sparkle) are gone; the section graph then lets the faces on a section's box block (much more culling). Default [`VK_WATERTIGHT_DEFAULT`] (on); off is the
 //!   original's chain of matrices. Applies at once.
+//! - `vk_vertex_palette=on|off` (SOD-5, `renderer=vulkan` with the native terrain; the picture is the same): the terrain's vertices are 16 bytes (five 16-bit
+//!   indices into a per-section palette of the exact `f32` values, colour, light) instead of 28, which saves vertex memory and bandwidth on weak graphics
+//!   cards. Default [`VK_VERTEX_PALETTE_DEFAULT`]. Switching it meshes the world again.
 //! - `emu_thread=on|off` (EP2, `renderer=vulkan` only): the GL emulator's work (state, batching, Vulkan recording) runs on a worker thread,
 //!   which also submits and presents the frames (EMU-RT); the main thread only queues the GL calls and goes on to the next frame. The picture
 //!   is the same; default [`EMU_THREAD_DEFAULT`].
+//! - `entity_indirect=on|off` (SOD-16, `renderer=vulkan`, modern tier; the picture is the same): a batch of mobs, items and item frames is drawn by one
+//!   indirect call per arena chunk instead of one draw per mesh, about 100 draw calls a frame instead of 1 200-3 200, which is what a weak graphics card's
+//!   driver pays for. Default [`ENTITY_INDIRECT_DEFAULT`]. Applies at once.
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
@@ -124,8 +130,12 @@ pub struct GfxOptions {
     pub section_graph_gl: bool,
     /// `vk_watertight_seams` (SOD-6b; only the Vulkan renderer's native terrain reads it).
     pub vk_watertight_seams: bool,
+    /// `vk_vertex_palette` (SOD-5; only the Vulkan renderer's native terrain reads it).
+    pub vk_vertex_palette: bool,
     /// `emu_thread` (EP2; only the Vulkan renderer reads it): the GL emulator's work on a worker thread.
     pub emu_thread: bool,
+    /// `entity_indirect` (SOD-16; only the Vulkan renderer's bindless entity batches read it).
+    pub entity_indirect: bool,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
@@ -178,8 +188,10 @@ impl Default for GfxOptions {
             vk_gpu_translucent: VK_GPU_TRANSLUCENT_DEFAULT,
             section_graph: SECTION_GRAPH_DEFAULT,
             vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
+            vk_vertex_palette: VK_VERTEX_PALETTE_DEFAULT,
             section_graph_gl: false,
             emu_thread: EMU_THREAD_DEFAULT,
+            entity_indirect: ENTITY_INDIRECT_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             lazy_animation: default_lazy_animation("gl"),
@@ -268,7 +280,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "vk_gpu_translucent" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "vk_vertex_palette" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" && k != "entity_indirect" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -326,7 +338,9 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.section_graph = resolve_switch(&value, "section_graph", SECTION_GRAPH_DEFAULT, warnings);
     o.section_graph_gl = resolve_switch(&value, "section_graph_gl", false, warnings);
     o.vk_watertight_seams = resolve_switch(&value, "vk_watertight_seams", VK_WATERTIGHT_DEFAULT, warnings);
+    o.vk_vertex_palette = resolve_switch(&value, "vk_vertex_palette", VK_VERTEX_PALETTE_DEFAULT, warnings);
     o.emu_thread = resolve_emu_thread(&value, warnings);
+    o.entity_indirect = resolve_switch(&value, "entity_indirect", ENTITY_INDIRECT_DEFAULT, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
@@ -714,6 +728,14 @@ pub const SECTION_GRAPH_DEFAULT: bool = true;
 /// The default of `vk_watertight_seams` (SOD-6b): on. Not vanilla (the Vulkan renderer only): the 1-pixel seam cracks of the original are gone.
 pub const VK_WATERTIGHT_DEFAULT: bool = true;
 
+/// The default of `vk_vertex_palette` (SOD-5): on. The picture is byte-identical to the 28-byte vertex (`MC_GFX_DIFF=vertex_palette`); the vertices take
+/// 16 bytes instead of 28 on the graphics card.
+pub const VK_VERTEX_PALETTE_DEFAULT: bool = true;
+
+/// The default of `entity_indirect` (SOD-16): on. The draws are the same commands in the same order (`MC_GFX_DIFF=entity_indirect`); a batch is one indirect
+/// call instead of one draw per mesh. It only matters on the modern tier (bindless entity textures), and is ignored elsewhere.
+pub const ENTITY_INDIRECT_DEFAULT: bool = true;
+
 /// An on / off key from the file / environment value: a bad value warns and keeps the default.
 fn resolve_switch(value: &dyn Fn(&str) -> Option<String>, key: &str, default: bool, warnings: &mut Vec<String>) -> bool {
     match value(key) {
@@ -1010,7 +1032,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "section_graph", "section_graph_gl", "vk_watertight_seams", "emu_thread", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1087,7 +1109,9 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
     v.push(("vk_watertight_seams".into(), onoff(o.vk_watertight_seams)));
+    v.push(("vk_vertex_palette".into(), onoff(o.vk_vertex_palette)));
     v.push(("emu_thread".into(), onoff(o.emu_thread)));
+    v.push(("entity_indirect".into(), onoff(o.entity_indirect)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -1716,6 +1740,36 @@ lazy_animation=on", &none).lazy_animation);
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("vk_gpu_translucent"), at("gpu_culling") + 1);
+    }
+
+    #[test]
+    fn vk_vertex_palette_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_vertex_palette, VK_VERTEX_PALETTE_DEFAULT);
+        let (o, w) = options("vk_vertex_palette=off", &[]);
+        assert_eq!((o.vk_vertex_palette, w.len()), (false, 0));
+        assert!(options("vk_vertex_palette=off", &[("MC_GFX_VK_VERTEX_PALETTE", "on")]).0.vk_vertex_palette);
+        let (o, w) = options("vk_vertex_palette=maybe", &[]);
+        assert_eq!((o.vk_vertex_palette, w.len()), (VK_VERTEX_PALETTE_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_vertex_palette: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_vertex_palette".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_vertex_palette"), at("vk_watertight_seams") + 1);
+    }
+
+    #[test]
+    fn entity_indirect_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().entity_indirect, ENTITY_INDIRECT_DEFAULT);
+        let (o, w) = options("entity_indirect=off", &[]);
+        assert_eq!((o.entity_indirect, w.len()), (false, 0));
+        assert!(options("entity_indirect=off", &[("MC_GFX_ENTITY_INDIRECT", "on")]).0.entity_indirect);
+        let (o, w) = options("entity_indirect=maybe", &[]);
+        assert_eq!((o.entity_indirect, w.len()), (ENTITY_INDIRECT_DEFAULT, 1));
+        let e = entries(&GfxOptions { entity_indirect: false, ..GfxOptions::default() });
+        assert!(e.contains(&("entity_indirect".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("entity_indirect"), at("emu_thread") + 1);
     }
 
     #[test]

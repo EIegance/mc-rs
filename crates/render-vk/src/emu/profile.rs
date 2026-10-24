@@ -56,6 +56,8 @@ pub struct Totals {
     pub entity_draws: u64,
     /// Bindless batches (N1c) are drawn by `vkCmdDrawIndexedIndirect`: the calls (a batch is one unless its meshes sit in several arena chunks).
     pub entity_indirect_calls: u64,
+    /// The `vkCmdDrawIndexed*` commands the entity batches issued (SOD-16): one per run drawn directly, one per arena chunk drawn indirectly.
+    pub entity_vk_draws: u64,
     /// Why batches ended (only counted while profiling): a part under another [`crate::entities::batch::Prep`] (by the part of it that differs;
     /// several can differ at once), and the rest (the emulator recorded something else: another draw, a clear, an upload).
     pub entity_end_prep: [u64; 6],
@@ -200,12 +202,13 @@ impl Profile {
         );
         if t.entity_batches > 0 {
             s.push_str(&format!(
-                "[emu-profile]   native entities: {:.1} batches/frame, {:.0} model parts, {:.0} instanced draws, {:.1} indirect calls/frame
+                "[emu-profile]   native entities: {:.1} batches/frame, {:.0} model parts, {:.0} instanced draws, {:.1} indirect calls/frame, {:.1} Vulkan draw commands/frame
 ",
                 t.entity_batches as f64 / n,
                 t.entity_instances as f64 / n,
                 t.entity_draws as f64 / n,
-                t.entity_indirect_calls as f64 / n
+                t.entity_indirect_calls as f64 / n,
+                t.entity_vk_draws as f64 / n
             ));
         }
         if t.entity_batches > 0 && t.entity_end_state > 0 {

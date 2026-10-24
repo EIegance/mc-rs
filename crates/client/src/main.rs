@@ -28,6 +28,7 @@ mod fog_curve_screen;
 mod fog_options;
 mod mip_options;
 mod rod_fix;
+mod gpu_marks;
 mod gpu_timer;
 mod bg_fps;
 mod ctrl_sprint;
@@ -2474,6 +2475,7 @@ impl App {
         if let Some(v) = self.vk.as_ref() {
             v.begin_frame();
         }
+        gpu_marks::begin();
         unsafe {
             gl::PushMatrix();
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -2526,6 +2528,7 @@ impl App {
                 s.render(ctx, mouse_x, mouse_y, partial);
             }
         });
+        gpu_marks::mark("gui");
         // `Minecraft.runGameLoop`: `toast.render()` after the screen
         client_stats::render_toast(ctx, sw, sh);
         if !item_render::lighting::LEFT_ON.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -2540,6 +2543,7 @@ impl App {
             gl::PopMatrix();
             gl::Flush();
         }
+        gpu_marks::end();
         if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
             self.handle(a, event_loop);
         }
@@ -2587,6 +2591,8 @@ impl App {
                     let mut next_frame = || {
                         if let Some(v) = vk {
                             v.end_frame();
+                            // (SOD-5: a key the diff switches between frames reaches the backend here, as at the start of a game frame)
+                            v.apply_options();
                             v.begin_frame();
                         }
                     };
@@ -3388,6 +3394,28 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (section_graph::TESTED.load(Ordering::Relaxed), section_graph::CULLED.load(Ordering::Relaxed)),
             exact: true,
         }),
+        // SOD-5: `MC_GFX_DIFF=vertex_palette:2000:7` draws random cameras with the 28-byte terrain vertices, then (after meshing the world again) with the
+        // palette vertices, and compares the frames (a switch costs a remesh, so the two runs are not interleaved: see `palette_diff`)
+        "vertex_palette" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "frames",
+            verb: "skipped",
+            set: |on| gfx_options::edit("vk_vertex_palette", Some(if on { "on" } else { "off" })),
+            counts: || (0, 0),
+            exact: true,
+        }),
+        // SOD-16: `MC_GFX_DIFF=entity_indirect:2000:1` draws random cameras with one draw per mesh and with one indirect call per batch. The switch goes
+        // to the emulator at once, in the stream's order (the option reaches it a frame later); the counts are (entity batches, of them indirect)
+        "entity_indirect" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "entity batches",
+            verb: "skipped",
+            set: vk_backend::set_entity_indirect_now,
+            counts: vk_backend::entity_batch_counts,
+            exact: true,
+        }),
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",
@@ -3515,6 +3543,21 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
     };
     let (mut same, mut differ) = (0u32, 0u32);
     let only: Option<u32> = std::env::var("MC_GFX_DIFF_ONLY").ok().and_then(|v| v.trim().parse().ok());
+    if toggle.key == "vertex_palette" {
+        // the cameras of the other keys' loop below, made first
+        let mut cams = Vec::new();
+        for i in 0..n {
+            let cam = (
+                s.camera.0 + (next() * 2.0 - 1.0) * radius,
+                s.camera.1 + (next() * 2.0 - 1.0) * vradius,
+                s.camera.2 + (next() * 2.0 - 1.0) * radius,
+                (next() * 360.0) as f32,
+                (next() * 180.0 - 90.0) as f32,
+            );
+            cams.push(if i == 0 { s.camera } else { cam });
+        }
+        return palette_diff(ctx, g, s, &cams, &mut frame, toggle.set, only);
+    }
     let t0 = (toggle.counts)();
     for i in 0..n {
         let mut cam = (
@@ -3593,6 +3636,109 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
     let (tested, culled) = (now.0 - t0.0, now.1 - t0.1);
     eprintln!("[{tag}] {} {n} cameras: {same} identical, {differ} differ; {culled} of {tested} {} {}", toggle.key, toggle.what, toggle.verb);
     differ == 0 && culled > 0
+}
+
+/// A hash of a frame's pixels (for comparing two runs without keeping the frames).
+fn frame_hash(px: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ px.len() as u64;
+    let (words, rest) = px.as_chunks::<8>();
+    for w in words {
+        h = (h ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3).rotate_left(29);
+    }
+    for &b in rest {
+        h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// `MC_GFX_DIFF=vertex_palette:N[:seed[:radius[:vertical radius]]]` (SOD-5): the scene drawn from `cams` with the 28-byte terrain vertices, then with the
+/// palette vertices, every frame compared by its hash. Switching the key makes the terrain drop its sections and the game mesh them again, so the cameras
+/// are all drawn in one form first and then in the other (the picture does not depend on the order). Prints the terrain's vertex bytes of each form.
+fn palette_diff(
+    ctx: &mut Ctx,
+    g: &mut game::Game,
+    s: &worlds::SceneSpec,
+    cams: &[(f64, f64, f64, f32, f32)],
+    frame: &mut dyn FnMut(&mut game::Game, &mut Ctx, bool) -> Vec<u8>,
+    set: fn(bool),
+    only: Option<u32>,
+) -> bool {
+    let tag = "gfx-diff";
+    let mut hashes: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
+    let mut kept: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    let mut stats = Vec::new();
+    // (`MC_PALETTE_DIFF_FORMS=off,off`: the two runs in the forms named, e.g. to see that the 28-byte frames repeat themselves)
+    let forms: Vec<bool> = std::env::var("MC_PALETTE_DIFF_FORMS")
+        .ok()
+        .map(|v| v.split(',').map(|f| f.trim() == "on").collect())
+        .filter(|f: &Vec<bool>| f.len() == 2)
+        .unwrap_or_else(|| vec![false, true]);
+    for (phase, on) in forms.iter().copied().enumerate() {
+        set(on);
+        // (the first frame applies the option to the backend, which drops the terrain's sections; the game then meshes them again)
+        g.pin_camera(s.camera, s.camera);
+        frame(g, ctx, on);
+        g.reload_renderers_now(ctx);
+        // one frame so that the sections are in the arenas, and one to settle
+        for _ in 0..2 {
+            frame(g, ctx, on);
+        }
+        for (i, cam) in cams.iter().enumerate() {
+            if only.is_some_and(|o| o as usize != i) {
+                continue;
+            }
+            g.pin_camera(*cam, *cam);
+            let px = frame(g, ctx, on);
+            hashes[phase].push(frame_hash(&px));
+            if only.is_some() {
+                kept[phase] = px;
+            }
+        }
+        stats.push(vk_backend::terrain_f3_lines().last().cloned().unwrap_or_default());
+    }
+    let (mut same, mut differ) = (0u32, 0u32);
+    for (i, (a, b)) in hashes[0].iter().zip(&hashes[1]).enumerate() {
+        if a == b {
+            same += 1;
+        } else {
+            differ += 1;
+            if differ <= 10 {
+                eprintln!("[{tag}] camera {i} {:?}: the palette vertex's frame differs", cams[i]);
+            }
+        }
+    }
+    if only.is_some() && !kept[0].is_empty() && kept[0] != kept[1] {
+        // (one camera looked at again: the frames and where they differ, next to the game dir)
+        let (dw, dh) = (ctx.display_width, ctx.display_height);
+        let bad = kept[0].chunks(3).zip(kept[1].chunks(3)).filter(|(a, b)| a != b).count();
+        let first = kept[0].chunks(3).zip(kept[1].chunks(3)).position(|(a, b)| a != b).unwrap_or(0);
+        eprintln!("[{tag}] {bad} pixels differ, the first at ({}, {})", first as i32 % dw, first as i32 / dw);
+        let mut marked = kept[0].clone();
+        for (k, (a, b)) in kept[0].chunks(3).zip(kept[1].chunks(3)).enumerate() {
+            if a != b {
+                marked[k * 3..k * 3 + 3].copy_from_slice(&[255, 0, 255]);
+            }
+        }
+        for (name, px) in [("wide", &kept[0]), ("palette", &kept[1]), ("marked", &marked)] {
+            let mut flipped = Vec::with_capacity(px.len());
+            for row in (0..dh).rev() {
+                flipped.extend_from_slice(&px[(row * dw * 3) as usize..((row + 1) * dw * 3) as usize]);
+            }
+            if let Ok(file) = std::fs::File::create(format!("{tag}-palette-{name}.png")) {
+                let mut enc = png::Encoder::new(std::io::BufWriter::new(file), dw as u32, dh as u32);
+                enc.set_color(png::ColorType::Rgb);
+                enc.set_depth(png::BitDepth::Eight);
+                if let Ok(mut w) = enc.write_header() {
+                    let _ = w.write_image_data(&flipped);
+                }
+            }
+        }
+    }
+    eprintln!("[{tag}] 28-byte vertices: {}", stats[0]);
+    eprintln!("[{tag}] palette vertices: {}", stats[1]);
+    eprintln!("[{tag}] vertex_palette {} cameras: {same} identical, {differ} differ", same + differ);
+    // (the second form must really be the palette: its vertices are 16 bytes)
+    differ == 0 && same > 0 && (forms != [false, true] || (stats[1].contains("16 B") && stats[0].contains("28 B")))
 }
 
 /// `MC_GFX_BENCH=<key>:N[:rounds]`: draws the scene's frame N times (after a warm-up) with the key off and N times with it on,
