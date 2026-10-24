@@ -119,7 +119,8 @@ impl Plan {
             Mode::Exact if sky == Sky::Drawn => return None,
             _ => {}
         }
-        if !fog.linear || !fog.radial || !(fog.end > 0.0) || !(fog.end > fog.start) || !fog.end.is_finite() {
+        let range = fog.end.is_finite() && fog.end > 0.0 && fog.end > fog.start;
+        if !(fog.linear && fog.radial && range) {
             return None;
         }
         Some(Plan { reach: f64::from(fog.end) + EYE_SLACK })
