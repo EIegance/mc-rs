@@ -47,6 +47,7 @@ weather_opacity=40
 rain_radius=fast
 biome_blend=5
 fog_cull=on
+dynamic_lights=fancy
 zoom_key=off
 zoom_amount=7
 zoom_easing=on

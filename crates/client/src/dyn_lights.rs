@@ -385,12 +385,12 @@ mod tests {
     fn raising_a_lightmap_coordinate_touches_only_the_block_part_and_never_lowers_it() {
         let s = [src(0.0, 0.0, 0.0, 14.0)];
         // sky 12, block 5: coordinate sky << 16 | block * 16
-        let level = 12 << 16 | 5 * 16;
+        let level = (12 << 16) | (5 * 16);
         let r = raise_with(&s, level, [0.0, 0.0, 0.0]);
         assert_eq!(r >> 16, 12, "sky light untouched");
         assert_eq!(r & 0xFFFF, 14 * 16);
         // already brighter than the dynamic light there: unchanged
-        let bright = 3 << 16 | 15 * 16;
+        let bright = (3 << 16) | (15 * 16);
         assert_eq!(raise_with(&s, bright, [0.0, 0.0, 6.0]), bright);
         // out of reach: unchanged; no sources: unchanged
         assert_eq!(raise_with(&s, level, [30.0, 0.0, 0.0]), level);
