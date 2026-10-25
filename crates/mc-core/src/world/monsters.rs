@@ -571,9 +571,15 @@ impl World {
             level = self.get_raw_brightness(x, y, z);
             self.ambient_darkness = old;
         }
-        // (the draw is made whatever the cap: the extension `monster-spawn-max-light` only lowers the threshold, at 7 it is vanilla)
-        let threshold = l.random.next_int_bounded(8).min(self.monster_spawn_max_light);
-        level <= threshold
+        // The vanilla rule: the combined (sky-darkened) brightness against `nextInt(8)`; the draw is made whatever the extension says.
+        let threshold = l.random.next_int_bounded(8);
+        level <= threshold && self.block_light_within_limit(x, y, z)
+    }
+
+    /// The extension `monster-spawn-max-light`: the block light alone (no sky) at most the limit. Vanilla's own rule implies a block
+    /// light of at most 7, so the default limit 7 never refuses anything (and is not even looked up).
+    fn block_light_within_limit(&mut self, x: i32, y: i32, z: i32) -> bool {
+        self.monster_spawn_block_light_limit >= VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT || self.get_raw_block_light(x, y, z) <= self.monster_spawn_block_light_limit
     }
 
     /// `SlimeEntity.canSpawn()`.
@@ -589,7 +595,12 @@ impl World {
                 && y < 70.0
                 && m.living.random.next_float() < 0.5f32
                 && m.living.random.next_float() < self.moon_size()
-                && self.get_raw_brightness(x, floor_d(m.base.y), z) <= m.living.random.next_int_bounded(8).min(self.monster_spawn_max_light)
+                && {
+                    // (vanilla: `getBlockLightValue(x, y, z) <= rand.nextInt(8)`, the draw made after the lookup either way)
+                    let combined = self.get_raw_brightness(x, floor_d(m.base.y), z);
+                    let draw = m.living.random.next_int_bounded(8);
+                    combined <= draw && self.block_light_within_limit(x, floor_d(m.base.y), z)
+                }
             {
                 return self.mob_entity_can_spawn_pub(&m.base);
             }

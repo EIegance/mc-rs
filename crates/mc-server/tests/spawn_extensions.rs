@@ -19,8 +19,8 @@ impl Drop for Temp {
     }
 }
 
-fn config(dir: &Path, monster_spawn_max_light: i32) -> HostConfig {
-    HostConfig { monster_spawn_max_light, ..HostConfig::integrated(dir.join("world"), "spawnext", 0, 0, dir.to_path_buf()) }
+fn config(dir: &Path, monster_spawn_block_light_limit: i32) -> HostConfig {
+    HostConfig { monster_spawn_block_light_limit, ..HostConfig::integrated(dir.join("world"), "spawnext", 0, 0, dir.to_path_buf()) }
 }
 
 #[test]
@@ -28,12 +28,28 @@ fn the_light_cap_reaches_the_three_dimensions_and_is_vanilla_by_default() {
     let tmp = Temp::new("light");
     for (cap, want) in [(7, 7), (0, 0), (5, 5), (15, 15)] {
         let mut host = Host::open(config(&tmp.0, cap), |_, _| {}).expect("the world opens");
-        assert_eq!(host.server.world.monster_spawn_max_light, want);
-        assert_eq!(host.server.with_net_in(-1, |_, w| w.monster_spawn_max_light), want, "the Nether");
-        assert_eq!(host.server.with_net_in(1, |_, w| w.monster_spawn_max_light), want, "the End");
+        assert_eq!(host.server.world.monster_spawn_block_light_limit, want);
+        assert_eq!(host.server.with_net_in(-1, |_, w| w.monster_spawn_block_light_limit), want, "the Nether");
+        assert_eq!(host.server.with_net_in(1, |_, w| w.monster_spawn_block_light_limit), want, "the End");
         drop(host);
         let _ = std::fs::remove_dir_all(tmp.0.join("world"));
     }
+}
+
+#[test]
+fn the_mob_caps_reach_the_three_dimensions_and_are_vanilla_by_default() {
+    use mc_core::world::MobCaps;
+    let tmp = Temp::new("caps");
+    let split = MobCaps { monster: 90, creature: 20, ambient: 0, water: 8, split_monsters: true, monster_surface: 30, monster_underground: 140 };
+    for want in [MobCaps::VANILLA, split] {
+        let mut host = Host::open(HostConfig { mob_caps: want, ..config(&tmp.0, 7) }, |_, _| {}).expect("the world opens");
+        assert_eq!(host.server.world.mob_caps, want);
+        assert_eq!(host.server.with_net_in(-1, |_, w| w.mob_caps), want, "the Nether");
+        assert_eq!(host.server.with_net_in(1, |_, w| w.mob_caps), want, "the End");
+        drop(host);
+        let _ = std::fs::remove_dir_all(tmp.0.join("world"));
+    }
+    assert_eq!(HostConfig::integrated(tmp.0.join("w"), "x", 0, 0, tmp.0.clone()).mob_caps, MobCaps::VANILLA);
 }
 
 #[test]

@@ -43,8 +43,11 @@ pub struct HostConfig {
     /// radius. [`mc_core::world::VANILLA_SIMULATION_DISTANCE`] (7) is vanilla; applied to the three dimensions.
     pub simulation_distance: i32,
     /// The extension `monster-spawn-max-light` (PT3): the brightness at most which hostile mobs spawn
-    /// ([`mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT`], 7, is vanilla); applied to the three dimensions.
-    pub monster_spawn_max_light: i32,
+    /// ([`mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT`], 7, is vanilla); applied to the three dimensions.
+    pub monster_spawn_block_light_limit: i32,
+    /// The extension mob caps (`mob-cap-*`): the natural spawner's per-category caps and the optional sky/underground split of the monsters.
+    /// [`mc_core::world::MobCaps::VANILLA`] (70 / 10 / 15 / 5, no split) is vanilla; applied to the three dimensions.
+    pub mob_caps: mc_core::world::MobCaps,
     /// The extension `server-relight` (P7-14, SRL-1): the server relights stale light and resends it. Default false (vanilla); applied to the three dimensions.
     pub server_relight: bool,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
@@ -209,7 +212,8 @@ impl Host {
             }
         });
         server.set_simulation_distance(cfg.simulation_distance);
-        server.set_monster_spawn_max_light(cfg.monster_spawn_max_light);
+        server.set_monster_spawn_block_light_limit(cfg.monster_spawn_block_light_limit);
+        server.set_mob_caps(cfg.mob_caps);
         server.set_server_relight(cfg.server_relight);
         server.net().net_mode = true;
         server.track_existing_entities();
@@ -669,7 +673,8 @@ mod tests {
             pvp: false,
             view_distance: 4,
             simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
-            monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            monster_spawn_block_light_limit: mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
+            mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             announce_achievements: false,
             enchanting_rework: None,
