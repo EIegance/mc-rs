@@ -306,8 +306,8 @@ mod real {
     }
 
     /// Render Scale: the frame draws into the world target (`percent` per cent of the window) from this point of the GL stream until [`world_end`].
-    pub fn world_begin(percent: u8) {
-        render_vk::emu::world_target::world_begin(u32::from(percent));
+    pub fn world_begin(percent: u8, aa: crate::aa_options::AaOption) {
+        render_vk::emu::world_target::world_begin(u32::from(percent), aa.mode());
     }
 
     /// Render Scale: the world target is stretched over the frame (`upscaler` as `render_scale::upscaler`: 0 nearest, 1 bilinear) and the GUI is
@@ -933,7 +933,7 @@ mod none {
         false
     }
 
-    pub fn world_begin(_percent: u8) {}
+    pub fn world_begin(_percent: u8, _aa: crate::aa_options::AaOption) {}
 
     pub fn world_end(_upscaler: u8) {}
 

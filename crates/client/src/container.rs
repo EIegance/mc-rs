@@ -424,6 +424,10 @@ pub trait Container {
 
     /// `mouseClicked(mouseX, mouseY, button)`.
     fn container_mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        // (a sort in progress holds the player's own clicks: its plan is made for the window as it is)
+        if self.player().borrow().sort.busy() {
+            return;
+        }
         let pick = ctx.options.keys[12].code + 100;
         let is_pick = button == pick;
         let slot = self.slot_at(mouse_x, mouse_y);
@@ -495,6 +499,9 @@ pub trait Container {
 
     /// `mouseReleased(mouseX, mouseY, button)`.
     fn container_mouse_released(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        if self.player().borrow().sort.busy() {
+            return;
+        }
         let slot = self.slot_at(mouse_x, mouse_y);
         let st = self.st_ref();
         let outside = mouse_x < st.x || mouse_y < st.y || mouse_x >= st.x + st.background_width || mouse_y >= st.y + st.background_height;
@@ -567,8 +574,14 @@ pub trait Container {
     fn container_key_pressed(&mut self, ctx: &mut Ctx, key: i32) -> bool {
         let close = key == crate::keys::ESCAPE || key == ctx.options.keys[9].code;
         if close {
+            // (a sort in progress finishes its current chain first: the cursor is empty before the close packet, which follows its clicks)
+            self.player().borrow_mut().sort_before_close();
             // `player.closeMenu()` (the close packet in a server game) comes before the other key handling
             self.player().borrow_mut().net_close();
+        }
+        if self.player().borrow().sort.busy() {
+            // (held: the keys that click are ignored while a sort runs; Escape and the inventory key above still work)
+            return close;
         }
         self.move_hovered_slot_to_hotbar(key);
         if let Some(h) = self.st_ref().hovered {
@@ -582,7 +595,50 @@ pub trait Container {
                 }
             }
         }
+        // the sort key (EXT-SORT-3; not vanilla): after every vanilla key, so a binding clash always leaves vanilla's function working
+        if !close && self.sort_allowed() {
+            self.sort_key_pressed(ctx, key);
+            self.deposit_key_pressed(ctx, key);
+        }
         close
+    }
+
+    /// The screen may sort (the creative screen only on its Inventory tab).
+    fn sort_allowed(&self) -> bool {
+        true
+    }
+
+    /// The window slot id under the mouse, `None` outside the slots.
+    fn sort_hover(&self) -> Option<i32> {
+        self.st_ref().hovered.map(|h| self.slot_index(h))
+    }
+
+    /// The sort key: with the extension on, a sort of what the mouse is over (`inv_sort::trigger::press`).
+    fn sort_key_pressed(&mut self, ctx: &Ctx, key: i32) {
+        let o = &ctx.options;
+        // (any other function of the key wins: the pick, the drop, the hotbar numbers and F3 + key)
+        let f3 = ctx.keys_down.contains(&crate::keys::F3);
+        if !crate::inv_sort::trigger::key_wanted(key, o.keys[crate::inv_sort::KEY_INDEX].code, o.keys[12].code, o.keys[8].code, f3, crate::inv_sort::enabled()) {
+            return;
+        }
+        let hover = self.sort_hover();
+        let layout = crate::inv_sort::store::active_layout(&ctx.game_dir, &ctx.local.name);
+        crate::inv_sort::trigger::press_with(&mut self.player().borrow_mut(), hover, crate::inv_sort::chest_order(), crate::inv_sort::speed(), layout);
+    }
+
+    /// The deposit key (EXT-SORT-9): with the extension on and a container open, the player's items that are not in a kept slot go into it
+    /// (Ctrl: all of them, else those the container already holds an item or group of). The sort key wins when both keys are one.
+    fn deposit_key_pressed(&mut self, ctx: &Ctx, key: i32) {
+        let o = &ctx.options;
+        let f3 = ctx.keys_down.contains(&crate::keys::F3);
+        if key == o.keys[crate::inv_sort::KEY_INDEX].code
+            || !crate::inv_sort::trigger::key_wanted(key, o.keys[crate::inv_sort::DEPOSIT_KEY_INDEX].code, o.keys[12].code, o.keys[8].code, f3, crate::inv_sort::enabled())
+        {
+            return;
+        }
+        let ctrl = ctx.keys_down.contains(&29) || ctx.keys_down.contains(&157);
+        let kept = crate::inv_sort::store::kept_slots(&ctx.game_dir, &ctx.local.name);
+        crate::inv_sort::trigger::press_deposit(&mut self.player().borrow_mut(), ctrl, kept, crate::inv_sort::chest_order(), crate::inv_sort::speed());
     }
 
     /// `moveHoveredSlotToHotbar(key)`.

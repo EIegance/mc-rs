@@ -1,0 +1,451 @@
+//! Dynamic Lights (slice GFXFIX-3; **not vanilla**; option `dynamic_lights`, Video page, Vulkan renderer, applies live, default off).
+//!
+//! Light sources that vanilla only shows as bright models make light around them, on the client alone (what LambDynamicLights does):
+//!
+//! | source | level |
+//! |---|---|
+//! | the held item of a player (the own one: the hand's stack; the others: the selected slot) or a dropped item, when it is a block item | `Block.LIGHT[id]`: torch 14, glowstone / jack o'lantern / beacon / lava 15, redstone torch 7 |
+//! | the same, a lava bucket (item 327) | 15 |
+//! | the same, any other item | 0 |
+//! | an entity that [`is_on_fire`](crate::entity_render::is_on_fire) (burning mobs and players, a charging blaze, flaming arrows) | 15 |
+//! | a fireball | 15 |
+//!
+//! The light of a source is `level - distance` at a point (euclidean, no occlusion: it passes walls, as LambDynamicLights' does), and a point's block light is
+//! raised to the brightest source's, `max(block light, dyn * 16)` in the lightmap's 0..240 units, so a dynamic light never darkens anything. Sky light is
+//! unchanged.
+//!
+//! - **Terrain**: the per-vertex term of `terrain.wgsl` (`render-vk/src/terrain/dynlight.rs`); no remeshing. [`gather`] picks up to [`Mode::max_lights`] sources
+//!   per frame, [`WorldRenderer::set_dyn_lights`](crate::render_world::WorldRenderer::set_dyn_lights) hands them to the sink.
+//! - **Models and hand** (the CPU lightmap coordinate): [`raise`] with the same list and formula, in `Game::render_entities`' light function, the block entities,
+//!   the first-person hand and the particles' cell light.
+//! - `fast` takes the sources' tick positions (they move at 20 Hz) and the nearest 8; `fancy` the interpolated positions and the nearest 32.
+//! - Only the native Vulkan terrain draws it: under GL, or `terrain_path=emulated`, nothing is gathered and every hook is the identity.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+
+use mc_core::entity::Entity;
+
+/// `Items.lava_bucket`.
+pub const LAVA_BUCKET: i32 = 327;
+/// The level of a burning entity, a fireball and a lava bucket.
+pub const FIRE_LEVEL: i32 = 15;
+/// How far past the render distance a source can still light something that is drawn (the brightest level reaches 15 blocks).
+pub const RANGE_MARGIN: f64 = 15.0;
+
+/// The `dynamic_lights` choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Vanilla: no light but the world's own.
+    #[default]
+    Off,
+    /// The 8 nearest sources, at their tick positions.
+    Fast,
+    /// The 32 nearest sources, at their interpolated positions.
+    Fancy,
+}
+
+impl Mode {
+    pub fn parse(v: &str) -> Option<Mode> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Mode::Off),
+            "fast" => Some(Mode::Fast),
+            "fancy" => Some(Mode::Fancy),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Mode::Off => "off",
+            Mode::Fast => "fast",
+            Mode::Fancy => "fancy",
+        }
+    }
+
+    /// The most sources a frame has.
+    pub fn max_lights(self) -> usize {
+        match self {
+            Mode::Off => 0,
+            Mode::Fast => 8,
+            Mode::Fancy => 32,
+        }
+    }
+}
+
+static MODE: AtomicU8 = AtomicU8::new(0);
+
+/// The option as the settings say (what the in-game screens set).
+pub fn mode() -> Mode {
+    match MODE.load(Ordering::Relaxed) {
+        1 => Mode::Fast,
+        2 => Mode::Fancy,
+        _ => Mode::Off,
+    }
+}
+
+/// Sets the option's live value.
+pub fn set_mode(m: Mode) {
+    MODE.store(m as u8, Ordering::Relaxed);
+}
+
+/// What `MC_GFX_DIFF` / `MC_GFX_BENCH` put in the place of the world's sources (the test lights of the proofs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// One level 15 light far outside the world: the shader's path runs, no section is touched, so the frame must not change.
+    Far,
+    /// `n` level 14 lights on a ring of 4 blocks round the camera.
+    Near(u32),
+}
+
+static PROBE: AtomicU8 = AtomicU8::new(0);
+static PROBE_N: AtomicU8 = AtomicU8::new(0);
+
+/// Forces the test lights (None: the world's sources), whatever the option says (with the option at `fancy`).
+pub fn force_probe(p: Option<Probe>) {
+    let (code, n) = match p {
+        None => (0, 0),
+        Some(Probe::Far) => (1, 0),
+        Some(Probe::Near(n)) => (2, n.min(32) as u8),
+    };
+    PROBE_N.store(n, Ordering::Relaxed);
+    PROBE.store(code, Ordering::Relaxed);
+}
+
+fn probe() -> Option<Probe> {
+    match PROBE.load(Ordering::Relaxed) {
+        1 => Some(Probe::Far),
+        2 => Some(Probe::Near(u32::from(PROBE_N.load(Ordering::Relaxed)))),
+        _ => env_probe(),
+    }
+}
+
+/// `MC_GFX_DYN_PROBE=far|near:<n>` (the bench scripts): the test lights of a whole run, as [`force_probe`] makes them for part of one.
+fn env_probe() -> Option<Probe> {
+    static ENV: std::sync::OnceLock<Option<Probe>> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| {
+        let v = std::env::var("MC_GFX_DYN_PROBE").ok()?;
+        let v = v.trim().to_ascii_lowercase();
+        if v == "far" {
+            return Some(Probe::Far);
+        }
+        let n: u32 = v.strip_prefix("near:")?.parse().ok().filter(|n| (1..=32).contains(n))?;
+        Some(Probe::Near(n))
+    })
+}
+
+/// The number of lights a bench's `Probe::Near` makes (`MC_GFX_BENCH=dynamic_lights_near=<n>:...`).
+static BENCH_N: AtomicU8 = AtomicU8::new(1);
+
+pub fn set_bench_n(n: u32) {
+    BENCH_N.store(n.min(32) as u8, Ordering::Relaxed);
+}
+
+pub fn bench_n() -> u32 {
+    u32::from(BENCH_N.load(Ordering::Relaxed))
+}
+
+/// Frames that had sources, and the sources they had (the counts of `MC_GFX_DIFF` / `MC_GFX_BENCH`).
+pub static FRAMES: AtomicU64 = AtomicU64::new(0);
+pub static LIGHTS: AtomicU64 = AtomicU64::new(0);
+
+/// The mode in force: the test's (`fancy`), else the option's.
+pub fn effective_mode() -> Mode {
+    if probe().is_some() {
+        Mode::Fancy
+    } else {
+        mode()
+    }
+}
+
+/// A light source: a world position and the level it shines at its centre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Source {
+    pub pos: [f64; 3],
+    pub level: f32,
+}
+
+/// The light of an item: a block item gives `Block.LIGHT[id]`, a lava bucket 15, anything else 0.
+pub fn item_level(id: i32) -> i32 {
+    if id <= 0 {
+        0
+    } else if id < 256 {
+        mc_core::block::light(id)
+    } else if id == LAVA_BUCKET {
+        FIRE_LEVEL
+    } else {
+        0
+    }
+}
+
+/// The level an entity shines at: the brightest of what it holds, what it is and whether it burns.
+pub fn entity_level(e: &Entity) -> i32 {
+    let mut level = match e {
+        Entity::Item(it) => item_level(it.stack.id),
+        Entity::Player(p) => p.equipment(0).map_or(0, |s| item_level(s.id)),
+        Entity::Fireball(_) => FIRE_LEVEL,
+        _ => 0,
+    };
+    if level < FIRE_LEVEL && crate::entity_render::is_on_fire(e) {
+        level = FIRE_LEVEL;
+    }
+    level
+}
+
+/// `Entity.isOnFire()` for an entity with the common rules only (the player's body).
+pub fn base_on_fire(b: &mc_core::entity::EntityBase) -> bool {
+    !b.immune_to_fire && (b.on_fire_timer > 0 || b.fire_flag)
+}
+
+/// The test lights in force (see [`force_probe`]).
+pub fn forced_probe() -> Option<Probe> {
+    probe()
+}
+
+/// The place a source of `e` shines from: the centre of its box, the eye height (1.62 above the feet) for the light a player holds. `partial` is the tick
+/// fraction to interpolate with (None: the tick position, `fast`).
+pub fn entity_position(e: &Entity, partial: Option<f32>) -> [f64; 3] {
+    let b = e.base();
+    let (x, y, z) = match partial {
+        Some(p) => crate::entity_render::position(e, p),
+        None => (b.x, b.y, b.z),
+    };
+    // (the box moves with the position; the offset to its centre is the same at any point of the tick)
+    let top = if matches!(e, Entity::Player(_)) && entity_level_held(e) { b.shape.min_y + 1.62 } else { (b.shape.min_y + b.shape.max_y) * 0.5 };
+    [x, y + (top - b.y), z]
+}
+
+/// Whether the light of a player comes from what it holds (and not from burning), which puts it at the hand's height.
+fn entity_level_held(e: &Entity) -> bool {
+    matches!(e, Entity::Player(p) if p.equipment(0).is_some_and(|s| item_level(s.id) > 0))
+}
+
+/// The nearest `max` of `sources` to `cam` that reach into the view (`visible` is given the source's box, grown by its level) and lie within `far` (the
+/// render distance in blocks) + [`RANGE_MARGIN`] of the camera; nearest first.
+pub fn select(mut sources: Vec<Source>, cam: (f64, f64, f64), far: f64, max: usize, visible: &dyn Fn([f64; 3], [f64; 3]) -> bool) -> Vec<Source> {
+    let reach = far + RANGE_MARGIN;
+    let d2 = |s: &Source| (s.pos[0] - cam.0).powi(2) + (s.pos[1] - cam.1).powi(2) + (s.pos[2] - cam.2).powi(2);
+    sources.retain(|s| {
+        let r = f64::from(s.level);
+        s.level > 0.0 && d2(s) <= reach * reach && visible([s.pos[0] - r, s.pos[1] - r, s.pos[2] - r], [s.pos[0] + r, s.pos[1] + r, s.pos[2] + r])
+    });
+    sources.sort_by(|a, b| d2(a).total_cmp(&d2(b)));
+    sources.truncate(max);
+    sources
+}
+
+/// The test lights of a probe, for a camera at `cam`.
+pub fn probe_sources(p: Probe, cam: (f64, f64, f64)) -> Vec<Source> {
+    match p {
+        Probe::Far => vec![Source { pos: [cam.0 + 1.0e6, 64.0, cam.2], level: 15.0 }],
+        Probe::Near(n) => (0..n)
+            .map(|i| {
+                let a = f64::from(i) / f64::from(n.max(1)) * std::f64::consts::TAU;
+                Source { pos: [cam.0 + 4.0 * a.cos(), cam.1, cam.2 + 4.0 * a.sin()], level: 14.0 }
+            })
+            .collect(),
+    }
+}
+
+/// `max over sources of (level - distance)`, clamped at 0: the dynamic light at a point, in the lightmap's 0..15 units. This is the vertex shader's loop.
+pub fn level_at(sources: &[Source], p: [f64; 3]) -> f32 {
+    let mut d = 0f32;
+    for s in sources {
+        let (dx, dy, dz) = (p[0] - s.pos[0], p[1] - s.pos[1], p[2] - s.pos[2]);
+        d = d.max(s.level - (dx * dx + dy * dy + dz * dz).sqrt() as f32);
+    }
+    d
+}
+
+/// A lightmap coordinate `sky << 16 | block` (`Entity.getLightLevel`'s `skyLight << 20 | blockLight << 4`) with its block part raised to the dynamic light
+/// at `p`: `max(block, round(dyn * 16))`, at most 240. Sky light is untouched.
+pub fn raise_with(sources: &[Source], level: i32, p: [f64; 3]) -> i32 {
+    let d = level_at(sources, p);
+    if d <= 0.0 {
+        return level;
+    }
+    let block = ((d * 16.0).round() as i32).min(240);
+    if block > (level & 0xFFFF) {
+        (level & !0xFFFF) | block
+    } else {
+        level
+    }
+}
+
+thread_local! {
+    /// The frame's sources for the CPU lightmap hooks (the render thread's).
+    static FRAME: RefCell<Vec<Source>> = const { RefCell::new(Vec::new()) };
+}
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// The sources of the frame being drawn (an empty list switches the hooks off).
+pub fn set_frame(sources: &[Source]) {
+    FRAME.with(|f| {
+        let mut f = f.borrow_mut();
+        f.clear();
+        f.extend_from_slice(sources);
+    });
+    ACTIVE.store(!sources.is_empty(), Ordering::Relaxed);
+}
+
+/// Whether the frame has sources (the hooks' early out).
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// [`raise_with`] the frame's sources: the lightmap coordinate `level` of a thing at `p`. The identity while there are none.
+pub fn raise(level: i32, p: [f64; 3]) -> i32 {
+    if !active() {
+        return level;
+    }
+    FRAME.with(|f| raise_with(&f.borrow(), level, p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_core::entity::{Entity, ItemEntity};
+    use mc_core::item::ItemStack;
+
+    fn src(x: f64, y: f64, z: f64, level: f32) -> Source {
+        Source { pos: [x, y, z], level }
+    }
+
+    #[test]
+    fn the_modes_parse_and_name_themselves() {
+        for (t, m) in [("off", Mode::Off), ("Fast", Mode::Fast), (" FANCY ", Mode::Fancy)] {
+            assert_eq!(Mode::parse(t), Some(m));
+            assert_eq!(Mode::parse(m.key()), Some(m));
+        }
+        assert_eq!(Mode::parse("on"), None);
+        assert_eq!((Mode::Off.max_lights(), Mode::Fast.max_lights(), Mode::Fancy.max_lights()), (0, 8, 32));
+    }
+
+    #[test]
+    fn items_light_as_their_block_does_the_lava_bucket_15_and_the_rest_0() {
+        // Block.LIGHT: torch 50 = 14, glowstone 89 = 15, jack o'lantern 91 = 15, lit redstone torch 76 = 7, lava 11 = 15, beacon 138 = 15
+        for (id, l) in [(50, 14), (89, 15), (91, 15), (76, 7), (11, 15), (138, 15), (LAVA_BUCKET, 15)] {
+            assert_eq!(item_level(id), l, "item {id}");
+        }
+        // stone, a pumpkin (the unlit one), an unlit redstone torch, a sword, a water bucket, a blaze rod, nothing
+        for id in [1, 86, 75, 267, 326, 369, 0, -1] {
+            assert_eq!(item_level(id), 0, "item {id}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_torch_and_a_burning_entity_are_sources_and_a_dropped_stone_is_not() {
+        let item = |id: i32| {
+            let mut it = ItemEntity::new(0.5, 70.0, 0.5, ItemStack::new(id, 1, 0));
+            it.base.id = 7;
+            Entity::Item(it)
+        };
+        assert_eq!(entity_level(&item(50)), 14);
+        assert_eq!(entity_level(&item(1)), 0);
+        let mut burning = item(1);
+        if let Entity::Item(it) = &mut burning {
+            it.base.on_fire_timer = 40;
+        }
+        assert_eq!(entity_level(&burning), 15, "a burning item entity is a fire");
+        // (a burning torch is 15, not 14)
+        if let Entity::Item(it) = &mut burning {
+            it.stack = ItemStack::new(50, 1, 0);
+        }
+        assert_eq!(entity_level(&burning), 15);
+    }
+
+    #[test]
+    fn the_light_at_a_point_is_the_brightest_level_minus_distance_and_never_negative() {
+        let s = [src(0.0, 0.0, 0.0, 14.0), src(10.0, 0.0, 0.0, 15.0)];
+        assert_eq!(level_at(&s, [0.0, 0.0, 0.0]), 14.0);
+        assert_eq!(level_at(&s, [3.0, 4.0, 0.0]), 9.0f32.max(15.0 - (49.0f32 + 16.0).sqrt()));
+        assert_eq!(level_at(&s, [10.0, 0.0, 0.0]), 15.0);
+        assert_eq!(level_at(&s, [40.0, 0.0, 0.0]), 0.0);
+        assert_eq!(level_at(&[], [0.0, 0.0, 0.0]), 0.0);
+    }
+
+    /// The CPU hooks (models, hand) and the vertex shader agree: `render-vk`'s `shader_level` (the shader's loop in Rust) on the lights relative to a camera in
+    /// `f32` gives what `level_at` gives in `f64`.
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn the_cpu_formula_is_the_shaders() {
+        use render_vk::terrain::dynlight::{shader_level, DynLight, DynLights};
+        let s = [src(100.5, 64.0, -20.25, 14.0), src(103.0, 66.0, -20.0, 15.0)];
+        let lights = DynLights::new(&s.map(|s| DynLight { pos: s.pos, level: s.level }));
+        let cam = (100.0, 64.0, -21.0);
+        let packed = lights.pack(cam);
+        for p in [[100.5, 64.0, -20.25], [101.0, 60.0, -18.0], [110.0, 70.0, -25.0], [90.0, 64.0, -20.0]] {
+            let cpu = level_at(&s, p);
+            let gpu = shader_level([(p[0] - cam.0) as f32, (p[1] - cam.1) as f32, (p[2] - cam.2) as f32], &packed, 0b11);
+            assert!((cpu - gpu).abs() < 1e-4, "{p:?}: {cpu} vs {gpu}");
+        }
+    }
+
+    #[test]
+    fn raising_a_lightmap_coordinate_touches_only_the_block_part_and_never_lowers_it() {
+        let s = [src(0.0, 0.0, 0.0, 14.0)];
+        // sky 12, block 5: coordinate sky << 16 | block * 16
+        let level = (12 << 16) | (5 * 16);
+        let r = raise_with(&s, level, [0.0, 0.0, 0.0]);
+        assert_eq!(r >> 16, 12, "sky light untouched");
+        assert_eq!(r & 0xFFFF, 14 * 16);
+        // already brighter than the dynamic light there: unchanged
+        let bright = (3 << 16) | (15 * 16);
+        assert_eq!(raise_with(&s, bright, [0.0, 0.0, 6.0]), bright);
+        // out of reach: unchanged; no sources: unchanged
+        assert_eq!(raise_with(&s, level, [30.0, 0.0, 0.0]), level);
+        assert_eq!(raise_with(&[], level, [0.0, 0.0, 0.0]), level);
+        // capped at 240
+        assert_eq!(raise_with(&[src(0.0, 0.0, 0.0, 15.0)], 0, [0.0, 0.0, 0.0]) & 0xFFFF, 240);
+    }
+
+    #[test]
+    fn the_frame_hooks_are_the_identity_until_a_frame_has_sources() {
+        set_frame(&[]);
+        assert!(!active());
+        assert_eq!(raise(0x0005_0020, [1.0, 2.0, 3.0]), 0x0005_0020);
+        set_frame(&[src(1.0, 2.0, 3.0, 15.0)]);
+        assert!(active());
+        assert_eq!(raise(0x0005_0000, [1.0, 2.0, 3.0]), 0x0005_0000 | 240);
+        set_frame(&[]);
+        assert_eq!(raise(0x0005_0000, [1.0, 2.0, 3.0]), 0x0005_0000);
+    }
+
+    #[test]
+    fn the_nearest_sources_in_range_and_in_view_are_kept() {
+        let cam = (0.0, 64.0, 0.0);
+        let all = vec![
+            src(50.0, 64.0, 0.0, 14.0),
+            src(5.0, 64.0, 0.0, 14.0),
+            src(20.0, 64.0, 0.0, 0.0),
+            src(500.0, 64.0, 0.0, 15.0),
+            src(-3.0, 64.0, 0.0, 14.0),
+            src(30.0, 64.0, 0.0, 14.0),
+        ];
+        let all_visible = |_: [f64; 3], _: [f64; 3]| true;
+        let got = select(all.clone(), cam, 64.0, 3, &all_visible);
+        assert_eq!(got.iter().map(|s| s.pos[0]).collect::<Vec<_>>(), vec![-3.0, 5.0, 30.0], "nearest first, out of range and dark ones dropped, capped");
+        // the source at 50 is in range with a bigger render distance
+        assert_eq!(select(all.clone(), cam, 64.0, 8, &all_visible).len(), 4);
+        // only the ones whose box (grown by the level) reaches into the view: here x > 0 only
+        let right = |_: [f64; 3], hi: [f64; 3]| hi[0] > 0.0;
+        assert_eq!(select(all, cam, 64.0, 8, &right).iter().map(|s| s.pos[0]).collect::<Vec<_>>(), vec![-3.0, 5.0, 30.0, 50.0]);
+    }
+
+    #[test]
+    fn the_probes_make_their_lights() {
+        let far = probe_sources(Probe::Far, (10.0, 64.0, 10.0));
+        assert_eq!(far.len(), 1);
+        assert!(far[0].pos[0] > 1.0e5);
+        let near = probe_sources(Probe::Near(8), (10.0, 64.0, 10.0));
+        assert_eq!(near.len(), 8);
+        for s in &near {
+            let d = ((s.pos[0] - 10.0).powi(2) + (s.pos[2] - 10.0).powi(2)).sqrt();
+            assert!((d - 4.0).abs() < 1e-9 && s.level == 14.0);
+        }
+        force_probe(Some(Probe::Near(8)));
+        assert_eq!((probe(), effective_mode()), (Some(Probe::Near(8)), Mode::Fancy));
+        force_probe(None);
+        assert_eq!((probe(), effective_mode()), (None, mode()));
+    }
+}

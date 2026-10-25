@@ -1,0 +1,18 @@
+# GFXFIX-3: a torch in the hand in the dark cave of `sg_cave` (Dynamic Lights fancy).
+golden=sg_cave
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+env.MC_GFX_DYNAMIC_LIGHTS=fancy
+seed=5
+x=-8.5
+y=22.62
+z=-200.5
+yaw=40
+pitch=10
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.viewDistance=0
+hand=50

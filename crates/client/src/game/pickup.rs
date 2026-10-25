@@ -64,15 +64,8 @@ impl Game {
                 }
             }
         };
-        let mut p = self.player.borrow_mut();
-        let mut selected = p.selected;
-        pick.select_slot(&mut p.inv, &mut selected, creative);
-        p.select(selected);
-        if creative {
-            // `addItemToCreativeMenu(inventory.getItem(selectedSlot), slots.size() - 9 + selectedSlot)`: the packet in a server game
-            let item = p.inv.items[selected].clone();
-            p.creative_send(36 + selected as i32, item);
-        }
+        let survival_bring = crate::ext_options::survival_pick_block();
+        pick.apply(&mut self.player.borrow_mut(), creative, survival_bring);
     }
 
     /// The entity under the crosshair (`crosshairTarget.type == ENTITY`): None when it is the block or nothing; Some(None) for an
@@ -136,6 +129,8 @@ impl Game {
             let at = p.position(c, partial);
             let (lx, ly, lz) = p.light_cell();
             let level = if self.chunk_at(lx >> 4, lz >> 4).is_some() { self.light_color(lx, ly, lz) } else { 0 };
+            // (GFXFIX-3)
+            let level = crate::dyn_lights::raise(level, [at.0, at.1, at.2]);
             render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
             unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
             crate::entity_render::render_entity_with(ctx, &p.entity, view, Some((at.0 - cam.0, at.1 - cam.1, at.2 - cam.2)));

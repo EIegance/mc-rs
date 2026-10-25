@@ -410,6 +410,8 @@ impl Game {
             gl::Rotatef((self.yaw - eased_yaw) * 0.1, 0.0, 1.0, 0.0);
         }
         let level = self.light_color(self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+        // (GFXFIX-3: the hand is lit by the dynamic lights at the eye, its own torch included)
+        let level = crate::dyn_lights::raise(level, [self.pos.0, self.pos.1, self.pos.2]);
         render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
         let var9 = 1.0f32;
         let gui = stack.as_ref().and_then(crate::item_render::gui);

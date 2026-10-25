@@ -56,7 +56,7 @@ impl World {
 
     /// `ButtonBlock.use`: an unpressed button is pressed (flags 3), updates, and schedules its release (stone 20,
     /// wooden 30).
-    fn button_use(&mut self, id: i32, x: i32, y: i32, z: i32) {
+    pub(super) fn button_use(&mut self, id: i32, x: i32, y: i32, z: i32) {
         let m = self.get_block_metadata(x, y, z);
         let f = m & 7;
         let on = 8 - (m & 8);

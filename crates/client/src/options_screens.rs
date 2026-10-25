@@ -324,8 +324,20 @@ impl ControlsScreen {
     }
 
     /// The key bindings listed: all, or vanilla's fourteen in the parity mode (`options::vanilla_menus`; the zoom key is the fifteenth, the light overlay key the sixteenth).
+    /// The sort key (the seventeenth, EXT-SORT-3) and the deposit key (the eighteenth, EXT-SORT-9) are listed only while Inventory Sorting is on: with it off the screen is the sixteen rows it was.
     fn rows(ctx: &Ctx) -> usize {
-        if crate::options::vanilla_menus() { ctx.options.keys.len().min(14) } else { ctx.options.keys.len() }
+        if crate::options::vanilla_menus() {
+            ctx.options.keys.len().min(14)
+        } else if crate::inv_sort::enabled() {
+            ctx.options.keys.len()
+        } else {
+            ctx.options.keys.len().min(crate::inv_sort::KEY_INDEX)
+        }
+    }
+
+    /// The rows' vertical pitch: vanilla's 24, or 21 with the seventeenth key (nine rows of two from `height / 6 - 12` would put Done past 240 px).
+    fn pitch(ctx: &Ctx) -> i32 {
+        if Self::rows(ctx) > crate::inv_sort::KEY_INDEX { 21 } else { 24 }
     }
 
     /// The rows' vertical pitch: vanilla's 24 (kept for all keys). The top of the rows is vanilla's `height / 6`; with the zoom and light overlay
@@ -340,6 +352,8 @@ impl ControlsScreen {
         match ctx.options.keys[i].name {
             "key.zoom" => "Zoom".to_string(),
             crate::light_overlay::KEY_NAME => "Light Overlay".to_string(),
+            crate::inv_sort::KEY_NAME => "Sort".to_string(),
+            crate::inv_sort::DEPOSIT_KEY_NAME => "Deposit".to_string(),
             name => ctx.lang.translate(name),
         }
     }
@@ -365,10 +379,10 @@ impl Screen for ControlsScreen {
         for i in 0..Self::rows(ctx) {
             let n = i as i32;
             let name = Self::bound_name(ctx, i);
-            self.base.buttons.push(Button::sized(n, x + n % 2 * 160, top + 24 * (n >> 1), 70, 20, &name));
+            self.base.buttons.push(Button::sized(n, x + n % 2 * 160, top + Self::pitch(ctx) * (n >> 1), 70, 20, &name));
         }
         // (the rows of the keys, two a row: Done is the row after the last one, 168 with vanilla's fourteen)
-        let done = top + 24 * ((Self::rows(ctx) as i32 + 1) / 2);
+        let done = top + Self::pitch(ctx) * ((Self::rows(ctx) as i32 + 1) / 2);
         self.base.buttons.push(Button::new(200, width / 2 - 100, done, &ctx.lang.translate("gui.done")));
         self.title = ctx.lang.translate("controls.title");
     }
@@ -390,7 +404,7 @@ impl Screen for ControlsScreen {
             };
             let k = i as i32;
             let label = Self::label(ctx, i);
-            gui::draw_string(ctx, &label, x + k % 2 * 160 + 70 + 6, Self::top(ctx, self.base.height) + 24 * (k >> 1) + 7, -1);
+            gui::draw_string(ctx, &label, x + k % 2 * 160 + 70 + 6, Self::top(ctx, self.base.height) + Self::pitch(ctx) * (k >> 1) + 7, -1);
         }
         self.base.render_buttons(ctx, mouse_x, mouse_y);
     }

@@ -1,5 +1,6 @@
 //! What the UI holds for the selected profile: the properties being edited, the manager settings, the lists, worlds and files.
 
+use crate::ext_pages::ExtPage;
 use crate::layout::Layout;
 use crate::lists::{self, Entry, ListKind};
 use crate::profiles::ProfileSettings;
@@ -28,6 +29,10 @@ pub struct ProfileView {
     pub files: FilesState,
     pub new_key: String,
     pub new_value: String,
+    /// The extension parameter files of the server folder, one page each (SET-6b).
+    pub ext_pages: Vec<ExtPage>,
+    /// The file name of the Extensions page shown; empty: the switches page.
+    pub ext_selected: String,
 }
 
 #[derive(Default)]
@@ -59,9 +64,12 @@ impl ProfileView {
             files: FilesState::default(),
             new_key: String::new(),
             new_value: String::new(),
+            ext_pages: Vec::new(),
+            ext_selected: String::new(),
             dir,
         };
         v.reload_props();
+        v.refresh_ext_pages();
         v.reload_lists(0.0);
         v.reload_worlds();
         v.reload_files();
@@ -95,9 +103,32 @@ impl ProfileView {
             return;
         }
         self.props_polled = now;
+        self.refresh_ext_pages();
         if !self.props_dirty() && std::fs::read(self.props_path()).is_ok_and(|b| b != self.props_disk) {
             self.reload_props();
         }
+    }
+
+    /// Looks for the parameter files again (the server writes `enchanting-rework.properties` at its first start, a file may be added by hand):
+    /// a page without unsaved edits follows its file; a page with edits stays as it is.
+    pub fn refresh_ext_pages(&mut self) {
+        let mut out = Vec::new();
+        for fresh in ExtPage::discover(&self.dir) {
+            match self.ext_pages.iter().position(|p| p.file == fresh.file) {
+                Some(i) => {
+                    let mut old = self.ext_pages.swap_remove(i);
+                    old.sync_from_disk();
+                    out.push(old);
+                }
+                None => out.push(fresh),
+            }
+        }
+        self.ext_pages = out;
+    }
+
+    /// How many extension files have unsaved edits.
+    pub fn ext_dirty(&self) -> usize {
+        self.ext_pages.iter().filter(|p| p.dirty()).count()
     }
 
     pub fn props_dirty(&self) -> bool {

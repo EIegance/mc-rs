@@ -1426,6 +1426,52 @@ def world_afwalls():
 WORLDS["afwalls"] = (world_afwalls, (9, 4, 0))
 
 
+def world_afup():
+    """AF-2, looking up (tools/scripts/af_seam_shots.py --scene af_up_*): three flat ceilings of 10 x 40 blocks one block thick at y 9, each seen from
+    below at a steep angle: glass (x 4..13, also with connected textures), stone (x 30..39) and oak planks (x 56..65), z 0..39. The sky is
+    seen past their edges; a seam between blocks shows black or sky colour."""
+    w = World()
+    w.fill(4, 9, 0, 13, 9, 39, 20, 0)
+    w.fill(30, 9, 0, 39, 9, 39, 1, 0)
+    w.fill(56, 9, 0, 65, 9, 39, 5, 0)
+    w.set(100, 4, 140, 1)
+    return w
+
+
+WORLDS["afup"] = (world_afup, (14, 4, 0))
+
+
+def world_afcut():
+    """AF-2, cutout sprites at a grazing angle (tools/scripts/af_seam_shots.py --scene af_cut_*): a meadow (x 4..13, z 0..100) of dandelions, poppies,
+    tall grass and saplings in a chequer, a field of standing torches every second block (x 20..29), rails (x 39), a stone wall with ladders
+    (x 36 / 37, y 4..7) and one with vines (x 41 / 40), all on the flat grass layer."""
+    w = World()
+    for x in range(4, 14):
+        for z in range(0, 101):
+            k = (x + z) % 4
+            if k == 0:
+                w.set(x, 4, z, 37)
+            elif k == 1:
+                w.set(x, 4, z, 38)
+            elif k == 2:
+                w.set(x, 4, z, 31, 1)
+            else:
+                w.set(x, 4, z, 6)
+    for x in range(20, 30, 2):
+        for z in range(0, 101, 2):
+            w.set(x, 4, z, 50, 5)
+    w.fill(39, 4, 0, 39, 4, 100, 66, 0)
+    w.fill(36, 3, 0, 36, 8, 100, 1, 0)
+    w.fill(37, 4, 0, 37, 7, 100, 65, 5)
+    w.fill(41, 3, 0, 41, 8, 100, 1, 0)
+    w.fill(40, 4, 0, 40, 7, 100, 106, 8)
+    w.set(100, 4, 140, 1)
+    return w
+
+
+WORLDS["afcut"] = (world_afcut, (24, 4, 0))
+
+
 def world_ctm():
     """EXT-CTM (connected textures, the `ctm_*` scenes): in a row along x at z 10, each against a blue wool backdrop at z 6 (y 4..9): a glass
     wall (x 8..13, y 4..7, with a 2 x 1 hole at x 10..11, y 6) and a solid glass cube (x 16..18, y 4..6, z 9..11); a glass floor over a hollow
@@ -1467,6 +1513,103 @@ def world_ctm():
 
 
 WORLDS["ctm"] = (world_ctm, (13, 4, 13))
+
+
+def _mob():
+    return dict(Health=sh(20), HealF=f(20.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0),
+                PersistenceRequired=b_(1), CustomNameVisible=b_(0), Leashed=b_(0))
+
+
+def _baby():
+    return dict(Age=i(0), InLove=i(0), ForcedAge=i(0))
+
+
+def _stack(item, n=1, dmg=0):
+    return comp(id=sh(item), Count=b_(n), Damage=sh(dmg))
+
+
+def interact_entity(w, kind, x, z, cx, cz, owner):
+    """INTERACT-AUDIT (tools/screens/interact_cases.py): the entity presets of a case. (x, z) is the entity's position, (cx, cz) the cell
+    of the spot's target (carts sit in it; a frame or painting hangs on the wall block east of it)."""
+    if kind == "cow":
+        w.entity("Cow", x, 4.0, z, **_mob(), **_baby())
+    elif kind == "mooshroom":
+        w.entity("MushroomCow", x, 4.0, z, **_mob(), **_baby())
+    elif kind in ("sheep", "sheep_sheared"):
+        w.entity("Sheep", x, 4.0, z, Sheared=b_(1 if kind == "sheep_sheared" else 0), Color=b_(0), **_mob(), **_baby())
+    elif kind in ("pig", "pig_saddled"):
+        w.entity("Pig", x, 4.0, z, Saddle=b_(1 if kind == "pig_saddled" else 0), **_mob(), **_baby())
+    elif kind == "chicken":
+        w.entity("Chicken", x, 4.0, z, EggLayTime=i(6000), **_mob(), **_baby())
+    elif kind == "creeper":
+        w.entity("Creeper", x, 4.0, z, powered=b_(0), Fuse=sh(30), ExplosionRadius=b_(3), ignited=b_(0), **_mob())
+    elif kind == "villager":
+        offers = comp(Recipes=lst(COMPOUND, [comp(buy=_stack(4, 8), sell=_stack(388, 1), uses=i(0), maxUses=i(7)),
+                                             comp(buy=_stack(280, 2), buyB=_stack(263, 1), sell=_stack(264, 1), uses=i(0), maxUses=i(7))]))
+        w.entity("Villager", x, 4.0, z, Profession=i(0), Riches=i(0), Offers=offers, **_mob(), **_baby())
+    elif kind == "horse_tame":
+        w.entity("EntityHorse", x, 4.0, z, EatingHaystack=b_(0), Bred=b_(0), ChestedHorse=b_(0), HasReproduced=b_(0), Type=i(0), Variant=i(0), Temper=i(0), Tame=b_(1),
+                 OwnerName=s(owner), **_mob(), **_baby())
+    elif kind == "wolf_tame":
+        w.entity("Wolf", x, 4.0, z, Angry=b_(0), Sitting=b_(0), Owner=s(owner), **_mob(), **_baby())
+    elif kind == "ocelot_tame":
+        w.entity("Ozelot", x, 4.0, z, CatType=i(1), Sitting=b_(0), Owner=s(owner), **_mob(), **_baby())
+    elif kind in ("frame", "frame_item"):
+        extra = {}
+        if kind == "frame_item":
+            extra = dict(Item=_stack(1, 1, 0), ItemRotation=b_(0))
+        w.entity("ItemFrame", cx + 0.5, 4.5, cz + 0.5, Direction=b_(1), TileX=i(cx + 1), TileY=i(4), TileZ=i(cz), **extra)
+    elif kind == "painting":
+        w.entity("Painting", cx + 0.5, 4.5, cz + 0.5, Direction=b_(1), Motive=s("Kebab"), TileX=i(cx + 1), TileY=i(4), TileZ=i(cz))
+    elif kind == "minecart":
+        w.entity("MinecartRideable", cx + 0.5, 4.1, cz + 0.5)
+    elif kind == "minecart_furnace":
+        w.entity("MinecartFurnace", cx + 0.5, 4.1, cz + 0.5, PushX=d(0.0), PushZ=d(0.0), Fuel=sh(0))
+    elif kind == "minecart_chest":
+        w.entity("MinecartChest", cx + 0.5, 4.1, cz + 0.5, Items=lst(COMPOUND, []))
+    elif kind == "boat":
+        w.entity("Boat", cx + 0.5, 3.2, cz + 0.5)
+    else:
+        raise SystemExit(f"interact case: unknown entity kind {kind}")
+
+
+TILE_TYPES = {"Record": i, "OutputSignal": i, "EntityId": s, "Delay": sh, "MinSpawnDelay": sh, "MaxSpawnDelay": sh, "SpawnCount": sh, "MaxNearbyEntities": sh,
+              "RequiredPlayerRange": sh, "SpawnRange": sh}
+TILE_DEFAULTS = {"Chest": lambda: dict(Items=lst(COMPOUND, [])), "Trap": lambda: dict(Items=lst(COMPOUND, [])), "Dropper": lambda: dict(Items=lst(COMPOUND, [])),
+                 "Furnace": lambda: dict(Items=lst(COMPOUND, []), BurnTime=sh(0), CookTime=sh(0)), "Hopper": lambda: dict(Items=lst(COMPOUND, []), TransferCooldown=i(0)),
+                 "Cauldron": lambda: dict(Items=lst(COMPOUND, []), BrewTime=sh(0)), "Music": lambda: dict(note=b_(0)),
+                 "Beacon": lambda: dict(Levels=i(0), Primary=i(0), Secondary=i(0))}
+
+
+def world_interact(game_type=0):
+    """INTERACT-AUDIT (check_interact_audit.py): one spot per case of tools/screens/interact_cases.py (blocks, block entities, entities)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import interact_cases as ic
+    w = World()
+    w.generator = "default"
+    w.ring = 14
+    w.game_type = game_type
+    for name in ic.NAMES:
+        c = ic.CASES[name]
+        x0, z0 = ic.spot(name)
+        for x, y, z, bid, meta in ic.blocks(name):
+            w.set(x, y, z, bid, meta)
+        for t in c["tiles"]:
+            dx, y, dz, spec = t[0], t[1], t[2], t[3]
+            kw = TILE_DEFAULTS.get(spec[0] if isinstance(spec, tuple) else spec, dict)()
+            if isinstance(spec, tuple):
+                kw.update({k: TILE_TYPES.get(k, s if isinstance(v, str) else i)(v) for k, v in spec[1].items()})
+                spec = spec[0]
+            elif len(t) > 4:
+                kw.update({k: TILE_TYPES.get(k, s if isinstance(v, str) else i)(v) for k, v in t[4].items()})
+            w.tile(x0 + dx, y, z0 + dz, spec, **kw)
+        for kind, edx, edz in c["ents"]:
+            interact_entity(w, kind, x0 + 0.5 + edx, z0 + 0.5 + edz, x0 + 2, z0, "Other")
+    return w
+
+
+WORLDS["interact"] = (world_interact, (256, 4, 248))
+WORLDS["interact_creative"] = (lambda: world_interact(1), (256, 4, 248))
 
 
 def main():

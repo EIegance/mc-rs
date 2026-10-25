@@ -8,6 +8,7 @@
 #![windows_subsystem = "windows"]
 
 mod console;
+mod ext_pages;
 mod launch;
 #[cfg(test)]
 mod live_tests;
@@ -15,6 +16,7 @@ mod layout;
 mod lists;
 mod profiles;
 mod props;
+mod ui_ext;
 mod ui_misc;
 mod ui_props;
 mod view;
@@ -42,6 +44,8 @@ fn main() -> eframe::Result {
         .with_min_inner_size([640.0, 400.0]);
     #[cfg(mcrs_window_icon)]
     let viewport = viewport.with_icon(egui::IconData { rgba: WINDOW_ICON_RGBA.to_vec(), width: 256, height: 256 });
+    // (a test window: MC_NO_FOCUS=1, as bgproc.py sets it, opens the window without taking the focus)
+    let viewport = if std::env::var_os("MC_NO_FOCUS").is_some() { viewport.with_active(false) } else { viewport };
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("mc-server-manager", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
 }
@@ -148,6 +152,10 @@ impl App {
             if let Some((tab, _)) = Tab::ALL.iter().find(|(_, l)| l.eq_ignore_ascii_case(&t)) {
                 app.tab = *tab;
             }
+        }
+        // MC_MANAGER_EXT=enchanting-rework.properties opens that Extensions page; MC_MANAGER_HOVER=<key> shows that key's tooltip (screenshots)
+        if let (Ok(f), Some(v)) = (std::env::var("MC_MANAGER_EXT"), app.view.as_mut()) {
+            v.ext_selected = f;
         }
         if std::env::var_os("MC_MANAGER_AUTOSTART").is_some() {
             if let Some(n) = app.selected.clone() {
@@ -509,6 +517,10 @@ impl App {
         if let Some(v) = &self.view {
             if v.props_dirty() {
                 ui.colored_label(WARN, "server.properties has unsaved changes (the server reads the saved file at its start).");
+            }
+            let n = v.ext_dirty();
+            if n > 0 {
+                ui.colored_label(WARN, format!("{n} extension file(s) have unsaved changes (Extensions tab)."));
             }
         }
     }

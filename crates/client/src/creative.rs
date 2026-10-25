@@ -78,6 +78,13 @@ fn tab_of(stack: &ItemStack) -> Option<i32> {
     TABS.iter().find(|t| t.items.iter().any(|e| e.0 == stack.id && (stack.id != mc_core::item::ENCHANTED_BOOK || e.2 == ench))).map(|t| t.id)
 }
 
+/// `search()`'s list: every item of the search tab, in creative order, that has a tooltip line containing `text` (any case). The sorting
+/// editor's item picker lists the same items.
+pub fn search_items(text: &str, advanced: bool, lang: &crate::lang::Lang) -> Vec<ItemStack> {
+    let text = text.to_lowercase();
+    SEARCH.iter().map(item_render::stack_of).filter(|s| item_render::tooltip(s, advanced, lang).iter().any(|l| l.to_lowercase().contains(&text))).collect()
+}
+
 pub struct CreativeScreen {
     st: ContainerState,
     player: SharedPlayer,
@@ -197,13 +204,7 @@ impl CreativeScreen {
 
     /// `search()`: every item with a tab and every enchantment's books, kept when a tooltip line contains the text.
     fn do_search(&mut self, ctx: &Ctx) {
-        let text = self.search.text().to_lowercase();
-        let advanced = ctx.options.advanced_item_tooltips;
-        self.items = SEARCH
-            .iter()
-            .map(item_render::stack_of)
-            .filter(|s| item_render::tooltip(s, advanced, &ctx.lang).iter().any(|l| l.to_lowercase().contains(&text)))
-            .collect();
+        self.items = search_items(&self.search.text(), ctx.options.advanced_item_tooltips, &ctx.lang);
         self.scroll_position = 0.0;
         self.scroll_items(0.0);
     }
@@ -634,6 +635,11 @@ impl Container for CreativeScreen {
             Slot::Player(k) => player_slot_inventory(k),
         };
         inv(self.slots[a]) == inv(self.slots[b])
+    }
+
+    /// The player's own slots are only on the Inventory tab.
+    fn sort_allowed(&self) -> bool {
+        selected_tab() == INVENTORY_TAB
     }
 
     /// `CreativeInventoryScreen.clickSlot(actualSlot, slot, clickData, actionType)`.

@@ -1,0 +1,15 @@
+# EXT-SORT-6: a Rust-only scene: the layout editor's category list (Category...) with the wood group open; the mouse is on the second row.
+golden=menu_options
+rustonly=1
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+optgui=ext:sortcategories:wood:213:70

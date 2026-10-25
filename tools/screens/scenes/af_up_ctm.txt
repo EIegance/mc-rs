@@ -1,0 +1,17 @@
+# AF-2 (tools/scripts/af_seam_shots.py --scene af_up_ctm): a Rust-only scene of the synthetic world afup (the same with connected textures); anisotropic filtering must look like AF off on cutout sprites and show no seams between blocks.
+world=afup
+rustonly=1
+seed=1
+x=9.0
+y=5.6
+z=2.0
+yaw=0
+pitch=-55
+time=6000
+weather=clear
+wait=100
+width=1280
+height=720
+opt.clouds=false
+opt.viewDistance=0
+env.MC_GFX_CONNECTED_TEXTURES=glass+panes

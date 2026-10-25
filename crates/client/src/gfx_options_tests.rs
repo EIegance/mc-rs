@@ -31,6 +31,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.emu_thread, !EMU_THREAD_DEFAULT);
     assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (!SECTION_GRAPH_DEFAULT, true, !VK_WATERTIGHT_DEFAULT));
     assert_eq!(o.region_cull, !REGION_CULL_DEFAULT);
+    assert_eq!(o.dynamic_lights, crate::dyn_lights::Mode::Fancy);
     assert_eq!(o.vk_vertex_palette, !VK_VERTEX_PALETTE_DEFAULT);
     assert_eq!(o.entity_indirect, !ENTITY_INDIRECT_DEFAULT);
     assert_eq!(o.vk_dry_entities_sink, !VK_DRY_ENTITIES_SINK_DEFAULT);
@@ -49,6 +50,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!((o.fog.mode, o.fog.start), (crate::fog_options::FogMode::Curve, crate::fog_options::FogStart::P02));
     assert_eq!(o.fog.curve.to_string(), "0:0.1,0.3:0.2,0.6:0.5,1:1");
     assert_eq!((o.mip.levels, o.mip.anisotropic, o.mip.effective_anisotropy()), (3, 8, 8));
+    assert_eq!(o.aa, crate::aa_options::AaOption::Msaa4);
     assert_eq!(o.light_overlay, crate::light_overlay::OverlayOptions { on: true, mode: crate::light_overlay::Mode::Number, radius: 24, red_max: 3, source: crate::light_overlay::Source::BlockAndSky, hide_safe: true });
 }
 

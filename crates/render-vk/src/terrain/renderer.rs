@@ -40,6 +40,7 @@ use super::gpu::{self, align16, Buf};
 use super::gpucull::{self, CullPass, GpuCull, LayerEntry, PassPlan, RegionDraw};
 use super::gpuorder::{GpuOrder, OrderedList, Segment};
 use super::octree::{Class, Frustum, PassCull};
+use super::dynlight::DynLights;
 use super::pass::{self, PassParams};
 use super::solid;
 use super::vertex::{self, CompactLayer, PaletteForm, PALETTE_VERTEX_SIZE, VERTEX_SIZE};
@@ -50,7 +51,7 @@ use crate::frame::{PassTarget, WorldPass};
 /// Passes a frame can record (more are dropped with one warning).
 const MAX_PASSES: usize = 32;
 /// Bytes between the pass uniform blocks of a slot's buffer (the largest `minUniformBufferOffsetAlignment` Vulkan allows).
-const UNIFORM_STRIDE: u64 = 1024;
+const UNIFORM_STRIDE: u64 = 2048;
 const _: () = assert!(UNIFORM_STRIDE as usize >= pass::UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Bytes of a section table entry (`SectionEntry` of `terrain.wgsl`).
 pub const TABLE_ENTRY_SIZE: usize = 32;
@@ -98,6 +99,9 @@ pub struct TerrainStats {
     pub total_solid_refused: u64,
     pub total_opaque_quads: u64,
     pub total_solid_quads: u64,
+    /// GFXFIX-3: the dynamic lights of the last frame's passes, and the bytes written for them (the mask words of the section table and the pass blocks' lanes).
+    pub dyn_lights: u32,
+    pub dyn_bytes: u64,
 }
 
 impl TerrainStats {
@@ -352,6 +356,8 @@ struct PhysArena {
 struct SlotRes {
     staging: Option<Buf>,
     uniforms: Option<Buf>,
+    /// GFXFIX-3: one word per section-table slot, the lights that touch the section (binding 7; written only while the frame has dynamic lights).
+    dyn_mask: Option<Buf>,
     set: vk::DescriptorSet,
     /// The indirect commands of the slot's frame.
     ring: Ring,
@@ -376,6 +382,8 @@ struct Inner {
     light_ready: bool,
     table: Buf,
     table_entries: usize,
+    /// GFXFIX-3: the dynamic lights of the frame being drawn (`Terrain::set_dyn_lights`); None or empty = the shader's output is unchanged.
+    dyn_lights: Option<Arc<DynLights>>,
     /// The sections' palettes (SOD-5), one buffer for all regions; `pal_capacity` words long.
     pal: Buf,
     pal_capacity: u32,
@@ -418,7 +426,8 @@ struct Inner {
     scratch: Scratch,
     /// `MC_VK_TERRAIN_LOG=1`: the draw stats of every 100th frame go to stderr.
     log: bool,
-    pipelines: HashMap<(u8, vk::Format), vk::Pipeline>,
+    /// By (variant, colour format, sample count, alpha-to-coverage).
+    pipelines: HashMap<(u8, vk::Format, u32, bool), vk::Pipeline>,
     set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
     pool: vk::DescriptorPool,
@@ -660,6 +669,11 @@ impl Terrain {
     /// A rectangle of one level of the mipped atlas changed (level 0 is [`Terrain::atlas_region`]).
     pub fn atlas_mip_region(&self, level: u32, x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8>) {
         self.lock().atlas_mip_region(level, x, y, w, h, rgba);
+    }
+
+    /// GFXFIX-3 (dynamic lights, not vanilla): the lights of the passes that follow (None or none = the terrain is lit as before). Sent once a frame, before its passes.
+    pub fn set_dyn_lights(&self, lights: Option<Arc<DynLights>>) {
+        self.lock().dyn_lights = lights.filter(|l| !l.is_empty());
     }
 
     /// Queues one pass for the frame: the section handles of `layer`, in the order they are to be drawn (the game's sort order).
@@ -922,6 +936,7 @@ impl Inner {
             light_ready: false,
             table: Buf::new(&dev, "terrain section table", (INITIAL_TABLE_ENTRIES * TABLE_ENTRY_SIZE) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?,
             table_entries: INITIAL_TABLE_ENTRIES,
+            dyn_lights: None,
             pal: Buf::new(
                 &dev,
                 "terrain palettes",
@@ -1022,6 +1037,7 @@ impl Inner {
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT),
             vk::DescriptorSetLayoutBinding::default().binding(6).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::VERTEX),
+            vk::DescriptorSetLayoutBinding::default().binding(7).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::VERTEX),
         ];
         self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }.ctx("vkCreateDescriptorSetLayout")?;
         let layouts = [self.set_layout];
@@ -1029,7 +1045,7 @@ impl Inner {
         let sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(16),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(16),
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(16),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(32),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).descriptor_count(8),
         ];
         self.pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(8).pool_sizes(&sizes), None) }.ctx("vkCreateDescriptorPool")?;
@@ -1463,6 +1479,18 @@ impl Inner {
         if res.uniforms.is_none() {
             res.uniforms = Some(Buf::new(&dev, "terrain pass uniforms", UNIFORM_STRIDE * MAX_PASSES as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu)?);
         }
+        // GFXFIX-3: the mask words follow the section table's size (the table only grows)
+        let mask_bytes = (self.table_entries * 4) as u64;
+        if res.dyn_mask.as_ref().is_none_or(|b| b.size < mask_bytes) {
+            let mut next = Buf::new(&dev, "terrain dynamic light masks", mask_bytes, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?;
+            if let Some(m) = next.mapped() {
+                m.fill(0);
+            }
+            if let Some(old) = res.dyn_mask.replace(next) {
+                self.retired.push_back((retire_tag(self.submitted, self.in_frame || self.recording), Retired::Buf(old)));
+            }
+        }
+        let res = &mut self.slots[slot];
         if res.set == vk::DescriptorSet::null() {
             let layouts = [self.set_layout];
             let sets = unsafe { dev.raw().allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&layouts)) }.ctx("vkAllocateDescriptorSets")?;
@@ -1565,6 +1593,7 @@ impl Inner {
 
     fn record_transfers_inner(&mut self, cmd: vk::CommandBuffer, slot: usize) -> Result<(), VkError> {
         self.ensure_slot(slot)?;
+        self.fill_dyn_mask(slot);
         // what is still alive of the pending uploads
         let book = &self.book;
         self.pending.retain(|p| book.section(p.slot).and_then(|r| r.places[p.layer]).is_some_and(|pl| pl.first == p.first));
@@ -1578,6 +1607,33 @@ impl Inner {
             self.check_snapshot(cmd);
         }
         r
+    }
+
+    /// GFXFIX-3: the frame slot's mask words (binding 7): per section-table slot the bits of the lights whose sphere touches the section. Written whole when the
+    /// frame has lights (the shader reads nothing otherwise), the sections found through the book from the at most 27 cells each light's sphere touches.
+    fn fill_dyn_mask(&mut self, slot: usize) {
+        self.stats.dyn_lights = 0;
+        self.stats.dyn_bytes = 0;
+        let Some(lights) = self.dyn_lights.clone() else { return };
+        let dev = self.dev.clone();
+        let Some(buf) = self.slots[slot].dyn_mask.as_mut() else { return };
+        let Some(m) = buf.mapped() else { return };
+        m.fill(0);
+        let words = m.len() / 4;
+        for i in 0..lights.len() {
+            for key in lights.touched_sections(i) {
+                let Some(s) = self.book.slot_of(key) else { continue };
+                let at = s as usize * 4;
+                if (s as usize) < words {
+                    let w = u32::from_le_bytes([m[at], m[at + 1], m[at + 2], m[at + 3]]) | 1 << i;
+                    m[at..at + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+        }
+        let bytes = m.len() as u64;
+        buf.flush(&dev);
+        self.stats.dyn_lights = lights.len() as u32;
+        self.stats.dyn_bytes = bytes + (lights.len() as u64 + 1) * 16;
     }
 
     fn record_transfers_of(&mut self, cmd: vk::CommandBuffer, slot: usize, pending: &[Pending]) -> Result<(), VkError> {
@@ -1904,26 +1960,34 @@ impl Inner {
         let table_info = [vk::DescriptorBufferInfo::default().buffer(self.table.buffer).range(vk::WHOLE_SIZE)];
         let uniform_info = [vk::DescriptorBufferInfo::default().buffer(uniforms.buffer).range(pass::UNIFORM_SIZE as u64)];
         let pal_info = [vk::DescriptorBufferInfo::default().buffer(self.pal.buffer).range(vk::WHOLE_SIZE)];
+        let Some(mask) = res.dyn_mask.as_ref() else { return };
+        let mask_info = [vk::DescriptorBufferInfo::default().buffer(mask.buffer).range(vk::WHOLE_SIZE)];
         let writes = [
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&atlas_info),
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(2).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&light_info),
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(4).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&table_info),
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(5).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).buffer_info(&uniform_info),
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(6).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&pal_info),
+            vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(7).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&mask_info),
         ];
         unsafe { self.dev.raw().update_descriptor_sets(&writes, &[]) };
     }
 
-    fn pipeline(&mut self, variant: u8, format: vk::Format) -> Result<vk::Pipeline, VkError> {
+    /// The pipeline of a pass variant for `target`'s format and sample count; the opaque / cut-out variant of a multisampled world outputs
+    /// alpha-to-coverage (F2).
+    fn pipeline(&mut self, variant: u8, target: &PassTarget) -> Result<vk::Pipeline, VkError> {
+        let format = target.color_format;
+        // (the cut-out layer of a multisampled world tests the alpha per sample: entry point `fs_ms`)
+        let a2c = variant == 0 && target.a2c;
         // (the palette vertex has its own vertex input and entry point: bit 7 of the variant)
         let palette = self.palette;
-        let key = (variant | if palette { 0x80 } else { 0 }, format);
+        let key = (variant | if palette { 0x80 } else { 0 }, format, target.samples.as_raw(), a2c);
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if palette { c"vs_pal" } else { c"vs_main" }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if variant == VARIANT_SOLID { c"fs_solid" } else { c"fs_main" }),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if variant == VARIANT_SOLID { c"fs_solid" } else if a2c { c"fs_ms" } else { c"fs_main" }),
         ];
         let bindings = gpu::vertex_bindings(palette);
         let attributes = if palette { gpu::palette_vertex_attributes() } else { gpu::vertex_attributes() };
@@ -1936,7 +2000,7 @@ impl Inner {
             .cull_mode(if variant == 0 || variant == VARIANT_SOLID { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(target.samples);
         // `glDepthFunc(GL_LEQUAL)` with reverse-Z: nearer is larger
         let depth = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(true).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let blend_att = [vk::PipelineColorBlendAttachmentState::default()
@@ -2293,6 +2357,12 @@ impl Inner {
                 if self.palette {
                     pass::set_layer_lane(&mut block, p.params.layer);
                 }
+                if let Some(l) = self.dyn_lights.as_deref() {
+                    pass::set_dyn_lights(&mut block, l, p.params.cam);
+                }
+                if target.a2c && variant(p.params.layer, p.params.depth_only, p.solid) == 0 {
+                    pass::set_a2c(&mut block, target.samples.as_raw() as u8);
+                }
                 mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&block);
             }
             u.flush(&dev);
@@ -2318,7 +2388,7 @@ impl Inner {
         for i in from..self.passes.len() {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);
             let solid = self.passes[i].solid;
-            let pipeline = self.pipeline(variant(layer, depth_only, solid), target.color_format)?;
+            let pipeline = self.pipeline(variant(layer, depth_only, solid), target)?;
             unsafe {
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 d.cmd_set_viewport(cmd, 0, &[viewport]);
@@ -2652,6 +2722,9 @@ impl Drop for Inner {
                 b.destroy(&dev);
             }
             if let Some(b) = s.uniforms.as_mut() {
+                b.destroy(&dev);
+            }
+            if let Some(b) = s.dyn_mask.as_mut() {
                 b.destroy(&dev);
             }
             s.ring.destroy(&dev);

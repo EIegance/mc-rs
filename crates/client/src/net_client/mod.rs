@@ -1639,8 +1639,13 @@ mod tests {
         Settings { language: "en_US".into(), view_distance: 3, chat_visibility: 0, chat_colors: true, difficulty: 2, show_cape: true, skin: None }
     }
 
+    /// The clock seed of the test worlds: the player's spawn search (its Random is the clock's in a live world) picks a spot within 5 blocks of
+    /// the spawn, and a spot in a tree's canopy makes the scripted falls of the hurt tests a wall. Pinned, the spot is the same in every run.
+    const CLIENT_TEST_CLOCK_SEED: i64 = 4242;
+
     fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         mc_server::host::HostConfig {
+            clock_seed: Some(CLIENT_TEST_CLOCK_SEED),
             dir: dir.join("world"),
             world_name: "local".into(),
             seed: 4242,
@@ -1654,10 +1659,12 @@ mod tests {
             pvp: true,
             view_distance: 3,
             simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
-            monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            monster_spawn_block_light_limit: mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
+            mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             announce_achievements: false,
             enchanting_rework: None,
+            mob_difficulty: None,
             max_players: 8,
             spawn_protection: 0,
             allow_flight: true,
@@ -2181,6 +2188,20 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let (mut server, mut c) = hurt_game(tmp.path());
             let feet = c.eye.1 - 1.62;
+            // (the spot is the player's own: a stone floor and 11 blocks of air above it, whatever the terrain of the spawn - a vine or a
+            // leaf in the way of the scripted rise is a climb or a wall, not a fall)
+            let t = server.host.server.net().ticks + 1;
+            let (x, y, z) = (c.eye.0.floor() as i32, feet.floor() as i32, c.eye.2.floor() as i32);
+            server.host.server.world_edit_at(t, |w| {
+                for dx in -1..=1 {
+                    for dz in -1..=1 {
+                        w.set_block_with_metadata(x + dx, y - 1, z + dz, 1, 0, 2);
+                        for dy in 0..=10 {
+                            w.set_block_with_metadata(x + dx, y + dy, z + dz, 0, 0, 2);
+                        }
+                    }
+                }
+            });
             c.script.extend([(feet + 4.0, false), (feet + 8.0, false), (feet + 6.0, false), (feet + 4.0, false), (feet + 2.0, false), (feet, true)]);
             run(&mut server, &mut c, 30);
             assert_eq!(c.shakes, 1, "the fall shakes, packets {:?}", c.order);

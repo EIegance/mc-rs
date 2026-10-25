@@ -119,13 +119,13 @@ fn a_row_whose_toggle_is_off_is_greyed() {
 #[test]
 fn the_status_line_names_the_renderer_a_greyed_row_needs() {
     let line = "Needs the Vulkan renderer.";
-    for p in [PageId::Vulkan, PageId::Advanced, PageId::Video, PageId::LowEnd, PageId::Fog] {
+    for p in [PageId::Vulkan, PageId::Advanced, PageId::Video, PageId::LowEnd, PageId::Fog, PageId::Details] {
         assert_eq!(status_lines(p, OPENGL_RUNS, &[], &[]).first().map(String::as_str), Some(line), "{p:?} under OpenGL");
         assert!(!status_lines(p, VULKAN_RUNS, &[], &[]).iter().any(|l| l == line), "{p:?} under Vulkan");
         assert!(!status_lines(p, NO_VULKAN, &[], &[]).iter().any(|l| l == line), "{p:?} without Vulkan: the rows are gone, nothing is greyed");
     }
     // pages with no Vulkan row say nothing
-    for p in [PageId::Sounds, PageId::Gameplay, PageId::QualityOfLife, PageId::Details, PageId::Particles, PageId::Performance, PageId::FrameRate] {
+    for p in [PageId::Sounds, PageId::Gameplay, PageId::QualityOfLife, PageId::Particles, PageId::Performance, PageId::FrameRate] {
         assert!(status_lines(p, OPENGL_RUNS, &[], &[]).is_empty(), "{p:?}");
     }
 }
@@ -175,6 +175,7 @@ fn changed(s: &'static Setting, env: Env) -> Edit {
         Control::Choice(list) => list.iter().map(|(w, _)| Edit::Set((*w).into())).collect(),
         Control::Slider { .. } => [0.0, 1.0, 0.5, 0.25].iter().filter_map(|p| slider_edit(s, env, *p).map(|(_, e)| e)).collect(),
         Control::FogCurve => vec![Edit::Set("0.5:0.5,1:1".into())],
+        Control::Editor(_) => Vec::new(),
     };
     cands
         .into_iter()
@@ -189,7 +190,7 @@ fn changed(s: &'static Setting, env: Env) -> Edit {
 #[test]
 fn defaults_resets_the_rows_of_its_page_and_nothing_else() {
     for env in ENVS {
-        let all: Vec<&'static Setting> = mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated).collect();
+        let all: Vec<&'static Setting> = mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && !matches!(s.control, Control::Editor(_))).collect();
         // every key at a value that is not its default
         let mut start = Values::defaults(env);
         for &s in &all {

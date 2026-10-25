@@ -73,7 +73,9 @@ pub struct ParticlePass {
     frame_layout: vk::DescriptorSetLayout,
     tex_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
-    pipeline: vk::Pipeline,
+    /// By sample count (F2): the pass draws into single-sample and multisampled attachments; made when first needed.
+    pipelines: std::collections::HashMap<u32, vk::Pipeline>,
+    formats: (vk::Format, vk::Format),
     pool: vk::DescriptorPool,
     frame_set: vk::DescriptorSet,
     uniform: HostBuffer,
@@ -96,7 +98,8 @@ impl ParticlePass {
             frame_layout: vk::DescriptorSetLayout::null(),
             tex_layout: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
-            pipeline: vk::Pipeline::null(),
+            pipelines: std::collections::HashMap::new(),
+            formats: (color_format, depth_format),
             pool: vk::DescriptorPool::null(),
             frame_set: vk::DescriptorSet::null(),
             uniform: HostBuffer::new(device, UNIFORM_STRIDE * frames as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "particle uniforms")?,
@@ -105,11 +108,11 @@ impl ParticlePass {
             scratch: Vec::new(),
         };
         // (on an error from here `Drop` destroys what exists)
-        me.init(color_format, depth_format)?;
+        me.init()?;
         Ok(me)
     }
 
-    fn init(&mut self, color_format: vk::Format, depth_format: vk::Format) -> Result<(), VkError> {
+    fn init(&mut self) -> Result<(), VkError> {
         let d = self.device.raw().clone();
         let frame_bindings = [vk::DescriptorSetLayoutBinding::default()
             .binding(0)
@@ -146,6 +149,14 @@ impl ParticlePass {
         let write = vk::WriteDescriptorSet::default().dst_set(self.frame_set).dst_binding(0).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).buffer_info(&buffer_info);
         unsafe { d.update_descriptor_sets(&[write], &[]) };
 
+        let p = self.make_pipeline(vk::SampleCountFlags::TYPE_1)?;
+        self.pipelines.insert(1, p);
+        Ok(())
+    }
+
+    /// The pipeline for attachments of `samples` samples (F2).
+    fn make_pipeline(&self, samples: vk::SampleCountFlags) -> Result<vk::Pipeline, VkError> {
+        let d = self.device.raw().clone();
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_main"),
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(c"fs_main"),
@@ -168,7 +179,7 @@ impl ParticlePass {
             .cull_mode(vk::CullModeFlags::BACK)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
         // reverse-Z: GL's LEQUAL becomes GREATER_OR_EQUAL; glDepthMask(false)
         let depth_state = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(false).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         // glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA) for colour and alpha
@@ -184,8 +195,8 @@ impl ParticlePass {
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_att);
         let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let color_formats = [color_format];
-        let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats).depth_attachment_format(depth_format);
+        let color_formats = [self.formats.0];
+        let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats).depth_attachment_format(self.formats.1);
         let pci = [vk::GraphicsPipelineCreateInfo::default()
             .push_next(&mut rendering)
             .stages(&stages)
@@ -198,8 +209,8 @@ impl ParticlePass {
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(self.layout)];
-        self.pipeline = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
-        Ok(())
+        let p = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
+        Ok(p)
     }
 
     /// Waits for the device when `slot` holds a texture that is about to be replaced (the frames in flight may sample it).
@@ -275,6 +286,20 @@ impl ParticlePass {
     /// instances, and draws one instanced draw per run. `cmd` must be inside a rendering scope with the formats the pass was made for;
     /// `extent` is the attachments' size.
     pub fn record(&mut self, cmd: vk::CommandBuffer, slot: usize, extent: vk::Extent2D, state: &FrameState, batch: &Batch) -> Result<RecordStats, VkError> {
+        self.record_samples(cmd, slot, extent, vk::SampleCountFlags::TYPE_1, state, batch)
+    }
+
+    /// [`ParticlePass::record`] into attachments of `samples` samples per texel (F2: the multisampled world); the pipeline for that count is
+    /// made the first time it is asked for.
+    pub fn record_samples(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        slot: usize,
+        extent: vk::Extent2D,
+        samples: vk::SampleCountFlags,
+        state: &FrameState,
+        batch: &Batch,
+    ) -> Result<RecordStats, VkError> {
         assert!(slot < self.frames.len(), "frame slot {slot} of {}", self.frames.len());
         let mut stats = RecordStats::default();
         if batch.is_empty() {
@@ -300,11 +325,16 @@ impl ParticlePass {
             None => return Err(VkError::Alloc("no instance buffer".into())),
         };
         self.uniform.write(slot as u64 * UNIFORM_STRIDE, &state.uniform_bytes())?;
+        if !self.pipelines.contains_key(&samples.as_raw()) {
+            let p = self.make_pipeline(samples)?;
+            self.pipelines.insert(samples.as_raw(), p);
+        }
+        let pipeline = self.pipelines[&samples.as_raw()];
 
         let d = self.device.raw();
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         unsafe {
-            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
             // (a negative height flips y: the matrices are OpenGL's)
             d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: extent.height as f32, width: extent.width as f32, height: -(extent.height as f32), min_depth: 0.0, max_depth: 1.0 }]);
             d.cmd_set_scissor(cmd, 0, &[full]);
@@ -338,8 +368,8 @@ impl Drop for ParticlePass {
         }
         self.frames.clear();
         unsafe {
-            if self.pipeline != vk::Pipeline::null() {
-                d.destroy_pipeline(self.pipeline, None);
+            for (_, p) in self.pipelines.drain() {
+                d.destroy_pipeline(p, None);
             }
             if self.pool != vk::DescriptorPool::null() {
                 d.destroy_descriptor_pool(self.pool, None);

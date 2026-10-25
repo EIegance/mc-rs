@@ -1,0 +1,16 @@
+# EXT-SORT-3: a Rust-only scene: Controls with Inventory Sorting on, the seventeenth and eighteenth keys (Sort, Deposit) listed, the rows 21 px apart so Done fits in 240 px.
+golden=menu_options
+rustonly=1
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+optgui=controls:80:46
+env.MC_OPT_INV_SORT=on

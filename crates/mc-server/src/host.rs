@@ -23,6 +23,9 @@ pub struct HostConfig {
     pub world_name: String,
     /// The seed of a new world (`level-seed`, `--seed`); a loaded world keeps its own.
     pub seed: i64,
+    /// The clock seed of this host: the value the Randoms the original leaves unseeded start from (`World.seed_unpinned`, the
+    /// player's spawn search among them). `None` is the clock, as in live play; a test world pins it so that its spawn does not move.
+    pub clock_seed: Option<i64>,
     /// `world_type_key(level-type)` of a new world.
     pub level_type: String,
     /// `generate-structures` of a new world.
@@ -43,8 +46,11 @@ pub struct HostConfig {
     /// radius. [`mc_core::world::VANILLA_SIMULATION_DISTANCE`] (7) is vanilla; applied to the three dimensions.
     pub simulation_distance: i32,
     /// The extension `monster-spawn-max-light` (PT3): the brightness at most which hostile mobs spawn
-    /// ([`mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT`], 7, is vanilla); applied to the three dimensions.
-    pub monster_spawn_max_light: i32,
+    /// ([`mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT`], 7, is vanilla); applied to the three dimensions.
+    pub monster_spawn_block_light_limit: i32,
+    /// The extension mob caps (`mob-cap-*`): the natural spawner's per-category caps and the optional sky/underground split of the monsters.
+    /// [`mc_core::world::MobCaps::VANILLA`] (70 / 10 / 15 / 5, no split) is vanilla; applied to the three dimensions.
+    pub mob_caps: mc_core::world::MobCaps,
     /// The extension `server-relight` (P7-14, SRL-1): the server relights stale light and resends it. Default false (vanilla); applied to the three dimensions.
     pub server_relight: bool,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
@@ -52,6 +58,8 @@ pub struct HostConfig {
     /// The extension `enchanting-rework` (ENCH-1): the parameters of the enchanting / anvil / repair rework, or None (off, the default: vanilla).
     /// Inert until ENCH-4: nothing reads it yet.
     pub enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
+    /// The extension `mob-difficulty` (DMD-1): the parameters of Dynamic Mob Difficulty, or None (off, the default: vanilla). Inert until DMD-2.
+    pub mob_difficulty: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
@@ -96,7 +104,7 @@ impl Host {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
         // (the clock seeds the Randoms the original leaves unseeded - the Nether's and the End's, the random-tick LCG, the container
         // blocks'. A test that failed on a loaded machine prints it here; MC_HOST_CLOCK_SEED=<it> replays the run)
-        let t = std::env::var("MC_HOST_CLOCK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(t);
+        let t = cfg.clock_seed.or_else(|| std::env::var("MC_HOST_CLOCK_SEED").ok().and_then(|v| v.parse().ok())).unwrap_or(t);
         eprintln!("(clock seed {t})");
         let mut player_data = None;
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
@@ -209,7 +217,8 @@ impl Host {
             }
         });
         server.set_simulation_distance(cfg.simulation_distance);
-        server.set_monster_spawn_max_light(cfg.monster_spawn_max_light);
+        server.set_monster_spawn_block_light_limit(cfg.monster_spawn_block_light_limit);
+        server.set_mob_caps(cfg.mob_caps);
         server.set_server_relight(cfg.server_relight);
         server.net().net_mode = true;
         server.track_existing_entities();
@@ -218,6 +227,7 @@ impl Host {
         server.net().allow_flight = cfg.allow_flight;
         server.net().announce_achievements = cfg.announce_achievements;
         server.net().ench_config = cfg.enchanting_rework.clone();
+        server.set_mob_difficulty(cfg.mob_difficulty.clone());
         server.net().nether_allowed = cfg.allow_nether;
         // (hidden test hook of tests/crash_safety.rs: MC_SERVE_TEST_PANIC_TICK=N makes server tick N panic)
         if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {
@@ -656,6 +666,7 @@ mod tests {
 
     fn config(dir: &Path) -> HostConfig {
         HostConfig {
+            clock_seed: None,
             dir: dir.join("world"),
             world_name: "hostworld".into(),
             seed: 4242,
@@ -669,10 +680,12 @@ mod tests {
             pvp: false,
             view_distance: 4,
             simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
-            monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            monster_spawn_block_light_limit: mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
+            mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             announce_achievements: false,
             enchanting_rework: None,
+            mob_difficulty: None,
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,

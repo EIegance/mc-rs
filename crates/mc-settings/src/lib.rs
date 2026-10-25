@@ -14,8 +14,15 @@
 //! running renderer. `KeyBinding` is not a control yet: the zoom key binding stays in Controls (decision 5b.3); the registry has only
 //! the `zoom_key` switch.
 //!
+//! [`ext`], [`ext_ench`] and [`ext_files`] (SET-6b) are the same idea for the extensions' parameter files (`enchanting-rework.properties`,
+//! `mob-difficulty.properties`): the schema of a commented `key=value` file, its explanations (the Server Manager's tooltips and the comments
+//! written into the file), and the editor that keeps the comments.
+//!
 //! [`file`] is the one format of `rust-extensions.txt` (parse, the default rule, the text written, the atomic write) for the game's and the launcher's store.
 
+pub mod ext;
+pub mod ext_ench;
+pub mod ext_files;
 pub mod file;
 mod registry;
 
@@ -47,6 +54,8 @@ pub enum PageId {
     Zoom,
     /// Quality of Life > Light Overlay (EXT-LIGHTOV).
     LightOverlay,
+    /// Quality of Life > Sorting: how a chest is laid out and how fast the clicks go (EXT-SORT).
+    InventorySorting,
     Gameplay,
     Advanced,
     FlightRecorder,
@@ -111,6 +120,9 @@ pub enum Control {
     Slider { min: i32, max: i32, step: i32, unit: &'static str, low: Option<End>, high: Option<End>, file_div: i32 },
     /// The fog curve: a button that opens the curve editor; the file holds `x:y,x:y,...`.
     FogCurve,
+    /// A button that opens a custom screen of the game by name (`"inv_sort"`: the sorting layout editor). It holds no value: the file never has
+    /// the key, and Defaults leaves it alone.
+    Editor(&'static str),
 }
 
 /// The value a key has when the file does not name it.
@@ -222,6 +234,7 @@ impl Setting {
                 let shown = (x * f64::from(file_div)).round() as i32;
                 (min..=max).contains(&shown) && (shown - min) % step == 0
             }
+            Control::Editor(_) => value.is_empty(),
             Control::FogCurve => value.split(',').all(|p| p.split_once(':').is_some_and(|(x, y)| x.parse::<f32>().is_ok() && y.parse::<f32>().is_ok())),
         }
     }
@@ -236,7 +249,7 @@ impl Setting {
                 v.extend([low, high].into_iter().flatten().map(|e| e.label().to_string()));
                 v
             }
-            Control::FogCurve => Vec::new(),
+            Control::FogCurve | Control::Editor(_) => Vec::new(),
         }
     }
 

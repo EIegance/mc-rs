@@ -27,6 +27,7 @@ mod fog_cull;
 mod fog_options;
 mod light_overlay;
 mod mip_options;
+mod aa_options;
 mod rod_fix;
 mod gpu_marks;
 mod gpu_timer;
@@ -36,6 +37,7 @@ mod ctm_pack;
 mod ctm_pack_load;
 mod ctrl_sprint;
 mod instant_travel;
+mod dyn_lights;
 mod entity_cull;
 mod uncapped;
 mod ext_options;
@@ -81,6 +83,9 @@ mod integrated_start;
 mod gui;
 mod hotkeys;
 mod hud_scene;
+mod inv_sort;
+mod inv_sort_pickers;
+mod inv_sort_screen;
 mod inventory_screen;
 mod item_atlas_table;
 mod item_gui_table;
@@ -1112,6 +1117,7 @@ impl App {
                             // `SelectWorldScreen`: `stats.increment(Stats.WORLDS_LOADED, 1)` (in the world's own record with the option)
                             let mut st = ctx.stats.borrow_mut();
                             st.store.enter(&mc_core::stats_store::world_scope(&folder));
+                            crate::inv_sort::store::set_scope(Some(&mc_core::stats_store::world_scope(&folder)));
                             st.increment(mc_core::stats::WORLDS_LOADED, 1);
                         }
                         let dir = worlds::saves_dir(ctx).join(folder);
@@ -1125,6 +1131,7 @@ impl App {
                             // `CreateWorldScreen`: `stats.increment(Stats.WORLDS_CREATED, 1)`
                             let mut st = ctx.stats.borrow_mut();
                             st.store.enter(&mc_core::stats_store::world_scope(&settings.folder));
+                            crate::inv_sort::store::set_scope(Some(&mc_core::stats_store::world_scope(&settings.folder)));
                             st.increment(mc_core::stats::WORLDS_CREATED, 1);
                         }
                         let title = ctx.lang.translate("menu.loadingLevel");
@@ -1185,6 +1192,7 @@ impl App {
                 sound::world_changed();
                 if let Some(c) = self.ctx.as_ref() {
                     c.stats.borrow_mut().store.leave();
+                    crate::inv_sort::store::set_scope(None);
                 }
                 // `GameMenuScreen`'s button: the quit packet (the game's connection drops), then `setWorld(null)`: the server stops
                 self.game = None;
@@ -1224,6 +1232,7 @@ impl App {
             let mut st = ctx.stats.borrow_mut();
             if self.integrated.is_none() {
                 st.store.enter(&mc_core::stats_store::server_scope(&remote.host, remote.port.clamp(0, 65535) as u16));
+                crate::inv_sort::store::set_scope(Some(&mc_core::stats_store::server_scope(&remote.host, remote.port.clamp(0, 65535) as u16)));
             }
             st.increment(mc_core::stats::MULTIPLAYER_GAMES_JOINED, 1);
         }
@@ -1251,6 +1260,7 @@ impl App {
         sound::world_changed();
         if let Some(c) = self.ctx.as_ref() {
             c.stats.borrow_mut().store.leave();
+            crate::inv_sort::store::set_scope(None);
         }
         self.game = None;
         self.stop_integrated();
@@ -2571,12 +2581,15 @@ impl App {
             g.set_zoom(self.stack.is_empty() && (crate::zoom::held(ctx) || self.scene.as_ref().is_some_and(|s| s.extra.zoom_held)), self.scene.is_some());
             // (LOWEND-2, not vanilla; Vulkan only: the world goes to a smaller target that is stretched over the frame, the GUI after it is native.
             // At 100 % nothing is recorded: the frame is the old frame.)
+            // (F2, F3, not vanilla; Vulkan only: the anti-aliasing of the world rides on the same bracket, the GUI is never anti-aliased)
             let scaled = render_scale::active();
-            if scaled {
-                vk_backend::world_begin(render_scale::get());
+            let aa = if vk_backend::world_scale_available() { aa_options::current() } else { aa_options::AaOption::Off };
+            let bracket = scaled || aa.is_on();
+            if bracket {
+                vk_backend::world_begin(if scaled { render_scale::get() } else { 100 }, aa);
             }
             frame_log::span("world", || g.render_world(ctx, partial));
-            if scaled {
+            if bracket {
                 vk_backend::world_end(render_scale::upscaler());
                 frame_log::lap("l_upscale");
             }
@@ -3528,6 +3541,32 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (fog_cull::TESTED.load(Ordering::Relaxed), fog_cull::CULLED.load(Ordering::Relaxed)),
             exact: key == "fog_cull",
         }),
+        // GFXFIX-3: `MC_GFX_DIFF=dynamic_lights:N` draws random cameras with the option off and with it on and one light far outside the world (the shader's path
+        // runs, no section is touched): the frames must not differ. The counts are (frames drawn, frames with lights). `dynamic_lights_near=<n>` puts n lights
+        // of level 14 on a ring round the camera, for `MC_GFX_BENCH` (the cost of 0 / 1 / 8 lights) and `MC_GFX_DIFF_LOOK=1`.
+        "dynamic_lights" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "frames",
+            verb: "with a light",
+            set: |on| dyn_lights::force_probe(on.then_some(dyn_lights::Probe::Far)),
+            counts: || (dyn_lights::FRAMES.load(Ordering::Relaxed) * 2, dyn_lights::FRAMES.load(Ordering::Relaxed)),
+            exact: true,
+        }),
+        _ if key.starts_with("dynamic_lights_near=") => {
+            let n: u32 = key["dynamic_lights_near=".len()..].trim().parse().ok().filter(|n| (1..=32).contains(n))?;
+            dyn_lights::set_bench_n(n);
+            Some(GfxToggle {
+                key: key.into(),
+                tag: "gfx",
+                what: "frames",
+                verb: "with lights",
+                set: |on| dyn_lights::force_probe(on.then(|| dyn_lights::Probe::Near(dyn_lights::bench_n()))),
+                counts: || (dyn_lights::FRAMES.load(Ordering::Relaxed) * 2, dyn_lights::LIGHTS.load(Ordering::Relaxed)),
+                // the picture changes on purpose
+                exact: false,
+            })
+        }
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",
@@ -3632,7 +3671,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_cached_clouds, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_cached_clouds, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;

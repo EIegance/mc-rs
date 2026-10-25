@@ -410,6 +410,8 @@ pub struct WorldRenderer {
     graph_view: Option<GraphView>,
     /// LOWEND-FOG: the sections the frame's terrain passes leave out because they are wholly past the fog end (`fog_cull`).
     fog_cull: Option<crate::fog_cull::Plan>,
+    /// GFXFIX-3: the sink was last given dynamic lights (so an empty frame tells it to stop).
+    dyn_lights_sent: bool,
     walk: GraphRun,
     /// A live world (not a viewed scene): a slot that `sortChunks` gives another origin is blank until its section is compiled again
     /// (`RenderChunk.setOrigin` -> `reset()`, `markDirty()`), whatever the port still holds for that position (slice P6-7).
@@ -468,6 +470,7 @@ impl WorldRenderer {
             graph_seams_gen: crate::section_graph::seams_generation(),
             graph_view: None,
             fog_cull: None,
+            dyn_lights_sent: false,
             walk: GraphRun::default(),
             reset_recycled: false,
             recycled: Vec::new(),
@@ -931,6 +934,15 @@ impl WorldRenderer {
         self.fog_cull = plan;
     }
 
+    /// GFXFIX-3: the dynamic lights of the frame's terrain passes (nothing is sent while there are none and the sink was told so).
+    pub fn set_dyn_lights(&mut self, lights: &[crate::dyn_lights::Source]) {
+        if lights.is_empty() && !self.dyn_lights_sent {
+            return;
+        }
+        self.sink.set_dyn_lights(lights);
+        self.dyn_lights_sent = !lights.is_empty();
+    }
+
     /// SOD-6: the camera of the frame's next terrain passes; the first of them walks the section graph from it (None: they draw every
     /// visible section).
     pub fn set_graph_view(&mut self, view: Option<GraphView>) {
@@ -1357,6 +1369,7 @@ mod tests {
             graph_seams_gen: crate::section_graph::seams_generation(),
             graph_view: None,
             fog_cull: None,
+            dyn_lights_sent: false,
             walk: GraphRun::default(),
             reset_recycled: false,
             recycled: Vec::new(),

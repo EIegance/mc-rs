@@ -249,14 +249,14 @@ fn value_text(t: &Setting, v: &Values) -> String {
             let n = notches(t).expect("a slider");
             n.text(n.notch_of(v.get(t.key)))
         }
-        Control::FogCurve => String::new(),
+        Control::FogCurve | Control::Editor(_) => String::new(),
     }
 }
 
 /// The button text: `Label: Value`, or the label alone for the fog curve editor's button.
 pub fn text(s: &'static Setting, env: Env, v: &Values) -> String {
     match s.control {
-        Control::FogCurve => s.label.to_string(),
+        Control::FogCurve | Control::Editor(_) => s.label.to_string(),
         _ => format!("{}: {}", s.label, value_text(target(s, env), v)),
     }
 }
@@ -293,7 +293,7 @@ pub fn click(s: &'static Setting, env: Env, v: &Values) -> Option<(&'static Sett
             }
             Some((t, Edit::Set(list[next].0.to_string())))
         }
-        Control::Slider { .. } | Control::FogCurve => None,
+        Control::Slider { .. } | Control::FogCurve | Control::Editor(_) => None,
     }
 }
 
@@ -309,7 +309,7 @@ pub fn next_choice(key: &str, v: &Values) -> Option<String> {
 
 /// The edits of Defaults on a page: every key of the page's visible rows (both keys of a pair) back to its default; not the sub-pages' keys.
 pub fn reset_edits(id: PageId, env: Env) -> Vec<(&'static Setting, Edit)> {
-    let rows: Vec<&'static Setting> = mc_settings::page_settings(id).filter(|s| visible(s, env)).collect();
+    let rows: Vec<&'static Setting> = mc_settings::page_settings(id).filter(|s| visible(s, env) && !matches!(s.control, Control::Editor(_))).collect();
     let mut out = Vec::new();
     for s in rows {
         out.push((s, Edit::Default));

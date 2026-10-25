@@ -72,7 +72,14 @@ impl Integrated {
 /// below or above 10) sets the view distance (3..=15); `MC_SIMULATION_DISTANCE` (the launcher's "Simulation distance"; D1, an
 /// extension) the radius of random ticks around the player, 1..=15, vanilla 7 (the spawner's radius is one more). Both are options of the
 /// Extensions screens too (`ext_options`: the variable, else the game's file, else vanilla's number), read here when a world is opened.
-fn host_config(ctx: &Ctx, dir: PathBuf, name: &str, level: &LevelData, enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>) -> HostConfig {
+fn host_config(
+    ctx: &Ctx,
+    dir: PathBuf,
+    name: &str,
+    level: &LevelData,
+    enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
+    mob_difficulty: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
+) -> HostConfig {
     let ext = crate::ext_options::current();
     let view = ext.server_view_distance as i32;
     let simulation = ext.simulation_distance as i32;
@@ -83,6 +90,7 @@ fn host_config(ctx: &Ctx, dir: PathBuf, name: &str, level: &LevelData, enchantin
         None => (view, mc_server::settings::VANILLA_MAX_VIEW_DISTANCE),
     };
     HostConfig {
+        clock_seed: None,
         seed: level.seed,
         generate_structures: level.map_features,
         // (`ChunkMap::new` asserts 3..=32, 15 at most without the extension; the host clamps the simulation distance itself)
@@ -90,6 +98,7 @@ fn host_config(ctx: &Ctx, dir: PathBuf, name: &str, level: &LevelData, enchantin
         simulation_distance: simulation,
         announce_achievements: ext.announce_achievements,
         enchanting_rework,
+        mob_difficulty,
         ..HostConfig::integrated(dir, name, level.game_type, ctx.options.difficulty, ctx.game_dir.clone())
     }
 }
@@ -146,16 +155,37 @@ impl App {
         } else {
             None
         };
+        // the extension `mob-difficulty` (DMD-1): the parameters are `<game dir>/mob-difficulty.properties` (written on first use); an invalid
+        // value refuses to open the world, with its line (the switch off never creates the file)
+        let mob_difficulty = if crate::ext_options::current().mob_difficulty {
+            match mc_server::dmd_config_file::load_or_create(&ctx.game_dir.join(mc_server::dmd_config_file::FILE_NAME)) {
+                Ok(loaded) => {
+                    for n in &loaded.notes {
+                        eprintln!("[client] {n}");
+                    }
+                    Some(std::sync::Arc::new(loaded.config))
+                }
+                Err(errs) => {
+                    let lines: Vec<&str> = errs.iter().map(String::as_str).collect();
+                    let screen = MessageScreen::new(&ctx.lang.translate("selectWorld.title"), &lines);
+                    self.handle(Action::Open(Box::new(screen)), event_loop);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let owner = ctx.local.name.clone();
         {
             // `startGame`: the world's own record (the extension), and `stats.increment(Stats.GAMES_STARTED, 1)`
             let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let mut st = ctx.stats.borrow_mut();
             st.store.enter(&mc_core::stats_store::world_scope(&folder));
+            crate::inv_sort::store::set_scope(Some(&mc_core::stats_store::world_scope(&folder)));
             st.increment(mc_core::stats::GAMES_STARTED, 1);
         }
         // (the owner, cheats and the other single-player rules are `IntegratedServer::open`'s: `integrated::apply_rules`)
-        let cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level, enchanting_rework), &owner);
+        let cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level, enchanting_rework, mob_difficulty), &owner);
         let title = ctx.lang.translate("menu.loadingLevel");
         eprintln!("[client] starting the integrated server");
         let handle = IntegratedServer::spawn(cfg);
@@ -253,6 +283,7 @@ impl App {
             // (a world that did not start leaves the statistics of its record too)
             if let Some(c) = self.ctx.as_ref() {
                 c.stats.borrow_mut().store.leave();
+                crate::inv_sort::store::set_scope(None);
             }
         }
     }

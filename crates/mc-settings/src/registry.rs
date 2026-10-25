@@ -35,6 +35,7 @@ pub static PAGES: &[Page] = &[
     page(QualityOfLife, "Quality of Life", None, "Quality of Life..."),
     page(Zoom, "Zoom", Some(QualityOfLife), "Zoom..."),
     page(LightOverlay, "Light Overlay", Some(QualityOfLife), "Light Overlay..."),
+    page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
     page(Advanced, "Advanced", None, "Advanced..."),
     page(FlightRecorder, "Flight Recorder", Some(Advanced), "Flight Recorder..."),
@@ -77,14 +78,19 @@ const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
 /// (value names short enough for "Connected Tex.: Glass+Panes" in 148 px)
 const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Pack"), ("glass", "Glass"), ("glass+panes", "Glass+Panes")];
+/// The orders of a sorted chest (`mc_core::inv_sort::Order`).
+const SORT_CHESTS: &[(&str, &str)] = &[("rows", "Rows"), ("columns", "Columns"), ("groups", "Groups"), ("group_columns", "Group Columns")];
+const SORT_SPEEDS: &[(&str, &str)] = &[("fast", "Fast"), ("normal", "Normal"), ("slow", "Slow")];
 const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
 const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
 const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block + Sky")];
 const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear")];
 const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
+const ANTIALIASING: &[(&str, &str)] = &[("off", "Off"), ("fxaa", "FXAA"), ("smaa", "SMAA"), ("msaa2", "MSAA 2x"), ("msaa4", "MSAA 4x"), ("msaa8", "MSAA 8x")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 /// (the radius of the square of biome columns: 1 is vanilla's 3 x 3)
 const BIOME_BLEND: &[(&str, &str)] = &[("0", "Off"), ("1", "3x3"), ("2", "5x5"), ("3", "7x7"), ("4", "9x9"), ("5", "11x11"), ("6", "13x13"), ("7", "15x15")];
+const DYNAMIC_LIGHTS: &[(&str, &str)] = &[("off", "Off"), ("fast", "Fast"), ("fancy", "Fancy")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 /// The letters F3 + letter does not already use in 1.6.4 (`ext_rows::FLIGHT_LETTERS`).
 const FLIGHT_KEYS: &[(&str, &str)] = &[
@@ -144,9 +150,17 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_ANISOTROPIC"])
         .hint("Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps."),
+    choice("antialiasing", Details, "Anti-Aliasing", ANTIALIASING, "off", Live)
+        .vk()
+        .env(&["MC_GFX_ANTIALIASING"])
+        .hint("Smooths the jagged edges of the 3D world, not the menus: FXAA and SMAA filter the picture, MSAA draws more samples."),
     choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
         .env(&["MC_GFX_BIOME_BLEND"])
         .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none."),
+    choice("dynamic_lights", Video, "Dynamic Lights", DYNAMIC_LIGHTS, "off", Live)
+        .vk()
+        .env(&["MC_GFX_DYNAMIC_LIGHTS"])
+        .hint("Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second."),
     // ---- Video > Fog ----
     choice("fog_mode", Fog, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])
@@ -336,6 +350,8 @@ pub static SETTINGS: &[Setting] = &[
     tog("instant_travel", QualityOfLife, "Instant Travel", "on", Live)
         .env(&["MC_INSTANT_TRAVEL"])
         .hint("No Downloading terrain screen when you change dimension; off is vanilla's screen."),
+    tog("survival_pick_block", QualityOfLife, "Survival Pick Block", "on", Live)
+        .hint("The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick."),
     tog("modern_stats_screen", QualityOfLife, "Modern Stats Screen", "off", Live)
         .env(&["MC_MODERN_STATS_SCREEN"])
         .hint("The Statistics button opens a modern-style screen with tabs and sortable columns."),
@@ -349,6 +365,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("fps_overlay", QualityOfLife, "FPS Counter", "off", Live)
         .env(&["MC_GFX_FPS_OVERLAY"])
         .hint("A small frame-rate counter at the top left."),
+    // EXT-SORT: the whole extension is off until this is on (user 2026-10-25); the sort key is a row of Controls
+    tog("inv_sort", QualityOfLife, "Inventory Sorting", "off", Live)
+        .hint("Turns on sorting of the inventory and of chests with the sort key (R, set in Controls); off, nothing changes."),
     tog("option_hints", QualityOfLife, "Option Hints", "off", Live)
         .hint("Shows a one-sentence hint on hover for every extension option."),
     // ---- Quality of Life > Zoom ----
@@ -390,6 +409,14 @@ pub static SETTINGS: &[Setting] = &[
     tog("light_overlay_hide_safe", LightOverlay, "Hide Safe", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY_HIDE_SAFE"])
         .hint("Only the red marks are drawn."),
+    // ---- Quality of Life > Sorting (no `needs`: a toggle a row needs must be on the same page; they act only while Inventory Sorting is on) ----
+    choice("inv_sort_chest", InventorySorting, "Chests", SORT_CHESTS, "groups", Live)
+        .hint("How a sorted chest is laid out: in rows, in columns, or by group of items."),
+    choice("inv_sort_speed", InventorySorting, "Sort Speed", SORT_SPEEDS, "fast", Live)
+        .hint("Slow sorts work on servers that limit how fast you may click."),
+    Setting::new("inv_sort_editor", InventorySorting, "Edit Layouts...", Control::Editor("inv_sort"), Fixed(""), Live)
+        .absent()
+        .hint("Set what each inventory slot should hold, and which slots a deposit leaves alone."),
     // ---- Gameplay ----
     slider("simulation_distance", Gameplay, "Simulation", 1, 15, 1, "", "7", NextWorld)
         .integrated("simulation-distance")
@@ -405,6 +432,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
         .integrated("enchanting-rework")
         .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties."),
+    tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
+        .integrated("mob-difficulty")
+        .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties."),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes."),
@@ -458,7 +488,28 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Groundwork for a level-of-detail renderer: stored, nothing uses it yet; 0 is off."),
     slider("monster-spawn-max-light", Server, "Monster Spawn Light", 0, 15, 1, "", "7", Restart)
         .dedicated()
-        .hint("Hostile mobs spawn only where the light is at most this; 7 is vanilla, 0 only in complete darkness."),
+        .hint("Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla."),
+    slider("mob-cap-monsters", Server, "Monster Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("Hostile mobs per player area before natural spawning stops; 70 is vanilla."),
+    tog("mob-cap-split-monsters", Server, "Split Monster Cap", "false", Restart)
+        .dedicated()
+        .hint("Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap."),
+    slider("mob-cap-monsters-surface", Server, "Surface Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast)."),
+    slider("mob-cap-monsters-underground", Server, "Underground Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous)."),
+    slider("mob-cap-animals", Server, "Animal Cap", 0, 1000, 1, "", "10", Restart)
+        .dedicated()
+        .hint("Passive animals per player area before natural spawning stops; 10 is vanilla."),
+    slider("mob-cap-ambient", Server, "Ambient Cap", 0, 1000, 1, "", "15", Restart)
+        .dedicated()
+        .hint("Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla."),
+    slider("mob-cap-water", Server, "Water Mob Cap", 0, 1000, 1, "", "5", Restart)
+        .dedicated()
+        .hint("Water creatures (squid) per player area before natural spawning stops; 5 is vanilla."),
     tog("server-relight", Server, "Server Relight", "false", Restart)
         .dedicated()
         .hint("The server repairs the stale light vanilla leaves and resends it to clients."),

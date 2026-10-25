@@ -233,7 +233,7 @@ and falls back on baseline hardware.
 | `<subsystem>_path` (`entity_path`, `gui_path`, `sky_path`, `item_path`; later block_entities, hand) | `native`, `emulated` (debug / A-B) | N1-N6 | Vulkan |
 | `mesh_shaders` | `auto` | M4 | Vulkan modern |
 | `chunk_fade` + `chunk_fade_ms` | `none`, `fade`, `slide`; 400 | F1 | Vulkan |
-| `aa` | `off`, `msaa2/4/8`, `fxaa`, `smaa`, `taa` | F2-F4 | Vulkan |
+| `antialiasing` | `off`, `msaa2/4/8`, `fxaa` (F2); `smaa`, `taa` later (F3, F4) | F2-F4 | Vulkan |
 | `mipmap_levels` + `anisotropic` | `0` (vanilla), 1-4; `off`, 2 / 4 / 8 / 16 (only with levels) | F5 | Vulkan (native terrain) |
 | `dynamic_lights` (+ `held`, `dropped`, `burning`) | `off`, `fast`, `fancy` | F6 | Vulkan |
 

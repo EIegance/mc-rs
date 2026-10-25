@@ -79,6 +79,8 @@
 //!   7 = 15 x 15; `biome_blend.rs`), both renderers. Applies at once when set in game (the sections are meshed again).
 //! - `fog_cull=off|exact|on` (LOWEND-FOG, default exact): the native Vulkan terrain leaves out the sections wholly past the linear fog's end (`fog_cull.rs`):
 //!   `exact` where the picture stays the same (the Nether, the Short and Tiny render distances), `on` everywhere (the sky shows instead of fog colour where it draws), `off` draws all.
+//! - `dynamic_lights=off|fast|fancy` (GFXFIX-3, default off): held, dropped and burning light sources light the blocks and models around them (`dyn_lights.rs`;
+//!   the native Vulkan terrain only): `fast` the 8 nearest at their tick positions, `fancy` the 32 nearest at their interpolated ones. Applies at once when set in game.
 //! - `weather_opacity=0..100` (EXT-RAIN, default 100 = vanilla): the alpha of the falling rain and snow (`weather.rs`, both renderers); the
 //!   splashes are not changed. Applies at once when set in game.
 //! - `sound_master`, `sound_music`, `sound_jukebox`, `sound_weather`, `sound_blocks`, `sound_hostile`, `sound_friendly`, `sound_players`,
@@ -89,7 +91,7 @@
 //! - `zoom_amount=2..10` (EXT-ZOOM2, default 4), `zoom_easing=on|off` (default off), `zoom_easing_speed=1..10` (default 5), `zoom_scroll=on|off`
 //!   (default off), `zoom_hide=nothing|crosshair|hud|both` (default nothing): the zoom's divisor, its glide, the wheel while zoomed and what the
 //!   HUD leaves out (`zoom.rs`). The defaults are the zoom of EXT-ZOOM. Apply at once.
-//! - `depth_fog=0..100` (EXT-DEPTHFOG, default 100 = vanilla): how far the fog colour darkens towards the void at low Y (`depth_fog.rs`).
+//! - `depth_fog=0..100` (EXT-DEPTHFOG, default 100 = vanilla): how far the fog colour darkens towards the void at low Y, and how far the void fog pulls the fog distance in (`depth_fog.rs`).
 //!   Applies at once.
 //! - `light_overlay=on|off`, `light_overlay_mode`, `light_overlay_radius`, `light_overlay_red`, `light_overlay_source`, `light_overlay_hide_safe`
 //!   (EXT-LIGHTOV, `light_overlay.rs`, default off): the light level overlay on the top faces of the blocks a mob could spawn on; the key
@@ -207,6 +209,8 @@ pub struct GfxOptions {
     pub biome_blend: u8,
     /// `fog_cull` (LOWEND-FOG, not vanilla): the terrain sections wholly past the fog end are left out.
     pub fog_cull: crate::fog_cull::Mode,
+    /// `dynamic_lights` (GFXFIX-3, not vanilla): held, dropped and burning light sources light their surroundings (the native Vulkan terrain only).
+    pub dynamic_lights: crate::dyn_lights::Mode,
     /// The `sound_<category>` levels in per cent (EXT-SND, not vanilla; 100 = vanilla), in the order of `sound_category::ALL`.
     pub sound_levels: crate::sound_category::Levels,
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
@@ -221,7 +225,7 @@ pub struct GfxOptions {
     pub zoom_scroll: bool,
     /// `zoom_hide` (EXT-ZOOM2): what the HUD leaves out while zoomed.
     pub zoom_hide: crate::zoom::Hide,
-    /// `depth_fog` (EXT-DEPTHFOG, not vanilla unless 100): the darkening of the fog colour towards the void, in per cent (100 = vanilla).
+    /// `depth_fog` (EXT-DEPTHFOG, not vanilla unless 100): the darkening of the fog colour towards the void and the void fog's pull-in of the fog distance, in per cent (100 = vanilla).
     pub depth_fog: u8,
     /// `connected_textures` (EXT-CTM, not vanilla): connected textures for glass, panes and bars (off = vanilla).
     pub connected_textures: crate::ctm::CtmLevel,
@@ -238,6 +242,8 @@ pub struct GfxOptions {
     pub fog: crate::fog_options::FogOptions,
     /// `mipmap_levels` and `anisotropic` (F5; only the Vulkan renderer's native terrain reads them).
     pub mip: crate::mip_options::MipOptions,
+    /// `antialiasing` (F2, F3; only the Vulkan renderer reads it).
+    pub aa: crate::aa_options::AaOption,
     /// The `light_overlay*` keys (EXT-LIGHTOV, not vanilla; `light_overlay.rs`): the light level overlay, off by default.
     pub light_overlay: crate::light_overlay::OverlayOptions,
 }
@@ -277,6 +283,7 @@ impl Default for GfxOptions {
             entity_shadows: true,
             biome_blend: crate::biome_blend::VANILLA,
             fog_cull: crate::fog_cull::Mode::Exact,
+            dynamic_lights: crate::dyn_lights::Mode::Off,
             sound_levels: crate::sound_category::VANILLA,
             zoom_key: true,
             zoom_amount: crate::zoom::AMOUNT_DEFAULT,
@@ -295,6 +302,7 @@ impl Default for GfxOptions {
             render_distance_gl: None,
             fog: crate::fog_options::FogOptions::default(),
             mip: crate::mip_options::MipOptions::default(),
+            aa: crate::aa_options::AaOption::default(),
             light_overlay: crate::light_overlay::OverlayOptions::default(),
         }
     }
@@ -453,6 +461,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("fog_cull '{v}' is not off, exact or on, using exact")),
         }
     }
+    if let Some(v) = value("dynamic_lights") {
+        match crate::dyn_lights::Mode::parse(&v) {
+            Some(m) => o.dynamic_lights = m,
+            None => warnings.push(format!("dynamic_lights '{v}' is not off, fast or fancy, using off")),
+        }
+    }
     for (key, slot) in crate::sound_category::KEYS.iter().zip(o.sound_levels.iter_mut()) {
         if let Some(v) = value(key) {
             match parse_percent(&v) {
@@ -482,6 +496,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     }
     o.fog = crate::fog_options::resolve(&value, warnings);
     o.mip = crate::mip_options::resolve(&value, warnings);
+    o.aa = crate::aa_options::resolve(&value, warnings);
     o.light_overlay = crate::light_overlay::resolve(&value, warnings);
     o
 }
@@ -596,6 +611,7 @@ fn apply_live(o: &GfxOptions) {
     LIVE[3].store(o.slab_shading_fix, Ordering::Relaxed);
     seed_details(&o.details);
     crate::biome_blend::set_radius(o.biome_blend);
+    crate::dyn_lights::set_mode(o.dynamic_lights);
     RD_LIVE.store(o.render_distance.unwrap_or(0), Ordering::Relaxed);
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
 }
@@ -1084,7 +1100,7 @@ pub fn zoom() -> crate::zoom::Options {
     crate::zoom::Options { amount: o.zoom_amount, easing: o.zoom_easing, speed: o.zoom_easing_speed, scroll: o.zoom_scroll, hide: o.zoom_hide }
 }
 
-/// `depth_fog` now: the darkening of the fog colour towards the void, in per cent (100 = vanilla).
+/// `depth_fog` now: the darkening of the fog colour towards the void and the void fog's pull-in of the fog distance, in per cent (100 = vanilla).
 pub fn depth_fog() -> u8 {
     current().depth_fog
 }
@@ -1239,7 +1255,7 @@ pub fn file_order() -> Vec<String> {
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "entity_shadows", "biome_blend", "fog_cull", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "entity_shadows", "biome_blend", "dynamic_lights", "fog_cull", "zoom_key"].iter().map(|k| k.to_string()));
     v.extend(ZOOM_KEYS.iter().map(|k| k.to_string()));
     v.push("depth_fog".to_string());
     v.push("connected_textures".to_string());
@@ -1248,6 +1264,7 @@ pub fn file_order() -> Vec<String> {
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
+    v.push("antialiasing".to_string());
     v.extend(crate::light_overlay::KEYS.iter().map(|k| k.to_string()));
     v
 }
@@ -1347,6 +1364,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("entity_shadows".into(), onoff(o.entity_shadows)));
     v.push(("biome_blend".into(), o.biome_blend.to_string()));
     v.push(("fog_cull".into(), o.fog_cull.key().into()));
+    v.push(("dynamic_lights".into(), o.dynamic_lights.key().into()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
     v.push(("zoom_amount".into(), o.zoom_amount.to_string()));
     v.push(("zoom_easing".into(), onoff(o.zoom_easing)));
@@ -1367,6 +1385,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("fog_curve".into(), o.fog.curve.to_string()));
     v.push(("mipmap_levels".into(), crate::mip_options::levels_text(o.mip.levels)));
     v.push(("anisotropic".into(), crate::mip_options::anisotropic_text(o.mip.anisotropic)));
+    v.push(("antialiasing".into(), o.aa.key().into()));
     v.extend(crate::light_overlay::entries(&o.light_overlay));
     v
 }
@@ -1647,6 +1666,22 @@ mod tests {
         assert_eq!(entry(&o, "biome_blend").as_deref(), Some("1"));
         o.biome_blend = 7;
         assert_eq!(entry(&o, "biome_blend").as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn dynamic_lights_are_off_until_asked_for() {
+        use crate::dyn_lights::Mode;
+        assert_eq!(GfxOptions::default().dynamic_lights, Mode::Off);
+        assert_eq!(options("dynamic_lights=fast", &[]).0.dynamic_lights, Mode::Fast);
+        assert_eq!(options("dynamic_lights=Fancy", &[]).0.dynamic_lights, Mode::Fancy);
+        assert_eq!(options("", &[("MC_GFX_DYNAMIC_LIGHTS", "fancy")]).0.dynamic_lights, Mode::Fancy);
+        assert_eq!(options("dynamic_lights=fancy", &[("MC_GFX_DYNAMIC_LIGHTS", "off")]).0.dynamic_lights, Mode::Off, "the variable wins over the file");
+        let (o, w) = options("dynamic_lights=on", &[]);
+        assert!(o.dynamic_lights == Mode::Off && w.len() == 1 && w[0].contains("dynamic_lights"), "{w:?}");
+        let mut o = GfxOptions::default();
+        assert_eq!(entry(&o, "dynamic_lights").as_deref(), Some("off"));
+        o.dynamic_lights = Mode::Fast;
+        assert_eq!(entry(&o, "dynamic_lights").as_deref(), Some("fast"));
     }
 
     #[test]
@@ -2472,9 +2507,9 @@ anisotropic=4", &[]);
         assert_eq!((o.mip.levels, o.mip.anisotropic, w.len()), (0, 4, 1));
         // both keys are in the written file, in the launcher's place (the end, before the six keys of the light overlay)
         let (e, tail) = (entries(&GfxOptions::default()), crate::light_overlay::KEYS.len());
-        assert_eq!(&e[e.len() - tail - 2..e.len() - tail], [("mipmap_levels".to_string(), "0".to_string()), ("anisotropic".to_string(), "off".to_string())]);
+        assert_eq!(&e[e.len() - tail - 3..e.len() - tail], [("mipmap_levels".to_string(), "0".to_string()), ("anisotropic".to_string(), "off".to_string()), ("antialiasing".to_string(), "off".to_string())]);
         let order = file_order();
-        assert_eq!(&order[order.len() - tail - 2..order.len() - tail], ["mipmap_levels", "anisotropic"]);
+        assert_eq!(&order[order.len() - tail - 3..order.len() - tail], ["mipmap_levels", "anisotropic", "antialiasing"]);
         assert_eq!(&order[order.len() - tail..], crate::light_overlay::KEYS);
     }
 }
