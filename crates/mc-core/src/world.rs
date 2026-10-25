@@ -141,11 +141,58 @@ impl LightType {
 pub const VANILLA_SIMULATION_DISTANCE: i32 = 7;
 /// The extension setting's accepted values (a bigger one generates chunks far outside the view distance).
 pub const SIMULATION_DISTANCE_RANGE: std::ops::RangeInclusive<i32> = 1..=15;
-/// Vanilla's cap on the brightness a hostile mob spawns at: `MonsterEntity.canSpawnAtLightLevel` compares it with `nextInt(8)`,
-/// which is at most 7. The default of [`World::monster_spawn_max_light`].
-pub const VANILLA_MONSTER_SPAWN_MAX_LIGHT: i32 = 7;
+/// The block-light limit of the extension `monster-spawn-max-light` (the block light only, not the sky's): vanilla's check compares the
+/// combined, sky-darkened brightness with `nextInt(8)`, which is at most 7, so a block light of 7 or more never matters. 7 is vanilla.
+/// The default of [`World::monster_spawn_block_light_limit`].
+pub const VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT: i32 = 7;
 /// The extension `monster-spawn-max-light` accepts 0..=15 (above 7 changes nothing: vanilla's threshold never exceeds 7).
-pub const MONSTER_SPAWN_MAX_LIGHT_RANGE: std::ops::RangeInclusive<i32> = 0..=15;
+pub const MONSTER_SPAWN_BLOCK_LIGHT_LIMIT_RANGE: std::ops::RangeInclusive<i32> = 0..=15;
+
+/// The extension mob caps (`mob-cap-*` of server.properties; not vanilla properties). Vanilla's `MobCategory` caps are 70 monsters, 10
+/// creatures, 15 ambient and 5 water creatures; `NaturalSpawner.tick` skips a category whose count of (non-persistent) mobs is above
+/// `cap * chunks / 256` (integer division; `chunks` = the chunks of every player's spawning square, the edge ring included: 289 for one
+/// player at the default simulation distance). [`MobCaps::VANILLA`] (the `Default`) is byte-identical to vanilla.
+///
+/// The optional split (`split_monsters`, default off) replaces the monster cap by two pools: monsters whose feet block is open to the sky
+/// (`World.canBlockSeeTheSky`: the column's height map, no block above) count against `monster_surface`, the others against
+/// `monster_underground`; a spawn spot is judged by the same test at its own position, so a full pool stops only its own spots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MobCaps {
+    /// `MobCategory.monster`: 70 in vanilla.
+    pub monster: i32,
+    /// `MobCategory.creature` (animals): 10 in vanilla.
+    pub creature: i32,
+    /// `MobCategory.ambient` (bats): 15 in vanilla.
+    pub ambient: i32,
+    /// `MobCategory.waterCreature` (squid): 5 in vanilla.
+    pub water: i32,
+    /// Split the monster cap in two pools by sky exposure. False (vanilla): `monster` alone.
+    pub split_monsters: bool,
+    /// The pool of monsters (and spawn spots) that can see the sky; only with `split_monsters`. Default 70 (as `monster`).
+    pub monster_surface: i32,
+    /// The pool of monsters (and spawn spots) under blocks; only with `split_monsters`. Default 70 (as `monster`).
+    pub monster_underground: i32,
+}
+
+impl MobCaps {
+    /// Vanilla 1.6.4's caps, no split.
+    pub const VANILLA: MobCaps = MobCaps { monster: 70, creature: 10, ambient: 15, water: 5, split_monsters: false, monster_surface: 70, monster_underground: 70 };
+    /// The values the extension keys accept (0 = that kind never spawns naturally; the top keeps `cap * chunks` far from overflow).
+    pub const RANGE: std::ops::RangeInclusive<i32> = 0..=1000;
+
+    /// `NaturalSpawner.tick`'s test, `count > cap * chunks / 256` (integer division): the pool is full and spawns nothing this tick.
+    /// `chunks` is the size of the spawner's chunk map (289 for one player at the default simulation distance, so vanilla's 70 monsters
+    /// allow 79). A cap of 0 (extension values only) switches the pool off: vanilla's test would still let the first group through.
+    pub fn exceeded(cap: i32, chunks: i32, count: i32) -> bool {
+        cap <= 0 || count > cap * chunks / 256
+    }
+}
+
+impl Default for MobCaps {
+    fn default() -> Self {
+        Self::VANILLA
+    }
+}
 
 /// `Directions.X_OFFSET` / `Y_OFFSET` / `Z_OFFSET` (down, up, north, south, west, east).
 const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
@@ -583,10 +630,13 @@ pub struct World {
     /// the same square plus its edge ring). [`VANILLA_SIMULATION_DISTANCE`] (7) is vanilla; the multiplayer client's own ticking set
     /// (`ClientWorld.tickChunks`) keeps 7.
     pub simulation_distance: i32,
-    /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): hostile mobs spawn only at a brightness at most this
-    /// (`MonsterEntity.canSpawnAtLightLevel`, and the swamp slimes), as well as under vanilla's `nextInt(8)` threshold. Every draw of
-    /// the vanilla check is still made, so the value 7 (and anything above it) is vanilla.
-    pub monster_spawn_max_light: i32,
+    /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): a hostile mob spawns only where the BLOCK light (torches,
+    /// lava, glowstone; the sky excluded) is at most this, as well as under vanilla's rule, which keeps its two draws and compares the
+    /// combined, sky-darkened brightness with `nextInt(8)`. So the sky at night (brightness 4 on the surface) no longer blocks the
+    /// spawn, as in 1.18+. Every draw of the vanilla check is still made, so the value 7 (and anything above it) is vanilla.
+    pub monster_spawn_block_light_limit: i32,
+    /// The extension mob caps (see [`MobCaps`]); [`MobCaps::VANILLA`] is vanilla.
+    pub mob_caps: MobCaps,
     /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
     /// False (the default) is vanilla: no hook runs, nothing is queued, no extra packet is sent.
     pub server_relight: bool,
@@ -983,7 +1033,8 @@ impl World {
             horse_group: None,
             spawn_animals: true,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
-            monster_spawn_max_light: VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            monster_spawn_block_light_limit: VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
+            mob_caps: MobCaps::VANILLA,
             server_relight: false,
             relight_ext: Default::default(),
             spawn_monsters: false,

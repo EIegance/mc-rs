@@ -456,7 +456,8 @@ mod tests {
             mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Client && !KEYS.iter().any(|k| k.key == server_key_of(s))).collect();
         let keys: Vec<&str> = rows.iter().map(|r| r.def.key).collect();
         assert_eq!(keys, server.iter().map(|s| server_key_of(s)).collect::<Vec<_>>());
-        assert_eq!(rows.len(), 8);
+        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX) make 15
+        assert_eq!(rows.len(), 15);
         for (row, s) in rows.iter().zip(&server) {
             assert_eq!(row.label, s.label, "{}", row.def.key);
             assert_eq!(row.def.help, s.hint, "{}", row.def.key);
@@ -482,6 +483,10 @@ mod tests {
         assert_eq!(default("max-lod-render-distance"), "0");
         assert_eq!(default("simulation-distance"), "7");
         assert_eq!(default("monster-spawn-max-light"), "7");
+        assert_eq!(default("mob-cap-monsters"), "70");
+        assert_eq!(default("mob-cap-split-monsters"), "false");
+        assert_eq!(default("mob-cap-animals"), "10");
+        assert_eq!(default("mob-cap-water"), "5");
         assert_eq!(default("server-relight"), "false");
         assert_eq!(default("share-skins"), "true");
         assert_eq!(default("enchanting-rework"), "false");
@@ -500,7 +505,7 @@ mod tests {
         for (i, a) in keys.iter().enumerate() {
             assert!(!keys[i + 1..].contains(a), "{a}");
         }
-        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "server-relight", "announce-achievements", "enchanting-rework"] {
+        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "mob-cap-monsters", "mob-cap-split-monsters", "mob-cap-monsters-surface", "mob-cap-monsters-underground", "mob-cap-animals", "mob-cap-ambient", "mob-cap-water", "server-relight", "announce-achievements", "enchanting-rework"] {
             assert!(find(key).is_some(), "{key}");
         }
         for a in KEYS.iter() {

@@ -1321,15 +1321,27 @@ impl Server {
         })
     }
 
-    /// The extension `monster-spawn-max-light` (PT3): sets [`World::monster_spawn_max_light`] on the overworld, the Nether and the End,
+    /// The extension `monster-spawn-max-light` (PT3): sets [`World::monster_spawn_block_light_limit`] on the overworld, the Nether and the End,
     /// clamped to 0..=15; returns the value used. 7 is vanilla.
-    pub fn set_monster_spawn_max_light(&mut self, n: i32) -> i32 {
-        let n = n.clamp(*mc_core::world::MONSTER_SPAWN_MAX_LIGHT_RANGE.start(), *mc_core::world::MONSTER_SPAWN_MAX_LIGHT_RANGE.end());
-        self.world.monster_spawn_max_light = n;
+    pub fn set_monster_spawn_block_light_limit(&mut self, n: i32) -> i32 {
+        let n = n.clamp(*mc_core::world::MONSTER_SPAWN_BLOCK_LIGHT_LIMIT_RANGE.start(), *mc_core::world::MONSTER_SPAWN_BLOCK_LIGHT_LIMIT_RANGE.end());
+        self.world.monster_spawn_block_light_limit = n;
         for o in self.net().others.iter_mut() {
-            o.world.monster_spawn_max_light = n;
+            o.world.monster_spawn_block_light_limit = n;
         }
         n
+    }
+
+    /// The extension mob caps (`mob-cap-*`): sets [`World::mob_caps`] on the overworld, the Nether and the End, each value clamped to
+    /// [`mc_core::world::MobCaps::RANGE`]; returns what is used. [`mc_core::world::MobCaps::VANILLA`] is vanilla.
+    pub fn set_mob_caps(&mut self, caps: mc_core::world::MobCaps) -> mc_core::world::MobCaps {
+        let c = |n: i32| n.clamp(*mc_core::world::MobCaps::RANGE.start(), *mc_core::world::MobCaps::RANGE.end());
+        let caps = mc_core::world::MobCaps { monster: c(caps.monster), creature: c(caps.creature), ambient: c(caps.ambient), water: c(caps.water), monster_surface: c(caps.monster_surface), monster_underground: c(caps.monster_underground), ..caps };
+        self.world.mob_caps = caps;
+        for o in self.net().others.iter_mut() {
+            o.world.mob_caps = caps;
+        }
+        caps
     }
 
     /// The extension `server-relight` (P7-14, SRL-1): sets [`World::server_relight`] on the overworld, the Nether and the End.
