@@ -23,6 +23,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | EXT-SORT-6 | layout editor screens: inventory picture, rule panel, item picker (creative search reuse), category/tool lists, presets; Rust-only scenes (design 12) | M | Sonnet | todo (after 5) |
 | EXT-SORT-7 | Shift Quick Stack / Restock, Ctrl remembered chests, Sort Buttons (off), Middle-Click Sort (off) (design 6.3, 10) | S-M | Sonnet | todo (after 3, 5) |
 | EXT-SORT-8 | `MCRS\|Sort` one-step sort on the Rust server (+ sort-assist setting), click path fallback (design 9, 14.6) | S-M | - | **DROPPED** (user 2026-10-25: sorting is client side only) |
+| EXT-SORT-9 | Deposit bind (user 2026-10-25): kept slots set in the editor; key = deposit non-kept items whose item or group is already in the chest (merge first, then the group region); Ctrl+key = deposit all non-kept items sorted by the chest preset; client side via the click planner | S-M | Sonnet | todo (after 3 and 5) |
 
 ## Running (2026-10-17 00:10 UTC; user playtests on the PC: all builds/tests on GCP only; landed log below)
 | # | Item | Size | Model | Status |

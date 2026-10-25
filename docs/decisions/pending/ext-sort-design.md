@@ -44,3 +44,8 @@ rejected: they never beat whole-stack moves for these targets.
 - Small chests: **merge groups when space is tight**.
 - Worn-tool threshold: coordinator default 5 % (at least 2 uses) kept.
 - **The whole sorting extension is OFF by default** (user, 2026-10-25: "any sorting is off by default"): a master toggle "Inventory Sorting" (QoL page), default off. While off, the R key, buttons, middle-click and every sort action do nothing and vanilla is untouched. When the player turns it on, the defaults above apply (R as the sort key, middle-click still off). No server-side sorting at all.
+- **Deposit bind (user, 2026-10-25):** a second key, "Deposit" (default unbound until sorting is on; suggest a free key in the design), works with a chest open.
+  - In the inventory editor GUI the player marks slots as **kept**: never deposited, e.g. hotbar tools, food, a totem slot.
+  - **Key alone = smart deposit:** every non-kept item whose exact item OR its group (groups.csv) is already in the chest moves into the chest, merging into matching stacks first, then into the chest region for that group.
+  - **Ctrl + key = deposit all:** every non-kept item goes into the chest, placed sorted with the chest's current preset as best it can.
+  - Client side only, through the same click planner, and off while sorting is off. It adds one slice: EXT-SORT-9 (deposit), after EXT-SORT-3 and -5.
