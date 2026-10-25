@@ -22,7 +22,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | EXT-SORT-5 | player layouts: slot rules, best-item ranking (tier, durability, enchantments, worn), presets, rust-sorting.txt per player/scope (design 4, 5, 13) | M | Sonnet | todo (after 1) |
 | EXT-SORT-6 | layout editor screens: inventory picture, rule panel, item picker (creative search reuse), category/tool lists, presets; Rust-only scenes (design 12) | M | Sonnet | todo (after 5) |
 | EXT-SORT-7 | Shift Quick Stack / Restock, Ctrl remembered chests, Sort Buttons (off), Middle-Click Sort (off) (design 6.3, 10) | S-M | Sonnet | todo (after 3, 5) |
-| EXT-SORT-8 | `MCRS\|Sort` one-step sort on the Rust server (+ sort-assist setting), click path fallback (design 9, 14.6) | S-M | Sonnet | todo (after 3) |
+| EXT-SORT-8 | `MCRS\|Sort` one-step sort on the Rust server (+ sort-assist setting), click path fallback (design 9, 14.6) | S-M | - | **DROPPED** (user 2026-10-25: sorting is client side only) |
 
 ## Running (2026-10-17 00:10 UTC; user playtests on the PC: all builds/tests on GCP only; landed log below)
 | # | Item | Size | Model | Status |

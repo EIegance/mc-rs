@@ -40,6 +40,6 @@ rejected: they never beat whole-stack moves for these targets.
 
 - Default sort key: **R** (rebindable in Controls).
 - Middle-click sorting: **off** by default.
-- One-step server sort on Rust servers: **on** by default (vanilla servers use the click method automatically).
+- **Sorting is client side only** (user correction, 2026-10-25): no server-assisted one-step sort, no MCRS| sort message. Every server, ours included, gets the click method. Slice EXT-SORT-8 (one-step server sort) is DROPPED.
 - Small chests: **merge groups when space is tight**.
 - Worn-tool threshold: coordinator default 5 % (at least 2 uses) kept.
