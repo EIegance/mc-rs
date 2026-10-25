@@ -580,7 +580,7 @@ mod tests {
         ExtOptions {
             ctrl_sprint: true,
             instant_travel: false,
-            survival_pick_block: true,
+            survival_pick_block: false,
             stats_per_world: false,
             modern_stats_screen: true,
             share_skin: false,
@@ -789,9 +789,10 @@ mod tests {
         };
         // (an old file with other values is not looked at: the launcher's say wins; `enchanting_rework` and `enchanting_hints` have no flag, so they come from the file)
         assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on\nenchanting_hints=on")), {
-            // (`item_model_fix` has no launcher flag: it stays at its default, on)
+            // (`item_model_fix` and `survival_pick_block` have no launcher flag: they stay at their default, on)
             let mut want = sample();
             want.item_model_fix = true;
+            want.survival_pick_block = true;
             want
         });
     }
