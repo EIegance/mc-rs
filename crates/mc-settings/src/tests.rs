@@ -121,6 +121,10 @@ fn defaults_are_valid_values() {
     for s in SETTINGS {
         match s.default {
             DefaultValue::Absent => {
+                // (a button that opens a screen has no value at all)
+                if matches!(s.control, Control::Editor(_)) {
+                    continue;
+                }
                 let Control::Slider { low: Some(End::GameSetting), .. } = s.control else { panic!("{} is absent by default but has no Game Setting notch", s.key) };
             }
             _ => {
