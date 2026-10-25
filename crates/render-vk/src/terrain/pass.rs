@@ -535,7 +535,35 @@ mod tests {
         assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
         assert_eq!(f(UNIFORM_OFF_ANISOTROPY), 8.0, "cam_frac.w");
         assert_eq!(UNIFORM_OFF_BIG, 320);
-        assert_eq!(UNIFORM_SIZE, 448 + 16 + 25 * 16);
+        assert_eq!(UNIFORM_SIZE, 448 + 16 + 25 * 16 + 16 + 32 * 16);
+        assert_eq!((UNIFORM_OFF_DYN, UNIFORM_OFF_DYN_LIGHTS), (864, 880), "the dynamic lights' count (a uvec4) and the 32 lights follow the render origins' translations");
+    }
+
+    #[test]
+    fn the_dynamic_lights_are_written_camera_relative_after_their_count_and_no_light_leaves_the_block_zero() {
+        use super::super::dynlight::{DynLight, DynLights};
+        let p = PassParams {
+            layer: 0,
+            depth_only: false,
+            cam: (100.5, 64.0, -20.25),
+            proj: IDENTITY,
+            model_view: IDENTITY,
+            fog: Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false },
+            alpha_ref: 0.1,
+            lightmap: [0; 256],
+        };
+        let plain = uniform_bytes(&p);
+        let mut b = plain;
+        set_dyn_lights(&mut b, &DynLights::default(), p.cam);
+        assert_eq!(b, plain, "no lights: the block is untouched");
+        set_dyn_lights(&mut b, &DynLights::new(&[DynLight { pos: [101.5, 66.0, -20.0], level: 14.0 }, DynLight { pos: [90.0, 60.0, -25.0], level: 7.0 }]), p.cam);
+        let u = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        assert_eq!(u(UNIFORM_OFF_DYN), 2);
+        assert_eq!([f(UNIFORM_OFF_DYN_LIGHTS), f(UNIFORM_OFF_DYN_LIGHTS + 4), f(UNIFORM_OFF_DYN_LIGHTS + 8), f(UNIFORM_OFF_DYN_LIGHTS + 12)], [1.0, 2.0, 0.25, 14.0]);
+        assert_eq!([f(UNIFORM_OFF_DYN_LIGHTS + 16), f(UNIFORM_OFF_DYN_LIGHTS + 28)], [-10.5, 7.0]);
+        assert_eq!(f(UNIFORM_OFF_DYN_LIGHTS + 32), 0.0, "unused entries are zero");
+        assert_eq!(&b[..UNIFORM_OFF_DYN], &plain[..UNIFORM_OFF_DYN], "nothing before the lights' block changes");
     }
 
     #[test]
