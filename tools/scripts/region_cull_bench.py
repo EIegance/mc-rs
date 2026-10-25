@@ -76,6 +76,7 @@ def main():
     ap.add_argument("--views", default="8,16,32")
     ap.add_argument("--places", default="surface,cave")
     ap.add_argument("--renderer", default="vulkan")
+    ap.add_argument("--wait", type=int, default=900, help="seconds to wait for other game clients before measuring anyway")
     a = ap.parse_args()
     res = {}
     settings = ["off", "on"]
@@ -91,7 +92,7 @@ def main():
                            "--env", "MC_GFX_FPS_LIMIT=unlimited"]
                     if a.renderer == "vulkan":
                         cmd += ["--env", "MC_GFX_VK_TIER=modern"]
-                    waited = wait_idle()
+                    waited = wait_idle(a.wait)
                     if waited:
                         print(f"{tag}: waited {waited} s for another client to finish" if waited > 0 else f"{tag}: another client still runs, measured anyway", flush=True)
                     r = subprocess.run(cmd, capture_output=True, text=True)

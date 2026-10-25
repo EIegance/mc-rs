@@ -21,3 +21,11 @@ Evidence: `region_cull::tests` - 400 random cameras (also 3e7 blocks from the or
 corners; NaN planes; and the whole flag array of two `MeshQueue`s (`cull` vs `cull_classified`) equal for 120 frames over a moving camera at
 views 4/8/16 with empty sections. Live: `MC_REGION_CULL_CHECK=1` tests every group decision against the per-section test and panics on a
 difference. Bench: `tools/scripts/region_cull_bench.py` (see the report numbers).
+
+Bench numbers (2026-10-24, `region_cull_bench.py --rounds 3 --wait 15`, perf-layer + Vulkan release, eye at the bench world, MC_NO_FOCUS=1;
+**user game running** on the same PC plus other agents' clients, so absolute values are noisy; A/B interleaved, order alternating per round).
+`cull` span of the main thread, ms, median of 3 [min-max], off -> on:
+- surface view 8: 0.039 [0.038-0.039] -> 0.033 [0.032-0.033]; view 16: 0.119 [0.117-0.121] -> 0.086 [0.084-0.086]; view 32: 0.726 [0.703-0.738] -> 0.323 [0.319-0.336].
+- cave view 8: 0.001 -> 0.001 (nothing to cull); view 16: 0.163 [0.139-0.183] -> 0.093 [0.080-0.095]; view 32: 0.761 [0.747-0.778] -> 0.358 [0.353-0.388].
+The ranges of off and on never overlap at views 16/32. Frame wall and main-thread CPU follow the cull saving at view 32 on the surface (cpu 3.47 -> 3.01 ms);
+at the smaller views the saving (0.006-0.07 ms) is within the frame noise of the shared PC.
