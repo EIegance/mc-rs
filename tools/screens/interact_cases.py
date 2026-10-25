@@ -416,7 +416,7 @@ add("hold_lever", extra=[(3, 4, 0, STONE, 0), (2, 4, 0, 69, 2)], clicks=(), use_
 add("hold_chest_close", extra=[(2, 4, 0, 54, 2)], tiles=[(2, 4, 0, "Chest")], clicks=(), use_hold=(4, 14), ticks=30, esc=12)
 for nm, held, kw in (("stone", (1, 8), {}), ("slab", (44, 8), {}), ("stairs", (53, 8), {}), ("door", (324, 3), {}), ("bed", (355, 1), {}), ("torch", (50, 8), {}),
                      ("chest", (54, 8), {}), ("furnace", (61, 8), {}), ("trapdoor", (96, 8), {}), ("glass", (20, 8), {}), ("lilypad", (111, 4), {}), ("reeds", (338, 4), {}),
-                     ("sapling", (6, 4), {}), ("boat", (333, 2), {}), ("minecart", (328, 2), {}), ("tnt", (46, 4), {}), ("anvil", (145, 1), {})):
+                     ("sapling", (6, 4), {}), ("boat", (333, 2), {}), ("minecart", (328, 2), {}), ("tnt", (46, 4), dict(floor=STONE)), ("anvil", (145, 1), {})):
     add(f"cplace_{nm}", give=g(held), pitch=P_FLOOR, mode="c", watch=[(2, 4, 0), (3, 4, 0), (2, 5, 0), (2, 3, 0)], **kw)
 add("cplace_sign", give=g((323, 4)), pitch=P_FLOOR, mode="c", esc=12, watch=[(2, 4, 0)], **NOSIGN)
 add("cplace_stone_chest", give=g((1, 8)), extra=[(2, 4, 0, 54, 2)], tiles=[(2, 4, 0, "Chest")], mode="c", esc=12, watch=[(1, 4, 0), (2, 4, 0), (2, 5, 0)])
