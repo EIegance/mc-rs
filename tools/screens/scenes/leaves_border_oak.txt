@@ -1,0 +1,15 @@
+# leaves / grass / water at a forest-swamp biome border (seed 1, block 432,410): fancy leaves, smooth lighting maximum.
+# rebuild=1: the original's render chunks are compiled again from the client world as it ends up (docs/decisions/pending/leaves-border-mismatch.md)
+seed=1
+x=440.5
+y=85
+z=410.5
+yaw=225
+pitch=25
+time=6000
+weather=clear
+wait=400
+width=1280
+height=720
+opt.viewDistance=1
+rebuild=1
