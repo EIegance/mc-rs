@@ -28,6 +28,8 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         view_distance: 3,
         simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
         monster_spawn_block_light_limit: mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
+        mob_caps: mc_core::world::MobCaps::VANILLA,
+        mob_difficulty: None,
         server_relight: false,
         announce_achievements: false,
         enchanting_rework: None,
