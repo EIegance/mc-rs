@@ -140,7 +140,7 @@ impl Rig {
     }
 
     fn request(&mut self, part: Part, order: Order, speed: Speed) {
-        self.p.sort.request(Request { part, order, speed, section: None, kept: Vec::new() });
+        self.p.sort.request(Request { part, order, speed, section: None, kept: Vec::new(), remembered: None });
     }
 
     fn log_has(&self, text: &str) -> bool {
@@ -156,7 +156,7 @@ impl Rig {
 
     /// Planning the same sort again from the state the two sides have now gives no click: the layout is reached.
     fn assert_sorted(&self, part: Part, order: Order, what: &str) {
-        let req = Request { part, order, speed: Speed::Fast, section: None, kept: Vec::new() };
+        let req = Request { part, order, speed: Speed::Fast, section: None, kept: Vec::new(), remembered: None };
         let goal = trigger::goal(&self.p, &req).unwrap();
         let pl = plan(&self.p.inv, trigger::menu_of(&self.p), &goal.section, &goal.target, &PlanOpts::default()).unwrap();
         assert_eq!(pl.steps.len(), 0, "{what}: not sorted, {} clicks left", pl.steps.len());
@@ -181,7 +181,7 @@ fn a_clean_sort_ends_identically_on_both_sides_at_every_speed_and_latency() {
                 let what = format!("{speed:?} latency {latency} chest {slots} {order:?}");
                 let mut rig = chest_rig(slots, 1000 + latency * 7 + slots as u64, latency);
                 let before = totals(&window_dump(&rig.p), None);
-                let goal = trigger::goal(&rig.p, &Request { part: Part::Container, order, speed, section: None, kept: Vec::new() }).unwrap();
+                let goal = trigger::goal(&rig.p, &Request { part: Part::Container, order, speed, section: None, kept: Vec::new(), remembered: None }).unwrap();
                 rig.request(Part::Container, order, speed);
                 let ticks = rig.run_while_busy(6000);
                 assert!(!rig.p.sort.busy(), "{what}: still busy after {ticks} ticks, log {:?}", rig.p.sort.log);
@@ -285,7 +285,10 @@ fn the_extension_is_off_by_default() {
     assert_eq!(super::chest_order(), Order::Groups);
     assert_eq!(super::speed(), Speed::Fast);
     // (the settings screens read the same words: the defaults)
-    assert_eq!(super::words(), vec![("inv_sort".to_string(), "off".to_string()), ("inv_sort_chest".to_string(), "groups".to_string()), ("inv_sort_speed".to_string(), "fast".to_string())]);
+    assert_eq!(super::inventory_order(), Order::Groups);
+    assert!(!super::buttons_on() && !super::middle_on(), "the buttons and the middle click are off");
+    let want = [("inv_sort", "off"), ("inv_sort_chest", "groups"), ("inv_sort_inventory", "groups"), ("inv_sort_speed", "fast"), ("inv_sort_buttons", "off"), ("inv_sort_middle", "off")];
+    assert_eq!(super::words(), want.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>());
     // (an idle executor is never ticked and holds nothing back)
     let p = SandboxPlayer::new();
     assert!(!p.sort.busy());
@@ -308,9 +311,15 @@ fn the_registry_rows_are_the_words_the_code_reads() {
     let parsed: Vec<Speed> = speeds.iter().map(|(v, _)| Speed::parse(v).unwrap()).collect();
     assert_eq!(parsed, [Speed::Fast, Speed::Normal, Speed::Slow]);
     assert!(matches!(row("inv_sort_speed").default, DefaultValue::Fixed("fast")));
-    for k in ["inv_sort_chest", "inv_sort_speed"] {
+    for k in ["inv_sort_chest", "inv_sort_inventory", "inv_sort_speed", "inv_sort_buttons", "inv_sort_middle"] {
         assert_eq!(row(k).page, mc_settings::PageId::InventorySorting);
     }
+    // (the buttons and the middle click change a vanilla screen or input: off by default, labels as short as vanilla's)
+    for k in ["inv_sort_buttons", "inv_sort_middle"] {
+        assert!(matches!(row(k).control, Control::Toggle) && matches!(row(k).default, DefaultValue::Fixed("off")), "{k}");
+    }
+    assert_eq!((row("inv_sort_buttons").label, row("inv_sort_middle").label, row("inv_sort_inventory").label), ("Sort Buttons", "Middle-Click Sort", "Inventory"));
+    assert!(matches!(row("inv_sort_inventory").default, DefaultValue::Fixed("groups")));
 }
 
 // ---- rate limits ----
@@ -406,7 +415,7 @@ fn a_hotbar_swap_that_crosses_a_pickup_is_repaired_by_the_resync() {
             fill(&mut p, &mut r, &all, 60);
             let mut rig = Rig::new(p, 4);
             let before = totals(&window_dump(&rig.p), None);
-            rig.p.sort.request(Request { part: Part::Player, order: Order::Rows, speed: Speed::Normal, section: Some(section.clone()), kept: Vec::new() });
+            rig.p.sort.request(Request { part: Part::Player, order: Order::Rows, speed: Speed::Normal, section: Some(section.clone()), kept: Vec::new(), remembered: None });
             for _ in 0..t {
                 rig.step();
             }
@@ -431,7 +440,7 @@ fn a_hotbar_swap_that_crosses_a_pickup_is_repaired_by_the_resync() {
             assert_eq!(after, want, "{what}: items, log {:?}", rig.p.sort.log);
             if rig.log_has("foreign change") {
                 hits += 1;
-                let req = Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: Some(section.clone()), kept: Vec::new() };
+                let req = Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: Some(section.clone()), kept: Vec::new(), remembered: None };
                 let goal = trigger::goal(&rig.p, &req).unwrap();
                 let pl = plan(&rig.p.inv, trigger::menu_of(&rig.p), &goal.section, &goal.target, &PlanOpts::default()).unwrap();
                 assert_eq!(pl.steps.len(), 0, "{what}: sorted after the pickup");
@@ -451,7 +460,7 @@ fn a_sort_with_hotbar_swaps_uses_mode_two_and_ends_identically() {
     fill(&mut p, &mut r, &(9..45).collect::<Vec<_>>(), 70);
     let mut rig = Rig::new(p, 2);
     let before = totals(&window_dump(&rig.p), None);
-    rig.p.sort.request(Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: Some((9..45).collect()), kept: Vec::new() });
+    rig.p.sort.request(Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: Some((9..45).collect()), kept: Vec::new(), remembered: None });
     rig.run_while_busy(2000);
     rig.assert_same("hotbar swaps");
     assert_eq!(rig.srv.refusals, 0);
@@ -468,7 +477,7 @@ fn a_refusal_without_a_foreign_change_makes_the_sort_slow_and_replans() {
     let before = totals(&window_dump(&rig.p), None);
     // the server's slot differs and nobody told the client
     // (a stack the plan picks up with an empty cursor: its prediction carries the count the client believes in)
-    let goal = trigger::goal(&rig.p, &Request { part: Part::Container, order: Order::Rows, speed: Speed::Fast, section: None, kept: Vec::new() }).unwrap();
+    let goal = trigger::goal(&rig.p, &Request { part: Part::Container, order: Order::Rows, speed: Speed::Fast, section: None, kept: Vec::new(), remembered: None }).unwrap();
     let pl = plan(&rig.p.inv, trigger::menu_of(&rig.p), &goal.section, &goal.target, &PlanOpts::default()).unwrap();
     let slot = pl.steps.iter().find(|st| st.action == 0 && st.pre_cursor.is_none() && st.pre_slot.is_some()).map(|st| st.slot).expect("a pick-up");
     let old = rig.srv.slot(slot).unwrap();
@@ -675,7 +684,7 @@ fn a_deposit_ends_identically_on_both_sides_at_every_speed_and_latency() {
                     // the server mirrors the client's window
                     rig.srv = FakeVanillaServer::new(&rig.p, latency);
                     let kept = kept_pattern();
-                    let req = Request { part: Part::Deposit(mode), order, speed, section: None, kept: kept.clone() };
+                    let req = Request { part: Part::Deposit(mode), order, speed, section: None, kept: kept.clone(), remembered: None };
                     let Ok(goal) = trigger::goal(&rig.p, &req) else { continue };
                     deposits += 1;
                     let before = totals(&window_dump(&rig.p), None);
@@ -695,7 +704,7 @@ fn a_deposit_ends_identically_on_both_sides_at_every_speed_and_latency() {
                     assert!(rig.log_has("layout reached"), "{what}: {:?}", rig.p.sort.log);
                     assert!(rig.p.inv.cursor.is_none());
                     // a second press has nothing left to do (Smart) or finds the chest laid out (All)
-                    let again = trigger::goal(&rig.p, &Request { part: Part::Deposit(mode), order, speed, section: None, kept: kept.clone() });
+                    let again = trigger::goal(&rig.p, &Request { part: Part::Deposit(mode), order, speed, section: None, kept: kept.clone(), remembered: None });
                     if let Ok(g) = again {
                         let pl = plan(&rig.p.inv, trigger::menu_of(&rig.p), &g.section, &g.target, &PlanOpts::default()).unwrap();
                         assert_eq!(pl.steps.len(), 0, "{what}: the second deposit still has {} clicks", pl.steps.len());
@@ -715,7 +724,7 @@ fn a_foreign_change_during_a_deposit_plans_again_from_the_servers_state() {
         let mut rig = chest_rig(27, 700 + t, 3);
         let kept = kept_pattern();
         let victim = (0..27).find(|&s| rig.srv.slot(s).is_some()).unwrap();
-        rig.p.sort.request(Request { part: Part::Deposit(mc_core::inv_sort::DepositMode::All), order: Order::Rows, speed: Speed::Normal, section: None, kept: kept.clone() });
+        rig.p.sort.request(Request { part: Part::Deposit(mc_core::inv_sort::DepositMode::All), order: Order::Rows, speed: Speed::Normal, section: None, kept: kept.clone(), remembered: None });
         for _ in 0..t {
             rig.step();
         }
@@ -758,23 +767,23 @@ fn a_deposit_asks_for_a_container_that_takes_one_and_does_nothing_otherwise() {
     // the player's own window, a furnace, and a game that is not on a server
     let mut own = SandboxPlayer::new();
     own.net = true;
-    trigger::press_deposit(&mut own, false, Vec::new(), Order::Groups, Speed::Fast);
+    trigger::press_deposit(&mut own, false, Vec::new(), None, Order::Groups, Speed::Fast);
     assert!(!own.sort.busy(), "no container open");
     let mut furnace = chest_player(27, 7);
     furnace.open.as_mut().unwrap().menu.kind = mc_core::menu::MenuKind::Furnace(0, 0, 0);
     furnace.open.as_mut().unwrap().menu.grid = vec![None; 3];
-    trigger::press_deposit(&mut furnace, true, Vec::new(), Order::Groups, Speed::Fast);
+    trigger::press_deposit(&mut furnace, true, Vec::new(), None, Order::Groups, Speed::Fast);
     assert!(!furnace.sort.busy(), "a furnace takes no deposit");
     let mut offline = chest_player(27, 7);
     offline.net = false;
-    trigger::press_deposit(&mut offline, true, Vec::new(), Order::Groups, Speed::Fast);
+    trigger::press_deposit(&mut offline, true, Vec::new(), None, Order::Groups, Speed::Fast);
     assert!(!offline.sort.busy(), "not on a server");
     let mut chest = chest_player(27, 7);
-    trigger::press_deposit(&mut chest, true, Vec::new(), Order::Groups, Speed::Fast);
+    trigger::press_deposit(&mut chest, true, Vec::new(), None, Order::Groups, Speed::Fast);
     assert!(chest.sort.busy(), "a chest takes one");
     assert!(matches!(chest.sort.pending_part(), Some(Part::Deposit(mc_core::inv_sort::DepositMode::All))));
     let mut chest = chest_player(27, 7);
-    trigger::press_deposit(&mut chest, false, Vec::new(), Order::Groups, Speed::Fast);
+    trigger::press_deposit(&mut chest, false, Vec::new(), None, Order::Groups, Speed::Fast);
     assert!(matches!(chest.sort.pending_part(), Some(Part::Deposit(mc_core::inv_sort::DepositMode::Smart))));
 }
 
@@ -803,3 +812,8 @@ fn the_kept_and_locked_slots_come_from_the_players_layout_in_the_file() {
     assert_eq!(super::store::kept_slots(&dir, "Alex"), vec![false; 36], "another player keeps nothing");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- Shift / Ctrl actions, remembered chests (EXT-SORT-7) ----
+
+#[path = "tests_modifiers.rs"]
+mod modifiers;

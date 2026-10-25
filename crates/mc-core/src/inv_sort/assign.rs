@@ -210,3 +210,19 @@ pub fn resolve(inv: &[Option<ItemStack>], lay: &Layout, o: &Options) -> Resolved
     }
     Resolved { target, rule_pass, overflow: placed }
 }
+
+/// The best of `stacks` for `rule` (the same ranking a slot of a layout uses to pick from the pool, design 5.2): the index in `stacks`, or `None`
+/// when no stack matches. `skip` holds the kinds a slot with an equal Category or Building Block rule already took. Ties: the lowest index.
+/// Used by Restock (EXT-SORT-7), which picks from a container.
+pub fn best_match(stacks: &[ItemStack], rule: &Rule, o: &Options, skip: &HashSet<Kind>) -> Option<usize> {
+    let pool: Vec<Pooled> = stacks
+        .iter()
+        .enumerate()
+        .map(|(i, s)| Pooled { stack: s.copy(), origin: i, kind: Kind::of(s), taken: false, taken_by: None })
+        .collect();
+    let mut totals: HashMap<Kind, i64> = HashMap::new();
+    for p in &pool {
+        *totals.entry(p.kind.clone()).or_insert(0) += i64::from(p.stack.size);
+    }
+    pick(&pool, rule, usize::MAX, o, &totals, skip)
+}

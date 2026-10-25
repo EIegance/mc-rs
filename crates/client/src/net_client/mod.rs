@@ -141,7 +141,9 @@ pub enum Event {
     /// `window == 0`: the player's inventory (slot 36..44 the hotbar).
     Slot { window: i32, slot: i32, item: Option<ItemStack> },
     Items { window: i32, items: Vec<Option<ItemStack>> },
-    OpenWindow { id: i32, kind: i32, title: String, slots: i32, custom_name: bool, owner: i32 },
+    /// `at`: the block this client last clicked (a use packet with a block) when the window opens within [`OPEN_WINDOW_TICKS`] of it, the chest the
+    /// sorting extension may remember (EXT-SORT-7; nothing else reads it).
+    OpenWindow { id: i32, kind: i32, title: String, slots: i32, custom_name: bool, owner: i32, at: Option<(i32, i32, i32)> },
     /// `handleInventoryMenuData`: a window property (furnace progress, enchantment costs, ...).
     MenuData { window: i32, id: i32, value: i32 },
     CloseWindow(i32),
@@ -296,7 +298,13 @@ pub struct Remote {
     /// that layout (ENCH-6), so the acknowledgement is on by default; a test can clear it to be a vanilla-like client at an extended
     /// table (lapis from the inventory, the level cost as the green number).
     pub ench_ack: bool,
+    /// The block of the last use packet (15) that named one, and the ticks since it (EXT-SORT-7: a window that opens soon after is that block's).
+    last_use: Option<(i32, i32, i32)>,
+    use_age: u32,
 }
+
+/// How many ticks after a use packet a window still counts as opened by it.
+pub const OPEN_WINDOW_TICKS: u32 = 20;
 
 /// `TradeOffers.deserialize` after the window id: a count, then per offer the payment, the result, an optional second payment
 /// and whether the offer is used up (`clearUses`).
@@ -379,6 +387,8 @@ impl Remote {
             #[cfg(test)]
             vanilla: false,
             ench_ack: true,
+            last_use: None,
+            use_age: 0,
         }
     }
 
@@ -560,6 +570,7 @@ impl Remote {
         if self.phase != Phase::Play {
             return ev;
         }
+        self.use_age = self.use_age.saturating_add(1);
         let mut budget = 4000;
         while budget > 0 {
             let Some(raw) = self.conn.next_packet() else { break };
@@ -964,7 +975,8 @@ impl Remote {
             }
             100 => {
                 let p: mc_net::packets::OpenInventoryMenu = raw.parse();
-                ev.push(Event::OpenWindow { id: p.menuId, kind: p.type_, title: p.displayName.to_string(), slots: p.size, custom_name: p.hasCustomName, owner: p.ownerId });
+                let at = self.last_use.filter(|_| self.use_age <= OPEN_WINDOW_TICKS);
+                ev.push(Event::OpenWindow { id: p.menuId, kind: p.type_, title: p.displayName.to_string(), slots: p.size, custom_name: p.hasCustomName, owner: p.ownerId, at });
             }
             105 => {
                 let p: InventoryMenuData = raw.parse();
@@ -1160,6 +1172,10 @@ impl Remote {
     /// `PlayerUsePacket` (15): the block clicked (y 255 / face -1 for an item used in the air).
     #[allow(clippy::too_many_arguments)]
     pub fn send_use(&mut self, x: i32, y: i32, z: i32, face: i32, item: &Option<ItemStack>, cursor: (f32, f32, f32)) {
+        if face != 255 && y >= 0 {
+            self.last_use = Some((x, y, z));
+            self.use_age = 0;
+        }
         let item = item.as_ref().map(entities::net_item);
         self.send(&PlayerUse { x, y, z, face, itemInHand: item, faceX: cursor.0, faceY: cursor.1, faceZ: cursor.2 });
     }

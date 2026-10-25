@@ -13,8 +13,10 @@
 //! chest is laid out), `inv_sort_speed=fast|normal|slow` (default fast: clicks per tick). The sort key is the last row of Controls
 //! (`key.sort`, R by default; no 1.6.4 binding), shown only while the extension is on.
 
+pub mod buttons;
 pub mod edit;
 pub mod executor;
+pub mod remember;
 pub mod store;
 pub mod trigger;
 
@@ -43,7 +45,7 @@ pub const DEPOSIT_KEY_NAME: &str = "key.sortdeposit";
 pub const DEPOSIT_DEFAULT_KEY: i32 = 47;
 
 /// The registry keys of the extension: they have no typed view, the store holds their words (like `option_hints`).
-pub const KEYS: [&str; 3] = ["inv_sort", "inv_sort_chest", "inv_sort_speed"];
+pub const KEYS: [&str; 6] = ["inv_sort", "inv_sort_chest", "inv_sort_inventory", "inv_sort_speed", "inv_sort_buttons", "inv_sort_middle"];
 
 /// `(key, word)` of every key as the settings screens show it: the store's word, else the default.
 pub fn words() -> Vec<(String, String)> {
@@ -66,6 +68,27 @@ pub fn enabled() -> bool {
 pub fn chest_order() -> Order {
     let v = crate::settings_store::with(|s| s.effective("inv_sort_chest", &|name| std::env::var(name).ok()));
     parse_order(v.as_deref().unwrap_or("groups"))
+}
+
+/// The layout of the sorted main inventory (`inv_sort_inventory`; default Groups).
+pub fn inventory_order() -> Order {
+    let v = crate::settings_store::with(|s| s.effective("inv_sort_inventory", &|name| std::env::var(name).ok()));
+    parse_order(v.as_deref().unwrap_or("groups"))
+}
+
+/// A toggle of the extension that is off unless set (`inv_sort_buttons`, `inv_sort_middle`).
+fn toggle(key: &str) -> bool {
+    crate::settings_store::with(|s| s.effective(key, &|name| std::env::var(name).ok())).is_some_and(|v| matches!(v.as_str(), "on" | "true" | "1"))
+}
+
+/// The sort buttons on the container screens (EXT-SORT-7): the extension and the option must both be on.
+pub fn buttons_on() -> bool {
+    enabled() && toggle("inv_sort_buttons")
+}
+
+/// Middle-click sorting (EXT-SORT-7): the extension and the option must both be on.
+pub fn middle_on() -> bool {
+    enabled() && toggle("inv_sort_middle")
 }
 
 /// The words of `inv_sort_chest` (anything else is the default).

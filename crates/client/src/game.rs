@@ -2097,6 +2097,24 @@ impl Game {
         self.screen_request = true;
     }
 
+    /// A scene's `chestgui=` (EXT-SORT-7, Rust-only): a chest's menu open with the scene's stacks in its cells.
+    pub fn open_scene_chest(&mut self, c: crate::worlds::SceneChest) {
+        let size = c.rows * 9;
+        let kind = MenuKind::Chest(mc_core::world::chests::ChestInventory {
+            parts: vec![(0, 0, 0); size.div_ceil(27)],
+            name: if size == 27 { "container.chest" } else { "container.chestDouble" },
+            size,
+        });
+        let mut o = OpenContainer::new(kind, if size == 27 { "container.chest" } else { "container.chestDouble" });
+        for (slot, id, count, damage) in c.items {
+            if let Some(cell) = o.menu.grid.get_mut(slot) {
+                *cell = Some(ItemStack::new(id, count, damage));
+            }
+        }
+        self.player.borrow_mut().open = Some(o);
+        self.screen_request = true;
+    }
+
     /// A scene's `anvilgui=` (ENCH-6, Rust-only): the anvil's menu open with the scene's inputs (and `anvilrework=1`: the extension's state,
     /// so the result, the quote panel and the tooltips are the rework's), the player at `level`.
     pub fn open_scene_anvil(&mut self, a: crate::worlds::SceneAnvil) {

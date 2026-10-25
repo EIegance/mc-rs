@@ -1848,7 +1848,7 @@ impl Game {
                     }
                 }
             }
-            Event::OpenWindow { id, kind, title, slots, custom_name, owner } => {
+            Event::OpenWindow { id, kind, title, slots, custom_name, owner, at } => {
                 // `handleOpenInventoryMenu`: the screen of that kind over an inventory that is empty until the contents arrive
                 // (`openChestMenu(new SimpleInventory(name, custom, size))`: `ChestMenu` shows `size / 9` rows, whatever the size)
                 let chest = |size: usize| {
@@ -1889,6 +1889,17 @@ impl Game {
                         let mut o = crate::player::OpenContainer::new(k, &title);
                         o.network_id = id;
                         o.menu.client = true;
+                        // (EXT-SORT-7: the block a chest, dispenser or hopper window belongs to, for the remembered layouts)
+                        if matches!(kind, 0 | 3 | 9 | 10) {
+                            if let Some(w) = self.world.as_mut() {
+                                let dim = w.dimension;
+                                o.at = crate::inv_sort::remember::block_at(at, dim, slots.max(0) as usize, |x, y, z| w.get_block(x, y, z));
+                            }
+                            if let (true, Some(b), Some(scope)) = (crate::inv_sort::buttons_on(), o.at, crate::inv_sort::store::scope()) {
+                                let key = crate::inv_sort::remember::key_of(&b, slots.max(0) as usize, &scope);
+                                o.remembered = crate::inv_sort::remember::remembered(&ctx.game_dir, &ctx.local.name, &key).is_some();
+                            }
+                        }
                         // (the rework: the table of a server that gave this client the lapis slot has two slots; the anvil follows the same
                         // pure functions as the server's, so the client's own prediction and panel are the server's numbers)
                         let cfg = self.player.borrow().ench_cfg.clone();

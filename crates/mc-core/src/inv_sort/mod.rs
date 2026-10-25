@@ -11,6 +11,8 @@
 //! * [`presets`]: the built-in layouts (design 5.3).
 //! * [`store`]: the `rust-sorting.txt` text format (design 13), versioned.
 //! * [`deposit`]: the target of the Deposit bind (EXT-SORT-9): the player's items into an open container.
+//! * [`remember`]: remembered chest layouts (EXT-SORT-7, Ctrl+R) and the `chest` lines of the file.
+//! * [`quick`]: Quick Stack and Restock (EXT-SORT-7, Shift+R).
 //!
 //! Nothing here sends a click or touches a vanilla code path: it is display / arrangement logic only.
 
@@ -21,7 +23,9 @@ pub mod key;
 pub mod kind;
 pub mod layout;
 pub mod presets;
+pub mod quick;
 pub mod rank;
+pub mod remember;
 pub mod rules;
 pub mod store;
 pub mod plan;
@@ -29,8 +33,10 @@ pub mod plan;
 pub use key::{sort_key, SortKey};
 pub use kind::{max_stack, merged_multiset, Kind};
 pub use layout::{layout, layout_targets, Fit, Grid, GroupLevel, Order, Targets};
-pub use deposit::{deposit, Deposit, DepositMode};
-pub use assign::{resolve, FreeHotbar, Options, Resolved};
+pub use deposit::{deposit, deposit_with, Deposit, DepositMode};
+pub use quick::{quick_stack, restock, Restock};
+pub use remember::{layout_container, layout_remembered, learn, ChestAt, ChestKey, Remembered};
+pub use assign::{best_match, resolve, FreeHotbar, Options, Resolved};
 pub use presets::{preset, presets, PRESET_NAMES};
 pub use rank::{best_key, quality_rank, Pick, Prefer, RankOptions, Tier, ToolType};
 pub use rules::{Layout, Rule, SlotSpec, SlotState};
