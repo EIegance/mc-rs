@@ -131,7 +131,7 @@ pub fn resolve(inv: &[Option<ItemStack>], lay: &Layout, o: &Options) -> Resolved
     }
 
     // step 2: the rule passes
-    let mut assigned = vec![false; SLOTS];
+    let mut assigned = [false; SLOTS];
     let mut rule_pass: Vec<Option<usize>> = vec![None; SLOTS];
     let mut taken_kinds: HashMap<Rule, HashSet<Kind>> = HashMap::new();
     for pass in 0..MAX_RULES {
