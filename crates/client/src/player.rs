@@ -112,6 +112,8 @@ pub struct SandboxPlayer {
     pub effects: Vec<(i32, i32, i32, bool)>,
     /// The server's enchanting-rework Config (`MCRS|Ench`, ENCH-6); `None` = vanilla behaviour everywhere (always so without the extension).
     pub ench_cfg: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
+    /// The inventory sorting executor (EXT-SORT-3, not vanilla; idle and never ticked while the extension is off).
+    pub sort: crate::inv_sort::Sorter,
 }
 
 pub type SharedPlayer = Rc<RefCell<SandboxPlayer>>;
@@ -154,6 +156,7 @@ impl SandboxPlayer {
             beacon_choices: Vec::new(),
             effects: Vec::new(),
             ench_cfg: None,
+            sort: crate::inv_sort::Sorter::default(),
         }
     }
 
@@ -359,6 +362,7 @@ impl SandboxPlayer {
     /// slot of the menu the player has open (`menuId == player.menu.networkId`). With the creative screen on an item tab `player.menu` is
     /// the screen's own menu, so a window 0 slot outside the hotbar is not set.
     pub fn slot_content(&mut self, window: i32, slot: i32, item: Option<ItemStack>) {
+        self.sort.observe(crate::inv_sort::Obs::Slot { window, slot });
         if window == -1 {
             self.inv.cursor = item;
         } else if window == 0 && (36..45).contains(&slot) {
@@ -382,6 +386,57 @@ impl SandboxPlayer {
                 None => {}
             }
         }
+    }
+
+    /// `handleInventoryMenuContent` (packet 104): the window's every slot. Window 0 sets the player's menu; the open container's id sets
+    /// its menu (the container part and the player's slots under it).
+    pub fn net_items(&mut self, window: i32, items: Vec<Option<ItemStack>>) {
+        self.sort.observe(crate::inv_sort::Obs::Items { window });
+        if window == 0 {
+            for (i, it) in items.into_iter().enumerate().take(45) {
+                *self.menu_slot_mut(i) = it;
+            }
+        } else if let Some(o) = self.open.as_mut().filter(|o| o.network_id == window) {
+            for (i, it) in items.into_iter().enumerate() {
+                if let Some(dst) = mc_core::menu::slot_of_mut(&mut self.inv, &mut o.menu, i) {
+                    *dst = it;
+                }
+            }
+        }
+    }
+
+    /// `handleInventoryMenuConfirm` (packet 106): the executor is told; true when the client must answer (a refused click of the open window
+    /// or of window 0 is answered with the same confirmation, accepted: the server is unsynced until then).
+    pub fn net_confirm(&mut self, window: i32, id: i16, accepted: bool) -> bool {
+        self.sort.observe(crate::inv_sort::Obs::Confirm { window, id, accepted });
+        let current = self.open.as_ref().map_or(0, |o| o.network_id);
+        !accepted && (window == 0 || window == current)
+    }
+
+    /// `handleCloseInventoryMenu` -> `doCloseMenu`: the cursor is gone.
+    pub fn net_window_closed(&mut self) {
+        self.sort.observe(crate::inv_sort::Obs::Closed);
+        self.inv.cursor = None;
+    }
+
+    /// The executor's tick (EXT-SORT-3): in the client tick, before the clicks of the tick are sent. Does nothing while no sort runs.
+    pub fn sort_tick(&mut self) {
+        if !self.sort.busy() {
+            return;
+        }
+        let mut sorter = std::mem::take(&mut self.sort);
+        sorter.tick(self);
+        self.sort = sorter;
+    }
+
+    /// The screen is closing: a sort in progress finishes its current chain first (design 8.4).
+    pub fn sort_before_close(&mut self) {
+        if !self.sort.busy() {
+            return;
+        }
+        let mut sorter = std::mem::take(&mut self.sort);
+        sorter.close_requested(self);
+        self.sort = sorter;
     }
 
     /// `openMenu.onClickSlot(id, clickData, action, player)` of the open container menu (a no-op without one).
@@ -437,6 +492,7 @@ impl SandboxPlayer {
     /// which drops the cursor stack on the client: a statistic, no item) before the new one shows. The old screen's own `removed` is
     /// then skipped, so the window the packet opened is not closed with it.
     pub fn replaced_by_window(&mut self) {
+        self.sort.observe(crate::inv_sort::Obs::Opened);
         if !self.menu_screen {
             return;
         }

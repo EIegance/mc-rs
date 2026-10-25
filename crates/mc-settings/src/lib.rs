@@ -54,6 +54,8 @@ pub enum PageId {
     Zoom,
     /// Quality of Life > Light Overlay (EXT-LIGHTOV).
     LightOverlay,
+    /// Quality of Life > Sorting: how a chest is laid out and how fast the clicks go (EXT-SORT).
+    InventorySorting,
     Gameplay,
     Advanced,
     FlightRecorder,
@@ -118,6 +120,9 @@ pub enum Control {
     Slider { min: i32, max: i32, step: i32, unit: &'static str, low: Option<End>, high: Option<End>, file_div: i32 },
     /// The fog curve: a button that opens the curve editor; the file holds `x:y,x:y,...`.
     FogCurve,
+    /// A button that opens a custom screen of the game by name (`"inv_sort"`: the sorting layout editor). It holds no value: the file never has
+    /// the key, and Defaults leaves it alone.
+    Editor(&'static str),
 }
 
 /// The value a key has when the file does not name it.
@@ -229,6 +234,7 @@ impl Setting {
                 let shown = (x * f64::from(file_div)).round() as i32;
                 (min..=max).contains(&shown) && (shown - min) % step == 0
             }
+            Control::Editor(_) => value.is_empty(),
             Control::FogCurve => value.split(',').all(|p| p.split_once(':').is_some_and(|(x, y)| x.parse::<f32>().is_ok() && y.parse::<f32>().is_ok())),
         }
     }
@@ -243,7 +249,7 @@ impl Setting {
                 v.extend([low, high].into_iter().flatten().map(|e| e.label().to_string()));
                 v
             }
-            Control::FogCurve => Vec::new(),
+            Control::FogCurve | Control::Editor(_) => Vec::new(),
         }
     }
 

@@ -513,6 +513,20 @@ leaves vanilla's function working. Controls cannot take a 17th row on a 240 px s
 | Creative inventory, Inventory tab | sort the player section (107 path) | (nothing) | open the layout editor |
 | In the world, no screen open | sort the player section (window 0) | (nothing) | (nothing) |
 
+- **Deposit Key** (EXT-SORT-9; registry KeyBinding `key.sortdeposit`, the eighteenth in Controls, default **V** = LWJGL 47, a free key). Like
+  the sort key it acts only while Inventory Sorting is on, after vanilla's keys, and only with a container open that is sortable (6.1; never
+  with the player's own window). The player's slots marked **Kept** in the layout editor (`Layout::kept()`, hotbar included) and the **Locked** ones never move.
+  `mc_core::inv_sort::deposit` computes the target state; the click planner turns it into clicks over one section (the container's slots
+  plus the player's slots that give or take), so the executor, its re-plans and the cursor rescue are the sort's.
+  - **Key alone (smart):** a stack not in a kept slot goes in when the container already holds the *exact item* (same id, and the same
+    metadata unless the item is damageable) or an item of the same *group* of the groups table (the 23 groups, not the subgroups). Order: first
+    the partial stacks of the container are topped up (no cell needed); then new stacks take free cells, the exact items before the group
+    matches, each by the sort key. A new stack goes to the cell its kind has in the container's current preset layout (`inv_sort_chest`) if
+    that cell is free, else the first free cell. The stacks already in the container keep their cells.
+  - **Ctrl + key (all):** every stack not in a kept slot is deposited the same way (top up, then new cells in sort-key order), and the container is
+    laid out afresh with its preset (`layout`).
+  - A full container: what does not fit stays in the inventory (nothing moves when nothing fits). The cursor stack counts as one more
+    non-kept stack; what is not deposited goes back to an inventory slot of its kind or an empty slot that is not kept (else no deposit).
 - **Middle-Click Sort** (off). When on, the pick-item mouse button (vanilla middle) with an empty cursor sorts the
   section under the mouse. In survival this replaces the action-3 click vanilla sends, which a survival server ignores.
   In creative it does so only on an empty slot or outside slots, so cloning keeps working. With a stack on the cursor,

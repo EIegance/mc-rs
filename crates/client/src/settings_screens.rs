@@ -51,6 +51,7 @@ pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions,
         }
     }
     m.insert("option_hints".to_string(), if option_hints { "on" } else { "off" }.to_string());
+    m.extend(crate::inv_sort::words());
     Values(m)
 }
 
@@ -74,7 +75,7 @@ pub fn apply(ctx: &mut Ctx, edits: &[(&'static Setting, Edit)], env: Env) {
             Edit::Remove => None,
             Edit::Default => s.default_value(env.vulkan_running, env.perf_layer_build).map(str::to_string),
         };
-        if s.key == "option_hints" {
+        if s.key == "option_hints" || crate::inv_sort::KEYS.contains(&s.key) {
             settings_store::with(|st| st.set(s.key, word.as_deref()));
             settings_store::save_if_dirty();
         } else if ext_options::KEYS.contains(&s.key) {
@@ -93,6 +94,14 @@ pub fn apply(ctx: &mut Ctx, edits: &[(&'static Setting, Edit)], env: Env) {
     if !gfx.is_empty() {
         let edits: Vec<(&str, Option<&str>)> = gfx.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         gfx_options::edit_many(&edits);
+    }
+}
+
+/// The custom screen a `Control::Editor(name)` row opens.
+pub fn editor(name: &str) -> Box<dyn Screen> {
+    match name {
+        "inv_sort" => Box::new(crate::inv_sort_screen::InvSortScreen::new()),
+        other => panic!("the editor {other:?} is not ported"),
     }
 }
 
@@ -149,12 +158,12 @@ impl SettingsScreen {
     }
 
     /// The screen named `name` (`--open ext:<name>`, the scene key `optgui=ext:<name>:..`): the hub, a page by title (`video`, `frame rate`, `qol`,
-    /// `music`, ...) or the fog curve editor (`curve`).
+    /// `music`, ...) the fog curve editor (`curve`) or a screen of the sorting editor (`sorteditor:..`, `sortitems`, ...: `inv_sort_screen::named`).
     pub fn named(name: &str) -> Option<Box<dyn Screen>> {
         match name.trim().to_ascii_lowercase().as_str() {
             "" | "hub" | "ext" | "extensions" => Some(Box::new(Self::hub())),
             "curve" => Some(Box::new(crate::fog_curve_screen::FogCurveScreen::new())),
-            n => model::parse_page(n).map(|p| Box::new(Self::page(p)) as Box<dyn Screen>),
+            n => crate::inv_sort_screen::named(n).or_else(|| model::parse_page(n).map(|p| Box::new(Self::page(p)) as Box<dyn Screen>)),
         }
     }
 
@@ -303,6 +312,12 @@ impl Screen for SettingsScreen {
                 Item::Setting(s) if matches!(s.control, Control::FogCurve) => {
                     ctx.options.save();
                     return Action::Open(Box::new(crate::fog_curve_screen::FogCurveScreen::new()));
+                }
+                Item::Setting(s) if matches!(s.control, Control::Editor(_)) => {
+                    ctx.options.save();
+                    if let Control::Editor(name) = s.control {
+                        return Action::Open(editor(name));
+                    }
                 }
                 Item::Setting(s) if model::is_slider(s) => self.slider_moved(ctx, i),
                 Item::Setting(s) => {

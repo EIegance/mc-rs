@@ -175,6 +175,7 @@ fn changed(s: &'static Setting, env: Env) -> Edit {
         Control::Choice(list) => list.iter().map(|(w, _)| Edit::Set((*w).into())).collect(),
         Control::Slider { .. } => [0.0, 1.0, 0.5, 0.25].iter().filter_map(|p| slider_edit(s, env, *p).map(|(_, e)| e)).collect(),
         Control::FogCurve => vec![Edit::Set("0.5:0.5,1:1".into())],
+        Control::Editor(_) => Vec::new(),
     };
     cands
         .into_iter()
@@ -189,7 +190,7 @@ fn changed(s: &'static Setting, env: Env) -> Edit {
 #[test]
 fn defaults_resets_the_rows_of_its_page_and_nothing_else() {
     for env in ENVS {
-        let all: Vec<&'static Setting> = mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated).collect();
+        let all: Vec<&'static Setting> = mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && !matches!(s.control, Control::Editor(_))).collect();
         // every key at a value that is not its default
         let mut start = Values::defaults(env);
         for &s in &all {

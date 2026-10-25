@@ -323,6 +323,12 @@ fn row(ui: &mut Ui, store: &ExtStore, s: &Setting, t: &'static Setting, enabled:
             });
             tip(r.inner);
         }
+        mc_settings::Control::Editor(_) => {
+            // (a screen of the game: nothing to edit here)
+            ui.add_enabled_ui(enabled, |ui| ui.label(s.label));
+            let r = ui.add_enabled(false, egui::Button::new("Edit in game"));
+            tip(r);
+        }
     }
 }
 

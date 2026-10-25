@@ -34,7 +34,7 @@ fn render_slot(ctx: &mut Ctx, x: i32, y: i32) {
 }
 
 /// `renderIcon(x, y, item)`: the slot, then the item (when there is one) with the GUI lighting.
-fn render_icon(ctx: &mut Ctx, x: i32, y: i32, item: Option<&mc_core::item::ItemStack>) {
+pub(crate) fn render_icon(ctx: &mut Ctx, x: i32, y: i32, item: Option<&mc_core::item::ItemStack>) {
     render_slot(ctx, x + 1, y + 1);
     unsafe { gl::Enable(RESCALE_NORMAL) };
     if let Some(stack) = item {
@@ -46,7 +46,7 @@ fn render_icon(ctx: &mut Ctx, x: i32, y: i32, item: Option<&mc_core::item::ItemS
 }
 
 /// `textRenderer.draw(text, x, y, color)`: no shadow.
-fn draw_plain(ctx: &mut Ctx, text: &str, x: i32, y: i32, color: i32) {
+pub(crate) fn draw_plain(ctx: &mut Ctx, text: &str, x: i32, y: i32, color: i32) {
     ctx.font.draw(&mut ctx.res, &mut ctx.tess, text, x, y, color, false);
 }
 

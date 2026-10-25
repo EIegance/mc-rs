@@ -195,12 +195,13 @@ fn key_is_a_total_deterministic_order() {
 
 #[test]
 fn key_tie_breaks_follow_the_design() {
-    // damage before enchantments before name, larger stacks first, then the slot
-    let plain = st(257, 0, 1);
-    let worn = st(257, 40, 1);
-    let mut ench = st(257, 0, 1);
+    // damage before enchantments before name, larger stacks first, then the slot. A leather cap: tools have a
+    // quality rank (EXT-SORT-5) that puts the more enchanted one ahead of the enchantment key
+    let plain = st(298, 0, 1);
+    let worn = st(298, 40, 1);
+    let mut ench = st(298, 0, 1);
     add_enchantment(&mut ench, 32, 3);
-    let mut named = st(257, 0, 1);
+    let mut named = st(298, 0, 1);
     let mut display = NbtCompound::new();
     display.put("Name", Nbt::String("Zed".into()));
     let mut tag = NbtCompound::new();
