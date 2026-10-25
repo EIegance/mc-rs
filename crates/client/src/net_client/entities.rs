@@ -1332,11 +1332,27 @@ impl Entities {
         particles
     }
 
+    /// `World.updateEntities` on the client for the items the server told about: they fall, slide and bounce on their own between its
+    /// packets. `World.tickEntity` stores the position before the tick (`lastTickPos`) just before `onUpdate`, so the draw's
+    /// interpolation runs from where the item was a tick ago; [`Entities::tick`] (the network phase, after this one) leaves the items' alone.
+    pub fn tick_items(&mut self, world: &mut World) {
+        for r in self.map.values_mut() {
+            if let Entity::Item(it) = &mut r.entity {
+                // World.tickEntity: lastTickPos = pos, then onUpdate
+                (it.base.prev_x, it.base.prev_y, it.base.prev_z) = (it.base.x, it.base.y, it.base.z);
+                if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.client_item_tick(it))) {
+                    eprintln!("[client] item tick: {}", crate::player::panic_text(p));
+                }
+            }
+        }
+    }
+
     /// `World.tickEntity` of one entity, then of its rider.
     fn tick_entity(&mut self, world: &mut World, id: i32, boxes: &[(u64, mc_core::entity::Aabb)], particles: &mut Vec<ClientParticle>) {
         let Some(mut r) = self.map.remove(&id) else { return };
         // World.tickEntity: the position and angles before the tick are what the renderers interpolate from
-        {
+        // (an item is ticked before the network phase, in `tick_items`, which stored its own: this one would erase the tick's motion)
+        if !matches!(r.entity, Entity::Item(_)) {
             let b = r.entity.base_mut();
             (b.prev_x, b.prev_y, b.prev_z) = (b.x, b.y, b.z);
         }
@@ -1875,6 +1891,81 @@ mod tests {
             e.data(12, &Some(vec![Some(SyncedEntry { type_: 2, id: 3, value: Some(SyncedValue::Int(5)), dirty: true })]));
             assert_eq!(hover(&e).to_bits(), at_spawn.to_bits(), "a rebuild keeps the offset");
         }
+    }
+
+    /// The report of 2026-10-25 ("dropped items render at a much lower frame rate"): an item moves in the client's entity phase and
+    /// the network phase after it stored `lastTickPos` over the new position, so the draw had nothing to interpolate between (the item
+    /// stepped at the tick rate). The position between two ticks is strictly between the two, as `RenderItem` reads
+    /// `lastTickPos + (pos - lastTickPos) * partialTicks`.
+    #[test]
+    fn a_dropped_item_is_drawn_between_its_last_and_current_position() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_object(12, 2, (8 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        e.tick(&mut w);
+        for tick in 0..5 {
+            // (a client tick: the entities' update, then the network phase)
+            let before = e.map[&12].entity.base().y;
+            e.tick_items(&mut w);
+            e.tick(&mut w);
+            let after = e.map[&12].entity.base().y;
+            assert!(after < before, "tick {tick}: the item falls ({before} -> {after})");
+            for partial in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                let drawn = crate::entity_render::position(&e.map[&12].entity, partial).1;
+                let want = before + (after - before) * partial as f64;
+                assert!((drawn - want).abs() < 1e-12, "tick {tick}, partial {partial}: drawn at {drawn}, interpolated {want}");
+            }
+        }
+    }
+
+    /// The same for the other entities that move on their own between the server's packets: orbs, arrows, thrown things, TNT, falling
+    /// blocks and carts are drawn at `lastTickPos + (pos - lastTickPos) * partialTicks`, whatever the phase of the client tick that moved them.
+    #[test]
+    fn the_other_moving_entities_are_drawn_between_their_last_and_current_position() {
+        let mut w = world();
+        let mut e = Entities::new();
+        let at = (8 * 32, 64 * 32, 8 * 32);
+        assert!(e.add_object(20, 60, at, 0, 0, (4000, 800, 0), 1), "arrow");
+        assert!(e.add_object(21, 61, at, 0, 0, (2000, 400, 0), 0), "snowball");
+        assert!(e.add_object(22, 50, at, 0, 0, (0, 0, 0), 0), "tnt");
+        assert!(e.add_object(23, 70, at, 0, 0, (0, 0, 0), 12), "falling sand");
+        assert!(e.add_object(24, 10, at, 0, 0, (0, 0, 0), 0), "minecart");
+        e.add_orb(25, at, 3);
+        let ids = [20, 21, 22, 23, 24, 25];
+        for id in ids {
+            assert!(e.map.contains_key(&id), "entity {id} exists");
+        }
+        e.tick(&mut w);
+        let mut moved = [0usize; 6];
+        for tick in 0..6 {
+            let before: Vec<(f64, f64, f64)> = ids.iter().map(|id| e.map.get(id).map_or((0.0, 0.0, 0.0), |r| { let b = r.entity.base(); (b.x, b.y, b.z) })).collect();
+            let drawn_before: Vec<(f64, f64, f64)> = ids.iter().map(|id| e.map.get(id).map_or((0.0, 0.0, 0.0), |r| crate::entity_render::position(&r.entity, 1.0))).collect();
+            e.tick_items(&mut w);
+            e.tick(&mut w);
+            for (i, id) in ids.iter().enumerate() {
+                let Some(r) = e.map.get(id) else { continue };
+                let b = r.entity.base();
+                let now = (b.x, b.y, b.z);
+                if now == before[i] {
+                    continue;
+                }
+                moved[i] += 1;
+                for partial in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                    let drawn = crate::entity_render::position(&r.entity, partial);
+                    let want = (
+                        drawn_before[i].0 + (now.0 - drawn_before[i].0) * partial as f64,
+                        drawn_before[i].1 + (now.1 - drawn_before[i].1) * partial as f64,
+                        drawn_before[i].2 + (now.2 - drawn_before[i].2) * partial as f64,
+                    );
+                    assert!(
+                        (drawn.0 - want.0).abs() < 1e-9 && (drawn.1 - want.1).abs() < 1e-9 && (drawn.2 - want.2).abs() < 1e-9,
+                        "entity {id}, tick {tick}, partial {partial}: drawn at {drawn:?}, interpolated {want:?}"
+                    );
+                }
+            }
+        }
+        eprintln!("ticks that moved: {moved:?}");
+        assert!(moved[0] >= 3 && moved[1] >= 3, "the arrow and the snowball fly: {moved:?}");
     }
 
     /// `handleAttachEntity` sets a boat empty or not: the rider of the camera makes it ridden (it then runs its own physics).
