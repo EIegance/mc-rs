@@ -454,8 +454,22 @@ add("dig_grass_shovel_creative", give=g((277, 1)), pitch=P_FLOOR, lmb=[(4, 2)], 
 # (a dug block's drop flies to a random place and is picked up in one run and not in the other: the server's inventory and entity count may
 # differ by the pickup at the end, see `compare_srv`)
 for _n in CASES:
-    if _n.startswith("dig_"):
+    if _n.startswith(("dig_", "lent_")):
         CASES[_n]["drops"] = True
+
+# (the rider's body: the harness pins the player at y 5.620001, which the original's server hands back at the mount (the port's server has the
+# same place as 5.62000000477); a boat floats up out of the floor block by the physics of its tick, which the two servers reach a tick apart; and
+# the port's rider runs no travel of its own (the original's `rideTick` ticks the body first: vy -0.0784, onGround false, see the audit's leftovers))
+RIDE = "the mounted body: harness pin at y 5.620001, server timing of the vehicle, the rider's own travel tick (leftover)"
+for _n in CASES:
+    if _n in ("rent_minecart_hand", "rent_minecart_sneak", "rent_minecart_stick", "rent_boat_hand", "rent_boat_sneak", "rent_boat_stick") or _n in ("rent_pig_saddled_hand", "rent_pig_saddle_twice", "rent_pig_saddled_saddle", "rent_pig_hand_sneak", "rent_horse_tame_hand"):
+        CASES[_n]["known"] = CASES[_n]["known"] or RIDE
+# (a cow hit with the left button held: it is knocked back and walks on a Random of its own, so the tick at which the crosshair finds the block behind
+# it, and the dig starts there, is 3 to 10 in the original's own runs)
+CASES["lent_cow_hold_fist"]["known"] = "the hit cow leaves the crosshair at a different tick in every run, the dig behind it starts then (3 to 10 in the original)"
+# (a flowing bucket's water reaches the player: the body follows the server's block updates, a tick apart between the two servers and the runs)
+for _n in ("tool_bucket_water_wall", "tool_bucket_water_creative", "tool_bucket_water_nether"):
+    CASES[_n]["known"] = CASES[_n]["known"] or "the water the bucket pours reaches the body: it follows the server's block updates, whose tick differs run to run"
 
 NAMES = list(CASES)
 

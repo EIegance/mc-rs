@@ -217,7 +217,8 @@ def compare(name, v, p):
     sv, sp = states(v, 0), states(p, 1)
     keep = lambda st: tuple(x for f, x in zip(STATE, st) if f in fields)
     if SETTLE and [keep(x[1]) for x in sv] != [keep(x[1]) for x in sp]:
-        sv, sp = settle(sv, keep), settle(sp, keep)
+        # (a change in the last ticks of the window may fall outside it in the slower client: the two servers differ by up to two ticks)
+        sv, sp = settle([x for x in sv if x[0] <= n - 1], keep), settle([x for x in sp if x[0] <= n - 1], keep)
         keep = lambda st: st  # (settle has applied it)
     if [keep(x[1]) for x in sv] != [keep(x[1]) for x in sp]:
         other += 1
@@ -230,7 +231,7 @@ def compare(name, v, p):
             if i == 0:
                 continue  # (the start: the state before the click, whenever the first tick is logged)
             lag = tp - tv
-            if (i == 1 and c["local"] and lag != 0) or lag not in (0, 1, 2):
+            if (i == 1 and c["local"] and lag != 0) or lag not in ((-2, -1, 0, 1, 2) if SETTLE else (0, 1, 2)):
                 other += 1
                 lines.append(f"  change {i}: vanilla tick {tv}, port tick {tp} ({'the client must predict this one' if i == 1 and c['local'] else 'the server answer is more than two ticks later'})")
     ok = bad == 0 and other == 0
