@@ -470,13 +470,13 @@ fn seam_level(level: u32) -> Vec<u8> {
     out
 }
 
-/// A floor of 16 x 50 quads of one block, each with tile A's uv rectangle, seen from `cam` (the floor is at y = 8). Returns the greatest green over
-/// the frame (green is a neighbour's colour bleeding in: every quad shows red only), the number of red pixels and the anisotropy the sampler uses.
-fn seam_floor(filter: TerrainFilter, cam: (f64, f64, f64), tiles: AtlasTiles) -> Option<(u8, usize, f32)> {
+/// A floor of 16 x 50 quads of one block, each with tile A's uv rectangle, seen from `cam` (the floor is at y = 8; with `ceiling` the quads face down, for a
+/// camera below it). The atlas is `level(k)` for the levels 0..=4. Returns every pixel of the frame and the anisotropy the sampler uses.
+fn seam_pixels(filter: TerrainFilter, cam: (f64, f64, f64), tiles: AtlasTiles, level: fn(u32) -> Vec<u8>, ceiling: bool) -> Option<(Vec<[u8; 4]>, f32)> {
     let mut r = renderer()?;
     let t = Arc::new(Terrain::with_filter(r.device().clone(), filter).expect("terrain"));
     r.set_world_pass(t.clone());
-    t.set_atlas_mipped(ATLAS, ATLAS, seam_level(0), tiles, (1..=4).map(seam_level).collect());
+    t.set_atlas_mipped(ATLAS, ATLAS, level(0), tiles, (1..=4).map(level).collect());
     let ((u0, u1), (v0, v1)) = tile_a_uv();
     let y = 8.0f32;
     let mut words: Vec<u32> = Vec::new();
@@ -484,30 +484,34 @@ fn seam_floor(filter: TerrainFilter, cam: (f64, f64, f64), tiles: AtlasTiles) ->
         for zi in -30..20 {
             let (x0, x1, z0, z1) = (xi as f32, xi as f32 + 1.0, zi as f32, zi as f32 + 1.0);
             let c = |x: f32, z: f32, u: f32, v: f32| [x.to_bits(), y.to_bits(), z.to_bits(), u.to_bits(), v.to_bits(), u32::from_le_bytes([255; 4]), 0, 0];
-            words.extend(c(x0, z1, u0, v0));
-            words.extend(c(x1, z1, u1, v0));
-            words.extend(c(x1, z0, u1, v1));
-            words.extend(c(x0, z0, u0, v1));
+            let quad = [c(x0, z1, u0, v0), c(x1, z1, u1, v0), c(x1, z0, u1, v1), c(x0, z0, u0, v1)];
+            if ceiling {
+                words.extend(quad.iter().rev().flatten());
+            } else {
+                words.extend(quad.iter().flatten());
+            }
         }
     }
     let n = words.len() / 8;
     let h = t.upload_section((0, 0, 0), 0, [Some(Arc::new(compact(&words, n as i32, 7, true, true, true))), None])[0];
     let f = frame(&mut r, &t, cam, &[h]);
-    let (mut green, mut red) = (0u8, 0usize);
-    for py in 0..H {
-        for px in 0..W {
-            let p = f.pixel(px, py);
-            if p[..3] == [0, 0, 0] {
-                continue;
-            }
-            green = green.max(p[1]);
-            if p[0] > 128 {
-                red += 1;
-            }
-        }
-    }
+    let pixels = (0..H).flat_map(|py| (0..W).map(move |px| (px, py))).map(|(px, py)| f.pixel(px, py)).collect();
     let used = t.anisotropy_in_use();
     finish(r, t, "seam floor");
+    Some((pixels, used))
+}
+
+/// The seam floor of tile A red in a green atlas (`seam_level`). Returns the greatest green over the frame (green is a neighbour's colour bleeding in:
+/// every quad shows red only), the number of red pixels and the anisotropy the sampler uses.
+fn seam_floor(filter: TerrainFilter, cam: (f64, f64, f64), tiles: AtlasTiles) -> Option<(u8, usize, f32)> {
+    let (pixels, used) = seam_pixels(filter, cam, tiles, seam_level, false)?;
+    let (mut green, mut red) = (0u8, 0usize);
+    for p in pixels.iter().filter(|p| p[..3] != [0, 0, 0]) {
+        green = green.max(p[1]);
+        if p[0] > 128 {
+            red += 1;
+        }
+    }
     Some((green, red, used))
 }
 
@@ -529,5 +533,80 @@ fn a_floor_of_one_tile_shows_no_neighbour_at_any_anisotropy() {
     eprintln!("worst green per anisotropy: {all:?}");
     for (aniso, worst) in all {
         assert!(worst <= 4, "anisotropy {aniso}: the neighbouring tile bleeds in (green {worst})");
+    }
+}
+
+// ---- AF-2: cut-outs keep the shape of the plain chain; the seams between blocks stay clean looking up ------------------------------------------------
+
+/// The cut-out atlas: tile A is red where `(5 x + 3 y) % 11 == 0` (the glints of a glass pane: single texels, some in the border columns) and transparent
+/// (alpha 0, red underneath) elsewhere, tile B opaque green; each level is the 2 x 2 mean of the one before, its alpha scaled up eightfold (the client's
+/// chain scales the alpha so that the glints survive the alpha test at the coarse levels).
+fn cut_level(level: u32) -> Vec<u8> {
+    if level == 0 {
+        let mut out = vec![0u8; (ATLAS * ATLAS * 4) as usize];
+        for y in 0..ATLAS as usize {
+            for x in 0..ATLAS as usize {
+                let texel = if x < TILE as usize && y < TILE as usize {
+                    if (5 * x + 3 * y) % 11 == 0 { RED } else { [255, 0, 0, 0] }
+                } else {
+                    GREEN
+                };
+                out[(y * ATLAS as usize + x) * 4..][..4].copy_from_slice(&texel);
+            }
+        }
+        return out;
+    }
+    let prev = cut_level(level - 1);
+    let (size, from) = ((ATLAS >> level) as usize, (ATLAS >> (level - 1)) as usize);
+    let mut out = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            for c in 0..4 {
+                let sum: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(dx, dy)| u32::from(prev[((2 * y + dy) * from + 2 * x + dx) * 4 + c])).sum();
+                out[(y * size + x) * 4 + c] = (sum / 4) as u8;
+            }
+        }
+    }
+    for texel in out.as_chunks_mut::<4>().0.iter_mut().filter(|t| t[1] == 0 && t[3] > 0) {
+        texel[3] = (u32::from(texel[3]) * 8).min(255) as u8;
+    }
+    out
+}
+
+#[test]
+fn a_cutout_floor_has_the_plain_chains_shape_at_any_anisotropy() {
+    // floors seen from above and ceilings from below, at grazing angles: the alpha test cuts the shape, so the pixels that are drawn must be the plain
+    // chain's, not the smear that the average of the taps' alpha makes (a tenth of the taps is enough to pass the test)
+    let cams = [((8.0, 8.5, 22.0), false), ((8.3, 9.2, 21.7), false), ((7.4, 8.8, 23.0), false), ((8.0, 7.5, 22.0), true), ((8.3, 6.8, 21.7), true), ((12.7, 7.2, 25.0), true)];
+    let tiles = || AtlasTiles { tile: TILE, big: Vec::new() };
+    let drawn = |px: &[[u8; 4]]| -> Vec<bool> { px.iter().map(|p| p[..3] != [0, 0, 0]).collect() };
+    for (cam, ceiling) in cams {
+        let Some((plain, _)) = seam_pixels(TerrainFilter { mip_levels: 4, anisotropy: 0 }, cam, tiles(), cut_level, ceiling) else { return };
+        let plain_mask = drawn(&plain);
+        let covered = plain_mask.iter().filter(|d| **d).count();
+        assert!(covered > 100, "the cut-out is on screen from {cam:?}: {covered} pixels");
+        for aniso in [2, 4, 8, 16] {
+            let (px, used) = seam_pixels(TerrainFilter { mip_levels: 4, anisotropy: aniso }, cam, tiles(), cut_level, ceiling).unwrap();
+            let mask = drawn(&px);
+            let differ = mask.iter().zip(&plain_mask).filter(|(a, b)| a != b).count();
+            eprintln!("cut-out {cam:?} ceiling {ceiling} aniso {aniso} (device {used}): {covered} pixels, {differ} differ from the plain chain");
+            assert_eq!(differ, 0, "anisotropy {aniso} from {cam:?} (ceiling {ceiling}): the shape of the cut-out differs from the plain chain in {differ} pixels");
+            // (never the neighbour's green: every tap of the colour stays in tile A)
+            let green = px.iter().filter(|p| p[..3] != [0, 0, 0]).map(|p| p[1]).max().unwrap_or(0);
+            assert!(green <= 4, "anisotropy {aniso} from {cam:?}: the neighbouring tile bleeds into the cut-out (green {green})");
+        }
+    }
+}
+
+#[test]
+fn an_opaque_ceiling_shows_no_neighbour_at_any_anisotropy_looking_up() {
+    for cam in [(8.0, 7.5, 22.0), (8.3, 6.8, 21.7), (12.7, 7.2, 25.0)] {
+        for aniso in [0, 2, 4, 8, 16] {
+            let Some((pixels, _)) = seam_pixels(TerrainFilter { mip_levels: 4, anisotropy: aniso }, cam, AtlasTiles { tile: TILE, big: Vec::new() }, seam_level, true) else { return };
+            let lit: Vec<&[u8; 4]> = pixels.iter().filter(|p| p[..3] != [0, 0, 0]).collect();
+            assert!(lit.len() > 300, "the ceiling is on screen from {cam:?}: {} pixels", lit.len());
+            let worst = lit.iter().map(|p| p[1]).max().unwrap();
+            assert!(worst <= 4, "anisotropy {aniso} from {cam:?}: the neighbouring tile bleeds in looking up (green {worst})");
+        }
     }
 }

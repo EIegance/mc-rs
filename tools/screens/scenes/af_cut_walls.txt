@@ -1,0 +1,16 @@
+# AF-2 (tools/scripts/af_seam_shots.py --scene af_cut_walls): a Rust-only scene of the synthetic world afcut (ladders, vines and rails); anisotropic filtering must look like AF off on cutout sprites and show no seams between blocks.
+world=afcut
+rustonly=1
+seed=1
+x=38.5
+y=5.6
+z=1.0
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+width=1280
+height=720
+opt.clouds=false
+opt.viewDistance=0

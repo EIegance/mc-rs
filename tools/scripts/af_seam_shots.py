@@ -21,7 +21,10 @@ import screens  # noqa: E402
 import setup_reference as s  # noqa: E402
 import vk_mip_shots  # noqa: E402
 
-SCENES = {"af_seams": "afseams", "af_walls": "afwalls"}  # scene -> its synthetic world (tools/screens/build_world.py)
+SCENES = {"af_seams": "afseams", "af_walls": "afwalls",
+          # AF-2: ceilings seen from below (glass with / without connected textures, stone, planks) and cutout sprites at a grazing angle
+          "af_up_glass": "afup", "af_up_ctm": "afup", "af_up_stone": "afup", "af_up_planks": "afup",
+          "af_cut_meadow": "afcut", "af_cut_torches": "afcut", "af_cut_walls": "afcut"}  # scene -> its synthetic world (tools/screens/build_world.py)
 VARIANTS = {
     "off": {},
     "l4": {"MIPMAP_LEVELS": "4"},
@@ -48,13 +51,21 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", default=str(s.ROOT / "target" / "release" / ("mc-client.exe" if os.name == "nt" else "mc-client")))
     ap.add_argument("--out", default=str(s.ROOT / ".gib" / "new-screens" / "af-fix"))
-    ap.add_argument("--scene", default="af_seams", choices=list(SCENES))
+    ap.add_argument("--scene", default="af_seams", help="one or more (comma separated) of " + ", ".join(SCENES))
     ap.add_argument("--only", default="")
     ap.add_argument("--check-default", action="store_true")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    scene = a.scene
+    rc = 0
+    for scene in a.scene.split(","):
+        if scene not in SCENES:
+            raise SystemExit(f"unknown scene {scene}")
+        rc |= one_scene(a, scene, out)
+    return rc
+
+
+def one_scene(a, scene, out):
     ensure_world(scene)
     names = [n for n in a.only.split(",") if n] or list(VARIANTS)
     run = (["off", "off_explicit"] if a.check_default else []) + [n for n in names if not (a.check_default and n == "off")]

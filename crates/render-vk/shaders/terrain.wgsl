@@ -249,7 +249,11 @@ fn tile_clamp(px: vec2<f32>, origin: vec2<f32>, edge: f32, m: f32) -> vec2<f32> 
     return clamp(px, origin + vec2<f32>(k), origin + vec2<f32>(edge - k));
 }
 
-fn atlas_color_g(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+// `cutout` (the alpha-tested passes, `fs_main`): the taps average the colours of the texels that are there (weighted by their alpha) but the alpha, which the
+// alpha test cuts the shape with, is the plain mip chain's, exactly what `anisotropic` off would have drawn. Averaged along the long axis, the alpha of a cut-out
+// (the glints of a glass pane, the blades of grass, a torch's stick) passes the test (> 0.1) at a tenth of the taps and smears the sprite into lines and halos
+// (and, at a seam between connected glass blocks, a dotted line of black pixels). The pass does not blend, so the shape is the test's, not the average's.
+fn atlas_color_g(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, cutout: bool) -> vec4<f32> {
     let levels = pass_u.misc.w;
     if levels < 0.5 {
         return textureSampleLevel(atlas, atlas_sampler, uv, 0.0);
@@ -263,6 +267,8 @@ fn atlas_color_g(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
     let px = uv * size;
     let ax = gx * size;
     let ay = gy * size;
+    // the plain chain's lookup (taps = 1, the level of the longer edge vector)
+    let plain_lod = clamp(log2(max(max(length(ax), length(ay)), 1.0e-6)), 0.0, levels - 1.0);
     // the footprint of the pixel in atlas texels is the parallelogram of `ax` and `ay`: its long and short axes are the singular values of [ax ay] (the
     // lengths of the two vectors alone would take a sliver, both vectors long and nearly parallel, for a square and blur it)
     var major = ax;
@@ -289,9 +295,6 @@ fn atlas_color_g(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
         major = dir * pmax;
         taps = clamp(ceil(pmax / max(pmin, 1.0e-6)), 1.0, max_taps);
     }
-    // the level read (the plain chain's log2 of the long axis, lower with taps), and the half footprint of its bilinear filter in atlas texels
-    let lod = clamp(log2(max(pmax / taps, 1.0e-6)), 0.0, levels - 1.0);
-    let m = 0.5 * exp2(ceil(lod));
     var origin = vec2<f32>(0.0);
     var edge = 0.0;
     if tile > 0.5 {
@@ -305,7 +308,28 @@ fn atlas_color_g(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
             }
         }
     }
+    if cutout && max_taps > 1.5 {
+        // the cut-out's shape (and, where the footprint is not elongated, all of its colour) is the plain chain's
+        let plain = read_taps(px, ax, 1.0, plain_lod, size, tile, origin, edge, false);
+        if taps < 1.5 {
+            return plain;
+        }
+        let lod = clamp(log2(max(pmax / taps, 1.0e-6)), 0.0, levels - 1.0);
+        let rgb = read_taps(px, major, taps, lod, size, tile, origin, edge, true);
+        return vec4<f32>(rgb.rgb, plain.a);
+    }
+    // the level read (the plain chain's log2 of the long axis, lower with taps)
+    let lod = clamp(log2(max(pmax / taps, 1.0e-6)), 0.0, levels - 1.0);
+    return read_taps(px, major, taps, lod, size, tile, origin, edge, false);
+}
+
+// `taps` equal lookups along `major` (atlas texels) round `px`, each kept inside its sprite, at level `lod`: their mean, or with `by_alpha` the mean of the
+// colours weighted by the alpha of each (the alpha channel is then the mean alpha).
+fn read_taps(px: vec2<f32>, major: vec2<f32>, taps: f32, lod: f32, size: vec2<f32>, tile: f32, origin: vec2<f32>, edge: f32, by_alpha: bool) -> vec4<f32> {
+    // the half footprint of the bilinear filter at the level in use, in atlas texels
+    let m = 0.5 * exp2(ceil(lod));
     var sum = vec4<f32>(0.0);
+    var weighted = vec3<f32>(0.0);
     let n = u32(taps);
     for (var i = 0u; i < n; i = i + 1u) {
         var at = px + major * ((f32(i) + 0.5) / taps - 0.5);
@@ -315,19 +339,24 @@ fn atlas_color_g(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
             let rel = at - origin;
             at = tile_clamp(origin + rel - edge * floor(rel / edge), origin, edge, m);
         }
-        sum = sum + textureSampleLevel(atlas, atlas_sampler, at / size, lod);
+        let c = textureSampleLevel(atlas, atlas_sampler, at / size, lod);
+        sum = sum + c;
+        weighted = weighted + c.rgb * c.a;
+    }
+    if by_alpha && sum.a > 1.0e-4 {
+        return vec4<f32>(weighted / sum.a, sum.a / taps);
     }
     return sum / taps;
 }
 
 // The atlas colour with the gradients taken here (the caller is in uniform control flow).
-fn atlas_color(uv: vec2<f32>) -> vec4<f32> {
-    return atlas_color_g(uv, dpdx(uv), dpdy(uv));
+fn atlas_color(uv: vec2<f32>, cutout: bool) -> vec4<f32> {
+    return atlas_color_g(uv, dpdx(uv), dpdy(uv), cutout);
 }
 
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
-    let t = atlas_color(f.uv);
+    let t = atlas_color(f.uv, true);
     // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
     let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     let c = t * f.color * lm;
@@ -373,7 +402,7 @@ fn fs_ms(f: VertexOut) -> MsOut {
     // (the gradients are taken here, where every fragment of the quad is still running: the lookups below are in a branch)
     let gx = dpdx(f.uv);
     let gy = dpdy(f.uv);
-    let t = atlas_color_g(f.uv, gx, gy);
+    let t = atlas_color_g(f.uv, gx, gy, true);
     let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     let c = t * f.color * lm;
     let flat_alpha = abs(dpdx(c.a)) + abs(dpdy(c.a));
@@ -386,7 +415,7 @@ fn fs_ms(f: VertexOut) -> MsOut {
         var passed = c.a > ref_a;
         for (var i = 0u; i < n; i = i + 1u) {
             let o = sample_offset(n, i);
-            let ti = atlas_color_g(f.uv + gx * o.x + gy * o.y, gx, gy) * f.color * lm;
+            let ti = atlas_color_g(f.uv + gx * o.x + gy * o.y, gx, gy, true) * f.color * lm;
             if ti.a > ref_a {
                 mask = mask | (1u << i);
                 if !passed {
@@ -407,7 +436,7 @@ fn fs_ms(f: VertexOut) -> MsOut {
 // the shader (early-Z).
 @fragment
 fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
-    let t = atlas_color(f.uv);
+    let t = atlas_color(f.uv, false);
     let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     return shade(f, t * f.color * lm);
 }

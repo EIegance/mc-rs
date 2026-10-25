@@ -1426,6 +1426,52 @@ def world_afwalls():
 WORLDS["afwalls"] = (world_afwalls, (9, 4, 0))
 
 
+def world_afup():
+    """AF-2, looking up (tools/scripts/af_seam_shots.py --scene af_up_*): three flat ceilings of 10 x 40 blocks one block thick at y 9, each seen from
+    below at a steep angle: glass (x 4..13, also with connected textures), stone (x 30..39) and oak planks (x 56..65), z 0..39. The sky is
+    seen past their edges; a seam between blocks shows black or sky colour."""
+    w = World()
+    w.fill(4, 9, 0, 13, 9, 39, 20, 0)
+    w.fill(30, 9, 0, 39, 9, 39, 1, 0)
+    w.fill(56, 9, 0, 65, 9, 39, 5, 0)
+    w.set(100, 4, 140, 1)
+    return w
+
+
+WORLDS["afup"] = (world_afup, (14, 4, 0))
+
+
+def world_afcut():
+    """AF-2, cutout sprites at a grazing angle (tools/scripts/af_seam_shots.py --scene af_cut_*): a meadow (x 4..13, z 0..100) of dandelions, poppies,
+    tall grass and saplings in a chequer, a field of standing torches every second block (x 20..29), rails (x 39), a stone wall with ladders
+    (x 36 / 37, y 4..7) and one with vines (x 41 / 40), all on the flat grass layer."""
+    w = World()
+    for x in range(4, 14):
+        for z in range(0, 101):
+            k = (x + z) % 4
+            if k == 0:
+                w.set(x, 4, z, 37)
+            elif k == 1:
+                w.set(x, 4, z, 38)
+            elif k == 2:
+                w.set(x, 4, z, 31, 1)
+            else:
+                w.set(x, 4, z, 6)
+    for x in range(20, 30, 2):
+        for z in range(0, 101, 2):
+            w.set(x, 4, z, 50, 5)
+    w.fill(39, 4, 0, 39, 4, 100, 66, 0)
+    w.fill(36, 3, 0, 36, 8, 100, 1, 0)
+    w.fill(37, 4, 0, 37, 7, 100, 65, 5)
+    w.fill(41, 3, 0, 41, 8, 100, 1, 0)
+    w.fill(40, 4, 0, 40, 7, 100, 106, 8)
+    w.set(100, 4, 140, 1)
+    return w
+
+
+WORLDS["afcut"] = (world_afcut, (24, 4, 0))
+
+
 def world_ctm():
     """EXT-CTM (connected textures, the `ctm_*` scenes): in a row along x at z 10, each against a blue wool backdrop at z 6 (y 4..9): a glass
     wall (x 8..13, y 4..7, with a 2 x 1 hole at x 10..11, y 6) and a solid glass cube (x 16..18, y 4..6, z 9..11); a glass floor over a hollow
