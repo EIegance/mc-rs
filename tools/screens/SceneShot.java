@@ -1124,6 +1124,11 @@ public final class SceneShot extends Minecraft {
                 System.out.println("SceneShot: server paused (saved) at tick " + ticksInWorld);
             }
         }
+        if (savePhase == 2 && ticksInWorld == pausedAt + 5 && scene.getProperty("rebuild") != null) {
+            // rebuild=1 (GFXFIX-3): every render chunk compiled again from the client world as it is now. A chunk compiled while its neighbours
+            // were still arriving keeps that light / those blocks until something marks it dirty; the port draws the world as it ends up
+            this.worldRenderer.reload();
+        }
         if (savePhase == 2 && ticksInWorld >= pausedAt + 40 && dirty.isEmpty() && this.width == sw && this.height == sh) {
             quietTicks++;
         } else {
@@ -1673,14 +1678,17 @@ public final class SceneShot extends Minecraft {
         // the cache's list is never filled in 1.6.4 (loadChunk only puts into the map): scan around the camera
         int ccx = MathHelper.floor(d("x")) >> 4, ccz = MathHelper.floor(d("z")) >> 4;
         int count = 0;
+        List<WorldChunk> lightChunks = new ArrayList<WorldChunk>();
         for (int cx = ccx - 32; cx <= ccx + 32; cx++) {
             for (int cz = ccz - 32; cz <= ccz + 32; cz++) {
                 if (!cache.getChunk(cx, cz).isEmpty()) {
                     cw.write(cx + " " + cz + "\n");
                     count++;
+                    lightChunks.add(cache.getChunk(cx, cz));
                 }
             }
         }
+        writeClientLight(new File(out.getParentFile(), "clientlight.nbt"), lightChunks);
         cw.write("# size " + w + "x" + h + " tick " + ticksInWorld + " paused-at " + pausedAt + "\n");
         if (fbo != 0) {
             // the frame was drawn into a framebuffer object: the port's render of this scene is drawn into one too (screens.py)
@@ -1797,6 +1805,35 @@ public final class SceneShot extends Minecraft {
             }
         }
         w.close();
+    }
+
+    /**
+     * The light the client's chunks hold when the frame is drawn (GFXFIX-3). The saved world holds the SERVER's light, which differs from the
+     * client's wherever the server relit after it sent the chunk (trees the population added, leaf decay): vanilla draws the stale values, so the
+     * port's scene render must read them too. Format (gzip, big endian): a compressed NBT compound, per chunk of chunks.txt "c<x>_<z>" with the
+     * byte arrays "sky<i>" (absent without sky light) and "blk<i>" of each section the client chunk has, 2048 bytes each
+     * (`ChunkNibbleStorage.data`, index y << 8 | z << 4 | x).
+     */
+    private void writeClientLight(File file, List<WorldChunk> chunks) throws Exception {
+        net.minecraft.nbt.NbtCompound root = new net.minecraft.nbt.NbtCompound();
+        for (WorldChunk c : chunks) {
+            net.minecraft.nbt.NbtCompound t = new net.minecraft.nbt.NbtCompound();
+            net.minecraft.world.chunk.WorldChunkSection[] secs = c.getSections();
+            for (int i = 0; i < secs.length; i++) {
+                if (secs[i] == null) {
+                    continue;
+                }
+                net.minecraft.world.chunk.ChunkNibbleStorage sky = secs[i].getSkyLightStorage();
+                if (sky != null) {
+                    t.putByteArray("sky" + i, sky.data);
+                }
+                t.putByteArray("blk" + i, secs[i].getBlockLightStorage().data);
+            }
+            root.putCompound("c" + c.chunkX + "_" + c.chunkZ, t);
+        }
+        FileOutputStream fo = new FileOutputStream(file);
+        net.minecraft.nbt.NbtIo.writeCompressed(root, fo);
+        fo.close();
     }
 
     /** Debug: "x y z block meta sky block lightColor" of the client world's chunk light over the box of the scene's "dump" key. */
