@@ -588,7 +588,7 @@ mod tests {
             server_view_distance: 5,
             announce_achievements: false,
             enchanting_rework: true,
-            mob_difficulty: true,
+            mob_difficulty: false,
             enchanting_hints: true,
             flight_recorder: false,
             flight_seconds: 60,
