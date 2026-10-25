@@ -70,6 +70,9 @@ the coordinator merges. In the main checkout: do not commit.
 - Kill every helper process you start (load generators, servers, monitors) before you report; check with
   `Get-CimInstance Win32_Process` / `ps`. Orphaned `while True: pass` loops once pinned the user's CPU for hours.
 - Never delete a worktree, a `target*` dir you did not create, or any directory containing junctions.
+- `rm -rf` / `Remove-Item -Recurse` only on an explicit path that contains your own agent id (`*agent-<your id>*`) or a
+  scratch dir you created this session; never on a glob or parent such as `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo
+  root (2026-10-25 an agent emptied `U:/mcwt/`, the coordinator's logs and land lock).
 - Rust 1.99: clippy is part of `preland.py` (above); alone: `python -I tools/scripts/remote.py clippy` (`--vm auto`: the VM with room; verify.CLIPPY_PASSES: default + perf layer incl. client/vulkan, prints CLIPPY OK). The VM builds go through a shared sccache (cold first build of a fresh target is no longer 10-15 min). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
 
 - VM disk (2026-10-19: the old GCP VM filled to 100 % four times in a day): test and clippy pick the VM with room themselves (`--vm auto`; a new target dir needs 25 GB free, and `preland.py` deletes your target dirs on the VM when it ends unless `--keep`); mutation runs go to the Oracle VM (`--vm oracle -n 1`, only the
