@@ -66,3 +66,4 @@ id_rsa*
 /banned-ips.txt
 # the screenshots of the graphics crossroads (docs/CLIENT_PERF_VULKAN.md section 4); the write-ups next to them are tracked
 /docs/reports/vk-choices/**/*.png
+tools/screens/scenes/iaud_*.txt

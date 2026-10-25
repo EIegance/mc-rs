@@ -120,6 +120,8 @@ pub struct EnchConfig {
     pub policy_item_durability_repair: bool,
     pub policy_item_enchant_merge: bool,
     pub anvil_vanilla_chat_quotes: bool,
+    /// `anvil.rename-cost` (default 1): the flat levels of a name change, rename-only or combined with an operation. Never scaled.
+    pub anvil_rename_cost: i32,
     pub display_lore_marker: bool,
     /// `messages.hints` (user 2026-10-23, default false): the chat quote lines, the refusal texts and the Notice packets the server sends
     /// players. Off: vanilla's silence (a refused operation just shows no result).
@@ -172,6 +174,7 @@ impl Default for EnchConfig {
             policy_item_durability_repair: true,
             policy_item_enchant_merge: true,
             anvil_vanilla_chat_quotes: true,
+            anvil_rename_cost: 1,
             display_lore_marker: false,
             messages_hints: false,
         }
@@ -329,6 +332,7 @@ impl EnchConfig {
             "policy.material-repair" => self.policy_material_repair = parse_bool(v)?,
             "policy.item-durability-repair" => self.policy_item_durability_repair = parse_bool(v)?,
             "policy.item-enchant-merge" => self.policy_item_enchant_merge = parse_bool(v)?,
+            "anvil.rename-cost" => self.anvil_rename_cost = parse_int(v, 0, 1000)?,
             "anvil.vanilla-chat-quotes" => self.anvil_vanilla_chat_quotes = parse_bool(v)?,
             "display.lore-marker" => self.display_lore_marker = parse_bool(v)?,
             "messages.hints" => self.messages_hints = parse_bool(v)?,
@@ -386,6 +390,7 @@ impl EnchConfig {
         put("policy.material-repair", flag(self.policy_material_repair));
         put("policy.item-durability-repair", flag(self.policy_item_durability_repair));
         put("policy.item-enchant-merge", flag(self.policy_item_enchant_merge));
+        put("anvil.rename-cost", self.anvil_rename_cost.to_string());
         put("anvil.vanilla-chat-quotes", flag(self.anvil_vanilla_chat_quotes));
         put("display.lore-marker", flag(self.display_lore_marker));
         put("messages.hints", flag(self.messages_hints));
@@ -530,7 +535,8 @@ mod tests {
     fn the_text_has_every_key_once_and_sorted() {
         let entries = EnchConfig::default().entries();
         // 3 + 3 + 2 + 22 weights + 5 bias + 2 quality + 22 values + 3 bonus + 22 power + 1 k + 6 m0 + 1 x0 + 6 + 5 merge + 5 policy + 2 + 1 messages
-        assert_eq!(entries.len(), 3 + 3 + 2 + 22 + 5 + 2 + 22 + 3 + 22 + 1 + 6 + 1 + 6 + 5 + 5 + 2 + 1);
+        // + 1 anvil.rename-cost
+        assert_eq!(entries.len(), 3 + 3 + 2 + 22 + 5 + 2 + 22 + 3 + 22 + 1 + 6 + 1 + 6 + 5 + 5 + 2 + 1 + 1);
         let keys: Vec<&String> = entries.iter().map(|(k, _)| k).collect();
         let mut sorted = keys.clone();
         sorted.sort();
