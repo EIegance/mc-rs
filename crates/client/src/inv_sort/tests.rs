@@ -779,7 +779,7 @@ fn a_deposit_asks_for_a_container_that_takes_one_and_does_nothing_otherwise() {
 }
 
 #[test]
-fn the_kept_slots_come_from_the_players_layout_in_the_file() {
+fn the_kept_and_locked_slots_come_from_the_players_layout_in_the_file() {
     use mc_core::inv_sort::{Layout, SortingFile};
     let dir = std::env::temp_dir().join(format!("mcr-deposit-kept-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -790,6 +790,7 @@ fn the_kept_slots_come_from_the_players_layout_in_the_file() {
     lay.set_kept(0, true).unwrap();
     lay.set_kept(8, true).unwrap();
     lay.set_kept(20, true).unwrap();
+    lay.set_state(30, mc_core::inv_sort::SlotState::Locked).unwrap();
     let mut f = SortingFile::default();
     f.player_mut("Steve").set_layout("Mine", lay);
     f.player_mut("Steve").select("world-x", "Mine");
@@ -797,7 +798,7 @@ fn the_kept_slots_come_from_the_players_layout_in_the_file() {
     super::store::set_scope(Some("world-x"));
     let k = super::store::kept_slots(&dir, "Steve");
     super::store::set_scope(None);
-    let want: Vec<bool> = (0..36).map(|i| [0, 8, 20].contains(&i)).collect();
+    let want: Vec<bool> = (0..36).map(|i| [0, 8, 20, 30].contains(&i)).collect();
     assert_eq!(k, want);
     assert_eq!(super::store::kept_slots(&dir, "Alex"), vec![false; 36], "another player keeps nothing");
     let _ = std::fs::remove_dir_all(&dir);

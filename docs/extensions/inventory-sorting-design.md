@@ -515,7 +515,7 @@ leaves vanilla's function working. Controls cannot take a 17th row on a 240 px s
 
 - **Deposit Key** (EXT-SORT-9; registry KeyBinding `key.sortdeposit`, the eighteenth in Controls, default **V** = LWJGL 47, a free key). Like
   the sort key it acts only while Inventory Sorting is on, after vanilla's keys, and only with a container open that is sortable (6.1; never
-  with the player's own window). The player's slots marked **Kept** in the layout editor (`Layout::kept()`, hotbar included) never move.
+  with the player's own window). The player's slots marked **Kept** in the layout editor (`Layout::kept()`, hotbar included) and the **Locked** ones never move.
   `mc_core::inv_sort::deposit` computes the target state; the click planner turns it into clicks over one section (the container's slots
   plus the player's slots that give or take), so the executor, its re-plans and the cursor rescue are the sort's.
   - **Key alone (smart):** a stack not in a kept slot goes in when the container already holds the *exact item* (same id, and the same

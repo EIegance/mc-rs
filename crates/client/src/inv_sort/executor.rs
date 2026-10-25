@@ -160,6 +160,9 @@ pub struct Sorter {
     pub log: Vec<String>,
     /// Sorts finished and clicks sent in all of them (statistics for the tests).
     pub done: u32,
+    /// The player layout (the editor's, `store::active_layout`) the player part of a sort follows; `None` or one with no rule: the main inventory is
+    /// laid out like a chest and the hotbar stays (`trigger::player_target`).
+    pub layout: Option<mc_core::inv_sort::Layout>,
 }
 
 impl Sorter {
@@ -285,7 +288,7 @@ impl Sorter {
         if !p.net {
             return;
         }
-        let goal = match trigger::goal(p, &req) {
+        let goal = match trigger::goal_with(p, &req, self.layout.as_ref()) {
             Ok(g) => g,
             Err(e) => {
                 self.note(format!("nothing to sort: {e}"));
@@ -354,7 +357,7 @@ impl Sorter {
             return;
         }
         let req = run.req.clone();
-        let goal = match trigger::goal(p, &req) {
+        let goal = match trigger::goal_with(p, &req, self.layout.as_ref()) {
             Ok(g) => g,
             Err(e) => {
                 self.run = Some(run);

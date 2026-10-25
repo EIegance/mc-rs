@@ -18,8 +18,8 @@ give or take; the existing planner finds the clicks and the executor sends them 
   the whole container with `layout` (it merges the container's own partials, as every sort does).
 - Cursor: one more non-kept stack; what is not deposited goes to a slot of its kind, else an empty non-kept slot, else one the deposit emptied. If the
   planner could not put the cursor down first (no empty slot, no room in its kind) there is no deposit.
-- The key reads the kept marks from `rust-sorting.txt` at the press (`store::kept_slots`: the player's active layout in this scope), so nothing is
-  read on the tick path. No layout stored = nothing kept. The window must be a sortable container: furnaces, tables and the player's own window do nothing.
+- The key reads the kept marks from `rust-sorting.txt` at the press (`store::kept_slots`: the player's active layout in this scope, Kept
+  and Locked slots; a Locked slot is never moved by any sorting action), so nothing is read on the tick path. No layout stored = nothing kept. The window must be a sortable container: furnaces, tables and the player's own window do nothing.
 - Default key V: not a vanilla binding, not W A S D, not R (sort), C (zoom) or F9. Unbound would also have been fine; V avoids a dead feature.
   If the Deposit and Sort keys are equal, Sort wins.
 

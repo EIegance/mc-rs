@@ -3,7 +3,7 @@
 
 use super::executor::{Part, Request};
 use crate::player::SandboxPlayer;
-use mc_core::inv_sort::{deposit, layout, merged_multiset, section_stacks, DepositMode, Grid, Order};
+use mc_core::inv_sort::{deposit, layout, merged_multiset, resolve, section_stacks, DepositMode, FreeHotbar, Grid, Layout, Options, Order, RankOptions, SlotState};
 use mc_core::item::ItemStack;
 use mc_core::menu::{MenuKind, PlayerMenu};
 
@@ -36,8 +36,8 @@ pub fn player_section(menu: &PlayerMenu) -> Vec<usize> {
     (m..m + 27).collect()
 }
 
-/// The layout the player's section gets. **The hook of EXT-SORT-5** (player layouts with slot rules): it replaces this body. Until then the
-/// main inventory is laid out like a chest of 9 x 3 with the chest order.
+/// The layout the player's section gets when no player layout has a rule: the main inventory is laid out like a chest of 9 x 3 with the chest
+/// order, the hotbar stays. (With rules, [`layout_goal`] runs instead.)
 pub fn player_target(inv: &mc_core::inventory::PlayerInventory, menu: &PlayerMenu, section: &[usize], order: Order) -> Option<Vec<Option<ItemStack>>> {
     if section.is_empty() || !section.len().is_multiple_of(9) {
         return None;
@@ -50,6 +50,36 @@ fn layout_of(inv: &mc_core::inventory::PlayerInventory, menu: &PlayerMenu, secti
     (merged.len() <= grid.cells() && grid.len() == section.len()).then(|| layout(&merged, grid, order))
 }
 
+/// Whether a layout sets anything (a rule, Keep Empty or Locked; a Kept mark alone changes nothing about a sort).
+pub fn has_rules(l: &Layout) -> bool {
+    l.slots.iter().any(|s| !s.is_unruled())
+}
+
+/// The inventory slot (0..9 the hotbar, 9..36 the main inventory) of a window slot of the player's part (the 27 main slots, then the 9 of the hotbar).
+fn inv_index(menu: &PlayerMenu, slot: usize) -> usize {
+    let r = slot - menu.main_start();
+    if r < 27 {
+        9 + r
+    } else {
+        r - 27
+    }
+}
+
+/// The goal of a sort of the player's inventory by a layout with rules (EXT-SORT-5's `resolve`, design 5.2): the main inventory and the hotbar, but
+/// not the Locked slots, which are left out of the section whole. The chest order is the order of the "Inventory" part of the layout (until it has a
+/// row of its own) and unruled hotbar slots keep their stacks.
+pub fn layout_goal(p: &SandboxPlayer, menu: &PlayerMenu, window: i32, layout: &Layout, order: Order) -> Result<Goal, String> {
+    if p.inv.cursor.as_ref().is_some_and(|c| c.size > 0) {
+        return Err("put the item down first".to_string());
+    }
+    let o = Options { free_hotbar: FreeHotbar::Keep, inventory_order: order, rank: RankOptions::default() };
+    let r = resolve(&p.inv.items, layout, &o);
+    let main = menu.main_start();
+    let (section, target): (Vec<usize>, Vec<Option<ItemStack>>) =
+        (main..main + 36).filter(|&s| layout.slots[inv_index(menu, s)].state != SlotState::Locked).map(|s| (s, r.target[inv_index(menu, s)].clone())).unzip();
+    Ok(Goal { window, section, target })
+}
+
 /// The window the player has open: the container's network id, or 0 (the player's own menu).
 pub fn window_of(p: &SandboxPlayer) -> i32 {
     p.open.as_ref().map_or(0, |o| o.network_id)
@@ -60,8 +90,15 @@ pub fn menu_of(p: &SandboxPlayer) -> &PlayerMenu {
     p.open.as_ref().map_or(&p.menu, |o| &o.menu)
 }
 
-/// The goal of a request on the window as it is now.
+/// The goal of a request on the window as it is now, with the player layout of the player's sorter (tests; the executor holds the sorter out of the
+/// player while it runs and hands its own layout to [`goal_with`]).
+#[cfg(test)]
 pub fn goal(p: &SandboxPlayer, req: &Request) -> Result<Goal, String> {
+    goal_with(p, req, p.sort.layout.as_ref())
+}
+
+/// The goal of a request on the window as it is now, the player part following `player_layout` when it has rules.
+pub fn goal_with(p: &SandboxPlayer, req: &Request, player_layout: Option<&Layout>) -> Result<Goal, String> {
     let menu = menu_of(p);
     let window = window_of(p);
     match req.part {
@@ -72,6 +109,11 @@ pub fn goal(p: &SandboxPlayer, req: &Request) -> Result<Goal, String> {
             Ok(Goal { window, section, target })
         }
         Part::Player => {
+            if req.section.is_none() {
+                if let Some(l) = player_layout.filter(|l| has_rules(l)) {
+                    return layout_goal(p, menu, window, l, req.order);
+                }
+            }
             let section = req.section.clone().unwrap_or_else(|| player_section(menu));
             let target = player_target(&p.inv, menu, &section, req.order).ok_or("the stacks do not fit the inventory")?;
             Ok(Goal { window, section, target })
@@ -151,6 +193,15 @@ pub fn press_deposit(p: &mut SandboxPlayer, all: bool, kept: Vec<bool>, order: O
     }
     let mode = if all { DepositMode::All } else { DepositMode::Smart };
     p.sort.request(Request { part: Part::Deposit(mode), order, speed, section: None, kept });
+}
+
+/// [`press`] with the player layout the sort follows (`None`: the plain tidy of the main inventory).
+pub fn press_with(p: &mut SandboxPlayer, hovered: Option<i32>, order: Order, speed: super::Speed, layout: Option<Layout>) {
+    if !p.net || p.sort.busy() {
+        return;
+    }
+    p.sort.layout = layout;
+    press(p, hovered, order, speed);
 }
 
 /// Creative mode sorts the player's own window without clicks (design 8.6): the window-0 slots of the target are set, and each slot that

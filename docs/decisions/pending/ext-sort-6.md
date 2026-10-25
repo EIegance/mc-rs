@@ -24,8 +24,11 @@ and the row `inv_sort_editor` on the Sorting page.
 - Narrow window (320 x 240): the panel is 132 px, buttons take the first of their text variants that fits (`Prefer: Silk Touch` / `Silk Touch`), the
   Category button reads `Group`. The layout is a pure function (`geo`, `rects`) tested at six window sizes for fit and overlap.
 - Layout names: 20 characters, no quote; New / Rename / Copy / Delete (confirm) on the `...` button; a player keeps at least one.
-- Not done: the sorter does not read these layouts yet (`inv_sort::trigger::player_target` is still the EXT-SORT-3 stand-in; the hook is named in its
-  doc comment). A Locked slot is not drawn with the item that sits in it (the editor has no player in the menus).
+- R uses the stored layout: `trigger::press_with` hands the sort `store::active_layout` (the player's layout for the current scope, read at the press).
+  A layout with a rule, Keep Empty or Locked makes the player part a `resolve` of the 36 inventory slots (design 5.2: Keep for free hotbar slots, the
+  chest order for the rest); Locked slots are left out of the planned section, so the planner never merges into them. Without rules (Standard, no file) the
+  main inventory is tidied like a chest and the hotbar stays, as in EXT-SORT-3. A stack on the cursor makes a layout sort refuse ("put the item down
+  first"). Not drawn: a Locked slot does not show the item in it (the menus have no player).
 
 **Evidence.** Unit tests (`inv_sort::edit`, `inv_sort::store`, `inv_sort_screen_tests`, `inv_sort_pickers`), scenes `xui_sort_editor`,
-`xui_sort_editor_narrow`, `xui_sort_items`, `xui_sort_categories`, `xui_sort_tools`, `xui_ext_sorting` (Rust only, `.gib/new-screens/sort6/`).
+`xui_sort_editor_narrow`, `xui_sort_items`, `xui_sort_categories`, `xui_sort_tools`, `xui_ext_sorting` (Rust only, `.gib/new-screens/sort6/`), live test `a_saved_layout_is_what_the_sort_key_produces_on_the_integrated_server`.

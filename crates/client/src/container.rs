@@ -622,7 +622,8 @@ pub trait Container {
             return;
         }
         let hover = self.sort_hover();
-        crate::inv_sort::trigger::press(&mut self.player().borrow_mut(), hover, crate::inv_sort::chest_order(), crate::inv_sort::speed());
+        let layout = crate::inv_sort::store::active_layout(&ctx.game_dir, &ctx.local.name);
+        crate::inv_sort::trigger::press_with(&mut self.player().borrow_mut(), hover, crate::inv_sort::chest_order(), crate::inv_sort::speed(), layout);
     }
 
     /// The deposit key (EXT-SORT-9): with the extension on and a container open, the player's items that are not in a kept slot go into it

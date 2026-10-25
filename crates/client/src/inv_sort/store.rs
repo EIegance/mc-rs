@@ -75,15 +75,22 @@ pub fn save_player(path: &Path, entry: &mc_core::inv_sort::store::PlayerEntry) -
     save(path, &now.file)
 }
 
-/// The slots of the layout that applies to `player` here that are marked Kept (`kept[i]`: 0..9 the hotbar, 9..36 the main inventory): the slots
-/// the Deposit bind never empties. Read from the file at the key press; no layout, or no file, keeps nothing.
+/// The slots the Deposit bind never empties (`kept[i]`: 0..9 the hotbar, 9..36 the main inventory): the slots of the layout that applies to `player`
+/// here that are marked Kept, and the Locked ones (no sorting action moves a Locked slot). Read from the file at the key press; no layout, or no
+/// file, keeps nothing.
 pub fn kept_slots(game_dir: &Path, player: &str) -> Vec<bool> {
-    let loaded = load(&path(game_dir));
-    let scope = scope();
-    match loaded.file.player(player) {
-        Some(p) => p.active(scope.as_deref().unwrap_or("")).1.kept(),
+    match active_layout(game_dir, player) {
+        Some(l) => l.slots.iter().map(|s| s.kept || s.state == mc_core::inv_sort::SlotState::Locked).collect(),
         None => vec![false; mc_core::inv_sort::rules::SLOTS],
     }
+}
+
+/// The layout of `player` that applies in the world or server the game is in (`PlayerEntry::active`, design 5.4): `None` when the file does not name
+/// the player (nothing was ever edited) or cannot be read. Read at each press of the sort key: the file is small and the editor may have just written it.
+pub fn active_layout(game_dir: &Path, player: &str) -> Option<mc_core::inv_sort::Layout> {
+    let loaded = load(&path(game_dir));
+    let entry = loaded.file.player(player)?;
+    Some(entry.active(scope().as_deref().unwrap_or("")).1)
 }
 
 static SCOPE: Mutex<Option<String>> = Mutex::new(None);
