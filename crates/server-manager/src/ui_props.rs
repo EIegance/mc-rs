@@ -146,14 +146,15 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
         // the registry's server rows, in its order (the labels are the game's Gameplay / Server rows)
         for row in props::extension_rows() {
             let def = &row.def;
+            // the registry's one-sentence hint is the tooltip, always on here (the game's Option Hints switch does not apply to the manager)
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     edit_value(ui, def, &mut view.props);
-                    ui.strong(row.label);
-                    ui.weak(def.key);
+                    ui.strong(row.label).on_hover_text(def.help);
+                    ui.weak(def.key).on_hover_text(def.help);
                     status_note(ui, def, &view.props);
                 });
-                ui.label(def.help);
+                ui.label(def.help).on_hover_text(def.help);
                 if def.key == "extended-view-distance" {
                     let vd: i32 = view.props.get("view-distance").and_then(|v| v.parse().ok()).unwrap_or(10);
                     let on = view.props.get(def.key).is_some_and(|v| v.eq_ignore_ascii_case("true"));

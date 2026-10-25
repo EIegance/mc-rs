@@ -460,6 +460,8 @@ mod tests {
         for (row, s) in rows.iter().zip(&server) {
             assert_eq!(row.label, s.label, "{}", row.def.key);
             assert_eq!(row.def.help, s.hint, "{}", row.def.key);
+            // the tooltip of every row: the registry's one-sentence hint, never empty (the manager shows it always, no Option Hints switch)
+            assert!(!row.def.help.trim().is_empty(), "{} has no hint for its tooltip", row.def.key);
             let registry_default = s.default_value(false, true).unwrap();
             let want = match s.control {
                 mc_settings::Control::Toggle => {
