@@ -152,7 +152,8 @@ pub enum WorldStart {
     Create(CreateSettings),
     Load { folder: String, name: String },
     /// A screenshot-oracle scene (D155): the save, exactly these chunks, the camera (eye x, y, z, yaw, pitch).
-    Scene(SceneSpec),
+    /// (boxed: the scene is far larger than the other starts, and this goes through every screen's `Action`)
+    Scene(Box<SceneSpec>),
 }
 
 /// `mc-client --scene`: the world copy of an oracle capture and what to render of it.
@@ -160,6 +161,10 @@ pub enum WorldStart {
 pub struct SceneSpec {
     pub dir: std::path::PathBuf,
     pub chunks: Vec<(i32, i32)>,
+    /// `clientlight.nbt` of the capture (GFXFIX-3): the light the original client's chunks held when the frame was drawn. The saved world
+    /// holds the server's, which is brighter wherever the server relit after sending the chunk (trees, leaf decay); the original drew the
+    /// client's stale values, so the scene loads those over the saved ones. Absent in captures that predate it.
+    pub client_light: Option<std::path::PathBuf>,
     pub camera: (f64, f64, f64, f32, f32),
     /// Where the camera was at the last tick (`lastx` ... `lastpitch`; the camera itself when absent): the frame is drawn between the two.
     pub last_camera: (f64, f64, f64, f32, f32),
