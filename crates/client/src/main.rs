@@ -2551,12 +2551,19 @@ impl App {
             gl::Enable(gl::TEXTURE_2D);
         }
         if let (Some(g), Some(s)) = (self.game.as_mut(), self.scene.as_ref()) {
-            g.pin_camera(s.camera, s.last_camera);
+            // (`MC_SCENE_PAN`, a test hook of the look scenes: the camera turns by that many degrees a frame of an `MC_ANIM_RUN`)
+            let step = self.anim_run.as_ref().map_or(0, |r| r.index);
+            let (cam, last) = scene_pan(s.camera, s.last_camera, step);
+            g.pin_camera(cam, last);
             match self.anim_run.as_ref() {
                 // (SOD-8: the animation is live, one tick per frame; the rest of the frame stays as pinned)
                 Some(run) => {
                     g.pin_render_clock(s.anim);
                     run.tick(g, ctx);
+                    // (`MC_SCENE_MOVE`: the scene's entities slide by that many blocks along x each frame, a rigid mover for the temporal upscaler)
+                    if let Some(dx) = scene_move() {
+                        g.move_scene_entities(dx);
+                    }
                 }
                 None => g.pin_render_ticks(s.anim),
             }
@@ -4065,6 +4072,21 @@ fn anim_world(tick: u32) -> Option<special_sprites::SpriteWorld> {
         spawn: (-40, 25),
         player: (t * 0.05, 0.0, ((t * 3.7) % 360.0) as f32),
     })
+}
+
+/// `MC_SCENE_PAN=<degrees>` (a test hook of the look scenes, with `MC_ANIM_RUN`): the scene's camera turns by that much a frame, so a
+/// sequence shows a pan. The camera of frame `step` is the scene's with `step` turns added to its yaw; no hook, no change.
+fn scene_pan(camera: (f64, f64, f64, f32, f32), last: (f64, f64, f64, f32, f32), step: u32) -> ((f64, f64, f64, f32, f32), (f64, f64, f64, f32, f32)) {
+    static PAN: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let Some(deg) = *PAN.get_or_init(|| std::env::var("MC_SCENE_PAN").ok().and_then(|v| v.trim().parse().ok())) else { return (camera, last) };
+    let c = (camera.0, camera.1, camera.2, camera.3 + deg * step as f32, camera.4);
+    (c, c)
+}
+
+/// `MC_SCENE_MOVE=<blocks>` (a test hook, with `MC_ANIM_RUN`): the blocks the scene's entities slide along x each frame.
+fn scene_move() -> Option<f64> {
+    static MOVE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *MOVE.get_or_init(|| std::env::var("MC_SCENE_MOVE").ok().and_then(|v| v.trim().parse().ok()))
 }
 
 /// `MC_ANIM_RUN=<frames>[:<out file>]` (SOD-8): the scene runs with the animation live (the sprites tick once per frame as in a game, from their first

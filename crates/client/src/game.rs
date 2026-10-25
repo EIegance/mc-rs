@@ -691,6 +691,15 @@ impl Game {
         self.scene_entities = e;
     }
 
+    /// A test hook (`MC_SCENE_MOVE`): the scene's entities slide `dx` blocks along x, with their previous positions, so a frame draws them there.
+    pub fn move_scene_entities(&mut self, dx: f64) {
+        for e in &mut self.scene_entities {
+            let b = e.base_mut();
+            b.x += dx;
+            b.prev_x += dx;
+        }
+    }
+
     /// Ticks since the world was entered.
     pub fn age(&self) -> i32 {
         self.age

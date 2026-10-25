@@ -1,0 +1,15 @@
+# AA-2 (TAAU look study): the water of the `water` scene, Vulkan, 1280x720; the animated water texture and the sky are the stress.
+golden=water
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+seed=13
+x=128.5
+y=66.0
+z=230.5
+yaw=0
+pitch=30
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720

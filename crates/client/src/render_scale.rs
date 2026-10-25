@@ -27,7 +27,7 @@ static UPSCALER: AtomicU8 = AtomicU8::new(1);
 static TAAU_SHARPNESS: AtomicU8 = AtomicU8::new(DEFAULT_TAAU_SHARPNESS);
 
 /// The default sharpening strength of the temporal upscaler, in per cent.
-pub const DEFAULT_TAAU_SHARPNESS: u8 = 50;
+pub const DEFAULT_TAAU_SHARPNESS: u8 = 70;
 
 /// The share of the window's size the world is drawn at now, in per cent: 100 is off.
 pub fn get() -> u8 {
@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn the_sharpening_is_limited_to_0_to_100() {
         let old = taau_sharpness();
-        assert_eq!(DEFAULT_TAAU_SHARPNESS, 50);
+        assert_eq!(DEFAULT_TAAU_SHARPNESS, 70);
         set_taau_sharpness(250);
         assert_eq!(taau_sharpness(), 100);
         set_taau_sharpness(0);

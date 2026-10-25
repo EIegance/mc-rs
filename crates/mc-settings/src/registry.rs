@@ -306,7 +306,7 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_UPSCALER"])
         .hint("How the smaller picture is stretched to the window; TAAU rebuilds it from earlier frames and replaces Anti-Aliasing."),
-    slider("taau_sharpness", LowEnd, "TAAU Sharpness", 0, 100, 5, "%", "50", Live)
+    slider("taau_sharpness", LowEnd, "TAAU Sharpness", 0, 100, 5, "%", "70", Live)
         .vk()
         .env(&["MC_TAAU_SHARPNESS"])
         .hint("How much the TAAU upscaler sharpens its picture; it has no effect with another upscaler."),

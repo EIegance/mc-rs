@@ -603,7 +603,7 @@ mod tests {
             cull_leaves: 3,
             render_scale: 75,
             upscaler: 0,
-            taau_sharpness: 70,
+            taau_sharpness: 35,
             item_model_fix: false,
         }
     }
@@ -657,11 +657,11 @@ mod tests {
         assert!(live_changes(None, &d).contains(&Live::RenderScale(100)));
     }
 
-    /// The temporal upscaler (AA-2) is a value of `upscaler`; its sharpening is 50 by default, 0 to 100, and reaches the module that draws.
+    /// The temporal upscaler (AA-2) is a value of `upscaler`; its sharpening is 70 by default, 0 to 100, and reaches the module that draws.
     #[test]
     fn taau_is_an_upscaler_with_a_sharpening_strength() {
         let d = ExtOptions::default();
-        assert_eq!(d.get("taau_sharpness").as_deref(), Some("50"));
+        assert_eq!(d.get("taau_sharpness").as_deref(), Some("70"));
         let mut o = d;
         assert!(o.set("upscaler", "TAAU") && o.upscaler == render_scale::TAAU && o.get("upscaler").as_deref() == Some("taau"));
         assert!(o.set("taau_sharpness", "250 %") && o.taau_sharpness == 100);
@@ -814,7 +814,7 @@ taau_sharpness=30");
             // (`item_model_fix` has no launcher flag: it stays at its default, on)
             let mut want = sample();
             // (nor does `taau_sharpness`)
-            want.taau_sharpness = 50;
+            want.taau_sharpness = render_scale::DEFAULT_TAAU_SHARPNESS;
             want.item_model_fix = true;
             want
         });
@@ -862,7 +862,7 @@ ctrl_sprint=off"), None);
         // at start all but the flight recorder, which `flight::init_with` starts
         assert_eq!(
             live_changes(None, &o),
-            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0), Live::RenderScale(100), Live::Upscaler(1), Live::TaauSharpness(50), Live::ItemModelFix(true)]
+            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0), Live::RenderScale(100), Live::Upscaler(1), Live::TaauSharpness(70), Live::ItemModelFix(true)]
         );
         assert!(live_changes(Some(&o), &o).is_empty());
         let mut n = o;

@@ -21,18 +21,19 @@ pub const HISTORY_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 /// The blend towards the new colour where the history is trusted (a tenth: about nineteen frames of memory).
 pub const BLEND: f32 = 0.1;
 
-/// The Gaussian's exponent of the reconstruction filter (source pixels): 2.29 is the Blackman-Harris fit temporal upscalers use; the full
-/// size picture (no upscale) takes a narrower one, a wider filter would only blur it.
+/// The Gaussian's exponent of the reconstruction filter, in source pixels: the filter has the same width in *output* pixels at every scale
+/// (`KERNEL` over the squared distance in output pixels), so a smaller picture does not blur more: the history collects what the single frame
+/// misses.
 pub fn kernel_exponent(src: (u32, u32), out: (u32, u32)) -> f32 {
-    if src == out {
-        3.2
-    } else {
-        2.29
-    }
+    let ratio = out.0.max(1) as f32 / src.0.max(1) as f32;
+    KERNEL * ratio * ratio
 }
 
+/// The Gaussian's exponent in output pixels.
+pub const KERNEL: f32 = 2.4;
+
 /// The clip box of the history in standard deviations of the neighbourhood: tight enough to cut ghosts, wide enough to keep sub-pixel detail.
-pub const GAMMA: f32 = 1.0;
+pub const GAMMA: f32 = 1.25;
 
 /// Frame slots the passes keep descriptor sets for.
 const MAX_SLOTS: usize = 8;
@@ -503,10 +504,11 @@ mod tests {
         assert_eq!([f(&b, 16), f(&b, 17), f(&b, 18), f(&b, 19)], [960.0, 540.0, 1920.0, 1080.0]);
         assert_eq!([f(&b, 20), f(&b, 21)], [0.25, -0.125]);
         // the vec4 starts at 96: x use-history, y blend, z kernel exponent, w gamma
-        assert_eq!([f(&b, 24), f(&b, 25), f(&b, 26), f(&b, 27)], [1.0, BLEND, 2.29, GAMMA]);
+        assert_eq!([f(&b, 24), f(&b, 25), f(&b, 26), f(&b, 27)], [1.0, BLEND, KERNEL * 4.0, GAMMA]);
         assert_eq!(f(&resolve_push(&m, (1, 1), (2, 2), [0.0; 2], false), 24), 0.0);
-        // no upscale: the narrower filter
-        assert_eq!(f(&resolve_push(&m, (800, 600), (800, 600), [0.0; 2], true), 26), 3.2);
+        // the filter is as wide in output pixels at every scale
+        assert_eq!(f(&resolve_push(&m, (800, 600), (800, 600), [0.0; 2], true), 26), KERNEL);
+        assert_eq!(kernel_exponent((960, 540), (1920, 1080)), KERNEL * 4.0);
     }
 
     #[test]
