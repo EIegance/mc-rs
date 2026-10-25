@@ -238,6 +238,7 @@ fn host_config(dir: &Path) -> HostConfig {
         server_relight: false,
         announce_achievements: false,
         enchanting_rework: None,
+        mob_difficulty: None,
         max_players: 8,
         spawn_protection: 16,
         allow_flight: true,

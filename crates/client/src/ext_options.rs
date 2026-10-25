@@ -35,7 +35,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 24] = [
+pub const KEYS: [&str; 25] = [
     "ctrl_sprint",
     "instant_travel",
     "stats_per_world",
@@ -52,6 +52,7 @@ pub const KEYS: [&str; 24] = [
     "announce_achievements",
     "enchanting_rework",
     "enchanting_hints",
+    "mob_difficulty",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -97,6 +98,9 @@ pub struct ExtOptions {
     /// The single-player server runs the enchanting / anvil / repair rework (`enchanting-rework`, ENCH-1; default off). Its parameters are
     /// `<game dir>/enchanting-rework.properties`.
     pub enchanting_rework: bool,
+    /// The single-player server runs Dynamic Mob Difficulty (`mob-difficulty`, DMD-1; default off). Its parameters are
+    /// `<game dir>/mob-difficulty.properties`.
+    pub mob_difficulty: bool,
     /// The enchanting rework's extra texts (costs and lapis in the table's tooltips, the anvil's quotes, refusals and result lines, repair debt on
     /// items) are shown; off, the screens show only what vanilla shows (`enchanting_hints`, user 2026-10-23; default off). Applies live.
     pub enchanting_hints: bool,
@@ -139,6 +143,7 @@ impl Default for ExtOptions {
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
             enchanting_rework: false,
+            mob_difficulty: false,
             enchanting_hints: false,
             flight_recorder: true,
             flight_seconds: 30,
@@ -187,6 +192,7 @@ impl ExtOptions {
             "server_view_distance" => self.server_view_distance.to_string(),
             "announce_achievements" => on_off(self.announce_achievements),
             "enchanting_rework" => on_off(self.enchanting_rework),
+            "mob_difficulty" => on_off(self.mob_difficulty),
             "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
@@ -229,6 +235,7 @@ impl ExtOptions {
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
+            "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
@@ -581,6 +588,7 @@ mod tests {
             server_view_distance: 5,
             announce_achievements: false,
             enchanting_rework: true,
+            mob_difficulty: true,
             enchanting_hints: true,
             flight_recorder: false,
             flight_seconds: 60,

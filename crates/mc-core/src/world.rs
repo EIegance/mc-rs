@@ -587,6 +587,9 @@ pub struct World {
     /// (`MonsterEntity.canSpawnAtLightLevel`, and the swamp slimes), as well as under vanilla's `nextInt(8)` threshold. Every draw of
     /// the vanilla check is still made, so the value 7 (and anything above it) is vanilla.
     pub monster_spawn_max_light: i32,
+    /// The extension `mob-difficulty` (DMD-1; not a vanilla property): the Dynamic Mob Difficulty runtime. `None` (the default) is vanilla:
+    /// no field is read, no Random is drawn, no packet changes. Inert in DMD-1 (nothing reads it yet).
+    pub dmd: Option<Box<crate::dmd_ext::DmdWorld>>,
     /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
     /// False (the default) is vanilla: no hook runs, nothing is queued, no extra packet is sent.
     pub server_relight: bool,
@@ -981,6 +984,7 @@ impl World {
             spawn_animals: true,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             monster_spawn_max_light: VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            dmd: None,
             server_relight: false,
             relight_ext: Default::default(),
             spawn_monsters: false,

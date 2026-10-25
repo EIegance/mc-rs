@@ -81,6 +81,7 @@ pub const KEYS: &[KeyDef] = &[
     ext("server-relight", Kind::Bool, "false", "Extension: the server repairs the stale light vanilla leaves (dark caves, seams at chunk edges) and resends it, so vanilla clients see it too. Changes mob spawning / grass / snow where light was wrong."),
     ext("share-skins", Kind::Bool, "true", "Extension: Rust-client players see each other's skins (vanilla clients never do)."),
     ext("enchanting-rework", Kind::Bool, "false", "Extension: reworks the enchanting table, the anvil and repair costs (parameters in enchanting-rework.properties next to server.properties, written on first start). Off: vanilla."),
+    ext("mob-difficulty", Kind::Bool, "false", "Extension: hostile mobs grow faster, stronger and smarter with the level of the player they chase (parameters in mob-difficulty.properties next to server.properties, written on first start). Off: vanilla."),
     ext("announce-achievements", Kind::Bool, "false", "Extension: when a player earns an achievement for the first time, the chat tells everyone (\"<player> has just earned the achievement [X]\"). Off: vanilla, no line."),
 ];
 
@@ -429,7 +430,7 @@ mod tests {
 
     #[test]
     fn the_key_table_has_the_extension_keys_and_no_duplicates() {
-        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "server-relight", "announce-achievements", "enchanting-rework"] {
+        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "server-relight", "announce-achievements", "enchanting-rework", "mob-difficulty"] {
             assert!(find(key).is_some(), "{key}");
         }
         assert!(find("extended-view-distance").unwrap().extension && !find("pvp").unwrap().extension);
