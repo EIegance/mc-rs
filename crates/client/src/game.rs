@@ -2689,7 +2689,8 @@ impl Game {
             }
             rec = (crate::terrain_sink::FogKind::Exp, 0.0, 0.0, 2.0);
         } else {
-            let mut var10 = self.fog_far_blocks(ctx) as f32;
+            let normal_far = self.fog_far_blocks(ctx) as f32;
+            let mut var10 = normal_far;
             let has_fog = !self.flat_world();
             if has_fog && !creative {
                 let (x, z) = (cam.0.floor() as i32, cam.2.floor() as i32);
@@ -2710,6 +2711,8 @@ impl Game {
                     }
                 }
             }
+            // (EXT-DEPTHFOG: the option pulls the void clamp back towards the normal distance; 100 % keeps vanilla's value untouched)
+            var10 = crate::depth_fog::fog_far(normal_far, var10, crate::gfx_options::depth_fog());
             // `fog_scale` (VK-D, not vanilla): the render-distance fog starts and ends at a multiple of its distance (1.0 changes nothing)
             var10 = crate::gfx_options::scaled_fog(var10, crate::gfx_options::fog_scale());
             // `Dimension.isFogThick`: the Nether and the End

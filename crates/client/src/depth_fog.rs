@@ -6,9 +6,24 @@
 //! left out, so 50 % darkens half as far down and 0 % not at all. At 100 the term is passed through untouched, so the colour is vanilla's bit
 //! for bit. Blindness (which fades the same term to 0) and night vision, the sky darkness of the Nether and the rest of the fog colour are not
 //! changed. Applies at once.
+//!
+//! The same option also scales the void fog's distance: `GameRenderer.setupFog` pulls the render-distance fog in close near the bottom of the
+//! world (`var9 = 100 * var11^2`, at least 5 blocks, where `var11 = light / 16 + (y + 4) / 32` is under 1). `fog_far` takes the normal far
+//! distance and vanilla's clamped one and moves between them by the same share: 100 % is the clamped value, 0 % the normal one, and the
+//! start and end (both fractions of the far distance) follow it. Only the render-distance fog changes, not the sky's fog colour terms above.
 
 /// The default `depth_fog` (vanilla).
 pub const DEFAULT: u8 = 100;
+
+/// The render-distance fog's far distance: `void` (vanilla's clamp, or the normal distance where no clamp applies) at 100 %, `normal` at 0 %,
+/// and in between the share of the way from `normal` down to `void`. At 100 `void` is returned as it is, bit for bit.
+pub fn fog_far(normal: f32, void: f32, percent: u8) -> f32 {
+    if percent >= 100 || void >= normal {
+        void
+    } else {
+        normal + (void - normal) * (f32::from(percent) / 100.0)
+    }
+}
 
 /// The term `y * fogSize` after the option: itself at 100 % (and wherever it is already 1 or more), else pulled towards 1 by `100 - percent` %.
 /// A term under 0 counts as 0, as vanilla's clamp does afterwards.
@@ -88,6 +103,32 @@ mod tests {
         // at y = 0, 50 % leaves a term of 0.5, squared 0.25; vanilla leaves black
         assert_eq!(darken(c, scale(0.0, 50))[2], 0.25);
         assert_eq!(darken(c, scale(0.0, 100)), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_void_fog_distance_is_normal_at_zero_interpolated_between_and_vanillas_at_100() {
+        // a render distance of 128 blocks, pulled in by the void clamp to 40 (vanilla's `var9`)
+        let (normal, void) = (128.0f32, 40.0f32);
+        // 100 %: vanilla's clamped value, the same bits
+        assert_eq!(fog_far(normal, void, 100).to_bits(), void.to_bits());
+        // 0 %: the normal render-distance fog
+        assert_eq!(fog_far(normal, void, 0).to_bits(), normal.to_bits());
+        // 50 %: halfway, 84 blocks; the start (a quarter of the far distance) follows it
+        assert_eq!(fog_far(normal, void, 50), 84.0);
+        assert_eq!(fog_far(normal, void, 50) * 0.25, 21.0);
+        // every percent in between lies between the two, and moves monotonically from normal to void
+        let mut last = normal;
+        for p in 0..=100u8 {
+            let v = fog_far(normal, void, p);
+            assert!(v >= void && v <= normal, "{p}: {v}");
+            assert!(v <= last, "{p}: {v} after {last}");
+            last = v;
+        }
+        assert_eq!(last, void);
+        // no clamp (void == normal, the usual case high up): every percent is the normal distance
+        for p in [0u8, 1, 50, 99, 100] {
+            assert_eq!(fog_far(normal, normal, p).to_bits(), normal.to_bits(), "{p}");
+        }
     }
 
     #[test]
