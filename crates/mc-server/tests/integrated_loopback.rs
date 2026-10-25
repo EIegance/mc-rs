@@ -221,6 +221,7 @@ fn the_classic_harness_differs_only_by_the_handler_tick_of_the_login_tick() {
 
 fn host_config(dir: &Path) -> HostConfig {
     HostConfig {
+        clock_seed: None,
         dir: dir.join("world"),
         world_name: "loopback".into(),
         seed: 4242,
