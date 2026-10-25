@@ -460,10 +460,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("mob-cap-split-monsters", Server, "Split Monster Cap", "false", Restart)
         .dedicated()
         .hint("Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap."),
-    slider("mob-cap-monsters-surface", Server, "Surface Monster Cap", 0, 1000, 1, "", "70", Restart)
+    slider("mob-cap-monsters-surface", Server, "Surface Cap", 0, 1000, 1, "", "70", Restart)
         .dedicated()
         .hint("With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast)."),
-    slider("mob-cap-monsters-underground", Server, "Underground Monster Cap", 0, 1000, 1, "", "70", Restart)
+    slider("mob-cap-monsters-underground", Server, "Underground Cap", 0, 1000, 1, "", "70", Restart)
         .dedicated()
         .hint("With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous)."),
     slider("mob-cap-animals", Server, "Animal Cap", 0, 1000, 1, "", "10", Restart)
@@ -472,7 +472,7 @@ pub static SETTINGS: &[Setting] = &[
     slider("mob-cap-ambient", Server, "Ambient Cap", 0, 1000, 1, "", "15", Restart)
         .dedicated()
         .hint("Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla."),
-    slider("mob-cap-water", Server, "Water Creature Cap", 0, 1000, 1, "", "5", Restart)
+    slider("mob-cap-water", Server, "Water Mob Cap", 0, 1000, 1, "", "5", Restart)
         .dedicated()
         .hint("Water creatures (squid) per player area before natural spawning stops; 5 is vanilla."),
     tog("server-relight", Server, "Server Relight", "false", Restart)
