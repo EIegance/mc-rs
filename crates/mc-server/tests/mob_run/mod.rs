@@ -23,6 +23,42 @@ pub struct Opts {
     pub debug_mob: Option<(i32, i32, i32)>,
     /// Coverage: the first player is sent at least this many packets of each id over the run.
     pub min_packets: &'static [(u8, usize)],
+    /// Dynamic Mob Difficulty ON (the DMD-2 off-gate), in one of the ways that leave every mob vanilla: the golden must match byte for byte.
+    pub dmd: Dmd,
+}
+
+/// The extension's state in a run of a golden.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Dmd {
+    #[default]
+    Off,
+    /// The default config: the probe players are level 0 only until they earn experience.
+    Default,
+    /// The probe players are on `exempt.players`: the extension is on and sees them, and gives their mobs nothing.
+    Exempt,
+    /// Every curve starts at level 10000: whatever level the players reach, every bonus is 0.0 and is never added.
+    NothingUnlocked,
+}
+
+impl Dmd {
+    pub fn config(self) -> Option<mc_core::dmd_ext::DmdConfig> {
+        use mc_core::dmd_ext::DmdConfig;
+        match self {
+            Dmd::Off => None,
+            Dmd::Default => Some(DmdConfig::default()),
+            Dmd::Exempt => Some(DmdConfig { exempt_players: vec!["probe".into(), "probe2".into(), "probe3".into()], ..DmdConfig::default() }),
+            Dmd::NothingUnlocked => Some(DmdConfig {
+                speed_start_level: 10000,
+                damage_start_level: 10000,
+                detection_unlock_level: 10000,
+                tracking_unlock_level: 10000,
+                parkour_unlock_level: 10000,
+                lunge_unlock_level: 10000,
+                burst_unlock_level: 10000,
+                ..DmdConfig::default()
+            }),
+        }
+    }
 }
 
 /// `Entities.create(kind, world)` of the kinds the D172 scenarios use.
@@ -125,6 +161,9 @@ fn make_mob(run: &mut Run, t: i32, r: &mc_golden::Record) -> Option<u64> {
 /// Runs a golden of the village family and compares everything.
 pub fn run(file: &str, opts: Opts) {
     let mut run = start(file);
+    if let Some(cfg) = opts.dmd.config() {
+        run.server.set_mob_difficulty(Some(std::sync::Arc::new(cfg)));
+    }
     if let Some(n) = opts.keep_bytes {
         run.server.net().keep_bytes_up_to = n;
     }
