@@ -1148,7 +1148,7 @@ impl App {
                     .clone();
                 let title = ctx.lang.translate("menu.loadingLevel");
                 let atlas = self.atlas.get_or_insert_with(|| std::sync::Arc::new(atlas::Atlas::stitch(&mut ctx.res, 16384))).clone();
-                self.loading = Some(world_load::start(spec, colors, ctx.options.fancy_graphics, atlas, ctx.options.ambient_occlusion));
+                self.loading = Some(world_load::start(*spec, colors, ctx.options.fancy_graphics, atlas, ctx.options.ambient_occlusion));
                 self.clear_stack();
                 self.stack.push(Box::new(game::LoadingScreen::new(title)));
                 self.init_top();
@@ -3046,7 +3046,7 @@ impl App {
             return;
         }
         if let Some(s) = self.scene.clone() {
-            self.handle(Action::StartWorld(worlds::WorldStart::Scene(s)), event_loop);
+            self.handle(Action::StartWorld(worlds::WorldStart::Scene(Box::new(s))), event_loop);
             return;
         }
         if let Some(address) = self.connect.take() {
@@ -3153,6 +3153,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
     worlds::SceneSpec {
         dir: game_dir.join("saves").join(keys.get("save").cloned().unwrap_or_else(|| "scene".into())),
         chunks,
+        client_light: Some(game_dir.join("clientlight.nbt")).filter(|p| p.exists()),
         camera: (coord("x", 0, 0.0), coord("y", 1, 64.0), coord("z", 2, 0.0), num("yaw", 0.0) as f32, num("pitch", 0.0) as f32),
         last_camera: (
             num("lastx", coord("x", 0, 0.0)),

@@ -1,0 +1,14 @@
+# birch leaves (the birch colour, no biome tint), seed 1 chunks 21,26
+seed=1
+x=344.5
+y=95
+z=444.5
+yaw=180
+pitch=30
+time=6000
+weather=clear
+wait=400
+width=1280
+height=720
+opt.viewDistance=1
+rebuild=1
