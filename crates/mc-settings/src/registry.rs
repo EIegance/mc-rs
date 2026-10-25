@@ -66,6 +66,7 @@ const fn ends(s: Setting, low: Option<End>, high: Option<End>) -> Setting {
 }
 
 const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
+const FOG_CULLS: &[(&str, &str)] = &[("off", "Off"), ("exact", "Exact"), ("on", "On")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const TIERS: &[(&str, &str)] = &[("auto", "Auto"), ("baseline", "Baseline"), ("modern", "Modern")];
 const PATHS: &[(&str, &str)] = &[("native", "Native"), ("emulated", "Emulated")];
@@ -82,6 +83,8 @@ const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block +
 const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear")];
 const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
+/// (the radius of the square of biome columns: 1 is vanilla's 3 x 3)
+const BIOME_BLEND: &[(&str, &str)] = &[("0", "Off"), ("1", "3x3"), ("2", "5x5"), ("3", "7x7"), ("4", "9x9"), ("5", "11x11"), ("6", "13x13"), ("7", "15x15")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 /// The letters F3 + letter does not already use in 1.6.4 (`ext_rows::FLIGHT_LETTERS`).
 const FLIGHT_KEYS: &[(&str, &str)] = &[
@@ -138,6 +141,9 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_ANISOTROPIC"])
         .hint("Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps."),
+    choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
+        .env(&["MC_GFX_BIOME_BLEND"])
+        .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none."),
     // ---- Video > Fog ----
     choice("fog_mode", Fog, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])
@@ -295,6 +301,10 @@ pub static SETTINGS: &[Setting] = &[
     choice("rain_radius", LowEnd, "Rain", RAIN_RADII, "fancy", Live)
         .env(&["MC_GFX_RAIN_RADIUS"])
         .hint("Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay."),
+    choice("fog_cull", LowEnd, "Fog Culling", FOG_CULLS, "exact", Live)
+        .vk()
+        .env(&["MC_GFX_FOG_CULL"])
+        .hint("Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows)."),
     // ---- Low-End > Particles ----
     pct("particle_amount_block_break", Particles, "Block Break").env(&["MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK"]).hint(PARTICLE_HINT),
     pct("particle_amount_explosion", Particles, "Explosion").env(&["MC_GFX_PARTICLE_AMOUNT_EXPLOSION"]).hint(PARTICLE_HINT),

@@ -42,7 +42,7 @@ fn expected() -> HashMap<String, String> {
 }
 
 /// Keys added after launcher.json lost its graphics fields: the old json never had them, so only the files carry them.
-const NOT_IN_LAUNCHER_JSON: [&str; 3] = ["rain_radius", "item_model_fix", "region_cull"];
+const NOT_IN_LAUNCHER_JSON: [&str; 5] = ["rain_radius", "item_model_fix", "biome_blend", "fog_cull", "region_cull"];
 
 fn without_new_keys(mut m: HashMap<String, String>) -> HashMap<String, String> {
     for k in NOT_IN_LAUNCHER_JSON {

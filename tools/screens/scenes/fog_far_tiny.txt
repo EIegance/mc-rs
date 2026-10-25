@@ -1,0 +1,14 @@
+# LOWEND-FOG: the world of `fog_far` at the Tiny render distance: `renderSky` is not called there, so the fog culling is exact (nothing is drawn behind the terrain).
+golden=fog_far
+rustonly=1
+seed=4242
+x=0.5
+y=100
+z=0.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=100
+opt.clouds=false
+opt.viewDistance=3
