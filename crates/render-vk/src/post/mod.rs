@@ -204,12 +204,12 @@ mod tests {
 
     #[test]
     fn the_modes_parse_from_and_print_as_the_options_file_texts() {
-        for (text, mode) in [("off", AaMode::Off), ("msaa2", AaMode::Msaa(2)), ("msaa4", AaMode::Msaa(4)), ("msaa8", AaMode::Msaa(8)), ("fxaa", AaMode::Fxaa)] {
+        for (text, mode) in [("off", AaMode::Off), ("msaa2", AaMode::Msaa(2)), ("msaa4", AaMode::Msaa(4)), ("msaa8", AaMode::Msaa(8)), ("fxaa", AaMode::Fxaa), ("smaa", AaMode::Smaa)] {
             assert_eq!(AaMode::parse(text), Some(mode), "{text}");
             assert_eq!(mode.key(), text);
         }
         assert_eq!(AaMode::parse(" MSAA4 "), Some(AaMode::Msaa(4)));
-        for bad in ["", "msaa", "msaa3", "msaa16", "smaa", "taa", "on", "4"] {
+        for bad in ["", "msaa", "msaa3", "msaa16", "taa", "on", "4"] {
             assert_eq!(AaMode::parse(bad), None, "{bad}");
         }
         assert_eq!(AaMode::default(), AaMode::Off);

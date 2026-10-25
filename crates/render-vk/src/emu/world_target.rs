@@ -447,7 +447,10 @@ impl Inner {
             }
         }
         frame.reset_bound();
-        frame.begin_rendering(&device, false);
+        // (a world drawn straight into the frame begins its scope with its first draw: a world that draws nothing leaves the frame as it was)
+        if frame.world.is_some() {
+            frame.begin_rendering(&device, false);
+        }
     }
 
     /// Closes a world scope the client left open (the frame ends): the picture must reach the frame's image.

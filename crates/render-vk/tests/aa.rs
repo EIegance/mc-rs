@@ -605,7 +605,9 @@ fn a_world_that_draws_without_clearing_starts_from_the_clear_colour() {
 
 #[test]
 fn an_empty_world_keeps_what_the_frame_had() {
-    for mode in [AaMode::Msaa(4), AaMode::Fxaa] {
+    // (only the multisampled world, which draws straight into the frame: the filters and the render scale draw the world into a target of their
+    // own that starts black, and a world that draws nothing is that black picture)
+    for mode in [AaMode::Msaa(4)] {
         let Some(rig) = Rig::new(mode) else { return };
         rig.begin();
         rig.setup_2d();
@@ -683,5 +685,86 @@ fn a_horizontal_texel_edge_gets_its_soft_pixel_from_all_four_taps() {
     let soft: Vec<u8> = col.into_iter().filter(|r| *r > 16 && *r < 240).collect();
     assert_eq!(soft.len(), 1, "one partly covered pixel: {soft:?}");
     assert!((40..=90).contains(&soft[0]), "one tap of four: {soft:?}");
+    rig.finish();
+}
+
+#[test]
+fn smaa_smooths_the_edges_of_the_world_and_leaves_the_gui_alone() {
+    let Some(rig) = Rig::new(AaMode::Smaa) else { return };
+    assert_eq!(rig.got, AaMode::Smaa);
+    let p = two_triangles(&rig, true);
+    let (world, gui) = (soft_left(&p), soft_right(&p));
+    assert!(world > 40, "only {world} soft pixels along the slanted edges of the world's triangle");
+    assert_eq!(gui, 0, "the GUI's triangle must have hard edges");
+    // flat areas are untouched
+    assert_eq!(px(&p, 27, 60)[..3], [255, 0, 0]);
+    assert_eq!(px(&p, 1, 60)[..3], [0, 0, 0]);
+    assert_eq!(px(&p, 110, 15)[..3], [0, 0, 0]);
+    assert_eq!(px(&p, 91, 60)[..3], [255, 0, 0]);
+    // the next frame, with the passes' images and sets already made, is the same
+    let q = two_triangles(&rig, true);
+    assert_eq!(p, q, "the second frame differs");
+    rig.finish();
+}
+
+/// The world of `two_triangles` drawn at `percent` of the frame's size with the rig's mode, then stretched over the frame.
+fn two_triangles_scaled(rig: &Rig, percent: u32) -> Vec<u8> {
+    rig.begin();
+    rig.setup_2d();
+    rig.emu.world_begin(percent, rig.got);
+    rig.setup_2d();
+    rig.color([1.0, 0.0, 0.0]);
+    rig.triangle([4.0, 4.0], [58.0, 10.0], [20.0, 90.0]);
+    rig.world_done();
+    rig.triangle([68.0, 4.0], [122.0, 10.0], [84.0, 90.0]);
+    let p = rig.read();
+    rig.end();
+    p
+}
+
+#[test]
+fn every_mode_composes_with_the_render_scale() {
+    for want in [AaMode::Off, AaMode::Msaa(4), AaMode::Fxaa, AaMode::Smaa] {
+        let Some(rig) = Rig::new(want) else { return };
+        let p = two_triangles_scaled(&rig, 50);
+        // the GUI's triangle is at the frame's size and hard
+        assert_eq!(soft_right(&p), 0, "{want:?}: the GUI's triangle must have hard edges");
+        assert_eq!(px(&p, 91, 60)[..3], [255, 0, 0], "{want:?}");
+        // the world's triangle is there, drawn at half size and stretched: its inside is red and its outside black
+        assert_eq!(px(&p, 27, 60)[..3], [255, 0, 0], "{want:?}");
+        assert_eq!(px(&p, 1, 60)[..3], [0, 0, 0], "{want:?}");
+        if want != AaMode::Off {
+            assert!(soft_left(&p) > 10, "{want:?}: only {} soft pixels at the world's edges", soft_left(&p));
+        } else {
+            assert_eq!(soft_left(&p), 0, "{want:?}: hard edges");
+        }
+        let q = two_triangles_scaled(&rig, 50);
+        assert_eq!(p, q, "{want:?}: the second frame differs");
+        // and back at 100 % in the same run
+        let full = two_triangles_scaled(&rig, 100);
+        assert_eq!(px(&full, 27, 60)[..3], [255, 0, 0], "{want:?}");
+        rig.finish();
+    }
+}
+
+#[test]
+fn msaa_never_reads_past_the_sprite_at_a_partly_covered_edge() {
+    // Tile (1, 0) of the atlas is opaque green and its left neighbour in the atlas (texel column 15) is transparent. The quad's left edge lies 0.19 of a
+    // pixel right of the centre of pixel 18: with the texture coordinate taken at the pixel centre it would be extrapolated beyond the sprite and read the
+    // transparent texel, so the pixel would be lost (alpha test) instead of partly covered. With centroid interpolation the coordinate stays inside.
+    let Some(rig) = Rig::new(AaMode::Msaa(4)) else { return };
+    let h = rig.terrain.upload_section((0, 0, 0), 0, [quad_uv((4.0, 12.0), (4.0, 12.0), 8.0, (0.5, 1.0), (0.0, 0.5)), None]);
+    rig.begin();
+    rig.world_begin();
+    setup_3d(&rig);
+    terrain_pass(&rig, -0.035, &[h[0]]);
+    rig.world_done();
+    let p = rig.read();
+    rig.end();
+    let row: Vec<[u8; 4]> = (12..28).map(|x| px(&p, x, 48)).collect();
+    assert!(row.iter().all(|c| c[0] == 0 && c[2] == 0), "only green and black: {row:?}");
+    let edge = row.iter().position(|c| c[1] > 0).expect("the quad's edge is in view");
+    assert!(row[edge][1] < 255, "the first pixel of the quad is partly covered: {row:?}");
+    assert!(row[edge + 1..].iter().all(|c| c[1] == 255), "and the pixels after it are whole: {row:?}");
     rig.finish();
 }

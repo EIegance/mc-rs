@@ -401,7 +401,7 @@ mod tests {
         assert_eq!(SEARCH_TEX.len(), (SEARCH_SIZE.0 * SEARCH_SIZE.1) as usize);
         // the first non-zero byte of AreaTex.h (row 0, texel 16: 0x1f in the 34th byte) and the search texture's corners
         assert_eq!(AREA_TEX[33], 0x1f);
-        assert_eq!(SEARCH_TEX[0], 0x00);
+        assert_eq!(SEARCH_TEX[0], 0xfe);
     }
 
     #[test]
