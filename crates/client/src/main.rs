@@ -94,6 +94,7 @@ mod lan_screen;
 mod leaf_cull;
 mod biome_blend;
 mod render_scale;
+mod taau;
 mod level_slice;
 mod lang;
 mod map_render;
@@ -2573,16 +2574,28 @@ impl App {
             // (LOWEND-2, not vanilla; Vulkan only: the world goes to a smaller target that is stretched over the frame, the GUI after it is native.
             // At 100 % nothing is recorded: the frame is the old frame.)
             // (F2, F3, not vanilla; Vulkan only: the anti-aliasing of the world rides on the same bracket, the GUI is never anti-aliased)
+            // (AA-2, not vanilla: the temporal upscaler replaces the anti-aliasing option and works at any scale, 100 included)
             let scaled = render_scale::active();
-            let aa = if vk_backend::world_scale_available() { aa_options::current() } else { aa_options::AaOption::Off };
-            let bracket = scaled || aa.is_on();
+            let taau = render_scale::taau_active();
+            let aa = if vk_backend::world_scale_available() && !taau { aa_options::current() } else { aa_options::AaOption::Off };
+            let bracket = scaled || aa.is_on() || taau;
+            let percent = if scaled { render_scale::get() } else { 100 };
             if bracket {
-                vk_backend::world_begin(if scaled { render_scale::get() } else { 100 }, aa);
+                vk_backend::world_begin(percent, aa, taau);
+            }
+            if taau {
+                taau::begin_frame((dw, dh), percent);
             }
             frame_log::span("world", || g.render_world(ctx, partial));
+            if taau {
+                taau::end_frame();
+            }
             if bracket {
                 vk_backend::world_end(render_scale::upscaler());
                 frame_log::lap("l_upscale");
+            }
+            if taau {
+                g.render_deferred_hand(ctx);
             }
         }
         unsafe {
@@ -4550,6 +4563,13 @@ fn main() {
             "[client] render scale {} % with the {} upscaler (not vanilla; Vulkan only; --render-scale 100 / MC_RENDER_SCALE=100 turns it off)",
             ext.render_scale,
             render_scale::upscaler_text(ext.upscaler)
+        );
+    }
+    // `--upscaler taau` / `MC_UPSCALER=taau` (AA-2, not vanilla; Vulkan only): the temporal upscaler; at 100 % it is temporal anti-aliasing
+    if ext.upscaler == render_scale::TAAU {
+        eprintln!(
+            "[client] temporal upscaler (TAAU) at {} %, sharpening {} % (not vanilla; Vulkan only; replaces the anti-aliasing option; --upscaler bilinear / MC_UPSCALER=bilinear turns it off)",
+            ext.render_scale, ext.taau_sharpness
         );
     }
     // `--vanilla-dimension-screen` / `MC_INSTANT_TRAVEL=0` (not vanilla; the default is instant travel): vanilla's downloading screen on a dimension change

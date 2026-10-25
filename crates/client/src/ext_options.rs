@@ -35,7 +35,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 24] = [
+pub const KEYS: [&str; 25] = [
     "ctrl_sprint",
     "instant_travel",
     "stats_per_world",
@@ -59,6 +59,7 @@ pub const KEYS: [&str; 24] = [
     "cull_leaves",
     "render_scale",
     "upscaler",
+    "taau_sharpness",
     "item_model_fix",
 ];
 
@@ -113,8 +114,10 @@ pub struct ExtOptions {
     /// Render Scale (LOWEND-2, Vulkan renderer; `--render-scale`, `MC_RENDER_SCALE`): the world is drawn at this share of the window's size, 25 to
     /// 100 per cent, and stretched over the frame; 100 is off (`render_scale.rs`).
     pub render_scale: u8,
-    /// How the smaller picture is stretched: 0 nearest, 1 bilinear (`--upscaler`, `MC_UPSCALER`).
+    /// How the smaller picture is stretched: 0 nearest, 1 bilinear, 2 taau (`--upscaler`, `MC_UPSCALER`).
     pub upscaler: u8,
+    /// The temporal upscaler's sharpening strength, 0 to 100 per cent (AA-2; `MC_TAAU_SHARPNESS`).
+    pub taau_sharpness: u8,
     /// Item Model Fix (GFXFIX-1; `MC_ITEM_MODEL_FIX`, default ON): held and dropped items are built on their real alpha edges, without the thin
     /// gaps of 1.6.4's strips. Off is vanilla's slab, call for call (`item_model_fix.rs`).
     pub item_model_fix: bool,
@@ -147,6 +150,7 @@ impl Default for ExtOptions {
             cull_leaves: 0,
             render_scale: 100,
             upscaler: 1,
+            taau_sharpness: render_scale::DEFAULT_TAAU_SHARPNESS,
             item_model_fix: true,
         }
     }
@@ -195,6 +199,7 @@ impl ExtOptions {
             "cull_leaves" => leaf_cull::depth_text(self.cull_leaves),
             "render_scale" => self.render_scale.to_string(),
             "upscaler" => render_scale::upscaler_text(self.upscaler).to_string(),
+            "taau_sharpness" => self.taau_sharpness.to_string(),
             "item_model_fix" => on_off(self.item_model_fix),
             _ => return None,
         })
@@ -234,6 +239,7 @@ impl ExtOptions {
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
             "render_scale" => render_scale::parse_percent(value).map(|v| self.render_scale = v).is_some(),
             "upscaler" => render_scale::parse_upscaler(value).map(|v| self.upscaler = v).is_some(),
+            "taau_sharpness" => parse_number(value, (0, 100)).map(|v| self.taau_sharpness = v as u8).is_some(),
             "item_model_fix" => parse_bool(value).map(|v| self.item_model_fix = v).is_some(),
             "flight_recorder" => parse_bool(value).map(|v| self.flight_recorder = v).is_some(),
             "flight_seconds" => parse_number(value, FLIGHT_SECONDS_RANGE).map(|v| self.flight_seconds = v).is_some(),
@@ -330,6 +336,9 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     let upscaler_env = env("MC_UPSCALER");
     if upscaler_arg.is_some() || upscaler_env.is_some() {
         o.upscaler = render_scale::parse_upscaler_arg(upscaler_arg.as_deref(), upscaler_env.as_deref());
+    }
+    if let Some(v) = env("MC_TAAU_SHARPNESS").and_then(|e| parse_number(&e, (0, 100))) {
+        o.taau_sharpness = v as u8;
     }
     if let Some(on) = env("MC_ITEM_MODEL_FIX").and_then(|e| parse_bool(&e)) {
         o.item_model_fix = on;
@@ -493,6 +502,7 @@ pub fn apply_live(old: Option<&ExtOptions>, new: &ExtOptions) {
             Live::CullLeaves(depth) => leaf_cull::set_depth(depth),
             Live::RenderScale(percent) => render_scale::set(percent),
             Live::Upscaler(index) => render_scale::set_upscaler(index),
+            Live::TaauSharpness(percent) => render_scale::set_taau_sharpness(percent),
             Live::ItemModelFix(on) => item_model_fix::set_enabled(on),
             Live::Flight { on, seconds, key } => flight::configure(on, seconds, key),
         }
@@ -510,6 +520,7 @@ pub enum Live {
     CullLeaves(u8),
     RenderScale(u8),
     Upscaler(u8),
+    TaauSharpness(u8),
     ItemModelFix(bool),
     Flight { on: bool, seconds: u32, key: char },
 }
@@ -540,6 +551,9 @@ pub fn live_changes(old: Option<&ExtOptions>, new: &ExtOptions) -> Vec<Live> {
     }
     if old.is_none_or(|o| o.upscaler != new.upscaler) {
         v.push(Live::Upscaler(new.upscaler));
+    }
+    if old.is_none_or(|o| o.taau_sharpness != new.taau_sharpness) {
+        v.push(Live::TaauSharpness(new.taau_sharpness));
     }
     if old.is_none_or(|o| o.item_model_fix != new.item_model_fix) {
         v.push(Live::ItemModelFix(new.item_model_fix));
@@ -589,6 +603,7 @@ mod tests {
             cull_leaves: 3,
             render_scale: 75,
             upscaler: 0,
+            taau_sharpness: 70,
             item_model_fix: false,
         }
     }
@@ -640,6 +655,26 @@ mod tests {
         assert_eq!(live_changes(Some(&d), &new), vec![Live::RenderScale(60), Live::Upscaler(0)]);
         assert!(live_changes(Some(&d), &d).is_empty());
         assert!(live_changes(None, &d).contains(&Live::RenderScale(100)));
+    }
+
+    /// The temporal upscaler (AA-2) is a value of `upscaler`; its sharpening is 50 by default, 0 to 100, and reaches the module that draws.
+    #[test]
+    fn taau_is_an_upscaler_with_a_sharpening_strength() {
+        let d = ExtOptions::default();
+        assert_eq!(d.get("taau_sharpness").as_deref(), Some("50"));
+        let mut o = d;
+        assert!(o.set("upscaler", "TAAU") && o.upscaler == render_scale::TAAU && o.get("upscaler").as_deref() == Some("taau"));
+        assert!(o.set("taau_sharpness", "250 %") && o.taau_sharpness == 100);
+        assert!(o.set("taau_sharpness", "0") && o.taau_sharpness == 0);
+        assert!(!o.set("taau_sharpness", "sharp") && o.taau_sharpness == 0);
+        let file = parse_file("upscaler=taau
+taau_sharpness=30");
+        let r = resolve(&[], &no_env, &file);
+        assert_eq!((r.upscaler, r.taau_sharpness), (render_scale::TAAU, 30));
+        let env = |k: &str| (k == "MC_TAAU_SHARPNESS").then(|| "80".to_string());
+        assert_eq!(resolve(&[], &env, &file).taau_sharpness, 80, "the variable wins over the file");
+        let new = ExtOptions { upscaler: render_scale::TAAU, taau_sharpness: 10, ..d };
+        assert_eq!(live_changes(Some(&d), &new), vec![Live::Upscaler(render_scale::TAAU), Live::TaauSharpness(10)]);
     }
 
     #[test]
@@ -778,6 +813,8 @@ mod tests {
         assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on\nenchanting_hints=on")), {
             // (`item_model_fix` has no launcher flag: it stays at its default, on)
             let mut want = sample();
+            // (nor does `taau_sharpness`)
+            want.taau_sharpness = 50;
             want.item_model_fix = true;
             want
         });
@@ -825,7 +862,7 @@ ctrl_sprint=off"), None);
         // at start all but the flight recorder, which `flight::init_with` starts
         assert_eq!(
             live_changes(None, &o),
-            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0), Live::RenderScale(100), Live::Upscaler(1), Live::ItemModelFix(true)]
+            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0), Live::RenderScale(100), Live::Upscaler(1), Live::TaauSharpness(50), Live::ItemModelFix(true)]
         );
         assert!(live_changes(Some(&o), &o).is_empty());
         let mut n = o;

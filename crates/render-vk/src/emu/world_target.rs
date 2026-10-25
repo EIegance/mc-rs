@@ -77,7 +77,7 @@ pub fn line_width(width: f32, percent: u32) -> f32 {
 pub struct WorldScope {
     pub saved: FrameCtx,
     pub percent: u32,
-    /// The post-process pass the world goes through when it ends (`Off` and `Msaa` have none).
+    /// The post-process pass the world goes through when it ends (`Off` and `Msaa` have none); `Taau` is the temporal upscaler.
     pub post: AaMode,
 }
 
@@ -109,6 +109,8 @@ pub struct WorldTargets {
     size: (u32, u32),
     /// The slots hold the intermediate image of a post-process pass.
     has_post: bool,
+    /// The slots' depth images can be sampled (TAAU reads them).
+    depth_sampled: bool,
     slots: Vec<WorldSlot>,
     shader: vk::ShaderModule,
     set_layout: vk::DescriptorSetLayout,
@@ -125,6 +127,7 @@ impl WorldTargets {
             color_format,
             size: (0, 0),
             has_post: false,
+            depth_sampled: false,
             slots: Vec::new(),
             shader: vk::ShaderModule::null(),
             set_layout: vk::DescriptorSetLayout::null(),
@@ -207,8 +210,9 @@ impl WorldTargets {
 
     /// Makes the target pairs `size` big (after the device is idle, when they existed) and points the descriptor sets at their colour images.
     /// `need_post`: the slots also get the intermediate image of a post-process pass (once made, it stays until the next resize).
-    fn resize(&mut self, size: (u32, u32), need_post: bool) -> Result<(), VkError> {
-        if self.size == size && (self.has_post || !need_post) {
+    /// `need_depth`: the depth images are also sampled (TAAU).
+    fn resize(&mut self, size: (u32, u32), need_post: bool, need_depth: bool) -> Result<(), VkError> {
+        if self.size == size && (self.has_post || !need_post) && (self.depth_sampled || !need_depth) {
             return Ok(());
         }
         let d = self.device.raw().clone();
@@ -219,6 +223,7 @@ impl WorldTargets {
         self.free_images();
         self.size = (0, 0);
         self.has_post = false;
+        self.depth_sampled = false;
         let extent = vk::Extent2D { width: size.0, height: size.1 };
         for i in 0..self.slots.len() {
             let color = self.device.create_target(
@@ -229,7 +234,8 @@ impl WorldTargets {
                 "render scale colour",
             )?;
             self.slots[i].color = color;
-            let depth = self.device.create_target(extent, DEPTH_FORMAT, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT, vk::ImageAspectFlags::DEPTH, "render scale depth")?;
+            let depth_usage = if need_depth { vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED } else { vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT };
+            let depth = self.device.create_target(extent, DEPTH_FORMAT, depth_usage, vk::ImageAspectFlags::DEPTH, "render scale depth")?;
             self.slots[i].depth = depth;
             if need_post {
                 let post = self.device.create_target(
@@ -264,6 +270,7 @@ impl WorldTargets {
         }
         self.size = size;
         self.has_post = need_post;
+        self.depth_sampled = need_depth;
         Ok(())
     }
 
@@ -341,8 +348,9 @@ impl Inner {
         let device = Arc::clone(&gpu.device);
         let aa = crate::post::effective(aa, device.instance().caps());
         let post = aa.is_post();
+        let temporal = aa.is_temporal();
         let samples = if let AaMode::Msaa(n) = aa { n } else { 0 };
-        let swap = percent < 100 || post;
+        let swap = percent < 100 || post || temporal;
         if !swap && samples == 0 {
             return;
         }
@@ -362,7 +370,7 @@ impl Inner {
             }
             let Some(t) = world.as_mut() else { return };
             let before = t.size;
-            if let Err(e) = t.resize(size, post && percent < 100) {
+            if let Err(e) = t.resize(size, post && percent < 100, temporal) {
                 t.size = (0, 0);
                 unsup.error("the render scale targets", &e);
                 return;
@@ -400,7 +408,7 @@ impl Inner {
                 device.raw().cmd_pipeline_barrier(ctx.cmd, cs, cd, vk::DependencyFlags::empty(), &[], &[], &[c]);
                 device.raw().cmd_pipeline_barrier(ctx.cmd, ds, dd, vk::DependencyFlags::empty(), &[], &[], &[dp]);
             }
-            frame.world = Some(WorldScope { saved: ctx, percent, post: if post { aa } else { AaMode::Off } });
+            frame.world = Some(WorldScope { saved: ctx, percent, post: if post || temporal { aa } else { AaMode::Off } });
             frame.ctx.extent = vk::Extent2D { width: size.0, height: size.1 };
             frame.ctx.color_view = slot.color.view;
             frame.ctx.color_image = slot.color.image;
@@ -463,7 +471,7 @@ impl Inner {
     /// [`world_end`] on the state at hand.
     pub fn world_end(&mut self, upscaler: Upscaler) {
         self.flush_batches();
-        let Inner { gpu, frame, world, post, unsup, .. } = self;
+        let Inner { gpu, frame, world, post, taau, taau_in, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return };
         let device = Arc::clone(&gpu.device);
         let Some(scope) = frame.world else {
@@ -518,6 +526,60 @@ impl Inner {
         let Some(slot) = t.slots.get(scope.saved.slot) else { return };
         // the post-process pass: the world target is read, the frame's image (at 100 %) or the intermediate image is written
         let mut upscale_set = slot.set;
+        // the temporal upscaler: the resolve pass writes the history, the sharpen pass (below, in the frame's scope) the frame; `sharpen` is
+        // RCAS' `con` once the resolve has run (any failure falls back to the plain upscale)
+        let mut sharpen: Option<f32> = None;
+        if scope.post.is_temporal() {
+            let (b, bs, bd) = image_barrier(
+                world_ctx.depth_image,
+                vk::ImageAspectFlags::DEPTH,
+                vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+                vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                (vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS, vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE),
+                (vk::PipelineStageFlags::FRAGMENT_SHADER, vk::AccessFlags::SHADER_READ),
+            );
+            // SAFETY: `cmd` is recording outside a rendering scope; the image is the slot's own
+            unsafe { device.raw().cmd_pipeline_barrier(cmd, bs, bd, vk::DependencyFlags::empty(), &[], &[], &[b]) };
+            match taau_in.take() {
+                Some(tf) => {
+                    if taau.is_none() {
+                        match crate::post::taau::Taau::new(&device) {
+                            Ok(z) => *taau = Some(Box::new(z)),
+                            Err(e) => unsup.error("the TAAU passes", &e),
+                        }
+                    }
+                    if let Some(z) = taau.as_mut() {
+                        let before = z.bytes();
+                        let run = z.resolve(cmd, scope.saved.slot, scope.saved.serial, &tf, world_ctx.color_view, world_ctx.depth_view, (world_ctx.extent.width, world_ctx.extent.height), scope.saved.extent);
+                        match run {
+                            Ok(()) => {
+                                if z.bytes() != before {
+                                    eprintln!(
+                                        "[render-vk] TAAU: the world is drawn at {}x{} for a {}x{} frame ({:.1} MiB of history)",
+                                        world_ctx.extent.width,
+                                        world_ctx.extent.height,
+                                        scope.saved.extent.width,
+                                        scope.saved.extent.height,
+                                        z.bytes() as f64 / (1024.0 * 1024.0)
+                                    );
+                                }
+                                sharpen = Some(crate::emu::taau::sharpen_con(tf.sharpness));
+                            }
+                            Err(e) => {
+                                z.forget();
+                                unsup.error("the TAAU resolve", &e);
+                            }
+                        }
+                    }
+                }
+                // (the client did not describe the camera of this frame: nothing to reproject with)
+                None => {
+                    if let Some(z) = taau.as_mut() {
+                        z.forget();
+                    }
+                }
+            }
+        }
         if scope.post.is_post() {
             let below = scope.percent < 100;
             let dst = if below { (slot.post.image, slot.post.view) } else { (scope.saved.color_image, scope.saved.color_view) };
@@ -555,7 +617,18 @@ impl Inner {
         frame.ctx = scope.saved;
         frame.world = None;
         frame.reset_bound();
-        if scope.percent >= 100 {
+        if let (Some(con), Some(z)) = (sharpen, taau.as_mut()) {
+            // the colour is overwritten whole by the sharpen pass; the GUI clears the depth itself
+            frame.begin_rendering_ops(&device, vk::AttachmentLoadOp::DONT_CARE, vk::AttachmentLoadOp::CLEAR);
+            if let Err(e) = z.sharpen(cmd, scope.saved.color_format, scope.saved.extent, con) {
+                unsup.error("the TAAU sharpen", &e);
+                z.forget();
+            }
+            // (the pass bound its own pipeline, set and dynamic state)
+            frame.reset_bound();
+            return;
+        }
+        if scope.percent >= 100 && !scope.post.is_temporal() {
             // the world is in the frame's image (the filter wrote it); the GUI draws on it and clears the depth itself
             frame.begin_rendering_ops(&device, vk::AttachmentLoadOp::LOAD, vk::AttachmentLoadOp::CLEAR);
             return;
@@ -597,6 +670,12 @@ impl FrameState {
 }
 
 impl super::Emu {
+    /// The world camera of the TAAU frame about to end (AA-2), at this point of the GL stream: the unjittered projection, the model-view, the
+    /// camera's position and the jitter that was put in the projection.
+    pub fn taau_camera(&self, frame: crate::emu::taau::TaauFrame) {
+        self.in_stream(move |inner| inner.taau_in = Some(frame));
+    }
+
     /// Switches the frame to the world target (`percent` per cent of the window, 25 to 99) and/or the anti-aliasing targets of `aa` at this
     /// point of the GL stream: everything drawn until [`super::Emu::world_end`] goes to them. A no-op at 100 with `AaMode::Off`.
     pub fn world_begin(&self, percent: u32, aa: AaMode) {
@@ -616,6 +695,13 @@ impl super::Emu {
 pub fn world_begin(percent: u32, aa: AaMode) {
     if let Some(emu) = super::active() {
         emu.world_begin(percent, aa);
+    }
+}
+
+/// [`super::Emu::taau_camera`] on the registered emulator (nothing without one).
+pub fn taau_camera(frame: crate::emu::taau::TaauFrame) {
+    if let Some(emu) = super::active() {
+        emu.taau_camera(frame);
     }
 }
 

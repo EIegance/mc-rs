@@ -50,6 +50,16 @@ pub fn fxaa_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/fxaa.spv")))
 }
 
+/// The TAAU resolve pass (AA-2): entry points `vs_main` and `fs_main` (`taau_resolve.wgsl`).
+pub fn taau_resolve_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/taau_resolve.spv")))
+}
+
+/// The TAAU sharpen pass (AA-2): entry points `vs_main` and `fs_main` (`taau_sharpen.wgsl`).
+pub fn taau_sharpen_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/taau_sharpen.spv")))
+}
+
 /// The push-constant block of `tri.wgsl` (std430 layout: colour 0..16, offset 16..24, z 24..28, size 32).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]

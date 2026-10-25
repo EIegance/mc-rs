@@ -16,6 +16,7 @@
 
 pub mod fxaa;
 pub mod smaa;
+pub mod taau;
 
 use std::sync::Arc;
 
@@ -35,6 +36,10 @@ pub enum AaMode {
     Fxaa,
     /// Subpixel morphological anti-aliasing (SMAA 1x, three passes).
     Smaa,
+    /// Temporal anti-aliasing and upscaling (AA-2, [`taau`]): the world is drawn with a jittered projection and reconstructed from the frames
+    /// before. It is not a value of the `antialiasing` option (it has no word in [`AaMode::parse`]): the client asks for it with the `taau`
+    /// upscaler, and it replaces every other mode.
+    Taau,
 }
 
 impl AaMode {
@@ -45,12 +50,18 @@ impl AaMode {
             AaMode::Msaa(n) => format!("msaa{n}"),
             AaMode::Fxaa => "fxaa".to_string(),
             AaMode::Smaa => "smaa".to_string(),
+            AaMode::Taau => "taau".to_string(),
         }
     }
 
     /// The mode filters the finished world image (it needs the world as a texture).
     pub fn is_post(self) -> bool {
         matches!(self, AaMode::Fxaa | AaMode::Smaa)
+    }
+
+    /// The mode needs the world's depth and a history (it draws with a jittered projection).
+    pub fn is_temporal(self) -> bool {
+        self == AaMode::Taau
     }
 
     /// The mode of an options-file value; None for anything else.

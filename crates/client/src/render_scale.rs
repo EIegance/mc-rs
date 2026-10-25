@@ -1,11 +1,15 @@
 //! Render Scale for low-end hardware (slice LOWEND-2; **not vanilla**, Rust-only, Vulkan renderer, off by default): the options `render_scale`
-//! (25 to 100 per cent, 100 is off) and `upscaler` (`nearest`, `bilinear`; `--render-scale`, `MC_RENDER_SCALE`, `MC_UPSCALER`, the Extensions
-//! screen and the launcher's Extensions page).
+//! (25 to 100 per cent, 100 is off) and `upscaler` (`nearest`, `bilinear`, `taau`; `--render-scale`, `MC_RENDER_SCALE`, `MC_UPSCALER`, the
+//! Extensions screen and the launcher's Extensions page).
 //!
 //! With a scale under 100 the 3D world (`Game::render_world`: sky, terrain, entities, particles, weather, the hand) is drawn into an
 //! offscreen target of that share of the window's size and stretched over the frame (`render_vk::emu::world_target`); the GUI is drawn on the
 //! frame itself afterwards, at the window's size. At 100 nothing is recorded and the frame is the old frame, byte for byte. The OpenGL
 //! renderer ignores both options (LOWEND-3 will give it the same).
+//!
+//! `taau` (AA-2) is the temporal upscaler: the world is drawn with a jittered projection and rebuilt from the frames before (`taau.rs`,
+//! `render_vk::emu::taau`). It works at any scale, at 100 it is plain temporal anti-aliasing (the frame is drawn through the world target even
+//! then), it replaces the `antialiasing` option while it is on, and `taau_sharpness` sets its sharpening.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -13,10 +17,17 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub const MIN_PERCENT: u8 = 25;
 
 /// The upscalers, in the order of their file words.
-pub const UPSCALERS: [&str; 2] = ["nearest", "bilinear"];
+pub const UPSCALERS: [&str; 3] = ["nearest", "bilinear", "taau"];
+
+/// The index of `taau` in [`UPSCALERS`].
+pub const TAAU: u8 = 2;
 
 static SCALE: AtomicU8 = AtomicU8::new(100);
 static UPSCALER: AtomicU8 = AtomicU8::new(1);
+static TAAU_SHARPNESS: AtomicU8 = AtomicU8::new(DEFAULT_TAAU_SHARPNESS);
+
+/// The default sharpening strength of the temporal upscaler, in per cent.
+pub const DEFAULT_TAAU_SHARPNESS: u8 = 50;
 
 /// The share of the window's size the world is drawn at now, in per cent: 100 is off.
 pub fn get() -> u8 {
@@ -28,7 +39,7 @@ pub fn set(percent: u8) {
     SCALE.store(percent.clamp(MIN_PERCENT, 100), Ordering::Relaxed);
 }
 
-/// The upscaler now: 0 nearest, 1 bilinear.
+/// The upscaler now: 0 nearest, 1 bilinear, 2 taau.
 pub fn upscaler() -> u8 {
     UPSCALER.load(Ordering::Relaxed)
 }
@@ -36,6 +47,16 @@ pub fn upscaler() -> u8 {
 /// Sets the upscaler (anything above the last is the last).
 pub fn set_upscaler(index: u8) {
     UPSCALER.store(index.min(UPSCALERS.len() as u8 - 1), Ordering::Relaxed);
+}
+
+/// The temporal upscaler's sharpening strength now, in per cent (0 is off).
+pub fn taau_sharpness() -> u8 {
+    TAAU_SHARPNESS.load(Ordering::Relaxed)
+}
+
+/// Sets the temporal upscaler's sharpening strength (limited to 0 to 100).
+pub fn set_taau_sharpness(percent: u8) {
+    TAAU_SHARPNESS.store(percent.min(100), Ordering::Relaxed);
 }
 
 /// A share in the file's words: `25` to `100` (a number, optionally with `%`, limited to the range). Anything else is `None`.
@@ -70,6 +91,11 @@ pub fn active() -> bool {
     get() < 100 && crate::vk_backend::world_scale_available()
 }
 
+/// Whether the temporal upscaler draws the world: the `taau` upscaler on the Vulkan renderer (at any share, 100 included).
+pub fn taau_active() -> bool {
+    upscaler() == TAAU && crate::vk_backend::world_scale_available()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +123,7 @@ mod tests {
     fn the_upscalers_have_words_and_an_unknown_one_is_bilinear() {
         assert_eq!(parse_upscaler("Nearest"), Some(0));
         assert_eq!(parse_upscaler(" bilinear "), Some(1));
+        assert_eq!(parse_upscaler("TAAU"), Some(TAAU));
         assert_eq!(parse_upscaler("fsr"), None);
         assert_eq!(parse_upscaler_arg(None, None), 1);
         assert_eq!(parse_upscaler_arg(Some("nearest"), Some("bilinear")), 0);
@@ -104,7 +131,7 @@ mod tests {
         for i in 0..UPSCALERS.len() as u8 {
             assert_eq!(parse_upscaler(upscaler_text(i)), Some(i));
         }
-        assert_eq!(upscaler_text(9), "bilinear");
+        assert_eq!(upscaler_text(9), "taau");
     }
 
     #[test]
@@ -117,10 +144,21 @@ mod tests {
         set(60);
         assert_eq!(get(), 60);
         set_upscaler(7);
-        assert_eq!(upscaler(), 1);
+        assert_eq!(upscaler(), TAAU);
         set_upscaler(0);
         assert_eq!(upscaler(), 0);
         set(old);
         set_upscaler(old_up);
+    }
+
+    #[test]
+    fn the_sharpening_is_limited_to_0_to_100() {
+        let old = taau_sharpness();
+        assert_eq!(DEFAULT_TAAU_SHARPNESS, 50);
+        set_taau_sharpness(250);
+        assert_eq!(taau_sharpness(), 100);
+        set_taau_sharpness(0);
+        assert_eq!(taau_sharpness(), 0);
+        set_taau_sharpness(old);
     }
 }
