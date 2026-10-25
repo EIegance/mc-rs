@@ -43,3 +43,4 @@ rejected: they never beat whole-stack moves for these targets.
 - **Sorting is client side only** (user correction, 2026-10-25): no server-assisted one-step sort, no MCRS| sort message. Every server, ours included, gets the click method. Slice EXT-SORT-8 (one-step server sort) is DROPPED.
 - Small chests: **merge groups when space is tight**.
 - Worn-tool threshold: coordinator default 5 % (at least 2 uses) kept.
+- **The whole sorting extension is OFF by default** (user, 2026-10-25: "any sorting is off by default"): a master toggle "Inventory Sorting" (QoL page), default off. While off, the R key, buttons, middle-click and every sort action do nothing and vanilla is untouched. When the player turns it on, the defaults above apply (R as the sort key, middle-click still off). No server-side sorting at all.
