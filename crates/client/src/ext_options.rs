@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, item_model_fix, leaf_cull, occlusion, render_scale, skin_alpha, uncapped};
 
 /// The entity render distance in per cent of vanilla's (`--entity-distance` is a factor).
-pub const ENTITY_DISTANCE_RANGE: (u32, u32) = (100, 400);
+pub const ENTITY_DISTANCE_RANGE: (u32, u32) = (25, 400);
 /// The background frame cap in frames per second (0 is off).
 pub const BACKGROUND_FPS_MAX: u32 = 60;
 /// The single-player server's simulation distance in chunks, and vanilla's.
@@ -689,7 +689,9 @@ mod tests {
         let mut o = ExtOptions::default();
         for (k, v, want) in [
             ("entity_distance", "900", "400"),
-            ("entity_distance", "50", "100"),
+            ("entity_distance", "10", "25"),
+            ("entity_distance", "24", "25"),
+            ("entity_distance", "50", "50"),
             ("entity_distance", "150 %", "150"),
             ("simulation_distance", "0", "1"),
             ("simulation_distance", "40", "15"),

@@ -91,10 +91,12 @@ pub fn properties_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
     save_row(ui, view, running);
     ui.separator();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        for (title, extension) in [("Server properties (vanilla 1.6.4)", false), ("Extensions of this port (not vanilla)", true)] {
+        let vanilla: Vec<KeyDef> = KEYS.to_vec();
+        let extensions: Vec<KeyDef> = props::extension_rows().into_iter().map(|r| r.def).collect();
+        for (title, defs) in [("Server properties (vanilla 1.6.4)", vanilla), ("Extensions of this port (not vanilla)", extensions)] {
             ui.strong(title);
             egui::Grid::new(title).num_columns(3).spacing([14.0, 5.0]).striped(true).show(ui, |ui| {
-                for def in KEYS.iter().filter(|d| d.extension == extension) {
+                for def in &defs {
                     ui.label(def.key).on_hover_text(def.help);
                     edit_value(ui, def, &mut view.props);
                     status_note(ui, def, &view.props);
@@ -141,18 +143,21 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.label("Built-in extensions of this port's server. Vanilla clients keep working with all of them; vanilla 1.6.4 servers do not know the keys.");
         ui.add_space(6.0);
-        for key in ["extended-view-distance", "max-lod-render-distance", "simulation-distance", "monster-spawn-max-light", "server-relight", "share-skins", "announce-achievements", "enchanting-rework", "mob-difficulty"] {
-            let def = props::find(key).expect("a known key");
+        // the registry's server rows, in its order (the labels are the game's Gameplay / Server rows)
+        for row in props::extension_rows() {
+            let def = &row.def;
+            // the registry's one-sentence hint is the tooltip, always on here (the game's Option Hints switch does not apply to the manager)
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     edit_value(ui, def, &mut view.props);
-                    ui.strong(def.key);
+                    ui.strong(row.label).on_hover_text(def.help);
+                    ui.weak(def.key).on_hover_text(def.help);
                     status_note(ui, def, &view.props);
                 });
-                ui.label(def.help);
-                if key == "extended-view-distance" {
+                ui.label(def.help).on_hover_text(def.help);
+                if def.key == "extended-view-distance" {
                     let vd: i32 = view.props.get("view-distance").and_then(|v| v.parse().ok()).unwrap_or(10);
-                    let on = view.props.get(key).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                    let on = view.props.get(def.key).is_some_and(|v| v.eq_ignore_ascii_case("true"));
                     if vd > 15 && !on {
                         ui.colored_label(WARN, format!("view-distance is {vd}: without this extension the server limits it to 15."));
                     }
@@ -165,7 +170,7 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
             let def = props::find(key).expect("a known key");
             ui.group(|ui| {
                 ui.horizontal(|ui| {
-                    edit_value(ui, def, &mut view.props);
+                    edit_value(ui, &def, &mut view.props);
                     ui.strong(def.key);
                 });
                 ui.label(def.help);

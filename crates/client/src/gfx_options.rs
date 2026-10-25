@@ -200,6 +200,9 @@ pub struct GfxOptions {
     pub weather_opacity: u8,
     /// `rain_radius` (LOWEND-5, not vanilla): with fancy graphics the rain and snow are drawn over the Fast radius (5 columns, 11 x 11) instead of the fancy 10 (21 x 21).
     pub fast_rain: bool,
+    /// `entity_shadows` (LOWEND-6, not vanilla when off): the shadows under the mobs and players (`EntityRenderer.renderShadow`, fancy
+    /// graphics); off skips the quads and sets the state they leave (`entity_render.rs`).
+    pub entity_shadows: bool,
     /// `biome_blend` (GFXFIX-2, not vanilla unless 1): the radius of the biome colour average, 0 to 7.
     pub biome_blend: u8,
     /// `fog_cull` (LOWEND-FOG, not vanilla): the terrain sections wholly past the fog end are left out.
@@ -271,6 +274,7 @@ impl Default for GfxOptions {
             slab_shading_fix: false,
             weather_opacity: 100,
             fast_rain: false,
+            entity_shadows: true,
             biome_blend: crate::biome_blend::VANILLA,
             fog_cull: crate::fog_cull::Mode::Exact,
             sound_levels: crate::sound_category::VANILLA,
@@ -429,6 +433,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             "fancy" => o.fast_rain = false,
             "fast" => o.fast_rain = true,
             _ => warnings.push(format!("rain_radius '{v}' is not fancy or fast, using fancy")),
+        }
+    }
+    if let Some(v) = value("entity_shadows") {
+        match parse_bool(&v) {
+            Some(b) => o.entity_shadows = b,
+            None => warnings.push(format!("entity_shadows '{v}' is not on or off, using on")),
         }
     }
     if let Some(v) = value("biome_blend") {
@@ -1039,6 +1049,11 @@ pub fn fast_rain() -> bool {
     current().fast_rain
 }
 
+/// `entity_shadows` now (LOWEND-6): whether the shadows under the mobs and players are drawn.
+pub fn entity_shadows() -> bool {
+    current().entity_shadows
+}
+
 /// `fog_cull` now (LOWEND-FOG).
 pub fn fog_cull() -> crate::fog_cull::Mode {
     current().fog_cull
@@ -1224,7 +1239,7 @@ pub fn file_order() -> Vec<String> {
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "biome_blend", "fog_cull", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "entity_shadows", "biome_blend", "fog_cull", "zoom_key"].iter().map(|k| k.to_string()));
     v.extend(ZOOM_KEYS.iter().map(|k| k.to_string()));
     v.push("depth_fog".to_string());
     v.push("connected_textures".to_string());
@@ -1329,6 +1344,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("far_block_particles".into(), onoff(o.particles.far_block_particles)));
     v.push(("weather_opacity".into(), o.weather_opacity.to_string()));
     v.push(("rain_radius".into(), if o.fast_rain { "fast" } else { "fancy" }.into()));
+    v.push(("entity_shadows".into(), onoff(o.entity_shadows)));
     v.push(("biome_blend".into(), o.biome_blend.to_string()));
     v.push(("fog_cull".into(), o.fog_cull.key().into()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
@@ -1599,6 +1615,22 @@ mod tests {
         assert_eq!(entry(&o, "rain_radius").as_deref(), Some("fancy"));
         o.fast_rain = true;
         assert_eq!(entry(&o, "rain_radius").as_deref(), Some("fast"));
+    }
+
+    #[test]
+    fn entity_shadows_is_on_until_it_is_turned_off() {
+        assert!(GfxOptions::default().entity_shadows);
+        assert!(options("", &[]).0.entity_shadows);
+        assert!(!options("entity_shadows=off", &[]).0.entity_shadows);
+        assert!(options("entity_shadows=on", &[]).0.entity_shadows);
+        assert!(!options("", &[("MC_GFX_ENTITY_SHADOWS", "off")]).0.entity_shadows);
+        assert!(options("entity_shadows=off", &[("MC_GFX_ENTITY_SHADOWS", "on")]).0.entity_shadows, "the variable wins over the file");
+        let (o, w) = options("entity_shadows=maybe", &[]);
+        assert!(o.entity_shadows && w.len() == 1 && w[0].contains("entity_shadows"), "{w:?}");
+        let mut o = GfxOptions::default();
+        assert_eq!(entry(&o, "entity_shadows").as_deref(), Some("on"));
+        o.entity_shadows = false;
+        assert_eq!(entry(&o, "entity_shadows").as_deref(), Some("off"));
     }
 
     #[test]
