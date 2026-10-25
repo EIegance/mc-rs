@@ -223,7 +223,7 @@ mod tests {
         for o in [Order::Rows, Order::Columns, Order::Groups, Order::GroupColumns] {
             let g = glyph(o, false);
             for [x1, y1, x2, y2] in &g {
-                assert!(*x1 >= 1 && *y1 >= 1 && *x2 <= SIZE - 1 && *y2 <= SIZE - 1 && x1 < x2 && y1 < y2, "{o:?}: {g:?}");
+                assert!(*x1 >= 1 && *y1 >= 1 && *x2 < SIZE && *y2 < SIZE && x1 < x2 && y1 < y2, "{o:?}: {g:?}");
             }
             assert!(!seen.contains(&g), "{o:?} looks like another order");
             seen.push(g);
