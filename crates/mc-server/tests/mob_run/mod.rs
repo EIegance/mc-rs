@@ -28,6 +28,7 @@ pub struct Opts {
 }
 
 /// The extension's state in a run of a golden.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Dmd {
     #[default]
@@ -41,6 +42,7 @@ pub enum Dmd {
 }
 
 impl Dmd {
+    #[allow(dead_code)]
     pub fn config(self) -> Option<mc_core::dmd_ext::DmdConfig> {
         use mc_core::dmd_ext::DmdConfig;
         match self {
