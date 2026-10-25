@@ -46,11 +46,23 @@ pub struct Bound {
     pub(crate) push: Option<[u8; PUSH_SIZE]>,
 }
 
+/// The multisampled targets a world scope draws into (F2): the scopes of the world resolve them into `FrameState.ctx`'s colour image.
+#[derive(Clone, Copy, Debug)]
+pub struct MsaaScope {
+    pub samples: u8,
+    pub color_view: vk::ImageView,
+    pub depth_view: vk::ImageView,
+    /// The world has begun a scope already (the next one keeps what the targets hold instead of clearing).
+    pub started: bool,
+}
+
 /// The frame between `begin_frame` and `end_frame`.
 pub struct FrameState {
     pub ctx: FrameCtx,
     /// A rendering scope is open on `ctx.cmd`.
     pub rendering: bool,
+    /// The multisampled world (F2, `Inner::world_begin` .. `world_end`); None in every other case.
+    pub msaa: Option<MsaaScope>,
     pub bound: Bound,
     /// The uniform block last written to the ring, and where.
     last_ub: Option<[u8; UB_SIZE]>,
@@ -161,26 +173,53 @@ impl FrameState {
 
 impl FrameState {
     pub fn new(ctx: FrameCtx) -> FrameState {
-        FrameState { ctx, rendering: false, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None, world: None }
+        FrameState { ctx, rendering: false, msaa: None, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None, world: None }
+    }
+
+    /// The sample count of the attachments a draw goes into now: the multisampled world's, else 1.
+    pub fn samples(&self) -> u8 {
+        self.msaa.map_or(1, |m| m.samples)
     }
 
     /// Starts a rendering scope on the colour and depth targets: the first of the frame clears (colour black, depth 0 = far), the later
     /// ones keep what is there.
+    ///
+    /// In a multisampled world the scope draws into the multisampled targets (resolved into the world's colour image when it ends); the first
+    /// scope of the world clears them, the later ones keep what they hold.
     pub fn begin_rendering(&mut self, device: &Device, load: bool) {
+        let load = match &mut self.msaa {
+            Some(m) => {
+                let l = load && m.started;
+                m.started = true;
+                l
+            }
+            None => load,
+        };
         let op = if load { vk::AttachmentLoadOp::LOAD } else { vk::AttachmentLoadOp::CLEAR };
         self.begin_rendering_ops(device, op, op);
     }
 
     /// [`FrameState::begin_rendering`] with a load op for the colour and one for the depth.
     pub fn begin_rendering_ops(&mut self, device: &Device, color_op: vk::AttachmentLoadOp, depth_op: vk::AttachmentLoadOp) {
-        let color = [vk::RenderingAttachmentInfo::default()
-            .image_view(self.ctx.color_view)
+        let (color_view, depth_view, resolve) = match self.msaa {
+            Some(m) => (m.color_view, m.depth_view, true),
+            None => (self.ctx.color_view, self.ctx.depth_view, false),
+        };
+        let mut color_att = vk::RenderingAttachmentInfo::default()
+            .image_view(color_view)
             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .load_op(color_op)
             .store_op(vk::AttachmentStoreOp::STORE)
-            .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] } })];
+            .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] } });
+        if resolve {
+            color_att = color_att
+                .resolve_mode(vk::ResolveModeFlags::AVERAGE)
+                .resolve_image_view(self.ctx.color_view)
+                .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+        }
+        let color = [color_att];
         let depth = vk::RenderingAttachmentInfo::default()
-            .image_view(self.ctx.depth_view)
+            .image_view(depth_view)
             .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
             .load_op(depth_op)
             // (kept: a scope that ends for a texture upload or a read-back continues with the depth it had)
@@ -600,7 +639,7 @@ impl Inner {
         } else {
             push.flags |= FLAG_SOLID;
         }
-        let key = PipelineKey::for_parts(frame.ctx.color_format, blend, mask, gpu.dyn_blend);
+        let key = PipelineKey::for_parts(frame.ctx.color_format, blend, mask, gpu.dyn_blend).with_samples(frame.samples());
         if let (true, VertexSource::Bytes(bytes)) = (join, e.src) {
             dynst.topology = vk::PrimitiveTopology::TRIANGLE_LIST;
             let bound = MergeBound { key, dynst, ub, push, push_bytes: canonical_push(&push), tex, viewport: st.viewport };

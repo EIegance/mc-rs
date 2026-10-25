@@ -11,10 +11,10 @@
 
 struct VsOutB {
     @builtin(position) pos: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(1) uv0: vec4<f32>,
-    @location(2) uv1: vec4<f32>,
-    @location(3) fog_dist: f32,
+    @location(0) @interpolate(perspective, centroid) color: vec4<f32>,
+    @location(1) @interpolate(perspective, centroid) uv0: vec4<f32>,
+    @location(2) @interpolate(perspective, centroid) uv1: vec4<f32>,
+    @location(3) @interpolate(perspective, centroid) fog_dist: f32,
     // (image index, sampler index) of the instance
     @location(4) @interpolate(flat) tx: vec2<u32>,
 }

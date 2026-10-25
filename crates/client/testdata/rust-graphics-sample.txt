@@ -80,6 +80,7 @@ fog_start=0.2
 fog_curve=0:0.1,0.3:0.2,0.6:0.5,1:1
 mipmap_levels=3
 anisotropic=8
+antialiasing=msaa4
 light_overlay=on
 light_overlay_mode=number
 light_overlay_radius=24

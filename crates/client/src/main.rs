@@ -27,6 +27,7 @@ mod fog_cull;
 mod fog_options;
 mod light_overlay;
 mod mip_options;
+mod aa_options;
 mod rod_fix;
 mod gpu_marks;
 mod gpu_timer;
@@ -2580,12 +2581,15 @@ impl App {
             g.set_zoom(self.stack.is_empty() && (crate::zoom::held(ctx) || self.scene.as_ref().is_some_and(|s| s.extra.zoom_held)), self.scene.is_some());
             // (LOWEND-2, not vanilla; Vulkan only: the world goes to a smaller target that is stretched over the frame, the GUI after it is native.
             // At 100 % nothing is recorded: the frame is the old frame.)
+            // (F2, F3, not vanilla; Vulkan only: the anti-aliasing of the world rides on the same bracket, the GUI is never anti-aliased)
             let scaled = render_scale::active();
-            if scaled {
-                vk_backend::world_begin(render_scale::get());
+            let aa = if vk_backend::world_scale_available() { aa_options::current() } else { aa_options::AaOption::Off };
+            let bracket = scaled || aa.is_on();
+            if bracket {
+                vk_backend::world_begin(if scaled { render_scale::get() } else { 100 }, aa);
             }
             frame_log::span("world", || g.render_world(ctx, partial));
-            if scaled {
+            if bracket {
                 vk_backend::world_end(render_scale::upscaler());
                 frame_log::lap("l_upscale");
             }

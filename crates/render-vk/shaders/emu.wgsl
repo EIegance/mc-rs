@@ -77,11 +77,13 @@ const FLAG_FOG_CURVE: u32 = 33554432u;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
-    @location(0) color: vec4<f32>,
+    // (centroid, F2: a multisampled pixel's centre can lie outside the primitive, and the extrapolated coordinate would read the neighbouring
+    // sprite of an atlas; with one sample per pixel the centroid is the pixel centre: no change)
+    @location(0) @interpolate(perspective, centroid) color: vec4<f32>,
     // (s, t, r, q) after the texture matrix: divided by q per fragment
-    @location(1) uv0: vec4<f32>,
-    @location(2) uv1: vec4<f32>,
-    @location(3) fog_dist: f32,
+    @location(1) @interpolate(perspective, centroid) uv0: vec4<f32>,
+    @location(2) @interpolate(perspective, centroid) uv1: vec4<f32>,
+    @location(3) @interpolate(perspective, centroid) fog_dist: f32,
 }
 
 // the unit vector from the vertex to a light (a direction when w = 0)

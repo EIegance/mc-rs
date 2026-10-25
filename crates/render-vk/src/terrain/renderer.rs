@@ -426,7 +426,8 @@ struct Inner {
     scratch: Scratch,
     /// `MC_VK_TERRAIN_LOG=1`: the draw stats of every 100th frame go to stderr.
     log: bool,
-    pipelines: HashMap<(u8, vk::Format), vk::Pipeline>,
+    /// By (variant, colour format, sample count, alpha-to-coverage).
+    pipelines: HashMap<(u8, vk::Format, u32, bool), vk::Pipeline>,
     set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
     pool: vk::DescriptorPool,
@@ -1972,16 +1973,21 @@ impl Inner {
         unsafe { self.dev.raw().update_descriptor_sets(&writes, &[]) };
     }
 
-    fn pipeline(&mut self, variant: u8, format: vk::Format) -> Result<vk::Pipeline, VkError> {
+    /// The pipeline of a pass variant for `target`'s format and sample count; the opaque / cut-out variant of a multisampled world outputs
+    /// alpha-to-coverage (F2).
+    fn pipeline(&mut self, variant: u8, target: &PassTarget) -> Result<vk::Pipeline, VkError> {
+        let format = target.color_format;
+        // (the cut-out layer of a multisampled world tests the alpha per sample: entry point `fs_ms`)
+        let a2c = variant == 0 && target.a2c;
         // (the palette vertex has its own vertex input and entry point: bit 7 of the variant)
         let palette = self.palette;
-        let key = (variant | if palette { 0x80 } else { 0 }, format);
+        let key = (variant | if palette { 0x80 } else { 0 }, format, target.samples.as_raw(), a2c);
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if palette { c"vs_pal" } else { c"vs_main" }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if variant == VARIANT_SOLID { c"fs_solid" } else { c"fs_main" }),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if variant == VARIANT_SOLID { c"fs_solid" } else if a2c { c"fs_ms" } else { c"fs_main" }),
         ];
         let bindings = gpu::vertex_bindings(palette);
         let attributes = if palette { gpu::palette_vertex_attributes() } else { gpu::vertex_attributes() };
@@ -1994,7 +2000,7 @@ impl Inner {
             .cull_mode(if variant == 0 || variant == VARIANT_SOLID { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(target.samples);
         // `glDepthFunc(GL_LEQUAL)` with reverse-Z: nearer is larger
         let depth = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(true).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let blend_att = [vk::PipelineColorBlendAttachmentState::default()
@@ -2354,6 +2360,9 @@ impl Inner {
                 if let Some(l) = self.dyn_lights.as_deref() {
                     pass::set_dyn_lights(&mut block, l, p.params.cam);
                 }
+                if target.a2c && variant(p.params.layer, p.params.depth_only, p.solid) == 0 {
+                    pass::set_a2c(&mut block, target.samples.as_raw() as u8);
+                }
                 mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&block);
             }
             u.flush(&dev);
@@ -2379,7 +2388,7 @@ impl Inner {
         for i in from..self.passes.len() {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);
             let solid = self.passes[i].solid;
-            let pipeline = self.pipeline(variant(layer, depth_only, solid), target.color_format)?;
+            let pipeline = self.pipeline(variant(layer, depth_only, solid), target)?;
             unsafe {
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 d.cmd_set_viewport(cmd, 0, &[viewport]);
