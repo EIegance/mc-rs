@@ -39,7 +39,7 @@ pub fn player_section(menu: &PlayerMenu) -> Vec<usize> {
 /// The layout the player's section gets. **The hook of EXT-SORT-5** (player layouts with slot rules): it replaces this body. Until then the
 /// main inventory is laid out like a chest of 9 x 3 with the chest order.
 pub fn player_target(inv: &mc_core::inventory::PlayerInventory, menu: &PlayerMenu, section: &[usize], order: Order) -> Option<Vec<Option<ItemStack>>> {
-    if section.is_empty() || section.len() % 9 != 0 {
+    if section.is_empty() || !section.len().is_multiple_of(9) {
         return None;
     }
     layout_of(inv, menu, section, &Grid::new(9, section.len() / 9), order)
