@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -213,6 +214,54 @@ class SharedClippyPasses(unittest.TestCase):
     def test_remote_clippy_runs_the_same_passes(self):
         text = Path(pl.SCRIPTS, "remote.py").read_text(encoding="utf-8")
         self.assertIn("verify.CLIPPY_PASSES", text)
+
+
+class RemoteSplit(unittest.TestCase):
+    """The test jobs of a plan (golden crates on a VM with the goldens, the rest --no-goldens), the --dry-run plan, and the
+    agent target cleanup after the jobs (mocked: no VM, no ssh)."""
+
+    def test_reads_goldens_is_a_text_match_on_the_crate_sources(self):
+        with tempfile.TemporaryDirectory() as td:
+            crate(td, "core", src="// reads oracle/golden/x.golden\n")
+            crate(td, "plain")
+            self.assertTrue(pl.reads_goldens("core", td))
+            self.assertFalse(pl.reads_goldens("plain", td))
+
+    def test_test_jobs_split_the_crates(self):
+        with tempfile.TemporaryDirectory() as td:
+            crate(td, "core", src="// oracle/golden\n")
+            crate(td, "plain")
+            self.assertEqual(pl.test_jobs({"test_crates": ["core", "plain"]}, td), [(True, ["core"]), (False, ["plain"])])
+            self.assertEqual(pl.test_jobs({"test_crates": ["plain"]}, td), [(False, ["plain"])])
+            self.assertEqual(pl.test_jobs({"test_crates": ["core"]}, td), [(True, ["core"])])
+            self.assertEqual(pl.test_jobs({"test_crates": None}, td), [(True, None)])
+            self.assertEqual(pl.test_jobs({"test_crates": []}, td), [])
+
+    def test_test_args_take_the_job_crates(self):
+        p = {"test_crates": ["core", "plain"]}
+        self.assertEqual(pl.test_args(p, ["release"], ["plain"]), ["--profile", "release", "-p", "plain"])
+        self.assertEqual(pl.test_args(p, ["release"]), ["--profile", "release", "-p", "core", "-p", "plain"])
+        self.assertEqual(pl.test_args({"test_crates": None}, ["checked", "release"]), ["--profile", "checked", "--profile", "release"])
+
+    def test_clean_agent_runs_on_the_vms_the_logs_name_unless_kept(self):
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td, "clippy.log")
+            log.write_text("[remote] auto -> aws (x)\n[remote] aws job clippy-0101-120000 (abc12345)\n", encoding="utf-8")
+            done = subprocess.CompletedProcess([], 0, "[remote] removed target-s-agent-x\n", "")
+            with unittest.mock.patch.object(pl.subprocess, "run", return_value=done) as run:
+                pl.clean_agent_targets([log], keep=True)
+                run.assert_not_called()
+                pl.clean_agent_targets([log], keep=False)
+            args = run.call_args.args[0]
+            self.assertIn("clean-agent", args)
+            self.assertEqual(args[args.index("--vm") + 1], "aws")
+
+    def test_remote_plan_puts_dry_run_before_the_separator(self):
+        done = subprocess.CompletedProcess([], 0, "[remote] auto -> oracle (x)\n", "")
+        with unittest.mock.patch.object(pl.subprocess, "run", return_value=done) as run:
+            pl.remote_plan(["test", "--vm", "auto", "--no-goldens", "--", "--profile", "release", "-p", "x"])
+        args = run.call_args.args[0]
+        self.assertEqual(args[3:], ["test", "--vm", "auto", "--no-goldens", "--dry-run", "--", "--profile", "release", "-p", "x"])
 
 
 if __name__ == "__main__":
