@@ -94,7 +94,7 @@ fn vanilla_of(l: &ItemStack, r: Option<&ItemStack>, name: Option<&str>, creative
 // ---- row 1: rename only
 
 #[test]
-fn row1_rename_only_is_vanillas_update_result_for_random_inputs() {
+fn row1_rename_only_costs_one_level_and_leaves_the_item_as_it_is_for_random_inputs() {
     let c = cfg();
     let mut rng = Rng(0x1234_5678_9ABC_DEF1);
     let ids = [DIAMOND_PICKAXE, IRON_PICKAXE, DIAMOND_SWORD, 1, 280, 261, 298, 310];
@@ -121,33 +121,85 @@ fn row1_rename_only_is_vanillas_update_result_for_random_inputs() {
         let name = ["", "  ", "Old", "Newname", "x"][rng.below(5) as usize];
         let creative = rng.below(5) == 0;
         let (op, out) = run(&c, &l, None, Some(name), creative, 100);
-        let (vr, vc) = vanilla_of(&l, None, Some(name), creative);
-        match (&out.result, &vr) {
-            (None, None) => {}
-            (Some(a), Some(b)) => {
-                assert!(same(a, b), "case {i}");
-                assert_eq!(out.levels, vc, "case {i}");
-                assert_eq!(op.kind, OpKind::Rename);
-            }
-            _ => panic!("case {i}: rename-only differs from vanilla: {:?} vs {:?}", out.result.is_some(), vr.is_some()),
+        if op.kind == OpKind::None {
+            assert!(out.result.is_none(), "case {i}");
+            continue;
         }
+        assert_eq!(op.kind, OpKind::Rename, "case {i}");
+        let r = out.result.as_ref().unwrap_or_else(|| panic!("case {i}: a rename always has a result"));
+        // exactly the flat cost, whatever the item and its history
+        assert_eq!(out.levels, 1, "case {i}");
+        // the stack is the left item with the new name, nothing else: the prior work, the debts and the counters are untouched
+        assert_eq!(r.id, l.id, "case {i}");
+        assert_eq!(r.size, l.size, "case {i}");
+        assert_eq!(r.metadata, l.metadata, "case {i}");
+        assert_eq!(ench_of(r), ench_of(&l), "case {i}");
+        assert_eq!(anvil::repair_cost(r), anvil::repair_cost(&l), "case {i}: a rename adds no prior work");
+        assert_eq!(state(r), state(&l), "case {i}: a rename never touches the history");
         assert_eq!(out.material_units, 0);
         assert_eq!(out.repair_debt_delta, 0);
         assert!(!out.merge);
-        if let Some(r) = &out.result {
-            assert_eq!(state(r), state(&l), "case {i}: a rename never touches the history");
-        }
+        let want_name = if name.is_empty() || name.trim().is_empty() { None } else { Some(name) };
+        assert_eq!(anvil::custom_hover_name(r).as_deref(), want_name, "case {i}");
     }
 }
 
 #[test]
-fn row1_rename_never_costs_more_than_39_and_is_never_blocked_by_repair_costs() {
+fn row1_rename_costs_one_level_whatever_the_enchantments_and_the_debt() {
+    let c = cfg();
+    let mut seven = ItemStack::new(311, 1, 0);
+    for (e, l) in [(0, 4), (1, 4), (3, 4), (4, 4), (5, 2), (6, 3), (7, 3)] {
+        add_enchantment(&mut seven, e, l);
+    }
+    let cases = [
+        ("0 enchantments", ItemStack::new(DIAMOND_PICKAXE, 1, 0)),
+        ("3 enchantments", tool(DIAMOND_PICKAXE, 40, &[(EFFICIENCY, 5), (UNBREAKING, 3), (FORTUNE, 3)])),
+        ("7 enchantments", seven),
+    ];
+    for (label, item) in cases {
+        let mut item = with_state(item, 9_000_000, 4_000_000, 6);
+        anvil::set_repair_cost(&mut item, 30);
+        let before = state(&item);
+        let rc = anvil::repair_cost(&item);
+        assert_eq!(ench_of(&item).len(), if label.starts_with('0') { 0 } else if label.starts_with('3') { 3 } else { 7 }, "{label}");
+        let (op, out) = run(&c, &item, None, Some("Digger"), false, 1);
+        assert_eq!(op.kind, OpKind::Rename, "{label}");
+        assert_eq!(out.levels, 1, "{label}: a rename costs exactly one level");
+        assert!(out.affordable, "{label}: one level is enough");
+        let r = out.result.as_ref().expect("a result");
+        assert_eq!(state(r), before, "{label}: the debt and the counters stay");
+        assert_eq!(anvil::repair_cost(r), rc, "{label}: the prior work stays");
+        assert_eq!(anvil::custom_hover_name(r).as_deref(), Some("Digger"), "{label}");
+        // the renamed item renamed again: still one level
+        let (_, again) = run(&c, r, None, Some("Digger2"), false, 1);
+        assert_eq!(again.levels, 1, "{label}: a second rename");
+    }
+}
+
+#[test]
+fn row1_rename_cost_is_the_config_key_and_never_scaled() {
+    let mut c = cfg();
+    c.anvil_rename_cost = 5;
+    let (_, out) = run(&c, &heavy(0), None, Some("Five"), false, 50);
+    assert_eq!(out.levels, 5);
+    // combined with a material repair the name adds the same flat charge (rows 2 and 3 take the name's levels too)
+    let mut c1 = cfg();
+    c1.anvil_rename_cost = 1;
+    let damaged = heavy(60);
+    let (_, plain) = run(&c1, &damaged, Some(&mat(4)), None, false, 90);
+    let (_, named) = run(&c1, &damaged, Some(&mat(4)), Some("Named"), false, 90);
+    assert_eq!(named.levels, plain.levels + 1, "a name in a repair adds the flat charge only");
+    assert_eq!(anvil::repair_cost(named.result.as_ref().unwrap()), anvil::repair_cost(plain.result.as_ref().unwrap()), "no prior work");
+}
+
+#[test]
+fn row1_rename_is_never_blocked_by_repair_costs() {
     let c = cfg();
     let mut l = heavy(0);
     anvil::set_repair_cost(&mut l, 500);
-    let (op, out) = run(&c, &l, None, Some("Digger"), false, 39);
+    let (op, out) = run(&c, &l, None, Some("Digger"), false, 1);
     assert_eq!(op.kind, OpKind::Rename);
-    assert_eq!(out.levels, 39, "vanilla's clamp of a rename-only cost");
+    assert_eq!(out.levels, 1, "a rename costs one level, whatever the prior work");
     assert!(out.result.is_some() && out.affordable);
     // an exceptional item can be renamed
     let e = tool(DIAMOND_PICKAXE, 0, &[(EFFICIENCY, 7)]);
@@ -490,16 +542,16 @@ fn books_cost_what_vanilla_charges_even_above_39_and_the_result_is_offered() {
 // ---- row 7: a name together with another operation
 
 #[test]
-fn row7_the_name_is_free_on_repairs_and_vanilla_priced_on_books() {
+fn row7_a_name_with_a_repair_or_a_book_adds_exactly_the_flat_charge() {
     let c = cfg();
     let l = heavy(1561);
     let (_, plain) = run(&c, &l, Some(&mat(64)), None, false, 100);
     let (_, named) = run(&c, &l, Some(&mat(64)), Some("Old Reliable"), false, 100);
-    assert_eq!(named.levels, plain.levels, "no custom penalty, no vanilla +7");
+    assert_eq!(named.levels, plain.levels + c.anvil_rename_cost, "the repair's price plus the flat name charge, no custom penalty, no vanilla +7");
     assert_eq!(named.material_units, plain.material_units);
     let res = named.result.unwrap();
     assert_eq!(anvil::custom_hover_name(&res).as_deref(), Some("Old Reliable"));
-    assert_eq!(anvil::repair_cost(&res), anvil::repair_cost(&l), "RepairCost untouched");
+    assert_eq!(anvil::repair_cost(&res), anvil::repair_cost(plain.result.as_ref().unwrap()), "RepairCost as if the name stayed");
     // item repair likewise, and clearing a name
     let mut named_l = heavy(800);
     anvil::set_name(&mut named_l, "Pick");
@@ -508,16 +560,15 @@ fn row7_the_name_is_free_on_repairs_and_vanilla_priced_on_books() {
     let (_, b) = run(&c, &named_l, Some(&r), Some("Pick"), false, 100);
     assert!(anvil::custom_hover_name(b.result.as_ref().unwrap()).is_some());
     assert!(anvil::custom_hover_name(a.result.as_ref().unwrap()).is_none(), "a blank name clears the custom name");
-    assert_eq!(a.levels, b.levels);
-    // a book with a name: vanilla's formula as it is, +7 for a damageable item
+    assert_eq!(a.levels, b.levels + c.anvil_rename_cost, "clearing costs the same flat charge as setting");
+    // a book with a name: the book's vanilla price plus the flat charge (vanilla's +7 is not charged)
     let bk = book(&[(UNBREAKING, 3)]);
     let target = tool(DIAMOND_PICKAXE, 0, &[(EFFICIENCY, 3)]);
     let (_, plain) = run(&c, &target, Some(&bk), None, false, 100);
     let (_, named) = run(&c, &target, Some(&bk), Some("Booked"), false, 100);
-    assert_eq!(named.levels, plain.levels + 7);
-    let (vr, vc) = vanilla_of(&target, Some(&bk), Some("Booked"), false);
-    assert_eq!(named.levels, vc);
-    assert!(same(named.result.as_ref().unwrap(), &vr.unwrap()));
+    assert_eq!(named.levels, plain.levels + c.anvil_rename_cost);
+    assert_eq!(anvil::repair_cost(named.result.as_ref().unwrap()), anvil::repair_cost(plain.result.as_ref().unwrap()));
+    assert_eq!(anvil::custom_hover_name(named.result.as_ref().unwrap()).as_deref(), Some("Booked"));
 }
 
 // ---- row 8: anything else

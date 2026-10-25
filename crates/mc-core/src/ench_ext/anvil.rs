@@ -274,9 +274,9 @@ pub fn evaluate(cfg: &EnchConfig, op: &AnvilOp, player_level: i32) -> AnvilOutco
     let out = match op.kind {
         OpKind::None => AnvilOutcome::none(false),
         OpKind::Refused(r) => AnvilOutcome::refused(r.code(), r.text()),
-        OpKind::Rename => vanilla(op, true),
+        OpKind::Rename => rename_only(cfg, op),
         OpKind::BookToItem | OpKind::BookToBook => {
-            let mut out = vanilla(op, false);
+            let mut out = with_name(cfg, op, vanilla(op));
             if out.result.is_some() && out.levels >= 40 {
                 out.quote_line = Some(format!("Anvil: {}{}", levels_word(out.levels), too_expensive_note(out.levels, "the operation")));
             }
@@ -289,14 +289,45 @@ pub fn evaluate(cfg: &EnchConfig, op: &AnvilOp, player_level: i32) -> AnvilOutco
     finish(op, out, player_level)
 }
 
-/// Vanilla's `updateResult` on the inputs (`cap` keeps its 40-level refusal, for the rename-only case that never reaches it).
-fn vanilla(op: &AnvilOp, cap: bool) -> AnvilOutcome {
-    vanilla_on(&op.left, &op.right, &op.name, op.creative, cap)
+/// The flat charge of a name change: `anvil.rename-cost` levels, never scaled by the item, its enchantments or its history. 0 when
+/// the name stays.
+fn rename_charge(cfg: &EnchConfig, op: &AnvilOp) -> i32 {
+    if op.rename == NameChange::Keep { 0 } else { cfg.anvil_rename_cost }
 }
 
-fn vanilla_on(left: &ItemStack, right: &Option<ItemStack>, name: &Option<String>, creative: bool, cap: bool) -> AnvilOutcome {
+/// The name as the left item has it now (`getHoverName()`): the custom name, else the item's own one.
+fn current_name(left: &ItemStack) -> Option<String> {
+    Some(anvil::custom_hover_name(left).unwrap_or_else(|| anvil::default_hover_name(left)))
+}
+
+/// Row 1: a rename is the whole operation. The left item is copied with its new name and nothing else changes: vanilla's
+/// `RepairCost` +2 (and its -9 naming discount) is not applied, `RustEnch` and the debts stay as they are.
+fn rename_only(cfg: &EnchConfig, op: &AnvilOp) -> AnvilOutcome {
+    let mut result = op.left.copy();
+    apply_name(&mut result, &op.rename);
+    AnvilOutcome { result: Some(result), levels: cfg.anvil_rename_cost, ..AnvilOutcome::none(true) }
+}
+
+/// Rows 5 and 6 with the name: the name is applied to the result and its flat charge added to the levels. The operation is priced
+/// with the name as it was (see [`vanilla`]), so a name never changes the prior work of a combined operation.
+fn with_name(cfg: &EnchConfig, op: &AnvilOp, mut out: AnvilOutcome) -> AnvilOutcome {
+    if let Some(r) = out.result.as_mut() {
+        apply_name(r, &op.rename);
+        out.levels = out.levels.saturating_add(rename_charge(cfg, op));
+    }
+    out
+}
+
+/// Vanilla's `updateResult` on the inputs with the left item's name kept (rows 4-6): its enchantment part and prior work, without
+/// the name. A name change is not vanilla's: it is charged by `anvil.rename-cost` ([`rename_charge`]), not by vanilla's rename
+/// surcharge (7 levels, or 5 per item) and not by its naming discount on the prior work.
+fn vanilla(op: &AnvilOp) -> AnvilOutcome {
+    vanilla_on(&op.left, &op.right, &current_name(&op.left), op.creative)
+}
+
+fn vanilla_on(left: &ItemStack, right: &Option<ItemStack>, name: &Option<String>, creative: bool) -> AnvilOutcome {
     let mut st = AnvilState { item_name: name.clone(), ..Default::default() };
-    let (result, end) = anvil::update_result_cap(&mut st, &Some(left.clone()), right, creative, cap);
+    let (result, end) = anvil::update_result_cap(&mut st, &Some(left.clone()), right, creative, false);
     let levels = if result.is_some() { st.repair_cost } else { 0 };
     AnvilOutcome { result, levels, ..AnvilOutcome::none(end) }
 }
@@ -318,7 +349,7 @@ fn material_repair(cfg: &EnchConfig, op: &AnvilOp) -> AnvilOutcome {
     let (Quote::Units(units), Quote::Units(xp)) = (rs.material, rs.xp) else {
         return AnvilOutcome::refused(notice::OTHER, "This repair is beyond any price");
     };
-    let levels = xp.min(i64::from(i32::MAX)) as i32;
+    let levels = (xp.min(i64::from(i32::MAX)) as i32).saturating_add(rename_charge(cfg, op));
     let mut result = l.copy();
     result.metadata = l.metadata - rs.restored;
     let mut st = state;
@@ -344,7 +375,7 @@ fn item_repair(cfg: &EnchConfig, op: &AnvilOp, merge_refused: bool) -> AnvilOutc
     let Quote::Units(xp) = repair::quote(cfg, &state, Kind::Xp, 0, p, restored, d) else {
         return AnvilOutcome::refused(notice::OTHER, "This repair is beyond any price");
     };
-    let levels = xp.min(i64::from(i32::MAX)) as i32;
+    let levels = (xp.min(i64::from(i32::MAX)) as i32).saturating_add(rename_charge(cfg, op));
     let delta = repair::debt_delta(restored, d);
     let mut result = l.copy();
     result.metadata = l.metadata - restored;
@@ -366,11 +397,11 @@ fn item_merge(cfg: &EnchConfig, op: &AnvilOp) -> AnvilOutcome {
     let d = anvil::max_damage(l.id);
     let mut undamaged = l.copy();
     undamaged.metadata = 0;
-    let v = vanilla_on(&undamaged, &op.right, &op.name, op.creative, false);
+    let v = vanilla_on(&undamaged, &op.right, &current_name(l), op.creative);
     let Some(mut result) = v.result else { return AnvilOutcome::none(v.end) };
     let restored = item_repair_amount(l, r);
     let (mut state, p) = state_of(cfg, l);
-    let mut levels = i64::from(v.levels);
+    let mut levels = i64::from(v.levels) + i64::from(rename_charge(cfg, op));
     let mut delta = 0;
     if restored > 0 {
         let Quote::Units(xp) = repair::quote(cfg, &state, Kind::Xp, 0, p, restored, d) else {
@@ -383,6 +414,7 @@ fn item_merge(cfg: &EnchConfig, op: &AnvilOp) -> AnvilOutcome {
     result.metadata = l.metadata - restored;
     state.add_merge(cfg);
     state.write(&mut result);
+    apply_name(&mut result, &op.rename);
     let levels = levels.min(i64::from(i32::MAX)) as i32;
     let dur = if restored > 0 { format!(", +{} % durability", pct(restored, d)) } else { String::new() };
     let line = format!("Anvil: enchantment merge{dur}, {}{}; future repairs cost more", levels_word(levels), too_expensive_note(levels, "the merge"));

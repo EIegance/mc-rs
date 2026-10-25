@@ -98,6 +98,12 @@ ENCH-4 table server, ENCH-5 `ench_ext::anvil` and the anvil branch, ENCH-6 Rust 
 
 A switched-off policy makes its operation a "no result" for everyone (the vanilla anvil does not offer it either).
 
+### Anvil cost (section 5)
+
+| Key | Default | Meaning | Slice |
+|---|---|---|---|
+| `anvil.rename-cost` | 1 | levels of a name change (0..1000). A rename alone costs exactly this; a name change in a repair, merge or book operation adds exactly this. Never scaled by the item, its enchantments or its history, and a rename adds no prior work or debt. | ENCH-5 |
+
 ### Display
 
 | Key | Default | Meaning | Slice |
