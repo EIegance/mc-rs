@@ -1418,13 +1418,7 @@ impl Game {
         // the block-entity phase of `World.tickEntities`: the moving blocks of the pistons
         world.client_tick_block_entities();
         // `World.updateEntities` on the client: the items the server told about fall, slide and bounce on their own between its packets
-        for e in r.net.entities.map.values_mut() {
-            if let Entity::Item(it) = &mut e.entity {
-                if let Err(p) = catch_unwind(AssertUnwindSafe(|| world.client_item_tick(it))) {
-                    eprintln!("[client] item tick: {}", panic_text(p));
-                }
-            }
-        }
+        r.net.entities.tick_items(&mut world);
         self.world = Some(world);
         // the player's update: the keys only while no screen is open (`Input.tick` after `unPressAllKeys`)
         let goto_keys = r.goto.clone().and_then(|name| {
