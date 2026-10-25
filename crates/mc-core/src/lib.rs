@@ -25,6 +25,7 @@ pub mod lang_names;
 pub mod item;
 pub mod menu;
 pub mod item_attrs;
+pub mod inv_sort;
 pub mod item_table;
 pub mod compression;
 pub mod crafting;

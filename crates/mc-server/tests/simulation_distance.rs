@@ -24,6 +24,7 @@ impl Drop for Temp {
 
 fn config(dir: &Path, simulation_distance: i32) -> HostConfig {
     HostConfig {
+        clock_seed: None,
         simulation_distance,
         view_distance: 4,
         ..HostConfig::integrated(dir.join("world"), "simdist", 0, 2, dir.to_path_buf())

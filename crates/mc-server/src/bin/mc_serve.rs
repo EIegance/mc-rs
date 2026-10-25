@@ -151,6 +151,7 @@ fn main() {
     let type_key = world_type_key(&s.level_type);
     let save_name = world_name.clone();
     let cfg = HostConfig {
+        clock_seed: None,
         dir: dir.clone(),
         world_name,
         seed,
