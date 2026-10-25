@@ -35,9 +35,10 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 24] = [
+pub const KEYS: [&str; 25] = [
     "ctrl_sprint",
     "instant_travel",
+    "survival_pick_block",
     "stats_per_world",
     "modern_stats_screen",
     "share_skin",
@@ -69,6 +70,9 @@ pub struct ExtOptions {
     pub ctrl_sprint: bool,
     /// No "Downloading terrain" screen on a dimension change (`--vanilla-dimension-screen` / `MC_INSTANT_TRAVEL=0` turn it off).
     pub instant_travel: bool,
+    /// Survival Pick Block (`survival_pick_block`, not vanilla, default on): the middle click in survival and adventure brings a block's item
+    /// from the main inventory into the hotbar (`pick_block.rs`). Off is vanilla's pick (only a hotbar stack is selected). Applies live.
+    pub survival_pick_block: bool,
     /// Each world and server has its own achievements and statistics (`--stats-per-world`, `MC_STATS_PER_WORLD`).
     pub stats_per_world: bool,
     /// The Statistics button opens the modern-style statistics screen (tabs General / Items / Mobs) instead of vanilla's (`--modern-stats-screen`,
@@ -126,6 +130,7 @@ impl Default for ExtOptions {
         Self {
             ctrl_sprint: false,
             instant_travel: true,
+            survival_pick_block: true,
             stats_per_world: false,
             modern_stats_screen: false,
             share_skin: true,
@@ -174,6 +179,7 @@ impl ExtOptions {
         Some(match key {
             "ctrl_sprint" => on_off(self.ctrl_sprint),
             "instant_travel" => on_off(self.instant_travel),
+            "survival_pick_block" => on_off(self.survival_pick_block),
             "stats_per_world" => on_off(self.stats_per_world),
             "modern_stats_screen" => on_off(self.modern_stats_screen),
             "share_skin" => on_off(self.share_skin),
@@ -206,6 +212,7 @@ impl ExtOptions {
         match key.trim().to_ascii_lowercase().as_str() {
             "ctrl_sprint" => parse_bool(value).map(|v| self.ctrl_sprint = v).is_some(),
             "instant_travel" => parse_bool(value).map(|v| self.instant_travel = v).is_some(),
+            "survival_pick_block" => parse_bool(value).map(|v| self.survival_pick_block = v).is_some(),
             "stats_per_world" => parse_bool(value).map(|v| self.stats_per_world = v).is_some(),
             "modern_stats_screen" => parse_bool(value).map(|v| self.modern_stats_screen = v).is_some(),
             "share_skin" => parse_bool(value).map(|v| self.share_skin = v).is_some(),
@@ -423,6 +430,11 @@ pub fn start() -> ExtOptions {
     with_state(|s| s.start)
 }
 
+/// Survival Pick Block (`survival_pick_block`): the middle click in survival and adventure brings the picked item from the main inventory.
+pub fn survival_pick_block() -> bool {
+    current().survival_pick_block
+}
+
 /// The enchanting rework's extra texts are shown (`enchanting_hints`; off: the table and the anvil show only vanilla's texts).
 pub fn enchanting_hints() -> bool {
     current().enchanting_hints
@@ -568,6 +580,7 @@ mod tests {
         ExtOptions {
             ctrl_sprint: true,
             instant_travel: false,
+            survival_pick_block: true,
             stats_per_world: false,
             modern_stats_screen: true,
             share_skin: false,
