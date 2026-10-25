@@ -75,6 +75,14 @@ pub fn save_player(path: &Path, entry: &mc_core::inv_sort::store::PlayerEntry) -
     save(path, &now.file)
 }
 
+/// The layout of `player` that applies in the world or server the game is in (`PlayerEntry::active`, design 5.4): `None` when the file does not name
+/// the player (nothing was ever edited) or cannot be read. Read at each press of the sort key: the file is small and the editor may have just written it.
+pub fn active_layout(game_dir: &Path, player: &str) -> Option<mc_core::inv_sort::Layout> {
+    let loaded = load(&path(game_dir));
+    let entry = loaded.file.player(player)?;
+    Some(entry.active(scope().as_deref().unwrap_or("")).1)
+}
+
 static SCOPE: Mutex<Option<String>> = Mutex::new(None);
 
 /// The game entered a world or a server (`world_scope` / `server_scope` of `mc_core::stats_store`); `None`: it left.

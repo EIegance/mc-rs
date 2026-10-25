@@ -621,7 +621,8 @@ pub trait Container {
             return;
         }
         let hover = self.sort_hover();
-        crate::inv_sort::trigger::press(&mut self.player().borrow_mut(), hover, crate::inv_sort::chest_order(), crate::inv_sort::speed());
+        let layout = crate::inv_sort::store::active_layout(&ctx.game_dir, &ctx.local.name);
+        crate::inv_sort::trigger::press_with(&mut self.player().borrow_mut(), hover, crate::inv_sort::chest_order(), crate::inv_sort::speed(), layout);
     }
 
     /// `moveHoveredSlotToHotbar(key)`.

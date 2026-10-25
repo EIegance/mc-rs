@@ -278,3 +278,67 @@ fn the_players_inventory_is_sorted_through_window_zero() {
     assert_eq!(n_before, n_after, "no item lost");
     assert!(!l.p.sort.log.iter().any(|m| m.contains("refused") || m.contains("giving up")), "{:?}", l.p.sort.log);
 }
+
+/// The editor's saved layout is what the sort key produces (EXT-SORT-6): a layout written to `rust-sorting.txt` the way the editor's Done writes it, read
+/// back as the key press does (`store::active_layout`), and the server's own inventory at the end is `resolve`'s arrangement of it.
+#[test]
+fn a_saved_layout_is_what_the_sort_key_produces_on_the_integrated_server() {
+    use super::store;
+    use mc_core::inv_sort::{Rule, ToolType};
+    let mut l = Live::new();
+    l.server.host.server.net().cheats = true;
+    // a hotbar and a main inventory in the wrong order
+    for cmd in ["/give McLocal 4 40", "/give McLocal 297 5", "/give McLocal 50 20", "/give McLocal 276 1", "/give McLocal 278 1", "/give McLocal 3 16", "/give McLocal 264 3"] {
+        l.remote.send_chat(cmd);
+        l.run(4);
+    }
+    l.run(10);
+    // the layout the editor would save: pickaxe, sword and food in the first three slots, torches last, the third main slot locked
+    let dir = tempfile::tempdir().unwrap();
+    let mut ed = crate::inv_sort::edit::Editor::open(mc_core::inv_sort::SortingFile::default(), "McLocal", Some("world-live"));
+    ed.new_layout("Test").unwrap();
+    for (slot, rule) in [(0, Rule::tool(ToolType::Pickaxe)), (1, Rule::tool(ToolType::Sword)), (2, Rule::Food), (8, Rule::Item { id: 50, meta: 0 })] {
+        ed.select(slot);
+        assert!(ed.set_rule(rule));
+    }
+    ed.select(11);
+    ed.toggle_locked();
+    ed.use_here();
+    let entry = ed.commit();
+    store::save_player(&store::path(dir.path()), &entry).unwrap();
+    store::set_scope(Some("world-live"));
+    let layout = store::active_layout(dir.path(), "McLocal").expect("the saved layout is found");
+    assert!(trigger::has_rules(&layout));
+    // what resolve makes of the server's inventory now
+    let inv_before: Vec<Option<ItemStack>> = {
+        use mc_core::entity::Entity;
+        let eid = l.server.host.server.net().players[0].eid;
+        let Some(Entity::Player(sp)) = l.server.host.server.world.entity_map.get(&eid) else { panic!("player") };
+        sp.inventory.items.to_vec()
+    };
+    assert_eq!(dump(&inv_before), (0..36).map(|i| l.p.menu_slot(if i < 9 { 36 + i } else { i }).map(|s| (s.id, s.metadata, s.size))).collect::<Vec<_>>(), "the client has the server's inventory");
+    let want = mc_core::inv_sort::resolve(&inv_before, &layout, &mc_core::inv_sort::Options { inventory_order: Order::Rows, ..Default::default() }).target;
+    assert_eq!(want[0].as_ref().map(|s| s.id), Some(278), "resolve puts the pickaxe first");
+    // R
+    trigger::press_with(&mut l.p, None, Order::Rows, Speed::Fast, Some(layout));
+    let mut n = 0;
+    while l.p.sort.busy() {
+        l.step();
+        n += 1;
+        assert!(n < 800, "the sort did not end: {:?}", l.p.sort.log);
+    }
+    l.run(15);
+    use mc_core::entity::Entity;
+    let eid = l.server.host.server.net().players[0].eid;
+    let Some(Entity::Player(sp)) = l.server.host.server.world.entity_map.get(&eid) else { panic!("player") };
+    for i in 0..36 {
+        if i == 11 {
+            assert!(same_option(sp.inventory.items[i].as_ref(), inv_before[i].as_ref()), "the locked slot is untouched");
+            continue;
+        }
+        assert!(same_option(sp.inventory.items[i].as_ref(), want[i].as_ref()), "server slot {i} is {:?}, the layout wants {:?}; log {:?}", dump(&[sp.inventory.items[i].clone()]), dump(&[want[i].clone()]), l.p.sort.log);
+    }
+    assert_eq!([0, 1, 2, 8].map(|i| sp.inventory.items[i].as_ref().map(|s| s.id)), [Some(278), Some(276), Some(297), Some(50)]);
+    assert!(l.p.inv.cursor.is_none());
+    assert!(!l.p.sort.log.iter().any(|m| m.contains("refused") || m.contains("giving up")), "{:?}", l.p.sort.log);
+}
