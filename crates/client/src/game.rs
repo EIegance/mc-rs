@@ -693,7 +693,18 @@ impl Game {
 
     /// A test hook (`MC_SCENE_MOVE`): the scene's entities slide `dx` blocks along x, with their previous positions, so a frame draws them there.
     pub fn move_scene_entities(&mut self, dx: f64) {
+        use mc_core::entity::Entity;
         for e in &mut self.scene_entities {
+            // (the renderers interpolate from the position of the last tick, which lives in different places by kind)
+            match e {
+                Entity::PathMob(m) => m.living.last_x += dx,
+                Entity::Bat(m) => m.living.last_x += dx,
+                Entity::Player(p) => p.living.last_x += dx,
+                Entity::Minecart(m) => m.last_x += dx,
+                Entity::Boat(m) => m.last_x += dx,
+                Entity::FallingBlock(f) => f.last_x += dx,
+                _ => {}
+            }
             let b = e.base_mut();
             b.x += dx;
             b.prev_x += dx;

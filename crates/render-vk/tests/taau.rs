@@ -211,7 +211,7 @@ fn soft_pixels(p: &[u8]) -> usize {
 }
 
 #[test]
-fn a_still_camera_converges_to_smooth_edges_and_exact_flat_colours() {
+fn taau_a_still_camera_converges_to_smooth_edges_and_exact_flat_colours() {
     let Some(rig) = Rig::new() else { return };
     let plain = plain_frame(&rig, 100, 0.0, Upscaler::Nearest);
     assert_eq!(soft_pixels(&plain), 0, "the reference has hard edges");
@@ -237,7 +237,7 @@ fn a_still_camera_converges_to_smooth_edges_and_exact_flat_colours() {
 }
 
 #[test]
-fn at_half_scale_the_temporal_upscaler_is_closer_to_the_full_size_picture_than_bilinear() {
+fn taau_at_half_scale_the_temporal_upscaler_is_closer_to_the_full_size_picture_than_bilinear() {
     let Some(rig) = Rig::new() else { return };
     // the best picture there is: the full size temporal result
     let mut truth = Vec::new();
@@ -269,7 +269,7 @@ fn at_half_scale_the_temporal_upscaler_is_closer_to_the_full_size_picture_than_b
 }
 
 #[test]
-fn a_panning_camera_with_its_motion_told_does_not_ghost_and_one_told_still_does() {
+fn taau_a_panning_camera_with_its_motion_told_does_not_ghost_and_one_told_still_does() {
     let Some(rig) = Rig::new() else { return };
     // the converged picture at the end of the pan, seen standing still
     let end = 6.0;
@@ -298,7 +298,7 @@ fn a_panning_camera_with_its_motion_told_does_not_ghost_and_one_told_still_does(
 }
 
 #[test]
-fn without_the_cameras_description_the_world_still_reaches_the_frame() {
+fn taau_without_the_cameras_description_the_world_still_reaches_the_frame() {
     let Some(rig) = Rig::new() else { return };
     for percent in [100, 50] {
         assert!(rig.r.lock().unwrap().begin_frame().expect("begin_frame"));
@@ -313,7 +313,7 @@ fn without_the_cameras_description_the_world_still_reaches_the_frame() {
 }
 
 #[test]
-fn the_gui_after_the_world_is_native_and_not_filtered() {
+fn taau_the_gui_after_the_world_is_native_and_not_filtered() {
     let Some(rig) = Rig::new() else { return };
     let e = &rig.emu;
     for i in 0..6u64 {
