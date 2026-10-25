@@ -567,7 +567,7 @@ fn cut_level(level: u32) -> Vec<u8> {
             }
         }
     }
-    for texel in out.chunks_exact_mut(4).filter(|t| t[1] == 0 && t[3] > 0) {
+    for texel in out.as_chunks_mut::<4>().0.iter_mut().filter(|t| t[1] == 0 && t[3] > 0) {
         texel[3] = (u32::from(texel[3]) * 8).min(255) as u8;
     }
     out
