@@ -138,10 +138,17 @@ pub fn properties_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
 
 pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) -> Vec<Action> {
     let mut actions = Vec::new();
+    crate::ui_ext::picker(ui, view);
+    ui.separator();
+    if view.ext_pages.iter().any(|p| p.file == view.ext_selected) {
+        crate::ui_ext::page(ui, view, running);
+        return actions;
+    }
     save_row(ui, view, running);
     ui.separator();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.label("Built-in extensions of this port's server. Vanilla clients keep working with all of them; vanilla 1.6.4 servers do not know the keys.");
+        ui.weak("The numbers of an extension that has a parameter file (Enchanting Rework, ...) are on its own page above, with an explanation for each.");
         ui.add_space(6.0);
         // the registry's server rows, in its order (the labels are the game's Gameplay / Server rows)
         for row in props::extension_rows() {

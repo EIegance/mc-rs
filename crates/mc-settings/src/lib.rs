@@ -16,6 +16,9 @@
 //!
 //! [`file`] is the one format of `rust-extensions.txt` (parse, the default rule, the text written, the atomic write) for the game's and the launcher's store.
 
+pub mod ext;
+pub mod ext_ench;
+pub mod ext_files;
 pub mod file;
 mod registry;
 
