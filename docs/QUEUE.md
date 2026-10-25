@@ -11,6 +11,20 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | ENCH-8 | tuning pass after the user's playtest (knobs in the playtest list); needs new keys first: `bias.beta-scale.armor`, `power.above-max-factor` (design 4.8) | S | Sonnet | todo |
 | ENCH-9 | export report lines + an export check with tagged items and above-max levels loaded by the original server | M | Sonnet | todo |
 
+## EXTENSION inventory sorting (EXT-SORT; client, inert until the sort key is used; design docs/extensions/inventory-sorting-design.md)
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| EXT-SORT | Inventory + chest sorting on vanilla servers by window clicks (106-tracked, re-plan on desync), hotbar by tool type + best, groups.csv order, Rows/Columns/Groups/Group Columns, remembered chests, layout editor; optional `MCRS\|Sort` on the Rust server. Design + groups table fix done (branch worktree-agent-aa35cf296345d6860); user questions in design 16 | L | Opus design | design done |
+| EXT-SORT-1 | mc-core `inv_sort`: kinds, generated groups table (gen_sort_groups.py), sort key, container layouts + fixture diagrams (design 3, 6.2) | M | Sonnet | todo |
+| EXT-SORT-2 | click planner: merge, kind-matched permutation with cycle merging, hotbar swaps, partial-last; simulated with mc_core Menu; 20k property test + BFS optimality (design 7, 14.2) | M | Sonnet | todo (after 1) |
+| EXT-SORT-3 | client executor (pipeline, 106 tracking, foreign-change re-plan, close, rescue, creative 107), sort key R, KeyBinding/Editor controls, Inventory Sorting page; FakeVanillaServer tests (design 8, 10, 11, 14.3) | M | Sonnet | todo (after 2) |
+| EXT-SORT-4 | check_sorting.py live vs mc_serve and the ORIGINAL 1.6.4 server (latency proxy, hopper concurrency), VM only (design 14.4) | S | Sonnet | todo (after 3) |
+| EXT-SORT-5 | player layouts: slot rules, best-item ranking (tier, durability, enchantments, worn), presets, rust-sorting.txt per player/scope (design 4, 5, 13) | M | Sonnet | todo (after 1) |
+| EXT-SORT-6 | layout editor screens: inventory picture, rule panel, item picker (creative search reuse), category/tool lists, presets; Rust-only scenes (design 12) | M | Sonnet | todo (after 5) |
+| EXT-SORT-7 | Shift Quick Stack / Restock, Ctrl remembered chests, Sort Buttons (off), Middle-Click Sort (off) (design 6.3, 10) | S-M | Sonnet | todo (after 3, 5) |
+| EXT-SORT-8 | `MCRS\|Sort` one-step sort on the Rust server (+ sort-assist setting), click path fallback (design 9, 14.6) | S-M | - | **DROPPED** (user 2026-10-25: sorting is client side only) |
+| EXT-SORT-9 | Deposit bind (user 2026-10-25): kept slots set in the editor; key = deposit non-kept items whose item or group is already in the chest (merge first, then the group region); Ctrl+key = deposit all non-kept items sorted by the chest preset; client side via the click planner | S-M | Sonnet | todo (after 3 and 5) |
+
 ## EXTENSION dynamic mob difficulty (DMD; off by default; design docs/extensions/dynamic-mob-difficulty-design.md, spec dynamic-mob-difficulty-spec.md)
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
