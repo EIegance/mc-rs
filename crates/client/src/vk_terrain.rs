@@ -64,6 +64,7 @@ impl VkTerrainSink {
 fn fog_of(f: &crate::terrain_sink::FogState) -> Fog {
     Fog {
         mode: match f.kind {
+            _ if render_vk::debug_no_fog() => FogMode::Off,
             FogKind::Off => FogMode::Off,
             FogKind::Linear => FogMode::Linear,
             FogKind::Exp => FogMode::Exp,

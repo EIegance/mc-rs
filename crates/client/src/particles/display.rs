@@ -19,39 +19,43 @@ fn has_fog(world: &World) -> bool {
     world.has_sky_light
 }
 
-/// The 3 x 3 biome average `BlockRenderer` takes of a colour.
-fn avg_biomes(world: &mut World, x: i32, z: i32, f: &dyn Fn(&Biome) -> i32) -> i32 {
-    let (mut r, mut g, mut b) = (0, 0, 0);
-    for dz in -1..=1 {
-        for dx in -1..=1 {
-            let c = f(world.get_biome(x + dx, z + dz));
-            r += (c & 0xFF0000) >> 16;
-            g += (c & 0xFF00) >> 8;
-            b += c & 0xFF;
-        }
-    }
-    (((r / 9) & 0xFF) << 16) | (((g / 9) & 0xFF) << 8) | ((b / 9) & 0xFF)
+/// The biome average `BlockRenderer` takes of a colour: the 3 x 3 of vanilla, or the square of the `biome_blend` radius (GFXFIX-2).
+fn avg_biomes(world: &mut World, radius: u8, x: i32, z: i32, f: &dyn Fn(&Biome) -> i32) -> i32 {
+    crate::biome_blend::average(radius, x, z, |cx, cz| f(world.get_biome(cx, cz)))
 }
 
 /// `Block.getColorTint(world, x, y, z)` of the blocks whose fragments are tinted (the mirror of the block renderer's
 /// table; the others are white).
 pub fn color_tint(world: &mut World, colors: &Colormaps, id: i32, meta: i32, x: i32, z: i32) -> i32 {
+    color_tint_with(world, colors, crate::biome_blend::radius(), id, meta, x, z)
+}
+
+/// [`color_tint`] for a biome blend radius (GFXFIX-2): tall grass and vines take the radius too when it is not vanilla's 1.
+pub fn color_tint_with(world: &mut World, colors: &Colormaps, radius: u8, id: i32, meta: i32, x: i32, z: i32) -> i32 {
+    let blend = radius != crate::biome_blend::VANILLA;
     match id {
         18 | 161 => match meta & 3 {
             1 => 6_396_257,
             2 => 8_431_445,
-            _ => avg_biomes(world, x, z, &|b| colors.foliage_color(b)),
+            _ => avg_biomes(world, radius, x, z, &|b| colors.foliage_color(b)),
         },
         31 => {
             if meta == 0 {
                 16_777_215
             } else {
-                avg_biomes(world, x, z, &|b| colors.grass_color(b))
+                // (as it was, this chip averages the 3 x 3 for tall grass; the radius replaces the 3 x 3)
+                avg_biomes(world, radius, x, z, &|b| colors.grass_color(b))
             }
         }
-        106 => colors.foliage_color(world.get_biome(x, z)),
+        106 => {
+            if blend {
+                avg_biomes(world, radius, x, z, &|b| colors.foliage_color(b))
+            } else {
+                colors.foliage_color(world.get_biome(x, z))
+            }
+        }
         111 => 2_129_968,
-        8 | 9 => avg_biomes(world, x, z, &|b| if b.id == 6 { 0xE0FFAE } else { 0xFFFFFF }),
+        8 | 9 => avg_biomes(world, radius, x, z, &|b| if b.id == 6 { 0xE0FFAE } else { 0xFFFFFF }),
         55 => 8_388_608,
         _ => 16_777_215,
     }

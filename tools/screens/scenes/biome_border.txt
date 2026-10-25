@@ -1,0 +1,14 @@
+# GFXFIX-2: a biome border (seed 1: forest and swamp interleaved near block 432, 410), grass, leaves and water in view; the vanilla 3x3 blend.
+# The Rust-only scenes xfix_blend0 / xfix_blend7 render the same saved world with the Off and the 15x15 radius.
+seed=1
+x=484.5
+y=80.0
+z=404.5
+yaw=90
+pitch=74
+time=6000
+weather=clear
+wait=400
+width=1280
+height=720
+opt.viewDistance=1

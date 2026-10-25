@@ -2845,20 +2845,29 @@ pub(crate) fn extruded_batches(t: &mut render_gl::Tesselator, u0: f32, v0: f32, 
 
 /// `draw_extruded` (N3): the slab of an item sprite. With the Vulkan renderer's `item_path=native` it is a mesh made once per sprite (the six
 /// batches' vertices, in order) drawn as an instance (`item_sink`); otherwise the six tesselator batches, as vanilla draws them.
-pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32) {
+///
+/// `fix` (GFXFIX-1, `item_model_fix`, not vanilla): the item's fixed geometry. The item's own draw passes `(fix, UvMode::Texel)`; its glint passes
+/// the same `fix` with `UvMode::Linear` and the glint's coordinates, so the slab is the same and `GL_EQUAL` matches. None: vanilla's strips.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32, fix: Option<(&crate::item_model_fix::FixedItem, crate::item_model_fix::UvMode)>) {
+    let build = |t: &mut render_gl::Tesselator, end: &mut dyn FnMut(&mut render_gl::Tesselator)| match fix {
+        Some((f, mode)) => f.batches(t, [u0, v0, u1, v1], depth, mode, end),
+        None => extruded_batches(t, u0, v0, u1, v1, width, height, depth, end),
+    };
     if let Some(sink) = crate::item_sink::sink() {
-        let key = ([u0.to_bits(), v0.to_bits(), u1.to_bits(), v1.to_bits()], [width, height], depth.to_bits());
+        let fix_id = fix.map_or(0, |(f, m)| f.id() ^ (m as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let key = ([u0.to_bits(), v0.to_bits(), u1.to_bits(), v1.to_bits()], [width, height], depth.to_bits(), fix_id);
         let mesh = crate::item_sink::extruded_mesh(sink, key, || {
             let mut t = render_gl::Tesselator::new();
             let mut batches = Vec::with_capacity(6);
-            extruded_batches(&mut t, u0, v0, u1, v1, width, height, depth, &mut |t| batches.push(t.take()));
+            build(&mut t, &mut |t| batches.push(t.take()));
             batches
         });
         sink.draw(mesh);
         return;
     }
     TB.with(|tb| {
-        extruded_batches(&mut tb.borrow_mut(), u0, v0, u1, v1, width, height, depth, &mut |t| {
+        build(&mut tb.borrow_mut(), &mut |t| {
             t.end();
         });
     });
@@ -3002,6 +3011,7 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
             let sprite = gui.and_then(|g| g.sprite[pass]);
             let c = tint_of(gui.map_or(0xFFFFFF, |g| g.tint[pass]), bright);
             let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(atlas, sprite);
+            let fix = if v.fancy { ctx.item_fix(atlas, sprite, [u_max, v_min, u_min, v_max]) } else { None };
             if v.fancy {
                 unsafe {
                     mx::push();
@@ -3022,10 +3032,10 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
                         // (`this.bindTexture(...)` at the top of each layer: the glint below leaves its own texture bound)
                         ctx.bind_atlas_sprite(atlas, sprite);
                         gl::Color4f(c[0], c[1], c[2], 1.0);
-                        draw_extruded(u_max, v_min, u_min, v_max, 16, 16, depth);
+                        draw_extruded(u_max, v_min, u_min, v_max, 16, 16, depth, fix.as_ref().map(|f| (f, crate::item_model_fix::UvMode::Texel)));
                         if item_render::has_enchantment_glint(stack) {
                             // the glint passes of `ItemRenderer.render` (255 x 255 quads), after every layer
-                            crate::equipment_render::hand_glint(ctx, 255);
+                            crate::equipment_render::hand_glint(ctx, 255, fix.as_ref());
                         }
                     }
                     mx::pop();
