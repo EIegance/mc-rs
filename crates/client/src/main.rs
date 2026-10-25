@@ -23,6 +23,7 @@ mod cam_matrix;
 mod gfx_options;
 mod fog_curve_edit;
 mod fog_curve_screen;
+mod fog_cull;
 mod fog_options;
 mod light_overlay;
 mod mip_options;
@@ -82,12 +83,14 @@ mod hud_scene;
 mod inventory_screen;
 mod item_atlas_table;
 mod item_gui_table;
+mod item_model_fix;
 mod item_render;
 mod item_sink;
 mod potion_gui;
 mod keys;
 mod lan_screen;
 mod leaf_cull;
+mod biome_blend;
 mod render_scale;
 mod level_slice;
 mod lang;
@@ -207,6 +210,8 @@ pub struct Ctx {
     /// The stitched blocks (0) and items (1) atlases as textures, built when an item or block sprite is first drawn
     /// (`bind_atlas_sprite`): the coordinates of a sprite are the atlas's own, so the GPU samples exactly as the original's.
     atlases: [Option<(atlas::Atlas, Texture)>; 2],
+    /// GFXFIX-1: the solid masks of the sprites drawn as extruded items, by (atlas, sprite name); an atlas that is stitched again drops its own.
+    item_masks: HashMap<(usize, String), Option<std::rc::Rc<item_model_fix::Mask>>>,
     pub timer: timer::TickTimer,
     pub display_width: i32,
     /// `Mouse.getX()` / `getY()` at the last press, in window pixels with the origin at the bottom left (the chat's links read them raw).
@@ -533,6 +538,7 @@ impl Ctx {
         if self.atlases[i].is_none() {
             let a = if i == 0 { atlas::Atlas::stitch(&mut self.res, 16384) } else { atlas::Atlas::stitch_items(&mut self.res, 16384) };
             let mut img = a.first_frames_image();
+            self.item_masks.retain(|k, _| k.0 != i);
             if i == 0 {
                 for (n, rgba) in &self.block_frames {
                     let s = a.sprite(n);
@@ -592,6 +598,24 @@ impl Ctx {
         let (a, _) = self.atlases[i].as_ref().unwrap();
         let s = name.map_or_else(|| a.missing(), |n| a.sprite(n));
         [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
+    }
+
+    /// GFXFIX-1 (`item_model_fix`, not vanilla): the fixed geometry for the extruded sprite `name` of an atlas whose texture coordinates
+    /// `draw_extruded` gets as `uv` (`u0 v0 u1 v1`, the 16 x 16 strip grid), or None with the option off, for a missing sprite, or when the sprite
+    /// has no frame to build a mask from: the draw is then vanilla's. The atlas is made when it does not exist yet (the caller bound it).
+    pub fn item_fix(&mut self, atlas: i32, name: Option<&str>, uv: [f32; 4]) -> Option<item_model_fix::FixedItem> {
+        if !item_model_fix::enabled() {
+            return None;
+        }
+        let name = name?;
+        let i = usize::from(atlas != 0);
+        if self.atlases[i].is_none() {
+            self.bind_atlas_sprite(atlas, Some(name));
+        }
+        let (a, _) = self.atlases[i].as_ref()?;
+        let sprite = a.try_sprite(name)?;
+        let mask = self.item_masks.entry((i, name.to_string())).or_insert_with(|| item_model_fix::Mask::from_sprite(sprite).map(std::rc::Rc::new)).clone()?;
+        Some(item_model_fix::FixedItem::new(mask, sprite, a.width, a.height, uv, (16, 16)))
     }
 
     /// `Minecraft.getTime()`.
@@ -3487,6 +3511,21 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::cloud_counts,
             exact: true,
         }),
+        // LOWEND-FOG: `MC_GFX_DIFF=fog_cull:2000:1` draws random cameras with every section drawn and with the sections wholly past the fog end left out where
+        // the picture stays the same (`exact`: the Nether); `fog_cull_on` is the look option (everywhere), for `MC_GFX_BENCH` only
+        "fog_cull" | "fog_cull_on" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "sections",
+            verb: "left out",
+            set: if key == "fog_cull" {
+                |on| fog_cull::force(Some(if on { fog_cull::Mode::Exact } else { fog_cull::Mode::Off }))
+            } else {
+                |on| fog_cull::force(Some(if on { fog_cull::Mode::On } else { fog_cull::Mode::Off }))
+            },
+            counts: || (fog_cull::TESTED.load(Ordering::Relaxed), fog_cull::CULLED.load(Ordering::Relaxed)),
+            exact: key == "fog_cull",
+        }),
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",
@@ -3603,8 +3642,10 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
 /// the two frames byte for byte. Prints the result and returns whether all were identical (and the key really skipped something).
 fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &GfxToggle, spec: &str, next_frame: &mut dyn FnMut()) -> bool {
     let tag = format!("{}-diff", toggle.tag);
-    if !toggle.exact {
-        fatal(&format!("MC_GFX_DIFF: '{}' changes the picture on purpose (use MC_GFX_BENCH, or the look scenes)", toggle.key));
+    // (`MC_GFX_DIFF_LOOK=1`: a key that changes the picture on purpose is measured, not gated: the share of pixels that differ is printed)
+    let look = std::env::var("MC_GFX_DIFF_LOOK").is_ok_and(|v| v.trim() == "1");
+    if !toggle.exact && !look {
+        fatal(&format!("MC_GFX_DIFF: '{}' changes the picture on purpose (use MC_GFX_BENCH, or the look scenes, or MC_GFX_DIFF_LOOK=1)", toggle.key));
     }
     let mut it = spec.split(':');
     let n: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(100);
@@ -3640,6 +3681,7 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
         read()
     };
     let (mut same, mut differ) = (0u32, 0u32);
+    let (mut bad_total, mut worst) = (0u64, 0u64);
     let only: Option<u32> = std::env::var("MC_GFX_DIFF_ONLY").ok().and_then(|v| v.trim().parse().ok());
     if toggle.key == "vertex_palette" || toggle.key == "vk_solid_split" {
         // the cameras of the other keys' loop below, made first
@@ -3695,6 +3737,8 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
             differ += 1;
             let at = plain.iter().zip(&culled).position(|(a, b)| a != b).unwrap_or(0) / 3;
             let bad = plain.chunks(3).zip(culled.chunks(3)).filter(|(a, b)| a != b).count();
+            bad_total += bad as u64;
+            worst = worst.max(bad as u64);
             eprintln!("[{tag}] camera {i} {cam:?}: {bad} pixels differ, the first at ({}, {})", at as i32 % dw, at as i32 / dw);
             if only.is_some() {
                 // (looking at one camera again: where the first differing pixel is in the world, in each frame, from the depth buffer)
@@ -3746,6 +3790,11 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
     let now = (toggle.counts)();
     let (tested, culled) = (now.0 - t0.0, now.1 - t0.1);
     eprintln!("[{tag}] {} {n} cameras: {same} identical, {differ} differ; {culled} of {tested} {} {}", toggle.key, toggle.what, toggle.verb);
+    if look {
+        let px = u64::from((dw * dh) as u32);
+        eprintln!("[{tag}] {}: {:.4} % of all pixels of all cameras differ, the worst camera {:.3} % ({} of {px} pixels)", toggle.key, bad_total as f64 / (px * u64::from(n.max(1))) as f64 * 100.0, worst as f64 / px as f64 * 100.0, worst);
+        return true;
+    }
     differ == 0 && culled > 0
 }
 
@@ -4189,6 +4238,7 @@ impl ApplicationHandler for App {
             res,
             special,
             atlases: [None, None],
+            item_masks: HashMap::new(),
             lazy_blocks: HashMap::new(),
             lazy_on: false,
             lazy_special: [false; 2],

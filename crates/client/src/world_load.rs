@@ -316,12 +316,14 @@ fn load(dir: &Path, tx: &mpsc::Sender<Progress>, scene: &crate::worlds::SceneSpe
         fancy: true,
         // the gradients a long-standing weather has reached on the client (`World.tickWeather`: 0.01 per tick)
         sky: crate::sky::SkyEnv {
-            day_time: d.day_time,
+            // (`MC_SCENE_DAY_TIME=<ticks>`, tests of the sky by the time of day on a saved world: LOWEND-FOG)
+            day_time: std::env::var("MC_SCENE_DAY_TIME").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(d.day_time),
             rain: if d.raining { 1.0 } else { 0.0 },
             thunder: if d.raining && d.thundering { 1.0 } else { 0.0 },
             lightning_cooldown: 0,
             ambient_darkness: 0,
-            dimension: d.dimension,
+            // (`MC_SCENE_DIMENSION=-1`, tests of the Nether's sky and fog on a saved overworld: LOWEND-FOG)
+            dimension: std::env::var("MC_SCENE_DIMENSION").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(d.dimension),
             flat: gen_name.eq_ignore_ascii_case("flat"),
             temperature: 0.8,
         },

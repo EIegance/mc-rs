@@ -300,6 +300,9 @@ pub struct BlockRenderer<'a, V: BlockView> {
     /// Option `cull_leaves` (LOWEND-1, not vanilla): with fancy leaves a leaf face is not made when this many blocks in front of it are all
     /// leaves (0 = off: vanilla's faces, byte for byte; see `leaf_cull.rs`). Taken from the option when the renderer is made.
     pub cull_leaves: u8,
+    /// Option `biome_blend` (GFXFIX-2, not vanilla unless 1): the radius of the square of biome columns whose colours grass, leaves and water
+    /// average (1 = vanilla's 3 x 3, byte for byte; 0 = the column's own; see `biome_blend.rs`). Taken from the option when the renderer is made.
+    pub biome_blend: u8,
     /// SOD-2: the light colour and ambient-occlusion light of the cells round the section being compiled, each computed once (see [`LightCache`]).
     light_cache: Option<LightCache>,
     /// SOD-3: the biome averages of the columns of the section being compiled, each worked out once (see [`TintCache`]).
@@ -403,6 +406,15 @@ struct TintCache {
     x0: i32,
     z0: i32,
     tables: std::cell::OnceCell<Box<TintTables>>,
+    /// GFXFIX-2: the summed-area tables of the biome colours of the window `(16 + 2r)^2` round the section, for a radius other than 1 (made on the first read).
+    blend: std::cell::RefCell<Option<Box<BlendTables>>>,
+}
+
+/// GFXFIX-2: per kind (grass, foliage, water) the summed-area table of the colours of the biome columns of the window, and whether it is made yet.
+#[derive(Default)]
+struct BlendTables {
+    built: [bool; 3],
+    sat: [crate::biome_blend::Sat; 3],
 }
 
 struct TintTables {
@@ -423,6 +435,10 @@ impl TintCache {
 
     fn tables(&self) -> &TintTables {
         self.tables.get_or_init(scratch::tint)
+    }
+
+    fn new(x0: i32, z0: i32) -> Self {
+        Self { x0, z0, tables: std::cell::OnceCell::new(), blend: std::cell::RefCell::new(None) }
     }
 
     /// The index of the column in the section's 16 x 16, if it is one.
@@ -507,7 +523,7 @@ impl FluidCache {
 /// thread (and the main thread, for the sections it meshes inline) now keeps the last ones its caches gave back and fills them again. The cells are
 /// reset to what a new array holds, so a cache reads the same as before.
 mod scratch {
-    use super::{CacheEntry, FluidCache, HeightEntry, LightCache, TintCache, TintTables};
+    use super::{BlendTables, CacheEntry, FluidCache, HeightEntry, LightCache, TintCache, TintTables};
     use std::cell::{Cell, RefCell};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -520,6 +536,7 @@ mod scratch {
     thread_local! {
         static LIGHT: RefCell<Vec<Box<[CacheEntry]>>> = const { RefCell::new(Vec::new()) };
         static TINT: RefCell<Vec<Box<TintTables>>> = const { RefCell::new(Vec::new()) };
+        static BLEND: RefCell<Vec<Box<BlendTables>>> = const { RefCell::new(Vec::new()) };
         static HEIGHTS: RefCell<Vec<Box<[HeightEntry]>>> = const { RefCell::new(Vec::new()) };
         static FLUID_LIGHT: RefCell<Vec<Box<[Cell<i32>]>>> = const { RefCell::new(Vec::new()) };
     }
@@ -567,6 +584,17 @@ mod scratch {
         }
     }
 
+    /// GFXFIX-2: summed-area tables not made yet (the storage of the last ones is kept).
+    pub fn blend() -> Box<BlendTables> {
+        match take(&BLEND) {
+            Some(mut b) => {
+                b.built = [false; 3];
+                b
+            }
+            None => Box::default(),
+        }
+    }
+
     pub fn fluid_heights() -> Box<[HeightEntry]> {
         match take(&HEIGHTS) {
             Some(mut b) => {
@@ -599,6 +627,9 @@ mod scratch {
         fn drop(&mut self) {
             if let Some(b) = self.tables.take() {
                 give(&TINT, b);
+            }
+            if let Some(b) = self.blend.get_mut().take() {
+                give(&BLEND, b);
             }
         }
     }
@@ -666,6 +697,20 @@ thread_local! {
     pub static CULL_LEAVES_TEST: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The `biome_blend` radius as a test sets it for its own thread, in place of the option (which is global to the test process).
+    pub static BIOME_BLEND_TEST: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+fn biome_blend_now() -> u8 {
+    #[cfg(test)]
+    if let Some(v) = BIOME_BLEND_TEST.with(|c| c.get()) {
+        return v;
+    }
+    crate::biome_blend::radius()
+}
+
 fn cull_leaves_now() -> u8 {
     #[cfg(test)]
     if let Some(v) = CULL_LEAVES_TEST.with(|c| c.get()) {
@@ -685,6 +730,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             tess: Tesselator::new(),
             slab_fix: slab_fix_now(),
             cull_leaves: cull_leaves_now(),
+            biome_blend: biome_blend_now(),
             light_cache: None,
             tint_cache: None,
             fluid_cache: None,
@@ -889,7 +935,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
     /// Turns on the cache of biome averages for a compile of the section whose lowest block is `(ox, _, oz)`.
     pub fn enable_tint_cache(&mut self, ox: i32, oz: i32) {
         if TINT_CACHE_ON.load(std::sync::atomic::Ordering::Relaxed) {
-            self.tint_cache = Some(TintCache { x0: ox, z0: oz, tables: std::cell::OnceCell::new() });
+            self.tint_cache = Some(TintCache::new(ox, oz));
         }
     }
 
@@ -1221,7 +1267,41 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         (r / 9 & 0xFF) << 16 | (g / 9 & 0xFF) << 8 | b / 9 & 0xFF
     }
 
-    /// [`Self::tint_average`], computed once per column of the section when the cache is on.
+    /// GFXFIX-2: the average over the (2r+1) x (2r+1) biome columns round `(x, z)` for the radius `biome_blend` (not 1). A column of the section takes
+    /// the summed-area table of its window (made on the first read: every cell is read once, the colour of a biome worked out once); any other column
+    /// the direct sum.
+    fn blend_average(&self, kind: usize, x: i32, z: i32) -> i32 {
+        let r = i32::from(self.biome_blend);
+        if let Some((t, i)) = self.tint_cache.as_ref().and_then(|t| t.column(x, z).map(|i| (t, i))) {
+            let mut slot = t.blend.borrow_mut();
+            let tables = slot.get_or_insert_with(scratch::blend);
+            if !tables.built[kind] {
+                let (wx, wz) = (t.x0 - r, t.z0 - r);
+                let mut memo = [TintCache::UNSET; 256];
+                tables.sat[kind].rebuild(16 + 2 * r as usize, |i, j| {
+                    let b = self.world.biome(wx + i as i32, wz + j as i32);
+                    match memo.get_mut(b.id as usize) {
+                        Some(m) if *m != TintCache::UNSET => *m,
+                        Some(m) => {
+                            *m = self.biome_tint(kind, b);
+                            *m
+                        }
+                        None => self.biome_tint(kind, b),
+                    }
+                });
+                tables.built[kind] = true;
+            }
+            return tables.sat[kind].average(i % 16, i / 16, 2 * r as usize + 1);
+        }
+        crate::biome_blend::average(self.biome_blend, x, z, |cx, cz| self.biome_tint(kind, self.world.biome(cx, cz)))
+    }
+
+    /// The biome average of the radius in force: vanilla's 3 x 3 ([`Self::tint_average`], untouched) or [`Self::blend_average`].
+    fn tint_value(&self, kind: usize, x: i32, z: i32) -> i32 {
+        if self.biome_blend == crate::biome_blend::VANILLA { self.tint_average(kind, x, z) } else { self.blend_average(kind, x, z) }
+    }
+
+    /// [`Self::tint_value`], computed once per column of the section when the cache is on.
     fn tint_average_cached(&self, kind: usize, x: i32, z: i32) -> i32 {
         if let Some((t, i)) = self.tint_cache.as_ref().and_then(|t| t.column(x, z).map(|i| (t, i))) {
             let cell = &t.tables().avg[kind][i];
@@ -1229,11 +1309,11 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             if v != TintCache::UNSET {
                 return v;
             }
-            let v = self.tint_average(kind, x, z);
+            let v = self.tint_value(kind, x, z);
             cell.set(v);
             return v;
         }
-        self.tint_average(kind, x, z)
+        self.tint_value(kind, x, z)
     }
 
     /// `Block.getColorTint(world, x, y, z)`.
@@ -1251,9 +1331,22 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 }
             }
             31 => {
-                if self.world.get_metadata(x, y, z) == 0 { 16777215 } else { self.colors.grass_color(self.world.biome(x, z)) }
+                if self.world.get_metadata(x, y, z) == 0 {
+                    16777215
+                } else if self.biome_blend != crate::biome_blend::VANILLA {
+                    // (GFXFIX-2: tall grass takes the radius of the grass it stands in)
+                    self.tint_average_cached(TintCache::GRASS, x, z)
+                } else {
+                    self.colors.grass_color(self.world.biome(x, z))
+                }
             }
-            106 => self.colors.foliage_color(self.world.biome(x, z)),
+            106 => {
+                if self.biome_blend != crate::biome_blend::VANILLA {
+                    self.tint_average_cached(TintCache::FOLIAGE, x, z)
+                } else {
+                    self.colors.foliage_color(self.world.biome(x, z))
+                }
+            }
             111 => 2129968,
             104 | 105 => {
                 let meta = self.world.get_metadata(x, y, z);
@@ -3857,7 +3950,7 @@ mod slab_shading_tests {
             let origin = (next(3) - 1, next(3) - 1);
             let direct = renderer(&w, &a, &colors, false);
             let mut cached = renderer(&w, &a, &colors, false);
-            cached.tint_cache = Some(TintCache { x0: origin.0, z0: origin.1, tables: std::cell::OnceCell::new() });
+            cached.tint_cache = Some(TintCache::new(origin.0, origin.1));
             for _ in 0..4000 {
                 let (x, y, z) = (next(24) - 3, next(20) - 2, next(24) - 3);
                 let id = [2, 18, 31, 106, 8, 9, 111, 1][next(8) as usize];
@@ -3869,11 +3962,109 @@ mod slab_shading_tests {
         // the window is the section's 16 x 16 columns
         let (w, colors) = (Cells::default(), colors());
         let mut r = renderer(&w, &a, &colors, false);
-        r.tint_cache = Some(TintCache { x0: 0, z0: 0, tables: std::cell::OnceCell::new() });
+        r.tint_cache = Some(TintCache::new(0, 0));
         let cache = r.tint_cache.as_ref().unwrap();
         assert!(cache.column(0, 0) == Some(0) && cache.column(15, 15) == Some(255) && cache.column(0, 15) == Some(240));
         assert!(cache.column(-1, 0).is_none() && cache.column(16, 0).is_none() && cache.column(0, 16).is_none() && cache.column(0, -1).is_none());
     }
+    /// GFXFIX-2: for every radius 0 to 7 the summed-area tables give what a brute-force average over the (2r+1)^2 biome columns gives (written out here as
+    /// `getColorTint` writes it, with its integer division), for the columns in and outside the section, at its corners, with and without the cache, over a
+    /// world whose biome changes every few blocks (and plains beyond it) and colormaps of random colours. Radius 1 is vanilla's own code, tall grass and
+    /// vines keep their own column there and take the radius otherwise.
+    #[test]
+    fn the_biome_blend_radius_gives_the_brute_force_average() {
+        let a = atlas();
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as i32
+        };
+        let mut checked = 0;
+        for world in 0..6 {
+            let colors = Colormaps { grass: (0..65536).map(|_| next(1 << 24) as u32).collect(), foliage: (0..65536).map(|_| next(1 << 24) as u32).collect() };
+            let mut w = Cells::default();
+            // (a new biome every few blocks, within 12 of the section; plains beyond)
+            for x in -12..28 {
+                for z in -12..28 {
+                    w.biomes.insert((x, z), if (x + 2 * z) % 3 == 0 { next(23) } else { w.biomes.get(&(x - 1, z)).copied().unwrap_or(6) });
+                }
+            }
+            let origin = (next(3) - 1, next(3) - 1);
+            let brute = |colors: &Colormaps, kind: usize, r: i32, x: i32, z: i32| {
+                let (mut sr, mut sg, mut sb) = (0i32, 0i32, 0i32);
+                for var8 in -r..=r {
+                    for var9 in -r..=r {
+                        let b = w.biome(x + var9, z + var8);
+                        let c = match kind {
+                            0 => colors.grass_color(b),
+                            1 => colors.foliage_color(b),
+                            _ => {
+                                if b.id == 6 { 0xE0FFAE } else { 0xFFFFFF }
+                            }
+                        };
+                        sr += (c & 0xFF0000) >> 16;
+                        sg += (c & 0xFF00) >> 8;
+                        sb += c & 0xFF;
+                    }
+                }
+                let n = (2 * r + 1) * (2 * r + 1);
+                (sr / n & 0xFF) << 16 | (sg / n & 0xFF) << 8 | sb / n & 0xFF
+            };
+            for r in 0..=7u8 {
+                let mut cached = renderer(&w, &a, &colors, false);
+                cached.biome_blend = r;
+                cached.tint_cache = Some(TintCache::new(origin.0, origin.1));
+                let mut direct = renderer(&w, &a, &colors, false);
+                direct.biome_blend = r;
+                let mut cells: Vec<(i32, i32)> = (0..300).map(|_| (origin.0 - 3 + next(22), origin.1 - 3 + next(22))).collect();
+                // (the section's corners and the columns just outside it)
+                for (dx, dz) in [(0, 0), (15, 0), (0, 15), (15, 15), (-1, 0), (16, 15), (7, -1), (8, 16)] {
+                    cells.push((origin.0 + dx, origin.1 + dz));
+                }
+                for (x, z) in cells {
+                    let ri = i32::from(r);
+                    let (grass, foliage, water) = (brute(&colors, 0, ri, x, z), brute(&colors, 1, ri, x, z), brute(&colors, 2, ri, x, z));
+                    for rn in [&cached, &direct] {
+                        assert_eq!(rn.color_tint(2, x, 4, z), grass, "grass r {r} at {x} {z} world {world}");
+                        assert_eq!(rn.color_tint(8, x, 4, z), water, "water r {r} at {x} {z} world {world}");
+                        assert_eq!(rn.color_tint(9, x, 4, z), water, "still water r {r} at {x} {z} world {world}");
+                        // (oak leaves, meta 0; spruce and birch are fixed colours)
+                        assert_eq!(rn.color_tint(18, x, 4, z), foliage, "leaves r {r} at {x} {z} world {world}");
+                    }
+                    checked += 5;
+                    // tall grass (meta != 0) and vines: their own column at 1 (vanilla), the radius otherwise
+                    for rn in [&cached, &direct] {
+                        let mut w2 = Cells { biomes: w.biomes.clone(), ..Cells::default() };
+                        w2.blocks.insert((x, 4, z), (31, 1));
+                        w2.blocks.insert((x, 5, z), (106, 0));
+                        let mut t = renderer(&w2, &a, &colors, false);
+                        t.biome_blend = r;
+                        if rn.tint_cache.is_some() {
+                            t.tint_cache = Some(TintCache::new(origin.0, origin.1));
+                        }
+                        let own = |kind: usize| brute(&colors, kind, 0, x, z);
+                        let (grass1, foliage1) = if r == 1 { (own(0), own(1)) } else { (grass, foliage) };
+                        assert_eq!(t.color_tint(31, x, 4, z), grass1, "tall grass r {r} at {x} {z} world {world}");
+                        assert_eq!(t.color_tint(106, x, 5, z), foliage1, "vine r {r} at {x} {z} world {world}");
+                        checked += 2;
+                    }
+                }
+            }
+        }
+        assert!(checked > 6 * 8 * 300, "{checked}");
+        // (the table is made per kind, once; a renderer for another section builds its own)
+        let w = Cells::default();
+        let colors = colors();
+        let mut r = renderer(&w, &a, &colors, false);
+        r.biome_blend = 3;
+        r.tint_cache = Some(TintCache::new(0, 0));
+        assert_eq!(r.color_tint(2, 0, 0, 0), 0xFFFFFF);
+        let tables = r.tint_cache.as_ref().unwrap().blend.borrow();
+        assert_eq!(tables.as_ref().map(|t| t.built), Some([true, false, false]));
+    }
+
     /// SOD-4: the fluid cache answers every corner height and every fluid light as the direct computation does, in and outside its window, in any order and more
     /// than once, over worlds of water, lava, rock, air and other blocks with every metadata.
     #[test]

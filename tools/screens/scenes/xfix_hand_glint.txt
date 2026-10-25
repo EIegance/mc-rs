@@ -1,0 +1,16 @@
+# GFXFIX-1: the first-person nether star (a sprite with many edges and a glint) with the Item Model Fix: the glint passes draw the item's own fixed geometry, so the glint covers the sides evenly.
+# Rust-only and NOT compared: the held item's glint scrolls with the real clock (not a pixel-checked path), there is no oracle frame.
+golden=hand_sword
+rustonly=1
+env.MC_OPT_ITEM_MODEL_FIX=on
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=5
+time=6000
+weather=clear
+wait=200
+hand=399

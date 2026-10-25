@@ -31,3 +31,10 @@ pub use headless::{Frame, Headless, HeadlessOptions};
 pub use instance::{choose_device, Instance};
 pub use present::PresentWant;
 pub use shaders::TriPush;
+
+/// `MC_DEBUG_NO_FOG=1` (a measurement switch, LOWEND-FOG; not a setting): every pass draws without fog, so a bench can read what the fog costs on the GPU.
+/// The picture changes (no fog at all); it is read once.
+pub fn debug_no_fog() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_DEBUG_NO_FOG").is_ok_and(|v| v.trim() == "1"))
+}
