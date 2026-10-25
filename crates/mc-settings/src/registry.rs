@@ -145,7 +145,7 @@ pub static SETTINGS: &[Setting] = &[
     choice("antialiasing", Video, "Anti-Aliasing", ANTIALIASING, "off", Live)
         .vk()
         .env(&["MC_GFX_ANTIALIASING"])
-        .hint("Smooths the jagged edges of the 3D world, not the menus. FXAA and SMAA filter the picture, MSAA draws more samples (costs the most, looks the best)."),
+        .hint("Smooths the jagged edges of the 3D world, not the menus: FXAA and SMAA filter the picture, MSAA draws more samples."),
     choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
         .env(&["MC_GFX_BIOME_BLEND"])
         .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none."),
