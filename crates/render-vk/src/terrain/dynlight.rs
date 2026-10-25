@@ -94,8 +94,8 @@ impl DynLights {
     }
 }
 
-/// Whether the closed ball of radius `r` about `c` meets the 16-block box at `origin` (the distance from the centre to the box is at most `r`; a light
-/// exactly `r` away lights nothing, so a box at exactly `r` is a harmless extra).
+/// Whether the open ball of radius `r` about `c` meets the 16-block box at `origin` (the distance from the centre to the box is below `r`: a point exactly
+/// `r` away gets `level - r = 0`, which is no light).
 pub fn sphere_touches_box(c: [f64; 3], r: f64, origin: [i32; 3]) -> bool {
     let mut d2 = 0.0;
     for k in 0..3 {
@@ -110,7 +110,7 @@ pub fn sphere_touches_box(c: [f64; 3], r: f64, origin: [i32; 3]) -> bool {
         };
         d2 += d * d;
     }
-    d2 <= r * r
+    d2 < r * r
 }
 
 /// The shader's dynamic level at a camera-relative point for the lights in `packed` that the `mask` has: `max over i of (level_i - distance_i)`, clamped at 0
