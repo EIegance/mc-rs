@@ -28,6 +28,12 @@ impl Raw {
     }
 }
 
+/// `MC_TRACE_PKT=1` (INTERACT-AUDIT harness): every packet sent is printed as `[pkt] id=.. len=.. hex=..`.
+fn trace_pkt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_TRACE_PKT").is_some())
+}
+
 /// The prefix of `Connection.closed` when the integrated server ended with an error (its message follows).
 pub const SERVER_ERROR: &str = "integrated server: ";
 /// The prefix when the integrated server's thread panicked (`MinecraftServer.run`'s `catch (Throwable)`; the message follows).
@@ -113,6 +119,12 @@ impl Connection {
         // (`LocalConnection`: the server gets the packet object, so a use packet's cursor is not rounded to sixteenths)
         if let (Transport::Memory(pipe), Some(c)) = (&self.transport, p.exact_cursor()) {
             pipe.push_exact_use(c);
+        }
+        // (INTERACT-AUDIT harness, `MC_TRACE_PKT=1`: the wire bytes of every packet sent, as `SceneShot`'s `simpkt` logs the original's)
+        if trace_pkt() {
+            let hex: String = o.buf.iter().map(|b| format!("{b:02x}")).collect();
+            let cur = p.exact_cursor().map_or(String::new(), |c| format!(" cur={:x},{:x},{:x}", c[0].to_bits(), c[1].to_bits(), c[2].to_bits()));
+            eprintln!("[pkt] id={} len={} hex={hex}{cur}", p.id(), o.buf.len());
         }
         let mut v = vec![p.id()];
         v.extend_from_slice(&o.buf);

@@ -23,6 +23,9 @@ pub struct HostConfig {
     pub world_name: String,
     /// The seed of a new world (`level-seed`, `--seed`); a loaded world keeps its own.
     pub seed: i64,
+    /// The clock seed of this host: the value the Randoms the original leaves unseeded start from (`World.seed_unpinned`, the
+    /// player's spawn search among them). `None` is the clock, as in live play; a test world pins it so that its spawn does not move.
+    pub clock_seed: Option<i64>,
     /// `world_type_key(level-type)` of a new world.
     pub level_type: String,
     /// `generate-structures` of a new world.
@@ -96,7 +99,7 @@ impl Host {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
         // (the clock seeds the Randoms the original leaves unseeded - the Nether's and the End's, the random-tick LCG, the container
         // blocks'. A test that failed on a loaded machine prints it here; MC_HOST_CLOCK_SEED=<it> replays the run)
-        let t = std::env::var("MC_HOST_CLOCK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(t);
+        let t = cfg.clock_seed.or_else(|| std::env::var("MC_HOST_CLOCK_SEED").ok().and_then(|v| v.parse().ok())).unwrap_or(t);
         eprintln!("(clock seed {t})");
         let mut player_data = None;
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
@@ -656,6 +659,7 @@ mod tests {
 
     fn config(dir: &Path) -> HostConfig {
         HostConfig {
+            clock_seed: None,
             dir: dir.join("world"),
             world_name: "hostworld".into(),
             seed: 4242,
