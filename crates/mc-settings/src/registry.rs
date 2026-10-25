@@ -148,7 +148,7 @@ pub static SETTINGS: &[Setting] = &[
     choice("dynamic_lights", Video, "Dynamic Lights", DYNAMIC_LIGHTS, "off", Live)
         .vk()
         .env(&["MC_GFX_DYNAMIC_LIGHTS"])
-        .hint("Torches, glowstone, lava and fire that are held, dropped or burning light up the blocks around them; Fast follows the 20 ticks a second, Fancy every frame."),
+        .hint("Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second."),
     // ---- Video > Fog ----
     choice("fog_mode", Fog, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])
