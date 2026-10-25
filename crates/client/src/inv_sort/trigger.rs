@@ -3,7 +3,7 @@
 
 use super::executor::{Part, Request};
 use crate::player::SandboxPlayer;
-use mc_core::inv_sort::{layout, merged_multiset, section_stacks, Grid, Order};
+use mc_core::inv_sort::{deposit, layout, merged_multiset, section_stacks, DepositMode, Grid, Order};
 use mc_core::item::ItemStack;
 use mc_core::menu::{MenuKind, PlayerMenu};
 
@@ -76,7 +76,40 @@ pub fn goal(p: &SandboxPlayer, req: &Request) -> Result<Goal, String> {
             let target = player_target(&p.inv, menu, &section, req.order).ok_or("the stacks do not fit the inventory")?;
             Ok(Goal { window, section, target })
         }
+        Part::Deposit(mode) => deposit_goal(p, req, mode),
     }
+}
+
+/// The window slot of the layout's inventory index `i` (0..9 the hotbar, 9..36 the main inventory) in `menu`.
+pub fn layout_slot(menu: &PlayerMenu, i: usize) -> usize {
+    let m = menu.main_start();
+    if i < 9 {
+        m + 27 + i
+    } else {
+        m + i - 9
+    }
+}
+
+/// The goal of the Deposit bind: the container's slots and the inventory slots that give or take, with the arrangement `deposit` computes.
+fn deposit_goal(p: &SandboxPlayer, req: &Request, mode: DepositMode) -> Result<Goal, String> {
+    let menu = menu_of(p);
+    let window = window_of(p);
+    if window == 0 {
+        return Err("no container is open".into());
+    }
+    let (csection, grid) = container_section(menu).ok_or("this window takes no deposit")?;
+    let stack_at = |s: usize| mc_core::menu::slot_of(&p.inv, menu, s).filter(|x| x.size > 0).cloned();
+    let chest: Vec<Option<ItemStack>> = csection.iter().map(|&s| stack_at(s)).collect();
+    let player: Vec<Option<ItemStack>> = (0..36).map(|i| stack_at(layout_slot(menu, i))).collect();
+    let mut kept = req.kept.clone();
+    kept.resize(36, false);
+    // (the container's grid cells are the section's order: a horse chest is slots 2..17 of a 5 x 3 grid)
+    let d = deposit(&chest, &grid, &player, &kept, p.inv.cursor.as_ref(), mode, req.order).ok_or("nothing to deposit")?;
+    let mut section = csection;
+    section.extend(d.player_idx.iter().map(|&i| layout_slot(menu, i)));
+    let mut target = d.chest;
+    target.extend(d.player);
+    Ok(Goal { window, section, target })
 }
 
 /// Which part of the window a key press sorts. `hovered` is the window slot id under the mouse (`None`: outside the slots). With a container
@@ -106,8 +139,18 @@ pub fn press(p: &mut SandboxPlayer, hovered: Option<i32>, order: Order, speed: s
         return;
     }
     if let Some(part) = part_for(p, hovered) {
-        p.sort.request(Request { part, order, speed, section: None });
+        p.sort.request(Request { part, order, speed, section: None, kept: Vec::new() });
     }
+}
+
+/// The Deposit key was pressed with a container open (`all`: Ctrl was held). The caller checked that the extension is on. Nothing happens in a game
+/// that is not on a server, while a sort runs, or when the open window takes no deposit (the player's own window, a furnace, a table).
+pub fn press_deposit(p: &mut SandboxPlayer, all: bool, kept: Vec<bool>, order: Order, speed: super::Speed) {
+    if !p.net || p.sort.busy() || p.open.as_ref().is_none_or(|o| container_section(&o.menu).is_none()) {
+        return;
+    }
+    let mode = if all { DepositMode::All } else { DepositMode::Smart };
+    p.sort.request(Request { part: Part::Deposit(mode), order, speed, section: None, kept });
 }
 
 /// Creative mode sorts the player's own window without clicks (design 8.6): the window-0 slots of the target are set, and each slot that

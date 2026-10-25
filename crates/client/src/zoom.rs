@@ -423,7 +423,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mcr-zoom-key-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let o = crate::options::GameOptions::new(&dir);
-        assert_eq!(o.keys.len(), crate::inv_sort::KEY_INDEX + 1);
+        assert_eq!(o.keys.len(), crate::inv_sort::DEPOSIT_KEY_INDEX + 1);
         assert_eq!((o.keys[KEY_INDEX].name, o.keys[KEY_INDEX].code), ("key.zoom", 46));
     }
 }

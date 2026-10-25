@@ -324,7 +324,7 @@ impl ControlsScreen {
     }
 
     /// The key bindings listed: all, or vanilla's fourteen in the parity mode (`options::vanilla_menus`; the zoom key is the fifteenth, the light overlay key the sixteenth).
-    /// The sort key (the seventeenth, EXT-SORT-3) is listed only while Inventory Sorting is on: with it off the screen is the sixteen rows it was.
+    /// The sort key (the seventeenth, EXT-SORT-3) and the deposit key (the eighteenth, EXT-SORT-9) are listed only while Inventory Sorting is on: with it off the screen is the sixteen rows it was.
     fn rows(ctx: &Ctx) -> usize {
         if crate::options::vanilla_menus() {
             ctx.options.keys.len().min(14)
@@ -353,6 +353,7 @@ impl ControlsScreen {
             "key.zoom" => "Zoom".to_string(),
             crate::light_overlay::KEY_NAME => "Light Overlay".to_string(),
             crate::inv_sort::KEY_NAME => "Sort".to_string(),
+            crate::inv_sort::DEPOSIT_KEY_NAME => "Deposit".to_string(),
             name => ctx.lang.translate(name),
         }
     }

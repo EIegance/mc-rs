@@ -598,6 +598,7 @@ pub trait Container {
         // the sort key (EXT-SORT-3; not vanilla): after every vanilla key, so a binding clash always leaves vanilla's function working
         if !close && self.sort_allowed() {
             self.sort_key_pressed(ctx, key);
+            self.deposit_key_pressed(ctx, key);
         }
         close
     }
@@ -622,6 +623,21 @@ pub trait Container {
         }
         let hover = self.sort_hover();
         crate::inv_sort::trigger::press(&mut self.player().borrow_mut(), hover, crate::inv_sort::chest_order(), crate::inv_sort::speed());
+    }
+
+    /// The deposit key (EXT-SORT-9): with the extension on and a container open, the player's items that are not in a kept slot go into it
+    /// (Ctrl: all of them, else those the container already holds an item or group of). The sort key wins when both keys are one.
+    fn deposit_key_pressed(&mut self, ctx: &Ctx, key: i32) {
+        let o = &ctx.options;
+        let f3 = ctx.keys_down.contains(&crate::keys::F3);
+        if key == o.keys[crate::inv_sort::KEY_INDEX].code
+            || !crate::inv_sort::trigger::key_wanted(key, o.keys[crate::inv_sort::DEPOSIT_KEY_INDEX].code, o.keys[12].code, o.keys[8].code, f3, crate::inv_sort::enabled())
+        {
+            return;
+        }
+        let ctrl = ctx.keys_down.contains(&29) || ctx.keys_down.contains(&157);
+        let kept = crate::inv_sort::store::kept_slots(&ctx.game_dir, &ctx.local.name);
+        crate::inv_sort::trigger::press_deposit(&mut self.player().borrow_mut(), ctrl, kept, crate::inv_sort::chest_order(), crate::inv_sort::speed());
     }
 
     /// `moveHoveredSlotToHotbar(key)`.

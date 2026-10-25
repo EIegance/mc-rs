@@ -140,7 +140,7 @@ impl Rig {
     }
 
     fn request(&mut self, part: Part, order: Order, speed: Speed) {
-        self.p.sort.request(Request { part, order, speed, section: None });
+        self.p.sort.request(Request { part, order, speed, section: None, kept: Vec::new() });
     }
 
     fn log_has(&self, text: &str) -> bool {
@@ -156,7 +156,7 @@ impl Rig {
 
     /// Planning the same sort again from the state the two sides have now gives no click: the layout is reached.
     fn assert_sorted(&self, part: Part, order: Order, what: &str) {
-        let req = Request { part, order, speed: Speed::Fast, section: None };
+        let req = Request { part, order, speed: Speed::Fast, section: None, kept: Vec::new() };
         let goal = trigger::goal(&self.p, &req).unwrap();
         let pl = plan(&self.p.inv, trigger::menu_of(&self.p), &goal.section, &goal.target, &PlanOpts::default()).unwrap();
         assert_eq!(pl.steps.len(), 0, "{what}: not sorted, {} clicks left", pl.steps.len());
@@ -181,7 +181,7 @@ fn a_clean_sort_ends_identically_on_both_sides_at_every_speed_and_latency() {
                 let what = format!("{speed:?} latency {latency} chest {slots} {order:?}");
                 let mut rig = chest_rig(slots, 1000 + latency * 7 + slots as u64, latency);
                 let before = totals(&window_dump(&rig.p), None);
-                let goal = trigger::goal(&rig.p, &Request { part: Part::Container, order, speed, section: None }).unwrap();
+                let goal = trigger::goal(&rig.p, &Request { part: Part::Container, order, speed, section: None, kept: Vec::new() }).unwrap();
                 rig.request(Part::Container, order, speed);
                 let ticks = rig.run_while_busy(6000);
                 assert!(!rig.p.sort.busy(), "{what}: still busy after {ticks} ticks, log {:?}", rig.p.sort.log);
@@ -275,7 +275,7 @@ fn the_sort_key_is_the_last_binding_and_r_by_default() {
     std::fs::create_dir_all(&dir).unwrap();
     let o = crate::options::GameOptions::new(&dir);
     assert_eq!(super::KEY_INDEX, crate::light_overlay::KEY_INDEX + 1);
-    assert_eq!(o.keys.len(), super::KEY_INDEX + 1);
+    assert!(o.keys.len() > super::KEY_INDEX);
     assert_eq!((o.keys[super::KEY_INDEX].name, o.keys[super::KEY_INDEX].code), ("key.sort", 19));
 }
 
@@ -406,7 +406,7 @@ fn a_hotbar_swap_that_crosses_a_pickup_is_repaired_by_the_resync() {
             fill(&mut p, &mut r, &all, 60);
             let mut rig = Rig::new(p, 4);
             let before = totals(&window_dump(&rig.p), None);
-            rig.p.sort.request(Request { part: Part::Player, order: Order::Rows, speed: Speed::Normal, section: Some(section.clone()) });
+            rig.p.sort.request(Request { part: Part::Player, order: Order::Rows, speed: Speed::Normal, section: Some(section.clone()), kept: Vec::new() });
             for _ in 0..t {
                 rig.step();
             }
@@ -431,7 +431,7 @@ fn a_hotbar_swap_that_crosses_a_pickup_is_repaired_by_the_resync() {
             assert_eq!(after, want, "{what}: items, log {:?}", rig.p.sort.log);
             if rig.log_has("foreign change") {
                 hits += 1;
-                let req = Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: Some(section.clone()) };
+                let req = Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: Some(section.clone()), kept: Vec::new() };
                 let goal = trigger::goal(&rig.p, &req).unwrap();
                 let pl = plan(&rig.p.inv, trigger::menu_of(&rig.p), &goal.section, &goal.target, &PlanOpts::default()).unwrap();
                 assert_eq!(pl.steps.len(), 0, "{what}: sorted after the pickup");
@@ -451,7 +451,7 @@ fn a_sort_with_hotbar_swaps_uses_mode_two_and_ends_identically() {
     fill(&mut p, &mut r, &(9..45).collect::<Vec<_>>(), 70);
     let mut rig = Rig::new(p, 2);
     let before = totals(&window_dump(&rig.p), None);
-    rig.p.sort.request(Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: Some((9..45).collect()) });
+    rig.p.sort.request(Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: Some((9..45).collect()), kept: Vec::new() });
     rig.run_while_busy(2000);
     rig.assert_same("hotbar swaps");
     assert_eq!(rig.srv.refusals, 0);
@@ -468,7 +468,7 @@ fn a_refusal_without_a_foreign_change_makes_the_sort_slow_and_replans() {
     let before = totals(&window_dump(&rig.p), None);
     // the server's slot differs and nobody told the client
     // (a stack the plan picks up with an empty cursor: its prediction carries the count the client believes in)
-    let goal = trigger::goal(&rig.p, &Request { part: Part::Container, order: Order::Rows, speed: Speed::Fast, section: None }).unwrap();
+    let goal = trigger::goal(&rig.p, &Request { part: Part::Container, order: Order::Rows, speed: Speed::Fast, section: None, kept: Vec::new() }).unwrap();
     let pl = plan(&rig.p.inv, trigger::menu_of(&rig.p), &goal.section, &goal.target, &PlanOpts::default()).unwrap();
     let slot = pl.steps.iter().find(|st| st.action == 0 && st.pre_cursor.is_none() && st.pre_slot.is_some()).map(|st| st.slot).expect("a pick-up");
     let old = rig.srv.slot(slot).unwrap();
@@ -641,4 +641,164 @@ fn nothing_is_sent_while_not_on_a_server() {
     rig.step();
     assert!(rig.srv.received.is_empty());
     assert!(!rig.p.sort.busy());
+}
+
+// ---- Deposit (EXT-SORT-9) ----
+
+fn kept_pattern() -> Vec<bool> {
+    (0..36).map(|i| i % 5 == 0).collect()
+}
+
+/// The window slots of the inventory indices that are kept, and what they hold.
+fn kept_stacks(p: &SandboxPlayer, kept: &[bool]) -> Vec<Option<(i32, i32, i32)>> {
+    let menu = trigger::menu_of(p);
+    (0..36).filter(|&i| kept[i]).map(|i| mc_core::menu::slot_of(&p.inv, menu, trigger::layout_slot(menu, i)).filter(|s| s.size > 0).map(|s| (s.id, s.metadata, s.size))).collect()
+}
+
+fn chest_sum(p: &SandboxPlayer, n: usize) -> i32 {
+    (0..n).filter_map(|s| p.open_slot(s)).map(|s| s.size).sum()
+}
+
+#[test]
+fn a_deposit_ends_identically_on_both_sides_at_every_speed_and_latency() {
+    let mut deposits = 0;
+    for mode in [mc_core::inv_sort::DepositMode::Smart, mc_core::inv_sort::DepositMode::All] {
+        for speed in [Speed::Fast, Speed::Normal, Speed::Slow] {
+            for latency in [0, 3] {
+                for (slots, order, seed) in [(27, Order::Groups, 11), (54, Order::Rows, 12), (27, Order::GroupColumns, 13)] {
+                    let what = format!("{mode:?} {speed:?} latency {latency} chest {slots} {order:?}");
+                    let mut rig = chest_rig(slots, seed * 100 + latency, latency);
+                    // (a lighter chest, so that something fits)
+                    let mut r = Lcg(seed);
+                    let cs: Vec<usize> = (0..slots).collect();
+                    fill(&mut rig.p, &mut r, &cs, 35);
+                    // the server mirrors the client's window
+                    rig.srv = FakeVanillaServer::new(&rig.p, latency);
+                    let kept = kept_pattern();
+                    let req = Request { part: Part::Deposit(mode), order, speed, section: None, kept: kept.clone() };
+                    let Ok(goal) = trigger::goal(&rig.p, &req) else { continue };
+                    deposits += 1;
+                    let before = totals(&window_dump(&rig.p), None);
+                    let kept_before = kept_stacks(&rig.p, &kept);
+                    let chest_before = chest_sum(&rig.p, slots);
+                    rig.p.sort.request(req);
+                    let ticks = rig.run_while_busy(6000);
+                    assert!(!rig.p.sort.busy(), "{what}: still busy after {ticks} ticks, log {:?}", rig.p.sort.log);
+                    rig.assert_same(&what);
+                    assert_eq!(rig.srv.refusals, 0, "{what}: the server refused a click, log {:?}", rig.p.sort.log);
+                    assert_eq!(totals(&window_dump(&rig.p), None), before, "{what}: items were created or lost");
+                    for (i, &s) in goal.section.iter().enumerate() {
+                        assert!(same_option(rig.srv.slot(s).as_ref(), goal.target[i].as_ref()), "{what}: slot {s} is not the deposit's target");
+                    }
+                    assert_eq!(kept_stacks(&rig.p, &kept), kept_before, "{what}: a kept slot changed");
+                    assert!(chest_sum(&rig.p, slots) > chest_before, "{what}: the chest gained nothing");
+                    assert!(rig.log_has("layout reached"), "{what}: {:?}", rig.p.sort.log);
+                    assert!(rig.p.inv.cursor.is_none());
+                    // a second press has nothing left to do (Smart) or finds the chest laid out (All)
+                    let again = trigger::goal(&rig.p, &Request { part: Part::Deposit(mode), order, speed, section: None, kept: kept.clone() });
+                    if let Ok(g) = again {
+                        let pl = plan(&rig.p.inv, trigger::menu_of(&rig.p), &g.section, &g.target, &PlanOpts::default()).unwrap();
+                        assert_eq!(pl.steps.len(), 0, "{what}: the second deposit still has {} clicks", pl.steps.len());
+                    }
+                }
+            }
+        }
+    }
+    assert!(deposits >= 20, "{deposits} deposits ran");
+}
+
+#[test]
+fn a_foreign_change_during_a_deposit_plans_again_from_the_servers_state() {
+    let mut hit = 0;
+    for t in 1..=6u64 {
+        let what = format!("t={t}");
+        let mut rig = chest_rig(27, 700 + t, 3);
+        let kept = kept_pattern();
+        let victim = (0..27).find(|&s| rig.srv.slot(s).is_some()).unwrap();
+        rig.p.sort.request(Request { part: Part::Deposit(mc_core::inv_sort::DepositMode::All), order: Order::Rows, speed: Speed::Normal, section: None, kept: kept.clone() });
+        for _ in 0..t {
+            rig.step();
+        }
+        let now = rig.srv.slot(victim);
+        rig.srv.foreign_set(victim, None);
+        rig.run_while_busy(6000);
+        assert!(!rig.p.sort.busy(), "{what}: {:?}", rig.p.sort.log);
+        rig.assert_same(&what);
+        if rig.log_has("foreign change") {
+            hit += 1;
+        }
+        let _ = now;
+    }
+    assert!(hit >= 3, "the foreign change reached a running deposit in {hit} cases");
+}
+
+#[test]
+fn the_deposit_key_is_wanted_only_when_on_and_free() {
+    use trigger::key_wanted as w;
+    assert!(w(47, 47, -98, 16, false, true));
+    assert!(!w(47, 47, -98, 16, false, false), "off: nothing");
+    assert!(!w(47, 47, 47, 16, false, true), "the pick key wins");
+    assert!(!w(47, 47, -98, 16, true, true), "F3 + key is vanilla's");
+}
+
+#[test]
+fn the_deposit_key_is_the_eighteenth_binding_and_v_by_default() {
+    let dir = std::env::temp_dir().join(format!("mcr-deposit-key-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let o = crate::options::GameOptions::new(&dir);
+    assert_eq!(super::DEPOSIT_KEY_INDEX, super::KEY_INDEX + 1);
+    assert_eq!(o.keys.len(), super::DEPOSIT_KEY_INDEX + 1);
+    assert_eq!((o.keys[super::DEPOSIT_KEY_INDEX].name, o.keys[super::DEPOSIT_KEY_INDEX].code), ("key.sortdeposit", 47));
+    // free: no other binding has it
+    assert_eq!(o.keys.iter().filter(|k| k.code == 47).count(), 1);
+}
+
+#[test]
+fn a_deposit_asks_for_a_container_that_takes_one_and_does_nothing_otherwise() {
+    // the player's own window, a furnace, and a game that is not on a server
+    let mut own = SandboxPlayer::new();
+    own.net = true;
+    trigger::press_deposit(&mut own, false, Vec::new(), Order::Groups, Speed::Fast);
+    assert!(!own.sort.busy(), "no container open");
+    let mut furnace = chest_player(27, 7);
+    furnace.open.as_mut().unwrap().menu.kind = mc_core::menu::MenuKind::Furnace(0, 0, 0);
+    furnace.open.as_mut().unwrap().menu.grid = vec![None; 3];
+    trigger::press_deposit(&mut furnace, true, Vec::new(), Order::Groups, Speed::Fast);
+    assert!(!furnace.sort.busy(), "a furnace takes no deposit");
+    let mut offline = chest_player(27, 7);
+    offline.net = false;
+    trigger::press_deposit(&mut offline, true, Vec::new(), Order::Groups, Speed::Fast);
+    assert!(!offline.sort.busy(), "not on a server");
+    let mut chest = chest_player(27, 7);
+    trigger::press_deposit(&mut chest, true, Vec::new(), Order::Groups, Speed::Fast);
+    assert!(chest.sort.busy(), "a chest takes one");
+    assert!(matches!(chest.sort.pending_part(), Some(Part::Deposit(mc_core::inv_sort::DepositMode::All))));
+    let mut chest = chest_player(27, 7);
+    trigger::press_deposit(&mut chest, false, Vec::new(), Order::Groups, Speed::Fast);
+    assert!(matches!(chest.sort.pending_part(), Some(Part::Deposit(mc_core::inv_sort::DepositMode::Smart))));
+}
+
+#[test]
+fn the_kept_slots_come_from_the_players_layout_in_the_file() {
+    use mc_core::inv_sort::{Layout, SortingFile};
+    let dir = std::env::temp_dir().join(format!("mcr-deposit-kept-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = super::store::path(&dir);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(super::store::kept_slots(&dir, "Steve"), vec![false; 36], "no file: nothing is kept");
+    let mut lay = Layout::empty();
+    lay.set_kept(0, true).unwrap();
+    lay.set_kept(8, true).unwrap();
+    lay.set_kept(20, true).unwrap();
+    let mut f = SortingFile::default();
+    f.player_mut("Steve").set_layout("Mine", lay);
+    f.player_mut("Steve").select("world-x", "Mine");
+    super::store::save(&path, &f).unwrap();
+    super::store::set_scope(Some("world-x"));
+    let k = super::store::kept_slots(&dir, "Steve");
+    super::store::set_scope(None);
+    let want: Vec<bool> = (0..36).map(|i| [0, 8, 20].contains(&i)).collect();
+    assert_eq!(k, want);
+    assert_eq!(super::store::kept_slots(&dir, "Alex"), vec![false; 36], "another player keeps nothing");
+    let _ = std::fs::remove_dir_all(&dir);
 }

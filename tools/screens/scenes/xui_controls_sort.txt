@@ -1,4 +1,4 @@
-# EXT-SORT-3: a Rust-only scene: Controls with Inventory Sorting on, the seventeenth key (Sort) listed, the rows 21 px apart so Done fits in 240 px.
+# EXT-SORT-3: a Rust-only scene: Controls with Inventory Sorting on, the seventeenth and eighteenth keys (Sort, Deposit) listed, the rows 21 px apart so Done fits in 240 px.
 golden=menu_options
 rustonly=1
 world=packs

@@ -20,7 +20,7 @@
 
 use super::trigger::{self, same_option};
 use crate::player::{NetOut, SandboxPlayer};
-use mc_core::inv_sort::{plan, Order, PlanOpts, Step};
+use mc_core::inv_sort::{plan, DepositMode, Order, PlanOpts, Step};
 use mc_core::item::ItemStack;
 use std::collections::VecDeque;
 
@@ -70,6 +70,9 @@ pub enum Part {
     Container,
     /// The player's main inventory (of the open window, or of window 0).
     Player,
+    /// The Deposit bind (EXT-SORT-9): the player's items that are not in a kept slot go into the open container (the stacks the container already
+    /// holds an item or group of, or all of them), and the container and the stacks that took part are laid out for it.
+    Deposit(DepositMode),
 }
 
 /// A sort asked for.
@@ -82,6 +85,8 @@ pub struct Request {
     /// The window slots to sort, rows of nine in the order of the layout; `None`: the part's own section (`trigger::container_section` /
     /// `player_section`). A section with the hotbar in it makes the plan use hotbar swaps (the layouts of EXT-SORT-5, the tests).
     pub section: Option<Vec<usize>>,
+    /// `kept[i]` for the Deposit bind: the layout's slots that never move (0..9 the hotbar, 9..36 the main inventory; empty: none).
+    pub kept: Vec<bool>,
 }
 
 /// What the connection told the executor since its last tick.
@@ -168,6 +173,12 @@ impl Sorter {
         if !self.busy() {
             self.pending = Some(req);
         }
+    }
+
+    /// The part of the sort that is asked for and has not started (tests).
+    #[cfg(test)]
+    pub fn pending_part(&self) -> Option<Part> {
+        self.pending.as_ref().map(|r| r.part)
     }
 
     /// A refusal without a foreign change made the clicks Slow on this connection.
@@ -503,7 +514,7 @@ impl Sorter {
                     } else {
                         self.foreign_change();
                     }
-                } else if !resync && ((w == window && slot >= 0) || (w == 0 && part == Part::Player && window != 0 && (36..45).contains(&slot))) {
+                } else if !resync && ((w == window && slot >= 0) || (w == 0 && matches!(part, Part::Player | Part::Deposit(_)) && window != 0 && (36..45).contains(&slot))) {
                     // (the second case: the server put something into a hotbar slot of the player's own menu, which is the inventory under
                     // the open window)
                     self.foreign_change();

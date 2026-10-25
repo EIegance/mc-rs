@@ -192,7 +192,7 @@ impl Live {
     }
 
     fn sort(&mut self, part: Part, order: Order, speed: Speed) {
-        self.p.sort.request(Request { part, order, speed, section: None });
+        self.p.sort.request(Request { part, order, speed, section: None, kept: Vec::new() });
         let mut n = 0;
         while self.p.sort.busy() {
             self.step();
@@ -224,7 +224,7 @@ fn a_chest_is_sorted_by_clicks_and_the_servers_contents_are_the_layout() {
         l.open(chest);
         let before = dump(&l.server_chest(chest));
         assert_eq!(before, (0..27).map(|i| l.p.open_slot(i).map(|s| (s.id, s.metadata, s.size))).collect::<Vec<_>>(), "the client has the server's chest");
-        let goal = trigger::goal(&l.p, &Request { part: Part::Container, order, speed, section: None }).unwrap();
+        let goal = trigger::goal(&l.p, &Request { part: Part::Container, order, speed, section: None, kept: Vec::new() }).unwrap();
         l.sort(Part::Container, order, speed);
         let after = l.server_chest(chest);
         for (i, want) in goal.target.iter().enumerate() {
@@ -259,7 +259,7 @@ fn the_players_inventory_is_sorted_through_window_zero() {
     assert!(has >= 4, "the gives arrived: {has} slots");
     let section = trigger::player_section(&l.p.menu);
     let (inv_before, target) = {
-        let g = trigger::goal(&l.p, &Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: None }).unwrap();
+        let g = trigger::goal(&l.p, &Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: None, kept: Vec::new() }).unwrap();
         (section.iter().map(|&s| l.p.menu_slot(s).cloned()).collect::<Vec<_>>(), g.target)
     };
     l.sort(Part::Player, Order::Rows, Speed::Fast);
@@ -276,5 +276,160 @@ fn the_players_inventory_is_sorted_through_window_zero() {
     let n_before: i32 = inv_before.iter().flatten().map(|s| s.size).sum();
     let n_after: i32 = section.iter().filter_map(|&s| sp.inventory.items[s].as_ref()).map(|s| s.size).sum();
     assert_eq!(n_before, n_after, "no item lost");
+    assert!(!l.p.sort.log.iter().any(|m| m.contains("refused") || m.contains("giving up")), "{:?}", l.p.sort.log);
+}
+
+// ---- Deposit (EXT-SORT-9) ----
+
+impl Live {
+    fn deposit(&mut self, mode: mc_core::inv_sort::DepositMode, kept: &[bool]) {
+        self.p.sort.request(Request { part: Part::Deposit(mode), order: Order::Groups, speed: Speed::Fast, section: None, kept: kept.to_vec() });
+        let mut n = 0;
+        while self.p.sort.busy() {
+            self.step();
+            n += 1;
+            assert!(n < 600, "the deposit did not end: {:?}", self.p.sort.log);
+        }
+        self.run(15);
+    }
+
+    /// The server's own inventory: `items[i]` with the layout's index (0..9 the hotbar, 9..36 the main inventory).
+    fn server_inventory(&mut self) -> Vec<Option<ItemStack>> {
+        use mc_core::entity::Entity;
+        let eid = self.server.host.server.net().players[0].eid;
+        match self.server.host.server.world.entity_map.get(&eid) {
+            Some(Entity::Player(sp)) => (0..36).map(|i| sp.inventory.items[i].clone()).collect(),
+            _ => panic!("the player"),
+        }
+    }
+
+    fn give(&mut self, id: i32, n: i32) {
+        self.remote.send_chat(&format!("/give McLocal {id} {n}"));
+        self.run(4);
+    }
+}
+
+fn total(v: &[Option<ItemStack>], id: i32) -> i32 {
+    v.iter().flatten().filter(|s| s.id == id).map(|s| s.size).sum()
+}
+
+/// A chest with stone (3 stacks of different counts), apples and a diamond; the player carries stone, cobblestone, dirt, apples, coal, diamonds
+/// and a sword. Returns the live game with the chest open.
+fn deposit_game() -> (Live, (i32, i32, i32)) {
+    let mut l = Live::new();
+    l.server.host.server.net().cheats = true;
+    let chest = l.chest_with(&[(0, ItemStack::new(1, 40, 0)), (1, ItemStack::new(1, 64, 0)), (4, ItemStack::new(260, 5, 0)), (9, ItemStack::new(264, 2, 0))]);
+    for (id, n) in [(1, 50), (4, 33), (3, 20), (260, 10), (263, 9), (264, 4), (276, 1)] {
+        l.give(id, n);
+    }
+    l.run(10);
+    l.open(chest);
+    (l, chest)
+}
+
+#[test]
+fn the_smart_deposit_moves_matching_stacks_into_the_servers_chest() {
+    use mc_core::inv_sort::DepositMode;
+    let (mut l, chest) = deposit_game();
+    let inv_before = l.server_inventory();
+    assert_eq!(total(&inv_before, 1), 50, "the gives arrived");
+    // the slot with the cobblestone is kept (it matches by group, and stays)
+    let first = (0..36).find(|&i| inv_before[i].as_ref().is_some_and(|s| s.id == 4)).unwrap();
+    let mut kept = vec![false; 36];
+    kept[first] = true;
+    let kept_stack = inv_before[first].clone();
+    let before_chest = l.server_chest(chest);
+    l.deposit(DepositMode::Smart, &kept);
+    let chest_after = l.server_chest(chest);
+    let inv_after = l.server_inventory();
+    assert!(!l.p.sort.log.iter().any(|m| m.contains("refused") || m.contains("giving up")), "{:?}", l.p.sort.log);
+    assert!(l.p.inv.cursor.is_none());
+    // the kept slot is untouched
+    assert!(same_option(inv_after[first].as_ref(), kept_stack.as_ref()), "the kept slot");
+    // what matched went in (unless it was the kept stack), what did not stayed
+    let kept_id = kept_stack.as_ref().map(|s| s.id);
+    let moved = |id: i32| total(&chest_after, id) - total(&before_chest, id);
+    for id in [1, 4, 260, 264, 263] {
+        let expect = total(&inv_before, id) - if kept_id == Some(id) { kept_stack.as_ref().unwrap().size } else { 0 };
+        assert_eq!(moved(id), expect, "item {id}: deposited");
+        assert_eq!(total(&inv_after, id), total(&inv_before, id) - expect, "item {id}: left in the inventory");
+    }
+    assert_eq!(moved(3), 0, "dirt is another group");
+    assert_eq!(moved(263), 9, "coal is of the group of the diamond");
+    assert_eq!(moved(276), 0, "the sword does not match");
+    // the client's window is the server's
+    assert_eq!(dump(&chest_after), (0..27).map(|i| l.p.open_slot(i).map(|s| (s.id, s.metadata, s.size))).collect::<Vec<_>>());
+    // stone topped up, in the cells it had, the remaining 26 a new stack
+    assert_eq!(chest_after[1].as_ref().map(|s| (s.id, s.size)), Some((1, 64)));
+    assert_eq!(chest_after[0].as_ref().map(|s| (s.id, s.size)), Some((1, 64)), "the 40 stone is topped up to 64");
+    assert_eq!(chest_after.iter().flatten().filter(|s| s.id == 1 && s.size == 26).count(), 1);
+}
+
+#[test]
+fn the_deposit_all_puts_everything_that_is_not_kept_into_the_chest_sorted() {
+    use mc_core::inv_sort::DepositMode;
+    let (mut l, chest) = deposit_game();
+    let inv_before = l.server_inventory();
+    let first = (0..36).find(|&i| inv_before[i].as_ref().is_some_and(|s| s.id == 4)).unwrap();
+    let mut kept = vec![false; 36];
+    kept[first] = true;
+    let kept_stack = inv_before[first].clone();
+    l.deposit(DepositMode::All, &kept);
+    let chest_after = l.server_chest(chest);
+    let inv_after = l.server_inventory();
+    assert!(!l.p.sort.log.iter().any(|m| m.contains("refused") || m.contains("giving up")), "{:?}", l.p.sort.log);
+    for (i, s) in inv_after.iter().enumerate() {
+        if i == first {
+            assert!(same_option(s.as_ref(), kept_stack.as_ref()), "the kept slot");
+        } else {
+            assert!(s.is_none(), "slot {i} still holds {:?}", s.as_ref().map(|s| (s.id, s.size)));
+        }
+    }
+    for id in [1, 4, 3, 260, 263, 264, 276] {
+        let kept_n = if kept_stack.as_ref().map(|s| s.id) == Some(id) { kept_stack.as_ref().unwrap().size } else { 0 };
+        let want = match id {
+            1 => 40 + 64 + 50,
+            4 => 33,
+            3 => 20,
+            260 => 5 + 10,
+            263 => 9,
+            264 => 2 + 4,
+            _ => 1,
+        } - kept_n;
+        assert_eq!(total(&chest_after, id), want, "item {id}");
+    }
+    // the chest is the Groups layout of its contents
+    let stacks: Vec<ItemStack> = chest_after.iter().flatten().cloned().collect();
+    let merged: Vec<Option<ItemStack>> = mc_core::inv_sort::merged_multiset(&stacks).into_iter().map(Some).collect();
+    let want = mc_core::inv_sort::layout(&merged, &mc_core::inv_sort::Grid::chest(3), Order::Groups);
+    for (i, w) in want.iter().enumerate() {
+        assert!(same_option(chest_after[i].as_ref(), w.as_ref()), "cell {i} is {:?}, the preset wants {:?}", dump(&chest_after)[i], dump(&want)[i]);
+    }
+    assert_eq!(dump(&chest_after), (0..27).map(|i| l.p.open_slot(i).map(|s| (s.id, s.metadata, s.size))).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_full_chest_takes_what_fits_and_the_rest_stays_in_the_inventory() {
+    use mc_core::inv_sort::DepositMode;
+    let mut l = Live::new();
+    l.server.host.server.net().cheats = true;
+    // 26 cells hold pickaxes of different wear (they never top up), cell 26 holds 60 stone
+    let mut items: Vec<(usize, ItemStack)> = (0..26).map(|i| (i, ItemStack::new(257, 1, i as i32 * 3))).collect();
+    items.push((26, ItemStack::new(1, 60, 0)));
+    let chest = l.chest_with(&items);
+    for (id, n) in [(1, 20), (264, 3), (4, 5)] {
+        l.give(id, n);
+    }
+    l.run(10);
+    l.open(chest);
+    l.deposit(DepositMode::All, &[false; 36]);
+    let chest_after = l.server_chest(chest);
+    let inv_after = l.server_inventory();
+    assert_eq!(total(&chest_after, 1), 64, "four stone fit in the partial stack");
+    assert_eq!(total(&inv_after, 1), 16);
+    assert_eq!(total(&inv_after, 264), 3, "no free cell: the diamonds stay");
+    assert_eq!(total(&inv_after, 4), 5);
+    assert_eq!(chest_after.iter().flatten().count(), 27, "the chest is full");
+    assert!(l.p.inv.cursor.is_none());
     assert!(!l.p.sort.log.iter().any(|m| m.contains("refused") || m.contains("giving up")), "{:?}", l.p.sort.log);
 }

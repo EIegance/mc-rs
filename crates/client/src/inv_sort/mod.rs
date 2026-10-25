@@ -35,6 +35,13 @@ pub const KEY_INDEX: usize = 16;
 pub const KEY_NAME: &str = "key.sort";
 pub const DEFAULT_KEY: i32 = 19;
 
+/// The Deposit key (EXT-SORT-9): the eighteenth binding, `key.sortdeposit`, V by default (a free key: no vanilla binding, not W A S D, not the
+/// Rust client's own R, C and F9). Listed in Controls and acting only while Inventory Sorting is on, with a container open. Ctrl + the key
+/// deposits everything that is not kept.
+pub const DEPOSIT_KEY_INDEX: usize = 17;
+pub const DEPOSIT_KEY_NAME: &str = "key.sortdeposit";
+pub const DEPOSIT_DEFAULT_KEY: i32 = 47;
+
 /// The registry keys of the extension: they have no typed view, the store holds their words (like `option_hints`).
 pub const KEYS: [&str; 3] = ["inv_sort", "inv_sort_chest", "inv_sort_speed"];
 

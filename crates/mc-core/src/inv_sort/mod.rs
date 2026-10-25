@@ -10,10 +10,12 @@
 //! * [`assign`]: a whole player layout resolved to a target arrangement (design 5.2).
 //! * [`presets`]: the built-in layouts (design 5.3).
 //! * [`store`]: the `rust-sorting.txt` text format (design 13), versioned.
+//! * [`deposit`]: the target of the Deposit bind (EXT-SORT-9): the player's items into an open container.
 //!
 //! Nothing here sends a click or touches a vanilla code path: it is display / arrangement logic only.
 
 pub mod assign;
+pub mod deposit;
 pub mod groups_table;
 pub mod key;
 pub mod kind;
@@ -27,6 +29,7 @@ pub mod plan;
 pub use key::{sort_key, SortKey};
 pub use kind::{max_stack, merged_multiset, Kind};
 pub use layout::{layout, layout_targets, Fit, Grid, GroupLevel, Order, Targets};
+pub use deposit::{deposit, Deposit, DepositMode};
 pub use assign::{resolve, FreeHotbar, Options, Resolved};
 pub use presets::{preset, presets, PRESET_NAMES};
 pub use rank::{best_key, quality_rank, Pick, Prefer, RankOptions, Tier, ToolType};

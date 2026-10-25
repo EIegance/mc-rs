@@ -75,6 +75,17 @@ pub fn save_player(path: &Path, entry: &mc_core::inv_sort::store::PlayerEntry) -
     save(path, &now.file)
 }
 
+/// The slots of the layout that applies to `player` here that are marked Kept (`kept[i]`: 0..9 the hotbar, 9..36 the main inventory): the slots
+/// the Deposit bind never empties. Read from the file at the key press; no layout, or no file, keeps nothing.
+pub fn kept_slots(game_dir: &Path, player: &str) -> Vec<bool> {
+    let loaded = load(&path(game_dir));
+    let scope = scope();
+    match loaded.file.player(player) {
+        Some(p) => p.active(scope.as_deref().unwrap_or("")).1.kept(),
+        None => vec![false; mc_core::inv_sort::rules::SLOTS],
+    }
+}
+
 static SCOPE: Mutex<Option<String>> = Mutex::new(None);
 
 /// The game entered a world or a server (`world_scope` / `server_scope` of `mc_core::stats_store`); `None`: it left.
