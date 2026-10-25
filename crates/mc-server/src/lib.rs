@@ -34,6 +34,7 @@ pub mod console;
 pub mod interact;
 pub mod achievement_ext;
 pub mod ench_config_file;
+pub mod dmd_config_file;
 pub mod chat;
 pub mod commands;
 pub use mc_core::item_display_names as item_names;
@@ -342,6 +343,8 @@ pub struct Net {
     pub announce_achievements: bool,
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
+    /// `mob-difficulty` (DMD-1, extension, default off = None): the Dynamic Mob Difficulty parameters (the commands of DMD-3 read it).
+    pub dmd_config: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
     /// The achievements each player has earned on this server (`achievement_ext`), loaded on the player's first earn.
     pub(crate) achievement_records: std::collections::HashMap<String, std::collections::BTreeSet<i32>>,
     /// The command registry (built on first use), and the English text of the server's language (the console log).
@@ -479,6 +482,7 @@ impl Net {
             share_skins: true,
             announce_achievements: false,
             ench_config: None,
+            dmd_config: None,
             achievement_records: std::collections::HashMap::new(),
             registry: None,
             lang: commands::Lang::default(),
@@ -1342,6 +1346,21 @@ impl Server {
             o.world.mob_caps = caps;
         }
         caps
+    }
+
+    /// The extension `mob-difficulty` (DMD-1): sets [`World::dmd`] on the overworld, the Nether and the End (each with its own Random
+    /// seeded from its world seed) and remembers the config for the commands. `None` is vanilla: every world's `dmd` stays `None`.
+    /// Call after the dimensions exist. Inert in DMD-1: nothing reads the runtime yet.
+    pub fn set_mob_difficulty(&mut self, cfg: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>) {
+        let make = |w: &mut mc_core::world::World| {
+            let seed = w.source.as_ref().map_or(0, |s| s.seed);
+            w.dmd = cfg.as_ref().map(|c| Box::new(mc_core::dmd_ext::DmdWorld::new(c.clone(), seed)));
+        };
+        make(&mut self.world);
+        for o in self.net().others.iter_mut() {
+            make(&mut o.world);
+        }
+        self.net().dmd_config = cfg.clone();
     }
 
     /// The extension `server-relight` (P7-14, SRL-1): sets [`World::server_relight`] on the overworld, the Nether and the End.

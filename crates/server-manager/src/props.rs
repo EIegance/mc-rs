@@ -456,8 +456,8 @@ mod tests {
             mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Client && !KEYS.iter().any(|k| k.key == server_key_of(s))).collect();
         let keys: Vec<&str> = rows.iter().map(|r| r.def.key).collect();
         assert_eq!(keys, server.iter().map(|s| server_key_of(s)).collect::<Vec<_>>());
-        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX) make 15
-        assert_eq!(rows.len(), 15);
+        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX) and the DMD row (DMD-1) make 16
+        assert_eq!(rows.len(), 16);
         for (row, s) in rows.iter().zip(&server) {
             assert_eq!(row.label, s.label, "{}", row.def.key);
             assert_eq!(row.def.help, s.hint, "{}", row.def.key);

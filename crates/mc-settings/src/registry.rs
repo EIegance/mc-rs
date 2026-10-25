@@ -410,6 +410,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
         .integrated("enchanting-rework")
         .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties."),
+    tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
+        .integrated("mob-difficulty")
+        .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties."),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes."),

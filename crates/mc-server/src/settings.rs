@@ -121,6 +121,9 @@ pub struct DedicatedSettings {
     /// The extension `enchanting-rework` (ENCH-1; not a vanilla property): the enchanting / anvil / repair rework, parameters in
     /// `enchanting-rework.properties` next to `server.properties`. Default false (vanilla); read (and written back) only when the file has it.
     pub enchanting_rework: bool,
+    /// The extension `mob-difficulty` (DMD-1; not a vanilla property): Dynamic Mob Difficulty, parameters in `mob-difficulty.properties`
+    /// next to `server.properties`. Default false (vanilla); read (and written back) only when the file has it.
+    pub mob_difficulty: bool,
     pub max_players: i32,
     pub white_list: bool,
     /// None when the command line named the world.
@@ -202,6 +205,7 @@ impl DedicatedSettings {
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
+        let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -249,6 +253,7 @@ impl DedicatedSettings {
             share_skins,
             announce_achievements,
             enchanting_rework,
+            mob_difficulty,
             max_players,
             white_list,
             level_name,
@@ -314,6 +319,9 @@ impl DedicatedSettings {
         }
         if self.enchanting_rework {
             v.push("enchanting-rework=true: an extension: the enchanting table, anvil and repair rules are reworked (parameters in enchanting-rework.properties; vanilla 1.6.4 has none of it)".to_string());
+        }
+        if self.mob_difficulty {
+            v.push("mob-difficulty=true: an extension: hostile mobs grow faster, stronger and smarter with the level of the player they chase (parameters in mob-difficulty.properties; vanilla 1.6.4 has none of it)".to_string());
         }
         if self.server_relight {
             v.push("server-relight=true: an extension: the server relights stale light and resends it; changes mob spawning / grass / snow where light was wrong".to_string());
@@ -389,6 +397,21 @@ mod tests {
         let (v, notice, file) = read(b"");
         assert!(!v && !notice && !file.contains("enchanting-rework"), "{file}");
         for (text, want) in [(&b"enchanting-rework=true\n"[..], true), (b"enchanting-rework=false\n", false), (b"enchanting-rework=maybe\n", false)] {
+            let (v, notice, _) = read(text);
+            assert_eq!((v, notice), (want, want), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn mob_difficulty_is_off_unless_the_file_says_true_and_is_never_added_to_the_file() {
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+            (s.mob_difficulty, s.notices().iter().any(|n| n.starts_with("mob-difficulty=true")), p.store_text(0))
+        };
+        let (v, notice, file) = read(b"");
+        assert!(!v && !notice && !file.contains("mob-difficulty"), "{file}");
+        for (text, want) in [(&b"mob-difficulty=true\n"[..], true), (b"mob-difficulty=false\n", false), (b"mob-difficulty=maybe\n", false)] {
             let (v, notice, _) = read(text);
             assert_eq!((v, notice), (want, want), "{text:?}");
         }

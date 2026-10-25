@@ -637,6 +637,9 @@ pub struct World {
     pub monster_spawn_block_light_limit: i32,
     /// The extension mob caps (see [`MobCaps`]); [`MobCaps::VANILLA`] is vanilla.
     pub mob_caps: MobCaps,
+    /// The extension `mob-difficulty` (DMD-1; not a vanilla property): the Dynamic Mob Difficulty runtime. `None` (the default) is vanilla:
+    /// no field is read, no Random is drawn, no packet changes. Inert in DMD-1 (nothing reads it yet).
+    pub dmd: Option<Box<crate::dmd_ext::DmdWorld>>,
     /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
     /// False (the default) is vanilla: no hook runs, nothing is queued, no extra packet is sent.
     pub server_relight: bool,
@@ -1035,6 +1038,7 @@ impl World {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             monster_spawn_block_light_limit: VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
             mob_caps: MobCaps::VANILLA,
+            dmd: None,
             server_relight: false,
             relight_ext: Default::default(),
             spawn_monsters: false,

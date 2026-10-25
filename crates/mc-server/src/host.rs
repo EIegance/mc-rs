@@ -58,6 +58,8 @@ pub struct HostConfig {
     /// The extension `enchanting-rework` (ENCH-1): the parameters of the enchanting / anvil / repair rework, or None (off, the default: vanilla).
     /// Inert until ENCH-4: nothing reads it yet.
     pub enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
+    /// The extension `mob-difficulty` (DMD-1): the parameters of Dynamic Mob Difficulty, or None (off, the default: vanilla). Inert until DMD-2.
+    pub mob_difficulty: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
@@ -225,6 +227,7 @@ impl Host {
         server.net().allow_flight = cfg.allow_flight;
         server.net().announce_achievements = cfg.announce_achievements;
         server.net().ench_config = cfg.enchanting_rework.clone();
+        server.set_mob_difficulty(cfg.mob_difficulty.clone());
         server.net().nether_allowed = cfg.allow_nether;
         // (hidden test hook of tests/crash_safety.rs: MC_SERVE_TEST_PANIC_TICK=N makes server tick N panic)
         if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {
@@ -682,6 +685,7 @@ mod tests {
             server_relight: false,
             announce_achievements: false,
             enchanting_rework: None,
+            mob_difficulty: None,
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,
