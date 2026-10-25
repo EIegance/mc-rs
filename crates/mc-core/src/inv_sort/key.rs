@@ -38,8 +38,9 @@ pub fn lookup(id: i32, meta: i32) -> Option<Entry> {
 }
 
 /// The total order of stacks (design 3.3), field by field:
-/// group, `order_in_group`, listed before unlisted metas, metadata (the damage of a tool), the quality rank (0 until
-/// EXT-SORT-5), enchantments (none first), the display name, the canonical tag bytes (no tag first), the larger stack
+/// group, `order_in_group`, listed before unlisted metas, metadata (the damage of a tool), the quality rank
+/// (`rank::quality_rank`: a more enchanted tool first), enchantments (none first), the display name, the canonical tag bytes
+/// (no tag first), the larger stack
 /// first, and finally the current slot (equal stacks keep their relative order). `subgroup` is not part of it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SortKey {
@@ -89,5 +90,5 @@ pub fn sort_key(stack: &ItemStack, slot: usize) -> SortKey {
         }
         tag = canonical_bytes(t);
     }
-    SortKey { group, order, unlisted, meta: stack.metadata, quality: 0, ench, name, tag, count: Reverse(stack.size), slot }
+    SortKey { group, order, unlisted, meta: stack.metadata, quality: super::rank::quality_rank(stack), ench, name, tag, count: Reverse(stack.size), slot }
 }
