@@ -48,6 +48,7 @@ rain_radius=fast
 entity_shadows=off
 biome_blend=5
 fog_cull=on
+dynamic_lights=fancy
 zoom_key=off
 zoom_amount=7
 zoom_easing=on

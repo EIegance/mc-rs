@@ -35,6 +35,10 @@ struct Pass {
     // the render origins' block x and z of the lowest one (VKDIFF, see `vs_main`), then per render origin the translation of model-view * T(origin - camera)
     grp: vec4<i32>,
     t1: array<vec4<f32>, 25>,
+    // GFXFIX-3 (dynamic lights, not vanilla): the number of lights (x; 0 = none, the shader's output is then exactly what it was without them) and the lights,
+    // camera-relative xyz and the level in w (the lightmap's 0..15 units; a light reaches `level` blocks)
+    dyn_count: vec4<u32>,
+    dyn_lights: array<vec4<f32>, 32>,
 }
 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
@@ -45,6 +49,8 @@ struct Pass {
 @group(0) @binding(5) var<uniform> pass_u: Pass;
 // SOD-5: the distinct f32 values of the sections' layers (x, y, z, u, v of the palette vertex), bit-exact the mesher's own
 @group(0) @binding(6) var<storage, read> palette: array<f32>;
+// GFXFIX-3: per section-table slot the lights whose sphere touches the section (bit i = light i); read only when `dyn_count.x` is not 0
+@group(0) @binding(7) var<storage, read> dyn_mask: array<u32>;
 
 struct VertexIn {
     @builtin(instance_index) section: u32,
@@ -173,7 +179,29 @@ fn place(section: u32, local: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, light:
     out.uv = uv;
     out.color = color;
     out.light = vec2<f32>(light);
+    if pass_u.dyn_count.x != 0u {
+        out.light.x = dyn_block_light(section, origin, local, out.light.x);
+    }
     return out;
+}
+
+// GFXFIX-3 (render-vk/src/terrain/dynlight.rs `shader_level` is this loop): the block light raised to `(level - distance) * 16` of the nearest-brightest light of the
+// section's mask, in the lightmap's 0..240 units, so a dynamic light never darkens anything. The position is the vertex's, relative to the camera, measured
+// apart from the clip-position code above (which it does not touch); the distance is euclidean, with no occlusion.
+fn dyn_block_light(section: u32, origin: vec3<i32>, local: vec3<f32>, block_light: f32) -> f32 {
+    let m = dyn_mask[section];
+    if m == 0u {
+        return block_light;
+    }
+    let rel = (vec3<f32>(origin - pass_u.cam_floor.xyz) + local) - pass_u.cam_frac.xyz;
+    var d = 0.0;
+    for (var i = 0u; i < pass_u.dyn_count.x; i = i + 1u) {
+        if ((m >> i) & 1u) != 0u {
+            let l = pass_u.dyn_lights[i];
+            d = max(d, l.w - length(rel - l.xyz));
+        }
+    }
+    return max(block_light, d * 16.0);
 }
 
 

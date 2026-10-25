@@ -136,6 +136,8 @@ impl Game {
             let at = p.position(c, partial);
             let (lx, ly, lz) = p.light_cell();
             let level = if self.chunk_at(lx >> 4, lz >> 4).is_some() { self.light_color(lx, ly, lz) } else { 0 };
+            // (GFXFIX-3)
+            let level = crate::dyn_lights::raise(level, [at.0, at.1, at.2]);
             render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
             unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
             crate::entity_render::render_entity_with(ctx, &p.entity, view, Some((at.0 - cam.0, at.1 - cam.1, at.2 - cam.2)));

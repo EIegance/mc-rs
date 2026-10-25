@@ -2316,6 +2316,7 @@ impl Game {
             None
         };
         self.renderer.set_fog_cull(fog_cull);
+        self.update_dyn_lights(ctx, cam, partial, &frustum);
         crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 0, &|k| self.mesh.is_visible(k)));
         self.reset_recycled_sections();
         if crate::mesh_order_log::enabled() {
@@ -2520,12 +2521,68 @@ impl Game {
             let this = &*self;
             let light = |x: i32, y: i32, z: i32| -> Option<(i32, f32)> {
                 this.chunk_at(x >> 4, z >> 4)?;
-                Some((this.light_color(x, y, z), table[this.raw_brightness(x, y, z).clamp(0, 15) as usize]))
+                // (GFXFIX-3: the cell's centre, raised by the dynamic lights; the particles' cache keeps it for the tick)
+                Some((crate::dyn_lights::raise(this.light_color(x, y, z), [f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5]), table[this.raw_brightness(x, y, z).clamp(0, 15) as usize]))
             };
             pm.render_lit(ctx, &atlas, partial, view, &light);
             pm.render(ctx, &atlas, atlas_tex, partial, view, &light);
         }
         self.particles = pm;
+    }
+
+    /// GFXFIX-3 (`dynamic_lights`, not vanilla): the frame's light sources (`dyn_lights.rs`), picked up and handed to the native terrain (the vertex shader's
+    /// term) and to the CPU lightmap hooks (models, hand, particles). Nothing happens with the option off, under GL or with `terrain_path=emulated`.
+    fn update_dyn_lights(&mut self, ctx: &Ctx, cam: (f64, f64, f64), partial: f32, frustum: &Frustum) {
+        use crate::dyn_lights as dl;
+        let mode = if crate::vk_backend::terrain_active() { dl::effective_mode() } else { dl::Mode::Off };
+        if mode == dl::Mode::Off {
+            if dl::active() {
+                dl::set_frame(&[]);
+            }
+            self.renderer.set_dyn_lights(&[]);
+            return;
+        }
+        // (a test's lights are used as they are: they are placed to be, or not to be, near the camera)
+        let picked = crate::frame_log::span("dynlight", || match dl::forced_probe() {
+            Some(p) => dl::probe_sources(p, cam),
+            None => dl::select(self.dyn_light_sources(mode, cam, partial), cam, f64::from(ctx.options.render_distance_blocks()), mode.max_lights(), &|lo, hi| frustum.is_visible(cam, lo, hi)),
+        });
+        if !picked.is_empty() {
+            dl::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            dl::LIGHTS.fetch_add(picked.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        dl::set_frame(&picked);
+        self.renderer.set_dyn_lights(&picked);
+    }
+
+    /// Every light source the game holds: the entities of the live world, the server's table or the viewed scene (the dropped items, the players' held items,
+    /// the burning and the fireballs), and the own player (the hand's stack, burning).
+    fn dyn_light_sources(&self, mode: crate::dyn_lights::Mode, cam: (f64, f64, f64), partial: f32) -> Vec<crate::dyn_lights::Source> {
+        use crate::dyn_lights as dl;
+        let interp = (mode == dl::Mode::Fancy).then_some(partial);
+        let mut out = Vec::new();
+        let mut take = |e: &mc_core::entity::Entity| {
+            let level = dl::entity_level(e);
+            if level > 0 {
+                out.push(dl::Source { pos: dl::entity_position(e, interp), level: level as f32 });
+            }
+        };
+        match (self.remote.as_ref(), self.world.as_ref()) {
+            (Some(r), _) => r.net.entities.iter().for_each(&mut take),
+            (None, None) => self.scene_entities.iter().for_each(&mut take),
+            (None, Some(w)) => w.entity_map.values().for_each(&mut take),
+        }
+        // the own player: the item in the hand, or a fire (the body, or a scene's `fire=1`)
+        let burning = self.body.as_ref().is_some_and(|b| dl::base_on_fire(&b.base)) || self.scene_hand.is_some_and(|h| h.fire);
+        let held = self.hand.item.as_ref().map_or(0, |s| dl::item_level(s.id));
+        let own = if burning { dl::FIRE_LEVEL } else { held };
+        if own > 0 {
+            let eye = if interp.is_some() { cam } else { self.pos };
+            // (the hand's light is at the eye; a third person view puts the body there)
+            let at = if self.perspective == 0 { [eye.0, eye.1, eye.2] } else { [self.pos.0, self.pos.1, self.pos.2] };
+            out.push(dl::Source { pos: at, level: own as f32 });
+        }
+        out
     }
 
     /// `GameRenderer.setupClearColor(tickDelta)`: the fog colour of this frame from the sky, the dimension's fog,
@@ -2974,7 +3031,8 @@ impl Game {
         let light = |b: &mc_core::entity::EntityBase| -> i32 {
             use crate::block_renderer::BlockView;
             let (x, y, z) = crate::entity_render::light_cell(b);
-            cells.light_color(x, y, z, 0)
+            // (GFXFIX-3: the dynamic lights raise the block part at the box's centre; the identity while there are none)
+            crate::dyn_lights::raise(cells.light_color(x, y, z, 0), [b.x, (b.shape.min_y + b.shape.max_y) * 0.5, b.z])
         };
         let block = |x: i32, y: i32, z: i32| -> i32 {
             use crate::block_renderer::BlockView;
