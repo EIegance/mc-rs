@@ -1011,10 +1011,30 @@ fn shadow_to_draw(e: &Entity, v: &View) -> Option<(f32, f32)> {
     None
 }
 
+/// `entity_shadows` (LOWEND-6, not vanilla when off): the shadow that `shadow_to_draw` found is drawn only while the option is on.
+fn shadow_drawn(shadow: Option<(f32, f32)>, option_on: bool) -> Option<(f32, f32)> {
+    shadow.filter(|_| option_on)
+}
+
+/// The state `render_shadow` leaves behind, without its quads (`entity_shadows` off): blend off with the blend func it set, the shadow
+/// texture bound, depth mask on, colour white. The next draw sees the same state as with the shadows on.
+fn shadow_net_state(ctx: &mut Ctx) {
+    ctx.bind("textures/misc/shadow.png");
+    unsafe {
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        gl::Disable(gl::BLEND);
+        gl::DepthMask(gl::TRUE);
+    }
+}
+
 /// `EntityRenderer.postRender`: the shadow (fancy graphics) and the fire.
 fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
-    if let Some((size, strength)) = shadow_to_draw(e, v) {
+    let shadow = shadow_to_draw(e, v);
+    if let Some((size, strength)) = shadow_drawn(shadow, crate::gfx_options::entity_shadows()) {
         render_shadow(ctx, e, d, strength, size, v);
+    } else if shadow.is_some() {
+        shadow_net_state(ctx);
     }
     if is_on_fire(e) {
         render_on_fire(ctx, e, d, v);
@@ -3956,5 +3976,20 @@ mod tests {
         assert_eq!(rotated_angle(350.0, 10.0, 0.5), 360.0);
         assert_eq!(rotated_angle(10.0, 350.0, 0.5), 0.0);
         assert_eq!(rotated_angle(0.0, 90.0, 1.0), 90.0);
+    }
+}
+
+#[cfg(test)]
+mod shadow_option_tests {
+    use super::shadow_drawn;
+
+    #[test]
+    fn entity_shadows_gates_the_quads_and_nothing_else() {
+        // LOWEND-6: the shadow vanilla would draw (fancy, size > 0, not invisible, strength > 0) is drawn only with the option on
+        let s = Some((0.5f32, 0.4f32));
+        assert_eq!(shadow_drawn(s, true), s);
+        assert_eq!(shadow_drawn(s, false), None);
+        assert_eq!(shadow_drawn(None, true), None);
+        assert_eq!(shadow_drawn(None, false), None);
     }
 }
