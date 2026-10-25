@@ -51,6 +51,7 @@ pub use api::register;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
+
 use crate::caps::{Tier, TierRequest};
 use crate::error::VkError;
 use crate::frame::{FrameClient, FrameCtx, PassTarget, Renderer};
@@ -178,6 +179,10 @@ pub struct Inner {
     pub cloud: cloud::CloudState,
     /// Render Scale (LOWEND-2): the world targets, made on the first frame that needs them (`world_target`).
     pub world: Option<Box<world_target::WorldTargets>>,
+    /// The multisampled world targets (F2), made on the first frame that needs them.
+    pub msaa: Option<crate::post::MsaaTargets>,
+    /// The post-process anti-aliasing passes (F2 FXAA, F3 SMAA), made when the first world needs them.
+    pub post: Option<crate::post::Post>,
 }
 
 impl Inner {
@@ -205,6 +210,8 @@ impl Inner {
             camera: ([0.0; 16], [0.0; 16]),
             cloud: cloud::CloudState::default(),
             world: None,
+            msaa: None,
+            post: None,
         }
     }
 
@@ -249,6 +256,8 @@ impl Inner {
     }
 
     fn end_frame(&mut self) {
+        // (a world that was not closed is closed here: the picture must reach the frame's image)
+        self.world_close();
         self.flush_batches();
         if let (Some(mut f), Some(gpu)) = (self.frame.take(), self.gpu.as_ref()) {
             f.end_rendering(&gpu.device);
@@ -297,6 +306,8 @@ impl Inner {
         self.ent.drop_batch();
         self.frame = None;
         self.world = None;
+        self.msaa = None;
+        self.post = None;
         self.pending.clear();
         self.comp = None;
         if let Some(mut g) = self.gpu.take() {
@@ -327,7 +338,7 @@ impl Inner {
         let nf = NativeFrame {
             cmd: ctx.cmd,
             upload_cmd: ctx.upload_cmd,
-            target: PassTarget { extent: ctx.extent, color_format: ctx.color_format, slot: ctx.slot },
+            target: PassTarget { extent: ctx.extent, color_format: ctx.color_format, slot: ctx.slot, samples: crate::post::sample_flags(frame.samples()), a2c: frame.samples() > 1 },
             serial: ctx.serial,
             _marker: std::marker::PhantomData,
         };

@@ -144,11 +144,14 @@ pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
 }
 
 /// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4, then the big sprites'
-/// [`MAX_BIG_TILES`] vec4, then the render-origin block).
+/// [`MAX_BIG_TILES`] vec4, then the anti-aliasing vec4, then the render-origin block).
 pub const UNIFORM_SIZE: usize = UNIFORM_OFF_GROUPS + GROUP_CELLS * GROUP_CELLS * 16;
+/// Where the anti-aliasing lanes are (F2): `x` = 1 when the pass draws into multisampled targets and its cut-out fragments output
+/// alpha-to-coverage instead of discarding (`uniform_bytes` leaves it 0: the alpha test discards, as always).
+pub const UNIFORM_OFF_AA: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
 /// Where the render-origin block starts: `grp` (ivec4: the block x and z of the lowest of the [`GROUP_CELLS`] x [`GROUP_CELLS`] render origins, 0, 0), then
 /// per render origin (x fastest, then z) a vec4 with the translation `t1` of `model-view * T(origin - camera)`.
-pub const UNIFORM_OFF_GRP: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
+pub const UNIFORM_OFF_GRP: usize = UNIFORM_OFF_AA + 16;
 /// Where the `t1` vectors start.
 pub const UNIFORM_OFF_GROUPS: usize = UNIFORM_OFF_GRP + 16;
 /// The render origins (`ChunkRenderer` groups: blocks with the low 10 bits cleared) per axis that the block covers, around the camera's own:
@@ -187,6 +190,12 @@ pub const UNIFORM_OFF_LAYER: usize = UNIFORM_OFF_GRP + 8;
 /// Writes the pass' layer into a block made by [`uniform_bytes`] (the palette vertex's `vs_pal` picks the palette of that layer).
 pub fn set_layer_lane(block: &mut [u8], layer: usize) {
     block[UNIFORM_OFF_LAYER..UNIFORM_OFF_LAYER + 4].copy_from_slice(&(layer as i32).to_le_bytes());
+}
+
+/// Turns on the per-sample alpha test of a pass block made by [`uniform_bytes`] (F2): for the opaque / cut-out layer drawn into a multisampled world
+/// of `samples` samples (the shader's `fs_ms` reads the count from the lane).
+pub fn set_a2c(block: &mut [u8], samples: u8) {
+    block[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].copy_from_slice(&f32::from(samples).to_le_bytes());
 }
 
 /// How the atlas is cut into tiles, for the shader that keeps a minified lookup inside its tile (F5). The default clamps nothing.
@@ -516,7 +525,13 @@ mod tests {
         assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
         assert_eq!(f(UNIFORM_OFF_ANISOTROPY), 8.0, "cam_frac.w");
         assert_eq!(UNIFORM_OFF_BIG, 320);
-        assert_eq!(UNIFORM_SIZE, 448 + 16 + 25 * 16);
+        assert_eq!(UNIFORM_OFF_AA, 448);
+        assert_eq!(UNIFORM_SIZE, 448 + 16 + 16 + 25 * 16);
+        // (the anti-aliasing lane is 0 until a pass for a multisampled world sets it)
+        assert_eq!(f(UNIFORM_OFF_AA), 0.0);
+        set_a2c(&mut b, 4);
+        assert_eq!(f32::from_le_bytes(b[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].try_into().unwrap()), 4.0);
+        assert!(b[UNIFORM_OFF_AA + 4..UNIFORM_OFF_GRP].iter().all(|v| *v == 0));
     }
 
     #[test]

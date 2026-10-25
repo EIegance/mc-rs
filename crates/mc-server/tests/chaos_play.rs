@@ -105,6 +105,7 @@ impl Run {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = mc_server::host::HostConfig {
+            clock_seed: None,
             dir: dir.join("world"),
             world_name: "world".into(),
             seed,
