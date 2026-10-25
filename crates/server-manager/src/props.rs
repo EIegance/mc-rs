@@ -1,5 +1,6 @@
 //! `server.properties`: a line-preserving editor (comments, blank lines, unknown keys and untouched lines stay byte for byte)
-//! and the table of the keys the server knows (vanilla 1.6.4 and this port's extensions).
+//! and the table of the keys the server knows: vanilla 1.6.4 (`KEYS`, written here) and this port's extensions (`extension_rows`,
+//! built from the `mc-settings` registry: its `Dedicated` and `Integrated` rows, so the labels, the defaults and the hints are the game's).
 //!
 //! The file is a Java `Properties` file read as ISO-8859-1: each byte is one character; what is not Latin-1 is written as `\uXXXX`.
 
@@ -16,21 +17,24 @@ pub enum Kind {
     Choice(&'static [(&'static str, &'static str)]),
 }
 
+/// One key of `server.properties`: its kind, its default in the file's words, and a one-line help.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct KeyDef {
     pub key: &'static str,
     pub kind: Kind,
     pub default: &'static str,
-    /// Not in vanilla 1.6.4: a key of this port's server (it ignores nothing, but vanilla servers do not know it).
-    pub extension: bool,
     pub help: &'static str,
 }
 
 const fn k(key: &'static str, kind: Kind, default: &'static str, help: &'static str) -> KeyDef {
-    KeyDef { key, kind, default, extension: false, help }
+    KeyDef { key, kind, default, help }
 }
 
-const fn ext(key: &'static str, kind: Kind, default: &'static str, help: &'static str) -> KeyDef {
-    KeyDef { key, kind, default, extension: true, help }
+/// An extension key of this port's server, as the Extensions tab shows it: the registry's label and its `KeyDef`.
+#[derive(Clone, Copy, Debug)]
+pub struct ExtensionRow {
+    pub def: KeyDef,
+    pub label: &'static str,
 }
 
 const DIFFICULTY: &[(&str, &str)] = &[("0", "Peaceful"), ("1", "Easy"), ("2", "Normal"), ("3", "Hard")];
@@ -74,18 +78,47 @@ pub const KEYS: &[KeyDef] = &[
     k("rcon.password", Kind::Secret, "", "RCON password; empty keeps RCON off."),
     k("enable-query", Kind::Bool, "false", "GameSpy 4 query listener."),
     k("query.port", Kind::Int(1, 65535), "25565", "Query UDP port (default server-port)."),
-    ext("extended-view-distance", Kind::Bool, "false", "Extension: lets view-distance go up to 32 (vanilla: 15). Costs memory, chunk generation and bandwidth per player."),
-    ext("max-lod-render-distance", Kind::Int(0, 80), "0", "Extension: groundwork for a level-of-detail renderer; stored, nothing uses it yet (0 = off)."),
-    ext("simulation-distance", Kind::Int(1, 15), "7", "Extension: chunks around a player that tick and spawn mobs (vanilla: 7)."),
-    ext("monster-spawn-max-light", Kind::Int(0, 15), "7", "Extension: hostile mobs spawn only where the light is at most this (vanilla: its random 0..7 check; 7 = vanilla, 0 = only in complete darkness)."),
-    ext("server-relight", Kind::Bool, "false", "Extension: the server repairs the stale light vanilla leaves (dark caves, seams at chunk edges) and resends it, so vanilla clients see it too. Changes mob spawning / grass / snow where light was wrong."),
-    ext("share-skins", Kind::Bool, "true", "Extension: Rust-client players see each other's skins (vanilla clients never do)."),
-    ext("enchanting-rework", Kind::Bool, "false", "Extension: reworks the enchanting table, the anvil and repair costs (parameters in enchanting-rework.properties next to server.properties, written on first start). Off: vanilla."),
-    ext("announce-achievements", Kind::Bool, "false", "Extension: when a player earns an achievement for the first time, the chat tells everyone (\"<player> has just earned the achievement [X]\"). Off: vanilla, no line."),
 ];
 
-pub fn find(key: &str) -> Option<&'static KeyDef> {
-    KEYS.iter().find(|d| d.key == key)
+/// The extension keys: the registry's server rows (`Side::Dedicated`, and the server key of each `Side::Integrated` row), in registry
+/// order, except the vanilla keys (`view-distance` is the integrated server's view distance and lives in `KEYS`). The default is in the
+/// server's words: a registry toggle says `on` / `off`, `server.properties` says `true` / `false`.
+pub fn extension_rows() -> Vec<ExtensionRow> {
+    mc_settings::SETTINGS
+        .iter()
+        .filter_map(|s| {
+            let key = match s.side {
+                mc_settings::Side::Dedicated => s.key,
+                mc_settings::Side::Integrated { server_key } => server_key,
+                mc_settings::Side::Client => return None,
+            };
+            if KEYS.iter().any(|k| k.key == key) {
+                return None;
+            }
+            let kind = match s.control {
+                mc_settings::Control::Toggle => Kind::Bool,
+                mc_settings::Control::Slider { min, max, .. } => Kind::Int(min, max),
+                other => panic!("{key}: a server row is a toggle or a slider, not {other:?}"),
+            };
+            let default = s.default_value(false, true).unwrap_or_else(|| panic!("{key}: a server row has a default"));
+            let default = match kind {
+                Kind::Bool => {
+                    if default == "on" || default == "true" {
+                        "true"
+                    } else {
+                        "false"
+                    }
+                }
+                _ => default,
+            };
+            Some(ExtensionRow { def: KeyDef { key, kind, default, help: s.hint }, label: s.label })
+        })
+        .collect()
+}
+
+/// A key of the table or an extension row, by its file key.
+pub fn find(key: &str) -> Option<KeyDef> {
+    KEYS.iter().copied().find(|d| d.key == key).or_else(|| extension_rows().into_iter().map(|r| r.def).find(|d| d.key == key))
 }
 
 /// Does `value` suit the key's kind? (`None` = yes, else what is wrong.)
@@ -405,39 +438,75 @@ mod tests {
         assert_eq!(f.to_bytes(), b"long=ab\\\n   cd\nb:3\nc 4\n");
     }
 
-    /// SET-1: every extension key of this table is a row of the `mc-settings` registry (a dedicated-only setting or the server key of an integrated
-    /// one), with the same default; and the registry names no server key this table lacks.
-    #[test]
-    fn the_extension_keys_are_the_registrys_server_keys() {
-        let registry = mc_settings::server_keys();
-        for d in KEYS.iter().filter(|d| d.extension) {
-            assert!(registry.contains(&d.key), "{} is an extension key here but not in mc-settings (add a row to crates/mc-settings/src/registry.rs)", d.key);
-            // (the dedicated-only rows carry the server's default; an integrated row's default is the single-player one, the same number)
-            let row = mc_settings::SETTINGS.iter().find(|s| s.key == d.key || matches!(s.side, mc_settings::Side::Integrated { server_key } if server_key == d.key)).unwrap();
-            let default = row.default_value(false, true).unwrap();
-            let same = match d.kind {
-                Kind::Bool => (default == "on" || default == "true") == (d.default == "true"),
-                _ => default == d.default,
-            };
-            assert!(same, "default of {}: the table says {:?}, mc-settings {default:?}", d.key, d.default);
+    /// The registry key a server row edits: its own key (`Dedicated`) or its server key (`Integrated`).
+    fn server_key_of(s: &mc_settings::Setting) -> &'static str {
+        match s.side {
+            mc_settings::Side::Dedicated => s.key,
+            mc_settings::Side::Integrated { server_key } => server_key,
+            mc_settings::Side::Client => panic!("{} is not a server row", s.key),
         }
-        for k in &registry {
-            // (view-distance is a vanilla key; the integrated server's view distance maps to it)
-            assert!(find(k).is_some_and(|d| d.extension || *k == "view-distance"), "{k} is in mc-settings but is no extension key here");
+    }
+
+    /// SET-6: the extension rows are the registry's server rows (`Dedicated`, and the server key of each `Integrated` row) minus the vanilla
+    /// keys, in registry order: same key, the registry's label and hint, the same default in the file's words (on / off -> true / false).
+    #[test]
+    fn the_extension_rows_are_the_registrys_server_rows() {
+        let rows = extension_rows();
+        let server: Vec<&mc_settings::Setting> =
+            mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Client && !KEYS.iter().any(|k| k.key == server_key_of(s))).collect();
+        let keys: Vec<&str> = rows.iter().map(|r| r.def.key).collect();
+        assert_eq!(keys, server.iter().map(|s| server_key_of(s)).collect::<Vec<_>>());
+        assert_eq!(rows.len(), 8);
+        for (row, s) in rows.iter().zip(&server) {
+            assert_eq!(row.label, s.label, "{}", row.def.key);
+            assert_eq!(row.def.help, s.hint, "{}", row.def.key);
+            // the tooltip of every row: the registry's one-sentence hint, never empty (the manager shows it always, no Option Hints switch)
+            assert!(!row.def.help.trim().is_empty(), "{} has no hint for its tooltip", row.def.key);
+            let registry_default = s.default_value(false, true).unwrap();
+            let want = match s.control {
+                mc_settings::Control::Toggle => {
+                    if registry_default == "on" || registry_default == "true" {
+                        "true"
+                    } else {
+                        "false"
+                    }
+                }
+                _ => registry_default,
+            };
+            assert_eq!(row.def.default, want, "default of {}", row.def.key);
+            assert!(check(&row.def, row.def.default).is_none(), "default of {} fails its own check", row.def.key);
+        }
+        // the defaults the server has always had (no behaviour change)
+        let default = |k: &str| find(k).unwrap().default;
+        assert_eq!(default("extended-view-distance"), "false");
+        assert_eq!(default("max-lod-render-distance"), "0");
+        assert_eq!(default("simulation-distance"), "7");
+        assert_eq!(default("monster-spawn-max-light"), "7");
+        assert_eq!(default("server-relight"), "false");
+        assert_eq!(default("share-skins"), "true");
+        assert_eq!(default("enchanting-rework"), "false");
+        assert_eq!(default("announce-achievements"), "false");
+        assert_eq!(find("share-skins").unwrap().kind, Kind::Bool);
+        assert_eq!(find("simulation-distance").unwrap().kind, Kind::Int(1, 15));
+        // every server key the registry names is a row here or a vanilla key
+        for k in mc_settings::server_keys() {
+            assert!(find(k).is_some(), "{k} is in mc-settings but is neither a vanilla key nor a row here");
         }
     }
 
     #[test]
-    fn the_key_table_has_the_extension_keys_and_no_duplicates() {
+    fn the_key_table_and_the_extension_rows_have_no_duplicates() {
+        let keys: Vec<&str> = KEYS.iter().map(|d| d.key).chain(extension_rows().iter().map(|r| r.def.key)).collect();
+        for (i, a) in keys.iter().enumerate() {
+            assert!(!keys[i + 1..].contains(a), "{a}");
+        }
         for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "server-relight", "announce-achievements", "enchanting-rework"] {
             assert!(find(key).is_some(), "{key}");
         }
-        assert!(find("extended-view-distance").unwrap().extension && !find("pvp").unwrap().extension);
-        for (i, a) in KEYS.iter().enumerate() {
-            assert!(KEYS[i + 1..].iter().all(|b| b.key != a.key), "{}", a.key);
+        for a in KEYS.iter() {
             assert!(check(a, a.default).is_none() || a.kind == Kind::Secret, "default of {} fails its own check", a.key);
         }
-        assert!(check(find("view-distance").unwrap(), "x").is_some());
-        assert!(check(find("pvp").unwrap(), "maybe").is_some());
+        assert!(check(&find("view-distance").unwrap(), "x").is_some());
+        assert!(check(&find("pvp").unwrap(), "maybe").is_some());
     }
 }
