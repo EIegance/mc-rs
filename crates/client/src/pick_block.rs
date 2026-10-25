@@ -6,9 +6,16 @@
 //! already holds the item (`selectSlot` with `creative` false); in creative a missing item is put into the selected slot (an
 //! empty hotbar slot first), swapping a stack that is in the inventory.
 
+//!
+//! `survival_pick_block` (QoL, not vanilla, ON by default): in survival and adventure a block whose item is in the main inventory
+//! (slots 9-35) and in no hotbar slot is brought to the hotbar with one hotbar-swap click ([`Pick::survival_bring`], [`Pick::apply`]).
+//! Client side only: the swap is `InventoryMenuClickSlot` mode 2 on window 0, so it works on vanilla servers.
+
 use mc_core::entity::{Entity, HangingKind, MobKind};
 use mc_core::inventory::PlayerInventory;
 use mc_core::item::ItemStack;
+
+use crate::player::SandboxPlayer;
 
 /// What `doPick` found: `selectSlot(id, damage, custom, creative)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +215,67 @@ impl Pick {
     }
 }
 
+impl Pick {
+    /// `survival_pick_block` (not vanilla): the stack comes from the main inventory when no hotbar slot holds it. The plan is the one
+    /// hotbar-swap click `(from, to)`: the main slot `from` (9-35) swaps with hotbar slot `to`, and `to` is the one selected. `to` is the
+    /// selected slot when it is empty, else the first empty hotbar slot, else the selected slot (its stack goes where `from` was).
+    /// None when a hotbar slot holds the item (the selection does that) or no main slot does.
+    pub fn survival_bring(&self, inv: &PlayerInventory, selected: usize) -> Option<(usize, usize)> {
+        let damage = self.custom.then_some(self.damage);
+        // (the first match of the 36 is a hotbar slot exactly when a hotbar slot holds the item: the hotbar comes first)
+        if slot_with(inv, self.id, damage).is_some_and(|s| s < 9) {
+            return None;
+        }
+        let from = best_main_slot(inv, self)?;
+        let to = if inv.items[selected].is_none() {
+            selected
+        } else {
+            (0..9).find(|&s| inv.items[s].is_none()).unwrap_or(selected)
+        };
+        Some((from, to))
+    }
+
+    /// `Minecraft.doPick`'s effect on the player after the pick: the survival bring when `survival_bring` is on (survival and adventure
+    /// only; creative keeps vanilla's pick), else `select_slot`. The bring is one click through the menu (tracked, and sent in a server game);
+    /// the selection then moves to the hotbar slot it went to. Creative also sends the stack it now holds (`addItemToCreativeMenu`).
+    pub fn apply(&self, p: &mut SandboxPlayer, creative: bool, survival_bring: bool) {
+        let mut selected = p.selected;
+        let bring = if !creative && survival_bring { self.survival_bring(&p.inv, selected) } else { None };
+        match bring {
+            Some((from, to)) => {
+                p.click_player_menu(from as i32, to as i32, 2);
+                selected = to;
+            }
+            None => self.select_slot(&mut p.inv, &mut selected, creative),
+        }
+        p.select(selected);
+        if creative {
+            // `addItemToCreativeMenu(inventory.getItem(selectedSlot), slots.size() - 9 + selectedSlot)`: the packet in a server game
+            let item = p.inv.items[selected].clone();
+            p.creative_send(36 + selected as i32, item);
+        }
+    }
+}
+
+/// The main slot (9-35) of the stack `pick` asks for that is best to bring: a stack of the same damage first, then for a tool the most
+/// durable (what it has left), else the largest stack. A tie keeps the first slot.
+fn best_main_slot(inv: &PlayerInventory, pick: &Pick) -> Option<usize> {
+    let mut best: Option<(usize, (bool, i32))> = None;
+    for s in 9..36 {
+        let Some(st) = inv.items[s].as_ref() else { continue };
+        if st.id != pick.id || (pick.custom && st.metadata != pick.damage) {
+            continue;
+        }
+        let durability = st.max_damage();
+        let left = if durability > 0 { durability - st.metadata } else { st.size };
+        let key = (st.metadata == pick.damage, left);
+        if best.is_none_or(|(_, k)| key > k) {
+            best = Some((s, key));
+        }
+    }
+    best.map(|(s, _)| s)
+}
+
 /// `getSlot(item)` / `getSlot(item, metadata)`: the first of the 36 slots holding the item (and the damage).
 fn slot_with(inv: &PlayerInventory, id: i32, damage: Option<i32>) -> Option<usize> {
     inv.items.iter().position(|s| s.as_ref().is_some_and(|s| s.id == id && damage.is_none_or(|d| s.metadata == d)))
@@ -397,5 +465,190 @@ mod tests {
         let mut sel = 5;
         Pick { id: 35, damage: 2, custom: true }.select_slot(&mut inv, &mut sel, false);
         assert_eq!(sel, 5, "another colour is another item");
+    }
+
+    fn stone() -> Pick {
+        Pick { id: 1, damage: 0, custom: false }
+    }
+
+    #[test]
+    fn a_hotbar_stack_is_left_to_the_selection() {
+        let inv = inv_with(&[(3, 1, 4, 0), (20, 1, 64, 0)]);
+        assert_eq!(stone().survival_bring(&inv, 0), None);
+    }
+
+    #[test]
+    fn nothing_comes_when_no_main_slot_holds_the_item() {
+        let inv = inv_with(&[(20, 4, 64, 0)]);
+        assert_eq!(stone().survival_bring(&inv, 0), None);
+    }
+
+    #[test]
+    fn the_main_stack_goes_into_the_empty_selected_slot() {
+        let inv = inv_with(&[(20, 1, 64, 0)]);
+        assert_eq!(stone().survival_bring(&inv, 6), Some((20, 6)));
+    }
+
+    #[test]
+    fn with_the_selected_slot_taken_the_first_empty_hotbar_slot_gets_it() {
+        let inv = inv_with(&[(20, 1, 64, 0), (0, 4, 1, 0), (1, 4, 1, 0), (3, 4, 1, 0)]);
+        assert_eq!(stone().survival_bring(&inv, 1), Some((20, 2)), "slot 2 is the first empty one");
+    }
+
+    #[test]
+    fn a_full_hotbar_swaps_with_the_selected_slot() {
+        let mut inv = inv_with(&(0..9).map(|i| (i, 4, 1, 0)).collect::<Vec<_>>());
+        inv.items[30] = Some(ItemStack::new(1, 64, 0));
+        assert_eq!(stone().survival_bring(&inv, 4), Some((30, 4)));
+    }
+
+    #[test]
+    fn among_plain_stacks_the_largest_comes() {
+        let inv = inv_with(&[(10, 1, 5, 0), (25, 1, 40, 0), (30, 1, 12, 0)]);
+        assert_eq!(stone().survival_bring(&inv, 0), Some((25, 0)));
+    }
+
+    #[test]
+    fn a_stack_of_the_same_damage_beats_a_bigger_one() {
+        let inv = inv_with(&[(10, 35, 60, 2), (25, 35, 3, 1)]);
+        assert_eq!(Pick { id: 35, damage: 1, custom: true }.survival_bring(&inv, 0), Some((25, 0)));
+    }
+
+    #[test]
+    fn another_colour_is_not_brought() {
+        let inv = inv_with(&[(10, 35, 60, 2)]);
+        assert_eq!(Pick { id: 35, damage: 1, custom: true }.survival_bring(&inv, 0), None);
+    }
+
+    #[test]
+    fn a_tool_brings_the_most_durable_one() {
+        // 257 is an iron pickaxe: the one used less (damage 20) has more left than the one used 200 times
+        assert!(ItemStack::new(257, 1, 0).max_damage() > 200);
+        let inv = inv_with(&[(10, 257, 1, 200), (25, 257, 1, 20)]);
+        assert_eq!(Pick { id: 257, damage: 0, custom: false }.survival_bring(&inv, 0), Some((25, 0)));
+    }
+
+    fn sandbox(net: bool) -> SandboxPlayer {
+        let mut p = SandboxPlayer::new();
+        p.inv = PlayerInventory::default();
+        p.creative = false;
+        p.net = net;
+        p.net_out.clear();
+        p.selected = 0;
+        p
+    }
+
+    /// The clicks the player sent: (window, slot, click data, action).
+    fn clicks(p: &SandboxPlayer) -> Vec<(i32, i32, i32, i32)> {
+        p.net_out
+            .iter()
+            .filter_map(|o| match o {
+                crate::player::NetOut::Click { window, slot, click_data, action, .. } => Some((*window, *slot, *click_data, *action)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_bring_is_one_hotbar_swap_click_and_selects_the_slot() {
+        let mut p = sandbox(true);
+        p.inv.items[20] = Some(ItemStack::new(1, 64, 0));
+        p.selected = 4;
+        stone().apply(&mut p, false, true);
+        assert_eq!(p.selected, 4);
+        assert_eq!(p.inv.items[4].as_ref().map(|s| (s.id, s.size)), Some((1, 64)));
+        assert!(p.inv.items[20].is_none());
+        assert_eq!(clicks(&p), [(0, 20, 4, 2)], "window 0, the main slot, the hotbar index, mode 2");
+    }
+
+    #[test]
+    fn with_the_setting_off_survival_is_vanilla() {
+        let mut p = sandbox(true);
+        p.inv.items[20] = Some(ItemStack::new(1, 64, 0));
+        stone().apply(&mut p, false, false);
+        assert_eq!(p.selected, 0);
+        assert!(p.inv.items[20].is_some(), "nothing moves");
+        assert!(p.net_out.is_empty());
+    }
+
+    #[test]
+    fn creative_keeps_its_own_pick() {
+        let mut p = sandbox(true);
+        p.creative = true;
+        p.inv.items[20] = Some(ItemStack::new(1, 64, 0));
+        stone().apply(&mut p, true, true);
+        assert_eq!(p.inv.items[0].as_ref().map(|s| (s.id, s.size)), Some((1, 64)), "creative takes the stack into the empty slot");
+        assert!(clicks(&p).is_empty(), "no survival click in creative");
+    }
+
+    /// The same packets the client sends, received by a `mc_server::Server` (the integrated server's game logic) with the player in
+    /// survival and stone in main slot 20. `on` is the setting; the held slot 4 is selected first, as the client's tick sends it.
+    fn live_pick(on: bool) -> (mc_server::Server, usize, u64) {
+        use mc_core::biome_layer::WorldGeneratorType;
+        use mc_core::entity::Entity;
+        use mc_net::packets_gen::{InventoryMenuClickSlot, SelectSlot};
+        let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+        let mut world = started.world;
+        world.spawn_animals = false;
+        world.do_mob_spawning = false;
+        let mut server = mc_server::Server::new(world, 3, 20, 16);
+        let idx = server.login("picker");
+        let eid = server.net().players[idx].eid;
+        match server.world.entity_map.get_mut(&eid) {
+            Some(Entity::Player(p)) => p.inventory.items[20] = Some(ItemStack::new(1, 64, 0)),
+            _ => panic!("the player"),
+        }
+        let wire = |p: &dyn mc_net::Packet| {
+            let mut o = mc_net::Out::new();
+            p.write(&mut o).expect("a packet");
+            let mut v = vec![p.id()];
+            v.extend_from_slice(&o.buf);
+            v
+        };
+        let mut client = sandbox(true);
+        client.inv.items[20] = Some(ItemStack::new(1, 64, 0));
+        client.selected = 4;
+        let t = server.net().ticks + 1;
+        server.queue_incoming(idx, t, wire(&SelectSlot { slot: 4 }));
+        stone().apply(&mut client, false, on);
+        for o in std::mem::take(&mut client.net_out) {
+            if let crate::player::NetOut::Click { window, slot, click_data, action, item, id } = o {
+                let packet = InventoryMenuClickSlot {
+                    menuId: window,
+                    slot,
+                    clickData: click_data,
+                    interactionId: id,
+                    item: item.as_ref().map(crate::net_client::entities::net_item),
+                    action,
+                };
+                server.queue_incoming(idx, t, wire(&packet));
+            }
+        }
+        // (the client's tick sends the selection it has after the pick: `update_slot`)
+        server.queue_incoming(idx, t, wire(&SelectSlot { slot: client.selected as i32 }));
+        server.tick();
+        (server, idx, eid)
+    }
+
+    /// Live: a survival middle click on stone with stone in slot 20 puts the stone into the selected hotbar slot on the server, and the
+    /// server has it selected. With the setting off nothing reaches the server but the selection.
+    #[test]
+    fn live_middle_click_on_stone_brings_it_to_the_selected_hotbar_slot() {
+        use mc_core::entity::Entity;
+        let (server, _, eid) = live_pick(true);
+        let Some(Entity::Player(p)) = server.world.entity_map.get(&eid) else { panic!("the player") };
+        assert_eq!(p.inventory.items[4].as_ref().map(|s| (s.id, s.size)), Some((1, 64)), "the stone is in the hotbar");
+        assert!(p.inventory.items[20].is_none(), "and gone from slot 20");
+        assert_eq!(p.selected_slot, 4, "and selected");
+    }
+
+    #[test]
+    fn live_toggle_off_is_vanilla_and_the_stone_stays() {
+        use mc_core::entity::Entity;
+        let (server, _, eid) = live_pick(false);
+        let Some(Entity::Player(p)) = server.world.entity_map.get(&eid) else { panic!("the player") };
+        assert_eq!(p.inventory.items[20].as_ref().map(|s| (s.id, s.size)), Some((1, 64)), "the stone stays in slot 20");
+        assert!(p.inventory.items[4].is_none());
+        assert_eq!(p.selected_slot, 4);
     }
 }

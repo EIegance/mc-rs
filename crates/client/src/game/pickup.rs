@@ -64,15 +64,8 @@ impl Game {
                 }
             }
         };
-        let mut p = self.player.borrow_mut();
-        let mut selected = p.selected;
-        pick.select_slot(&mut p.inv, &mut selected, creative);
-        p.select(selected);
-        if creative {
-            // `addItemToCreativeMenu(inventory.getItem(selectedSlot), slots.size() - 9 + selectedSlot)`: the packet in a server game
-            let item = p.inv.items[selected].clone();
-            p.creative_send(36 + selected as i32, item);
-        }
+        let survival_bring = crate::ext_options::survival_pick_block();
+        pick.apply(&mut self.player.borrow_mut(), creative, survival_bring);
     }
 
     /// The entity under the crosshair (`crosshairTarget.type == ENTITY`): None when it is the block or nothing; Some(None) for an

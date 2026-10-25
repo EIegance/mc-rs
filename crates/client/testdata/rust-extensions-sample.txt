@@ -1,6 +1,7 @@
 # written by the launcher (sample: every key, none at its default)
 ctrl_sprint=on
 instant_travel=off
+survival_pick_block=off
 stats_per_world=off
 modern_stats_screen=on
 share_skin=off
