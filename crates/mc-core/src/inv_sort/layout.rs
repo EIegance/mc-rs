@@ -211,7 +211,7 @@ fn try_level(lines: &[Vec<usize>], sizes: &[usize], level: GroupLevel) -> Option
     for &n in sizes {
         cur.normalise();
         if cur.off > 0 {
-            let fits_after_gap = 1 + n <= cur.rest();
+            let fits_after_gap = n < cur.rest();
             let fits = n <= cur.rest();
             match level {
                 GroupLevel::L0 => cur.new_line(),
