@@ -2542,17 +2542,15 @@ impl Game {
             b.base.yaw = yaw;
             b.living.pitch = pitch;
         }
-        if kind == AirUse::Map {
-            // (`EmptyMapItem.startUsing` hands back a filled map, or leaves a smaller stack and adds the map: changed either way; the map
-            // itself comes with the server's slots)
-            return Some(true);
-        }
         let id = s.id;
         self.remote_parts(|r, w, b| match kind {
             AirUse::Bucket => w.player_use_bucket(b),
             AirUse::LilyPad => w.player_use_lily_pad(b),
             AirUse::Bottle => w.player_use_glass_bottle(b),
             AirUse::Armor => w.player_equip_armor(b),
+            // (`EmptyMapItem.startUsing` on the client's world: the filled map (`getSavedDataCount("map")` of the client's own storage) is in the
+            // hand at once, or added to the inventory beside the smaller stack; the server's slots then say the same or its own id)
+            AirUse::Map => w.client_use_empty_map(b),
             AirUse::Boat => {
                 let shapes = entity_shapes(&r.net);
                 w.player_use_boat_among(b, &shapes)

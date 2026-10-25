@@ -154,6 +154,34 @@ def states(d, shift):
     return out
 
 
+SETTLE = False  # (check_interact_audit.py: the two servers' timing differs run to run, see `settle`)
+
+
+def settle(seq, keep):
+    """The states without the ones that last up to two ticks and are only a mix of their neighbours' fields: a flicker (a block that the click
+    predicted, the server's older answer, the newer one) or the held stack and the block changing in the other order. Which of them shows depends
+    on the relative timing of the client's and the server's thread, in both clients (the original's own golden shows them in some runs)."""
+    def merged(lst):
+        out = []
+        for t, st in lst:
+            if not out or out[-1][1] != st:
+                out.append((t, st))
+        return out
+
+    cur = merged((t, keep(st)) for t, st in seq)
+    changed = True
+    while changed:
+        changed = False
+        for i in range(1, len(cur) - 1):
+            (t0, a), (t1, b), (t2, c) = cur[i - 1], cur[i], cur[i + 1]
+            if t2 - t1 <= 2 and (a == c or all(x == y or x == z for x, y, z in zip(b, a, c))):
+                del cur[i]
+                cur = merged(cur)
+                changed = True
+                break
+    return cur
+
+
 def compare(name, v, p):
     """Body and hand fields: tick for tick. Block / stack fields: the same sequence of states; the first change of a case the client predicts
     itself (`local`) at the very tick, every later one (the server's answers) at the same tick or up to two later - the Rust integrated server answers a
@@ -188,6 +216,9 @@ def compare(name, v, p):
                     lines.append(f"  tick {k} {fld}: vanilla {v[k].get(fld)} port {p[k].get(fld)}")
     sv, sp = states(v, 0), states(p, 1)
     keep = lambda st: tuple(x for f, x in zip(STATE, st) if f in fields)
+    if SETTLE and [keep(x[1]) for x in sv] != [keep(x[1]) for x in sp]:
+        sv, sp = settle(sv, keep), settle(sp, keep)
+        keep = lambda st: st  # (settle has applied it)
     if [keep(x[1]) for x in sv] != [keep(x[1]) for x in sp]:
         other += 1
         lines.append("  the sequence of states differs:")

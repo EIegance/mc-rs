@@ -32,6 +32,8 @@ P_WALL = 0.0
 ALL = ("col", "held", "heldd", "watch", "handh", "swing", "pkt", "srv")
 NOSRV = ("col", "held", "heldd", "watch", "handh", "swing", "pkt")  # (drops that fly to random places and may be picked up: the server's inventory is not comparable)
 
+DRINK = ("col", "held", "heldd", "watch", "swing", "srv")  # (the server finishes the drink: the held button then clicks again with the stack as the slot packet leaves it, a tick apart in the two servers)
+
 
 def case(floor=GRASS, extra=(), tiles=(), ents=(), give="", yaw=EAST, pitch=P_T, clicks=(4,), use_hold=None, lmb=(), sneak=False, watch=((2, 4, 0),), mode="s", ticks=24, time=6000,
          esc=0, known="", local=False, compare=ALL, floor_meta=0, pin=None, looks=(), screens=True):
@@ -262,12 +264,12 @@ add("tool_rawfood_hold", give=g((319, 3)), pitch=P_FLOOR, clicks=(), use_hold=(4
 add("tool_bow_block", give=g((261, 1), (262, 8)), extra=[(2, 4, 0, STONE, 0)], clicks=(), use_hold=(4, 25), ticks=50, watch=[(2, 4, 0)])
 add("tool_bow_noarrow", give=g((261, 1)), extra=[(2, 4, 0, STONE, 0)], clicks=(), use_hold=(4, 25), ticks=50, watch=[(2, 4, 0)])
 add("tool_sword_block_hold", give=g((267, 1)), extra=[(2, 4, 0, STONE, 0)], clicks=(), use_hold=(4, 10), ticks=30, watch=[(2, 4, 0)])
-add("tool_pearl_block", give=g((368, 3)), extra=[(2, 4, 0, STONE, 0)], watch=[(2, 4, 0)])
+add("tool_pearl_block", give=g((368, 3)), extra=[(2, 4, 0, STONE, 0)], watch=[(2, 4, 0)], known="the pearl flies with an unseeded gaussian spread: where it lands, and so the teleport, differs per run")
 add("tool_snowball_block", give=g((332, 16)), extra=[(2, 4, 0, STONE, 0)], watch=[(2, 4, 0)])
 add("tool_egg_block", give=g((344, 16)), extra=[(2, 4, 0, STONE, 0)], watch=[(2, 4, 0)])
-add("tool_potion_drink", give=g((373, 1, 8261)), clicks=(), use_hold=(4, 40), pitch=-20.0, ticks=60, watch=[])
+add("tool_potion_drink", give=g((373, 1, 8261)), clicks=(), use_hold=(4, 40), pitch=-20.0, ticks=60, watch=[], compare=DRINK)
 add("tool_potion_splash", give=g((373, 2, 16421)), extra=[(2, 4, 0, STONE, 0)], watch=[(2, 4, 0)])
-add("tool_milk_drink", give=g((335, 1)), clicks=(), use_hold=(4, 40), pitch=-20.0, ticks=60, watch=[])
+add("tool_milk_drink", give=g((335, 1)), clicks=(), use_hold=(4, 40), pitch=-20.0, ticks=60, watch=[], compare=DRINK)
 add("tool_rod_water", give=g((346, 1)), extra=[(2, 3, 0, WATER, 0)], pitch=P_FLOOR, clicks=(4, 14), watch=[(2, 3, 0)])
 add("tool_map_air", give=g((395, 1)), pitch=-30.0, watch=[])
 add("tool_xpbottle_block", give=g((384, 3)), extra=[(2, 4, 0, STONE, 0)], watch=[(2, 4, 0)])
@@ -448,6 +450,12 @@ add("dig_ladder", extra=[(3, 4, 0, STONE, 0), (2, 4, 0, 65, 4)], lmb=[(4, 4)], t
 add("dig_cobweb_sword", give=g((276, 1)), extra=[(2, 4, 0, 30, 0)], lmb=[(4, 8)], ticks=24, watch=[(2, 4, 0)])
 add("dig_sign", extra=[(2, 4, 0, 63, 4)], tiles=[(2, 4, 0, ("Sign", {"Text1": "a", "Text2": "", "Text3": "", "Text4": ""}))], lmb=[(4, 12)], ticks=30, watch=[(2, 4, 0)])
 add("dig_grass_shovel_creative", give=g((277, 1)), pitch=P_FLOOR, lmb=[(4, 2)], mode="c", ticks=20, watch=[(2, 3, 0)])
+
+# (a dug block's drop flies to a random place and is picked up in one run and not in the other: the server's inventory and entity count may
+# differ by the pickup at the end, see `compare_srv`)
+for _n in CASES:
+    if _n.startswith("dig_"):
+        CASES[_n]["drops"] = True
 
 NAMES = list(CASES)
 

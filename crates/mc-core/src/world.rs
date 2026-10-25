@@ -877,6 +877,9 @@ impl World {
             self.enchant_random = Some(JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0xE4C4));
         }
         self.live_seed = Some(seed);
+        // every entity's own `Random` is `new Random()` (clock-seeded): the oracle numbers them (`entity_randoms` counts from 0), a live world starts
+        // the count at a time value so that two sessions' mobs do not walk the same way
+        self.entity_randoms = seed ^ 0x0005_DEEC_E66D ^ 0x3C04;
         // `World.random`, `Math.random()` and `Explosion`'s own Random are `new Random()` / the JDK's: clock-seeded in vanilla (a TNT blast's
         // rays and drops, its fuse's hop, the fire a fireball starts); the oracle pins them and never gets here
         self.random.set_seed(seed ^ 0x0005_DEEC_E66D ^ 0x3C01);
