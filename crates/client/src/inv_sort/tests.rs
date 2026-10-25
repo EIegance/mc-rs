@@ -284,6 +284,8 @@ fn the_extension_is_off_by_default() {
     assert!(!super::enabled(), "no settings file: off");
     assert_eq!(super::chest_order(), Order::Groups);
     assert_eq!(super::speed(), Speed::Fast);
+    // (the settings screens read the same words: the defaults)
+    assert_eq!(super::words(), vec![("inv_sort".to_string(), "off".to_string()), ("inv_sort_chest".to_string(), "groups".to_string()), ("inv_sort_speed".to_string(), "fast".to_string())]);
     // (an idle executor is never ticked and holds nothing back)
     let p = SandboxPlayer::new();
     assert!(!p.sort.busy());

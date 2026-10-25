@@ -39,18 +39,8 @@ pub fn env() -> Env {
 
 /// Every registry key's word in the options now.
 pub fn snapshot() -> Values {
-    let mut v = snapshot_of(&gfx_options::current(), &ext_options::current(), settings_store::option_hints());
-    // (the keys that have no typed view are read from the store: the file's word, else the default of `snapshot_of`)
-    for key in STORE_KEYS {
-        if let Some(w) = settings_store::with(|s| s.effective(key, &|name| std::env::var(name).ok())) {
-            v.0.insert((*key).to_string(), w);
-        }
-    }
-    v
+    snapshot_of(&gfx_options::current(), &ext_options::current(), settings_store::option_hints())
 }
-
-/// The keys whose value the options screens read from the settings store itself (no typed view): the inventory sorting rows.
-const STORE_KEYS: &[&str] = &["inv_sort", "inv_sort_chest", "inv_sort_speed"];
 
 /// The words of the graphics options, the extension options and Option Hints.
 pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions, option_hints: bool) -> Values {
@@ -61,12 +51,7 @@ pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions,
         }
     }
     m.insert("option_hints".to_string(), if option_hints { "on" } else { "off" }.to_string());
-    // (their defaults; `snapshot` puts the store's words over them)
-    for key in STORE_KEYS {
-        if let Some(d) = mc_settings::setting(key).and_then(|s| s.default_value(false, cfg!(feature = "perf-layer"))) {
-            m.insert((*key).to_string(), d.to_string());
-        }
-    }
+    m.extend(crate::inv_sort::words());
     Values(m)
 }
 
@@ -90,7 +75,7 @@ pub fn apply(ctx: &mut Ctx, edits: &[(&'static Setting, Edit)], env: Env) {
             Edit::Remove => None,
             Edit::Default => s.default_value(env.vulkan_running, env.perf_layer_build).map(str::to_string),
         };
-        if s.key == "option_hints" {
+        if s.key == "option_hints" || crate::inv_sort::KEYS.contains(&s.key) {
             settings_store::with(|st| st.set(s.key, word.as_deref()));
             settings_store::save_if_dirty();
         } else if ext_options::KEYS.contains(&s.key) {

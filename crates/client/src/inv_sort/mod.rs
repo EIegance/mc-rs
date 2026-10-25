@@ -35,6 +35,21 @@ pub const KEY_INDEX: usize = 16;
 pub const KEY_NAME: &str = "key.sort";
 pub const DEFAULT_KEY: i32 = 19;
 
+/// The registry keys of the extension: they have no typed view, the store holds their words (like `option_hints`).
+pub const KEYS: [&str; 3] = ["inv_sort", "inv_sort_chest", "inv_sort_speed"];
+
+/// `(key, word)` of every key as the settings screens show it: the store's word, else the default.
+pub fn words() -> Vec<(String, String)> {
+    KEYS.iter()
+        .map(|&k| {
+            let row = mc_settings::setting(k).expect("a registry row");
+            let word = crate::settings_store::with(|s| s.effective(k, &|name| std::env::var(name).ok()));
+            let word = word.filter(|w| row.accepts(w)).unwrap_or_else(|| row.default_value(false, false).unwrap_or("off").to_string());
+            (k.to_string(), word)
+        })
+        .collect()
+}
+
 /// The master toggle: the whole extension is off until it is on (`inv_sort`).
 pub fn enabled() -> bool {
     crate::settings_store::with(|s| s.effective("inv_sort", &|name| std::env::var(name).ok())).is_some_and(|v| matches!(v.as_str(), "on" | "true" | "1"))
