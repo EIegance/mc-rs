@@ -385,7 +385,7 @@ impl InvSortScreen {
         let tool = ed.tool();
         let w = width(&mut self.base, PICK);
         let pick = match tool {
-            Some((_, p, _)) => (p == mc_core::inv_sort::Pick::Best).then_some("Best").unwrap_or("Most Worn"),
+            Some((_, p, _)) => if p == mc_core::inv_sort::Pick::Best { "Best" } else { "Most Worn" },
             None => "Best",
         };
         let t = variant(font, &[format!("Pick: {pick}"), pick.to_string(), pick.split(' ').next().unwrap_or(pick).to_string()], w);
