@@ -19,6 +19,9 @@ for both clients (opt.skin=alpha.zip selects one at the start); respacks=<mouseX
 world, the mouse pinned; respackselect=<N> (Rust only) clicks entry N of that screen in the running game (0 = Default) instead of
 starting with the pack selected; golden=<scene> compares with another scene's capture (the scene is not captured itself);
 rustonly=1 (with golden=<scene> for the saved world): a Rust-only scene, left out of the default scene list and never compared.
+rebuild=1 (oracle capture only, GFXFIX-3): once the world is saved the original compiles every render chunk again from its client world (`WorldRenderer.reload`) before the frame:
+a chunk compiled while the light or the blocks round it were still changing keeps what it read until something marks it dirty, the port draws the world as it ends up.
+(Every capture also writes clientlight.nbt, the light the original's chunks held, and the port's scene render reads that over the saved world's: the saved light is the server's.)
 lookmask=1 (with rustonly=1 and golden=<scene>, GFXFIX-1): a Rust-only scene of an option that changes the look and is ON by default; it IS
 compared with the golden scene's capture, in the default list, and passes when every pixel outside its mask= boxes is identical (the boxes
 cover the item: only the item's pixels change). Every other scene runs with VANILLA_LOOK_ENV (such options off), so it compares vanilla with vanilla.
@@ -183,7 +186,30 @@ def capture(cp, name):
     shutil.copy(game / "options.txt", out / "options.txt")
     if not (out / "chunks.txt").read_text(encoding="utf-8").strip():
         raise SystemExit(f"{name}: empty chunks.txt (the capture crashed before writing it?)")
+    missing, total = saved_chunks_missing(out)
+    if total and missing * 2 > total:  # (GFXFIX-3: a capture under load saved the world before its chunks were written: the port would draw a void)
+        raise SystemExit(f"{name}: {missing} of {total} chunks of chunks.txt are not in the saved world (the save was cut short; capture again, with fewer jobs)")
     print(f"{name}: vanilla capture in {time.time() - t:.0f} s -> {out / 'vanilla.png'}")
+
+
+def saved_chunks_missing(out):
+    """(chunks of chunks.txt the saved world has no data for, chunks of chunks.txt): the region files' offset tables."""
+    import struct
+    missing = total = 0
+    heads = {}
+    for line in (out / "chunks.txt").read_text(encoding="utf-8").splitlines():
+        p = line.split()
+        if len(p) != 2 or not all(v.lstrip("-").isdigit() for v in p):
+            continue
+        cx, cz = int(p[0]), int(p[1])
+        total += 1
+        f = out / "world" / "region" / f"r.{cx >> 5}.{cz >> 5}.mca"
+        if f not in heads:
+            heads[f] = f.read_bytes()[:4096] if f.exists() else b""
+        h = heads[f]
+        if len(h) < 4096 or struct.unpack(">I", h[((cx & 31) + (cz & 31) * 32) * 4:][:4])[0] == 0:
+            missing += 1
+    return missing, total
 
 
 def prepare_menu_game(keys, game):
@@ -274,6 +300,8 @@ def render_rust(name, exe):
         scene_packs.build(game, keys["packs"].split(","))
     shutil.copytree(gold / "world", game / "saves" / keys.get("save", "scene"))
     shutil.copy(gold / "chunks.txt", game / "chunks.txt")
+    if (gold / "clientlight.nbt").exists():  # the light the original client's chunks held (GFXFIX-3; the saved world has the server's)
+        shutil.copy(gold / "clientlight.nbt", game / "clientlight.nbt")
     if (gold / "particles.txt").exists():  # the seeds of the particles' own Randoms (D178)
         shutil.copy(gold / "particles.txt", game / "particles.txt")
     if (gold / "outline.txt").exists():  # the original's selection boxes (D209, the `outlinedump` scenes)

@@ -10,6 +10,8 @@ name = "mc-server-manager"
 path = "src/main.rs"
 
 [dependencies]
+# the registry rows of the extension keys (no dependencies of its own)
+mc-settings = { version = "0.1.0", path = "../mc-settings" }
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "persistence"] }
 png = "0.18.1"
 rfd = "0.17.2"
@@ -28,5 +30,4 @@ png = "0.18.1"
 winresource = "0.1"
 
 [dev-dependencies]
-mc-settings = { version = "0.1.0", path = "../mc-settings" }
 tempfile = "3.27.0"

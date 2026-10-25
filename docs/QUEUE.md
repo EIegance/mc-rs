@@ -25,6 +25,18 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | EXT-SORT-8 | `MCRS\|Sort` one-step sort on the Rust server (+ sort-assist setting), click path fallback (design 9, 14.6) | S-M | - | **DROPPED** (user 2026-10-25: sorting is client side only) |
 | EXT-SORT-9 | Deposit bind (user 2026-10-25): kept slots set in the editor; key = deposit non-kept items whose item or group is already in the chest (merge first, then the group region); Ctrl+key = deposit all non-kept items sorted by the chest preset; client side via the click planner | S-M | Sonnet | todo (after 3 and 5) |
 
+## EXTENSION dynamic mob difficulty (DMD; off by default; design docs/extensions/dynamic-mob-difficulty-design.md, spec dynamic-mob-difficulty-spec.md)
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| DMD-1 | `dmd_ext` config (keys + comment + tooltip table) + curves, `mob-difficulty.properties` loader with comments, `mob-difficulty` switch, plumbing, registry / ext rows (inert) | S | Sonnet | todo |
+| DMD-2 | attach on target change: speed / damage / follow-range modifiers (fixed UUIDs, not saved), reconcile in both AIs, arrow damage, exemptions; off-gate oracle reruns with the extension on | M | Sonnet | todo (after 1) |
+| DMD-3 | `/mobdifficulty exempt add/remove/list`, `info`, `reload`; `exempt.players` rewritten in place | S | Sonnet / Haiku | todo (after 2) |
+| DMD-4 | detection range (new + old AI) + through-wall tracking (memory, noisy pings) | M | Sonnet | todo (after 2) |
+| DMD-5 | creeper lunge | S | Sonnet | todo (after 2) |
+| DMD-6 | skeleton burst | S | Sonnet | todo (after 2) |
+| DMD-7 | parkour leap (adapted from mobs-attempt-parkour, 1.6.4 physics simulated) | M | Sonnet + Opus review | todo (after 4) |
+| DMD-8 | config reference + playtest checklist + tick-cost A/B; after SPAWN-FIX | S | Haiku / Sonnet | todo |
+
 ## Running (2026-10-17 00:10 UTC; user playtests on the PC: all builds/tests on GCP only; landed log below)
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
@@ -98,6 +110,12 @@ Rule: compare each against the original client/server with an oracle probe or sc
 | SET-6b | Server Manager extension config editor (user 2026-10-25): a page per extension (enchanting rework 110 keys from enchanting-rework.properties, dynamic mob difficulty, spawn light / mob caps, relight, ...) with a hover tooltip on EVERY variable (from the file comments / registry hints), validation, defaults button; after SET-6 lands | M | Sonnet | queued |
 | SPAWN-FIX | Spawn-light extension ignores the sky at night (surface mobs stop spawning at night); fix to the 1.18 rule (block-light limit + vanilla combined rule); configurable mob caps + optional split caps sky-exposed vs covered (user 2026-10-25) | M | Sonnet | running |
 | DMD | Dynamic Mob Difficulty extension (user spec .gib/Dynamic Mob Difficulty Rework ...md, copied to docs/extensions/): mobs scale with the targeted player XP level, unlocks (detection, through-wall tracking, parkour, creeper lunge, skeleton burst), config file with comments, exemption commands | L | Opus design -> Sonnet slices | design running |
+| EXT-SORT | Inventory + chest sorting extension (user 2026-10-25; ref github.com/meza/Inventory-Sorter): QoL tab, in-game GUI editor of the player inventory/hotbar slot preferences (item, item type, block, block category; hotbar by TOOL TYPE + "best of type"), smart grouping table for every item (Haiku long-think: docs/extensions/inventory-sorting/groups.csv), chest presets (one-by-one, grouped regions, rows horizontal/vertical), all configurable in game + GUI, no cfg editing; works on vanilla servers via click packets | L | Haiku groups -> Opus design -> Sonnet slices | groups running |
+| AA-1 | Anti-aliasing (user waiting): land F2 (branch a344a43b, 5 days old) + fix MSAA (centroid UVs, alpha-to-coverage on cutouts) + FXAA + SMAA; one Video row, off by default | M-L | Sonnet | running |
+| AA-2 | TAAU for Render Scale (LOWEND-2 has none yet; spec LOWEND_GFXFIX_SPEC LOWEND-10) | M-L | Sonnet | after AA-1 |
+| AF-2 | AF fixes (user 2026-10-25): AF wrongly applies on cutout/cross sprites (grass tops, flowers, torches) - exclude per-sprite or per-pass; thin black pixel seams between blocks when looking up, very visible on CTM glass | S-M | Sonnet | queued |
+| CLOUDS-FAR | Optional clouds beyond the render distance at a configurable distance, with a configurable fog-like fade-out for distant clouds | S-M | Sonnet | queued |
+| FADE-IN | Chunk fade-in option like kerudion/chunksfadein (new sections fade/slide in), off by default | M | Sonnet | queued |
 | ICONS | App icons for launcher / client / server / server manager from the user's PNGs (kept out of the repo in .gib/icons, embedded at build time when present) | S | Haiku | running |
 | SOD | Sodium-technique plan for 1.6.4 + Vulkan (docs/research/SODIUM_PLAN.md, slices SOD-0..): after the Vulkan renderer is fully native | L | Opus/Sonnet | planned |
 | EMU-RT | Vulkan: render thread (worker also submits/presents) on top of `emu_thread` (landed, default off: main thread -25 % CPU but uncapped fps -4 %) | M | Opus | todo |

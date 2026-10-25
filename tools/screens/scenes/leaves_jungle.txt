@@ -1,0 +1,14 @@
+# jungle leaves (metadata 3, the biome's foliage colour), seed 24 at the spawn
+seed=24
+x=-127.5
+y=90
+z=250.5
+yaw=0
+pitch=35
+time=6000
+weather=clear
+wait=400
+width=1280
+height=720
+opt.viewDistance=1
+rebuild=1
