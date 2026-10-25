@@ -1,6 +1,8 @@
 //! EXT-SORT-5: player layouts, best-item ranking, presets and the layouts file (design
 //! `docs/extensions/inventory-sorting-design.md` 4, 5, 13 and tests 14.1). Pure functions, no oracle golden.
 
+#![allow(clippy::needless_range_loop)]
+
 use std::cmp::Reverse;
 
 use mc_core::enchant::add_enchantment;
