@@ -24,6 +24,12 @@ struct Frame {
     ndc: [f32; 2],
 }
 
+/// A camera: projection, model-view, position.
+type CameraState = ([f32; 16], [f32; 16], (f64, f64, f64));
+
+/// The interpolated positions of the entities by id: the frame before's and this frame's.
+type SeenPositions = (HashMap<u64, (f64, f64, f64)>, HashMap<u64, (f64, f64, f64)>);
+
 /// Counts the TAAU frames (the position in the jitter sequence).
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 
@@ -32,13 +38,13 @@ thread_local! {
     /// The view (dimension, perspective) of the last frame that told the renderer its camera.
     static VIEW: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     /// The frame's camera (projection without the jitter, model-view, position), for the rectangles of the entities.
-    static CAMERA: Cell<Option<([f32; 16], [f32; 16], (f64, f64, f64))>> = const { Cell::new(None) };
+    static CAMERA: Cell<Option<CameraState>> = const { Cell::new(None) };
     /// The camera of the frame before (what the history was drawn with): the entities' motion is in its clip space.
     static PREV_CAMERA: Cell<Option<([f32; 16], [f32; 16])>> = const { Cell::new(None) };
     /// The movers of the entities drawn this frame (`render_vk::post::taau::Mover`).
     static MOVERS: RefCell<Vec<[f32; 12]>> = const { RefCell::new(Vec::new()) };
     /// Where each entity drawn in the frame before was (its interpolated position), by id, and where the entities drawn in this one are.
-    static SEEN: RefCell<(HashMap<u64, (f64, f64, f64)>, HashMap<u64, (f64, f64, f64)>)> = RefCell::new((HashMap::new(), HashMap::new()));
+    static SEEN: RefCell<SeenPositions> = RefCell::new((HashMap::new(), HashMap::new()));
 }
 
 /// Blocks added round an entity's box for the range of depth its pixels have: models stick out of their hit boxes (arms, held items, wings).

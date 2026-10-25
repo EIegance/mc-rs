@@ -583,8 +583,8 @@ mod tests {
         let b = resolve_push(&m, (960, 540), (1920, 1080), [0.25, -0.125], true);
         assert_eq!(b.len(), 128);
         assert_eq!([f(&b, 28), f(&b, 29), f(&b, 30), f(&b, 31)], [KERNEL_WIDE * 4.0, REJECT.0, REJECT.1, MOVER_BLEND]);
-        for i in 0..16 {
-            assert_eq!(f(&b, i), m[i]);
+        for (i, v) in m.iter().enumerate() {
+            assert_eq!(f(&b, i), *v);
         }
         assert_eq!([f(&b, 16), f(&b, 17), f(&b, 18), f(&b, 19)], [960.0, 540.0, 1920.0, 1080.0]);
         assert_eq!([f(&b, 20), f(&b, 21)], [0.25, -0.125]);

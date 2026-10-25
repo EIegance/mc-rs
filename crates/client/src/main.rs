@@ -4074,9 +4074,12 @@ fn anim_world(tick: u32) -> Option<special_sprites::SpriteWorld> {
     })
 }
 
+/// A scene's camera: x, y, z, yaw, pitch.
+type SceneCamera = (f64, f64, f64, f32, f32);
+
 /// `MC_SCENE_PAN=<degrees>` (a test hook of the look scenes, with `MC_ANIM_RUN`): the scene's camera turns by that much a frame, so a
 /// sequence shows a pan. The camera of frame `step` is the scene's with `step` turns added to its yaw; no hook, no change.
-fn scene_pan(camera: (f64, f64, f64, f32, f32), last: (f64, f64, f64, f32, f32), step: u32) -> ((f64, f64, f64, f32, f32), (f64, f64, f64, f32, f32)) {
+fn scene_pan(camera: SceneCamera, last: SceneCamera, step: u32) -> (SceneCamera, SceneCamera) {
     static PAN: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     let Some(deg) = *PAN.get_or_init(|| std::env::var("MC_SCENE_PAN").ok().and_then(|v| v.trim().parse().ok())) else { return (camera, last) };
     let c = (camera.0, camera.1, camera.2, camera.3 + deg * step as f32, camera.4);
