@@ -82,6 +82,7 @@ const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"
 const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block + Sky")];
 const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear")];
 const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
+const ANTIALIASING: &[(&str, &str)] = &[("off", "Off"), ("fxaa", "FXAA"), ("smaa", "SMAA"), ("msaa2", "MSAA 2x"), ("msaa4", "MSAA 4x"), ("msaa8", "MSAA 8x")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 /// (the radius of the square of biome columns: 1 is vanilla's 3 x 3)
 const BIOME_BLEND: &[(&str, &str)] = &[("0", "Off"), ("1", "3x3"), ("2", "5x5"), ("3", "7x7"), ("4", "9x9"), ("5", "11x11"), ("6", "13x13"), ("7", "15x15")];
@@ -141,6 +142,10 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_ANISOTROPIC"])
         .hint("Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps."),
+    choice("antialiasing", Video, "Anti-Aliasing", ANTIALIASING, "off", Live)
+        .vk()
+        .env(&["MC_GFX_ANTIALIASING"])
+        .hint("Smooths the jagged edges of the 3D world, not the menus. FXAA and SMAA filter the picture, MSAA draws more samples (costs the most, looks the best)."),
     choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
         .env(&["MC_GFX_BIOME_BLEND"])
         .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none."),

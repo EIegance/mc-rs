@@ -61,6 +61,17 @@ pub struct PassTarget {
     pub color_format: vk::Format,
     /// The frame slot (0..frames in flight): per-frame resources are kept per slot.
     pub slot: usize,
+    /// The sample count of the attachments this pass draws into (F2; `TYPE_1` outside a multisampled world). The pass' pipelines are made for it.
+    pub samples: vk::SampleCountFlags,
+    /// The pass draws the world into multisampled targets: its cut-out fragments should output alpha-to-coverage (F2).
+    pub a2c: bool,
+}
+
+impl PassTarget {
+    /// A single-sample target (the frame loop without anti-aliasing).
+    pub fn plain(extent: vk::Extent2D, color_format: vk::Format, slot: usize) -> PassTarget {
+        PassTarget { extent, color_format, slot, samples: vk::SampleCountFlags::TYPE_1, a2c: false }
+    }
 }
 
 /// Native drawing in the frame's rendering scope (VK9: the terrain), before the GL emulator exists. The renderer calls it from the thread
@@ -853,7 +864,7 @@ impl Renderer {
                 .depth_attachment(&depth_att);
             d.cmd_begin_rendering(cmd, &rendering);
             if let Some(p) = &self.world_pass {
-                p.record_draws(cmd, &PassTarget { extent, color_format: self.format, slot });
+                p.record_draws(cmd, &PassTarget::plain(extent, self.format, slot));
             }
             d.cmd_end_rendering(cmd);
 

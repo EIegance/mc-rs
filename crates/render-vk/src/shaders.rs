@@ -40,6 +40,11 @@ pub fn terrain_order_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain_order.spv")))
 }
 
+/// The FXAA post pass (F2): entry points `vs_main` and `fs_main` (`fxaa.wgsl`).
+pub fn fxaa_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/fxaa.spv")))
+}
+
 /// The push-constant block of `tri.wgsl` (std430 layout: colour 0..16, offset 16..24, z 24..28, size 32).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]

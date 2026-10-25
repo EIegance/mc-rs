@@ -235,6 +235,8 @@ pub struct GfxOptions {
     pub fog: crate::fog_options::FogOptions,
     /// `mipmap_levels` and `anisotropic` (F5; only the Vulkan renderer's native terrain reads them).
     pub mip: crate::mip_options::MipOptions,
+    /// `antialiasing` (F2, F3; only the Vulkan renderer reads it).
+    pub aa: crate::aa_options::AaOption,
     /// The `light_overlay*` keys (EXT-LIGHTOV, not vanilla; `light_overlay.rs`): the light level overlay, off by default.
     pub light_overlay: crate::light_overlay::OverlayOptions,
 }
@@ -291,6 +293,7 @@ impl Default for GfxOptions {
             render_distance_gl: None,
             fog: crate::fog_options::FogOptions::default(),
             mip: crate::mip_options::MipOptions::default(),
+            aa: crate::aa_options::AaOption::default(),
             light_overlay: crate::light_overlay::OverlayOptions::default(),
         }
     }
@@ -472,6 +475,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     }
     o.fog = crate::fog_options::resolve(&value, warnings);
     o.mip = crate::mip_options::resolve(&value, warnings);
+    o.aa = crate::aa_options::resolve(&value, warnings);
     o.light_overlay = crate::light_overlay::resolve(&value, warnings);
     o
 }
@@ -1233,6 +1237,7 @@ pub fn file_order() -> Vec<String> {
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
+    v.push("antialiasing".to_string());
     v.extend(crate::light_overlay::KEYS.iter().map(|k| k.to_string()));
     v
 }
@@ -1351,6 +1356,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("fog_curve".into(), o.fog.curve.to_string()));
     v.push(("mipmap_levels".into(), crate::mip_options::levels_text(o.mip.levels)));
     v.push(("anisotropic".into(), crate::mip_options::anisotropic_text(o.mip.anisotropic)));
+    v.push(("antialiasing".into(), o.aa.key().into()));
     v.extend(crate::light_overlay::entries(&o.light_overlay));
     v
 }
