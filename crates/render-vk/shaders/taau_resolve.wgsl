@@ -20,14 +20,25 @@ struct Pc {
     jitter: vec2<f32>,
     // x: 1 when the history may be used, y: the blend towards the new colour, z: the Gaussian's exponent, w: the clip's gamma
     params: vec4<f32>,
+    // x: the wide Gaussian's exponent (the colour of a pixel whose history is rejected), y, z: the clip distances where the rejection starts and
+    // is complete
+    reject: vec4<f32>,
 }
 
 var<immediate> pc: Pc;
+
+// The screen rectangles (uv: x0, y0, x1, y1; y down) of the things that move without a motion vector, the entities: the history is not used
+// inside them. Made by the client from the entities it drew (`Game::render_entities`).
+struct Dyn {
+    count: vec4<u32>,
+    rects: array<vec4<f32>, 64>,
+}
 
 @group(0) @binding(0) var cur_tex: texture_2d<f32>;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var hist_tex: texture_2d<f32>;
 @group(0) @binding(3) var samp: sampler;
+@group(0) @binding(4) var<uniform> movers: Dyn;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -98,6 +109,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     var csum = vec3<f32>(0.0);
     var wsum = 0.0;
+    var csum_wide = vec3<f32>(0.0);
+    var wsum_wide = 0.0;
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
     var nearest = 0.0;
@@ -111,6 +124,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let w = exp(-pc.params.z * dot(d, d));
             csum += c * w;
             wsum += w;
+            let w_wide = exp(-pc.reject.x * dot(d, d));
+            csum_wide += c * w_wide;
+            wsum_wide += w_wide;
             let y = to_ycocg(c);
             m1 += y;
             m2 += y * y;
@@ -118,11 +134,23 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     let cur = csum / max(wsum, 1e-6);
+    let cur_wide = csum_wide / max(wsum_wide, 1e-6);
     let mu = m1 / 9.0;
     let sigma = sqrt(max(m2 / 9.0 - mu * mu, vec3<f32>(0.0)));
 
     var out_rgb = cur;
-    if pc.params.x > 0.5 {
+    // inside the rectangle of an entity: the new frame alone with the wide filter (3 output pixels of margin)
+    var in_mover = false;
+    let margin = 3.0 / pc.dst;
+    for (var i = 0u; i < movers.count.x; i++) {
+        let r = movers.rects[i];
+        if uv.x >= r.x - margin.x && uv.x <= r.z + margin.x && uv.y >= r.y - margin.y && uv.y <= r.w + margin.y {
+            in_mover = true;
+        }
+    }
+    if in_mover {
+        out_rgb = cur_wide;
+    } else if pc.params.x > 0.5 {
         // the pixel's clip position in the previous frame (GL clip: y up, depth -1 near .. 1 far; the target's depth is reverse-Z (1 - z) / 2)
         let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0 - 2.0 * nearest, 1.0);
         let prev = pc.reproj * ndc;
@@ -135,8 +163,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
                 let clipped = clip_box(mu, gamma * sigma, h);
                 // how far the clip moved the history (YCoCg, luma 0..1): a large move is a pixel the camera maths does not explain
                 let moved = distance(h, clipped);
-                let alpha = mix(pc.params.y, 0.5, smoothstep(0.03, 0.3, moved));
-                out_rgb = mix(from_ycocg(clipped), cur, alpha);
+                // (a pixel the camera maths does not explain, a mover or a disocclusion, takes the new frame alone and with the wide filter: a
+                // sharp one would show the aliasing of one sample)
+                let t = smoothstep(pc.reject.y, pc.reject.z, moved);
+                let alpha = mix(pc.params.y, 1.0, t);
+                out_rgb = mix(from_ycocg(clipped), mix(cur, cur_wide, t), alpha);
             }
         }
     }

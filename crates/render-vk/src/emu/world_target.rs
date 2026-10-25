@@ -471,7 +471,7 @@ impl Inner {
     /// [`world_end`] on the state at hand.
     pub fn world_end(&mut self, upscaler: Upscaler) {
         self.flush_batches();
-        let Inner { gpu, frame, world, post, taau, taau_in, unsup, .. } = self;
+        let Inner { gpu, frame, world, post, taau, taau_in, taau_rects, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return };
         let device = Arc::clone(&gpu.device);
         let Some(scope) = frame.world else {
@@ -550,7 +550,8 @@ impl Inner {
                     }
                     if let Some(z) = taau.as_mut() {
                         let before = z.bytes();
-                        let run = z.resolve(cmd, scope.saved.slot, scope.saved.serial, &tf, world_ctx.color_view, world_ctx.depth_view, (world_ctx.extent.width, world_ctx.extent.height), scope.saved.extent);
+                        let movers = std::mem::take(taau_rects);
+                        let run = z.resolve(cmd, scope.saved.slot, scope.saved.serial, &tf, world_ctx.color_view, world_ctx.depth_view, (world_ctx.extent.width, world_ctx.extent.height), scope.saved.extent, &movers);
                         match run {
                             Ok(()) => {
                                 if z.bytes() != before {
@@ -676,6 +677,12 @@ impl super::Emu {
         self.in_stream(move |inner| inner.taau_in = Some(frame));
     }
 
+    /// The screen rectangles (uv: x0, y0, x1, y1, y down) of the entities the TAAU frame about to end drew, at this point of the GL stream: the
+    /// resolve does not use the history inside them (they move without a motion vector).
+    pub fn taau_dynamic(&self, rects: Vec<[f32; 4]>) {
+        self.in_stream(move |inner| inner.taau_rects = rects);
+    }
+
     /// Switches the frame to the world target (`percent` per cent of the window, 25 to 99) and/or the anti-aliasing targets of `aa` at this
     /// point of the GL stream: everything drawn until [`super::Emu::world_end`] goes to them. A no-op at 100 with `AaMode::Off`.
     pub fn world_begin(&self, percent: u32, aa: AaMode) {
@@ -695,6 +702,13 @@ impl super::Emu {
 pub fn world_begin(percent: u32, aa: AaMode) {
     if let Some(emu) = super::active() {
         emu.world_begin(percent, aa);
+    }
+}
+
+/// [`super::Emu::taau_dynamic`] on the registered emulator (nothing without one).
+pub fn taau_dynamic(rects: Vec<[f32; 4]>) {
+    if let Some(emu) = super::active() {
+        emu.taau_dynamic(rects);
     }
 }
 

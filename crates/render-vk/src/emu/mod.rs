@@ -188,6 +188,8 @@ pub struct Inner {
     pub taau: Option<Box<crate::post::taau::Taau>>,
     /// What the client said about the current TAAU frame (`Emu::taau_camera`); taken by the frame's `world_end`.
     pub taau_in: Option<taau::TaauFrame>,
+    /// The mover rectangles of the current TAAU frame (`Emu::taau_dynamic`); taken by its `world_end`.
+    pub taau_rects: Vec<[f32; 4]>,
 }
 
 impl Inner {
@@ -219,6 +221,7 @@ impl Inner {
             post: None,
             taau: None,
             taau_in: None,
+            taau_rects: Vec::new(),
         }
     }
 
@@ -317,6 +320,7 @@ impl Inner {
         self.post = None;
         self.taau = None;
         self.taau_in = None;
+        self.taau_rects.clear();
         self.pending.clear();
         self.comp = None;
         if let Some(mut g) = self.gpu.take() {

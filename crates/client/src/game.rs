@@ -694,6 +694,9 @@ impl Game {
     /// A test hook (`MC_SCENE_MOVE`): the scene's entities slide `dx` blocks along x, with their previous positions, so a frame draws them there.
     pub fn move_scene_entities(&mut self, dx: f64) {
         use mc_core::entity::Entity;
+        // (the first call starts a slide: the entity is one step ahead of its last tick's place, as one that walks is)
+        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let first = !STARTED.swap(true, std::sync::atomic::Ordering::Relaxed);
         for e in &mut self.scene_entities {
             // (the renderers interpolate from the position of the last tick, which lives in different places by kind)
             match e {
@@ -708,6 +711,9 @@ impl Game {
             let b = e.base_mut();
             b.x += dx;
             b.prev_x += dx;
+            if first {
+                b.x += dx;
+            }
         }
     }
 
@@ -3196,6 +3202,8 @@ impl Game {
         // the occlusion culling (not vanilla, invisible: `occlusion`): what the terrain pass drew in front of an entity hides it
         let occlusion = self.occlusion_query(ctx, cam, &frustum);
         let draw = |ctx: &mut Ctx, e: &Entity| {
+            // (TAAU, not vanilla: the entity's screen rectangle, where the history is not used)
+            crate::taau::note_entity(e, partial);
             if occlusion.as_ref().is_some_and(|q| q.hides_entity(e, partial)) {
                 // (hidden: drawn without its model parts; everything else the renderer does it still does)
                 crate::entity_model::with_dry(|| crate::entity_render::render_entity(ctx, e, &view));

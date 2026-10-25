@@ -320,6 +320,11 @@ mod real {
         (j, render_vk::emu::taau::jitter_ndc(j, size))
     }
 
+    /// TAAU: the screen rectangles (uv: x0, y0, x1, y1, y down) of the entities of the frame being drawn, where the history is not used.
+    pub fn taau_dynamic(rects: Vec<[f32; 4]>) {
+        render_vk::emu::world_target::taau_dynamic(rects);
+    }
+
     /// TAAU: `proj` moved by the jitter `ndc` (`T * P`), for the passes that take the projection as a value.
     pub fn taau_jitter_projection(proj: &[f32; 16], ndc: [f32; 2]) -> [f32; 16] {
         render_vk::emu::taau::jitter_projection(proj, ndc)
@@ -882,7 +887,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -965,6 +970,9 @@ mod none {
     pub fn taau_jitter(_frame: u64, _percent: u8, _display: (i32, i32)) -> ([f32; 2], [f32; 2]) {
         ([0.0; 2], [0.0; 2])
     }
+
+    /// No Vulkan in this build: nothing to tell.
+    pub fn taau_dynamic(_rects: Vec<[f32; 4]>) {}
 
     /// No Vulkan in this build: the projection as it is.
     pub fn taau_jitter_projection(proj: &[f32; 16], _ndc: [f32; 2]) -> [f32; 16] {
@@ -1109,7 +1117,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

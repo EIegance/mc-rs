@@ -11,7 +11,7 @@
 //!
 //! Off (any other upscaler, or the OpenGL renderer) none of this runs and the frame is the frame of before the option existed.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What the world of this frame is drawn with.
@@ -30,6 +30,67 @@ thread_local! {
     static FRAME: Cell<Option<Frame>> = const { Cell::new(None) };
     /// The view (dimension, perspective) of the last frame that told the renderer its camera.
     static VIEW: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    /// The frame's camera (projection without the jitter, model-view, position), for the rectangles of the entities.
+    static CAMERA: Cell<Option<([f32; 16], [f32; 16], (f64, f64, f64))>> = const { Cell::new(None) };
+    /// The screen rectangles of the entities drawn this frame.
+    static MOVERS: RefCell<Vec<[f32; 4]>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Blocks added round an entity's box: models stick out of their hit boxes (arms, held items, wings), and the draw lags the box by a frame.
+const BOX_MARGIN: f64 = 0.6;
+
+/// The screen rectangle (uv: x0, y0, x1, y1, y down) of the world box `min`..`max` seen from a camera at `cam` with `proj` and `model_view`;
+/// None when it is off the screen. A box that reaches the near plane covers the whole screen (the projection of its corners is not a box then).
+pub fn project_box(proj: &[f32; 16], model_view: &[f32; 16], cam: (f64, f64, f64), min: [f64; 3], max: [f64; 3]) -> Option<[f32; 4]> {
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for corner in 0..8 {
+        let p = [
+            if corner & 1 == 0 { min[0] } else { max[0] } - cam.0,
+            if corner & 2 == 0 { min[1] } else { max[1] } - cam.1,
+            if corner & 4 == 0 { min[2] } else { max[2] } - cam.2,
+        ];
+        // eye = MV * p, clip = P * eye (column-major)
+        let eye: [f64; 4] = std::array::from_fn(|r| (0..3).map(|c| f64::from(model_view[c * 4 + r]) * p[c]).sum::<f64>() + f64::from(model_view[12 + r]));
+        let clip: [f64; 4] = std::array::from_fn(|r| (0..4).map(|c| f64::from(proj[c * 4 + r]) * eye[c]).sum());
+        if clip[3] < 0.05 {
+            return Some([0.0, 0.0, 1.0, 1.0]);
+        }
+        let (x, y) = (clip[0] / clip[3], clip[1] / clip[3]);
+        lo = [lo[0].min(x), lo[1].min(y)];
+        hi = [hi[0].max(x), hi[1].max(y)];
+    }
+    // GL clip space (y up) to uv (y down)
+    let (x0, x1) = (((lo[0] + 1.0) / 2.0).clamp(0.0, 1.0), ((hi[0] + 1.0) / 2.0).clamp(0.0, 1.0));
+    let (y0, y1) = (((1.0 - hi[1]) / 2.0).clamp(0.0, 1.0), ((1.0 - lo[1]) / 2.0).clamp(0.0, 1.0));
+    if hi[0] < -1.0 || lo[0] > 1.0 || hi[1] < -1.0 || lo[1] > 1.0 {
+        return None;
+    }
+    Some([x0 as f32, y0 as f32, x1 as f32, y1 as f32])
+}
+
+/// An entity moves when its position of this tick is farther than this many blocks from the one of the last tick.
+const MOVED: f64 = 1e-3;
+
+/// An entity the frame draws and that moves: its box (at the interpolated position and at the positions of the last tick and this one, so the
+/// trail is covered) is a rectangle where the history is not trusted. One that stands still keeps its history (the variance clip handles the
+/// swing of its limbs): a row of standing mobs would otherwise cost the picture round them. Only inside a TAAU frame.
+pub fn note_entity(e: &mc_core::entity::Entity, partial: f32) {
+    let Some((proj, mv, cam)) = CAMERA.with(|c| c.get()) else { return };
+    let b = e.base();
+    let (a, c) = (crate::entity_render::position(e, 0.0), crate::entity_render::position(e, 1.0));
+    if (a.0 - c.0).abs() + (a.1 - c.1).abs() + (a.2 - c.2).abs() <= MOVED {
+        return;
+    }
+    let (half, height) = (f64::from(b.width) / 2.0 + BOX_MARGIN, f64::from(b.height) + BOX_MARGIN);
+    let (mut min, mut max) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for t in [partial, 0.0, 1.0] {
+        let (x, y, z) = crate::entity_render::position(e, t);
+        min = [min[0].min(x - half), min[1].min(y - BOX_MARGIN), min[2].min(z - half)];
+        max = [max[0].max(x + half), max[1].max(y + height), max[2].max(z + half)];
+    }
+    if let Some(r) = project_box(&proj, &mv, cam, min, max) {
+        MOVERS.with(|m| m.borrow_mut().push(r));
+    }
 }
 
 /// A frame of the temporal upscaler starts: the world is `percent` per cent of a `display`-sized window.
@@ -42,6 +103,9 @@ pub fn begin_frame(display: (i32, i32), percent: u8) {
 /// The frame's world is drawn.
 pub fn end_frame() {
     FRAME.with(|f| f.set(None));
+    CAMERA.with(|c| c.set(None));
+    let rects = MOVERS.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    crate::vk_backend::taau_dynamic(rects);
 }
 
 /// Whether a TAAU frame is being drawn.
@@ -72,6 +136,7 @@ pub fn view_changed(before: Option<(i32, i32)>, now: (i32, i32)) -> bool {
 /// (`dimension`, `perspective`) for the cut detection. `sharpness`: the strength in per cent.
 pub fn camera(proj: [f32; 16], model_view: [f32; 16], pos: (f64, f64, f64), dimension: i32, perspective: i32, sharpness: u8) {
     let Some(frame) = FRAME.with(|f| f.get()) else { return };
+    CAMERA.with(|c| c.set(Some((proj, model_view, pos))));
     let cut = VIEW.with(|v| {
         let cut = view_changed(v.get(), (dimension, perspective));
         v.set(Some((dimension, perspective)));
@@ -94,6 +159,45 @@ mod tests {
         assert!(active() && jitter_ndc().is_some());
         end_frame();
         assert!(!active() && jitter_ndc().is_none());
+    }
+
+    fn perspective(fov_deg: f64, aspect: f64) -> [f32; 16] {
+        let f = 1.0 / (fov_deg.to_radians() / 2.0).tan();
+        let (n, far) = (0.05, 256.0);
+        let mut m = [0f64; 16];
+        m[0] = f / aspect;
+        m[5] = f;
+        m[10] = (far + n) / (n - far);
+        m[11] = -1.0;
+        m[14] = 2.0 * far * n / (n - far);
+        m.map(|v| v as f32)
+    }
+
+    const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+    #[test]
+    fn a_box_ahead_is_a_rectangle_round_the_middle_of_the_screen() {
+        let p = perspective(70.0, 16.0 / 9.0);
+        let r = project_box(&p, &IDENTITY, (0.0, 0.0, 0.0), [-1.0, -1.0, -11.0], [1.0, 1.0, -9.0]).unwrap();
+        assert!(r[0] < 0.5 && r[2] > 0.5 && r[1] < 0.5 && r[3] > 0.5, "{r:?}");
+        // the rectangle is smaller than the screen and symmetric
+        assert!(r[2] - r[0] < 0.3 && ((r[0] + r[2]) / 2.0 - 0.5).abs() < 1e-5 && ((r[1] + r[3]) / 2.0 - 0.5).abs() < 1e-5, "{r:?}");
+        // above the camera's axis the box is in the upper half of the picture (y is down in uv)
+        let up = project_box(&p, &IDENTITY, (0.0, 0.0, 0.0), [-1.0, 3.0, -11.0], [1.0, 5.0, -9.0]).unwrap();
+        assert!(up[3] < 0.5, "{up:?}");
+        // the same box seen from a camera that moved right is to the left
+        let moved = project_box(&p, &IDENTITY, (3.0, 0.0, 0.0), [-1.0, -1.0, -11.0], [1.0, 1.0, -9.0]).unwrap();
+        assert!(moved[2] < r[0], "{moved:?} {r:?}");
+    }
+
+    #[test]
+    fn a_box_behind_is_nothing_and_one_through_the_near_plane_is_the_whole_screen() {
+        let p = perspective(70.0, 16.0 / 9.0);
+        // (behind the camera: w < 0.05 for every corner: the whole screen is the safe answer for a box that touches the near plane; the box
+        // wholly behind has no rectangle only through the far side test)
+        assert_eq!(project_box(&p, &IDENTITY, (0.0, 0.0, 0.0), [-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]), Some([0.0, 0.0, 1.0, 1.0]));
+        // far off to the side: off the screen
+        assert_eq!(project_box(&p, &IDENTITY, (0.0, 0.0, 0.0), [100.0, -1.0, -11.0], [102.0, 1.0, -9.0]), None);
     }
 
     #[test]

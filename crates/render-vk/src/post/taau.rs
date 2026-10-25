@@ -8,8 +8,10 @@
 use std::sync::Arc;
 
 use ash::vk;
+use gpu_allocator::MemoryLocation;
 
 use crate::device::{Device, Target};
+use crate::emu::ring::Buffer;
 use crate::emu::taau::{self, History, Reset, TaauFrame};
 use crate::error::{VkCtx, VkError};
 use crate::frame::DEPTH_FORMAT;
@@ -32,18 +34,53 @@ pub fn kernel_exponent(src: (u32, u32), out: (u32, u32)) -> f32 {
 /// The Gaussian's exponent in output pixels.
 pub const KERNEL: f32 = 2.4;
 
+/// The wide Gaussian's exponent in output pixels (bilinear's width at half scale): the colour of a pixel whose history is rejected.
+pub const KERNEL_WIDE: f32 = 0.6;
+
+/// The distances (YCoCg, luma 0 to 1) the clip had to move the history by where the rejection starts and where it is complete.
+pub const REJECT: (f32, f32) = (0.02, 0.2);
+
 /// The clip box of the history in standard deviations of the neighbourhood: tight enough to cut ghosts, wide enough to keep sub-pixel detail.
 pub const GAMMA: f32 = 1.25;
 
 /// Frame slots the passes keep descriptor sets for.
 const MAX_SLOTS: usize = 8;
 
-const RESOLVE_PUSH: u32 = 112;
+const RESOLVE_PUSH: u32 = 128;
+
+/// The most mover rectangles the resolve pass takes (`taau_resolve.wgsl` `Dyn`).
+pub const MAX_RECTS: usize = 64;
+
+/// The bytes of the rectangles' uniform block: the count (a `vec4<u32>`) and the rectangles.
+const RECTS_BYTES: u64 = 16 + 16 * MAX_RECTS as u64;
+
+/// The block the resolve pass reads its rectangles from: the count, then each rectangle's four floats; the rectangles past the limit are
+/// merged into the last one (a bounding box: conservative).
+pub fn rects_block(rects: &[[f32; 4]]) -> Vec<u8> {
+    let mut list: Vec<[f32; 4]> = rects.iter().copied().filter(|r| r.iter().all(|v| v.is_finite())).collect();
+    if list.len() > MAX_RECTS {
+        let tail = list.split_off(MAX_RECTS - 1);
+        let mut all = tail[0];
+        for r in &tail {
+            all = [all[0].min(r[0]), all[1].min(r[1]), all[2].max(r[2]), all[3].max(r[3])];
+        }
+        list.push(all);
+    }
+    let mut b = vec![0u8; RECTS_BYTES as usize];
+    b[..4].copy_from_slice(&(list.len() as u32).to_le_bytes());
+    for (i, r) in list.iter().enumerate() {
+        for (k, v) in r.iter().enumerate() {
+            let at = 16 + i * 16 + k * 4;
+            b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    b
+}
 const SHARPEN_PUSH: u32 = 16;
 
-/// The resolve pass' push constants (112 bytes; the layout of `taau_resolve.wgsl`).
+/// The resolve pass' push constants (128 bytes; the layout of `taau_resolve.wgsl`).
 pub fn resolve_push(reproj: &[f32; 16], src: (u32, u32), out: (u32, u32), jitter: [f32; 2], use_history: bool) -> [u8; RESOLVE_PUSH as usize] {
-    let mut v = [0f32; 28];
+    let mut v = [0f32; 32];
     v[..16].copy_from_slice(reproj);
     v[16] = src.0 as f32;
     v[17] = src.1 as f32;
@@ -56,6 +93,10 @@ pub fn resolve_push(reproj: &[f32; 16], src: (u32, u32), out: (u32, u32), jitter
     v[25] = BLEND;
     v[26] = kernel_exponent(src, out);
     v[27] = GAMMA;
+    let ratio = out.0.max(1) as f32 / src.0.max(1) as f32;
+    v[28] = KERNEL_WIDE * ratio * ratio;
+    v[29] = REJECT.0;
+    v[30] = REJECT.1;
     let mut b = [0u8; RESOLVE_PUSH as usize];
     for (i, x) in v.iter().enumerate() {
         b[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes());
@@ -93,6 +134,8 @@ pub struct Taau {
     resolve_sets: Vec<(vk::DescriptorSet, [vk::ImageView; 3])>,
     /// Per history image: the set reading it.
     sharpen_sets: Vec<(vk::DescriptorSet, vk::ImageView)>,
+    /// One uniform block of mover rectangles per frame slot.
+    rect_buffers: Vec<Buffer>,
     pub tracker: History,
     /// Why the last resolve ran without history (None: it used it).
     pub last_reset: Option<Reset>,
@@ -119,6 +162,7 @@ impl Taau {
             write: 0,
             resolve_sets: Vec::new(),
             sharpen_sets: Vec::new(),
+            rect_buffers: Vec::new(),
             tracker: History::default(),
             last_reset: None,
         };
@@ -133,6 +177,7 @@ impl Taau {
             image(1),
             image(2),
             vk::DescriptorSetLayoutBinding::default().binding(3).descriptor_type(vk::DescriptorType::SAMPLER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default().binding(4).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
         ];
         me.resolve_set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&resolve_bindings), None) }
             .ctx("vkCreateDescriptorSetLayout")?;
@@ -151,6 +196,7 @@ impl Taau {
         let sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(MAX_SLOTS as u32 * 2 * 3 + 2),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(MAX_SLOTS as u32 * 2),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER).descriptor_count(MAX_SLOTS as u32 * 2),
         ];
         me.pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(sets).pool_sizes(&sizes), None) }.ctx("vkCreateDescriptorPool")?;
         let mut all = vec![me.resolve_set_layout; MAX_SLOTS * 2];
@@ -177,6 +223,18 @@ impl Taau {
         for (set, _) in &me.resolve_sets {
             let w = vk::WriteDescriptorSet::default().dst_set(*set).dst_binding(3).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&samp);
             unsafe { d.update_descriptor_sets(&[w], &[]) };
+        }
+        for i in 0..MAX_SLOTS {
+            let b = Buffer::new(device, "TAAU mover rectangles", RECTS_BYTES, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu)?;
+            let empty = rects_block(&[]);
+            // SAFETY: the buffer is host visible and mapped, RECTS_BYTES long
+            unsafe { std::ptr::copy_nonoverlapping(empty.as_ptr(), b.mapped(), empty.len()) };
+            let info = [vk::DescriptorBufferInfo::default().buffer(b.buffer).offset(0).range(RECTS_BYTES)];
+            for set in &me.resolve_sets[i * 2..i * 2 + 2] {
+                let w = vk::WriteDescriptorSet::default().dst_set(set.0).dst_binding(4).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&info);
+                unsafe { d.update_descriptor_sets(&[w], &[]) };
+            }
+            me.rect_buffers.push(b);
         }
         me.resolve_pipeline = me.make_pipeline(me.resolve_shader, me.resolve_layout, HISTORY_FORMAT, false)?;
         Ok(me)
@@ -275,6 +333,7 @@ impl Taau {
         depth_view: vk::ImageView,
         src: (u32, u32),
         out: vk::Extent2D,
+        movers: &[[f32; 4]],
     ) -> Result<(), VkError> {
         let out_size = (out.width, out.height);
         self.ensure_history(out_size)?;
@@ -329,6 +388,12 @@ impl Taau {
                 &[to_attachment],
             )
         };
+        // the mover rectangles of this frame (the slot's own buffer: its earlier frame is done)
+        if let Some(buf) = self.rect_buffers.get(slot % MAX_SLOTS) {
+            let block = rects_block(movers);
+            // SAFETY: the buffer is host visible and mapped, RECTS_BYTES long (the block is exactly that)
+            unsafe { std::ptr::copy_nonoverlapping(block.as_ptr(), buf.mapped(), block.len()) };
+        }
         let views = [color_view, depth_view, self.history[r].view];
         let Some((set, bound)) = self.resolve_sets.get_mut((slot % MAX_SLOTS) * 2 + r) else { return Err(VkError::Missing("a TAAU descriptor set")) };
         if *bound != views {
@@ -442,6 +507,10 @@ impl Taau {
             for h in &mut self.history {
                 self.device.destroy_target(h);
             }
+            for b in &mut self.rect_buffers {
+                b.destroy(&self.device);
+            }
+            self.rect_buffers.clear();
             if let Some((_, p)) = self.sharpen_pipeline.take() {
                 d.destroy_pipeline(p, None);
             }
@@ -497,7 +566,8 @@ mod tests {
     fn the_resolve_push_block_is_the_layout_the_shader_reads() {
         let m: [f32; 16] = std::array::from_fn(|i| i as f32 + 0.5);
         let b = resolve_push(&m, (960, 540), (1920, 1080), [0.25, -0.125], true);
-        assert_eq!(b.len(), 112);
+        assert_eq!(b.len(), 128);
+        assert_eq!([f(&b, 28), f(&b, 29), f(&b, 30)], [KERNEL_WIDE * 4.0, REJECT.0, REJECT.1]);
         for i in 0..16 {
             assert_eq!(f(&b, i), m[i]);
         }
@@ -509,6 +579,24 @@ mod tests {
         // the filter is as wide in output pixels at every scale
         assert_eq!(f(&resolve_push(&m, (800, 600), (800, 600), [0.0; 2], true), 26), KERNEL);
         assert_eq!(kernel_exponent((960, 540), (1920, 1080)), KERNEL * 4.0);
+    }
+
+    #[test]
+    fn the_rectangles_block_is_the_count_and_the_floats_and_merges_the_overflow() {
+        let b = rects_block(&[[0.1, 0.2, 0.3, 0.4], [0.5, 0.5, 0.6, 0.7]]);
+        assert_eq!(b.len(), 1040);
+        assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()), 2);
+        assert_eq!([f(&b, 4), f(&b, 5), f(&b, 6), f(&b, 7)], [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!([f(&b, 8), f(&b, 11)], [0.5, 0.7]);
+        assert_eq!(u32::from_le_bytes(rects_block(&[])[..4].try_into().unwrap()), 0);
+        // past the limit the rest become one bounding box
+        let many: Vec<[f32; 4]> = (0..100).map(|i| [i as f32 * 0.01, 0.0, i as f32 * 0.01 + 0.005, 1.0]).collect();
+        let b = rects_block(&many);
+        assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()) as usize, MAX_RECTS);
+        let last = 4 + (MAX_RECTS - 1) * 4;
+        assert!(f(&b, last) <= 0.63 && (f(&b, last + 2) - 0.995).abs() < 1e-4, "the last box covers the tail: {} .. {}", f(&b, last), f(&b, last + 2));
+        // a broken rectangle is left out
+        assert_eq!(u32::from_le_bytes(rects_block(&[[f32::NAN, 0.0, 1.0, 1.0], [0.0; 4]])[..4].try_into().unwrap()), 1);
     }
 
     #[test]
