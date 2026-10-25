@@ -1147,7 +1147,7 @@ impl App {
                     .clone();
                 let title = ctx.lang.translate("menu.loadingLevel");
                 let atlas = self.atlas.get_or_insert_with(|| std::sync::Arc::new(atlas::Atlas::stitch(&mut ctx.res, 16384))).clone();
-                self.loading = Some(world_load::start(spec, colors, ctx.options.fancy_graphics, atlas, ctx.options.ambient_occlusion));
+                self.loading = Some(world_load::start(*spec, colors, ctx.options.fancy_graphics, atlas, ctx.options.ambient_occlusion));
                 self.clear_stack();
                 self.stack.push(Box::new(game::LoadingScreen::new(title)));
                 self.init_top();
@@ -3045,7 +3045,7 @@ impl App {
             return;
         }
         if let Some(s) = self.scene.clone() {
-            self.handle(Action::StartWorld(worlds::WorldStart::Scene(s)), event_loop);
+            self.handle(Action::StartWorld(worlds::WorldStart::Scene(Box::new(s))), event_loop);
             return;
         }
         if let Some(address) = self.connect.take() {

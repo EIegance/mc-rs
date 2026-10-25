@@ -152,7 +152,8 @@ pub enum WorldStart {
     Create(CreateSettings),
     Load { folder: String, name: String },
     /// A screenshot-oracle scene (D155): the save, exactly these chunks, the camera (eye x, y, z, yaw, pitch).
-    Scene(SceneSpec),
+    /// (boxed: the scene is far larger than the other starts, and this goes through every screen's `Action`)
+    Scene(Box<SceneSpec>),
 }
 
 /// `mc-client --scene`: the world copy of an oracle capture and what to render of it.
