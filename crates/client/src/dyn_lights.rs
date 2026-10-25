@@ -116,8 +116,22 @@ fn probe() -> Option<Probe> {
     match PROBE.load(Ordering::Relaxed) {
         1 => Some(Probe::Far),
         2 => Some(Probe::Near(u32::from(PROBE_N.load(Ordering::Relaxed)))),
-        _ => None,
+        _ => env_probe(),
     }
+}
+
+/// `MC_GFX_DYN_PROBE=far|near:<n>` (the bench scripts): the test lights of a whole run, as [`force_probe`] makes them for part of one.
+fn env_probe() -> Option<Probe> {
+    static ENV: std::sync::OnceLock<Option<Probe>> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| {
+        let v = std::env::var("MC_GFX_DYN_PROBE").ok()?;
+        let v = v.trim().to_ascii_lowercase();
+        if v == "far" {
+            return Some(Probe::Far);
+        }
+        let n: u32 = v.strip_prefix("near:")?.parse().ok().filter(|n| (1..=32).contains(n))?;
+        Some(Probe::Near(n))
+    })
 }
 
 /// The number of lights a bench's `Probe::Near` makes (`MC_GFX_BENCH=dynamic_lights_near=<n>:...`).
