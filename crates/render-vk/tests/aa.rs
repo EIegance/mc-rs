@@ -604,6 +604,7 @@ fn a_world_that_draws_without_clearing_starts_from_the_clear_colour() {
 }
 
 #[test]
+#[allow(clippy::single_element_loop)]
 fn an_empty_world_keeps_what_the_frame_had() {
     // (only the multisampled world, which draws straight into the frame: the filters and the render scale draw the world into a target of their
     // own that starts black, and a world that draws nothing is that black picture)

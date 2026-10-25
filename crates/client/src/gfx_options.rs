@@ -2446,9 +2446,9 @@ anisotropic=4", &[]);
         assert_eq!((o.mip.levels, o.mip.anisotropic, w.len()), (0, 4, 1));
         // both keys are in the written file, in the launcher's place (the end, before the six keys of the light overlay)
         let (e, tail) = (entries(&GfxOptions::default()), crate::light_overlay::KEYS.len());
-        assert_eq!(&e[e.len() - tail - 2..e.len() - tail], [("mipmap_levels".to_string(), "0".to_string()), ("anisotropic".to_string(), "off".to_string())]);
+        assert_eq!(&e[e.len() - tail - 3..e.len() - tail], [("mipmap_levels".to_string(), "0".to_string()), ("anisotropic".to_string(), "off".to_string()), ("antialiasing".to_string(), "off".to_string())]);
         let order = file_order();
-        assert_eq!(&order[order.len() - tail - 2..order.len() - tail], ["mipmap_levels", "anisotropic"]);
+        assert_eq!(&order[order.len() - tail - 3..order.len() - tail], ["mipmap_levels", "anisotropic", "antialiasing"]);
         assert_eq!(&order[order.len() - tail..], crate::light_overlay::KEYS);
     }
 }

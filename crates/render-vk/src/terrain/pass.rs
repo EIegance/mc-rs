@@ -529,7 +529,6 @@ mod tests {
         assert_eq!(UNIFORM_SIZE, 448 + 16 + 16 + 25 * 16);
         // (the anti-aliasing lane is 0 until a pass for a multisampled world sets it)
         assert_eq!(f(UNIFORM_OFF_AA), 0.0);
-        let mut b = b;
         set_a2c(&mut b, 4);
         assert_eq!(f32::from_le_bytes(b[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].try_into().unwrap()), 4.0);
         assert!(b[UNIFORM_OFF_AA + 4..UNIFORM_OFF_GRP].iter().all(|v| *v == 0));
