@@ -526,6 +526,7 @@ impl HostConfig {
     /// `getSpawnProtectionRadius()` of 16 (it only spreads where a new player appears: `isSpawnProtected` is always false).
     pub fn integrated(dir: PathBuf, world_name: &str, game_mode: i32, difficulty: i32, files: PathBuf) -> HostConfig {
         HostConfig {
+            clock_seed: None,
             dir,
             world_name: world_name.to_string(),
             seed: 0,
@@ -1053,6 +1054,7 @@ mod tests {
     fn config(dir: &Path) -> IntegratedConfig {
         IntegratedConfig::new(
             HostConfig {
+                clock_seed: None,
                 dir: dir.join("world"),
                 world_name: "integratedworld".into(),
                 seed: 4242,
