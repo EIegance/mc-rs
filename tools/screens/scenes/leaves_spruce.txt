@@ -1,0 +1,14 @@
+# spruce leaves (the pine colour) in a taiga, seed 1 chunks 36,33
+seed=1
+x=584.5
+y=95
+z=572.5
+yaw=180
+pitch=30
+time=6000
+weather=clear
+wait=400
+width=1280
+height=720
+opt.viewDistance=1
+rebuild=1
