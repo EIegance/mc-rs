@@ -119,13 +119,13 @@ fn a_row_whose_toggle_is_off_is_greyed() {
 #[test]
 fn the_status_line_names_the_renderer_a_greyed_row_needs() {
     let line = "Needs the Vulkan renderer.";
-    for p in [PageId::Vulkan, PageId::Advanced, PageId::Video, PageId::LowEnd, PageId::Fog] {
+    for p in [PageId::Vulkan, PageId::Advanced, PageId::Video, PageId::LowEnd, PageId::Fog, PageId::Details] {
         assert_eq!(status_lines(p, OPENGL_RUNS, &[], &[]).first().map(String::as_str), Some(line), "{p:?} under OpenGL");
         assert!(!status_lines(p, VULKAN_RUNS, &[], &[]).iter().any(|l| l == line), "{p:?} under Vulkan");
         assert!(!status_lines(p, NO_VULKAN, &[], &[]).iter().any(|l| l == line), "{p:?} without Vulkan: the rows are gone, nothing is greyed");
     }
     // pages with no Vulkan row say nothing
-    for p in [PageId::Sounds, PageId::Gameplay, PageId::QualityOfLife, PageId::Details, PageId::Particles, PageId::Performance, PageId::FrameRate] {
+    for p in [PageId::Sounds, PageId::Gameplay, PageId::QualityOfLife, PageId::Particles, PageId::Performance, PageId::FrameRate] {
         assert!(status_lines(p, OPENGL_RUNS, &[], &[]).is_empty(), "{p:?}");
     }
 }
