@@ -1,0 +1,16 @@
+# EXT-DEPTHFOG (void fog distance): a Rust-only scene: the camera at y 5 in the plains world with depth_fog=0, so the fog colour is not darkened and the
+# render-distance fog keeps its normal far distance (no pull-in by the void clamp of `GameRenderer.setupFog`). Compare `xui_depthfog0` (y -5, depth_fog=0)
+# and `xui_depthfog100` (y -5, vanilla): there the clamp pulls the far distance in.
+golden=plains
+rustonly=1
+env.MC_GFX_DEPTH_FOG=0
+seed=13
+x=156.5
+y=5.0
+z=300.5
+yaw=180
+pitch=0
+time=6000
+weather=clear
+wait=200
+opt.viewDistance=0

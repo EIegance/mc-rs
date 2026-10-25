@@ -89,7 +89,7 @@
 //! - `zoom_amount=2..10` (EXT-ZOOM2, default 4), `zoom_easing=on|off` (default off), `zoom_easing_speed=1..10` (default 5), `zoom_scroll=on|off`
 //!   (default off), `zoom_hide=nothing|crosshair|hud|both` (default nothing): the zoom's divisor, its glide, the wheel while zoomed and what the
 //!   HUD leaves out (`zoom.rs`). The defaults are the zoom of EXT-ZOOM. Apply at once.
-//! - `depth_fog=0..100` (EXT-DEPTHFOG, default 100 = vanilla): how far the fog colour darkens towards the void at low Y (`depth_fog.rs`).
+//! - `depth_fog=0..100` (EXT-DEPTHFOG, default 100 = vanilla): how far the fog colour darkens towards the void at low Y, and how far the void fog pulls the fog distance in (`depth_fog.rs`).
 //!   Applies at once.
 //! - `light_overlay=on|off`, `light_overlay_mode`, `light_overlay_radius`, `light_overlay_red`, `light_overlay_source`, `light_overlay_hide_safe`
 //!   (EXT-LIGHTOV, `light_overlay.rs`, default off): the light level overlay on the top faces of the blocks a mob could spawn on; the key
@@ -221,7 +221,7 @@ pub struct GfxOptions {
     pub zoom_scroll: bool,
     /// `zoom_hide` (EXT-ZOOM2): what the HUD leaves out while zoomed.
     pub zoom_hide: crate::zoom::Hide,
-    /// `depth_fog` (EXT-DEPTHFOG, not vanilla unless 100): the darkening of the fog colour towards the void, in per cent (100 = vanilla).
+    /// `depth_fog` (EXT-DEPTHFOG, not vanilla unless 100): the darkening of the fog colour towards the void and the void fog's pull-in of the fog distance, in per cent (100 = vanilla).
     pub depth_fog: u8,
     /// `connected_textures` (EXT-CTM, not vanilla): connected textures for glass, panes and bars (off = vanilla).
     pub connected_textures: crate::ctm::CtmLevel,
@@ -1084,7 +1084,7 @@ pub fn zoom() -> crate::zoom::Options {
     crate::zoom::Options { amount: o.zoom_amount, easing: o.zoom_easing, speed: o.zoom_easing_speed, scroll: o.zoom_scroll, hide: o.zoom_hide }
 }
 
-/// `depth_fog` now: the darkening of the fog colour towards the void, in per cent (100 = vanilla).
+/// `depth_fog` now: the darkening of the fog colour towards the void and the void fog's pull-in of the fog distance, in per cent (100 = vanilla).
 pub fn depth_fog() -> u8 {
     current().depth_fog
 }
