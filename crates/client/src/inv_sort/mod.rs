@@ -1,0 +1,61 @@
+//! Inventory and chest sorting, the client side (EXT-SORT-3; **not vanilla**, an extension; design `docs/extensions/inventory-sorting-design.md`).
+//!
+//! A sort is a list of ordinary window clicks planned by `mc_core::inv_sort::plan` and sent one packet 102 each, the way a hand click
+//! goes out (`SandboxPlayer::click_open_menu` / `click_player_menu`: the local prediction, the window's counter, the packet). The
+//! [`Sorter`] (in `executor.rs`) runs the list: it bounds how many clicks are in flight, follows the server's confirmations (106), and
+//! plans again when the server refuses a click or changes the window itself (103 / 104). [`trigger`] decides what a key press sorts and
+//! into which layout. It works on any server: only the clicks of a vanilla client are sent.
+//!
+//! **Off by default** (user, 2026-10-25): the master toggle `inv_sort` ("Inventory Sorting", Quality of Life) must be on. While it is off
+//! the sort key does nothing, its row is not in Controls, the executor never runs and every packet, pixel and file is vanilla's.
+//!
+//! Options (the registry rows): `inv_sort=on|off` (default off), `inv_sort_chest=rows|columns|groups|group_columns` (default groups: how a
+//! chest is laid out), `inv_sort_speed=fast|normal|slow` (default fast: clicks per tick). The sort key is the last row of Controls
+//! (`key.sort`, R by default; no 1.6.4 binding), shown only while the extension is on.
+
+pub mod executor;
+pub mod trigger;
+
+#[cfg(test)]
+mod fake_server;
+#[cfg(test)]
+mod live_tests;
+#[cfg(test)]
+mod tests;
+
+pub use executor::{Obs, Sorter, Speed};
+
+use mc_core::inv_sort::Order;
+
+/// The index of the key in `GameOptions::keys` (the seventeenth binding, after the light overlay key), its name in options.txt (vanilla's
+/// loader ignores a key it does not know) and the LWJGL code of R.
+pub const KEY_INDEX: usize = 16;
+pub const KEY_NAME: &str = "key.sort";
+pub const DEFAULT_KEY: i32 = 19;
+
+/// The master toggle: the whole extension is off until it is on (`inv_sort`).
+pub fn enabled() -> bool {
+    crate::settings_store::with(|s| s.effective("inv_sort", &|name| std::env::var(name).ok())).is_some_and(|v| matches!(v.as_str(), "on" | "true" | "1"))
+}
+
+/// The layout of a sorted chest (`inv_sort_chest`; default Groups).
+pub fn chest_order() -> Order {
+    let v = crate::settings_store::with(|s| s.effective("inv_sort_chest", &|name| std::env::var(name).ok()));
+    parse_order(v.as_deref().unwrap_or("groups"))
+}
+
+/// The words of `inv_sort_chest` (anything else is the default).
+pub fn parse_order(v: &str) -> Order {
+    match v {
+        "rows" => Order::Rows,
+        "columns" => Order::Columns,
+        "group_columns" => Order::GroupColumns,
+        _ => Order::Groups,
+    }
+}
+
+/// The click speed (`inv_sort_speed`; default Fast).
+pub fn speed() -> Speed {
+    let v = crate::settings_store::with(|s| s.effective("inv_sort_speed", &|name| std::env::var(name).ok()));
+    v.as_deref().and_then(Speed::parse).unwrap_or_default()
+}

@@ -668,6 +668,7 @@ impl Game {
             p.net_out.clear();
             p.open = None;
             p.window0_counter = 0;
+            p.sort.reset_connection();
             p.creative = info.game_mode == 1;
             p.selected = 0;
         }
@@ -1366,6 +1367,8 @@ impl Game {
             r.net.send(&CommandSuggestions { command: mc_net::JString::from(t.as_str()) });
         }
         // the clicks, closes and button presses of the menus (`clickSlot`, `closeMenu`, `clickMenuButton`) go out in order
+        // (the sorting executor's clicks join the queue here, after the player's own of the tick)
+        self.player.borrow_mut().sort_tick();
         let outs = std::mem::take(&mut self.player.borrow_mut().net_out);
         for o in outs {
             r.net.send_menu_out(o);
@@ -1431,13 +1434,7 @@ impl Game {
         // the block-entity phase of `World.tickEntities`: the moving blocks of the pistons
         world.client_tick_block_entities();
         // `World.updateEntities` on the client: the items the server told about fall, slide and bounce on their own between its packets
-        for e in r.net.entities.map.values_mut() {
-            if let Entity::Item(it) = &mut e.entity {
-                if let Err(p) = catch_unwind(AssertUnwindSafe(|| world.client_item_tick(it))) {
-                    eprintln!("[client] item tick: {}", panic_text(p));
-                }
-            }
-        }
+        r.net.entities.tick_items(&mut world);
         self.world = Some(world);
         // the player's update: the keys only while no screen is open (`Input.tick` after `unPressAllKeys`)
         let goto_keys = r.goto.clone().and_then(|name| {
@@ -1818,21 +1815,7 @@ impl Game {
                 st.increment_remote(id, value, ctx.time_ms());
             }
             Event::Slot { window, slot, item } => self.player.borrow_mut().slot_content(window, slot, item),
-            Event::Items { window, items } => {
-                let mut guard = self.player.borrow_mut();
-                let p = &mut *guard;
-                if window == 0 {
-                    for (i, it) in items.into_iter().enumerate().take(45) {
-                        *p.menu_slot_mut(i) = it;
-                    }
-                } else if let Some(o) = p.open.as_mut().filter(|o| o.network_id == window) {
-                    for (i, it) in items.into_iter().enumerate() {
-                        if let Some(dst) = mc_core::menu::slot_of_mut(&mut p.inv, &mut o.menu, i) {
-                            *dst = it;
-                        }
-                    }
-                }
-            }
+            Event::Items { window, items } => self.player.borrow_mut().net_items(window, items),
             Event::MenuData { window, id, value } => {
                 // `menu.setData(id, value)` of the open menu
                 let mut guard = self.player.borrow_mut();
@@ -1959,16 +1942,15 @@ impl Game {
             }
             Event::CloseWindow(_) => {
                 // handleCloseInventoryMenu -> doCloseMenu: the cursor is gone and the screen closes
-                self.player.borrow_mut().inv.cursor = None;
+                self.player.borrow_mut().net_window_closed();
                 r.close_screen = true;
             }
             Event::Confirm { window, id, accepted } => {
                 // handleInventoryMenuConfirm: a refused click is answered with the same confirmation, accepted
-                let current = self.player.borrow().open.as_ref().map_or(0, |o| o.network_id);
                 if !accepted {
                     eprintln!("[client] transaction {id} of window {window} refused by the server");
                 }
-                if !accepted && (window == 0 || window == current) {
+                if self.player.borrow_mut().net_confirm(window, id, accepted) {
                     r.net.send_confirm(window, id);
                 }
             }

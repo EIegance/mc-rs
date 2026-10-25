@@ -47,6 +47,8 @@ pub enum PageId {
     Zoom,
     /// Quality of Life > Light Overlay (EXT-LIGHTOV).
     LightOverlay,
+    /// Quality of Life > Sorting: how a chest is laid out and how fast the clicks go (EXT-SORT).
+    InventorySorting,
     Gameplay,
     Advanced,
     FlightRecorder,

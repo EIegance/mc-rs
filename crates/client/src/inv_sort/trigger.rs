@@ -1,0 +1,146 @@
+//! What a sort key press sorts and where the stacks should end up (EXT-SORT-3): the sections of the open window, the target layouts,
+//! and the creative shortcut.
+
+use super::executor::{Part, Request};
+use crate::player::SandboxPlayer;
+use mc_core::inv_sort::{layout, merged_multiset, section_stacks, Grid, Order};
+use mc_core::item::ItemStack;
+use mc_core::menu::{MenuKind, PlayerMenu};
+
+/// What a plan works on: the window, its section (window slot ids) and the layout wanted (`target[i]` for `section[i]`).
+#[derive(Clone, Debug)]
+pub struct Goal {
+    pub window: i32,
+    pub section: Vec<usize>,
+    pub target: Vec<Option<ItemStack>>,
+}
+
+/// The container part of an open window that may be sorted (design 6.1: chests, ender chest, minecart chest, dispenser and dropper, hopper
+/// and hopper minecart, a donkey's or mule's chest; never a furnace, brewing stand, anvil, beacon, table, trade or crafting table): the window
+/// slot ids and the grid of the layouts.
+pub fn container_section(menu: &PlayerMenu) -> Option<(Vec<usize>, Grid)> {
+    match &menu.kind {
+        MenuKind::Chest(_) | MenuKind::EnderChest(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Cart(..) => {
+            let n = menu.grid.len();
+            Grid::for_slots(n).map(|g| ((0..n).collect(), g))
+        }
+        // (slots 0 and 1 are the saddle and the armour: never moved)
+        MenuKind::Horse(c) if c.chest && menu.grid.len() == 17 => Some(((2..17).collect(), Grid::new(5, 3))),
+        _ => None,
+    }
+}
+
+/// The player's own part of a window: the 27 slots of the main inventory (the hotbar is left as it is until the slot rules of EXT-SORT-5).
+pub fn player_section(menu: &PlayerMenu) -> Vec<usize> {
+    let m = menu.main_start();
+    (m..m + 27).collect()
+}
+
+/// The layout the player's section gets. **The hook of EXT-SORT-5** (player layouts with slot rules): it replaces this body. Until then the
+/// main inventory is laid out like a chest of 9 x 3 with the chest order.
+pub fn player_target(inv: &mc_core::inventory::PlayerInventory, menu: &PlayerMenu, section: &[usize], order: Order) -> Option<Vec<Option<ItemStack>>> {
+    if section.is_empty() || !section.len().is_multiple_of(9) {
+        return None;
+    }
+    layout_of(inv, menu, section, &Grid::new(9, section.len() / 9), order)
+}
+
+fn layout_of(inv: &mc_core::inventory::PlayerInventory, menu: &PlayerMenu, section: &[usize], grid: &Grid, order: Order) -> Option<Vec<Option<ItemStack>>> {
+    let merged: Vec<Option<ItemStack>> = merged_multiset(&section_stacks(inv, menu, section)).into_iter().map(Some).collect();
+    (merged.len() <= grid.cells() && grid.len() == section.len()).then(|| layout(&merged, grid, order))
+}
+
+/// The window the player has open: the container's network id, or 0 (the player's own menu).
+pub fn window_of(p: &SandboxPlayer) -> i32 {
+    p.open.as_ref().map_or(0, |o| o.network_id)
+}
+
+/// The menu of the window the player has open.
+pub fn menu_of(p: &SandboxPlayer) -> &PlayerMenu {
+    p.open.as_ref().map_or(&p.menu, |o| &o.menu)
+}
+
+/// The goal of a request on the window as it is now.
+pub fn goal(p: &SandboxPlayer, req: &Request) -> Result<Goal, String> {
+    let menu = menu_of(p);
+    let window = window_of(p);
+    match req.part {
+        Part::Container => {
+            let (section, grid) = container_section(menu).ok_or("this window is not sorted")?;
+            let section = req.section.clone().unwrap_or(section);
+            let target = layout_of(&p.inv, menu, &section, &grid, req.order).ok_or("the stacks do not fit the grid")?;
+            Ok(Goal { window, section, target })
+        }
+        Part::Player => {
+            let section = req.section.clone().unwrap_or_else(|| player_section(menu));
+            let target = player_target(&p.inv, menu, &section, req.order).ok_or("the stacks do not fit the inventory")?;
+            Ok(Goal { window, section, target })
+        }
+    }
+}
+
+/// Which part of the window a key press sorts. `hovered` is the window slot id under the mouse (`None`: outside the slots). With a container
+/// open: over its own slots the container (if it can be sorted, else nothing), over the player's slots the player part, outside the slots the
+/// container if it can be sorted, else the player part. In the player's own window always the player part.
+pub fn part_for(p: &SandboxPlayer, hovered: Option<i32>) -> Option<Part> {
+    let Some(open) = p.open.as_ref() else { return Some(Part::Player) };
+    let main = open.menu.main_start() as i32;
+    let sortable = container_section(&open.menu).is_some();
+    match hovered {
+        Some(h) if h >= main => Some(Part::Player),
+        Some(_) => sortable.then_some(Part::Container),
+        None => Some(if sortable { Part::Container } else { Part::Player }),
+    }
+}
+
+/// Whether a key press is the sort key and nothing else's: the extension is on, the key is the bound one, and it is not also the pick or
+/// drop key, a hotbar number, or part of F3 + key (vanilla's function wins).
+pub fn key_wanted(key: i32, sort: i32, pick: i32, drop: i32, f3_down: bool, enabled: bool) -> bool {
+    enabled && key == sort && key != pick && key != drop && !(2..=10).contains(&key) && !f3_down
+}
+
+/// The sort key was pressed in a container or inventory screen: asks the executor for a sort of what the mouse is over. The caller checked that
+/// the extension is on. Nothing happens in a game that is not on a server, while a sort runs, or when the window cannot be sorted.
+pub fn press(p: &mut SandboxPlayer, hovered: Option<i32>, order: Order, speed: super::Speed) {
+    if !p.net || p.sort.busy() {
+        return;
+    }
+    if let Some(part) = part_for(p, hovered) {
+        p.sort.request(Request { part, order, speed, section: None });
+    }
+}
+
+/// Creative mode sorts the player's own window without clicks (design 8.6): the window-0 slots of the target are set, and each slot that
+/// changed goes to the server as a `CreativeMenuSlotPacket` (107) with the exact stack (the same items, only moved and merged).
+/// Returns the number of packets, or `None` when the cursor holds a stack (the creative screen's cursor exists only on the client).
+pub fn creative_apply(p: &mut SandboxPlayer, goal: &Goal) -> Option<usize> {
+    if p.inv.cursor.as_ref().is_some_and(|c| c.size > 0) {
+        return None;
+    }
+    let mut sent = 0;
+    for (i, &slot) in goal.section.iter().enumerate() {
+        let new = goal.target[i].clone();
+        let old = p.menu_slot(slot).cloned();
+        if same_option(old.as_ref(), new.as_ref()) {
+            continue;
+        }
+        *p.menu_slot_mut(slot) = new.clone();
+        if let Some(t) = p.creative_tracked.get_mut(slot) {
+            *t = new.clone();
+        }
+        p.creative_send(slot as i32, new);
+        sent += 1;
+    }
+    Some(sent)
+}
+
+/// The same stack (id, count, damage and tag) or both empty; a stack of 0 is empty.
+pub fn same_option(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
+    let a = a.filter(|s| s.size > 0);
+    let b = b.filter(|s| s.size > 0);
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.id == b.id && a.size == b.size && a.metadata == b.metadata && mc_core::inv_sort::Kind::of(a) == mc_core::inv_sort::Kind::of(b),
+        _ => false,
+    }
+}

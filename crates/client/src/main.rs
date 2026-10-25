@@ -81,6 +81,7 @@ mod integrated_start;
 mod gui;
 mod hotkeys;
 mod hud_scene;
+mod inv_sort;
 mod inventory_screen;
 mod item_atlas_table;
 mod item_gui_table;
