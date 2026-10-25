@@ -107,6 +107,8 @@ pub fn restock(chest: &[Option<ItemStack>], player: &[Option<ItemStack>], lay: &
     let mut touched_k: BTreeSet<Kind> = BTreeSet::new();
     let mut taken_kinds: HashMap<Rule, HashSet<Kind>> = HashMap::new();
     let mut moved = 0i64;
+    // (the slot number is also the layout's and the result's index: an index loop is the clear form)
+    #[allow(clippy::needless_range_loop)]
     for h in 0..HOTBAR {
         let rules = lay.slots[h].rules();
         if rules.is_empty() {

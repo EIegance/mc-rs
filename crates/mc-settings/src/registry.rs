@@ -406,9 +406,9 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Slow sorts work on servers that limit how fast you may click."),
     // EXT-SORT-7: both change a vanilla screen or input, so both are off even with sorting on
     tog("inv_sort_buttons", InventorySorting, "Sort Buttons", "off", Live)
-        .hint("Small sort buttons on chest and inventory screens: click sorts, Shift+click stacks or restocks, right click remembers a chest, the wheel changes the order."),
+        .hint("Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers."),
     tog("inv_sort_middle", InventorySorting, "Middle-Click Sort", "off", Live)
-        .hint("The middle mouse button sorts what the mouse is over, like the sort key; in creative a stack under the mouse is still copied."),
+        .hint("The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied."),
     Setting::new("inv_sort_editor", InventorySorting, "Edit Layouts...", Control::Editor("inv_sort"), Fixed(""), Live)
         .absent()
         .hint("Set what each inventory slot should hold, and which slots a deposit leaves alone."),
