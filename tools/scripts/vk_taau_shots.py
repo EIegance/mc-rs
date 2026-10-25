@@ -136,6 +136,7 @@ def main():
     ap.add_argument("--motions", default="still,pan,move")
     ap.add_argument("--frames", type=int, default=64)
     ap.add_argument("--sharpness", type=int, default=70)
+    ap.add_argument("--average", type=int, default=8, help="the rms is the mean over this many of the last frames")
     ap.add_argument("--zoom", type=int, default=4)
     ap.add_argument("--crop", action="append", default=[], help="NAME:SCENE:x0,y0,x1,y1")
     ap.add_argument("--validation", action="store_true")
@@ -173,7 +174,11 @@ def main():
                 side_by_side(imgs, w, h, out / f"{scene}_{tag}.png")
                 for name, box in crops.get(scene, []):
                     crop_strip(imgs, w, box, a.zoom, out / f"{scene}_{tag}_{name}.png")
-                line = f"{scene:18} {tag:9} rms vs native: bilinear {rmse(last['bilinear'][2], last['ref'][2]):6.2f}  taau {rmse(last['taau'][2], last['ref'][2]):6.2f}"
+                # (the mean over the last frames: one frame depends on the animation phase and the jitter's place in its cycle)
+                tail = {k: [load(d / f"frame_{i:03d}.png")[2] for i in range(n - a.average, n)] for k, d in dirs.items()}
+                mean = {k: sum(rmse(x, r) for x, r in zip(tail[k], tail["ref"])) / a.average for k in ("bilinear", "taau")}
+                line = (f"{scene:18} {tag:9} rms vs native (mean of the last {a.average}): bilinear {mean['bilinear']:6.2f}  taau {mean['taau']:6.2f}"
+                        f" | last frame: {rmse(last['bilinear'][2], last['ref'][2]):6.2f} / {rmse(last['taau'][2], last['ref'][2]):6.2f}")
                 for name, box in crops.get(scene, []):
                     line += f" | {name}: {rmse(last['bilinear'][2], last['ref'][2], box, w):5.2f} / {rmse(last['taau'][2], last['ref'][2], box, w):5.2f}"
                 if motion == "still":

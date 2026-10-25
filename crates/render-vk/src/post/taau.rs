@@ -43,6 +43,10 @@ pub const REJECT: (f32, f32) = (0.02, 0.2);
 /// The clip box of the history in standard deviations of the neighbourhood: tight enough to cut ghosts, wide enough to keep sub-pixel detail.
 pub const GAMMA: f32 = 1.25;
 
+/// The least share of the new colour in a pixel that moves with an entity (its history is resampled by a fraction of a pixel every frame: a
+/// low blend would blur it more with every frame; 0.5 to 0.65 gave the lowest error against the native picture, `vk_taau_shots.py`).
+pub const MOVER_BLEND: f32 = 0.5;
+
 /// Frame slots the passes keep descriptor sets for.
 const MAX_SLOTS: usize = 8;
 
@@ -51,26 +55,36 @@ const RESOLVE_PUSH: u32 = 128;
 /// The most mover rectangles the resolve pass takes (`taau_resolve.wgsl` `Dyn`).
 pub const MAX_RECTS: usize = 64;
 
-/// The bytes of the rectangles' uniform block: the count (a `vec4<u32>`) and the rectangles.
-const RECTS_BYTES: u64 = 16 + 16 * MAX_RECTS as u64;
+/// Floats of one mover in the uniform block (three `vec4`).
+const MOVER_FLOATS: usize = 12;
 
-/// The block the resolve pass reads its rectangles from: the count, then each rectangle's four floats; the rectangles past the limit are
-/// merged into the last one (a bounding box: conservative).
-pub fn rects_block(rects: &[[f32; 4]]) -> Vec<u8> {
-    let mut list: Vec<[f32; 4]> = rects.iter().copied().filter(|r| r.iter().all(|v| v.is_finite())).collect();
+/// The bytes of the movers' uniform block: the count (a `vec4<u32>`) and the movers.
+const RECTS_BYTES: u64 = 16 + 4 * MOVER_FLOATS as u64 * MAX_RECTS as u64;
+
+/// One thing that moves without the camera: `[x0, y0, x1, y1]` its screen rectangle (uv, y down), `[dx, dy, dz, dw]` the clip-space (GL, previous
+/// frame's projection) vector its pixels moved by since the frame before, `[zlo, zhi, mode, 0]` the range of the target's depth values its pixels
+/// have and the mode: 1 = the vector is known (its pixels reproject by it, the other pixels of the rectangle by the camera), anything else = the
+/// history is not used in the rectangle.
+pub type Mover = [f32; MOVER_FLOATS];
+
+/// The block the resolve pass reads its movers from: the count, then each mover's twelve floats; the movers past the limit are merged into the
+/// last one (a bounding box without a vector: conservative).
+pub fn rects_block(rects: &[Mover]) -> Vec<u8> {
+    let mut list: Vec<Mover> = rects.iter().copied().filter(|r| r.iter().all(|v| v.is_finite())).collect();
     if list.len() > MAX_RECTS {
         let tail = list.split_off(MAX_RECTS - 1);
         let mut all = tail[0];
         for r in &tail {
-            all = [all[0].min(r[0]), all[1].min(r[1]), all[2].max(r[2]), all[3].max(r[3])];
+            all = [all[0].min(r[0]), all[1].min(r[1]), all[2].max(r[2]), all[3].max(r[3]), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         }
+        all[8..].fill(0.0);
         list.push(all);
     }
     let mut b = vec![0u8; RECTS_BYTES as usize];
     b[..4].copy_from_slice(&(list.len() as u32).to_le_bytes());
     for (i, r) in list.iter().enumerate() {
         for (k, v) in r.iter().enumerate() {
-            let at = 16 + i * 16 + k * 4;
+            let at = 16 + (i * MOVER_FLOATS + k) * 4;
             b[at..at + 4].copy_from_slice(&v.to_le_bytes());
         }
     }
@@ -97,6 +111,7 @@ pub fn resolve_push(reproj: &[f32; 16], src: (u32, u32), out: (u32, u32), jitter
     v[28] = KERNEL_WIDE * ratio * ratio;
     v[29] = REJECT.0;
     v[30] = REJECT.1;
+    v[31] = MOVER_BLEND;
     let mut b = [0u8; RESOLVE_PUSH as usize];
     for (i, x) in v.iter().enumerate() {
         b[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes());
@@ -333,7 +348,7 @@ impl Taau {
         depth_view: vk::ImageView,
         src: (u32, u32),
         out: vk::Extent2D,
-        movers: &[[f32; 4]],
+        movers: &[Mover],
     ) -> Result<(), VkError> {
         let out_size = (out.width, out.height);
         self.ensure_history(out_size)?;
@@ -567,7 +582,7 @@ mod tests {
         let m: [f32; 16] = std::array::from_fn(|i| i as f32 + 0.5);
         let b = resolve_push(&m, (960, 540), (1920, 1080), [0.25, -0.125], true);
         assert_eq!(b.len(), 128);
-        assert_eq!([f(&b, 28), f(&b, 29), f(&b, 30)], [KERNEL_WIDE * 4.0, REJECT.0, REJECT.1]);
+        assert_eq!([f(&b, 28), f(&b, 29), f(&b, 30), f(&b, 31)], [KERNEL_WIDE * 4.0, REJECT.0, REJECT.1, MOVER_BLEND]);
         for i in 0..16 {
             assert_eq!(f(&b, i), m[i]);
         }
@@ -583,20 +598,29 @@ mod tests {
 
     #[test]
     fn the_rectangles_block_is_the_count_and_the_floats_and_merges_the_overflow() {
-        let b = rects_block(&[[0.1, 0.2, 0.3, 0.4], [0.5, 0.5, 0.6, 0.7]]);
-        assert_eq!(b.len(), 1040);
+        let rect = |x0: f32, y0: f32, x1: f32, y1: f32| -> Mover { [x0, y0, x1, y1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] };
+        let b = rects_block(&[rect(0.1, 0.2, 0.3, 0.4), rect(0.5, 0.5, 0.6, 0.7)]);
+        assert_eq!(b.len(), 16 + 48 * MAX_RECTS);
         assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()), 2);
         assert_eq!([f(&b, 4), f(&b, 5), f(&b, 6), f(&b, 7)], [0.1, 0.2, 0.3, 0.4]);
-        assert_eq!([f(&b, 8), f(&b, 11)], [0.5, 0.7]);
+        assert_eq!([f(&b, 4 + 12), f(&b, 4 + 15)], [0.5, 0.7]);
+        // the vector and the depth range of a mover with a known motion are in the block
+        let mut known = rect(0.0, 0.0, 1.0, 1.0);
+        known[4..12].copy_from_slice(&[0.25, -0.5, 0.0, 0.125, 0.01, 0.02, 1.0, 0.0]);
+        let b = rects_block(&[known]);
+        assert_eq!([f(&b, 8), f(&b, 9), f(&b, 11), f(&b, 12), f(&b, 13), f(&b, 14)], [0.25, -0.5, 0.125, 0.01, 0.02, 1.0]);
         assert_eq!(u32::from_le_bytes(rects_block(&[])[..4].try_into().unwrap()), 0);
         // past the limit the rest become one bounding box
-        let many: Vec<[f32; 4]> = (0..100).map(|i| [i as f32 * 0.01, 0.0, i as f32 * 0.01 + 0.005, 1.0]).collect();
+        let many: Vec<Mover> = (0..100).map(|i| { let mut m = rect(i as f32 * 0.01, 0.0, i as f32 * 0.01 + 0.005, 1.0); m[10] = 1.0; m }).collect();
         let b = rects_block(&many);
         assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()) as usize, MAX_RECTS);
-        let last = 4 + (MAX_RECTS - 1) * 4;
+        let last = 4 + (MAX_RECTS - 1) * 12;
         assert!(f(&b, last) <= 0.63 && (f(&b, last + 2) - 0.995).abs() < 1e-4, "the last box covers the tail: {} .. {}", f(&b, last), f(&b, last + 2));
+        assert_eq!(f(&b, last + 10), 0.0, "the merged box has no vector");
         // a broken rectangle is left out
-        assert_eq!(u32::from_le_bytes(rects_block(&[[f32::NAN, 0.0, 1.0, 1.0], [0.0; 4]])[..4].try_into().unwrap()), 1);
+        let mut broken = rect(0.0, 0.0, 1.0, 1.0);
+        broken[0] = f32::NAN;
+        assert_eq!(u32::from_le_bytes(rects_block(&[broken, [0.0; 12]])[..4].try_into().unwrap()), 1);
     }
 
     #[test]

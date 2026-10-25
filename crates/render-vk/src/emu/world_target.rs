@@ -678,8 +678,8 @@ impl super::Emu {
     }
 
     /// The screen rectangles (uv: x0, y0, x1, y1, y down) of the entities the TAAU frame about to end drew, at this point of the GL stream: the
-    /// resolve does not use the history inside them (they move without a motion vector).
-    pub fn taau_dynamic(&self, rects: Vec<[f32; 4]>) {
+    /// resolve reprojects their pixels by their own motion (or does not use the history inside them: see `post::taau::Mover`).
+    pub fn taau_dynamic(&self, rects: Vec<crate::post::taau::Mover>) {
         self.in_stream(move |inner| inner.taau_rects = rects);
     }
 
@@ -706,7 +706,7 @@ pub fn world_begin(percent: u32, aa: AaMode) {
 }
 
 /// [`super::Emu::taau_dynamic`] on the registered emulator (nothing without one).
-pub fn taau_dynamic(rects: Vec<[f32; 4]>) {
+pub fn taau_dynamic(rects: Vec<crate::post::taau::Mover>) {
     if let Some(emu) = super::active() {
         emu.taau_dynamic(rects);
     }

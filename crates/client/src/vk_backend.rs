@@ -321,7 +321,7 @@ mod real {
     }
 
     /// TAAU: the screen rectangles (uv: x0, y0, x1, y1, y down) of the entities of the frame being drawn, where the history is not used.
-    pub fn taau_dynamic(rects: Vec<[f32; 4]>) {
+    pub fn taau_dynamic(rects: Vec<[f32; 12]>) {
         render_vk::emu::world_target::taau_dynamic(rects);
     }
 
@@ -972,7 +972,7 @@ mod none {
     }
 
     /// No Vulkan in this build: nothing to tell.
-    pub fn taau_dynamic(_rects: Vec<[f32; 4]>) {}
+    pub fn taau_dynamic(_rects: Vec<[f32; 12]>) {}
 
     /// No Vulkan in this build: the projection as it is.
     pub fn taau_jitter_projection(proj: &[f32; 16], _ndc: [f32; 2]) -> [f32; 16] {

@@ -95,6 +95,11 @@ impl Rig {
     /// The camera and the scene: a red triangle 6 blocks away, a green one behind it, a blue one farther, seen through a 70 degree projection
     /// moved by `ndc` and a view turned by `yaw` degrees.
     fn scene(&self, ndc: [f32; 2], yaw: f32) {
+        self.scene_dx(ndc, yaw, 0.0);
+    }
+
+    /// [`Rig::scene`] with the red triangle moved by `dx` blocks to the right.
+    fn scene_dx(&self, ndc: [f32; 2], yaw: f32, dx: f32) {
         let e = &self.emu;
         let proj = perspective(70.0, W as f32 / H as f32, 0.05, 256.0);
         let mv = rot_y(yaw);
@@ -123,7 +128,7 @@ impl Rig {
             e.Disable(gl::TEXTURE_2D);
             e.Disable(gl::CULL_FACE);
         }
-        tri([1.0, 0.0, 0.0], -6.0, [[-3.0, -2.5], [1.5, -1.8], [-1.0, 2.2]]);
+        tri([1.0, 0.0, 0.0], -6.0, [[-3.0 + dx, -2.5], [1.5 + dx, -1.8], [-1.0 + dx, 2.2]]);
         tri([0.0, 1.0, 0.0], -9.0, [[-1.0, -3.0], [5.0, -2.0], [2.5, 3.5]]);
         tri([0.2, 0.4, 1.0], -14.0, [[-8.0, -4.0], [9.0, -4.5], [0.5, 6.0]]);
     }
@@ -373,7 +378,7 @@ fn taau_a_mover_rectangle_takes_the_new_frame_and_the_rest_keeps_its_history() {
         rig.emu.world_begin(100, AaMode::Taau);
         rig.scene(ndc, 0.0);
         rig.emu.taau_camera(camera(0.0, j, false));
-        rig.emu.taau_dynamic(vec![[0.0, 0.0, 0.5, 1.0]]);
+        rig.emu.taau_dynamic(vec![[0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]);
         rig.emu.world_end(Upscaler::Bilinear);
         inside = rig.read();
         rig.r.lock().unwrap().end_frame().expect("end_frame");
@@ -386,5 +391,61 @@ fn taau_a_mover_rectangle_takes_the_new_frame_and_the_rest_keeps_its_history() {
     let right: Vec<u8> = (0..H).flat_map(|y| (72..W).map(move |x| (x, y))).flat_map(|(x, y)| px(&kept, x, y)).collect();
     let right_now: Vec<u8> = (0..H).flat_map(|y| (72..W).map(move |x| (x, y))).flat_map(|(x, y)| px(&inside, x, y)).collect();
     assert!(mae(&right, &right_now) < 1.0, "the half with history changed by {}", mae(&right, &right_now));
+    rig.finish();
+}
+
+/// The frames of a sequence in which the red triangle slides `step` blocks a frame to the right while the camera stands still (the camera's
+/// description says so), at 50 %: `mover` is the entity's description (None: nothing is told about it). Returns the last picture, and the
+/// last picture of the same scene drawn natively (no temporal upscaler, 100 %).
+fn mover_sequence(rig: &Rig, first: u64, frames: u64, step: f32, mover: Option<render_vk::post::taau::Mover>) -> (Vec<u8>, Vec<u8>) {
+    let percent = 50;
+    let size = render_vk::emu::world_target::world_extent((W, H), percent);
+    let mut last = Vec::new();
+    let mut dx = 0.0;
+    for i in 0..frames {
+        let j = taau::jitter(first + i, percent);
+        let ndc = taau::jitter_ndc(j, size);
+        dx = step * i as f32;
+        assert!(rig.r.lock().unwrap().begin_frame().expect("begin_frame"));
+        rig.emu.world_begin(percent, AaMode::Taau);
+        rig.scene_dx(ndc, 0.0, dx);
+        rig.emu.taau_camera(camera(0.0, j, i == 0));
+        if let Some(m) = mover {
+            rig.emu.taau_dynamic(vec![m]);
+        }
+        rig.emu.world_end(Upscaler::Bilinear);
+        last = rig.read();
+        rig.r.lock().unwrap().end_frame().expect("end_frame");
+    }
+    assert!(rig.r.lock().unwrap().begin_frame().expect("begin_frame"));
+    rig.emu.world_begin(100, AaMode::Off);
+    rig.scene_dx([0.0; 2], 0.0, dx);
+    rig.emu.world_end(Upscaler::Bilinear);
+    let native = rig.read();
+    rig.r.lock().unwrap().end_frame().expect("end_frame");
+    (last, native)
+}
+
+#[test]
+fn taau_a_mover_with_its_motion_told_keeps_its_history_a_ghost_without_and_a_rejected_one_is_soft() {
+    let Some(rig) = Rig::new() else { return };
+    let step = 0.04;
+    // the red triangle's pixels: the target depth of an eye depth of 6 blocks (reverse-Z: (1 - ndc z) / 2), the motion of one step in the clip space
+    let p = perspective(70.0, W as f32 / H as f32, 0.05, 256.0);
+    let ndc_z = (f64::from(p[10]) * -6.0 + f64::from(p[14])) / 6.0;
+    let n = ((1.0 - ndc_z) / 2.0) as f32;
+    let known: render_vk::post::taau::Mover = [0.0, 0.0, 1.0, 1.0, p[0] * step / 6.0, 0.0, 0.0, 0.0, n * 0.99, n * 1.01, 1.0, 0.0];
+    let rejected: render_vk::post::taau::Mover = [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let (ghost, native) = mover_sequence(&rig, 0, 40, step, None);
+    let (told, _) = mover_sequence(&rig, 100, 40, step, Some(known));
+    let (reject, _) = mover_sequence(&rig, 200, 40, step, Some(rejected));
+    dump("mover_native", &native);
+    dump("mover_ghost", &ghost);
+    dump("mover_told", &told);
+    dump("mover_rejected", &reject);
+    let (g, t, r) = (rmse(&ghost, &native), rmse(&told, &native), rmse(&reject, &native));
+    eprintln!("mover: rms from the native picture: no information {g:.3}, motion told {t:.3}, history rejected {r:.3}");
+    assert!(t < r * 0.95, "the told motion ({t}) is not closer to the native picture than the rejected history ({r})");
+    assert!(t < g * 0.85, "the told motion ({t}) is not closer than no information ({g})");
     rig.finish();
 }
