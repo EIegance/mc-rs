@@ -178,6 +178,7 @@ pub fn keys() -> Vec<ExtKey> {
     add(s, "policy.material-repair", ExtKind::Bool, "true", &["Allow repairing an item with its repair material (diamonds for a diamond pickaxe). false: the anvil shows no result for it."]);
     add(s, "policy.item-durability-repair", ExtKind::Bool, "true", &["Allow repairing an item by combining it with an identical item. false: the anvil shows no result for it."]);
     add(s, "policy.item-enchant-merge", ExtKind::Bool, "true", &["Allow merging the enchantments of two items. false: the anvil shows no result for it."]);
+    add(s, "anvil.rename-cost", int(0, 1000), "1", &["Levels a name change costs at the anvil: a flat charge, never scaled by the item, its enchantments or its history."]);
     add(s, "anvil.vanilla-chat-quotes", ExtKind::Bool, "true", &["Vanilla clients get one chat line quoting what an anvil operation will cost (they have no screen for it).", "Only used while messages.hints is true."]);
 
     let s = "Display and messages";
@@ -223,7 +224,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 111);
+        assert_eq!(keys.len(), 112);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);

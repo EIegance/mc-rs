@@ -356,7 +356,7 @@ mod tests {
     fn every_enchanting_key_has_a_control_and_a_tooltip() {
         let d = dir("controls");
         let p = ench_page(d.path());
-        assert_eq!(p.keys.len(), 111);
+        assert_eq!(p.keys.len(), 112);
         for k in &p.keys {
             let tip = hover_text(k);
             assert!(tip.lines().next().is_some_and(|l| !l.trim().is_empty()) && tip.contains("Default:"), "{}", k.key);
@@ -492,7 +492,7 @@ mod tests {
         let d = dir("search");
         let p = ench_page(d.path());
         let keys = |q: &str| -> Vec<String> { p.visible(q).into_iter().flat_map(|(_, v)| v.into_iter().map(|k| k.key.clone())).collect() };
-        assert_eq!(keys("").len(), 111);
+        assert_eq!(keys("").len(), 112);
         assert_eq!(keys("lapis").iter().filter(|k| k.starts_with("table.lapis")).count(), 3);
         assert!(keys("LAPIS").contains(&"table.vanilla-clients".to_string()), "a comment mentions lapis");
         assert_eq!(keys("merge debt").iter().filter(|k| k.starts_with("merge.")).count(), 5);
