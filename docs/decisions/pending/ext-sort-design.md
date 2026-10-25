@@ -35,3 +35,11 @@ creative-tab order. Server-required sorting, rejected: it must work on vanilla s
 rejected: they never beat whole-stack moves for these targets.
 
 **Open (user).** R or unbound; middle-click default; `sort-assist` default on; region granularity; worn threshold.
+
+## User decisions (2026-10-25)
+
+- Default sort key: **R** (rebindable in Controls).
+- Middle-click sorting: **off** by default.
+- One-step server sort on Rust servers: **on** by default (vanilla servers use the click method automatically).
+- Small chests: **merge groups when space is tight**.
+- Worn-tool threshold: coordinator default 5 % (at least 2 uses) kept.
