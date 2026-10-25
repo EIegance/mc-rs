@@ -1,0 +1,194 @@
+//! Dynamic lights on the native terrain (GFXFIX-3), offscreen, validation layer on: a light raises the block light of the vertices in the sections its sphere
+//! touches to `(level - distance) * 16` and nothing else; with no light, an empty list or a light whose sphere touches nothing the frame is byte for byte what it
+//! was. Needs a Vulkan device (Mesa lavapipe on the VMs); skipping works as in `tests/terrain.rs`.
+
+use std::sync::Arc;
+
+use render_vk::terrain::{compact, DynLight, DynLights, Fog, FogMode, PassParams, Terrain};
+use render_vk::{PresentWant, Renderer, RendererOptions, VkError};
+
+const W: u32 = 128;
+const H: u32 = 96;
+
+fn vulkan_required() -> bool {
+    std::env::var("MC_VK_REQUIRE").is_ok_and(|v| v == "1")
+        || ["/usr/share/vulkan/icd.d/lvp_icd.json", "/etc/vulkan/icd.d/lvp_icd.json"].iter().any(|p| std::path::Path::new(p).exists())
+}
+
+fn setup() -> Option<(Renderer, Arc<Terrain>)> {
+    let options = RendererOptions { validation: std::env::var_os("MC_TEST_NOVAL").is_none(), gpu_timer: false, want: PresentWant::Vsync };
+    let mut r = match Renderer::new_offscreen(W, H, &options) {
+        Ok(r) => r,
+        Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {
+            assert!(!vulkan_required(), "Vulkan is required here but unusable: {e}");
+            eprintln!("SKIPPED: {e}");
+            return None;
+        }
+        Err(e) => panic!("renderer: {e}"),
+    };
+    let terrain = Arc::new(Terrain::new(r.device().clone()).expect("terrain"));
+    r.set_world_pass(terrain.clone());
+    // a red atlas
+    let rgba: Vec<u8> = (0..32 * 32).flat_map(|_| [255u8, 0, 0, 255]).collect();
+    terrain.set_atlas(32, 32, rgba);
+    Some((r, terrain))
+}
+
+fn perspective(fov_deg: f32, aspect: f32, n: f32, f: f32) -> [f32; 16] {
+    let t = 1.0 / (fov_deg.to_radians() / 2.0).tan();
+    let mut m = [0f32; 16];
+    m[0] = t / aspect;
+    m[5] = t;
+    m[10] = (f + n) / (n - f);
+    m[11] = -1.0;
+    m[14] = 2.0 * f * n / (n - f);
+    m
+}
+
+const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+const NO_FOG: Fog = Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false };
+
+/// A lightmap whose red grows with the block light column: 17 * column (row = sky light, ignored).
+fn ramp() -> [u32; 256] {
+    let mut l = [0u32; 256];
+    for row in 0..16 {
+        for col in 0..16 {
+            let g = (col * 17) as u32;
+            l[row * 16 + col] = 0xFF00_0000 | g << 16 | g << 8 | g;
+        }
+    }
+    l
+}
+
+fn params(layer: usize, cam: (f64, f64, f64)) -> PassParams {
+    PassParams { layer, depth_only: false, cam, proj: perspective(70.0, W as f32 / H as f32, 0.05, 256.0), model_view: IDENTITY, fog: NO_FOG, alpha_ref: 0.1, lightmap: ramp() }
+}
+
+/// A quad in the plane z = `z` facing +z, x and y from `lo` to `hi`, white, block light 0 and sky light 0.
+fn quad(lo: f32, hi: f32, z: f32) -> Vec<u32> {
+    let v = |x: f32, y: f32| [x.to_bits(), y.to_bits(), z.to_bits(), 0.25f32.to_bits(), 0.25f32.to_bits(), u32::from_le_bytes([255; 4]), 0, 0];
+    [[lo, lo], [hi, lo], [hi, hi], [lo, hi]].iter().flat_map(|c| v(c[0], c[1])).collect()
+}
+
+fn layer(words: Vec<u32>) -> Option<Arc<render_vk::terrain::CompactLayer>> {
+    let n = words.len() / 8;
+    Some(Arc::new(compact(&words, n as i32, 7, true, true, true)))
+}
+
+fn frame(r: &mut Renderer, t: &Terrain, layer: usize, cam: (f64, f64, f64), handles: &[u32]) -> render_vk::Frame {
+    r.clear_color().set([0.0, 0.0, 0.0, 1.0]);
+    assert!(r.begin_frame().expect("begin_frame"));
+    t.queue_pass(params(layer, cam), handles);
+    let f = r.read_frame().expect("read_frame");
+    r.end_frame().expect("end_frame");
+    f
+}
+
+fn finish(r: Renderer, t: Arc<Terrain>, tag: &str) {
+    let counters = r.device().instance().counters();
+    drop(r);
+    drop(t);
+    assert_eq!((counters.errors(), counters.warnings()), (0, 0), "{tag}: {:?}", counters.messages());
+}
+
+fn lights(l: &[DynLight]) -> Option<Arc<DynLights>> {
+    Some(Arc::new(DynLights::new(l)))
+}
+
+const CAM: (f64, f64, f64) = (8.0, 8.0, 30.0);
+
+/// The red the shader's formula gives at a point the quad's four corners agree on: the interpolated lightmap column of `level * 16`.
+fn expect_red(block: f32) -> f32 {
+    // lightmap coordinate (block + 8) / 256 over 16 texels, texel centres at (column + 0.5): column = block / 16 on the ramp 17 * column
+    (block / 16.0) * 17.0
+}
+
+#[test]
+fn a_light_raises_the_block_light_of_the_sections_it_touches_and_only_those() {
+    let Some((mut r, t)) = setup() else { return };
+    let a = t.upload_section((0, 0, 0), 0, [layer(quad(4.0, 12.0, 8.0)), None]);
+    // the same quad in a section the light does not reach (x 96..): a camera there sees it unlit
+    let far = t.upload_section((6, 0, 0), 0, [layer(quad(4.0, 12.0, 8.0)), None]);
+    let dark = frame(&mut r, &t, 0, CAM, &[a[0]]);
+    assert_eq!(dark.pixel(W / 2, H / 2)[0], 0, "no light: the block light 0 column of the ramp");
+    // a light in the middle of the quad's plane, level 15: the corners (4, 4, 8 .. ) are sqrt(32) away
+    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.0], level: 15.0 }]));
+    let lit = frame(&mut r, &t, 0, CAM, &[a[0]]);
+    let corner = 15.0 - 32f32.sqrt();
+    let want = expect_red(corner * 16.0);
+    let got = f32::from(lit.pixel(W / 2, H / 2)[0]);
+    assert!((got - want).abs() < 6.0, "the quad's centre is {got}, the formula says {want}");
+    assert_eq!(lit.pixel(2, 2), dark.pixel(2, 2), "outside the quad: the clear colour");
+    // the section the light's sphere does not touch stays dark in the same frame
+    let cam_far = (96.0 + 8.0, 8.0, 30.0);
+    let far_frame = frame(&mut r, &t, 0, cam_far, &[far[0]]);
+    assert_eq!(far_frame.pixel(W / 2, H / 2)[0], 0, "a section out of the sphere is not lit");
+    finish(r, t, "lit");
+}
+
+#[test]
+fn no_light_an_empty_list_a_far_light_and_a_light_taken_away_all_give_the_same_frame() {
+    let Some((mut r, t)) = setup() else { return };
+    let a = t.upload_section((0, 0, 0), 0, [layer(quad(4.0, 12.0, 8.0)), None]);
+    let base = frame(&mut r, &t, 0, CAM, &[a[0]]);
+    t.set_dyn_lights(lights(&[]));
+    assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba, "an empty list");
+    // lights whose spheres touch no section of the world (the mask stays zero, the shader loads it and goes on)
+    t.set_dyn_lights(lights(&[DynLight { pos: [900.0, 8.0, 8.0], level: 15.0 }, DynLight { pos: [8.0, 900.0, 8.0], level: 15.0 }]));
+    assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba, "far lights");
+    // lit, then taken away: the mask of the lit frame must not stay on
+    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.0], level: 15.0 }]));
+    assert_ne!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba, "the light shows");
+    t.set_dyn_lights(None);
+    assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba, "taken away");
+    // and a light that moves away: the next frame's mask is rebuilt whole
+    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.0], level: 15.0 }]));
+    let _ = frame(&mut r, &t, 0, CAM, &[a[0]]);
+    t.set_dyn_lights(lights(&[DynLight { pos: [900.0, 8.0, 8.0], level: 15.0 }]));
+    assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba, "a light that moved out of the section");
+    finish(r, t, "off");
+}
+
+#[test]
+fn a_dynamic_light_never_darkens_the_block_light_the_vertices_have() {
+    let Some((mut r, t)) = setup() else { return };
+    // the quad's own block light is 14 (column 14 of the ramp); a level 2 light next to it gives less and changes nothing
+    let v = |x: f32, y: f32| [x.to_bits(), y.to_bits(), 8f32.to_bits(), 0.25f32.to_bits(), 0.25f32.to_bits(), u32::from_le_bytes([255; 4]), 0, 14 * 16];
+    let words: Vec<u32> = [[4.0f32, 4.0], [12.0, 4.0], [12.0, 12.0], [4.0, 12.0]].iter().flat_map(|c| v(c[0], c[1])).collect();
+    let a = t.upload_section((0, 0, 0), 0, [layer(words), None]);
+    let base = frame(&mut r, &t, 0, CAM, &[a[0]]);
+    assert!(base.pixel(W / 2, H / 2)[0] > 200);
+    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.5], level: 2.0 }]));
+    assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba);
+    finish(r, t, "max");
+}
+
+#[test]
+fn the_translucent_pass_and_the_palette_vertex_are_lit_too() {
+    let Some((mut r, t)) = setup() else { return };
+    let a = t.upload_section((0, 0, 0), 0, [None, layer(quad(4.0, 12.0, 8.0))]);
+    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.0], level: 15.0 }]));
+    let lit = frame(&mut r, &t, 1, CAM, &[a[1]]);
+    let want = expect_red((15.0 - 32f32.sqrt()) * 16.0);
+    assert!((f32::from(lit.pixel(W / 2, H / 2)[0]) - want).abs() < 6.0, "translucent: {:?}", lit.pixel(W / 2, H / 2));
+    // the 16-byte palette vertex goes through the same `place`
+    t.set_vertex_palette(true);
+    let b = t.upload_section((0, 0, 0), 0, [layer(quad(4.0, 12.0, 8.0)), None]);
+    let pal = frame(&mut r, &t, 0, CAM, &[b[0]]);
+    assert!((f32::from(pal.pixel(W / 2, H / 2)[0]) - want).abs() < 6.0, "palette: {:?}", pal.pixel(W / 2, H / 2));
+    finish(r, t, "layers");
+}
+
+#[test]
+fn the_stats_count_the_lights_and_the_bytes_written() {
+    let Some((mut r, t)) = setup() else { return };
+    let a = t.upload_section((0, 0, 0), 0, [layer(quad(4.0, 12.0, 8.0)), None]);
+    let _ = frame(&mut r, &t, 0, CAM, &[a[0]]);
+    assert_eq!((t.stats().dyn_lights, t.stats().dyn_bytes), (0, 0), "no lights, no bytes");
+    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.0], level: 15.0 }, DynLight { pos: [9.0, 8.0, 8.0], level: 10.0 }]));
+    let _ = frame(&mut r, &t, 0, CAM, &[a[0]]);
+    let s = t.stats();
+    assert_eq!(s.dyn_lights, 2);
+    assert!(s.dyn_bytes >= 4096 * 4, "{}", s.dyn_bytes);
+    finish(r, t, "stats");
+}

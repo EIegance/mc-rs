@@ -85,6 +85,7 @@ const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 /// (the radius of the square of biome columns: 1 is vanilla's 3 x 3)
 const BIOME_BLEND: &[(&str, &str)] = &[("0", "Off"), ("1", "3x3"), ("2", "5x5"), ("3", "7x7"), ("4", "9x9"), ("5", "11x11"), ("6", "13x13"), ("7", "15x15")];
+const DYNAMIC_LIGHTS: &[(&str, &str)] = &[("off", "Off"), ("fast", "Fast"), ("fancy", "Fancy")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 /// The letters F3 + letter does not already use in 1.6.4 (`ext_rows::FLIGHT_LETTERS`).
 const FLIGHT_KEYS: &[(&str, &str)] = &[
@@ -147,6 +148,10 @@ pub static SETTINGS: &[Setting] = &[
     choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
         .env(&["MC_GFX_BIOME_BLEND"])
         .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none."),
+    choice("dynamic_lights", Video, "Dynamic Lights", DYNAMIC_LIGHTS, "off", Live)
+        .vk()
+        .env(&["MC_GFX_DYNAMIC_LIGHTS"])
+        .hint("Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second."),
     // ---- Video > Fog ----
     choice("fog_mode", Fog, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])
@@ -405,6 +410,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
         .integrated("enchanting-rework")
         .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties."),
+    tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
+        .integrated("mob-difficulty")
+        .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties."),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes."),
@@ -458,7 +466,28 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Groundwork for a level-of-detail renderer: stored, nothing uses it yet; 0 is off."),
     slider("monster-spawn-max-light", Server, "Monster Spawn Light", 0, 15, 1, "", "7", Restart)
         .dedicated()
-        .hint("Hostile mobs spawn only where the light is at most this; 7 is vanilla, 0 only in complete darkness."),
+        .hint("Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla."),
+    slider("mob-cap-monsters", Server, "Monster Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("Hostile mobs per player area before natural spawning stops; 70 is vanilla."),
+    tog("mob-cap-split-monsters", Server, "Split Monster Cap", "false", Restart)
+        .dedicated()
+        .hint("Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap."),
+    slider("mob-cap-monsters-surface", Server, "Surface Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast)."),
+    slider("mob-cap-monsters-underground", Server, "Underground Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous)."),
+    slider("mob-cap-animals", Server, "Animal Cap", 0, 1000, 1, "", "10", Restart)
+        .dedicated()
+        .hint("Passive animals per player area before natural spawning stops; 10 is vanilla."),
+    slider("mob-cap-ambient", Server, "Ambient Cap", 0, 1000, 1, "", "15", Restart)
+        .dedicated()
+        .hint("Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla."),
+    slider("mob-cap-water", Server, "Water Mob Cap", 0, 1000, 1, "", "5", Restart)
+        .dedicated()
+        .hint("Water creatures (squid) per player area before natural spawning stops; 5 is vanilla."),
     tog("server-relight", Server, "Server Relight", "false", Restart)
         .dedicated()
         .hint("The server repairs the stale light vanilla leaves and resends it to clients."),

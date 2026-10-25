@@ -105,6 +105,7 @@ impl Run {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = mc_server::host::HostConfig {
+            clock_seed: None,
             dir: dir.join("world"),
             world_name: "world".into(),
             seed,
@@ -118,10 +119,12 @@ impl Run {
             pvp: true,
             view_distance: 6,
             simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
-            monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            monster_spawn_block_light_limit: mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
+            mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             announce_achievements: false,
             enchanting_rework: None,
+            mob_difficulty: None,
             max_players: 20,
             spawn_protection: 0,
             allow_flight: false,

@@ -129,6 +129,21 @@ fn main() {
         }
         std::sync::Arc::new(loaded.config)
     });
+    // the extension `mob-difficulty` (DMD-1): its parameter file sits next to server.properties, read only when the switch is on
+    // (an off server never creates it)
+    let mob_difficulty = s.mob_difficulty.then(|| {
+        let loaded = mc_server::dmd_config_file::load_or_create(&files.join(mc_server::dmd_config_file::FILE_NAME)).unwrap_or_else(|errs| {
+            for e in errs {
+                eprintln!("{e}");
+            }
+            eprintln!("Fix those lines (or remove the file to get the defaults) and start again.");
+            std::process::exit(1);
+        });
+        for n in &loaded.notes {
+            eprintln!("(note) {n}");
+        }
+        std::sync::Arc::new(loaded.config)
+    });
     let max = max_arg.unwrap_or(s.max_players);
     let spawn_protection = spawn_protection_arg.unwrap_or(s.spawn_protection);
     let motd = motd_arg.unwrap_or_else(|| s.motd.clone());
@@ -151,6 +166,7 @@ fn main() {
     let type_key = world_type_key(&s.level_type);
     let save_name = world_name.clone();
     let cfg = HostConfig {
+        clock_seed: None,
         dir: dir.clone(),
         world_name,
         seed,
@@ -164,10 +180,12 @@ fn main() {
         pvp: s.pvp,
         view_distance: view,
         simulation_distance: simulation,
-        monster_spawn_max_light: s.monster_spawn_max_light,
+        monster_spawn_block_light_limit: s.monster_spawn_block_light_limit,
+        mob_caps: s.mob_caps,
         server_relight: s.server_relight,
         announce_achievements: s.announce_achievements,
         enchanting_rework,
+        mob_difficulty,
         max_players: max,
         spawn_protection,
         allow_flight,

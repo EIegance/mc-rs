@@ -221,6 +221,7 @@ fn the_classic_harness_differs_only_by_the_handler_tick_of_the_login_tick() {
 
 fn host_config(dir: &Path) -> HostConfig {
     HostConfig {
+        clock_seed: None,
         dir: dir.join("world"),
         world_name: "loopback".into(),
         seed: 4242,
@@ -234,10 +235,12 @@ fn host_config(dir: &Path) -> HostConfig {
         pvp: true,
         view_distance: 3,
         simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
-        monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+        monster_spawn_block_light_limit: mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
+        mob_caps: mc_core::world::MobCaps::VANILLA,
         server_relight: false,
         announce_achievements: false,
         enchanting_rework: None,
+        mob_difficulty: None,
         max_players: 8,
         spawn_protection: 16,
         allow_flight: true,

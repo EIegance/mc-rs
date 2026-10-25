@@ -34,6 +34,7 @@ pub mod console;
 pub mod interact;
 pub mod achievement_ext;
 pub mod ench_config_file;
+pub mod dmd_config_file;
 pub mod chat;
 pub mod commands;
 pub use mc_core::item_display_names as item_names;
@@ -342,6 +343,8 @@ pub struct Net {
     pub announce_achievements: bool,
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
+    /// `mob-difficulty` (DMD-1, extension, default off = None): the Dynamic Mob Difficulty parameters (the commands of DMD-3 read it).
+    pub dmd_config: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
     /// The achievements each player has earned on this server (`achievement_ext`), loaded on the player's first earn.
     pub(crate) achievement_records: std::collections::HashMap<String, std::collections::BTreeSet<i32>>,
     /// The command registry (built on first use), and the English text of the server's language (the console log).
@@ -479,6 +482,7 @@ impl Net {
             share_skins: true,
             announce_achievements: false,
             ench_config: None,
+            dmd_config: None,
             achievement_records: std::collections::HashMap::new(),
             registry: None,
             lang: commands::Lang::default(),
@@ -1321,15 +1325,42 @@ impl Server {
         })
     }
 
-    /// The extension `monster-spawn-max-light` (PT3): sets [`World::monster_spawn_max_light`] on the overworld, the Nether and the End,
+    /// The extension `monster-spawn-max-light` (PT3): sets [`World::monster_spawn_block_light_limit`] on the overworld, the Nether and the End,
     /// clamped to 0..=15; returns the value used. 7 is vanilla.
-    pub fn set_monster_spawn_max_light(&mut self, n: i32) -> i32 {
-        let n = n.clamp(*mc_core::world::MONSTER_SPAWN_MAX_LIGHT_RANGE.start(), *mc_core::world::MONSTER_SPAWN_MAX_LIGHT_RANGE.end());
-        self.world.monster_spawn_max_light = n;
+    pub fn set_monster_spawn_block_light_limit(&mut self, n: i32) -> i32 {
+        let n = n.clamp(*mc_core::world::MONSTER_SPAWN_BLOCK_LIGHT_LIMIT_RANGE.start(), *mc_core::world::MONSTER_SPAWN_BLOCK_LIGHT_LIMIT_RANGE.end());
+        self.world.monster_spawn_block_light_limit = n;
         for o in self.net().others.iter_mut() {
-            o.world.monster_spawn_max_light = n;
+            o.world.monster_spawn_block_light_limit = n;
         }
         n
+    }
+
+    /// The extension mob caps (`mob-cap-*`): sets [`World::mob_caps`] on the overworld, the Nether and the End, each value clamped to
+    /// [`mc_core::world::MobCaps::RANGE`]; returns what is used. [`mc_core::world::MobCaps::VANILLA`] is vanilla.
+    pub fn set_mob_caps(&mut self, caps: mc_core::world::MobCaps) -> mc_core::world::MobCaps {
+        let c = |n: i32| n.clamp(*mc_core::world::MobCaps::RANGE.start(), *mc_core::world::MobCaps::RANGE.end());
+        let caps = mc_core::world::MobCaps { monster: c(caps.monster), creature: c(caps.creature), ambient: c(caps.ambient), water: c(caps.water), monster_surface: c(caps.monster_surface), monster_underground: c(caps.monster_underground), ..caps };
+        self.world.mob_caps = caps;
+        for o in self.net().others.iter_mut() {
+            o.world.mob_caps = caps;
+        }
+        caps
+    }
+
+    /// The extension `mob-difficulty` (DMD-1): sets [`World::dmd`] on the overworld, the Nether and the End (each with its own Random
+    /// seeded from its world seed) and remembers the config for the commands. `None` is vanilla: every world's `dmd` stays `None`.
+    /// Call after the dimensions exist. Inert in DMD-1: nothing reads the runtime yet.
+    pub fn set_mob_difficulty(&mut self, cfg: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>) {
+        let make = |w: &mut mc_core::world::World| {
+            let seed = w.source.as_ref().map_or(0, |s| s.seed);
+            w.dmd = cfg.as_ref().map(|c| Box::new(mc_core::dmd_ext::DmdWorld::new(c.clone(), seed)));
+        };
+        make(&mut self.world);
+        for o in self.net().others.iter_mut() {
+            make(&mut o.world);
+        }
+        self.net().dmd_config = cfg.clone();
     }
 
     /// The extension `server-relight` (P7-14, SRL-1): sets [`World::server_relight`] on the overworld, the Nether and the End.

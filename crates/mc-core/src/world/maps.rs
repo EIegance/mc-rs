@@ -380,6 +380,16 @@ impl World {
     /// `EmptyMapItem.startUsing(stack, world, player)`: a new map around the player, the empty map(s) used up; the stack
     /// that results (the filled map when the last empty one was used) or `stack` itself.
     pub fn player_use_empty_map(&mut self, p: &mut PlayerEntity) -> bool {
+        self.use_empty_map(p, true)
+    }
+
+    /// The same `EmptyMapItem.startUsing` on the CLIENT's world and player (`ClientPlayerInteractionManager.useItem`): the stack handed back is
+    /// stored as it is, a creative player's old size and damage are not put back (that is the server's `ServerPlayerInteractionManager.useItem`).
+    pub fn client_use_empty_map(&mut self, p: &mut PlayerEntity) -> bool {
+        self.use_empty_map(p, false)
+    }
+
+    fn use_empty_map(&mut self, p: &mut PlayerEntity, server: bool) -> bool {
         let sel = p.selected_slot as usize;
         let n = self.saved_data_count_map();
         let filled = ItemStack::new(FILLED_MAP, 1, n);
@@ -399,7 +409,7 @@ impl World {
         if stack.size <= 0 {
             // (ServerPlayerInteractionManager.useItem, creative: the new stack gets the old size)
             let mut filled = filled;
-            if p.abilities.creative_mode {
+            if server && p.abilities.creative_mode {
                 super::tools::creative_use_item_restore(&mut filled, old_size, old_damage);
             }
             p.inventory.items[sel] = Some(filled);
@@ -409,7 +419,7 @@ impl World {
         if !p.inventory.add_item(&mut copy, p.abilities.creative_mode) {
             self.player_drop_item(p, filled);
         }
-        if p.abilities.creative_mode {
+        if server && p.abilities.creative_mode {
             let st = p.inventory.items[sel].as_mut().expect("the held empty map");
             st.size = old_size;
         }

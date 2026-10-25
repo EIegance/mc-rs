@@ -56,9 +56,11 @@ enable-command-block, max-build-height other than 256, hardcore=true, level-type
 
 Spawning and spawn point (extensions, not vanilla):
 
-- `monster-spawn-max-light` (0..15, read only when the file has it; vanilla is 7): hostile mobs spawn only where the light is at
-  most this. `monster-spawn-max-light=0` means they spawn only in complete darkness. The random draws of vanilla's check are kept, so
-  7 (and anything above it, which changes nothing) is vanilla. Swamp slimes follow the same cap. Passive animals are not affected.
+- `monster-spawn-max-light` (0..15, read only when the file has it; vanilla is 7): hostile mobs spawn only where the BLOCK light
+  (torches, lava; not the sky) is at most this, on top of vanilla's unchanged rule (so the night surface still spawns). `0` keeps
+  every lit area spawn-free. Swamp slimes follow it. Mob caps and the sky / underground split: `mob-cap-monsters`, `mob-cap-animals`,
+  `mob-cap-ambient`, `mob-cap-water`, `mob-cap-split-monsters`, `mob-cap-monsters-surface`, `mob-cap-monsters-underground`
+  (docs/extensions/mob-caps-and-spawn-light.md; all default to vanilla).
 - `announce-achievements` (default `false`; EXT-ACH, not vanilla): the first time a player earns an achievement on this server, every
   player gets a chat line `<player> has just earned the achievement [X]` (X in green). The server keeps each player's earned ids in
   `players/<name>.achievements`; a repeat is not announced. Off: vanilla (no line). openInventory is not announced (a local statistic, never

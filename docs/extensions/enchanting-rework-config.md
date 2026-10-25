@@ -10,7 +10,7 @@ The enchanting rework is an extension of this port (not vanilla 1.6.4). Design a
 |---|---|---|
 | Dedicated server (`mc_serve`, server manager) | `server.properties`: `enchanting-rework=true` | Default `false`, written with its default. Server manager: the Properties tab, or the Extensions tab ("Enchanting rework"). Restart the server. |
 | Single player (launcher) | Launcher, Extensions page, "Enchanting rework" | Off by default. Takes effect at the next world load. In game: Options > Extensions carries the same row. |
-| Parameters | `enchanting-rework.properties` next to `server.properties` (dedicated), or in the game folder (single player) | Written on first start with every key and its default. Read only while the extension is on. |
+| Parameters | `enchanting-rework.properties` next to `server.properties` (dedicated), or in the game folder (single player) | Written on first start with every key and its default, in sections, each key under a comment that explains it. Read only while the extension is on. Server manager: Extensions tab > "Enchanting Rework" page, a control and a hover explanation for every key, ranges checked, Defaults, Save keeps the comments. The explanations are written once in `crates/mc-settings/src/ext_ench.rs`; `crates/mc-server/tests/ext_schema.rs` pins that table to the loader. |
 
 Off means vanilla: no `RustEnch` tag is written, no `MCRS|Ench` packet is sent, the table has one slot for every client.
 Turning it off later is harmless: items keep their `RustEnch` tag, which vanilla rules ignore.
@@ -65,7 +65,7 @@ ENCH-4 table server, ENCH-5 `ench_ext::anvil` and the anvil branch, ENCH-6 Rust 
 | Key | Default | Unit | Range | Meaning | Slice |
 |---|---|---|---|---|---|
 | `power.weight.<enchantment>` | 1.0 | factor | 0..1000000 | weight of each enchantment in the power score (drives exceptional status and the repair curve) | ENCH-2 / ENCH-3 |
-| `power.k` | 2.0 | exponent | >0..1000000 | exponent of the power score | ENCH-2 / ENCH-3 |
+| `power.k` | 2.0 | constant | >0..1000000 | softness of the power score: `P = S / (S + power.k)` | ENCH-2 / ENCH-3 |
 | `repair.m0.<material>` | 4.0 each | material units per full bar | >0..1000000 | material units that restore one full durability bar at the base (vanilla: 25 % per unit) | ENCH-3 |
 | `repair.x0` | 2.0 | levels per full bar | >0..1000000 | XP levels per full bar at the base | ENCH-3 |
 | `repair.material.base-slope` | 1.0 | float | 0..1000 | slope of the material cost with power (`k = M0 (1 + slope P)`) | ENCH-3 |

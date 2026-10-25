@@ -98,7 +98,11 @@ pub struct DedicatedSettings {
     pub extended_view_distance: bool,
     /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): the brightness at most which hostile mobs spawn, 0..=15.
     /// Vanilla is 7 (its `nextInt(8)` threshold); read only when the file has the key, and never written back.
-    pub monster_spawn_max_light: i32,
+    pub monster_spawn_block_light_limit: i32,
+    /// The extensions `mob-cap-monsters`, `mob-cap-animals`, `mob-cap-ambient`, `mob-cap-water`, `mob-cap-split-monsters`,
+    /// `mob-cap-monsters-surface` and `mob-cap-monsters-underground` (not vanilla properties): the natural spawner's caps, 0..=1000 each.
+    /// Read only when the file has the key, never written back; [`mc_core::world::MobCaps::VANILLA`] (70 / 10 / 15 / 5, no split) is vanilla.
+    pub mob_caps: mc_core::world::MobCaps,
     /// The extension `server-relight` (P7-14; not a vanilla property): the server relights stale light and resends it to clients. Default
     /// false (vanilla); read only when the file has the key, and never written back.
     pub server_relight: bool,
@@ -117,6 +121,9 @@ pub struct DedicatedSettings {
     /// The extension `enchanting-rework` (ENCH-1; not a vanilla property): the enchanting / anvil / repair rework, parameters in
     /// `enchanting-rework.properties` next to `server.properties`. Default false (vanilla); read (and written back) only when the file has it.
     pub enchanting_rework: bool,
+    /// The extension `mob-difficulty` (DMD-1; not a vanilla property): Dynamic Mob Difficulty, parameters in `mob-difficulty.properties`
+    /// next to `server.properties`. Default false (vanilla); read (and written back) only when the file has it.
+    pub mob_difficulty: bool,
     pub max_players: i32,
     pub white_list: bool,
     /// None when the command line named the world.
@@ -181,7 +188,16 @@ impl DedicatedSettings {
         let server_port = if cl.port_given { None } else { Some(p.get_int("server-port", 25565)) };
         let view_distance_requested = p.get_int("view-distance", 10);
         let extended_view_distance = p.contains("extended-view-distance") && p.get_bool("extended-view-distance", false);
-        let monster_spawn_max_light = if p.contains("monster-spawn-max-light") { p.get_int("monster-spawn-max-light", 7).clamp(0, 15) } else { 7 };
+        let monster_spawn_block_light_limit = if p.contains("monster-spawn-max-light") { p.get_int("monster-spawn-max-light", 7).clamp(0, 15) } else { 7 };
+        let mob_caps = {
+            // (each key is read only when present: an absent key keeps vanilla's value and the file does not gain it)
+            let mut int = |key: &str, vanilla: i32| if p.contains(key) { p.get_int(key, vanilla).clamp(*mc_core::world::MobCaps::RANGE.start(), *mc_core::world::MobCaps::RANGE.end()) } else { vanilla };
+            let v = mc_core::world::MobCaps::VANILLA;
+            let (monster, creature, ambient, water) = (int("mob-cap-monsters", v.monster), int("mob-cap-animals", v.creature), int("mob-cap-ambient", v.ambient), int("mob-cap-water", v.water));
+            let (monster_surface, monster_underground) = (int("mob-cap-monsters-surface", v.monster_surface), int("mob-cap-monsters-underground", v.monster_underground));
+            let split_monsters = p.contains("mob-cap-split-monsters") && p.get_bool("mob-cap-split-monsters", false);
+            mc_core::world::MobCaps { monster, creature, ambient, water, split_monsters, monster_surface, monster_underground }
+        };
         let server_relight = p.contains("server-relight") && p.get_bool("server-relight", false);
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
@@ -189,6 +205,7 @@ impl DedicatedSettings {
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
+        let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -228,13 +245,15 @@ impl DedicatedSettings {
             view_distance,
             view_distance_requested,
             extended_view_distance,
-            monster_spawn_max_light,
+            monster_spawn_block_light_limit,
+            mob_caps,
             server_relight,
             max_lod_render_distance,
             simulation_distance,
             share_skins,
             announce_achievements,
             enchanting_rework,
+            mob_difficulty,
             max_players,
             white_list,
             level_name,
@@ -281,14 +300,28 @@ impl DedicatedSettings {
                 self.view_distance
             ));
         }
-        if self.monster_spawn_max_light != mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT {
-            v.push(format!("monster-spawn-max-light={}: an extension: hostile mobs spawn only at a light of at most this (vanilla 1.6.4: at most 7, drawn at random); above 7 it changes nothing", self.monster_spawn_max_light));
+        if self.monster_spawn_block_light_limit != mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT {
+            v.push(format!("monster-spawn-max-light={}: an extension: hostile mobs spawn only where the block light (torches, lava; not the sky) is at most this (vanilla 1.6.4: no such limit); above 7 it changes nothing", self.monster_spawn_block_light_limit));
+        }
+        let c = self.mob_caps;
+        if c != mc_core::world::MobCaps::VANILLA {
+            v.push(format!(
+                "mob caps (extension, vanilla 1.6.4: 70 monsters / 10 animals / 15 ambient / 5 water per 17x17 chunks): monsters {}, animals {}, ambient {}, water {}{}",
+                c.monster,
+                c.creature,
+                c.ambient,
+                c.water,
+                if c.split_monsters { format!("; monsters split by sky exposure: {} under the open sky, {} under blocks", c.monster_surface, c.monster_underground) } else { String::new() }
+            ));
         }
         if self.announce_achievements {
             v.push("announce-achievements=true: an extension: a player's first achievement is announced in chat to everyone (vanilla: no line)".to_string());
         }
         if self.enchanting_rework {
             v.push("enchanting-rework=true: an extension: the enchanting table, anvil and repair rules are reworked (parameters in enchanting-rework.properties; vanilla 1.6.4 has none of it)".to_string());
+        }
+        if self.mob_difficulty {
+            v.push("mob-difficulty=true: an extension: hostile mobs grow faster, stronger and smarter with the level of the player they chase (parameters in mob-difficulty.properties; vanilla 1.6.4 has none of it)".to_string());
         }
         if self.server_relight {
             v.push("server-relight=true: an extension: the server relights stale light and resends it; changes mob spawning / grass / snow where light was wrong".to_string());
@@ -308,11 +341,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn monster_spawn_max_light_is_read_only_when_present_and_clamped_to_0_15() {
+    fn monster_spawn_block_light_limit_is_read_only_when_present_and_clamped_to_0_15() {
         let read = |text: &[u8]| {
             let mut p = ServerProperties::from_text(text).unwrap();
             let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
-            (s.monster_spawn_max_light, p.store_text(0))
+            (s.monster_spawn_block_light_limit, p.store_text(0))
         };
         // vanilla: absent is 7, and the file does not gain the key
         let (v, file) = read(b"");
@@ -326,13 +359,32 @@ mod tests {
     }
 
     #[test]
-    fn monster_spawn_max_light_gives_a_notice_only_when_it_changes_something() {
+    fn monster_spawn_block_light_limit_gives_a_notice_only_when_it_changes_something() {
         let mut p = ServerProperties::from_text(b"monster-spawn-max-light=0\n").unwrap();
         let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
         assert!(s.notices().iter().any(|n| n.starts_with("monster-spawn-max-light=0")));
         let mut p = ServerProperties::from_text(b"").unwrap();
         let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
         assert!(!s.notices().iter().any(|n| n.contains("monster-spawn-max-light")));
+    }
+
+    #[test]
+    fn mob_caps_are_vanilla_unless_the_file_says_otherwise_and_are_never_added_to_the_file() {
+        use mc_core::world::MobCaps;
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+            (s.mob_caps, s.notices().iter().any(|n| n.starts_with("mob caps")), p.store_text(0))
+        };
+        let (caps, notice, file) = read(b"");
+        assert_eq!(caps, MobCaps::VANILLA);
+        assert!(!notice && !file.contains("mob-cap"), "{file}");
+        let (caps, notice, _) = read(b"mob-cap-monsters=100\nmob-cap-animals=20\nmob-cap-ambient=0\nmob-cap-water=9999\n");
+        assert_eq!((caps.monster, caps.creature, caps.ambient, caps.water), (100, 20, 0, 1000), "clamped to 0..=1000");
+        assert!(!caps.split_monsters && notice);
+        let (caps, _, _) = read(b"mob-cap-split-monsters=true\nmob-cap-monsters-surface=40\nmob-cap-monsters-underground=-5\n");
+        assert_eq!((caps.split_monsters, caps.monster_surface, caps.monster_underground, caps.monster), (true, 40, 0, 70));
+        assert_eq!(read(b"mob-cap-monsters=lots\n").0.monster, 70, "an unreadable value is vanilla's");
     }
 
     #[test]
@@ -345,6 +397,21 @@ mod tests {
         let (v, notice, file) = read(b"");
         assert!(!v && !notice && !file.contains("enchanting-rework"), "{file}");
         for (text, want) in [(&b"enchanting-rework=true\n"[..], true), (b"enchanting-rework=false\n", false), (b"enchanting-rework=maybe\n", false)] {
+            let (v, notice, _) = read(text);
+            assert_eq!((v, notice), (want, want), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn mob_difficulty_is_off_unless_the_file_says_true_and_is_never_added_to_the_file() {
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+            (s.mob_difficulty, s.notices().iter().any(|n| n.starts_with("mob-difficulty=true")), p.store_text(0))
+        };
+        let (v, notice, file) = read(b"");
+        assert!(!v && !notice && !file.contains("mob-difficulty"), "{file}");
+        for (text, want) in [(&b"mob-difficulty=true\n"[..], true), (b"mob-difficulty=false\n", false), (b"mob-difficulty=maybe\n", false)] {
             let (v, notice, _) = read(text);
             assert_eq!((v, notice), (want, want), "{text:?}");
         }
