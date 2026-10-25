@@ -85,6 +85,7 @@ const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 /// (the radius of the square of biome columns: 1 is vanilla's 3 x 3)
 const BIOME_BLEND: &[(&str, &str)] = &[("0", "Off"), ("1", "3x3"), ("2", "5x5"), ("3", "7x7"), ("4", "9x9"), ("5", "11x11"), ("6", "13x13"), ("7", "15x15")];
+const DYNAMIC_LIGHTS: &[(&str, &str)] = &[("off", "Off"), ("fast", "Fast"), ("fancy", "Fancy")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 /// The letters F3 + letter does not already use in 1.6.4 (`ext_rows::FLIGHT_LETTERS`).
 const FLIGHT_KEYS: &[(&str, &str)] = &[
@@ -147,6 +148,10 @@ pub static SETTINGS: &[Setting] = &[
     choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
         .env(&["MC_GFX_BIOME_BLEND"])
         .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none."),
+    choice("dynamic_lights", Video, "Dynamic Lights", DYNAMIC_LIGHTS, "off", Live)
+        .vk()
+        .env(&["MC_GFX_DYNAMIC_LIGHTS"])
+        .hint("Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second."),
     // ---- Video > Fog ----
     choice("fog_mode", Fog, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])

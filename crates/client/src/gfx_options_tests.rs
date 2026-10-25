@@ -31,6 +31,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.emu_thread, !EMU_THREAD_DEFAULT);
     assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (!SECTION_GRAPH_DEFAULT, true, !VK_WATERTIGHT_DEFAULT));
     assert_eq!(o.region_cull, !REGION_CULL_DEFAULT);
+    assert_eq!(o.dynamic_lights, crate::dyn_lights::Mode::Fancy);
     assert_eq!(o.vk_vertex_palette, !VK_VERTEX_PALETTE_DEFAULT);
     assert_eq!(o.entity_indirect, !ENTITY_INDIRECT_DEFAULT);
     assert_eq!(o.vk_dry_entities_sink, !VK_DRY_ENTITIES_SINK_DEFAULT);

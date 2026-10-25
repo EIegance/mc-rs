@@ -36,6 +36,7 @@ mod ctm_pack;
 mod ctm_pack_load;
 mod ctrl_sprint;
 mod instant_travel;
+mod dyn_lights;
 mod entity_cull;
 mod uncapped;
 mod ext_options;
@@ -3528,6 +3529,32 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (fog_cull::TESTED.load(Ordering::Relaxed), fog_cull::CULLED.load(Ordering::Relaxed)),
             exact: key == "fog_cull",
         }),
+        // GFXFIX-3: `MC_GFX_DIFF=dynamic_lights:N` draws random cameras with the option off and with it on and one light far outside the world (the shader's path
+        // runs, no section is touched): the frames must not differ. The counts are (frames drawn, frames with lights). `dynamic_lights_near=<n>` puts n lights
+        // of level 14 on a ring round the camera, for `MC_GFX_BENCH` (the cost of 0 / 1 / 8 lights) and `MC_GFX_DIFF_LOOK=1`.
+        "dynamic_lights" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "frames",
+            verb: "with a light",
+            set: |on| dyn_lights::force_probe(on.then_some(dyn_lights::Probe::Far)),
+            counts: || (dyn_lights::FRAMES.load(Ordering::Relaxed) * 2, dyn_lights::FRAMES.load(Ordering::Relaxed)),
+            exact: true,
+        }),
+        _ if key.starts_with("dynamic_lights_near=") => {
+            let n: u32 = key["dynamic_lights_near=".len()..].trim().parse().ok().filter(|n| (1..=32).contains(n))?;
+            dyn_lights::set_bench_n(n);
+            Some(GfxToggle {
+                key: key.into(),
+                tag: "gfx",
+                what: "frames",
+                verb: "with lights",
+                set: |on| dyn_lights::force_probe(on.then(|| dyn_lights::Probe::Near(dyn_lights::bench_n()))),
+                counts: || (dyn_lights::FRAMES.load(Ordering::Relaxed) * 2, dyn_lights::LIGHTS.load(Ordering::Relaxed)),
+                // the picture changes on purpose
+                exact: false,
+            })
+        }
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
             tag: "gfx",
@@ -3632,7 +3659,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_cached_clouds, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_cached_clouds, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;

@@ -1,0 +1,18 @@
+# GFXFIX-3: a burning zombie in the dark cave (Dynamic Lights off: the control of xfix_dyn_burning).
+golden=sg_cave
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+env.MC_GFX_DYNAMIC_LIGHTS=off
+seed=5
+x=-8.5
+y=22.62
+z=-200.5
+yaw=40
+pitch=18
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.viewDistance=0
+e1=zombie -8.64 21.0 -198.0 yaw=200 onfire=100

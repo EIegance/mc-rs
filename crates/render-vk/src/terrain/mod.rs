@@ -5,6 +5,7 @@
 //! - `octree`, `draw`: the draw list (VK10): the region octree's frustum culling, the facing buckets, the indirect commands and their ring.
 //! - `gpucull`: the same decisions on the GPU (VK11): a compute pass writes the commands and the counts, `vkCmdDrawIndexedIndirectCount` draws them.
 //! - `gpuorder`: the blended translucent pass on the GPU in the game's order (SOD-7): a prefix-sum compaction over the list.
+//! - `dynlight`: the frame's dynamic lights (GFXFIX-3) and the section masks the vertex shader reads.
 //! - `pass`: the maths from the game's GL matrices and fog to the shader's uniform block (reverse-Z depth).
 //! - `renderer`: the Vulkan side, [`Terrain`]: arenas, staging, the section table, pipelines, the draws. It is a
 //!   [`WorldPass`](crate::frame::WorldPass) of the frame loop.
@@ -16,6 +17,7 @@ pub mod alloc;
 pub mod book;
 pub mod check;
 pub mod draw;
+pub mod dynlight;
 pub mod gpu;
 pub mod gpucull;
 pub mod gpuorder;
@@ -26,6 +28,7 @@ pub mod solid;
 pub mod vertex;
 
 pub use book::{region_of, RegionKey, SectionKey, LAYERS};
+pub use dynlight::{DynLight, DynLights};
 pub use pass::{AtlasTiles, Fog, FogMode, PassParams, MAX_BIG_TILES};
 pub use renderer::{DrawOptions, DrawStats, Terrain, TerrainFilter, TerrainStats, GHOST};
 pub use vertex::{compact, compact_layer, compact_with, CompactLayer, Facing};
