@@ -1645,6 +1645,7 @@ dependencies = [
  "mc-golden",
  "mc-jvm",
  "mc-net",
+ "mc-settings",
  "png",
  "rand",
  "rsa",

@@ -6,10 +6,9 @@
 use mc_core::ench_ext::EnchConfig;
 use std::path::Path;
 
-pub const FILE_NAME: &str = "enchanting-rework.properties";
-
-const HEADER: &str = "# Enchanting rework parameters (an extension; read when enchanting-rework is on). Flat key=value, one per line.\n\
-# Every key is listed with its default; a missing key is added with its default on start.\n";
+pub use mc_settings::ext_ench::FILE_NAME;
+use mc_settings::ext::{self, ExtDoc};
+use mc_settings::ext_ench;
 
 /// What loading the file produced: the config and the console lines to print (unknown keys ignored, keys written back).
 #[derive(Debug)]
@@ -18,23 +17,21 @@ pub struct Loaded {
     pub notes: Vec<String>,
 }
 
-/// The file's text for a first start.
+/// The file's text for a first start: the header, then every key under its section with its comment (the schema in `mc_settings::ext_ench`,
+/// which the Server Manager shows as tooltips; `tests/ext_schema.rs` pins it to this loader).
 pub fn default_file_text() -> String {
-    format!("{HEADER}{}", EnchConfig::default().to_text())
+    ext::default_text(ext_ench::HEADER, &ext_ench::keys())
 }
 
-/// Appends `missing` keys (with their defaults) to `text`.
+/// Appends `missing` keys (with their comments and defaults) to `text`; everything already in the text stays as it is.
 fn with_missing_keys(text: &str, missing: &[String]) -> String {
-    let defaults = EnchConfig::default().entries();
-    let mut out = text.to_string();
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
+    let schema = ext_ench::keys();
+    let mut doc = ExtDoc::parse(text);
     for key in missing {
-        let value = &defaults.iter().find(|(k, _)| k == key).expect("a default key").1;
-        out.push_str(&format!("{key}={value}\n"));
+        let k = schema.iter().find(|k| k.key == *key).expect("a documented key");
+        doc.append_key(k, &k.default);
     }
-    out
+    doc.to_text()
 }
 
 /// Loads `path`, creating it or adding its missing keys. `Err` carries one line per problem (`<file>: line N: key: reason`).
