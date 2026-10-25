@@ -453,7 +453,28 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Groundwork for a level-of-detail renderer: stored, nothing uses it yet; 0 is off."),
     slider("monster-spawn-max-light", Server, "Monster Spawn Light", 0, 15, 1, "", "7", Restart)
         .dedicated()
-        .hint("Hostile mobs spawn only where the light is at most this; 7 is vanilla, 0 only in complete darkness."),
+        .hint("Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla."),
+    slider("mob-cap-monsters", Server, "Monster Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("Hostile mobs per player area before natural spawning stops; 70 is vanilla."),
+    tog("mob-cap-split-monsters", Server, "Split Monster Cap", "false", Restart)
+        .dedicated()
+        .hint("Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap."),
+    slider("mob-cap-monsters-surface", Server, "Surface Monster Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast)."),
+    slider("mob-cap-monsters-underground", Server, "Underground Monster Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous)."),
+    slider("mob-cap-animals", Server, "Animal Cap", 0, 1000, 1, "", "10", Restart)
+        .dedicated()
+        .hint("Passive animals per player area before natural spawning stops; 10 is vanilla."),
+    slider("mob-cap-ambient", Server, "Ambient Cap", 0, 1000, 1, "", "15", Restart)
+        .dedicated()
+        .hint("Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla."),
+    slider("mob-cap-water", Server, "Water Creature Cap", 0, 1000, 1, "", "5", Restart)
+        .dedicated()
+        .hint("Water creatures (squid) per player area before natural spawning stops; 5 is vanilla."),
     tog("server-relight", Server, "Server Relight", "false", Restart)
         .dedicated()
         .hint("The server repairs the stale light vanilla leaves and resends it to clients."),

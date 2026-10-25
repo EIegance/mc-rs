@@ -30,12 +30,13 @@ enum Category {
 impl Category {
     const ALL: [Category; 4] = [Category::Monster, Category::Creature, Category::Ambient, Category::WaterCreature];
 
-    fn cap(self) -> i32 {
+    /// `MobCategory.getMaxNumberOfCreature()`: vanilla's 70 / 10 / 15 / 5, or the extension's `mob-cap-*` ([`MobCaps`]).
+    fn cap(self, caps: &MobCaps) -> i32 {
         match self {
-            Category::Monster => 70,
-            Category::Creature => 10,
-            Category::Ambient => 15,
-            Category::WaterCreature => 5,
+            Category::Monster => caps.monster,
+            Category::Creature => caps.creature,
+            Category::Ambient => caps.ambient,
+            Category::WaterCreature => caps.water,
         }
     }
 
@@ -140,17 +141,43 @@ impl World {
             if !(!category.peaceful() || spawn_animals) || !(category.peaceful() || spawn_monsters) || !(!category.rare() || rare) {
                 continue;
             }
-            let count = self.entity_order.iter().filter(|id| {
-                let e = &self.entity_map[*id];
+            let caps = self.mob_caps;
+            let chunks = self.spawn_chunks.len() as i32;
+            // (the extension's split: monsters in two pools by `canBlockSeeTheSky` at the mob's feet block; see [`MobCaps`])
+            let split = category == Category::Monster && caps.split_monsters;
+            let mut count = 0;
+            let mut positions = Vec::new();
+            for id in self.entity_order.iter() {
+                let e = &self.entity_map[id];
                 let persistent = match e {
                     Entity::PathMob(m) => m.living.persistent,
                     Entity::Bat(b) => b.living.persistent,
                     _ => false,
                 };
-                !persistent && category.contains(e)
-            });
-            let count = count.count() as i32;
-            if count > category.cap() * self.spawn_chunks.len() as i32 / 256 {
+                if !persistent && category.contains(e) {
+                    count += 1;
+                    if split {
+                        let b = e.base();
+                        positions.push((floor_d(b.x), floor_d(b.y), floor_d(b.z)));
+                    }
+                }
+            }
+            let (mut over_surface, mut over_underground) = (false, false);
+            if split {
+                let (mut surface, mut underground) = (0, 0);
+                for (x, y, z) in positions {
+                    if self.has_sky_access(x, y, z) {
+                        surface += 1;
+                    } else {
+                        underground += 1;
+                    }
+                }
+                over_surface = MobCaps::exceeded(caps.monster_surface, chunks, surface);
+                over_underground = MobCaps::exceeded(caps.monster_underground, chunks, underground);
+                if over_surface && over_underground {
+                    continue;
+                }
+            } else if MobCaps::exceeded(category.cap(&caps), chunks, count) {
                 continue;
             }
             'chunks: for (pos, edge) in self.spawn_chunks.iter().map(|(k, v)| ((k.x, k.z), *v)).collect::<Vec<_>>() {
@@ -174,6 +201,13 @@ impl World {
                         z1 += self.random.next_int_bounded(6) - self.random.next_int_bounded(6);
                         if !self.is_valid_spawn_pos(category, x1, y1, z1) {
                             continue;
+                        }
+                        // the split's full pool stops only its own spots (no draw is made here)
+                        if split && (over_surface || over_underground) {
+                            let sky = self.has_sky_access(x1, y1, z1);
+                            if (sky && over_surface) || (!sky && over_underground) {
+                                continue;
+                            }
                         }
                         let (fx, fy, fz) = (x1 as f32 + 0.5f32, y1 as f32, z1 as f32 + 0.5f32);
                         if self.nearest_player(fx as f64, fy as f64, fz as f64, 24.0).is_some() {

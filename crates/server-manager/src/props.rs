@@ -77,7 +77,14 @@ pub const KEYS: &[KeyDef] = &[
     ext("extended-view-distance", Kind::Bool, "false", "Extension: lets view-distance go up to 32 (vanilla: 15). Costs memory, chunk generation and bandwidth per player."),
     ext("max-lod-render-distance", Kind::Int(0, 80), "0", "Extension: groundwork for a level-of-detail renderer; stored, nothing uses it yet (0 = off)."),
     ext("simulation-distance", Kind::Int(1, 15), "7", "Extension: chunks around a player that tick and spawn mobs (vanilla: 7)."),
-    ext("monster-spawn-max-light", Kind::Int(0, 15), "7", "Extension: hostile mobs spawn only where the light is at most this (vanilla: its random 0..7 check; 7 = vanilla, 0 = only in complete darkness)."),
+    ext("monster-spawn-max-light", Kind::Int(0, 15), "7", "Extension: hostile mobs spawn only where the block light (torches, lava; not the sky) is at most this (vanilla: no such limit; 7 = vanilla, 0 = no block light at all, the night surface still works)."),
+    ext("mob-cap-monsters", Kind::Int(0, 1000), "70", "Extension: hostile mobs per 17x17-chunk player area before natural spawning stops (vanilla: 70). Replaced by the two pools below when the split is on."),
+    ext("mob-cap-split-monsters", Kind::Bool, "false", "Extension: count hostile mobs in two pools, those that can see the sky and those under blocks, each with its own cap (off: vanilla's single cap)."),
+    ext("mob-cap-monsters-surface", Kind::Int(0, 1000), "70", "Extension: with the split on, the cap of hostile mobs that can see the sky."),
+    ext("mob-cap-monsters-underground", Kind::Int(0, 1000), "70", "Extension: with the split on, the cap of hostile mobs under blocks (caves, dungeons)."),
+    ext("mob-cap-animals", Kind::Int(0, 1000), "10", "Extension: passive animals per 17x17-chunk player area before natural spawning stops (vanilla: 10)."),
+    ext("mob-cap-ambient", Kind::Int(0, 1000), "15", "Extension: ambient mobs (bats) per 17x17-chunk player area before natural spawning stops (vanilla: 15)."),
+    ext("mob-cap-water", Kind::Int(0, 1000), "5", "Extension: water creatures (squid) per 17x17-chunk player area before natural spawning stops (vanilla: 5)."),
     ext("server-relight", Kind::Bool, "false", "Extension: the server repairs the stale light vanilla leaves (dark caves, seams at chunk edges) and resends it, so vanilla clients see it too. Changes mob spawning / grass / snow where light was wrong."),
     ext("share-skins", Kind::Bool, "true", "Extension: Rust-client players see each other's skins (vanilla clients never do)."),
     ext("enchanting-rework", Kind::Bool, "false", "Extension: reworks the enchanting table, the anvil and repair costs (parameters in enchanting-rework.properties next to server.properties, written on first start). Off: vanilla."),
@@ -429,7 +436,7 @@ mod tests {
 
     #[test]
     fn the_key_table_has_the_extension_keys_and_no_duplicates() {
-        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "server-relight", "announce-achievements", "enchanting-rework"] {
+        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "mob-cap-monsters", "mob-cap-split-monsters", "mob-cap-monsters-surface", "mob-cap-monsters-underground", "mob-cap-animals", "mob-cap-ambient", "mob-cap-water", "server-relight", "announce-achievements", "enchanting-rework"] {
             assert!(find(key).is_some(), "{key}");
         }
         assert!(find("extended-view-distance").unwrap().extension && !find("pvp").unwrap().extension);

@@ -23,17 +23,23 @@ const FROM_DIR: [i32; 6] = [-1, -1, 2, 0, 1, 3];
 impl World {
     /// `World.getRawBrightness(x, y, z)` (with neighbour light).
     pub fn get_raw_brightness(&mut self, x: i32, y: i32, z: i32) -> i32 {
-        self.raw_brightness(x, y, z, true)
+        self.raw_brightness(x, y, z, true, false)
     }
 
-    fn raw_brightness(&mut self, x: i32, mut y: i32, z: i32, neighbor: bool) -> i32 {
+    /// `World.getRawBrightness(x, y, z)` with the sky left out: the same lookup (neighbour light for slabs and stairs, the world
+    /// border's 15, a missing section) but only the block light counts. For the extension `monster-spawn-max-light`; no vanilla caller.
+    pub fn get_raw_block_light(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        self.raw_brightness(x, y, z, true, true)
+    }
+
+    fn raw_brightness(&mut self, x: i32, mut y: i32, z: i32, neighbor: bool, block_only: bool) -> i32 {
         if !(-30000000..30000000).contains(&x) || !(-30000000..30000000).contains(&z) {
             return 15;
         }
         if neighbor && block::uses_neighbor_light(self.get_block(x, y, z)) {
-            let mut v = self.raw_brightness(x, y + 1, z, false);
+            let mut v = self.raw_brightness(x, y + 1, z, false, block_only);
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let w = self.raw_brightness(x + dx, y, z + dz, false);
+                let w = self.raw_brightness(x + dx, y, z + dz, false, block_only);
                 if w > v {
                     v = w;
                 }
@@ -52,14 +58,14 @@ impl World {
         let c = self.chunk_at(x >> 4, z >> 4);
         match &c.sections[(y >> 4) as usize] {
             None => {
-                if has_sky && dark < 15 {
+                if has_sky && dark < 15 && !block_only {
                     15 - dark
                 } else {
                     0
                 }
             }
             Some(s) => {
-                let sky = if has_sky { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
+                let sky = if has_sky && !block_only { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
                 (sky - dark).max(s.get_block_light(x & 15, y & 15, z & 15))
             }
         }
