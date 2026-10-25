@@ -138,7 +138,7 @@ fn unlisted_metas_sort_after_the_listed_rows_of_their_id() {
     assert!(!e.listed);
     let last = lookup(98, 3).unwrap();
     assert_eq!((e.group, e.order), (last.group, last.order));
-    let mut v = vec![st(98, 7, 1), st(98, 4, 1), st(98, 3, 1), st(98, 0, 1)];
+    let mut v = [st(98, 7, 1), st(98, 4, 1), st(98, 3, 1), st(98, 0, 1)];
     let rnd = JavaRandom::new(1);
     v.swap(0, rnd.next_int_bounded(4) as usize);
     let mut keyed: Vec<_> = v.iter().enumerate().map(|(i, s)| (sort_key(s, i), s.metadata)).collect();
