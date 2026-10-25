@@ -636,6 +636,11 @@ impl Container for CreativeScreen {
         inv(self.slots[a]) == inv(self.slots[b])
     }
 
+    /// The player's own slots are only on the Inventory tab.
+    fn sort_allowed(&self) -> bool {
+        selected_tab() == INVENTORY_TAB
+    }
+
     /// `CreativeInventoryScreen.clickSlot(actualSlot, slot, clickData, actionType)`.
     fn click_slot(&mut self, slot: Option<usize>, id: i32, click_data: i32, action: i32) {
         self.scrolling = true;

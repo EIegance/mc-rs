@@ -8,8 +8,9 @@ use mc_settings::{setting, Control, End, Setting, Side, SETTINGS};
 /// The notches of the Max FPS slider before Unlimited: Game Setting, 10 to 260 in tens, Unlimited (the index of Unlimited).
 const FPS_NOTCHES: i32 = 27;
 
-/// The keys the registry does not take from the code: the Option Hints switch is new in the registry (SET-3 reads it).
-const REGISTRY_ONLY: &[&str] = &["option_hints"];
+/// The keys the registry does not take from the code: the Option Hints switch is new in the registry (SET-3 reads it); the inventory sorting
+/// keys have no typed view either (`inv_sort/mod.rs` reads them from the store).
+const REGISTRY_ONLY: &[&str] = &["option_hints", "inv_sort", "inv_sort_chest", "inv_sort_speed"];
 
 fn code_keys() -> Vec<String> {
     let mut keys = gfx::file_order();

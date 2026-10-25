@@ -35,6 +35,7 @@ pub static PAGES: &[Page] = &[
     page(QualityOfLife, "Quality of Life", None, "Quality of Life..."),
     page(Zoom, "Zoom", Some(QualityOfLife), "Zoom..."),
     page(LightOverlay, "Light Overlay", Some(QualityOfLife), "Light Overlay..."),
+    page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
     page(Advanced, "Advanced", None, "Advanced..."),
     page(FlightRecorder, "Flight Recorder", Some(Advanced), "Flight Recorder..."),
@@ -77,6 +78,9 @@ const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
 /// (value names short enough for "Connected Tex.: Glass+Panes" in 148 px)
 const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Pack"), ("glass", "Glass"), ("glass+panes", "Glass+Panes")];
+/// The orders of a sorted chest (`mc_core::inv_sort::Order`).
+const SORT_CHESTS: &[(&str, &str)] = &[("rows", "Rows"), ("columns", "Columns"), ("groups", "Groups"), ("group_columns", "Group Columns")];
+const SORT_SPEEDS: &[(&str, &str)] = &[("fast", "Fast"), ("normal", "Normal"), ("slow", "Slow")];
 const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
 const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
 const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block + Sky")];
@@ -349,6 +353,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("fps_overlay", QualityOfLife, "FPS Counter", "off", Live)
         .env(&["MC_GFX_FPS_OVERLAY"])
         .hint("A small frame-rate counter at the top left."),
+    // EXT-SORT: the whole extension is off until this is on (user 2026-10-25); the sort key is a row of Controls
+    tog("inv_sort", QualityOfLife, "Inventory Sorting", "off", Live)
+        .hint("Turns on sorting of the inventory and of chests with the sort key (R, set in Controls); off, nothing changes."),
     tog("option_hints", QualityOfLife, "Option Hints", "off", Live)
         .hint("Shows a one-sentence hint on hover for every extension option."),
     // ---- Quality of Life > Zoom ----
@@ -390,6 +397,13 @@ pub static SETTINGS: &[Setting] = &[
     tog("light_overlay_hide_safe", LightOverlay, "Hide Safe", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY_HIDE_SAFE"])
         .hint("Only the red marks are drawn."),
+    // ---- Quality of Life > Sorting ----
+    choice("inv_sort_chest", InventorySorting, "Chests", SORT_CHESTS, "groups", Live)
+        .needs("inv_sort")
+        .hint("How a sorted chest is laid out: in rows, in columns, or by group of items."),
+    choice("inv_sort_speed", InventorySorting, "Sort Speed", SORT_SPEEDS, "fast", Live)
+        .needs("inv_sort")
+        .hint("Slow sorts work on servers that limit how fast you may click."),
     // ---- Gameplay ----
     slider("simulation_distance", Gameplay, "Simulation", 1, 15, 1, "", "7", NextWorld)
         .integrated("simulation-distance")
