@@ -92,6 +92,7 @@ pub fn menu_of(p: &SandboxPlayer) -> &PlayerMenu {
 
 /// The goal of a request on the window as it is now, with the player layout of the player's sorter (tests; the executor holds the sorter out of the
 /// player while it runs and hands its own layout to [`goal_with`]).
+#[cfg(test)]
 pub fn goal(p: &SandboxPlayer, req: &Request) -> Result<Goal, String> {
     goal_with(p, req, p.sort.layout.as_ref())
 }
