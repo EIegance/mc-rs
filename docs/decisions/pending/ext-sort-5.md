@@ -4,7 +4,7 @@
 `best_key`, `quality_rank`), `rules.rs` (slot rule model with the `kept` flag, slot names h1..h9 / m1..m27),
 `assign.rs` (`resolve`: 36 inventory stacks + layout + options -> target arrangement), `presets.rs` (Standard, Fighter,
 Miner, Builder, Farmer), `store.rs` (the `rust-sorting.txt` text format: parse / write, versioned). Tests:
-`crates/mc-core/tests/inv_sort_rules.rs` (27). No GUI and no file IO (the client store wraps `SortingFile`).
+`crates/mc-core/tests/inv_sort_rules.rs` (32). No GUI and no file IO (the client store wraps `SortingFile`).
 
 **Choices.**
 - Keys are integer vectors, higher is better: sword damage in quarter points (Sharpness 1.25 = 5), saturation in tenths.
@@ -35,7 +35,7 @@ Miner, Builder, Farmer), `store.rs` (the `rust-sorting.txt` text format: parse /
 **Alternatives.** A tier rank before the "uses left" key (gold would never lose to wood on a hoe): rejected, design 4 says a
 hoe ranks by uses only. Dropping unparsable lines: rejected (the design keeps them).
 
-**Evidence.** 27 tests: tier table vs `item_table.rs` durability, food table vs the food group, ranking orders, worn
+**Evidence.** 32 tests: tier table vs `item_table.rs` durability, food table vs the food group, ranking orders, worn
 threshold edges (78/79 uses of 1561, 6/7 of 131, 1/2 of 32), fallbacks, conflicts, distinct kinds, Keep Empty overflow,
 Locked, kept, Keep / Fill, 3000 random inventories (valid permutation of the merged stacks, locked untouched, rule matches),
 file round trips of every rule kind, bad lines reported once, newer format, scope selection.
