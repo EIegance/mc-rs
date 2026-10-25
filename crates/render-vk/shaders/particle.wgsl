@@ -39,9 +39,10 @@ struct Inst {
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) fog_coord: f32,
+    // (centroid, F2: the sprite's uv stays inside the sprite in a multisampled target)
+    @location(0) @interpolate(perspective, centroid) uv: vec2<f32>,
+    @location(1) @interpolate(perspective, centroid) color: vec4<f32>,
+    @location(2) @interpolate(perspective, centroid) fog_coord: f32,
 }
 
 fn lm_texel(x: u32, y: u32) -> vec3<f32> {

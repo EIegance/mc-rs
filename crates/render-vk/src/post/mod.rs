@@ -15,6 +15,7 @@
 //! The modes are an open enum on purpose: SMAA (F3) and TAA (F4) need the same world target and the same bracket.
 
 pub mod fxaa;
+pub mod smaa;
 
 use std::sync::Arc;
 
@@ -152,6 +153,7 @@ impl Drop for MsaaTargets {
 #[derive(Default)]
 pub struct Post {
     pub fxaa: Option<fxaa::Fxaa>,
+    pub smaa: Option<smaa::Smaa>,
 }
 
 impl Post {
@@ -180,7 +182,15 @@ impl Post {
                     None => Ok(()),
                 }
             }
-            // (SMAA: not yet)
+            AaMode::Smaa => {
+                if self.smaa.is_none() {
+                    self.smaa = Some(smaa::Smaa::new(device)?);
+                }
+                match self.smaa.as_mut() {
+                    Some(s) => s.record(cmd, slot, color_format, src.1, dst_view, extent),
+                    None => Ok(()),
+                }
+            }
             _ => Ok(()),
         }
     }

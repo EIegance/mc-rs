@@ -61,11 +61,14 @@ struct VertexIn {
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) light: vec2<f32>,
+    // (centroid, F2: in a multisampled target the pixel centre can lie outside the triangle, and an extrapolated uv would read the neighbouring
+    // sprite of the atlas (a seam line along the edges of a face); the centroid of the covered samples is always inside. With one sample per
+    // pixel the centroid is the pixel centre: no change)
+    @location(0) @interpolate(perspective, centroid) uv: vec2<f32>,
+    @location(1) @interpolate(perspective, centroid) color: vec4<f32>,
+    @location(2) @interpolate(perspective, centroid) light: vec2<f32>,
     // the fog distance: |z| of the eye position, or its length with radial fog, made per vertex and interpolated (the fixed function's fog coordinate)
-    @location(3) fog_dist: f32,
+    @location(3) @interpolate(perspective, centroid) fog_dist: f32,
 }
 
 // row . t + w, summed left to right as the original's matrix product does (`s += a * b`); build.rs decorates the sums and products
@@ -296,47 +299,79 @@ fn atlas_color(uv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
-    // (the gradients are taken here, where every fragment of the quad is still running: the lookups below may be in a branch)
-    let gx = dpdx(f.uv);
-    let gy = dpdy(f.uv);
-    let t = atlas_color_g(f.uv, gx, gy);
+    let t = atlas_color(f.uv);
     // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
     let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
-    var c = t * f.color * lm;
-    if pass_u.aa.x > 0.5 {
-        let flat_alpha = abs(dpdx(c.a)) + abs(dpdy(c.a));
-        // Alpha-to-coverage (F2): the alpha test is run at four places inside the pixel (a rotated grid) and the share that passes is the
-        // fragment's alpha, which the multisampled target turns into a share of its samples. A cut-out's texel edges (leaves, grass, panes)
-        // so get the soft edge a polygon edge gets; a quad whose alpha is 1 all over (most terrain) skips the extra lookups. The colour is
-        // the pixel centre's where that passes, else that of the first tap that does, so the colour of a transparent texel never shows.
-        let ref_a = pass_u.misc.x;
-        var cov = 1.0;
-        var pick = c;
-        if !(c.a > 0.999 && flat_alpha < 0.001) {
-            var offs = array<vec2<f32>, 4>(vec2<f32>(-0.375, -0.125), vec2<f32>(0.125, -0.375), vec2<f32>(0.375, 0.125), vec2<f32>(-0.125, 0.375));
-            var passed = c.a > ref_a;
-            var count = 0.0;
-            for (var i = 0u; i < 4u; i = i + 1u) {
-                let o = offs[i];
-                let ti = atlas_color_g(f.uv + gx * o.x + gy * o.y, gx, gy) * f.color * lm;
-                if ti.a > ref_a {
-                    count = count + 1.0;
-                    if !passed {
-                        pick = ti;
-                        passed = true;
-                    }
-                }
-            }
-            cov = count * 0.25;
-        }
-        if cov <= 0.0 {
-            discard;
-        }
-        c = vec4<f32>(pick.rgb, cov);
-    } else if (c.a <= pass_u.misc.x) {
+    let c = t * f.color * lm;
+    if (c.a <= pass_u.misc.x) {
         discard;
     }
     return shade(f, c);
+}
+
+struct MsOut {
+    @location(0) color: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+}
+
+// The standard sample locations of Vulkan (the table of "Multisampling" in the spec, the origin at the pixel's upper left, in 1/16 pixel),
+// as offsets from the pixel centre. The sample with index i of a pixel is at SAMPLE_POS[n][i], n = 2, 4, 8 samples.
+fn sample_offset(n: u32, i: u32) -> vec2<f32> {
+    var p = vec2<f32>(0.0);
+    if n == 2u {
+        var t = array<vec2<f32>, 2>(vec2<f32>(4.0, 4.0), vec2<f32>(12.0, 12.0));
+        p = t[i];
+    } else if n == 4u {
+        var t = array<vec2<f32>, 4>(vec2<f32>(6.0, 2.0), vec2<f32>(14.0, 6.0), vec2<f32>(2.0, 10.0), vec2<f32>(10.0, 14.0));
+        p = t[i];
+    } else {
+        var t = array<vec2<f32>, 8>(
+            vec2<f32>(9.0, 5.0), vec2<f32>(7.0, 11.0), vec2<f32>(13.0, 9.0), vec2<f32>(5.0, 3.0),
+            vec2<f32>(3.0, 13.0), vec2<f32>(1.0, 7.0), vec2<f32>(11.0, 15.0), vec2<f32>(15.0, 1.0),
+        );
+        p = t[i];
+    }
+    return (p - vec2<f32>(8.0)) * (1.0 / 16.0);
+}
+
+// The cut-out layer drawn into a multisampled target (F2, MSAA): the alpha test is run once per SAMPLE, not once per pixel. The texture is read at the
+// place of each sample (the pixel centre's uv moved by the screen-space gradients, so every lookup goes through `atlas_color_g` and stays inside its
+// sprite like the anisotropic taps do) and the samples that pass form the `sample_mask`, which the rasteriser ANDs with the triangle's coverage: a
+// texel edge (a leaf's, a pane's, a flower's) gets the same partial pixels a polygon edge gets, with no dithering and no change of the colours. The
+// pixel's colour is the centre's where it passes, else that of the first sample that does, so the colour of a transparent texel never shows. A quad
+// whose alpha is 1 all over (most terrain) skips the extra lookups. `aa.x` is the sample count (2, 4 or 8).
+@fragment
+fn fs_ms(f: VertexOut) -> MsOut {
+    // (the gradients are taken here, where every fragment of the quad is still running: the lookups below are in a branch)
+    let gx = dpdx(f.uv);
+    let gy = dpdy(f.uv);
+    let t = atlas_color_g(f.uv, gx, gy);
+    let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    let c = t * f.color * lm;
+    let flat_alpha = abs(dpdx(c.a)) + abs(dpdy(c.a));
+    let ref_a = pass_u.misc.x;
+    let n = u32(pass_u.aa.x + 0.5);
+    var mask = 0xFFFFFFFFu;
+    var pick = c;
+    if !(c.a > 0.999 && flat_alpha < 0.001) {
+        mask = 0u;
+        var passed = c.a > ref_a;
+        for (var i = 0u; i < n; i = i + 1u) {
+            let o = sample_offset(n, i);
+            let ti = atlas_color_g(f.uv + gx * o.x + gy * o.y, gx, gy) * f.color * lm;
+            if ti.a > ref_a {
+                mask = mask | (1u << i);
+                if !passed {
+                    pick = ti;
+                    passed = true;
+                }
+            }
+        }
+        if mask == 0u {
+            discard;
+        }
+    }
+    return MsOut(shade(f, pick), mask);
 }
 
 // The same without the alpha test (SOD-10): the solid quads' pass. The meshing workers only send a quad here when its texels, its vertex colours and

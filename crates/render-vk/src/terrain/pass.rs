@@ -192,9 +192,10 @@ pub fn set_layer_lane(block: &mut [u8], layer: usize) {
     block[UNIFORM_OFF_LAYER..UNIFORM_OFF_LAYER + 4].copy_from_slice(&(layer as i32).to_le_bytes());
 }
 
-/// Turns on the alpha-to-coverage output of a pass block made by [`uniform_bytes`] (F2): for the opaque / cut-out layer drawn into a multisampled world.
-pub fn set_a2c(block: &mut [u8]) {
-    block[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].copy_from_slice(&1.0f32.to_le_bytes());
+/// Turns on the per-sample alpha test of a pass block made by [`uniform_bytes`] (F2): for the opaque / cut-out layer drawn into a multisampled world
+/// of `samples` samples (the shader's `fs_ms` reads the count from the lane).
+pub fn set_a2c(block: &mut [u8], samples: u8) {
+    block[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].copy_from_slice(&f32::from(samples).to_le_bytes());
 }
 
 /// How the atlas is cut into tiles, for the shader that keeps a minified lookup inside its tile (F5). The default clamps nothing.
@@ -529,8 +530,8 @@ mod tests {
         // (the anti-aliasing lane is 0 until a pass for a multisampled world sets it)
         assert_eq!(f(UNIFORM_OFF_AA), 0.0);
         let mut b = b;
-        set_a2c(&mut b);
-        assert_eq!(f32::from_le_bytes(b[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].try_into().unwrap()), 1.0);
+        set_a2c(&mut b, 4);
+        assert_eq!(f32::from_le_bytes(b[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].try_into().unwrap()), 4.0);
         assert!(b[UNIFORM_OFF_AA + 4..UNIFORM_OFF_GRP].iter().all(|v| *v == 0));
     }
 

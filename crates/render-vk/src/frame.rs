@@ -63,7 +63,7 @@ pub struct PassTarget {
     pub slot: usize,
     /// The sample count of the attachments this pass draws into (F2; `TYPE_1` outside a multisampled world). The pass' pipelines are made for it.
     pub samples: vk::SampleCountFlags,
-    /// The pass draws the world into multisampled targets: its cut-out fragments should output alpha-to-coverage (F2).
+    /// The pass draws the world into multisampled targets: its cut-out fragments test the alpha per sample (F2).
     pub a2c: bool,
 }
 

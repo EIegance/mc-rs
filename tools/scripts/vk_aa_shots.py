@@ -30,8 +30,9 @@ VARIANTS = {
     "msaa4": ("vulkan", {"ANTIALIASING": "msaa4"}),
     "msaa8": ("vulkan", {"ANTIALIASING": "msaa8"}),
     "fxaa": ("vulkan", {"ANTIALIASING": "fxaa"}),
+    "smaa": ("vulkan", {"ANTIALIASING": "smaa"}),
 }
-CROP_VARIANTS = ["off", "msaa4", "msaa8", "fxaa"]
+CROP_VARIANTS = ["off", "msaa4", "fxaa", "smaa"]
 
 LAYER_DIR = Path("U:/mcwt/n1-vklayer/x/Library/bin")  # the Khronos validation layer from conda-forge (1.4.357), see docs/decisions/pending/vk5-vulkan-device.md
 
@@ -105,6 +106,13 @@ def main():
                 if not m or m[-1] != ("0", "0"):
                     bad = True
                 note = f" validation {m[-1][0]}/{m[-1][1]}" if m else " validation: no line"
+                if bad:
+                    ls = log.splitlines()
+                    for i, l in enumerate(ls):
+                        if "VUID" in l:
+                            for k in range(max(0, i - 14), i + 1):
+                                print("    " + ls[k][:600])
+                            break
             aa = re.findall(r"\[client\] anti-aliasing: (.*)", log)
             if aa:
                 note += f" [{aa[-1]}]"

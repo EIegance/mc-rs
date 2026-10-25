@@ -1919,6 +1919,7 @@ impl Inner {
     /// alpha-to-coverage (F2).
     fn pipeline(&mut self, variant: u8, target: &PassTarget) -> Result<vk::Pipeline, VkError> {
         let format = target.color_format;
+        // (the cut-out layer of a multisampled world tests the alpha per sample: entry point `fs_ms`)
         let a2c = variant == 0 && target.a2c;
         // (the palette vertex has its own vertex input and entry point: bit 7 of the variant)
         let palette = self.palette;
@@ -1928,7 +1929,7 @@ impl Inner {
         }
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if palette { c"vs_pal" } else { c"vs_main" }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if variant == VARIANT_SOLID { c"fs_solid" } else { c"fs_main" }),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if variant == VARIANT_SOLID { c"fs_solid" } else if a2c { c"fs_ms" } else { c"fs_main" }),
         ];
         let bindings = gpu::vertex_bindings(palette);
         let attributes = if palette { gpu::palette_vertex_attributes() } else { gpu::vertex_attributes() };
@@ -1941,7 +1942,7 @@ impl Inner {
             .cull_mode(if variant == 0 || variant == VARIANT_SOLID { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(target.samples).alpha_to_coverage_enable(a2c);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(target.samples);
         // `glDepthFunc(GL_LEQUAL)` with reverse-Z: nearer is larger
         let depth = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(true).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let blend_att = [vk::PipelineColorBlendAttachmentState::default()
@@ -2299,7 +2300,7 @@ impl Inner {
                     pass::set_layer_lane(&mut block, p.params.layer);
                 }
                 if target.a2c && variant(p.params.layer, p.params.depth_only, p.solid) == 0 {
-                    pass::set_a2c(&mut block);
+                    pass::set_a2c(&mut block, target.samples.as_raw() as u8);
                 }
                 mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&block);
             }
