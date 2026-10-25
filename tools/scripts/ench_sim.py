@@ -214,6 +214,8 @@ def vanilla_entries(rng, item, offer):
 # Extension defaults (the reference config; the Rust config struct mirrors these names)
 
 DEFAULTS = {
+    # 5 anvil: a name change costs this many levels, flat (rename-only = the whole cost; combined = added), never scaled
+    "anvil_rename_cost": 1,
     # 2.1 table cost
     "table_cost_min": 1, "table_cost_max": 10, "table_cost_offer_cap": 30,
     # 2.2 lapis per option

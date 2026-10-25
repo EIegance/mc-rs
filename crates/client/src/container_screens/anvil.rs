@@ -233,7 +233,7 @@ pub fn panel(cfg: &mc_core::ench_ext::EnchConfig, lang: &Lang, left: &ItemStack,
     };
     let costs = format!("Costs {} (you have {level})", levels_word(i64::from(out.levels)));
     match op.kind {
-        // the vanilla line, with the real cost (a rename: exactly vanilla)
+        // the line with the real cost (a rename: the flat anvil.rename-cost, 1 level)
         OpKind::Rename | OpKind::BookToItem | OpKind::BookToBook if out.result.is_some() && out.levels > 0 => {
             lines.push((lang.translate_format("container.repair.cost", &[&out.levels.to_string()]), colour(out.affordable)));
             if !matches!(op.kind, OpKind::Rename) {
@@ -396,8 +396,8 @@ mod tests {
         assert_eq!((line_y(1, 0), line_y(2, 0), line_y(2, 1)), (67, 65, 74));
     }
 
-    /// With only the item in the anvil the panel quotes the full repair (spec 7); rename-only is exactly the vanilla line and a cost of
-    /// 40 levels or more never says "Too Expensive!".
+    /// With only the item in the anvil the panel quotes the full repair (spec 7); rename-only is one line at the flat rename cost (1
+    /// level, whatever the item) and a cost of 40 levels or more never says "Too Expensive!".
     #[test]
     fn the_preview_the_rename_and_no_too_expensive() {
         let cfg = mc_core::ench_ext::EnchConfig::default();
@@ -408,10 +408,12 @@ mod tests {
         assert_eq!(p.lines[0].0, format!("Repair material: {} Diamond{}", full.units, if full.units == 1 { "" } else { "s" }));
         assert!(p.lines[1].0.starts_with(&format!("XP cost: {} level", full.levels)), "{:?}", p.lines);
         assert!(panel(&cfg, &lang, &ench_pick(0, &[]), None, &None, false, 100, &five).lines.is_empty(), "undamaged: nothing to quote");
-        // rename only: the vanilla cost line, from the vanilla function
+        // rename only: one level, and the panel's quote is the server's (the same pure function on the same slots)
         let sword = ItemStack::new(276, 1, 0);
         let name = Some("Excalibur".to_string());
         let r = panel(&cfg, &lang, &sword, None, &name, false, 30, &five);
+        assert_eq!(r.outcome.levels, 1);
+        assert_eq!(r.outcome.levels, mc_core::ench_ext::anvil::update(&cfg, &sword, None, &name, false, 30).1.levels);
         assert_eq!(r.lines, vec![cost_line(&lang, r.outcome.levels, false, 30, true).unwrap()]);
         assert_eq!(r.tooltip, Vec::<String>::new());
         // a book on an item with a high prior work: 40 levels or more is offered and quoted, no refusal text
