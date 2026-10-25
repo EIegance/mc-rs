@@ -4,7 +4,7 @@
 //!
 //! The one thing that is **not vanilla** is the entity distance factor (`--entity-distance <factor>` or
 //! `MC_ENTITY_DISTANCE`, set by the launcher's "Entity render distance" slider): every distance limit below is
-//! multiplied by it. 1.0 (the default) is vanilla exactly; the factor is clamped to 1 ..= 4.
+//! multiplied by it. 1.0 (the default) is vanilla exactly; the factor is 0.25 ..= 4 (LOWEND-6: 25 % is the lowest `entity_distance`).
 
 use crate::frustum::Frustum;
 use mc_core::entity::{Aabb, Entity, HangingKind, MobKind};
@@ -25,12 +25,15 @@ pub fn set_factor(f: f64) {
     FACTOR_BITS.store(f.to_bits(), Ordering::Relaxed);
 }
 
-/// The factor from `--entity-distance` (wins) or `MC_ENTITY_DISTANCE`: a number from 1 to 4; anything else (missing, garbage,
-/// below 1, not finite) is 1.0 = vanilla, above 4 is 4.
+/// The smallest factor (25 %: `entity_distance` may go down to it, LOWEND-6).
+pub const MIN_FACTOR: f64 = 0.25;
+
+/// The factor from `--entity-distance` (wins) or `MC_ENTITY_DISTANCE`: a number from 0.25 to 4; anything else (missing, garbage,
+/// below 0.25, not finite) is 1.0 = vanilla, above 4 is 4.
 pub fn parse(arg: Option<&str>, env: Option<&str>) -> f64 {
     let Some(text) = arg.or(env) else { return 1.0 };
     match text.trim().parse::<f64>() {
-        Ok(f) if f.is_finite() && f >= 1.0 => f.min(MAX_FACTOR),
+        Ok(f) if f.is_finite() && f >= MIN_FACTOR => f.min(MAX_FACTOR),
         _ => 1.0,
     }
 }
@@ -358,10 +361,21 @@ mod tests {
         assert_eq!(parse(Some("2"), Some("4")), 2.0);
         // garbage, below 1 and not finite are vanilla; above 4 is 4
         assert_eq!(parse(Some("abc"), None), 1.0);
-        assert_eq!(parse(Some("0.5"), None), 1.0);
+        assert_eq!(parse(Some("0.24"), None), 1.0);
         assert_eq!(parse(Some("-3"), None), 1.0);
         assert_eq!(parse(Some("NaN"), None), 1.0);
         assert_eq!(parse(Some("inf"), None), 1.0);
         assert_eq!(parse(Some("9"), None), 4.0);
+    }
+
+    #[test]
+    fn the_factor_goes_down_to_a_quarter() {
+        // LOWEND-6: 25 % is the lowest the option offers; 24 % is below it (vanilla, as garbage is)
+        assert_eq!(parse(Some("0.25"), None), 0.25);
+        assert_eq!(parse(Some("0.5"), None), 0.5);
+        assert_eq!(parse(Some("0.24"), None), 1.0);
+        assert_eq!(parse(Some("0"), None), 1.0);
+        assert_eq!(parse(Some("garbage"), None), 1.0);
+        assert_eq!(parse(None, Some("0.25")), 0.25);
     }
 }

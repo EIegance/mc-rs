@@ -121,9 +121,12 @@ pub static SETTINGS: &[Setting] = &[
         .shown(Shown::With("render_distance"))
         .env(&["MC_GFX_RENDER_DISTANCE_GL"])
         .hint("How many chunks the OpenGL renderer draws; the leftmost notch follows Video Settings."),
-    slider("entity_distance", Video, "Entity Distance", 100, 400, 5, "%", "100", Live)
+    slider("entity_distance", Video, "Entity Distance", 25, 400, 5, "%", "100", Live)
         .env(&["MC_ENTITY_DISTANCE"])
-        .hint("How far mobs, items and chests are drawn, as a share of vanilla's; 100% is vanilla."),
+        .hint("How far mobs, items and chests are drawn, as a share of vanilla's; 100% is vanilla, 25% the least."),
+    tog("entity_shadows", LowEnd, "Entity Shadows", "on", Live)
+        .env(&["MC_GFX_ENTITY_SHADOWS"])
+        .hint("Off skips the dark shadows under mobs and players; the picture is otherwise the same."),
     pct("weather_opacity", Video, "Rain and Snow")
         .env(&["MC_GFX_WEATHER_OPACITY"])
         .hint("How solid the falling rain and snow are drawn; 100% is vanilla."),
