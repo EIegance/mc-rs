@@ -79,6 +79,8 @@
 //!   7 = 15 x 15; `biome_blend.rs`), both renderers. Applies at once when set in game (the sections are meshed again).
 //! - `fog_cull=off|exact|on` (LOWEND-FOG, default exact): the native Vulkan terrain leaves out the sections wholly past the linear fog's end (`fog_cull.rs`):
 //!   `exact` where the picture stays the same (the Nether, the Short and Tiny render distances), `on` everywhere (the sky shows instead of fog colour where it draws), `off` draws all.
+//! - `dynamic_lights=off|fast|fancy` (GFXFIX-3, default off): held, dropped and burning light sources light the blocks and models around them (`dyn_lights.rs`;
+//!   the native Vulkan terrain only): `fast` the 8 nearest at their tick positions, `fancy` the 32 nearest at their interpolated ones. Applies at once when set in game.
 //! - `weather_opacity=0..100` (EXT-RAIN, default 100 = vanilla): the alpha of the falling rain and snow (`weather.rs`, both renderers); the
 //!   splashes are not changed. Applies at once when set in game.
 //! - `sound_master`, `sound_music`, `sound_jukebox`, `sound_weather`, `sound_blocks`, `sound_hostile`, `sound_friendly`, `sound_players`,
@@ -204,6 +206,8 @@ pub struct GfxOptions {
     pub biome_blend: u8,
     /// `fog_cull` (LOWEND-FOG, not vanilla): the terrain sections wholly past the fog end are left out.
     pub fog_cull: crate::fog_cull::Mode,
+    /// `dynamic_lights` (GFXFIX-3, not vanilla): held, dropped and burning light sources light their surroundings (the native Vulkan terrain only).
+    pub dynamic_lights: crate::dyn_lights::Mode,
     /// The `sound_<category>` levels in per cent (EXT-SND, not vanilla; 100 = vanilla), in the order of `sound_category::ALL`.
     pub sound_levels: crate::sound_category::Levels,
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
@@ -273,6 +277,7 @@ impl Default for GfxOptions {
             fast_rain: false,
             biome_blend: crate::biome_blend::VANILLA,
             fog_cull: crate::fog_cull::Mode::Exact,
+            dynamic_lights: crate::dyn_lights::Mode::Off,
             sound_levels: crate::sound_category::VANILLA,
             zoom_key: true,
             zoom_amount: crate::zoom::AMOUNT_DEFAULT,
@@ -443,6 +448,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("fog_cull '{v}' is not off, exact or on, using exact")),
         }
     }
+    if let Some(v) = value("dynamic_lights") {
+        match crate::dyn_lights::Mode::parse(&v) {
+            Some(m) => o.dynamic_lights = m,
+            None => warnings.push(format!("dynamic_lights '{v}' is not off, fast or fancy, using off")),
+        }
+    }
     for (key, slot) in crate::sound_category::KEYS.iter().zip(o.sound_levels.iter_mut()) {
         if let Some(v) = value(key) {
             match parse_percent(&v) {
@@ -586,6 +597,7 @@ fn apply_live(o: &GfxOptions) {
     LIVE[3].store(o.slab_shading_fix, Ordering::Relaxed);
     seed_details(&o.details);
     crate::biome_blend::set_radius(o.biome_blend);
+    crate::dyn_lights::set_mode(o.dynamic_lights);
     RD_LIVE.store(o.render_distance.unwrap_or(0), Ordering::Relaxed);
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
 }
@@ -1224,7 +1236,7 @@ pub fn file_order() -> Vec<String> {
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "biome_blend", "fog_cull", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "biome_blend", "fog_cull", "dynamic_lights", "zoom_key"].iter().map(|k| k.to_string()));
     v.extend(ZOOM_KEYS.iter().map(|k| k.to_string()));
     v.push("depth_fog".to_string());
     v.push("connected_textures".to_string());
@@ -1331,6 +1343,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("rain_radius".into(), if o.fast_rain { "fast" } else { "fancy" }.into()));
     v.push(("biome_blend".into(), o.biome_blend.to_string()));
     v.push(("fog_cull".into(), o.fog_cull.key().into()));
+    v.push(("dynamic_lights".into(), o.dynamic_lights.key().into()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
     v.push(("zoom_amount".into(), o.zoom_amount.to_string()));
     v.push(("zoom_easing".into(), onoff(o.zoom_easing)));
@@ -1615,6 +1628,22 @@ mod tests {
         assert_eq!(entry(&o, "biome_blend").as_deref(), Some("1"));
         o.biome_blend = 7;
         assert_eq!(entry(&o, "biome_blend").as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn dynamic_lights_are_off_until_asked_for() {
+        use crate::dyn_lights::Mode;
+        assert_eq!(GfxOptions::default().dynamic_lights, Mode::Off);
+        assert_eq!(options("dynamic_lights=fast", &[]).0.dynamic_lights, Mode::Fast);
+        assert_eq!(options("dynamic_lights=Fancy", &[]).0.dynamic_lights, Mode::Fancy);
+        assert_eq!(options("", &[("MC_GFX_DYNAMIC_LIGHTS", "fancy")]).0.dynamic_lights, Mode::Fancy);
+        assert_eq!(options("dynamic_lights=fancy", &[("MC_GFX_DYNAMIC_LIGHTS", "off")]).0.dynamic_lights, Mode::Off, "the variable wins over the file");
+        let (o, w) = options("dynamic_lights=on", &[]);
+        assert!(o.dynamic_lights == Mode::Off && w.len() == 1 && w[0].contains("dynamic_lights"), "{w:?}");
+        let mut o = GfxOptions::default();
+        assert_eq!(entry(&o, "dynamic_lights").as_deref(), Some("off"));
+        o.dynamic_lights = Mode::Fast;
+        assert_eq!(entry(&o, "dynamic_lights").as_deref(), Some("fast"));
     }
 
     #[test]

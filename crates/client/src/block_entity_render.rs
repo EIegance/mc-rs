@@ -129,6 +129,8 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
             continue;
         }
         let light = ChunkMapView::new(v.chunks, v.has_sky).light_color(x, y, z, 0);
+        // (GFXFIX-3: the dynamic lights at the block's centre; the identity while there are none)
+        let light = crate::dyn_lights::raise(light, [x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5]);
         render_gl::set_lightmap_coords((light % 65536) as f32, (light / 65536) as f32);
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         let (dx, dy, dz) = (x as f64 - v.cam.0, y as f64 - v.cam.1, z as f64 - v.cam.2);
