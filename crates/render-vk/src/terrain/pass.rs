@@ -145,7 +145,11 @@ pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
 
 /// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4, then the big sprites'
 /// [`MAX_BIG_TILES`] vec4, then the render-origin block).
-pub const UNIFORM_SIZE: usize = UNIFORM_OFF_GROUPS + GROUP_CELLS * GROUP_CELLS * 16;
+pub const UNIFORM_SIZE: usize = UNIFORM_OFF_DYN_LIGHTS + super::dynlight::MAX_LIGHTS * 16;
+/// Where the dynamic lights' block starts (GFXFIX-3): `dyn_count` (a uvec4, the count in x), then the [`super::dynlight::MAX_LIGHTS`] vec4 lights.
+pub const UNIFORM_OFF_DYN: usize = UNIFORM_OFF_GROUPS + GROUP_CELLS * GROUP_CELLS * 16;
+/// Where the dynamic lights themselves start.
+pub const UNIFORM_OFF_DYN_LIGHTS: usize = UNIFORM_OFF_DYN + 16;
 /// Where the render-origin block starts: `grp` (ivec4: the block x and z of the lowest of the [`GROUP_CELLS`] x [`GROUP_CELLS`] render origins, 0, 0), then
 /// per render origin (x fastest, then z) a vec4 with the translation `t1` of `model-view * T(origin - camera)`.
 pub const UNIFORM_OFF_GRP: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
@@ -176,6 +180,21 @@ pub fn set_mip_lanes(block: &mut [u8], tiles: &AtlasTiles, levels: u32, anisotro
     for (i, r) in tiles.big.iter().take(MAX_BIG_TILES).enumerate() {
         for (j, v) in [r[0] as f32, r[1] as f32, r[2] as f32, 0.0].iter().enumerate() {
             let at = UNIFORM_OFF_BIG + i * 16 + j * 4;
+            block[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
+/// Writes the dynamic lights of the frame into a pass block made by [`uniform_bytes`] (GFXFIX-3): their count and their positions relative to the pass' camera.
+/// No lights leave the block zero, which is the shader's "none".
+pub fn set_dyn_lights(block: &mut [u8], lights: &super::dynlight::DynLights, cam: (f64, f64, f64)) {
+    if lights.is_empty() {
+        return;
+    }
+    block[UNIFORM_OFF_DYN..UNIFORM_OFF_DYN + 4].copy_from_slice(&(lights.len() as u32).to_le_bytes());
+    for (i, l) in lights.pack(cam).iter().take(lights.len()).enumerate() {
+        for (k, v) in l.iter().enumerate() {
+            let at = UNIFORM_OFF_DYN_LIGHTS + i * 16 + k * 4;
             block[at..at + 4].copy_from_slice(&v.to_le_bytes());
         }
     }
