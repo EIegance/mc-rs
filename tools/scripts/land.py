@@ -530,8 +530,41 @@ def _enabled(c, name):
             "screens": not c.args.no_screens, "push": not c.args.no_push}[name]
 
 
+LOCK = Path("U:/mcwt/reports/land.lock")
+
+
+def _pid_alive(pid):
+    """True when a process with this pid is still running (Windows OpenProcess + exit code)."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    code = ctypes.c_ulong()
+    ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+    k.CloseHandle(h)
+    return bool(ok) and code.value == 259  # STILL_ACTIVE
+
+
 def main(argv):
-    line, rc = run(argv)
+    # one land at a time: queued lands (`until ...; land.py`) start as soon as the previous one ends, even when it failed
+    try:
+        other = int(LOCK.read_text().strip())
+    except (OSError, ValueError):
+        other = 0
+    if other and other != os.getpid() and _pid_alive(other):
+        print(f"LAND FAILED at lock: another land.py (pid {other}) is running; land one branch set at a time")
+        return 1
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    LOCK.write_text(str(os.getpid()))
+    try:
+        line, rc = run(argv)
+    finally:
+        try:
+            if LOCK.read_text().strip() == str(os.getpid()):
+                LOCK.unlink()
+        except OSError:
+            pass
     print(line)
     return rc
 
