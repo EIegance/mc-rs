@@ -430,7 +430,7 @@ impl Inner {
         for (unit, t) in tex.iter_mut().enumerate() {
             *t = if st.tex2d[unit] { st.bound[unit] } else { 0 };
         }
-        let key = PipelineKey::for_parts(frame.ctx.color_format, blend, mask, gpu.dyn_blend).cloud();
+        let key = PipelineKey::for_parts(frame.ctx.color_format, blend, mask, gpu.dyn_blend).cloud().with_samples(frame.samples());
         let prepared = super::rec::Prepared { prim: Prim::Quads, n: count, src: VertexSource::Mesh { buffer: mesh_buffer, first: 0 }, key, dynst, ub, push, tex, viewport: st.viewport };
         super::rec::draw_with_stream(gpu, frame, prof, tag, &prepared, (cbuf, coff))
     }

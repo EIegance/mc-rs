@@ -52,6 +52,7 @@ fn compile(what: &str, src: &str, to: &Path, strict_float: bool) {
     if strict_float {
         words = no_contraction(&words);
     }
+    words = fix_sample_mask(&words);
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     std::fs::write(to, bytes).expect("write spv");
 }
@@ -88,5 +89,79 @@ fn no_contraction(words: &[u32]) -> Vec<u32> {
         out.extend_from_slice(&[3 << 16 | OP_DECORATE, id, NO_CONTRACTION]);
     }
     out.extend_from_slice(&words[first_type..]);
+    out
+}
+
+/// naga writes a `@builtin(sample_mask)` output as a scalar, but Vulkan wants `SampleMask` to be an array of 32-bit integers (VUID-SampleMask-SampleMask-04359).
+/// Rewrites the module: the output variable becomes `uint[1]`, and every store to it goes through an `OpAccessChain` to element 0. A module without a
+/// `SampleMask` output is returned as it is.
+fn fix_sample_mask(words: &[u32]) -> Vec<u32> {
+    const OP_TYPE_ARRAY: u32 = 28;
+    const OP_TYPE_POINTER: u32 = 32;
+    const OP_CONSTANT: u32 = 43;
+    const OP_VARIABLE: u32 = 59;
+    const OP_STORE: u32 = 62;
+    const OP_ACCESS_CHAIN: u32 = 65;
+    const OP_DECORATE: u32 = 71;
+    const BUILT_IN: u32 = 11;
+    const SAMPLE_MASK: u32 = 20;
+    let inst = |at: usize| ((words[at] >> 16) as usize, words[at] & 0xffff);
+    // the variable decorated SampleMask
+    let mut var = None;
+    let mut at = 5;
+    while at < words.len() {
+        let (count, op) = inst(at);
+        assert!(count > 0, "a broken SPIR-V instruction");
+        if op == OP_DECORATE && count == 4 && words[at + 2] == BUILT_IN && words[at + 3] == SAMPLE_MASK {
+            var = Some(words[at + 1]);
+        }
+        at += count;
+    }
+    let Some(var) = var else { return words.to_vec() };
+    // the id of its pointer type
+    let mut ptr_ty = 0;
+    let mut at = 5;
+    while at < words.len() {
+        let (count, op) = inst(at);
+        if op == OP_VARIABLE && words[at + 2] == var {
+            ptr_ty = words[at + 1];
+        }
+        at += count;
+    }
+    assert!(ptr_ty != 0, "the SampleMask variable is not declared");
+    let bound = words[3];
+    let (c0, c1, arr, parr) = (bound, bound + 1, bound + 2, bound + 3);
+    let mut next = bound + 4;
+    let mut out = Vec::with_capacity(words.len() + 32);
+    out.extend_from_slice(&words[..5]);
+    let mut at = 5;
+    while at < words.len() {
+        let (count, op) = inst(at);
+        let ins = &words[at..at + count];
+        if op == OP_TYPE_POINTER && ins[1] == ptr_ty {
+            // (the pointer to the scalar stays: it is the access chain's result type; the array types follow it)
+            out.extend_from_slice(ins);
+            let uint = ins[3];
+            out.extend_from_slice(&[4 << 16 | OP_CONSTANT, uint, c0, 0]);
+            out.extend_from_slice(&[4 << 16 | OP_CONSTANT, uint, c1, 1]);
+            out.extend_from_slice(&[4 << 16 | OP_TYPE_ARRAY, arr, uint, c1]);
+            out.extend_from_slice(&[4 << 16 | OP_TYPE_POINTER, parr, ins[2], arr]);
+        } else if op == OP_VARIABLE && ins[2] == var {
+            let mut v = ins.to_vec();
+            v[1] = parr;
+            out.extend_from_slice(&v);
+        } else if op == OP_STORE && ins[1] == var {
+            let chain = next;
+            next += 1;
+            out.extend_from_slice(&[5 << 16 | OP_ACCESS_CHAIN, ptr_ty, chain, var, c0]);
+            let mut store = ins.to_vec();
+            store[1] = chain;
+            out.extend_from_slice(&store);
+        } else {
+            out.extend_from_slice(ins);
+        }
+        at += count;
+    }
+    out[3] = next;
     out
 }

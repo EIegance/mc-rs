@@ -130,7 +130,7 @@ fn nearest_scene(thread: bool) {
     let Some(rig) = Rig::new(32, 32, thread) else { return };
     rig.begin();
     rig.setup_2d();
-    rig.emu.world_begin(50);
+    rig.emu.world_begin(50, render_vk::post::AaMode::Off);
     rig.setup_2d();
     // frame units 7.25..11.75: the world target (16 x 16) covers 3.625..5.875, so its texels 4 and 5 have their centres inside (no centre on an
     // edge: nothing for the rasteriser's tie rules to decide)
@@ -160,7 +160,7 @@ fn nearest_scene(thread: bool) {
     for percent in [50, 75, 25] {
         rig.begin();
         rig.setup_2d();
-        rig.emu.world_begin(percent);
+        rig.emu.world_begin(percent, render_vk::post::AaMode::Off);
         rig.setup_2d();
         rig.quad([1.0, 0.0, 0.0], 0.0, 0.0, 32.0, 32.0);
         rig.emu.world_end(Upscaler::Nearest);
@@ -204,7 +204,7 @@ fn bilinear_blends_across_the_edge_and_keeps_the_inside() {
     let Some(rig) = Rig::new(32, 32, false) else { return };
     rig.begin();
     rig.setup_2d();
-    rig.emu.world_begin(50);
+    rig.emu.world_begin(50, render_vk::post::AaMode::Off);
     rig.setup_2d();
     // world texels 2..=5 (frame units 4..12)
     rig.quad([0.0, 1.0, 0.0], 4.0, 4.0, 12.0, 12.0);
@@ -227,7 +227,7 @@ fn a_line_keeps_its_width_on_the_frame() {
     let Some(rig) = Rig::new(32, 32, false) else { return };
     rig.begin();
     rig.setup_2d();
-    rig.emu.world_begin(50);
+    rig.emu.world_begin(50, render_vk::post::AaMode::Off);
     rig.setup_2d();
     rig.color_line();
     rig.emu.world_end(Upscaler::Nearest);
@@ -258,7 +258,7 @@ fn a_hundred_per_cent_records_nothing_and_a_missing_end_is_harmless() {
     let Some(rig) = Rig::new(16, 16, false) else { return };
     rig.begin();
     rig.setup_2d();
-    rig.emu.world_begin(100);
+    rig.emu.world_begin(100, render_vk::post::AaMode::Off);
     rig.quad([0.0, 1.0, 0.0], 2.0, 2.0, 6.0, 6.0);
     // an end with no begin does nothing
     rig.emu.world_end(Upscaler::Bilinear);
@@ -269,7 +269,7 @@ fn a_hundred_per_cent_records_nothing_and_a_missing_end_is_harmless() {
     // a frame that begins the world scope and never ends it
     rig.begin();
     rig.setup_2d();
-    rig.emu.world_begin(50);
+    rig.emu.world_begin(50, render_vk::post::AaMode::Off);
     rig.quad([0.0, 1.0, 0.0], 2.0, 2.0, 6.0, 6.0);
     rig.end();
     rig.finish();

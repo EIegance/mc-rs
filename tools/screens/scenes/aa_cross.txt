@@ -1,0 +1,27 @@
+# F2 (anti-aliasing crossroads): a Rust-only scene of the `occl` world seen at a slant: the barrier row of glass, leaves, fences, a slab, stairs,
+# iron bars and a pane with the mobs behind it, the stone walls and their tops against the sky, an item sprite. `rustonly=1` keeps it out of the
+# oracle/diff runs of screens.py.
+golden=occl_glass
+rustonly=1
+seed=1
+x=16.5
+y=5.6
+z=28.0
+yaw=-8
+pitch=14
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+e1=zombie 10.5 4 34.5 yaw=180
+e2=pig 13.5 4 34.5 yaw=170
+e3=creeper 16.5 4 34.5 yaw=200
+e4=cow 19.5 4 34.5 yaw=180
+e5=skeleton 22.5 4 34.5 yaw=160
+e6=sheep 25.5 4 34.5 yaw=180
+e7=villager 28.5 4 34.5 yaw=190
+e8=item 10.5 4.1 36 id=264 count=1 age=10 hover=0.3
+e9=item 13.5 4.1 36 id=264 count=1 age=10 hover=0.3
+e10=item 16.5 4.1 36 id=264 count=1 age=10 hover=0.3

@@ -219,6 +219,7 @@ impl Inner {
             let t_prep = self.prof.enabled.then(Instant::now);
             let (Some(gpu), Some(frame)) = (self.gpu.as_mut(), self.frame.as_ref()) else { return };
             let mut prep = Prep::of(&self.st, frame.ctx.color_format, gpu.dyn_blend);
+            prep.key = prep.key.with_samples(frame.samples());
             // modern tier: the texture is the instance's (an index in the frame's table), so parts with other textures stay in the batch
             let tx = gpu.bindless_texture(prep.tex[0], frame.ctx.slot, frame.ctx.serial);
             if tx.is_some() {
