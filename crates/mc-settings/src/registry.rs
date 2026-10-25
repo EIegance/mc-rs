@@ -150,7 +150,7 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_ANISOTROPIC"])
         .hint("Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps."),
-    choice("antialiasing", Video, "Anti-Aliasing", ANTIALIASING, "off", Live)
+    choice("antialiasing", Details, "Anti-Aliasing", ANTIALIASING, "off", Live)
         .vk()
         .env(&["MC_GFX_ANTIALIASING"])
         .hint("Smooths the jagged edges of the 3D world, not the menus: FXAA and SMAA filter the picture, MSAA draws more samples."),
