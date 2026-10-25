@@ -125,6 +125,7 @@ def defaults_text():
         o[a] = repr(float(D[b]))
     for k in ("book-to-book", "book-to-item", "material-repair", "item-durability-repair", "item-enchant-merge"):
         o[f"policy.{k}"] = "true"
+    o["anvil.rename-cost"] = str(D["anvil_rename_cost"])
     o["anvil.vanilla-chat-quotes"] = "true"
     o["display.lore-marker"] = "false"
     o["messages.hints"] = "false"
