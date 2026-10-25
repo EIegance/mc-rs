@@ -11,6 +11,18 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | ENCH-8 | tuning pass after the user's playtest (knobs in the playtest list); needs new keys first: `bias.beta-scale.armor`, `power.above-max-factor` (design 4.8) | S | Sonnet | todo |
 | ENCH-9 | export report lines + an export check with tagged items and above-max levels loaded by the original server | M | Sonnet | todo |
 
+## EXTENSION dynamic mob difficulty (DMD; off by default; design docs/extensions/dynamic-mob-difficulty-design.md, spec dynamic-mob-difficulty-spec.md)
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| DMD-1 | `dmd_ext` config (keys + comment + tooltip table) + curves, `mob-difficulty.properties` loader with comments, `mob-difficulty` switch, plumbing, registry / ext rows (inert) | S | Sonnet | todo |
+| DMD-2 | attach on target change: speed / damage / follow-range modifiers (fixed UUIDs, not saved), reconcile in both AIs, arrow damage, exemptions; off-gate oracle reruns with the extension on | M | Sonnet | todo (after 1) |
+| DMD-3 | `/mobdifficulty exempt add/remove/list`, `info`, `reload`; `exempt.players` rewritten in place | S | Sonnet / Haiku | todo (after 2) |
+| DMD-4 | detection range (new + old AI) + through-wall tracking (memory, noisy pings) | M | Sonnet | todo (after 2) |
+| DMD-5 | creeper lunge | S | Sonnet | todo (after 2) |
+| DMD-6 | skeleton burst | S | Sonnet | todo (after 2) |
+| DMD-7 | parkour leap (adapted from mobs-attempt-parkour, 1.6.4 physics simulated) | M | Sonnet + Opus review | todo (after 4) |
+| DMD-8 | config reference + playtest checklist + tick-cost A/B; after SPAWN-FIX | S | Haiku / Sonnet | todo |
+
 ## Running (2026-10-17 00:10 UTC; user playtests on the PC: all builds/tests on GCP only; landed log below)
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
