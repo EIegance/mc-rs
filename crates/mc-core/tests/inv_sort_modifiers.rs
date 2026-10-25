@@ -209,7 +209,7 @@ fn nothing_remembered_is_the_plain_layout() {
 
 #[test]
 fn the_remembered_layout_is_reached_by_the_planner_in_random_chests() {
-    let mut rnd = JavaRandom::new(77);
+    let rnd = JavaRandom::new(77);
     let ids = [STONE, DIRT, COBBLE, PLANKS, COAL, DIAMOND, APPLE, BREAD, TORCH, IRON_PICK, DIAMOND_PICK];
     for case in 0..400 {
         let rows = if case % 2 == 0 { 3 } else { 6 };
