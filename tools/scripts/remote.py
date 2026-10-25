@@ -9,7 +9,8 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     sync + verify.py on a VM snapshot (the flags are verify.py's:
                                                     the performance layer pass, the vanilla-export check); fetches
                                                     the report back; prints "VERIFY OK <rev>" / "VERIFY FAILED <rev>" last
-  remote.py test [--vm aws] -- <testpar args>       sync + testpar.py for the current work (uncommitted tracked and
+  remote.py test [--vm auto] [--no-goldens] [--dry-run] -- <testpar args>
+                                                    sync + testpar.py for the current work (uncommitted tracked and
                                                     new files included, via a temporary commit) in a per-checkout snapshot
   remote.py perf [--vm aws] [--rev A [--rev B]] [--rounds N] [--phases P...] [--no-profile]
                                                     the server perf probe on Linux (perfbench.py, SPB): perf_probe built
@@ -18,7 +19,7 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     work alone. Prints the medians table; the JSON comes back to reports/
   remote.py sccache [--vm aws] [--zero]               the VM's shared compile cache (sccache): hits, misses, size. test / clippy take
                                                     --no-sccache (cold timing; MCR_NO_SCCACHE=1 for the job)
-  remote.py clippy [--vm aws]                        verify's two clippy passes (default + perf layer) on the current
+  remote.py clippy [--vm auto] [--dry-run]          verify's two clippy passes (default + perf layer) on the current
                                                     work, own target dirs; for agents (never run `verify` from a worktree)
   remote.py capture SUITE... [--vm aws] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
                                                     ~/mc-rs/oracle/golden; from a worktree they land in the overlay
@@ -33,6 +34,8 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     shared dir (land.py does this after a merge; this is the retry)
   remote.py clean-merged [--vm]                     remove the snapshots / targets (s-agent-*, target-s-agent-*) of agents
                                                     whose branch is merged into main or gone (land.py runs it at start and end)
+  remote.py clean-agent [--vm]                      delete this checkout's agent target dirs (target-s-agent-<id>*) on the VM
+                                                    unless a running process uses one (preland.py runs it after its jobs)
 
 Jobs run detached on the VM (setsid nohup), so a dropped ssh connection or ctrl-C does not kill them; `attach` picks
 the output up again. Heavy runs take the D189 slots on the VM (/tmp/mcwt-locks, MCR_HEAVY_SLOTS), so they queue
@@ -44,8 +47,15 @@ Golden overlays (golden_paths.py, docs/ref/ORACLE.md): a job started from a work
 oracle/golden-overlay (jobs from the main checkout get MCR_GOLDEN_OVERLAY=0 and write the shared dir); tests read the overlay
 first. A capture's disk estimate adds the overlay copy of each suite's shared golden; `status` / the guard list the overlays;
 `clean` and the guard never delete a snapshot whose overlay still holds files; land.py promotes them (promote_overlays).
+
+`--vm auto` (test and clippy; their default): the VM with room (choose_vm). A checkout keeps the VM that already holds its
+target dir; a job that reads no golden file goes to Oracle first; otherwise the most free space among the VMs that hold the
+goldens (GOLDENS_VMS) and pass the guard. A NEW agent target dir (25-55 GB once built) needs NEW_TARGET_MIN_GB
+free on its VM, and the job books NEW_TARGET_RESERVE_GB there for RESERVE_TTL_S so a concurrent choice sees the room taken.
+`--no-goldens` marks a test job that reads no golden file (preland.py runs its plain crates that way).
 """
 import argparse
+import json
 import os
 import re
 import shlex
@@ -79,6 +89,26 @@ CAPTURE_ALL_SUITES = 40
 GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (about this much bigger)
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
+AUTO = "auto"
+AUTO_VMS = ("aws", "oracle")  # the candidates of `--vm auto` (gcp is retired)
+# the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
+# suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
+# oracle is filled; `remote.py status` shows the counts.
+GOLDENS_VMS = ("aws",)
+NEW_TARGET_MIN_GB = 25  # a NEW agent target dir (25-55 GB once built) starts only on a VM with this much free
+NEW_TARGET_RESERVE_GB = 30  # what a job starting a new target dir books on its VM until the dir shows in df
+PROBE_TTL_S = 60  # a VM's free disk and golden count are reused this long (else one ssh per probe)
+RESERVE_TTL_S = 1800  # a booking lapses after this
+PROBE_FILE = worktree.WT / "vm-probe-cache.json"  # probes and bookings, shared by the checkouts on this PC
+PROBE_SH = ('echo "GOLDENS $(ls "$HOME/%s/oracle/golden" 2>/dev/null | wc -l)"\n' % REPO) + 'df -B1 -P "$HOME" | tail -1\n'
+CLEAN_AGENT_SH = r"""
+cd "$HOME/mcwt" 2>/dev/null || exit 0
+for d in "target-$NAME" "target-$NAME"-*; do
+  [ -d "$d" ] || continue
+  if in_use "$d"; then echo "kept $d (a running process uses it)"; continue; fi
+  rm -rf "$d" && echo "removed $d"
+done
+"""
 # Dirs under ~/mcwt the guard may offer for deletion, with how long they must have been idle (minutes): a mutation
 # target dir (target<N>) 30 min, a porter agent's snapshot or target dir (s-agent-*, target-s-agent-*) 2 h.
 DELETABLE = ((re.compile(r"target\d+"), 30), (re.compile(r"target-s-agent-.+"), 120), (re.compile(r"s-agent-.+"), 120))
@@ -465,6 +495,201 @@ def disk_guard(vm, need_gb, what, force=False):
                                     pick_deletable(entries, {o["snap"] for o in overlays}), overlays))
 
 
+# ---------------------------------------------------------------- --vm auto: the job goes where the room is (test, clippy)
+def parse_probe(text):
+    """(goldens, total, used, free) from PROBE_SH's output: the `GOLDENS <n>` line and the `df -B1 -P` line.
+    >>> parse_probe("GOLDENS 544\\n/dev/root 290 246 45 85% /")
+    (544, 290, 246, 45)
+    >>> parse_probe("GOLDENS 0\\nFilesystem 1-blocks Used Available Use% Mounted on\\n/dev/sda1 200 150 50 75% /")
+    (0, 200, 150, 50)
+    """
+    goldens, rest = 0, []
+    for ln in text.splitlines():
+        if ln.startswith("GOLDENS "):
+            tail = ln[len("GOLDENS "):].strip()
+            goldens = int(tail) if tail.isdigit() else 0
+        else:
+            rest.append(ln)
+    return (goldens, *parse_df("\n".join(rest)))
+
+
+def load_cache():
+    """The probe file: {"probes": {vm: {"t", "free", "total", "goldens"}}, "reserve": [{"vm", "t", "gb"}]}; {} when absent."""
+    try:
+        d = json.loads(PROBE_FILE.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(cache):
+    try:
+        PROBE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = PROBE_FILE.with_name(f"{PROBE_FILE.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        os.replace(tmp, PROBE_FILE)
+    except OSError:
+        pass  # a cache: losing it only costs a probe
+
+
+def fresh(entry, now, ttl):
+    """True when a cache entry is younger than `ttl` seconds.
+    >>> fresh({"t": 100}, 130, 60), fresh({"t": 100}, 161, 60), fresh(None, 0, 60)
+    (True, False, False)
+    """
+    return isinstance(entry, dict) and now - entry.get("t", 0) < ttl
+
+
+def reserved_bytes(reserves, vm, now):
+    """Bytes booked on `vm` by jobs that started a new target dir less than RESERVE_TTL_S ago.
+    >>> reserved_bytes([{"vm": "aws", "t": 900, "gb": 30}, {"vm": "aws", "t": 0, "gb": 5}, {"vm": "aws", "t": -5000, "gb": 7},
+    ...                 {"vm": "oracle", "t": 900, "gb": 9}], "aws", 1000) // GB
+    35
+    """
+    return GB * sum(int(r.get("gb", 0)) for r in reserves if isinstance(r, dict) and r.get("vm") == vm
+                    and now - r.get("t", 0) < RESERVE_TTL_S)
+
+
+def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=AUTO_VMS):
+    """(vm or None, reason, notes) for `--vm auto`. `probes` maps a VM to {"free" (bytes, bookings already taken off),
+    "goldens" (entries in its golden dir, for the notes), "target" (this checkout's agent target dir is there)}, or to None when the VM does
+    not answer. A VM is out when the job needs the goldens and is not in GOLDENS_VMS, when it has less free than the job
+    needs, or when a NEW target dir would start under NEW_TARGET_MIN_GB free. Among the rest: the VM already holding this
+    checkout's target dir (one target, not two); then, for a job that reads no golden file, Oracle (AWS keeps the room for
+    the golden jobs); then the most free space. `force` (--force-disk) skips the free-space floors, not the goldens.
+    >>> pr = {"aws": {"free": 100 * GB, "goldens": 544, "target": False}, "oracle": {"free": 150 * GB, "goldens": 20, "target": False}}
+    >>> [choose_vm(pr, 10, False)[0], choose_vm(pr, 10, True)[0]]
+    ['oracle', 'aws']
+    >>> choose_vm(dict(pr, aws={"free": 100 * GB, "goldens": 544, "target": True}), 10, False)[0]
+    'aws'
+    >>> choose_vm({"aws": None, "oracle": {"free": 20 * GB, "goldens": 0, "target": False}}, 10, False)[0] is None
+    True
+    """
+    notes, ok = [], []
+    for vm in candidates:
+        p = probes.get(vm)
+        if p is None:
+            notes.append(f"{vm}: does not answer")
+            continue
+        desc = (f"{vm}: {p['free'] / GB:.1f} GB free, {p['goldens']} golden entries, "
+                f"target dir {'here' if p['target'] else 'not here'}")
+        if needs_goldens and vm not in GOLDENS_VMS:
+            notes.append(f"{desc} (out: the job needs the goldens, which this VM lacks)")
+        elif p["free"] < need_gb * GB and not force:
+            notes.append(f"{desc} (out: the job needs about {need_gb} GB)")
+        elif not p["target"] and p["free"] < NEW_TARGET_MIN_GB * GB and not force:
+            notes.append(f"{desc} (out: a new target dir needs {NEW_TARGET_MIN_GB} GB)")
+        else:
+            ok.append(vm)
+            notes.append(f"{desc} (ok)")
+    if not ok:
+        return None, "no VM qualifies", notes
+    held = [v for v in ok if probes[v]["target"]]
+    if held:
+        return held[0], "holds this checkout's target dir", notes
+    if not needs_goldens and "oracle" in ok:
+        return "oracle", "a job that reads no golden file goes to Oracle first", notes
+    return max(ok, key=lambda v: probes[v]["free"]), "most free space", notes
+
+
+def new_target_verdict(free_eff, present, force=False):
+    """(ok, text) for a job on a VM with `free_eff` bytes effectively free: an existing target dir is always fine, a new one
+    needs NEW_TARGET_MIN_GB. `force` (--force-disk) lets it through with the text saying so.
+    >>> [new_target_verdict(10 * GB, True)[0], new_target_verdict(10 * GB, False)[0], new_target_verdict(30 * GB, False)[0],
+    ...  new_target_verdict(10 * GB, False, True)[0]]
+    [True, False, True, True]
+    """
+    if present or free_eff >= NEW_TARGET_MIN_GB * GB:
+        return True, ""
+    return force, (f"only {free_eff / GB:.1f} GB free after bookings; a new agent target dir needs {NEW_TARGET_MIN_GB} GB "
+                   f"(--force-disk overrides)")
+
+
+def probe_vm(vm, now):
+    """{"free", "total", "goldens"} of a VM: the probe file's entry when under PROBE_TTL_S old, else one ssh (written back).
+    None when the VM does not answer."""
+    cache = load_cache()
+    probes = cache.get("probes") if isinstance(cache.get("probes"), dict) else {}
+    e = probes.get(vm)
+    if not fresh(e, now, PROBE_TTL_S):
+        rc, out, _ = ssh(vm, "bash -s", stdin=PROBE_SH.encode(), check=False)
+        if rc != 0:
+            return None
+        try:
+            goldens, total, _used, free = parse_probe(out.decode(errors="replace"))
+        except (ValueError, IndexError):
+            return None
+        e = {"t": now, "free": free, "total": total, "goldens": goldens}
+        probes[vm] = e
+        cache["probes"] = probes
+        save_cache(cache)
+    return {"free": e["free"], "total": e["total"], "goldens": e["goldens"]}
+
+
+def target_present(vm, name):
+    """True when this checkout's agent target dir (~/mcwt/target-<name>, or a target-<name>-* build dir) exists on the VM."""
+    rc, out, _ = ssh(vm, f'ls -d "$HOME/{REMOTE_WT}/target-{name}" "$HOME/{REMOTE_WT}/target-{name}"-* 2>/dev/null | head -n 1',
+                     check=False)
+    return rc == 0 and bool(out.strip())
+
+
+def book(vm, now):
+    """Books NEW_TARGET_RESERVE_GB on `vm` (a job is about to create its target dir there)."""
+    cache = load_cache()
+    keep = [r for r in cache.get("reserve") or [] if isinstance(r, dict) and now - r.get("t", 0) < RESERVE_TTL_S]
+    cache["reserve"] = keep + [{"vm": vm, "t": now, "gb": NEW_TARGET_RESERVE_GB}]
+    save_cache(cache)
+
+
+def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
+    """The VM a test / clippy job runs on: `vm` as named (after the disk guard and the new-target check), or under `auto` the
+    choose_vm pick. Prints the choice; SystemExit when refused. A job that creates its target dir books it (not in a dry run)."""
+    now = time.time()
+    reserves = load_cache().get("reserve") or []
+    if vm == AUTO:
+        probes = {}
+        for v in AUTO_VMS:
+            p = probe_vm(v, now)
+            probes[v] = None if p is None else {"free": p["free"] - reserved_bytes(reserves, v, now), "goldens": p["goldens"],
+                                                "target": target_present(v, name)}
+        chosen, reason, notes = choose_vm(probes, need_gb, needs_goldens, force)
+        for n in notes:
+            print(f"[remote]   {n}", flush=True)
+        if chosen is None:
+            raise SystemExit(f"[remote] --vm auto: no VM qualifies for {what} (about {need_gb} GB"
+                             f"{', with the goldens' if needs_goldens else ''}). Name one with --vm (--force-disk overrides); "
+                             f"`remote.py status` shows the disks.")
+        print(f"[remote] auto -> {chosen} ({reason})", flush=True)
+        present, free_eff = probes[chosen]["target"], probes[chosen]["free"]
+    else:
+        disk_guard(vm, need_gb, what, force)
+        p = probe_vm(vm, now)
+        if p is None:
+            raise SystemExit(f"[remote] {vm} does not answer")
+        present = target_present(vm, name)
+        free_eff = p["free"] - reserved_bytes(reserves, vm, now)
+        ok, text = new_target_verdict(free_eff, present, force)
+        if not ok:
+            raise SystemExit(f"[remote] {vm}: {text}. Not starting. `remote.py clean-agent --vm {vm}` frees this checkout's old "
+                             f"target dirs there, or run on the other VM (--vm auto).")
+        if text:
+            print(f"[remote] {vm}: {text}; going on", flush=True)
+        chosen = vm
+    if not present and not dry:
+        book(chosen, now)
+    return chosen
+
+
+def cmd_clean_agent(a):
+    """Deletes this checkout's agent target dirs on the VM (target-<snapshot> and target-<snapshot>-*: the test, clippy and perf
+    builds) unless a running process uses one. preland.py runs it on the VMs its jobs used (--keep skips it)."""
+    body = f"NAME={shlex.quote(snapname_for_cwd())}\n" + IN_USE_SH + CLEAN_AGENT_SH
+    rc, out, err = ssh(a.vm, "bash -s", stdin=body.encode(), check=False)
+    sys.stdout.write(out.decode(errors="replace") + err.decode(errors="replace")[-500:])
+    print(disk_line(a.vm))
+    return 0 if rc == 0 else 1
+
+
 def snapname_for(dirname):
     """The snapshot name (~/mcwt/<name> on a VM) of a checkout whose directory is called `dirname`."""
     return "s-" + re.sub(r"[^A-Za-z0-9_.-]", "_", dirname)[-40:]
@@ -675,17 +900,20 @@ def job_env(a):
 
 def cmd_test(a):
     if not a.args:
-        raise SystemExit("usage: remote.py test [--vm aws] -- <testpar args>")
-    disk_guard(a.vm, disk_estimate_gb("test"), "test", a.force_disk)
-    sha = snapshot_commit()
-    sync(a.vm, [sha])
+        raise SystemExit("usage: remote.py test [--vm auto|aws|oracle] [--no-goldens] [--dry-run] -- <testpar args>")
     name = snapname_for_cwd()
+    vm = resolve_vm(a.vm, name, "test", disk_estimate_gb("test"), not a.no_goldens, a.force_disk, a.dry_run)
+    if a.dry_run:
+        print(f"[remote] test would run on {vm} (dry run: nothing started)")
+        return 0
+    sha = snapshot_commit()
+    sync(vm, [sha])
     args = " ".join(shlex.quote(x) for x in a.args)
-    job, rc = run(a.vm, "test", name, sha,
+    job, rc = run(vm, "test", name, sha,
                   f"python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
                   f"--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
     REPORTS.mkdir(parents=True, exist_ok=True)
-    scp_from(a.vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{a.vm}.json")
+    scp_from(vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{vm}.json")
     return rc
 
 
@@ -693,10 +921,13 @@ def cmd_clippy(a):
     """verify.py's two clippy passes (default `--workspace --release --tests`, perf layer `--all-targets` with
     PERF_FEATURES) on the current work (uncommitted included, like `test`), in the caller's own snapshot and target dirs,
     so agents can lint without `verify` (which shares one VM dir). Prints the first complaints, then CLIPPY OK / FAILED."""
-    disk_guard(a.vm, disk_estimate_gb("test"), "clippy", a.force_disk)
-    sha = snapshot_commit()
-    sync(a.vm, [sha])
     name = snapname_for_cwd()
+    vm = resolve_vm(a.vm, name, "clippy", disk_estimate_gb("test"), False, a.force_disk, a.dry_run)
+    if a.dry_run:
+        print(f"[remote] clippy would run on {vm} (dry run: nothing started)")
+        return 0
+    sha = snapshot_commit()
+    sync(vm, [sha])
     lint = ("grep -E '^(error|warning)' -A6 | grep -v 'could not compile' | head -120")
     cmd = ("C=$(python3 -I -c 'import sys; sys.path.insert(0, \"tools/scripts\"); import testpar; print(testpar.cargo_exe(testpar.cargo_env()))'); rc=0; ")
     for (label, cargs, _tdir), suffix in zip(verify.CLIPPY_PASSES, ("clippy", "clippy-perf")):
@@ -704,8 +935,8 @@ def cmd_clippy(a):
                 f"[ ${{PIPESTATUS[0]}} -eq 0 ] || {{ rc=1; echo '[clippy] {label} FAILED'; }}; ")
     cmd += "exit $rc"
     # its own snapshot dir (a `remote.py test` of the same checkout may run at the same time, e.g. under preland.py)
-    job, rc = run(a.vm, "test", name + "-lint", sha, cmd, job_env(a))
-    print(f"CLIPPY {'OK' if rc == 0 else 'FAILED'} {sha[:8]} (remote {a.vm})", flush=True)
+    job, rc = run(vm, "test", name + "-lint", sha, cmd, job_env(a))
+    print(f"CLIPPY {'OK' if rc == 0 else 'FAILED'} {sha[:8]} (remote {vm})", flush=True)
     return rc
 
 
@@ -884,8 +1115,9 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    def vm_arg(p):
-        p.add_argument("--vm", choices=sorted(VMS), default=DEFAULT_VM)
+    def vm_arg(p, default=DEFAULT_VM):
+        p.add_argument("--vm", choices=sorted(VMS) + [AUTO], default=default,
+                       help="a VM name, or auto (test and clippy only: the VM with room, see choose_vm)")
 
     def force_arg(p):
         p.add_argument("--force-disk", action="store_true", help="start even when the VM has less free disk than the job's estimate")
@@ -899,8 +1131,13 @@ def main(argv):
     def sccache_arg(p):
         p.add_argument("--no-sccache", action="store_true", help="build without the shared compile cache (MCR_NO_SCCACHE=1)")
 
-    p = sub.add_parser("test"); vm_arg(p); force_arg(p); sccache_arg(p); p.set_defaults(f=cmd_test)
-    p = sub.add_parser("clippy"); vm_arg(p); force_arg(p); sccache_arg(p); p.set_defaults(f=cmd_clippy)
+    p = sub.add_parser("test"); vm_arg(p, AUTO); force_arg(p); sccache_arg(p)
+    p.add_argument("--no-goldens", action="store_true", help="the tests read no golden file: any VM will do")
+    p.add_argument("--dry-run", action="store_true", help="print the VM choice and the disk checks, start nothing")
+    p.set_defaults(f=cmd_test)
+    p = sub.add_parser("clippy"); vm_arg(p, AUTO); force_arg(p); sccache_arg(p)
+    p.add_argument("--dry-run", action="store_true", help="print the VM choice and the disk checks, start nothing")
+    p.set_defaults(f=cmd_clippy)
     p = sub.add_parser("sccache"); vm_arg(p); p.add_argument("--zero", action="store_true", help="reset the hit counters first")
     p.set_defaults(f=cmd_sccache)
     p = sub.add_parser("perf"); vm_arg(p); force_arg(p)
@@ -923,8 +1160,11 @@ def main(argv):
     p = sub.add_parser("promote"); vm_arg(p); p.add_argument("names", nargs="+", help="worktree directory names (agent-<id>)")
     p.set_defaults(f=cmd_promote)
     p = sub.add_parser("clean-merged"); vm_arg(p); p.set_defaults(f=cmd_clean_merged)
+    p = sub.add_parser("clean-agent"); vm_arg(p); p.set_defaults(f=cmd_clean_agent)
     a = ap.parse_args(argv)
     a.args = tail
+    if a.vm == AUTO and a.cmd not in ("test", "clippy"):
+        ap.error("--vm auto is for test and clippy; name a VM for this command")
     if a.cmd == "mutate" and tail:
         a.extra = list(a.extra) + tail
     return a.f(a)

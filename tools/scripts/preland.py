@@ -6,28 +6,33 @@ Six land failures in one day were all things this catches: a clippy lint that on
 a test sample file that changed without the launcher test that also reads it, a real-clock test that was flaky on the
 loaded VM, a fixed port that clashed. It runs, on the work in this checkout (committed and uncommitted):
 
-  clippy   on the AWS VM, the passes verify.py runs (verify.CLIPPY_PASSES: default features and the perf-layer feature set
-           mc-server/perf-layer + client/perf-layer + client/vulkan, both --all-targets), via `remote.py clippy`;
-  tests    on the AWS VM (`remote.py test`, profiles checked + release like the land) of the crates the branch touched
-           (`git diff --name-only <merge-base with main>` plus untracked files, mapped to crates) AND of every crate that
-           depends on them, and of every crate whose sources mention a changed non-source file (a changed
-           crates/client/testdata/x.txt pulls in the launcher test that include_str!s it). Cargo.toml / Cargo.lock /
-           rust-toolchain / .cargo changes select the whole workspace;
+  clippy   on a VM (`remote.py clippy`, --vm auto), the passes verify.py runs (verify.CLIPPY_PASSES: default features and the
+           perf-layer feature set mc-server/perf-layer + client/perf-layer + client/vulkan, both --all-targets);
+  tests    of the crates the branch touched (`git diff --name-only <merge-base with main>` plus untracked files, mapped to
+           crates) AND of every crate that depends on them, and of every crate whose sources mention a changed non-source
+           file (a changed crates/client/testdata/x.txt pulls in the launcher test that include_str!s it). Cargo.toml /
+           Cargo.lock / rust-toolchain / .cargo changes select the whole workspace. The crates whose sources mention a golden
+           (reads_goldens) run on a VM that holds the goldens (`remote.py test`, --vm auto: AWS); the others run with
+           --no-goldens, so they can go to the other VM (--vm auto: Oracle first). A whole-workspace run needs the goldens;
   python   the tools/scripts/test_*.py of every changed script (or of a module it imports / a file it reads), locally;
   np       np_triage.py --check against the freshly generated NOT_PORTED table (the coordinator regenerates the committed
            one at the land, so a stale table is only a note), which still catches a stale tools/scripts/np_kept.txt line.
 
 Nothing runs for a part the branch does not touch (a tools-only branch skips clippy and the Rust tests). The clippy and the
-test job run on the VM at the same time. The last line is `PRELAND OK ...` or `PRELAND FAILED: <reasons>`; exit status 0/1.
+test jobs run on the VMs at the same time. When the jobs are done, this checkout's agent target dirs are deleted on each VM
+they used (`remote.py clean-agent`; --keep leaves them). The last line is `PRELAND OK ...` or `PRELAND FAILED: <reasons>`;
+exit status 0/1.
 
 Usage:
-  python -I tools/scripts/preland.py [--vm aws] [--base main] [--quick] [--dry-run] [--no-remote]
+  python -I tools/scripts/preland.py [--vm auto|aws|oracle] [--base main] [--quick] [--dry-run] [--no-remote] [--keep]
                                       [--crate NAME ...] [--profiles checked,release]
+  --vm           auto (default): each remote job goes to the VM with room (remote.py choose_vm); a VM name pins every job
   --quick        release profile only (a faster, weaker test pass; the land runs both)
-  --dry-run      print the plan (changed files -> crates, tests to run) and exit
+  --dry-run      print the plan (changed files -> crates, tests to run, the VM each remote job would use) and exit
   --no-remote    only the local parts (np, python tests)
+  --keep         keep this checkout's agent target dirs on the VMs (default: deleted after the run, the biggest disk user)
   --crate NAME   treat the crate as touched (repeatable; to time or re-run a pass without editing)
-Logs of the VM jobs: U:/mcwt/reports/preland-<checkout>-{clippy,tests}.log.
+Logs of the VM jobs: U:/mcwt/reports/preland-<checkout>-{clippy,tests,tests-plain}.log.
 """
 import argparse
 import re
@@ -157,17 +162,34 @@ def plan(files, root, ws, scripts_dir, forced=()):
             "python": python_tests(files, scripts_dir)}
 
 
-def test_args(p, profiles):
-    """The testpar arguments (after `--`) for a plan: the profiles and one -p per crate (none = the workspace)."""
+def test_args(p, profiles, crates=None):
+    """The testpar arguments (after `--`) for a plan: the profiles and one -p per crate (none = the workspace). `crates`
+    replaces the plan's list (a job of test_jobs)."""
+    crates = p["test_crates"] if crates is None else crates
     a = [x for prof in profiles for x in ("--profile", prof)]
-    for c in p["test_crates"] or []:
+    for c in crates or []:
         a += ["-p", c]
     # `cargo test --doc -p <bin-only crate>` is an error ("no library targets"): a plan of bin-only crates (the client alone) has no doctests
-    crates = p["test_crates"] or []
     root = Path(__file__).resolve().parents[2]
     if crates and all((root / "crates" / c).is_dir() and not (root / "crates" / c / "src" / "lib.rs").exists() for c in crates):
         a.append("--no-doc")
     return a
+
+
+def reads_goldens(crate, root):
+    """True when the crate's sources mention a golden (oracle/golden paths, mc_golden, a *.golden name): its tests may open the
+    VM's golden files, so they run on a VM that holds them. Conservative: a comment counts."""
+    return any("golden" in f.read_text(encoding="utf-8", errors="replace") for f in Path(root, "crates", crate).rglob("*.rs"))
+
+
+def test_jobs(p, root):
+    """The test jobs of a plan: [(needs_goldens, crates)]. The whole workspace is one job that needs the goldens (crates None);
+    otherwise the crates that read goldens and the rest (which the VM choice may send to the other VM)."""
+    if p["test_crates"] is None:
+        return [(True, None)]
+    gold = [c for c in p["test_crates"] if reads_goldens(c, root)]
+    plain = [c for c in p["test_crates"] if c not in gold]
+    return ([(True, gold)] if gold else []) + ([(False, plain)] if plain else [])
 
 
 def failed_lines(text, limit=8):
@@ -238,14 +260,52 @@ def tail(path, n=25):
         return ""
 
 
+def remote_plan(args):
+    """Prints the VM choice of `remote.py <args>` (the --dry-run of the job: nothing starts); returns its exit status."""
+    i = args.index("--") if "--" in args else len(args)
+    cmd = [sys.executable, "-I", str(SCRIPTS / "remote.py"), *args[:i], "--dry-run", *args[i:]]
+    p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    for ln in (p.stdout + p.stderr).splitlines():
+        if ln.strip():
+            print(f"[preland]   {ln}")
+    return p.returncode
+
+
+def clean_agent_targets(logs, keep):
+    """Deletes this checkout's agent target dirs on each VM a job ran on (the `[remote] <vm> job` lines of the logs), unless
+    `keep`. Prints what it removed; a VM that fails to answer is only a line."""
+    vms = []
+    for log in logs:
+        for vm in re.findall(r"\[remote\] (\w+) job ", read_text(log)):
+            if vm not in vms:
+                vms.append(vm)
+    if keep:
+        print(f"[preland] --keep: this checkout's agent target dirs stay on {', '.join(vms) or 'no VM'}")
+        return
+    for vm in vms:
+        p = subprocess.run([sys.executable, "-I", str(SCRIPTS / "remote.py"), "clean-agent", "--vm", vm], cwd=ROOT,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        for ln in (p.stdout + p.stderr).splitlines():
+            if ln.strip():
+                print(f"[preland] {vm}: {ln}" if p.returncode == 0 else f"[preland] {vm}: clean-agent FAILED: {ln}")
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vm", default="aws")
+    ap.add_argument("--vm", default="auto", help="auto (the VM with room per job) or a VM name for every job")
     ap.add_argument("--base", default="main")
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--profiles", default="checked,release")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-remote", action="store_true")
+    ap.add_argument("--keep", action="store_true", help="keep this checkout's agent target dirs on the VMs")
     ap.add_argument("--crate", action="append", default=[])
     a = ap.parse_args(argv)
     t0 = time.time()
@@ -261,18 +321,32 @@ def main(argv):
         print(f"[preland]   {c} reads changed {', '.join(fs)}")
     print(f"[preland] tests: {'the whole workspace' if p['test_crates'] is None else (', '.join(p['test_crates']) or 'none')}"
           f" ({'+'.join(profiles)}); python: {', '.join(p['python']) or 'none'}; clippy: {'yes' if p['rust'] else 'no (no Rust change)'}")
+    jobs = test_jobs(p, ROOT)
+    for gold, crates in jobs:
+        print(f"[preland]   test job: {'the whole workspace' if crates is None else ', '.join(crates)} "
+              f"({'needs the goldens' if gold else 'no golden file: --no-goldens'})")
     if a.dry_run:
+        if p["rust"] and not a.no_remote:
+            print(f"[preland] clippy on --vm {a.vm}:")
+            remote_plan(["clippy", "--vm", a.vm])
+            for gold, crates in jobs:
+                print(f"[preland] tests on --vm {a.vm} ({'goldens' if gold else '--no-goldens'}):")
+                remote_plan(["test", "--vm", a.vm, *([] if gold else ["--no-goldens"]), "--", *test_args(p, profiles, crates)])
         return 0
     REPORTS.mkdir(parents=True, exist_ok=True)
     tag = re.sub(r"[^A-Za-z0-9_.-]", "_", ROOT.name)[-40:]
-    clippy_log, test_log = REPORTS / f"preland-{tag}-clippy.log", REPORTS / f"preland-{tag}-tests.log"
-    procs = {}
+    clippy_log = REPORTS / f"preland-{tag}-clippy.log"
+    procs, logs = {}, {}  # job key -> Popen / log path
     if p["rust"] and not a.no_remote:
-        procs["clippy"] = start_remote(["clippy", "--vm", a.vm], clippy_log)
-        # the second job starts once the first has synced: two syncs of one checkout at once would race on the bundle
+        procs["clippy"], logs["clippy"] = start_remote(["clippy", "--vm", a.vm], clippy_log), clippy_log
+        # each test job starts once the previous job has synced: two syncs of one checkout at once would race on the bundle
         wait_for(clippy_log, " job ", 180)
-        if p["test_crates"] != []:
-            procs["tests"] = start_remote(["test", "--vm", a.vm, "--", *test_args(p, profiles)], test_log)
+        for gold, crates in jobs:
+            key = "tests" if gold else "tests-plain"
+            log = REPORTS / f"preland-{tag}-{key}.log"
+            procs[key], logs[key] = start_remote(["test", "--vm", a.vm, *([] if gold else ["--no-goldens"]), "--",
+                                                  *test_args(p, profiles, crates)], log), log
+            wait_for(log, " job ", 180)
     results = {}  # step -> (ok, detail)
     results["np"] = np_check(ROOT)
     print(f"[preland] np-triage: {results['np'][1]}", flush=True)
@@ -282,21 +356,29 @@ def main(argv):
         print(f"[preland] python {n}: {'ok' if ok else 'FAILED'}")
         if not ok:
             print(out)
+    test_results = []  # (ok, failed test names, exit status) of each test job
     for name, pr in procs.items():
         rc = pr.wait()
-        log = clippy_log if name == "clippy" else test_log
-        text = Path(log).read_text(encoding="utf-8", errors="replace") if Path(log).exists() else ""
+        text = read_text(logs[name])
         if name == "clippy":
             ok = rc == 0
             passes = re.findall(r"\[clippy\] (.+?) FAILED", text)
             results["clippy"] = (ok, "ok" if ok else ("failed: " + ", ".join(passes) if passes else f"exit {rc}"))
+            print(f"[preland] clippy: {results['clippy'][1]} ({logs[name]})", flush=True)
+            if not ok:
+                print(tail(logs[name], 40))
         else:
-            ok = rc == 0
             names = failed_lines(text)
-            results["tests"] = (ok, "ok" if ok else (f"{len(names)}+ failed: " + "; ".join(names[:3]) if names else f"exit {rc}"))
-        print(f"[preland] {name}: {results[name][1]} ({log})", flush=True)
-        if not ok:
-            print(tail(log, 40))
+            test_results.append((rc == 0, names, rc))
+            print(f"[preland] {name}: {'ok' if rc == 0 else 'failed'} ({logs[name]})", flush=True)
+            if rc != 0:
+                print(tail(logs[name], 40))
+    if test_results:
+        ok = all(r[0] for r in test_results)
+        names = [n for _, ns, _ in test_results for n in ns]
+        bad_rc = next((rc for r_ok, _, rc in test_results if not r_ok), 0)
+        results["tests"] = (ok, "ok" if ok else (f"{len(names)}+ failed: " + "; ".join(names[:3]) if names else f"exit {bad_rc}"))
+    clean_agent_targets(list(logs.values()), a.keep) if logs else None
     bad = [f"{k} {v[1]}" for k, v in results.items() if not v[0]]
     elapsed = time.time() - t0
     if bad:
