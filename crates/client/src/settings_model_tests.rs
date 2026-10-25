@@ -175,6 +175,7 @@ fn changed(s: &'static Setting, env: Env) -> Edit {
         Control::Choice(list) => list.iter().map(|(w, _)| Edit::Set((*w).into())).collect(),
         Control::Slider { .. } => [0.0, 1.0, 0.5, 0.25].iter().filter_map(|p| slider_edit(s, env, *p).map(|(_, e)| e)).collect(),
         Control::FogCurve => vec![Edit::Set("0.5:0.5,1:1".into())],
+        Control::Editor(_) => Vec::new(),
     };
     cands
         .into_iter()

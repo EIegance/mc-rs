@@ -153,6 +153,7 @@ impl App {
             let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let mut st = ctx.stats.borrow_mut();
             st.store.enter(&mc_core::stats_store::world_scope(&folder));
+            crate::inv_sort::store::set_scope(Some(&mc_core::stats_store::world_scope(&folder)));
             st.increment(mc_core::stats::GAMES_STARTED, 1);
         }
         // (the owner, cheats and the other single-player rules are `IntegratedServer::open`'s: `integrated::apply_rules`)
@@ -254,6 +255,7 @@ impl App {
             // (a world that did not start leaves the statistics of its record too)
             if let Some(c) = self.ctx.as_ref() {
                 c.stats.borrow_mut().store.leave();
+                crate::inv_sort::store::set_scope(None);
             }
         }
     }

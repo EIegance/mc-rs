@@ -66,7 +66,7 @@ pub fn same_value(setting: &Setting, a: &str, b: &str) -> bool {
     match setting.control {
         Control::Toggle => matches!((parse_bool(a), parse_bool(b)), (Some(x), Some(y)) if x == y) || words,
         Control::Slider { .. } => matches!((number(a), number(b)), (Some(x), Some(y)) if x == y) || words,
-        Control::Choice(_) | Control::FogCurve => words,
+        Control::Choice(_) | Control::FogCurve | Control::Editor(_) => words,
     }
 }
 

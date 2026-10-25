@@ -1,0 +1,15 @@
+# EXT-SORT-6: a Rust-only scene: the layout editor's tool list (Tool...), the mouse is on the pickaxe.
+golden=menu_options
+rustonly=1
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+optgui=ext:sorttools:213:70

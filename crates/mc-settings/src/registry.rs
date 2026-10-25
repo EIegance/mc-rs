@@ -402,6 +402,8 @@ pub static SETTINGS: &[Setting] = &[
         .hint("How a sorted chest is laid out: in rows, in columns, or by group of items."),
     choice("inv_sort_speed", InventorySorting, "Sort Speed", SORT_SPEEDS, "fast", Live)
         .hint("Slow sorts work on servers that limit how fast you may click."),
+    Setting::new("inv_sort_editor", InventorySorting, "Edit Layouts...", Control::Editor("inv_sort"), Fixed(""), Live)
+        .hint("Set what each inventory slot should hold, and which slots a deposit leaves alone."),
     // ---- Gameplay ----
     slider("simulation_distance", Gameplay, "Simulation", 1, 15, 1, "", "7", NextWorld)
         .integrated("simulation-distance")

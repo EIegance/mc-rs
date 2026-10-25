@@ -82,7 +82,7 @@ fn the_grid_is_vanillas_two_columns() {
 #[test]
 fn the_snapshot_has_a_word_the_registry_accepts_for_every_button() {
     let v = snapshot_of(&gfx_options::GfxOptions::default(), &ext_options::ExtOptions::default(), false);
-    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && !matches!(s.control, Control::FogCurve)) {
+    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && !matches!(s.control, Control::FogCurve | Control::Editor(_))) {
         match (v.get(s.key), s.default) {
             (None, mc_settings::DefaultValue::Absent) => {}
             (None, _) => panic!("{} has no word in the snapshot", s.key),

@@ -82,6 +82,8 @@ mod gui;
 mod hotkeys;
 mod hud_scene;
 mod inv_sort;
+mod inv_sort_pickers;
+mod inv_sort_screen;
 mod inventory_screen;
 mod item_atlas_table;
 mod item_gui_table;
@@ -1113,6 +1115,7 @@ impl App {
                             // `SelectWorldScreen`: `stats.increment(Stats.WORLDS_LOADED, 1)` (in the world's own record with the option)
                             let mut st = ctx.stats.borrow_mut();
                             st.store.enter(&mc_core::stats_store::world_scope(&folder));
+                            crate::inv_sort::store::set_scope(Some(&mc_core::stats_store::world_scope(&folder)));
                             st.increment(mc_core::stats::WORLDS_LOADED, 1);
                         }
                         let dir = worlds::saves_dir(ctx).join(folder);
@@ -1126,6 +1129,7 @@ impl App {
                             // `CreateWorldScreen`: `stats.increment(Stats.WORLDS_CREATED, 1)`
                             let mut st = ctx.stats.borrow_mut();
                             st.store.enter(&mc_core::stats_store::world_scope(&settings.folder));
+                            crate::inv_sort::store::set_scope(Some(&mc_core::stats_store::world_scope(&settings.folder)));
                             st.increment(mc_core::stats::WORLDS_CREATED, 1);
                         }
                         let title = ctx.lang.translate("menu.loadingLevel");
@@ -1186,6 +1190,7 @@ impl App {
                 sound::world_changed();
                 if let Some(c) = self.ctx.as_ref() {
                     c.stats.borrow_mut().store.leave();
+                    crate::inv_sort::store::set_scope(None);
                 }
                 // `GameMenuScreen`'s button: the quit packet (the game's connection drops), then `setWorld(null)`: the server stops
                 self.game = None;
@@ -1225,6 +1230,7 @@ impl App {
             let mut st = ctx.stats.borrow_mut();
             if self.integrated.is_none() {
                 st.store.enter(&mc_core::stats_store::server_scope(&remote.host, remote.port.clamp(0, 65535) as u16));
+                crate::inv_sort::store::set_scope(Some(&mc_core::stats_store::server_scope(&remote.host, remote.port.clamp(0, 65535) as u16)));
             }
             st.increment(mc_core::stats::MULTIPLAYER_GAMES_JOINED, 1);
         }
@@ -1252,6 +1258,7 @@ impl App {
         sound::world_changed();
         if let Some(c) = self.ctx.as_ref() {
             c.stats.borrow_mut().store.leave();
+            crate::inv_sort::store::set_scope(None);
         }
         self.game = None;
         self.stop_integrated();

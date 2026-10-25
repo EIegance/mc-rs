@@ -13,7 +13,9 @@
 //! chest is laid out), `inv_sort_speed=fast|normal|slow` (default fast: clicks per tick). The sort key is the last row of Controls
 //! (`key.sort`, R by default; no 1.6.4 binding), shown only while the extension is on.
 
+pub mod edit;
 pub mod executor;
+pub mod store;
 pub mod trigger;
 
 #[cfg(test)]

@@ -1,0 +1,16 @@
+# EXT-SORT-6: a Rust-only scene (no oracle capture): the inventory layout editor (Options > Extensions > Quality of Life > Sorting > Edit Layouts...) with the Miner preset, slot Hotbar 1 selected, Hotbar 9 and Inventory 1 kept; the mouse is on Hotbar 4 (its tooltip).
+# optgui=ext:sorteditor:<preset>:<slot>:<kept slots joined by +>. The mouse is pinned.
+golden=menu_options
+rustonly=1
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+optgui=ext:sorteditor:miner:h1:h9+m1:98:123

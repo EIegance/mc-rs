@@ -39,8 +39,18 @@ pub fn env() -> Env {
 
 /// Every registry key's word in the options now.
 pub fn snapshot() -> Values {
-    snapshot_of(&gfx_options::current(), &ext_options::current(), settings_store::option_hints())
+    let mut v = snapshot_of(&gfx_options::current(), &ext_options::current(), settings_store::option_hints());
+    // (the keys that have no typed view are read from the store: the file's word, else the default of `snapshot_of`)
+    for key in STORE_KEYS {
+        if let Some(w) = settings_store::with(|s| s.effective(key, &|name| std::env::var(name).ok())) {
+            v.0.insert((*key).to_string(), w);
+        }
+    }
+    v
 }
+
+/// The keys whose value the options screens read from the settings store itself (no typed view): the inventory sorting rows.
+const STORE_KEYS: &[&str] = &["inv_sort", "inv_sort_chest", "inv_sort_speed"];
 
 /// The words of the graphics options, the extension options and Option Hints.
 pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions, option_hints: bool) -> Values {
@@ -51,6 +61,12 @@ pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions,
         }
     }
     m.insert("option_hints".to_string(), if option_hints { "on" } else { "off" }.to_string());
+    // (their defaults; `snapshot` puts the store's words over them)
+    for key in STORE_KEYS {
+        if let Some(d) = mc_settings::setting(key).and_then(|s| s.default_value(false, cfg!(feature = "perf-layer"))) {
+            m.insert((*key).to_string(), d.to_string());
+        }
+    }
     Values(m)
 }
 
@@ -93,6 +109,14 @@ pub fn apply(ctx: &mut Ctx, edits: &[(&'static Setting, Edit)], env: Env) {
     if !gfx.is_empty() {
         let edits: Vec<(&str, Option<&str>)> = gfx.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         gfx_options::edit_many(&edits);
+    }
+}
+
+/// The custom screen a `Control::Editor(name)` row opens.
+pub fn editor(name: &str) -> Box<dyn Screen> {
+    match name {
+        "inv_sort" => Box::new(crate::inv_sort_screen::InvSortScreen::new()),
+        other => panic!("the editor {other:?} is not ported"),
     }
 }
 
@@ -149,12 +173,12 @@ impl SettingsScreen {
     }
 
     /// The screen named `name` (`--open ext:<name>`, the scene key `optgui=ext:<name>:..`): the hub, a page by title (`video`, `frame rate`, `qol`,
-    /// `music`, ...) or the fog curve editor (`curve`).
+    /// `music`, ...) the fog curve editor (`curve`) or a screen of the sorting editor (`sorteditor:..`, `sortitems`, ...: `inv_sort_screen::named`).
     pub fn named(name: &str) -> Option<Box<dyn Screen>> {
         match name.trim().to_ascii_lowercase().as_str() {
             "" | "hub" | "ext" | "extensions" => Some(Box::new(Self::hub())),
             "curve" => Some(Box::new(crate::fog_curve_screen::FogCurveScreen::new())),
-            n => model::parse_page(n).map(|p| Box::new(Self::page(p)) as Box<dyn Screen>),
+            n => crate::inv_sort_screen::named(n).or_else(|| model::parse_page(n).map(|p| Box::new(Self::page(p)) as Box<dyn Screen>)),
         }
     }
 
@@ -303,6 +327,12 @@ impl Screen for SettingsScreen {
                 Item::Setting(s) if matches!(s.control, Control::FogCurve) => {
                     ctx.options.save();
                     return Action::Open(Box::new(crate::fog_curve_screen::FogCurveScreen::new()));
+                }
+                Item::Setting(s) if matches!(s.control, Control::Editor(_)) => {
+                    ctx.options.save();
+                    if let Control::Editor(name) = s.control {
+                        return Action::Open(editor(name));
+                    }
                 }
                 Item::Setting(s) if model::is_slider(s) => self.slider_moved(ctx, i),
                 Item::Setting(s) => {
