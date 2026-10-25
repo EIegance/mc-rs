@@ -356,3 +356,35 @@ fn taau_the_gui_after_the_world_is_native_and_not_filtered() {
     }
     rig.finish();
 }
+
+#[test]
+fn taau_a_mover_rectangle_takes_the_new_frame_and_the_rest_keeps_its_history() {
+    let Some(rig) = Rig::new() else { return };
+    // the history of a still camera (24 frames), then frames whose left half is a mover rectangle
+    for i in 0..24 {
+        taau_frame(&rig, 100, i, 0.0, 0.0);
+    }
+    let kept = taau_frame(&rig, 100, 24, 0.0, 0.0);
+    let mut inside = Vec::new();
+    for i in 25..30u64 {
+        let j = taau::jitter(i, 100);
+        let ndc = taau::jitter_ndc(j, (W, H));
+        assert!(rig.r.lock().unwrap().begin_frame().expect("begin_frame"));
+        rig.emu.world_begin(100, AaMode::Taau);
+        rig.scene(ndc, 0.0);
+        rig.emu.taau_camera(camera(0.0, j, false));
+        rig.emu.taau_dynamic(vec![[0.0, 0.0, 0.5, 1.0]]);
+        rig.emu.world_end(Upscaler::Bilinear);
+        inside = rig.read();
+        rig.r.lock().unwrap().end_frame().expect("end_frame");
+    }
+    // flat colours stay exact in both halves; the right half (history) is as steady as before, the left one is the new frame alone
+    for (x, y) in [(10, 60), (60, 60), (110, 20), (30, 5)] {
+        let (a, b) = (px(&kept, x, y), px(&inside, x, y));
+        assert!((0..3).all(|k| a[k].abs_diff(b[k]) <= 3), "({x}, {y}): {a:?} vs {b:?}");
+    }
+    let right: Vec<u8> = (0..H).flat_map(|y| (72..W).map(move |x| (x, y))).flat_map(|(x, y)| px(&kept, x, y)).collect();
+    let right_now: Vec<u8> = (0..H).flat_map(|y| (72..W).map(move |x| (x, y))).flat_map(|(x, y)| px(&inside, x, y)).collect();
+    assert!(mae(&right, &right_now) < 1.0, "the half with history changed by {}", mae(&right, &right_now));
+    rig.finish();
+}
