@@ -63,7 +63,7 @@ pub struct ExtPage {
     /// The text as last read from or written to the disk (for a file that does not exist yet: the text of its defaults).
     base: String,
     exists: bool,
-    cross: Option<fn(&dyn Fn(&str) -> String) -> Vec<(String, String)>>,
+    cross: Option<mc_settings::ext_files::CrossCheck>,
 }
 
 fn read_utf8(path: &Path) -> Result<String, String> {

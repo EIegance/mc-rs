@@ -5,6 +5,9 @@
 
 use crate::ext::ExtKey;
 
+/// The cross-field rules of a file: over the values (`get` gives the file's value or the default), `(key, message)` per broken rule.
+pub type CrossCheck = fn(&dyn Fn(&str) -> String) -> Vec<(String, String)>;
+
 /// One known parameter file.
 #[derive(Clone, Copy, Debug)]
 pub struct ExtSpec {
@@ -20,7 +23,7 @@ pub struct ExtSpec {
     /// The comment block of a file the manager creates (a schema file).
     pub header: &'static str,
     /// The cross-field rules over the values (`get` gives the file's value or the default): `(key, message)` per broken rule.
-    pub cross: Option<fn(&dyn Fn(&str) -> String) -> Vec<(String, String)>>,
+    pub cross: Option<CrossCheck>,
 }
 
 /// The known files, in the order the Server Manager lists them.

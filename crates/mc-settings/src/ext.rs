@@ -315,7 +315,7 @@ impl ExtDoc {
         if !self.lines.is_empty() && !matches!(self.lines.last(), Some(Line::Other(s)) if s.trim().is_empty()) {
             self.push_line(Line::Other(String::new()));
         }
-        if !k.section.is_empty() && !self.sections().iter().any(|s| *s == k.section) {
+        if !k.section.is_empty() && !self.sections().contains(&k.section) {
             self.push_line(Line::Other(section_line(&k.section)));
             self.push_line(Line::Other(String::new()));
         }
