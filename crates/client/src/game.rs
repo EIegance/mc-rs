@@ -2543,17 +2543,16 @@ impl Game {
             return;
         }
         // (a test's lights are used as they are: they are placed to be, or not to be, near the camera)
-        let picked = match dl::forced_probe() {
+        let picked = crate::frame_log::span("dynlight", || match dl::forced_probe() {
             Some(p) => dl::probe_sources(p, cam),
             None => dl::select(self.dyn_light_sources(mode, cam, partial), cam, f64::from(ctx.options.render_distance_blocks()), mode.max_lights(), &|lo, hi| frustum.is_visible(cam, lo, hi)),
-        };
+        });
         if !picked.is_empty() {
             dl::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             dl::LIGHTS.fetch_add(picked.len() as u64, std::sync::atomic::Ordering::Relaxed);
         }
         dl::set_frame(&picked);
         self.renderer.set_dyn_lights(&picked);
-        crate::frame_log::lap("l_dynlight");
     }
 
     /// Every light source the game holds: the entities of the live world, the server's table or the viewed scene (the dropped items, the players' held items,

@@ -10,7 +10,7 @@ these variants, the first being the baseline:
   * `n1`, `n8` ... the option on with N level 14 lights on a ring of 4 blocks round the camera (`MC_GFX_DYN_PROBE=near:N`: every vertex of the sections
     the spheres touch pays the per-light loop; the worst case of a crowd of torch carriers).
 Per variant (medians over the rounds of the measured frames' means): the frame's GPU ms, the terrain pass' GPU ms (`#g_l_terrain`: the GPU time from the
-previous mark to the end of the terrain lap), the main thread's CPU ms (`cpu_total`) and the gather's own lap (`l_dynlight`). Run it with the game idle,
+previous mark to the end of the terrain lap), the main thread's CPU ms (`cpu_total`) and the gather's own span (`dynlight`). Run it with the game idle,
 or say "user game running" next to the numbers (`--wait` waits for other clients).
 """
 import argparse
@@ -35,7 +35,7 @@ def summarize(rows):
         return None
     n = len(rows)
     out["cpu"] = sum(r.get("cpu_total", 0.0) for _, r in rows) / n
-    out["l_dynlight"] = sum(r.get("l_dynlight", 0.0) for _, r in rows) / n
+    out["dynlight"] = sum(r.get("dynlight", 0.0) for _, r in rows) / n
     out["terrain_gpu"] = sum(r.get("#g_l_terrain", 0.0) for _, r in rows) / n / 1000.0
     return out
 
@@ -85,7 +85,7 @@ def main():
                         print(f"{tag}: no result", flush=True)
                         continue
                     res.setdefault((size, kind, name, view, vname), []).append(m)
-                    print(f"{tag}: {m['frames']} frames, gpu {m['#gpu_us']:.3f} ms, terrain gpu {m['terrain_gpu']:.3f}, cpu {m['cpu']:.3f}, gather {m['l_dynlight']:.4f}", flush=True)
+                    print(f"{tag}: {m['frames']} frames, gpu {m['#gpu_us']:.3f} ms, terrain gpu {m['terrain_gpu']:.3f}, cpu {m['cpu']:.3f}, gather {m['dynlight']:.4f}", flush=True)
                     time.sleep(1)
     print()
     for size in sizes:
@@ -98,7 +98,7 @@ def main():
                 if not ms:
                     continue
                 med = lambda k: statistics.median(m.get(k, 0.0) for m in ms)  # noqa: E731
-                row = (med("#gpu_us"), med("terrain_gpu"), med("cpu"), med("l_dynlight"), med("drawn"))
+                row = (med("#gpu_us"), med("terrain_gpu"), med("cpu"), med("dynlight"), med("drawn"))
                 print(f"{vname:8} {row[0]:10.3f} {row[1]:12.3f} {row[2]:8.3f} {row[3]:10.4f} {row[4]:6.0f}")
                 if base is None:
                     base = row
