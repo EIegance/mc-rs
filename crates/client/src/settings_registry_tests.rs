@@ -10,7 +10,7 @@ const FPS_NOTCHES: i32 = 27;
 
 /// The keys the registry does not take from the code: the Option Hints switch is new in the registry (SET-3 reads it); the inventory sorting
 /// keys have no typed view either (`inv_sort/mod.rs` reads them from the store).
-const REGISTRY_ONLY: &[&str] = &["option_hints", "inv_sort", "inv_sort_chest", "inv_sort_speed"];
+const REGISTRY_ONLY: &[&str] = &["option_hints", "inv_sort", "inv_sort_chest", "inv_sort_speed", "inv_sort_editor"];
 
 fn code_keys() -> Vec<String> {
     let mut keys = gfx::file_order();
