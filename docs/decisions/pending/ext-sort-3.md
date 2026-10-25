@@ -14,7 +14,7 @@ seventeenth binding, rebindable in Controls; vanilla's pick, drop, number keys a
 **Choices.**
 - Rows: `inv_sort` (QoL, off), and on a new page Quality of Life > Sorting (`PageId::InventorySorting`): `inv_sort_chest`
   (Rows / Columns / Groups / Group Columns, default **Groups**, the design's default) and `inv_sort_speed` (Fast / Normal / Slow, default
-  Fast), both greyed until the master is on. Read through the store (like `option_hints`), no typed `ExtOptions` view.
+  Fast), (no `needs`: the registry requires a needed toggle on the same page; they act only while the master is on). Read through the store (like `option_hints`), no typed `ExtOptions` view.
 - Controls with the seventeenth key: pitch 21 instead of 24 (nine rows of two from `height / 6 - 12` end at 237 px of 240); only while on.
 - Only with a container or the inventory screen open (brief); the creative screen only on its Inventory tab. Hover: over the container's
   slots the container (if sortable), over the player's slots the player part, outside the slots the container or else the player part.

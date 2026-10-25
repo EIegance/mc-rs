@@ -307,7 +307,6 @@ fn the_registry_rows_are_the_words_the_code_reads() {
     assert_eq!(parsed, [Speed::Fast, Speed::Normal, Speed::Slow]);
     assert!(matches!(row("inv_sort_speed").default, DefaultValue::Fixed("fast")));
     for k in ["inv_sort_chest", "inv_sort_speed"] {
-        assert_eq!(row(k).needs, Some("inv_sort"));
         assert_eq!(row(k).page, mc_settings::PageId::InventorySorting);
     }
 }

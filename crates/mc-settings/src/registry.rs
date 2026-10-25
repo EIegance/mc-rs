@@ -397,12 +397,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("light_overlay_hide_safe", LightOverlay, "Hide Safe", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY_HIDE_SAFE"])
         .hint("Only the red marks are drawn."),
-    // ---- Quality of Life > Sorting ----
+    // ---- Quality of Life > Sorting (no `needs`: a toggle a row needs must be on the same page; they act only while Inventory Sorting is on) ----
     choice("inv_sort_chest", InventorySorting, "Chests", SORT_CHESTS, "groups", Live)
-        .needs("inv_sort")
         .hint("How a sorted chest is laid out: in rows, in columns, or by group of items."),
     choice("inv_sort_speed", InventorySorting, "Sort Speed", SORT_SPEEDS, "fast", Live)
-        .needs("inv_sort")
         .hint("Slow sorts work on servers that limit how fast you may click."),
     // ---- Gameplay ----
     slider("simulation_distance", Gameplay, "Simulation", 1, 15, 1, "", "7", NextWorld)
