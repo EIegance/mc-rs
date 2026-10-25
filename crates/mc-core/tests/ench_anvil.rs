@@ -141,23 +141,20 @@ fn a_forged_result_slot_is_never_taken() {
 }
 
 #[test]
-fn rename_only_takes_the_vanilla_levels_and_no_material_and_keeps_the_history() {
+fn rename_only_takes_one_level_and_no_material_and_keeps_the_history() {
     let mut r = rig(true, false);
     let mut l = heavy(0);
     RepairState { repair_debt: 3_000_000, merge_debt: 1_000_000, merge_count: 1 }.write(&mut l);
     r.put(Some(l.clone()), None, 60);
     let (_, ev) = r.run(false, 60, |m| m.anvil_set_item_name("Digger"));
     let _ = ev;
-    let want = {
-        let mut st = anvil::AnvilState { item_name: Some("Digger".into()), ..Default::default() };
-        let (res, _) = anvil::update_result(&mut st, &Some(l.clone()), &None, false);
-        (res.unwrap(), st.repair_cost)
-    };
-    assert_eq!(r.menu.anvil.repair_cost, want.1);
+    // the flat anvil.rename-cost (1), whatever the item and its prior work
+    assert_eq!(r.menu.anvil.repair_cost, 1);
     let (taken, events) = r.take(false, 60);
     let taken = taken.unwrap();
-    assert!(same(&Some(taken.clone()), &Some(want.0)));
-    assert_eq!(levels_taken(&events), vec![-want.1]);
+    assert_eq!(anvil::custom_hover_name(&taken).as_deref(), Some("Digger"));
+    assert_eq!(anvil::repair_cost(&taken), anvil::repair_cost(&l), "a rename adds no prior work");
+    assert_eq!(levels_taken(&events), vec![-1]);
     assert_eq!(RepairState::read(&taken), RepairState::read(&l), "a rename never touches the history");
     assert!(r.menu.grid[1].is_none());
 }
