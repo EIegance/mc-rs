@@ -3152,6 +3152,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
     worlds::SceneSpec {
         dir: game_dir.join("saves").join(keys.get("save").cloned().unwrap_or_else(|| "scene".into())),
         chunks,
+        client_light: Some(game_dir.join("clientlight.nbt")).filter(|p| p.exists()),
         camera: (coord("x", 0, 0.0), coord("y", 1, 64.0), coord("z", 2, 0.0), num("yaw", 0.0) as f32, num("pitch", 0.0) as f32),
         last_camera: (
             num("lastx", coord("x", 0, 0.0)),

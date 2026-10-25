@@ -274,6 +274,8 @@ def render_rust(name, exe):
         scene_packs.build(game, keys["packs"].split(","))
     shutil.copytree(gold / "world", game / "saves" / keys.get("save", "scene"))
     shutil.copy(gold / "chunks.txt", game / "chunks.txt")
+    if (gold / "clientlight.nbt").exists():  # the light the original client's chunks held (GFXFIX-3; the saved world has the server's)
+        shutil.copy(gold / "clientlight.nbt", game / "clientlight.nbt")
     if (gold / "particles.txt").exists():  # the seeds of the particles' own Randoms (D178)
         shutil.copy(gold / "particles.txt", game / "particles.txt")
     if (gold / "outline.txt").exists():  # the original's selection boxes (D209, the `outlinedump` scenes)
