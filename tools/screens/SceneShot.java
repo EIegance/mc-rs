@@ -1124,6 +1124,11 @@ public final class SceneShot extends Minecraft {
                 System.out.println("SceneShot: server paused (saved) at tick " + ticksInWorld);
             }
         }
+        if (savePhase == 2 && ticksInWorld == pausedAt + 5 && scene.getProperty("rebuild") != null) {
+            // rebuild=1 (GFXFIX-3): every render chunk compiled again from the client world as it is now. A chunk compiled while its neighbours
+            // were still arriving keeps that light / those blocks until something marks it dirty; the port draws the world as it ends up
+            this.worldRenderer.reload();
+        }
         if (savePhase == 2 && ticksInWorld >= pausedAt + 40 && dirty.isEmpty() && this.width == sw && this.height == sh) {
             quietTicks++;
         } else {

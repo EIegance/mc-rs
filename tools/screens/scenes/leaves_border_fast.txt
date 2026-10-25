@@ -1,3 +1,4 @@
+# the same view with fast graphics (opaque leaves)
 seed=1
 x=440.5
 y=85
@@ -11,3 +12,4 @@ width=1280
 height=720
 opt.viewDistance=1
 opt.fancyGraphics=false
+rebuild=1
