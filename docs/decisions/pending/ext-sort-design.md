@@ -1,0 +1,37 @@
+## D-pending: EXT-SORT - client inventory / chest sorting by window clicks, tool-type hotbar rules, groups.csv order (design)
+
+**What.** Design `docs/extensions/inventory-sorting-design.md` with slices EXT-SORT-1..8. A client extension: the sort is
+planned on a clone with the port's own `mc_core::menu::Menu::click` and sent as ordinary 102 window clicks. The executor
+pipelines the clicks, bounds how many are in flight (Fast 16/tick and 32 in flight, Normal 4/8, Slow stop-and-wait), and
+aborts and re-plans on a refusal (106 false) or on any 103/104 for the window. During a sort such a packet is always
+foreign, because vanilla suppresses echoes to the clicker (`useItemCooldown`). Before a re-plan it forces a 104
+resync with a no-op click on slot -1 (X clicks are never refused, so this is the only way to get the server's
+truth). The cursor ends empty: a screen close finishes the current chain first. `MCRS|Sort` is an optional one-step path on the Rust server (`sort-assist`).
+
+**Choices.**
+- The default sort key is R (no 1.6.4 binding; Inventory Tweaks' key). It is a registry KeyBinding row on the new
+  Inventory Sorting page, because Controls has no room for a 17th row at 240 px. Middle-click sorting and sort buttons
+  are off (they change vanilla input or pixels). Double-click sorting is not adopted (it is a vanilla gesture).
+- Hotbar rules are by tool type with a "best" ranking: harvest level / speed / damage, enchantments, effective
+  durability; Save Worn Tools (< 5 %, min 2); Prefer <enchantment>; Most Worn. There are up to 3 fallbacks per slot,
+  plus Keep Empty and Locked.
+- Chest orders: Rows, Columns, Groups (regions per `groups.csv` group, levels L0..L3), Group Columns, and remembered
+  per-chest layouts (Ctrl+R). Shift+R does Quick Stack (over the container) and Restock (over the inventory).
+- Planner: merge pass, then a whole-stack permutation matched **by kind** (so a cursor click always swaps or places,
+  never merges), with union-find merging of cycles, then a partial-stack fix-up. Cost `|R| + cycles`, which is minimal
+  among left-click plans (sketch in the design, BFS check in the tests). In the player part, hotbar swaps (mode 2) do a
+  k-cycle with k-1 clicks; mode 2 is never used on container slots, where vanilla does `addItem` instead of a swap.
+- The layouts file is `rust-sorting.txt` (per player name, a layout per world/server scope, remembered chests),
+  separate from `rust-extensions.txt`.
+
+**Data fix (same branch).** groups.csv review (coordinator): fireworks 401/402 are crafted (`FireworksRecipe`) and moved
+to misc. The dragon egg drops when it falls onto a torch (`DragonEggBlock.tryFall`) and moved to decoration. Moved to
+creative only: the spawner (block entity, so `hasSilkTouchDrops` is false), sponge (no 1.6.4 source), infested blocks
+(silk touch gives plain stone), and mob heads other than the wither skull (only `SkeletonEntity` drops a skull).
+`check_sort_groups.py`: SORT GROUPS OK.
+
+**Alternatives.** Inventory-Sorter's model, rejected: send the whole plan in one tick without tracking 106, and A-Z or
+creative-tab order. Server-required sorting, rejected: it must work on vanilla servers. Plans using right-click splits,
+rejected: they never beat whole-stack moves for these targets.
+
+**Open (user).** R or unbound; middle-click default; `sort-assist` default on; region granularity; worn threshold.
