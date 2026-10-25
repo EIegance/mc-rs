@@ -289,8 +289,9 @@ Already specified in SODIUM_PLAN T11 / section 4. Measured justification: terrai
 
 ## 7. Next steps outside the top 5
 
-- **SOD-19 (S).** Region-level frustum shortcut for vanilla's chunk flags in `cull`, with the per-chunk `f64` test at boundaries. Identity:
+- **SOD-19 (S), done (`region_cull`, default on).** Region-level frustum shortcut for vanilla's chunk flags in `cull`, with the per-chunk `f64` test at boundaries. Identity:
   the flag array and the F3 counters are equal every frame, compared with a brute force over random cameras.
+  Result: `cull` span 0.039 -> 0.033 ms (view 8), 0.119 -> 0.086 (16), 0.726 -> 0.323 (32) on the surface; cave 0.163 -> 0.093 (16), 0.761 -> 0.358 (32); 511M sections compared live, 0 differences; screens 0.000 %.
 - **SOD-20 (S), done.** Cached fancy cloud mesh with an exact shader scroll, Vulkan (`vk_cached_clouds`; no product in the shader, so nothing to fuse).
 - **SOD-21 (S, look, default off).** `rain_radius = fancy | fast`.
 - **SOD-22 (M).** Sky after the opaque pass with a depth-equal-clear test, when no pre-terrain clouds are drawn.

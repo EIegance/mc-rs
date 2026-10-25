@@ -20,6 +20,8 @@
 //! - `section_graph=on|off` (SOD-6, `renderer=vulkan`): sections that no line of sight from the eye reaches past the drawn opaque faces are
 //!   left out of the terrain passes (`section_graph.rs`). The picture is the same; default [`SECTION_GRAPH_DEFAULT`] (off). `section_graph_gl=on|off`:
 //!   the same for the `gl` renderer, default off (the GL renderer's call sequence is the parity reference). Both apply at once.
+//! - `region_cull=on|off` (SOD-19, both renderers; the flags and the picture are the same): the chunk frustum flags of `cullChunks` are decided per region, column and
+//!   quarter column where a whole box is inside or outside the view, and only the boxes a plane cuts run vanilla's per-chunk test. Default [`REGION_CULL_DEFAULT`] (on). Applies at once.
 //! - `vk_opaque_front_to_back=on|off` (SOD-15, `renderer=vulkan` with the native terrain and `gpu_culling`; the picture is the same): the opaque terrain's regions are
 //!   drawn nearest first (by the distance from the eye to the region's box), so the depth test rejects hidden fragments early. Only the order of the draws
 //!   changes. Default [`VK_OPAQUE_FRONT_TO_BACK_DEFAULT`]. Applies at once.
@@ -158,6 +160,8 @@ pub struct GfxOptions {
     /// `section_graph` (SOD-6; the Vulkan renderer's) and `section_graph_gl` (the OpenGL renderer's).
     pub section_graph: bool,
     pub section_graph_gl: bool,
+    /// `region_cull` (SOD-19; both renderers): the chunk frustum flags are set per region where a whole box is surely in or out.
+    pub region_cull: bool,
     /// `vk_opaque_front_to_back` (SOD-15; only the Vulkan renderer's native terrain reads it).
     pub vk_opaque_front_to_back: bool,
     /// `vk_solid_split` (SOD-10; only the Vulkan renderer's native terrain reads it).
@@ -254,6 +258,7 @@ impl Default for GfxOptions {
             vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
             vk_vertex_palette: VK_VERTEX_PALETTE_DEFAULT,
             section_graph_gl: false,
+            region_cull: REGION_CULL_DEFAULT,
             emu_thread: EMU_THREAD_DEFAULT,
             entity_indirect: ENTITY_INDIRECT_DEFAULT,
             vk_dry_entities_sink: VK_DRY_ENTITIES_SINK_DEFAULT,
@@ -396,6 +401,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_gpu_translucent = resolve_switch(&value, "vk_gpu_translucent", VK_GPU_TRANSLUCENT_DEFAULT, warnings);
     o.section_graph = resolve_switch(&value, "section_graph", SECTION_GRAPH_DEFAULT, warnings);
     o.section_graph_gl = resolve_switch(&value, "section_graph_gl", false, warnings);
+    o.region_cull = resolve_switch(&value, "region_cull", REGION_CULL_DEFAULT, warnings);
     o.vk_opaque_front_to_back = resolve_switch(&value, "vk_opaque_front_to_back", VK_OPAQUE_FRONT_TO_BACK_DEFAULT, warnings);
     o.vk_solid_split = resolve_switch(&value, "vk_solid_split", VK_SOLID_SPLIT_DEFAULT, warnings);
     o.vk_watertight_seams = resolve_switch(&value, "vk_watertight_seams", VK_WATERTIGHT_DEFAULT, warnings);
@@ -574,6 +580,7 @@ fn apply_section_graph(o: &GfxOptions) {
 fn apply_live(o: &GfxOptions) {
     CTM_LIVE.store(o.connected_textures as u8, Ordering::Relaxed);
     LIVE[0].store(o.particle_culling, Ordering::Relaxed);
+    crate::region_cull::set_enabled(o.region_cull);
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
     LIVE[2].store(o.client_relight, Ordering::Relaxed);
     LIVE[3].store(o.slab_shading_fix, Ordering::Relaxed);
@@ -849,6 +856,10 @@ fn resolve_entity_path(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Ve
         }),
     }
 }
+
+/// The default of `region_cull` (SOD-19): on. `cullChunks` sets a render chunk's frustum flag without its own test where the region, the column or a
+/// quarter of it is wholly inside or outside the frustum (with a margin); the flags are the per-chunk test's (`region_cull.rs` tests them against it).
+pub const REGION_CULL_DEFAULT: bool = true;
 
 // ---- SOD-6: the section graph (a separate block; docs/decisions/pending/<branch>.md) ----
 
@@ -1208,7 +1219,7 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 #[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "section_graph", "section_graph_gl", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "section_graph", "section_graph_gl", "region_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1290,6 +1301,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("vk_solid_split".into(), onoff(o.vk_solid_split)));
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
+    v.push(("region_cull".into(), onoff(o.region_cull)));
     v.push(("vk_watertight_seams".into(), onoff(o.vk_watertight_seams)));
     v.push(("vk_vertex_palette".into(), onoff(o.vk_vertex_palette)));
     v.push(("emu_thread".into(), onoff(o.emu_thread)));
