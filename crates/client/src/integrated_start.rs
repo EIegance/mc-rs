@@ -83,6 +83,7 @@ fn host_config(ctx: &Ctx, dir: PathBuf, name: &str, level: &LevelData, enchantin
         None => (view, mc_server::settings::VANILLA_MAX_VIEW_DISTANCE),
     };
     HostConfig {
+        clock_seed: None,
         seed: level.seed,
         generate_structures: level.map_features,
         // (`ChunkMap::new` asserts 3..=32, 15 at most without the extension; the host clamps the simulation distance itself)
