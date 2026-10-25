@@ -339,6 +339,8 @@ pub static SETTINGS: &[Setting] = &[
     tog("stats_per_world", QualityOfLife, "Stats per World", "off", NextWorld)
         .env(&["MC_STATS_PER_WORLD"])
         .hint("Each world and server keeps its own achievements and statistics; off is vanilla's one record per user."),
+    // The client's half of skin sharing. The server's permission is `share-skins` (a dedicated-server row in the Server section below,
+    // shown by the Server Manager's Extensions tab): the server hands a skin out only when that is on.
     tog("share_skin", QualityOfLife, "Share My Skin", "on", NextWorld)
         .hint("Your skin is sent to the server, which hands it to the other Rust players; off sends nothing."),
     tog("fps_overlay", QualityOfLife, "FPS Counter", "off", Live)
