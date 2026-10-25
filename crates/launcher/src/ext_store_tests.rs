@@ -44,22 +44,23 @@ fn expected() -> HashMap<String, String> {
 /// The keys the `launcher.json` of the launcher before SET-5 carried, as `legacy.rs` reads them (its fields, the nested `graphics` object and
 /// the derived ones). FROZEN: the old format never gains a field, so this list never changes. Every other registry key is new (see
 /// [`not_in_launcher_json`]), which keeps a new option from editing this file.
-const OLD_LAUNCHER_JSON_KEYS: [&str; 99] = [
+const OLD_LAUNCHER_JSON_KEYS: [&str; 104] = [
     "animated_textures", "anisotropic", "announce_achievements", "background_fps", "beacon_beam", "client_relight", "clouds",
     "connected_textures", "ctrl_sprint", "cull_leaves", "depth_fog", "emu_thread", "enchanting_hints", "enchanting_rework",
     "entity_distance", "entity_indirect", "entity_path", "far_block_particles", "fill_order", "flight_key", "flight_recorder",
-    "flight_seconds", "fog_mode", "fog_start", "fps_limit", "fps_overlay", "frame_limiter", "gpu_culling", "gui_path", "instant_travel",
-    "item_path", "light_overlay", "light_overlay_hide_safe", "light_overlay_mode", "light_overlay_radius", "light_overlay_red",
-    "light_overlay_source", "limiter_point", "mipmap_levels", "modern_stats_screen", "name_tags", "particle_amount_block_break",
-    "particle_amount_crit", "particle_amount_explosion", "particle_amount_flame", "particle_amount_other", "particle_amount_portal",
-    "particle_amount_potion", "particle_amount_redstone", "particle_amount_smoke", "particle_amount_water", "particle_culling",
-    "particle_path", "perf_layer", "potion_particles", "render_distance", "render_distance_gl", "render_scale", "renderer",
-    "section_graph", "section_graph_gl", "server_view_distance", "share_skin", "simulation_distance", "skin_transparency", "sky",
-    "sky_path", "slab_shading_fix", "sound_ambient", "sound_blocks", "sound_friendly", "sound_hostile", "sound_jukebox", "sound_master",
-    "sound_music", "sound_players", "sound_weather", "stars", "stats_per_world", "sun_moon", "terrain_path", "uncapped_fps", "upscaler",
-    "vk_cached_clouds", "vk_dry_entities_sink", "vk_gpu_translucent", "vk_native_model_walk", "vk_opaque_front_to_back", "vk_solid_split",
-    "vk_tier", "vk_vertex_palette", "vk_watertight_seams", "weather_opacity", "zoom_amount", "zoom_easing", "zoom_easing_speed",
-    "zoom_hide", "zoom_key", "zoom_scroll",
+    "flight_seconds", "fog_curve", "fog_mode", "fog_scale", "fog_start", "fps_limit", "fps_overlay", "frame_limiter", "gpu_culling",
+    "gui_path", "instant_travel", "item_path", "lazy_animation", "light_overlay", "light_overlay_hide_safe", "light_overlay_mode",
+    "light_overlay_radius", "light_overlay_red", "light_overlay_source", "limiter_point", "mipmap_levels", "modern_stats_screen",
+    "name_tags", "occlusion_culling", "particle_amount_block_break", "particle_amount_crit", "particle_amount_explosion",
+    "particle_amount_flame", "particle_amount_other", "particle_amount_portal", "particle_amount_potion", "particle_amount_redstone",
+    "particle_amount_smoke", "particle_amount_water", "particle_culling", "particle_path", "perf_layer", "potion_particles",
+    "render_distance", "render_distance_gl", "render_scale", "renderer", "rod_fix", "section_graph", "section_graph_gl",
+    "server_view_distance", "share_skin", "simulation_distance", "skin_transparency", "sky", "sky_path", "slab_shading_fix",
+    "sound_ambient", "sound_blocks", "sound_friendly", "sound_hostile", "sound_jukebox", "sound_master", "sound_music", "sound_players",
+    "sound_weather", "stars", "stats_per_world", "sun_moon", "terrain_path", "uncapped_fps", "upscaler", "vk_cached_clouds",
+    "vk_dry_entities_sink", "vk_gpu_translucent", "vk_native_model_walk", "vk_opaque_front_to_back", "vk_solid_split", "vk_tier",
+    "vk_vertex_palette", "vk_watertight_seams", "weather_opacity", "zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_hide",
+    "zoom_key", "zoom_scroll",
 ];
 
 /// The client keys the old `launcher.json` never had, derived from the registry: an option added to the registry is covered with no edit here.
