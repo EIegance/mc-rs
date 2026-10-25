@@ -65,10 +65,10 @@ spawn eggs (reference `Entities.registerWithSpawnEgg`). Nothing here changes van
 
 ## Groups
 
-1. **building: natural**: dirt, grass, mycelium; sand, gravel, clay block, sponge; netherrack, soul sand, end stone,
+1. **building: natural**: dirt, grass, mycelium; sand, gravel, clay block; netherrack, soul sand, end stone,
    obsidian; snow block, snow layer, ice, cobweb. Natural terrain blocks a player carries for building.
 2. **building: stone**: stone and cobblestone families (block, slab, stairs, wall, mossy), stone bricks (4 variants with
-   slab and stairs), sandstone (3 variants, slab, stairs), silverfish (infested stone) blocks last.
+   slab and stairs), sandstone (3 variants, slab, stairs). Infested (silverfish) blocks are creative only.
 3. **wood**: every wood type in one run per type: logs, planks, slab, stairs, fences, gate, door, trapdoor, plate, button,
    sign. The legacy stone-slab id 44 meta 2 is an oak plank slab, so it is oak here. Wood sticks and bowls are materials.
 4. **building: crafted**: bricks (block, slab, stairs), nether brick (block, slab, stairs, fence), bookshelf.
@@ -93,14 +93,14 @@ spawn eggs (reference `Entities.registerWithSpawnEgg`). Nothing here changes van
 16. **brewing**: glass bottle, brewing stand item, cauldron item; potion bases; 52 effect potions; ingredients (nether
     wart, blaze powder, magma cream, spider eye, fermented spider eye, ghast tear, glistering melon, sugar).
 17. **mob drops**: bones and hides (bone, string, feather, leather, slimeball); gunpowder, blaze rod; ender pearl, eye of
-    ender; nether star; mob heads (see edge cases).
+    ender; nether star; the wither skeleton skull (see edge cases).
 18. **materials**: stick, bowl; flint; clay ball, brick, nether brick item.
-19. **decoration**: painting, item frame, flower pot item, ladder; dragon egg is in `creative only` (see below).
+19. **decoration**: painting, item frame, flower pot item, ladder; dragon egg (trophies).
 20. **storage and utility**: chests (trapped, ender); crafting table, furnace, enchanting table, anvil (3 metas); bed
-    item, beacon; monster spawner (silk touch route).
+    item, beacon.
 21. **music**: the 12 discs, jukebox, note block.
 22. **misc**: books (paper, book, book and quill, written book, enchanted book); throwables (snowball, egg, fire charge);
-    bottle o' enchanting.
+    bottle o' enchanting; fireworks (star, then rocket).
 23. **creative only**: no survival route at all (see definition below).
 
 ## Edge cases decided
@@ -108,9 +108,16 @@ spawn eggs (reference `Entities.registerWithSpawnEgg`). Nothing here changes van
 - **Bucket is a tool.** It is used on the world like the other implements and sorts after the tool types. Milk bucket is
   food (drunk, no tool use).
 - **TNT is redstone** (redstone-triggered explosive, lives with redstone). TNT minecart stays with minecarts.
-- **Mob heads** go to `mob drops` (heads), because mobs drop them. The skull block (144) is creative only.
+- **Mob heads**: only the wither skeleton skull (397:1) has a survival route in 1.6.4 (`SkeletonEntity`'s rare drop;
+  no charged-creeper head drops yet), so it is in `mob drops`; skeleton, zombie, player and creeper heads (397:0, 2, 3,
+  4) and the skull block (144) are creative only.
 - **Spawn eggs** are creative only: the port's tables have no survival source for them.
-- **Spawner** is `storage and utility` (silk touch gives it), not creative only.
+- **Spawner** is creative only: it has a block entity, so `Block.hasSilkTouchDrops` is false (drops XP only).
+- **Sponge** is creative only: 1.6.4 generates none and nothing drops or crafts it.
+- **Infested blocks** (97) are creative only: `InfestedBlock.getSilkTouchDrop` gives plain stone, cobblestone or
+  stone bricks.
+- **Fireworks** (401, 402) are crafted (`FireworksRecipe`, a special recipe that is not in `recipe_table.rs`): `misc`.
+- **Dragon egg**: a falling egg (`DragonEggBlock.tryFall`) that lands on a torch drops as an item: `decoration`.
 - **Block forms of items**: where a block does not drop itself (sign, door, redstone wire, repeater and comparator
   blocks, cake, bed, brewing stand, cauldron, flower pot, skull, crops, cocoa, sugar cane, nether wart, tripwire,
   double slabs), the stack id is creative only and the survival item (sign 323, door 324, dust 331, ...) is in its
@@ -131,14 +138,13 @@ spawn eggs (reference `Entities.registerWithSpawnEgg`). Nothing here changes van
 
 A stack is creative only when no survival route produces it: no craft (`recipe_table.rs`), no smelt, no structure or
 dungeon loot, no mob drop, no trade, and no drop from breaking its own block. Silk touch counts as a route, which is why
-the spawner and the mushroom blocks stay in their theme groups. The group holds bedrock, liquids, fire, portals, piston
+the mushroom blocks stay in their theme groups (`hasSilkTouchDrops`: a cube without a block entity). The group holds bedrock, liquids, fire, portals, piston
 heads, lit blocks, redstone wire and repeater or comparator blocks, the block forms of items above, crop blocks, the
-command block, spawn eggs, farmland, the April Fools chest, dragon egg (placed by the End fight, breaking it yields
-nothing), and fireworks (401, 402: no craft, loot or trade route in the port's tables).
+command block, spawn eggs, farmland, the April Fools chest, the spawner, sponge, infested blocks and the mob heads
+other than the wither skeleton skull. Reviewed against the reference 2026-10-25 (fireworks and the dragon egg moved out).
 
 ## Open points (not verified against the jar)
 
-- Fireworks (401, 402) and the dragon egg: classed creative only from the port's tables; a vanilla route would move them.
 - Creeper record drop (`CreeperEntity.die`): the reference has it; this slice did not check that the port drops discs.
   A possible unported path, to check before relying on the disc rows being survival items.
 - Bottle o' enchanting: kept as misc because villager trades (`trade.rs`) give it.

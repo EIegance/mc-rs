@@ -5,15 +5,14 @@ id,meta,name,group,subgroup,order_in_group,notes
 12,*,Sand,building: natural,"sand, gravel and clay",4,
 13,*,Gravel,building: natural,"sand, gravel and clay",5,
 82,*,Clay Block,building: natural,"sand, gravel and clay",6,
-19,*,Sponge,building: natural,"sand, gravel and clay",7,
-87,*,Netherrack,building: natural,nether and end,8,
-88,*,Soul Sand,building: natural,nether and end,9,
-121,*,End Stone,building: natural,nether and end,10,
-49,*,Obsidian,building: natural,nether and end,11,
-80,*,Snow Block,building: natural,"snow, ice and webs",12,
-78,*,Snow Layer,building: natural,"snow, ice and webs",13,meta 0-7 = layers-1 in vanilla; all sort together
-79,*,Ice,building: natural,"snow, ice and webs",14,
-30,*,Cobweb,building: natural,"snow, ice and webs",15,
+87,*,Netherrack,building: natural,nether and end,7,
+88,*,Soul Sand,building: natural,nether and end,8,
+121,*,End Stone,building: natural,nether and end,9,
+49,*,Obsidian,building: natural,nether and end,10,
+80,*,Snow Block,building: natural,"snow, ice and webs",11,
+78,*,Snow Layer,building: natural,"snow, ice and webs",12,meta 0-7 = layers-1 in vanilla; all sort together
+79,*,Ice,building: natural,"snow, ice and webs",13,
+30,*,Cobweb,building: natural,"snow, ice and webs",14,
 1,*,Stone,building: stone,stone,1,
 44,0,Stone Slab,building: stone,stone,2,
 4,*,Cobblestone,building: stone,cobblestone,3,
@@ -33,9 +32,6 @@ id,meta,name,group,subgroup,order_in_group,notes
 24,2,Smooth Sandstone,building: stone,sandstone,17,
 44,1,Sandstone Slab,building: stone,sandstone,18,
 128,*,Sandstone Stairs,building: stone,sandstone,19,
-97,0,Stone Monster Egg,building: stone,infested stone,20,silverfish block
-97,1,Cobblestone Monster Egg,building: stone,infested stone,21,silverfish block
-97,2,Stone Brick Monster Egg,building: stone,infested stone,22,silverfish block
 17,0,Oak Wood,wood,oak,1,
 5,0,Oak Wood Planks,wood,oak,2,
 126,0,Oak Wood Slab,wood,oak,3,single wood slab
@@ -393,11 +389,7 @@ id,meta,name,group,subgroup,order_in_group,notes
 368,*,Ender Pearl,mob drops,ender,8,
 381,*,Eye of Ender,mob drops,ender,9,
 399,*,Nether Star,mob drops,boss,10,
-397,0,Skeleton Skull,mob drops,heads,11,
-397,1,Wither Skeleton Skull,mob drops,heads,12,
-397,2,Zombie Head,mob drops,heads,13,
-397,3,Player Head,mob drops,heads,14,golden 'Head'; the owner is in NBT
-397,4,Creeper Head,mob drops,heads,15,
+397,1,Wither Skeleton Skull,mob drops,heads,11,
 280,*,Stick,materials,wood,1,
 281,*,Bowl,materials,wood,2,
 318,*,Flint,materials,flint,3,
@@ -408,6 +400,7 @@ id,meta,name,group,subgroup,order_in_group,notes
 389,*,Item Frame,decoration,"frames, ladders and pots",2,
 390,*,Flower Pot,decoration,"frames, ladders and pots",3,item; block form 140 is creative only
 65,*,Ladder,decoration,"frames, ladders and pots",4,
+122,*,Dragon Egg,decoration,trophies,5,DragonEggBlock.tryFall: a falling egg landing on a torch or other non-solid block drops as an item
 54,*,Chest,storage and utility,chests,1,
 146,*,Trapped Chest,storage and utility,chests,2,
 130,*,Ender Chest,storage and utility,chests,3,
@@ -419,7 +412,6 @@ id,meta,name,group,subgroup,order_in_group,notes
 145,2,Very Damaged Anvil,storage and utility,crafting and smelting,9,
 355,*,Bed,storage and utility,"beds, beacons and spawners",10,item; block form 26 is creative only
 138,*,Beacon,storage and utility,"beds, beacons and spawners",11,
-52,*,Monster Spawner,storage and utility,"beds, beacons and spawners",12,silk touch only; not creative-only
 2256,*,Music Disc (13),music,discs,1,creeper killed by a skeleton drops a random disc; dungeon chest drops 13 and cat
 2257,*,Music Disc (Cat),music,discs,2,
 2258,*,Music Disc (Blocks),music,discs,3,
@@ -443,6 +435,8 @@ id,meta,name,group,subgroup,order_in_group,notes
 344,*,Egg,misc,throwables,7,
 385,*,Fire Charge,misc,throwables,8,
 384,*,Bottle o' Enchanting,misc,experience,9,
+402,*,Firework Star,misc,fireworks,10,"FireworksRecipe (a special recipe, not in recipe_table.rs)"
+401,*,Firework Rocket,misc,fireworks,11,"FireworksRecipe (a special recipe, not in recipe_table.rs)"
 43,0,Double Stone Slab,creative only,blocks and forms with no survival route,1,double slab: drops single slabs (id 44)
 43,1,Double Sandstone Slab,creative only,blocks and forms with no survival route,2,double slab: drops single slabs (id 44)
 43,2,Double Wooden Slab,creative only,blocks and forms with no survival route,3,double slab: drops single slabs (id 44)
@@ -479,48 +473,54 @@ id,meta,name,group,subgroup,order_in_group,notes
 150,*,Powered Comparator,creative only,blocks and forms with no survival route,34,block form
 55,*,Redstone Wire,creative only,blocks and forms with no survival route,35,block form; drops item 331
 132,*,Tripwire,creative only,blocks and forms with no survival route,36,block form
-122,*,Dragon Egg,creative only,blocks and forms with no survival route,37,placed by the End fight; breaking it gives nothing
-26,*,Bed (block),creative only,blocks and forms with no survival route,38,block form of item 355
-92,*,Cake (block),creative only,blocks and forms with no survival route,39,block form of item 354
-59,*,Wheat (block),creative only,blocks and forms with no survival route,40,crop block; drops item 296
-104,*,Pumpkin Stem,creative only,blocks and forms with no survival route,41,crop block
-105,*,Melon Stem,creative only,blocks and forms with no survival route,42,crop block
-141,*,Carrots (block),creative only,blocks and forms with no survival route,43,crop block; drops item 391
-142,*,Potatoes (block),creative only,blocks and forms with no survival route,44,crop block; drops item 392
-115,*,Nether Wart (block),creative only,blocks and forms with no survival route,45,crop block; drops item 372
-127,*,Cocoa (block),creative only,blocks and forms with no survival route,46,crop block; drops dye 3
-83,*,Sugar Cane (block),creative only,blocks and forms with no survival route,47,drops item 338
-63,*,Standing Sign (block),creative only,blocks and forms with no survival route,48,block form of item 323
-68,*,Wall Sign (block),creative only,blocks and forms with no survival route,49,block form of item 323
-64,*,Wooden Door (block),creative only,blocks and forms with no survival route,50,block form of item 324
-71,*,Iron Door (block),creative only,blocks and forms with no survival route,51,block form of item 330
-117,*,Brewing Stand (block),creative only,blocks and forms with no survival route,52,block form of item 379
-118,*,Cauldron (block),creative only,blocks and forms with no survival route,53,block form of item 380
-140,*,Flower Pot (block),creative only,blocks and forms with no survival route,54,block form of item 390
-144,*,Skull (block),creative only,blocks and forms with no survival route,55,block form of item 397
-401,*,Firework Rocket,creative only,fireworks,56,"no craft, loot or trade route in the port tables"
-402,*,Firework Star,creative only,fireworks,57,"no craft, loot or trade route in the port tables"
-383,50,Creeper Spawn Egg,creative only,spawn eggs: hostile,58,
-383,51,Skeleton Spawn Egg,creative only,spawn eggs: hostile,59,
-383,52,Spider Spawn Egg,creative only,spawn eggs: hostile,60,
-383,54,Zombie Spawn Egg,creative only,spawn eggs: hostile,61,
-383,55,Slime Spawn Egg,creative only,spawn eggs: hostile,62,
-383,56,Ghast Spawn Egg,creative only,spawn eggs: hostile,63,
-383,57,Zombie Pigman Spawn Egg,creative only,spawn eggs: hostile,64,
-383,58,Enderman Spawn Egg,creative only,spawn eggs: hostile,65,
-383,59,Cave Spider Spawn Egg,creative only,spawn eggs: hostile,66,
-383,60,Silverfish Spawn Egg,creative only,spawn eggs: hostile,67,
-383,61,Blaze Spawn Egg,creative only,spawn eggs: hostile,68,
-383,62,Magma Cube Spawn Egg,creative only,spawn eggs: hostile,69,
-383,65,Bat Spawn Egg,creative only,spawn eggs: passive,70,
-383,66,Witch Spawn Egg,creative only,spawn eggs: hostile,71,
-383,90,Pig Spawn Egg,creative only,spawn eggs: passive,72,
-383,91,Sheep Spawn Egg,creative only,spawn eggs: passive,73,
-383,92,Cow Spawn Egg,creative only,spawn eggs: passive,74,
-383,93,Chicken Spawn Egg,creative only,spawn eggs: passive,75,
-383,94,Squid Spawn Egg,creative only,spawn eggs: passive,76,
-383,95,Wolf Spawn Egg,creative only,spawn eggs: passive,77,
-383,96,Mooshroom Spawn Egg,creative only,spawn eggs: passive,78,
-383,98,Ocelot Spawn Egg,creative only,spawn eggs: passive,79,
-383,100,Horse Spawn Egg,creative only,spawn eggs: passive,80,
-383,120,Villager Spawn Egg,creative only,spawn eggs: passive,81,
+26,*,Bed (block),creative only,blocks and forms with no survival route,37,block form of item 355
+92,*,Cake (block),creative only,blocks and forms with no survival route,38,block form of item 354
+59,*,Wheat (block),creative only,blocks and forms with no survival route,39,crop block; drops item 296
+104,*,Pumpkin Stem,creative only,blocks and forms with no survival route,40,crop block
+105,*,Melon Stem,creative only,blocks and forms with no survival route,41,crop block
+141,*,Carrots (block),creative only,blocks and forms with no survival route,42,crop block; drops item 391
+142,*,Potatoes (block),creative only,blocks and forms with no survival route,43,crop block; drops item 392
+115,*,Nether Wart (block),creative only,blocks and forms with no survival route,44,crop block; drops item 372
+127,*,Cocoa (block),creative only,blocks and forms with no survival route,45,crop block; drops dye 3
+83,*,Sugar Cane (block),creative only,blocks and forms with no survival route,46,drops item 338
+63,*,Standing Sign (block),creative only,blocks and forms with no survival route,47,block form of item 323
+68,*,Wall Sign (block),creative only,blocks and forms with no survival route,48,block form of item 323
+64,*,Wooden Door (block),creative only,blocks and forms with no survival route,49,block form of item 324
+71,*,Iron Door (block),creative only,blocks and forms with no survival route,50,block form of item 330
+117,*,Brewing Stand (block),creative only,blocks and forms with no survival route,51,block form of item 379
+118,*,Cauldron (block),creative only,blocks and forms with no survival route,52,block form of item 380
+140,*,Flower Pot (block),creative only,blocks and forms with no survival route,53,block form of item 390
+144,*,Skull (block),creative only,blocks and forms with no survival route,54,block form of item 397
+19,*,Sponge,creative only,blocks and forms with no survival route,55,no world source in 1.6.4 (no ocean monuments); SpongeBlock has no other route
+97,0,Stone Monster Egg,creative only,blocks and forms with no survival route,56,InfestedBlock.getSilkTouchDrop gives plain stone / cobblestone / stone bricks; no survival route
+97,1,Cobblestone Monster Egg,creative only,blocks and forms with no survival route,57,InfestedBlock.getSilkTouchDrop gives plain stone / cobblestone / stone bricks; no survival route
+97,2,Stone Brick Monster Egg,creative only,blocks and forms with no survival route,58,InfestedBlock.getSilkTouchDrop gives plain stone / cobblestone / stone bricks; no survival route
+52,*,Monster Spawner,creative only,blocks and forms with no survival route,59,MobSpawnerBlock has a block entity: Block.hasSilkTouchDrops is false; drops XP only
+397,0,Skeleton Skull,creative only,heads,60,only the wither skeleton skull (meta 1) drops in 1.6.4 (SkeletonEntity rare drop)
+397,2,Zombie Head,creative only,heads,61,only the wither skeleton skull (meta 1) drops in 1.6.4 (SkeletonEntity rare drop)
+397,3,Player Head,creative only,heads,62,only the wither skeleton skull (meta 1) drops in 1.6.4 (SkeletonEntity rare drop)
+397,4,Creeper Head,creative only,heads,63,only the wither skeleton skull (meta 1) drops in 1.6.4 (SkeletonEntity rare drop)
+383,50,Creeper Spawn Egg,creative only,spawn eggs: hostile,64,
+383,51,Skeleton Spawn Egg,creative only,spawn eggs: hostile,65,
+383,52,Spider Spawn Egg,creative only,spawn eggs: hostile,66,
+383,54,Zombie Spawn Egg,creative only,spawn eggs: hostile,67,
+383,55,Slime Spawn Egg,creative only,spawn eggs: hostile,68,
+383,56,Ghast Spawn Egg,creative only,spawn eggs: hostile,69,
+383,57,Zombie Pigman Spawn Egg,creative only,spawn eggs: hostile,70,
+383,58,Enderman Spawn Egg,creative only,spawn eggs: hostile,71,
+383,59,Cave Spider Spawn Egg,creative only,spawn eggs: hostile,72,
+383,60,Silverfish Spawn Egg,creative only,spawn eggs: hostile,73,
+383,61,Blaze Spawn Egg,creative only,spawn eggs: hostile,74,
+383,62,Magma Cube Spawn Egg,creative only,spawn eggs: hostile,75,
+383,65,Bat Spawn Egg,creative only,spawn eggs: passive,76,
+383,66,Witch Spawn Egg,creative only,spawn eggs: hostile,77,
+383,90,Pig Spawn Egg,creative only,spawn eggs: passive,78,
+383,91,Sheep Spawn Egg,creative only,spawn eggs: passive,79,
+383,92,Cow Spawn Egg,creative only,spawn eggs: passive,80,
+383,93,Chicken Spawn Egg,creative only,spawn eggs: passive,81,
+383,94,Squid Spawn Egg,creative only,spawn eggs: passive,82,
+383,95,Wolf Spawn Egg,creative only,spawn eggs: passive,83,
+383,96,Mooshroom Spawn Egg,creative only,spawn eggs: passive,84,
+383,98,Ocelot Spawn Egg,creative only,spawn eggs: passive,85,
+383,100,Horse Spawn Egg,creative only,spawn eggs: passive,86,
+383,120,Villager Spawn Egg,creative only,spawn eggs: passive,87,
