@@ -463,7 +463,7 @@ fn the_old_ai_applies_the_bonuses_for_a_found_target_and_for_one_set_from_outsid
     f.set_level(a, 50);
     // a silverfish finds the nearest player within 8
     let s = f.add_mob(MobKind::Silverfish, 4.0, 1.0, &[]);
-    assert!(f.mob(s).living.ai_enabled == false, "the silverfish uses the old AI");
+    assert!(!f.mob(s).living.ai_enabled, "the silverfish uses the old AI");
     assert!(f.run_until_target(s, 30), "the silverfish finds alice");
     assert_eq!(f.target(s), Some(a));
     f.assert_mods(s, Some(50), "silverfish");
