@@ -20,6 +20,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gen_sort_groups  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 CSV_PATH = ROOT / "docs/extensions/inventory-sorting/groups.csv"
 MD_PATH = ROOT / "docs/extensions/inventory-sorting/groups.md"
@@ -163,6 +166,10 @@ def main():
     csv_groups = list(dict.fromkeys(rec["group"] for _, _, rec in parsed))
     if md_groups != csv_groups:
         errors.append(f"groups.md list {md_groups} != CSV groups {csv_groups}")
+
+    table = gen_sort_groups.OUT.read_text(encoding="utf8").replace("\r\n", "\n") if gen_sort_groups.OUT.exists() else ""
+    if table != gen_sort_groups.generate():
+        errors.append("crates/mc-core/src/inv_sort/groups_table.rs is missing or stale: run python -I tools/scripts/gen_sort_groups.py")
 
     if errors:
         for e in errors:
