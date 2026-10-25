@@ -14,6 +14,10 @@
 //! running renderer. `KeyBinding` is not a control yet: the zoom key binding stays in Controls (decision 5b.3); the registry has only
 //! the `zoom_key` switch.
 //!
+//! [`ext`], [`ext_ench`] and [`ext_files`] (SET-6b) are the same idea for the extensions' parameter files (`enchanting-rework.properties`,
+//! `mob-difficulty.properties`): the schema of a commented `key=value` file, its explanations (the Server Manager's tooltips and the comments
+//! written into the file), and the editor that keeps the comments.
+//!
 //! [`file`] is the one format of `rust-extensions.txt` (parse, the default rule, the text written, the atomic write) for the game's and the launcher's store.
 
 pub mod ext;
