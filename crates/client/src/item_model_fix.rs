@@ -544,6 +544,34 @@ mod tests {
         assert_eq!(counts, [4, 4, 4, 4, 4, 4]);
     }
 
+    /// The item sink's contract (v0.6.10 crash): every slab, vanilla's or the fixed one, for item and glint, blank or not, is a mesh of the sink.
+    #[test]
+    fn every_slab_conforms_to_the_item_sinks_mesh_contract() {
+        let mut seed = 11;
+        let mut masks = vec![vec![false; 256], vec![true; 256]];
+        let mut one = vec![false; 256];
+        one[0] = true;
+        masks.push(one);
+        for _ in 0..30 {
+            masks.push(random_mask(&mut seed, 16, 16));
+        }
+        for solid in masks {
+            let (it, uv) = item(solid);
+            for (mode, uv) in [(UvMode::Texel, uv), (UvMode::Linear, [0.0, 0.0, 1.0, 1.0])] {
+                let mut t = render_gl::Tesselator::new();
+                let mut batches = Vec::new();
+                it.batches(&mut t, uv, 0.0625, mode, &mut |t| batches.push(t.take()));
+                assert!(crate::item_sink::mesh_bytes(&batches).is_some(), "fixed slab {mode:?}");
+            }
+        }
+        for (w, h) in [(16, 16), (32, 32), (1, 1), (16, 32)] {
+            let mut t = render_gl::Tesselator::new();
+            let mut batches = Vec::new();
+            crate::entity_render::extruded_batches(&mut t, 0.25, 0.5, 0.3125, 0.5625, w, h, 0.0625, &mut |t| batches.push(t.take()));
+            assert!(crate::item_sink::mesh_bytes(&batches).is_some(), "vanilla slab {w} x {h}");
+        }
+    }
+
     /// Quads per item mesh (vanilla: 66) for the exposed segments of random masks: the fix never makes more than 2 + 4 * 16 * 16 / 2.
     #[test]
     fn a_fixed_mesh_has_at_most_the_quads_of_an_alternating_mask() {
@@ -579,6 +607,12 @@ mod tests {
                 let u = f64::from(uv[0]) + (f64::from(uv[2]) - f64::from(uv[0])) * f64::from(*x);
                 let want = f64::from(sprite.x + 16 - k as i32) / f64::from(atlas.width);
                 assert!((u - want).abs() < 2e-6 * want.max(1e-3), "{} x_{k}: {u} vs {want}", sprite.name);
+            }
+            for (mode, uv) in [(UvMode::Texel, uv), (UvMode::Linear, [0.0, 0.0, 1.0, 1.0])] {
+                let mut t = render_gl::Tesselator::new();
+                let mut batches = Vec::new();
+                it.batches(&mut t, uv, 0.0625, mode, &mut |t| batches.push(t.take()));
+                assert!(crate::item_sink::mesh_bytes(&batches).is_some(), "{}: the slab is a mesh of the item sink ({mode:?})", sprite.name);
             }
             let quads: usize = 2 + it.side_quads(16, 16, uv, 0.0625, UvMode::Texel).iter().map(Vec::len).sum::<usize>();
             let glint: usize = 2 + it.side_quads(16, 16, [0.0, 0.0, 1.0, 1.0], 0.0625, UvMode::Linear).iter().map(Vec::len).sum::<usize>();
