@@ -84,22 +84,11 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
     }
 }
 
-fn run(seed: i64, a: &Args, timers: bool) -> Run {
-    let mut world = make_world(seed, a);
-    gen_timing::set_enabled(timers);
-    gen_timing::take();
-    let t = Instant::now();
-    for cx in -a.radius..=a.radius {
-        for cz in -a.radius..=a.radius {
-            world.load_chunk(cx, cz);
-        }
-    }
-    let wall_ns = t.elapsed().as_nanos() as u64;
-    gen_timing::set_enabled(false);
-    let totals = gen_timing::take();
+/// FNV-1a over every generated chunk (in coordinate order) and its populated flag: (hash, populated chunk count). The
+/// byte-identity check of the bench and the frozen-output goldens (`tests/worldgen_frozen.rs`) both use it.
+pub fn chunk_hash(world: &World) -> (u64, u64) {
     let mut order = world.source.as_ref().expect("source").load_order.clone();
     order.sort();
-    let generated = order.len() as u64;
     let mut populated = 0;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for &(cx, cz) in &order {
@@ -118,6 +107,24 @@ fn run(seed: i64, a: &Args, timers: bool) -> Run {
         }
         fnv(&mut hash, &c.biomes);
     }
+    (hash, populated)
+}
+
+fn run(seed: i64, a: &Args, timers: bool) -> Run {
+    let mut world = make_world(seed, a);
+    gen_timing::set_enabled(timers);
+    gen_timing::take();
+    let t = Instant::now();
+    for cx in -a.radius..=a.radius {
+        for cz in -a.radius..=a.radius {
+            world.load_chunk(cx, cz);
+        }
+    }
+    let wall_ns = t.elapsed().as_nanos() as u64;
+    gen_timing::set_enabled(false);
+    let totals = gen_timing::take();
+    let generated = world.source.as_ref().expect("source").load_order.len() as u64;
+    let (hash, populated) = chunk_hash(&world);
     Run { wall_ns, totals, generated, populated, hash, world }
 }
 
