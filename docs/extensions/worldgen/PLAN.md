@@ -406,5 +406,11 @@ heavy one) -> E -> F. F1/F4 can start right after B if the user wants new biomes
   updating in real time as values change; the user can switch the seed and the coordinates to see how the biome's gen looks on
   different seeds / places. (So: isometric camera over a chunk area cut as a slice, re-generated incrementally on each edit;
   seed + coordinate inputs; the preview budget must allow interactive edits - regenerate only what a changed value affects.)
+- **Tweaks vs builder (user, 2026-10-26):** tweaking vanilla world gen (part 1) and the 3D biome builder (part 2) are separate
+  tools. The tweak tool gets its own previews: a **2D seed map** (top-down biome map of a seed / area) to see how a world looks
+  with less of certain biomes or larger biomes (biome rarity / size / layer settings), and a **3D viewer** for population
+  edits (trees, ores, gravel patches, caves... per biome or global, on the real vanilla terrain of the chosen seed + coordinates).
+  The 3D viewer is shared code with the builder's isometric preview. Phase B therefore includes the 2D map early (cheap: the
+  biome layer stack runs at ~0.018 ms/chunk) and the 3D population view.
 - **Vanilla compatibility (rule, 2026-10-26):** none required - our client and server only (CLAUDE.md rule 3).
 - The other questions (3-5, 7-11, 13-16) take the recommendations above unless the user says otherwise.
