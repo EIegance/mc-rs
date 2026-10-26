@@ -44,6 +44,7 @@ fn setup(tag: &str, cfg: Option<DmdConfig>) -> Fix {
         spawn_animals: true,
         clock_seed: Some(77),
         mob_difficulty: cfg.clone().map(Arc::new),
+        worldgen: None,
         ..HostConfig::integrated(tmp.0.join("world"), "dmddetect", 0, 2, tmp.0.clone())
     };
     let mut host = Host::open(hc, |_, _| {}).expect("the world opens");

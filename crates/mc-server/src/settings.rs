@@ -127,6 +127,12 @@ pub struct DedicatedSettings {
     /// The extension `mob-difficulty` (DMD-1; not a vanilla property): Dynamic Mob Difficulty, parameters in `mob-difficulty.properties`
     /// next to `server.properties`. Default false (vanilla); read (and written back) only when the file has it.
     pub mob_difficulty: bool,
+    /// The extension `worldgen` (WG-A4; not a vanilla property): a NEW world gets a `worldgen/` folder with its own generator config
+    /// (the preset in `worldgen-preset`, default `vanilla`); a world that exists keeps generating as before unless it has the folder.
+    /// Default false (vanilla); read (and written back) only when the file has it.
+    pub worldgen: bool,
+    /// `worldgen-preset`: the preset id of a new world (read only when the file has it; `vanilla` otherwise).
+    pub worldgen_preset: String,
     pub max_players: i32,
     pub white_list: bool,
     /// None when the command line named the world.
@@ -210,6 +216,8 @@ impl DedicatedSettings {
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
+        let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
+        let worldgen_preset = if p.contains("worldgen-preset") { p.get_string("worldgen-preset", "vanilla") } else { "vanilla".to_string() };
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -259,6 +267,8 @@ impl DedicatedSettings {
             announce_achievements,
             enchanting_rework,
             mob_difficulty,
+            worldgen,
+            worldgen_preset,
             max_players,
             white_list,
             level_name,
@@ -327,6 +337,9 @@ impl DedicatedSettings {
         }
         if self.mob_difficulty {
             v.push("mob-difficulty=true: an extension: hostile mobs grow faster, stronger and smarter with the level of the player they chase (parameters in mob-difficulty.properties; vanilla 1.6.4 has none of it)".to_string());
+        }
+        if self.worldgen {
+            v.push(format!("worldgen=true: an extension: a new world gets its own world generation settings in its worldgen folder (preset {}); vanilla 1.6.4 has none of it", self.worldgen_preset));
         }
         if self.modern_trapdoors {
             v.push("modern-trapdoors=true: an extension: trapdoors place on floors and ceilings and need no supporting block (a vanilla 1.6.4 server drops one without support on the next neighbour update)".to_string());
@@ -423,6 +436,27 @@ mod tests {
             let (v, notice, _) = read(text);
             assert_eq!((v, notice), (want, want), "{text:?}");
         }
+    }
+
+    #[test]
+    fn worldgen_is_off_unless_the_file_says_true_and_is_never_added_to_the_file() {
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+            (s.worldgen, s.worldgen_preset.clone(), s.notices().iter().any(|n| n.starts_with("worldgen=true")), p.store_text(0))
+        };
+        let (on, preset, notice, file) = read(b"");
+        assert!(!on && preset == "vanilla" && !notice && !file.contains("worldgen"), "{file}");
+        let (on, preset, notice, _) = read(b"worldgen=true
+worldgen-preset=rare-diamonds
+");
+        assert!(on && preset == "rare-diamonds" && notice);
+        // (the preset alone does nothing)
+        let (on, preset, notice, _) = read(b"worldgen-preset=rare-diamonds
+");
+        assert!(!on && preset == "rare-diamonds" && !notice);
+        assert!(!read(b"worldgen=maybe
+").0);
     }
 
     #[test]

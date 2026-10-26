@@ -35,7 +35,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 29] = [
+pub const KEYS: [&str; 30] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -55,6 +55,7 @@ pub const KEYS: [&str; 29] = [
     "modern_trapdoors",
     "enchanting_hints",
     "mob_difficulty",
+    "world_gen",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -111,6 +112,9 @@ pub struct ExtOptions {
     /// The single-player server runs Dynamic Mob Difficulty (`mob-difficulty`, DMD-1; default off). Its parameters are
     /// `<game dir>/mob-difficulty.properties`.
     pub mob_difficulty: bool,
+    /// The single-player server gives a NEW world its own world generation settings (`worldgen`, WG-A4; default off): a `worldgen/` folder in
+    /// the world, the preset chosen on Create World. Off: vanilla, nothing written. A world made without it keeps generating as before.
+    pub world_gen: bool,
     /// The enchanting rework's extra texts (costs and lapis in the table's tooltips, the anvil's quotes, refusals and result lines, repair debt on
     /// items) are shown; off, the screens show only what vanilla shows (`enchanting_hints`, user 2026-10-23; default off). Applies live.
     pub enchanting_hints: bool,
@@ -160,6 +164,7 @@ impl Default for ExtOptions {
             enchanting_rework: false,
             modern_trapdoors: true,
             mob_difficulty: false,
+            world_gen: false,
             enchanting_hints: false,
             flight_recorder: true,
             flight_seconds: 30,
@@ -213,6 +218,7 @@ impl ExtOptions {
             "enchanting_rework" => on_off(self.enchanting_rework),
             "modern_trapdoors" => on_off(self.modern_trapdoors),
             "mob_difficulty" => on_off(self.mob_difficulty),
+            "world_gen" => on_off(self.world_gen),
             "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
@@ -260,6 +266,7 @@ impl ExtOptions {
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
             "modern_trapdoors" => parse_bool(value).map(|v| self.modern_trapdoors = v).is_some(),
             "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
+            "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
@@ -638,6 +645,7 @@ mod tests {
             enchanting_rework: true,
             modern_trapdoors: false,
             mob_difficulty: true,
+            world_gen: true,
             enchanting_hints: true,
             flight_recorder: false,
             flight_seconds: 60,
@@ -877,7 +885,7 @@ taau_sharpness=30");
             .to_string())
         };
         // (an old file with other values is not looked at: the launcher's say wins; `enchanting_rework`, `modern_trapdoors`, `enchanting_hints` and `mob_difficulty` have no flag, so they come from the file)
-        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on\nmodern_trapdoors=on\nenchanting_hints=on\nmob_difficulty=on")), {
+        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on\nmodern_trapdoors=on\nenchanting_hints=on\nmob_difficulty=on\nworld_gen=on")), {
             // (`item_model_fix` and `survival_pick_block` have no launcher flag: they stay at their default, on)
             let mut want = sample();
             // (nor do `taau_sharpness` and `upscale_sharpness`)

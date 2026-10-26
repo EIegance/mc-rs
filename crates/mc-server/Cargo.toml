@@ -11,6 +11,7 @@ mc-core = { path = "../mc-core" }
 # the parameter files' comments (the schema the Server Manager shows); data only, no dependencies of its own
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
 mc-net = { path = "../mc-net" }
+mc-worldgen-config = { path = "../mc-worldgen-config" }
 aes = "0.8"
 rsa = "0.9"
 rand = "0.8"

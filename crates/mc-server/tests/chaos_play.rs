@@ -126,6 +126,7 @@ impl Run {
             announce_achievements: false,
             enchanting_rework: None,
             mob_difficulty: None,
+            worldgen: None,
             max_players: 20,
             spawn_protection: 0,
             allow_flight: false,
