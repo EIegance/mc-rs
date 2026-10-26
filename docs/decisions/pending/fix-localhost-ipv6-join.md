@@ -1,4 +1,10 @@
-## D-pending: the client joins "localhost" over IPv4 first (0.6.10 "imported server cannot be joined")
+## D-pending: the client joins "localhost" over IPv4 first (found while chasing the 0.6.10 "imported server cannot be joined" report)
+
+**Status of the report itself: NOT reproduced.** The user joins by a hostname (a relay), 0.6.9 works on port 25565 and 0.6.10 did not. The
+login path (`netio.rs`, `handler.rs`, `mc-net`) is byte-identical between 7ad172c2 and a9cef990, the listener binds 0.0.0.0 in both
+(netstat of the running 0.6.9 server), and the 0.6.10 server + client (Rust, launcher options) join the user's 750 MB world and its
+0.6.9-state folder fine over 127.0.0.1, with 3 bots from one address at once. The IPv4-first fix below is real but is not shown to be the
+user's cause.
 
 **What.** `net_client::conn::Connection::open` (the join of the Rust client, used by Direct Connect, the server list and the
 launcher's "join local server", which passes `localhost:<port>`) resolved the host and took the resolver's FIRST address. On Windows
