@@ -655,6 +655,8 @@ impl World {
                 }
             }
         }
+        // Dynamic Mob Difficulty: the largest detection bonus among the players, for this tick's target searches
+        self.dmd_update_detect();
         let mut i = 0;
         while i < self.entity_order.len() {
             let id = self.entity_order[i];

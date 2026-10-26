@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::dmd_ext::{self, DmdConfig, DmdMobState, Unlocks, MOBS};
-use crate::entity::{AttrMod, Entity, LivingBase, ModList};
+use crate::entity::{AttrMod, Entity, EntityBase, LivingBase, ModList};
 
 /// Makes the modifier of `id` in `list` carry `amount` (a 0.0 amount is never added; an existing one is removed). Returns whether
 /// the list changed. A modifier that already has the amount stays where it is.
@@ -35,6 +35,8 @@ pub fn dmd_apply(cfg: &DmdConfig, l: &mut LivingBase, st: &mut DmdMobState, leve
         ),
         None => (0.0, 0.0, 0.0),
     };
+    st.detection = u.map_or(0.0, |u| u.detection_blocks);
+    st.tracking = u.is_some_and(|u| u.tracking);
     st.arrow_bonus = match u {
         Some(u) if st.mob == 1 && cfg.damage_arrows => u.damage,
         _ => 0.0,
@@ -44,6 +46,119 @@ pub fn dmd_apply(cfg: &DmdConfig, l: &mut LivingBase, st: &mut DmdMobState, leve
     }
     set_modifier(&mut l.attack_mods, dmd_ext::DAMAGE_UUID, dmd_ext::DAMAGE_NAME, 1, damage);
     set_modifier(&mut l.follow_mods, dmd_ext::FOLLOW_UUID, dmd_ext::FOLLOW_NAME, 0, follow);
+}
+
+/// The range at which a player is noticed: the mob's `range` plus the player's detection bonus; a sneaking player is only seen within
+/// 0.8 of that (`World.getNearestPlayerToAttack` applies the 0.8 to the range, here to the sum).
+pub fn detect_range(range: f64, bonus: f64, sneaking: bool) -> f64 {
+    let mut r = range + bonus;
+    if sneaking {
+        r *= 0.8f32 as f64;
+    }
+    r
+}
+
+/// The offset of a tracking ping from the true position: uniform in `[-inaccuracy, inaccuracy)` per axis from two draws of the
+/// extension's Random (`r1` for x, `r2` for z).
+pub fn ping_offset(r1: f64, r2: f64, inaccuracy: f64) -> (f64, f64) {
+    ((r1 * 2.0 - 1.0) * inaccuracy, (r2 * 2.0 - 1.0) * inaccuracy)
+}
+
+impl World {
+    /// The detection bonus (blocks) the mobs get against `p`: 0 for an exempt player or below the unlock level.
+    fn dmd_player_detection(d: &dmd_ext::DmdWorld, p: &crate::entity::PlayerEntity) -> f64 {
+        if d.is_exempt(&p.name) {
+            return 0.0;
+        }
+        Unlocks::for_level(&d.config, p.xp_level).detection_blocks
+    }
+
+    /// Once per world tick before the entities tick (design 4.1): the largest detection bonus among the online players. 0 keeps every
+    /// target search on vanilla's code path.
+    pub(super) fn dmd_update_detect(&mut self) {
+        let Some(d) = self.dmd.as_deref() else { return };
+        let mut best = 0.0f64;
+        if d.config.detection_enabled {
+            for id in &self.player_ids {
+                if let Some(Entity::Player(p)) = self.entity_map.get(id) {
+                    best = best.max(Self::dmd_player_detection(d, p));
+                }
+            }
+        }
+        if let Some(d) = self.dmd.as_deref_mut() {
+            d.max_detect_bonus = best;
+        }
+    }
+
+    /// Does the mob with this state search for players with the detection bonus (extension on, kind scaled, a bonus online)?
+    pub(super) fn dmd_detects(&self, st: Option<&DmdMobState>) -> bool {
+        match (self.dmd.as_deref(), st) {
+            (Some(d), Some(st)) => d.max_detect_bonus > 0.0 && d.mob_on(st),
+            _ => false,
+        }
+    }
+
+    /// The candidate filter of the new AI's player search: the player's box must meet the mob's box grown by `range` plus the bonus
+    /// of this player's level (vanilla's own test with a per-player range).
+    pub(super) fn dmd_player_in_reach(&self, e: &EntityBase, range: f64, id: u64) -> bool {
+        let (Some(d), Some(Entity::Player(p))) = (self.dmd.as_deref(), self.entity_map.get(&id)) else { return true };
+        let g = range + Self::dmd_player_detection(d, p);
+        e.shape.grown(g, 4.0, g).intersects(&p.base.shape)
+    }
+
+    /// `World.getNearestPlayerToAttack` with the per-player detection bonus (the old AI, design 4.1).
+    pub(super) fn dmd_nearest_player(&self, x: f64, y: f64, z: f64, range: f64) -> Option<u64> {
+        let d = self.dmd.as_deref()?;
+        let mut best = -1.0f64;
+        let mut found = None;
+        for &id in &self.player_ids {
+            let Some(Entity::Player(p)) = self.entity_map.get(&id) else { continue };
+            if !p.abilities.invulnerable && !p.base.removed && p.living.health > 0.0 {
+                let (dx, dy, dz) = (p.base.x - x, p.base.y - y, p.base.z - z);
+                let dist = dx * dx + dy * dy + dz * dz;
+                let r = detect_range(range, Self::dmd_player_detection(d, p), p.base.sneaking);
+                if (range < 0.0 || dist < r * r) && (best == -1.0 || dist < best) {
+                    best = dist;
+                    found = Some(id);
+                }
+            }
+        }
+        found
+    }
+
+    /// `tracking.hear-range`: a player of a tracking level within that distance is noticed without line of sight.
+    pub(super) fn dmd_hears(&self, e: &EntityBase, st: Option<&DmdMobState>, target: u64) -> bool {
+        let (Some(d), Some(st)) = (self.dmd.as_deref(), st) else { return false };
+        let hear = d.config.tracking_hear_range;
+        if hear <= 0.0 || !d.mob_on(st) {
+            return false;
+        }
+        let Some(Entity::Player(p)) = self.entity_map.get(&target) else { return false };
+        if d.is_exempt(&p.name) || !Unlocks::for_level(&d.config, p.xp_level).tracking {
+            return false;
+        }
+        let (dx, dy, dz) = (e.x - p.base.x, e.y - p.base.y, e.z - p.base.z);
+        dx * dx + dy * dy + dz * dz <= hear * hear
+    }
+
+    /// Through-wall tracking, once per AI tick after the target was chosen (design 4.2): counts the ticks the target is out of sight
+    /// and takes a ping (target feet position plus an offset from the extension's Random) when `DmdMobState::sight_step` says so.
+    pub(super) fn dmd_sight_tick(&mut self, e: &EntityBase, l: &LivingBase, st: &mut DmdMobState, target: Option<u64>) {
+        let Some(t) = target else { return };
+        if !st.tracking {
+            return;
+        }
+        let Some(d) = self.dmd.as_deref() else { return };
+        let (refresh, inaccuracy) = (d.config.tracking_refresh_ticks, d.config.tracking_inaccuracy);
+        let sees = self.mob_can_see_cached(e, l, t);
+        if st.sight_step(sees, refresh) {
+            let Some((tx, _, tz, _, min_y, _)) = self.target_body(t) else { return };
+            let d = self.dmd.as_deref().expect("checked above");
+            let (r1, r2) = (d.random.next_double(), d.random.next_double());
+            let (ox, oz) = ping_offset(r1, r2, inaccuracy);
+            st.ping_pos = Some((tx + ox, min_y, tz + oz));
+        }
+    }
 }
 
 impl World {
@@ -71,6 +186,9 @@ impl World {
         let key = target.and_then(|t| self.dmd_key(d, t));
         if key == st.applied {
             return;
+        }
+        if key.map(|k| k.0) != st.applied.map(|k| k.0) {
+            st.reset_tracking();
         }
         st.applied = key;
         dmd_apply(&d.config, l, st, key.map(|k| k.1));
@@ -243,5 +361,60 @@ mod tests {
         assert_eq!(text(dmd_ext::SPEED_UUID), "a5d886f6-914a-446e-a56c-82a3feb9d70c");
         assert_eq!(text(dmd_ext::DAMAGE_UUID), "36438da1-fbc6-49af-805b-9a289ca36936");
         assert_eq!(text(dmd_ext::FOLLOW_UUID), "6fc21252-8ea0-4a81-a21c-b9325e9d0d13");
+    }
+
+    #[test]
+    fn the_detection_range_adds_the_bonus_and_a_sneaking_player_is_seen_at_four_fifths_of_the_sum() {
+        assert_eq!(detect_range(16.0, 0.0, false), 16.0);
+        assert_eq!(detect_range(16.0, 8.0, false), 24.0);
+        assert_eq!(detect_range(16.0, 8.0, true), 24.0 * 0.8f32 as f64);
+        assert_eq!(detect_range(8.0, 0.0, true), 8.0 * 0.8f32 as f64, "vanilla's own sneaking range with no bonus");
+    }
+
+    #[test]
+    fn the_detection_bonus_of_a_level_is_the_curve_from_its_unlock_level() {
+        let cfg = DmdConfig::default();
+        // unlock 20, max 16, half 20: 0 up to the unlock level, then 16 * x / (x + 20)
+        for (level, want) in [(0, 0.0), (19, 0.0), (20, 0.0), (40, 8.0), (60, 16.0 * 40.0 / 60.0)] {
+            assert_eq!(Unlocks::for_level(&cfg, level).detection_blocks, want, "level {level}");
+        }
+        let off = DmdConfig { detection_enabled: false, ..DmdConfig::default() };
+        assert_eq!(Unlocks::for_level(&off, 60).detection_blocks, 0.0);
+    }
+
+    #[test]
+    fn a_ping_offset_is_uniform_within_the_inaccuracy_and_zero_inaccuracy_is_exact() {
+        assert_eq!(ping_offset(0.0, 1.0, 3.0), (-3.0, 3.0));
+        assert_eq!(ping_offset(0.5, 0.5, 3.0), (0.0, 0.0));
+        assert_eq!(ping_offset(0.25, 0.75, 4.0), (-2.0, 2.0));
+        assert_eq!(ping_offset(0.123, 0.987, 0.0), (0.0, 0.0));
+        let r = mc_jvm::JavaRandom::new(7);
+        for _ in 0..1000 {
+            let (x, z) = ping_offset(r.next_double(), r.next_double(), 3.0);
+            assert!((-3.0..3.0).contains(&x) && (-3.0..3.0).contains(&z));
+        }
+    }
+
+    #[test]
+    fn tracking_is_applied_with_the_modifiers_and_dropped_with_the_target() {
+        let cfg = DmdConfig::default();
+        let mut st = DmdMobState::new(0);
+        dmd_apply(&cfg, &mut living(), &mut st, Some(24));
+        assert!(!st.tracking && st.detection > 0.0);
+        dmd_apply(&cfg, &mut living(), &mut st, Some(25));
+        assert!(st.tracking);
+        assert_eq!(st.detection, Unlocks::for_level(&cfg, 25).detection_blocks);
+        dmd_apply(&cfg, &mut living(), &mut st, None);
+        assert!(!st.tracking && st.detection == 0.0);
+        // a kind outside mobs= gets neither
+        let cfg = DmdConfig { mobs: 0b10, ..DmdConfig::default() };
+        let mut st = DmdMobState::new(0);
+        dmd_apply(&cfg, &mut living(), &mut st, Some(60));
+        assert!(!st.tracking && st.detection == 0.0);
+        // tracking.enabled=false never unlocks it
+        let cfg = DmdConfig { tracking_enabled: false, ..DmdConfig::default() };
+        let mut st = DmdMobState::new(0);
+        dmd_apply(&cfg, &mut living(), &mut st, Some(60));
+        assert!(!st.tracking);
     }
 }
