@@ -1133,13 +1133,20 @@ impl World {
     /// bottom plus 0.2 per block of distance; `dispense` draws the spread from the arrow's own Random. Less than 1e-7
     /// away horizontally it is left where it is.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    fn new_aimed_arrow(&mut self, shooter: &EntityBase, eye: f32, target: u64, speed: f32, divergence: f32) -> crate::entity::ArrowEntity {
+    fn new_aimed_arrow(&mut self, shooter: &EntityBase, eye: f32, target: u64, speed: f32, divergence: f32, dmd_aim: Option<&crate::dmd_ext::aim::DmdAim>) -> crate::entity::ArrowEntity {
         let mut a = crate::entity::ArrowEntity::new_unsized(self.entity_randoms);
         a.shooter = Some(shooter.id);
         a.shooter_network_id = shooter.network_id;
-        let (tx, _, tz, _, tmin_y, _) = self.target_body(target).expect("a living target");
+        let (mut tx, _, mut tz, _, tmin_y, _) = self.target_body(target).expect("a living target");
         let th = self.entity_or_ghost(target).expect("a living target").base().height;
         a.base.y = shooter.y + eye as f64 - 0.1f32 as f64;
+        // Dynamic Mob Difficulty (an extension): the improved aim leads a moving target and takes the gravity from the flight;
+        // `None` (the extension off, not unlocked, or out of reach) leaves every number below as vanilla's
+        let improved = dmd_aim.and_then(|aim| crate::dmd_ext::aim::solve(aim, (shooter.x, shooter.z), a.base.y, (tx, tz), tmin_y + (th / 3.0f32) as f64));
+        if let Some(s) = &improved {
+            tx = s.x;
+            tz = s.z;
+        }
         let dx = tx - shooter.x;
         let dy = tmin_y + (th / 3.0f32) as f64 - a.base.y;
         let dz = tz - shooter.z;
@@ -1155,6 +1162,10 @@ impl World {
             a.pitch = pitch;
             a.base.set_position(shooter.x + ox, y, shooter.z + oz);
             a.base.eye_height = 0.0;
+            if let Some(s) = &improved {
+                a.dispense(dx, dist * s.tan_pitch, dz, speed, divergence);
+                return a;
+            }
             let lead = dist as f32 * 0.2f32;
             a.dispense(dx, dy + lead as f64, dz, speed, divergence);
         }
@@ -1165,14 +1176,18 @@ impl World {
     /// its damage `range * 2 + (nextGaussian() * 0.25 + difficulty * 0.11F)` from the skeleton's Random (no power or
     /// punch enchantment on the bow; no flame, not a wither skeleton: not burning), the bow sound with the pitch from
     /// the skeleton's Random, the arrow added.
-    pub(super) fn skeleton_ranged_attack(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64, range: f32, dmd_arrow_bonus: Option<f64>, dmd_burst: Option<(f64, f64)>) {
+    pub(super) fn skeleton_ranged_attack(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64, range: f32, dmd_arrow_bonus: Option<f64>, dmd_burst: Option<(f64, f64)>, dmd_aim: Option<(crate::dmd_ext::aim::DmdAim, f64)>) {
         let eye = l.eye_height(e);
         let mut divergence = (14 - self.difficulty * 4) as f32;
         // Dynamic Mob Difficulty: a follow-up arrow of a burst is less accurate; a scale of 1.0 is skipped, not multiplied
         if let Some((scale, _)) = dmd_burst.filter(|b| b.0 != 1.0) {
             divergence = (divergence as f64 * scale) as f32;
         }
-        let mut a = self.new_aimed_arrow(e, eye, target, 1.6f32, divergence);
+        // Dynamic Mob Difficulty: the improved aim also shrinks the spread (scale 1.0 is skipped, not multiplied)
+        if let Some((_, scale)) = dmd_aim.filter(|a| a.1 != 1.0) {
+            divergence = (divergence as f64 * scale) as f32;
+        }
+        let mut a = self.new_aimed_arrow(e, eye, target, 1.6f32, divergence, dmd_aim.as_ref().map(|a| &a.0));
         // EnchantmentHelper.getLevel of power, punch (no arrow field for it yet) and flame on the stack in the hand (a tag with
         // no enchantments, a custom name, changes nothing)
         let held = l.equipment[0].as_ref();

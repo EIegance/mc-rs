@@ -4,6 +4,7 @@
 //! DMD-1: the configuration (`config`), the curves and unlock levels (`curve`) and the world runtime (`state`).
 //! DMD-2: the bonuses are attached to mobs as attribute modifiers with the fixed UUIDs below (`world/dmd.rs`).
 
+pub mod aim;
 pub mod config;
 pub mod curve;
 pub mod state;

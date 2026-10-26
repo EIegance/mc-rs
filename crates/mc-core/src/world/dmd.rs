@@ -43,6 +43,11 @@ pub fn dmd_apply(cfg: &DmdConfig, l: &mut LivingBase, st: &mut DmdMobState, leve
     if !st.parkour {
         st.reset_leap();
     }
+    st.aim = st.mob == 1 && u.is_some_and(|u| u.aim);
+    st.aim_scale = if st.aim { u.map_or(1.0, |u| u.aim_inaccuracy_scale) } else { 1.0 };
+    if !st.aim {
+        st.reset_aim();
+    }
     st.blast_bonus = if st.mob == 3 { u.map_or(0.0, |u| u.blast_bonus) } else { 0.0 };
     if !st.burst {
         st.reset_burst();
@@ -228,6 +233,17 @@ impl World {
         st.lunge_cooldown = cfg.lunge_cooldown_ticks;
     }
 
+    /// The improved aim of a skeleton's shot (PT9-SKELAIM): the target's estimated velocity with the lead settings, and the factor for the
+    /// arrow spread. `None`: the shot is vanilla's (extension off, kind not scaled, aim not unlocked for the target).
+    pub(super) fn dmd_aim_info(&self, st: &DmdMobState) -> Option<(dmd_ext::aim::DmdAim, f64)> {
+        let d = self.dmd.as_deref()?;
+        if !st.aim || !d.mob_on(st) {
+            return None;
+        }
+        let cfg = &*d.config;
+        Some((dmd_ext::aim::DmdAim { vel: st.aim_vel, lead: cfg.aim_lead_strength, max_lead: cfg.aim_max_lead }, st.aim_scale))
+    }
+
     /// After a skeleton's vanilla shot (design 4.5): a burst-unlocked target starts a burst of `burst.shots` arrows and the reload
     /// grows by `burst.extra-cooldown-ticks`. Returns the extra ticks to add to the reload (0: no burst).
     pub(super) fn dmd_burst_start(&self, st: &mut DmdMobState) -> i32 {
@@ -295,6 +311,7 @@ impl World {
             st.reset_tracking();
             st.reset_burst();
             st.reset_leap();
+            st.reset_aim();
         }
         st.applied = key;
         dmd_apply(&d.config, l, st, key.map(|k| k.1));

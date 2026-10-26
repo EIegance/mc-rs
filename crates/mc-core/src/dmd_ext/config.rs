@@ -37,9 +37,10 @@ const D: &str = "Damage";
 const DE: &str = "Detection";
 const T: &str = "Tracking";
 const P: &str = "Parkour";
-const L: &str = "Creeper lunge";
+const L: &str = "Creeper";
+const A: &str = "Skeleton aim";
 const B: &str = "Skeleton burst";
-const X: &str = "Creeper blast";
+const X: &str = L;
 
 /// Every key of the file in file order.
 pub const KEYS: &[KeyDoc] = &[
@@ -269,6 +270,15 @@ pub const KEYS: &[KeyDoc] = &[
         ],
     ),
     kd(
+        P,
+        "parkour.max-drop",
+        "6",
+        &[
+            "The farthest drop, in blocks, a mob jumps down to reach a player (fall damage applies).",
+            "Blocks, 0 to 30.",
+        ],
+    ),
+    kd(
         L,
         "lunge.enabled",
         "true",
@@ -329,6 +339,78 @@ pub const KEYS: &[KeyDoc] = &[
         ],
     ),
     kd(
+        X,
+        "blast.enabled",
+        "true",
+        &["A creeper's explosion grows slightly with the level of its target.", "true or false."],
+    ),
+    kd(
+        X,
+        "blast.unlock-level",
+        "30",
+        &["The level above which creeper explosions start to grow (at this level they are vanilla).", "Experience levels, 0 to 10000."],
+    ),
+    kd(
+        X,
+        "blast.power-per-level",
+        "0.02",
+        &[
+            "Explosion power added per level above blast.unlock-level (vanilla power is 3, charged 6).",
+            "Power, 0 to 10.",
+        ],
+    ),
+    kd(
+        X,
+        "blast.max-bonus",
+        "1.0",
+        &["The most explosion power the growth can add.", "Power, 0 to 20."],
+    ),
+    kd(
+        A,
+        "aim.enabled",
+        "true",
+        &[
+            "Skeletons lead a moving target and shoot straighter against higher-level players.",
+            "true or false.",
+        ],
+    ),
+    kd(
+        A,
+        "aim.unlock-level",
+        "30",
+        &["The level from which skeletons use the improved aim.", "Experience levels, 0 to 10000."],
+    ),
+    kd(
+        A,
+        "aim.lead-strength",
+        "1.0",
+        &[
+            "How much of the target's motion the skeleton aims ahead for (1.0 = the full predicted position, 0 = no lead).",
+            "Factor, 0 to 2.",
+        ],
+    ),
+    kd(
+        A,
+        "aim.max-lead",
+        "4.0",
+        &["The farthest, in blocks, a skeleton aims ahead of a moving target.", "Blocks, 0 to 1000."],
+    ),
+    kd(
+        A,
+        "aim.inaccuracy-reduction",
+        "0.8",
+        &[
+            "The share of the arrow spread the curve approaches (0 = vanilla spread, 1 = none).",
+            "reduction = max * level / (level + half-level), so the spread is already smaller at the unlock level. Fraction, 0 to 1.",
+        ],
+    ),
+    kd(
+        A,
+        "aim.inaccuracy-half-level",
+        "30",
+        &["The player level at which half of aim.inaccuracy-reduction is reached.", "Experience levels, 1 to 10000."],
+    ),
+    kd(
         B,
         "burst.enabled",
         "true",
@@ -371,33 +453,6 @@ pub const KEYS: &[KeyDoc] = &[
         "1.0",
         &["Damage of the follow-up arrows as a multiple of a normal shot's.", "Factor, 0 to 10."],
     ),
-    kd(
-        X,
-        "blast.enabled",
-        "true",
-        &["A creeper's explosion grows slightly with the level of its target.", "true or false."],
-    ),
-    kd(
-        X,
-        "blast.unlock-level",
-        "30",
-        &["The level above which creeper explosions start to grow (at this level they are vanilla).", "Experience levels, 0 to 10000."],
-    ),
-    kd(
-        X,
-        "blast.power-per-level",
-        "0.02",
-        &[
-            "Explosion power added per level above blast.unlock-level (vanilla power is 3, charged 6).",
-            "Power, 0 to 10.",
-        ],
-    ),
-    kd(
-        X,
-        "blast.max-bonus",
-        "1.0",
-        &["The most explosion power the growth can add.", "Power, 0 to 20."],
-    ),
 ];
 
 /// Every number and switch of the extension. `Default` is the table of design section 7.
@@ -435,6 +490,7 @@ pub struct DmdConfig {
     pub parkour_max_speed_factor: f64,
     pub parkour_max_attempt_ticks: i32,
     pub parkour_speed_noise: f64,
+    pub parkour_max_drop: i32,
     pub lunge_enabled: bool,
     pub lunge_unlock_level: i32,
     pub lunge_min_fuse_ticks: i32,
@@ -444,6 +500,12 @@ pub struct DmdConfig {
     pub lunge_vertical: f64,
     pub lunge_cooldown_ticks: i32,
     pub lunge_chance: f64,
+    pub aim_enabled: bool,
+    pub aim_unlock_level: i32,
+    pub aim_lead_strength: f64,
+    pub aim_max_lead: f64,
+    pub aim_inaccuracy_reduction: f64,
+    pub aim_inaccuracy_half_level: i32,
     pub burst_enabled: bool,
     pub burst_unlock_level: i32,
     pub burst_shots: i32,
@@ -490,6 +552,7 @@ impl Default for DmdConfig {
             parkour_max_speed_factor: 1.6,
             parkour_max_attempt_ticks: 40,
             parkour_speed_noise: 0.1,
+            parkour_max_drop: 6,
             lunge_enabled: true,
             lunge_unlock_level: 35,
             lunge_min_fuse_ticks: 10,
@@ -499,6 +562,12 @@ impl Default for DmdConfig {
             lunge_vertical: 0.3,
             lunge_cooldown_ticks: 80,
             lunge_chance: 1.0,
+            aim_enabled: true,
+            aim_unlock_level: 30,
+            aim_lead_strength: 1.0,
+            aim_max_lead: 4.0,
+            aim_inaccuracy_reduction: 0.8,
+            aim_inaccuracy_half_level: 30,
             burst_enabled: true,
             burst_unlock_level: 45,
             burst_shots: 3,
@@ -646,6 +715,7 @@ impl DmdConfig {
             "parkour.max-speed-factor" => self.parkour_max_speed_factor = scale(v)?,
             "parkour.max-attempt-ticks" => self.parkour_max_attempt_ticks = ticks(v)?,
             "parkour.speed-noise" => self.parkour_speed_noise = frac(v)?,
+            "parkour.max-drop" => self.parkour_max_drop = parse_int(v, 0, 30)?,
             "lunge.enabled" => self.lunge_enabled = parse_bool(v)?,
             "lunge.unlock-level" => self.lunge_unlock_level = lv(v)?,
             "lunge.min-fuse-ticks" => self.lunge_min_fuse_ticks = ticks(v)?,
@@ -655,6 +725,12 @@ impl DmdConfig {
             "lunge.vertical" => self.lunge_vertical = scale(v)?,
             "lunge.cooldown-ticks" => self.lunge_cooldown_ticks = ticks(v)?,
             "lunge.chance" => self.lunge_chance = frac(v)?,
+            "aim.enabled" => self.aim_enabled = parse_bool(v)?,
+            "aim.unlock-level" => self.aim_unlock_level = lv(v)?,
+            "aim.lead-strength" => self.aim_lead_strength = parse_float(v, 0.0, 2.0)?,
+            "aim.max-lead" => self.aim_max_lead = dist(v)?,
+            "aim.inaccuracy-reduction" => self.aim_inaccuracy_reduction = frac(v)?,
+            "aim.inaccuracy-half-level" => self.aim_inaccuracy_half_level = half(v)?,
             "burst.enabled" => self.burst_enabled = parse_bool(v)?,
             "burst.unlock-level" => self.burst_unlock_level = lv(v)?,
             "burst.shots" => self.burst_shots = parse_int(v, 1, 10)?,
@@ -705,6 +781,7 @@ impl DmdConfig {
             ("parkour.max-speed-factor", fl(self.parkour_max_speed_factor)),
             ("parkour.max-attempt-ticks", self.parkour_max_attempt_ticks.to_string()),
             ("parkour.speed-noise", fl(self.parkour_speed_noise)),
+            ("parkour.max-drop", self.parkour_max_drop.to_string()),
             ("lunge.enabled", flag(self.lunge_enabled)),
             ("lunge.unlock-level", self.lunge_unlock_level.to_string()),
             ("lunge.min-fuse-ticks", self.lunge_min_fuse_ticks.to_string()),
@@ -714,6 +791,16 @@ impl DmdConfig {
             ("lunge.vertical", fl(self.lunge_vertical)),
             ("lunge.cooldown-ticks", self.lunge_cooldown_ticks.to_string()),
             ("lunge.chance", fl(self.lunge_chance)),
+            ("blast.enabled", flag(self.blast_enabled)),
+            ("blast.unlock-level", self.blast_unlock_level.to_string()),
+            ("blast.power-per-level", fl(self.blast_power_per_level)),
+            ("blast.max-bonus", fl(self.blast_max_bonus)),
+            ("aim.enabled", flag(self.aim_enabled)),
+            ("aim.unlock-level", self.aim_unlock_level.to_string()),
+            ("aim.lead-strength", fl(self.aim_lead_strength)),
+            ("aim.max-lead", fl(self.aim_max_lead)),
+            ("aim.inaccuracy-reduction", fl(self.aim_inaccuracy_reduction)),
+            ("aim.inaccuracy-half-level", self.aim_inaccuracy_half_level.to_string()),
             ("burst.enabled", flag(self.burst_enabled)),
             ("burst.unlock-level", self.burst_unlock_level.to_string()),
             ("burst.shots", self.burst_shots.to_string()),
@@ -721,10 +808,6 @@ impl DmdConfig {
             ("burst.extra-cooldown-ticks", self.burst_extra_cooldown_ticks.to_string()),
             ("burst.divergence-scale", fl(self.burst_divergence_scale)),
             ("burst.damage-scale", fl(self.burst_damage_scale)),
-            ("blast.enabled", flag(self.blast_enabled)),
-            ("blast.unlock-level", self.blast_unlock_level.to_string()),
-            ("blast.power-per-level", fl(self.blast_power_per_level)),
-            ("blast.max-bonus", fl(self.blast_max_bonus)),
         ];
         rows.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
     }
@@ -844,6 +927,10 @@ impl DmdConfig {
     }
 
     /// The detection range grows from its unlock level.
+    pub fn aim_inaccuracy_curve(&self) -> Curve {
+        Curve { start: 0, half: self.aim_inaccuracy_half_level, max: self.aim_inaccuracy_reduction }
+    }
+
     pub fn detection_curve(&self) -> Curve {
         Curve { start: self.detection_unlock_level, half: self.detection_half_level, max: self.detection_max_blocks }
     }
@@ -911,7 +998,7 @@ mod tests {
     fn keys_table_matches_the_entries_and_the_defaults() {
         let d = DmdConfig::default();
         let entries = d.entries();
-        assert_eq!(KEYS.len(), 50);
+        assert_eq!(KEYS.len(), 57);
         assert_eq!(entries.len(), KEYS.len());
         for (doc, (k, v)) in KEYS.iter().zip(&entries) {
             assert_eq!(doc.key, k);
@@ -963,7 +1050,7 @@ mod tests {
         let text = DmdConfig::default().to_text();
         let keys: Vec<&str> = text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|l| l.split('=').next().unwrap()).collect();
         assert_eq!(keys, KEYS.iter().map(|d| d.key).collect::<Vec<_>>());
-        for s in ["General", "Speed", "Damage", "Detection", "Tracking", "Parkour", "Creeper lunge", "Skeleton burst"] {
+        for s in ["General", "Speed", "Damage", "Detection", "Tracking", "Parkour", "Creeper", "Skeleton aim", "Skeleton burst"] {
             assert!(text.contains(&format!("\n# ---- {s} ----\n")), "{s}");
         }
     }
