@@ -54,6 +54,8 @@ pub enum PageId {
     Zoom,
     /// Quality of Life > Light Overlay (EXT-LIGHTOV).
     LightOverlay,
+    /// Quality of Life > HUD: the opacity of the hotbar, the bars, the crosshair and the chat, and the idle fade (HUD-FADE).
+    Hud,
     /// Quality of Life > Sorting: how a chest is laid out and how fast the clicks go (EXT-SORT).
     InventorySorting,
     Gameplay,

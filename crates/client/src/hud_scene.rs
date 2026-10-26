@@ -1,7 +1,8 @@
 //! GUI-AUDIT: `hudstate=<k>:<v>;...` of a world scene, the Rust side of SceneShot's `HudState.java`: what the survival player has that `GameGui`
 //! shows (status bars, experience, the held item's name, the overlay message). Keys: `health:f`, `lasthealth:f`, `invuln:n`, `maxhealth:f`,
 //! `absorb:f`, `food:n`, `lastfood:n`, `sat:f`, `armor:h/c/l/b` (item ids, 0 none), `air:n`, `xp:progress/level`, `effect:id` (10 regeneration,
-//! 17 hunger, 19 poison, 20 wither), `hotbar:slot/id/count/damage`, `sel:slot`, `name:ticks`, `overlay:text/tinted/cooldown`.
+//! 17 hunger, 19 poison, 20 wither), `hotbar:slot/id/count/damage`, `sel:slot`, `name:ticks`, `overlay:text/tinted/cooldown`, and (Rust only, HUD-FADE) `idle:ticks`: the
+//! hotbar, the bars and the crosshair have been unchanged for that many ticks (the idle fade's state in a still frame).
 
 use crate::survival::{blinks, Bars};
 use mc_core::item::ItemStack;
@@ -17,10 +18,12 @@ pub struct SceneHud {
     pub armor: Option<[i32; 4]>,
     pub hotbar: Vec<(usize, i32, i32, i32)>,
     pub selected: Option<usize>,
+    /// `idle:<ticks>` (HUD-FADE, Rust only).
+    pub idle: Option<i32>,
 }
 
 pub fn parse(spec: &str) -> Result<SceneHud, String> {
-    let mut h = SceneHud { bars: Bars::FULL, tool: 0, overlay: None, armor: None, hotbar: Vec::new(), selected: None };
+    let mut h = SceneHud { bars: Bars::FULL, tool: 0, overlay: None, armor: None, hotbar: Vec::new(), selected: None, idle: None };
     let mut invuln = 0;
     for kv in spec.split(';') {
         let kv = kv.trim();
@@ -55,6 +58,7 @@ pub fn parse(spec: &str) -> Result<SceneHud, String> {
             },
             "hotbar" => h.hotbar.push((n(0)? as usize, n(1)?, n(2)?, n(3)?)),
             "sel" => h.selected = Some(n(0)? as usize),
+            "idle" => h.idle = Some(n(0)?),
             "name" => h.tool = n(0)?,
             "overlay" => h.overlay = Some((v[0].to_string(), v.get(1) == Some(&"1"), n(2)?)),
             other => return Err(format!("hudstate: unknown key {other}")),

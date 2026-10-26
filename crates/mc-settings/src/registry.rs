@@ -35,6 +35,7 @@ pub static PAGES: &[Page] = &[
     page(QualityOfLife, "Quality of Life", None, "Quality of Life..."),
     page(Zoom, "Zoom", Some(QualityOfLife), "Zoom..."),
     page(LightOverlay, "Light Overlay", Some(QualityOfLife), "Light Overlay..."),
+    page(Hud, "HUD", Some(QualityOfLife), "HUD..."),
     page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
     page(Advanced, "Advanced", None, "Advanced..."),
@@ -378,9 +379,6 @@ pub static SETTINGS: &[Setting] = &[
     // shown by the Server Manager's Extensions tab): the server hands a skin out only when that is on.
     tog("share_skin", QualityOfLife, "Share My Skin", "on", NextWorld)
         .hint("Your skin is sent to the server, which hands it to the other Rust players; off sends nothing."),
-    tog("fps_overlay", QualityOfLife, "FPS Counter", "off", Live)
-        .env(&["MC_GFX_FPS_OVERLAY"])
-        .hint("A small frame-rate counter at the top left."),
     // EXT-SORT: the whole extension is off until this is on (user 2026-10-25); the sort key is a row of Controls
     tog("inv_sort", QualityOfLife, "Inventory Sorting", "off", Live)
         .hint("Turns on sorting of the inventory and of chests with the sort key (R, set in Controls); off, nothing changes."),
@@ -406,6 +404,36 @@ pub static SETTINGS: &[Setting] = &[
     choice("zoom_hide", Zoom, "Zoom Hides", ZOOM_HIDES, "nothing", Live)
         .env(&["MC_GFX_ZOOM_HIDE"])
         .hint("What the HUD leaves out while zoomed: the crosshair, everything else, or both."),
+    // ---- Quality of Life > HUD (HUD-FADE; the FPS Counter moved here from Quality of Life, which held 12 controls already) ----
+    tog("fps_overlay", Hud, "FPS Counter", "off", Live)
+        .env(&["MC_GFX_FPS_OVERLAY"])
+        .hint("A small frame-rate counter at the top left."),
+    tog("hud_opacity_link", Hud, "Link Opacities", "off", Live)
+        .env(&["MC_GFX_HUD_OPACITY_LINK"])
+        .hint("Moving one of the four opacity sliders below moves the other three to the same value."),
+    pct("hud_opacity_hotbar", Hud, "Hotbar")
+        .env(&["MC_GFX_HUD_OPACITY_HOTBAR"])
+        .hint("How solid the hotbar, its items and the held item's name are; 100% is vanilla."),
+    pct("hud_opacity_status", Hud, "Status Bars")
+        .env(&["MC_GFX_HUD_OPACITY_STATUS"])
+        .hint("How solid the hearts, food, armour, air, experience bar and its level are; 100% is vanilla."),
+    pct("hud_opacity_crosshair", Hud, "Crosshair")
+        .env(&["MC_GFX_HUD_OPACITY_CROSSHAIR"])
+        .hint("How solid the crosshair is; 100% is vanilla."),
+    pct("hud_opacity_chat", Hud, "Chat")
+        .env(&["MC_GFX_HUD_OPACITY_CHAT"])
+        .hint("How solid the chat text and its background are, on top of the Chat Opacity option of Options; 100% is vanilla."),
+    tog("hud_fade", Hud, "Idle Fade", "off", Live)
+        .env(&["MC_GFX_HUD_FADE"])
+        .hint("The hotbar, the status bars and the crosshair fade out while nothing about them changes and return at once when it does."),
+    slider("hud_fade_delay", Hud, "Fade Delay", 1, 60, 1, "s", "10", Live)
+        .needs("hud_fade")
+        .env(&["MC_GFX_HUD_FADE_DELAY"])
+        .hint("Seconds a part stays unchanged before it starts to fade out."),
+    slider("hud_fade_time", Hud, "Fade Time", 1, 10, 1, "s", "2", Live)
+        .needs("hud_fade")
+        .env(&["MC_GFX_HUD_FADE_TIME"])
+        .hint("Seconds the fade takes from fully shown to gone."),
     // ---- Quality of Life > Light Overlay ----
     tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY"])

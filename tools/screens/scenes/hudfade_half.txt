@@ -1,0 +1,20 @@
+# HUD-FADE: every HUD part at 50 % opacity (hotbar, items, bars, crosshair, level)
+golden=gui_hud_full
+rustonly=1
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=8.0
+yaw=0
+pitch=-10
+time=6000
+weather=clear
+wait=200
+anim=0
+vignette=1
+opt.fancyGraphics=false
+env.MC_GFX_HUD_OPACITY_HOTBAR=50
+env.MC_GFX_HUD_OPACITY_STATUS=50
+env.MC_GFX_HUD_OPACITY_CROSSHAIR=50
+hudstate=hotbar:0/276/1/0;hotbar:1/4/64/0;hotbar:2/260/9/0;hotbar:3/257/1/60;hotbar:4/297/5/0;health:14;lasthealth:14;food:15;armor:310/311/312/313;xp:0.6/12;name:0
