@@ -1,5 +1,5 @@
 //! The world-side runtime of Dynamic Mob Difficulty (design 1.1): the shared config, the reload epoch, the exempt set and the
-//! extension's own Random. `World.dmd` is `None` (the default) with the extension off; nothing in DMD-1 reads any of it.
+//! extension's own Random. `World.dmd` is `None` (the default) with the extension off.
 
 use super::config::DmdConfig;
 use mc_jvm::JavaRandom;
@@ -8,6 +8,27 @@ use std::sync::Arc;
 
 /// Mixed into the world seed for [`DmdWorld::random`] (the extension never draws a vanilla Random).
 pub const RANDOM_SEED_MIX: i64 = 0x444D_445F_5241_4E44;
+
+/// The key of the modifiers now on a mob: the target's entity id, its (capped) level and the reload epoch (design 2.1).
+pub type AppliedKey = (u64, i32, u32);
+
+/// Per mob state (design 2.3; `Copy`, never saved, never part of an estate dump). Later slices add the ability state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DmdMobState {
+    /// The index of the mob's kind in [`super::MOBS`].
+    pub mob: u8,
+    /// The key the modifiers on the mob were computed for (`None`: none are on it).
+    pub applied: Option<AppliedKey>,
+    /// The damage bonus its arrows get (0 = vanilla arrows): `damage.arrows` and a skeleton.
+    pub arrow_bonus: f64,
+}
+
+impl DmdMobState {
+    /// The state of a fresh mob of the kind at `mob` in [`super::MOBS`]: nothing applied.
+    pub fn new(mob: u8) -> DmdMobState {
+        DmdMobState { mob, applied: None, arrow_bonus: 0.0 }
+    }
+}
 
 #[derive(Debug)]
 pub struct DmdWorld {
@@ -25,13 +46,13 @@ pub struct DmdWorld {
 impl DmdWorld {
     /// The runtime of a world with `seed`, starting from `config` (its `exempt.players` become the exempt set).
     pub fn new(config: Arc<DmdConfig>, seed: i64) -> DmdWorld {
-        let exempt = config.exempt_players.iter().cloned().collect();
+        let exempt = config.exempt_players.iter().map(|n| n.to_lowercase()).collect();
         DmdWorld { config, epoch: 0, exempt, random: JavaRandom::new(seed ^ RANDOM_SEED_MIX), max_detect_bonus: 0.0 }
     }
 
     /// Replaces the config (a `/mobdifficulty reload`): the exempt set follows it and every mob re-applies.
     pub fn set_config(&mut self, config: Arc<DmdConfig>) {
-        self.exempt = config.exempt_players.iter().cloned().collect();
+        self.exempt = config.exempt_players.iter().map(|n| n.to_lowercase()).collect();
         self.config = config;
         self.epoch = self.epoch.wrapping_add(1);
     }

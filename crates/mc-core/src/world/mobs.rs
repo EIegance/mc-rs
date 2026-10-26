@@ -27,6 +27,8 @@ pub(super) struct AnimalCtx {
     pub vil: crate::village::VillagerState,
     /// A witch's `isAggressive()` (drinking).
     pub witch_aggressive: bool,
+    /// Dynamic Mob Difficulty's per-mob state (copied in and out of `PathMob.dmd`).
+    pub dmd: Option<crate::dmd_ext::DmdMobState>,
 }
 
 impl AnimalCtx {
@@ -2364,6 +2366,7 @@ impl World {
             vil: crate::village::VillagerState::default(),
             silverfish_delay: 0,
             witch: crate::entity::WitchState::default(),
+            dmd: None,
         }
     }
 
@@ -2607,7 +2610,10 @@ impl World {
             self.path_mob_update_leash_status(c);
             return;
         }
-        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, blaze, tame, vil, silverfish_delay, witch, .. } = c;
+        if c.dmd.is_none() {
+            c.dmd = self.dmd_state_for(c.kind, c.skeleton_type);
+        }
+        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, blaze, tame, vil, silverfish_delay, witch, dmd, .. } = c;
         let witch_aggressive = &witch.aggressive;
         self.living_mob_tick(base, living, |w, e, l| {
           (|| {
@@ -2625,7 +2631,7 @@ impl World {
                 } else if kind == MobKind::Ghast {
                     w.ghast_ai_tick(e, l, ghast);
                 } else {
-                    w.old_ai_tick(e, l, mob, kind, ender, pigman, silverfish_delay, blaze, old_path, fast_movement_cooldown);
+                    w.old_ai_tick(e, l, mob, kind, ender, pigman, silverfish_delay, blaze, old_path, fast_movement_cooldown, dmd);
                     if kind == MobKind::Silverfish {
                         w.silverfish_ai_tick_post(e, l, mob, silverfish_delay, old_path);
                     }
@@ -2640,7 +2646,7 @@ impl World {
                     _ => None,
                 }).expect("a sheep eats grass");
             }
-            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3, tame: tame.clone(), vil: vil.clone(), witch_aggressive: *witch_aggressive };
+            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3, tame: tame.clone(), vil: vil.clone(), witch_aggressive: *witch_aggressive, dmd: *dmd };
             if kind == MobKind::Wither {
                 w.wither_server_tick_ai(e, l, mob, nav, mv, look, goals, targets, &mut ax);
             } else {
@@ -2650,6 +2656,7 @@ impl World {
             *in_love = ax.in_love;
             *tame = ax.tame;
             *vil = ax.vil;
+            *dmd = ax.dmd;
           })();
             // the targets a zombie's `takeDamage` reads (a fall in the move that follows), as the AI left them
             l.view_attack_target = mob.attack_target;
@@ -3110,7 +3117,14 @@ impl World {
         // sensing: the visibility cache is cleared; the target selector, then the goals
         self.mob_visibility.remove(&e.id);
         m.target_selector_ticks += 1;
+        // Dynamic Mob Difficulty: the bonuses of the target the mob has now, and again for the one it picks (design 2.1)
+        if let Some(st) = ax.dmd.as_mut() {
+            self.dmd_reconcile(l, st, m.attack_target);
+        }
         self.target_selector_tick(e, l, m, nav, ax, ts);
+        if let Some(st) = ax.dmd.as_mut() {
+            self.dmd_reconcile(l, st, m.attack_target);
+        }
         ax.attack_target = m.attack_target;
         ax.safe_fall = self.mob_safe_fall(l, m.attack_target);
         self.goal_selector_tick(e, l, m, nav, look, g, ax);
@@ -3304,7 +3318,8 @@ impl World {
                         } else if ax.kind == MobKind::Wither {
                             self.wither_ranged_attack(e, l, t);
                         } else {
-                            self.skeleton_ranged_attack(e, l, t, power);
+                            let arrow_bonus = ax.dmd.map(|s| s.arrow_bonus).filter(|b| *b != 0.0);
+                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus);
                         }
                         *ticks_until_next_attack = crate::math_helper::floor_f(f * (*max_cooldown - *min_cooldown) as f32 + *min_cooldown as f32);
                     } else if *ticks_until_next_attack < 0 {
