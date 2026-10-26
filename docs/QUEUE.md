@@ -4,6 +4,20 @@ One row per item: status (`todo` / `running <agent>` / `landed <sha>`), size, mo
 live in the file it names. Features: `builder` agent, brief from `.claude/skills/slice/feature-brief.md`, fast land.
 Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `land.py --full`.
 
+## PLAYTEST 9 (user, 2026-10-26 afternoon) - FIRST (bugs > features); screenshots in the chat: skeleton in a closed wooden room = underground, skeleton under a floating platform = not
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| PT9-SPAWN | Smarter surface/underground split for the mob caps (SPAWN-FIX): under trees is NOT underground (leaves don't count), a couple of blocks overhead is NOT underground unless walls enclose the spot; a closed room with a roof IS underground. Hint: block sky light (it spreads sideways, so open-sided shelters stay bright; leaves only dim it by 1) + a solid-roof test; pick and document the threshold with test scenes | M | builder | todo |
+| PT9-NATIVE | A "non-native rendering" switch, OFF by default: while off, render scale and every upscaler/TAAU/FSR path is bypassed entirely (native resolution, no extra pass or cost) | S | builder | todo |
+| PT9-FOGCURVE | Fog curve enabled costs a large fps drop even when the curve disables fog: find the cost (per-fragment curve eval? extra pass? texture lookups?) and make the disabled/flat case free and the enabled case cheap | S-M | builder | todo |
+| PT9-MSAA | MSAA draws some particles in the wrong place (torch flame particles mostly) | S-M | builder | todo |
+| PT9-FADE | Chunk fade-in looks bad: starts pure white (blends from the fog/sky colour) - should be a true opacity fade 0 % -> 100 %; remove the slide-up feature and its option | S-M | builder | todo |
+| PT9-PAGES | Combine the fog and cloud settings into one category (save settings space) | S | builder | todo |
+| PT9-DYNLIGHT | Dynamic lights strength slider: 100 % = today's look, default 50 % | S | builder | todo |
+| PT9-SKELAIM | With DMD on, skeleton aim seems worse even below level 45 (don't lead shots): compare aim with the extension off/on per level (vanilla 1.6.4 skeletons don't lead either - check what changed: DMD-4 ping aim, DMD-6 divergence, DMD-2) | S | builder | todo |
+| PT9-PARKOUR | DMD-7 parkour is bad: mobs jump with no horizontal velocity and fall into the block in front; high up they never try (won't step off the edge). Re-do following barribob/mobs-attempt-parkour closely (github.com/barribob/mobs-attempt-parkour, CC0: JumpToTargetGoal.kt, ModUtils.kt) - they use it to get around obstacles | M | builder (+Opus review) | todo |
+| PT9-PROPS | mob-difficulty.properties: the creeper blast keys sit at the bottom next to skeleton; move them into the creeper section | S | builder | todo |
+
 ## EXTENSION enchanting rework (ENCH; off by default; design docs/extensions/enchanting-rework-design.md)
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
