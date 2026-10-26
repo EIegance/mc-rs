@@ -639,7 +639,7 @@ mod tests {
             render_scale: 75,
             upscaler: 0,
             taau_sharpness: 35,
-            upscale_sharpness: render_scale::DEFAULT_UPSCALE_SHARPNESS,
+            upscale_sharpness: 45,
             item_model_fix: false,
         }
     }
@@ -872,8 +872,9 @@ taau_sharpness=30");
         assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on\nenchanting_hints=on\nmob_difficulty=on")), {
             // (`item_model_fix` and `survival_pick_block` have no launcher flag: they stay at their default, on)
             let mut want = sample();
-            // (nor does `taau_sharpness`)
+            // (nor do `taau_sharpness` and `upscale_sharpness`)
             want.taau_sharpness = render_scale::DEFAULT_TAAU_SHARPNESS;
+            want.upscale_sharpness = render_scale::DEFAULT_UPSCALE_SHARPNESS;
             want.item_model_fix = true;
             want.survival_pick_block = true;
             want
