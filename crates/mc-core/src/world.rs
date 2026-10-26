@@ -155,9 +155,9 @@ pub const MONSTER_SPAWN_BLOCK_LIGHT_LIMIT_RANGE: std::ops::RangeInclusive<i32> =
 /// `cap * chunks / 256` (integer division; `chunks` = the chunks of every player's spawning square, the edge ring included: 289 for one
 /// player at the default simulation distance). [`MobCaps::VANILLA`] (the `Default`) is byte-identical to vanilla.
 ///
-/// The optional split (`split_monsters`, default off) replaces the monster cap by two pools: monsters whose feet block is open to the sky
-/// (`World.canBlockSeeTheSky`: the column's height map, no block above) count against `monster_surface`, the others against
-/// `monster_underground`; a spawn spot is judged by the same test at its own position, so a full pool stops only its own spots.
+/// The optional split (`split_monsters`, default off) replaces the monster cap by two pools: monsters whose feet block has sky light
+/// above 0 count against `monster_surface`, the others (sky light exactly 0: [`World::is_underground`]) against `monster_underground`;
+/// a spawn spot is judged by the same test at its own position, so a full pool stops only its own spots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MobCaps {
     /// `MobCategory.monster`: 70 in vanilla.

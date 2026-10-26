@@ -108,6 +108,49 @@ impl World {
         (self.spawn_chunks.len() - edge, edge)
     }
 
+    /// The extension's underground test (`mob-cap-split-monsters`): a position is underground exactly when its block's sky light
+    /// is 0, surface otherwise (sky light spreads sideways and loses 1 per block, so open shelters and tree cover stay surface).
+    /// y below 0 is underground, above the world surface. An unloaded chunk keeps the old column test (`hasSkyAccess`).
+    pub fn is_underground(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if y < 0 {
+            return true;
+        }
+        if y > 255 {
+            return false;
+        }
+        if self.has_chunk(x >> 4, z >> 4) {
+            return self.get_light(LightType::Sky, x, y, z) == 0;
+        }
+        !self.has_sky_access(x, y, z)
+    }
+
+    /// The split monster pools as the spawner counts them: (monsters on the surface, monsters underground), each by its
+    /// feet block (`floor` of the position) through [`World::is_underground`]. Persistent mobs are not counted (vanilla).
+    pub fn split_monster_counts(&mut self) -> (i32, i32) {
+        let mut feet = Vec::new();
+        for id in self.entity_order.iter() {
+            let e = &self.entity_map[id];
+            let persistent = match e {
+                Entity::PathMob(m) => m.living.persistent,
+                Entity::Bat(b) => b.living.persistent,
+                _ => false,
+            };
+            if !persistent && Category::Monster.contains(e) {
+                let b = e.base();
+                feet.push((floor_d(b.x), floor_d(b.y), floor_d(b.z)));
+            }
+        }
+        let (mut surface, mut underground) = (0, 0);
+        for (x, y, z) in feet {
+            if self.is_underground(x, y, z) {
+                underground += 1;
+            } else {
+                surface += 1;
+            }
+        }
+        (surface, underground)
+    }
+
     /// `NaturalSpawner.tick(world, spawnMonsters, spawnAnimals, spawnRareMobs)` (the return value is unused).
     pub(super) fn natural_spawner_tick(&mut self, spawn_monsters: bool, spawn_animals: bool, rare: bool) {
         if !spawn_monsters && !spawn_animals {
@@ -143,10 +186,9 @@ impl World {
             }
             let caps = self.mob_caps;
             let chunks = self.spawn_chunks.len() as i32;
-            // (the extension's split: monsters in two pools by `canBlockSeeTheSky` at the mob's feet block; see [`MobCaps`])
+            // (the extension's split: monsters in two pools by the sky light at the mob's feet block; see [`MobCaps`])
             let split = category == Category::Monster && caps.split_monsters;
             let mut count = 0;
-            let mut positions = Vec::new();
             for id in self.entity_order.iter() {
                 let e = &self.entity_map[id];
                 let persistent = match e {
@@ -156,22 +198,11 @@ impl World {
                 };
                 if !persistent && category.contains(e) {
                     count += 1;
-                    if split {
-                        let b = e.base();
-                        positions.push((floor_d(b.x), floor_d(b.y), floor_d(b.z)));
-                    }
                 }
             }
             let (mut over_surface, mut over_underground) = (false, false);
             if split {
-                let (mut surface, mut underground) = (0, 0);
-                for (x, y, z) in positions {
-                    if self.has_sky_access(x, y, z) {
-                        surface += 1;
-                    } else {
-                        underground += 1;
-                    }
-                }
+                let (surface, underground) = self.split_monster_counts();
                 over_surface = MobCaps::exceeded(caps.monster_surface, chunks, surface);
                 over_underground = MobCaps::exceeded(caps.monster_underground, chunks, underground);
                 if over_surface && over_underground {
@@ -204,8 +235,8 @@ impl World {
                         }
                         // the split's full pool stops only its own spots (no draw is made here)
                         if split && (over_surface || over_underground) {
-                            let sky = self.has_sky_access(x1, y1, z1);
-                            if (sky && over_surface) || (!sky && over_underground) {
+                            let underground = self.is_underground(x1, y1, z1);
+                            if (!underground && over_surface) || (underground && over_underground) {
                                 continue;
                             }
                         }
