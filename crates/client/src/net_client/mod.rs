@@ -1354,6 +1354,47 @@ mod tests {
         assert!(matches!(notes[0], Event::Particle { name, x, vx, .. } if name == "note" && *x == 4.5 && *vx == 0.5), "{:?}", notes[0]);
     }
 
+    /// Mixed versions never block a join (the 0.6.10 report): an `MCRS|Ench` Config of an older server (a key fewer, 0.6.9's 111 keys), of a
+    /// newer one (a key more) is taken (missing keys keep their default, unknown ones are ignored) and acknowledged; one that does not parse is
+    /// ignored with a log line and the client stays in the game as a vanilla one. The connection never closes over it.
+    #[test]
+    fn a_config_of_another_version_never_ends_the_connection() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let full = mc_core::ench_ext::EnchConfig::default().to_text();
+        let older: String = full.lines().filter(|l| !l.starts_with("anvil.rename-cost")).map(|l| format!("{l}\n")).collect();
+        assert!(older.len() < full.len(), "the default text has the rename-cost key");
+        let newer = format!("{full}anvil.some-future-key=3\n");
+        let broken = "table.cost.min=not-a-number\n".to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = conn::Connection::open("127.0.0.1", port).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut remote = Remote::new(conn, "127.0.0.1", port as i32, "tester", settings());
+        remote.phase = Phase::Play;
+        for text in [&older, &newer, &broken] {
+            let data = mc_net::ench_channel::encode_config(text).unwrap();
+            let mut out = mc_net::Out::new();
+            CustomPayload { channel: JString::from(mc_net::ench_channel::CHANNEL), size: data.len() as i32, data: Some(data) }.write(&mut out).unwrap();
+            peer.write_all(&[250]).unwrap();
+            peer.write_all(&out.buf).unwrap();
+        }
+        let mut world = World::new(true);
+        let mut configs = Vec::new();
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while remote.log.iter().filter(|l| l.starts_with("MCRS|Ench")).count() < 3 && std::time::Instant::now() < give_up {
+            for e in remote.tick(&mut world) {
+                if let Event::EnchConfig { text } = e {
+                    configs.push(text);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(configs, vec![older, newer], "the two readable Configs are taken, the broken one is not");
+        assert!(remote.conn.closed.is_none(), "{:?}", remote.conn.closed);
+        assert_eq!(remote.phase, Phase::Play);
+    }
+
     /// Packet coverage audit: `GameOptions.save` -> `syncClientSettings` sends packet 204 with the options as they are now (the difficulty
     /// of a single-player world follows the options screen through it).
     #[test]

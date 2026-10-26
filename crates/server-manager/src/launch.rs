@@ -70,6 +70,35 @@ mod tests {
         assert_eq!(split_args("\"\""), [""]);
     }
 
+    /// The 0.6.10 report (an imported server cannot be joined): an imported profile never brings its own server program. Whatever `mc_serve`
+    /// the source folder holds (an older build's) stays behind, and the profile runs the manager's own `mc_serve`.
+    #[test]
+    fn an_imported_profile_runs_the_managers_server_program_not_one_of_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let current = app.join(if cfg!(windows) { "mc_serve.exe" } else { "mc_serve" });
+        std::fs::write(&current, "current").unwrap();
+        let src = tmp.path().join("old server");
+        std::fs::create_dir_all(src.join("world")).unwrap();
+        std::fs::write(src.join("server.properties"), "level-name=world\n").unwrap();
+        std::fs::write(src.join("world").join("level.dat"), "L").unwrap();
+        for old in ["mc_serve.exe", "mc_serve", "mc-server-manager.exe", "server.jar"] {
+            std::fs::write(src.join(old), "an older build").unwrap();
+        }
+        let servers = app.join("servers");
+        let report = crate::profiles::import_server(&servers, &src, None).unwrap();
+        let profile = servers.join(&report.profile);
+        for old in ["mc_serve.exe", "mc_serve", "mc-server-manager.exe", "server.jar"] {
+            assert!(!profile.join(old).exists(), "{old} was copied into the profile");
+        }
+        let layout = Layout::at(app.clone());
+        assert_eq!(layout.mc_serve.as_deref(), Some(current.as_path()));
+        let cmd = server_command(&layout, &profile, &ProfileSettings::default()).unwrap();
+        assert_eq!(cmd.get_program(), current.as_os_str());
+        assert_eq!(cmd.get_current_dir(), Some(profile.as_path()));
+    }
+
     #[test]
     fn the_command_runs_in_the_profile_folder_with_its_settings() {
         let dir = tempfile::tempdir().unwrap();
