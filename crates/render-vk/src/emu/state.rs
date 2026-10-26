@@ -223,6 +223,8 @@ pub struct GlState {
     pub bound: [u32; 2],
     /// `glViewport` (x, y, width, height); `None` until the game sets it (then the frame's full size is used).
     pub viewport: Option<[i32; 4]>,
+    /// SOD-22 (not GL state): draws are made with the viewport's depth range `[0, 0]` (reverse-Z: the far plane, the depth buffer's cleared value).
+    pub depth_flat: bool,
     pub arrays: Arrays,
     pub unpack_alignment: i32,
     pub unpack_row_length: i32,
@@ -266,6 +268,7 @@ impl Default for GlState {
             client_unit: 0,
             bound: [0; 2],
             viewport: None,
+            depth_flat: false,
             arrays: Arrays::default(),
             unpack_alignment: 4,
             unpack_row_length: 0,

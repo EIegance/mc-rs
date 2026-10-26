@@ -384,7 +384,7 @@ impl Inner {
         let dev = Arc::clone(&gpu.device);
         let (serial, slot) = (frame.ctx.serial, frame.ctx.slot);
         // an empty viewport draws nothing
-        if !frame.apply_viewport(&dev, cur.prep.viewport) {
+        if !frame.apply_viewport(&dev, cur.prep.viewport, cur.prep.dynst.depth_flat) {
             return Ok(());
         }
         // the instance records, into the slot's ring

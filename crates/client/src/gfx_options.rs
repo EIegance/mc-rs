@@ -47,6 +47,8 @@
 //! - `vk_native_model_walk=on|off` (SOD-18, `renderer=vulkan` with `emu_thread`; the picture is the same): the matrix calls of a mob's model parts (push,
 //!   translate, rotate, scale, a part drawn, pop: three quarters of what the game thread hands the emulator with a crowd) wait in a buffer on the game's
 //!   thread and reach the worker as one command (`render-vk`'s `entities::walk`), not one command each. Default [`VK_NATIVE_MODEL_WALK_DEFAULT`]. Applies at once.
+//! - `vk_sky_after_opaque=on|off` (SOD-22, `renderer=vulkan`; the picture is the same): the sky is drawn after the opaque terrain, only where the terrain left the depth
+//!   buffer clear (viewport depth range `[0, 0]`, depth function EQUAL); not when clouds are drawn before the terrain. Default [`VK_SKY_AFTER_OPAQUE_DEFAULT`]. Applies at once.
 //! - `vk_cached_clouds=on|off` (SOD-20, `renderer=vulkan` with `sky_path=native`; the picture is the same): the fancy clouds' 64 cells are not built again every frame
 //!   (about 5 600 vertices a pass, written and uploaded twice): the mesh is made once on the graphics card and its vertex shader adds the scroll with the original's
 //!   `f32` operations in the original's order. Default [`VK_CACHED_CLOUDS_DEFAULT`]. Applies at once.
@@ -182,6 +184,8 @@ pub struct GfxOptions {
     pub vk_native_model_walk: bool,
     /// `vk_cached_clouds` (SOD-20; only the Vulkan renderer's emulator reads it).
     pub vk_cached_clouds: bool,
+    /// `vk_sky_after_opaque` (SOD-22; only the Vulkan renderer's emulator reads it).
+    pub vk_sky_after_opaque: bool,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
@@ -273,6 +277,7 @@ impl Default for GfxOptions {
             vk_dry_entities_sink: VK_DRY_ENTITIES_SINK_DEFAULT,
             vk_native_model_walk: VK_NATIVE_MODEL_WALK_DEFAULT,
             vk_cached_clouds: VK_CACHED_CLOUDS_DEFAULT,
+            vk_sky_after_opaque: VK_SKY_AFTER_OPAQUE_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             lazy_animation: default_lazy_animation("gl"),
@@ -423,6 +428,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_dry_entities_sink = resolve_switch(&value, "vk_dry_entities_sink", VK_DRY_ENTITIES_SINK_DEFAULT, warnings);
     o.vk_native_model_walk = resolve_switch(&value, "vk_native_model_walk", VK_NATIVE_MODEL_WALK_DEFAULT, warnings);
     o.vk_cached_clouds = resolve_switch(&value, "vk_cached_clouds", VK_CACHED_CLOUDS_DEFAULT, warnings);
+    o.vk_sky_after_opaque = resolve_switch(&value, "vk_sky_after_opaque", VK_SKY_AFTER_OPAQUE_DEFAULT, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
@@ -915,6 +921,10 @@ pub const VK_NATIVE_MODEL_WALK_DEFAULT: bool = true;
 /// The default of `vk_cached_clouds` (SOD-20): on. The fancy clouds are drawn from a mesh kept on the graphics card; every frame is byte-identical to the
 /// tesselator batch's (`MC_GFX_DIFF=vk_cached_clouds`); only the Vulkan renderer with `sky_path=native` reads it.
 pub const VK_CACHED_CLOUDS_DEFAULT: bool = true;
+/// The default of `vk_sky_after_opaque` (SOD-22): on. The sky is drawn after the opaque terrain with the viewport's depth range `[0, 0]` and the depth
+/// function EQUAL, so it reaches only the pixels the terrain left clear; the picture is the same (`MC_GFX_DIFF=vk_sky_after_opaque`). It is taken only
+/// when nothing between the sky and the terrain reads the colour (no clouds drawn before the terrain); only the Vulkan renderer reads it.
+pub const VK_SKY_AFTER_OPAQUE_DEFAULT: bool = true;
 
 /// An on / off key from the file / environment value: a bad value warns and keeps the default.
 fn resolve_switch(value: &dyn Fn(&str) -> Option<String>, key: &str, default: bool, warnings: &mut Vec<String>) -> bool {
@@ -1250,7 +1260,7 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 #[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "section_graph", "section_graph_gl", "region_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "section_graph", "section_graph_gl", "region_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1341,6 +1351,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("vk_dry_entities_sink".into(), onoff(o.vk_dry_entities_sink)));
     v.push(("vk_native_model_walk".into(), onoff(o.vk_native_model_walk)));
     v.push(("vk_cached_clouds".into(), onoff(o.vk_cached_clouds)));
+    v.push(("vk_sky_after_opaque".into(), onoff(o.vk_sky_after_opaque)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -2128,6 +2139,21 @@ lazy_animation=on", &none).lazy_animation);
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("vk_cached_clouds"), at("vk_native_model_walk") + 1);
+    }
+
+    #[test]
+    fn vk_sky_after_opaque_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_sky_after_opaque, VK_SKY_AFTER_OPAQUE_DEFAULT);
+        let (o, w) = options("vk_sky_after_opaque=off", &[]);
+        assert_eq!((o.vk_sky_after_opaque, w.len()), (false, 0));
+        assert!(options("vk_sky_after_opaque=off", &[("MC_GFX_VK_SKY_AFTER_OPAQUE", "on")]).0.vk_sky_after_opaque);
+        let (o, w) = options("vk_sky_after_opaque=maybe", &[]);
+        assert_eq!((o.vk_sky_after_opaque, w.len()), (VK_SKY_AFTER_OPAQUE_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_sky_after_opaque: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_sky_after_opaque".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_sky_after_opaque"), at("vk_cached_clouds") + 1);
     }
 
     #[test]

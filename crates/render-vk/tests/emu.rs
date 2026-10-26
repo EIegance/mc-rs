@@ -1952,3 +1952,162 @@ fn the_cached_clouds_draw_what_the_tesselator_batch_draws() {
     assert_eq!(rig.unsupported("a cloud draw"), 0);
     rig.finish();
 }
+
+/// SOD-22: the sky drawn after the opaque terrain with the viewport's depth range `[0, 0]` and `GL_EQUAL` (`Emu::sky_depth_flat`) is the frame the sky
+/// drawn first makes: the sky writes no depth, so it reaches the pixels the terrain left clear (cut-outs included, whose discarded fragments write
+/// nothing) and gets there what it got before, from the same draws in the same order (a fogged plane, an additive quad, a smooth fan with an alpha
+/// ramp). Without the flat range the EQUAL sky is nowhere (the test would pass vacuously otherwise).
+#[test]
+fn the_sky_after_the_terrain_with_a_flat_depth_range_is_the_sky_before_it() {
+    let Some(rig) = Rig::new(96, 72) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    // a 2 x 2 cut-out texture: two opaque texels, two clear ones
+    let tex = texture(e, 2, 2, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 255]);
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let sky = |rig: &Rig| unsafe {
+        let e = &rig.emu;
+        e.Disable(gl::TEXTURE_2D);
+        e.DepthMask(0);
+        e.Enable(gl::FOG);
+        rig.color([0.45, 0.65, 0.95, 1.0]);
+        rig.quad(-70.0, -70.0, 70.0, 70.0, -60.0);
+        e.Disable(gl::FOG);
+        e.Disable(gl::ALPHA_TEST);
+        e.Enable(gl::BLEND);
+        e.BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        e.ShadeModel(gl::SMOOTH);
+        e.Begin(gl::TRIANGLE_FAN);
+        rig.color([1.0, 0.5, 0.1, 0.9]);
+        e.Vertex3f(0.0, -10.0, -55.0);
+        rig.color([1.0, 0.5, 0.1, 0.0]);
+        for k in 0..=8 {
+            let a = k as f32 * std::f32::consts::PI / 4.0;
+            e.Vertex3f(a.sin() * 40.0, -10.0 + a.cos() * 30.0, -55.0);
+        }
+        e.End();
+        e.ShadeModel(gl::FLAT);
+        e.BlendFunc(gl::SRC_ALPHA, gl::ONE);
+        rig.color([1.0, 1.0, 1.0, 0.4]);
+        rig.quad(-12.0, -6.0, 18.0, 20.0, -50.0);
+        e.Disable(gl::BLEND);
+        e.Enable(gl::ALPHA_TEST);
+        e.DepthMask(1);
+    };
+    let terrain = |rig: &Rig, quads: &[[f32; 5]]| unsafe {
+        let e = &rig.emu;
+        e.DepthMask(1);
+        e.Disable(gl::BLEND);
+        e.Enable(gl::ALPHA_TEST);
+        e.AlphaFunc(gl::GREATER, 0.1);
+        e.Enable(gl::FOG);
+        for (i, q) in quads.iter().enumerate() {
+            rig.color([0.2 + 0.1 * (i % 7) as f32, 0.6 - 0.05 * (i % 9) as f32, 0.3, 1.0]);
+            // every third one is a cut-out of the texture
+            if i % 3 == 2 {
+                e.Enable(gl::TEXTURE_2D);
+                e.BindTexture(gl::TEXTURE_2D, tex);
+                textured_quad(e, q[0], q[1], q[0] + q[2], q[1] + q[3], q[4]);
+                e.Disable(gl::TEXTURE_2D);
+            } else {
+                rig.quad(q[0], q[1], q[0] + q[2], q[1] + q[3], q[4]);
+            }
+        }
+        e.Disable(gl::FOG);
+    };
+    let frame = |rig: &Rig, quads: &[[f32; 5]], order: u8| -> Vec<u8> {
+        let e = &rig.emu;
+        setup_3d(rig);
+        unsafe {
+            e.ClearColor(0.1, 0.2, 0.3, 1.0);
+            e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            e.Enable(gl::DEPTH_TEST);
+            e.DepthFunc(gl::LEQUAL);
+            e.Disable(gl::CULL_FACE);
+            e.Fogfv(gl::FOG_COLOR, [0.7f32, 0.8, 1.0, 1.0].as_ptr());
+            e.Fogi(gl::FOG_MODE, gl::LINEAR as i32);
+            e.Fogf(gl::FOG_START, 10.0);
+            e.Fogf(gl::FOG_END, 100.0);
+        }
+        match order {
+            // the original's: the sky, then the terrain
+            0 => {
+                sky(rig);
+                terrain(rig, quads);
+            }
+            // SOD-22: the terrain, then the sky on the pixels it left clear
+            1 => {
+                terrain(rig, quads);
+                unsafe { e.DepthFunc(gl::EQUAL) };
+                e.sky_depth_flat(true, 0);
+                sky(rig);
+                e.sky_depth_flat(false, 0);
+                unsafe { e.DepthFunc(gl::LEQUAL) };
+            }
+            // the same without the flat range: the sky's own depth never equals the cleared value
+            2 => {
+                terrain(rig, quads);
+                unsafe { e.DepthFunc(gl::EQUAL) };
+                sky(rig);
+                unsafe { e.DepthFunc(gl::LEQUAL) };
+            }
+            // the terrain alone
+            _ => terrain(rig, quads),
+        }
+        rig.read().rgba
+    };
+    let mut mixed = 0;
+    for i in 0..24 {
+        // opaque and cut-out quads at depths from near to past the sky plane, in front of and behind each other
+        let n = 1 + i % 6;
+        let quads: Vec<[f32; 5]> = (0..n)
+            .map(|_| [(next() * 80.0 - 40.0) as f32 * 0.5, (next() * 60.0 - 30.0) as f32 * 0.5, (next() * 25.0 + 4.0) as f32, (next() * 20.0 + 3.0) as f32, -(next() * 85.0 + 4.0) as f32])
+            .collect();
+        let old = frame(&rig, &quads, 0);
+        let late = frame(&rig, &quads, 1);
+        let bad = old.iter().zip(&late).filter(|(a, b)| a != b).count();
+        assert_eq!(bad, 0, "frame {i}: {bad} bytes differ ({quads:?})");
+        let terrain_only = frame(&rig, &quads, 3);
+        let no_flat = frame(&rig, &quads, 2);
+        assert!(no_flat == terrain_only, "frame {i}: without the flat depth range the sky drew {} bytes", no_flat.iter().zip(&terrain_only).filter(|(a, b)| a != b).count());
+        // the frame has both sky and terrain pixels (the comparison is not vacuous)
+        let sky_px = old.chunks(4).zip(terrain_only.chunks(4)).filter(|(a, b)| a != b).count();
+        let terrain_px = terrain_only.chunks(4).filter(|p| p[..3] != [26, 51, 77]).count();
+        mixed += usize::from(sky_px > 50 && terrain_px > 50);
+    }
+    assert!(mixed >= 18, "only {mixed} of 24 frames had both sky and terrain pixels");
+    rig.end();
+    rig.finish();
+}
+
+/// SOD-22: a frame that ends with the flat depth range still set starts the next one with the normal range (nothing draws at depth 0 by accident).
+#[test]
+fn the_flat_depth_range_ends_with_the_frame() {
+    let Some(rig) = Rig::new(16, 16) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    e.sky_depth_flat(true, 0);
+    rig.end();
+    rig.begin();
+    rig.setup_2d();
+    unsafe { e.Enable(gl::DEPTH_TEST) };
+    // z = -1 is nearer than z = -2: with a flat range every fragment would have the same depth and the later draw would win by order alone
+    rig.color([1.0, 0.0, 0.0, 1.0]);
+    rig.quad(0.0, 0.0, 16.0, 16.0, -2.0);
+    rig.color([0.0, 1.0, 0.0, 1.0]);
+    rig.quad(0.0, 0.0, 8.0, 16.0, -1.0);
+    rig.color([0.0, 0.0, 1.0, 1.0]);
+    rig.quad(0.0, 0.0, 16.0, 8.0, -3.0);
+    let p = rig.read();
+    expect_px(&p, 4, 4, GREEN);
+    expect_px(&p, 12, 12, RED);
+    rig.end();
+    rig.finish();
+}

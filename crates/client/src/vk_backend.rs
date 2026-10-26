@@ -166,6 +166,29 @@ mod real {
         }
     }
 
+    /// `MC_GFX_DIFF=vk_sky_after_opaque` (SOD-22): the sky after the opaque terrain (on) or before it, as the original orders it (off), from the next frame on.
+    pub fn set_sky_after_opaque_now(on: bool) {
+        render_vk::emu::sky::set_request(on);
+    }
+
+    /// Skies drawn after the opaque terrain since the start.
+    pub fn sky_late_count() -> u64 {
+        render_vk::emu::sky::late_count()
+    }
+
+    /// The sky may be drawn after the opaque terrain (`vk_sky_after_opaque`, with the emulator running); the caller still checks that nothing
+    /// between the two reads the colour.
+    pub fn sky_after_opaque() -> bool {
+        render_vk::emu::sky::enabled() && NORMAL_EMU.get().is_some()
+    }
+
+    /// The sky's draws that follow have the viewport's depth range `[0, 0]` (`on`), until the call that ends it. Only after [`sky_after_opaque`] gave true.
+    pub fn sky_depth_flat(on: bool) {
+        if let Some(e) = NORMAL_EMU.get() {
+            e.sky_depth_flat(on, render_gl::emu_tag::get() as usize);
+        }
+    }
+
     /// A hidden entity's renderer starts (`entity_model::with_dry`): its GL calls are collected until [`dry_end`] (every call is paired).
     pub fn dry_begin() {
         if let Some(e) = NORMAL_EMU.get() {
@@ -568,6 +591,8 @@ mod real {
         render_vk::entities::walk::set_request(paths.vk_native_model_walk);
         // `vk_cached_clouds` (SOD-20): the fancy clouds from a cached mesh, the scroll in the vertex shader (`MC_EMU_CLOUD_CACHE` wins)
         render_vk::emu::cloud::set_request(paths.vk_cached_clouds);
+        // `vk_sky_after_opaque` (SOD-22): the sky after the opaque terrain, where depth and colour allow it (`MC_EMU_SKY_LATE` wins)
+        render_vk::emu::sky::set_request(paths.vk_sky_after_opaque);
         crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
         SKY_NATIVE.store(paths.sky_path == DrawPath::Native, std::sync::atomic::Ordering::Relaxed);
         let gpu_us = renderer.gpu_us_counter();
@@ -706,6 +731,10 @@ mod real {
             if now.vk_cached_clouds != was.vk_cached_clouds {
                 // (read at the next frame's clouds)
                 render_vk::emu::cloud::set_request(now.vk_cached_clouds);
+            }
+            if now.vk_sky_after_opaque != was.vk_sky_after_opaque {
+                // (read at the next frame's sky)
+                render_vk::emu::sky::set_request(now.vk_sky_after_opaque);
             }
             if now.vk_dry_entities_sink != was.vk_dry_entities_sink {
                 // (read at the next hidden entity)
@@ -895,7 +924,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -1052,6 +1081,24 @@ mod none {
     /// No Vulkan in this build: nothing to switch.
     pub fn set_cached_clouds_now(_on: bool) {}
 
+    /// No Vulkan in this build: nothing to switch.
+    pub fn set_sky_after_opaque_now(_on: bool) {}
+
+    /// No Vulkan in this build.
+    pub fn sky_late_count() -> u64 {
+        0
+    }
+
+    /// No Vulkan in this build: the sky is drawn first.
+    #[inline]
+    pub fn sky_after_opaque() -> bool {
+        false
+    }
+
+    /// No Vulkan in this build.
+    #[inline]
+    pub fn sky_depth_flat(_on: bool) {}
+
     /// No Vulkan in this build: no cached clouds.
     pub fn cloud_counts() -> (u64, u64) {
         (0, 0)
@@ -1125,7 +1172,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

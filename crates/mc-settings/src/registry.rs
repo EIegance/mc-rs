@@ -297,6 +297,10 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_VK_CACHED_CLOUDS"])
         .hint("The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same."),
+    tog("vk_sky_after_opaque", Vulkan, "Sky After Terrain", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_SKY_AFTER_OPAQUE"])
+        .hint("The sky is drawn after the terrain, only where it is visible, unless clouds come first; the picture is the same."),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
         .env(&["MC_CULL_LEAVES"])

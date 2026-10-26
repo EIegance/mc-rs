@@ -216,6 +216,8 @@ pub struct DynState {
     pub write_mask: u8,
     /// `glPolygonOffset` under reverse-Z: the depth bias `(constant factor, slope factor)`, both zero without `GL_POLYGON_OFFSET_FILL`.
     pub bias: [f32; 2],
+    /// SOD-22: the viewport's depth range is `[0, 0]` (see `GlState::depth_flat`).
+    pub depth_flat: bool,
 }
 
 /// GL's offset moves a polygon towards the viewer for negative values (smaller depth); under reverse-Z nearer is larger, so Vulkan's bias is
@@ -239,6 +241,7 @@ impl DynState {
             blend: BlendKey::of(st),
             write_mask: write_mask_bits(&st.color_mask),
             bias: depth_bias(st.cap(g::POLYGON_OFFSET_FILL), st.polygon_offset[0], st.polygon_offset[1]),
+            depth_flat: st.depth_flat,
         }
     }
 }
@@ -534,6 +537,20 @@ mod tests {
         assert_eq!(d.blend, BlendKey { enabled: true, src: g::SRC_ALPHA, dst: g::ONE_MINUS_SRC_ALPHA });
         assert_eq!(d.write_mask, 0b1101);
         assert_eq!(d.bias, [0.0, 0.0]);
+    }
+
+    /// SOD-22: the flat depth range is part of the draw's dynamic state, so merged draws and entity batches never straddle it.
+    #[test]
+    fn the_flat_depth_range_is_in_the_dynamic_state() {
+        let mut s = GlState::default();
+        let plain = DynState::derive(&s, Prim::Quads);
+        assert!(!plain.depth_flat);
+        s.depth_flat = true;
+        let flat = DynState::derive(&s, Prim::Quads);
+        assert!(flat.depth_flat);
+        assert_ne!(plain, flat);
+        s.depth_flat = false;
+        assert_eq!(DynState::derive(&s, Prim::Quads), plain);
     }
 
     #[test]

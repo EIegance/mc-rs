@@ -2322,9 +2322,20 @@ impl Game {
         self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
         crate::frame_log::lap("l_camera");
         self.sky_fog_end.set(None);
+        // SOD-22 (`vk_sky_after_opaque`, not vanilla's order, the same picture): the sky is drawn after the opaque terrain, on the pixels it left clear.
+        // Only when nothing between the two reads the colour buffer: the clouds drawn before the terrain (camera below their layer) blend over the sky
+        // and write depth, so with them the sky keeps its place. The native terrain does not read the GL state the sky leaves.
+        let late_sky = ctx.options.view_preset() < 2
+            && matches!(env.dimension, 0 | 1)
+            && crate::vk_backend::sky_after_opaque()
+            && crate::vk_backend::terrain_active()
+            && !(cam.1 < 128.0 && ctx.options.render_clouds && crate::gfx_options::clouds() && env.dimension == 0);
         if ctx.options.view_preset() < 2 {
+            // (the fog end of the sky is read by the terrain's fog culling in both orders)
             self.setup_fog(ctx, -1, cam);
-            self.sky_renderer.render_sky(ctx, &env, self.pos.1, partial);
+            if !late_sky {
+                self.sky_renderer.render_sky(ctx, &env, self.pos.1, partial);
+            }
         }
         crate::frame_log::lap("l_sky");
         unsafe { gl::Enable(gl::FOG) };
@@ -2380,6 +2391,24 @@ impl Game {
         self.update_dyn_lights(ctx, cam, partial, &frustum);
         crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 0, &|k| self.mesh.is_visible(k)));
         self.reset_recycled_sections();
+        if late_sky {
+            // the state the sky found before the terrain: the lightmap off, the sky's fog; afterwards the terrain's again
+            render_gl::LightMapTexture::disable();
+            self.setup_fog(ctx, -1, cam);
+            unsafe { gl::DepthFunc(gl::EQUAL) };
+            // (the depth range [0, 0]: the sky's fragments have the cleared depth, so only the pixels no terrain wrote pass EQUAL)
+            crate::vk_backend::sky_depth_flat(true);
+            self.sky_renderer.render_sky(ctx, &env, self.pos.1, partial);
+            crate::vk_backend::sky_depth_flat(false);
+            unsafe {
+                gl::DepthFunc(gl::LEQUAL);
+                gl::Enable(gl::FOG);
+            }
+            self.setup_fog(ctx, 0, cam);
+            unsafe { gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id()) };
+            self.lightmap.enable();
+            crate::frame_log::lap("l_sky_late");
+        }
         if crate::mesh_order_log::enabled() {
             if let Some(w) = self.world.as_ref() {
                 let r = &self.renderer;

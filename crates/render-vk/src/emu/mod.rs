@@ -38,6 +38,7 @@ pub mod pipeline;
 pub mod profile;
 pub mod rec;
 pub mod ring;
+pub mod sky;
 pub mod state;
 pub mod taau;
 pub mod texture;
@@ -264,6 +265,8 @@ impl Inner {
         self.frame = Some(frame);
         self.flush_pending();
         self.st.viewport.get_or_insert([0, 0, ctx.extent.width as i32, ctx.extent.height as i32]);
+        // (SOD-22: a sky bracket the game left open ends with the frame)
+        self.st.depth_flat = false;
     }
 
     fn end_frame(&mut self) {
