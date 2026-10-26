@@ -1609,6 +1609,7 @@ dependencies = [
  "libz-sys",
  "mc-golden",
  "mc-jvm",
+ "mc-worldgen-config",
 ]
 
 [[package]]
@@ -1657,6 +1658,14 @@ dependencies = [
 [[package]]
 name = "mc-settings"
 version = "0.1.0"
+
+[[package]]
+name = "mc-worldgen-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "memchr"

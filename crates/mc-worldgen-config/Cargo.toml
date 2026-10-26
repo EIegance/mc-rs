@@ -1,0 +1,11 @@
+[package]
+name = "mc-worldgen-config"
+description = "World generation config: the serialisable GenConfig types, canonical JSON + content hash, validation, format migrations and presets. No game dependencies (shared by the server and the World Studio app)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+# float_roundtrip: parsing a printed float gives back exactly the same value (the hash depends on it).
+serde_json = { version = "1.0.151", features = ["float_roundtrip"] }

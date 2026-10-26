@@ -136,7 +136,7 @@ impl Host {
                         data.seed,
                         ty,
                         data.map_features,
-                        mc_core::gen_config::GenConfig::for_world(ty),
+                        mc_core::gen_config::for_world(ty),
                     )));
                 }
                 world.storage = Some(RegionStorage::new_server(&dir));

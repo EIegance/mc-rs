@@ -1,0 +1,348 @@
+//! Round trips, hash stability, loading (base completion, unknown keys), validation, migration and presets.
+
+use std::collections::BTreeSet;
+
+use mc_worldgen_config::*;
+use serde_json::{json, Value};
+
+/// The hash of the vanilla preset, pinned: it must not change between runs, platforms or refactors. If it changes,
+/// the canonical format or the vanilla numbers changed, and every stored version stamp is affected.
+const VANILLA_HASH: &str = "15e51225ee32624c";
+
+fn roundtrip(c: &WorldgenConfig) -> WorldgenConfig {
+    WorldgenConfig::from_json_str(&c.canonical_json()).expect("canonical json loads")
+}
+
+#[test]
+fn vanilla_preset_is_the_default_config() {
+    let p = preset("vanilla").unwrap();
+    assert_eq!(p.gen, GenConfig::default());
+    assert_eq!(p, WorldgenConfig::vanilla());
+    assert!(p.validate().is_empty(), "{:?}", p.validate());
+}
+
+#[test]
+fn vanilla_roundtrips_to_the_identical_config_and_hash() {
+    let v = WorldgenConfig::vanilla();
+    let back = roundtrip(&v);
+    assert_eq!(back, v);
+    assert_eq!(back.gen, GenConfig::default());
+    assert_eq!(back.content_hash_full(), v.content_hash_full());
+    assert_eq!(back.canonical_json(), v.canonical_json());
+    // The indented form is the same document.
+    let pretty = WorldgenConfig::from_json_str(&v.pretty_json()).unwrap();
+    assert_eq!(pretty, v);
+    assert_eq!(pretty.canonical_json(), v.canonical_json());
+}
+
+#[test]
+fn vanilla_hash_is_pinned() {
+    let v = WorldgenConfig::vanilla();
+    assert_eq!(v.content_hash(), VANILLA_HASH, "full: {}", v.content_hash_full());
+    assert_eq!(v.content_hash().len(), 16);
+    assert_eq!(v.version_file_name(3), format!("0003-{VANILLA_HASH}.json"));
+}
+
+#[test]
+fn every_preset_roundtrips_validates_and_hashes_apart() {
+    let mut hashes = BTreeSet::new();
+    let mut seen = 0;
+    for info in PRESETS {
+        let p = preset(info.id).unwrap_or_else(|| panic!("preset {}", info.id));
+        assert_eq!(p.name, info.id);
+        assert!(p.validate().is_empty(), "{}: {:?}", info.id, p.validate());
+        assert_eq!(roundtrip(&p), p, "{}", info.id);
+        assert_eq!(WorldgenConfig::load(&p.pretty_json()).unwrap(), p, "{}", info.id);
+        hashes.insert(p.content_hash_full());
+        seen += 1;
+    }
+    assert_eq!(hashes.len(), seen, "every preset generates differently");
+    assert_eq!(preset_ids().next(), Some("vanilla"));
+    assert!(preset("nope").is_none());
+}
+
+#[test]
+fn presets_change_what_they_say() {
+    let v = GenConfig::default();
+    assert_eq!(preset("vanilla-large-biomes").unwrap().gen.layers.zoom_count, 6);
+    let m = preset("more-mountains").unwrap().gen;
+    assert_eq!(m.layers.biome_table.iter().find(|b| b.0 == biome::EXTREME_HILLS).unwrap().1, 4);
+    assert_eq!(m.layers.biome_table.iter().filter(|b| b.1 == 1).count(), 6);
+    let d = preset("rare-diamonds").unwrap().gen;
+    let diamond = d.ores.iter().find(|o| o.block == 56).unwrap();
+    assert_eq!((diamond.size, diamond.max_y), (4, 12));
+    assert_eq!(d.ores.len(), v.ores.len());
+    assert_eq!(preset("wild-caves").unwrap().gen.carvers.caves.rarity, 3);
+}
+
+#[test]
+fn name_and_base_do_not_change_the_hash() {
+    let mut a = WorldgenConfig::vanilla();
+    let h = a.content_hash();
+    a.name = "my world".into();
+    assert_eq!(a.content_hash(), h);
+    a.base = BaseKind::VanillaLargeBiomes; // same numbers, other provenance
+    assert_eq!(a.content_hash(), h);
+    a.gen.terrain.sea_level = 62;
+    assert_ne!(a.content_hash(), h);
+}
+
+#[test]
+fn canonical_json_is_sorted_and_floats_are_short() {
+    let text = WorldgenConfig::vanilla().canonical_json();
+    // Top-level keys come out in byte order (the document starts with `base`, ends with `terrain`).
+    assert!(text.starts_with("{\"base\":\"vanilla-default\",\"biome_extras\":{"), "{}", &text[..60]);
+    assert!(text.contains("},\"terrain\":{") && text.ends_with('}'));
+    let (i_carvers, i_decor, i_ores) = (text.find("\"carvers\":").unwrap(), text.find("\"decorators\":").unwrap(), text.find("\"ores\":").unwrap());
+    assert!(i_carvers < i_decor && i_decor < i_ores);
+    // f32 fields print in their own shortest form, not as widened f64.
+    assert!(text.contains("\"kernel_eps\":0.2"), "{text}");
+    assert!(text.contains("\"horizontal_scale\":684.412"));
+    assert!(text.contains("\"mineshaft_chance\":0.01"));
+    assert!(!text.contains(' ') && !text.contains('\n'), "compact");
+}
+
+#[test]
+fn f32_fields_roundtrip_bit_exact() {
+    // A deterministic sweep of f32 values through the full pipeline (print -> parse -> typed).
+    let mut x: u32 = 0x1234_5678;
+    for _ in 0..20_000 {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        let f = f32::from_bits(0x3c00_0000 + (x >> 8) % 0x0800_0000); // ~0.0078 .. 2^8
+        let mut c = WorldgenConfig::vanilla();
+        c.gen.terrain.kernel_base = f;
+        c.gen.surface.ice_temperature = f;
+        let back = roundtrip(&c);
+        assert_eq!(back.gen.terrain.kernel_base.to_bits(), f.to_bits(), "{f}");
+        assert_eq!(back.gen.surface.ice_temperature.to_bits(), f.to_bits(), "{f}");
+    }
+    for f in [0.0f64, 684.412, 1e-7, 123456789.125, f64::MIN_POSITIVE, 1e21, 0.1 + 0.2] {
+        let mut c = WorldgenConfig::vanilla();
+        c.gen.terrain.horizontal_scale = f;
+        assert_eq!(roundtrip(&c).gen.terrain.horizontal_scale.to_bits(), f.to_bits(), "{f}");
+    }
+}
+
+#[test]
+fn negative_zero_hashes_like_zero() {
+    let mut a = WorldgenConfig::vanilla();
+    let mut b = WorldgenConfig::vanilla();
+    a.gen.terrain.top_value = 0.0;
+    b.gen.terrain.top_value = -0.0;
+    assert_eq!(a.content_hash(), b.content_hash());
+}
+
+#[test]
+fn modified_config_roundtrips() {
+    let mut c = preset("more-mountains").unwrap();
+    c.name = "mine".into();
+    c.gen.terrain.sea_level = 70;
+    c.gen.ores.push(OreSpec { block: 129, size: 5, count: 3, min_y: 0, max_y: 30, dist: OreDist::Triangular });
+    c.gen.decorators[4].tree_attempts = 33;
+    c.gen.structures.stronghold = false;
+    assert_eq!(roundtrip(&c), c);
+    assert_eq!(roundtrip(&c).content_hash(), c.content_hash());
+}
+
+#[test]
+fn a_three_line_file_is_a_valid_config() {
+    let c = WorldgenConfig::load(r#"{"format":1,"terrain":{"sea_level":70}}"#).unwrap();
+    assert_eq!(c.name, "custom");
+    assert_eq!(c.base, BaseKind::VanillaDefault);
+    let mut expect = GenConfig::default();
+    expect.terrain.sea_level = 70;
+    assert_eq!(c.gen, expect);
+}
+
+#[test]
+fn the_base_picks_the_missing_values() {
+    let c = WorldgenConfig::load(r#"{"format":1,"base":"vanilla-large-biomes","name":"big"}"#).unwrap();
+    assert_eq!(c.gen, GenConfig::vanilla(BaseKind::VanillaLargeBiomes));
+    assert_eq!(c.gen.layers.zoom_count, 6);
+    let e = WorldgenConfig::load(r#"{"format":1,"base":"modern"}"#).unwrap_err();
+    assert!(e.to_string().contains("unknown base \"modern\"") && e.to_string().contains("vanilla-default"), "{e}");
+}
+
+#[test]
+fn decorators_merge_by_biome() {
+    let c = WorldgenConfig::load(r#"{"format":1,"decorators":[{"biome":4,"tree_attempts":30}]}"#).unwrap();
+    assert_eq!(c.gen.decorators.len(), 23);
+    assert_eq!(c.gen.decorator(4).tree_attempts, 30);
+    assert_eq!(c.gen.decorator(4).grass_attempts, 2, "other fields stay");
+    assert_eq!(c.gen.decorator(5), GenConfig::default().decorator(5));
+}
+
+#[test]
+fn lists_replace_instead_of_merging() {
+    let c = WorldgenConfig::load(r#"{"format":1,"layers":{"biome_table":[[1,1],[2,3]]}}"#).unwrap();
+    assert_eq!(c.gen.layers.biome_table, vec![(1, 1), (2, 3)]);
+    assert_eq!(c.gen.layers.zoom_count, 4);
+}
+
+#[test]
+fn bad_files_give_readable_errors() {
+    let err = |s: &str| WorldgenConfig::load(s).unwrap_err().to_string();
+    assert!(err("{").contains("not valid JSON"));
+    assert!(err("[]").contains("must be a JSON object"));
+    assert!(err("{}").contains("format: missing"));
+    assert!(err(r#"{"format":"1"}"#).contains("format: must be a whole number"));
+    let e = err(r#"{"format":1,"terain":{}}"#);
+    assert!(e.contains("terain"), "{e}");
+    let e = err(r#"{"format":1,"terrain":{"sea_levl":5}}"#);
+    assert!(e.contains("sea_levl"), "{e}");
+    let e = err(r#"{"format":1,"terrain":5}"#);
+    assert!(e.contains("terrain: must be an object"), "{e}");
+    let e = err(r#"{"format":1,"terrain":{"sea_level":"high"}}"#);
+    assert!(e.contains("sea_level") || e.contains("invalid type"), "{e}");
+    let e = err(r#"{"format":1,"name":5}"#);
+    assert!(e.contains("name: must be a string"), "{e}");
+}
+
+#[test]
+fn newer_and_too_old_formats_are_refused() {
+    let e = WorldgenConfig::load(r#"{"format":2}"#).unwrap_err().to_string();
+    assert!(e.contains("newer version") && e.contains("up to format 1"), "{e}");
+    let e = WorldgenConfig::load(r#"{"format":0}"#).unwrap_err().to_string();
+    assert!(e.contains("too old"), "{e}");
+}
+
+#[test]
+fn the_real_migration_table_ends_at_the_current_format() {
+    assert_eq!(FIRST_FORMAT as usize + MIGRATIONS.len(), FORMAT_VERSION as usize);
+    assert_eq!(FORMAT_VERSION, 1);
+    assert_eq!(WorldgenConfig::vanilla().to_value()["format"], json!(1));
+}
+
+/// A fake format 0 that called the sea level `ocean_level` at the top and had no `name`.
+fn fake_v0_to_v1(m: &mut serde_json::Map<String, Value>) -> Result<(), String> {
+    let level = m.remove("ocean_level").ok_or("ocean_level is missing")?;
+    m.insert("terrain".into(), json!({ "sea_level": level }));
+    m.insert("name".into(), json!("migrated"));
+    Ok(())
+}
+
+#[test]
+fn migration_mechanism_upgrades_old_formats() {
+    // The test table starts at 0 and has one step; FORMAT_VERSION is 1 so it ends at the current format.
+    let steps: &[MigrationStep] = &[fake_v0_to_v1];
+    let old = json!({"format": 0, "ocean_level": 66});
+    let c = WorldgenConfig::from_value_with_migrations(old, 0, steps).unwrap();
+    assert_eq!(c.name, "migrated");
+    assert_eq!(c.gen.terrain.sea_level, 66);
+    assert_eq!(c.gen.layers, GenConfig::default().layers);
+
+    // A current-format file passes through untouched.
+    let cur = json!({"format": 1, "terrain": {"sea_level": 61}});
+    assert_eq!(WorldgenConfig::from_value_with_migrations(cur, 0, steps).unwrap().gen.terrain.sea_level, 61);
+
+    // A failing step names the version hop.
+    let e = WorldgenConfig::from_value_with_migrations(json!({"format": 0}), 0, steps).unwrap_err();
+    assert_eq!(e, ConfigError::Migration("format 0 -> 1: ocean_level is missing".into()));
+    assert!(e.to_string().contains("could not upgrade"));
+
+    // The result is a current-format document: it saves and reloads with the real loader.
+    let c = WorldgenConfig::from_value_with_migrations(json!({"format": 0, "ocean_level": 66}), 0, steps).unwrap();
+    assert_eq!(WorldgenConfig::load(&c.canonical_json()).unwrap(), c);
+}
+
+#[test]
+fn validation_reports_every_problem_with_its_path() {
+    let mut c = WorldgenConfig::vanilla();
+    c.gen.terrain.sea_level = 300;
+    c.gen.terrain.horizontal_scale = f64::NAN;
+    c.gen.layers.biome_table = vec![(2, 0), (99, 1), (2, 1), (4, -1)];
+    c.gen.ores[2].min_y = 90;
+    c.gen.ores[2].max_y = 10;
+    c.gen.ores[3].size = 0;
+    c.name = " ".into();
+    let issues = c.validate();
+    let paths: Vec<_> = issues.iter().map(|i| i.path.as_str()).collect();
+    for p in [
+        "name",
+        "terrain.sea_level",
+        "terrain.horizontal_scale",
+        "layers.biome_table[1][0]",
+        "layers.biome_table[2][0]",
+        "layers.biome_table[3][1]",
+        "ores[2].max_y",
+        "ores[3].size",
+    ] {
+        assert!(paths.contains(&p), "missing {p} in {paths:?}");
+    }
+    let text = issues.iter().map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("unknown biome id 99"), "{text}");
+    assert!(text.contains("max_y must not be below min_y"), "{text}");
+
+    // `load` wraps them in one error with a count.
+    let e = WorldgenConfig::load(&{
+        let mut ok = WorldgenConfig::vanilla();
+        ok.gen.carvers.caves.rarity = 0;
+        ok.canonical_json()
+    })
+    .unwrap_err();
+    let ConfigError::Invalid(list) = &e else { panic!("{e:?}") };
+    assert_eq!(list.len(), 1);
+    assert!(e.to_string().starts_with("the config has 1 problem:\n  carvers.caves.rarity:"), "{e}");
+}
+
+#[test]
+fn validation_covers_the_crashing_ranges() {
+    let bad = |edit: &dyn Fn(&mut GenConfig), path: &str| {
+        let mut g = GenConfig::default();
+        edit(&mut g);
+        let issues = validate(&g);
+        assert!(issues.iter().any(|i| i.path.starts_with(path)), "{path}: {issues:?}");
+    };
+    bad(&|g| g.layers.biome_table.iter_mut().for_each(|b| b.1 = 0), "layers.biome_table");
+    bad(&|g| g.layers.biome_table.clear(), "layers.biome_table");
+    bad(&|g| g.layers.island_chance = 0, "layers.island_chance");
+    bad(&|g| g.surface.bedrock_thickness = 0, "surface.bedrock_thickness");
+    bad(&|g| g.terrain.kernel_eps = 0.0, "terrain.kernel_eps");
+    bad(&|g| g.terrain.height_div = 0.0, "terrain.height_div");
+    bad(&|g| g.terrain.octaves[3] = 0, "terrain.octaves[3]");
+    bad(&|g| g.carvers.caves.y_off = 0, "carvers.caves.y_off");
+    bad(&|g| g.carvers.range = 0, "carvers.range");
+    bad(&|g| g.decorators.truncate(10), "decorators");
+    bad(&|g| g.decorators[1].biome = 0, "decorators[1].biome");
+    bad(&|g| g.decoration.grass_y = YRange::new(10, 10), "decoration.grass_y");
+    bad(&|g| g.decoration.flower_y = YRange::new(0, 300), "decoration.flower_y");
+    bad(&|g| g.ores[0].min_y = g.ores[0].max_y, "ores[0]");
+    bad(&|g| g.ores[7].max_y = 0, "ores[7].max_y");
+    bad(&|g| g.features.lava_lake_off = 0, "features.lava_lake_off");
+    bad(&|g| g.structures.village_distance = 8, "structures.village_distance");
+    bad(&|g| g.structures.mineshaft_chance = 1.5, "structures.mineshaft_chance");
+    bad(&|g| g.structures.stronghold_count = 0, "structures.stronghold_count");
+    bad(&|g| g.biome_extras.emerald_extra = 0, "biome_extras.emerald_extra");
+    // Ore Y with min == max is fine for the triangular lapis (centre 16, spread 16) but not for a linear ore.
+    assert!(validate(&GenConfig::default()).is_empty());
+}
+
+#[test]
+fn custom_biome_ids_need_the_registry() {
+    let mut c = WorldgenConfig::vanilla();
+    c.gen.layers.biome_table.push((40, 1));
+    let mut d = c.gen.decorators[4].clone();
+    d.biome = 40;
+    c.gen.decorators.push(d);
+    assert!(c.validate().iter().any(|i| i.message.contains("unknown biome id 40")));
+    let ctx = Context { custom_biomes: BTreeSet::from([40]) };
+    assert!(c.validate_with(&ctx).is_empty(), "{:?}", c.validate_with(&ctx));
+    assert!(WorldgenConfig::load_with(&c.canonical_json(), &ctx).is_ok());
+    assert!(WorldgenConfig::load(&c.canonical_json()).is_err());
+}
+
+#[test]
+fn nan_is_caught_before_it_can_be_saved() {
+    let mut c = WorldgenConfig::vanilla();
+    c.gen.terrain.depth_scale = f64::INFINITY;
+    assert!(c.canonical_json().contains("null"));
+    assert!(c.validate().iter().any(|i| i.path == "terrain.depth_scale"));
+}
+
+#[test]
+fn hash_is_independent_of_key_order_and_whitespace_in_the_input() {
+    let a = WorldgenConfig::load(r#"{"format":1,"terrain":{"sea_level":70,"falloff":10.0}}"#).unwrap();
+    let b = WorldgenConfig::load("{\n  \"terrain\": {\"falloff\": 10, \"sea_level\": 70},\n  \"format\": 1\n}").unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.content_hash(), b.content_hash());
+}
