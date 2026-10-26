@@ -390,3 +390,17 @@ heavy one) -> E -> F. F1/F4 can start right after B if the user wants new biomes
 15. **Blocks:** custom biomes use only 1.6.4 blocks until the mod system exists - recommended.
 16. **Publishing to a running server:** new chunks use a published config immediately, with "undo" = re-activate the previous
     version (recommended), or only after a restart.
+
+## 12. User answers (2026-10-26)
+
+- **Q1 Order:** foundation (phase A) first, then the app with part-1 tweaks (B), then blending (C), height (D), vertical
+  biomes (E), builder (F) - as recommended.
+- **Q2 Existing worlds:** yes - tweaks / new biomes apply to existing worlds' new chunks, blended, once phase C lands.
+- **Q6 Bottom:** a second bedrock floor at y -128. ALSO: the existing (upper) bedrock layer gets a 1-2 block noise pattern on its
+  UNDERSIDE, so seen from below it is not a flat bedrock ceiling (the top side and the existing bedrock stay as they are).
+- **Q12 Preview:** the builder's live preview does not need to show any vanilla biomes: it is a tool for building one biome and
+  previewing what that biome's world gen looks like from the settings entered (the preview area is all the biome being
+  designed). So the decoration-order question is moot for the builder; plugging the biome into the real world (rarity,
+  blending with neighbours) is checked in-game, not in the preview.
+- **Vanilla compatibility (rule, 2026-10-26):** none required - our client and server only (CLAUDE.md rule 3).
+- The other questions (3-5, 7-11, 13-16) take the recommendations above unless the user says otherwise.
