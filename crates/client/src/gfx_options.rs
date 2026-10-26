@@ -263,6 +263,8 @@ pub struct GfxOptions {
     pub hud: crate::hud_fade::HudOptions,
     /// The `clouds_far*` keys (CLOUDS-FAR, not vanilla; `clouds_far.rs`): clouds past the render distance with a fade-out, off by default.
     pub clouds_far: crate::clouds_far::CloudsFar,
+    /// The `chunk_fade_*` keys (FADE-IN, not vanilla; `chunk_fade.rs`; only the Vulkan renderer's native terrain reads them): off by default.
+    pub chunk_fade: crate::chunk_fade::FadeOptions,
 }
 
 impl Default for GfxOptions {
@@ -326,6 +328,7 @@ impl Default for GfxOptions {
             light_overlay: crate::light_overlay::OverlayOptions::default(),
             hud: crate::hud_fade::HudOptions::default(),
             clouds_far: crate::clouds_far::CloudsFar::default(),
+            chunk_fade: crate::chunk_fade::FadeOptions::default(),
         }
     }
 }
@@ -525,6 +528,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.light_overlay = crate::light_overlay::resolve(&value, warnings);
     o.hud = crate::hud_fade::resolve(&value, warnings);
     o.clouds_far = crate::clouds_far::resolve(&value, warnings);
+    o.chunk_fade = crate::chunk_fade::resolve(&value, warnings);
     o
 }
 
@@ -1310,6 +1314,7 @@ pub fn file_order() -> Vec<String> {
     v.push("fog_scale".to_string());
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
     v.extend(crate::clouds_far::KEYS.iter().map(|k| k.to_string()));
+    v.extend(crate::chunk_fade::KEYS.iter().map(|k| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
     v.push("antialiasing".to_string());
@@ -1433,6 +1438,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
         v.push((k.to_string(), onoff(on)));
     }
     v.extend(crate::clouds_far::entries(&o.clouds_far));
+    v.extend(crate::chunk_fade::entries(&o.chunk_fade));
     v.push(("fog_mode".into(), o.fog.mode.key().into()));
     v.push(("fog_start".into(), o.fog.start.key().into()));
     v.push(("fog_curve".into(), o.fog.curve.to_string()));

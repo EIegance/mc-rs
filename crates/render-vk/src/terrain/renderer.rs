@@ -423,6 +423,11 @@ struct Inner {
     opts: DrawOptions,
     /// `vk_watertight_seams` (not vanilla): the vertices are placed seam-exact, see `pass::uniform_bytes_mode`.
     watertight: bool,
+    /// FADE-IN (`chunk_fade_in`, not vanilla): the seconds a new section takes to fade in (0 = off) and the blocks it rises (0 = no slide).
+    fade_seconds: f32,
+    fade_slide: f32,
+    /// A test hook: every section is held at this fade progress (0 = fog, 1 = shown) whatever its age.
+    fade_hold: Option<f32>,
     scratch: Scratch,
     /// `MC_VK_TERRAIN_LOG=1`: the draw stats of every 100th frame go to stderr.
     log: bool,
@@ -745,6 +750,28 @@ impl Terrain {
         self.lock().watertight = on;
     }
 
+    /// FADE-IN (`chunk_fade_in`, not vanilla), from the next pass on: a section made drawable fades in out of the fog colour over `seconds` (0 = off, the
+    /// pass is the one it always was) and, with `slide_blocks` above 0, rises that many blocks into place. The time is kept per section from the moment its
+    /// first mesh was made drawable: a rebuild keeps it (a changed block never fades again), sections made together fade together, and sections that
+    /// are already older than `seconds` are not touched when the fade is turned on.
+    pub fn set_fade(&self, seconds: f32, slide_blocks: f32) {
+        let mut t = self.lock();
+        t.fade_seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+        t.fade_slide = if slide_blocks.is_finite() { slide_blocks.max(0.0) } else { 0.0 };
+    }
+
+    /// A hook for screenshots (`MC_GFX_CHUNK_FADE_HOLD`): with the fade on, every section is drawn at this progress, 0 (all fog) to 1 (its own colour),
+    /// whatever its age. None: the clock decides.
+    pub fn set_fade_hold(&self, progress: Option<f32>) {
+        self.lock().fade_hold = progress.filter(|p| p.is_finite());
+    }
+
+    /// The fade now: (seconds, slide blocks).
+    pub fn fade(&self) -> (f32, f32) {
+        let t = self.lock();
+        (t.fade_seconds, t.fade_slide)
+    }
+
     /// The 16-byte palette vertex (`vk_vertex_palette`, SOD-5): the layers' x, y, z, u, v are fetched from a per-layer palette in a storage buffer,
     /// exactly the mesher's own `f32` bits, so the picture is the same as with the 28-byte vertex. Changing it drops every section the terrain holds (the
     /// arenas change their stride; a client uploads them again) and tells the meshing workers
@@ -966,6 +993,9 @@ impl Inner {
             check: None,
             opts: DrawOptions::from_env(),
             watertight: false,
+            fade_seconds: 0.0,
+            fade_slide: 0.0,
+            fade_hold: None,
             scratch: Scratch::default(),
             log: std::env::var_os("MC_VK_TERRAIN_LOG").is_some(),
             pipelines: HashMap::new(),
@@ -1174,7 +1204,8 @@ impl Inner {
             self.stats.total_opaque_quads += u64::from(l.quads);
             self.stats.total_solid_quads += u64::from(l.bucket_quads[vertex::SOLID_FIRST..].iter().sum::<u32>());
         }
-        let first_drawn = self.started.elapsed().as_secs_f32();
+        // (FADE-IN: a section that is already there keeps the time it was first made drawable, so a rebuild does not fade it again)
+        let first_drawn = self.book.first_drawn_for(key, self.started.elapsed().as_secs_f32());
         let ins = self.book.insert(key, lod, counts, shapes, first_drawn, tag);
         self.ensure_table(self.book.slot_count());
         // the palette forms (SOD-5): the worker made them, or they are made here (a layer prepared before the form changed)
@@ -2349,6 +2380,7 @@ impl Inner {
             let mapped = u.mapped().ok_or(VkError::Missing("a mapped uniform buffer"))?;
             // the atlas' mip lanes (F5): the tile edge and the levels the image has (0 = a plain atlas: the shader reads level 0 as before)
             let no_tiles = pass::AtlasTiles::default();
+            let clock = self.fade_hold.map_or_else(|| self.started.elapsed().as_secs_f32(), pass::hold_clock);
             let (mip_tiles, mip_levels) = self.atlas.as_ref().filter(|a| a.mips > 0).map_or((&no_tiles, 0), |a| (&a.tiles, a.mips + 1));
             for (i, p) in self.passes.iter().enumerate().skip(from) {
                 let at = i * UNIFORM_STRIDE as usize;
@@ -2360,6 +2392,7 @@ impl Inner {
                 if let Some(l) = self.dyn_lights.as_deref() {
                     pass::set_dyn_lights(&mut block, l, p.params.cam);
                 }
+                pass::set_fade_lanes(&mut block, self.fade_seconds, clock, self.fade_slide);
                 if target.a2c && variant(p.params.layer, p.params.depth_only, p.solid) == 0 {
                     pass::set_a2c(&mut block, target.samples.as_raw() as u8);
                 }

@@ -76,6 +76,8 @@ const FILL_ORDERS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("fast", "Fastest
 const LIMITERS: &[(&str, &str)] = &[("smooth", "Smooth"), ("vanilla", "Vanilla")];
 const LIMITER_POINTS: &[(&str, &str)] = &[("before_present", "Before Present"), ("before_input", "Before Input"), ("after_present", "After Present")];
 const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"), ("curve", "Custom Curve")];
+/// (seconds a new terrain section takes to fade in)
+const CHUNK_FADE_TIMES: &[(&str, &str)] = &[("0.2", "0.2 s"), ("0.3", "0.3 s"), ("0.4", "0.4 s"), ("0.6", "0.6 s"), ("0.8", "0.8 s"), ("1.0", "1.0 s"), ("1.5", "1.5 s"), ("2.0", "2.0 s")];
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
 /// (value names short enough for "Connected Tex.: Glass+Panes" in 148 px)
 const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Pack"), ("glass", "Glass"), ("glass+panes", "Glass+Panes")];
@@ -200,6 +202,21 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Off keeps water, lava, fire, the portal, the compass and the clock on their first frame."),
     tog("name_tags", Details, "Name Tags", "on", Live).env(&["MC_GFX_NAME_TAGS"]).hint("Off draws no name tags above players and named mobs."),
     tog("beacon_beam", Details, "Beacon Beams", "on", Live).env(&["MC_GFX_BEACON_BEAM"]).hint("Off leaves out the beam above a beacon."),
+    // FADE-IN (Vulkan only): the fade lives in the native terrain shader
+    tog("chunk_fade_in", Fixes, "Chunk Fade-In", "off", Live)
+        .vk()
+        .env(&["MC_GFX_CHUNK_FADE_IN"])
+        .hint("New terrain sections fade in out of the fog instead of popping in; a changed block never fades again."),
+    choice("chunk_fade_time", Fixes, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)
+        .vk()
+        .needs("chunk_fade_in")
+        .env(&["MC_GFX_CHUNK_FADE_TIME"])
+        .hint("Seconds a new section takes to fade in."),
+    tog("chunk_fade_slide", Fixes, "Fade Slide", "off", Live)
+        .vk()
+        .needs("chunk_fade_in")
+        .env(&["MC_GFX_CHUNK_FADE_SLIDE"])
+        .hint("A fading section also rises into place from a few blocks below."),
     // ---- Video > Fixes ----
     tog("slab_shading_fix", Fixes, "Slab Shading Fix", "off", Live)
         .env(&["MC_GFX_SLAB_SHADING_FIX"])
