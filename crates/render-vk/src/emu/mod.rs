@@ -38,6 +38,7 @@ pub mod profile;
 pub mod rec;
 pub mod ring;
 pub mod state;
+pub mod taau;
 pub mod texture;
 pub mod thread;
 pub mod world_target;
@@ -183,6 +184,12 @@ pub struct Inner {
     pub msaa: Option<crate::post::MsaaTargets>,
     /// The post-process anti-aliasing passes (F2 FXAA, F3 SMAA), made when the first world needs them.
     pub post: Option<crate::post::Post>,
+    /// The TAAU passes and the history (AA-2), made when the first world that needs them ends.
+    pub taau: Option<Box<crate::post::taau::Taau>>,
+    /// What the client said about the current TAAU frame (`Emu::taau_camera`); taken by the frame's `world_end`.
+    pub taau_in: Option<taau::TaauFrame>,
+    /// The mover rectangles of the current TAAU frame (`Emu::taau_dynamic`); taken by its `world_end`.
+    pub taau_rects: Vec<crate::post::taau::Mover>,
 }
 
 impl Inner {
@@ -212,6 +219,9 @@ impl Inner {
             world: None,
             msaa: None,
             post: None,
+            taau: None,
+            taau_in: None,
+            taau_rects: Vec::new(),
         }
     }
 
@@ -308,6 +318,9 @@ impl Inner {
         self.world = None;
         self.msaa = None;
         self.post = None;
+        self.taau = None;
+        self.taau_in = None;
+        self.taau_rects.clear();
         self.pending.clear();
         self.comp = None;
         if let Some(mut g) = self.gpu.take() {

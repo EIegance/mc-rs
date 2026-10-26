@@ -1,0 +1,19 @@
+# AA-2 (TAAU look study, `tools/scripts/vk_taau_shots.py`): the forest and grass field of the saved world of `explore` to the horizon, Vulkan; the study sets the upscaler. (Same view as `aa_trees`.)
+# F2 (anti-aliasing crossroads): a Rust-only scene of the forest and the grass field of the saved world of `explore` to the horizon (the
+# camera of `mip_far`, a little higher): leaf and grass edges, tree trunks and the skyline. `rustonly=1` keeps it out of the oracle/diff runs.
+golden=explore
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+opt.viewDistance=0

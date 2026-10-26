@@ -306,8 +306,39 @@ mod real {
     }
 
     /// Render Scale: the frame draws into the world target (`percent` per cent of the window) from this point of the GL stream until [`world_end`].
-    pub fn world_begin(percent: u8, aa: crate::aa_options::AaOption) {
-        render_vk::emu::world_target::world_begin(u32::from(percent), aa.mode());
+    /// `taau`: the temporal upscaler draws the world (AA-2; it replaces `aa`).
+    pub fn world_begin(percent: u8, aa: crate::aa_options::AaOption, taau: bool) {
+        let mode = if taau { render_vk::post::AaMode::Taau } else { aa.mode() };
+        render_vk::emu::world_target::world_begin(u32::from(percent), mode);
+    }
+
+    /// TAAU: the jitter (in pixels of the world target) of frame `frame` at `percent` per cent of a `display`-sized window, and the same in clip space.
+    pub fn taau_jitter(frame: u64, percent: u8, display: (i32, i32)) -> ([f32; 2], [f32; 2]) {
+        let p = u32::from(percent);
+        let size = render_vk::emu::world_target::world_extent((display.0.max(1) as u32, display.1.max(1) as u32), p);
+        let j = render_vk::emu::taau::jitter(frame, p);
+        (j, render_vk::emu::taau::jitter_ndc(j, size))
+    }
+
+    /// TAAU: the screen rectangles (uv: x0, y0, x1, y1, y down) of the entities of the frame being drawn, where the history is not used.
+    pub fn taau_dynamic(rects: Vec<[f32; 12]>) {
+        render_vk::emu::world_target::taau_dynamic(rects);
+    }
+
+    /// TAAU: `proj` moved by the jitter `ndc` (`T * P`), for the passes that take the projection as a value.
+    pub fn taau_jitter_projection(proj: &[f32; 16], ndc: [f32; 2]) -> [f32; 16] {
+        render_vk::emu::taau::jitter_projection(proj, ndc)
+    }
+
+    /// TAAU: the world camera of the frame being drawn (unjittered projection, model-view, the camera's position), the jitter in the projection
+    /// (world-target pixels), the sharpening (per cent) and whether the game saw a camera cut; queued at this point of the GL stream.
+    pub fn taau_camera(proj: [f32; 16], mv: [f32; 16], pos: [f64; 3], jitter: [f32; 2], sharpness: u8, cut: bool) {
+        render_vk::emu::world_target::taau_camera(render_vk::emu::taau::TaauFrame {
+            camera: render_vk::emu::taau::CameraFrame { proj, mv, pos },
+            jitter,
+            sharpness: f32::from(sharpness.min(100)) / 100.0,
+            cut,
+        });
     }
 
     /// Render Scale: the world target is stretched over the frame (`upscaler` as `render_scale::upscaler`: 0 nearest, 1 bilinear) and the GUI is
@@ -856,7 +887,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -933,7 +964,23 @@ mod none {
         false
     }
 
-    pub fn world_begin(_percent: u8, _aa: crate::aa_options::AaOption) {}
+    pub fn world_begin(_percent: u8, _aa: crate::aa_options::AaOption, _taau: bool) {}
+
+    /// No Vulkan in this build: no TAAU, no jitter.
+    pub fn taau_jitter(_frame: u64, _percent: u8, _display: (i32, i32)) -> ([f32; 2], [f32; 2]) {
+        ([0.0; 2], [0.0; 2])
+    }
+
+    /// No Vulkan in this build: nothing to tell.
+    pub fn taau_dynamic(_rects: Vec<[f32; 12]>) {}
+
+    /// No Vulkan in this build: the projection as it is.
+    pub fn taau_jitter_projection(proj: &[f32; 16], _ndc: [f32; 2]) -> [f32; 16] {
+        *proj
+    }
+
+    /// No Vulkan in this build: nothing to tell.
+    pub fn taau_camera(_proj: [f32; 16], _mv: [f32; 16], _pos: [f64; 3], _jitter: [f32; 2], _sharpness: u8, _cut: bool) {}
 
     pub fn world_end(_upscaler: u8) {}
 
@@ -1070,7 +1117,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;
