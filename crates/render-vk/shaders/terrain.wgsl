@@ -475,10 +475,9 @@ fn shade(f: VertexOut, c: vec4<f32>) -> vec4<f32> {
     if (mode < 0.5) {
         k = 1.0;
     }
-    var rgb = mix(pass_u.fog_color.rgb, c.rgb, k);
     if pass_u.aa.y > 0.0 {
         // FADE-IN: the new section comes out of the fog
-        rgb = mix(pass_u.fog_color.rgb, rgb, f.fade);
+        return vec4<f32>(mix(pass_u.fog_color.rgb, mix(pass_u.fog_color.rgb, c.rgb, k), f.fade), c.a);
     }
-    return vec4<f32>(rgb, c.a);
+    return vec4<f32>(mix(pass_u.fog_color.rgb, c.rgb, k), c.a);
 }
