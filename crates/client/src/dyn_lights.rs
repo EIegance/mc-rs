@@ -75,6 +75,39 @@ impl Mode {
 
 static MODE: AtomicU8 = AtomicU8::new(0);
 
+/// The default `dynamic_lights_strength`, in per cent.
+pub const DEFAULT_STRENGTH: u8 = 50;
+static STRENGTH: AtomicU8 = AtomicU8::new(DEFAULT_STRENGTH);
+
+/// `dynamic_lights_strength` as the settings say (per cent).
+pub fn strength() -> u8 {
+    STRENGTH.load(Ordering::Relaxed)
+}
+
+/// Sets the strength's live value (per cent, at most 100).
+pub fn set_strength(percent: u8) {
+    STRENGTH.store(percent.min(100), Ordering::Relaxed);
+}
+
+/// The sources at `percent` strength (PT9-DYNLIGHT): the light's brightness is `strength` times the full one. A light level is a step of the lightmap's
+/// curve, which falls by a factor of 0.8 per level (`Block.lightValue` ... `0.8^(15 - level)`), so a brightness factor `k` is the level lowered by
+/// `ln(k) / ln(1.25)` (50 % is 3.1 levels lower, a bit less than a quarter of the way to dark). The weaker light is dimmer and also reaches less
+/// far; the sources that no longer shine are dropped (0 % is none). Smooth and monotonic in the strength; 100 returns the sources untouched, bit for bit.
+pub fn scale_strength(mut sources: Vec<Source>, percent: u8) -> Vec<Source> {
+    if percent >= 100 {
+        return sources;
+    }
+    if percent == 0 {
+        return Vec::new();
+    }
+    let drop = (f32::from(percent) / 100.0).ln() / 1.25f32.ln();
+    for s in &mut sources {
+        s.level += drop;
+    }
+    sources.retain(|s| s.level > 0.0);
+    sources
+}
+
 /// The option as the settings say (what the in-game screens set).
 pub fn mode() -> Mode {
     match MODE.load(Ordering::Relaxed) {
@@ -309,6 +342,26 @@ mod tests {
 
     fn src(x: f64, y: f64, z: f64, level: f32) -> Source {
         Source { pos: [x, y, z], level }
+    }
+
+    #[test]
+    fn the_strength_scales_the_levels_and_100_changes_nothing() {
+        let a = vec![src(0.0, 0.0, 0.0, 14.0), src(1.0, 2.0, 3.0, 15.0)];
+        assert_eq!(scale_strength(a.clone(), 100), a);
+        let half = scale_strength(a.clone(), 50);
+        // (a brightness of 0.5 is 3.106 light levels lower: the lightmap's step is a factor of 0.8)
+        assert!((half[0].level - (14.0 - 3.1063)).abs() < 1e-3 && (half[1].level - (15.0 - 3.1063)).abs() < 1e-3 && half[1].pos == [1.0, 2.0, 3.0], "{half:?}");
+        assert!(scale_strength(a.clone(), 5)[..].iter().all(|s| s.level > 0.0 && s.level < 3.0), "5 %: a faint glow close to the light");
+        assert!(scale_strength(a.clone(), 0).is_empty(), "0 % lights nothing");
+        // monotonic: a stronger light never lights a point less
+        let at = |pc: u8| level_at(&scale_strength(a.clone(), pc), [3.0, 0.0, 0.0]);
+        let mut last = 0.0;
+        for pc in (0..=100).step_by(5) {
+            let l = at(pc);
+            assert!(l >= last, "{pc}: {l} < {last}");
+            last = l;
+        }
+        assert_eq!(DEFAULT_STRENGTH, 50);
     }
 
     #[test]

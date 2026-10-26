@@ -30,7 +30,7 @@ fn the_page_list_is_the_registry_tree_with_the_sub_pages_after_their_parent() {
     }
     assert!(!list.iter().any(|(id, _)| *id == PageId::Server));
     let titles: Vec<&str> = list.iter().map(|(id, _)| mc_settings::page(*id).title).collect();
-    assert_eq!(titles[..3], ["Video", "Fog", "Details"]);
+    assert_eq!(titles[..3], ["Video", "Fog, Sky & Clouds", "Details"]);
 }
 
 #[test]

@@ -203,16 +203,17 @@ pub fn set_dyn_lights(block: &mut [u8], lights: &super::dynlight::DynLights, cam
     }
 }
 
-/// Where the fade lanes are (FADE-IN): `aa.y` (the fade time in seconds, 0 = off), `aa.z` (the terrain clock now) and `aa.w` (the slide in blocks).
+/// Where the fade lanes are (FADE-IN): `aa.y` (the fade time in seconds, 0 = off), `aa.z` (the terrain clock now) and `aa.w` (1 for the blended
+/// translucent colour pass, whose alpha is scaled by the fade; 0 for the passes whose fragments are dithered away).
 pub const UNIFORM_OFF_FADE: usize = UNIFORM_OFF_AA + 4;
 
 /// Writes the fade lanes of a pass block made by [`uniform_bytes`] (FADE-IN, `chunk_fade_in`, not vanilla). `seconds` 0 leaves the block as it was: the
 /// shader then does exactly what it did before the feature.
-pub fn set_fade_lanes(block: &mut [u8], seconds: f32, now: f32, slide_blocks: f32) {
+pub fn set_fade_lanes(block: &mut [u8], seconds: f32, now: f32, blended: bool) {
     if seconds <= 0.0 {
         return;
     }
-    for (i, v) in [seconds, now, slide_blocks].iter().enumerate() {
+    for (i, v) in [seconds, now, if blended { 1.0 } else { 0.0 }].iter().enumerate() {
         block[UNIFORM_OFF_FADE + i * 4..UNIFORM_OFF_FADE + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
 }
@@ -222,7 +223,7 @@ pub fn hold_clock(progress: f32) -> f32 {
     -1.0 - progress.clamp(0.0, 1.0)
 }
 
-/// The fade of a section as the shader computes it: 0 = the fog colour, 1 = the section's own colour (a smoothstep of the seconds since `first_drawn`
+/// The fade of a section as the shader computes it: 0 = see-through, 1 = opaque (a smoothstep of the seconds since `first_drawn`
 /// over `seconds`; no fade, `seconds` 0, is 1).
 pub fn fade_amount(now: f32, first_drawn: f32, seconds: f32) -> f32 {
     if seconds <= 0.0 {
@@ -677,20 +678,23 @@ mod tests {
         };
         let plain = uniform_bytes(&p);
         let mut off = plain;
-        set_fade_lanes(&mut off, 0.0, 12.0, 4.0);
+        set_fade_lanes(&mut off, 0.0, 12.0, true);
         assert_eq!(off, plain, "no fade time leaves the block as it was");
         let mut on = plain;
-        set_fade_lanes(&mut on, 0.6, 12.5, 4.0);
+        set_fade_lanes(&mut on, 0.6, 12.5, true);
         let f = |at: usize| f32::from_le_bytes(on[at..at + 4].try_into().unwrap());
         assert_eq!(UNIFORM_OFF_FADE, UNIFORM_OFF_AA + 4, "aa.y");
-        assert_eq!([f(UNIFORM_OFF_FADE), f(UNIFORM_OFF_FADE + 4), f(UNIFORM_OFF_FADE + 8)], [0.6, 12.5, 4.0]);
+        assert_eq!([f(UNIFORM_OFF_FADE), f(UNIFORM_OFF_FADE + 4), f(UNIFORM_OFF_FADE + 8)], [0.6, 12.5, 1.0]);
+        let mut dithered = plain;
+        set_fade_lanes(&mut dithered, 0.6, 12.5, false);
+        assert_eq!(f32::from_le_bytes(dithered[UNIFORM_OFF_FADE + 8..UNIFORM_OFF_FADE + 12].try_into().unwrap()), 0.0, "aa.w = 0 for the dithered passes");
         assert_eq!(&on[..UNIFORM_OFF_FADE], &plain[..UNIFORM_OFF_FADE], "aa.x and everything before it is untouched");
         assert_eq!(&on[UNIFORM_OFF_FADE + 12..], &plain[UNIFORM_OFF_FADE + 12..], "so is everything after aa.w");
     }
 
     #[test]
-    fn the_fade_is_a_smoothstep_from_the_fog_to_the_section() {
-        assert_eq!(fade_amount(10.0, 10.0, 0.6), 0.0, "just made: all fog");
+    fn the_fade_is_a_smoothstep_from_see_through_to_opaque() {
+        assert_eq!(fade_amount(10.0, 10.0, 0.6), 0.0, "just made: see-through");
         assert!((fade_amount(10.3, 10.0, 0.6) - 0.5).abs() < 1e-5, "half way");
         assert_eq!(fade_amount(10.6, 10.0, 0.6), 1.0);
         assert_eq!(fade_amount(500.0, 10.0, 0.6), 1.0, "an old section is untouched");
