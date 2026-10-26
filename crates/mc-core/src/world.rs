@@ -240,7 +240,7 @@ const PLACEABLE: [i32; 164] = [
 
 /// WG-PERF-1: `ids.contains(&id)` for the two lists above as a bitmap lookup (the list scan cost up to 164 compares for
 /// every block written, twice). Ids outside 0..4096 are in neither list.
-const fn id_bitmap(ids: &[i32; 164]) -> [u64; 64] {
+const fn id_bitmap(ids: &[i32]) -> [u64; 64] {
     let mut m = [0u64; 64];
     let mut i = 0;
     while i < ids.len() {
@@ -251,6 +251,17 @@ const fn id_bitmap(ids: &[i32; 164]) -> [u64; 64] {
 }
 static REMOVABLE_MAP: [u64; 64] = id_bitmap(&REMOVABLE);
 static PLACEABLE_MAP: [u64; 64] = id_bitmap(&PLACEABLE);
+
+/// The blocks `set_block_in_chunk` runs an `onRemoved` for when they are replaced (besides those with a block entity):
+/// every branch of the chain there. Any other old block takes no callback.
+static REMOVED_CALLBACK_MAP: [u64; 64] =
+    id_bitmap(&[18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143]);
+/// The blocks `set_block_in_chunk` runs an `onAdded` chain for (the arms of that chain; the block entity and the pumpkin
+/// follow it separately).
+static ADDED_CALLBACK_MAP: [u64; 64] = id_bitmap(&[
+    12, 13, 145, 122, 8, 9, 10, 11, 54, 146, 119, 50, 75, 76, 66, 27, 28, 157, 55, 132, 29, 33, 93, 94, 149, 150, 23, 158, 61, 62, 46,
+    51, 123, 124, 154,
+]);
 
 #[inline(always)]
 fn in_bitmap(m: &[u64; 64], id: i32) -> bool {
@@ -2120,7 +2131,7 @@ impl World {
         if self.track_dirty {
             self.dirty.push((x, y, z));
         }
-        if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+        if id > 0 && block::has_block_entity(id) {
             // getBlockEntityAt creates a missing block entity; clearBlockCache / the cached metadata are not modelled
             self.get_block_entity(x, y, z);
         }
@@ -2177,6 +2188,8 @@ impl World {
             // `isMultiplayer`: no `beforeRemoved` / `onRemoved` (the server's work, which the client sees as block changes); an old block that
             // has a block entity and is not the new block loses it
             self.client_block_entity_removed(wx, y, wz, old, id);
+        } else if !in_bitmap(&REMOVED_CALLBACK_MAP, old) && !block::has_block_entity(old) {
+            // (no `onRemoved` for this block: the chain below would match nothing)
         } else if old == LEAVES {
             self.leaves_on_removed(wx, y, wz);
         } else if old == LOG {
@@ -2208,7 +2221,7 @@ impl World {
             self.moving_block_on_removed(wx, y, wz);
         } else if old == 77 || old == 143 {
             self.button_on_removed(old, wx, y, wz, old_meta);
-        } else if block::by_id(old).is_some_and(|b| b.has_block_entity) {
+        } else if block::has_block_entity(old) {
             // every other provider: its onRemoved (if any) then BlockWithBlockEntity.onRemoved, the block entity goes
             // (36, 149 and 150 are handled above)
             self.block_entity_on_removed(wx, y, wz, old, old_meta);
@@ -2251,7 +2264,7 @@ impl World {
             c.recheck_gaps = true;
         }
         // (`Chunk.setBlockWithMetadataAt`: `if (!this.world.isMultiplayer) block.onAdded(...)`)
-        if !self.is_multiplayer {
+        if !self.is_multiplayer && in_bitmap(&ADDED_CALLBACK_MAP, id) {
             if id != 0 && is_falling_block(id) {
                 // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)
                 self.schedule_tick(wx, y, wz, id, 2, 0);
@@ -2298,7 +2311,7 @@ impl World {
                 _ => {}
             }
         }
-        if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+        if id > 0 && block::has_block_entity(id) {
             // getBlockEntityAt: create the block entity if missing (clearBlockCache: not modelled)
             self.get_block_entity(wx, y, wz);
         }

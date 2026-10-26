@@ -26,6 +26,24 @@ const NEIGHBOR_NOOP: [i32; 86] = [
     155, 156, 159, 170, 172, 173,
 ];
 
+/// WG-PERF-1: `ids.contains(&id)` for an id list below 256 as a bitmap (the list scan was up to 86 compares for every
+/// liquid or plant neighbour).
+const fn id_bits(ids: &[i32]) -> [u64; 4] {
+    let mut m = [0u64; 4];
+    let mut i = 0;
+    while i < ids.len() {
+        m[(ids[i] >> 6) as usize] |= 1u64 << (ids[i] & 63);
+        i += 1;
+    }
+    m
+}
+static NEIGHBOR_NOOP_BITS: [u64; 4] = id_bits(&NEIGHBOR_NOOP);
+
+#[inline(always)]
+fn in_bits(m: &[u64; 4], id: i32) -> bool {
+    (id as u32) < 256 && m[(id >> 6) as usize] >> (id & 63) & 1 != 0
+}
+
 /// `PlantBlock` subclasses whose `canSurvive` is ported (`block_logic::can_survive`): `neighborChanged` ->
 /// `canSurviveOrBreak`.
 const PLANTS: [i32; 14] = [6, 31, 32, 37, 38, 39, 40, 111, 59, 141, 142, 104, 105, 115];
@@ -57,7 +75,7 @@ impl World {
         if block::by_id(id).is_none() {
             return; // air or an unregistered id: BY_ID is null
         }
-        if NEIGHBOR_NOOP.contains(&id) {
+        if in_bits(&NEIGHBOR_NOOP_BITS, id) {
             return;
         }
         match id {
