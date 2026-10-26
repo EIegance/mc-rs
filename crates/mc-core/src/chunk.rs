@@ -359,7 +359,7 @@ fn gen_stamp_from_nbt(nbt: &NbtCompound) -> Option<GenStamp> {
     let c = nbt.get_compound(GEN_STAMP_KEY)?;
     let config = c.get_string("Config")?.to_string();
     let engine = c.get_int("Engine")?;
-    (engine >= 1 && !config.is_empty()).then(|| GenStamp { config, engine: engine as u32 })
+    (engine >= 1 && !config.is_empty()).then_some(GenStamp { config, engine: engine as u32 })
 }
 
 /// A block entity the chunk loaded with an id the port does not read: its compound verbatim, and its absolute position
