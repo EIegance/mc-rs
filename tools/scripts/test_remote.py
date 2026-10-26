@@ -5,8 +5,11 @@ message, remote listing parse) and oracle.py's drop of a matching rerun golden. 
 Run: python -I tools/scripts/test_remote.py
 """
 import doctest
+import json
+import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -298,6 +301,12 @@ class VmAuto(unittest.TestCase):
     def pr(self, free_gb, goldens=666, target=False):
         return {"free": free_gb * GB, "goldens": goldens, "target": target}
 
+    def probes_for(self, aws_free, oracle_free, aws_dirs=None):
+        """probe_vm stand-in: df free per VM (GB), the dirs of aws, no golden check."""
+        table = {"aws": {"free": aws_free * GB, "total": 0, "goldens": 666, "dirs": aws_dirs or {}},
+                 "oracle": {"free": oracle_free * GB, "total": 0, "goldens": 544, "dirs": {}}}
+        return mock.patch.object(remote, "probe_vm", side_effect=lambda vm, now: table[vm])
+
     def test_golden_job_goes_to_a_vm_with_every_golden(self):
         probes = {"aws": self.pr(100), "oracle": self.pr(150, goldens=544)}
         vm, reason, notes = remote.choose_vm(probes, 10, True)
@@ -334,13 +343,18 @@ class VmAuto(unittest.TestCase):
         self.assertEqual(remote.choose_vm(probes, 10, False, force=True)[0], "oracle")  # the floors are off: no-golden job, oracle first
         self.assertIsNone(remote.choose_vm({"aws": None, "oracle": self.pr(60, goldens=544)}, 10, True, force=True)[0])  # goldens still required
 
+    def test_clippy_target_needs_only_its_own_room(self):
+        probes = {"aws": self.pr(12), "oracle": None}  # 12 GB: a clippy target (7 GB + 5 GB headroom) fits, a test one does not
+        self.assertEqual(remote.choose_vm(probes, 10, False, kind="clippy")[0], "aws")
+        self.assertIsNone(remote.choose_vm(probes, 10, False, kind="test")[0])
+
     def test_new_target_verdict(self):
-        self.assertEqual(remote.new_target_verdict(10 * GB, True), (True, ""))
-        ok, text = remote.new_target_verdict(10 * GB, False)
+        self.assertEqual(remote.new_target_verdict(40 * GB, True), (True, ""))
+        ok, text = remote.new_target_verdict(20 * GB, False)
         self.assertFalse(ok)
-        self.assertIn("needs 25 GB", text)
-        self.assertTrue(remote.new_target_verdict(10 * GB, False, force=True)[0])
-        self.assertTrue(remote.new_target_verdict(25 * GB, False)[0])
+        self.assertIn("needs 37 GB", text)
+        self.assertTrue(remote.new_target_verdict(20 * GB, False, "test", force=True)[0])
+        self.assertTrue(remote.new_target_verdict(37 * GB, False)[0])
 
     def test_probe_is_cached_for_the_ttl(self):
         out = f"GOLDENS 666\nFilesystem 1-blocks Used Available Use% Mounted on\n/dev/root {290 * GB} {252 * GB} {38 * GB} 87% /\n".encode()
@@ -353,34 +367,72 @@ class VmAuto(unittest.TestCase):
             remote.probe_vm("aws", 1061)
             self.assertEqual(ssh.call_count, 2)
 
+    def test_probe_reads_the_target_dir_sizes(self):
+        out = (f"GOLDENS 1\n/dev/root {290 * GB} {252 * GB} {38 * GB} 87% /\nDIR {31 * 1024 * 1024} target-s-x\n"
+               f"DIR 4 target-s-x-clippy\n").encode()
+        with mock.patch.object(remote, "ssh", return_value=(0, out, b"")):
+            p = remote.probe_vm("aws", 1000)
+        self.assertEqual(p["dirs"], {"target-s-x": 31 * GB, "target-s-x-clippy": 4 * 1024})
+        self.assertEqual(p["free"], 38 * GB)
+
     def test_unreachable_probe_is_none(self):
         with mock.patch.object(remote, "ssh", return_value=(255, b"", b"")):
             self.assertIsNone(remote.probe_vm("oracle", 1000))
 
     def test_explicit_vm_refuses_a_new_target_under_the_floor(self):
-        with mock.patch.object(remote, "disk_guard"), mock.patch.object(remote, "probe_vm", return_value={"free": 10 * GB, "total": 0, "goldens": 0}), \
-                mock.patch.object(remote, "target_present", return_value=False):
+        with mock.patch.object(remote, "disk_guard"), \
+                mock.patch.object(remote, "probe_vm", return_value={"free": 10 * GB, "total": 0, "goldens": 0, "dirs": {}}):
             with self.assertRaises(SystemExit) as cm:
                 remote.resolve_vm("oracle", "s-agent-x", "test", 10, True, False, False)
-            self.assertIn("needs 25 GB", str(cm.exception))
+            self.assertIn("needs 37 GB", str(cm.exception))
             self.assertEqual(remote.resolve_vm("oracle", "s-agent-x", "test", 10, True, True, False), "oracle")
 
     def test_auto_books_a_new_target_and_the_booking_is_seen_by_the_next_choice(self):
-        probes = {"aws": {"free": 40 * GB, "total": 0, "goldens": 666}, "oracle": {"free": 20 * GB, "total": 0, "goldens": 544}}
-        with mock.patch.object(remote, "probe_vm", side_effect=lambda vm, now: probes[vm]), \
-                mock.patch.object(remote, "target_present", return_value=False):
+        with self.probes_for(40, 20):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "aws")
             self.assertTrue(self.probe_file.exists())
-            # aws now has 40 - 30 booked = 10 GB effectively free: under the floor for a new target, the golden job has no VM
+            # aws: 40 - 32 booked = 8 GB free after bookings, under the 37 GB a new test target needs: no VM qualifies
             with self.assertRaises(SystemExit) as cm:
                 remote.resolve_vm("auto", "s-agent-y", "test", 10, True)
             self.assertIn("no VM qualifies", str(cm.exception))
 
+    def test_one_checkout_books_once_per_kind_and_VM(self):
+        with self.probes_for(40, 20):
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "aws")
+            # tests-plain of the same preland run: its checkout's booking is on aws, so aws is held for it and nothing stacks
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, False), "aws")
+            self.assertEqual(len(json.loads(self.probe_file.read_text(encoding="utf-8"))["reserve"]), 1)
+
+    def test_booking_shrinks_as_the_dir_fills_and_unseen_ones_lapse(self):
+        now = time.time()
+        booked = {"vm": "aws", "t": now - 100, "key": "s-agent-x:test", "gb": 32, "dirs": ["target-s-agent-x"]}
+        self.probe_file.write_text(json.dumps({"reserve": [booked]}), encoding="utf-8")
+        # 20 GB already written by the build: 12 GB still to come, so 63 GB free leaves 51 for a new 37 GB target
+        with self.probes_for(63, 20, aws_dirs={"target-s-agent-x": 20 * GB}):
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-y", "test", 10, True), "aws")
+        self.probe_file.write_text(json.dumps({"reserve": [booked]}), encoding="utf-8")
+        with self.probes_for(40, 20, aws_dirs={"target-s-agent-x": 20 * GB}):  # 40 - 12 = 28: refused
+            with self.assertRaises(SystemExit):
+                remote.resolve_vm("auto", "s-agent-y", "test", 10, True)
+        # a booking whose dir never appeared lapses after RESERVE_TTL_S: the 32 GB stop counting
+        stale = dict(booked, t=now - remote.RESERVE_TTL_S - 100)
+        self.probe_file.write_text(json.dumps({"reserve": [stale]}), encoding="utf-8")
+        with self.probes_for(40, 20):
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-y", "test", 10, True), "aws")
+
     def test_dry_run_books_nothing(self):
-        with mock.patch.object(remote, "probe_vm", return_value={"free": 60 * GB, "total": 0, "goldens": 544}), \
-                mock.patch.object(remote, "target_present", return_value=False):
+        with mock.patch.object(remote, "probe_vm", return_value={"free": 60 * GB, "total": 0, "goldens": 544, "dirs": {}}):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "clippy", 10, False, False, True), "oracle")
         self.assertFalse(self.probe_file.exists())
+
+    def test_stale_lock_is_taken_over_and_released(self):
+        lock = self.probe_file.with_name(self.probe_file.name + ".lock")
+        lock.write_text("crashed", encoding="utf-8")
+        old = time.time() - remote.LOCK_STALE_S - 30
+        os.utime(lock, (old, old))
+        with remote.cache_lock():
+            self.assertTrue(lock.exists())
+        self.assertFalse(lock.exists())
 
     def test_clean_agent_removes_only_this_checkouts_target_dirs(self):
         import argparse

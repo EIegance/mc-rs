@@ -3,9 +3,11 @@
 **What.** `remote.py test` and `remote.py clippy` default to `--vm auto`: `choose_vm` picks among aws and oracle from a
 probe (free disk, golden count, whether this checkout's target dir is already there, bookings). Order: the VM that holds
 the checkout's target dir; for a job that reads no golden file, Oracle; otherwise the most free space among the VMs
-in `GOLDENS_VMS`. A new agent target dir needs `NEW_TARGET_MIN_GB` (25) free on its VM, else the VM is out (explicit
-`--vm` refuses with the same message; `--force-disk` overrides). A job that creates its target dir books
-`NEW_TARGET_RESERVE_GB` (30) on its VM for 30 min, so choices made within the probe window see the room taken.
+in `GOLDENS_VMS`. A new agent target dir needs its booking (`NEW_TARGET_GB`: test 32, clippy 7, measured on the VMs
+2026-10-26) plus `NEW_TARGET_HEADROOM_GB` (5) free after the other bookings, else the VM is out (explicit `--vm` refuses
+with the same message; `--force-disk` overrides). A booking is one per checkout, kind and VM (the tests and tests-plain
+jobs share it); it shrinks as its target dirs fill (the probe's `du` of each target-* dir) and lapses after 600 s if the
+dirs never appear. Decisions and bookings run under a lock file, so jobs that start at once queue.
 `preland.py` splits its test crates: those whose sources mention a golden run with the goldens (AWS), the rest with
 `--no-goldens` (auto, Oracle first); clippy is auto. After the run it runs `remote.py clean-agent` on each VM its jobs
 used (`target-<snapshot>` and `target-<snapshot>-*`, skipped when a process uses them); `--keep` leaves them.
@@ -24,8 +26,10 @@ test binaries by `oracle_*` name instead of by crate (rejected: cargo runs whole
 takes). Cleaning every agent's dirs on a timer (rejected: a running job would lose its target; preland knows when its jobs
 end). Keeping AWS as the only test VM (rejected: that is what filled it).
 
-**Caveats.** The probe file (`U:/mcwt/vm-probe-cache.json`) is shared by the checkouts on the PC, so the 60 s cache and the
-bookings are the only coordination between concurrent choices; a race inside one minute is covered by the bookings only
-after the first choice writes them. `reads_goldens` is a text match, so a crate that reads goldens only through a helper
+**Caveats.** The probe file (`U:/mcwt/vm-probe-cache.json`) is shared by the checkouts on the PC; the 60 s cache, the bookings
+and the lock file are the only coordination. A booking whose dir was removed and never rebuilt is only dropped by age, and
+one whose build died part-way keeps its unused part until `clean-agent` removes the dir (conservative, not an overfill).
+Oracle's probe reports no target dirs until one exists; the probe script ends with `true` so an empty list is not a failure.
+Measured 2026-10-26 (`df` vs computed free): aws 91.1 GB raw = 91.1 GB computed (no live bookings), oracle 104.5 = 104.5. `reads_goldens` is a text match, so a crate that reads goldens only through a helper
 of another crate, without the word `golden` in its own sources, would run `--no-goldens`. `land.py` still calls the VMs
 with an explicit `--vm aws` and is unchanged. `docs/CLOUD.md` still says "--vm aws is the default" (not updated here).
