@@ -248,6 +248,62 @@ impl StoredTick {
     }
 }
 
+/// A chunk's block entities (`WorldChunk.blockEntities`) with a version number of its key set (PERF-3, not vanilla): `stamp` is 0 for a
+/// map nothing was ever put in or taken out of, and otherwise a number no other change of any map ever gets, so equal stamps mean the same
+/// keys. The client's block-entity draw list is rebuilt when the stamps of the chunk map differ from the ones it was made from.
+/// Reads go through `Deref` to the `JavaHashMap`; `insert` / `remove` / `clear` change the key set and take a new stamp.
+/// `get_mut` hands out a value only (it must not replace a block entity by one of another kind: nothing does).
+#[derive(Clone, Default)]
+pub struct BlockEntityMap {
+    map: JavaHashMap<BlockEntity, BlockPos>,
+    stamp: u64,
+}
+
+static NEXT_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl BlockEntityMap {
+    /// The version of the key set (see the type).
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    fn touch(&mut self) {
+        self.stamp = NEXT_STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn insert(&mut self, key: BlockPos, be: BlockEntity) -> Option<BlockEntity> {
+        self.touch();
+        self.map.insert(key, be)
+    }
+
+    pub fn remove(&mut self, key: &BlockPos) -> Option<BlockEntity> {
+        self.touch();
+        self.map.remove(key)
+    }
+
+    pub fn clear(&mut self) {
+        self.touch();
+        self.map.clear();
+    }
+
+    pub fn get_mut(&mut self, key: &BlockPos) -> Option<&mut BlockEntity> {
+        self.map.get_mut(key)
+    }
+}
+
+impl std::ops::Deref for BlockEntityMap {
+    type Target = JavaHashMap<BlockEntity, BlockPos>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl std::fmt::Debug for BlockEntityMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlockEntityMap").field("len", &self.map.len()).field("stamp", &self.stamp).finish()
+    }
+}
+
 /// `WorldChunk` (the data part).
 #[derive(Clone, Debug)]
 pub struct Chunk {
@@ -264,7 +320,7 @@ pub struct Chunk {
     pub inhabited_time: i64,
     /// `WorldChunk.blockEntities`: a `HashMap<BlockPos, BlockEntity>` keyed by local coordinates; its iteration
     /// order is the order of the saved `TileEntities`.
-    pub block_entities: JavaHashMap<BlockEntity, BlockPos>,
+    pub block_entities: BlockEntityMap,
     /// Stored block entities whose id the port does not read (none of the 19 ids vanilla 1.6.4 registers: a foreign
     /// or unknown id). Kept as stored, written after the port's own (see [`KeptBlockEntity`]).
     pub kept_block_entities: Vec<KeptBlockEntity>,
@@ -360,7 +416,7 @@ impl Chunk {
             lowest_height: 0,
             terrain_populated: false,
             inhabited_time: 0,
-            block_entities: JavaHashMap::new(),
+            block_entities: BlockEntityMap::default(),
             kept_block_entities: Vec::new(),
             recheck_gap: vec![false; 256],
             recheck_gaps: false,
