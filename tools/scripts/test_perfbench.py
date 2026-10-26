@@ -110,6 +110,44 @@ class Summary(unittest.TestCase):
         self.assertIn("hot A busy (4 samples): tracker 50.0", text)
 
 
+INSN = ("insn busy   ticks  1200  total Minsn   30000.50  total Mcyc   45000.25  ipc 0.667  Minsn/tick: mean  25.0004 median  24.0000 "
+        "p90  30.0000 p95  32.5000 p99  40.0000 max  60.0000\n")
+
+
+class Instructions(unittest.TestCase):
+    """BENCH-DET: the probe's hardware-counter line (instructions do not move with the VM's load)."""
+
+    def test_insn_line_joins_its_phase(self):
+        r = perfbench.parse_probe(PROBE + INSN)
+        busy = r["phases"]["busy"]
+        self.assertEqual((busy["minsn"], busy["mcyc"], busy["ipc"], busy["imean"], busy["ip95"], busy["imax"]), (30000.5, 45000.25, 0.667, 25.0004, 32.5, 60.0))
+        self.assertNotIn("minsn", r["phases"]["crowd"])
+        # a line for a phase the probe never reported is ignored
+        self.assertNotIn("fly", perfbench.parse_probe(INSN.replace("busy", "fly"))["phases"])
+
+    def test_summary_and_table_gain_in_instructions(self):
+        def ph(minsn, mean=10.0):
+            d = {"ticks": 1200, "cpu": 1.0, "wall": 1.0, "mean": mean, "median": mean, "p90": mean, "p95": mean, "p99": mean, "max": mean,
+                 "entities": 5, "minsn": minsn, "mcyc": minsn * 1.5, "ipc": 0.667, "imean": minsn / 1200, "imedian": minsn / 1200,
+                 "ip90": 1.0, "ip95": 1.0, "ip99": 1.0, "imax": 2.0}
+            return d
+        runs = {"A": {"busy": [ph(30000.0, 15.0), ph(30030.0, 22.0), ph(29970.0, 18.0)]},
+                "B": {"busy": [ph(28500.0, 22.0), ph(28530.0, 15.0), ph(28470.0, 17.0)]}}
+        s = perfbench.summarise(runs)
+        self.assertEqual(s["A"]["busy"]["minsn"], 30000.0)
+        self.assertEqual(s["A"]["busy"]["minsn_range"], [29970.0, 30030.0])
+        self.assertAlmostEqual(s["A"]["busy"]["minsn_spread_pct"], 0.2)
+        text = perfbench.table(s, ["A", "B"], ["busy"])
+        self.assertIn("instructions +5.00 %", text)
+        self.assertIn("cycles +5.00 %", text)
+
+    def test_runs_without_counters_summarise_as_before(self):
+        base = {"ticks": 10, "cpu": 1.0, "wall": 1.0, "mean": 1.0, "median": 1.0, "p90": 1.0, "p95": 1.0, "p99": 1.0, "max": 1.0, "entities": 1}
+        s = perfbench.summarise({"A": {"busy": [dict(base), dict(base, minsn=1.0, mcyc=1.0, ipc=1.0, imean=1, imedian=1, ip90=1, ip95=1, ip99=1, imax=1)]}})
+        self.assertNotIn("minsn", s["A"]["busy"])
+        self.assertNotIn("instructions", perfbench.table(s, ["A"], ["busy"]))
+
+
 class Scenes(unittest.TestCase):
     def test_survey_busy_keeps_fly_before_busy(self):
         # busy alone or before crowd has ~290 entities (perf-5 / sp15 notes); the survey's order has ~2900

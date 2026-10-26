@@ -333,6 +333,25 @@ inclusive and self shares per phase; the collapsed stacks come back to `U:/mcwt/
 (all threads; the tick thread's stacks in `stacks-tick.txt`). `python -I tools/scripts/perf_stacks.py incl|callees|callers|self FILE SYMBOL`
 answers "what is below / above X" on those files. A phase without per-tick timing (`gen`, `save`) no longer breaks `perfbench.py`.
 
+**BENCH-DET (2026-10-26): reading the bench on the shared AWS box.** The per-round mean tick used to be bimodal (about
+15 ms and 22 ms on `survey-busy`, on both revisions). Cause: not the scene (entity counts, pending ticks, chunk counts,
+the terrain pool's counters are identical in every round) but the other jobs on the 16-core VM: the 1-minute load
+at the start of the rounds went 23 to 2 over one run, and the tick thread's cpu time followed it (busy 20.6 ms at load 23, 14.7 ms at load 3), i.e.
+cache and memory-bandwidth contention, which cpu-time counters do not exclude. The method now:
+- The probe counts the tick thread's **user-space instructions and cycles** per tick (`perf_event_open`, no libc crate;
+  `perfbench.py` sets `kernel.perf_event_paranoid` to 2 through sudo). Instructions do not depend on the load: their
+  total over a phase repeats within 0.01 to 0.1 % between rounds (fly 1 %: the tick thread sometimes computes a chunk
+  inline that a worker would have had ready). **Decide on the `insn` rows and the `instructions` gain line**; the
+  time and the cycles are a second opinion (cycles = instructions / IPC, and IPC drops under contention).
+- `--max-load N` waits (up to 10 min) before each probe run until the 1-minute load average is at most N; the report's
+  `loads` keeps the load at the start, before the wait and after each run. Use `--rounds 6`; the table also gives the
+  gain of the best (least disturbed) round of each side.
+- Each phase starts after `quiesce` (terrain pool idle, queued chunks in their region files), so a window has no leftovers
+  of the previous one; the fixed seed, tick counts and queued input were already deterministic.
+- Per-tick data: every run writes `ticks-<side>-<round>.csv` (phase, tick, cpu us, instructions, cycles); `remote.py perf` copies
+  them to `U:/mcwt/reports/perf-<name>-<vm>-ticks/`. The `phase` line has the time distribution, the `insn` line the instruction
+  distribution (mean, median, p90, p95, p99, max) per tick.
+
 **Run on Windows (with the sampler; the Linux command above has no `--profile`):**
 `cargo run --release -p mc-server --features perf-probe,perf-layer --example perf_probe -- --out DIR --digest crowd busy tnt`
 - The default world is seed 3 with `--crowd 8`.
