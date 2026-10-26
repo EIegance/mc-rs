@@ -62,6 +62,10 @@ pub struct HostConfig {
     pub enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// The extension `mob-difficulty` (DMD-1): the parameters of Dynamic Mob Difficulty, or None (off, the default: vanilla). Inert until DMD-2.
     pub mob_difficulty: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
+    /// The extension `worldgen` (WG-A4): `None` (off, the default) is vanilla, nothing read, nothing written. `Some(preset id)`: a world with a
+    /// `worldgen/` folder generates with its active config (and stamps its chunks); a NEW world gets the folder with this preset as
+    /// version 0. A world that exists without the folder is left alone (vanilla, nothing written). Superflat worlds never get one.
+    pub worldgen: Option<String>,
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
@@ -78,6 +82,8 @@ pub struct HostConfig {
 /// An open world: the [`Server`] (which owns the three worlds), the level's `level.dat` data and where it lives.
 pub struct Host {
     pub server: Server,
+    /// The extension `worldgen`: the overworld's open `worldgen/` folder (None: off, or a world without one).
+    pub worldgen: Option<mc_core::worldgen_ext::WorldGenSetup>,
     pub level: NewLevel,
     pub dir: PathBuf,
     pub files: PathBuf,
@@ -90,6 +96,16 @@ impl Host {
     /// which the shell stops (a level.dat that is not an Anvil one).
     pub fn open(cfg: HostConfig, setup: impl FnOnce(&mut Net, &NewLevel)) -> Result<Host, String> {
         Self::open_impl(cfg, setup, false)
+    }
+
+    /// The extension `worldgen`: store `cfg` as a new version of the overworld's config (or find the identical one), make it the active one and
+    /// let the running world generate its NEW chunks with it. Chunks already made keep their stamp. `Err`: the extension is off / the world has
+    /// no `worldgen/` folder, or the config is invalid (nothing is changed then).
+    pub fn publish_worldgen(&mut self, cfg: &mc_core::worldgen_ext::WorldgenConfig) -> Result<(), String> {
+        let setup = self.worldgen.as_mut().ok_or("this world has no worldgen folder (the extension is off, or the world predates it)")?;
+        setup.publish(cfg)?;
+        setup.apply(&mut self.server.world);
+        Ok(())
     }
 
     /// [`Host::open`] for an integrated server (`IntegratedServer.init` / `loadWorld`): no save at the start (the client's
@@ -109,6 +125,7 @@ impl Host {
         let t = cfg.clock_seed.or_else(|| std::env::var("MC_HOST_CLOCK_SEED").ok().and_then(|v| v.parse().ok())).unwrap_or(t);
         eprintln!("(clock seed {t})");
         let mut player_data = None;
+        let mut worldgen = None;
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
             LevelLoad::Loaded { data, .. } => {
                 // (`MinecraftServer.convertWorld`: a level.dat whose `version` is not 19133 - an Alpha or McRegion world, or a file with
@@ -132,12 +149,18 @@ impl Host {
                     world.source = Some(Box::new(mc_core::world::ChunkSource::new_flat(data.seed, &options, data.map_features)));
                 } else {
                     let ty = generator_type(&name);
-                    world.source = Some(Box::new(mc_core::world::ChunkSource::with_config(
+                    // (the extension `worldgen`: the world's own folder, when it has one; a damaged one refuses the world)
+                    if cfg.worldgen.is_some() {
+                        worldgen = mc_core::worldgen_ext::WorldGenSetup::open(&dir)?;
+                    }
+                    let mut source = mc_core::world::ChunkSource::with_config(
                         data.seed,
                         ty,
                         data.map_features,
-                        mc_core::gen_config::for_world(ty),
-                    )));
+                        worldgen.as_ref().map_or_else(|| mc_core::gen_config::for_world(ty), |w| w.config.clone()),
+                    );
+                    source.gen_stamp = worldgen.as_ref().map(|w| w.stamp.clone());
+                    world.source = Some(Box::new(source));
                 }
                 world.storage = Some(RegionStorage::new_server(&dir));
                 load_villages(&mut world, &dir);
@@ -174,7 +197,18 @@ impl Host {
                 let started = if type_key == "flat" {
                     mc_core::server::start_flat(cfg.seed, &cfg.generator_settings, cfg.generate_structures)
                 } else {
-                    mc_core::server::start_with(cfg.seed, generator_type(type_key), cfg.generate_structures)
+                    let ty = generator_type(type_key);
+                    // (the extension `worldgen`: a new world gets the folder; one that is already there is used as it is)
+                    if let Some(preset) = &cfg.worldgen {
+                        worldgen = match mc_core::worldgen_ext::WorldGenSetup::open(&dir)? {
+                            Some(w) => Some(w),
+                            None => Some(mc_core::worldgen_ext::WorldGenSetup::create(&dir, preset, ty)?),
+                        };
+                    }
+                    match &worldgen {
+                        None => mc_core::server::start_with(cfg.seed, ty, cfg.generate_structures),
+                        Some(w) => mc_core::server::start_with_config(cfg.seed, ty, cfg.generate_structures, false, w.config.clone(), Some(w.stamp.clone())),
+                    }
                 };
                 let mut world = started.world;
                 world.seed_unpinned(t);
@@ -256,7 +290,7 @@ impl Host {
         if !integrated || dat.is_none() && old.is_none() {
             write_world(&mut server, &dir, &level, true);
         }
-        Ok(Host { server, level, dir, files: cfg.files })
+        Ok(Host { server, worldgen, level, dir, files: cfg.files })
     }
 
     /// One pass of `MinecraftServer.run`'s loop body: `io` (the sockets: `Listener::poll`) runs before and after
@@ -699,6 +733,7 @@ mod tests {
             announce_achievements: false,
             enchanting_rework: None,
             mob_difficulty: None,
+            worldgen: None,
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,

@@ -1,0 +1,76 @@
+//! The extension `worldgen` (world gen project, WG-A4): a world's own generator config, versioned in `<world>/worldgen/`
+//! (see `mc_worldgen_config::store`), and the stamp each chunk carries. With the extension off nothing here runs: the chunk source
+//! generates the vanilla config of the level type and no chunk is stamped.
+//!
+//! * A world **without** the folder generates vanilla (a world that predates the extension is never touched).
+//! * A world **created** with the extension on gets the folder, with the chosen preset as version 0.
+//! * Chunks are stamped with the active version's hash and the engine version when they are generated; saved chunks keep their stamp
+//!   and are never regenerated, whatever the active version becomes.
+
+use std::path::Path;
+use std::sync::Arc;
+
+pub use mc_worldgen_config::{WorldgenConfig, PRESETS};
+use mc_worldgen_config::{GenConfig, GenStamp, WorldGenStore};
+
+use crate::biome_layer::WorldGeneratorType;
+use crate::gen_config::BaseKind;
+use crate::world::World;
+
+/// An open world folder, its active config ready for the chunk source.
+pub struct WorldGenSetup {
+    pub store: WorldGenStore,
+    pub config: Arc<GenConfig>,
+    pub stamp: GenStamp,
+}
+
+/// The config a new world starts with for a preset id and the level type. `vanilla` means "the level type's own vanilla config"
+/// (so Large Biomes + vanilla is still large biomes); any other preset is used as it is, with its own layer stack.
+pub fn initial_config(preset_id: &str, generator_type: WorldGeneratorType) -> Result<WorldgenConfig, String> {
+    if preset_id == "vanilla" {
+        let base = BaseKind::from(generator_type);
+        return Ok(WorldgenConfig::new("vanilla", base, GenConfig::vanilla(base)));
+    }
+    mc_worldgen_config::preset(preset_id).ok_or_else(|| format!("world gen preset \"{preset_id}\" is not known (use one of: {})", mc_worldgen_config::preset_ids().collect::<Vec<_>>().join(", ")))
+}
+
+impl WorldGenSetup {
+    fn from_store(store: WorldGenStore) -> Result<Self, String> {
+        let active = store.active_config().map_err(|e| e.to_string())?;
+        let stamp = store.active_stamp();
+        Ok(Self { store, config: Arc::new(active.gen), stamp })
+    }
+
+    /// Make the folder of a new world (`world_dir` is created if needed).
+    pub fn create(world_dir: &Path, preset_id: &str, generator_type: WorldGeneratorType) -> Result<Self, String> {
+        let first = initial_config(preset_id, generator_type)?;
+        std::fs::create_dir_all(world_dir).map_err(|e| format!("{}: {e}", world_dir.display()))?;
+        Self::from_store(WorldGenStore::create(world_dir, &first).map_err(|e| e.to_string())?)
+    }
+
+    /// The folder of an existing world; `Ok(None)` when it has none (vanilla). A damaged folder is an error.
+    pub fn open(world_dir: &Path) -> Result<Option<Self>, String> {
+        match WorldGenStore::open(world_dir).map_err(|e| e.to_string())? {
+            None => Ok(None),
+            Some(store) => Self::from_store(store).map(Some),
+        }
+    }
+
+    /// Store `cfg` as a new version (or find the identical one) and make it the active one. `apply` it to the running world next.
+    pub fn publish(&mut self, cfg: &WorldgenConfig) -> Result<(), String> {
+        self.store.publish(cfg).map_err(|e| e.to_string())?;
+        self.config = Arc::new(cfg.gen.clone());
+        self.stamp = self.store.active_stamp();
+        Ok(())
+    }
+
+    /// Make the world's chunk source generate new chunks with the active config. Only the layered overworld has a config (the
+    /// Nether, the End and superflat worlds are left alone).
+    pub fn apply(&self, world: &mut World) {
+        if let Some(source) = world.source.as_mut() {
+            if source.nether.is_none() && source.end.is_none() && source.flat.is_none() {
+                source.switch_config(self.config.clone(), Some(self.stamp.clone()));
+            }
+        }
+    }
+}

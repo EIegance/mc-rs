@@ -3174,6 +3174,7 @@ impl App {
                     bonus_chest: false,
                     generator: 0,
                     generator_options: String::new(),
+                    worldgen_preset: None,
                 }))
             }
             o if o.starts_with("play:") => {

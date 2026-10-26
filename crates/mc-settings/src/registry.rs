@@ -42,6 +42,7 @@ pub static PAGES: &[Page] = &[
     page(Advanced, "Advanced", None, "Advanced..."),
     page(FlightRecorder, "Flight Recorder", Some(Advanced), "Flight Recorder..."),
     Page { id: Server, title: "Server", parent: None, nav: "Server...", dedicated_only: true },
+    Page { id: WorldGen, title: "World Gen", parent: None, nav: "World Gen...", dedicated_only: true },
 ];
 
 const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
@@ -84,6 +85,14 @@ const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0
 const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Pack"), ("glass", "Glass"), ("glass+panes", "Glass+Panes")];
 /// The orders of a sorted chest (`mc_core::inv_sort::Order`).
 const SORT_CHESTS: &[(&str, &str)] = &[("rows", "Rows"), ("columns", "Columns"), ("groups", "Groups"), ("group_columns", "Group Columns")];
+/// The world gen presets of `mc_worldgen_config::PRESETS` (a test in mc-server keeps the two lists equal).
+const WORLDGEN_PRESETS: &[(&str, &str)] = &[
+    ("vanilla", "Vanilla"),
+    ("vanilla-large-biomes", "Large Biomes"),
+    ("more-mountains", "More Mountains"),
+    ("rare-diamonds", "Rare Diamonds"),
+    ("wild-caves", "Wild Caves"),
+];
 const SORT_SPEEDS: &[(&str, &str)] = &[("fast", "Fast"), ("normal", "Normal"), ("slow", "Slow")];
 const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
 const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
@@ -525,6 +534,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("modern_trapdoors", Gameplay, "Modern Trapdoors", "on", NextWorld)
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft."),
+    tog("world_gen", Gameplay, "World Generation", "off", NextWorld)
+        .integrated("worldgen")
+        .hint("New worlds keep their own world generation settings in a worldgen folder; Create World offers presets."),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes."),
@@ -606,6 +618,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do."),
+    // ---- World Gen (dedicated server.properties only) ----
+    choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
+        .dedicated()
+        .hint("The world generation preset of a new world; used when World Generation is on."),
 ];
 
 const PARTICLE_HINT: &str = "The share of this group's particles that are drawn; 100% is vanilla.";

@@ -1610,6 +1610,7 @@ dependencies = [
  "mc-golden",
  "mc-jvm",
  "mc-worldgen-config",
+ "tempfile",
 ]
 
 [[package]]
@@ -1647,6 +1648,7 @@ dependencies = [
  "mc-jvm",
  "mc-net",
  "mc-settings",
+ "mc-worldgen-config",
  "png",
  "rand",
  "rsa",
@@ -1665,6 +1667,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

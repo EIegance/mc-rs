@@ -874,7 +874,14 @@ impl StructureFeature {
     /// The overworld's feature of `kind` with the numbers of a config (`StructureConfig::default()` is [`StructureFeature::new`]).
     pub fn from_config(kind: StartKind, c: &crate::gen_config::StructureConfig) -> Self {
         let mut f = Self::new(kind);
-        match kind {
+        f.apply_config(c);
+        f
+    }
+
+    /// Set the numbers of a config on this feature (its saved starts stay).
+    pub fn apply_config(&mut self, c: &crate::gen_config::StructureConfig) {
+        let f = self;
+        match f.kind {
             StartKind::Mineshaft => {
                 f.enabled = c.mineshaft;
                 f.opts.chance = c.mineshaft_chance;
@@ -898,7 +905,6 @@ impl StructureFeature {
             }
             StartKind::Fortress => {}
         }
-        f
     }
 
     /// `getName()`: the name of the feature's saved data (`data/<name>.dat`).

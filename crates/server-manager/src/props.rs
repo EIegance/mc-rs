@@ -98,7 +98,8 @@ pub fn extension_rows() -> Vec<ExtensionRow> {
             let kind = match s.control {
                 mc_settings::Control::Toggle => Kind::Bool,
                 mc_settings::Control::Slider { min, max, .. } => Kind::Int(min, max),
-                other => panic!("{key}: a server row is a toggle or a slider, not {other:?}"),
+                mc_settings::Control::Choice(list) => Kind::Choice(list),
+                other => panic!("{key}: a server row is a toggle, a slider or a choice, not {other:?}"),
             };
             let default = s.default_value(false, true).unwrap_or_else(|| panic!("{key}: a server row has a default"));
             let default = match kind {
@@ -456,8 +457,8 @@ mod tests {
             mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Client && !KEYS.iter().any(|k| k.key == server_key_of(s))).collect();
         let keys: Vec<&str> = rows.iter().map(|r| r.def.key).collect();
         assert_eq!(keys, server.iter().map(|s| server_key_of(s)).collect::<Vec<_>>());
-        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1) and modern-trapdoors make 17
-        assert_eq!(rows.len(), 17);
+        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1), modern-trapdoors and the two world gen rows (WG-A4) make 19
+        assert_eq!(rows.len(), 19);
         for (row, s) in rows.iter().zip(&server) {
             assert_eq!(row.label, s.label, "{}", row.def.key);
             assert_eq!(row.def.help, s.hint, "{}", row.def.key);
@@ -491,6 +492,8 @@ mod tests {
         assert_eq!(default("share-skins"), "true");
         assert_eq!(default("enchanting-rework"), "false");
         assert_eq!(default("announce-achievements"), "false");
+        assert_eq!(default("worldgen"), "false");
+        assert_eq!(default("worldgen-preset"), "vanilla");
         assert_eq!(find("share-skins").unwrap().kind, Kind::Bool);
         assert_eq!(find("simulation-distance").unwrap().kind, Kind::Int(1, 15));
         // every server key the registry names is a row here or a vanilla key

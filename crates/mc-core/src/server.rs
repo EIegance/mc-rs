@@ -124,8 +124,23 @@ pub fn start_with(seed: i64, generator_type: WorldGeneratorType, structures: boo
 
 /// [`start_with`] with the bonus chest (see [`start_flat_bonus`]).
 pub fn start_with_bonus(seed: i64, generator_type: WorldGeneratorType, structures: bool, bonus_chest: bool) -> StartedWorld {
+    start_with_config(seed, generator_type, structures, bonus_chest, crate::gen_config::for_world(generator_type), None)
+}
+
+/// [`start_with_bonus`] with the world's generator config and, for the extension `worldgen`, the stamp its chunks get (`None` = vanilla,
+/// unstamped: the default).
+pub fn start_with_config(
+    seed: i64,
+    generator_type: WorldGeneratorType,
+    structures: bool,
+    bonus_chest: bool,
+    config: std::sync::Arc<crate::gen_config::GenConfig>,
+    stamp: Option<crate::chunk::GenStamp>,
+) -> StartedWorld {
     let mut world = World::new(true);
-    world.source = Some(Box::new(ChunkSource::with_config(seed, generator_type, structures, crate::gen_config::for_world(generator_type))));
+    let mut source = ChunkSource::with_config(seed, generator_type, structures, config);
+    source.gen_stamp = stamp;
+    world.source = Some(Box::new(source));
     let spawn = init_spawn_point(&mut world, seed);
     if bonus_chest {
         place_bonus_chest(&mut world, spawn);

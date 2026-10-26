@@ -144,6 +144,9 @@ pub struct CreateSettings {
     /// `WorldGeneratorType` id: 0 default, 1 flat, 2 largeBiomes, 8 default_1_1.
     pub generator: i32,
     pub generator_options: String,
+    /// The extension `worldgen` (WG-A4): the preset id of the world's own generator config (`mc_core::worldgen_ext::PRESETS`), or `None`
+    /// (the extension is off, or the world is superflat): vanilla, no `worldgen/` folder.
+    pub worldgen_preset: Option<String>,
 }
 
 /// What `minecraft.startGame(folder, name, settings)` was asked to do.
@@ -582,6 +585,8 @@ pub struct CreateWorldScreen {
     seed: String,
     world_name: String,
     generator: usize,
+    /// The extension `worldgen`: the index of the chosen preset in `mc_core::worldgen_ext::PRESETS` (the button is there only with the extension on).
+    worldgen_preset: usize,
     /// `generatorOptions` (the superflat preset; kept by Re-Create, reset when the type changes), shared with the Customize screen.
     generator_options: crate::flat_screens::SharedOptions,
 }
@@ -626,8 +631,14 @@ impl CreateWorldScreen {
             seed: String::new(),
             world_name: ctx.lang.translate("selectWorld.newWorld"),
             generator: 0,
+            worldgen_preset: 0,
             generator_options: Default::default(),
         }
+    }
+
+    /// Whether the world gen preset button is offered: the extension is on and the type has a layered generator.
+    fn worldgen_offered(&self) -> bool {
+        crate::ext_options::current().world_gen && self.generator != 1
     }
 
     /// `copyWorld(data)` (Re-Create).
@@ -681,6 +692,7 @@ impl CreateWorldScreen {
         self.base.button(5).message = format!("{} {}", t("selectWorld.mapType"), t(&format!("generator.{gen}")));
         self.base.button(6).message =
             format!("{} {}", t("selectWorld.allowCommands"), on_off(self.allow_commands && !self.hardcore));
+        self.base.button(9).message = format!("World Gen: {}", mc_core::worldgen_ext::PRESETS[self.worldgen_preset].title);
     }
 
     fn set_more_options(&mut self, ctx: &Ctx, open: bool) {
@@ -690,6 +702,7 @@ impl CreateWorldScreen {
             self.base.button(id).visible = open;
         }
         self.base.button(8).visible = open && self.generator == 1;
+        self.base.button(9).visible = open && self.worldgen_offered();
         self.base.button(3).message = ctx.lang.translate(if open { "gui.done" } else { "selectWorld.moreWorldOptions" });
     }
 
@@ -724,6 +737,7 @@ impl CreateWorldScreen {
                     bonus_chest: self.bonus_chest && !self.hardcore,
                     generator: self.generator as i32,
                     generator_options: self.generator_options.borrow().clone(),
+                    worldgen_preset: self.worldgen_offered().then(|| mc_core::worldgen_ext::PRESETS[self.worldgen_preset].id.to_string()),
                 }));
             }
             3 => {
@@ -786,6 +800,10 @@ impl CreateWorldScreen {
                 self.allow_commands = !self.allow_commands;
                 self.update_labels(ctx);
             }
+            9 => {
+                self.worldgen_preset = (self.worldgen_preset + 1) % mc_core::worldgen_ext::PRESETS.len();
+                self.update_labels(ctx);
+            }
             8 => {
                 return Action::Open(Box::new(crate::flat_screens::CustomizeFlatWorldScreen::new(self.generator_options.clone())));
             }
@@ -818,7 +836,10 @@ impl Screen for CreateWorldScreen {
         let b5 = hidden(5, w2 + 5, 100, "selectWorld.mapType");
         let b6 = hidden(6, w2 - 155, 151, "selectWorld.allowCommands");
         let b8 = hidden(8, w2 + 5, 120, "selectWorld.customizeType");
-        self.base.buttons.extend([b4, b7, b5, b6, b8]);
+        // (the extension `worldgen`: the preset of the world's own generator config; shown in More World Options with the extension on)
+        let mut b9 = Button::sized(9, w2 + 5, 120, 150, 20, "World Gen");
+        b9.visible = false;
+        self.base.buttons.extend([b4, b7, b5, b6, b8, b9]);
         self.name_field = TextField::new(w2 - 100, 60, 200, 20);
         self.name_field.set_focused(true);
         self.name_field.set_text(&ctx.font, &self.world_name.clone());

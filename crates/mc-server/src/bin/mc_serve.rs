@@ -187,6 +187,7 @@ fn main() {
         announce_achievements: s.announce_achievements,
         enchanting_rework,
         mob_difficulty,
+        worldgen: s.worldgen.then(|| s.worldgen_preset.clone()),
         max_players: max,
         spawn_protection,
         allow_flight,

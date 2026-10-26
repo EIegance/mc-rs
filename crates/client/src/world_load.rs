@@ -150,9 +150,23 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         other => return Err(format!("The world type {other} is not known.")),
     };
     let flat = s.generator == 1;
+    // the extension `worldgen`: the world's own folder, made before the first chunk (one that is already there is used as it is)
+    let worldgen = match s.worldgen_preset.as_deref().filter(|_| !flat) {
+        None => None,
+        Some(preset) => {
+            let dir = saves.join(&s.folder);
+            let setup = match mc_core::worldgen_ext::WorldGenSetup::open(&dir)? {
+                Some(setup) => setup,
+                None => mc_core::worldgen_ext::WorldGenSetup::create(&dir, preset, gen_type)?,
+            };
+            Some(setup)
+        }
+    };
     let start = |structures: bool| {
         if flat {
             mc_core::server::start_flat_bonus(s.seed, &s.generator_options, structures, s.bonus_chest)
+        } else if let Some(w) = &worldgen {
+            mc_core::server::start_with_config(s.seed, gen_type, structures, s.bonus_chest, w.config.clone(), Some(w.stamp.clone()))
         } else {
             mc_core::server::start_with_bonus(s.seed, gen_type, structures, s.bonus_chest)
         }
@@ -468,6 +482,7 @@ mod tests {
             bonus_chest: false,
             generator: 0,
             generator_options: String::new(),
+            worldgen_preset: None,
         };
         create(&dir, &settings, &tx).map(|_| ()).expect("create");
         let mut regions: HashMap<(i32, i32), RegionFile<MemFile>> = HashMap::new();
@@ -504,6 +519,7 @@ mod tests {
             bonus_chest: true,
             generator: 0,
             generator_options: String::new(),
+            worldgen_preset: None,
         };
         let rx = start_create_only(dir.clone(), settings);
         let result = loop {

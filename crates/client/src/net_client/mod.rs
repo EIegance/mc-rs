@@ -1701,6 +1701,7 @@ mod tests {
             announce_achievements: false,
             enchanting_rework: None,
             mob_difficulty: None,
+            worldgen: None,
             max_players: 8,
             spawn_protection: 0,
             allow_flight: true,
