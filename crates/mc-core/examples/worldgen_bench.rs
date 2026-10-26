@@ -398,14 +398,14 @@ fn real_main(argv: &[String]) -> Vec<SeedResult> {
     let names = ["empty (not saved)", "stone-only", "mixed"];
     println!("records: {} populated chunks over {} seed(s), one run each", kinds.chunks, a.seeds.len());
     println!("section kind        per chunk (of 16)   zlib bytes/section avg (min..max, raw payload 10240)");
-    for k in 0..3 {
+    for (k, name) in names.iter().enumerate() {
         let n = kinds.sections[k] as f64;
         if k == 0 {
-            println!("{:<19} {:>8.2}", names[k], n / c);
+            println!("{:<19} {:>8.2}", name, n / c);
         } else {
             println!(
                 "{:<19} {:>8.2}   {:>8.0} ({}..{})",
-                names[k],
+                name,
                 n / c,
                 if n > 0.0 { kinds.zlib[k] as f64 / n } else { 0.0 },
                 kinds.zmin[k],
