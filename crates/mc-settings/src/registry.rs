@@ -206,6 +206,10 @@ pub static SETTINGS: &[Setting] = &[
     choice("renderer", Performance, "Renderer", RENDERERS, "gl", Restart)
         .env(&["MC_GFX_RENDERER"])
         .hint("OpenGL is the original-exact renderer; Vulkan is the fast one and needs a Vulkan 1.2 graphics card."),
+    tog("gl_no_error_context", Performance, "No-Error Context", "off", Restart)
+        .gl()
+        .env(&["MC_GFX_GL_NO_ERROR_CONTEXT"])
+        .hint("The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support."),
     tog("perf_layer", Performance, "Performance Layer", "on", Restart)
         .env(&["MC_PERF_LAYER"])
         .hint("Chunk generation, meshing and saving run on several threads; the game behaves the same."),

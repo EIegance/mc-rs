@@ -9,6 +9,8 @@
 //! Keys (the defaults keep the vanilla look):
 //! - `renderer=gl|vulkan`: `gl` (default) is the vanilla-exact renderer; `vulkan` needs a build with the cargo feature `vulkan` and a
 //!   device that meets the baseline, else the client says why and starts `gl` ([`fall_back_to_gl`]). Anything else warns and means `gl`.
+//! - `gl_no_error_context=on|off` (SOD-14, `renderer=gl`, applies at start; not vanilla in speed only, the picture is the same): the OpenGL context is
+//!   made with the driver's "no error" flag when the driver has the extension (`gl_no_error.rs`). Default off.
 //! - `terrain_path=native|emulated` (VK7b, `renderer=vulkan` only): `native` (default) draws the terrain with `render-vk`'s own pass at the
 //!   terrain passes' places in the frame; `emulated` keeps the display lists through the GL emulator (debug / comparison).
 //! - `particle_path=native|emulated` (VK7b, `renderer=vulkan` only): the same for the particles (instanced billboards or the emulator's immediate mode).
@@ -140,6 +142,9 @@ impl DrawPath {
 pub struct GfxOptions {
     /// `renderer`: always `gl` for now.
     pub renderer: String,
+    /// `gl_no_error_context` (SOD-14; only the OpenGL renderer's context creation reads it, at start): the context skips the driver's error
+    /// checks when the driver has `WGL/GLX/EGL` no-error support (`gl_no_error.rs`).
+    pub gl_no_error_context: bool,
     /// `terrain_path` (VK7b; only the Vulkan renderer reads it).
     pub terrain_path: DrawPath,
     /// `particle_path` (VK7b; only the Vulkan renderer reads it).
@@ -256,6 +261,7 @@ impl Default for GfxOptions {
     fn default() -> Self {
         Self {
             renderer: "gl".into(),
+            gl_no_error_context: false,
             terrain_path: DrawPath::Native,
             particle_path: DrawPath::Native,
             entity_path: DrawPath::Native,
@@ -418,6 +424,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_gpu_translucent = resolve_switch(&value, "vk_gpu_translucent", VK_GPU_TRANSLUCENT_DEFAULT, warnings);
     o.section_graph = resolve_switch(&value, "section_graph", SECTION_GRAPH_DEFAULT, warnings);
     o.section_graph_gl = resolve_switch(&value, "section_graph_gl", false, warnings);
+    o.gl_no_error_context = resolve_switch(&value, "gl_no_error_context", false, warnings);
     o.region_cull = resolve_switch(&value, "region_cull", REGION_CULL_DEFAULT, warnings);
     o.vk_opaque_front_to_back = resolve_switch(&value, "vk_opaque_front_to_back", VK_OPAQUE_FRONT_TO_BACK_DEFAULT, warnings);
     o.vk_solid_split = resolve_switch(&value, "vk_solid_split", VK_SOLID_SPLIT_DEFAULT, warnings);
@@ -1260,7 +1267,7 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 #[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "section_graph", "section_graph_gl", "region_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "section_graph", "section_graph_gl", "region_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1314,6 +1321,7 @@ pub fn fog_scale_text(scale: f32) -> String {
 pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = vec![
         ("renderer".into(), o.renderer.clone()),
+        ("gl_no_error_context".into(), onoff(o.gl_no_error_context)),
         ("particle_culling".into(), onoff(o.particle_culling)),
         ("client_relight".into(), onoff(o.client_relight)),
         ("rod_fix".into(), onoff(o.rod_fix)),
