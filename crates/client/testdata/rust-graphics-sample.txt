@@ -1,5 +1,6 @@
 # the first line is the writer's header (the launcher's or the game's); this file pins the keys and their order for both: the launcher's tests and the client's tests read it
 renderer=vulkan
+gl_no_error_context=on
 particle_culling=off
 client_relight=on
 rod_fix=off

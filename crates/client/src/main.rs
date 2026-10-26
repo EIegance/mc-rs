@@ -21,6 +21,7 @@ mod buf_pool;
 mod flight;
 mod cam_matrix;
 mod gfx_options;
+mod gl_no_error;
 mod fog_curve_edit;
 mod fog_curve_screen;
 mod fog_cull;
@@ -981,9 +982,19 @@ impl App {
         let window = window.unwrap_or_else(|| fatal("no window"));
         let raw = window.window_handle().expect("window handle").as_raw();
         let display = config.display();
+        // SOD-14: the "no error" flag, asked for only with `gl_no_error_context` on and the driver's extension (`gl_no_error.rs`); off, the
+        // attributes are the vanilla ones (the default robustness)
+        let want_no_error = gfx_options::get().gl_no_error_context;
+        let supported = display.supported_features().contains(glutin::display::DisplayFeatures::CONTEXT_NO_ERROR);
+        if want_no_error && !supported {
+            eprintln!("[client] gl_no_error_context: the driver has no no-error context extension; the normal OpenGL context is used");
+        } else if want_no_error {
+            eprintln!("[client] gl_no_error_context: OpenGL context with the no-error flag");
+        }
         let attributes = ContextAttributesBuilder::new()
             .with_profile(GlProfile::Compatibility)
             .with_context_api(ContextApi::OpenGl(Some(Version::new(2, 1))))
+            .with_robustness(gl_no_error::robustness(want_no_error, supported))
             .build(Some(raw));
         let context = unsafe { display.create_context(&config, &attributes) }
             .unwrap_or_else(|e| fatal(&format!("could not create an OpenGL 2.1 context: {e}")));
