@@ -6,6 +6,7 @@
 
 pub mod admin;
 mod basic;
+mod dmd;
 pub mod jv;
 pub mod player;
 mod scoreboard;
@@ -142,7 +143,11 @@ const COMMANDS: &[CmdDef] = &[
 
 /// The extensions (PT3; not in 1.6.4): dispatched like the others, but not listed by `/help` nor completed, so the vanilla output of
 /// those stays the same.
-const EXTENSION_COMMANDS: &[CmdDef] = &[CmdDef { name: "setworldspawn", aliases: &[], level: 2, usage: "commands.setworldspawn.usage" }];
+const EXTENSION_COMMANDS: &[CmdDef] = &[
+    CmdDef { name: "setworldspawn", aliases: &[], level: 2, usage: "commands.setworldspawn.usage" },
+    // DMD-3 (Dynamic Mob Difficulty): operators only; answers that it is off when the extension is
+    CmdDef { name: "mobdifficulty", aliases: &[], level: 3, usage: "commands.mobdifficulty.usage" },
+];
 
 /// `CommandRegistry.commandsByName` (a `HashMap`: its iteration order is the tab-completion order of command names).
 pub struct Registry {
@@ -490,6 +495,7 @@ impl Net {
             "say" => self.cmd_say(world, src, args),
             "spawnpoint" => self.cmd_spawnpoint(world, src, args),
             "setworldspawn" => self.cmd_setworldspawn(world, src, args),
+            "mobdifficulty" => self.cmd_mobdifficulty(world, src, args),
             "gamerule" => self.cmd_gamerule(world, src, args),
             "clear" => self.cmd_clear(world, src, args),
             "testfor" => self.cmd_testfor(world, src, args),
