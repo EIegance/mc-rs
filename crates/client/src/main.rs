@@ -98,6 +98,7 @@ mod lan_screen;
 mod leaf_cull;
 mod biome_blend;
 mod render_scale;
+mod taau;
 mod level_slice;
 mod lang;
 mod map_render;
@@ -2576,12 +2577,19 @@ impl App {
             gl::Enable(gl::TEXTURE_2D);
         }
         if let (Some(g), Some(s)) = (self.game.as_mut(), self.scene.as_ref()) {
-            g.pin_camera(s.camera, s.last_camera);
+            // (`MC_SCENE_PAN`, a test hook of the look scenes: the camera turns by that many degrees a frame of an `MC_ANIM_RUN`)
+            let step = self.anim_run.as_ref().map_or(0, |r| r.index);
+            let (cam, last) = scene_pan(s.camera, s.last_camera, step);
+            g.pin_camera(cam, last);
             match self.anim_run.as_ref() {
                 // (SOD-8: the animation is live, one tick per frame; the rest of the frame stays as pinned)
                 Some(run) => {
                     g.pin_render_clock(s.anim);
                     run.tick(g, ctx);
+                    // (`MC_SCENE_MOVE`: the scene's entities slide by that many blocks along x each frame, a rigid mover for the temporal upscaler)
+                    if let Some(dx) = scene_move() {
+                        g.move_scene_entities(dx);
+                    }
                 }
                 None => g.pin_render_ticks(s.anim),
             }
@@ -2599,16 +2607,28 @@ impl App {
             // (LOWEND-2, not vanilla; Vulkan only: the world goes to a smaller target that is stretched over the frame, the GUI after it is native.
             // At 100 % nothing is recorded: the frame is the old frame.)
             // (F2, F3, not vanilla; Vulkan only: the anti-aliasing of the world rides on the same bracket, the GUI is never anti-aliased)
+            // (AA-2, not vanilla: the temporal upscaler replaces the anti-aliasing option and works at any scale, 100 included)
             let scaled = render_scale::active();
-            let aa = if vk_backend::world_scale_available() { aa_options::current() } else { aa_options::AaOption::Off };
-            let bracket = scaled || aa.is_on();
+            let taau = render_scale::taau_active();
+            let aa = if vk_backend::world_scale_available() && !taau { aa_options::current() } else { aa_options::AaOption::Off };
+            let bracket = scaled || aa.is_on() || taau;
+            let percent = if scaled { render_scale::get() } else { 100 };
             if bracket {
-                vk_backend::world_begin(if scaled { render_scale::get() } else { 100 }, aa);
+                vk_backend::world_begin(percent, aa, taau);
+            }
+            if taau {
+                taau::begin_frame((dw, dh), percent);
             }
             frame_log::span("world", || g.render_world(ctx, partial));
+            if taau {
+                taau::end_frame();
+            }
             if bracket {
                 vk_backend::world_end(render_scale::upscaler());
                 frame_log::lap("l_upscale");
+            }
+            if taau {
+                g.render_deferred_hand(ctx);
             }
         }
         unsafe {
@@ -4124,6 +4144,24 @@ fn anim_world(tick: u32) -> Option<special_sprites::SpriteWorld> {
     })
 }
 
+/// A scene's camera: x, y, z, yaw, pitch.
+type SceneCamera = (f64, f64, f64, f32, f32);
+
+/// `MC_SCENE_PAN=<degrees>` (a test hook of the look scenes, with `MC_ANIM_RUN`): the scene's camera turns by that much a frame, so a
+/// sequence shows a pan. The camera of frame `step` is the scene's with `step` turns added to its yaw; no hook, no change.
+fn scene_pan(camera: SceneCamera, last: SceneCamera, step: u32) -> (SceneCamera, SceneCamera) {
+    static PAN: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let Some(deg) = *PAN.get_or_init(|| std::env::var("MC_SCENE_PAN").ok().and_then(|v| v.trim().parse().ok())) else { return (camera, last) };
+    let c = (camera.0, camera.1, camera.2, camera.3 + deg * step as f32, camera.4);
+    (c, c)
+}
+
+/// `MC_SCENE_MOVE=<blocks>` (a test hook, with `MC_ANIM_RUN`): the blocks the scene's entities slide along x each frame.
+fn scene_move() -> Option<f64> {
+    static MOVE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *MOVE.get_or_init(|| std::env::var("MC_SCENE_MOVE").ok().and_then(|v| v.trim().parse().ok()))
+}
+
 /// `MC_ANIM_RUN=<frames>[:<out file>]` (SOD-8): the scene runs with the animation live (the sprites tick once per frame as in a game, from their first
 /// frames) for `frames` frames; each finished frame's pixels are hashed and `<frame> <hash>` per frame goes to the file (or the log). A run with
 /// `MC_LAZY_ANIMATION=0` and one with `=1` must write the same lines (`tools/scripts/anim_check.py`). The upload counters and the frame times are printed.
@@ -4620,6 +4658,13 @@ fn main() {
             "[client] render scale {} % with the {} upscaler (not vanilla; Vulkan only; --render-scale 100 / MC_RENDER_SCALE=100 turns it off)",
             ext.render_scale,
             render_scale::upscaler_text(ext.upscaler)
+        );
+    }
+    // `--upscaler taau` / `MC_UPSCALER=taau` (AA-2, not vanilla; Vulkan only): the temporal upscaler; at 100 % it is temporal anti-aliasing
+    if ext.upscaler == render_scale::TAAU {
+        eprintln!(
+            "[client] temporal upscaler (TAAU) at {} %, sharpening {} % (not vanilla; Vulkan only; replaces the anti-aliasing option; --upscaler bilinear / MC_UPSCALER=bilinear turns it off)",
+            ext.render_scale, ext.taau_sharpness
         );
     }
     // `--vanilla-dimension-screen` / `MC_INSTANT_TRAVEL=0` (not vanilla; the default is instant travel): vanilla's downloading screen on a dimension change

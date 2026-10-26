@@ -337,6 +337,9 @@ pub struct Game {
     served_radius: i32,
     /// `GameRenderer.lastWorldRenderTime`: when the last frame's world render ended (the next frame's chunk compile limit).
     last_world_render: Option<std::time::Instant>,
+    /// TAAU (AA-2): the hand of the frame, drawn after the world at the window's size instead of into the jittered world target: the hand FOV, the
+    /// far plane and the partial tick (`render_deferred_hand`).
+    deferred_hand: Option<(f32, f32, f32)>,
     /// The game is on a server (D179): the connection and its state; the world is then the chunks the server sent.
     remote: Option<Box<remote::RemoteGame>>,
     /// `DownloadingTerrainScreen` is the open screen (set by the app before each tick): while the game is paused its `tick` is the
@@ -594,6 +597,7 @@ impl Game {
             served_radius: 0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             last_world_render: None,
+            deferred_hand: None,
             remote: None,
             downloading_screen: false,
         }
@@ -685,6 +689,32 @@ impl Game {
     /// The entities of a viewed scene (D170).
     pub fn set_scene_entities(&mut self, e: Vec<mc_core::entity::Entity>) {
         self.scene_entities = e;
+    }
+
+    /// A test hook (`MC_SCENE_MOVE`): the scene's entities slide `dx` blocks along x, with their previous positions, so a frame draws them there.
+    pub fn move_scene_entities(&mut self, dx: f64) {
+        use mc_core::entity::Entity;
+        // (the first call starts a slide: the entity is one step ahead of its last tick's place, as one that walks is)
+        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let first = !STARTED.swap(true, std::sync::atomic::Ordering::Relaxed);
+        for e in &mut self.scene_entities {
+            // (the renderers interpolate from the position of the last tick, which lives in different places by kind)
+            match e {
+                Entity::PathMob(m) => m.living.last_x += dx,
+                Entity::Bat(m) => m.living.last_x += dx,
+                Entity::Player(p) => p.living.last_x += dx,
+                Entity::Minecart(m) => m.last_x += dx,
+                Entity::Boat(m) => m.last_x += dx,
+                Entity::FallingBlock(f) => f.last_x += dx,
+                _ => {}
+            }
+            let b = e.base_mut();
+            b.x += dx;
+            b.prev_x += dx;
+            if first {
+                b.x += dx;
+            }
+        }
     }
 
     /// Ticks since the world was entered.
@@ -2258,6 +2288,10 @@ impl Game {
             // setupCamera
             gl::MatrixMode(gl::PROJECTION);
             gl::LoadIdentity();
+            // (TAAU, not vanilla: the projection moved by the frame's sub-pixel jitter, `T * P`; the CPU copy below stays without it)
+            if let Some(j) = crate::taau::jitter_ndc() {
+                gl::Translatef(j[0], j[1], 0.0);
+            }
             let projection = glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far as f32 * 2.0);
             gl::MatrixMode(gl::MODELVIEW);
             gl::LoadIdentity();
@@ -2280,6 +2314,11 @@ impl Game {
         let third = (self.perspective > 0 && !self.sleeping()).then(|| self.third_person_distance(cam));
         self.transform_camera(third, partial);
         crate::cam_matrix::end();
+        if crate::taau::active() {
+            if let Some((proj, model_view)) = crate::cam_matrix::current() {
+                crate::taau::camera(proj, model_view, cam, env.dimension, self.perspective, crate::render_scale::taau_sharpness());
+            }
+        }
         self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
         crate::frame_log::lap("l_camera");
         self.sky_fog_end.set(None);
@@ -2503,9 +2542,23 @@ impl Game {
             self.render_clouds(ctx, cam, partial);
         }
         crate::frame_log::lap("l_clouds2");
-        self.render_item_in_hand(ctx, partial, hand_fov, far as f32);
+        if crate::taau::active() {
+            // (TAAU, not vanilla: the hand moves with the camera, so it is drawn after the world at the window's size, `render_deferred_hand`)
+            self.deferred_hand = Some((hand_fov, far as f32, partial));
+        } else {
+            self.render_item_in_hand(ctx, partial, hand_fov, far as f32);
+        }
         crate::frame_log::lap("l_hand");
         self.last_world_render = Some(std::time::Instant::now());
+    }
+
+    /// TAAU (not vanilla): the hand and the screen effects of the frame, drawn on the frame after the upscaled world (`render_world` kept their
+    /// numbers); nothing when the frame had none.
+    pub fn render_deferred_hand(&mut self, ctx: &mut Ctx) {
+        if let Some((fov, far, partial)) = self.deferred_hand.take() {
+            self.render_item_in_hand(ctx, partial, fov, far);
+            crate::frame_log::lap("l_hand");
+        }
     }
 
     /// `Minecraft.handleMouseDown`: the block being hit sends its chip particles (`ParticleManager.handleBlockMining`).
@@ -2537,6 +2590,8 @@ impl Game {
         if pm.sink.wants_view() {
             // the native Vulkan pass cannot read the GL state: it gets the world camera, the fog and the lightmap as the terrain does
             let (proj, model_view) = crate::cam_matrix::matrices();
+            // (TAAU: the particles are drawn with the jitter of the rest of the world)
+            let proj = crate::taau::project(proj);
             pm.sink.set_view(&crate::terrain_sink::ViewState { proj, model_view, fog: self.fog_state.get(), lightmap: self.lightmap_pixels });
         }
         {
@@ -3223,6 +3278,8 @@ impl Game {
         // the occlusion culling (not vanilla, invisible: `occlusion`): what the terrain pass drew in front of an entity hides it
         let occlusion = self.occlusion_query(ctx, cam, &frustum);
         let draw = |ctx: &mut Ctx, e: &Entity| {
+            // (TAAU, not vanilla: the entity's screen rectangle, where the history is not used)
+            crate::taau::note_entity(e, partial);
             if occlusion.as_ref().is_some_and(|q| q.hides_entity(e, partial)) {
                 // (hidden: drawn without its model parts; everything else the renderer does it still does)
                 crate::entity_model::with_dry(|| crate::entity_render::render_entity(ctx, e, &view));

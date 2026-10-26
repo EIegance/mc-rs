@@ -24,4 +24,5 @@ skin_transparency=on
 cull_leaves=3
 render_scale=75
 upscaler=nearest
+taau_sharpness=35
 item_model_fix=off

@@ -84,7 +84,7 @@ const SORT_SPEEDS: &[(&str, &str)] = &[("fast", "Fast"), ("normal", "Normal"), (
 const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
 const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
 const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block + Sky")];
-const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear")];
+const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear"), ("taau", "TAAU")];
 const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 const ANTIALIASING: &[(&str, &str)] = &[("off", "Off"), ("fxaa", "FXAA"), ("smaa", "SMAA"), ("msaa2", "MSAA 2x"), ("msaa4", "MSAA 4x"), ("msaa8", "MSAA 8x")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
@@ -153,7 +153,7 @@ pub static SETTINGS: &[Setting] = &[
     choice("antialiasing", Details, "Anti-Aliasing", ANTIALIASING, "off", Live)
         .vk()
         .env(&["MC_GFX_ANTIALIASING"])
-        .hint("Smooths the jagged edges of the 3D world, not the menus: FXAA and SMAA filter the picture, MSAA draws more samples."),
+        .hint("Smooths the 3D world's jagged edges, not the menus: FXAA and SMAA filter, MSAA draws more samples; TAAU replaces it."),
     choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
         .env(&["MC_GFX_BIOME_BLEND"])
         .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none."),
@@ -314,7 +314,11 @@ pub static SETTINGS: &[Setting] = &[
     choice("upscaler", LowEnd, "Upscaler", UPSCALERS, "bilinear", Live)
         .vk()
         .env(&["MC_UPSCALER"])
-        .hint("How the smaller picture is stretched to the window."),
+        .hint("How the smaller picture is stretched to the window; TAAU rebuilds it from earlier frames and replaces Anti-Aliasing."),
+    slider("taau_sharpness", LowEnd, "TAAU Sharpness", 0, 100, 5, "%", "70", Live)
+        .vk()
+        .env(&["MC_TAAU_SHARPNESS"])
+        .hint("How much the TAAU upscaler sharpens its picture; it has no effect with another upscaler."),
     choice("rain_radius", LowEnd, "Rain", RAIN_RADII, "fancy", Live)
         .env(&["MC_GFX_RAIN_RADIUS"])
         .hint("Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay."),
