@@ -100,6 +100,30 @@ impl Fog {
     }
 }
 
+/// Draws that carried `FLAG_EARLY_ALPHA` since the start (`MC_GFX_DIFF=vk_early_alpha` proves the option did something).
+static EARLY_ALPHA_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static EARLY_ALPHA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// PERF-RAIN: whether draws with the alpha test GREATER / GEQUAL carry `FLAG_EARLY_ALPHA`.
+pub fn early_alpha_draws() -> u64 {
+    EARLY_ALPHA_DRAWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_early_alpha(on: bool) {
+    EARLY_ALPHA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether draws carry `FLAG_EARLY_ALPHA`: the option, unless `MC_EMU_EARLY_ALPHA=0|1` (the bench tools' variable) says otherwise.
+pub fn early_alpha() -> bool {
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let env = ENV.get_or_init(|| match std::env::var("MC_EMU_EARLY_ALPHA").ok().as_deref().map(str::trim) {
+        Some("0") => Some(false),
+        Some("1") => Some(true),
+        _ => None,
+    });
+    env.unwrap_or_else(|| EARLY_ALPHA.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The shader's alpha-test code: 0 passes everything (test off, `GL_ALWAYS`), 1 never, 2 less, 3 equal, 4 lequal, 5 greater, 6 notequal, 7 gequal.
 pub fn alpha_code(enabled: bool, func: u32) -> u32 {
     if !enabled {
@@ -380,7 +404,14 @@ impl GlState {
         if self.fog_enabled() && self.fog.mode == g::FOG_CURVE {
             f |= FLAG_FOG_CURVE;
         }
-        f |= alpha_code(self.alpha_test(), self.alpha_func) << FLAG_ALPHA_SHIFT;
+        let alpha = alpha_code(self.alpha_test(), self.alpha_func);
+        f |= alpha << FLAG_ALPHA_SHIFT;
+        // (PERF-RAIN: the fragment stage may discard on the colour x texture 0 alpha before it samples the lightmap; only a test that keeps
+        // larger alphas (GREATER, GEQUAL) can use it)
+        if (alpha == 5 || alpha == 7) && early_alpha() {
+            f |= FLAG_EARLY_ALPHA;
+            EARLY_ALPHA_DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if from_vertex.color {
             f |= FLAG_VERTEX_COLOR;
         }
@@ -423,6 +454,8 @@ pub const FLAG_TEXGEN_S: u32 = 1 << 16;
 pub const FLAG_TEXGEN_EYE_S: u32 = 1 << 20;
 /// The fragment is plain white (the logic-op passes): no texture, no fog, no alpha test.
 pub const FLAG_SOLID: u32 = 1 << 24;
+/// The fragment stage tests the alpha of colour x texture 0 first (see [`early_alpha`]); set only with the alpha test GREATER / GEQUAL.
+pub const FLAG_EARLY_ALPHA: u32 = 1 << 26;
 /// With the linear fog mode: the fog amount is the custom curve's at distance / end (VK-FOG).
 pub const FLAG_FOG_CURVE: u32 = 1 << 25;
 /// What a draw whose vertices are already in clip space (the expanded lines) leaves out: fog, lighting, texture-coordinate generation.
@@ -589,6 +622,67 @@ mod tests {
         assert_eq!(s.flags(VertexInputs::default()) & FLAG_FOG_CURVE, 0);
         // the expanded lines leave it out with the rest of the fog
         assert_eq!(FLAGS_NOT_IN_CLIP_SPACE & FLAG_FOG_CURVE, FLAG_FOG_CURVE);
+    }
+
+    #[test]
+    fn the_early_alpha_flag_is_set_only_for_the_tests_that_keep_the_larger_alphas() {
+        // (the global switch is not toggled here: other tests read it; the flag must follow it for GREATER / GEQUAL and never appear for the rest)
+        let mut s = GlState::default();
+        s.set_cap(g::ALPHA_TEST, true);
+        for (func, code) in [(g::NEVER, 1), (g::LESS, 2), (g::EQUAL, 3), (g::LEQUAL, 4), (g::GREATER, 5), (g::NOTEQUAL, 6), (g::GEQUAL, 7)] {
+            s.alpha_func = func;
+            let f = s.flags(VertexInputs::default());
+            assert_eq!((f >> FLAG_ALPHA_SHIFT) & 7, code);
+            assert_eq!(f & FLAG_EARLY_ALPHA != 0, early_alpha() && (code == 5 || code == 7), "func {func:#x}");
+        }
+        s.set_cap(g::ALPHA_TEST, false);
+        assert_eq!(s.flags(VertexInputs::default()) & FLAG_EARLY_ALPHA, 0, "no alpha test");
+    }
+
+    /// The rule of `early_alpha` in `emu.wgsl`, in `f32`: the fragment is discarded before the lightmap lookup.
+    fn early_discard(a0: f32, alpha_ref: f32) -> bool {
+        a0 >= 0.0 && a0 < alpha_ref - alpha_ref.abs() * 0.001
+    }
+
+    #[test]
+    fn the_early_alpha_rule_only_discards_what_the_test_would_discard_for_any_lightmap_alpha() {
+        // the final alpha is `a0 * l` with the lightmap's `l` in [0, 1]: when the rule discards, neither GREATER nor GEQUAL keeps it, for any `l`
+        let mut x = 0x2545F491u32;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as f32 / u32::MAX as f32
+        };
+        let mut discarded = 0;
+        for i in 0..2_000_000 {
+            // (references round the game's 0.1 / 0.01 and 0 and negatives, alphas round the reference and over the whole range)
+            let r = match i % 5 {
+                0 => 0.1,
+                1 => 0.01,
+                2 => 0.0,
+                3 => next() * 2.0 - 1.0,
+                _ => next(),
+            };
+            let a0 = match i % 3 {
+                0 => r * (0.99 + next() * 0.02),
+                1 => next() * 1.2 - 0.1,
+                _ => f32::from_bits(r.to_bits().wrapping_add(i as u32 % 9).wrapping_sub(4)),
+            };
+            if !early_discard(a0, r) {
+                continue;
+            }
+            discarded += 1;
+            for l in [0.0, 1.0, next(), next(), 1.0 - f32::EPSILON, f32::from_bits(1.0f32.to_bits() + 1)] {
+                // (the last `l` is one ulp over 1: filtering that rounds up must not matter either)
+                let a = a0 * l;
+                assert!(!(a > r) && !(a >= r), "a0 {a0} ref {r} l {l}");
+            }
+        }
+        assert!(discarded > 100_000, "the rule must discard something: {discarded}");
+        // what it keeps: an alpha at or over the reference, a negative one, a reference of 0
+        assert!(!early_discard(0.1, 0.1) && !early_discard(0.5, 0.1) && !early_discard(-0.2, 0.1) && !early_discard(0.0, 0.0));
+        assert!(early_discard(0.0, 0.1) && early_discard(0.05, 0.1));
     }
 
     #[test]

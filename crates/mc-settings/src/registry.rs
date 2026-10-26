@@ -342,6 +342,10 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_VK_SKY_AFTER_OPAQUE"])
         .hint("The sky is drawn after the terrain, only where it is visible; the picture is the same."),
+    tog("vk_early_alpha", Vulkan, "Early Alpha Test", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_EARLY_ALPHA"])
+        .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same."),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
         .env(&["MC_CULL_LEAVES"])

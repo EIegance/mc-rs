@@ -58,7 +58,7 @@ const OLD_LAUNCHER_JSON_KEYS: [&str; 105] = [
     "server_view_distance", "share_skin", "simulation_distance", "skin_transparency", "sky", "sky_path", "slab_shading_fix",
     "sound_ambient", "sound_blocks", "sound_friendly", "sound_hostile", "sound_jukebox", "sound_master", "sound_music", "sound_players",
     "sound_weather", "stars", "stats_per_world", "sun_moon", "terrain_path", "uncapped_fps", "upscaler", "vk_cached_clouds",
-    "vk_dry_entities_sink", "vk_gpu_translucent", "vk_native_model_walk", "vk_opaque_front_to_back", "vk_sky_after_opaque", "vk_solid_split", "vk_tier",
+    "vk_dry_entities_sink", "vk_early_alpha", "vk_gpu_translucent", "vk_native_model_walk", "vk_opaque_front_to_back", "vk_sky_after_opaque", "vk_solid_split", "vk_tier",
     "vk_vertex_palette", "vk_watertight_seams", "weather_opacity", "zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_hide",
     "zoom_key", "zoom_scroll",
 ];

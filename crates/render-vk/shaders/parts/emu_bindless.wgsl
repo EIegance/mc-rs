@@ -38,6 +38,7 @@ fn fs_inst_b(in: VsOutB) -> @location(0) vec4<f32> {
     }
     var c = in.color;
     c = c * textureSampleLevel(bl_tex[in.tx.x], bl_smp[in.tx.y], project(in.uv0), 0.0);
+    early_alpha(c.a);
     c = c * textureSampleLevel(t1, s1, project(in.uv1), 0.0);
     return finish(c, in.fog_dist);
 }

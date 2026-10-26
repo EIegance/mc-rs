@@ -75,6 +75,9 @@ const FLAG_SOLID: u32 = 16777216u;
 // bit 25: with fog mode 1 (linear), the fog amount is the custom curve's at distance / end (VK-FOG)
 const FLAG_FOG_CURVE: u32 = 33554432u;
 
+// bit 26: the fragment stage tests colour x texture 0 alpha before it samples the lightmap (PERF-RAIN; set only with the alpha test GREATER / GEQUAL)
+const FLAG_EARLY_ALPHA: u32 = 67108864u;
+
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     // (centroid, F2: a multisampled pixel's centre can lie outside the primitive, and the extrapolated coordinate would read the neighbouring
@@ -338,8 +341,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     var c = in.color;
     c = c * textureSampleLevel(t0, s0, project(in.uv0), 0.0);
+    early_alpha(c.a);
     c = c * textureSampleLevel(t1, s1, project(in.uv1), 0.0);
     return finish(c, in.fog_dist);
+}
+
+// The alpha test GREATER / GEQUAL keeps the larger alphas, and the lightmap's alpha is in [0, 1] (an unorm texel, filtered), so the final alpha
+// (c.a times it) never exceeds `a0` by more than rounding: a fragment whose `a0` is below the reference by more than that margin fails the test
+// whatever the lightmap holds, and its lookup can be skipped. (`a0 >= 0` keeps the product from rising: a negative alpha times [0, 1] is larger.)
+fn early_alpha(a0: f32) {
+    if (pc.flags & FLAG_EARLY_ALPHA) != 0u && a0 >= 0.0 && a0 < pc.alpha_ref - abs(pc.alpha_ref) * 0.001 {
+        discard;
+    }
 }
 
 // what follows the texture lookups: alpha test, then fog (shared by the bindless entry point of `emu_bindless.wgsl`)
