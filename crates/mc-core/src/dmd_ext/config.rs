@@ -39,6 +39,7 @@ const T: &str = "Tracking";
 const P: &str = "Parkour";
 const L: &str = "Creeper lunge";
 const B: &str = "Skeleton burst";
+const X: &str = "Creeper blast";
 
 /// Every key of the file in file order.
 pub const KEYS: &[KeyDoc] = &[
@@ -370,6 +371,33 @@ pub const KEYS: &[KeyDoc] = &[
         "1.0",
         &["Damage of the follow-up arrows as a multiple of a normal shot's.", "Factor, 0 to 10."],
     ),
+    kd(
+        X,
+        "blast.enabled",
+        "true",
+        &["A creeper's explosion grows slightly with the level of its target.", "true or false."],
+    ),
+    kd(
+        X,
+        "blast.unlock-level",
+        "30",
+        &["The level above which creeper explosions start to grow (at this level they are vanilla).", "Experience levels, 0 to 10000."],
+    ),
+    kd(
+        X,
+        "blast.power-per-level",
+        "0.02",
+        &[
+            "Explosion power added per level above blast.unlock-level (vanilla power is 3, charged 6).",
+            "Power, 0 to 10.",
+        ],
+    ),
+    kd(
+        X,
+        "blast.max-bonus",
+        "1.0",
+        &["The most explosion power the growth can add.", "Power, 0 to 20."],
+    ),
 ];
 
 /// Every number and switch of the extension. `Default` is the table of design section 7.
@@ -423,6 +451,10 @@ pub struct DmdConfig {
     pub burst_extra_cooldown_ticks: i32,
     pub burst_divergence_scale: f64,
     pub burst_damage_scale: f64,
+    pub blast_enabled: bool,
+    pub blast_unlock_level: i32,
+    pub blast_power_per_level: f64,
+    pub blast_max_bonus: f64,
 }
 
 impl Default for DmdConfig {
@@ -474,6 +506,10 @@ impl Default for DmdConfig {
             burst_extra_cooldown_ticks: 30,
             burst_divergence_scale: 1.5,
             burst_damage_scale: 1.0,
+            blast_enabled: true,
+            blast_unlock_level: 30,
+            blast_power_per_level: 0.02,
+            blast_max_bonus: 1.0,
         }
     }
 }
@@ -626,6 +662,10 @@ impl DmdConfig {
             "burst.extra-cooldown-ticks" => self.burst_extra_cooldown_ticks = ticks(v)?,
             "burst.divergence-scale" => self.burst_divergence_scale = scale(v)?,
             "burst.damage-scale" => self.burst_damage_scale = scale(v)?,
+            "blast.enabled" => self.blast_enabled = parse_bool(v)?,
+            "blast.unlock-level" => self.blast_unlock_level = lv(v)?,
+            "blast.power-per-level" => self.blast_power_per_level = scale(v)?,
+            "blast.max-bonus" => self.blast_max_bonus = parse_float(v, 0.0, 20.0)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -681,6 +721,10 @@ impl DmdConfig {
             ("burst.extra-cooldown-ticks", self.burst_extra_cooldown_ticks.to_string()),
             ("burst.divergence-scale", fl(self.burst_divergence_scale)),
             ("burst.damage-scale", fl(self.burst_damage_scale)),
+            ("blast.enabled", flag(self.blast_enabled)),
+            ("blast.unlock-level", self.blast_unlock_level.to_string()),
+            ("blast.power-per-level", fl(self.blast_power_per_level)),
+            ("blast.max-bonus", fl(self.blast_max_bonus)),
         ];
         rows.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
     }
@@ -867,7 +911,7 @@ mod tests {
     fn keys_table_matches_the_entries_and_the_defaults() {
         let d = DmdConfig::default();
         let entries = d.entries();
-        assert_eq!(KEYS.len(), 46);
+        assert_eq!(KEYS.len(), 50);
         assert_eq!(entries.len(), KEYS.len());
         for (doc, (k, v)) in KEYS.iter().zip(&entries) {
             assert_eq!(doc.key, k);

@@ -2516,7 +2516,9 @@ impl World {
                         let griefing = self.mob_griefing;
                         let radius = if c.creeper_powered { c.creeper_radius * 2 } else { c.creeper_radius };
                         let (x, y, z, id) = (c.base.x, c.base.y, c.base.z, c.base.id);
-                        self.explode_ext(Some(id), x, y, z, radius as f32, griefing);
+                        // Dynamic Mob Difficulty: a high-level target's creeper blows a little harder (vanilla's power when off)
+                        let power = crate::world::dmd::blast_power(radius, c.dmd.map_or(0.0, |s| s.blast_bonus));
+                        self.explode_ext(Some(id), x, y, z, power, griefing);
                         c.base.removed = true;
                     }
                     c.living.creeper_fuse = Some(fuse);
@@ -3127,6 +3129,7 @@ impl World {
         }
         // Dynamic Mob Difficulty: the out-of-sight count and the pings of a tracked target (design 4.2)
         if let Some(mut st) = ax.dmd {
+            Self::dmd_cooldown_tick(&mut st);
             self.dmd_sight_tick(e, l, &mut st, m.attack_target);
             ax.dmd = Some(st);
         }
@@ -3314,6 +3317,15 @@ impl World {
                         self.nav_move_to_entity(e, l, nav, aim, s, ax.safe_fall);
                     }
                     look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
+                    // Dynamic Mob Difficulty: the next arrow of a running burst, before the reload countdown (design 4.5)
+                    if let Some(st) = ax.dmd.as_mut().filter(|st| st.burst_left > 0) {
+                        let in_range = !(d > range_sq) && sees;
+                        if let Some(scales) = self.dmd_burst_step(st, in_range) {
+                            let power = (sqrt_d(d) / *attack_range).max(0.1f32).min(1.0f32);
+                            let arrow_bonus = Some(st.arrow_bonus).filter(|b| *b != 0.0);
+                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, Some(scales));
+                        }
+                    }
                     *ticks_until_next_attack -= 1;
                     if *ticks_until_next_attack == 0 {
                         if d > range_sq || !sees {
@@ -3329,9 +3341,12 @@ impl World {
                             self.wither_ranged_attack(e, l, t);
                         } else {
                             let arrow_bonus = ax.dmd.map(|s| s.arrow_bonus).filter(|b| *b != 0.0);
-                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus);
+                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, None);
                         }
                         *ticks_until_next_attack = crate::math_helper::floor_f(f * (*max_cooldown - *min_cooldown) as f32 + *min_cooldown as f32);
+                        if let Some(st) = ax.dmd.as_mut().filter(|st| st.burst) {
+                            *ticks_until_next_attack += self.dmd_burst_start(st);
+                        }
                     } else if *ticks_until_next_attack < 0 {
                         let f = sqrt_d(d) / *attack_range;
                         *ticks_until_next_attack = crate::math_helper::floor_f(f * (*max_cooldown - *min_cooldown) as f32 + *min_cooldown as f32);
@@ -3344,6 +3359,12 @@ impl World {
                         let (tx, ty, tz, ..) = self.target_body(t).expect("the target of a creeper that was never in the world");
                         let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
                         l.creeper_dir = if dx * dx + dy * dy + dz * dz > 49.0 || !self.mob_can_see_cached(e, l, t) { -1 } else { 1 };
+                        // Dynamic Mob Difficulty: a burning fuse may lunge at the target (design 4.4)
+                        if l.creeper_dir == 1 {
+                            if let Some(st) = ax.dmd.as_mut().filter(|st| st.lunge) {
+                                self.dmd_creeper_lunge(e, l, st, (tx, tz));
+                            }
+                        }
                     }
                 },
                 Goal::BreakDoor { .. } => self.break_door_tick(e, l, &mut g.goals[i].1),
@@ -3886,6 +3907,9 @@ impl World {
             Goal::AvoidSunlight => nav.avoid_sunlight = false,
             Goal::MeleeAttack { .. } => nav.path = None,
             Goal::ProjectileAttack { target, ticks_until_next_attack, seen_target_ticks, .. } => {
+                if let Some(st) = ax.dmd.as_mut() {
+                    st.reset_burst();
+                }
                 *target = None;
                 *seen_target_ticks = 0;
                 *ticks_until_next_attack = -1;
