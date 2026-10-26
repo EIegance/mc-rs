@@ -72,28 +72,27 @@ impl VeinFeature {
                 continue;
             }
             let (nx, ny, nz) = (nx as usize, ny as usize, nz as usize);
-            for k in 0..nx {
+            for (k, v) in sq_x[..nx].iter_mut().enumerate() {
                 let dx = ((min_x + k as i32) as f64 + 0.5 - cx) / half_w;
-                sq_x[k] = dx * dx;
+                *v = dx * dx;
             }
-            for k in 0..ny {
+            for (k, v) in sq_y[..ny].iter_mut().enumerate() {
                 let dy = ((min_y + k as i32) as f64 + 0.5 - cy) / half_h;
-                sq_y[k] = dy * dy;
+                *v = dy * dy;
             }
-            for k in 0..nz {
+            for (k, v) in sq_z[..nz].iter_mut().enumerate() {
                 let dz = ((min_z + k as i32) as f64 + 0.5 - cz) / half_w;
-                sq_z[k] = dz * dz;
+                *v = dz * dz;
             }
-            for kx in 0..nx {
-                let dx2 = sq_x[kx];
+            for (kx, &dx2) in sq_x[..nx].iter().enumerate() {
                 if dx2 < 1.0 {
                     let bx = min_x + kx as i32;
-                    for ky in 0..ny {
-                        let dxy = dx2 + sq_y[ky];
+                    for (ky, &sy) in sq_y[..ny].iter().enumerate() {
+                        let dxy = dx2 + sy;
                         if dxy < 1.0 {
                             let by = min_y + ky as i32;
-                            for kz in 0..nz {
-                                if dxy + sq_z[kz] < 1.0 {
+                            for (kz, &sz) in sq_z[..nz].iter().enumerate() {
+                                if dxy + sz < 1.0 {
                                     let bz = min_z + kz as i32;
                                     if world.get_block(bx, by, bz) == self.replaceable {
                                         world.set_block_with_metadata(bx, by, bz, self.block, 0, 2);

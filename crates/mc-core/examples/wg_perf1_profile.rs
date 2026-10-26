@@ -13,7 +13,6 @@ mod sampler;
 fn real_main() {
     use mc_core::biome_layer::WorldGeneratorType;
     use mc_core::world::{ChunkSource, World};
-    use std::collections::BTreeMap;
     let radius: i32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(8);
     let seeds: Vec<i64> = std::env::args().nth(2).map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or(vec![12345, 1, 424242]);
     let veins_mode = std::env::args().nth(2).as_deref() == Some("veins");
