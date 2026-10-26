@@ -53,6 +53,40 @@ fn liquid_index(material: Material) -> usize {
     if material == Material::Lava { 1 } else { 0 }
 }
 
+/// WG-PERF-1: what one `getSpread` computation has read so far. `getDistanceToGap` visits the same cells again and again
+/// (up to 120 recursive calls, 3 reads each, in a box of 11 x 11 columns); the world does not change while it runs, so
+/// each cell is read once and remembered: `blocking` (0 unknown, 1 no, 2 yes) for the layer of the liquid and the one
+/// below it, `open` (`material != liquid || metadata != 0`) for the layer of the liquid. Only used when every chunk of
+/// the box is loaded (a read of a missing chunk loads it, which is a change; then every read goes to the world).
+struct GapCache {
+    on: bool,
+    x: i32,
+    y: i32,
+    z: i32,
+    blocking: [u8; 242],
+    open: [u8; 121],
+}
+
+impl GapCache {
+    fn new(on: bool, x: i32, y: i32, z: i32) -> Self {
+        Self { on, x, y, z, blocking: [0; 242], open: [0; 121] }
+    }
+
+    /// The cell's index in the 11 x 11 box around the liquid, in the layer of the liquid (`dy` 0) or below it (`dy` 1).
+    #[inline(always)]
+    fn slot(&self, x: i32, y: i32, z: i32) -> Option<(usize, bool)> {
+        if !self.on {
+            return None;
+        }
+        let (dx, dz, dy) = (x.wrapping_sub(self.x), z.wrapping_sub(self.z), self.y.wrapping_sub(y));
+        if (-5..=5).contains(&dx) && (-5..=5).contains(&dz) && (0..=1).contains(&dy) {
+            Some((((dy * 11 + dz + 5) * 11 + dx + 5) as usize, dy == 0))
+        } else {
+            None
+        }
+    }
+}
+
 impl World {
     /// `World.updateNeighbors(x, y, z, block)`: `neighborChanged` at x-1, x+1, y-1, y+1, z-1, z+1. Note vanilla
     /// passes the *old* block id when called from `setBlockWithMetadata` (flag 1).
@@ -445,6 +479,47 @@ impl World {
         if m == Material::Portal { true } else { m.props().blocks_movement }
     }
 
+    /// [`World::liquid_blocking`] through the cache.
+    #[inline]
+    fn liquid_blocking_c(&mut self, c: &mut GapCache, x: i32, y: i32, z: i32) -> bool {
+        match c.slot(x, y, z) {
+            Some((i, _)) => {
+                if c.blocking[i] == 0 {
+                    c.blocking[i] = 1 + self.liquid_blocking(x, y, z) as u8;
+                }
+                c.blocking[i] == 2
+            }
+            None => self.liquid_blocking(x, y, z),
+        }
+    }
+
+    /// `getMaterial(x, y, z) != material || getBlockMetadata(x, y, z) != 0` (the test that the cell can take the liquid)
+    /// through the cache; `y` is the liquid's layer.
+    #[inline]
+    fn liquid_open_c(&mut self, c: &mut GapCache, material: Material, x: i32, y: i32, z: i32) -> bool {
+        match c.slot(x, y, z) {
+            Some((i, true)) => {
+                if c.open[i] == 0 {
+                    c.open[i] = 1 + (self.get_material(x, y, z) != material || self.get_block_metadata(x, y, z) != 0) as u8;
+                }
+                c.open[i] == 2
+            }
+            _ => self.get_material(x, y, z) != material || self.get_block_metadata(x, y, z) != 0,
+        }
+    }
+
+    /// Whether every chunk of the 11 x 11 columns around a liquid is in memory (the cache's condition).
+    fn gap_area_loaded(&self, x: i32, z: i32) -> bool {
+        for cx in (x - 5) >> 4..=(x + 5) >> 4 {
+            for cz in (z - 5) >> 4..=(z + 5) >> 4 {
+                if !self.chunks.contains_key(&(cx, cz)) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// `FlowingLiquidBlock.canSpreadTo`.
     fn liquid_can_spread_to(&mut self, material: Material, x: i32, y: i32, z: i32) -> bool {
         let m = self.get_material(x, y, z);
@@ -514,7 +589,7 @@ impl World {
     }
 
     /// `FlowingLiquidBlock.getDistanceToGap`.
-    fn liquid_distance_to_gap(&mut self, material: Material, x: i32, y: i32, z: i32, distance: i32, from: i32) -> i32 {
+    fn liquid_distance_to_gap(&mut self, c: &mut GapCache, material: Material, x: i32, y: i32, z: i32, distance: i32, from: i32) -> i32 {
         let mut best = 1000;
         for d in 0..4 {
             if (d != 0 || from != 1) && (d != 1 || from != 0) && (d != 2 || from != 3) && (d != 3 || from != 2) {
@@ -531,14 +606,12 @@ impl World {
                 if d == 3 {
                     nz += 1;
                 }
-                if !self.liquid_blocking(nx, ny, nz)
-                    && (self.get_material(nx, ny, nz) != material || self.get_block_metadata(nx, ny, nz) != 0)
-                {
-                    if !self.liquid_blocking(nx, ny - 1, nz) {
+                if !self.liquid_blocking_c(c, nx, ny, nz) && self.liquid_open_c(c, material, nx, ny, nz) {
+                    if !self.liquid_blocking_c(c, nx, ny - 1, nz) {
                         return distance;
                     }
                     if distance < 4 {
-                        let r = self.liquid_distance_to_gap(material, nx, ny, nz, distance + 1, d);
+                        let r = self.liquid_distance_to_gap(c, material, nx, ny, nz, distance + 1, d);
                         if r < best {
                             best = r;
                         }
@@ -553,6 +626,7 @@ impl World {
     /// returns the `spread` field itself, so a recursive tick of the same liquid overwrites what the caller reads).
     fn liquid_get_spread(&mut self, material: Material, x: i32, y: i32, z: i32) {
         let k = liquid_index(material);
+        let mut cache = GapCache::new(self.gap_area_loaded(x, z), x, y, z);
         for d in 0..4 {
             self.liquid_distance[k][d] = 1000;
             let (mut nx, ny, mut nz) = (x, y, z);
@@ -568,11 +642,9 @@ impl World {
             if d == 3 {
                 nz += 1;
             }
-            if !self.liquid_blocking(nx, ny, nz)
-                && (self.get_material(nx, ny, nz) != material || self.get_block_metadata(nx, ny, nz) != 0)
-            {
-                if self.liquid_blocking(nx, ny - 1, nz) {
-                    self.liquid_distance[k][d] = self.liquid_distance_to_gap(material, nx, ny, nz, 1, d as i32);
+            if !self.liquid_blocking_c(&mut cache, nx, ny, nz) && self.liquid_open_c(&mut cache, material, nx, ny, nz) {
+                if self.liquid_blocking_c(&mut cache, nx, ny - 1, nz) {
+                    self.liquid_distance[k][d] = self.liquid_distance_to_gap(&mut cache, material, nx, ny, nz, 1, d as i32);
                 } else {
                     self.liquid_distance[k][d] = 0;
                 }

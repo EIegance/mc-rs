@@ -83,6 +83,11 @@ fn report(samples: sampler::Samples) {
                 stack.push(f.clone());
             }
         }
+        if let Ok(f) = std::env::var("FILTER") {
+            if !stack.iter().any(|x| x.contains(&f)) {
+                continue;
+            }
+        }
         all += w;
         if let Some(leaf) = stack.first() {
             *selfw.entry(leaf.clone()).or_default() += w;
