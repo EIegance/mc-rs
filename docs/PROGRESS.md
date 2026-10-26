@@ -3,8 +3,9 @@
 Updated 2026-10-21 04:30 UTC. Older session logs: `docs/history/PROGRESS_LOG.md` (open only for archaeology).
 
 ## Current goal
-Bug-for-bug Rust port of Minecraft 1.6.4, verified against the original jars; then mod loader, Vulkan renderer,
-vanilla import/export, multiplayer, launcher (`docs/PROJECT_BRIEF.md`). Server logic ~85-90 % ported; GL renderer
+PHASE 2 (2026-10-26): the 1.6.4 rewrite is done; now extensions that make it the user's game, fast (feature lane:
+`builder` agent, fast `land.py`; full gate `land.py --full` before each user build; parity bugs: `docs/ref/PARITY.md`).
+Phase 1 (below): bug-for-bug Rust port verified against the original jars (`docs/PROJECT_BRIEF.md`). Server logic ~85-90 % ported; GL renderer
 pixel-exact on 185 scenes; single-player runs the integrated server (vanilla's model) by default since 2026-10-16,
 the old client sandbox stays behind `--sandbox` until slice 1.7 deletes it.
 
@@ -33,7 +34,9 @@ the old client sandbox stays behind `--sandbox` until slice 1.7 deletes it.
 | Area | Detail file |
 |---|---|
 | Commands: build, test, oracle, verify, VMs | `docs/ref/COMMANDS.md` |
-| Coordinator workflow: agents, briefs, landing, handoff | `docs/ref/WORKFLOW.md` |
+| Coordinator workflow: lanes, agents, briefs, landing, builds | `docs/ref/WORKFLOW.md` |
+| Parity bugs (vanilla mismatch): oracle rules + pipeline | `docs/ref/PARITY.md` |
+| Extension designs and user decisions | `docs/extensions/` |
 | Oracle probes, scenarios, suites | `docs/ref/ORACLE.md`, `oracle/suites/README.md` |
 | Porting conventions, accepted deviations | `docs/ref/CONVENTIONS.md` |
 | What is verified and how | `docs/FIDELITY.md` |

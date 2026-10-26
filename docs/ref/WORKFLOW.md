@@ -1,110 +1,82 @@
-# Coordinator workflow
+# Coordinator workflow (phase 2: features, since 2026-10-26)
 
-Open in a coordinator session (the session that briefs agents, merges and pushes). Agents do not need this file:
-their primer is `.claude/agents/porter.md`.
+Open in a coordinator session (the session that briefs agents, merges and pushes). Agents do not need this file: their
+primer is `.claude/agents/builder.md` (features) or `.claude/agents/porter.md` (parity fixes).
+
+## The lanes
+
+| Lane | When | Agent | Checks before the land | Land |
+|---|---|---|---|---|
+| **Feature** (default) | an extension, QoL, graphics or perf option, a fix inside an extension | `builder` (Sonnet; Haiku for S items with a clear spec) | the feature's own tests, `preland.py --quick` | `land.py <branch>` (fast, ~15-25 min) |
+| **Build gate** | before every build for the user, or about once a day when lands piled up | coordinator | - | `land.py --full` (no branch, ~70 min), then `package_personal.py` |
+| **Parity** | the game differs from the original 1.6.4 with every extension off | `porter` / `architect` | oracle test identical, `preland.py` | `land.py --full <branch>`; see `docs/ref/PARITY.md` |
+
+Why: phase 1 checked every change against the original game (goldens, mutation runs, two 414-scene screenshot passes,
+both test profiles), about 3 h per item. Extensions are new behaviour behind a setting: with the setting off, the
+existing tests already prove the vanilla path is unchanged, so the feature only needs tests of its own, and the heavy
+regression gate runs once per user build instead of once per item.
 
 ## Roles and allocation (cheapest model that can do the job)
+- **Coordinator (Opus):** turns the user's requests into QUEUE rows and specs, briefs agents, lands, makes builds. It
+  does not implement; anything longer than a few tool calls goes to an agent.
+- **builder (Sonnet):** one feature or one slice of a big feature. Haiku (`model: haiku`) for small, exactly specified
+  items, re-merges, integration branches, tooling.
+- **architect (Opus):** design specs of big features (e.g. sorting, mob difficulty), reviews of subtle diffs, perf
+  investigations. Costs ~3 Sonnets: runs instead of other agents, not on top.
+- Every agent works in its own worktree (`isolation: "worktree"`). Two writers never own the same files.
+- Usage: the `/pace` skill; every headless job runs on a VM through `tools/scripts/remote.py` (AWS default; Oracle for
+  jobs without goldens). The PC is for editing, `cargo check`, GPU screenshots and benches.
 
-| Work | Agent (`subagent_type`) | Model | Notes |
-|---|---|---|---|
-| Tooling / docs / scripts with unit tests, driving VM jobs (mutation runs, captures), log or mutant triage, doc rows | `triage`, or `porter` with `model: haiku` | Haiku | exact paths + expected output in the brief |
-| Mechanical port guarded by an existing oracle test (drop rows, placement parity, no-op audits) | `porter`, `model: haiku` | Haiku | needs a test that already catches mistakes |
-| A port slice with a new scenario + golden, a client scene, a bug from a play test | `porter` | Sonnet | the default for real work |
-| Spec of an ordering-heavy slice; a divergence a porter could not fix; review of a large / subtle diff; refining the code base; performance work; a periodic project review | `architect` | Opus | ~3 Sonnets of cost: runs instead of other agents, not on top. Never Fable (user, 2026-10-15) |
+## Feature specs
+- Big features (several slices): an `architect` design doc in `docs/extensions/<feature>-design.md` first; the user's
+  decisions go into it. QUEUE rows per slice.
+- Small features: the QUEUE row plus the user's words are the spec.
+- Ask the user only about choices that change what they will see; pick sensible defaults for the rest and record them.
 
-- The coordinator (Opus) specs, reviews one-line results, lands and pushes. It does not investigate or port itself;
-  anything longer than a few tool calls goes to an agent.
-- Every agent runs in its own worktree (`isolation: "worktree"`). Two writers never own the same files.
-- Usage: the `/pace` skill (about 15% of each 5-hour window, spread evenly to its end, never idle). Agents are added
-  one at a time.
-- Every headless job runs on a VM through `tools/scripts/remote.py` (the AWS VM by default; the Oracle VM for mutation runs or when AWS is busy or full; the GCP VM is gone):
-  captures, testpar, verify, mutation runs (`mutate.py` refuses on Windows). Only GPU screenshot tests (`screens.py`),
-  editing, `cargo check` and a final clippy run on the user's PC.
+## Briefs (features)
+Under ~250 words: "Read `.claude/agents/builder.md`", the worktree line, the feature (what the player sees), the setting
+(key, page, default, live or restart), where it hooks in (files), the cases to test, and "Scope: stay within the brief".
+Batch 2-3 small related items in one brief when they touch the same files. Never tell an agent to read CLAUDE.md or
+other big docs whole.
 
-## Batching
-Give one agent 2-3 related small queue items in one brief when they touch the same files or vanilla classes: the reading
-cost is paid once (the fishing client + thrown-entity splash slice is the model).
-
-## Work queue
-`docs/QUEUE.md` is the ranked work list (brief, status, owner per item). Sessions and agents work from it, not from
-conversation memory. Update the item's status when an agent starts / lands.
-
-## Briefs
-Template: `.claude/skills/slice/brief.md`. Under ~350 words: point at `.claude/agents/porter.md`, name the exact files
-and vanilla methods, and end with the Done checklist below. Never tell an agent to read CLAUDE.md, the history files,
-PERF.md or DECISIONS.md in full.
-
-### Done checklist (every brief ends with it; reject a report that misses an item)
-1. The test command and its pass line (`identical`, `N passed, 0 failed`), run on the AWS VM (the `remote.py` default) for anything heavy.
-2. clippy `-D warnings` clean for the touched crates.
+### Done checklist (features; reject a report that misses one)
+1. Tests of the feature's behaviour pass (the lines in the report).
+2. `PRELAND OK` from `preland.py --quick`.
 3. One conventional commit in the worktree.
-4. A decision note `docs/decisions/pending/<slug>.md` if anything was non-obvious.
-5. No helper processes left running.
-6. Mutants on your own commit before reporting: `python -I tools/scripts/mutgen.py HEAD -o tests/mutants/<slug>.py --max 30`
-   and `python -I tools/scripts/remote.py mutate tests/mutants/<slug>.py --test <crate>/<test> -n 2 --vm oracle` (or `--vm aws`; `-n 2`: each worker target is 15-20 GB); every survivor
-   is killed (stronger scenario) or explained in the decision note. (Done while the slice is still in context: cheaper than a
-   second agent re-reading it later.)
-7. Report <= 200 words: branch + commit, result, evidence, open items.
+4. Visual feature: a screenshot path; perf option: A/B numbers (GPU ms).
+5. Decisions the agent made are in `docs/decisions/pending/<slug>.md` and in the report.
 
 ## Landing
-`python -I tools/scripts/land.py <branch> [<branch> ...]` merges, renames pending notes, cleans worktrees, frees VM
-disk, runs the AWS verify (`--perf-layer --export`) and the screenshot gate when client / core changed, and pushes.
-It prints one line: `LANDED ...` or `LAND FAILED at <step>: ...`. Land in batches of 2-3 finished branches.
-Each branch's golden overlay (`oracle/golden-overlay`, its own recaptures) is promoted into the shared goldens in the merge
-step, on the PC and on every VM that has it (docs/ref/ORACLE.md); an agent never writes the shared dir.
-Pending decision notes are appended to `docs/DECISIONS.md` with their number (`cat >>`), then `git rm`'d.
+- `python -I tools/scripts/land.py <branch> [<branch> ...]`: merge, regenerate NOT_PORTED, `preland.py --quick` on the
+  merged main against origin/main (clippy + release tests of everything the branches touched and its dependents),
+  push. One line: `LANDED <sha>: ..., check OK, screens skipped, pushed` or `LAND FAILED at <step>: ...`.
+- `land.py --full [<branch>]`: the whole verify (both profiles, perf layer, vanilla export) and the screenshot gate. For
+  the build gate and parity fixes.
+- One land at a time (the pid lock in `U:/mcwt/reports/land.lock`). With 3+ ready branches that add settings (they
+  collide on key lists), one Haiku integration branch merges them and runs preland; land that one branch.
+- A build gate that fails: find the culprit from the failing test / scene (git log of the files), fix it in the lane it
+  belongs to, run the gate again. Don't ship a build from a failed gate.
+- Pending decision notes are numbered into `docs/DECISIONS.md` by the land (`cat >>`), then `git rm`'d.
+
+## Builds for the user
+`land.py --full` on main, then `python -I tools/scripts/package_personal.py` (the user's assets, `dist/`); commit
+VERSION + docs/BUILDS.md (`docs/BUILDS.md` lists what each build contains). Tell the user the zip path and what is new.
 
 ## Wake-ups
 Agents wait for their own jobs in the foreground and report once. Answer an interim notification with one line and no
-tool calls. When several agents of a batch are still running, land the batch together rather than one by one.
+tool calls.
 
 ## Handing off (only when the user asks)
-User, 2026-10-19: the coordinator continues in the same session indefinitely; no automatic handoff at any context size.
-Keep PROGRESS.md / QUEUE.md current as you go. On `/handoff` (or the user asking): update `docs/PROGRESS.md` (< 50 lines)
-and `docs/QUEUE.md`, land / push, append session detail to `docs/history/PROGRESS_LOG.md`, then start a fresh session
-(`mcp__ccd_session__start_session`, context "fresh") with: "Read CLAUDE.md and docs/PROGRESS.md, then work the top of docs/QUEUE.md."
+The coordinator continues in the same session indefinitely. On `/handoff`: update `docs/PROGRESS.md` (< 50 lines) and
+`docs/QUEUE.md`, land / push, then start a fresh session ("Read CLAUDE.md and docs/PROGRESS.md, then work the top of
+docs/QUEUE.md").
 
-## Lessons (2026-10-15/16 overnight run)
-- 2026-10-17: goldens an agent captured only on the Oracle VM fail the GCP land verify ("cannot read golden"): briefs say
-  "capture on GCP too"; fix with `remote.py capture <suites>` (default VM: aws) from main, then `land.py` (no branch).
-- 2026-10-17: stopped agents can leave live tests running for hours on a VM (16 h, 42 GB held): check
-  `ps -eo etimes,args` for old `deps/` binaries at each heartbeat; never `pkill -f` a pattern that matches your own ssh
-  command line (use `[s]-agent...`).
-- 2026-10-17: agents must never run `remote.py verify` (one shared ~/mcwt/verify dir: a concurrent run corrupted the
-  coordinator's land verify); they lint with `remote.py clippy` (default VM: aws). verify.py prints only the tail of clippy's
-  output: when it shows only "could not compile", run clippy on the VM with `--message-format short`.
-- 2026-10-17: a land that fails at verify skips the VM cleanup: delete those agents' `~/mcwt/target-s-agent-*` by hand;
-  mutation targets (`target1..4`) piled up on the Oracle VM too. Check both VMs' disk at every heartbeat.
-- 2026-10-17: the vanilla CLIENT plays no sound through `World.playSound(entity, ...)` / the 6-arg `playSound`
-  (`WorldRenderer.playSound` is empty): only the 7-arg ClientWorld.playSound and the local player's override make noise.
-- Logs of the coordinator's background commands go to `U:/mcwt/reports/coord-<name>.txt`, never `%TEMP%`
-  (Windows cleaned Temp mid-run and the land logs vanished; `land.py`'s own log is in `U:/mcwt/reports/land-*.log`).
-- The coordinator never `cd`s into an agent worktree (it moves the session's working directory): use `git -C <path>`
-  or run a script by its path from the main checkout.
-- GCP disk (250 GB) filled three times: agents' `~/mcwt/target-s-agent-<id>` (~22 GB each) and mutate workers `target<N>`
-  (15-20 GB each) next to a full capture. Briefs say: `remote.py status` 30+ GB free before a job, `mutate -n 2`, delete
-  your `target-s-agent-<id>` when done. After landing, delete landed agents' dirs on the VMs. Run worldsoak captures alone.
-- Goldens: `worldsoak` and `worldnaturaljockey` vary run to run on GCP (known; one variant kept); all 253 suites were
-  deterministic on the Oracle VM. A test that reads its golden through its own record filter must list `enbt` / `pnbt`.
-- Agents that capture write their branch's golden overlay; `land.py` promotes it (fixed 2026-10-16: the VM promote ran a
-  /tmp copy of golden_paths.py). If a promote still fails, `remote.py promote agent-<id> --vm aws`, then `land.py` again.
-- Usage (20x plan): a Sonnet ~1.2 %/h, an Opus review ~3 Sonnets, a Haiku on a debugging-heavy item costs nearly a
-  Sonnet (250-300k tokens): use Haikus for items with an exact vanilla reference and an existing test. The coordinator at
-  300k+ context costs ~1 %/h by itself: keep its turns short, hand off at ~250k.
-- `start_session` needs the user's own words; when the user is away, the coordinator keeps going in its session
-  (hourly usage cron, morning report cron) and hands off when they return.
-
-- 2026-10-18: a branch merged by hand (conflict) and then `land.py` with no branch skips the VM cleanup of that agent: delete
-  `~/mcwt/s-agent-<id>` and `target-s-agent-<id>*` on both VMs yourself (GCP fell to 1.4 GB). Never amend a commit an agent
-  may already have merged (it conflicts at land).
-- 2026-10-18 (user): several agents may use the PC GPU at the same time if their instances do not conflict (own processes,
-  ports, output dirs; kill only their own). Benches interleave A/B rounds in one session and state what else ran on the GPU.
-- 2026-10-20: the AWS VM (m7g.4xlarge, aarch64) replaced GCP as the default heavy VM (`remote.py`, `land.py`, `coverage.py`
-  default `--vm aws`); briefs say "capture on AWS too" where they said GCP. GCP is only a name in old notes.
-- 2026-10-19: mutation runs fill GCP (each `-n` worker target is 15-30 GB, more with `--testpar` over several crates):
-  agents run `remote.py mutate` on the **Oracle VM** by default (`--vm oracle`, `-n 1`), with only the tests that can kill
-  the mutants, and delete their mutation targets after. `land.py`'s clean-merged step does not touch `target0..4`.
-- 2026-10-19: a land's worktree cleanup deleted an agent worktree created seconds earlier (not yet locked, no commits:
-  looked merged). `clean_worktrees.py` now keeps a worktree < 3 h old whose branch tip is on main's first-parent line.
-- 2026-10-19: read the land's result line BEFORE committing / pushing on top of it: a coordinator push after a failed verify
-  publishes the unverified merge (T8: harmless, a 600 s testpar timeout under VM load; re-verified OK afterwards).
+## Operational notes
+- Logs of the coordinator's background commands: `U:/mcwt/reports/coord-<name>.txt` (never `%TEMP%`); land logs
+  `U:/mcwt/reports/land-*.log`.
+- Never `cd` into an agent worktree (`git -C <path>`); never `rm -rf` a glob or parent dir; before deleting a worktree,
+  remove its junctions (`worktree.py`), since a forced remove once wiped the goldens.
+- VM disk: the AWS VM fills fast. `land.py` and `preland.py` clean the targets of merged agents; check `remote.py
+  status` when a job fails with "No space" / bus errors and delete finished agents' `~/mcwt/*agent-<id>*`.
+- Never push on top of a failed land; read the land's line first.
+- Phase 1 lessons (oracle captures, mutation campaigns, GCP): `docs/reports/workflow-lessons-phase1.md`.

@@ -1,7 +1,8 @@
 # Work queue (ranked)
 
 One row per item: status (`todo` / `running <agent>` / `landed <sha>`), size, model, one-line brief. Details for an item
-live in the file it names; write a full brief from `.claude/skills/slice/brief.md` when starting it.
+live in the file it names. Features: `builder` agent, brief from `.claude/skills/slice/feature-brief.md`, fast land.
+Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `land.py --full`.
 
 ## EXTENSION enchanting rework (ENCH; off by default; design docs/extensions/enchanting-rework-design.md)
 | # | Item | Size | Model | Status |

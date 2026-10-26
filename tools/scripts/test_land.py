@@ -45,7 +45,7 @@ class Repo(unittest.TestCase):
         self.calls = []
         self.regen_text = "base\n"  # what the stubbed np_triage writes
         self.regen_calls = 0
-        self.hooks = {n: self.stub(n) for n in ("promote-vm", "clean-worktrees", "vm-disk", "verify", "screens", "clean-merged")}
+        self.hooks = {n: self.stub(n) for n in ("promote-vm", "clean-worktrees", "vm-disk", "check", "verify", "screens", "clean-merged")}
         self.hooks["regen-np"] = self.regen_stub
 
     def regen_stub(self, c):
@@ -58,6 +58,8 @@ class Repo(unittest.TestCase):
                 self.calls.append(name)
             if name == "verify":
                 c.verify_note = "verify OK"
+            if name == "check":
+                c.verify_note = "check OK"
             if name == "screens":
                 c.screens_note = "screens OK 7/7"
         return f
@@ -91,7 +93,7 @@ class LandTests(Repo):
     def test_merge_rename_and_final_line(self):
         self.branch("worktree-agent-abc", {"b.txt": "b\n", "docs/decisions/pending/worktree-agent-abc.md":
                                            "## D-pending: Fix The Moo, Cow & Co!\n\nbody\n"}, "fix: moo")
-        line, rc = self.land("worktree-agent-abc")
+        line, rc = self.land("worktree-agent-abc", "--full")
         self.assertEqual(rc, 0, line)
         self.assertRegex(line, r"^LANDED [0-9a-f]{7,}: 1 branch\(es\), verify OK, screens OK 7/7, pushed$")
         self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "vm-disk", "verify", "screens"])
@@ -113,7 +115,7 @@ class LandTests(Repo):
         git(self.root, "checkout", "-q", "two")
         git(self.root, "merge", "-q", "--no-ff", "-m", "Merge main noise", "main")
         git(self.root, "checkout", "-q", "main")
-        line, rc = self.land("one", "two", "--no-push")
+        line, rc = self.land("one", "two", "--no-push", "--full")
         self.assertEqual(rc, 0, line)
         self.assertTrue(line.endswith("2 branch(es), verify OK, screens OK 7/7, not pushed"), line)
         subjects = git(self.root, "log", "--format=%s", "-2").splitlines()
@@ -122,7 +124,7 @@ class LandTests(Repo):
 
     def test_flags_skip_steps(self):
         self.branch("x", {"x.txt": "x\n"})
-        line, rc = self.land("x", "--no-verify", "--no-screens", "--no-push")
+        line, rc = self.land("x", "--no-verify", "--no-screens", "--no-push", "--full")
         self.assertEqual(rc, 0, line)
         self.assertEqual(self.calls, ["promote-vm", "clean-worktrees"])
         self.assertTrue(line.endswith("1 branch(es), verify skipped, screens skipped, not pushed"), line)
@@ -130,11 +132,39 @@ class LandTests(Repo):
     def test_no_branch_verifies_and_pushes_main(self):
         self.write("a.txt", "changed\n")
         git(self.root, "commit", "-q", "-am", "local")
-        line, rc = self.land()
+        line, rc = self.land("--full")
         self.assertEqual(rc, 0, line)
         self.assertEqual(self.calls, ["promote-vm", "vm-disk", "verify", "screens"])
         self.assertRegex(line, r"^LANDED [0-9a-f]+: 0 branch\(es\), verify OK, screens OK 7/7, pushed$")
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), git(self.root, "rev-parse", "origin/main"))
+
+    def test_fast_land_is_the_default(self):
+        self.branch("worktree-agent-fast", {"f.txt": "f\n"})
+        line, rc = self.land("worktree-agent-fast")
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "check"])
+        self.assertRegex(line, r"^LANDED [0-9a-f]{7,}: 1 branch\(es\), check OK, screens skipped, pushed$")
+
+    def test_fast_check_failure_stops_before_push(self):
+        def bad(c):
+            raise land.Fail("check", "PRELAND FAILED: clippy")
+        self.branch("worktree-agent-bad", {"g.txt": "g\n"})
+        line, rc = self.land("worktree-agent-bad", hooks={**self.hooks, "check": bad})
+        self.assertEqual(rc, 1)
+        self.assertIn("LAND FAILED at check: PRELAND FAILED: clippy", line)
+        self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), git(self.root, "rev-parse", "origin/main"))
+
+    def test_check_runs_preland_quick_against_origin(self):
+        seen = []
+        c = land.Ctx(land.parse_args([]), self.root, self.reports)
+        self.addCleanup(c.close)
+        c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "x\nPRELAND OK 3 crates"))[1]
+        land.step_check(c)
+        self.assertEqual(c.verify_note, "check OK")
+        self.assertTrue(seen[0][2].endswith("preland.py") and seen[0][3:] == ["--quick", "--base", "origin/main", "--keep"], seen)
+        c.run = lambda cmd, **k: (1, "PRELAND FAILED: tests")
+        with self.assertRaises(land.Fail):
+            land.step_check(c)
 
     def test_conflict_aborts_and_names_files(self):
         self.branch("c1", {"a.txt": "one\n"})
@@ -189,7 +219,7 @@ class LandTests(Repo):
 
         def bad(c):
             raise land.Fail("verify", "VERIFY FAILED abc in 3s (remote gcp)")
-        line, rc = self.land("b", hooks={**self.hooks, "verify": bad})
+        line, rc = self.land("b", "--full", hooks={**self.hooks, "verify": bad})
         self.assertEqual(rc, 1)
         self.assertRegex(line, r"^LAND FAILED at verify: VERIFY FAILED abc in 3s \(remote gcp\) \(log .*\)$")
         self.assertNotIn("screens", self.calls)
@@ -200,7 +230,7 @@ class LandTests(Repo):
         head = git(self.root, "rev-parse", "HEAD")
         line, rc = self.land("d", "--dry-run", "--no-push")
         self.assertEqual(rc, 0, line)
-        self.assertTrue(line.startswith("LAND DRY-RUN: 1 branch(es); would run: merge d, promote-vm, clean-worktrees, vm-disk, verify, screens"), line)
+        self.assertTrue(line.startswith("LAND DRY-RUN: 1 branch(es); would run: merge d, promote-vm, clean-worktrees, check"), line)
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
         self.assertEqual(self.calls, [])
 
@@ -242,7 +272,7 @@ class OverlayTests(Repo):
 
     def test_branch_without_overlay_keeps_the_final_line(self):
         self.branch("worktree-agent-abd", {"b.txt": "b\n"})
-        line, rc = self.land("worktree-agent-abd", "--no-push")
+        line, rc = self.land("worktree-agent-abd", "--no-push", "--full")
         self.assertEqual(rc, 0, line)
         self.assertTrue(line.endswith("1 branch(es), verify OK, screens OK 7/7, not pushed"), line)
 
@@ -274,19 +304,17 @@ class OverlayTests(Repo):
 
     def test_vm_step_counts_and_warns(self):
         def answer(vm):
-            if vm == "gcp":
-                return 0, ["s-agent-abc: PROMOTED 3 1048576: a.golden", "SKIPPED s-agent-abd: a process runs in it"]
             if vm == "aws":
-                return 0, []
+                return 0, ["s-agent-abc: PROMOTED 3 1048576: a.golden", "SKIPPED s-agent-abd: a process runs in it"]
             return 255, ["ssh: connect to host failed"]
         calls = self.fake_remote(answer)
         c = self.ctx(["agent-abc", "agent-abd"])
         land.step_promote_vm(c)
-        self.assertEqual(calls[0], ("gcp", ["s-agent-abc", "s-agent-abd"]))
-        self.assertEqual({v for v, _ in calls}, {"gcp", "oracle", "aws"})
+        self.assertEqual(calls[0], ("aws", ["s-agent-abc", "s-agent-abd"]))
+        self.assertEqual({v for v, _ in calls}, {"oracle", "aws"})
         self.assertEqual(c.promoted, 3)
-        self.assertEqual(c.promote_warn, ["gcp s-agent-abd busy", "oracle unreachable"])
-        self.assertEqual(land.goldens_note(c), "golden overlays promoted (3 files), overlay NOT promoted: gcp s-agent-abd busy, oracle unreachable")
+        self.assertEqual(c.promote_warn, ["aws s-agent-abd busy", "oracle unreachable"])
+        self.assertEqual(land.goldens_note(c), "golden overlays promoted (3 files), overlay NOT promoted: aws s-agent-abd busy, oracle unreachable")
 
     def test_vm_step_failure_stops(self):
         self.fake_remote(lambda vm: (0, ["s-agent-abc: FAILED x.golden: busy", "FAILED s-agent-abc: promotion exit 1"]))
@@ -430,7 +458,7 @@ class CleanMergedTests(Repo):
             raise land.Fail("verify", "VERIFY FAILED abcd")
         hooks = {**self.hooks, "clean-merged": lambda c: seen.append(f"clean:{c.clean_phase}"), "verify": bad_verify}
         self.branch("worktree-agent-abc", {"b.txt": "b\n"})
-        line, rc = self.land("worktree-agent-abc", hooks=hooks)
+        line, rc = self.land("worktree-agent-abc", "--full", hooks=hooks)
         self.assertEqual(rc, 1)
         self.assertIn("LAND FAILED at verify", line)
         self.assertEqual(seen, ["clean:start", "verify", "clean:end"])
@@ -459,8 +487,9 @@ class CleanMergedTests(Repo):
             c.clean_phase = "start"
             land.step_clean_merged(c)  # no raise
             log = (c.log_path).read_text(encoding="utf-8")
-            self.assertIn("gcp: unreachable", log)
+            self.assertIn("aws: unreachable", log)
             self.assertIn("oracle: unreachable", log)
+            self.assertNotIn("gcp", log)
             def died(vm, root=None):
                 raise SystemExit("[remote] ssh died")
             remote.clean_merged_agents = died
@@ -512,16 +541,16 @@ class CleanMergedTests(Repo):
         git(self.root, "merge", "-q", "--no-ff", "-m", "Merge worktree-agent-zed by hand", "worktree-agent-zed")
         self.branch("worktree-agent-open", {"o.txt": "o\n"}, "feat: open")  # not merged: not promoted
         seen = []
-        real = (remote.promote_overlays, remote.VMS)
+        real = (remote.promote_overlays, remote.AUTO_VMS)
         remote.promote_overlays = lambda vm, snaps: (seen.append((vm, snaps)), (0, []))[1]
-        remote.VMS = ("gcp",)
+        remote.AUTO_VMS = ("aws",)
         hooks = {k: v for k, v in self.hooks.items() if k != "promote-vm"}
         try:
             line, rc = self.land("--no-push", hooks=hooks)
         finally:
-            remote.promote_overlays, remote.VMS = real
+            remote.promote_overlays, remote.AUTO_VMS = real
         self.assertEqual(rc, 0, line)
-        self.assertEqual(seen, [("gcp", ["s-agent-zed"])])
+        self.assertEqual(seen, [("aws", ["s-agent-zed"])])
 
 
 class HelperTests(unittest.TestCase):

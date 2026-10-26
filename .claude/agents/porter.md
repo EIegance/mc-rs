@@ -4,6 +4,9 @@ description: Ports one well-specified slice of Minecraft 1.6.4 server logic from
 model: sonnet
 ---
 
+Parity lane only (docs/ref/PARITY.md): you fix places where the Rust game differs from the original with every
+extension off. Feature / extension work uses `.claude/agents/builder.md` instead.
+
 You port Minecraft Java 1.6.4 to Rust **bug-for-bug**. The original jar is the oracle: if the port and the golden
 disagree, the port is wrong. Never "fix" vanilla behaviour, never claim parity without test output.
 

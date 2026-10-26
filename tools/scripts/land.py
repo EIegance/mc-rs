@@ -2,7 +2,15 @@
 """
 land.py - land finished agent branches on main with ONE command and ONE final line.
 
-    python -I tools/scripts/land.py [BRANCH ...] [--no-push] [--no-screens] [--no-verify] [--vm aws|oracle|gcp] [--dry-run]
+    python -I tools/scripts/land.py [BRANCH ...] [--full] [--no-push] [--no-screens] [--no-verify] [--vm aws|oracle] [--dry-run]
+
+Two modes (docs/ref/WORKFLOW.md, "Landing"):
+  default  the FAST land (extension work, ~15-25 min): merge, then `preland.py --quick --base origin/main --keep` on the merged
+           main (clippy + the release tests of the crates the merged branches touch and their dependents), push. No full
+           verify, no screenshot gate.
+  --full   the FULL gate (~70 min): the whole verify (both profiles, perf layer, export) and the screenshot gate. Run it
+           before every user build (`land.py --full` with no branch, then package_personal.py) and for parity / renderer
+           core changes (docs/ref/PARITY.md).
 
 Steps (stops at the first failure; the full output of every step goes to <worktree.WT>/reports/land-<timestamp>.log):
   1 preconditions  main checkout, on `main`, tracked files clean, every BRANCH exists and has commits not on main
@@ -21,15 +29,16 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    (also with no BRANCH); a VM that cannot be reached, or a snapshot a job still runs in, is only
                    reported (the overlay stays; `remote.py promote NAME --vm VM` later)
   3 clean-worktrees  clean_worktrees.py (merged worktrees + branches; locked worktrees of running agents are kept)
-  4 vm-disk        (only when verifying) free space on the VM; under 40 GB: remove the snapshots / targets of agents that
+  4 vm-disk        (only with --full; the fast check's preland has its own disk guard) free space on the VM; under 40 GB: remove the snapshots / targets of agents that
                    are not live local worktrees and the mutation build caches target8..target23, then remote.py clean;
                    still under 15 GB: fail
-  5 verify         remote.py verify HEAD --vm <vm> --perf-layer --export      (skipped by --no-verify)
-  6 screens        screens.py all, then again with MCR_CLIENT_FEATURES=perf-layer (both with MC_NO_FOCUS=1), only when
+  5 check          (fast mode) preland.py --quick --base origin/main --keep; its last line must be PRELAND OK (skipped by --no-verify)
+  5 verify         (--full) remote.py verify HEAD --vm <vm> --perf-layer --export      (skipped by --no-verify)
+  6 screens        (--full) screens.py all, then again with MCR_CLIENT_FEATURES=perf-layer (both with MC_NO_FOCUS=1), only when
                    the diff to origin/main (to the pre-land HEAD without one) touches crates/client/, crates/mc-core/ or
                    tools/screens/; failed scenes are re-rendered once on their own (those that then pass are "flaky")
   7 push           git push origin main                                         (skipped by --no-push)
-  clean-merged     remote.py clean_merged_agents on each VM (gcp, oracle): removes the snapshots / targets of agents whose
+  clean-merged     remote.py clean_merged_agents on each VM (aws, oracle): removes the snapshots / targets of agents whose
                    branch is merged into main or gone. Runs at the START of every land (after the preconditions, before
                    the merges, so verify has the disk) and at the END (also when a step fails, e.g. verify; after
                    clean-worktrees, so landed agents have lost their worktree). An agent id with a local worktree is
@@ -37,7 +46,7 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    failed cleanup never fails the land
 With no BRANCH it verifies / screens / pushes the current main.
 
-The last (and only) stdout line is `LANDED <sha>: <n> branch(es), verify OK, screens OK n/n [flaky: ...], pushed` or
+The last (and only) stdout line is `LANDED <sha>: <n> branch(es), check OK|verify OK, screens skipped|screens OK n/n [flaky: ...], pushed` or
 `LAND FAILED at <step>: <reason> (log <path>)`. Exit code 0 / 1.
 """
 import argparse
@@ -285,7 +294,7 @@ def step_promote_vm(c):
     import remote
     merged = c.git("branch", "--merged", "main", "--format=%(refname:short)")[1].split()
     snaps = sorted({remote.snapname_for(n) for n in c.promote_dirs} | set(merged_agent_snaps(merged)))
-    for vm in remote.VMS:
+    for vm in remote.AUTO_VMS:
         rc, lines = remote.promote_overlays(vm, snaps)
         for ln in lines:
             c.say(f"[land] {vm}: {ln}")
@@ -321,7 +330,7 @@ def step_clean_merged(c):
     """remote.py clean_merged_agents on each VM, at the start and the end of a land (c.clean_phase says which). Report only:
     an unreachable VM, a failed cleanup or an exception is written to the log and the land goes on."""
     import remote
-    for vm in remote.VMS:
+    for vm in remote.AUTO_VMS:
         try:
             rc, lines = remote.clean_merged_agents(vm, root=c.root)
         except (Exception, SystemExit) as e:  # remote.py exits on a git / ssh error: reported, never a failure of the land
@@ -395,6 +404,15 @@ def step_verify(c):
     c.verify_note = "verify OK"
 
 
+def step_check(c):
+    """The fast land's check: preland.py on the merged main against origin/main (the union of the merged branches)."""
+    rc, out = c.run([sys.executable, "-I", SCRIPTS / "preland.py", "--quick", "--base", "origin/main", "--keep"])
+    ll = last_line(out)
+    if rc != 0 or not ll.startswith("PRELAND OK"):
+        raise Fail("check", ll)
+    c.verify_note = "check OK"
+
+
 def changed_paths(c):
     base = c.pre_head
     if c.git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main")[0] == 0:
@@ -456,9 +474,10 @@ def step_push(c):
 STEPS = [
     ("promote-vm", step_promote_vm, lambda c: True),
     ("clean-worktrees", step_clean_worktrees, lambda c: bool(c.merged)),
-    ("vm-disk", step_vm_disk, lambda c: not c.args.no_verify),
-    ("verify", step_verify, lambda c: not c.args.no_verify),
-    ("screens", step_screens, lambda c: not c.args.no_screens),
+    ("vm-disk", step_vm_disk, lambda c: c.args.full and not c.args.no_verify),
+    ("check", step_check, lambda c: not c.args.full and not c.args.no_verify),
+    ("verify", step_verify, lambda c: c.args.full and not c.args.no_verify),
+    ("screens", step_screens, lambda c: c.args.full and not c.args.no_screens),
     ("push", step_push, lambda c: not c.args.no_push),
 ]
 
@@ -476,10 +495,11 @@ def final_line(c, ok, err=None):
 def parse_args(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("branches", nargs="*")
+    ap.add_argument("--full", action="store_true", help="the full gate: whole verify + screenshots (before a user build)")
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-screens", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
-    ap.add_argument("--vm", choices=["aws", "oracle", "gcp"], default="aws")
+    ap.add_argument("--vm", choices=["aws", "oracle"], default="aws")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     a.branches = list(dict.fromkeys(a.branches))
@@ -493,7 +513,7 @@ def run(argv, root=ROOT, report_dir=None, hooks=None):
     try:
         step_preconditions(c)
         if args.dry_run:
-            names = ["merge " + b for b in args.branches] + [n for n, _, _ in STEPS if _enabled(c, n)]
+            names = ["merge " + b for b in args.branches] + [n for n, _, on in STEPS if on(c) or (n == "clean-worktrees" and args.branches)]
             c.say("dry run, would: " + "; ".join(names))
             return f"LAND DRY-RUN: {len(args.branches)} branch(es); would run: {', '.join(names) or 'nothing'} (log {c.log_path})", 0
         clean_merged(c, "start")
@@ -519,15 +539,6 @@ def clean_merged(c, phase):
     if phase == "start":
         c.cleaned_start = True
     c.hooks.get("clean-merged", step_clean_merged)(c)
-
-
-def _enabled(c, name):
-    if name == "promote-vm":
-        return True
-    if name == "clean-worktrees":
-        return bool(c.args.branches)
-    return {"vm-disk": not c.args.no_verify, "verify": not c.args.no_verify,
-            "screens": not c.args.no_screens, "push": not c.args.no_push}[name]
 
 
 LOCK = Path("U:/mcwt/reports/land.lock")
