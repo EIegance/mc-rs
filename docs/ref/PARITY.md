@@ -9,7 +9,7 @@ needs this page (`docs/ref/WORKFLOW.md`, feature lane).
    extension with a setting.
 2. A parity fix is done only with a passing differential test against golden data from `oracle/`. Show the test output.
 3. When unsure about vanilla, ask the original jar with a probe; never guess and never hand-code a glitch.
-4. Vanilla export must load in the original client/server (`check_world_export.py`, the `--export` pass of verify).
+4. (Phase 1 only) vanilla export to the original client/server; no longer required for new work (CLAUDE.md rule 3).
 
 ## Pipeline
 - Agent: `porter` (`.claude/agents/porter.md`, Sonnet; Haiku for a mechanical port with an existing oracle test;

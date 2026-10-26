@@ -11,8 +11,9 @@ base layer: it is what you get with an extension off.
 2. Never commit `vendor-private/`, `reference/`, `oracle/golden/`, `oracle/build/`, jars, class files, `.mca` or game
    assets. The repo stays private.
 3. Extensions change the game behind their own setting (a registry row in `crates/mc-settings`). The user decides each
-   default. Don't change vanilla behaviour without a setting. Worlds stay loadable by the original 1.6.4 server:
-   extension-only data is stripped or refused on export, and the user is told what was dropped.
+   default. Don't change vanilla behaviour without a setting. No compatibility with the original 1.6.4 client,
+   server or world files is required for new work (user 2026-10-26: "It's just our version now"): design for our
+   client + server only, and change formats or packets freely (versioned, so our own older worlds still load).
 4. Record decisions: anything not obvious goes to `docs/decisions/pending/<slug>.md`. The user's feature decisions go
    into the extension's design doc (`docs/extensions/`).
 5. End of session: update `docs/PROGRESS.md` (an index, under 50 lines) and `docs/QUEUE.md`.
