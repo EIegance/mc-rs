@@ -459,7 +459,9 @@ def screens_pass(c, label, features):
 
 
 def step_screens(c):
-    if not any(p.startswith(SCREEN_PATHS) for p in changed_paths(c)):
+    # --full is the build gate: it always renders (with no branch the diff to origin/main is empty, and the gate still
+    # has to cover everything the fast lands pushed since the last build)
+    if not c.args.full and not any(p.startswith(SCREEN_PATHS) for p in changed_paths(c)):
         c.screens_note = "screens not needed"
         return
     total = screens_pass(c, "screens", "")
