@@ -1,0 +1,380 @@
+//! Validation of a [`GenConfig`]: ranges that would crash the generator (`nextInt(0)`, empty tables, NaN) or make no
+//! sense, with the path of the offending key in every message.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use crate::types::{biome, GenConfig, OreDist, YRange};
+
+/// One problem: where (`terrain.sea_level`, `ores[3].max_y`) and what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issue {
+    pub path: String,
+    pub message: String,
+}
+
+impl fmt::Display for Issue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.message)
+    }
+}
+
+/// What the validator knows about the world.
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    /// Custom biome ids from the world's biome registry (vanilla `0..=22` is always known).
+    pub custom_biomes: BTreeSet<i32>,
+}
+
+impl Context {
+    fn knows(&self, id: i32) -> bool {
+        (0..=biome::LAST_VANILLA).contains(&id) || self.custom_biomes.contains(&id)
+    }
+}
+
+/// Every problem of the config (empty = valid). Vanilla biomes only.
+pub fn validate(cfg: &GenConfig) -> Vec<Issue> {
+    validate_with(cfg, &Context::default())
+}
+
+pub fn validate_with(cfg: &GenConfig, ctx: &Context) -> Vec<Issue> {
+    let mut v = Validator { ctx, issues: Vec::new() };
+    v.run(cfg);
+    v.issues
+}
+
+struct Validator<'a> {
+    ctx: &'a Context,
+    issues: Vec<Issue>,
+}
+
+const MAX_Y: i32 = 256;
+const MAX_ATTEMPTS: i32 = 10_000;
+
+impl Validator<'_> {
+    fn err(&mut self, path: &str, message: String) {
+        self.issues.push(Issue { path: path.to_string(), message });
+    }
+
+    fn int(&mut self, path: &str, v: i32, lo: i32, hi: i32) {
+        if v < lo || v > hi {
+            self.err(path, format!("must be between {lo} and {hi} (got {v})"));
+        }
+    }
+
+    fn at_least(&mut self, path: &str, v: i32, lo: i32) {
+        if v < lo {
+            self.err(path, format!("must be at least {lo} (got {v})"));
+        }
+    }
+
+    fn float(&mut self, path: &str, v: f64, lo: f64, hi: f64) {
+        if !v.is_finite() {
+            self.err(path, "must be a finite number".into());
+        } else if v < lo || v > hi {
+            self.err(path, format!("must be between {lo} and {hi} (got {v})"));
+        }
+    }
+
+    /// Finite and strictly positive.
+    fn positive(&mut self, path: &str, v: f64) {
+        if !v.is_finite() {
+            self.err(path, "must be a finite number".into());
+        } else if v <= 0.0 {
+            self.err(path, format!("must be greater than 0 (got {v})"));
+        }
+    }
+
+    fn finite(&mut self, path: &str, v: f64) {
+        if !v.is_finite() {
+            self.err(path, "must be a finite number".into());
+        }
+    }
+
+    fn block(&mut self, path: &str, v: i32) {
+        self.int(path, v, 1, 4095);
+    }
+
+    fn biome_id(&mut self, path: &str, id: i32) {
+        if !self.ctx.knows(id) {
+            self.err(path, format!("unknown biome id {id} (vanilla ids are 0..={}, custom ones come from the world's biome registry)", biome::LAST_VANILLA));
+        }
+    }
+
+    fn y_range(&mut self, path: &str, r: YRange) {
+        if r.min < 0 || r.max > MAX_Y || r.min >= r.max {
+            self.err(path, format!("y range must satisfy 0 <= min < max <= {MAX_Y} (got {}..{})", r.min, r.max));
+        }
+    }
+
+    fn run(&mut self, c: &GenConfig) {
+        self.terrain(c);
+        self.surface(c);
+        self.layers(c);
+        self.carvers(c);
+        self.decorators(c);
+        self.decoration(c);
+        self.ores(c);
+        self.extras_features_structures(c);
+    }
+
+    fn terrain(&mut self, c: &GenConfig) {
+        let t = &c.terrain;
+        self.int("terrain.sea_level", t.sea_level, 0, MAX_Y - 1);
+        let names = ["min_limit", "max_limit", "main", "surface", "scale", "depth", "forest"];
+        for (i, n) in names.iter().enumerate() {
+            if !(1..=32).contains(&t.octaves[i]) {
+                self.err(&format!("terrain.octaves[{i}]"), format!("octaves of the {n} noise must be between 1 and 32 (got {})", t.octaves[i]));
+            }
+        }
+        for (p, v) in [
+            ("horizontal_scale", t.horizontal_scale),
+            ("vertical_scale", t.vertical_scale),
+            ("main_xz_div", t.main_xz_div),
+            ("main_y_div", t.main_y_div),
+            ("depth_scale", t.depth_scale),
+            ("depth_div", t.depth_div),
+            ("limit_div", t.limit_div),
+            ("main_div", t.main_div),
+        ] {
+            self.positive(&format!("terrain.{p}"), v);
+        }
+        self.positive("terrain.kernel_base", t.kernel_base as f64);
+        // `1 / sqrt(i*i + j*j + eps)` at the centre cell needs eps > 0.
+        self.positive("terrain.kernel_eps", t.kernel_eps as f64);
+        for (p, v) in [
+            ("height_weight_offset", t.height_weight_offset),
+            ("variation_mul", t.variation_mul),
+            ("variation_add", t.variation_add),
+            ("height_mul", t.height_mul),
+            ("height_sub", t.height_sub),
+        ] {
+            self.finite(&format!("terrain.{p}"), v as f64);
+        }
+        self.positive("terrain.height_div", t.height_div as f64);
+        self.finite("terrain.depth_influence", t.depth_influence);
+        self.float("terrain.falloff", t.falloff, 0.0, 1000.0);
+        self.float("terrain.falloff_below_mult", t.falloff_below_mult, 0.0, 1000.0);
+        self.int("terrain.top_blend", t.top_blend, 0, 32);
+        self.finite("terrain.top_value", t.top_value);
+    }
+
+    fn surface(&mut self, c: &GenConfig) {
+        let s = &c.surface;
+        self.positive("surface.noise_scale", s.noise_scale);
+        self.positive("surface.depth_div", s.depth_div);
+        self.finite("surface.depth_base", s.depth_base);
+        self.float("surface.depth_rand", s.depth_rand, 0.0, 100.0);
+        // `nextInt(bedrock_thickness)`.
+        self.int("surface.bedrock_thickness", s.bedrock_thickness, 1, 64);
+        self.finite("surface.ice_temperature", s.ice_temperature as f64);
+        self.int("surface.shore_below", s.shore_below, 0, 64);
+        self.int("surface.shore_above", s.shore_above, 0, 64);
+    }
+
+    fn layers(&mut self, c: &GenConfig) {
+        let l = &c.layers;
+        if l.biome_table.is_empty() {
+            self.err("layers.biome_table", "must list at least one biome".into());
+        }
+        let mut seen = BTreeSet::new();
+        let mut total: i64 = 0;
+        for (i, &(id, w)) in l.biome_table.iter().enumerate() {
+            self.biome_id(&format!("layers.biome_table[{i}][0]"), id);
+            if !seen.insert(id) {
+                self.err(&format!("layers.biome_table[{i}][0]"), format!("biome {id} is listed twice (add the weights instead)"));
+            }
+            if w < 0 {
+                self.err(&format!("layers.biome_table[{i}][1]"), format!("weight must not be negative (got {w})"));
+            } else {
+                total += w as i64;
+            }
+        }
+        if !l.biome_table.is_empty() && total == 0 {
+            self.err("layers.biome_table", "all weights are 0: at least one biome needs a weight above 0".into());
+        }
+        if total > 100_000 {
+            self.err("layers.biome_table", format!("the weights add up to {total}; keep the sum at or below 100000"));
+        }
+        self.biome_id("layers.cold_keep", l.cold_keep);
+        self.biome_id("layers.cold_fallback", l.cold_fallback);
+        self.int("layers.biome_zooms", l.biome_zooms, 0, 8);
+        self.int("layers.zoom_count", l.zoom_count, 0, 10);
+        self.int("layers.river_zoom_extra", l.river_zoom_extra, 0, 8);
+        for (p, v) in [
+            ("island_chance", l.island_chance),
+            ("snowy_chance", l.snowy_chance),
+            ("mushroom_chance", l.mushroom_chance),
+            ("hills_chance", l.hills_chance),
+        ] {
+            self.int(&format!("layers.{p}"), v, 1, 1_000_000);
+        }
+    }
+
+    fn carvers(&mut self, c: &GenConfig) {
+        let k = &c.carvers;
+        self.int("carvers.range", k.range, 1, 16);
+        self.int("carvers.lava_level", k.lava_level, 0, MAX_Y - 1);
+        self.int("carvers.max_y", k.max_y, 1, MAX_Y - 1);
+        let ca = &k.caves;
+        self.int("carvers.caves.count_max", ca.count_max, 1, 1000);
+        self.int("carvers.caves.rarity", ca.rarity, 1, 100_000);
+        self.int("carvers.caves.y_span", ca.y_span, 1, MAX_Y);
+        // `nextInt(nextInt(y_span) + y_off)` can see 0 + y_off.
+        self.int("carvers.caves.y_off", ca.y_off, 1, MAX_Y);
+        self.int("carvers.caves.room_chance", ca.room_chance, 1, 100_000);
+        self.int("carvers.caves.extra_tunnels", ca.extra_tunnels, 1, 100);
+        let r = &k.ravines;
+        self.int("carvers.ravines.rarity", r.rarity, 1, 100_000);
+        self.int("carvers.ravines.y_span", r.y_span, 1, MAX_Y);
+        self.int("carvers.ravines.y_off", r.y_off, 1, MAX_Y);
+        self.int("carvers.ravines.y_min", r.y_min, 0, MAX_Y - 1);
+        self.positive("carvers.ravines.height_ratio", r.height_ratio);
+    }
+
+    fn decorators(&mut self, c: &GenConfig) {
+        let mut seen = BTreeSet::new();
+        for (i, d) in c.decorators.iter().enumerate() {
+            let p = format!("decorators[{i}]");
+            self.biome_id(&format!("{p}.biome"), d.biome);
+            if !seen.insert(d.biome) {
+                self.err(&format!("{p}.biome"), format!("biome {} has two decorator entries", d.biome));
+            }
+            for (n, v) in [
+                ("lily_pad_attempts", d.lily_pad_attempts),
+                ("tree_attempts", d.tree_attempts),
+                ("flower_attempts", d.flower_attempts),
+                ("grass_attempts", d.grass_attempts),
+                ("dead_bush_attempts", d.dead_bush_attempts),
+                ("mushroom_attempts", d.mushroom_attempts),
+                ("sugarcane_attempts", d.sugarcane_attempts),
+                ("cactus_attempts", d.cactus_attempts),
+                ("gravel_patch_attempts", d.gravel_patch_attempts),
+                ("sand_patch_attempts", d.sand_patch_attempts),
+                ("clay_patch_attempts", d.clay_patch_attempts),
+                ("huge_mushroom_attempts", d.huge_mushroom_attempts),
+            ] {
+                // Negative counts mean "none" in vanilla (-999 for biomes without trees).
+                if v > MAX_ATTEMPTS {
+                    self.err(&format!("{p}.{n}"), format!("must be at most {MAX_ATTEMPTS} (got {v})"));
+                }
+            }
+        }
+        // The generator looks every biome up; vanilla ids must all have an entry, and so must the table's biomes.
+        for id in 0..=biome::LAST_VANILLA {
+            if !seen.contains(&id) {
+                self.err("decorators", format!("no entry for vanilla biome {id}"));
+            }
+        }
+        for &(id, _) in &c.layers.biome_table {
+            if !seen.contains(&id) && self.ctx.knows(id) {
+                self.err("decorators", format!("biome {id} is in layers.biome_table but has no decorator entry"));
+            }
+        }
+    }
+
+    fn decoration(&mut self, c: &GenConfig) {
+        let d = &c.decoration;
+        self.int("decoration.sand_size", d.sand_size, 0, 128);
+        self.int("decoration.clay_size", d.clay_size, 0, 128);
+        self.block("decoration.gravel_block", d.gravel_block);
+        self.int("decoration.gravel_size", d.gravel_size, 0, 128);
+        for (p, v) in [
+            ("extra_tree_chance", d.extra_tree_chance),
+            ("second_flower_chance", d.second_flower_chance),
+            ("pumpkin_chance", d.pumpkin_chance),
+            ("brown_mushroom_chance", d.brown_mushroom_chance),
+            ("red_mushroom_chance", d.red_mushroom_chance),
+        ] {
+            self.int(&format!("decoration.{p}"), v, 1, 1_000_000);
+        }
+        self.int("decoration.extra_sugarcane_attempts", d.extra_sugarcane_attempts, 0, MAX_ATTEMPTS);
+        for (p, r) in [
+            ("flower_y", d.flower_y),
+            ("grass_y", d.grass_y),
+            ("dead_bush_y", d.dead_bush_y),
+            ("lily_pad_y", d.lily_pad_y),
+            ("mushroom_y", d.mushroom_y),
+            ("sugarcane_y", d.sugarcane_y),
+            ("cactus_y", d.cactus_y),
+            ("pumpkin_y", d.pumpkin_y),
+        ] {
+            self.y_range(&format!("decoration.{p}"), r);
+        }
+    }
+
+    fn ores(&mut self, c: &GenConfig) {
+        for (i, o) in c.ores.iter().enumerate() {
+            let p = format!("ores[{i}]");
+            self.block(&format!("{p}.block"), o.block);
+            self.int(&format!("{p}.size"), o.size, 1, 128);
+            self.int(&format!("{p}.count"), o.count, 0, MAX_ATTEMPTS);
+            match o.dist {
+                OreDist::Linear => {
+                    if o.min_y > o.max_y {
+                        self.err(&format!("{p}.max_y"), format!("max_y must not be below min_y (min_y {}, max_y {})", o.min_y, o.max_y));
+                    } else if o.min_y < 0 || o.max_y > MAX_Y || o.min_y == o.max_y {
+                        self.err(&p, format!("a linear ore needs 0 <= min_y < max_y <= {MAX_Y} (got {}..{})", o.min_y, o.max_y));
+                    }
+                }
+                OreDist::Triangular => {
+                    // Centre `min_y`, spread `max_y`: the heights run over `min_y - max_y .. min_y + max_y`.
+                    self.int(&format!("{p}.max_y"), o.max_y, 1, MAX_Y);
+                    self.int(&format!("{p}.min_y"), o.min_y, 0, MAX_Y);
+                }
+            }
+        }
+    }
+
+    fn extras_features_structures(&mut self, c: &GenConfig) {
+        let e = &c.biome_extras;
+        self.int("biome_extras.desert_well_chance", e.desert_well_chance, 1, 1_000_000);
+        self.int("biome_extras.emerald_base", e.emerald_base, 0, MAX_ATTEMPTS);
+        self.int("biome_extras.emerald_extra", e.emerald_extra, 1, MAX_ATTEMPTS);
+        self.int("biome_extras.emerald_y_span", e.emerald_y_span, 1, MAX_Y);
+        self.int("biome_extras.emerald_y_min", e.emerald_y_min, 0, MAX_Y - 1);
+        self.int("biome_extras.silverfish_count", e.silverfish_count, 0, MAX_ATTEMPTS);
+        self.int("biome_extras.silverfish_size", e.silverfish_size, 1, 128);
+        self.int("biome_extras.silverfish_max_y", e.silverfish_max_y, 1, MAX_Y);
+        self.int("biome_extras.jungle_vines", e.jungle_vines, 0, MAX_ATTEMPTS);
+
+        let f = &c.features;
+        self.int("features.water_lake_chance", f.water_lake_chance, 1, 1_000_000);
+        self.int("features.water_lake_y", f.water_lake_y, 1, MAX_Y);
+        self.int("features.lava_lake_chance", f.lava_lake_chance, 1, 1_000_000);
+        self.int("features.lava_lake_span", f.lava_lake_span, 1, MAX_Y);
+        self.int("features.lava_lake_off", f.lava_lake_off, 1, MAX_Y);
+        self.int("features.lava_lake_surface", f.lava_lake_surface, 0, MAX_Y - 1);
+        self.int("features.lava_lake_surface_chance", f.lava_lake_surface_chance, 1, 1_000_000);
+        self.int("features.dungeon_attempts", f.dungeon_attempts, 0, 1000);
+        self.int("features.dungeon_y", f.dungeon_y, 1, MAX_Y);
+        self.int("features.water_spring.count", f.water_spring.count, 0, MAX_ATTEMPTS);
+        self.int("features.water_spring.span", f.water_spring.span, 1, MAX_Y);
+        self.int("features.water_spring.off", f.water_spring.off, 1, MAX_Y);
+        self.int("features.lava_spring.count", f.lava_spring.count, 0, MAX_ATTEMPTS);
+        self.int("features.lava_spring.span", f.lava_spring.span, 1, MAX_Y);
+        self.int("features.lava_spring.off", f.lava_spring.off, 1, MAX_Y);
+        self.int("features.lava_spring.off2", f.lava_spring.off2, 1, MAX_Y);
+
+        let s = &c.structures;
+        self.float("structures.mineshaft_chance", s.mineshaft_chance, 0.0, 1.0);
+        self.int("structures.village_gap", s.village_gap, 0, 1000);
+        if s.village_distance <= s.village_gap {
+            self.err("structures.village_distance", format!("must be greater than village_gap {} (got {})", s.village_gap, s.village_distance));
+        } else if s.village_distance > 10_000 {
+            self.err("structures.village_distance", format!("must be at most 10000 (got {})", s.village_distance));
+        }
+        self.at_least("structures.village_size", s.village_size, 0);
+        self.int("structures.temple_gap", s.temple_gap, 0, 1000);
+        if s.temple_distance <= s.temple_gap {
+            self.err("structures.temple_distance", format!("must be greater than temple_gap {} (got {})", s.temple_gap, s.temple_distance));
+        } else if s.temple_distance > 10_000 {
+            self.err("structures.temple_distance", format!("must be at most 10000 (got {})", s.temple_distance));
+        }
+        if !(1..=128).contains(&s.stronghold_count) {
+            self.err("structures.stronghold_count", format!("must be between 1 and 128 (got {})", s.stronghold_count));
+        }
+        self.float("structures.stronghold_distance", s.stronghold_distance, 1.0, 1_000_000.0);
+        self.int("structures.stronghold_spread", s.stronghold_spread, 1, 1000);
+    }
+}

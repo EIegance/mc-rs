@@ -9,6 +9,7 @@ publish.workspace = true
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib"] }
 libz-sys = { version = "1.1.29", default-features = false, features = ["static"] }
 mc-jvm = { path = "../mc-jvm" }
+mc-worldgen-config = { path = "../mc-worldgen-config" }
 
 [features]
 # The performance layer (docs/PERF.md round 2): pure work on worker threads, committed in vanilla order. Off by

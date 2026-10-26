@@ -1,0 +1,634 @@
+//! `GenConfig`: every number the overworld generator reads (moved here from mc-core by WG-A3; mc-core re-exports it).
+//!
+//! `GenConfig::default()` (= `GenConfig::vanilla(BaseKind::VanillaDefault)`) holds exactly the constants the generator
+//! used before it was parametrised, so a generator built from it makes byte-identical chunks (same `Random` draw order,
+//! same integer / float types and casts: every field has the type of the literal it replaced). A config is plain data
+//! (`Send + Sync`), shared as an `Arc` by the chunk source, the terrain workers and the population.
+//!
+//! Every type is serde-serialisable; unknown keys are refused. Partial files are completed from a base preset before
+//! they are deserialised (see `document`), so a field never needs a serde default.
+
+use serde::{Deserialize, Serialize};
+
+/// The vanilla base a config starts from (the world generator type decides the layer stack's numbers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BaseKind {
+    /// 1.6.4 default world type.
+    #[serde(rename = "vanilla-default")]
+    VanillaDefault,
+    /// 1.6.4 large biomes (the biome zoom is 6).
+    #[serde(rename = "vanilla-large-biomes")]
+    VanillaLargeBiomes,
+    /// `default_1_1`: worlds from 1.1 (no jungle in the biome table).
+    #[serde(rename = "vanilla-1-1")]
+    Vanilla11,
+}
+
+impl BaseKind {
+    pub const ALL: [BaseKind; 3] = [BaseKind::VanillaDefault, BaseKind::VanillaLargeBiomes, BaseKind::Vanilla11];
+
+    /// The name used in the `base` key of a config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            BaseKind::VanillaDefault => "vanilla-default",
+            BaseKind::VanillaLargeBiomes => "vanilla-large-biomes",
+            BaseKind::Vanilla11 => "vanilla-1-1",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<BaseKind> {
+        Self::ALL.into_iter().find(|b| b.name() == name)
+    }
+}
+
+/// Vanilla biome ids the vanilla tables use.
+pub mod biome {
+    pub const OCEAN: i32 = 0;
+    pub const PLAINS: i32 = 1;
+    pub const DESERT: i32 = 2;
+    pub const EXTREME_HILLS: i32 = 3;
+    pub const FOREST: i32 = 4;
+    pub const TAIGA: i32 = 5;
+    pub const SWAMPLAND: i32 = 6;
+    pub const ICE_PLAINS: i32 = 12;
+    pub const JUNGLE: i32 = 21;
+    /// The highest vanilla biome id.
+    pub const LAST_VANILLA: i32 = 22;
+}
+
+/// The class of a `Biome.BY_ID` entry (`<Kind>Biome`): decides `pickTree`, `pickPlant` and `decorate`.
+/// (`StoneBeach` is the class of PLAINS in these mappings.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BiomeKind {
+    Beach,
+    Desert,
+    ExtremeHills,
+    Forest,
+    Hell,
+    Ice,
+    Jungle,
+    Mushroom,
+    Ocean,
+    River,
+    StoneBeach,
+    Swamp,
+    Taiga,
+    TheEnd,
+}
+
+/// The whole generator configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GenConfig {
+    pub terrain: TerrainConfig,
+    pub surface: SurfaceConfig,
+    pub layers: LayerConfig,
+    pub carvers: CarverConfig,
+    /// The per-biome decorator table (attempt counts), one entry per biome id.
+    pub decorators: Vec<BiomeDecorator>,
+    pub decoration: DecorationRules,
+    /// The ores, in placement order (`FeatureDecorator.placeVeins`).
+    pub ores: Vec<OreSpec>,
+    pub biome_extras: BiomeExtras,
+    pub features: FeatureConfig,
+    pub structures: StructureConfig,
+}
+
+impl GenConfig {
+    /// The vanilla 1.6.4 config of a base (the base decides the layer stack's numbers). Takes anything that converts
+    /// to a [`BaseKind`] (mc-core converts its `WorldGeneratorType`).
+    pub fn vanilla(base: impl Into<BaseKind>) -> Self {
+        let base = base.into();
+        Self {
+            terrain: TerrainConfig::default(),
+            surface: SurfaceConfig::default(),
+            layers: LayerConfig::vanilla(base),
+            carvers: CarverConfig::default(),
+            decorators: crate::vanilla::decorators(),
+            decoration: DecorationRules::default(),
+            ores: OreSpec::vanilla(),
+            biome_extras: BiomeExtras::default(),
+            features: FeatureConfig::default(),
+            structures: StructureConfig::default(),
+        }
+    }
+
+    /// The decorator of a biome id.
+    pub fn decorator(&self, biome: i32) -> &BiomeDecorator {
+        self.decorators.iter().find(|d| d.biome == biome).unwrap_or_else(|| panic!("no decorator for biome {biome}"))
+    }
+}
+
+impl Default for GenConfig {
+    fn default() -> Self {
+        Self::vanilla(BaseKind::VanillaDefault)
+    }
+}
+
+/// `ChunkProviderGenerate`: the density grid and its noise.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainConfig {
+    /// Water fills air below this y (63), also the surface rules' sea level.
+    pub sea_level: i32,
+    /// Octaves of the noise sets, in construction order: min limit, max limit, main, surface, scale, depth, forest.
+    pub octaves: [usize; 7],
+    pub horizontal_scale: f64,
+    pub vertical_scale: f64,
+    /// The main noise is sampled at `horizontal_scale / main_xz_div` (and `vertical_scale / main_y_div`).
+    pub main_xz_div: f64,
+    pub main_y_div: f64,
+    /// Horizontal scale of the depth noise (both axes).
+    pub depth_scale: f64,
+    pub depth_div: f64,
+    /// `min / limit_div`, `max / limit_div`.
+    pub limit_div: f64,
+    /// `(main / main_div + 1) / 2` blends min and max.
+    pub main_div: f64,
+    /// `weight = kernel_base / sqrt(i * i + j * j + kernel_eps)` over the 5x5 biome kernel.
+    pub kernel_base: f32,
+    pub kernel_eps: f32,
+    /// `weight /= base_height + height_weight_offset`; halved where the neighbour is higher than the centre.
+    pub height_weight_offset: f32,
+    pub variation_mul: f32,
+    pub variation_add: f32,
+    /// `height = (height * height_mul - height_sub) / height_div`.
+    pub height_mul: f32,
+    pub height_sub: f32,
+    pub height_div: f32,
+    /// How much the depth noise moves the height (`d * depth_influence`).
+    pub depth_influence: f64,
+    /// `(k - centre) * falloff * ...`: stronger falloff squeezes the terrain (12).
+    pub falloff: f64,
+    /// Falloff below the centre is multiplied by this (4).
+    pub falloff_below_mult: f64,
+    /// The top `top_blend` cells of the grid are faded to `top_value`.
+    pub top_blend: i32,
+    pub top_value: f64,
+}
+
+impl Default for TerrainConfig {
+    fn default() -> Self {
+        Self {
+            sea_level: 63,
+            octaves: [16, 16, 8, 4, 10, 16, 8],
+            horizontal_scale: 684.412,
+            vertical_scale: 684.412,
+            main_xz_div: 80.0,
+            main_y_div: 160.0,
+            depth_scale: 200.0,
+            depth_div: 8000.0,
+            limit_div: 512.0,
+            main_div: 10.0,
+            kernel_base: 10.0,
+            kernel_eps: 0.2,
+            height_weight_offset: 2.0,
+            variation_mul: 0.9,
+            variation_add: 0.1,
+            height_mul: 4.0,
+            height_sub: 1.0,
+            height_div: 8.0,
+            depth_influence: 0.2,
+            falloff: 12.0,
+            falloff_below_mult: 4.0,
+            top_blend: 4,
+            top_value: -10.0,
+        }
+    }
+}
+
+/// `buildSurfaces`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceConfig {
+    /// The surface depth noise scale (`0.03125`; the noise is sampled at twice it).
+    pub noise_scale: f64,
+    /// `depth = noise / depth_div + depth_base + random * depth_rand`.
+    pub depth_div: f64,
+    pub depth_base: f64,
+    pub depth_rand: f64,
+    /// Bedrock where `y <= nextInt(bedrock_thickness)`.
+    pub bedrock_thickness: i32,
+    /// Biomes colder than this freeze the water at sea level to ice.
+    pub ice_temperature: f32,
+    /// The beach band: the biome's own top/filler blocks are used from `sea - shore_below` to `sea + shore_above`.
+    pub shore_below: i32,
+    pub shore_above: i32,
+}
+
+impl Default for SurfaceConfig {
+    fn default() -> Self {
+        Self {
+            noise_scale: 0.03125,
+            depth_div: 3.0,
+            depth_base: 3.0,
+            depth_rand: 0.25,
+            bedrock_thickness: 5,
+            ice_temperature: 0.15,
+            shore_below: 4,
+            shore_above: 1,
+        }
+    }
+}
+
+/// The GenLayer biome stack (`Layer.init`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LayerConfig {
+    /// `BiomeInit`'s table: `(biome id, weight)`; a pick draws `nextInt(sum of weights)`, so weights of 1 are the
+    /// original's `nextInt(length)`.
+    pub biome_table: Vec<(i32, i32)>,
+    /// The snowy regions keep a taiga pick and turn every other pick into `cold_fallback`.
+    pub cold_keep: i32,
+    pub cold_fallback: i32,
+    /// Zooms after `BiomeInit` (2).
+    pub biome_zooms: i32,
+    /// Zooms of the hills / biome branch (4; 6 for large biomes): the biome size.
+    pub zoom_count: i32,
+    /// The river branch zooms `zoom_count + river_zoom_extra` times (2).
+    pub river_zoom_extra: i32,
+    /// `IslandLayer`: land where `nextInt(island_chance) == 0` (10).
+    pub island_chance: i32,
+    /// `AddSnowyBiomes`: ice plains where `nextInt(snowy_chance) == 0` (5).
+    pub snowy_chance: i32,
+    /// `AddMushroomIsland`: `nextInt(mushroom_chance) == 0` in open ocean (100).
+    pub mushroom_chance: i32,
+    /// `RegionHills`: a hill where `nextInt(hills_chance) == 0` (3).
+    pub hills_chance: i32,
+}
+
+impl LayerConfig {
+    pub fn vanilla(base: impl Into<BaseKind>) -> Self {
+        use biome::*;
+        let base = base.into();
+        let list: &[i32] = if base == BaseKind::Vanilla11 {
+            &[DESERT, FOREST, EXTREME_HILLS, SWAMPLAND, PLAINS, TAIGA]
+        } else {
+            &[DESERT, FOREST, EXTREME_HILLS, SWAMPLAND, PLAINS, TAIGA, JUNGLE]
+        };
+        Self {
+            biome_table: list.iter().map(|&b| (b, 1)).collect(),
+            cold_keep: TAIGA,
+            cold_fallback: ICE_PLAINS,
+            biome_zooms: 2,
+            zoom_count: if base == BaseKind::VanillaLargeBiomes { 6 } else { 4 },
+            river_zoom_extra: 2,
+            island_chance: 10,
+            snowy_chance: 5,
+            mushroom_chance: 100,
+            hills_chance: 3,
+        }
+    }
+
+    /// The table with every biome repeated by its weight: `expanded[nextInt(len)]` is the weighted pick.
+    pub fn expanded_table(&self) -> Vec<i32> {
+        self.biome_table.iter().flat_map(|&(b, w)| std::iter::repeat_n(b, w.max(0) as usize)).collect()
+    }
+}
+
+/// Caves and ravines.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CarverConfig {
+    /// How many chunks around the chunk a carver start can lie (8).
+    pub range: i32,
+    pub caves: CaveConfig,
+    pub ravines: RavineConfig,
+    /// Carved cells below this y become flowing lava (10).
+    pub lava_level: i32,
+    /// Carving stops at this y (120).
+    pub max_y: i32,
+}
+
+impl Default for CarverConfig {
+    fn default() -> Self {
+        Self { range: 8, caves: CaveConfig::default(), ravines: RavineConfig::default(), lava_level: 10, max_y: 120 }
+    }
+}
+
+/// `CaveWorldCarver.place`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CaveConfig {
+    pub enabled: bool,
+    /// Caves per start: `nextInt(nextInt(nextInt(count_max) + 1) + 1)` (40).
+    pub count_max: i32,
+    /// Only one start in `rarity` has caves (15).
+    pub rarity: i32,
+    /// A cave starts at `nextInt(nextInt(y_span) + y_off)` (120, 8).
+    pub y_span: i32,
+    pub y_off: i32,
+    /// One cave in `room_chance` has a round room (4).
+    pub room_chance: i32,
+    /// A room adds `nextInt(extra_tunnels)` tunnels (4).
+    pub extra_tunnels: i32,
+}
+
+impl Default for CaveConfig {
+    fn default() -> Self {
+        Self { enabled: true, count_max: 40, rarity: 15, y_span: 120, y_off: 8, room_chance: 4, extra_tunnels: 4 }
+    }
+}
+
+/// `RavineWorldCarver.place`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RavineConfig {
+    pub enabled: bool,
+    /// One start in `rarity` has a ravine (50).
+    pub rarity: i32,
+    /// Starts at `nextInt(nextInt(y_span) + y_off) + y_min` (40, 8, 20).
+    pub y_span: i32,
+    pub y_off: i32,
+    pub y_min: i32,
+    /// Height of the ellipsoid over its width (3).
+    pub height_ratio: f64,
+}
+
+impl Default for RavineConfig {
+    fn default() -> Self {
+        Self { enabled: true, rarity: 50, y_span: 40, y_off: 8, y_min: 20, height_ratio: 3.0 }
+    }
+}
+
+/// One biome's `FeatureDecorator` counts (attempts per chunk; negative counts mean none). The same fields as
+/// `decorator_table::DecoratorProps`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BiomeDecorator {
+    pub biome: i32,
+    pub kind: BiomeKind,
+    pub lily_pad_attempts: i32,
+    pub tree_attempts: i32,
+    pub flower_attempts: i32,
+    pub grass_attempts: i32,
+    pub dead_bush_attempts: i32,
+    pub mushroom_attempts: i32,
+    pub sugarcane_attempts: i32,
+    pub cactus_attempts: i32,
+    pub gravel_patch_attempts: i32,
+    pub sand_patch_attempts: i32,
+    pub clay_patch_attempts: i32,
+    pub huge_mushroom_attempts: i32,
+    pub place_lakes: bool,
+}
+
+/// A height range `[min, max)` drawn as `nextInt(max - min) + min`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct YRange {
+    pub min: i32,
+    pub max: i32,
+}
+
+impl YRange {
+    pub const fn new(min: i32, max: i32) -> Self {
+        Self { min, max }
+    }
+}
+
+/// The numbers shared by all biomes in `FeatureDecorator.decorate()` (after the ores).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DecorationRules {
+    /// Sand patch (block 12, size 7), clay patch (size 4); the gravel loop places the sand patch too (vanilla bug,
+    /// kept: `gravel_block` is 12).
+    pub sand_size: i32,
+    pub clay_size: i32,
+    pub gravel_block: i32,
+    pub gravel_size: i32,
+    /// One more tree with chance 1 in this (10).
+    pub extra_tree_chance: i32,
+    /// After each flower, a second kind with chance 1 in this (4).
+    pub second_flower_chance: i32,
+    pub flower_y: YRange,
+    pub grass_y: YRange,
+    pub dead_bush_y: YRange,
+    pub lily_pad_y: YRange,
+    pub mushroom_y: YRange,
+    pub sugarcane_y: YRange,
+    pub cactus_y: YRange,
+    pub pumpkin_y: YRange,
+    /// The attempts of the sugar cane loop every biome has (10).
+    pub extra_sugarcane_attempts: i32,
+    /// A pumpkin patch with chance 1 in this (32).
+    pub pumpkin_chance: i32,
+    /// The mushroom chances: brown 1 in 4, red 1 in 8, per attempt and once per chunk.
+    pub brown_mushroom_chance: i32,
+    pub red_mushroom_chance: i32,
+}
+
+impl Default for DecorationRules {
+    fn default() -> Self {
+        let y = YRange::new(0, 128);
+        Self {
+            sand_size: 7,
+            clay_size: 4,
+            gravel_block: 12,
+            gravel_size: 7,
+            extra_tree_chance: 10,
+            second_flower_chance: 4,
+            flower_y: y,
+            grass_y: y,
+            dead_bush_y: y,
+            lily_pad_y: y,
+            mushroom_y: y,
+            sugarcane_y: y,
+            cactus_y: y,
+            pumpkin_y: y,
+            extra_sugarcane_attempts: 10,
+            pumpkin_chance: 32,
+            brown_mushroom_chance: 4,
+            red_mushroom_chance: 8,
+        }
+    }
+}
+
+/// How an ore's height is drawn.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OreDist {
+    /// `nextInt(max - min) + min`.
+    Linear,
+    /// `nextInt(max) + nextInt(max) + (min - max)`: a triangle around `min` (lapis: min 16, max 16).
+    Triangular,
+}
+
+/// One ore (`placeVeinLinear` / `placeVeinTriangular`): `count` veins of up to `size` blocks of `block` per chunk,
+/// replacing stone.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OreSpec {
+    pub block: i32,
+    pub size: i32,
+    pub count: i32,
+    pub min_y: i32,
+    pub max_y: i32,
+    pub dist: OreDist,
+}
+
+impl OreSpec {
+    /// Dirt, gravel, coal, iron, gold, redstone, diamond (linear), lapis (triangular), in vanilla order.
+    pub fn vanilla() -> Vec<OreSpec> {
+        let l = |block, size, count, min_y, max_y| OreSpec { block, size, count, min_y, max_y, dist: OreDist::Linear };
+        vec![
+            l(3, 32, 20, 0, 128),
+            l(13, 32, 10, 0, 128),
+            l(16, 16, 20, 0, 128),
+            l(15, 8, 20, 0, 64),
+            l(14, 8, 2, 0, 32),
+            l(73, 7, 8, 0, 16),
+            l(56, 7, 1, 0, 16),
+            OreSpec { block: 21, size: 6, count: 1, min_y: 16, max_y: 16, dist: OreDist::Triangular },
+        ]
+    }
+}
+
+/// The extras of single biome classes.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BiomeExtras {
+    /// Deserts: a well with chance 1 in this (1000).
+    pub desert_well_chance: i32,
+    /// Extreme hills: `emerald_base + nextInt(emerald_extra)` emerald attempts at `nextInt(emerald_y_span) + emerald_y_min`.
+    pub emerald_base: i32,
+    pub emerald_extra: i32,
+    pub emerald_y_span: i32,
+    pub emerald_y_min: i32,
+    /// Extreme hills: silverfish veins (monster egg, size 8) below y 64.
+    pub silverfish_count: i32,
+    pub silverfish_size: i32,
+    pub silverfish_max_y: i32,
+    /// Jungles: vine attempts (50) at y 64.
+    pub jungle_vines: i32,
+}
+
+impl Default for BiomeExtras {
+    fn default() -> Self {
+        Self {
+            desert_well_chance: 1000,
+            emerald_base: 3,
+            emerald_extra: 6,
+            emerald_y_span: 28,
+            emerald_y_min: 4,
+            silverfish_count: 7,
+            silverfish_size: 8,
+            silverfish_max_y: 64,
+            jungle_vines: 50,
+        }
+    }
+}
+
+/// Lakes, dungeons and springs.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FeatureConfig {
+    /// A water lake with chance 1 in this (4), not in deserts, at `nextInt(lake_y)`.
+    pub water_lake_chance: i32,
+    pub water_lake_y: i32,
+    /// A lava lake with chance 1 in this (8), at `nextInt(nextInt(lava_lake_span) + lava_lake_off)`; above
+    /// `lava_lake_surface` only with chance 1 in `lava_lake_surface_chance` (63, 10).
+    pub lava_lake_chance: i32,
+    pub lava_lake_span: i32,
+    pub lava_lake_off: i32,
+    pub lava_lake_surface: i32,
+    pub lava_lake_surface_chance: i32,
+    pub dungeon_attempts: i32,
+    pub dungeon_y: i32,
+    pub water_spring: WaterSpring,
+    pub lava_spring: LavaSpring,
+}
+
+impl Default for FeatureConfig {
+    fn default() -> Self {
+        Self {
+            water_lake_chance: 4,
+            water_lake_y: 128,
+            lava_lake_chance: 8,
+            lava_lake_span: 120,
+            lava_lake_off: 8,
+            lava_lake_surface: 63,
+            lava_lake_surface_chance: 10,
+            dungeon_attempts: 8,
+            dungeon_y: 128,
+            water_spring: WaterSpring::default(),
+            lava_spring: LavaSpring::default(),
+        }
+    }
+}
+
+/// `LiquidFallFeature(water)` attempts: `count` at `nextInt(nextInt(span) + off)`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WaterSpring {
+    pub count: i32,
+    pub span: i32,
+    pub off: i32,
+}
+
+impl Default for WaterSpring {
+    fn default() -> Self {
+        Self { count: 50, span: 120, off: 8 }
+    }
+}
+
+/// `LiquidFallFeature(lava)` attempts: `count` at `nextInt(nextInt(nextInt(span) + off) + off2)`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LavaSpring {
+    pub count: i32,
+    pub span: i32,
+    pub off: i32,
+    pub off2: i32,
+}
+
+impl Default for LavaSpring {
+    fn default() -> Self {
+        Self { count: 20, span: 112, off: 8, off2: 8 }
+    }
+}
+
+/// The structure features that start while chunks generate (a disabled one makes no new starts; starts already
+/// saved keep placing their pieces).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StructureConfig {
+    pub mineshaft: bool,
+    /// Mineshaft: chance per chunk (0.01).
+    pub mineshaft_chance: f64,
+    pub village: bool,
+    /// Village / temple: the size of a region in chunks (32) and the gap to its edge (8).
+    pub village_distance: i32,
+    pub village_gap: i32,
+    /// Village size option (0).
+    pub village_size: i32,
+    pub stronghold: bool,
+    pub stronghold_count: usize,
+    pub stronghold_distance: f64,
+    pub stronghold_spread: i32,
+    pub temple: bool,
+    pub temple_distance: i32,
+    pub temple_gap: i32,
+}
+
+impl Default for StructureConfig {
+    fn default() -> Self {
+        Self {
+            mineshaft: true,
+            mineshaft_chance: 0.01,
+            village: true,
+            village_distance: 32,
+            village_gap: 8,
+            village_size: 0,
+            stronghold: true,
+            stronghold_count: 3,
+            stronghold_distance: 32.0,
+            stronghold_spread: 3,
+            temple: true,
+            temple_distance: 32,
+            temple_gap: 8,
+        }
+    }
+}
+
