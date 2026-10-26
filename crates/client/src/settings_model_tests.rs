@@ -133,13 +133,15 @@ fn the_status_line_names_the_renderer_a_greyed_row_needs() {
 #[test]
 fn restart_and_next_world_lines_name_the_pages_rows_only() {
     let lines = status_lines(PageId::Performance, VULKAN_RUNS, &["renderer", "vk_tier", "sound_music"], &["simulation_distance"]);
-    assert_eq!(lines, ["Restart to apply: Renderer"]);
+    // (the OpenGL-only No-Error Context row is greyed while Vulkan runs, which the status line names)
+    assert_eq!(lines, ["Needs the OpenGL renderer.", "Restart to apply: Renderer"]);
     let lines = status_lines(PageId::Gameplay, VULKAN_RUNS, &["renderer"], &["simulation_distance", "share_skin", "enchanting_rework"]);
     assert_eq!(lines, ["Applies to the next world: Simulation, Enchanting Rework"]);
     assert!(status_lines(PageId::Gameplay, VULKAN_RUNS, &[], &[]).is_empty());
     // (the pair's button names the running renderer's key)
     assert_eq!(status_lines(PageId::Performance, OPENGL_RUNS, &["section_graph_gl"], &[]), ["Restart to apply: Graph Culling"]);
-    assert!(status_lines(PageId::Performance, VULKAN_RUNS, &["section_graph_gl"], &[]).is_empty());
+    // (the greyed OpenGL-only No-Error Context row names the renderer it needs, as the Vulkan rows do under OpenGL)
+    assert_eq!(status_lines(PageId::Performance, VULKAN_RUNS, &["section_graph_gl"], &[]), ["Needs the OpenGL renderer."]);
 }
 
 #[test]
