@@ -323,6 +323,49 @@ In the `ProjectileAttack` goal tick (`mobs.rs` 3274), skeletons only (a wither s
 Defaults: 3 shots, 6 ticks apart, +30 ticks cooldown, follow-up divergence x 1.5, damage x 1.0. Rate at long range:
 vanilla 1 arrow / 60 ticks, burst 3 / 90 ticks (2x; at short range 3 / 50 vs 1 / 20).
 
+### 4.3a Parkour redone (PT9, 2026-10-26)
+
+The first parkour (4.3 above) walked straight to a brink found within 2 blocks of the mob, planned only landings with a gap
+before them and within 3 blocks below, and started a walk-off with the mob still glued to the ground (ground friction ate the
+speed). A mob high up never found a landing; a mob at a brink often made a hop in place. The redo follows the mod's search
+closely and adds what it lacks:
+- **Take-off cells.** The area the mob can walk to within 8 blocks is flooded (4 neighbours; up 1, down 3 as the path finder).
+  Cells next to a gap (no standing place, no wall at body height) are take-off cells, cheapest first (steps + half the
+  distance left). The mod only jumps from where the mob stands; this is what makes a wall with an opening, or a platform
+  corner, work: the mob walks the route (corners and steps stored as up to 10 waypoints) to the take-off cell.
+- **Search.** From a take-off cell the mod's rays (within 50 degrees of the target direction; every 1/8 block for 2 blocks)
+  find the brink; the columns 1..max-d+1 beyond it (3/4/5 by speed) give the landings: the highest standing place within
+  `parkour.max-drop` below and 1 above, headroom, no fence top / lava / fire / cactus, no lava or cactus in the column. A
+  place the flood reaches by walking is no landing; a landing must bring the mob 1 block closer (2 for a drop beyond 3).
+  The aims are the middle of the block, then the two points nearest the brink. Candidates are scored (walk steps + half the
+  distance left + jump length + 0.3 per block of drop) and tried best first.
+- **Drops.** A drop costs `ceil(drop - 3)` fall damage; a mob takes it only if that is at most half its health, and not past
+  `parkour.max-drop` (16). Vanilla's path finder already walks a full-health mob down about 16 blocks (safe fall = health -
+  6.6 + 3), so this matters for wounded mobs and for drops with a gap at the foot.
+- **Launch.** As the mod's `leapTowards`: horizontal velocity along the planned direction, vertical 0.42 for a jump and 0.1
+  (a hop) for a walk-off, so the mob leaves the ground at once. The speed is the smallest that lands the middle of the block in
+  the airborne step (with the first tick on ground friction), then the port's own physics on a copy of the mob at both ends of
+  the noise; the mod's closed form is not used. Then a full forward input until it lands, as before.
+
+### 4.5a Improved skeleton aim (PT9, unlock 30, `aim.*`)
+
+Vanilla 1.6.4 (`new_aimed_arrow`) is already the "modern" aim: the target's position now, a third of its height above the
+feet, and the shot raised by `0.2 * horizontal distance` for gravity. The raise is only roughly right (at 13 blocks the arrow
+passes about 1.5 blocks over a head); and there is no lead. With the improved aim, for a target that unlocks it:
+- the flight of the arrow is simulated with the port's own update (speed 1.6, `x += v; v *= 0.99; vy = vy * 0.99 - 0.05`;
+  it starts one block from the shooter towards the target) and the launch angle found by bisection, so the arrow passes the aim
+  point instead of the fifth-of-distance guess;
+- the target's horizontal velocity is an exponential average (weight 0.35) of its per-tick displacement while the skeleton
+  has it as target (reset on a target change, a gap in the ticks, or a jump of more than 4 blocks); the aim point is the
+  target's position plus `velocity * flight time * aim.lead-strength` (3 rounds, the angle solved for each point), the lead
+  clamped to `aim.max-lead` blocks; vertical motion is not predicted;
+- the spread (`14 - 4 * difficulty`) is multiplied by `1 - aim.inaccuracy-reduction * level / (level + half-level)`
+  (0.6 at level 30, 0.38 at 100); burst arrows use the same aim, then their own divergence scale;
+- the same number of Random draws as the vanilla shot (the arrow's three gaussians, the damage gaussian, the sound pitch). A
+  shot within 2 blocks or out of the arrow's reach is the vanilla shot.
+Below the unlock level (and with `aim.enabled=false`) nothing of this runs: the arrow's motion is bit-identical to the
+extension-off run (`crates/mc-server/tests/dmd_aim.rs`, level 10 / 30 / 44 against aim at 45).
+
 ---
 
 ## 5. Server tick cost

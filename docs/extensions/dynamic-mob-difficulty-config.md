@@ -121,10 +121,11 @@ the ones the loader checks.
 | `parkour.unlock-level` | `30` | 0 to 10000 | The level from which mobs attempt parkour. |
 | `parkour.check-interval` | `10` | 1 to 1000000 ticks | How often a stuck mob looks for a jump. Lower reacts faster and costs more. |
 | `parkour.max-speed-factor` | `1.6` | 0 to 10 | The fastest leap allowed, as a multiple of the mob's movement speed. Higher = longer jumps. |
-| `parkour.max-attempt-ticks` | `40` | 1 to 1000000 ticks | How long a mob may walk to the edge before giving the jump up. |
+| `parkour.max-attempt-ticks` | `40` | 1 to 1000000 ticks | How long a mob may walk to the take-off before giving the jump up (12 more ticks for every block of walk to the take-off cell). |
 | `parkour.speed-noise` | `0.1` | 0 to 1 | Random variation of the leap speed (0.1 = +-10 %), so not every jump is perfect. |
+| `parkour.max-drop` | `16` | 0 to 30 blocks | The farthest drop a mob jumps down. It never takes a fall that would cost more than half its health (fall damage is the drop minus 3). |
 
-### Creeper lunge (`lunge.*`)
+### Creeper (`lunge.*`, `blast.*`)
 
 | Key | Default | Range | What it does |
 |---|---|---|---|
@@ -137,6 +138,27 @@ the ones the loader checks.
 | `lunge.vertical` | `0.3` | 0 to 10 blocks a tick | Upward speed of the lunge (a spider's leap uses 0.4). |
 | `lunge.cooldown-ticks` | `80` | 1 to 1000000 ticks | Ticks before the same creeper can lunge again. |
 | `lunge.chance` | `1.0` | 0 to 1 | Chance per eligible tick to lunge (1.0 = as soon as allowed). |
+| `blast.enabled` | `true` | `true` / `false` | A creeper's explosion grows slightly with the level of its target. |
+| `blast.unlock-level` | `30` | 0 to 10000 | The level above which explosions start to grow. At this level they are vanilla. |
+| `blast.power-per-level` | `0.02` | 0 to 10 | Explosion power added per level above `blast.unlock-level` (vanilla power is 3, charged 6). |
+| `blast.max-bonus` | `1.0` | 0 to 20 | The most explosion power the growth can add. |
+
+### Skeleton aim (`aim.*`)
+
+Vanilla 1.6.4 already aims at a third of the target's height and raises the shot by a fifth of the distance for gravity, but at where the
+target is, not where it will be, and the fifth is only roughly right. With the improved aim the skeleton leads a moving target (its
+velocity is read from its last positions, the flight time of the arrow gives the lead, a few rounds), takes the launch angle from the
+arrow's own flight (`x += v; v *= 0.99; vy = vy * 0.99 - 0.05`) and has a smaller spread. Burst arrows use it too. Below the unlock level
+the shot is vanilla's, bit for bit.
+
+| Key | Default | Range | What it does |
+|---|---|---|---|
+| `aim.enabled` | `true` | `true` / `false` | Skeletons lead a moving target and shoot straighter against higher-level players. |
+| `aim.unlock-level` | `30` | 0 to 10000 | The level from which skeletons use the improved aim. |
+| `aim.lead-strength` | `1.0` | 0 to 2 | How much of the target's motion the skeleton aims ahead for (1.0 = the full predicted position, 0 = no lead). |
+| `aim.max-lead` | `4.0` | 0 to 1000 blocks | The farthest a skeleton aims ahead of a moving target. |
+| `aim.inaccuracy-reduction` | `0.8` | 0 to 1 | The share of the arrow spread the curve approaches (`reduction = max * level / (level + half-level)`: 40 % at level 30, 62 % at 100). |
+| `aim.inaccuracy-half-level` | `30` | 1 to 10000 | The player level at which half of `aim.inaccuracy-reduction` is reached. |
 
 ### Skeleton burst (`burst.*`)
 
@@ -149,15 +171,6 @@ the ones the loader checks.
 | `burst.extra-cooldown-ticks` | `30` | 1 to 1000000 ticks | Extra ticks added to the skeleton's reload after a burst. |
 | `burst.divergence-scale` | `1.5` | 0 to 10 | Spread of the follow-up arrows as a multiple of a normal shot's (1.0 = as accurate). |
 | `burst.damage-scale` | `1.0` | 0 to 10 | Damage of the follow-up arrows as a multiple of a normal shot's. |
-
-### Creeper blast (`blast.*`)
-
-| Key | Default | Range | What it does |
-|---|---|---|---|
-| `blast.enabled` | `true` | `true` / `false` | A creeper's explosion grows slightly with the level of its target. |
-| `blast.unlock-level` | `30` | 0 to 10000 | The level above which explosions start to grow. At this level they are vanilla. |
-| `blast.power-per-level` | `0.02` | 0 to 10 | Explosion power added per level above `blast.unlock-level` (vanilla power is 3, charged 6). |
-| `blast.max-bonus` | `1.0` | 0 to 20 | The most explosion power the growth can add. |
 
 ## Commands
 

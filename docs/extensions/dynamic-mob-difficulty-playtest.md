@@ -49,7 +49,17 @@ Check it with `/mobdifficulty info`, which prints your level and the bonuses you
 
 - [ ] Build a two-block gap in a corridor. At level 30 zombies and spiders try to jump it, or go round it. At level 0 they stop at the edge.
 - [ ] A one-block step: a zombie jumps up onto it when you stand on the top.
+- [ ] A 2-block gap: the zombie takes off with a visible run-up (horizontal speed, a long arc) and lands inside the far block, not on its edge.
+- [ ] Stand on a ledge 5 to 10 blocks below a mob that already chases you: it steps or jumps off to reach you (a wounded mob only as far as its health allows, `parkour.max-drop`).
+- [ ] A wall with a gap behind it and an opening at one end: the mob walks round the wall to the brink, then leaps.
 - [ ] Watch for a mob that jumps forever at a wall: that is a bug, note it in QUEUE with the level and the block layout.
+
+## 5a. Skeleton aim (level 30 and above)
+
+- [ ] At level 29 a skeleton shoots as in vanilla (over your head at 10 to 15 blocks, and at where you are).
+- [ ] At level 30 and above run sideways across its line at 12 to 15 blocks: its arrows go ahead of you and hit far more often; stand still and the arrows hit the body, not the air above you.
+- [ ] Level 45 and above: the three arrows of a burst lead too.
+- [ ] Too hard: `aim.lead-strength` down, `aim.inaccuracy-reduction` down (0 = vanilla spread), or `aim.enabled=false`.
 
 ## 6. Creeper lunge (level 35 and above)
 

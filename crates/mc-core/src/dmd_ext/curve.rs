@@ -43,6 +43,10 @@ pub struct Unlocks {
     pub parkour: bool,
     pub lunge: bool,
     pub burst: bool,
+    /// The improved skeleton aim (lead and a smaller spread) is unlocked.
+    pub aim: bool,
+    /// The factor the arrow spread is multiplied by (1.0 = vanilla; below 1.0 once the level is past the unlock level).
+    pub aim_inaccuracy_scale: f64,
     /// The explosion power a creeper adds at this level (0 at and below the unlock level, capped by `blast.max-bonus`).
     pub blast_bonus: f64,
 }
@@ -63,6 +67,8 @@ impl Unlocks {
             parkour: unlocked(cfg.parkour_enabled, cfg.parkour_unlock_level),
             lunge: unlocked(cfg.lunge_enabled, cfg.lunge_unlock_level),
             burst: unlocked(cfg.burst_enabled, cfg.burst_unlock_level),
+            aim: unlocked(cfg.aim_enabled, cfg.aim_unlock_level),
+            aim_inaccuracy_scale: if unlocked(cfg.aim_enabled, cfg.aim_unlock_level) { 1.0 - bonus(&cfg.aim_inaccuracy_curve(), l) } else { 1.0 },
             blast_bonus: if cfg.blast_enabled && l > cfg.blast_unlock_level {
                 (cfg.blast_power_per_level * (l - cfg.blast_unlock_level) as f64).min(cfg.blast_max_bonus)
             } else {
@@ -182,18 +188,32 @@ mod tests {
         assert!(!u(29).parkour && u(30).parkour);
         assert!(!u(34).lunge && u(35).lunge);
         assert!(!u(44).burst && u(45).burst);
+        assert!(!u(29).aim && u(30).aim);
         // nothing at level 0, everything far above
         let z = u(0);
         assert_eq!((z.speed, z.damage, z.detection_blocks), (0.0, 0.0, 0.0));
-        assert!(!z.detection && !z.tracking && !z.parkour && !z.lunge && !z.burst);
+        assert!(!z.detection && !z.tracking && !z.parkour && !z.lunge && !z.burst && !z.aim);
         let top = u(1000);
-        assert!(top.detection && top.tracking && top.parkour && top.lunge && top.burst);
+        assert!(top.detection && top.tracking && top.parkour && top.lunge && top.burst && top.aim);
         // the numbers are the curves'
         assert_eq!(u(30).speed, 0.125);
         assert_eq!(u(30).damage, 0.25);
         assert_eq!(u(40).detection_blocks, 8.0);
         assert_eq!(u(20).detection_blocks, 0.0);
         assert_eq!(u(19).detection_blocks, 0.0);
+    }
+
+    #[test]
+    fn the_aim_spread_is_already_smaller_at_the_unlock_level_and_shrinks_with_the_level() {
+        let cfg = DmdConfig::default();
+        let s = |l| Unlocks::for_level(&cfg, l).aim_inaccuracy_scale;
+        // vanilla spread below the unlock level; 0.8 * 30 / 60 = 0.4 removed at level 30; the curve approaches 1 - 0.8
+        assert_eq!((s(0), s(29)), (1.0, 1.0));
+        assert!((s(30) - 0.6).abs() < 1.0e-12, "{}", s(30));
+        assert!((s(60) - (1.0 - 0.8 * 60.0 / 90.0)).abs() < 1.0e-12);
+        assert!(s(30) > s(45) && s(45) > s(60) && s(1000) > 0.2 && s(1000) < 0.23);
+        let off = DmdConfig { aim_inaccuracy_reduction: 0.0, ..DmdConfig::default() };
+        assert_eq!(Unlocks::for_level(&off, 500).aim_inaccuracy_scale, 1.0);
     }
 
     #[test]
@@ -206,11 +226,13 @@ mod tests {
             parkour_enabled: false,
             lunge_enabled: false,
             burst_enabled: false,
+            aim_enabled: false,
             ..DmdConfig::default()
         };
         let u = Unlocks::for_level(&cfg, 1000);
         assert_eq!((u.speed, u.damage, u.detection_blocks), (0.0, 0.0, 0.0));
-        assert!(!u.detection && !u.tracking && !u.parkour && !u.lunge && !u.burst);
+        assert!(!u.detection && !u.tracking && !u.parkour && !u.lunge && !u.burst && !u.aim);
+        assert_eq!(u.aim_inaccuracy_scale, 1.0);
         assert_eq!(u.level, 1000);
     }
 

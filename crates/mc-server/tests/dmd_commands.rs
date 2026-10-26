@@ -151,7 +151,7 @@ fn info_reports_the_level_and_the_bonuses_and_an_exempt_player_is_level_zero() {
     });
     let line = &console(&mut host, "mobdifficulty info alice")[0];
     assert!(line.starts_with("alice: level 30, speed +") && line.contains(", damage +") && line.contains("detection +"), "{line}");
-    assert!(line.ends_with("unlocked: tracking, parkour"), "level 30 unlocks tracking and parkour: {line}");
+    assert!(line.ends_with("unlocked: tracking, parkour, aim"), "level 30 unlocks tracking, parkour and the skeleton aim: {line}");
 
     console(&mut host, "mobdifficulty exempt add alice");
     assert_eq!(

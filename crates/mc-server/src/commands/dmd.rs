@@ -104,7 +104,7 @@ impl Net {
                 let exempt = cfg.is_exempt(&name);
                 let u = Unlocks::for_level(&cfg, if exempt { 0 } else { level });
                 let mut unlocked: Vec<&str> = Vec::new();
-                for (on, what) in [(u.tracking, "tracking"), (u.parkour, "parkour"), (u.lunge, "lunge"), (u.burst, "burst")] {
+                for (on, what) in [(u.tracking, "tracking"), (u.parkour, "parkour"), (u.aim, "aim"), (u.lunge, "lunge"), (u.burst, "burst")] {
                     if on {
                         unlocked.push(what);
                     }
