@@ -53,6 +53,7 @@ def phase_means(tag, warm, spin, fly):
         "terrain": col("terrain"),
         "water": col("l_water"),
         "count": col("l_count"),
+        "blockent": col("l_blockent"),
     }
 
 
@@ -77,6 +78,8 @@ def main():
     ap.add_argument("--views", default="8,16,32")
     ap.add_argument("--places", default="surface,cave")
     ap.add_argument("--renderer", default="vulkan")
+    ap.add_argument("--knob", default="draw_lists", choices=["draw_lists", "be_cache"],
+                    help="draw_lists: PERF-1/2 (MC_GFX_DRAW_LISTS); be_cache: PERF-3 alone (MC_BE_LIST_CACHE=0|1, draw_lists on)")
     ap.add_argument("--wait", type=int, default=900, help="seconds to wait for other game clients before measuring anyway")
     a = ap.parse_args()
     res = {}
@@ -89,7 +92,7 @@ def main():
                     tag = f"dl-{place}-{view}-{setting}-{rnd}"
                     cmd = [sys.executable, "-I", str(HERE / "perf_bench.py"), "run", "rust", "--exe", a.exe, "--tag", tag, "--view", "15", "--render", "0",
                            "--x", str(x), "--y", str(y), "--z", str(z), "--warm", str(warm), "--spin", str(spin), "--fly", str(fly), "--timeout", "900",
-                           "--env", f"MC_GFX_RENDERER={a.renderer}", "--env", f"MC_GFX_RENDER_DISTANCE={view}", "--env", f"MC_GFX_DRAW_LISTS={setting}",
+                           "--env", f"MC_GFX_RENDERER={a.renderer}", "--env", f"MC_GFX_RENDER_DISTANCE={view}", "--env", (f"MC_GFX_DRAW_LISTS={setting}" if a.knob == "draw_lists" else f"MC_BE_LIST_CACHE={'1' if setting == 'on' else '0'}"),
                            "--env", "MC_GFX_FPS_LIMIT=unlimited"]
                     if a.renderer == "vulkan":
                         cmd += ["--env", "MC_GFX_VK_TIER=modern"]
@@ -102,12 +105,12 @@ def main():
                         print(f"{tag}: no result - {r.stdout[-1500:]}{r.stderr[-1500:]}", flush=True)
                         continue
                     res.setdefault((place, view, setting), []).append(m)
-                    print(f"{tag}: {m['frames']} frames, wall {m['wall']:.3f} ms, cpu {m['cpu']:.3f}, terrain {m['terrain']:.3f}, water {m['water']:.3f}, count {m['count']:.3f}", flush=True)
+                    print(f"{tag}: {m['frames']} frames, wall {m['wall']:.3f} ms, cpu {m['cpu']:.3f}, terrain {m['terrain']:.3f}, water {m['water']:.3f}, count {m['count']:.3f}, blockent {m['blockent']:.3f}", flush=True)
     print()
-    print(f"{'place':9} {'view':>4} {'lists':5} {'frame ms':>9} {'cpu ms':>7} {'terrain':>8} {'water':>8} {'count ms':>8}")
+    print(f"{'place':9} {'view':>4} {'lists':5} {'frame ms':>9} {'cpu ms':>7} {'terrain':>8} {'water':>8} {'count ms':>8} {'blockent':>8}")
     for (place, view, setting), ms in sorted(res.items()):
         med = lambda k: statistics.median(m[k] for m in ms)  # noqa: E731
-        print(f"{place:9} {view:4d} {setting:5} {med('wall'):9.3f} {med('cpu'):7.3f} {med('terrain'):8.3f} {med('water'):8.3f} {med('count'):8.3f}")
+        print(f"{place:9} {view:4d} {setting:5} {med('wall'):9.3f} {med('cpu'):7.3f} {med('terrain'):8.3f} {med('water'):8.3f} {med('count'):8.3f} {med('blockent'):8.3f}")
 
 
 if __name__ == "__main__":

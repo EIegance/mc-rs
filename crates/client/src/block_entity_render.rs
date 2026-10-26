@@ -58,7 +58,7 @@ impl View<'_> {
 
     fn entity(&self, x: i32, y: i32, z: i32) -> Option<&BlockEntity> {
         let c = self.chunks.get(&(x >> 4, z >> 4))?;
-        c.block_entities.iter().find(|(p, _)| p.x == (x & 15) && p.y == y && p.z == (z & 15)).map(|(_, e)| e)
+        c.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 })
     }
 }
 
@@ -71,7 +71,9 @@ pub fn drawn_entities(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool
     d.out
 }
 
-/// The buffers of [`drawn_entities`], kept from frame to frame (slice VK-A: the lists were built, sorted and dropped twice a frame).
+/// The buffers of [`drawn_entities`], kept from frame to frame (slice VK-A: the lists were built, sorted and dropped twice a frame), and
+/// (PERF-3, `draw_lists`) the list of the block entities of the chunk map and the spawners among them, kept until the chunk map's block-entity
+/// key sets change (see [`Sig`]).
 #[derive(Default)]
 struct Drawn {
     keys: Vec<(i32, i32)>,
@@ -80,10 +82,65 @@ struct Drawn {
     out: Vec<(i32, i32, i32)>,
     /// The chests among them (`update_chest_shapes`).
     chests: Vec<(i32, i32, i32)>,
+    /// PERF-3: every block entity of the chunk map in the loop's order (chunks by position, then by position), before the block test; made
+    /// for `sig`.
+    cands: Vec<(i32, i32, i32)>,
+    /// PERF-3: the spawners among them, sorted by position (what `spawners_to_display` goes through).
+    spawners: Vec<Pos>,
+    sig: Option<Sig>,
+    /// The `sig` the displays of the spawners (`SPAWNERS`) were last cleaned of forgotten spawners for.
+    spawner_sig: Option<Sig>,
 }
 
 thread_local! {
     static DRAWN: std::cell::RefCell<Drawn> = std::cell::RefCell::new(Drawn::default());
+}
+
+/// PERF-3: what the cached list was made from: every chunk's block-entity key-set stamp (`BlockEntityMap::stamp`; chunks that never had
+/// one are left out) folded into two order-independent 64-bit sums, so one pass over the chunk map (no sort, no per-chunk list) says
+/// whether a chunk loaded, unloaded or got / lost a block entity since.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Sig {
+    stamped: usize,
+    sum: u64,
+    xor: u64,
+}
+
+fn fmix(mut h: u64) -> u64 {
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    h ^ (h >> 33)
+}
+
+impl Sig {
+    fn of(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Sig {
+        let mut sig = Sig { stamped: 0, sum: 0, xor: 0 };
+        for (&(cx, cz), c) in chunks.iter() {
+            let stamp = c.block_entities.stamp();
+            if stamp == 0 {
+                continue;
+            }
+            let h = fmix(((cx as u32 as u64) << 32 | cz as u32 as u64) ^ stamp.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            sig.stamped += 1;
+            sig.sum = sig.sum.wrapping_add(h);
+            sig.xor ^= fmix(h ^ 0xA5A5_A5A5_5A5A_5A5A);
+        }
+        sig
+    }
+}
+
+/// `MC_BE_LIST_CACHE=0`: the cached list off while `draw_lists` stays on (the A/B of PERF-3 alone).
+fn cache_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::render_world::draw_lists() && *ON.get_or_init(|| std::env::var_os("MC_BE_LIST_CACHE").is_none_or(|v| v != "0"))
+}
+
+/// `MC_LIST_CHECK=1` (PERF-1's check): every call compares the cached lists with a fresh scan and panics on a difference.
+fn list_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_LIST_CHECK").is_some_and(|v| v != "0"))
 }
 
 impl Drawn {
@@ -98,6 +155,56 @@ impl Drawn {
 
     /// The block entities the tile entity loop goes through into `self.out`.
     fn fill(&mut self, chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) {
+        if !cache_enabled() {
+            self.sig = None;
+            self.fill_scan(chunks, has_sky);
+            return;
+        }
+        self.refresh(chunks);
+        let view = ChunkMapView::new(chunks, has_sky);
+        self.out.clear();
+        self.out.extend(self.cands.iter().copied().filter(|&(x, y, z)| mc_core::block::by_id(view.get_block(x, y, z)).is_some_and(|b| b.has_block_entity)));
+        if list_check() {
+            let mut fresh = Drawn::default();
+            fresh.fill_scan(chunks, has_sky);
+            assert_eq!(self.out, fresh.out, "PERF-3: the cached block-entity list differs from a fresh scan");
+        }
+    }
+
+    /// PERF-3: makes `cands` and `spawners` current for `chunks` (when the stamps changed, or in the check, always compared with a scan).
+    fn refresh(&mut self, chunks: &mc_core::pos_hash::ChunkMap<Chunk>) {
+        let sig = Sig::of(chunks);
+        if self.sig == Some(sig) {
+            if list_check() {
+                let mut fresh = Drawn::default();
+                fresh.scan_candidates(chunks);
+                assert_eq!(self.cands, fresh.cands, "PERF-3: the cached block-entity candidates are stale");
+                assert_eq!(self.spawners, scan_spawners(chunks).iter().map(|f| f.0).collect::<Vec<_>>(), "PERF-3: the cached spawner list is stale");
+            }
+            return;
+        }
+        self.scan_candidates(chunks);
+        self.spawners = scan_spawners(chunks).iter().map(|f| f.0).collect();
+        self.sig = Some(sig);
+    }
+
+    /// `self.cands`: the block entities of every chunk, the chunks by position and the entities of a chunk by position.
+    fn scan_candidates(&mut self, chunks: &mc_core::pos_hash::ChunkMap<Chunk>) {
+        self.keys.clear();
+        self.keys.extend(chunks.iter().filter(|(_, c)| !c.block_entities.is_empty()).map(|(&k, _)| k));
+        self.keys.sort();
+        self.cands.clear();
+        for &k in &self.keys {
+            let c = &chunks[&k];
+            self.list.clear();
+            self.list.extend(c.block_entities.iter().map(|(p, _)| (k.0 * 16 + p.x, p.y, k.1 * 16 + p.z)));
+            self.list.sort();
+            self.cands.extend(self.list.iter().copied());
+        }
+    }
+
+    /// The block entities the tile entity loop goes through into `self.out`, the whole scan (`draw_lists` off, and the check).
+    fn fill_scan(&mut self, chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) {
         let view = ChunkMapView::new(chunks, has_sky);
         self.keys.clear();
         self.keys.extend(chunks.keys().copied());
@@ -1014,6 +1121,47 @@ fn make_display_entity(w: &mut mc_core::world::World, s: &mut mc_core::block_ent
 /// and forgets those whose block entity is gone: what [`make_spawner_displays`] is to make before the frame's block entities are drawn
 /// (the original makes the entity at its first draw).
 pub fn spawners_to_display(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<(Pos, mc_core::block_entity::MobSpawner)> {
+    if cache_enabled() {
+        return spawners_to_display_cached(chunks);
+    }
+    let found = scan_spawners(chunks);
+    SPAWNERS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let present: std::collections::HashSet<Pos> = found.iter().map(|f| f.0).collect();
+        map.retain(|k, _| present.contains(k));
+        found.into_iter().filter(|(pos, s)| map.get(pos).is_none_or(|d| d.serial != s.display_serial)).map(|(pos, s)| (pos, s.clone())).collect()
+    })
+}
+
+/// PERF-3: [`spawners_to_display`] from the kept spawner list (the scan of every chunk runs only when the block-entity key sets changed);
+/// the displays are still compared with each spawner's `display_serial` every call.
+fn spawners_to_display_cached(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<(Pos, mc_core::block_entity::MobSpawner)> {
+    let mut drawn = Drawn::take();
+    drawn.refresh(chunks);
+    let spawner_at = |&(x, y, z): &Pos| match chunks.get(&(x >> 4, z >> 4))?.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 })? {
+        BlockEntity::MobSpawner(s) => Some(s),
+        _ => None,
+    };
+    let out = SPAWNERS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if drawn.spawner_sig != drawn.sig {
+            let present: std::collections::HashSet<Pos> = drawn.spawners.iter().copied().collect();
+            map.retain(|k, _| present.contains(k));
+            drawn.spawner_sig = drawn.sig;
+        }
+        let out: Vec<_> = drawn.spawners.iter().filter_map(|pos| Some((*pos, spawner_at(pos)?))).filter(|(pos, s)| map.get(pos).is_none_or(|d| d.serial != s.display_serial)).map(|(pos, s)| (pos, s.clone())).collect();
+        if list_check() {
+            let fresh: Vec<Pos> = scan_spawners(chunks).iter().filter(|(pos, s)| map.get(pos).is_none_or(|d| d.serial != s.display_serial)).map(|f| f.0).collect();
+            assert_eq!(out.iter().map(|o| o.0).collect::<Vec<_>>(), fresh, "PERF-3: the cached spawner displays differ from a fresh scan");
+        }
+        out
+    });
+    drawn.give_back();
+    out
+}
+
+/// The spawners among the loaded chunks' block entities, sorted by position.
+fn scan_spawners(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<(Pos, &mc_core::block_entity::MobSpawner)> {
     let mut found: Vec<(Pos, &mc_core::block_entity::MobSpawner)> = Vec::new();
     for (&(cx, cz), c) in chunks.iter() {
         for (p, e) in c.block_entities.iter() {
@@ -1023,12 +1171,7 @@ pub fn spawners_to_display(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<(
         }
     }
     found.sort_by_key(|f| f.0);
-    SPAWNERS.with(|cell| {
-        let mut map = cell.borrow_mut();
-        let present: std::collections::HashSet<Pos> = found.iter().map(|f| f.0).collect();
-        map.retain(|k, _| present.contains(k));
-        found.into_iter().filter(|(pos, s)| map.get(pos).is_none_or(|d| d.serial != s.display_serial)).map(|(pos, s)| (pos, s.clone())).collect()
-    })
+    found
 }
 
 /// `getDisplayEntity()` for the spawners [`spawners_to_display`] listed, in `w` (the client's world; a scene without one makes a scratch
@@ -1334,5 +1477,157 @@ mod skull_tests {
         for t in [5, 6, 127, -1, i32::MIN] {
             assert_eq!(skull_texture(t, ""), skeleton, "type {t}");
         }
+    }
+}
+
+/// PERF-3: the cached block-entity list and spawner list against a fresh scan, through random chunk loads / unloads, block-entity
+/// changes and block changes under a block entity.
+#[cfg(test)]
+mod list_cache_tests {
+    use super::*;
+    use mc_core::chunk::BlockPos;
+    use mc_core::pos_hash::ChunkMap;
+
+    fn fresh(chunks: &ChunkMap<Chunk>) -> Vec<(i32, i32, i32)> {
+        let mut d = Drawn::default();
+        d.fill_scan(chunks, true);
+        d.out
+    }
+
+    /// `Chunk.setBlock` without the lighting: the section is made when missing.
+    fn put(c: &mut Chunk, x: i32, y: i32, z: i32, id: i32) {
+        c.sections[(y >> 4) as usize].get_or_insert_with(|| Box::new(mc_core::chunk::Section::new((y >> 4) << 4, true))).set_block(x, y & 15, z, id);
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, n: u32) -> i32 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as u32 % n) as i32
+        }
+    }
+
+    const IDS: [i32; 7] = [54, 130, 63, 52, 116, 138, 144];
+
+    #[test]
+    fn the_cached_list_equals_a_fresh_scan_through_random_changes() {
+        let mut rng = Lcg(0x5EED);
+        let mut chunks: ChunkMap<Chunk> = Default::default();
+        let mut cached = Drawn::default();
+        let mut hits = 0;
+        for step in 0..3000 {
+            let (cx, cz) = (rng.next(5) - 2, rng.next(5) - 2);
+            match rng.next(7) {
+                0 => {
+                    chunks.entry((cx, cz)).or_insert_with(|| Chunk::empty(cx, cz));
+                }
+                1 => {
+                    chunks.remove(&(cx, cz));
+                }
+                2 | 3 => {
+                    if let Some(c) = chunks.get_mut(&(cx, cz)) {
+                        let id = IDS[rng.next(IDS.len() as u32) as usize];
+                        let (lx, y, lz) = (rng.next(16), 60 + rng.next(4), rng.next(16));
+                        put(c, lx, y, lz, id);
+                        let be = BlockEntity::create(id).unwrap_or(BlockEntity::EndPortal);
+                        c.add_block_entity(be, cx * 16 + lx, y, cz * 16 + lz).unwrap();
+                    }
+                }
+                4 => {
+                    if let Some(c) = chunks.get_mut(&(cx, cz)) {
+                        let keys = c.block_entities.key_list();
+                        if !keys.is_empty() {
+                            let k = keys[rng.next(keys.len() as u32) as usize];
+                            c.block_entities.remove(&k);
+                        }
+                    }
+                }
+                5 => {
+                    // a block changed under its block entity (the entity stays; the list drops it from the drawn ones)
+                    if let Some(c) = chunks.get_mut(&(cx, cz)) {
+                        let keys = c.block_entities.key_list();
+                        if !keys.is_empty() {
+                            let k = keys[rng.next(keys.len() as u32) as usize];
+                            put(c, k.x, k.y, k.z, if rng.next(2) == 0 { 0 } else { 54 });
+                        }
+                    }
+                }
+                _ => {
+                    if rng.next(8) == 0 {
+                        if let Some(c) = chunks.get_mut(&(cx, cz)) {
+                            c.block_entities.clear();
+                        }
+                    }
+                }
+            }
+            let before = cached.sig;
+            cached.refresh(&chunks);
+            hits += (before == cached.sig) as usize;
+            let view = ChunkMapView::new(&chunks, true);
+            cached.out.clear();
+            cached.out.extend(cached.cands.iter().copied().filter(|&(x, y, z)| mc_core::block::by_id(view.get_block(x, y, z)).is_some_and(|b| b.has_block_entity)));
+            assert_eq!(cached.out, fresh(&chunks), "step {step}");
+            let spawners: Vec<Pos> = scan_spawners(&chunks).iter().map(|f| f.0).collect();
+            assert_eq!(cached.spawners, spawners, "step {step}");
+        }
+        assert!(hits > 500, "a lot of steps change nothing the list sees: {hits}");
+    }
+
+    #[test]
+    fn a_get_mut_does_not_change_the_key_set_and_an_insert_does() {
+        let mut c = Chunk::empty(0, 0);
+        put(&mut c, 1, 64, 1, 54);
+        c.add_block_entity(BlockEntity::create(54).unwrap(), 1, 64, 1).unwrap();
+        let s = c.block_entities.stamp();
+        assert_ne!(s, 0);
+        let _ = c.block_entities.get_mut(&BlockPos { x: 1, y: 64, z: 1 });
+        assert_eq!(c.block_entities.stamp(), s);
+        c.add_block_entity(BlockEntity::create(54).unwrap(), 1, 64, 1).unwrap();
+        assert_ne!(c.block_entities.stamp(), s, "a replacement takes a new stamp");
+        assert_eq!(Chunk::empty(3, 3).block_entities.stamp(), 0);
+    }
+
+    #[test]
+    fn empty_and_unloaded_maps_are_fine() {
+        let mut d = Drawn::default();
+        let chunks: ChunkMap<Chunk> = Default::default();
+        d.refresh(&chunks);
+        assert!(d.cands.is_empty() && d.spawners.is_empty());
+        let mut chunks = chunks;
+        chunks.insert((0, 0), Chunk::empty(0, 0));
+        d.refresh(&chunks);
+        assert!(d.cands.is_empty());
+    }
+
+    #[test]
+    fn the_cached_spawner_displays_equal_the_scan_and_follow_the_serial() {
+        let mut chunks: ChunkMap<Chunk> = Default::default();
+        chunks.insert((0, 0), Chunk::empty(0, 0));
+        chunks.insert((-1, 0), Chunk::empty(-1, 0));
+        let place = |chunks: &mut ChunkMap<Chunk>, x: i32, y: i32, z: i32| {
+            let c = chunks.get_mut(&(x >> 4, z >> 4)).unwrap();
+            put(c, x & 15, y, z & 15, 52);
+            c.add_block_entity(BlockEntity::create(52).unwrap(), x, y, z).unwrap();
+        };
+        SPAWNERS.with(|c| c.borrow_mut().clear());
+        place(&mut chunks, 5, 40, 5);
+        place(&mut chunks, -3, 41, 2);
+        let list = |chunks: &ChunkMap<Chunk>| spawners_to_display_cached(chunks).iter().map(|f| f.0).collect::<Vec<_>>();
+        assert_eq!(list(&chunks), vec![(-3, 41, 2), (5, 40, 5)]);
+        // (the displays are not made here: every call lists them again, as the scan does)
+        assert_eq!(list(&chunks), vec![(-3, 41, 2), (5, 40, 5)]);
+        // a made display with the spawner's serial is not listed again; a changed serial is
+        let to_make = spawners_to_display_cached(&chunks);
+        make_spawner_displays(None, to_make);
+        assert!(list(&chunks).is_empty());
+        if let Some(BlockEntity::MobSpawner(s)) = chunks.get_mut(&(0, 0)).unwrap().block_entities.get_mut(&BlockPos { x: 5, y: 40, z: 5 }) {
+            s.display_serial += 1;
+        }
+        assert_eq!(list(&chunks), vec![(5, 40, 5)]);
+        // an unloaded chunk's display is forgotten
+        chunks.remove(&(0, 0));
+        assert!(list(&chunks).is_empty());
+        assert_eq!(SPAWNERS.with(|c| c.borrow().len()), 1);
+        SPAWNERS.with(|c| c.borrow_mut().clear());
     }
 }
