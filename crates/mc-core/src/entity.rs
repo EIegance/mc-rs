@@ -2270,6 +2270,8 @@ pub struct PathMob {
     /// `SilverfishEntity.delay`: the call for help counting down.
     pub silverfish_delay: i32,
     pub witch: WitchState,
+    /// Dynamic Mob Difficulty (an extension): `Some` once the mob has ticked with the extension on and is a kind it scales. Never saved.
+    pub dmd: Option<crate::dmd_ext::DmdMobState>,
 }
 
 #[allow(clippy::clone_on_copy)]
@@ -2314,6 +2316,7 @@ impl Clone for PathMob {
             vil: self.vil.clone(),
             silverfish_delay: self.silverfish_delay.clone(),
             witch: self.witch.clone(),
+            dmd: self.dmd.clone(),
         }
     }
 
@@ -2367,6 +2370,7 @@ impl PathMob {
             vil: _,
             silverfish_delay: _,
             witch: _,
+            dmd: _,
         } = source;
         self.kind.clone_from(&source.kind);
         self.base.clone_from(&source.base);
@@ -2403,6 +2407,7 @@ impl PathMob {
         self.vil.clone_from(&source.vil);
         self.silverfish_delay.clone_from(&source.silverfish_delay);
         self.witch.clone_from(&source.witch);
+        self.dmd.clone_from(&source.dmd);
     }
 
     /// The heavy fields (the navigation, the goal and target selectors and the attribute modifier lists).
@@ -2815,12 +2820,16 @@ impl AttrMod {
     /// `AttributeModifier.isSerialized()`: false (`setSerialized(false)`) for the sprinting speed boost, a fleeing animal's
     /// speed bonus, a zombie pigman's and an enderman's attacking speed boosts and a witch's drinking penalty: they are not saved.
     pub fn serialized(&self) -> bool {
-        const NOT_SAVED: [(i64, i64); 5] = [
+        const NOT_SAVED: [(i64, i64); 8] = [
             (0x662A_6B8D_DA3E_4C1C_u64 as i64, 0x8813_96EA_6097_278D_u64 as i64),
             (0xE199_AD21_BA8A_4C53_u64 as i64, 0x8D13_6182_D5C6_9D3A_u64 as i64),
             (0x4945_5A49_7EC5_45BA_u64 as i64, 0xB886_3B90_B23A_1718_u64 as i64),
             (0x020E_0DFB_87AE_4653_u64 as i64, 0x9556_8310_10E2_91A0_u64 as i64),
             (0x5CD1_7E52_A79A_43D3_u64 as i64, 0xA529_90FD_E04B_181E_u64 as i64),
+            // Dynamic Mob Difficulty's three modifiers (an extension; vanilla mobs never have them)
+            crate::dmd_ext::SPEED_UUID,
+            crate::dmd_ext::DAMAGE_UUID,
+            crate::dmd_ext::FOLLOW_UUID,
         ];
         !NOT_SAVED.contains(&self.id)
     }

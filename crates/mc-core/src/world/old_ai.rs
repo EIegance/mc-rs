@@ -221,7 +221,11 @@ impl World {
     }
 
     /// `PathFinderMobEntity.aiTick()` of a spider or an enderman.
-    pub(super) fn old_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, ender: &mut EnderState, pigman: &mut crate::entity::PigmanState, silverfish_delay: &mut i32, blaze: &mut crate::entity::BlazeState, path: &mut Option<Path>, fast_cooldown: &mut i32) {
+    pub(super) fn old_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, ender: &mut EnderState, pigman: &mut crate::entity::PigmanState, silverfish_delay: &mut i32, blaze: &mut crate::entity::BlazeState, path: &mut Option<Path>, fast_cooldown: &mut i32, dmd: &mut Option<crate::dmd_ext::DmdMobState>) {
+        // Dynamic Mob Difficulty: the bonuses of the target the mob has now (a revenge target, an angry pigman), then of the one it finds
+        if let Some(st) = dmd.as_mut() {
+            self.dmd_reconcile(l, st, m.walk_target);
+        }
         if *fast_cooldown > 0 {
             *fast_cooldown -= 1;
             assert!(*fast_cooldown != 0, "a fleeing mob's speed bonus ending is not ported");
@@ -230,6 +234,9 @@ impl World {
         let mut stopped_moving = false;
         if m.walk_target.is_none() {
             m.walk_target = self.old_find_target(e, l, kind, ender, pigman);
+            if let Some(st) = dmd.as_mut() {
+                self.dmd_reconcile(l, st, m.walk_target);
+            }
             if let Some(t) = m.walk_target {
                 *path = self.old_path_to_entity(e, l, t);
             }
@@ -243,6 +250,9 @@ impl World {
             }
         } else {
             m.walk_target = None;
+            if let Some(st) = dmd.as_mut() {
+                self.dmd_reconcile(l, st, None);
+            }
         }
         let walk_target = match m.walk_target {
             Some(t) if !stopped_moving && !(path.is_some() && l.random.next_int_bounded(20) != 0) => Some(t),
