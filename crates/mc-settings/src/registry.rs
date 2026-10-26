@@ -300,7 +300,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("vk_sky_after_opaque", Vulkan, "Sky After Terrain", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_SKY_AFTER_OPAQUE"])
-        .hint("The sky is drawn only where the opaque terrain left the screen clear, when no clouds are drawn before the terrain; the picture is the same."),
+        .hint("The sky is drawn after the terrain, only where it is visible, unless clouds come first; the picture is the same."),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
         .env(&["MC_CULL_LEAVES"])
