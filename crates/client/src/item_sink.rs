@@ -57,33 +57,48 @@ pub type ExtrudedKey = ([u32; 4], [i32; 2], u32, u64);
 
 thread_local! {
     /// The meshes made so far, by the sprite they extrude (the render thread's).
-    static EXTRUDED: RefCell<HashMap<ExtrudedKey, u32>> = RefCell::new(HashMap::new());
+    static EXTRUDED: RefCell<HashMap<ExtrudedKey, Option<u32>>> = RefCell::new(HashMap::new());
 }
 
-/// The mesh handle of the extruded sprite `key`, built by `build` (which returns the six batches in drawing order) the first time.
-pub fn extruded_mesh(sink: &dyn ItemSink, key: ExtrudedKey, build: impl FnOnce() -> Vec<TessBuffer>) -> u32 {
+/// The mesh handle of the extruded sprite `key`, built by `build` (which returns the six batches in drawing order) the first time. None when a
+/// batch cannot be part of a mesh (logged once per sprite): the caller draws the tesselator batches, as the GL renderer does.
+pub fn extruded_mesh(sink: &dyn ItemSink, key: ExtrudedKey, build: impl FnOnce() -> Vec<TessBuffer>) -> Option<u32> {
     if let Some(h) = EXTRUDED.with(|m| m.borrow().get(&key).copied()) {
         return h;
     }
-    let h = sink.register(mesh_bytes(&build()));
+    let batches = build();
+    let h = match mesh_bytes(&batches) {
+        Some(bytes) => Some(sink.register(bytes)),
+        None => {
+            eprintln!("[item_sink] an item mesh is not made of quads with texture coordinates and normals only; drawn as tesselator batches ({key:?})");
+            None
+        }
+    };
     EXTRUDED.with(|m| m.borrow_mut().insert(key, h));
     h
 }
 
-/// The vertices of `batches` (each a `GL_QUADS` batch of textured, normal-carrying vertices) one after the other as mesh bytes: a white
-/// colour word (the colour is the instance's) and a zero lightmap word.
-pub fn mesh_bytes(batches: &[TessBuffer]) -> Vec<u8> {
+/// The vertices of `batches` (each a `GL_QUADS` batch of textured, normal-carrying vertices, or an empty one: the fixed slab of a blank sprite has
+/// empty side batches) one after the other as mesh bytes: a white colour word (the colour is the instance's) and a zero lightmap word. None when a
+/// batch is not [`eligible`].
+pub fn mesh_bytes(batches: &[TessBuffer]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(batches.iter().map(|b| b.data.len() * 4).sum());
     for b in batches {
-        assert!(eligible(b), "an item mesh is made of quads with texture coordinates and normals only");
+        if !eligible(b) {
+            return None;
+        }
         append_mesh_bytes(&mut out, b);
     }
-    out
+    Some(out)
 }
 
-/// Whether `b` can be part of a mesh: whole quads of textured vertices with normals, and neither a colour nor a lightmap coordinate (the
+/// Whether `b` can be part of a mesh: no vertex at all, or whole quads of textured vertices with normals, and neither a colour nor a lightmap coordinate (the
 /// colour and the lightmap coordinate of a draw are the instance's).
 pub fn eligible(b: &TessBuffer) -> bool {
+    // (a batch without a vertex has no format: nothing to hold)
+    if b.vertex_count == 0 {
+        return b.data.is_empty();
+    }
     b.mode == render_gl::gl::QUADS && b.textured && b.has_normals && !b.colored && !b.has_brightness && b.vertex_count % 4 == 0 && b.data.len() == b.vertex_count as usize * 8
 }
 
@@ -157,7 +172,7 @@ mod tests {
         t.vertex_uv(1.0, 1.0, 0.0, 0.5, 0.25);
         t.vertex_uv(0.0, 1.0, 0.0, 0.25, 0.25);
         let b = t.take();
-        let bytes = mesh_bytes(&[b.clone(), b.clone()]);
+        let bytes = mesh_bytes(&[b.clone(), b.clone()]).unwrap();
         assert_eq!(bytes.len(), 8 * 32);
         let word = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
         // position and texture coordinate as the tesselator wrote them; normal bytes (0, 0, 127)
@@ -220,10 +235,10 @@ mod tests {
     #[test]
     fn the_same_vertices_are_one_mesh() {
         let sink = Counting::default();
-        let bytes = mesh_bytes(&slab(0.125, 4));
+        let bytes = mesh_bytes(&slab(0.125, 4)).unwrap();
         let a = content_mesh(&sink, &bytes);
         let b = content_mesh(&sink, &bytes.clone());
-        let other = mesh_bytes(&slab(0.375, 4));
+        let other = mesh_bytes(&slab(0.375, 4)).unwrap();
         let c = content_mesh(&sink, &other);
         assert_eq!(a, b);
         assert_ne!(a, c);
@@ -253,5 +268,25 @@ mod tests {
         let mut flat = plain.clone();
         flat.has_normals = false;
         assert!(!eligible(&flat));
+    }
+
+    /// The crash of v0.6.10: the fixed slab of a blank sprite has four empty side batches (no texture or normal flag), and the mesh asserted.
+    #[test]
+    fn empty_batches_are_part_of_a_mesh_and_a_bad_batch_is_a_fallback_not_a_panic() {
+        let mut t = Tesselator::new();
+        t.begin();
+        let empty = t.take();
+        assert!(eligible(&empty));
+        let quad = slab(0.25, 1).remove(0);
+        let bytes = mesh_bytes(&[quad.clone(), empty.clone(), empty]).unwrap();
+        assert_eq!(bytes.len(), 4 * 32);
+        let mut bad = quad.clone();
+        bad.colored = true;
+        assert!(mesh_bytes(&[quad, bad.clone()]).is_none());
+        let sink = Counting::default();
+        let key = ([1; 4], [16, 16], 0, 7);
+        assert_eq!(extruded_mesh(&sink, key, || vec![bad]), None);
+        assert_eq!(extruded_mesh(&sink, key, || panic!("a refused mesh is remembered")), None);
+        assert!(sink.registered.lock().unwrap().is_empty());
     }
 }

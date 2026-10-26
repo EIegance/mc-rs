@@ -2883,8 +2883,10 @@ pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, heig
             build(&mut t, &mut |t| batches.push(t.take()));
             batches
         });
-        sink.draw(mesh);
-        return;
+        if let Some(mesh) = mesh {
+            sink.draw(mesh);
+            return;
+        }
     }
     TB.with(|tb| {
         build(&mut tb.borrow_mut(), &mut |t| {
