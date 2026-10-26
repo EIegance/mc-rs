@@ -4093,6 +4093,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
+name = "world-studio"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "mc-core",
+ "mc-jvm",
+ "mc-worldgen-config",
+ "png",
+ "rfd",
+ "serde_json",
+ "tempfile",
+ "winresource",
+]
+
+[[package]]
 name = "x11-dl"
 version = "2.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

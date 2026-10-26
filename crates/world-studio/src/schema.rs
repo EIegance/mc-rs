@@ -1,0 +1,802 @@
+//! The schema the parameter pages are generated from: one [`Spec`] per kind of value in `GenConfig` (label, control, range
+//! as the validator of `mc-worldgen-config` states it, tooltip), the pages and their sections, and the walk that finds every
+//! value of a document and the spec of its control.
+//!
+//! The values themselves come from the document's JSON (`model::gen_value`), so a field added to `GenConfig` shows up in
+//! `instances` at once; the tests then fail until it has a spec and a page (`every_field_has_a_control`), and the range of
+//! every control is checked against the real validator (`ranges_match_the_validator`).
+
+use serde_json::Value;
+
+/// How a value is edited, and the range the validator accepts.
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    /// Whole number, inclusive bounds; `i32::MIN` / `i32::MAX` = no bound.
+    Int { lo: i32, hi: i32 },
+    /// Number, inclusive upper bound; the lower bound is exclusive when `open_lo`; infinities = no bound.
+    Float { lo: f64, hi: f64, open_lo: bool },
+    Bool,
+    /// A fixed set of names: (JSON string, label).
+    Choice(&'static [(&'static str, &'static str)]),
+    /// A biome id, picked by name (vanilla `0..=22`).
+    Biome,
+    /// A block id (`1..=4095`), shown with its name.
+    Block,
+    /// Shown, not edited.
+    ReadOnly,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Spec {
+    /// The path with its first index turned into `[]` (`ores[].size`, `layers.biome_table[][1]`).
+    pub pat: &'static str,
+    pub label: &'static str,
+    pub kind: Kind,
+    pub tip: &'static str,
+    /// The validator checks this value together with another (a range's min and max, a distance and its gap): its message
+    /// can sit on the parent path, and a value inside the range can still be refused.
+    pub cross: bool,
+}
+
+const NONE: i32 = i32::MIN;
+const MAX: i32 = i32::MAX;
+
+const fn int(pat: &'static str, label: &'static str, lo: i32, hi: i32, tip: &'static str) -> Spec {
+    Spec { pat, label, kind: Kind::Int { lo, hi }, tip, cross: false }
+}
+const fn int_x(pat: &'static str, label: &'static str, lo: i32, hi: i32, tip: &'static str) -> Spec {
+    Spec { pat, label, kind: Kind::Int { lo, hi }, tip, cross: true }
+}
+/// A number between `lo` and `hi` (both included).
+const fn flt(pat: &'static str, label: &'static str, lo: f64, hi: f64, tip: &'static str) -> Spec {
+    Spec { pat, label, kind: Kind::Float { lo, hi, open_lo: false }, tip, cross: false }
+}
+/// A number above 0.
+const fn pos(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
+    Spec { pat, label, kind: Kind::Float { lo: 0.0, hi: f64::INFINITY, open_lo: true }, tip, cross: false }
+}
+/// Any finite number.
+const fn fin(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
+    Spec { pat, label, kind: Kind::Float { lo: f64::NEG_INFINITY, hi: f64::INFINITY, open_lo: false }, tip, cross: false }
+}
+const fn boolean(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
+    Spec { pat, label, kind: Kind::Bool, tip, cross: false }
+}
+const fn biome(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
+    Spec { pat, label, kind: Kind::Biome, tip, cross: false }
+}
+const fn block(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
+    Spec { pat, label, kind: Kind::Block, tip, cross: false }
+}
+
+const ORE_DIST: &[(&str, &str)] = &[("linear", "Linear"), ("triangular", "Triangular")];
+const BIOME_KINDS: &[(&str, &str)] = &[
+    ("beach", "Beach"),
+    ("desert", "Desert"),
+    ("extreme_hills", "Extreme hills"),
+    ("forest", "Forest"),
+    ("hell", "Hell"),
+    ("ice", "Ice"),
+    ("jungle", "Jungle"),
+    ("mushroom", "Mushroom"),
+    ("ocean", "Ocean"),
+    ("river", "River"),
+    ("stone_beach", "Plains / stone beach"),
+    ("swamp", "Swamp"),
+    ("taiga", "Taiga"),
+    ("the_end", "The End"),
+];
+
+const Y: i32 = 256;
+const CHANCE: i32 = 1_000_000;
+const ATTEMPTS: i32 = 10_000;
+
+/// The names of the seven noise sets, in `terrain.octaves` order.
+pub const OCTAVE_NAMES: [&str; 7] = ["Min limit", "Max limit", "Main", "Surface", "Scale", "Depth", "Forest"];
+
+/// Every kind of value, in the order the pages show them.
+pub static SPECS: &[Spec] = &[
+    // -- layers
+    biome("layers.biome_table[][0]", "Biome", "A biome the land layer can pick."),
+    Spec {
+        pat: "layers.biome_table[][1]",
+        label: "Weight",
+        kind: Kind::Int { lo: 0, hi: 100_000 },
+        tip: "How often this biome is picked compared with the others: a pick draws a number below the sum of all weights. 1 for every entry is vanilla; 0 never picks it. The sum must stay at or below 100000 and above 0.",
+        cross: true,
+    },
+    int("layers.biome_zooms", "Zooms after the biome pick", 0, 8, "How often the picked biome map is enlarged before the hills step. Vanilla 2."),
+    int("layers.zoom_count", "Biome size (zooms)", 0, 10, "How often the biome map is enlarged: every step doubles the size of a biome region. Vanilla 4, large biomes 6."),
+    int("layers.river_zoom_extra", "River zooms (extra)", 0, 8, "The river layer is enlarged this many times more than the biomes: higher = wider apart and smoother rivers. Vanilla 2."),
+    int("layers.island_chance", "Land island chance (1 in)", 1, CHANCE, "The first layer makes land where a roll of 1 in this many hits: lower = more land. Vanilla 10."),
+    int("layers.snowy_chance", "Snowy region chance (1 in)", 1, CHANCE, "A cold region starts where a roll of 1 in this many hits: lower = more snow. Vanilla 5."),
+    int("layers.mushroom_chance", "Mushroom island chance (1 in)", 1, CHANCE, "A mushroom island starts in open ocean where a roll of 1 in this many hits. Vanilla 100."),
+    int("layers.hills_chance", "Hills chance (1 in)", 1, CHANCE, "A biome turns into its hills variant where a roll of 1 in this many hits. Vanilla 3."),
+    biome("layers.cold_keep", "Cold regions keep", "The one biome picked inside a snowy region that stays as it is. Vanilla Taiga."),
+    biome("layers.cold_fallback", "Cold regions turn into", "Every other pick inside a snowy region becomes this biome. Vanilla Ice Plains."),
+    // -- ores
+    block("ores[].block", "Block", "The ore block id. Veins replace stone."),
+    int("ores[].size", "Vein size", 1, 128, "Up to this many blocks per vein."),
+    int("ores[].count", "Veins per chunk", 0, ATTEMPTS, "How many veins are tried in every chunk."),
+    int_x("ores[].min_y", "Lowest y", 0, Y, "Linear: the lowest layer. Triangular: the centre of the triangle."),
+    int_x("ores[].max_y", "Highest y", 0, Y, "Linear: the first layer above the range (so 128 = layers 0 to 127). Triangular: the spread around the centre (1 or more)."),
+    Spec {
+        pat: "ores[].dist",
+        label: "Height distribution",
+        kind: Kind::Choice(ORE_DIST),
+        tip: "Linear: every layer in the range is equally likely. Triangular: most veins at the centre, fewer towards the edges (lapis lazuli).",
+        cross: false,
+    },
+    // -- carvers
+    int("carvers.range", "Reach (chunks)", 1, 16, "How many chunks around a chunk a cave or ravine start can lie. Vanilla 8."),
+    int("carvers.lava_level", "Lava below y", 0, Y - 1, "Carved cells below this layer fill with lava. Vanilla 10."),
+    int("carvers.max_y", "Highest carved y", 1, Y - 1, "Carving stops at this layer. Vanilla 120."),
+    boolean("carvers.caves.enabled", "Caves", "Off = no caves."),
+    int("carvers.caves.count_max", "Caves per start (max)", 1, 1000, "Caves per start: a random number below a random number below a random number below this. Vanilla 40."),
+    int("carvers.caves.rarity", "Rarity (1 start in)", 1, 100_000, "Only one start in this many has caves: lower = more caves. Vanilla 15."),
+    int("carvers.caves.y_span", "Start height span", 1, Y, "A cave starts at a random height below a random number below this plus the offset. Vanilla 120."),
+    int("carvers.caves.y_off", "Start height offset", 1, Y, "See the start height span. Vanilla 8."),
+    int("carvers.caves.room_chance", "Round room (1 cave in)", 1, 100_000, "One cave in this many starts with a round room. Vanilla 4."),
+    int("carvers.caves.extra_tunnels", "Tunnels out of a room (max)", 1, 100, "A room adds up to this many tunnels. Vanilla 4."),
+    boolean("carvers.ravines.enabled", "Ravines", "Off = no ravines."),
+    int("carvers.ravines.rarity", "Rarity (1 start in)", 1, 100_000, "One start in this many has a ravine: lower = more ravines. Vanilla 50."),
+    int("carvers.ravines.y_span", "Start height span", 1, Y, "A ravine starts at a random height below a random number below this plus the offset, plus the minimum. Vanilla 40."),
+    int("carvers.ravines.y_off", "Start height offset", 1, Y, "See the start height span. Vanilla 8."),
+    int("carvers.ravines.y_min", "Lowest start y", 0, Y - 1, "Added to the start height. Vanilla 20."),
+    pos("carvers.ravines.height_ratio", "Height over width", "How tall the ravine's cross-section is compared with its width. Vanilla 3."),
+    // -- features
+    int("features.water_lake_chance", "Water lake (1 chunk in)", 1, CHANCE, "A water lake is tried in one chunk in this many (not in deserts). Vanilla 4."),
+    int("features.water_lake_y", "Water lake height", 1, Y, "A water lake lies below a random layer under this. Vanilla 128."),
+    int("features.lava_lake_chance", "Lava lake (1 chunk in)", 1, CHANCE, "A lava lake is tried in one chunk in this many. Vanilla 8."),
+    int("features.lava_lake_span", "Lava lake height span", 1, Y, "A lava lake lies at a random height below a random number below this plus the offset. Vanilla 120."),
+    int("features.lava_lake_off", "Lava lake height offset", 1, Y, "See the lava lake height span. Vanilla 8."),
+    int("features.lava_lake_surface", "Lava lake surface level", 0, Y - 1, "A lava lake above this layer only gets through with the chance below. Vanilla 63."),
+    int("features.lava_lake_surface_chance", "Surface lava lake (1 in)", 1, CHANCE, "The chance of a lava lake above the surface level. Vanilla 10."),
+    int("features.dungeon_attempts", "Dungeon attempts per chunk", 0, 1000, "How many dungeons are tried in every chunk (each one needs a fitting room in the rock). Vanilla 8."),
+    int("features.dungeon_y", "Dungeon height", 1, Y, "A dungeon is tried below a random layer under this. Vanilla 128."),
+    int("features.water_spring.count", "Water springs per chunk", 0, ATTEMPTS, "Attempts per chunk. Vanilla 50."),
+    int("features.water_spring.span", "Water spring height span", 1, Y, "Height: a random number below a random number below this plus the offset. Vanilla 120."),
+    int("features.water_spring.off", "Water spring height offset", 1, Y, "See the water spring height span. Vanilla 8."),
+    int("features.lava_spring.count", "Lava springs per chunk", 0, ATTEMPTS, "Attempts per chunk. Vanilla 20."),
+    int("features.lava_spring.span", "Lava spring height span", 1, Y, "Height: three nested random numbers, the first below this. Vanilla 112."),
+    int("features.lava_spring.off", "Lava spring height offset", 1, Y, "See the lava spring height span. Vanilla 8."),
+    int("features.lava_spring.off2", "Lava spring height offset 2", 1, Y, "See the lava spring height span. Vanilla 8."),
+    // -- decoration: shared rules
+    int("decoration.sand_size", "Sand patch size", 0, 128, "Blocks per sand patch. Vanilla 7."),
+    int("decoration.clay_size", "Clay patch size", 0, 128, "Blocks per clay patch. Vanilla 4."),
+    block("decoration.gravel_block", "Gravel patch block", "The block of the gravel loop. Vanilla 12 (sand: the original's bug, kept)."),
+    int("decoration.gravel_size", "Gravel patch size", 0, 128, "Blocks per gravel patch. Vanilla 7."),
+    int("decoration.extra_tree_chance", "Extra tree (1 chunk in)", 1, CHANCE, "One more tree in one chunk in this many. Vanilla 10."),
+    int("decoration.second_flower_chance", "Second flower kind (1 in)", 1, CHANCE, "After each flower, a second kind with a chance of 1 in this. Vanilla 4."),
+    int("decoration.extra_sugarcane_attempts", "Sugar cane attempts (every biome)", 0, ATTEMPTS, "The attempts of the sugar cane loop every biome has. Vanilla 10."),
+    int("decoration.pumpkin_chance", "Pumpkin patch (1 chunk in)", 1, CHANCE, "Vanilla 32."),
+    int("decoration.brown_mushroom_chance", "Brown mushroom (1 in)", 1, CHANCE, "Per attempt and once per chunk. Vanilla 4."),
+    int("decoration.red_mushroom_chance", "Red mushroom (1 in)", 1, CHANCE, "Per attempt and once per chunk. Vanilla 8."),
+    // -- decoration: height ranges
+    int_x("decoration.flower_y.min", "Flowers: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
+    int_x("decoration.flower_y.max", "Flowers: highest y", 0, Y, "The first layer above the range."),
+    int_x("decoration.grass_y.min", "Grass: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
+    int_x("decoration.grass_y.max", "Grass: highest y", 0, Y, "The first layer above the range."),
+    int_x("decoration.dead_bush_y.min", "Dead bushes: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
+    int_x("decoration.dead_bush_y.max", "Dead bushes: highest y", 0, Y, "The first layer above the range."),
+    int_x("decoration.lily_pad_y.min", "Lily pads: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
+    int_x("decoration.lily_pad_y.max", "Lily pads: highest y", 0, Y, "The first layer above the range."),
+    int_x("decoration.mushroom_y.min", "Mushrooms: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
+    int_x("decoration.mushroom_y.max", "Mushrooms: highest y", 0, Y, "The first layer above the range."),
+    int_x("decoration.sugarcane_y.min", "Sugar cane: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
+    int_x("decoration.sugarcane_y.max", "Sugar cane: highest y", 0, Y, "The first layer above the range."),
+    int_x("decoration.cactus_y.min", "Cactus: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
+    int_x("decoration.cactus_y.max", "Cactus: highest y", 0, Y, "The first layer above the range."),
+    int_x("decoration.pumpkin_y.min", "Pumpkins: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
+    int_x("decoration.pumpkin_y.max", "Pumpkins: highest y", 0, Y, "The first layer above the range."),
+    // -- decoration: per biome
+    Spec { pat: "decorators[].biome", label: "Biome", kind: Kind::ReadOnly, tip: "The biome this row belongs to.", cross: false },
+    Spec {
+        pat: "decorators[].kind",
+        label: "Biome class",
+        kind: Kind::Choice(BIOME_KINDS),
+        tip: "The class of the biome decides which trees and plants it grows and what else it decorates.",
+        cross: false,
+    },
+    int("decorators[].lily_pad_attempts", "Lily pads", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    int("decorators[].tree_attempts", "Trees", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none (vanilla -999 in biomes without trees)."),
+    int("decorators[].flower_attempts", "Flowers", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    int("decorators[].grass_attempts", "Grass", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    int("decorators[].dead_bush_attempts", "Dead bushes", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    int("decorators[].mushroom_attempts", "Mushrooms", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    int("decorators[].sugarcane_attempts", "Sugar cane", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    int("decorators[].cactus_attempts", "Cactus", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    int("decorators[].gravel_patch_attempts", "Gravel patches", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    int("decorators[].sand_patch_attempts", "Sand patches", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    int("decorators[].clay_patch_attempts", "Clay patches", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    int("decorators[].huge_mushroom_attempts", "Huge mushrooms", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    boolean("decorators[].place_lakes", "Lakes allowed", "Whether lakes are placed in this biome."),
+    // -- biome extras
+    int("biome_extras.desert_well_chance", "Desert well (1 chunk in)", 1, CHANCE, "Vanilla 1000."),
+    int("biome_extras.emerald_base", "Emeralds in hills: base", 0, ATTEMPTS, "Extreme hills: emerald attempts per chunk = base + a random number below the extra. Vanilla 3."),
+    int("biome_extras.emerald_extra", "Emeralds in hills: extra", 1, ATTEMPTS, "See the base. Vanilla 6."),
+    int("biome_extras.emerald_y_span", "Emerald height span", 1, Y, "Emeralds lie at a random layer below this plus the minimum. Vanilla 28."),
+    int("biome_extras.emerald_y_min", "Emerald lowest y", 0, Y - 1, "Vanilla 4."),
+    int("biome_extras.silverfish_count", "Silverfish veins in hills", 0, ATTEMPTS, "Extreme hills: veins of monster eggs per chunk. Vanilla 7."),
+    int("biome_extras.silverfish_size", "Silverfish vein size", 1, 128, "Vanilla 8."),
+    int("biome_extras.silverfish_max_y", "Silverfish highest y", 1, Y, "Vanilla 64."),
+    int("biome_extras.jungle_vines", "Jungle vine attempts", 0, ATTEMPTS, "Vanilla 50."),
+    // -- structures
+    boolean("structures.mineshaft", "Mineshafts", "Off = no new mineshafts."),
+    flt("structures.mineshaft_chance", "Mineshaft chance per chunk", 0.0, 1.0, "A number between 0 and 1. Vanilla 0.01."),
+    boolean("structures.village", "Villages", "Off = no new villages."),
+    int_x("structures.village_distance", "Village region size (chunks)", 1, 10_000, "Villages are placed one per region of this many chunks; must be larger than the gap. Vanilla 32."),
+    int_x("structures.village_gap", "Village gap to the region edge (chunks)", 0, 1000, "Vanilla 8."),
+    int("structures.village_size", "Village size", 0, MAX, "The village size option. Vanilla 0."),
+    boolean("structures.stronghold", "Strongholds", "Off = no strongholds (and no way to the End)."),
+    Spec {
+        pat: "structures.stronghold_count",
+        label: "Stronghold count",
+        kind: Kind::Int { lo: 1, hi: 128 },
+        tip: "How many strongholds exist in a world. Vanilla 3.",
+        cross: false,
+    },
+    flt("structures.stronghold_distance", "Stronghold ring distance", 1.0, 1_000_000.0, "Vanilla 32."),
+    int("structures.stronghold_spread", "Stronghold spread", 1, 1000, "Vanilla 3."),
+    boolean("structures.temple", "Temples", "Off = no new temples."),
+    int_x("structures.temple_distance", "Temple region size (chunks)", 1, 10_000, "Temples are placed one per region of this many chunks; must be larger than the gap. Vanilla 32."),
+    int_x("structures.temple_gap", "Temple gap to the region edge (chunks)", 0, 1000, "Vanilla 8."),
+    // -- terrain
+    int("terrain.sea_level", "Sea level", 0, Y - 1, "Water fills air below this layer; the surface rules use it too. Vanilla 63."),
+    int("terrain.octaves[]", "Noise octaves", 1, 32, "Detail of one of the seven noise sets: fewer octaves = smoother and faster. Vanilla 16, 16, 8, 4, 10, 16, 8."),
+    pos("terrain.horizontal_scale", "Horizontal scale", "Stretches the terrain noise sideways: higher = more, smaller features. Vanilla 684.412."),
+    pos("terrain.vertical_scale", "Vertical scale", "Stretches the terrain noise vertically. Vanilla 684.412."),
+    pos("terrain.main_xz_div", "Main noise divisor (sideways)", "The main noise is sampled at the horizontal scale divided by this. Vanilla 80."),
+    pos("terrain.main_y_div", "Main noise divisor (vertical)", "The main noise is sampled at the vertical scale divided by this. Vanilla 160."),
+    pos("terrain.depth_scale", "Depth noise scale", "Horizontal scale of the depth noise. Vanilla 200."),
+    pos("terrain.depth_div", "Depth noise divisor", "Vanilla 8000."),
+    pos("terrain.limit_div", "Limit noise divisor", "The two limit noises are divided by this. Vanilla 512."),
+    pos("terrain.main_div", "Main noise blend divisor", "The main noise, divided by this, blends the two limits. Vanilla 10."),
+    pos("terrain.kernel_base", "Biome kernel weight", "Weight of a neighbouring biome in the 5x5 height blend: this divided by the distance. Vanilla 10."),
+    pos("terrain.kernel_eps", "Biome kernel softening", "Added under the square root of the distance so the centre cell has a weight. Vanilla 0.2."),
+    fin("terrain.height_weight_offset", "Height weight offset", "A biome's weight is divided by its base height plus this. Vanilla 2."),
+    fin("terrain.variation_mul", "Variation multiplier", "Vanilla 0.9."),
+    fin("terrain.variation_add", "Variation addition", "Vanilla 0.1."),
+    fin("terrain.height_mul", "Height multiplier", "height = (height x this - sub) / div. Vanilla 4."),
+    fin("terrain.height_sub", "Height subtraction", "Vanilla 1."),
+    pos("terrain.height_div", "Height divisor", "Vanilla 8."),
+    fin("terrain.depth_influence", "Depth influence", "How much the depth noise moves the height. Vanilla 0.2."),
+    flt("terrain.falloff", "Falloff", 0.0, 1000.0, "Stronger falloff squeezes the terrain towards the base height. Vanilla 12."),
+    flt("terrain.falloff_below_mult", "Falloff below the base", 0.0, 1000.0, "The falloff below the centre is multiplied by this. Vanilla 4."),
+    int("terrain.top_blend", "Top fade cells", 0, 32, "The top cells of the density grid fade to the top value. Vanilla 4."),
+    fin("terrain.top_value", "Top fade value", "Vanilla -10."),
+    // -- surface
+    pos("surface.noise_scale", "Surface noise scale", "Vanilla 0.03125."),
+    pos("surface.depth_div", "Surface depth divisor", "depth = noise / this + base + random x spread. Vanilla 3."),
+    fin("surface.depth_base", "Surface depth base", "Vanilla 3."),
+    flt("surface.depth_rand", "Surface depth spread", 0.0, 100.0, "Vanilla 0.25."),
+    int("surface.bedrock_thickness", "Bedrock thickness", 1, 64, "Bedrock fills the layers up to a random number below this. Vanilla 5."),
+    fin("surface.ice_temperature", "Freezing temperature", "Water at sea level freezes in biomes colder than this. Vanilla 0.15."),
+    int("surface.shore_below", "Beach: layers below sea level", 0, 64, "The biome's own top blocks are used from this far below sea level. Vanilla 4."),
+    int("surface.shore_above", "Beach: layers above sea level", 0, 64, "... up to this far above sea level. Vanilla 1."),
+];
+
+pub fn spec_for(pattern: &str) -> Option<&'static Spec> {
+    SPECS.iter().find(|s| s.pat == pattern)
+}
+
+/// The pages of the app, as the plan's Part 1 groups them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Biomes,
+    Ores,
+    Caves,
+    Lakes,
+    Decoration,
+    Structures,
+    Terrain,
+    SeaLevel,
+}
+
+impl Page {
+    pub const ALL: [Page; 8] = [Page::Biomes, Page::Ores, Page::Caves, Page::Lakes, Page::Decoration, Page::Structures, Page::Terrain, Page::SeaLevel];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Biomes => "Biomes",
+            Page::Ores => "Ores",
+            Page::Caves => "Caves and ravines",
+            Page::Lakes => "Lakes and dungeons",
+            Page::Decoration => "Decoration",
+            Page::Structures => "Structures",
+            Page::Terrain => "Terrain",
+            Page::SeaLevel => "Sea level",
+        }
+    }
+
+    pub fn intro(self) -> &'static str {
+        match self {
+            Page::Biomes => "How big the biomes are, how often each one is picked, rivers and special regions.",
+            Page::Ores => "Every ore: the block, how many veins per chunk, how big and at which heights.",
+            Page::Caves => "Caves and ravines: how often, how big, at which heights, where the lava starts.",
+            Page::Lakes => "Water and lava lakes, dungeons and springs.",
+            Page::Decoration => "Trees, flowers, grass and patches: the numbers every biome shares, their heights, and the counts per biome.",
+            Page::Structures => "Villages, temples, strongholds and mineshafts.",
+            Page::Terrain => "The noise that shapes the land, and the surface layers on top of it.",
+            Page::SeaLevel => "Where the water stands, and the beach band around it.",
+        }
+    }
+
+    pub fn sections(self) -> &'static [Section] {
+        match self {
+            Page::Biomes => &[
+                Section::BiomeTable,
+                Section::Fields("Biome size", &["layers.biome_zooms", "layers.zoom_count"]),
+                Section::Fields("Rivers", &["layers.river_zoom_extra"]),
+                Section::Fields("Special regions", &["layers.island_chance", "layers.snowy_chance", "layers.mushroom_chance", "layers.hills_chance"]),
+                Section::Fields("Cold regions", &["layers.cold_keep", "layers.cold_fallback"]),
+            ],
+            Page::Ores => &[Section::Ores],
+            Page::Caves => &[
+                Section::Fields("Caves and ravines", &["carvers.range", "carvers.lava_level", "carvers.max_y"]),
+                Section::Fields("Caves", &["carvers.caves.*"]),
+                Section::Fields("Ravines", &["carvers.ravines.*"]),
+            ],
+            Page::Lakes => &[
+                Section::Fields("Water lakes", &["features.water_lake_*"]),
+                Section::Fields("Lava lakes", &["features.lava_lake_*"]),
+                Section::Fields("Dungeons", &["features.dungeon_*"]),
+                Section::Fields("Springs", &["features.water_spring.*", "features.lava_spring.*"]),
+            ],
+            Page::Decoration => &[
+                Section::Fields(
+                    "Shared rules",
+                    &[
+                        "decoration.sand_size",
+                        "decoration.clay_size",
+                        "decoration.gravel_*",
+                        "decoration.extra_*",
+                        "decoration.second_flower_chance",
+                        "decoration.pumpkin_chance",
+                        "decoration.*_mushroom_chance",
+                    ],
+                ),
+                Section::Fields("Heights", &["decoration.*_y.*"]),
+                Section::Decorators,
+                Section::Fields("Biome extras", &["biome_extras.*"]),
+            ],
+            Page::Structures => &[Section::Fields("Structures", &["structures.*"])],
+            Page::Terrain => &[
+                Section::Fields(
+                    "Noise scales",
+                    &["terrain.horizontal_scale", "terrain.vertical_scale", "terrain.main_xz_div", "terrain.main_y_div", "terrain.depth_scale", "terrain.depth_div", "terrain.limit_div", "terrain.main_div"],
+                ),
+                Section::Fields("Noise detail", &["terrain.octaves[]"]),
+                Section::Fields(
+                    "Heights and biome blend",
+                    &["terrain.kernel_*", "terrain.height_*", "terrain.variation_*", "terrain.depth_influence"],
+                ),
+                Section::Fields("Density", &["terrain.falloff*", "terrain.top_*"]),
+                Section::Fields("Surface layers", &["surface.noise_scale", "surface.depth_*", "surface.bedrock_thickness", "surface.ice_temperature"]),
+            ],
+            Page::SeaLevel => &[Section::Fields("Sea level", &["terrain.sea_level", "surface.shore_*"])],
+        }
+    }
+}
+
+/// A block of a page.
+#[derive(Clone, Copy, Debug)]
+pub enum Section {
+    /// Plain rows: the specs whose pattern matches one of the globs (`*` matches any text).
+    Fields(&'static str, &'static [&'static str]),
+    /// The land layer's weighted biome list.
+    BiomeTable,
+    /// The ore list.
+    Ores,
+    /// The per-biome decoration counts.
+    Decorators,
+}
+
+impl Section {
+    pub fn title(self) -> &'static str {
+        match self {
+            Section::Fields(t, _) => t,
+            Section::BiomeTable => "Biome rarity",
+            Section::Ores => "Ores",
+            Section::Decorators => "Counts per biome",
+        }
+    }
+
+    /// Whether the spec pattern belongs to this section.
+    pub fn covers(self, pattern: &str) -> bool {
+        match self {
+            Section::Fields(_, globs) => globs.iter().any(|g| glob(g, pattern)),
+            Section::BiomeTable => pattern.starts_with("layers.biome_table["),
+            Section::Ores => pattern.starts_with("ores["),
+            Section::Decorators => pattern.starts_with("decorators["),
+        }
+    }
+}
+
+/// `*` matches any run of characters (also none).
+pub fn glob(pat: &str, text: &str) -> bool {
+    match pat.split_once('*') {
+        None => pat == text,
+        Some((head, tail)) => {
+            let Some(rest) = text.strip_prefix(head) else { return false };
+            (0..=rest.len()).filter(|&i| rest.is_char_boundary(i)).any(|i| glob(tail, &rest[i..]))
+        }
+    }
+}
+
+/// The page and section of a spec pattern.
+pub fn locate(pattern: &str) -> Option<(Page, usize)> {
+    Page::ALL.into_iter().find_map(|p| p.sections().iter().position(|s| s.covers(pattern)).map(|i| (p, i)))
+}
+
+/// One value of a document.
+#[derive(Clone, Debug)]
+pub struct Inst {
+    pub path: String,
+    pub pattern: String,
+    /// The indexes in the path, outermost first.
+    pub idx: Vec<usize>,
+    pub spec: Option<&'static Spec>,
+}
+
+impl Inst {
+    /// The row label: the spec's, with the octave's name for `terrain.octaves[]`.
+    pub fn label(&self) -> String {
+        match (self.spec, self.pattern.as_str()) {
+            (Some(s), "terrain.octaves[]") => format!("{}: {}", s.label, OCTAVE_NAMES.get(self.idx[0]).copied().unwrap_or("?")),
+            (Some(s), _) => s.label.to_string(),
+            (None, _) => self.path.clone(),
+        }
+    }
+}
+
+/// `path` with its first `[n]` turned into `[]` (the key of the spec table).
+pub fn pattern_of(path: &str) -> String {
+    match path.find('[') {
+        Some(open) => match path[open..].find(']') {
+            Some(close) => format!("{}[]{}", &path[..open], &path[open + close + 1..]),
+            None => path.to_string(),
+        },
+        None => path.to_string(),
+    }
+}
+
+fn indexes_of(path: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut rest = path;
+    while let Some(open) = rest.find('[') {
+        let Some(close) = rest[open..].find(']') else { break };
+        if let Ok(n) = rest[open + 1..open + close].parse() {
+            out.push(n);
+        }
+        rest = &rest[open + close + 1..];
+    }
+    out
+}
+
+/// Every value (the leaves of the JSON) of the document, in the order of the spec table, then of the document.
+pub fn instances(doc: &Value) -> Vec<Inst> {
+    fn walk(v: &Value, path: String, out: &mut Vec<Inst>) {
+        match v {
+            Value::Object(m) => {
+                for (k, child) in m {
+                    walk(child, if path.is_empty() { k.clone() } else { format!("{path}.{k}") }, out);
+                }
+            }
+            Value::Array(a) => {
+                for (i, child) in a.iter().enumerate() {
+                    walk(child, format!("{path}[{i}]"), out);
+                }
+            }
+            _ => {
+                let pattern = pattern_of(&path);
+                out.push(Inst { spec: spec_for(&pattern), idx: indexes_of(&path), path, pattern });
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(doc, String::new(), &mut out);
+    let order = |i: &Inst| SPECS.iter().position(|s| s.pat == i.pattern).unwrap_or(usize::MAX);
+    out.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.idx.cmp(&b.idx)));
+    out
+}
+
+/// The vanilla biome names by id.
+pub const BIOME_NAMES: [&str; 23] = [
+    "Ocean",
+    "Plains",
+    "Desert",
+    "Extreme Hills",
+    "Forest",
+    "Taiga",
+    "Swampland",
+    "River",
+    "Hell",
+    "Sky",
+    "Frozen Ocean",
+    "Frozen River",
+    "Ice Plains",
+    "Ice Mountains",
+    "Mushroom Island",
+    "Mushroom Island Shore",
+    "Beach",
+    "Desert Hills",
+    "Forest Hills",
+    "Taiga Hills",
+    "Extreme Hills Edge",
+    "Jungle",
+    "Jungle Hills",
+];
+
+pub fn biome_name(id: i64) -> String {
+    usize::try_from(id).ok().and_then(|i| BIOME_NAMES.get(i)).map_or_else(|| format!("Custom biome {id}"), |n| (*n).to_string())
+}
+
+/// Names of the blocks the vanilla config uses (and a few likely ones).
+pub fn block_name(id: i64) -> String {
+    let name = match id {
+        1 => "Stone",
+        2 => "Grass",
+        3 => "Dirt",
+        4 => "Cobblestone",
+        12 => "Sand",
+        13 => "Gravel",
+        14 => "Gold ore",
+        15 => "Iron ore",
+        16 => "Coal ore",
+        21 => "Lapis lazuli ore",
+        56 => "Diamond ore",
+        73 => "Redstone ore",
+        82 => "Clay",
+        97 => "Monster egg",
+        129 => "Emerald ore",
+        _ => return format!("Block {id}"),
+    };
+    name.to_string()
+}
+
+/// A short label for a value, for the "vanilla" column.
+pub fn show_value(spec: Option<&Spec>, v: &Value) -> String {
+    match (spec.map(|s| s.kind), v) {
+        (Some(Kind::Biome), Value::Number(n)) => n.as_i64().map(biome_name).unwrap_or_default(),
+        (Some(Kind::Block), Value::Number(n)) => n.as_i64().map(block_name).unwrap_or_default(),
+        (Some(Kind::Choice(opts)), Value::String(s)) => opts.iter().find(|o| o.0 == s).map_or(s.clone(), |o| o.1.to_string()),
+        (_, Value::Bool(b)) => if *b { "on" } else { "off" }.to_string(),
+        (_, Value::String(s)) => s.clone(),
+        (_, other) => other.to_string(),
+    }
+}
+
+/// The range of a control as text for the row.
+pub fn range_text(kind: Kind) -> String {
+    match kind {
+        Kind::Int { lo, hi } if lo == NONE && hi == MAX => "any whole number".into(),
+        Kind::Int { lo, hi } if lo == NONE => format!("up to {hi}"),
+        Kind::Int { lo, hi } if hi == MAX => format!("{lo} or more"),
+        Kind::Int { lo, hi } => format!("{lo} to {hi}"),
+        Kind::Float { lo, hi, open_lo } => {
+            let (lo_f, hi_f) = (lo.is_finite(), hi.is_finite());
+            match (lo_f, hi_f) {
+                (false, false) => "any number".into(),
+                (true, false) if open_lo => format!("more than {lo}"),
+                (true, false) => format!("{lo} or more"),
+                (true, true) if open_lo => format!("more than {lo}, up to {hi}"),
+                (true, true) => format!("{lo} to {hi}"),
+                (false, true) => format!("up to {hi}"),
+            }
+        }
+        Kind::Biome => "a biome".into(),
+        Kind::Block => "1 to 4095".into(),
+        Kind::Bool | Kind::Choice(_) | Kind::ReadOnly => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{gen_value, set};
+    use mc_worldgen_config::{validate, GenConfig, Issue};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    fn vanilla_doc() -> Value {
+        gen_value(&GenConfig::default())
+    }
+
+    /// Whether an issue concerns the value: its own path, a parent of it, or (for values checked together with a sibling) any
+    /// issue inside the same object.
+    fn touches(issues: &[Issue], path: &str, cross: bool) -> bool {
+        let parent = path.rsplit_once('.').map_or("", |p| p.0);
+        issues.iter().any(|i| {
+            path == i.path
+                || path.strip_prefix(i.path.as_str()).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
+                || (cross && i.path.starts_with(parent))
+        })
+    }
+
+    /// The config after setting `path`, or None when the value does not even fit the type.
+    fn with(doc: &Value, path: &str, v: Value) -> Option<GenConfig> {
+        let mut d = doc.clone();
+        set(&mut d, path, v).unwrap();
+        serde_json::from_value(d).ok()
+    }
+
+    #[test]
+    fn every_field_has_a_control() {
+        let doc = vanilla_doc();
+        let insts = instances(&doc);
+        assert!(insts.len() > 300, "{} values", insts.len());
+        let mut missing = BTreeSet::new();
+        let mut nowhere = BTreeSet::new();
+        for i in &insts {
+            if i.spec.is_none() {
+                missing.insert(i.pattern.clone());
+            }
+            if locate(&i.pattern).is_none() {
+                nowhere.insert(i.pattern.clone());
+            }
+        }
+        assert!(missing.is_empty(), "values without a control (add a Spec): {missing:?}");
+        assert!(nowhere.is_empty(), "values on no page (add them to a Section): {nowhere:?}");
+        // and no control for a value that does not exist (a renamed or removed field)
+        let patterns: BTreeSet<_> = insts.iter().map(|i| i.pattern.as_str()).collect();
+        for s in SPECS {
+            assert!(patterns.contains(s.pat), "spec {} has no value in a GenConfig", s.pat);
+        }
+    }
+
+    #[test]
+    fn every_value_is_on_exactly_one_section_and_specs_are_unique() {
+        for s in SPECS {
+            let n = Page::ALL.iter().flat_map(|p| p.sections().iter()).filter(|sec| sec.covers(s.pat)).count();
+            assert_eq!(n, 1, "{} is on {n} sections", s.pat);
+            assert_eq!(SPECS.iter().filter(|o| o.pat == s.pat).count(), 1, "{} twice", s.pat);
+            assert!(!s.tip.is_empty() && !s.label.is_empty());
+        }
+    }
+
+    #[test]
+    fn every_page_has_rows_and_sections_cover_something() {
+        let doc = vanilla_doc();
+        let insts = instances(&doc);
+        for page in Page::ALL {
+            assert!(!page.intro().is_empty());
+            for (n, sec) in page.sections().iter().enumerate() {
+                assert!(insts.iter().any(|i| sec.covers(&i.pattern)), "{} section {n} ({}) is empty", page.title(), sec.title());
+            }
+        }
+    }
+
+    #[test]
+    fn vanilla_values_sit_inside_their_ranges() {
+        let doc = vanilla_doc();
+        for i in instances(&doc) {
+            let v = crate::model::get(&doc, &i.path).unwrap();
+            match (i.spec.unwrap().kind, v) {
+                (Kind::Int { lo, hi }, v) => {
+                    let n = v.as_i64().unwrap_or_else(|| panic!("{} is not whole: {v}", i.path));
+                    assert!(n >= lo as i64 && n <= hi as i64, "{} = {n} outside {lo}..{hi}", i.path);
+                }
+                (Kind::Float { lo, hi, open_lo }, v) => {
+                    let n = v.as_f64().unwrap_or_else(|| panic!("{} is not a number: {v}", i.path));
+                    assert!((if open_lo { n > lo } else { n >= lo }) && n <= hi, "{} = {n} outside its range", i.path);
+                }
+                (Kind::Bool, v) => assert!(v.is_boolean(), "{}", i.path),
+                (Kind::Choice(opts), Value::String(s)) => assert!(opts.iter().any(|o| o.0 == s), "{} = {s}", i.path),
+                (Kind::Biome, v) => assert!(v.as_i64().is_some_and(|n| (0..=22).contains(&n)), "{}", i.path),
+                (Kind::Block, v) => assert!(v.as_i64().is_some_and(|n| (1..=4095).contains(&n)), "{}", i.path),
+                (Kind::ReadOnly, _) => {}
+                (k, v) => panic!("{}: {k:?} for {v}", i.path),
+            }
+        }
+    }
+
+    /// The range a control states is the range the validator enforces: the bounds are accepted, one step outside is refused
+    /// (values checked together with another one are only probed outside, where the refusal is certain).
+    #[test]
+    fn ranges_match_the_validator() {
+        let doc = vanilla_doc();
+        let mut probed = 0;
+        for i in instances(&doc) {
+            let spec = i.spec.unwrap();
+            let accepted = |v: Value| with(&doc, &i.path, v).is_some_and(|c| !touches(&validate(&c), &i.path, false));
+            let refused = |v: Value| with(&doc, &i.path, v).is_none_or(|c| touches(&validate(&c), &i.path, spec.cross));
+            match spec.kind {
+                Kind::Int { lo, hi } => {
+                    if lo != i32::MIN {
+                        assert!(refused(json!(lo as i64 - 1)), "{}: {} should be refused", i.path, lo as i64 - 1);
+                        assert!(spec.cross || accepted(json!(lo)), "{}: lowest value {lo} should be accepted", i.path);
+                        probed += 1;
+                    }
+                    if hi != i32::MAX {
+                        assert!(refused(json!(hi as i64 + 1)), "{}: {} should be refused", i.path, hi as i64 + 1);
+                        assert!(spec.cross || accepted(json!(hi)), "{}: highest value {hi} should be accepted", i.path);
+                        probed += 1;
+                    }
+                }
+                Kind::Float { lo, hi, open_lo } => {
+                    if lo.is_finite() {
+                        let below = if open_lo { lo } else { lo - 1.0 };
+                        assert!(refused(json!(below)), "{}: {below} should be refused", i.path);
+                        let first = if open_lo { lo + 0.001 } else { lo };
+                        assert!(accepted(json!(first)), "{}: {first} should be accepted", i.path);
+                        probed += 1;
+                    }
+                    if hi.is_finite() {
+                        assert!(refused(json!(hi + 1.0)), "{}: {} should be refused", i.path, hi + 1.0);
+                        assert!(accepted(json!(hi)), "{}: {hi} should be accepted", i.path);
+                        probed += 1;
+                    }
+                    if lo.is_infinite() && hi.is_infinite() {
+                        // no bound: any finite number passes (the control never produces a non-finite one)
+                        assert!(accepted(json!(-12345.5)) && accepted(json!(12345.5)), "{}", i.path);
+                    }
+                }
+                Kind::Biome => {
+                    assert!(refused(json!(23)) && refused(json!(-1)), "{}", i.path);
+                    assert!(accepted(json!(0)) && accepted(json!(22)), "{}", i.path);
+                    probed += 1;
+                }
+                Kind::Block => {
+                    assert!(refused(json!(0)) && refused(json!(4096)), "{}", i.path);
+                    assert!(accepted(json!(1)) && accepted(json!(4095)), "{}", i.path);
+                    probed += 1;
+                }
+                Kind::Bool | Kind::Choice(_) | Kind::ReadOnly => {}
+            }
+        }
+        assert!(probed > 200, "only {probed} bounds probed");
+    }
+
+    #[test]
+    fn choices_are_what_serde_accepts() {
+        let doc = vanilla_doc();
+        for s in SPECS {
+            if let Kind::Choice(opts) = s.kind {
+                let i = instances(&doc).into_iter().find(|i| i.pattern == s.pat).unwrap();
+                for (value, label) in opts {
+                    assert!(!label.is_empty());
+                    assert!(with(&doc, &i.path, json!(value)).is_some(), "{}: {value} is not accepted", s.pat);
+                }
+                assert!(with(&doc, &i.path, json!("nonsense")).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn patterns_indexes_and_globs() {
+        assert_eq!(pattern_of("ores[12].size"), "ores[].size");
+        assert_eq!(pattern_of("layers.biome_table[3][1]"), "layers.biome_table[][1]");
+        assert_eq!(pattern_of("terrain.octaves[6]"), "terrain.octaves[]");
+        assert_eq!(pattern_of("terrain.sea_level"), "terrain.sea_level");
+        assert_eq!(indexes_of("layers.biome_table[3][1]"), vec![3, 1]);
+        assert!(glob("carvers.caves.*", "carvers.caves.rarity"));
+        assert!(glob("decoration.*_y.*", "decoration.flower_y.min"));
+        assert!(!glob("decoration.*_y.*", "decoration.sand_size"));
+        assert!(glob("terrain.falloff*", "terrain.falloff_below_mult"));
+        assert!(!glob("a.b", "a.bc"));
+        let doc = vanilla_doc();
+        let ores: Vec<_> = instances(&doc).into_iter().filter(|i| i.pattern.starts_with("ores[")).collect();
+        assert_eq!(ores.len(), 8 * 6);
+        assert_eq!(ores[0].path, "ores[0].block");
+        let oct: Vec<_> = instances(&doc).into_iter().filter(|i| i.pattern == "terrain.octaves[]").collect();
+        assert_eq!(oct.len(), 7);
+        assert_eq!(oct[3].label(), "Noise octaves: Surface");
+    }
+
+    #[test]
+    fn names_and_labels() {
+        assert_eq!(biome_name(3), "Extreme Hills");
+        assert_eq!(biome_name(40), "Custom biome 40");
+        assert_eq!(biome_name(-1), "Custom biome -1");
+        assert_eq!(block_name(56), "Diamond ore");
+        assert_eq!(block_name(999), "Block 999");
+        assert_eq!(range_text(Kind::Int { lo: 0, hi: 255 }), "0 to 255");
+        assert_eq!(range_text(Kind::Int { lo: i32::MIN, hi: 10_000 }), "up to 10000");
+        assert_eq!(range_text(Kind::Float { lo: 0.0, hi: f64::INFINITY, open_lo: true }), "more than 0");
+        let sea = spec_for("terrain.sea_level");
+        assert_eq!(show_value(sea, &json!(63)), "63");
+        assert_eq!(show_value(spec_for("ores[].dist"), &json!("triangular")), "Triangular");
+        assert_eq!(show_value(spec_for("carvers.caves.enabled"), &json!(true)), "on");
+    }
+}
