@@ -21,4 +21,4 @@ Decisions the spec left open:
 - **OpenGL**: not implemented (the fixed-function display lists have no per-section state); the three rows are Vulkan rows.
 - Test hook `MC_GFX_CHUNK_FADE_HOLD=0..1` holds every section at that progress, for the mid-fade screenshots (`fade_*` scenes).
 
-Merge note (main has CLOUDS-FAR on Video > Details, 11 controls): the three chunk_fade rows sit on a child page "Chunk Fade..." of Details (PageId::ChunkFade), so Details stays within the 12-control limit; the keys and their order are unchanged.
+Merge note (main has CLOUDS-FAR on Video > Details): the three chunk_fade rows sit on Video > Fixes, not Video > Details, because Details (12 controls with its navs) and Video and Vulkan are full, and a page under Details would be a third level the launcher page list does not show. The keys, their order and their defaults are unchanged.

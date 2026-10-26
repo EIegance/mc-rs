@@ -25,7 +25,6 @@ pub static PAGES: &[Page] = &[
     page(Video, "Video", None, "Video..."),
     page(Fog, "Fog", Some(Video), "Fog..."),
     page(Details, "Details", Some(Video), "Details..."),
-    page(ChunkFade, "Chunk Fade", Some(Details), "Chunk Fade..."),
     page(Fixes, "Fixes", Some(Video), "Fixes..."),
     page(Performance, "Performance", None, "Performance..."),
     page(FrameRate, "Frame Rate", Some(Performance), "Frame Rate..."),
@@ -204,16 +203,16 @@ pub static SETTINGS: &[Setting] = &[
     tog("name_tags", Details, "Name Tags", "on", Live).env(&["MC_GFX_NAME_TAGS"]).hint("Off draws no name tags above players and named mobs."),
     tog("beacon_beam", Details, "Beacon Beams", "on", Live).env(&["MC_GFX_BEACON_BEAM"]).hint("Off leaves out the beam above a beacon."),
     // FADE-IN (Vulkan only): the fade lives in the native terrain shader
-    tog("chunk_fade_in", ChunkFade,"Chunk Fade-In", "off", Live)
+    tog("chunk_fade_in", Fixes, "Chunk Fade-In", "off", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_FADE_IN"])
         .hint("New terrain sections fade in out of the fog instead of popping in; a changed block never fades again."),
-    choice("chunk_fade_time", ChunkFade,"Fade Time", CHUNK_FADE_TIMES, "0.6", Live)
+    choice("chunk_fade_time", Fixes, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)
         .vk()
         .needs("chunk_fade_in")
         .env(&["MC_GFX_CHUNK_FADE_TIME"])
         .hint("Seconds a new section takes to fade in."),
-    tog("chunk_fade_slide", ChunkFade,"Fade Slide", "off", Live)
+    tog("chunk_fade_slide", Fixes, "Fade Slide", "off", Live)
         .vk()
         .needs("chunk_fade_in")
         .env(&["MC_GFX_CHUNK_FADE_SLIDE"])
