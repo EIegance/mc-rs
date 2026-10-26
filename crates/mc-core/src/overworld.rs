@@ -20,6 +20,7 @@
 use crate::biome::{block, Biome};
 use crate::biome_layer::WorldGeneratorType;
 use crate::biome_source::BiomeSource;
+use crate::gen_config::{CarverConfig, CaveConfig, GenConfig, RavineConfig};
 use crate::math_helper::{cos, floor_d, sin, sqrt_f};
 use crate::noise::PerlinNoise;
 use mc_jvm::JavaRandom;
@@ -33,6 +34,8 @@ pub const CHUNK_BLOCKS: usize = 32768;
 
 pub struct OverworldGenerator {
     seed: i64,
+    /// Every number the stages read (`GenConfig::default()` is vanilla).
+    config: std::sync::Arc<GenConfig>,
     /// The generator's one `Random`, shared with population (`populate`): terrain generation reseeds it.
     pub random: std::rc::Rc<JavaRandom>,
     min_limit: PerlinNoise,
@@ -56,22 +59,31 @@ pub struct RawChunk {
 
 impl OverworldGenerator {
     pub fn new(seed: i64, generator_type: WorldGeneratorType) -> Self {
+        Self::with_config(seed, std::sync::Arc::new(GenConfig::vanilla(generator_type)))
+    }
+
+    /// The generator of a config (`GenConfig::vanilla(type)` is [`OverworldGenerator::new`]).
+    pub fn with_config(seed: i64, config: std::sync::Arc<GenConfig>) -> Self {
         let random = std::rc::Rc::new(JavaRandom::new(seed));
-        let min_limit = PerlinNoise::new(&random, 16);
-        let max_limit = PerlinNoise::new(&random, 16);
-        let main = PerlinNoise::new(&random, 8);
-        let surface = PerlinNoise::new(&random, 4);
-        let scale = PerlinNoise::new(&random, 10);
-        let depth = PerlinNoise::new(&random, 16);
-        let forest = PerlinNoise::new(&random, 8);
+        let o = config.terrain.octaves;
+        let min_limit = PerlinNoise::new(&random, o[0]);
+        let max_limit = PerlinNoise::new(&random, o[1]);
+        let main = PerlinNoise::new(&random, o[2]);
+        let surface = PerlinNoise::new(&random, o[3]);
+        let scale = PerlinNoise::new(&random, o[4]);
+        let depth = PerlinNoise::new(&random, o[5]);
+        let forest = PerlinNoise::new(&random, o[6]);
         let mut biome_weights = [0f32; 25];
         for i in -2i32..=2 {
             for j in -2i32..=2 {
-                biome_weights[(i + 2 + (j + 2) * 5) as usize] = 10.0f32 / sqrt_f((i * i + j * j) as f32 + 0.2f32);
+                biome_weights[(i + 2 + (j + 2) * 5) as usize] =
+                    config.terrain.kernel_base / sqrt_f((i * i + j * j) as f32 + config.terrain.kernel_eps);
             }
         }
+        let biome_source = BiomeSource::with_config(seed, &config.layers);
         Self {
             seed,
+            config,
             random,
             min_limit,
             max_limit,
@@ -80,7 +92,7 @@ impl OverworldGenerator {
             scale,
             depth,
             forest,
-            biome_source: BiomeSource::new(seed, generator_type),
+            biome_source,
             biome_weights,
         }
     }
@@ -113,14 +125,15 @@ impl OverworldGenerator {
         // World.getBiome(x, z) inside the chunk being generated: never loaded yet, so the biome source - the same
         // ids as `biomes` (index x | z << 4).
         let surface_at = |x: i32, z: i32| Biome::get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
-        let mut caves = Carver::new(self.seed);
-        {
+        let cfg = self.config.clone();
+        let mut caves = Carver::new(self.seed, &cfg.carvers);
+        if cfg.carvers.caves.enabled {
             let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Caves);
             caves.place(chunk_x, chunk_z, blocks, &surface_at, Carver::cave_start);
         }
         after(2, blocks);
-        let mut ravines = Carver::new(self.seed);
-        {
+        let mut ravines = Carver::new(self.seed, &cfg.carvers);
+        if cfg.carvers.ravines.enabled {
             let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Ravines);
             ravines.place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start);
         }
@@ -131,7 +144,7 @@ impl OverworldGenerator {
     /// `buildTerrain`: the 5x17x5 density grid, trilinearly interpolated to stone / water (below y 63) / air.
     pub fn build_terrain(&mut self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
-        let (cells, size_y, sea) = (4i32, 16i32, 63i32);
+        let (cells, size_y, sea) = (4i32, 16i32, self.config.terrain.sea_level);
         let (sx, sy, sz) = (cells + 1, 17i32, cells + 1);
         let noise_biomes = self.biome_source.get_noise_biomes(
             chunk_x.wrapping_mul(4).wrapping_sub(2),
@@ -192,11 +205,23 @@ impl OverworldGenerator {
     /// `generateHeightMap(x, y, z, sizeX, sizeY, sizeZ)` with the 10x10 noise-biome grid around the chunk.
     #[allow(clippy::too_many_arguments)]
     fn height_map(&self, biomes: &[i32], x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32) -> Vec<f64> {
-        let horizontal = 684.412f64;
-        let vertical = 684.412f64;
+        let t = &self.config.terrain;
+        let horizontal = t.horizontal_scale;
+        let vertical = t.vertical_scale;
         // scaleNoise is sampled by the original too, but its values are never used.
-        let depth = self.depth.get_region_2d(None, x, z, sx, sz, 200.0, 200.0, 0.5);
-        let main = self.main.get_region(None, x, y, z, sx, sy, sz, horizontal / 80.0, vertical / 160.0, horizontal / 80.0);
+        let depth = self.depth.get_region_2d(None, x, z, sx, sz, t.depth_scale, t.depth_scale, 0.5);
+        let main = self.main.get_region(
+            None,
+            x,
+            y,
+            z,
+            sx,
+            sy,
+            sz,
+            horizontal / t.main_xz_div,
+            vertical / t.main_y_div,
+            horizontal / t.main_xz_div,
+        );
         let min = self.min_limit.get_region(None, x, y, z, sx, sy, sz, horizontal, vertical, horizontal);
         let max = self.max_limit.get_region(None, x, y, z, sx, sy, sz, horizontal, vertical, horizontal);
         let mut out = vec![0f64; (sx * sy * sz) as usize];
@@ -211,7 +236,7 @@ impl OverworldGenerator {
                 for di in -2..=2 {
                     for dj in -2..=2 {
                         let b = Biome::get(biomes[(i + di + 2 + (j + dj + 2) * (sx + 5)) as usize]);
-                        let mut w = self.biome_weights[(di + 2 + (dj + 2) * 5) as usize] / (b.base_height + 2.0f32);
+                        let mut w = self.biome_weights[(di + 2 + (dj + 2) * 5) as usize] / (b.base_height + t.height_weight_offset);
                         if b.base_height > center.base_height {
                             w /= 2.0f32;
                         }
@@ -222,9 +247,9 @@ impl OverworldGenerator {
                 }
                 variation /= total;
                 height /= total;
-                let variation = variation * 0.9f32 + 0.1f32;
-                let height = (height * 4.0f32 - 1.0f32) / 8.0f32;
-                let mut d = depth[i2] / 8000.0;
+                let variation = variation * t.variation_mul + t.variation_add;
+                let height = (height * t.height_mul - t.height_sub) / t.height_div;
+                let mut d = depth[i2] / t.depth_div;
                 if d < 0.0 {
                     d = -d * 0.3;
                 }
@@ -246,27 +271,27 @@ impl OverworldGenerator {
                 for k in 0..sy {
                     let mut h = height as f64;
                     let v = variation as f64;
-                    h += d * 0.2;
+                    h += d * t.depth_influence;
                     h = h * sy as f64 / 16.0;
                     let center_y = sy as f64 / 2.0 + h * 4.0;
-                    let mut falloff = (k as f64 - center_y) * 12.0 * 128.0 / 128.0 / v;
+                    let mut falloff = (k as f64 - center_y) * t.falloff * 128.0 / 128.0 / v;
                     if falloff < 0.0 {
-                        falloff *= 4.0;
+                        falloff *= t.falloff_below_mult;
                     }
-                    let lo = min[i3] / 512.0;
-                    let hi = max[i3] / 512.0;
-                    let t = (main[i3] / 10.0 + 1.0) / 2.0;
-                    let mixed = if t < 0.0 {
+                    let lo = min[i3] / t.limit_div;
+                    let hi = max[i3] / t.limit_div;
+                    let mix = (main[i3] / t.main_div + 1.0) / 2.0;
+                    let mixed = if mix < 0.0 {
                         lo
-                    } else if t > 1.0 {
+                    } else if mix > 1.0 {
                         hi
                     } else {
-                        lo + (hi - lo) * t
+                        lo + (hi - lo) * mix
                     };
                     let mut value = mixed - falloff;
-                    if k > sy - 4 {
-                        let top = ((k - (sy - 4)) as f32 / 3.0f32) as f64;
-                        value = value * (1.0 - top) + -10.0 * top;
+                    if k > sy - t.top_blend {
+                        let top = ((k - (sy - t.top_blend)) as f32 / (t.top_blend - 1) as f32) as f64;
+                        value = value * (1.0 - top) + t.top_value * top;
                     }
                     out[i3] = value;
                     i3 += 1;
@@ -279,8 +304,9 @@ impl OverworldGenerator {
     /// `buildSurfaces`: bedrock, top/filler blocks per biome, ice/water at sea level, sandstone under sand.
     pub fn build_surfaces(&mut self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8], biomes: &[i32]) {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Surface);
-        let sea = 63i32;
-        let scale = 0.03125f64;
+        let sf = &self.config.surface;
+        let sea = self.config.terrain.sea_level;
+        let scale = sf.noise_scale;
         let depth_buffer = self.surface.get_region(
             None,
             chunk_x.wrapping_mul(16),
@@ -298,13 +324,14 @@ impl OverworldGenerator {
                 let biome = Biome::get(biomes[(b + a * 16) as usize]);
                 let temperature = biome.temperature;
                 let depth =
-                    (depth_buffer[(a + b * 16) as usize] / 3.0 + 3.0 + self.random.next_double() * 0.25) as i32;
+                    (depth_buffer[(a + b * 16) as usize] / sf.depth_div + sf.depth_base + self.random.next_double() * sf.depth_rand)
+                        as i32;
                 let mut run = -1i32;
                 let mut top = biome.surface_block;
                 let mut filler = biome.subsurface_block;
                 for y in (0..=127i32).rev() {
                     let idx = ((b * 16 + a) * 128 + y) as usize;
-                    if y <= self.random.next_int_bounded(5) {
+                    if y <= self.random.next_int_bounded(sf.bedrock_thickness) {
                         blocks[idx] = block::BEDROCK;
                         continue;
                     }
@@ -316,12 +343,12 @@ impl OverworldGenerator {
                             if depth <= 0 {
                                 top = block::AIR;
                                 filler = block::STONE;
-                            } else if y >= sea - 4 && y <= sea + 1 {
+                            } else if y >= sea - sf.shore_below && y <= sea + sf.shore_above {
                                 top = biome.surface_block;
                                 filler = biome.subsurface_block;
                             }
                             if y < sea && top == block::AIR {
-                                top = if temperature < 0.15f32 { block::ICE } else { block::WATER };
+                                top = if temperature < sf.ice_temperature { block::ICE } else { block::WATER };
                             }
                             run = depth;
                             blocks[idx] = if y >= sea - 1 { top } else { filler };
@@ -344,6 +371,11 @@ impl OverworldGenerator {
 struct Carver {
     world_seed: i64,
     range: i32,
+    caves: CaveConfig,
+    ravines: RavineConfig,
+    /// Carved cells below this y are lava; carving stops at `max_y`.
+    lava_level: i32,
+    max_y: i32,
     random: JavaRandom,
     /// `RavineWorldCarver.buffer` (instance field, refilled per ravine).
     ravine_widths: [f32; 1024],
@@ -352,8 +384,17 @@ struct Carver {
 type SurfaceAt<'a> = &'a dyn Fn(i32, i32) -> u8;
 
 impl Carver {
-    fn new(world_seed: i64) -> Self {
-        Self { world_seed, range: 8, random: JavaRandom::new(0), ravine_widths: [0.0; 1024] }
+    fn new(world_seed: i64, cfg: &CarverConfig) -> Self {
+        Self {
+            world_seed,
+            range: cfg.range,
+            caves: cfg.caves,
+            ravines: cfg.ravines,
+            lava_level: cfg.lava_level,
+            max_y: cfg.max_y,
+            random: JavaRandom::new(0),
+            ravine_widths: [0.0; 1024],
+        }
     }
 
     /// `Generator.place(source, world, chunkX, chunkZ, blocks)`.
@@ -381,25 +422,26 @@ impl Carver {
 
     /// `CaveWorldCarver.place(world, startChunkX, startChunkZ, chunkX, chunkZ, blocks)`.
     fn cave_start(&mut self, start_x: i32, start_z: i32, chunk_x: i32, chunk_z: i32, blocks: &mut [u8], s: SurfaceAt) {
+        let c = self.caves;
         let r = &mut self.random;
-        let a = r.next_int_bounded(40) + 1;
+        let a = r.next_int_bounded(c.count_max) + 1;
         let b = r.next_int_bounded(a) + 1;
         let mut count = r.next_int_bounded(b);
-        if r.next_int_bounded(15) != 0 {
+        if r.next_int_bounded(c.rarity) != 0 {
             count = 0;
         }
         for _ in 0..count {
             let x = start_x.wrapping_mul(16).wrapping_add(self.random.next_int_bounded(16)) as f64;
-            let inner = self.random.next_int_bounded(120) + 8;
+            let inner = self.random.next_int_bounded(c.y_span) + c.y_off;
             let y = self.random.next_int_bounded(inner) as f64;
             let z = start_z.wrapping_mul(16).wrapping_add(self.random.next_int_bounded(16)) as f64;
             let mut tunnels = 1;
-            if self.random.next_int_bounded(4) == 0 {
+            if self.random.next_int_bounded(c.room_chance) == 0 {
                 // carveRoom(random.nextLong(), ...): the seed is drawn before the room's width.
                 let seed = self.random.next_long();
                 let width = 1.0f32 + self.random.next_float() * 6.0f32;
                 self.carve_tunnel(seed, chunk_x, chunk_z, blocks, s, x, y, z, width, 0.0, 0.0, -1, -1, 0.5);
-                tunnels += self.random.next_int_bounded(4);
+                tunnels += self.random.next_int_bounded(c.extra_tunnels);
             }
             for _ in 0..tunnels {
                 let yaw = self.random.next_float() * PI_F * 2.0f32;
@@ -525,6 +567,7 @@ impl Carver {
                         chunk_z,
                         blocks,
                         surface_at,
+                        (self.lava_level, self.max_y),
                         x,
                         y,
                         z,
@@ -544,16 +587,17 @@ impl Carver {
 
     /// `RavineWorldCarver.place(world, startChunkX, startChunkZ, chunkX, chunkZ, blocks)`.
     fn ravine_start(&mut self, start_x: i32, start_z: i32, chunk_x: i32, chunk_z: i32, blocks: &mut [u8], s: SurfaceAt) {
-        if self.random.next_int_bounded(50) == 0 {
+        let rv = self.ravines;
+        if self.random.next_int_bounded(rv.rarity) == 0 {
             let x = start_x.wrapping_mul(16).wrapping_add(self.random.next_int_bounded(16)) as f64;
-            let inner = self.random.next_int_bounded(40) + 8;
-            let y = (self.random.next_int_bounded(inner) + 20) as f64;
+            let inner = self.random.next_int_bounded(rv.y_span) + rv.y_off;
+            let y = (self.random.next_int_bounded(inner) + rv.y_min) as f64;
             let z = start_z.wrapping_mul(16).wrapping_add(self.random.next_int_bounded(16)) as f64;
             let yaw = self.random.next_float() * PI_F * 2.0f32;
             let pitch = (self.random.next_float() - 0.5f32) * 2.0f32 / 8.0f32;
             let width = (self.random.next_float() * 2.0f32 + self.random.next_float()) * 2.0f32;
             let seed = self.random.next_long();
-            self.carve_ravine(seed, chunk_x, chunk_z, blocks, s, x, y, z, width, yaw, pitch, 0, 0, 3.0);
+            self.carve_ravine(seed, chunk_x, chunk_z, blocks, s, x, y, z, width, yaw, pitch, 0, 0, rv.height_ratio);
         }
     }
 
@@ -633,6 +677,7 @@ impl Carver {
                         chunk_z,
                         blocks,
                         surface_at,
+                        (self.lava_level, self.max_y),
                         x,
                         y,
                         z,
@@ -662,6 +707,7 @@ fn carve_ellipsoid(
     chunk_z: i32,
     blocks: &mut [u8],
     surface_at: SurfaceAt,
+    (lava_level, max_y): (i32, i32),
     x: f64,
     y: f64,
     z: f64,
@@ -686,8 +732,8 @@ fn carve_ellipsoid(
     if y0 < 1 {
         y0 = 1;
     }
-    if y1 > 120 {
-        y1 = 120;
+    if y1 > max_y {
+        y1 = max_y;
     }
     if z0 < 0 {
         z0 = 0;
@@ -737,7 +783,7 @@ fn carve_ellipsoid(
                             grass = true;
                         }
                         if b == block::STONE || b == block::DIRT || b == block::GRASS {
-                            if by < 10 {
+                            if by < lava_level {
                                 blocks[idx as usize] = block::FLOWING_LAVA;
                             } else {
                                 blocks[idx as usize] = block::AIR;

@@ -29,7 +29,13 @@ struct Args {
 }
 
 fn parse(argv: &[String]) -> Args {
-    let mut a = Args { radius: 10, seeds: vec![12345, 1, 424242, -8675309], runs: 5, structures: true, large: false };
+    let mut a = Args {
+        radius: 10,
+        seeds: vec![12345, 1, 424242, -8675309],
+        runs: 5,
+        structures: true,
+        large: false,
+    };
     let mut i = 0;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -39,7 +45,10 @@ fn parse(argv: &[String]) -> Args {
             }
             "--seeds" => {
                 i += 1;
-                a.seeds = argv[i].split(',').map(|s| s.parse().expect("--seeds a,b,c")).collect();
+                a.seeds = argv[i]
+                    .split(',')
+                    .map(|s| s.parse().expect("--seeds a,b,c"))
+                    .collect();
             }
             "--runs" => {
                 i += 1;
@@ -70,7 +79,11 @@ struct Run {
 }
 
 fn make_world(seed: i64, a: &Args) -> World {
-    let ty = if a.large { WorldGeneratorType::LargeBiomes } else { WorldGeneratorType::Default };
+    let ty = if a.large {
+        WorldGeneratorType::LargeBiomes
+    } else {
+        WorldGeneratorType::Default
+    };
     let mut world = World::new(true);
     world.source = Some(Box::new(ChunkSource::new(seed, ty, a.structures)));
     world.seed_unpinned(seed);
@@ -118,7 +131,14 @@ fn run(seed: i64, a: &Args, timers: bool) -> Run {
         }
         fnv(&mut hash, &c.biomes);
     }
-    Run { wall_ns, totals, generated, populated, hash, world }
+    Run {
+        wall_ns,
+        totals,
+        generated,
+        populated,
+        hash,
+        world,
+    }
 }
 
 /// What one timer scope costs: (nanoseconds charged to the scope itself, nanoseconds left in its parent) per
@@ -136,7 +156,10 @@ fn calibrate() -> (f64, f64) {
     gen_timing::set_enabled(false);
     let t = gen_timing::take();
     let idx = |s: Stage| STAGES.iter().position(|&x| x == s).unwrap();
-    (t.nanos[idx(Stage::Light)] as f64 / N as f64, t.nanos[idx(Stage::Populate)] as f64 / N as f64)
+    (
+        t.nanos[idx(Stage::Light)] as f64 / N as f64,
+        t.nanos[idx(Stage::Populate)] as f64 / N as f64,
+    )
 }
 
 fn median(v: &mut [f64]) -> f64 {
@@ -158,7 +181,15 @@ fn med_spread(v: &[f64]) -> (f64, f64) {
 }
 
 fn per_generated(s: Stage) -> bool {
-    matches!(s, Stage::Biomes | Stage::Terrain | Stage::Surface | Stage::Caves | Stage::Ravines | Stage::HeightMap)
+    matches!(
+        s,
+        Stage::Biomes
+            | Stage::Terrain
+            | Stage::Surface
+            | Stage::Caves
+            | Stage::Ravines
+            | Stage::HeightMap
+    )
 }
 
 /// Section kinds of the record part.
@@ -218,8 +249,13 @@ fn records(world: &World, k: &mut Kinds) {
                     payload.extend_from_slice(&s.block_light);
                     let z = mc_core::compression::zlib_compress(&payload).len() as u64;
                     k.zlib[kind] += z;
-                    k.zmin[kind] = if k.zmin[kind] == 0 { z } else { k.zmin[kind].min(z) };
-                    if kind == 2 && s.blocks.iter().filter(|&&b| b == 1).count() >= 4096 * 95 / 100 {
+                    k.zmin[kind] = if k.zmin[kind] == 0 {
+                        z
+                    } else {
+                        k.zmin[kind].min(z)
+                    };
+                    if kind == 2 && s.blocks.iter().filter(|&&b| b == 1).count() >= 4096 * 95 / 100
+                    {
                         k.mostly_stone += 1;
                     }
                     k.zmax[kind] = k.zmax[kind].max(z);
@@ -255,7 +291,12 @@ pub struct SeedResult {
 /// (the world generation recurses deeper than the 1 MB main thread stack of Windows)
 #[allow(dead_code)]
 pub fn run_on_big_stack(argv: Vec<String>) -> Vec<SeedResult> {
-    std::thread::Builder::new().stack_size(512 << 20).spawn(move || real_main(&argv)).unwrap().join().unwrap()
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(move || real_main(&argv))
+        .unwrap()
+        .join()
+        .unwrap()
 }
 
 fn real_main(argv: &[String]) -> Vec<SeedResult> {
@@ -294,7 +335,10 @@ fn real_main(argv: &[String]) -> Vec<SeedResult> {
         for r in 0..a.runs {
             let off = run(seed, &a, false);
             let on = run(seed, &a, true);
-            assert_eq!(off.hash, on.hash, "seed {seed}: the timers changed the chunks");
+            assert_eq!(
+                off.hash, on.hash,
+                "seed {seed}: the timers changed the chunks"
+            );
             assert_eq!((off.generated, off.populated), (on.generated, on.populated));
             match hash0 {
                 None => hash0 = Some(off.hash),
@@ -306,7 +350,10 @@ fn real_main(argv: &[String]) -> Vec<SeedResult> {
             for (i, &s) in STAGES.iter().enumerate() {
                 // the timers' own cost taken off: a scope's part from its stage, the part left in the parent from the parent
                 let children: u64 = (0..STAGES.len()).map(|c| on.totals.under[i][c]).sum();
-                let n = (on.totals.nanos[i] as f64 - on.totals.calls[i] as f64 * cal.0 - children as f64 * cal.1).max(0.0);
+                let n = (on.totals.nanos[i] as f64
+                    - on.totals.calls[i] as f64 * cal.0
+                    - children as f64 * cal.1)
+                    .max(0.0);
                 let per = if per_generated(s) { g } else { p };
                 stage_runs[i].push(n / per / 1e6);
                 calls[i] = on.totals.calls[i] as f64 / per;
@@ -350,7 +397,8 @@ fn real_main(argv: &[String]) -> Vec<SeedResult> {
             hash: hash0.unwrap(),
             generated: counts.0,
             populated: counts.1,
-            terrain_calls_per_chunk: calls[STAGES.iter().position(|&x| x == Stage::Terrain).unwrap()],
+            terrain_calls_per_chunk: calls
+                [STAGES.iter().position(|&x| x == Stage::Terrain).unwrap()],
             stage_ms: ms.clone(),
         });
         seed_calls.push(calls);
@@ -361,7 +409,9 @@ fn real_main(argv: &[String]) -> Vec<SeedResult> {
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
     println!();
     println!("stage              per    ms/chunk  chunks/s/core   %total   ms/call   spread(max over seeds)");
-    let total_on: f64 = (0..STAGES.len()).map(|i| mean(&seed_stage_ms.iter().map(|v| v[i]).collect::<Vec<_>>())).sum::<f64>()
+    let total_on: f64 = (0..STAGES.len())
+        .map(|i| mean(&seed_stage_ms.iter().map(|v| v[i]).collect::<Vec<_>>()))
+        .sum::<f64>()
         + mean(&seed_unscoped_ms);
     for (i, &s) in STAGES.iter().enumerate() {
         let ms = mean(&seed_stage_ms.iter().map(|v| v[i]).collect::<Vec<_>>());
@@ -379,7 +429,14 @@ fn real_main(argv: &[String]) -> Vec<SeedResult> {
         );
     }
     let um = mean(&seed_unscoped_ms);
-    println!("{:<18} {:<5} {:>9.4} {:>14.0} {:>8.1}", "unscoped (world)", "pop", um, 1000.0 / um.max(1e-9), um / total_on * 100.0);
+    println!(
+        "{:<18} {:<5} {:>9.4} {:>14.0} {:>8.1}",
+        "unscoped (world)",
+        "pop",
+        um,
+        1000.0 / um.max(1e-9),
+        um / total_on * 100.0
+    );
     let tm = mean(&seed_total_ms);
     println!(
         "{:<18} {:<5} {:>9.4} {:>14.0}   (timers off; stage sum with timers on {:.4}, timer overhead +{:.0} %)",
@@ -396,7 +453,11 @@ fn real_main(argv: &[String]) -> Vec<SeedResult> {
     println!();
     let c = kinds.chunks.max(1) as f64;
     let names = ["empty (not saved)", "stone-only", "mixed"];
-    println!("records: {} populated chunks over {} seed(s), one run each", kinds.chunks, a.seeds.len());
+    println!(
+        "records: {} populated chunks over {} seed(s), one run each",
+        kinds.chunks,
+        a.seeds.len()
+    );
     println!("section kind        per chunk (of 16)   zlib bytes/section avg (min..max, raw payload 10240)");
     for (k, name) in names.iter().enumerate() {
         let n = kinds.sections[k] as f64;
@@ -407,13 +468,20 @@ fn real_main(argv: &[String]) -> Vec<SeedResult> {
                 "{:<19} {:>8.2}   {:>8.0} ({}..{})",
                 name,
                 n / c,
-                if n > 0.0 { kinds.zlib[k] as f64 / n } else { 0.0 },
+                if n > 0.0 {
+                    kinds.zlib[k] as f64 / n
+                } else {
+                    0.0
+                },
                 kinds.zmin[k],
                 kinds.zmax[k]
             );
         }
     }
-    println!("  of which mixed with >= 95 % stone: {:.2} per chunk", kinds.mostly_stone as f64 / c);
+    println!(
+        "  of which mixed with >= 95 % stone: {:.2} per chunk",
+        kinds.mostly_stone as f64 / c
+    );
     println!(
         "per chunk: resident {:.1} KB, saved NBT {:.1} KB raw / {:.1} KB zlib, {:.2} saved sections",
         kinds.resident as f64 / c / 1024.0,

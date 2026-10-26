@@ -3,7 +3,7 @@
 //!
 //! Why it is the same: `generate` is a pure function of the seed, the generator type and the position. It reseeds
 //! the generator's `Random` first; its noise buffers are scratch; the carvers reseed per chunk; the biome layers seed
-//! per cell. Each worker owns its own `OverworldGenerator::new(seed, type)`. The one thing `generate` leaves behind is
+//! per cell. Each worker owns its own `OverworldGenerator::with_config(seed, config)`. The one thing `generate` leaves behind is
 //! the generator `Random`'s state, which population shares (a chunk generated in the middle of a population reseeds
 //! it: vanilla's cascade behaviour), so a worker's result carries that state and the tick thread copies it into the
 //! world's generator when it commits the chunk.
@@ -17,7 +17,7 @@
 //! observable depends on which.
 
 use super::pool::Pool;
-use crate::biome_layer::WorldGeneratorType;
+use crate::gen_config::GenConfig;
 use crate::chunk::Chunk;
 use crate::overworld::OverworldGenerator;
 use mc_jvm::JavaRandom;
@@ -31,13 +31,13 @@ pub struct TerrainPrefetch {
 const CAP: usize = 1536;
 
 impl TerrainPrefetch {
-    pub fn new(seed: i64, generator_type: WorldGeneratorType, has_sky: bool, cfg: super::PerfConfig) -> Self {
+    pub fn new(seed: i64, config: std::sync::Arc<GenConfig>, has_sky: bool, cfg: super::PerfConfig) -> Self {
         let pool = Pool::new(
             "terrain",
             cfg.workers,
             CAP,
             cfg.jitter,
-            move || OverworldGenerator::new(seed, generator_type),
+            move || OverworldGenerator::with_config(seed, config.clone()),
             move |g: &mut OverworldGenerator, (cx, cz), ()| {
                 let raw = g.generate(cx, cz);
                 let r = (*g.random).clone();
@@ -93,8 +93,9 @@ mod tests {
     #[test]
     fn worker_terrain_and_random_equal_the_inline_generator() {
         let cfg = crate::perf::PerfConfig { enabled: true, workers: 3, jitter: Some(5) };
+        use crate::biome_layer::WorldGeneratorType;
         for (seed, ty) in [(3i64, WorldGeneratorType::Default), (-7_123_456_789, WorldGeneratorType::LargeBiomes)] {
-            let mut pre = TerrainPrefetch::new(seed, ty, true, cfg);
+            let mut pre = TerrainPrefetch::new(seed, std::sync::Arc::new(GenConfig::vanilla(ty)), true, cfg);
             let keys: Vec<(i32, i32)> = (-3..3).flat_map(|x| (-3..3).map(move |z| (x * 7 + 1, z * 5 - 2))).collect();
             for &(x, z) in &keys {
                 pre.request(x, z);

@@ -828,14 +828,18 @@ pub struct StructureFeature {
     dirty: bool,
     /// The options of the generator-settings string (superflat worlds); the defaults for the overworld's own.
     opts: StructOptions,
+    /// False: no new starts are made (starts already saved keep placing their pieces). `GenConfig.structures`.
+    enabled: bool,
 }
 
 /// The constructor options of the structure features (`VillageStructure(Map)`, `MineshaftStructure(Map)`,
 /// `StrongholdStructure(Map)`, `TempleStructure(Map)`) and their defaults.
 #[derive(Clone, Debug)]
 pub struct StructOptions {
-    /// Villages and temples: the size of a region in chunks (`distance`; the minimum gap is 8).
+    /// Villages and temples: the size of a region in chunks (`distance`).
     pub distance: i32,
+    /// Villages and temples: the gap between a start chunk and its region's edge (8).
+    pub min_gap: i32,
     /// Mineshafts: `spawnChance`.
     pub chance: f64,
     /// Villages: `size`.
@@ -847,7 +851,7 @@ pub struct StructOptions {
 
 impl Default for StructOptions {
     fn default() -> Self {
-        StructOptions { distance: 32, chance: 0.01, village_size: 0, stronghold_distance: 32.0, stronghold_count: 3 }
+        StructOptions { distance: 32, min_gap: 8, chance: 0.01, village_size: 0, stronghold_distance: 32.0, stronghold_count: 3 }
     }
 }
 
@@ -863,7 +867,38 @@ impl StructureFeature {
             features: NbtCompound::new(),
             dirty: false,
             opts: StructOptions::default(),
+            enabled: true,
         }
+    }
+
+    /// The overworld's feature of `kind` with the numbers of a config (`StructureConfig::default()` is [`StructureFeature::new`]).
+    pub fn from_config(kind: StartKind, c: &crate::gen_config::StructureConfig) -> Self {
+        let mut f = Self::new(kind);
+        match kind {
+            StartKind::Mineshaft => {
+                f.enabled = c.mineshaft;
+                f.opts.chance = c.mineshaft_chance;
+            }
+            StartKind::Village => {
+                f.enabled = c.village;
+                f.opts.distance = c.village_distance;
+                f.opts.min_gap = c.village_gap;
+                f.opts.village_size = c.village_size;
+            }
+            StartKind::Stronghold => {
+                f.enabled = c.stronghold;
+                f.opts.stronghold_count = c.stronghold_count;
+                f.opts.stronghold_distance = c.stronghold_distance;
+                f.stronghold_spread = c.stronghold_spread;
+            }
+            StartKind::Temple => {
+                f.enabled = c.temple;
+                f.opts.distance = c.temple_distance;
+                f.opts.min_gap = c.temple_gap;
+            }
+            StartKind::Fortress => {}
+        }
+        f
     }
 
     /// `getName()`: the name of the feature's saved data (`data/<name>.dat`).
@@ -1022,7 +1057,7 @@ impl StructureFeature {
     /// `StructureFeature.place(world, startChunkX, startChunkZ, chunkX, chunkZ, blocks)`.
     fn place_start(&mut self, sx: i32, sz: i32, ctx: &mut StartContext) {
         let key = chunk_key(sx, sz);
-        if self.map.get(&key).is_some() {
+        if self.map.get(&key).is_some() || !self.enabled {
             return;
         }
         self.random.next_int();
@@ -1040,12 +1075,12 @@ impl StructureFeature {
             // VillageStructure: one per 32x32-chunk region at a chunk chosen with the world's Random, if the 1x1
             // area there is plains or desert
             StartKind::Village => {
-                let (a, b) = grid_chunk(ctx, sx, sz, self.opts.distance, 8, 10387312);
+                let (a, b) = grid_chunk(ctx, sx, sz, self.opts.distance, self.opts.min_gap, 10387312);
                 sx == a && sz == b && ctx.biome_source.is_biome_within(sx * 16 + 8, sz * 16 + 8, 0, &[1, 2])
             }
             // TempleStructure: the same grid (other salt), in desert, desert hills, jungle, jungle hills, swampland
             StartKind::Temple => {
-                let (a, b) = grid_chunk(ctx, sx, sz, self.opts.distance, 8, 14357617);
+                let (a, b) = grid_chunk(ctx, sx, sz, self.opts.distance, self.opts.min_gap, 14357617);
                 if sx == a && sz == b {
                     let id = ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id;
                     [2, 17, 21, 22, 6].contains(&id)

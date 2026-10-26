@@ -8,8 +8,9 @@
 //! Random; the animals are recorded in [`World::spawned_animals`]. Nothing after it draws from the population
 //! Random, so it never changes a block.
 
-use crate::decorator_table::{BiomeKind, DecoratorProps, DECORATORS};
+use crate::decorator_table::BiomeKind;
 use crate::feature::*;
+use crate::gen_config::{BiomeDecorator, GenConfig, OreDist, YRange};
 use crate::tree::*;
 use crate::world::World;
 use mc_jvm::JavaRandom;
@@ -57,10 +58,11 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
     let x = cx.wrapping_mul(16);
     let z = cz.wrapping_mul(16);
     let biome = world.get_biome(x + 16, z + 16).id;
-    let (random, seed, place_structures) = {
+    let (random, seed, place_structures, cfg) = {
         let s = world.source.as_ref().expect("populate needs the chunk source");
-        (s.generator.random.clone(), s.seed, s.place_structures)
+        (s.generator.random.clone(), s.seed, s.place_structures, s.config.clone())
     };
+    let ft = &cfg.features;
     let rnd: &JavaRandom = &random;
     rnd.set_seed(seed);
     let a = (rnd.next_long() / 2).wrapping_mul(2).wrapping_add(1);
@@ -80,30 +82,30 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
         }
     }
     stage.switch(crate::gen_timing::Stage::Lakes);
-    if biome != DESERT && biome != DESERT_HILLS && !village && rnd.next_int_bounded(4) == 0 {
+    if biome != DESERT && biome != DESERT_HILLS && !village && rnd.next_int_bounded(ft.water_lake_chance) == 0 {
         let lx = x + rnd.next_int_bounded(16) + 8;
-        let ly = rnd.next_int_bounded(128);
+        let ly = rnd.next_int_bounded(ft.water_lake_y);
         let lz = z + rnd.next_int_bounded(16) + 8;
         LakeFeature { liquid: WATER }.place(world, rnd, lx, ly, lz);
     }
-    if !village && rnd.next_int_bounded(8) == 0 {
+    if !village && rnd.next_int_bounded(ft.lava_lake_chance) == 0 {
         let lx = x + rnd.next_int_bounded(16) + 8;
-        let inner = rnd.next_int_bounded(120) + 8;
+        let inner = rnd.next_int_bounded(ft.lava_lake_span) + ft.lava_lake_off;
         let ly = rnd.next_int_bounded(inner);
         let lz = z + rnd.next_int_bounded(16) + 8;
-        if ly < 63 || rnd.next_int_bounded(10) == 0 {
+        if ly < ft.lava_lake_surface || rnd.next_int_bounded(ft.lava_lake_surface_chance) == 0 {
             LakeFeature { liquid: LAVA }.place(world, rnd, lx, ly, lz);
         }
     }
     stage.switch(crate::gen_timing::Stage::Dungeons);
-    for _ in 0..8 {
+    for _ in 0..ft.dungeon_attempts {
         let dx = x + rnd.next_int_bounded(16) + 8;
-        let dy = rnd.next_int_bounded(128);
+        let dy = rnd.next_int_bounded(ft.dungeon_y);
         let dz = z + rnd.next_int_bounded(16) + 8;
         DungeonFeature.place(world, rnd, dx, dy, dz);
     }
     drop(stage);
-    biome_decorate(world, rnd, biome, x, z);
+    biome_decorate(world, rnd, &cfg, biome, x, z);
     spawn_animals(world, biome, x + 8, z + 8, 16, 16, rnd);
     snow_and_ice(world, cx, cz);
     world.fall_immediately = false;
@@ -117,11 +119,11 @@ pub fn populate_flat(world: &mut World, cx: i32, cz: i32) {
     let x = cx.wrapping_mul(16);
     let z = cz.wrapping_mul(16);
     let biome = world.get_biome(x + 16, z + 16).id;
-    let (seed, kinds, water_lake, lava_lake, dungeons, decoration) = {
+    let (seed, kinds, water_lake, lava_lake, dungeons, decoration, cfg) = {
         let s = world.source.as_ref().expect("populate needs the chunk source");
         let f = s.flat.as_ref().expect("a superflat chunk source");
         let kinds: Vec<StartKind> = s.structures.iter().map(|f| f.as_ref().expect("structure feature re-entered").kind).collect();
-        (s.seed, kinds, f.water_lake, f.lava_lake, f.has_dungeons, f.has_decoration)
+        (s.seed, kinds, f.water_lake, f.lava_lake, f.has_dungeons, f.has_decoration, s.config.clone())
     };
     // (the generator's own Random is reseeded here, and nothing else reads it)
     let random = JavaRandom::new(seed);
@@ -163,7 +165,7 @@ pub fn populate_flat(world: &mut World, cx: i32, cz: i32) {
         }
     }
     if decoration {
-        biome_decorate(world, rnd, biome, x, z);
+        biome_decorate(world, rnd, &cfg, biome, x, z);
     }
 }
 
@@ -277,22 +279,23 @@ fn spawn_animals(world: &mut World, biome: i32, x0: i32, z0: i32, range_x: i32, 
     }
 }
 
-fn decorator(biome: i32) -> &'static DecoratorProps {
-    DECORATORS.iter().find(|d| d.biome == biome).unwrap_or_else(|| panic!("no decorator for biome {biome}"))
+/// `nextInt(max - min) + min`.
+fn y_in(rnd: &JavaRandom, r: YRange) -> i32 {
+    rnd.next_int_bounded(r.max - r.min) + r.min
 }
 
 /// `Biome.decorate` per biome class: the decorator, then the class's extras.
-fn biome_decorate(world: &mut World, rnd: &JavaRandom, biome: i32, x: i32, z: i32) {
-    let d = decorator(biome);
+fn biome_decorate(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, biome: i32, x: i32, z: i32) {
+    let d = cfg.decorator(biome);
     // FeatureDecorator.decorate(world, random, x, z): throws if this biome's decorator is already decorating
     let fresh = world.source.as_mut().unwrap().decorating.insert(biome);
     assert!(fresh, "RuntimeException: Already decorating!! (biome {biome})");
-    decorate(world, rnd, d, x, z);
+    decorate(world, rnd, cfg, d, x, z);
     world.source.as_mut().unwrap().decorating.remove(&biome);
     let _t = crate::gen_timing::scope(crate::gen_timing::Stage::BiomeExtras);
     match d.kind {
         BiomeKind::Desert => {
-            if rnd.next_int_bounded(1000) == 0 {
+            if rnd.next_int_bounded(cfg.biome_extras.desert_well_chance) == 0 {
                 let wx = x + rnd.next_int_bounded(16) + 8;
                 let wz = z + rnd.next_int_bounded(16) + 8;
                 let wy = world.get_height(wx, wz) + 1;
@@ -300,24 +303,25 @@ fn biome_decorate(world: &mut World, rnd: &JavaRandom, biome: i32, x: i32, z: i3
             }
         }
         BiomeKind::ExtremeHills => {
-            let n = 3 + rnd.next_int_bounded(6);
+            let e = &cfg.biome_extras;
+            let n = e.emerald_base + rnd.next_int_bounded(e.emerald_extra);
             for _ in 0..n {
                 let ex = x + rnd.next_int_bounded(16);
-                let ey = rnd.next_int_bounded(28) + 4;
+                let ey = rnd.next_int_bounded(e.emerald_y_span) + e.emerald_y_min;
                 let ez = z + rnd.next_int_bounded(16);
                 if world.get_block(ex, ey, ez) == STONE {
                     world.set_block_with_metadata(ex, ey, ez, EMERALD_ORE, 0, 2);
                 }
             }
-            for _ in 0..7 {
+            for _ in 0..e.silverfish_count {
                 let vx = x + rnd.next_int_bounded(16);
-                let vy = rnd.next_int_bounded(64);
+                let vy = rnd.next_int_bounded(e.silverfish_max_y);
                 let vz = z + rnd.next_int_bounded(16);
-                VeinFeature::new(MONSTER_EGG, 8).place(world, rnd, vx, vy, vz);
+                VeinFeature::new(MONSTER_EGG, e.silverfish_size).place(world, rnd, vx, vy, vz);
             }
         }
         BiomeKind::Jungle => {
-            for _ in 0..50 {
+            for _ in 0..cfg.biome_extras.jungle_vines {
                 let vx = x + rnd.next_int_bounded(16) + 8;
                 let vz = z + rnd.next_int_bounded(16) + 8;
                 VineFeature.place(world, rnd, vx, 64, vz);
@@ -440,36 +444,37 @@ fn veins_linear(world: &mut World, rnd: &JavaRandom, x: i32, z: i32, count: i32,
 
 /// `FeatureDecorator.decorate()`, in vanilla's order.
 #[allow(clippy::too_many_arguments)]
-fn decorate(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps, x: i32, z: i32) {
-    place_veins(world, rnd, x, z);
-    decorate_after_veins(world, rnd, d, x, z);
+fn decorate(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &BiomeDecorator, x: i32, z: i32) {
+    place_veins(world, rnd, cfg, x, z);
+    decorate_after_veins(world, rnd, cfg, d, x, z);
 }
 
 /// `FeatureDecorator.placeVeins()`: dirt, gravel, coal, iron, gold, redstone, diamond (linear heights), lapis
 /// (triangular), all replacing stone.
-fn place_veins(world: &mut World, rnd: &JavaRandom, x: i32, z: i32) {
+fn place_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, x: i32, z: i32) {
     let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Ores);
-    veins_linear(world, rnd, x, z, 20, 3, 32, 0, 128);
-    veins_linear(world, rnd, x, z, 10, 13, 32, 0, 128);
-    veins_linear(world, rnd, x, z, 20, 16, 16, 0, 128);
-    veins_linear(world, rnd, x, z, 20, 15, 8, 0, 64);
-    veins_linear(world, rnd, x, z, 2, 14, 8, 0, 32);
-    veins_linear(world, rnd, x, z, 8, 73, 7, 0, 16);
-    veins_linear(world, rnd, x, z, 1, 56, 7, 0, 16);
-    // placeVeinTriangular(1, lapis, minHeight 16, maxHeight 16)
-    {
-        let (min, max) = (16, 16);
-        let vx = x + rnd.next_int_bounded(16);
-        let vy = rnd.next_int_bounded(max) + rnd.next_int_bounded(max) + (min - max);
-        let vz = z + rnd.next_int_bounded(16);
-        VeinFeature::new(21, 6).place(world, rnd, vx, vy, vz);
+    for ore in &cfg.ores {
+        match ore.dist {
+            OreDist::Linear => veins_linear(world, rnd, x, z, ore.count, ore.block, ore.size, ore.min_y, ore.max_y),
+            // placeVeinTriangular(count, block, size, minHeight, maxHeight); vanilla's lapis: 1, minHeight 16, maxHeight 16
+            OreDist::Triangular => {
+                let (min, max) = (ore.min_y, ore.max_y);
+                for _ in 0..ore.count {
+                    let vx = x + rnd.next_int_bounded(16);
+                    let vy = rnd.next_int_bounded(max) + rnd.next_int_bounded(max) + (min - max);
+                    let vz = z + rnd.next_int_bounded(16);
+                    VeinFeature::new(ore.block, ore.size).place(world, rnd, vx, vy, vz);
+                }
+            }
+        }
     }
 }
 
 /// The rest of `FeatureDecorator.decorate()` after `placeVeins`.
-fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps, x: i32, z: i32) {
+fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &BiomeDecorator, x: i32, z: i32) {
+    let r = &cfg.decoration;
     let mut stage = crate::gen_timing::scope(crate::gen_timing::Stage::Plants);
-    let sand_patch = BlockPatchFeature { block: 12, size: 7 };
+    let sand_patch = BlockPatchFeature { block: 12, size: r.sand_size };
     for _ in 0..d.sand_patch_attempts {
         let px = x + rnd.next_int_bounded(16) + 8;
         let pz = z + rnd.next_int_bounded(16) + 8;
@@ -480,18 +485,19 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps,
         let px = x + rnd.next_int_bounded(16) + 8;
         let pz = z + rnd.next_int_bounded(16) + 8;
         let py = world.get_surface_height(px, pz);
-        ClayPatchFeature { size: 4 }.place(world, rnd, px, py, pz);
+        ClayPatchFeature { size: r.clay_size }.place(world, rnd, px, py, pz);
     }
     // vanilla bug: the gravel-patch loop places the sand patch
+    let gravel_patch = BlockPatchFeature { block: r.gravel_block, size: r.gravel_size };
     for _ in 0..d.gravel_patch_attempts {
         let px = x + rnd.next_int_bounded(16) + 8;
         let pz = z + rnd.next_int_bounded(16) + 8;
         let py = world.get_surface_height(px, pz);
-        sand_patch.place(world, rnd, px, py, pz);
+        gravel_patch.place(world, rnd, px, py, pz);
     }
     stage.switch(crate::gen_timing::Stage::Trees);
     let mut trees = d.tree_attempts;
-    if rnd.next_int_bounded(10) == 0 {
+    if rnd.next_int_bounded(r.extra_tree_chance) == 0 {
         trees += 1;
     }
     for _ in 0..trees {
@@ -508,25 +514,25 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps,
     }
     for _ in 0..d.flower_attempts {
         let fx = x + rnd.next_int_bounded(16) + 8;
-        let fy = rnd.next_int_bounded(128);
+        let fy = y_in(rnd, r.flower_y);
         let fz = z + rnd.next_int_bounded(16) + 8;
         PlantFeature { block: 37 }.place(world, rnd, fx, fy, fz);
-        if rnd.next_int_bounded(4) == 0 {
+        if rnd.next_int_bounded(r.second_flower_chance) == 0 {
             let fx = x + rnd.next_int_bounded(16) + 8;
-            let fy = rnd.next_int_bounded(128);
+            let fy = y_in(rnd, r.flower_y);
             let fz = z + rnd.next_int_bounded(16) + 8;
             PlantFeature { block: 38 }.place(world, rnd, fx, fy, fz);
         }
     }
     for _ in 0..d.grass_attempts {
         let gx = x + rnd.next_int_bounded(16) + 8;
-        let gy = rnd.next_int_bounded(128);
+        let gy = y_in(rnd, r.grass_y);
         let gz = z + rnd.next_int_bounded(16) + 8;
         pick_plant(d.kind, rnd).place(world, rnd, gx, gy, gz);
     }
     for _ in 0..d.dead_bush_attempts {
         let bx = x + rnd.next_int_bounded(16) + 8;
-        let by = rnd.next_int_bounded(128);
+        let by = y_in(rnd, r.dead_bush_y);
         let bz = z + rnd.next_int_bounded(16) + 8;
         DeadBushFeature { block: 32 }.place(world, rnd, bx, by, bz);
     }
@@ -534,75 +540,77 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps,
         // (x, z, then y)
         let lx = x + rnd.next_int_bounded(16) + 8;
         let lz = z + rnd.next_int_bounded(16) + 8;
-        let mut ly = rnd.next_int_bounded(128);
+        let mut ly = y_in(rnd, r.lily_pad_y);
         while ly > 0 && world.get_block(lx, ly - 1, lz) == 0 {
             ly -= 1;
         }
         LilyPadFeature.place(world, rnd, lx, ly, lz);
     }
     for _ in 0..d.mushroom_attempts {
-        if rnd.next_int_bounded(4) == 0 {
+        if rnd.next_int_bounded(r.brown_mushroom_chance) == 0 {
             let mx = x + rnd.next_int_bounded(16) + 8;
             let mz = z + rnd.next_int_bounded(16) + 8;
             let my = world.get_height(mx, mz);
             PlantFeature { block: 39 }.place(world, rnd, mx, my, mz);
         }
-        if rnd.next_int_bounded(8) == 0 {
+        if rnd.next_int_bounded(r.red_mushroom_chance) == 0 {
             let mx = x + rnd.next_int_bounded(16) + 8;
             let mz = z + rnd.next_int_bounded(16) + 8;
-            let my = rnd.next_int_bounded(128);
+            let my = y_in(rnd, r.mushroom_y);
             PlantFeature { block: 40 }.place(world, rnd, mx, my, mz);
         }
     }
-    if rnd.next_int_bounded(4) == 0 {
+    if rnd.next_int_bounded(r.brown_mushroom_chance) == 0 {
         let mx = x + rnd.next_int_bounded(16) + 8;
-        let my = rnd.next_int_bounded(128);
+        let my = y_in(rnd, r.mushroom_y);
         let mz = z + rnd.next_int_bounded(16) + 8;
         PlantFeature { block: 39 }.place(world, rnd, mx, my, mz);
     }
-    if rnd.next_int_bounded(8) == 0 {
+    if rnd.next_int_bounded(r.red_mushroom_chance) == 0 {
         let mx = x + rnd.next_int_bounded(16) + 8;
-        let my = rnd.next_int_bounded(128);
+        let my = y_in(rnd, r.mushroom_y);
         let mz = z + rnd.next_int_bounded(16) + 8;
         PlantFeature { block: 40 }.place(world, rnd, mx, my, mz);
     }
     for _ in 0..d.sugarcane_attempts {
         let sx = x + rnd.next_int_bounded(16) + 8;
         let sz = z + rnd.next_int_bounded(16) + 8;
-        let sy = rnd.next_int_bounded(128);
+        let sy = y_in(rnd, r.sugarcane_y);
         SugarcaneFeature.place(world, rnd, sx, sy, sz);
     }
-    for _ in 0..10 {
+    for _ in 0..r.extra_sugarcane_attempts {
         let sx = x + rnd.next_int_bounded(16) + 8;
-        let sy = rnd.next_int_bounded(128);
+        let sy = y_in(rnd, r.sugarcane_y);
         let sz = z + rnd.next_int_bounded(16) + 8;
         SugarcaneFeature.place(world, rnd, sx, sy, sz);
     }
-    if rnd.next_int_bounded(32) == 0 {
+    if rnd.next_int_bounded(r.pumpkin_chance) == 0 {
         let px = x + rnd.next_int_bounded(16) + 8;
-        let py = rnd.next_int_bounded(128);
+        let py = y_in(rnd, r.pumpkin_y);
         let pz = z + rnd.next_int_bounded(16) + 8;
         PumpkinPatchFeature.place(world, rnd, px, py, pz);
     }
     for _ in 0..d.cactus_attempts {
         let cx = x + rnd.next_int_bounded(16) + 8;
-        let cy = rnd.next_int_bounded(128);
+        let cy = y_in(rnd, r.cactus_y);
         let cz = z + rnd.next_int_bounded(16) + 8;
         CactusFeature.place(world, rnd, cx, cy, cz);
     }
     stage.switch(crate::gen_timing::Stage::Springs);
     if d.place_lakes {
-        for _ in 0..50 {
+        let ws = cfg.features.water_spring;
+        for _ in 0..ws.count {
             let fx = x + rnd.next_int_bounded(16) + 8;
-            let inner = rnd.next_int_bounded(120) + 8;
+            let inner = rnd.next_int_bounded(ws.span) + ws.off;
             let fy = rnd.next_int_bounded(inner);
             let fz = z + rnd.next_int_bounded(16) + 8;
             LiquidFallFeature { liquid: FLOWING_WATER }.place(world, rnd, fx, fy, fz);
         }
-        for _ in 0..20 {
+        let ls = cfg.features.lava_spring;
+        for _ in 0..ls.count {
             let fx = x + rnd.next_int_bounded(16) + 8;
-            let a = rnd.next_int_bounded(112) + 8;
-            let b = rnd.next_int_bounded(a) + 8;
+            let a = rnd.next_int_bounded(ls.span) + ls.off;
+            let b = rnd.next_int_bounded(a) + ls.off2;
             let fy = rnd.next_int_bounded(b);
             let fz = z + rnd.next_int_bounded(16) + 8;
             LiquidFallFeature { liquid: FLOWING_LAVA }.place(world, rnd, fx, fy, fz);
@@ -755,7 +763,8 @@ pub fn populate_end(world: &mut World, cx: i32, cz: i32) {
     let rnd: &JavaRandom = &random;
     let fresh = world.source.as_mut().unwrap().decorating.insert(biome);
     assert!(fresh, "RuntimeException: Already decorating!! (biome {biome})");
-    place_veins(world, rnd, x, z);
+    let cfg = world.source.as_ref().expect("populate needs the chunk source").config.clone();
+    place_veins(world, rnd, &cfg, x, z);
     if rnd.next_int_bounded(5) == 0 {
         let px = x + rnd.next_int_bounded(16) + 8;
         let pz = z + rnd.next_int_bounded(16) + 8;

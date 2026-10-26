@@ -125,7 +125,7 @@ pub fn start_with(seed: i64, generator_type: WorldGeneratorType, structures: boo
 /// [`start_with`] with the bonus chest (see [`start_flat_bonus`]).
 pub fn start_with_bonus(seed: i64, generator_type: WorldGeneratorType, structures: bool, bonus_chest: bool) -> StartedWorld {
     let mut world = World::new(true);
-    world.source = Some(Box::new(ChunkSource::new(seed, generator_type, structures)));
+    world.source = Some(Box::new(ChunkSource::with_config(seed, generator_type, structures, crate::gen_config::GenConfig::for_world(generator_type))));
     let spawn = init_spawn_point(&mut world, seed);
     if bonus_chest {
         place_bonus_chest(&mut world, spawn);

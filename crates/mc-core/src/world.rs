@@ -2601,6 +2601,8 @@ impl World {
 /// in long-lived objects.
 pub struct ChunkSource {
     pub generator: OverworldGenerator,
+    /// The generator configuration the overworld's stages and population read (`GenConfig::default()` is vanilla).
+    pub config: std::sync::Arc<crate::gen_config::GenConfig>,
     /// The Nether's generator (then `structures` holds only the fortress): `NetherChunkGenerator`.
     pub nether: Option<crate::nether::NetherGenerator>,
     /// The End's generator: `TheEndChunkGenerator` (no structures).
@@ -2634,8 +2636,18 @@ pub struct ChunkSource {
 
 impl ChunkSource {
     pub fn new(seed: i64, generator_type: crate::biome_layer::WorldGeneratorType, place_structures: bool) -> Self {
+        Self::with_config(seed, generator_type, place_structures, std::sync::Arc::new(crate::gen_config::GenConfig::vanilla(generator_type)))
+    }
+
+    /// [`ChunkSource::new`] with a generator configuration (the world's; `GenConfig::vanilla(type)` is `new`).
+    pub fn with_config(
+        seed: i64,
+        generator_type: crate::biome_layer::WorldGeneratorType,
+        place_structures: bool,
+        config: std::sync::Arc<crate::gen_config::GenConfig>,
+    ) -> Self {
         Self {
-            generator: OverworldGenerator::new(seed, generator_type),
+            generator: OverworldGenerator::with_config(seed, config.clone()),
             nether: None,
             end: None,
             seed,
@@ -2650,8 +2662,9 @@ impl ChunkSource {
                 crate::structure::StartKind::Temple,
             ]
             .into_iter()
-            .map(|k| Some(crate::structure::StructureFeature::new(k)))
+            .map(|k| Some(crate::structure::StructureFeature::from_config(k, &config.structures)))
             .collect(),
+            config,
             populating: 0,
             cascades: Vec::new(),
             generator_type,
@@ -2708,6 +2721,11 @@ impl ChunkSource {
         s.end = Some(crate::end::EndGenerator::new(seed));
         s.structures = Vec::new();
         s
+    }
+
+    /// How many structure starts the features hold (loaded or made while chunks generated).
+    pub fn structure_start_count(&self) -> usize {
+        self.structures.iter().flatten().map(|f| f.starts.len()).sum()
     }
 
     /// The names of the structure features' saved data (`data/<name>.dat`), in the order the features were made.

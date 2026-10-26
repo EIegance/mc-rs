@@ -33,6 +33,8 @@ pub mod biome {
 
 use biome::*;
 
+pub use crate::gen_config::LayerConfig;
+
 /// The world types that affect the layer stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorldGeneratorType {
@@ -51,17 +53,18 @@ fn step(s: i64) -> i64 {
 }
 
 enum Kind {
-    Island,
+    /// Land where `nextInt(chance) == 0`.
+    Island(i32),
     FuzzyZoom(Box<Layer>),
     AddIsland(Box<Layer>),
     NormalZoom(Box<Layer>),
-    AddSnowyBiomes(Box<Layer>),
-    AddMushroomIsland(Box<Layer>),
+    AddSnowyBiomes(Box<Layer>, i32),
+    AddMushroomIsland(Box<Layer>, i32),
     RiverInit(Box<Layer>),
     River(Box<Layer>),
     Smooth(Box<Layer>),
-    BiomeInit(Box<Layer>, &'static [i32]),
-    RegionHills(Box<Layer>),
+    BiomeInit(Box<Layer>, BiomeTable),
+    RegionHills(Box<Layer>, i32),
     Shore(Box<Layer>),
     HumidLakes(Box<Layer>),
     OceanRiverMixer(Box<Layer>, Box<Layer>),
@@ -80,8 +83,13 @@ pub struct Layer {
     kind: Kind,
 }
 
-const BIOMES: &[i32] = &[DESERT, FOREST, EXTREME_HILLS, SWAMPLAND, PLAINS, TAIGA, JUNGLE];
-const BIOMES_1_1: &[i32] = &[DESERT, FOREST, EXTREME_HILLS, SWAMPLAND, PLAINS, TAIGA];
+/// `BiomeInit`'s pick table: the weighted list expanded to one entry per weight unit (so `table[nextInt(len)]`, as
+/// the original's uniform pick when every weight is 1), and what the snowy regions keep / turn the rest into.
+struct BiomeTable {
+    table: Vec<i32>,
+    cold_keep: i32,
+    cold_fallback: i32,
+}
 
 impl Layer {
     fn new(seed: i64, kind: Kind) -> Self {
@@ -99,45 +107,50 @@ impl Layer {
     /// `Layer.init(seed, type)`: `(generation layer, voronoi layer)` (the original returns the generation layer a
     /// second time as the third element).
     pub fn init(seed: i64, generator_type: WorldGeneratorType) -> (Layer, Layer) {
+        Self::init_config(seed, &LayerConfig::vanilla(generator_type))
+    }
+
+    /// [`Layer::init`] with the stack's numbers from a config (`LayerConfig::vanilla(type)` is the original).
+    pub fn init_config(seed: i64, cfg: &LayerConfig) -> (Layer, Layer) {
         // The original shares objects (the AddMushroomIsland layer feeds both branches, the voronoi layer wraps the
         // returned mixer). Once seeded a layer is a pure function of its arguments: `chunkSeed` is reset by
         // `setChunkSeed` before every use and re-seeding with the same world seed is idempotent. So separate
         // identical instances give identical results.
-        let mut mixer = Self::mixer(generator_type);
-        let mut voronoi = Layer::new(10, Kind::VoronoiZoom(Box::new(Self::mixer(generator_type))));
+        let mut mixer = Self::mixer(cfg);
+        let mut voronoi = Layer::new(10, Kind::VoronoiZoom(Box::new(Self::mixer(cfg))));
         mixer.set_local_world_seed(seed);
         voronoi.set_local_world_seed(seed);
         (mixer, voronoi)
     }
 
     /// The unseeded `OceanRiverMixerLayer` stack built by `Layer.init`.
-    fn mixer(generator_type: WorldGeneratorType) -> Layer {
+    fn mixer(cfg: &LayerConfig) -> Layer {
         let islands = || -> Box<Layer> {
-            let l = Self::boxed(1, Kind::Island);
+            let l = Self::boxed(1, Kind::Island(cfg.island_chance));
             let l = Self::boxed(2000, Kind::FuzzyZoom(l));
             let l = Self::boxed(1, Kind::AddIsland(l));
             let l = Self::boxed(2001, Kind::NormalZoom(l));
             let l = Self::boxed(2, Kind::AddIsland(l));
-            let l = Self::boxed(2, Kind::AddSnowyBiomes(l));
+            let l = Self::boxed(2, Kind::AddSnowyBiomes(l, cfg.snowy_chance));
             let l = Self::boxed(2002, Kind::NormalZoom(l));
             let l = Self::boxed(3, Kind::AddIsland(l));
             let l = Self::boxed(2003, Kind::NormalZoom(l));
             let l = Self::boxed(4, Kind::AddIsland(l));
-            Self::boxed(5, Kind::AddMushroomIsland(l))
+            Self::boxed(5, Kind::AddMushroomIsland(l, cfg.mushroom_chance))
         };
-        let zoom_count = if generator_type == WorldGeneratorType::LargeBiomes { 6 } else { 4 };
+        let zoom_count = cfg.zoom_count;
 
         let mut river = zoom(1000, islands(), 0);
         river = Self::boxed(100, Kind::RiverInit(river));
-        river = zoom(1000, river, zoom_count + 2);
+        river = zoom(1000, river, zoom_count + cfg.river_zoom_extra);
         river = Self::boxed(1, Kind::River(river));
         let river = Self::boxed(1000, Kind::Smooth(river));
 
         let mut biomes = zoom(1000, islands(), 0);
-        let table = if generator_type == WorldGeneratorType::Default11 { BIOMES_1_1 } else { BIOMES };
+        let table = BiomeTable { table: cfg.expanded_table(), cold_keep: cfg.cold_keep, cold_fallback: cfg.cold_fallback };
         biomes = Self::boxed(200, Kind::BiomeInit(biomes, table));
-        biomes = zoom(1000, biomes, 2);
-        let mut hills = Self::boxed(1000, Kind::RegionHills(biomes));
+        biomes = zoom(1000, biomes, cfg.biome_zooms);
+        let mut hills = Self::boxed(1000, Kind::RegionHills(biomes, cfg.hills_chance));
         for i in 0..zoom_count {
             hills = Self::boxed(1000 + i as i64, Kind::NormalZoom(hills));
             if i == 0 {
@@ -158,7 +171,7 @@ impl Layer {
     pub fn set_local_world_seed(&mut self, world_seed: i64) {
         self.rng.local_world_seed = world_seed;
         match &mut self.kind {
-            Kind::Island => {}
+            Kind::Island(_) => {}
             Kind::OceanRiverMixer(a, b) => {
                 a.set_local_world_seed(world_seed);
                 b.set_local_world_seed(world_seed);
@@ -166,13 +179,13 @@ impl Layer {
             Kind::FuzzyZoom(p)
             | Kind::AddIsland(p)
             | Kind::NormalZoom(p)
-            | Kind::AddSnowyBiomes(p)
-            | Kind::AddMushroomIsland(p)
+            | Kind::AddSnowyBiomes(p, _)
+            | Kind::AddMushroomIsland(p, _)
             | Kind::RiverInit(p)
             | Kind::River(p)
             | Kind::Smooth(p)
             | Kind::BiomeInit(p, _)
-            | Kind::RegionHills(p)
+            | Kind::RegionHills(p, _)
             | Kind::Shore(p)
             | Kind::HumidLakes(p)
             | Kind::VoronoiZoom(p) => p.set_local_world_seed(world_seed),
@@ -269,11 +282,11 @@ impl Layer {
         let mut out = vec![0i32; n];
         let rng = &mut self.rng;
         match &mut self.kind {
-            Kind::Island => {
+            Kind::Island(chance) => {
                 for j in 0..sz {
                     for i in 0..sx {
                         rng.set_chunk_seed(x.wrapping_add(i) as i64, z.wrapping_add(j) as i64);
-                        out[(i + j * sx) as usize] = if rng.next_int(10) == 0 { 1 } else { 0 };
+                        out[(i + j * sx) as usize] = if rng.next_int(*chance) == 0 { 1 } else { 0 };
                     }
                 }
                 if x > -sx && x <= 0 && z > -sz && z <= 0 {
@@ -327,7 +340,7 @@ impl Layer {
                     }
                 }
             }
-            Kind::AddSnowyBiomes(p) => {
+            Kind::AddSnowyBiomes(p, chance) => {
                 let pw = sx + 2;
                 let parent = p.get_area(x.wrapping_sub(1), z.wrapping_sub(1), sx + 2, sz + 2);
                 for j in 0..sz {
@@ -336,7 +349,7 @@ impl Layer {
                         rng.set_chunk_seed(i.wrapping_add(x) as i64, j.wrapping_add(z) as i64);
                         out[(i + j * sx) as usize] = if e == 0 {
                             0
-                        } else if rng.next_int(5) == 0 {
+                        } else if rng.next_int(*chance) == 0 {
                             ICE_PLAINS
                         } else {
                             1
@@ -344,7 +357,7 @@ impl Layer {
                     }
                 }
             }
-            Kind::AddMushroomIsland(p) => {
+            Kind::AddMushroomIsland(p, chance) => {
                 let pw = sx + 2;
                 let parent = p.get_area(x.wrapping_sub(1), z.wrapping_sub(1), sx + 2, sz + 2);
                 for j in 0..sz {
@@ -357,7 +370,7 @@ impl Layer {
                         rng.set_chunk_seed(i.wrapping_add(x) as i64, j.wrapping_add(z) as i64);
                         // && short-circuits: next_int(100) only runs when all five are ocean.
                         out[(i + j * sx) as usize] =
-                            if e == 0 && a == 0 && b == 0 && c == 0 && d == 0 && rng.next_int(100) == 0 {
+                            if e == 0 && a == 0 && b == 0 && c == 0 && d == 0 && rng.next_int(*chance) == 0 {
                                 MUSHROOM_ISLAND
                             } else {
                                 e
@@ -419,7 +432,7 @@ impl Layer {
                     }
                 }
             }
-            Kind::BiomeInit(p, table) => {
+            Kind::BiomeInit(p, bt) => {
                 let parent = p.get_area(x, z, sx, sz);
                 for j in 0..sz {
                     for i in 0..sx {
@@ -431,19 +444,19 @@ impl Layer {
                         } else if v == MUSHROOM_ISLAND {
                             v
                         } else if v == 1 {
-                            table[rng.next_int(table.len() as i32) as usize]
+                            bt.table[rng.next_int(bt.table.len() as i32) as usize]
                         } else {
-                            let b = table[rng.next_int(table.len() as i32) as usize];
-                            if b == TAIGA {
+                            let b = bt.table[rng.next_int(bt.table.len() as i32) as usize];
+                            if b == bt.cold_keep {
                                 b
                             } else {
-                                ICE_PLAINS
+                                bt.cold_fallback
                             }
                         };
                     }
                 }
             }
-            Kind::RegionHills(p) => {
+            Kind::RegionHills(p, chance) => {
                 let pw = sx + 2;
                 let parent = p.get_area(x.wrapping_sub(1), z.wrapping_sub(1), sx + 2, sz + 2);
                 for j in 0..sz {
@@ -451,7 +464,7 @@ impl Layer {
                         rng.set_chunk_seed(i.wrapping_add(x) as i64, j.wrapping_add(z) as i64);
                         let c = parent[(i + 1 + (j + 1) * pw) as usize];
                         let o = &mut out[(i + j * sx) as usize];
-                        if rng.next_int(3) == 0 {
+                        if rng.next_int(*chance) == 0 {
                             let hill = match c {
                                 DESERT => DESERT_HILLS,
                                 FOREST => FOREST_HILLS,

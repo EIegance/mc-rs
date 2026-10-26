@@ -131,7 +131,13 @@ impl Host {
                     world.generator_flat = true;
                     world.source = Some(Box::new(mc_core::world::ChunkSource::new_flat(data.seed, &options, data.map_features)));
                 } else {
-                    world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
+                    let ty = generator_type(&name);
+                    world.source = Some(Box::new(mc_core::world::ChunkSource::with_config(
+                        data.seed,
+                        ty,
+                        data.map_features,
+                        mc_core::gen_config::GenConfig::for_world(ty),
+                    )));
                 }
                 world.storage = Some(RegionStorage::new_server(&dir));
                 load_villages(&mut world, &dir);
