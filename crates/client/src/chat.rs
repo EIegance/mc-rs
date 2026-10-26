@@ -230,6 +230,8 @@ impl ChatGui {
         let mut shown = 0;
         let total = self.trimmed.len() as i32;
         let opacity = o.chat_opacity * 0.9f32 + 0.1f32;
+        // (HUD-FADE: the chat opacity slider of the HUD page scales the alpha; at 100 % this line changes nothing)
+        let opacity = crate::hud_fade::chat_opacity(opacity, crate::gfx_options::hud().chat);
         if total == 0 {
             return;
         }

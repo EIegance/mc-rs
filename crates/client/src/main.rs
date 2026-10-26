@@ -83,6 +83,7 @@ mod game;
 mod integrated_start;
 mod gui;
 mod hotkeys;
+mod hud_fade;
 mod hud_scene;
 mod inv_sort;
 mod inv_sort_pickers;

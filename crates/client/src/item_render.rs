@@ -957,7 +957,7 @@ fn render_as_item_quads(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool
     let base = color_of(if grass { 16777215 } else { b.color }, brightness);
     // (`BlockRenderer.applyColorTint` off: the colour the caller set stays)
     if tint {
-        unsafe { gl::Color4f(base[0], base[1], base[2], 1.0) };
+        unsafe { gl::Color4f(base[0], base[1], base[2], gui_alpha()) };
     }
     let mut s = Shape::default();
     let t = b.render_type;
@@ -998,13 +998,13 @@ fn render_as_item_quads(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool
             if grass && tint {
                 let c = color_of(b.color, brightness);
                 flush();
-                unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+                unsafe { gl::Color4f(c[0], c[1], c[2], gui_alpha()) };
             }
             s.bind(ctx, b.sprites_meta[1]);
             s.top();
             if grass && tint {
                 flush();
-                unsafe { gl::Color4f(brightness, brightness, brightness, 1.0) };
+                unsafe { gl::Color4f(brightness, brightness, brightness, gui_alpha()) };
             }
             for face in 2..6 {
                 s.bind(ctx, b.sprites_meta[face]);
@@ -1169,6 +1169,18 @@ fn render_chest(ctx: &mut Ctx, id: i32) {
     }
 }
 
+/// HUD-FADE: the alpha the GUI items are drawn with (1.0 always, but while `render_hud` draws a hotbar that is faded or made translucent).
+static GUI_ALPHA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+
+/// Sets the alpha of the GUI items (HUD-FADE); the hotbar sets it before its items and back to 1.0 after.
+pub fn set_gui_alpha(a: f32) {
+    GUI_ALPHA.store(a.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn gui_alpha() -> f32 {
+    f32::from_bits(GUI_ALPHA.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// An `ItemRenderer` instance (`zOffset`, `applyColorTint`: off only for the locked achievements).
 pub struct ItemRenderer {
     pub z_offset: f32,
@@ -1215,7 +1227,7 @@ impl ItemRenderer {
             mx::rotate(45.0, 0.0, 1.0, 0.0);
             if self.apply_color_tint {
                 let c = color_of(tint(0), 1.0);
-                unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+                unsafe { gl::Color4f(c[0], c[1], c[2], gui_alpha()) };
             }
             mx::rotate(-90.0, 0.0, 1.0, 0.0);
             render_as_item(ctx, b, 1.0, self.apply_color_tint);
@@ -1233,7 +1245,7 @@ impl ItemRenderer {
                 let uv = ctx.bind_atlas_sprite(1, g.sprite[pass]);
                 if self.apply_color_tint {
                     let c = color_of(g.tint[pass], 1.0);
-                    unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+                    unsafe { gl::Color4f(c[0], c[1], c[2], gui_alpha()) };
                 }
                 self.draw_texture(x, y, 16, 16, uv);
             }
@@ -1243,7 +1255,7 @@ impl ItemRenderer {
             let uv = ctx.bind_atlas_sprite(g.map_or(1, |g| g.atlas), g.and_then(|g| g.sprite[0]));
             if self.apply_color_tint {
                 let c = color_of(tint(0), 1.0);
-                unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+                unsafe { gl::Color4f(c[0], c[1], c[2], gui_alpha()) };
             }
             self.draw_texture(x, y, 16, 16, uv);
             unsafe { gl::Enable(gl::LIGHTING) };
@@ -1266,7 +1278,7 @@ impl ItemRenderer {
             unsafe {
                 gl::Enable(gl::BLEND);
                 gl::BlendFunc(gl::DST_COLOR, gl::DST_COLOR);
-                gl::Color4f(0.5, 0.25, 0.8, 1.0);
+                gl::Color4f(0.5 * gui_alpha(), 0.25 * gui_alpha(), 0.8 * gui_alpha(), 1.0);
             }
             self.render_glint(ctx.time_ms(), x - 2, y - 2, 20, 20);
             unsafe {
@@ -1310,7 +1322,9 @@ impl ItemRenderer {
                 gl::Disable(gl::DEPTH_TEST);
             }
             let w = ctx.font.width(&text);
-            ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &text, x + 19 - 2 - w, y + 6 + 3, 16777215);
+            // (HUD-FADE: a faded hotbar's count carries the alpha; at 1.0 the colour is vanilla's)
+            let color = if gui_alpha() < 1.0 { 16777215 | crate::hud_fade::alpha_byte(gui_alpha()) << 24 } else { 16777215 };
+            ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &text, x + 19 - 2 - w, y + 6 + 3, color);
             unsafe {
                 gl::Enable(gl::LIGHTING);
                 gl::Enable(gl::DEPTH_TEST);
@@ -1346,7 +1360,7 @@ impl ItemRenderer {
 fn fill_rect(ctx: &mut Ctx, x: i32, y: i32, w: i32, h: i32, color: i32) {
     let t = &mut ctx.tess;
     t.begin();
-    t.color_rgb(color);
+    t.color_rgb_alpha(color, if gui_alpha() < 1.0 { crate::hud_fade::alpha_byte(gui_alpha()) } else { 255 });
     t.vertex(x as f64, y as f64, 0.0);
     t.vertex(x as f64, (y + h) as f64, 0.0);
     t.vertex((x + w) as f64, (y + h) as f64, 0.0);

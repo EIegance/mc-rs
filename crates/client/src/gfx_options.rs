@@ -255,6 +255,8 @@ pub struct GfxOptions {
     pub aa: crate::aa_options::AaOption,
     /// The `light_overlay*` keys (EXT-LIGHTOV, not vanilla; `light_overlay.rs`): the light level overlay, off by default.
     pub light_overlay: crate::light_overlay::OverlayOptions,
+    /// The `hud_*` keys (HUD-FADE, not vanilla; `hud_fade.rs`): the HUD parts' opacity and the idle fade, vanilla by default.
+    pub hud: crate::hud_fade::HudOptions,
 }
 
 impl Default for GfxOptions {
@@ -315,6 +317,7 @@ impl Default for GfxOptions {
             mip: crate::mip_options::MipOptions::default(),
             aa: crate::aa_options::AaOption::default(),
             light_overlay: crate::light_overlay::OverlayOptions::default(),
+            hud: crate::hud_fade::HudOptions::default(),
         }
     }
 }
@@ -511,6 +514,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.mip = crate::mip_options::resolve(&value, warnings);
     o.aa = crate::aa_options::resolve(&value, warnings);
     o.light_overlay = crate::light_overlay::resolve(&value, warnings);
+    o.hud = crate::hud_fade::resolve(&value, warnings);
     o
 }
 
@@ -519,7 +523,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
 pub const ZOOM_KEYS: [&str; 5] = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide"];
 
 /// A whole number from `lo` to `hi`, with an optional unit after it (`4x`).
-fn parse_ranged(v: &str, lo: u8, hi: u8, unit: char) -> Option<u8> {
+pub(crate) fn parse_ranged(v: &str, lo: u8, hi: u8, unit: char) -> Option<u8> {
     let n: u8 = v.trim().trim_end_matches(unit).trim().parse().ok()?;
     (lo..=hi).contains(&n).then_some(n)
 }
@@ -1117,6 +1121,11 @@ pub fn zoom() -> crate::zoom::Options {
     crate::zoom::Options { amount: o.zoom_amount, easing: o.zoom_easing, speed: o.zoom_easing_speed, scroll: o.zoom_scroll, hide: o.zoom_hide }
 }
 
+/// The HUD options now (HUD-FADE): the parts' opacity and the idle fade.
+pub fn hud() -> crate::hud_fade::HudOptions {
+    current().hud
+}
+
 /// `depth_fog` now: the darkening of the fog colour towards the void and the void fog's pull-in of the fog distance, in per cent (100 = vanilla).
 pub fn depth_fog() -> u8 {
     current().depth_fog
@@ -1275,6 +1284,7 @@ pub fn file_order() -> Vec<String> {
     v.extend(["potion_particles", "far_block_particles", "weather_opacity", "rain_radius", "entity_shadows", "biome_blend", "dynamic_lights", "fog_cull", "zoom_key"].iter().map(|k| k.to_string()));
     v.extend(ZOOM_KEYS.iter().map(|k| k.to_string()));
     v.push("depth_fog".to_string());
+    v.extend(crate::hud_fade::KEYS.iter().map(|k| k.to_string()));
     v.push("connected_textures".to_string());
     v.extend(crate::sound_category::KEYS.iter().map(|k| k.to_string()));
     v.push("fog_scale".to_string());
@@ -1391,6 +1401,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("zoom_scroll".into(), onoff(o.zoom_scroll)));
     v.push(("zoom_hide".into(), o.zoom_hide.key().into()));
     v.push(("depth_fog".into(), o.depth_fog.to_string()));
+    v.extend(crate::hud_fade::entries(&o.hud));
     v.push(("connected_textures".into(), o.connected_textures.as_str().into()));
     for (key, pct) in crate::sound_category::KEYS.iter().zip(o.sound_levels) {
         v.push((key.to_string(), pct.to_string()));
@@ -1494,10 +1505,16 @@ pub fn edit(key: &str, value: Option<&str>) {
 /// others. The file is written by the next [`save_if_dirty`].
 pub fn edit_many(edits: &[(&str, Option<&str>)]) {
     let mut g = global();
+    // (HUD-FADE: with `hud_opacity_link` on, an edit of one opacity key sets the other three to the same word)
+    let link = g.current.hud.link;
+    let linked: Vec<(&'static str, Option<String>)> = edits.iter().flat_map(|(k, v)| crate::hud_fade::linked_edits(link, k, *v)).collect();
     let changed = crate::settings_store::with(|s| {
         let mut changed = false;
         for (k, v) in edits {
             changed |= s.set(k, *v);
+        }
+        for (k, v) in &linked {
+            changed |= s.set(k, v.as_deref());
         }
         changed
     });
