@@ -72,7 +72,7 @@ pub struct NbtList {
 
 #[derive(Clone, Default)]
 pub struct NbtCompound {
-    map: JavaHashMap<Nbt>,
+    map: JavaHashMap<Nbt, NbtKey>,
     /// `NbtElement.name`: set when the tag is put under a key (an item stack's tag is renamed "tag" each time the stack is
     /// saved); written as the root's name by `Packet.writeItemStack`.
     pub name: JString,
@@ -80,7 +80,7 @@ pub struct NbtCompound {
 
 impl std::fmt::Debug for NbtCompound {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_map().entries(self.map.iter()).finish()
+        f.debug_map().entries(self.map.iter().map(|(k, v)| (k.as_j(), v))).finish()
     }
 }
 
@@ -213,7 +213,7 @@ impl Nbt {
                 }
                 c.map.clear();
                 while let Some((name, tag)) = deserialize(r, depth + 1)? {
-                    c.map.insert(name, tag);
+                    c.map.insert(NbtKey::Owned(name), tag);
                 }
             }
             Nbt::IntArray(v) => {
@@ -261,7 +261,7 @@ impl Nbt {
             }
             Nbt::Compound(c) => {
                 for (name, tag) in c.map.iter() {
-                    serialize(name, tag, w)?;
+                    serialize(name.as_j(), tag, w)?;
                 }
                 w.write_byte(0);
             }
@@ -293,6 +293,65 @@ impl NbtList {
     }
 }
 
+/// A compound key made once per process (see [`nbt_key!`]): the string and its `hashCode()`.
+pub struct StaticKey {
+    js: JString,
+    hash: i32,
+}
+
+impl StaticKey {
+    pub fn string(&self) -> String {
+        self.js.to_string_lossy()
+    }
+
+    pub fn new(s: &str) -> Self {
+        let js = JString::from(s);
+        let hash = js.hash_code();
+        Self { js, hash }
+    }
+}
+
+/// A compound's key: a shared static one (no allocation, free clone) or an owned `JString`. The same `String` semantics
+/// either way: hash code, equals and ordering are those of the characters.
+#[derive(Clone)]
+pub enum NbtKey {
+    Static(&'static StaticKey),
+    Owned(JString),
+}
+
+impl NbtKey {
+    pub fn as_j(&self) -> &JString {
+        match self {
+            NbtKey::Static(k) => &k.js,
+            NbtKey::Owned(j) => j,
+        }
+    }
+}
+
+impl mc_jvm::JavaKey for NbtKey {
+    fn hash_code(&self) -> i32 {
+        match self {
+            NbtKey::Static(k) => k.hash,
+            NbtKey::Owned(j) => j.hash_code(),
+        }
+    }
+    fn java_equals(&self, other: &Self) -> bool {
+        self.as_j() == other.as_j()
+    }
+    fn compare_to(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.as_j().0.cmp(&other.as_j().0))
+    }
+}
+
+/// A `&'static StaticKey` for a string literal, built on first use: `nbt_key!("Blocks")`.
+#[macro_export]
+macro_rules! nbt_key {
+    ($s:literal) => {{
+        static K: ::std::sync::OnceLock<$crate::nbt::StaticKey> = ::std::sync::OnceLock::new();
+        K.get_or_init(|| $crate::nbt::StaticKey::new($s))
+    }};
+}
+
 /// `String.hashCode()` of `s` (its UTF-16 code units), as `JString::from(s).hash_code()`.
 fn str_hash(s: &str) -> i32 {
     s.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32))
@@ -322,11 +381,11 @@ impl NbtCompound {
 
     pub fn get(&self, key: &str) -> Option<&Nbt> {
         // the same node as `get(&JString::from(key))`, without building the key (PERF.md 10.3)
-        self.map.get_hashed(str_hash(key), |k| str_eq(key, k), || JString::from(key))
+        self.map.get_hashed(str_hash(key), |k| str_eq(key, k.as_j()), || NbtKey::Owned(JString::from(key)))
     }
 
     pub fn get_j(&self, key: &JString) -> Option<&Nbt> {
-        self.map.get(key)
+        self.map.get_hashed(key.hash_code(), |k| k.as_j() == key, || NbtKey::Owned(key.clone()))
     }
 
     pub fn contains(&self, key: &str) -> bool {
@@ -343,21 +402,33 @@ impl NbtCompound {
 
     /// `put(key, element)` (and the typed `putX` helpers).
     pub fn put(&mut self, key: impl Into<JString>, tag: Nbt) {
-        self.map.insert(key.into(), tag);
+        self.map.insert(NbtKey::Owned(key.into()), tag);
+    }
+
+    /// [`NbtCompound::put`] with a key made once for the process ([`nbt_key!`]): no key allocation, the hash code is kept.
+    pub fn put_key(&mut self, key: &'static StaticKey, tag: Nbt) {
+        self.map.insert(NbtKey::Static(key), tag);
+    }
+
+    /// An empty compound for about `n` children: the table has the size the incremental growth reaches with `n` distinct
+    /// keys (16 up to 12 children, doubling at each 3/4), so the iteration order is that of a compound grown one `put` at a
+    /// time; the node storage is allocated once. Only for shapes that never hit a treeify resize (fewer than 9 colliding keys).
+    pub fn with_expected(n: usize) -> Self {
+        Self { map: JavaHashMap::with_expected_len(n), name: JString::default() }
     }
 
     pub fn remove(&mut self, key: &str) {
-        self.map.remove(&JString::from(key));
+        self.map.remove(&NbtKey::Owned(JString::from(key)));
     }
 
     /// Removes the child `key` and hands it over (no copy).
     pub fn take(&mut self, key: &str) -> Option<Nbt> {
-        self.map.remove(&JString::from(key))
+        self.map.remove(&NbtKey::Owned(JString::from(key)))
     }
 
     /// The child `key`, to change in place.
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Nbt> {
-        self.map.get_mut_hashed(str_hash(key), |k| str_eq(key, k), || JString::from(key))
+        self.map.get_mut_hashed(str_hash(key), |k| str_eq(key, k.as_j()), || NbtKey::Owned(JString::from(key)))
     }
 
     /// The list child `key`, to change in place.
@@ -370,7 +441,7 @@ impl NbtCompound {
 
     /// Children in the order the original writes them.
     pub fn iter(&self) -> impl Iterator<Item = (&JString, &Nbt)> {
-        self.map.iter()
+        self.map.iter().map(|(k, v)| (k.as_j(), v))
     }
 
     /// `copy()`: re-puts every child, in iteration order, into a fresh map (the order may change).
@@ -497,7 +568,7 @@ pub fn write_ref(name: &JString, compound: &NbtCompound) -> Result<Vec<u8>, Java
 impl Nbt {
     fn write_compound_payload(c: &NbtCompound, w: &mut DataOutput) -> Result<(), JavaIoError> {
         for (name, tag) in c.map.iter() {
-            serialize(name, tag, w)?;
+            serialize(name.as_j(), tag, w)?;
         }
         w.write_byte(0);
         Ok(())
@@ -529,7 +600,7 @@ mod lookup_tests {
         let mut found = 0;
         for k in &probes {
             assert_eq!(str_hash(k), JString::from(k.as_str()).hash_code(), "{k:?}");
-            let want = c.map.get(&JString::from(k.as_str())).map(|n| n as *const Nbt);
+            let want = c.map.get(&NbtKey::Owned(JString::from(k.as_str()))).map(|n| n as *const Nbt);
             assert_eq!(c.get(k).map(|n| n as *const Nbt), want, "{k:?}");
             assert_eq!(c.get_mut(k).map(|n| n as *const Nbt), want, "{k:?}");
             found += want.is_some() as usize;

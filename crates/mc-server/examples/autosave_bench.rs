@@ -9,6 +9,11 @@ use mc_core::world::storage::RegionStorage;
 use std::time::Instant;
 
 fn main() {
+    // (the world generation recurses deeper than the 1 MB main thread stack of Windows)
+    std::thread::Builder::new().stack_size(512 << 20).spawn(real_main).unwrap().join().unwrap();
+}
+
+fn real_main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = std::path::PathBuf::from(args.first().expect("DIR"));
     let radius: i32 = args.get(1).expect("RADIUS").parse().expect("RADIUS");

@@ -186,6 +186,19 @@ impl<V, K: JavaKey> JavaHashMap<V, K> {
         Self { m: Some(Box::new(Inner::with_table_size(cap))) }
     }
 
+    /// An empty map for about `n` entries: the table size incremental inserts of `n` distinct keys reach (16, doubled while
+    /// `n` exceeds 3/4 of it), and the node arena allocated once. The iteration order is that of a map grown one insert at a
+    /// time unless a bucket reaches 9 nodes below 64 buckets (the treeify resize): do not use for key sets that can.
+    pub fn with_expected_len(n: usize) -> Self {
+        let mut cap = DEFAULT_CAPACITY;
+        while n > cap * 3 / 4 {
+            cap *= 2;
+        }
+        let mut inner = Inner::with_table_size(cap);
+        inner.nodes.reserve_exact(n);
+        Self { m: Some(Box::new(inner)) }
+    }
+
     fn inner_mut(&mut self) -> &mut Inner<V, K> {
         self.m.get_or_insert_with(|| Box::new(Inner::new()))
     }
