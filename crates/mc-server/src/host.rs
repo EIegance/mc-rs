@@ -228,6 +228,9 @@ impl Host {
         server.net().announce_achievements = cfg.announce_achievements;
         server.net().ench_config = cfg.enchanting_rework.clone();
         server.set_mob_difficulty(cfg.mob_difficulty.clone());
+        if cfg.mob_difficulty.is_some() {
+            server.net().dmd_file = Some(cfg.files.join(crate::dmd_config_file::FILE_NAME));
+        }
         server.net().nether_allowed = cfg.allow_nether;
         // (hidden test hook of tests/crash_safety.rs: MC_SERVE_TEST_PANIC_TICK=N makes server tick N panic)
         if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {

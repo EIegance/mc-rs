@@ -345,6 +345,9 @@ pub struct Net {
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// `mob-difficulty` (DMD-1, extension, default off = None): the Dynamic Mob Difficulty parameters (the commands of DMD-3 read it).
     pub dmd_config: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
+    /// The parameter file `mob-difficulty.properties` (DMD-3: the exemption commands rewrite its `exempt.players` line, `reload` reads it).
+    /// Set by the host together with `dmd_config`.
+    pub dmd_file: Option<std::path::PathBuf>,
     /// The achievements each player has earned on this server (`achievement_ext`), loaded on the player's first earn.
     pub(crate) achievement_records: std::collections::HashMap<String, std::collections::BTreeSet<i32>>,
     /// The command registry (built on first use), and the English text of the server's language (the console log).
@@ -483,6 +486,7 @@ impl Net {
             announce_achievements: false,
             ench_config: None,
             dmd_config: None,
+            dmd_file: None,
             achievement_records: std::collections::HashMap::new(),
             registry: None,
             lang: commands::Lang::default(),
