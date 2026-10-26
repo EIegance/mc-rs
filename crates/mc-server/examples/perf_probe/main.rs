@@ -98,6 +98,64 @@ fn thread_id() -> String {
         .unwrap_or_default()
 }
 
+/// The tick thread's hardware counters (BENCH-DET): user-space instructions and cycles through `perf_event_open`. Instructions
+/// do not move with the load of the other jobs on a shared VM (time does, 15 ms against 22 ms per tick), so the A/B compares them.
+/// Needs `kernel.perf_event_paranoid <= 2` (perfbench.py sets it); without the counters the per-tick vectors stay empty.
+#[cfg(target_os = "linux")]
+mod hw {
+    use std::cell::Cell;
+    extern "C" {
+        fn syscall(num: i64, ...) -> i64;
+        fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
+    }
+    const SYS_PERF_EVENT_OPEN: i64 = 298; // x86_64
+    thread_local!(static FDS: Cell<Option<(i32, i32)>> = const { Cell::new(None) });
+    thread_local!(static TRIED: Cell<bool> = const { Cell::new(false) });
+
+    fn open(config: u64) -> i32 {
+        // struct perf_event_attr (PERF_ATTR_SIZE_VER5 = 112 bytes): type 0 = HARDWARE, size, config, ..., flags at 40
+        let mut attr = [0u64; 14];
+        attr[0] = 112u64 << 32; // type (u32) = 0 | size (u32) = 112
+        attr[1] = config; // 0 = CPU_CYCLES, 1 = INSTRUCTIONS
+        // flags: disabled = 0 (counts at once), exclude_kernel (bit 5), exclude_hv (bit 6)
+        attr[5] = (1 << 5) | (1 << 6);
+        // pid 0 = this thread, cpu -1 = any, no group, PERF_FLAG_FD_CLOEXEC
+        unsafe { syscall(SYS_PERF_EVENT_OPEN, attr.as_ptr(), 0i32, -1i32, -1i32, 8u64) as i32 }
+    }
+
+    /// (instructions, cycles) so far on the calling thread, or None when the counters cannot be opened.
+    pub fn read_pair() -> Option<(u64, u64)> {
+        if !TRIED.with(|t| t.replace(true)) {
+            let (i, c) = (open(1), open(0));
+            if i >= 0 && c >= 0 {
+                FDS.with(|f| f.set(Some((i, c))));
+            }
+        }
+        let (fi, fc) = FDS.with(|f| f.get())?;
+        let rd = |fd: i32| {
+            let mut v = 0u64;
+            let n = unsafe { read(fd, &mut v as *mut u64 as *mut u8, 8) };
+            (n == 8).then_some(v)
+        };
+        Some((rd(fi)?, rd(fc)?))
+    }
+}
+
+/// The start of a tick: cpu seconds, and the hardware counters where there are any.
+#[derive(Clone, Copy)]
+struct Mark {
+    cpu: f64,
+    hw: Option<(u64, u64)>,
+}
+
+fn mark() -> Mark {
+    #[cfg(target_os = "linux")]
+    let hw = hw::read_pair();
+    #[cfg(not(target_os = "linux"))]
+    let hw = None;
+    Mark { cpu: cpu(), hw }
+}
+
 struct Phase {
     name: &'static str,
     cpu: f64,
@@ -106,7 +164,29 @@ struct Phase {
     window: (u64, u64),
     ticks: u32,
     tick_cpu: Vec<f64>,
+    /// User-space instructions and cycles of the tick thread per tick (Linux, `perf_event_open`; empty when unavailable).
+    tick_ins: Vec<u64>,
+    tick_cyc: Vec<u64>,
     notes: Vec<String>,
+}
+
+impl Phase {
+    /// The tick that started at `m` ends now.
+    fn rec(&mut self, m: Mark) {
+        let c = cpu() - m.cpu;
+        if let (Some((i0, c0)), Some((i1, c1))) = (m.hw, mark_hw()) {
+            self.tick_ins.push(i1 - i0);
+            self.tick_cyc.push(c1 - c0);
+        }
+        self.tick_cpu.push(c);
+    }
+}
+
+fn mark_hw() -> Option<(u64, u64)> {
+    #[cfg(target_os = "linux")]
+    return hw::read_pair();
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 
 struct Timer {
@@ -224,10 +304,10 @@ fn fly(server: &mut Server, idx: usize, net: &mut Net, ticks: u32, speed: f64, p
         server.queue_incoming(idx, start_tick + 1 + t as i32, move_packet(x, y, z0, ((t * 7) % 360) as f32 - 180.0, ((t * 3) % 90) as f32 - 45.0, false));
     }
     for _ in 0..=ticks {
-        let c = cpu();
+        let c = mark();
         server.tick();
         net.drain(server);
-        ph.tick_cpu.push(cpu() - c);
+        ph.rec(c);
         ph.ticks += 1;
     }
     // the client's pending chunks, if it kept flying would still arrive: let the queue drain a little
@@ -280,11 +360,46 @@ fn report_phase(p: &Phase) {
         q(0.99),
         q(1.0)
     );
+    if !p.tick_ins.is_empty() {
+        // `insn` is read back by perfbench.py (keep the words); millions of user-space instructions per tick
+        let mut v: Vec<f64> = p.tick_ins.iter().map(|&x| x as f64 / 1e6).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let q = |f: f64| v[((v.len() - 1) as f64 * f) as usize];
+        let (ti, tc) = (p.tick_ins.iter().sum::<u64>() as f64, p.tick_cyc.iter().sum::<u64>() as f64);
+        println!(
+            "insn {:<6} ticks {:5}  total Minsn {:10.2}  total Mcyc {:10.2}  ipc {:5.3}  Minsn/tick: mean {:8.4} median {:8.4} p90 {:8.4} p95 {:8.4} p99 {:8.4} max {:8.4}",
+            p.name,
+            v.len(),
+            ti / 1e6,
+            tc / 1e6,
+            ti / tc,
+            ti / 1e6 / v.len() as f64,
+            q(0.5),
+            q(0.9),
+            q(0.95),
+            q(0.99),
+            q(1.0)
+        );
+    }
     if p.window.1 > 0 {
         println!("window {} {} {}", p.name, p.window.0, p.window.1);
     }
     for n in &p.notes {
         println!("       {n}");
+    }
+}
+
+/// BENCH-DET: before a measured phase the background work of the performance layer is over (the terrain pool has nothing
+/// queued or running, every queued chunk is in its region file), so a window starts without the previous phase's leftovers.
+/// Waiting only; nothing the game sees changes.
+fn quiesce(server: &mut Server) {
+    server.world.wait_chunk_io();
+    #[cfg(feature = "perf-layer")]
+    for _ in 0..2000 {
+        match server.world.prefetch_stats() {
+            Some((_, (queued, running, _))) if queued + running > 0 => std::thread::sleep(std::time::Duration::from_millis(5)),
+            _ => break,
+        }
     }
 }
 
@@ -307,6 +422,7 @@ fn run() {
     let mut mobs = 0usize;
     let mut vulnerable = false;
     let mut no_parkour = false;
+    let mut ticklog: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -322,6 +438,7 @@ fn run() {
             "--mobs" => mobs = args.next().unwrap().parse().unwrap(),
             "--vulnerable" => vulnerable = true,
             "--no-parkour" => no_parkour = true,
+            "--ticklog" => ticklog = Some(PathBuf::from(args.next().unwrap())),
             p => phases.push(p.to_string()),
         }
     }
@@ -361,7 +478,7 @@ fn run() {
     let gen_note = server.world.prefetch_stats().map(|(st, sz)| format!("terrain layer {st:?}, queued/running/held {sz:?}"));
     #[cfg(not(feature = "perf-layer"))]
     let gen_note: Option<String> = None;
-    results.push(Phase { name: "gen", cpu: c, wall: w, window: (0, 0), ticks: 0, tick_cpu: vec![], notes: std::iter::once(format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)).chain(gen_note).collect() });
+    results.push(Phase { name: "gen", cpu: c, wall: w, window: (0, 0), ticks: 0, tick_cpu: vec![], tick_ins: vec![], tick_cyc: vec![], notes: std::iter::once(format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)).chain(gen_note).collect() });
 
     let idx = server.login("perf");
     let eid = server.net().players[idx].eid;
@@ -374,10 +491,11 @@ fn run() {
     net.drain(&mut server);
     for ph in phases.iter().filter(|p| *p != "gen") {
         let id = names.iter().position(|n| n == ph).expect("a phase name") as u32;
+        quiesce(&mut server);
         let t = Timer::start();
         let b0 = net.bytes;
         let e0 = net.enc_cpu;
-        let mut p = Phase { name: names[id as usize], cpu: 0.0, wall: 0.0, window: (0, 0), ticks: 0, tick_cpu: vec![], notes: vec![] };
+        let mut p = Phase { name: names[id as usize], cpu: 0.0, wall: 0.0, window: (0, 0), ticks: 0, tick_cpu: vec![], tick_ins: vec![], tick_cyc: vec![], notes: vec![] };
         set_phase(id);
         match ph.as_str() {
             "fly" | "back" => {
@@ -447,7 +565,7 @@ fn run() {
                             pl.living.health = 20.0;
                         }
                     }
-                    let c = cpu();
+                    let c = mark();
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.tick()));
                     if let Err(e) = r {
                         let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
@@ -455,7 +573,7 @@ fn run() {
                         break;
                     }
                     net.drain(&mut server);
-                    p.tick_cpu.push(cpu() - c);
+                    p.rec(c);
                     p.ticks += 1;
                 }
                 p.notes.push(format!("entities at the end {}, loaded chunks {}", server.world.entity_map.len(), server.world.loaded_chunk_count()));
@@ -516,10 +634,10 @@ fn run() {
                     }
                 }
                 for _ in 0..=fly_ticks {
-                    let c = cpu();
+                    let c = mark();
                     server.tick();
                     net.drain(&mut server);
-                    p.tick_cpu.push(cpu() - c);
+                    p.rec(c);
                     p.ticks += 1;
                 }
                 let pending: usize = flyers.iter().map(|&(idx, _)| server.net().players[idx].pending_chunks.len()).sum();
@@ -541,10 +659,10 @@ fn run() {
                     w.light_tnt_block(sx, sy + 4, sz);
                 });
                 for _ in 0..300 {
-                    let c = cpu();
+                    let c = mark();
                     server.tick();
                     net.drain(&mut server);
-                    p.tick_cpu.push(cpu() - c);
+                    p.rec(c);
                     p.ticks += 1;
                 }
                 p.notes.push(format!("TNT left {}, entities {}", (-4..=4).flat_map(|dx| (0..9).flat_map(move |dy| (-4..=4).map(move |dz| (dx, dy, dz)))).filter(|&(dx, dy, dz)| server.world.get_block(sx + dx, sy + dy, sz + dz) == 46).count(), server.world.entity_map.len()));
@@ -560,7 +678,7 @@ fn run() {
                     (rng % m) as i32
                 };
                 for _ in 0..400 {
-                    let c = cpu(); // the edits are part of the measured tick: the light engine runs inside them
+                    let c = mark(); // the edits are part of the measured tick: the light engine runs inside them
                     let tk = server.net().ticks + 1;
                     let cells: Vec<(i32, i32, i32)> = (0..8).map(|_| (spawn.0 + next(49) - 24, spawn.2 + next(49) - 24, next(4))).collect();
                     server.world_edit_at(tk, |w| {
@@ -584,7 +702,7 @@ fn run() {
                     });
                     server.tick();
                     net.drain(&mut server);
-                    p.tick_cpu.push(cpu() - c);
+                    p.rec(c);
                     p.ticks += 1;
                 }
                 p.notes.push(format!("loaded chunks {}", server.world.loaded_chunk_count()));
@@ -623,6 +741,16 @@ fn run() {
     }
     if let Some(d) = &net.digest {
         std::fs::write(out.join("digest.txt"), d.join("\n") + "\n").unwrap();
+    }
+    if let Some(path) = &ticklog {
+        // one line per tick: phase, tick number inside the phase, cpu microseconds, instructions, cycles (0 without counters)
+        let mut t = String::from("phase,tick,cpu_us,instructions,cycles\n");
+        for p in &results {
+            for (k, c) in p.tick_cpu.iter().enumerate() {
+                t.push_str(&format!("{},{},{:.1},{},{}\n", p.name, k, c * 1e6, p.tick_ins.get(k).copied().unwrap_or(0), p.tick_cyc.get(k).copied().unwrap_or(0)));
+            }
+        }
+        std::fs::write(path, t).unwrap();
     }
     println!("perf_probe seed {seed} fly {fly_ticks} busy {busy_ticks}");
     for p in &results {

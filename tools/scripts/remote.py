@@ -976,12 +976,15 @@ def cmd_perf(a):
     revs = " ".join(f"--rev {s}" for s in shas)
     body = (f"mkdir -p \"$HOME/mcwt/reports\" && python3 -I tools/scripts/perfbench.py {revs} --rounds {int(a.rounds)} "
             f"--phases {' '.join(shlex.quote(x) for x in a.phases)} {'--no-profile ' if a.no_profile else ''}{'--callgraph ' if a.callgraph else ''}"
-            f"{('--probe-args ' + shlex.quote(a.probe_args) + ' ') if a.probe_args else ''}{('--probe-args-b ' + shlex.quote(a.probe_args_b) + ' ') if a.probe_args_b is not None else ''}"
+            f"{('--max-load ' + str(a.max_load) + ' ') if a.max_load is not None else ''}{('--probe-args ' + shlex.quote(a.probe_args) + ' ') if a.probe_args else ''}{('--probe-args-b ' + shlex.quote(a.probe_args_b) + ' ') if a.probe_args_b is not None else ''}"
             f"--out \"$HOME/mcwt/perfbench/{name}\" --target \"$HOME/mcwt/target-{name}-perf\" "
             f"--report \"$HOME/mcwt/reports/perf-{name}.json\"")
     job, rc = run(a.vm, "perf", name, tool, body)
     REPORTS.mkdir(parents=True, exist_ok=True)
     scp_from(a.vm, f"mcwt/reports/perf-{name}.json", REPORTS / f"perf-{name}-{a.vm}.json")
+    ticks = REPORTS / f"perf-{name}-{a.vm}-ticks"  # the per-tick logs (phase, tick, cpu us, instructions, cycles) of every run
+    ticks.mkdir(parents=True, exist_ok=True)
+    scp_from(a.vm, f"mcwt/perfbench/{name}/ticks-*.csv", ticks)
     if a.callgraph:  # the collapsed stacks (tools/scripts/perf_stacks.py reads them)
         dest = REPORTS / f"perf-{name}-{a.vm}-stacks"
         dest.mkdir(parents=True, exist_ok=True)
@@ -1155,6 +1158,7 @@ def main(argv):
     p.add_argument("--rounds", type=int, default=3, help="interleaved rounds per side")
     p.add_argument("--phases", nargs="+", default=None, help="probe phases (perf_probe's names; default crowd busy)")
     p.add_argument("--scene", help="a named phase list (perfbench.SCENES): survey-busy = fly crowd busy tnt, the survey's ~2900-entity busy")
+    p.add_argument("--max-load", type=float, help="before each probe run wait (up to 10 min) for the VM's 1-minute load average to drop to this (BENCH-DET)")
     p.add_argument("--no-profile", action="store_true", help="timings only, no perf record")
     p.add_argument("--callgraph", action="store_true", help="profile with frame pointers and perf record -g: inclusive shares + stacks files (perf_stacks.py)")
     p.add_argument("--probe-args", help="extra flags for perf_probe (quoted), e.g. \"--seed 7 --dmd 60\"")
