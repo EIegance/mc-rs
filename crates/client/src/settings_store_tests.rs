@@ -464,7 +464,7 @@ fn an_extension_edit_goes_to_the_file_as_one_key_and_a_launcher_edit_is_applied(
     touch_later(&path, 10);
     {
         let changed = with(|s| s.reload_if_changed());
-        assert_eq!(changed, ["ctrl_sprint", "entity_distance", "render_scale"], "(ctrl_sprint=off was kept in the map; the launcher dropped it)");
+        assert_eq!(changed, ["ctrl_sprint", "entity_distance", "non_native_rendering", "render_scale"], "(ctrl_sprint=off was kept in the map; the launcher dropped it; the old render_scale turns the switch on)");
         gfx::reapply();
         ext::reapply(&changed);
     }

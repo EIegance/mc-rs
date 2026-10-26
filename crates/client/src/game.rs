@@ -2692,7 +2692,7 @@ impl Game {
         // (a test's lights are used as they are: they are placed to be, or not to be, near the camera)
         let picked = crate::frame_log::span("dynlight", || match dl::forced_probe() {
             Some(p) => dl::probe_sources(p, cam),
-            None => dl::select(self.dyn_light_sources(mode, cam, partial), cam, f64::from(ctx.options.render_distance_blocks()), mode.max_lights(), &|lo, hi| frustum.is_visible(cam, lo, hi)),
+            None => dl::select(dl::scale_strength(self.dyn_light_sources(mode, cam, partial), dl::strength()), cam, f64::from(ctx.options.render_distance_blocks()), mode.max_lights(), &|lo, hi| frustum.is_visible(cam, lo, hi)),
         });
         if !picked.is_empty() {
             dl::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

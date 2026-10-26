@@ -127,16 +127,23 @@ fn curve_pt(i: u32) -> vec2<f32> {
 }
 
 fn fog_curve_amount(x: f32) -> f32 {
-    var y = curve_pt(0u).y;
-    for (var i = 0u; i < 15u; i = i + 1u) {
-        let a = curve_pt(i);
-        let b = curve_pt(i + 1u);
-        if x >= a.x && b.x > a.x {
-            let t = clamp((x - a.x) / (b.x - a.x), 0.0, 1.0);
-            y = a.y * (1.0 - t) + b.y * t;
-        }
+    // binary search over the 16 points (4 steps instead of a walk over 15 segments): the last point whose x is <= `x`, the same segment the
+    // old loop ended on (the points after the real ones repeat the last, so the search may stop on a padding point: then both ends are the last point)
+    var lo = 0u;
+    if curve_pt(8u).x <= x { lo = 8u; }
+    if curve_pt(lo + 4u).x <= x { lo = lo + 4u; }
+    if curve_pt(lo + 2u).x <= x { lo = lo + 2u; }
+    if curve_pt(lo + 1u).x <= x { lo = lo + 1u; }
+    let a = curve_pt(lo);
+    if x < a.x || lo == 15u {
+        return a.y;
     }
-    return y;
+    let b = curve_pt(lo + 1u);
+    if b.x > a.x {
+        let t = clamp((x - a.x) / (b.x - a.x), 0.0, 1.0);
+        return a.y * (1.0 - t) + b.y * t;
+    }
+    return a.y;
 }
 
 @fragment

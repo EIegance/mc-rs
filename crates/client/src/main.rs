@@ -4720,7 +4720,7 @@ fn main() {
         eprintln!("[client] leaf culling depth {} (not vanilla; --cull-leaves off / MC_CULL_LEAVES=off turns it off)", ext.cull_leaves);
     }
     // `--render-scale 25..100` / `MC_RENDER_SCALE` (LOWEND-2, not vanilla; Vulkan only; 100 is off): the world is drawn smaller and stretched
-    if ext.render_scale < 100 {
+    if ext.non_native && ext.render_scale < 100 {
         eprintln!(
             "[client] render scale {} % with the {} upscaler (not vanilla; Vulkan only; --render-scale 100 / MC_RENDER_SCALE=100 turns it off)",
             ext.render_scale,
@@ -4728,7 +4728,7 @@ fn main() {
         );
     }
     // `--upscaler sharp|fsr` / `MC_UPSCALER` (LOWEND-4, not vanilla; Vulkan only): the spatial upscalers, sharpened by `upscale_sharpness`
-    if ext.render_scale < 100 && (ext.upscaler == render_scale::SHARP || ext.upscaler == render_scale::FSR) {
+    if ext.non_native && ext.render_scale < 100 && (ext.upscaler == render_scale::SHARP || ext.upscaler == render_scale::FSR) {
         eprintln!(
             "[client] {} upscaler at {} %, sharpening {} % (not vanilla; Vulkan only; --upscaler bilinear / MC_UPSCALER=bilinear turns it off)",
             render_scale::upscaler_text(ext.upscaler),
@@ -4737,7 +4737,7 @@ fn main() {
         );
     }
     // `--upscaler taau` / `MC_UPSCALER=taau` (AA-2, not vanilla; Vulkan only): the temporal upscaler; at 100 % it is temporal anti-aliasing
-    if ext.upscaler == render_scale::TAAU {
+    if ext.non_native && ext.upscaler == render_scale::TAAU {
         eprintln!(
             "[client] temporal upscaler (TAAU) at {} %, sharpening {} % (not vanilla; Vulkan only; replaces the anti-aliasing option; --upscaler bilinear / MC_UPSCALER=bilinear turns it off)",
             ext.render_scale, ext.taau_sharpness

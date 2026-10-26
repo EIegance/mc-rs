@@ -34,7 +34,8 @@ struct Pass {
     big: array<vec4<f32>, 8>,
     // x = 1: the pass draws into multisampled targets and its fragments output alpha-to-coverage instead of discarding (F2, MSAA)
     // FADE-IN (`chunk_fade_in`, not vanilla): y = the fade time in seconds (0 = off, the shader's output is then exactly what it was without it), z = the
-    // terrain clock now (the clock `SectionEntry.first_drawn` is on), w = how many blocks below its place a section starts (0 = no slide)
+    // terrain clock now (the clock `SectionEntry.first_drawn` is on), w = 1 for the blended (translucent) colour pass, whose alpha is scaled by the fade;
+    // 0 for every other pass, whose fragments are dithered away in proportion to the fade (see `fade_cut`)
     aa: vec4<f32>,
     // the render origins' block x and z of the lowest one (VKDIFF, see `vs_main`), then per render origin the translation of model-view * T(origin - camera)
     grp: vec4<i32>,
@@ -77,7 +78,7 @@ struct VertexOut {
     @location(2) @interpolate(perspective, centroid) light: vec2<f32>,
     // the fog distance: |z| of the eye position, or its length with radial fog, made per vertex and interpolated (the fixed function's fog coordinate)
     @location(3) @interpolate(perspective, centroid) fog_dist: f32,
-    // FADE-IN: 1 = the section's own colour, 0 = the fog colour (flat: the section's); 1 while the fade is off
+    // FADE-IN: the section's opacity, 0 = see-through, 1 = shown (flat: the section's); 1 while the fade is off
     @location(4) @interpolate(flat) fade: f32,
 }
 
@@ -139,7 +140,6 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
             p = clamp(-1.0 - pass_u.aa.z, 0.0, 1.0);
         }
         out.fade = p * p * (3.0 - 2.0 * p);
-        local.y = local.y - (1.0 - out.fade) * pass_u.aa.w;
     }
     if pass_u.cam_floor.w == 1 {
         // The original's chain of f32 operations (VKDIFF), the same sums in the same order as the GL matrix stack: the render origin's translation
@@ -226,6 +226,27 @@ fn dyn_block_light(section: u32, origin: vec3<i32>, local: vec3<f32>, block_ligh
 }
 
 
+// FADE-IN: the 8x8 ordered-dither threshold of a pixel, in (0, 1) (the Bayer matrix: the lowest bit of each coordinate gives the most significant bits).
+fn bayer8(p: vec2<u32>) -> f32 {
+    var v = 0u;
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        let xb = (p.x >> i) & 1u;
+        let yb = (p.y >> i) & 1u;
+        v = (v << 2u) | (((xb ^ yb) << 1u) | yb);
+    }
+    return (f32(v) + 0.5) * (1.0 / 64.0);
+}
+
+// FADE-IN: true when the fragment of a fading section is dithered away. The section is as opaque as `fade` says: the share of the pixels kept is the
+// fade, the rest show whatever is behind (nothing is blended, so the order the sections are drawn in does not matter and the colours are untouched).
+// The blended pass (aa.w = 1) is not cut: its alpha is scaled instead.
+fn fade_cut(fade: f32, frag: vec2<f32>) -> bool {
+    if pass_u.aa.y <= 0.0 || pass_u.aa.w > 0.5 || fade >= 1.0 {
+        return false;
+    }
+    return fade <= bayer8(vec2<u32>(frag));
+}
+
 // The custom fog curve (VK-FOG, not vanilla; render-vk/src/fog_curve.rs `Curve::amount` is this loop): the fog amount at x = distance / far,
 // piecewise linear through the 16 packed points (x, y), the last real point repeated after the real ones.
 fn curve_pt(i: u32) -> vec2<f32> {
@@ -234,16 +255,23 @@ fn curve_pt(i: u32) -> vec2<f32> {
 }
 
 fn fog_curve_amount(x: f32) -> f32 {
-    var y = curve_pt(0u).y;
-    for (var i = 0u; i < 15u; i = i + 1u) {
-        let a = curve_pt(i);
-        let b = curve_pt(i + 1u);
-        if x >= a.x && b.x > a.x {
-            let t = clamp((x - a.x) / (b.x - a.x), 0.0, 1.0);
-            y = a.y * (1.0 - t) + b.y * t;
-        }
+    // binary search over the 16 points (4 steps instead of a walk over 15 segments): the last point whose x is <= `x`, the same segment the
+    // old loop ended on (the points after the real ones repeat the last, so the search may stop on a padding point: then both ends are the last point)
+    var lo = 0u;
+    if curve_pt(8u).x <= x { lo = 8u; }
+    if curve_pt(lo + 4u).x <= x { lo = lo + 4u; }
+    if curve_pt(lo + 2u).x <= x { lo = lo + 2u; }
+    if curve_pt(lo + 1u).x <= x { lo = lo + 1u; }
+    let a = curve_pt(lo);
+    if x < a.x || lo == 15u {
+        return a.y;
     }
-    return y;
+    let b = curve_pt(lo + 1u);
+    if b.x > a.x {
+        let t = clamp((x - a.x) / (b.x - a.x), 0.0, 1.0);
+        return a.y * (1.0 - t) + b.y * t;
+    }
+    return a.y;
 }
 
 // The atlas colour. Without mip levels (`misc.w` = 0, the default and vanilla) it is level 0 under the nearest sampler, as always. With them
@@ -379,6 +407,9 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     if (c.a <= pass_u.misc.x) {
         discard;
     }
+    if fade_cut(f.fade, f.clip.xy) {
+        discard;
+    }
     return shade(f, c);
 }
 
@@ -444,6 +475,20 @@ fn fs_ms(f: VertexOut) -> MsOut {
             discard;
         }
     }
+    if pass_u.aa.y > 0.0 && pass_u.aa.w < 0.5 && f.fade < 1.0 {
+        // FADE-IN: the samples kept are the fade's share, which ones depends on the pixel (stratified thresholds, the pixel's dither offset)
+        let d = bayer8(vec2<u32>(f.clip.xy));
+        var keep = 0u;
+        for (var i = 0u; i < n; i = i + 1u) {
+            if f.fade > fract(d + (f32(i) + 0.5) / f32(n)) {
+                keep = keep | (1u << i);
+            }
+        }
+        mask = mask & keep;
+        if mask == 0u {
+            discard;
+        }
+    }
     return MsOut(shade(f, pick), mask);
 }
 
@@ -454,6 +499,18 @@ fn fs_ms(f: VertexOut) -> MsOut {
 fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
     let t = atlas_color(f.uv, false);
     let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    return shade(f, t * f.color * lm);
+}
+
+// The solid quads' pass while a section fades (FADE-IN): the same with the dither's `discard`, a separate entry point so the pass without the fade keeps
+// the early-Z of `fs_solid`.
+@fragment
+fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
+    let t = atlas_color(f.uv, false);
+    let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    if fade_cut(f.fade, f.clip.xy) {
+        discard;
+    }
     return shade(f, t * f.color * lm);
 }
 
@@ -475,9 +532,9 @@ fn shade(f: VertexOut, c: vec4<f32>) -> vec4<f32> {
     if (mode < 0.5) {
         k = 1.0;
     }
-    if pass_u.aa.y > 0.0 {
-        // FADE-IN: the new section comes out of the fog
-        return vec4<f32>(mix(pass_u.fog_color.rgb, mix(pass_u.fog_color.rgb, c.rgb, k), f.fade), c.a);
+    if pass_u.aa.y > 0.0 && pass_u.aa.w > 0.5 {
+        // FADE-IN: the blended pass: the new section is as see-through as its fade says (the colour is untouched)
+        return vec4<f32>(mix(pass_u.fog_color.rgb, c.rgb, k), c.a * f.fade);
     }
     return vec4<f32>(mix(pass_u.fog_color.rgb, c.rgb, k), c.a);
 }

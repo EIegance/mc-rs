@@ -367,8 +367,41 @@ fn linear_fog_mixes_towards_the_fog_colour_by_depth() {
     e.finish();
 }
 
+/// The fog curve is process-global (`fog_curve::set`): the tests that set one take turns.
+static CURVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// PT9-FOGCURVE: the shader's binary search lands on the CPU twin's segment for curves of every length (2, 5, 16 points: the padding
+/// points repeat the last one), at depths before the first point, on the points, between them and past the last.
+#[test]
+fn the_curve_search_matches_the_cpu_twin_for_short_and_full_curves() {
+    let _turn = CURVE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(e) = env() else { return };
+    let mut r = replay(&e);
+    let mut s = state(0.0, 0.0);
+    s.fog = Fog { mode: FogMode::Curve, start: 0.0, end: 10.0, density: 0.0, color: [0.0, 0.0, 1.0, 1.0], radial: false };
+    let full: Vec<(f32, f32)> = (0..16).map(|i| (0.06 * i as f32 + 0.05, if i % 2 == 0 { 0.1 } else { 0.1 + 0.05 * i as f32 })).collect();
+    let curves: [Vec<(f32, f32)>; 3] = [vec![(0.3, 0.1), (0.8, 0.9)], vec![(0.2, 0.0), (0.35, 0.5), (0.5, 0.25), (0.7, 1.0), (0.9, 0.5)], full];
+    for pts in curves {
+        let c = render_vk::fog_curve::Curve::new(&pts).unwrap();
+        render_vk::fog_curve::set(Some(c));
+        // depths in tenths of the far distance, a few of them exactly on a point
+        for d in [1.5f32, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 5.75, 6.5, 7.0, 8.0, 9.5, 9.9] {
+            let (cx, cy, _) = project(&s, [0.0, 0.0, d]);
+            let inst = sheet_billboard([0.0, 0.0, d], 1.0, [255, 255, 255, 255], Some(0));
+            let (frame, _) = r.render(&background(), None, &s, &one(inst)).expect("render");
+            let k = c.factor(d / 10.0);
+            let got = px(&frame, cx - 1.5, cy - 1.5);
+            assert!(near(got, [(255.0 * k).round() as u8, 0, (255.0 * (1.0 - k)).round() as u8], 3), "{} points, depth {d}: {got:?} want k {k}", pts.len());
+        }
+    }
+    render_vk::fog_curve::set(None);
+    drop(r);
+    e.finish();
+}
+
 #[test]
 fn the_custom_fog_curve_mixes_by_the_coordinate_over_the_far_distance() {
+    let _turn = CURVE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(e) = env() else { return };
     let mut r = replay(&e);
     let mut s = state(0.0, 0.0);

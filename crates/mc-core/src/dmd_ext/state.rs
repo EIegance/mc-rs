@@ -12,16 +12,37 @@ pub const RANDOM_SEED_MIX: i64 = 0x444D_445F_5241_4E44;
 /// How many ticks vanilla's `TrackTargetGoal` keeps a target it cannot see (`time_without_visibility > 60` drops it).
 pub const VANILLA_MEMORY: i32 = 60;
 
+/// The weight of the newest per-tick displacement in the aim's velocity estimate.
+pub const AIM_SMOOTHING: f64 = 0.35;
+
 /// The key of the modifiers now on a mob: the target's entity id, its (capped) level and the reload epoch (design 2.1).
 pub type AppliedKey = (u64, i32, u32);
+
+/// The most waypoints of the walk to the take-off cell.
+pub const MAX_ROUTE: usize = 10;
 
 /// The parkour leap of a mob (design 4.3): none, walking to the take-off edge, or in the air.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum LeapState {
     #[default]
     None,
-    /// Walking to `edge` (x, z) along `dir`; `block` is the landing block column, `aim` the point of it to land on, `land_top` its top.
-    Approach { edge: (f64, f64), dir: (f64, f64), block: (i32, i32), aim: (f64, f64), land_top: f64, ticks: i32 },
+    /// Walking to the take-off cell by the first `len` of `route` (block x, block z, the standing height there; `at` is the next one to
+    /// reach), then to `edge` (x, z) along `dir` on the ground of height `cell_top`; `block` is the landing block column, `aim` the point of
+    /// it to land on, `land_top` its top.
+    Approach {
+        route: [(i32, i32, f32); MAX_ROUTE],
+        len: u8,
+        at: u8,
+        cell_top: f64,
+        edge: (f64, f64),
+        dir: (f64, f64),
+        block: (i32, i32),
+        aim: (f64, f64),
+        land_top: f64,
+        ticks: i32,
+        /// The ticks the whole approach may take before the plan is given up.
+        limit: i32,
+    },
     /// Flying along `dir` with a full forward input; `airborne` once the feet have left the ground.
     Air { dir: (f64, f64), ticks: i32, airborne: bool },
 }
@@ -59,6 +80,14 @@ pub struct DmdMobState {
     pub burst_timer: i32,
     /// The explosion power this creeper adds to vanilla's (0 = vanilla), from the applied target's level.
     pub blast_bonus: f64,
+    /// The improved aim is unlocked for the applied target (a skeleton only).
+    pub aim: bool,
+    /// The factor the arrow spread is multiplied by with the improved aim.
+    pub aim_scale: f64,
+    /// The target's horizontal position at the previous AI tick (the aim's velocity estimate).
+    pub aim_prev: Option<(f64, f64, i64)>,
+    /// The estimated horizontal velocity of the target, blocks per tick.
+    pub aim_vel: (f64, f64),
     /// The parkour leap is unlocked for the applied target (a new-AI kind only, design 4.3).
     pub parkour: bool,
     /// The running leap.
@@ -70,7 +99,27 @@ pub struct DmdMobState {
 impl DmdMobState {
     /// The state of a fresh mob of the kind at `mob` in [`super::MOBS`]: nothing applied.
     pub fn new(mob: u8) -> DmdMobState {
-        DmdMobState { mob, applied: None, arrow_bonus: 0.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false, lunge: false, lunge_cooldown: 0, burst: false, burst_left: 0, burst_timer: 0, blast_bonus: 0.0, parkour: false, leap: LeapState::None, parkour_check: 0 }
+        DmdMobState { mob, applied: None, arrow_bonus: 0.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false, lunge: false, lunge_cooldown: 0, burst: false, burst_left: 0, burst_timer: 0, blast_bonus: 0.0, aim: false, aim_scale: 1.0, aim_prev: None, aim_vel: (0.0, 0.0), parkour: false, leap: LeapState::None, parkour_check: 0 }
+    }
+
+    /// One AI tick (world tick `now`) of the improved aim: the target stands at (`x`, `z`). The velocity is an exponential average of the
+    /// per-tick displacement; a gap in the observations or a jump of more than 4 blocks (a teleport) restarts it.
+    pub fn aim_observe(&mut self, x: f64, z: f64, now: i64) {
+        if let Some((px, pz, then)) = self.aim_prev {
+            let (dx, dz) = (x - px, z - pz);
+            if now - then != 1 || dx * dx + dz * dz > 16.0 {
+                self.aim_vel = (0.0, 0.0);
+            } else {
+                self.aim_vel = (self.aim_vel.0 + (dx - self.aim_vel.0) * AIM_SMOOTHING, self.aim_vel.1 + (dz - self.aim_vel.1) * AIM_SMOOTHING);
+            }
+        }
+        self.aim_prev = Some((x, z, now));
+    }
+
+    /// Forgets the aim's velocity estimate (the target changed, or the ability was lost).
+    pub fn reset_aim(&mut self) {
+        self.aim_prev = None;
+        self.aim_vel = (0.0, 0.0);
     }
 
     /// Forgets the sight counter and the pings (the target changed, or it is in sight again).

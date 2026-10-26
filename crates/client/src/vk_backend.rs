@@ -308,7 +308,7 @@ mod real {
 
     /// `chunk_fade_*` (FADE-IN) to the terrain. `MC_GFX_CHUNK_FADE_HOLD=0..1` (a hook for screenshots) holds every section at that fade progress.
     fn apply_fade(t: &Arc<Terrain>, o: crate::chunk_fade::FadeOptions) {
-        t.set_fade(o.seconds(), o.slide_blocks());
+        t.set_fade(o.seconds());
         t.set_fade_hold(std::env::var("MC_GFX_CHUNK_FADE_HOLD").ok().and_then(|v| v.trim().parse::<f32>().ok()));
     }
 

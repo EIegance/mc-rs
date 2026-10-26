@@ -14,13 +14,16 @@
 //! `sharp` (Sharp Bilinear) and `fsr` (FSR 1: AMD's EASU + RCAS, LOWEND-4) are spatial: no history, no ghosting. Both sharpen by
 //! `upscale_sharpness` (their own row; TAAU keeps `taau_sharpness`).
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// The smallest share.
 pub const MIN_PERCENT: u8 = 25;
 
 /// The upscalers, in the order of their file words.
 pub const UPSCALERS: [&str; 5] = ["nearest", "bilinear", "sharp", "fsr", "taau"];
+
+/// The index of `bilinear` in [`UPSCALERS`].
+pub const BILINEAR: u8 = 1;
 
 /// The index of `sharp` (Sharp Bilinear: bilinear taps, RCAS sharpening) in [`UPSCALERS`].
 pub const SHARP: u8 = 2;
@@ -31,6 +34,7 @@ pub const FSR: u8 = 3;
 /// The index of `taau` in [`UPSCALERS`].
 pub const TAAU: u8 = 4;
 
+static NON_NATIVE: AtomicBool = AtomicBool::new(false);
 static SCALE: AtomicU8 = AtomicU8::new(100);
 static UPSCALER: AtomicU8 = AtomicU8::new(1);
 static TAAU_SHARPNESS: AtomicU8 = AtomicU8::new(DEFAULT_TAAU_SHARPNESS);
@@ -42,8 +46,22 @@ pub const DEFAULT_TAAU_SHARPNESS: u8 = 70;
 /// The default sharpening strength of Sharp Bilinear and FSR 1 (RCAS), in per cent: one stop down from the full strength.
 pub const DEFAULT_UPSCALE_SHARPNESS: u8 = 50;
 
-/// The share of the window's size the world is drawn at now, in per cent: 100 is off.
+/// Whether Non-Native Rendering is on (PT9-NATIVE, `non_native_rendering`): off by default. While it is off [`get`] says 100 and [`upscaler`] says
+/// bilinear whatever the options hold, so no render-scale target, no upscaler, TAAU or sharpening pass is ever recorded.
+pub fn non_native() -> bool {
+    NON_NATIVE.load(Ordering::Relaxed)
+}
+
+/// Sets the switch.
+pub fn set_non_native(on: bool) {
+    NON_NATIVE.store(on, Ordering::Relaxed);
+}
+
+/// The share of the window's size the world is drawn at now, in per cent: 100 is off (and is all it says while Non-Native Rendering is off).
 pub fn get() -> u8 {
+    if !non_native() {
+        return 100;
+    }
     SCALE.load(Ordering::Relaxed)
 }
 
@@ -52,8 +70,11 @@ pub fn set(percent: u8) {
     SCALE.store(percent.clamp(MIN_PERCENT, 100), Ordering::Relaxed);
 }
 
-/// The upscaler now: 0 nearest, 1 bilinear, 2 sharp, 3 fsr, 4 taau.
+/// The upscaler now: 0 nearest, 1 bilinear, 2 sharp, 3 fsr, 4 taau (bilinear, the plain stretch, while Non-Native Rendering is off).
 pub fn upscaler() -> u8 {
+    if !non_native() {
+        return BILINEAR;
+    }
     UPSCALER.load(Ordering::Relaxed)
 }
 
@@ -160,8 +181,16 @@ mod tests {
     }
 
     #[test]
-    fn the_statics_are_limited() {
-        let (old, old_up) = (get(), upscaler());
+    fn the_statics_are_limited_and_the_switch_masks_them() {
+        let (old_on, old, old_up) = (non_native(), get(), upscaler());
+        // PT9-NATIVE: with the switch off the options hold their values but the world is native: scale 100, the plain stretch, no TAAU, nothing recorded
+        set_non_native(false);
+        set(50);
+        set_upscaler(TAAU);
+        assert_eq!((get(), upscaler(), active(), taau_active()), (100, BILINEAR, false, false));
+        set_non_native(true);
+        assert_eq!((get(), upscaler()), (50, TAAU));
+        set_non_native(true);
         set(10);
         assert_eq!(get(), 25);
         set(200);
@@ -174,6 +203,7 @@ mod tests {
         assert_eq!(upscaler(), 0);
         set(old);
         set_upscaler(old_up);
+        set_non_native(old_on);
     }
 
     #[test]

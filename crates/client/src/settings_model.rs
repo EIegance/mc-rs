@@ -147,6 +147,7 @@ pub fn parse_page(name: &str) -> Option<PageId> {
         "music" | "sound" => "sounds",
         "qol" => "qualityoflife",
         "flight" => "flightrecorder",
+        "fog" | "sky" | "clouds" | "skyclouds" => "fogskyclouds",
         "light" => "lightoverlay",
         w => w,
     };

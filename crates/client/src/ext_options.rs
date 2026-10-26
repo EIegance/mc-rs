@@ -35,7 +35,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 30] = [
+pub const KEYS: [&str; 31] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -61,6 +61,7 @@ pub const KEYS: [&str; 30] = [
     "flight_key",
     "skin_transparency",
     "cull_leaves",
+    "non_native_rendering",
     "render_scale",
     "upscaler",
     "taau_sharpness",
@@ -128,6 +129,9 @@ pub struct ExtOptions {
     /// Leaf culling depth for fancy leaves (`--cull-leaves`, `MC_CULL_LEAVES`): 0 is off (vanilla's faces), 1 to 4 the number of leaf blocks in front
     /// of a leaf face that hide it (`leaf_cull.rs`).
     pub cull_leaves: u8,
+    /// Non-Native Rendering (PT9-NATIVE; `MC_NON_NATIVE_RENDERING`): off, the world is drawn at the window's own size with no render scale and no
+    /// upscaler of any kind (`render_scale.rs` masks them); on, `render_scale` and `upscaler` apply.
+    pub non_native: bool,
     /// Render Scale (LOWEND-2, Vulkan renderer; `--render-scale`, `MC_RENDER_SCALE`): the world is drawn at this share of the window's size, 25 to
     /// 100 per cent, and stretched over the frame; 100 is off (`render_scale.rs`).
     pub render_scale: u8,
@@ -171,6 +175,7 @@ impl Default for ExtOptions {
             flight_key: 'R',
             skin_transparency: false,
             cull_leaves: 0,
+            non_native: false,
             render_scale: 100,
             upscaler: 1,
             taau_sharpness: render_scale::DEFAULT_TAAU_SHARPNESS,
@@ -225,6 +230,7 @@ impl ExtOptions {
             "flight_key" => self.flight_key.to_string(),
             "skin_transparency" => on_off(self.skin_transparency),
             "cull_leaves" => leaf_cull::depth_text(self.cull_leaves),
+            "non_native_rendering" => on_off(self.non_native),
             "render_scale" => self.render_scale.to_string(),
             "upscaler" => render_scale::upscaler_text(self.upscaler).to_string(),
             "taau_sharpness" => self.taau_sharpness.to_string(),
@@ -270,6 +276,7 @@ impl ExtOptions {
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
+            "non_native_rendering" => parse_bool(value).map(|v| self.non_native = v).is_some(),
             "render_scale" => render_scale::parse_percent(value).map(|v| self.render_scale = v).is_some(),
             "upscaler" => render_scale::parse_upscaler(value).map(|v| self.upscaler = v).is_some(),
             "taau_sharpness" => parse_number(value, (0, 100)).map(|v| self.taau_sharpness = v as u8).is_some(),
@@ -363,13 +370,23 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     }
     let scale_arg = arg("--render-scale");
     let scale_env = env("MC_RENDER_SCALE");
+    let mut asked = false;
     if scale_arg.is_some() || scale_env.is_some() {
         o.render_scale = render_scale::parse(scale_arg.as_deref(), scale_env.as_deref());
+        asked = o.render_scale < 100;
     }
     let upscaler_arg = arg("--upscaler");
     let upscaler_env = env("MC_UPSCALER");
     if upscaler_arg.is_some() || upscaler_env.is_some() {
         o.upscaler = render_scale::parse_upscaler_arg(upscaler_arg.as_deref(), upscaler_env.as_deref());
+        asked |= o.upscaler == render_scale::TAAU;
+    }
+    // (PT9-NATIVE: a flag or variable that asks for a scale under 100 or TAAU is the old way to turn it on, and still does unless
+    // `MC_NON_NATIVE_RENDERING` says otherwise)
+    if let Some(on) = env("MC_NON_NATIVE_RENDERING").and_then(|e| parse_bool(&e)) {
+        o.non_native = on;
+    } else if asked {
+        o.non_native = true;
     }
     if let Some(v) = env("MC_TAAU_SHARPNESS").and_then(|e| parse_number(&e, (0, 100))) {
         o.taau_sharpness = v as u8;
@@ -542,6 +559,7 @@ pub fn apply_live(old: Option<&ExtOptions>, new: &ExtOptions) {
             Live::Occlusion(on) => occlusion::set_enabled(on),
             Live::SkinTransparency(on) => skin_alpha::set_enabled(on),
             Live::CullLeaves(depth) => leaf_cull::set_depth(depth),
+            Live::NonNative(on) => render_scale::set_non_native(on),
             Live::RenderScale(percent) => render_scale::set(percent),
             Live::Upscaler(index) => render_scale::set_upscaler(index),
             Live::TaauSharpness(percent) => render_scale::set_taau_sharpness(percent),
@@ -561,6 +579,7 @@ pub enum Live {
     Occlusion(bool),
     SkinTransparency(bool),
     CullLeaves(u8),
+    NonNative(bool),
     RenderScale(u8),
     Upscaler(u8),
     TaauSharpness(u8),
@@ -589,6 +608,9 @@ pub fn live_changes(old: Option<&ExtOptions>, new: &ExtOptions) -> Vec<Live> {
     }
     if old.is_none_or(|o| o.cull_leaves != new.cull_leaves) {
         v.push(Live::CullLeaves(new.cull_leaves));
+    }
+    if old.is_none_or(|o| o.non_native != new.non_native) {
+        v.push(Live::NonNative(new.non_native));
     }
     if old.is_none_or(|o| o.render_scale != new.render_scale) {
         v.push(Live::RenderScale(new.render_scale));
@@ -652,6 +674,7 @@ mod tests {
             flight_key: 'M',
             skin_transparency: true,
             cull_leaves: 3,
+            non_native: true,
             render_scale: 75,
             upscaler: 0,
             taau_sharpness: 35,
@@ -707,6 +730,39 @@ mod tests {
         assert_eq!(live_changes(Some(&d), &new), vec![Live::RenderScale(60), Live::Upscaler(0)]);
         assert!(live_changes(Some(&d), &d).is_empty());
         assert!(live_changes(None, &d).contains(&Live::RenderScale(100)));
+    }
+
+    /// Non-Native Rendering (PT9-NATIVE) is off by default; a file, a flag or a variable that asks for a scale under 100 or TAAU switches it on.
+    #[test]
+    fn non_native_rendering_is_off_by_default_and_the_old_ways_to_ask_for_a_scale_turn_it_on() {
+        let d = ExtOptions::default();
+        assert!(!d.non_native && d.get("non_native_rendering").as_deref() == Some("off"));
+        assert!(!resolve(&[], &no_env, &HashMap::new()).non_native);
+        assert!(!resolve(&[], &no_env, &parse_file("render_scale=100\nupscaler=fsr")).non_native);
+        // an old file with a scale: on (parse_file adds the key); the switch alone: on
+        assert!(resolve(&[], &no_env, &parse_file("render_scale=50")).non_native);
+        assert!(resolve(&[], &no_env, &parse_file("upscaler=taau")).non_native);
+        assert!(resolve(&[], &no_env, &parse_file("non_native_rendering=on")).non_native);
+        // the player's off wins over the scale in the file
+        assert!(!resolve(&[], &no_env, &parse_file("render_scale=50\nnon_native_rendering=off")).non_native);
+        // the variable and the flag of the scale are the old way (the scenes and the bench scripts use them)
+        let env = |k: &str| (k == "MC_RENDER_SCALE").then(|| "50".to_string());
+        assert!(resolve(&[], &env, &HashMap::new()).non_native);
+        let args: Vec<String> = ["--upscaler", "taau"].map(String::from).to_vec();
+        assert!(resolve(&args, &no_env, &HashMap::new()).non_native);
+        let args: Vec<String> = ["--render-scale", "100"].map(String::from).to_vec();
+        assert!(!resolve(&args, &no_env, &HashMap::new()).non_native);
+        // MC_NON_NATIVE_RENDERING=0 wins over them
+        let both = |k: &str| match k {
+            "MC_RENDER_SCALE" => Some("50".to_string()),
+            "MC_NON_NATIVE_RENDERING" => Some("0".to_string()),
+            _ => None,
+        };
+        assert!(!resolve(&[], &both, &HashMap::new()).non_native);
+        // a change reaches the module that holds it
+        let new = ExtOptions { non_native: true, ..d };
+        assert_eq!(live_changes(Some(&d), &new), vec![Live::NonNative(true)]);
+        assert!(live_changes(None, &d).contains(&Live::NonNative(false)));
     }
 
     /// The temporal upscaler (AA-2) is a value of `upscaler`; its sharpening is 70 by default, 0 to 100, and reaches the module that draws.
@@ -941,7 +997,7 @@ ctrl_sprint=off"), None);
         // at start all but the flight recorder, which `flight::init_with` starts
         assert_eq!(
             live_changes(None, &o),
-            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0), Live::RenderScale(100), Live::Upscaler(1), Live::TaauSharpness(70), Live::UpscaleSharpness(50), Live::ItemModelFix(true)]
+            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling), Live::SkinTransparency(false), Live::CullLeaves(0), Live::NonNative(false), Live::RenderScale(100), Live::Upscaler(1), Live::TaauSharpness(70), Live::UpscaleSharpness(50), Live::ItemModelFix(true)]
         );
         assert!(live_changes(Some(&o), &o).is_empty());
         let mut n = o;
