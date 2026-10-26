@@ -918,12 +918,8 @@ mod tests {
     fn column_tops_find_stone_and_water() {
         let mut blocks = vec![0u8; mc_core::overworld::CHUNK_BLOCKS];
         // column (0,0): stone to 40, water to 62; column (1,0): stone to 90; column (0,1): air
-        for y in 0..=40 {
-            blocks[y] = block::STONE;
-        }
-        for y in 41..=62 {
-            blocks[y] = block::WATER;
-        }
+        blocks[..=40].fill(block::STONE);
+        blocks[41..=62].fill(block::WATER);
         for y in 0..=90 {
             blocks[(1 << 11) | y] = block::STONE;
         }
