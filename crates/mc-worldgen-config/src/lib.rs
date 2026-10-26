@@ -5,16 +5,21 @@
 //! * [`document`]: [`WorldgenConfig`], the file (`format`, `name`, `base` + the keys): load with base completion and
 //!   migrations, canonical JSON and the content hash.
 //! * [`validate`]: readable range errors. [`presets`]: `vanilla` and a few examples.
+//! * [`store`]: the per-world `worldgen/` folder (versions by hash, active pointer, chunk stamps); [`biome_registry`]: the world's biome ids.
 //!
 //! No game dependencies: the server, the client and the World Studio app all link this crate.
 
+pub mod biome_registry;
 pub mod canonical;
 pub mod document;
 pub mod presets;
+pub mod store;
 pub mod types;
 pub mod validate;
 mod vanilla;
 
+pub use biome_registry::{BiomeRegistry, FIRST_CUSTOM_BIOME, LAST_CUSTOM_BIOME, VANILLA_BIOME_NAMES};
+pub use store::{GenStamp, StoreError, VersionInfo, WorldGenStore, ENGINE_VERSION};
 pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
 pub use presets::{preset, preset_ids, PresetInfo, PRESETS};
 pub use types::*;

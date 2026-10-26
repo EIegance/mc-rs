@@ -1,0 +1,286 @@
+//! The per-world `worldgen/` folder (world gen project, WG-A4):
+//!
+//! ```text
+//! <world>/worldgen/
+//!   engine.txt                  generator engine version that wrote the folder
+//!   versions/0000-<hash>.json   every config version ever used: immutable, canonical JSON, named by number + hash
+//!   active.txt                  the version new chunks use ("0001-<hash>")
+//!   biome_ids.json              the biome id registry
+//!   history.log                 one line per version made / activated
+//! ```
+//!
+//! A world without the folder generates vanilla (its chunks carry no stamp). Chunks carry a [`GenStamp`]: the config hash and
+//! the engine version that made them.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::biome_registry::BiomeRegistry;
+use crate::document::{ConfigError, WorldgenConfig};
+use crate::validate::Context;
+
+/// The generator engine version this code is. A chunk made by engine N must keep coming out of engine N's code (the frozen-output
+/// goldens of WG-A5 pin it); a change of output bumps this number and the old code stays runnable.
+pub const ENGINE_VERSION: u32 = 1;
+
+/// The folder inside a world.
+pub const FOLDER: &str = "worldgen";
+
+/// What made a chunk: the config hash (16 hex digits, [`WorldgenConfig::content_hash`]) and the engine version. A chunk without a
+/// stamp is a vanilla-config, engine-1 chunk (every chunk of a world that predates the folder).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GenStamp {
+    pub config: String,
+    pub engine: u32,
+}
+
+impl GenStamp {
+    pub fn new(config: impl Into<String>) -> Self {
+        Self { config: config.into(), engine: ENGINE_VERSION }
+    }
+}
+
+/// Why the folder could not be read or written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreError(pub String);
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<ConfigError> for StoreError {
+    fn from(e: ConfigError) -> Self {
+        StoreError(e.to_string())
+    }
+}
+
+type Result<T> = std::result::Result<T, StoreError>;
+
+fn io<T>(what: &Path, r: std::io::Result<T>) -> Result<T> {
+    r.map_err(|e| StoreError(format!("{}: {e}", what.display())))
+}
+
+/// One stored version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionInfo {
+    pub number: u32,
+    pub hash: String,
+}
+
+impl VersionInfo {
+    pub fn file_name(&self) -> String {
+        format!("{:04}-{}.json", self.number, self.hash)
+    }
+}
+
+/// `0003-1a2b3c4d5e6f7a8b` or `0003-1a2b3c4d5e6f7a8b.json`.
+fn parse_stem(s: &str) -> Option<VersionInfo> {
+    let s = s.trim().trim_end_matches(".json");
+    let (n, h) = s.split_once('-')?;
+    if n.len() != 4 || h.len() != 16 || !n.bytes().all(|b| b.is_ascii_digit()) || !h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    Some(VersionInfo { number: n.parse().ok()?, hash: h.to_string() })
+}
+
+/// An open `worldgen/` folder.
+#[derive(Debug)]
+pub struct WorldGenStore {
+    root: PathBuf,
+    versions: Vec<VersionInfo>,
+    active: u32,
+    registry: BiomeRegistry,
+}
+
+/// Write through a temporary file so a crash never leaves half a file (the files here are small).
+fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    io(&tmp, std::fs::write(&tmp, text))?;
+    io(path, std::fs::rename(&tmp, path))
+}
+
+impl WorldGenStore {
+    /// `<world>/worldgen`.
+    pub fn folder(world_dir: &Path) -> PathBuf {
+        world_dir.join(FOLDER)
+    }
+
+    pub fn exists(world_dir: &Path) -> bool {
+        Self::folder(world_dir).is_dir()
+    }
+
+    /// Make the folder of a new world: `first` becomes version 0 and the active one. Refuses an invalid config and a folder that
+    /// already exists.
+    pub fn create(world_dir: &Path, first: &WorldgenConfig) -> Result<Self> {
+        let root = Self::folder(world_dir);
+        if root.exists() {
+            return Err(StoreError(format!("{}: already exists", root.display())));
+        }
+        let issues = first.validate();
+        if !issues.is_empty() {
+            return Err(ConfigError::Invalid(issues).into());
+        }
+        io(&root, std::fs::create_dir_all(root.join("versions")))?;
+        io(&root, std::fs::write(root.join("engine.txt"), format!("{ENGINE_VERSION}\n")))?;
+        let mut store = Self { root, versions: Vec::new(), active: 0, registry: BiomeRegistry::vanilla() };
+        io(&store.root, std::fs::write(store.root.join("biome_ids.json"), store.registry.to_json()))?;
+        let number = store.add_version(first)?;
+        store.activate(number)?;
+        Ok(store)
+    }
+
+    /// Open the folder of a world: `Ok(None)` when it has none (vanilla). An unreadable or inconsistent folder is an error (the
+    /// caller refuses to open the world: generating other terrain than the world's would be worse).
+    pub fn open(world_dir: &Path) -> Result<Option<Self>> {
+        let root = Self::folder(world_dir);
+        if !root.is_dir() {
+            return Ok(None);
+        }
+        let engine_text = std::fs::read_to_string(root.join("engine.txt")).unwrap_or_default();
+        let engine: u32 = engine_text.trim().parse().map_err(|_| StoreError(format!("{}: engine.txt is missing or not a number", root.display())))?;
+        if engine > ENGINE_VERSION {
+            return Err(StoreError(format!(
+                "{}: this world's generator is engine version {engine}, newer than this game's ({ENGINE_VERSION})",
+                root.display()
+            )));
+        }
+        let registry_path = root.join("biome_ids.json");
+        let registry = BiomeRegistry::from_json(&io(&registry_path, std::fs::read_to_string(&registry_path))?).map_err(StoreError)?;
+        let versions_dir = root.join("versions");
+        let mut versions = Vec::new();
+        for entry in io(&versions_dir, std::fs::read_dir(&versions_dir))? {
+            let name = io(&versions_dir, entry)?.file_name().to_string_lossy().into_owned();
+            if let Some(v) = name.ends_with(".json").then(|| parse_stem(&name)).flatten() {
+                versions.push(v);
+            }
+        }
+        versions.sort_by_key(|v| v.number);
+        if let Some(w) = versions.windows(2).find(|w| w[0].number == w[1].number) {
+            return Err(StoreError(format!("{}: version {} exists twice", versions_dir.display(), w[0].number)));
+        }
+        let active_path = root.join("active.txt");
+        let active_text = io(&active_path, std::fs::read_to_string(&active_path))?;
+        let active = parse_stem(&active_text).ok_or_else(|| StoreError(format!("{}: \"{}\" is not a version name", active_path.display(), active_text.trim())))?;
+        if !versions.contains(&active) {
+            return Err(StoreError(format!("{}: the active version {} has no file", active_path.display(), active.file_name())));
+        }
+        let store = Self { root, versions, active: active.number, registry };
+        // the active file must hold what its name says (a hand-edited version would change every new chunk silently)
+        store.active_config()?;
+        Ok(Some(store))
+    }
+
+    pub fn versions(&self) -> &[VersionInfo] {
+        &self.versions
+    }
+
+    pub fn active_number(&self) -> u32 {
+        self.active
+    }
+
+    pub fn active_version(&self) -> &VersionInfo {
+        self.versions.iter().find(|v| v.number == self.active).expect("the active version is in the list")
+    }
+
+    /// The stamp new chunks get.
+    pub fn active_stamp(&self) -> GenStamp {
+        GenStamp::new(self.active_version().hash.clone())
+    }
+
+    pub fn registry(&self) -> &BiomeRegistry {
+        &self.registry
+    }
+
+    /// Register a custom biome name and save the registry (the id is stable from now on).
+    pub fn register_biome(&mut self, name: &str) -> Result<u8> {
+        let before = self.registry.clone();
+        let id = self.registry.register(name).map_err(StoreError)?;
+        if self.registry != before {
+            let path = self.root.join("biome_ids.json");
+            if let Err(e) = write_atomic(&path, &self.registry.to_json()) {
+                self.registry = before;
+                return Err(e);
+            }
+        }
+        Ok(id)
+    }
+
+    fn context(&self) -> Context {
+        Context { custom_biomes: self.registry.custom_ids() }
+    }
+
+    fn load_version(&self, v: &VersionInfo) -> Result<WorldgenConfig> {
+        let path = self.root.join("versions").join(v.file_name());
+        let text = io(&path, std::fs::read_to_string(&path))?;
+        let cfg = WorldgenConfig::load_with(&text, &self.context()).map_err(|e| StoreError(format!("{}: {e}", path.display())))?;
+        if cfg.content_hash() != v.hash {
+            return Err(StoreError(format!("{}: the file's content hashes to {}, not the {} in its name (edited?)", path.display(), cfg.content_hash(), v.hash)));
+        }
+        Ok(cfg)
+    }
+
+    pub fn active_config(&self) -> Result<WorldgenConfig> {
+        self.load_version(self.active_version())
+    }
+
+    /// The config a chunk's stamp names, if this world has it.
+    pub fn config_for_hash(&self, hash: &str) -> Option<Result<WorldgenConfig>> {
+        self.versions.iter().find(|v| v.hash == hash).map(|v| self.load_version(v))
+    }
+
+    /// Store `cfg` as a version (the number of the identical one when it exists already; versions are immutable and never
+    /// duplicated). Does not activate it.
+    pub fn add_version(&mut self, cfg: &WorldgenConfig) -> Result<u32> {
+        let issues = cfg.validate_with(&self.context());
+        if !issues.is_empty() {
+            return Err(ConfigError::Invalid(issues).into());
+        }
+        let hash = cfg.content_hash();
+        if let Some(v) = self.versions.iter().find(|v| v.hash == hash) {
+            return Ok(v.number);
+        }
+        let number = self.versions.last().map_or(0, |v| v.number + 1);
+        if number > 9999 {
+            return Err(StoreError("the world has 10000 config versions".into()));
+        }
+        let info = VersionInfo { number, hash };
+        let path = self.root.join("versions").join(info.file_name());
+        // create_new: an existing file is never overwritten
+        let mut file = io(&path, std::fs::OpenOptions::new().write(true).create_new(true).open(&path))?;
+        io(&path, std::io::Write::write_all(&mut file, cfg.pretty_json().as_bytes()))?;
+        self.log("created", &info, &cfg.name);
+        self.versions.push(info);
+        Ok(number)
+    }
+
+    /// New chunks use this version from now on (chunks already made keep their stamp).
+    pub fn activate(&mut self, number: u32) -> Result<()> {
+        let info = self.versions.iter().find(|v| v.number == number).cloned().ok_or_else(|| StoreError(format!("version {number} does not exist")))?;
+        write_atomic(&self.root.join("active.txt"), &format!("{}\n", info.file_name().trim_end_matches(".json")))?;
+        if self.active != number || self.versions.len() == 1 {
+            self.log("activated", &info, "");
+        }
+        self.active = number;
+        Ok(())
+    }
+
+    /// [`add_version`](Self::add_version) then [`activate`](Self::activate).
+    pub fn publish(&mut self, cfg: &WorldgenConfig) -> Result<u32> {
+        let n = self.add_version(cfg)?;
+        self.activate(n)?;
+        Ok(n)
+    }
+
+    /// A line in `history.log` (failing to log never fails the operation).
+    fn log(&self, what: &str, v: &VersionInfo, name: &str) {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let line = format!("{secs}\t{what}\t{}-{}\t{name}\n", format_args!("{:04}", v.number), v.hash);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.root.join("history.log")) {
+            let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+        }
+    }
+}

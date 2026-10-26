@@ -65,6 +65,8 @@ pub enum PageId {
     FlightRecorder,
     /// The dedicated server's own keys (Server Manager only).
     Server,
+    /// The dedicated server's world generation keys (Server Manager only; the Server page holds twelve already).
+    WorldGen,
 }
 
 /// One page.

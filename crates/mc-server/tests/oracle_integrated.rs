@@ -325,7 +325,7 @@ fn first_session(records: &[Record], tmp: &Temp, variant: Variant) -> (Integrate
     };
     server.net().default_game_mode = level.game_type;
     server.net().hardcore = level.hardcore;
-    let mut host = Host { server, level, dir: dir.clone(), files: tmp.0.clone() };
+    let mut host = Host { server, worldgen: None, level, dir: dir.clone(), files: tmp.0.clone() };
     apply_rules(&mut host, "probe");
     let pipe = MemoryPipe::new();
     let mut s = IntegratedServer::from_host(host, pipe.clone(), "probe");

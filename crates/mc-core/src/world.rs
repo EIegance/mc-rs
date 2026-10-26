@@ -1613,6 +1613,8 @@ impl World {
             (None, Some(raw)) => Self::chunk_from_raw(&raw, cx, cz, has_sky, nether),
             (None, None) => unreachable!(),
         };
+        let mut c = c;
+        c.gen_stamp = self.source.as_ref().and_then(|s| s.gen_stamp.clone());
         self.chunk_list.push((cx, cz));
         self.chunks.insert((cx, cz), c);
         // chunk.load(): adds its entities / block entities to the world (none when generated)
@@ -2635,6 +2637,9 @@ pub struct ChunkSource {
     pub generator: OverworldGenerator,
     /// The generator configuration the overworld's stages and population read (`GenConfig::default()` is vanilla).
     pub config: std::sync::Arc<crate::gen_config::GenConfig>,
+    /// Extension `worldgen` (WG-A4): the stamp every chunk this source generates gets (the active config's hash + the engine
+    /// version). `None` (the default, and always for the Nether, the End and superflat) = no stamp = vanilla, as before.
+    pub gen_stamp: Option<crate::chunk::GenStamp>,
     /// The Nether's generator (then `structures` holds only the fortress): `NetherChunkGenerator`.
     pub nether: Option<crate::nether::NetherGenerator>,
     /// The End's generator: `TheEndChunkGenerator` (no structures).
@@ -2697,6 +2702,7 @@ impl ChunkSource {
             .map(|k| Some(crate::structure::StructureFeature::from_config(k, &config.structures)))
             .collect(),
             config,
+            gen_stamp: None,
             populating: 0,
             cascades: Vec::new(),
             generator_type,
@@ -2705,6 +2711,23 @@ impl ChunkSource {
             terrain: None,
             #[cfg(feature = "perf-layer")]
             prefetch_last: None,
+        }
+    }
+
+    /// Extension `worldgen`: the config (and its stamp) new chunks are generated with from now on. Chunks already made (loaded or
+    /// saved) keep theirs and are not regenerated. The terrain workers' queue is dropped (their chunks were made with the old
+    /// config); the structure features keep their starts and take the new spacing.
+    pub fn switch_config(&mut self, config: std::sync::Arc<crate::gen_config::GenConfig>, stamp: Option<crate::chunk::GenStamp>) {
+        self.generator = OverworldGenerator::with_config(self.seed, config.clone());
+        for f in self.structures.iter_mut().flatten() {
+            f.apply_config(&config.structures);
+        }
+        self.config = config;
+        self.gen_stamp = stamp;
+        #[cfg(feature = "perf-layer")]
+        {
+            self.terrain = None;
+            self.prefetch_last = None;
         }
     }
 

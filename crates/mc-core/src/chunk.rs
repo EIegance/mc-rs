@@ -335,6 +335,31 @@ pub struct Chunk {
     pub light_lit: bool,
     /// Not vanilla (`server-relight`): the chunk was read from storage; its lit neighbours' border light is checked when it is lit.
     pub light_edge_check: bool,
+    /// Not vanilla (extension `worldgen`, WG-A4): which world generation config (hash) and engine version made this chunk, saved as
+    /// `MCRS.Gen`. `None` = no stamp = the vanilla config of engine version 1 (every chunk of a world that predates the extension).
+    /// A chunk keeps its stamp for ever; it is never regenerated.
+    pub gen_stamp: Option<GenStamp>,
+}
+
+pub use mc_worldgen_config::GenStamp;
+
+/// The key of the generation stamp compound.
+const GEN_STAMP_KEY: &str = "MCRS.Gen";
+
+/// `MCRS.Gen`: `{Config: <16 hex digits>, Engine: <int>}`.
+fn gen_stamp_nbt(stamp: &GenStamp) -> NbtCompound {
+    let mut c = NbtCompound::new();
+    c.put("Config", Nbt::String(mc_jvm::JString::from(stamp.config.as_str())));
+    c.put("Engine", Nbt::Int(stamp.engine as i32));
+    c
+}
+
+/// The stamp of a `Level` compound; a missing or malformed one is no stamp (a chunk must never fail to load over it).
+fn gen_stamp_from_nbt(nbt: &NbtCompound) -> Option<GenStamp> {
+    let c = nbt.get_compound(GEN_STAMP_KEY)?;
+    let config = c.get_string("Config")?.to_string();
+    let engine = c.get_int("Engine")?;
+    (engine >= 1 && !config.is_empty()).then_some(GenStamp { config, engine: engine as u32 })
 }
 
 /// A block entity the chunk loaded with an id the port does not read: its compound verbatim, and its absolute position
@@ -423,6 +448,7 @@ impl Chunk {
             next_border_light_check: 4096,
             light_lit: false,
             light_edge_check: false,
+            gen_stamp: None,
         }
     }
 
@@ -590,6 +616,9 @@ impl Chunk {
         }
         nbt.put_key(crate::nbt_key!("Sections"), Nbt::List(sections));
         nbt.put_key(crate::nbt_key!("Biomes"), Nbt::ByteArray(self.biomes.clone()));
+        if let Some(stamp) = &self.gen_stamp {
+            nbt.put(GEN_STAMP_KEY, Nbt::Compound(gen_stamp_nbt(stamp)));
+        }
         // No entities yet (loading refuses chunks that have them). Block entities in the map's order.
         nbt.put_key(crate::nbt_key!("Entities"), Nbt::List(NbtList::new()));
         let mut tile = NbtList::new();
@@ -1056,6 +1085,7 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
     c.height_map = take_int_array(nbt, "HeightMap")?;
     c.terrain_populated = get_byte(nbt, "TerrainPopulated")? != 0;
     c.inhabited_time = get_long(nbt, "InhabitedTime")?;
+    c.gen_stamp = gen_stamp_from_nbt(nbt);
     let list = take_list(nbt, "Sections")?;
     let mut sections: [Option<Box<Section>>; 16] = Default::default();
     for e in list.elements {

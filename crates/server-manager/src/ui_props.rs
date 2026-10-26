@@ -153,6 +153,10 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
         // the registry's server rows, in its order (the labels are the game's Gameplay / Server rows)
         for row in props::extension_rows() {
             let def = &row.def;
+            // (the world gen preset is offered only with the extension on)
+            if def.key == "worldgen-preset" && !view.props.get("worldgen").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+                continue;
+            }
             // the registry's one-sentence hint is the tooltip, always on here (the game's Option Hints switch does not apply to the manager)
             ui.group(|ui| {
                 ui.horizontal(|ui| {

@@ -100,6 +100,7 @@ fn host_config(
         modern_trapdoors: ext.modern_trapdoors,
         enchanting_rework,
         mob_difficulty,
+        worldgen: ext.world_gen.then(|| "vanilla".to_string()),
         ..HostConfig::integrated(dir, name, level.game_type, ctx.options.difficulty, ctx.game_dir.clone())
     }
 }

@@ -18,3 +18,4 @@ perf-layer = []
 
 [dev-dependencies]
 mc-golden = { path = "../mc-golden" }
+tempfile = "3.27.0"
