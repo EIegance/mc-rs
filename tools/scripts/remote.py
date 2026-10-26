@@ -552,7 +552,9 @@ def reserved_bytes(reserves, vm, now):
 
 
 def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=AUTO_VMS):
-    """(vm or None, reason, notes) for `--vm auto`. `probes` maps a VM to {"free" (bytes, bookings already taken off),
+    """(vm or None, reason, notes) for `--vm auto`. `probes` maps a VM to {"free" (bytes, bookings already taken off), "raw"
+    (optional: free without the bookings; a job reusing its existing target dir is checked against this, since the bookings
+    are for new target dirs),
     "goldens" (entries in its golden dir, for the notes), "target" (this checkout's agent target dir is there)}, or to None when the VM does
     not answer. A VM is out when the job needs the goldens and is not in GOLDENS_VMS, when it has less free than the job
     needs, or when a NEW target dir would start under NEW_TARGET_MIN_GB free. Among the rest: the VM already holding this
@@ -565,6 +567,10 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=AUTO_VMS):
     'aws'
     >>> choose_vm({"aws": None, "oracle": {"free": 20 * GB, "goldens": 0, "target": False}}, 10, False)[0] is None
     True
+    >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": True}, "oracle": None}, 10, True)[0]
+    'aws'
+    >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": False}, "oracle": None}, 10, True)[0] is None
+    True
     """
     notes, ok = [], []
     for vm in candidates:
@@ -576,7 +582,7 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=AUTO_VMS):
                 f"target dir {'here' if p['target'] else 'not here'}")
         if needs_goldens and vm not in GOLDENS_VMS:
             notes.append(f"{desc} (out: the job needs the goldens, which this VM lacks)")
-        elif p["free"] < need_gb * GB and not force:
+        elif (p.get("raw", p["free"]) if p["target"] else p["free"]) < need_gb * GB and not force:
             notes.append(f"{desc} (out: the job needs about {need_gb} GB)")
         elif not p["target"] and p["free"] < NEW_TARGET_MIN_GB * GB and not force:
             notes.append(f"{desc} (out: a new target dir needs {NEW_TARGET_MIN_GB} GB)")
@@ -651,7 +657,7 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
         probes = {}
         for v in AUTO_VMS:
             p = probe_vm(v, now)
-            probes[v] = None if p is None else {"free": p["free"] - reserved_bytes(reserves, v, now), "goldens": p["goldens"],
+            probes[v] = None if p is None else {"free": p["free"] - reserved_bytes(reserves, v, now), "raw": p["free"], "goldens": p["goldens"],
                                                 "target": target_present(v, name)}
         chosen, reason, notes = choose_vm(probes, need_gb, needs_goldens, force)
         for n in notes:
