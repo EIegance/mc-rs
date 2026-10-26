@@ -18,6 +18,12 @@ byte-identical (or the GL call trace identical) or the server's behaviour identi
   `perf record -g`, tick thread). Stacks: `U:/mcwt/reports/perf-s-agent-a6c90dcb63defa0c4-aws-stacks/`, query with
   `perf_stacks.py`. The probe has no separate chunk-generation phase: `fly` (1 explorer) and `crowd` (8) are the
   generation / loading load.
+- **Reproduce the busy scene.** `remote.py perf --vm aws --scene survey-busy --rev 413a4e16 --rounds 1 --callgraph` (the
+  preset = `--phases fly crowd busy tnt`, `perfbench.SCENES`). The order matters: `busy` runs after `fly` and `crowd`, so the
+  9 players stay logged in and their loaded chunks raise the mob cap; `busy` alone or before `crowd` (the `--phases busy tnt
+  crowd` runs of PERF-4/5/6 and sp15) had 294 entities and ~2 ms ticks.
+  Reproduced 2026-10-26 (`abdeedfc`, 1 round, `--no-profile`, aws): busy 2460 entities (the section 3 count), median 20.7 /
+  mean 23.9 / p95 37.3 ms. The 2910 of SERVER_PERF section 0.1 and sp15 is from an older main (5bc5323e), not this preset.
 
 ## 2. Client: where the frame goes now
 

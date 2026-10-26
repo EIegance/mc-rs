@@ -110,6 +110,18 @@ class Summary(unittest.TestCase):
         self.assertIn("hot A busy (4 samples): tracker 50.0", text)
 
 
+class Scenes(unittest.TestCase):
+    def test_survey_busy_keeps_fly_before_busy(self):
+        # busy alone or before crowd has ~290 entities (perf-5 / sp15 notes); the survey's order has ~2900
+        ph = perfbench.resolve_phases("survey-busy", None)
+        self.assertEqual(ph, ["fly", "crowd", "busy", "tnt"])
+        self.assertLess(ph.index("crowd"), ph.index("busy"))
+
+    def test_scene_and_phases_exclusive(self):
+        with self.assertRaises(SystemExit):
+            perfbench.resolve_phases("survey-busy", ["busy"])
+
+
 def load_tests(loader, tests, ignore):
     tests.addTests(doctest.DocTestSuite(perfbench))
     return tests

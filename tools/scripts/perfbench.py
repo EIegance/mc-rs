@@ -29,6 +29,31 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PROBE_DIR = "crates/mc-server/examples/perf_probe"
+
+# Named phase lists (--scene). survey-busy = the lossless survey's server command (docs/research/PERF_SURVEY_2026-10-26.md
+# section 1): `fly` first, so the crowd's 8 flyers and the explorer stay logged in when `busy` starts; the mob cap then
+# counts 9 players' loaded chunks and busy reaches ~2900 entities. Busy before crowd (or alone) gives ~290 entities.
+SCENES = {"survey-busy": ["fly", "crowd", "busy", "tnt"]}
+DEFAULT_PHASES = ["crowd", "busy"]
+
+
+def resolve_phases(scene, phases):
+    """The probe phases for --scene NAME (SCENES) or --phases (default crowd busy); both at once is an error.
+
+    >>> resolve_phases("survey-busy", None)
+    ['fly', 'crowd', 'busy', 'tnt']
+    >>> resolve_phases(None, None)
+    ['crowd', 'busy']
+    >>> resolve_phases(None, ["busy", "tnt"])
+    ['busy', 'tnt']
+    """
+    if scene is not None:
+        if phases:
+            raise SystemExit("perfbench: --scene and --phases are exclusive")
+        if scene not in SCENES:
+            raise SystemExit(f"perfbench: unknown --scene {scene!r} (one of {', '.join(SCENES)})")
+        return list(SCENES[scene])
+    return list(phases or DEFAULT_PHASES)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 PHASE_RE = re.compile(
@@ -299,6 +324,7 @@ def profile(binary, bench, label, phases, top, callgraph=False, probe_args=()):
 
 
 def cmd_run(a):
+    a.phases = resolve_phases(a.scene, a.phases)
     import testpar  # the cargo environment the other tools use (tools/scripts/testpar.py)
     env = testpar.cargo_env()
     cargo = testpar.cargo_exe(env)
@@ -361,7 +387,8 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rev", action="append", default=[], help="a commit (A, then B); none = the checkout as it is")
     ap.add_argument("--rounds", type=int, default=3)
-    ap.add_argument("--phases", nargs="+", default=["crowd", "busy"])
+    ap.add_argument("--phases", nargs="+", default=None, help="probe phases (default: crowd busy)")
+    ap.add_argument("--scene", choices=sorted(SCENES), help="a named phase list: survey-busy = fly crowd busy tnt (the survey's ~2900-entity busy)")
     ap.add_argument("--out", default=str(ROOT / "perfbench-out"), help="the bench's dir (wiped first)")
     ap.add_argument("--target", help="the cargo target dir (default: inside --out)")
     ap.add_argument("--top", type=int, default=10)
