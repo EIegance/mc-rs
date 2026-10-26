@@ -2798,3 +2798,35 @@ impl ChunkSource {
     }
 }
 
+#[cfg(test)]
+mod wg_perf1_tests {
+    use super::*;
+
+    /// The bitmaps answer like `contains` on the lists they were made from, for every id (and outside the table).
+    #[test]
+    fn id_bitmaps_equal_the_lists() {
+        for id in -5..4200 {
+            assert_eq!(in_bitmap(&REMOVABLE_MAP, id), REMOVABLE.contains(&id), "removable {id}");
+            assert_eq!(in_bitmap(&PLACEABLE_MAP, id), PLACEABLE.contains(&id), "placeable {id}");
+            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id), "can_place_id {id}");
+        }
+    }
+
+    /// Every id the `onRemoved` / `onAdded` chains of `set_block_in_chunk` test for is in the bitmap that guards the chain.
+    #[test]
+    fn callback_bitmaps_cover_the_chains() {
+        for id in [18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143] {
+            assert!(in_bitmap(&REMOVED_CALLBACK_MAP, id), "removed {id}");
+        }
+        for id in [
+            12, 13, 145, 122, 8, 9, 10, 11, 54, 146, 119, 50, 75, 76, 66, 27, 28, 157, 55, 132, 29, 33, 93, 94, 149, 150, 23, 158, 61, 62,
+            46, 51, 123, 124, 154,
+        ] {
+            assert!(in_bitmap(&ADDED_CALLBACK_MAP, id), "added {id}");
+        }
+        // a plain block takes neither chain
+        for id in [1, 2, 3, 4, 14, 15, 16, 21, 56, 73, 87, 153] {
+            assert!(!in_bitmap(&REMOVED_CALLBACK_MAP, id) && !in_bitmap(&ADDED_CALLBACK_MAP, id), "plain {id}");
+        }
+    }
+}

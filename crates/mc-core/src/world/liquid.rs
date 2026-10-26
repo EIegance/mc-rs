@@ -654,8 +654,22 @@ impl World {
     /// `FlowingLiquidBlock.getSpread`: fills the block object's shared `distanceToGap` / `spread` arrays (vanilla
     /// returns the `spread` field itself, so a recursive tick of the same liquid overwrites what the caller reads).
     fn liquid_get_spread(&mut self, material: Material, x: i32, y: i32, z: i32) {
+        self.liquid_get_spread_with(material, x, y, z, true);
+    }
+
+    /// WG-PERF-1: `getSpread` of water or lava at a cell, read through the cell cache or not (the test compares both);
+    /// returns the shared `distanceToGap` and `spread` arrays it filled.
+    #[doc(hidden)]
+    pub fn liquid_spread_probe(&mut self, lava: bool, x: i32, y: i32, z: i32, allow_cache: bool) -> ([i32; 4], [bool; 4]) {
+        let material = if lava { Material::Lava } else { Material::Water };
+        self.liquid_get_spread_with(material, x, y, z, allow_cache);
         let k = liquid_index(material);
-        let cached = self.gap_area_loaded(x, z);
+        (self.liquid_distance[k], self.liquid_spread[k])
+    }
+
+    fn liquid_get_spread_with(&mut self, material: Material, x: i32, y: i32, z: i32, allow_cache: bool) {
+        let k = liquid_index(material);
+        let cached = allow_cache && self.gap_area_loaded(x, z);
         let mut cache = GapCache::new(x, y, z);
         for d in 0..4 {
             self.liquid_distance[k][d] = 1000;
@@ -805,5 +819,18 @@ impl World {
     fn liquid_convert_to_source(&mut self, id: i32, x: i32, y: i32, z: i32) {
         let meta = self.get_block_metadata(x, y, z);
         self.set_block_with_metadata(x, y, z, id + 1, meta, 2);
+    }
+}
+
+#[cfg(test)]
+mod wg_perf1_tests {
+    use super::*;
+
+    /// The bitmap answers like `contains` on the no-op list, for every id.
+    #[test]
+    fn neighbor_noop_bitmap_equals_the_list() {
+        for id in 0..4096 {
+            assert_eq!(in_bits(&NEIGHBOR_NOOP_BITS, id), NEIGHBOR_NOOP.contains(&id), "neighbour no-op {id}");
+        }
     }
 }
