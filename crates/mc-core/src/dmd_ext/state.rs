@@ -18,13 +18,31 @@ pub const AIM_SMOOTHING: f64 = 0.35;
 /// The key of the modifiers now on a mob: the target's entity id, its (capped) level and the reload epoch (design 2.1).
 pub type AppliedKey = (u64, i32, u32);
 
+/// The most waypoints of the walk to the take-off cell.
+pub const MAX_ROUTE: usize = 10;
+
 /// The parkour leap of a mob (design 4.3): none, walking to the take-off edge, or in the air.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum LeapState {
     #[default]
     None,
-    /// Walking to `edge` (x, z) along `dir`; `block` is the landing block column, `aim` the point of it to land on, `land_top` its top.
-    Approach { edge: (f64, f64), dir: (f64, f64), block: (i32, i32), aim: (f64, f64), land_top: f64, ticks: i32 },
+    /// Walking to the take-off cell by the first `len` of `route` (block x, block z, the standing height there; `at` is the next one to
+    /// reach), then to `edge` (x, z) along `dir` on the ground of height `cell_top`; `block` is the landing block column, `aim` the point of
+    /// it to land on, `land_top` its top.
+    Approach {
+        route: [(i32, i32, f32); MAX_ROUTE],
+        len: u8,
+        at: u8,
+        cell_top: f64,
+        edge: (f64, f64),
+        dir: (f64, f64),
+        block: (i32, i32),
+        aim: (f64, f64),
+        land_top: f64,
+        ticks: i32,
+        /// The ticks the whole approach may take before the plan is given up.
+        limit: i32,
+    },
     /// Flying along `dir` with a full forward input; `airborne` once the feet have left the ground.
     Air { dir: (f64, f64), ticks: i32, airborne: bool },
 }

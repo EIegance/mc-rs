@@ -272,10 +272,10 @@ pub const KEYS: &[KeyDoc] = &[
     kd(
         P,
         "parkour.max-drop",
-        "6",
+        "16",
         &[
-            "The farthest drop, in blocks, a mob jumps down to reach a player (fall damage applies).",
-            "Blocks, 0 to 30.",
+            "The farthest drop, in blocks, a mob jumps down; it takes no fall that costs more than half its health.",
+            "Blocks, 0 to 30. Fall damage is the drop minus 3.",
         ],
     ),
     kd(
@@ -552,7 +552,7 @@ impl Default for DmdConfig {
             parkour_max_speed_factor: 1.6,
             parkour_max_attempt_ticks: 40,
             parkour_speed_noise: 0.1,
-            parkour_max_drop: 6,
+            parkour_max_drop: 16,
             lunge_enabled: true,
             lunge_unlock_level: 35,
             lunge_min_fuse_ticks: 10,

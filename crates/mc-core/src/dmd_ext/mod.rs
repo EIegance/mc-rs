@@ -11,7 +11,7 @@ pub mod state;
 
 pub use config::{ConfigError, DmdConfig, KeyDoc, Parsed, KEYS, MOBS};
 pub use curve::{bonus, Curve, Unlocks};
-pub use state::{DmdMobState, DmdWorld, LeapState};
+pub use state::{DmdMobState, DmdWorld, LeapState, MAX_ROUTE};
 
 /// The three modifier UUIDs (design 2.2) as `(most, least)` significant bits.
 pub const SPEED_UUID: (i64, i64) = (0xa5d8_86f6_914a_446e_u64 as i64, 0xa56c_82a3_feb9_d70c_u64 as i64);
