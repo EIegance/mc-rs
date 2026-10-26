@@ -122,6 +122,7 @@ impl Run {
             monster_spawn_block_light_limit: mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
+            modern_trapdoors: false,
             announce_achievements: false,
             enchanting_rework: None,
             mob_difficulty: None,

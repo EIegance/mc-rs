@@ -132,3 +132,26 @@ fn a_cake_feeds_only_a_hungry_player_and_a_pot_takes_one_plant() {
     w.client_block_use(12, 64, 8, 0.0, &mut b);
     assert_eq!((w.get_block_metadata(12, 64, 8), b.inventory.items[sel].as_ref().map(|s| s.size)), (1, Some(2)));
 }
+
+/// The extension `modern-trapdoors`: the client's world predicts the placement the server decides (no ghost block): the check that lets the
+/// click out and the `useOn` on its own world agree with the server's rule; with the option off both are vanilla's (the top face refuses).
+#[test]
+fn a_client_predicts_modern_trapdoors_like_the_server_and_vanilla_when_off() {
+    for modern in [true, false] {
+        let (mut w, mut b) = client();
+        w.modern_trapdoors = modern;
+        b.base.yaw = 180.0;
+        let trap = ItemStack::new(96, 5, 0);
+        // the top face of the stone floor (y 63 is its top layer): the cell above is y 64
+        assert_eq!(w.client_block_item_on_place(&trap, 8, 63, 8, 1, &[]), modern, "the check for the top face");
+        let mut st = trap.clone();
+        w.client_item_use_on(&mut b, &mut st, 8, 63, 8, 1, (0.5, 1.0, 0.5), &[], &[], &[]);
+        if modern {
+            assert_eq!((w.get_block(8, 64, 8), w.get_block_metadata(8, 64, 8)), (96, 0), "bottom half, hinge toward a player looking along -z");
+            assert_eq!(st.size, 4);
+        } else {
+            assert_eq!(w.get_block(8, 64, 8), 0);
+            assert_eq!(st.size, 5);
+        }
+    }
+}

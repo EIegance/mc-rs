@@ -53,6 +53,8 @@ pub struct HostConfig {
     pub mob_caps: mc_core::world::MobCaps,
     /// The extension `server-relight` (P7-14, SRL-1): the server relights stale light and resends it. Default false (vanilla); applied to the three dimensions.
     pub server_relight: bool,
+    /// The extension `modern-trapdoors`: trapdoors place on floors and ceilings and need no support. Default false (vanilla); applied to the three dimensions.
+    pub modern_trapdoors: bool,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
     /// The extension `enchanting-rework` (ENCH-1): the parameters of the enchanting / anvil / repair rework, or None (off, the default: vanilla).
@@ -220,6 +222,7 @@ impl Host {
         server.set_monster_spawn_block_light_limit(cfg.monster_spawn_block_light_limit);
         server.set_mob_caps(cfg.mob_caps);
         server.set_server_relight(cfg.server_relight);
+        server.set_modern_trapdoors(cfg.modern_trapdoors);
         server.net().net_mode = true;
         server.track_existing_entities();
         server.net().player_dir = Some(dir.join("players"));
@@ -686,6 +689,7 @@ mod tests {
             monster_spawn_block_light_limit: mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
+            modern_trapdoors: false,
             announce_achievements: false,
             enchanting_rework: None,
             mob_difficulty: None,

@@ -486,6 +486,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
         .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties."),
+    tog("modern_trapdoors", Gameplay, "Modern Trapdoors", "off", NextWorld)
+        .integrated("modern-trapdoors")
+        .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft."),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes."),
