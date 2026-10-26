@@ -24,7 +24,12 @@ pub const SPAWN_BIOMES: [i32; 7] = {
 
 impl BiomeSource {
     pub fn new(seed: i64, generator_type: WorldGeneratorType) -> Self {
-        let (noise_biomes, biomes) = Layer::init(seed, generator_type);
+        Self::with_config(seed, &crate::gen_config::LayerConfig::vanilla(generator_type))
+    }
+
+    /// The layer stack with the numbers of a config (`LayerConfig::vanilla(type)` is [`BiomeSource::new`]).
+    pub fn with_config(seed: i64, layers: &crate::gen_config::LayerConfig) -> Self {
+        let (noise_biomes, biomes) = Layer::init_config(seed, layers);
         Self { noise_biomes: Some(noise_biomes), biomes: Some(biomes), fixed: None }
     }
 
