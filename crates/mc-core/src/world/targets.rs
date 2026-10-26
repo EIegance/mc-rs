@@ -181,7 +181,7 @@ impl World {
         }
         // Dynamic Mob Difficulty (design 4.2): a target of a tracking level is kept `tracking.memory-ticks` instead of 60 unseen ticks,
         // but not beyond `tracking.max-distance`; a heard player is not asked for sight
-        let tracking = dmd.filter(|s| s.tracking).and_then(|_| self.dmd.as_deref()).map(|d| (d.config.tracking_memory_ticks, d.config.tracking_max_distance));
+        let tracking = dmd.filter(|s| s.tracking).and(self.dmd.as_deref()).map(|d| (d.config.tracking_memory_ticks, d.config.tracking_max_distance));
         if check_visibility && !(tracking.is_some() && self.dmd_hears(e, dmd.as_ref(), t)) {
             if self.mob_can_see_cached(e, l, t) {
                 *time_without_visibility = 0;
