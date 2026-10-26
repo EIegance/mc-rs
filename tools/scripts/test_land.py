@@ -354,6 +354,19 @@ class StepTests(Repo):
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "touch")
 
+    def test_full_gate_always_renders(self):
+        c = land.Ctx(land.parse_args(["--full"]), self.root, self.reports)
+        self.addCleanup(c.close)
+        seen = []
+        land.screens_pass = lambda c, label, features: (seen.append(label), 7)[1]
+        try:
+            land.step_screens(c)
+        finally:
+            import importlib
+            importlib.reload(land)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(c.screens_note, "screens OK 7/7")
+
     def test_screens_not_needed_for_unrelated_diff(self):
         self.touch("docs/x.md")
         c = self.ctx()
