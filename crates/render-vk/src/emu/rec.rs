@@ -41,7 +41,7 @@ pub struct Bound {
     pub(crate) vbuf: vk::Buffer,
     pub(crate) ibuf: vk::Buffer,
     dynst: Option<DynState>,
-    viewport: Option<[f32; 4]>,
+    viewport: Option<([f32; 4], bool)>,
     scissor: bool,
     pub(crate) push: Option<[u8; PUSH_SIZE]>,
 }
@@ -253,7 +253,7 @@ impl FrameState {
 
     /// Sets the viewport (GL's origin is bottom-left: the viewport is flipped with a negative height, which also keeps GL's winding) and
     /// the full-target scissor. `false` for an empty viewport (nothing can be drawn).
-    pub(crate) fn apply_viewport(&mut self, device: &Device, vp: Option<[i32; 4]>) -> bool {
+    pub(crate) fn apply_viewport(&mut self, device: &Device, vp: Option<[i32; 4]>, flat_depth: bool) -> bool {
         let ext = self.ctx.extent;
         // (Render Scale: the game's viewport is in the window's pixels; the world target has a share of them)
         let native = self.native_extent();
@@ -265,13 +265,15 @@ impl FrameState {
         let v = [x as f32, ext.height as f32 - y as f32, w as f32, -(h as f32)];
         // SAFETY: `ctx.cmd` is recording; the pipelines have viewport and scissor dynamic
         unsafe {
-            if self.bound.viewport != Some(v) {
+            if self.bound.viewport != Some((v, flat_depth)) {
+                // (SOD-22: the sky is drawn with depth range [0, 0], which under reverse-Z is the far plane, where the buffer was cleared)
+                let max_depth = if flat_depth { 0.0 } else { 1.0 };
                 device.raw().cmd_set_viewport(
                     self.ctx.cmd,
                     0,
-                    &[vk::Viewport { x: v[0], y: v[1], width: v[2], height: v[3], min_depth: 0.0, max_depth: 1.0 }],
+                    &[vk::Viewport { x: v[0], y: v[1], width: v[2], height: v[3], min_depth: 0.0, max_depth }],
                 );
-                self.bound.viewport = Some(v);
+                self.bound.viewport = Some((v, flat_depth));
             }
             if !self.bound.scissor {
                 device.raw().cmd_set_scissor(self.ctx.cmd, 0, &[vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: ext }]);
@@ -393,7 +395,7 @@ fn draw_inner_with(gpu: &mut Gpu, frame: &mut FrameState, prof: &mut Profile, ta
     let slot = frame.ctx.slot;
     let n = p.n;
     // the viewport first: an empty one draws nothing
-    if !frame.apply_viewport(&dev, p.viewport) {
+    if !frame.apply_viewport(&dev, p.viewport, p.dynst.depth_flat) {
         return Ok(());
     }
     // vertices: into the ring, or the list's buffer

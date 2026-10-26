@@ -3595,6 +3595,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::cloud_counts,
             exact: true,
         }),
+        // SOD-22: `MC_GFX_DIFF=vk_sky_after_opaque:2000:1` draws random cameras with the sky before the terrain and after it (scenes without clouds before
+        // the terrain: clouds off, or the camera above their layer); the counts are (skies drawn after the terrain, the same)
+        "vk_sky_after_opaque" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "skies",
+            verb: "drawn after the terrain",
+            set: vk_backend::set_sky_after_opaque_now,
+            counts: || (vk_backend::sky_late_count(), vk_backend::sky_late_count()),
+            exact: true,
+        }),
         // LOWEND-FOG: `MC_GFX_DIFF=fog_cull:2000:1` draws random cameras with every section drawn and with the sections wholly past the fog end left out where
         // the picture stays the same (`exact`: the Nether); `fog_cull_on` is the look option (everywhere), for `MC_GFX_BENCH` only
         "fog_cull" | "fog_cull_on" => Some(GfxToggle {
@@ -3740,7 +3751,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_cached_clouds, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_cached_clouds, vk_sky_after_opaque, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;

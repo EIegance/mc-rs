@@ -37,6 +37,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.vk_dry_entities_sink, !VK_DRY_ENTITIES_SINK_DEFAULT);
     assert_eq!(o.vk_native_model_walk, !VK_NATIVE_MODEL_WALK_DEFAULT);
     assert_eq!(o.vk_cached_clouds, !VK_CACHED_CLOUDS_DEFAULT);
+    assert_eq!(o.vk_sky_after_opaque, !VK_SKY_AFTER_OPAQUE_DEFAULT);
     assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));
     assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
     assert_eq!((o.vk_tier, o.terrain_path, o.particle_path, o.entity_path), (VkTier::Baseline, DrawPath::Emulated, DrawPath::Emulated, DrawPath::Emulated));
@@ -250,6 +251,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.vk_dry_entities_sink = !start.vk_dry_entities_sink;
     live.vk_native_model_walk = !start.vk_native_model_walk;
     live.vk_cached_clouds = !start.vk_cached_clouds;
+    live.vk_sky_after_opaque = !start.vk_sky_after_opaque;
     live.client_relight = true;
     live.slab_shading_fix = true;
     live.frame_limiter = LimiterKind::Vanilla;

@@ -52,6 +52,7 @@
     "vk_dry_entities_sink": false,
     "vk_native_model_walk": false,
     "vk_cached_clouds": false,
+    "vk_sky_after_opaque": false,
     "render_distance": 24,
     "render_distance_gl": 12,
     "vk_tier": "baseline",

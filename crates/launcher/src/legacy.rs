@@ -63,6 +63,7 @@ const GRAPHICS_BOOLS: [&str; 23] = [
     "vk_dry_entities_sink",
     "vk_native_model_walk",
     "vk_cached_clouds",
+    "vk_sky_after_opaque",
     "potion_particles",
     "far_block_particles",
     "zoom_key",
