@@ -314,11 +314,11 @@ pub static SETTINGS: &[Setting] = &[
     choice("upscaler", LowEnd, "Upscaler", UPSCALERS, "bilinear", Live)
         .vk()
         .env(&["MC_UPSCALER"])
-        .hint("How the smaller picture is stretched to the window; Sharp Bilinear and FSR 1 also sharpen it, TAAU rebuilds it from earlier frames and replaces Anti-Aliasing."),
+        .hint("How the smaller picture is stretched; Sharp Bilinear and FSR 1 sharpen it, TAAU uses past frames and replaces Anti-Aliasing."),
     slider("upscale_sharpness", LowEnd, "Sharpness", 0, 100, 5, "%", "50", Live)
         .vk()
         .env(&["MC_UPSCALE_SHARPNESS"])
-        .hint("How much the Sharp Bilinear and FSR 1 upscalers sharpen the stretched picture, 0 is none; it has no effect with another upscaler."),
+        .hint("How much Sharp Bilinear and FSR 1 sharpen the stretched picture; it has no effect with another upscaler."),
     slider("taau_sharpness", LowEnd, "TAAU Sharpness", 0, 100, 5, "%", "70", Live)
         .vk()
         .env(&["MC_TAAU_SHARPNESS"])
