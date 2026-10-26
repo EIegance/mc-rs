@@ -369,8 +369,8 @@ fn global() -> &'static RwLock<LightMap> {
     MAP.with(|m| *m)
 }
 
-/// Test builds: the relight option of this thread, when a test sets it (`None`: the process's live value). The live value is shared
-/// by the whole process (another test switches it while this one loads chunks), so the tests set it here.
+// Test builds: the relight option of this thread, when a test sets it (`None`: the process's live value). The live value is shared
+// by the whole process (another test switches it while this one loads chunks), so the tests set it here.
 #[cfg(test)]
 thread_local! {
     static OPTION_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
