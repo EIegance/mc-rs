@@ -323,7 +323,12 @@ fn load(dir: &Path, tx: &mpsc::Sender<Progress>, scene: &crate::worlds::SceneSpe
         sky: crate::sky::SkyEnv {
             // (`MC_SCENE_DAY_TIME=<ticks>`, tests of the sky by the time of day on a saved world: LOWEND-FOG)
             day_time: std::env::var("MC_SCENE_DAY_TIME").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(d.day_time),
-            rain: if d.raining { 1.0 } else { 0.0 },
+            // (`MC_SCENE_RAIN=0|1` sets the weather of a saved world that has none, PERF-RAIN: rain and snow on a world the oracle captured dry)
+            rain: match std::env::var("MC_SCENE_RAIN").ok().as_deref().map(str::trim) {
+                Some("1") => 1.0,
+                Some("0") => 0.0,
+                _ => if d.raining { 1.0 } else { 0.0 },
+            },
             thunder: if d.raining && d.thundering { 1.0 } else { 0.0 },
             lightning_cooldown: 0,
             ambient_darkness: 0,

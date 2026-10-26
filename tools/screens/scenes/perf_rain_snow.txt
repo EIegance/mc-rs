@@ -1,0 +1,15 @@
+# PERF-RAIN: a Rust-only scene for the weather pass: snow in a taiga (seed 1, chunks 36,33 saved by leaves_spruce; the rest of the view is generated)
+golden=leaves_spruce
+rustonly=1
+seed=1
+x=584.5
+y=95
+z=572.5
+yaw=180
+pitch=10
+time=6000
+weather=clear
+env.MC_SCENE_RAIN=1
+wait=300
+width=1280
+height=720

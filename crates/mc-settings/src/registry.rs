@@ -371,6 +371,10 @@ pub static SETTINGS: &[Setting] = &[
     choice("rain_radius", LowEnd, "Rain", RAIN_RADII, "fancy", Live)
         .env(&["MC_GFX_RAIN_RADIUS"])
         .hint("Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay."),
+    tog("vk_early_alpha", LowEnd, "Early Alpha", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_EARLY_ALPHA"])
+        .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same."),
     choice("fog_cull", LowEnd, "Fog Culling", FOG_CULLS, "exact", Live)
         .vk()
         .env(&["MC_GFX_FOG_CULL"])
