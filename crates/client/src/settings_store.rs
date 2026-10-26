@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use mc_settings::{Apply, Setting, Side, SETTINGS};
@@ -291,43 +291,59 @@ pub fn path_from(game_dir: &Path, args: &[String]) -> PathBuf {
 
 // ---- the process-wide store -------------------------------------------------------------------------------------------------------
 
+#[cfg(not(test))]
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
+// Test builds: the store of each test thread. The tests run in one process on parallel threads; a store shared by the process let one test's
+// `install` (or its lazy open) replace the store another test was writing to, so its edits went to a store with no file.
+#[cfg(test)]
+thread_local! {
+    static STORE: std::cell::RefCell<Option<Store>> = const { std::cell::RefCell::new(None) };
+}
 
-fn lock() -> MutexGuard<'static, Option<Store>> {
-    STORE.lock().unwrap_or_else(|e| e.into_inner())
+/// Runs `f` on the store slot of this process (a test: of this thread).
+fn slot<R>(f: impl FnOnce(&mut Option<Store>) -> R) -> R {
+    #[cfg(not(test))]
+    {
+        let mut g = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+    #[cfg(test)]
+    STORE.with(|s| f(&mut s.borrow_mut()))
 }
 
 /// Opens the store of this start (once; the later calls change nothing): the file of [`path_from`], with today's files migrated.
 pub fn init(game_dir: &Path, args: &[String]) {
-    let mut g = lock();
-    if g.is_some() {
-        return;
-    }
-    let (store, opened) = open(&path_from(game_dir, args), &legacy_graphics_paths(game_dir, args, std::env::var("MC_GRAPHICS").ok().as_deref()));
-    if let Opened::Migrated(kept) = opened {
-        eprintln!("[client] settings: today's files read once and {FILE_NAME} (format 2) written; kept: {kept:?}");
-    }
-    *g = Some(store);
+    slot(|g| {
+        if g.is_some() {
+            return;
+        }
+        let (store, opened) = open(&path_from(game_dir, args), &legacy_graphics_paths(game_dir, args, std::env::var("MC_GRAPHICS").ok().as_deref()));
+        if let Opened::Migrated(kept) = opened {
+            eprintln!("[client] settings: today's files read once and {FILE_NAME} (format 2) written; kept: {kept:?}");
+        }
+        *g = Some(store);
+    });
 }
 
 /// The store; a run that never called [`init`] (a test, a tool) gets one with no file: the environment only, nothing written. `MC_GRAPHICS` still
 /// names a graphics file of format 1 there, read and never written.
 pub fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
-    let mut g = lock();
-    let store = g.get_or_insert_with(|| {
-        let mut file = HashMap::new();
-        if let Some(text) = std::env::var("MC_GRAPHICS").ok().filter(|p| !p.is_empty()).and_then(|p| std::fs::read_to_string(p).ok()) {
-            file = parse_file(&text, &mut Vec::new());
-        }
-        Store::new(file, None)
-    });
-    f(store)
+    slot(|g| {
+        let store = g.get_or_insert_with(|| {
+            let mut file = HashMap::new();
+            if let Some(text) = std::env::var("MC_GRAPHICS").ok().filter(|p| !p.is_empty()).and_then(|p| std::fs::read_to_string(p).ok()) {
+                file = parse_file(&text, &mut Vec::new());
+            }
+            Store::new(file, None)
+        });
+        f(store)
+    })
 }
 
 /// Replaces the store (a test).
 #[cfg(test)]
 pub fn install(store: Store) {
-    *lock() = Some(store);
+    slot(|g| *g = Some(store));
 }
 
 /// Whether there is a file the edits are written to.
