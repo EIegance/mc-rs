@@ -23,9 +23,8 @@ const fn page(id: PageId, title: &'static str, parent: Option<PageId>, nav: &'st
 /// The pages. A page without a parent is a button of the hub (Music & Sounds is also the button of Options, decision 5b.2).
 pub static PAGES: &[Page] = &[
     page(Video, "Video", None, "Video..."),
-    page(Fog, "Fog", Some(Video), "Fog..."),
+    page(FogSkyClouds, "Fog, Sky & Clouds", Some(Video), "Fog, Sky & Clouds..."),
     page(Details, "Details", Some(Video), "Details..."),
-    page(SkyClouds, "Sky & Clouds", Some(Video), "Sky & Clouds..."),
     page(Fixes, "Fixes", Some(Video), "Fixes..."),
     page(Performance, "Performance", None, "Performance..."),
     page(FrameRate, "Frame Rate", Some(Performance), "Frame Rate..."),
@@ -165,36 +164,39 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_DYNAMIC_LIGHTS"])
         .hint("Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second."),
-    // ---- Video > Fog ----
-    choice("fog_mode", Fog, "Fog Mode", FOG_MODES, "vanilla", Live)
+    slider("dynamic_lights_strength", Details, "Dyn. Light Strength", 0, 100, 5, "%", "50", Live)
+        .vk()
+        .env(&["MC_GFX_DYNAMIC_LIGHTS_STRENGTH"])
+        .hint("How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength."),
+    // ---- Video > Fog, Sky & Clouds (one page: the fog rows, then the sky and the clouds) ----
+    choice("fog_mode", FogSkyClouds, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])
         .hint("Vanilla keeps the original's fog; Preset uses Fog Start; Custom Curve is drawn by the Vulkan renderer only."),
-    choice("fog_start", Fog, "Fog Start", FOG_STARTS, "0.8", Live)
+    choice("fog_start", FogSkyClouds, "Fog Start", FOG_STARTS, "0.8", Live)
         .env(&["MC_GFX_FOG_START"])
         .hint("With the Preset mode, where the fog begins as a share of the render distance; Off draws none."),
-    Setting::new("fog_scale", Fog, "Fog Scale", Control::Slider { min: 25, max: 400, step: 5, unit: "%", low: None, high: None, file_div: 100 }, Fixed("1"), Live)
+    Setting::new("fog_scale", FogSkyClouds, "Fog Scale", Control::Slider { min: 25, max: 400, step: 5, unit: "%", low: None, high: None, file_div: 100 }, Fixed("1"), Live)
         .env(&["MC_GFX_FOG_SCALE"])
         .hint("Where the fog over the render distance starts and ends, as a share of the game's own; 100% is vanilla."),
-    Setting::new("fog_curve", Fog, "Edit Fog Curve...", Control::FogCurve, Fixed("0.25:0,1:1"), Live)
+    Setting::new("fog_curve", FogSkyClouds, "Edit Fog Curve...", Control::FogCurve, Fixed("0.25:0,1:1"), Live)
         .vk()
         .env(&["MC_GFX_FOG_CURVE"])
         .hint("Your own fog curve for the Custom Curve mode; the default is vanilla's linear fog."),
-    pct("depth_fog", Fog, "Depth Fog")
+    pct("depth_fog", FogSkyClouds, "Depth Fog")
         .env(&["MC_GFX_DEPTH_FOG"])
         .hint("How far the fog colour darkens towards the void as you go down; 100% is vanilla, 0% keeps the surface colour."),
-    // ---- Video > Sky & Clouds ----
-    tog("sky", SkyClouds, "Sky", "on", Live).env(&["MC_GFX_SKY"]).hint("Off draws no sky planes, no dark disc at the horizon and no sunrise glow."),
-    tog("stars", SkyClouds, "Stars", "on", Live).env(&["MC_GFX_STARS"]).hint("Off leaves the stars out."),
-    tog("sun_moon", SkyClouds, "Sun and Moon", "on", Live).env(&["MC_GFX_SUN_MOON"]).hint("Off leaves the sun and the moon out."),
-    tog("clouds", SkyClouds, "Clouds", "on", Live).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says."),
-    tog("clouds_far", SkyClouds, "Far Clouds", "off", Live)
+    tog("sky", FogSkyClouds, "Sky", "on", Live).env(&["MC_GFX_SKY"]).hint("Off draws no sky planes, no dark disc at the horizon and no sunrise glow."),
+    tog("stars", FogSkyClouds, "Stars", "on", Live).env(&["MC_GFX_STARS"]).hint("Off leaves the stars out."),
+    tog("sun_moon", FogSkyClouds, "Sun and Moon", "on", Live).env(&["MC_GFX_SUN_MOON"]).hint("Off leaves the sun and the moon out."),
+    tog("clouds", FogSkyClouds, "Clouds", "on", Live).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says."),
+    tog("clouds_far", FogSkyClouds, "Far Clouds", "off", Live)
         .env(&["MC_GFX_CLOUDS_FAR"])
         .hint("The clouds reach past the render distance and fade out towards their end instead of stopping in the fog; off is vanilla's."),
-    slider("clouds_far_distance", SkyClouds, "Far Cloud Dist.", 8, 64, 1, "", "32", Live)
+    slider("clouds_far_distance", FogSkyClouds, "Far Cloud Dist.", 8, 64, 1, "", "32", Live)
         .needs("clouds_far")
         .env(&["MC_GFX_CLOUDS_FAR_DISTANCE"])
         .hint("How many chunks away the far clouds end."),
-    slider("clouds_far_fade", SkyClouds, "Far Cloud Fade", 0, 100, 5, "%", "70", Live)
+    slider("clouds_far_fade", FogSkyClouds, "Far Cloud Fade", 0, 100, 5, "%", "70", Live)
         .needs("clouds_far")
         .env(&["MC_GFX_CLOUDS_FAR_FADE"])
         .hint("Where the far clouds begin to fade, as a share of their distance; 100% is a hard edge."),
@@ -208,17 +210,12 @@ pub static SETTINGS: &[Setting] = &[
     tog("chunk_fade_in", Details, "Chunk Fade-In", "off", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_FADE_IN"])
-        .hint("New terrain sections fade in out of the fog instead of popping in; a changed block never fades again."),
+        .hint("New terrain sections fade in from see-through to solid instead of popping in; a changed block never fades again."),
     choice("chunk_fade_time", Details, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)
         .vk()
         .needs("chunk_fade_in")
         .env(&["MC_GFX_CHUNK_FADE_TIME"])
         .hint("Seconds a new section takes to fade in."),
-    tog("chunk_fade_slide", Details, "Fade Slide", "off", Live)
-        .vk()
-        .needs("chunk_fade_in")
-        .env(&["MC_GFX_CHUNK_FADE_SLIDE"])
-        .hint("A fading section also rises into place from a few blocks below."),
     // ---- Video > Fixes ----
     tog("slab_shading_fix", Fixes, "Slab Shading Fix", "off", Live)
         .env(&["MC_GFX_SLAB_SHADING_FIX"])
@@ -352,20 +349,28 @@ pub static SETTINGS: &[Setting] = &[
     tog("potion_particles", LowEnd, "Potion Swirls", "on", Live)
         .env(&["MC_GFX_POTION_PARTICLES"])
         .hint("Off drops the swirls of mobs and witches that have a potion effect."),
+    tog("non_native_rendering", LowEnd, "Non-Native Rendering", "off", Live)
+        .vk()
+        .env(&["MC_NON_NATIVE_RENDERING"])
+        .hint("Off draws the world at the window's own size, with no scaling or upscaling; On lets Render Scale and the upscaler apply."),
     slider("render_scale", LowEnd, "Render Scale", 25, 100, 5, "%", "100", Live)
         .vk()
+        .needs("non_native_rendering")
         .env(&["MC_RENDER_SCALE"])
         .hint("The world is drawn at this share of the window's size and stretched to fit; the menus stay sharp, 100% is the normal picture."),
     choice("upscaler", LowEnd, "Upscaler", UPSCALERS, "bilinear", Live)
         .vk()
+        .needs("non_native_rendering")
         .env(&["MC_UPSCALER"])
         .hint("How the smaller picture is stretched; Sharp Bilinear and FSR 1 sharpen it, TAAU uses past frames and replaces Anti-Aliasing."),
     slider("upscale_sharpness", LowEnd, "Sharpness", 0, 100, 5, "%", "50", Live)
         .vk()
+        .needs("non_native_rendering")
         .env(&["MC_UPSCALE_SHARPNESS"])
         .hint("How much Sharp Bilinear and FSR 1 sharpen the stretched picture; it has no effect with another upscaler."),
     slider("taau_sharpness", LowEnd, "TAAU Sharpness", 0, 100, 5, "%", "70", Live)
         .vk()
+        .needs("non_native_rendering")
         .env(&["MC_TAAU_SHARPNESS"])
         .hint("How much the TAAU upscaler sharpens its picture; it has no effect with another upscaler."),
     choice("rain_radius", LowEnd, "Rain", RAIN_RADII, "fancy", Live)

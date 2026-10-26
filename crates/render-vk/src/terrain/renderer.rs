@@ -423,9 +423,8 @@ struct Inner {
     opts: DrawOptions,
     /// `vk_watertight_seams` (not vanilla): the vertices are placed seam-exact, see `pass::uniform_bytes_mode`.
     watertight: bool,
-    /// FADE-IN (`chunk_fade_in`, not vanilla): the seconds a new section takes to fade in (0 = off) and the blocks it rises (0 = no slide).
+    /// FADE-IN (`chunk_fade_in`, not vanilla): the seconds a new section takes to fade in (0 = off).
     fade_seconds: f32,
-    fade_slide: f32,
     /// A test hook: every section is held at this fade progress (0 = fog, 1 = shown) whatever its age.
     fade_hold: Option<f32>,
     scratch: Scratch,
@@ -750,26 +749,24 @@ impl Terrain {
         self.lock().watertight = on;
     }
 
-    /// FADE-IN (`chunk_fade_in`, not vanilla), from the next pass on: a section made drawable fades in out of the fog colour over `seconds` (0 = off, the
-    /// pass is the one it always was) and, with `slide_blocks` above 0, rises that many blocks into place. The time is kept per section from the moment its
-    /// first mesh was made drawable: a rebuild keeps it (a changed block never fades again), sections made together fade together, and sections that
-    /// are already older than `seconds` are not touched when the fade is turned on.
-    pub fn set_fade(&self, seconds: f32, slide_blocks: f32) {
+    /// FADE-IN (`chunk_fade_in`, not vanilla), from the next pass on: a section made drawable fades in over `seconds` (0 = off, the pass is the one it
+    /// always was) from see-through to opaque (the opaque layers are dithered away in proportion, the translucent layer's alpha is scaled; no colour
+    /// changes). The time is kept per section from the moment its first mesh was made drawable: a rebuild keeps it (a changed block never fades again),
+    /// sections made together fade together, and sections that are already older than `seconds` are not touched when the fade is turned on.
+    pub fn set_fade(&self, seconds: f32) {
         let mut t = self.lock();
         t.fade_seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
-        t.fade_slide = if slide_blocks.is_finite() { slide_blocks.max(0.0) } else { 0.0 };
     }
 
-    /// A hook for screenshots (`MC_GFX_CHUNK_FADE_HOLD`): with the fade on, every section is drawn at this progress, 0 (all fog) to 1 (its own colour),
+    /// A hook for screenshots (`MC_GFX_CHUNK_FADE_HOLD`): with the fade on, every section is drawn at this progress, 0 (see-through) to 1 (opaque),
     /// whatever its age. None: the clock decides.
     pub fn set_fade_hold(&self, progress: Option<f32>) {
         self.lock().fade_hold = progress.filter(|p| p.is_finite());
     }
 
-    /// The fade now: (seconds, slide blocks).
-    pub fn fade(&self) -> (f32, f32) {
-        let t = self.lock();
-        (t.fade_seconds, t.fade_slide)
+    /// The fade now: the seconds (0 = off).
+    pub fn fade(&self) -> f32 {
+        self.lock().fade_seconds
     }
 
     /// The 16-byte palette vertex (`vk_vertex_palette`, SOD-5): the layers' x, y, z, u, v are fetched from a per-layer palette in a storage buffer,
@@ -994,7 +991,6 @@ impl Inner {
             opts: DrawOptions::from_env(),
             watertight: false,
             fade_seconds: 0.0,
-            fade_slide: 0.0,
             fade_hold: None,
             scratch: Scratch::default(),
             log: std::env::var_os("MC_VK_TERRAIN_LOG").is_some(),
@@ -2012,13 +2008,15 @@ impl Inner {
         let a2c = variant == 0 && target.a2c;
         // (the palette vertex has its own vertex input and entry point: bit 7 of the variant)
         let palette = self.palette;
-        let key = (variant | if palette { 0x80 } else { 0 }, format, target.samples.as_raw(), a2c);
+        // (the solid quads' pass has its own fragment entry point while a section fades: the dither's `discard` would cost the other its early-Z)
+        let fade_solid = variant == VARIANT_SOLID && self.fade_seconds > 0.0;
+        let key = (variant | if palette { 0x80 } else { 0 } | if fade_solid { 0x40 } else { 0 }, format, target.samples.as_raw(), a2c);
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if palette { c"vs_pal" } else { c"vs_main" }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if variant == VARIANT_SOLID { c"fs_solid" } else if a2c { c"fs_ms" } else { c"fs_main" }),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if fade_solid { c"fs_solid_fade" } else if variant == VARIANT_SOLID { c"fs_solid" } else if a2c { c"fs_ms" } else { c"fs_main" }),
         ];
         let bindings = gpu::vertex_bindings(palette);
         let attributes = if palette { gpu::palette_vertex_attributes() } else { gpu::vertex_attributes() };
@@ -2392,7 +2390,7 @@ impl Inner {
                 if let Some(l) = self.dyn_lights.as_deref() {
                     pass::set_dyn_lights(&mut block, l, p.params.cam);
                 }
-                pass::set_fade_lanes(&mut block, self.fade_seconds, clock, self.fade_slide);
+                pass::set_fade_lanes(&mut block, self.fade_seconds, clock, variant(p.params.layer, p.params.depth_only, p.solid) == 1);
                 if target.a2c && variant(p.params.layer, p.params.depth_only, p.solid) == 0 {
                     pass::set_a2c(&mut block, target.samples.as_raw() as u8);
                 }

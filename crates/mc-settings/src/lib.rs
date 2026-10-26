@@ -39,10 +39,9 @@ pub const BUTTON_TEXT_WIDTH: i32 = 148;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PageId {
     Video,
-    Fog,
+    /// Video > Fog, Sky & Clouds: the fog (mode, start, scale, curve editor, depth fog), the sky, the stars, the sun and moon, and the clouds (near and far).
+    FogSkyClouds,
     Details,
-    /// Video > Sky & Clouds: the sky, the stars, the sun and moon, and the clouds (near and far).
-    SkyClouds,
     /// Video > Fixes: the look fixes that are not vanilla (Slab Shading, Fishing Line, Watertight Seams, Item Model Fix).
     Fixes,
     Performance,

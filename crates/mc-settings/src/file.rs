@@ -30,8 +30,21 @@ pub fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
+/// The switch that lets the render scale and the upscaler apply (PT9-NATIVE).
+pub const NON_NATIVE_KEY: &str = "non_native_rendering";
+
+/// Whether the file's render scale or upscaler asks for non-native rendering: a scale under 100 or the temporal upscaler. Before the switch existed
+/// those keys alone did it, so a file that has one of them and no switch gets the switch on (see [`parse_file`]).
+pub fn implies_non_native(file: &HashMap<String, String>) -> bool {
+    let scale = file.get("render_scale").and_then(|v| number(v)).is_some_and(|n| n < 100.0);
+    let taau = file.get("upscaler").is_some_and(|v| v.trim().eq_ignore_ascii_case("taau"));
+    scale || taau
+}
+
 /// The `key=value` lines of a file: keys lower-cased, values trimmed, blank lines and `#` comments skipped, the last duplicate wins. A line
-/// without `=` is reported (as a warning).
+/// without `=` is reported (as a warning). A file of a build before the Non-Native Rendering switch that sets a render scale under 100 or the
+/// temporal upscaler gets `non_native_rendering=on` (the keys used to apply on their own); [`text_of`] writes an explicit `off` back where that
+/// would otherwise happen again.
 pub fn parse_file(text: &str, warnings: &mut Vec<String>) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for line in text.lines() {
@@ -45,6 +58,9 @@ pub fn parse_file(text: &str, warnings: &mut Vec<String>) -> HashMap<String, Str
             }
             None => warnings.push(format!("the line '{line}' is not key=value")),
         }
+    }
+    if !map.contains_key(NON_NATIVE_KEY) && implies_non_native(&map) {
+        map.insert(NON_NATIVE_KEY.to_string(), "on".to_string());
     }
     map
 }
@@ -95,7 +111,9 @@ pub fn text_of(file: &HashMap<String, String>, vulkan_build: bool, is_default: &
     for s in SETTINGS.iter().filter(|s| s.side != Side::Dedicated) {
         known.insert(s.key);
         let Some(v) = file.get(s.key) else { continue };
-        if is_default(s, v, named) && (named == runs || is_default(s, v, runs)) {
+        // (an `off` is kept where the scale or the upscaler would turn the switch on again when the file is read)
+        let keep_off = s.key == NON_NATIVE_KEY && implies_non_native(file);
+        if is_default(s, v, named) && (named == runs || is_default(s, v, runs)) && !keep_off {
             continue;
         }
         if page != Some(s.page) {
@@ -155,6 +173,30 @@ mod tests {
 
     fn rule(s: &Setting, v: &str, vulkan: bool) -> bool {
         is_default(s, v, vulkan, true)
+    }
+
+    /// PT9-NATIVE: a file from before the switch that has a render scale under 100 or TAAU gets the switch on when read; an explicit `off` stays in
+    /// the written file (the default would be dropped, and the next read would turn it on again).
+    #[test]
+    fn a_non_native_scale_in_an_old_file_turns_the_switch_on_and_an_explicit_off_survives() {
+        for old in ["render_scale=50", "render_scale = 75%", "upscaler=taau", "render_scale=50\nupscaler=fsr"] {
+            let m = parse_file(old, &mut Vec::new());
+            assert_eq!(m.get(NON_NATIVE_KEY).map(String::as_str), Some("on"), "{old}");
+        }
+        for plain in ["", "render_scale=100", "upscaler=fsr", "upscaler=nearest", "sky=off"] {
+            assert!(!parse_file(plain, &mut Vec::new()).contains_key(NON_NATIVE_KEY), "{plain}");
+        }
+        // the player's own choice is never overridden
+        let m = parse_file("render_scale=50\nnon_native_rendering=off", &mut Vec::new());
+        assert_eq!(m.get(NON_NATIVE_KEY).map(String::as_str), Some("off"));
+        // written back: the on is listed; the off is listed too while the scale is non-native, and dropped (a default) when it is not
+        let text = text_of(&m, true, &rule);
+        assert!(text.contains("non_native_rendering=off\n") && text.contains("render_scale=50\n"), "{text}");
+        assert_eq!(parse_file(&text, &mut Vec::new()), m, "reads back the same: no second migration");
+        let native = parse_file("render_scale=100\nnon_native_rendering=off", &mut Vec::new());
+        assert!(!text_of(&native, true, &rule).contains("non_native_rendering"));
+        let on = parse_file("render_scale=50", &mut Vec::new());
+        assert!(text_of(&on, true, &rule).contains("non_native_rendering=on\n"));
     }
 
     #[test]

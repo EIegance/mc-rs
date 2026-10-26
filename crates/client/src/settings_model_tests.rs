@@ -119,7 +119,7 @@ fn a_row_whose_toggle_is_off_is_greyed() {
 #[test]
 fn the_status_line_names_the_renderer_a_greyed_row_needs() {
     let line = "Needs the Vulkan renderer.";
-    for p in [PageId::Vulkan, PageId::Advanced, PageId::Video, PageId::LowEnd, PageId::Fog, PageId::Details] {
+    for p in [PageId::Vulkan, PageId::Advanced, PageId::Video, PageId::LowEnd, PageId::FogSkyClouds, PageId::Details] {
         assert_eq!(status_lines(p, OPENGL_RUNS, &[], &[]).first().map(String::as_str), Some(line), "{p:?} under OpenGL");
         assert!(!status_lines(p, VULKAN_RUNS, &[], &[]).iter().any(|l| l == line), "{p:?} under Vulkan");
         assert!(!status_lines(p, NO_VULKAN, &[], &[]).iter().any(|l| l == line), "{p:?} without Vulkan: the rows are gone, nothing is greyed");
@@ -374,8 +374,9 @@ fn toggles_and_choices_cycle_and_the_renderer_skips_a_missing_vulkan() {
 fn page_names_for_open() {
     for (name, id) in [
         ("video", PageId::Video),
-        ("Fog", PageId::Fog),
-        ("Sky & Clouds", PageId::SkyClouds),
+        ("Fog", PageId::FogSkyClouds),
+        ("Sky & Clouds", PageId::FogSkyClouds),
+        ("Fog, Sky & Clouds", PageId::FogSkyClouds),
         ("performance", PageId::Performance),
         ("frame rate", PageId::FrameRate),
         ("framerate", PageId::FrameRate),
