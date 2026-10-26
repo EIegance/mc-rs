@@ -26,10 +26,11 @@ fn flat_world() -> World {
     w
 }
 
-fn fill(w: &mut World, x0: i32, x1: i32, y0: i32, y1: i32, z0: i32, z1: i32, id: i32) {
-    for x in x0..=x1 {
-        for y in y0..=y1 {
-            for z in z0..=z1 {
+/// Fills the inclusive box `xs` x `ys` x `zs` with block `id` (metadata 0, flags 2).
+fn fill(w: &mut World, xs: (i32, i32), ys: (i32, i32), zs: (i32, i32), id: i32) {
+    for x in xs.0..=xs.1 {
+        for y in ys.0..=ys.1 {
+            for z in zs.0..=zs.1 {
                 w.set_block_with_metadata(x, y, z, id, 0, 2);
             }
         }
@@ -44,23 +45,23 @@ fn open_field(w: &mut World, x0: i32) -> (i32, i32, i32) {
 
 /// A tree: a log trunk, a 5x5 leaf canopy 3 blocks above the feet block (y 8) with a 3x3 cap (y 9). Feet point next to the trunk.
 fn tree(w: &mut World, x0: i32) -> (i32, i32, i32) {
-    fill(w, x0, x0, FEET, FEET + 3, 0, 0, LOG);
-    fill(w, x0 - 2, x0 + 2, FEET + 4, FEET + 4, -2, 2, LEAVES);
-    fill(w, x0 - 1, x0 + 1, FEET + 5, FEET + 5, -1, 1, LEAVES);
+    fill(w, (x0, x0), (FEET, FEET + 3), (0, 0), LOG);
+    fill(w, (x0 - 2, x0 + 2), (FEET + 4, FEET + 4), (-2, 2), LEAVES);
+    fill(w, (x0 - 1, x0 + 1), (FEET + 5, FEET + 5), (-1, 1), LEAVES);
     (x0 + 1, FEET, 0)
 }
 
 /// A floating 5x5 stone platform 3 blocks above the feet block; the point is under its centre.
 fn platform(w: &mut World, x0: i32) -> (i32, i32, i32) {
-    fill(w, x0 - 2, x0 + 2, FEET + 3, FEET + 3, -2, 2, STONE);
+    fill(w, (x0 - 2, x0 + 2), (FEET + 3, FEET + 3), (-2, 2), STONE);
     (x0, FEET, 0)
 }
 
 /// A closed 5x5 wooden room (floor, four walls, roof) on the ground; the point is inside, on its floor.
 fn room(w: &mut World, x0: i32) -> (i32, i32, i32) {
     let (floor_y, roof_y) = (FEET + 6, FEET + 10);
-    fill(w, x0 - 2, x0 + 2, floor_y, floor_y, -2, 2, PLANKS);
-    fill(w, x0 - 2, x0 + 2, floor_y + 1, roof_y - 1, -2, 2, AIR);
+    fill(w, (x0 - 2, x0 + 2), (floor_y, floor_y), (-2, 2), PLANKS);
+    fill(w, (x0 - 2, x0 + 2), (floor_y + 1, roof_y - 1), (-2, 2), AIR);
     for y in floor_y + 1..roof_y {
         for x in x0 - 2..=x0 + 2 {
             for z in -2..=2 {
@@ -70,15 +71,15 @@ fn room(w: &mut World, x0: i32) -> (i32, i32, i32) {
             }
         }
     }
-    fill(w, x0 - 2, x0 + 2, roof_y, roof_y, -2, 2, PLANKS);
+    fill(w, (x0 - 2, x0 + 2), (roof_y, roof_y), (-2, 2), PLANKS);
     (x0, floor_y + 1, 0)
 }
 
 /// A sealed cave: a 5x5x5 stone block with a 3x3x3 air pocket in its middle, no opening to the sky or the ground.
 fn cave(w: &mut World, x0: i32) -> (i32, i32, i32) {
     let base = FEET + 10;
-    fill(w, x0 - 2, x0 + 2, base, base + 4, -2, 2, STONE);
-    fill(w, x0 - 1, x0 + 1, base + 1, base + 3, -1, 1, AIR);
+    fill(w, (x0 - 2, x0 + 2), (base, base + 4), (-2, 2), STONE);
+    fill(w, (x0 - 1, x0 + 1), (base + 1, base + 3), (-1, 1), AIR);
     (x0, base + 1, 0)
 }
 
