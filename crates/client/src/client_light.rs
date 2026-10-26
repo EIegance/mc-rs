@@ -26,7 +26,7 @@ use mc_core::chunk::Chunk;
 use mc_core::pos_hash::ChunkMap;
 use mc_core::relight::{BlockGrid, Kind, LightGrid, Relighter};
 use mc_core::world::World;
-use std::sync::{OnceLock, RwLock, RwLockReadGuard};
+use std::sync::{RwLock, RwLockReadGuard};
 
 /// One section's light: 2048 bytes, two cells a byte (`y << 8 | z << 4 | x`).
 type Nibbles = Box<[u8; 2048]>;
@@ -353,13 +353,35 @@ impl std::ops::Deref for OverlayRef<'_> {
     }
 }
 
+#[cfg(not(test))]
 fn global() -> &'static RwLock<LightMap> {
-    static MAP: OnceLock<RwLock<LightMap>> = OnceLock::new();
+    static MAP: std::sync::OnceLock<RwLock<LightMap>> = std::sync::OnceLock::new();
     MAP.get_or_init(|| RwLock::new(LightMap::new(true)))
+}
+
+/// Test builds: the overlay of the test's own thread. Tests share a process, so one process-wide overlay let the chunks, resets and
+/// restarts of the other tests into this one's; each test runs on its own thread, and the map it leaks is small.
+#[cfg(test)]
+fn global() -> &'static RwLock<LightMap> {
+    thread_local! {
+        static MAP: &'static RwLock<LightMap> = Box::leak(Box::new(RwLock::new(LightMap::new(true))));
+    }
+    MAP.with(|m| *m)
+}
+
+// Test builds: the relight option of this thread, when a test sets it (`None`: the process's live value). The live value is shared
+// by the whole process (another test switches it while this one loads chunks), so the tests set it here.
+#[cfg(test)]
+thread_local! {
+    static OPTION_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether the option is on.
 pub fn enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = OPTION_HERE.with(|c| c.get()) {
+        return on;
+    }
     gfx_options::client_relight()
 }
 
@@ -767,13 +789,12 @@ mod tests {
         for cx in 0..2 {
             blocks.insert((cx, 0), random_chunk(&mut g, cx, 0));
         }
-        let _guard = OPTION.lock().unwrap_or_else(|e| e.into_inner());
-        let before = gfx_options::client_relight();
-        gfx_options::set_bool("client_relight", false);
+        let before = OPTION_HERE.with(|c| c.get());
+        set_option(Some(false));
         reset(true);
         ensure_loaded(&blocks, true);
         assert!(global().read().unwrap().is_empty(), "the option off: nothing is loaded");
-        gfx_options::set_bool("client_relight", true);
+        set_option(Some(true));
         reset(true);
         ensure_loaded(&blocks, true);
         assert!(read().is_some_and(|o| o.has_chunk(0, 0) && o.has_chunk(1, 0) && !o.has_chunk(2, 0)));
@@ -788,7 +809,7 @@ mod tests {
         // a dimension without sky starts the overlay over
         ensure_loaded(&blocks, false);
         assert!(!read().unwrap().has_sky && read().unwrap().has_chunk(2, 0));
-        gfx_options::set_bool("client_relight", before);
+        set_option(before);
     }
 
     /// LIVE-GFX: switching the option while the game runs: `restart` builds the overlay from the chunks that are there (the same light a fresh start with
@@ -800,13 +821,12 @@ mod tests {
         for cx in 0..2 {
             blocks.insert((cx, 0), random_chunk(&mut g, cx, 0));
         }
-        let _guard = OPTION.lock().unwrap_or_else(|e| e.into_inner());
-        let before = gfx_options::client_relight();
+        let before = OPTION_HERE.with(|c| c.get());
         // the option off, then on: the overlay is built
-        gfx_options::set_bool("client_relight", false);
+        set_option(Some(false));
         restart(&blocks, true);
         assert!(read().is_none(), "off: nothing to read");
-        gfx_options::set_bool("client_relight", true);
+        set_option(Some(true));
         restart(&blocks, true);
         assert!(read().is_some_and(|o| o.has_chunk(0, 0) && o.has_chunk(1, 0)));
         assert_matches(&read().unwrap(), &blocks, 0, 0, 2, "restart");
@@ -816,22 +836,23 @@ mod tests {
         restart(&blocks, true);
         assert_ne!(read().unwrap().get(Kind::Block, 3, 0, 3), Some(9), "the overlay starts over");
         // off again: empty
-        gfx_options::set_bool("client_relight", false);
+        set_option(Some(false));
         restart(&blocks, true);
         assert!(global().read().unwrap().is_empty());
-        gfx_options::set_bool("client_relight", before);
+        set_option(before);
     }
 
-    static OPTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn set_option(on: Option<bool>) {
+        OPTION_HERE.with(|c| c.set(on));
+    }
 
-    /// Runs `f` with the option on and a fresh overlay (the option and the overlay are process-wide: one such test at a time).
+    /// Runs `f` with the option on and a fresh overlay (both are this thread's: see `set_option`).
     fn with_option_on<R>(f: impl FnOnce() -> R) -> R {
-        let _g = OPTION.lock().unwrap_or_else(|e| e.into_inner());
-        let before = gfx_options::client_relight();
-        gfx_options::set_bool("client_relight", true);
+        let before = OPTION_HERE.with(|c| c.get());
+        set_option(Some(true));
         reset(true);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-        gfx_options::set_bool("client_relight", before);
+        set_option(before);
         match r {
             Ok(v) => v,
             Err(e) => std::panic::resume_unwind(e),
@@ -949,7 +970,7 @@ mod tests {
             let nosky = ChunkMapView::new(client.chunk_map(), false);
             assert_eq!(nosky.light_color(x, y, z, 0), ob << 4, "no sky light in a dimension without sky");
             drop(nosky);
-            gfx_options::set_bool("client_relight", false);
+            set_option(Some(false));
             let view = ChunkMapView::new(client.chunk_map(), true);
             assert_eq!(view.light_color(x, y, z, 0), ws << 20 | wb << 4, "the view reads the world's light with the option off");
             drop(view);
@@ -957,7 +978,7 @@ mod tests {
             let snapshot = global().read().unwrap().clone();
             chunks::set_block(&mut client, x, y + 30, z, 1, 0);
             assert!(global().read().unwrap().window_matches(&snapshot, sx, sz, 0, 15), "the option off: the hooks leave the overlay alone");
-            gfx_options::set_bool("client_relight", true);
+            set_option(Some(true));
         });
     }
 }
