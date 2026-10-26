@@ -15,7 +15,8 @@
 
 use crate::gfx_options::{parse_bool, parse_percent, parse_ranged};
 
-/// The keys in the order of the file.
+/// The keys in the order of the file (the tests pin the file order with it).
+#[cfg_attr(not(test), allow(dead_code))]
 pub const KEYS: [&str; 8] = [
     "hud_opacity_link",
     "hud_opacity_hotbar",
@@ -187,7 +188,8 @@ pub struct Fade {
 }
 
 impl Fade {
-    /// Everything shown again, as if just seen (a dimension change or a disconnect).
+    /// Everything shown again, as if just seen. (`observe` does the same by itself when the tick counter goes back: a new world, a reconnect.)
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn reset(&mut self) {
         *self = Fade::default();
     }
