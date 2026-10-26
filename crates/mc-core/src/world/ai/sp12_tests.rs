@@ -19,10 +19,14 @@ impl Lcg {
 
 fn world(rng: &mut Lcg) -> World {
     let mut w = World::new(true);
-    let kinds: [(i32, i32); 14] =
-        [(1, 0), (9, 0), (8, 0), (11, 0), (64, 0), (64, 4), (64, 8), (96, 0), (66, 0), (85, 0), (107, 4), (139, 0), (20, 0), (70, 0)];
-    for cx in -6..=6 {
-        for cz in -6..=6 {
+    let kinds: [(i32, i32); 28] = [
+        (1, 0), (9, 0), (8, 0), (11, 0), (64, 0), (64, 4), (64, 8), (96, 0), (66, 0), (85, 0), (107, 4), (139, 0), (20, 0), (70, 0),
+        // passable and solid blocks of the id-only classes: tall grass, torch, sign, web, ladder, vine, fire, wire, snow layer, wooden plate,
+        // iron door, nether fence, chest, slab, stairs, flowing lava
+        (31, 1), (50, 5), (63, 3), (30, 0), (65, 2), (106, 1), (51, 0), (55, 0), (78, 1), (72, 0), (71, 0), (113, 0), (54, 2), (44, 0),
+    ];
+    for cx in -7..=8 {
+        for cz in -7..=8 {
             let mut c = Chunk::empty(cx, cz);
             for x in 0..16 {
                 for z in 0..16 {
@@ -32,7 +36,7 @@ fn world(rng: &mut Lcg) -> World {
                     }
                     // sprinkles of everything above the ground
                     if rng.next(5) == 0 {
-                        let (id, md) = kinds[rng.next(14) as usize];
+                        let (id, md) = kinds[rng.next(28) as usize];
                         let y0 = ground + 1 + rng.next(2);
                         for y in y0..y0 + 1 + rng.next(3) {
                             put(&mut c, x, y, z, id, md);
@@ -57,13 +61,14 @@ fn world(rng: &mut Lcg) -> World {
 fn memo_search_equals_plain_search() {
     let mut rng = Lcg(0x5eed_1234);
     let (mut found, mut none, mut memo_cells) = (0, 0, 0);
+    let mut w_stats = (0, 0);
     for round in 0..40 {
         let mut w = world(&mut rng);
         for _ in 0..12 {
             let mut e = EntityBase::default();
             let (wd, ht) = [(0.6f32, 1.8f32), (0.6, 0.8), (0.9, 1.3), (1.4, 1.6), (0.3, 0.7)][rng.next(5) as usize];
             e.set_size(wd, ht);
-            e.set_position(rng.next(30) as f64 + 0.5, 62.0 + rng.next(3) as f64, rng.next(30) as f64 + 0.5);
+            e.set_position(rng.next(30) as f64 + 0.5, [62.0, 63.0, 64.0, 62.0, 63.0, 64.0, 62.0, 63.0, 64.0, 62.0, 63.0, 64.0, 2.0, 254.0, 255.0, 0.0][rng.next(16) as usize], rng.next(30) as f64 + 0.5);
             e.lava_blind = rng.next(6) == 0;
             e.on_ground = true;
             let mut nav = Navigation::new();
@@ -72,11 +77,12 @@ fn memo_search_equals_plain_search() {
             nav.can_float = rng.next(3) == 0;
             nav.can_swim = rng.next(3) == 0;
             let in_water = rng.next(4) == 0;
-            let (tx, ty, tz) = (rng.next(40) - 5, 60 + rng.next(8), rng.next(40) - 5);
-            let range = [4.0f32, 10.0, 16.0, 24.0, 40.0][rng.next(5) as usize];
+            let (tx, ty, tz) = (rng.next(40) - 5, [60 + rng.next(8), 60 + rng.next(8), 60 + rng.next(8), 60 + rng.next(8), 60 + rng.next(8), 60 + rng.next(8), 60 + rng.next(8), 0, 255, 254][rng.next(10) as usize], rng.next(40) - 5);
+            let range = [4.0f32, 10.0, 16.0, 24.0, 40.0, 60.0, 70.0][rng.next(7) as usize];
             let safe_fall = 3;
             let to_entity = rng.next(3) == 0;
             let mut results = Vec::new();
+            let mut traces = Vec::new();
             for memo in [false, true, true] {
                 let mut s = w.path_search.take().unwrap_or_default();
                 s.use_memo = memo;
@@ -93,6 +99,21 @@ fn memo_search_equals_plain_search() {
                     memo_cells += w.path_search.as_ref().unwrap().memo.bands.len();
                 }
                 results.push(p);
+                traces.push(w.path_search.as_ref().unwrap().trace.clone());
+            }
+            // the pathfinder as it was before PATH-PERF: same path, same pops in the same order
+            let (reference, ref_trace) = if to_entity {
+                w.ref_find_path(&e, in_water, &nav, (tx as f64 + 0.5, ty as f64, tz as f64 + 0.5), (range + 16.0f32) as i32, range, safe_fall)
+            } else {
+                let t = ((tx as f32 + 0.5f32) as f64, (ty as f32 + 0.5f32) as f64, (tz as f32 + 0.5f32) as f64);
+                w.ref_find_path(&e, in_water, &nav, t, (range + 8.0f32) as i32, range, safe_fall)
+            };
+            assert_eq!(reference, results[0], "round {round}: old pathfinder vs plain");
+            for t in &traces {
+                assert_eq!(&ref_trace, t, "round {round}: pop order");
+            }
+            if let Some(s) = w.path_search.as_ref() {
+                w_stats = (w_stats.0 + s.dense_stats.0, w_stats.1 + s.dense_stats.1);
             }
             assert_eq!(results[0], results[1], "round {round}: memo vs plain");
             assert_eq!(results[0], results[2], "round {round}: reused memo vs plain");
@@ -102,6 +123,8 @@ fn memo_search_equals_plain_search() {
             }
         }
     }
+    let (began, left) = w_stats;
+    assert!(began > 100 && left > 5 && left < began, "dense node index: began {began}, left {left}");
     assert!(memo_cells > 10_000, "the memo was used: {memo_cells} bands");
     assert!(found > 50 && none > 20, "the scenarios should mix paths and failures: {found} paths, {none} without");
 }
@@ -126,8 +149,14 @@ fn sp12_bench() {
     }
     let nav = Navigation::new();
     for round in 0..if bench { 5 } else { 1 } {
-        let mut ms = [0.0f64; 2];
-        let mut results = [0usize; 2];
+        let mut ms = [0.0f64; 3];
+        let mut results = [0usize; 3];
+        // the pathfinder before PATH-PERF
+        let t = std::time::Instant::now();
+        for (e, target, range) in &cases {
+            results[2] += w.ref_find_path(e, false, &nav, *target, (*range + 16.0f32) as i32, *range, 3).0.map_or(0, |p| p.nodes.len());
+        }
+        ms[2] = t.elapsed().as_secs_f64() * 1000.0;
         for (i, memo) in [false, true].into_iter().enumerate() {
             let mut s = w.path_search.take().unwrap_or_default();
             s.use_memo = memo;
@@ -139,7 +168,37 @@ fn sp12_bench() {
             ms[i] = t.elapsed().as_secs_f64() * 1000.0;
         }
         assert_eq!(results[0], results[1]);
-        report += &format!("round {round}: plain {:.1} ms, memo {:.1} ms ({:+.1} %)\n", ms[0], ms[1], (ms[0] / ms[1] - 1.0) * 100.0);
+        assert_eq!(results[0], results[2]);
+        report += &format!(
+            "round {round}: old {:.1} ms, new without memo {:.1} ms, new {:.1} ms (old / new {:.2}x)\n",
+            ms[2], ms[0], ms[1], ms[2] / ms[1]
+        );
     }
     assert!(!bench, "bench result:\n{report}");
+}
+
+/// `within_range` is `sqrt_f(d) < range` for every squared distance a search can make and ranges around the usual ones.
+#[test]
+fn within_range_equals_the_root_test() {
+    let ranges = [0.0f32, 1.0, 4.0, 10.0, 16.0, 24.0, 28.1, 28.100002, 38.4, 40.0, 60.0, 96.5, 1.0e6, f32::INFINITY, f32::NAN, -3.0];
+    for range in ranges {
+        let rb = range_bounds(range);
+        for d in 0..200_000u32 {
+            let d = d as f32;
+            assert_eq!(within_range(d, range, rb), sqrt_f(d) < range, "d {d} range {range}");
+        }
+    }
+    // squares of the ranges and their neighbours in f32
+    for range in [5.0f32, 7.5, 12.25, 33.0, 64.0, 91.0] {
+        let rb = range_bounds(range);
+        let sq = range * range;
+        let (mut lo, mut hi) = (sq, sq);
+        for _ in 0..64 {
+            lo = f32::from_bits(lo.to_bits() - 1);
+            hi = f32::from_bits(hi.to_bits() + 1);
+            for d in [lo, hi, sq] {
+                assert_eq!(within_range(d, range, rb), sqrt_f(d) < range, "d {d} range {range}");
+            }
+        }
+    }
 }

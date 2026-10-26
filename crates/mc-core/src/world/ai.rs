@@ -174,20 +174,22 @@ impl LookControl {
     }
 }
 
-/// A path node during a search (`PathNode`).
+/// A path node during a search (`PathNode`; 32 bytes: the hash is `node_hash(x, y, z)` and `to_target` is only needed while
+/// the weight is made).
 #[derive(Clone, Debug)]
 struct Node {
     x: i32,
     y: i32,
     z: i32,
-    hash: i32,
     heap_index: i32,
     from_start: f32,
-    to_target: f32,
     weight: f32,
-    prev: Option<usize>,
+    /// the node before it on the path, `NO_PREV` for none
+    prev: u32,
     visited: bool,
 }
+
+const NO_PREV: u32 = u32::MAX;
 
 /// `PathNode.hash`.
 fn node_hash(x: i32, y: i32, z: i32) -> i32 {
@@ -196,6 +198,30 @@ fn node_hash(x: i32, y: i32, z: i32) -> i32 {
         | (z & 32767) << 24
         | if x < 0 { i32::MIN } else { 0 }
         | if z < 0 { 32768 } else { 0 }
+}
+
+/// The squared distances below / above which `sqrt_f(d) < range` is certainly true / false (the margin is far above the rounding
+/// of the root to f32, 2^-24 relative); (-1, infinity) makes every `d` take the exact test.
+fn range_bounds(range: f32) -> (f64, f64) {
+    if range.is_finite() && range > 0.0 {
+        let r = range as f64;
+        (r * (1.0 - 1e-5) * r * (1.0 - 1e-5), r * (1.0 + 1e-5) * r * (1.0 + 1e-5))
+    } else {
+        (-1.0, f64::INFINITY)
+    }
+}
+
+/// `sqrt_f(d) < range`, without the root when `d` is clear of `range * range`.
+#[inline]
+fn within_range(d: f32, range: f32, (lo, hi): (f64, f64)) -> bool {
+    let df = d as f64;
+    if df < lo {
+        true
+    } else if df > hi {
+        false
+    } else {
+        sqrt_f(d) < range
+    }
 }
 
 fn sq_dist(a: &Node, b: &Node) -> f32 {
@@ -208,7 +234,7 @@ fn sq_dist(a: &Node, b: &Node) -> f32 {
 /// `getBlockingType` answers of one search (SERVER_PERF SP12). The result depends on (x, y, z), the bounds, the three flags,
 /// the blocks and metadata around (constant during a search) and, for rails, the entity's own cell (constant too), and it
 /// draws nothing (no `vec3_pool`, no `Random`; `is_in_lava` only reads blocks), so a repeat can be answered from the first
-/// evaluation. A column of the window holds 16-high bands made on demand; a chunk load (the one side effect `get_block`
+/// evaluation. A column of the window holds 8-high bands made on demand; a chunk load (the one side effect `get_block`
 /// can have, and populating a chunk can change blocks of loaded ones) drops the memo.
 struct BlockMemo {
     active: bool,
@@ -221,23 +247,37 @@ struct BlockMemo {
     touched: Vec<u32>,
     bands: Vec<Band>,
     chunks: usize,
+    /// bumped by every clear / begin: a band index taken before a call is stale when it changed
+    gen: u32,
 }
+
+const BAND_SHIFT: i32 = 3;
+const BAND: usize = 1 << BAND_SHIFT;
+const BAND_MASK: i32 = (1 << BAND_SHIFT) - 1;
 
 struct Band {
     yb: i32,
     next: u32,
-    cells: [i8; 16],
+    cells: [i8; BAND],
+    /// `valid_node` answers per cell and `up` (0 / 1): a node index, `VN_NONE` or `VN_UNSET`
+    vn: [[u32; 2]; BAND],
+    /// the search's node at the cell while the node map is dense (`Search::dense_nodes`), else `NODE_UNSET`
+    node: [u32; BAND],
 }
 
 const UNSET: i8 = i8::MIN;
+const VN_UNSET: u32 = u32::MAX;
+const VN_NONE: u32 = u32::MAX - 1;
+const NODE_UNSET: u32 = u32::MAX;
 
 impl BlockMemo {
     const fn new() -> Self {
-        Self { active: false, cx: 0, cz: 0, half: 0, width: 0, cols: Vec::new(), touched: Vec::new(), bands: Vec::new(), chunks: 0 }
+        Self { active: false, cx: 0, cz: 0, half: 0, width: 0, cols: Vec::new(), touched: Vec::new(), bands: Vec::new(), chunks: 0, gen: 0 }
     }
 
     /// Drop every answer (cheap: only the columns that were used are cleared).
     fn clear(&mut self) {
+        self.gen = self.gen.wrapping_add(1);
         for &t in &self.touched {
             self.cols[t as usize] = 0;
         }
@@ -272,12 +312,12 @@ impl BlockMemo {
             return None;
         }
         let col = (dz * self.width + dx) as usize;
-        let yb = y >> 4;
+        let yb = y >> BAND_SHIFT;
         let mut at = self.cols[col];
         while at != 0 {
             let b = &self.bands[at as usize - 1];
             if b.yb == yb {
-                return Some((at as usize - 1, (y & 15) as usize));
+                return Some((at as usize - 1, (y & BAND_MASK) as usize));
             }
             at = b.next;
         }
@@ -285,10 +325,16 @@ impl BlockMemo {
         if head == 0 {
             self.touched.push(col as u32);
         }
-        self.bands.push(Band { yb, next: head, cells: [UNSET; 16] });
+        self.bands.push(Band { yb, next: head, cells: [UNSET; BAND], vn: [[VN_UNSET; 2]; BAND], node: [NODE_UNSET; BAND] });
         self.cols[col] = self.bands.len() as u32;
-        Some((self.bands.len() - 1, (y & 15) as usize))
+        Some((self.bands.len() - 1, (y & BAND_MASK) as usize))
     }
+}
+
+#[derive(Clone, Copy)]
+struct HeapEntry {
+    w: f32,
+    n: u32,
 }
 
 /// One search: the nodes (keyed by hash, as vanilla's `Int2ObjectHashMap`), the heap. Kept in `World::path_search` and reused
@@ -297,13 +343,24 @@ pub(super) struct Search {
     nodes: Vec<Node>,
     // (lookups only: the order is the heap's; the fast deterministic hasher, PERF.md 10.3)
     by_hash: crate::pos_hash::PosMap<i32, usize>,
-    heap: Vec<usize>,
+    heap: Vec<HeapEntry>,
     can_float: bool,
     can_open_doors: bool,
     can_walk_through_doors: bool,
     memo: BlockMemo,
+    /// The nodes are found by cell in the memo's bands instead of through `by_hash` (which is then empty). Only while every
+    /// node lies inside the memo window (height 0..256, at most 127 columns wide), where `node_hash` tells two cells apart
+    /// (its collisions need a difference of 128 or more in x or z, or a y outside 0..256), so the cell is the identity.
+    /// Left (the nodes go into `by_hash`) at the first node outside the window and whenever the memo is dropped.
+    dense_nodes: bool,
     /// tests: run without the memo
     use_memo: bool,
+    /// tests: the nodes popped, in order
+    #[cfg(test)]
+    trace: Vec<(i32, i32, i32)>,
+    /// tests: searches that began with the dense node index / left it for the hash map
+    #[cfg(test)]
+    dense_stats: (u32, u32),
 }
 
 impl Default for Search {
@@ -316,7 +373,12 @@ impl Default for Search {
             can_open_doors: false,
             can_walk_through_doors: false,
             memo: BlockMemo::new(),
+            dense_nodes: false,
             use_memo: true,
+            #[cfg(test)]
+            trace: Vec::new(),
+            #[cfg(test)]
+            dense_stats: (0, 0),
         }
     }
 }
@@ -324,13 +386,13 @@ impl Default for Search {
 impl Search {
     /// Empty it for the next search (a map or vector that grew large is dropped: clearing costs its capacity).
     fn reset(&mut self, can_float: bool, can_open_doors: bool, can_walk_through_doors: bool) {
-        if self.nodes.capacity() > 16384 {
+        if self.nodes.capacity() > 1 << 17 {
             self.nodes = Vec::new();
         }
-        if self.heap.capacity() > 16384 {
+        if self.heap.capacity() > 1 << 17 {
             self.heap = Vec::new();
         }
-        if self.by_hash.capacity() > 16384 {
+        if self.by_hash.capacity() > 1 << 17 {
             self.by_hash = Default::default();
         }
         self.nodes.clear();
@@ -340,14 +402,84 @@ impl Search {
         self.can_open_doors = can_open_doors;
         self.can_walk_through_doors = can_walk_through_doors;
         self.memo.active = false;
+        self.dense_nodes = false;
+        #[cfg(test)]
+        self.trace.clear();
     }
 
+    /// `PathPoint` of the cell, made on first ask (`PathFinder.openPoint`: identity is the hash).
+    #[inline]
     fn node(&mut self, x: i32, y: i32, z: i32) -> usize {
+        if self.dense_nodes {
+            if let Some((b, o)) = self.memo.slot(x, y, z) {
+                let v = self.memo.bands[b].node[o];
+                if v != NODE_UNSET {
+                    return v as usize;
+                }
+                self.nodes.push(Node { x, y, z, heap_index: -1, from_start: 0.0, weight: 0.0, prev: NO_PREV, visited: false });
+                let i = self.nodes.len() - 1;
+                self.memo.bands[b].node[o] = i as u32;
+                return i;
+            }
+            self.leave_dense();
+        }
+        self.node_hashed(x, y, z)
+    }
+
+    /// Back to the hash map: every node made so far goes in (they are told apart by the hash, see `dense_nodes`).
+    #[cold]
+    fn leave_dense(&mut self) {
+        #[cfg(test)]
+        {
+            self.dense_stats.1 += 1;
+        }
+        self.dense_nodes = false;
+        self.by_hash.clear();
+        for (i, n) in self.nodes.iter().enumerate() {
+            self.by_hash.insert(node_hash(n.x, n.y, n.z), i);
+        }
+    }
+
+    /// Drop the memo (and with it the dense node index).
+    fn clear_memo(&mut self) {
+        if self.dense_nodes {
+            self.leave_dense();
+        }
+        self.memo.clear();
+    }
+
+    /// Start the memo for a search whose first nodes exist: the nodes move into the dense index when the window is narrow
+    /// enough and they are all inside it.
+    fn begin_memo(&mut self, cx: i32, cz: i32, half: i32, chunks: usize) {
+        self.dense_nodes = false;
+        self.memo.begin(cx, cz, half, chunks);
+        if !self.memo.active || half > 63 {
+            return;
+        }
+        for i in 0..self.nodes.len() {
+            let (x, y, z) = (self.nodes[i].x, self.nodes[i].y, self.nodes[i].z);
+            match self.memo.slot(x, y, z) {
+                Some((b, o)) => self.memo.bands[b].node[o] = i as u32,
+                None => {
+                    // (a node outside the window: the hash map keeps all of them)
+                    self.memo.clear();
+                    return;
+                }
+            }
+        }
+        self.dense_nodes = true;
+        #[cfg(test)]
+        {
+            self.dense_stats.0 += 1;
+        }
+    }
+
+    fn node_hashed(&mut self, x: i32, y: i32, z: i32) -> usize {
         let h = node_hash(x, y, z);
         if let Some(&i) = self.by_hash.get(&h) {
             return i;
         }
-        self.nodes.push(Node { x, y, z, hash: h, heap_index: -1, from_start: 0.0, to_target: 0.0, weight: 0.0, prev: None, visited: false });
+        self.nodes.push(Node { x, y, z, heap_index: -1, from_start: 0.0, weight: 0.0, prev: NO_PREV, visited: false });
         let i = self.nodes.len() - 1;
         self.by_hash.insert(h, i);
         i
@@ -355,14 +487,14 @@ impl Search {
 
     fn insert(&mut self, n: usize) {
         assert!(self.nodes[n].heap_index < 0, "OW KNOWS!");
-        self.heap.push(n);
+        self.heap.push(HeapEntry { w: self.nodes[n].weight, n: n as u32 });
         let i = self.heap.len() - 1;
         self.nodes[n].heap_index = i as i32;
         self.up_heap(i);
     }
 
     fn pop(&mut self) -> usize {
-        let top = self.heap[0];
+        let top = self.heap[0].n as usize;
         let last = self.heap.pop().expect("not empty");
         if !self.heap.is_empty() {
             self.heap[0] = last;
@@ -376,6 +508,7 @@ impl Search {
         let old = self.nodes[n].weight;
         self.nodes[n].weight = w;
         let i = self.nodes[n].heap_index as usize;
+        self.heap[i].w = w;
         if w < old {
             self.up_heap(i);
         } else {
@@ -383,26 +516,25 @@ impl Search {
         }
     }
 
+    // (the heap entries carry the weight, so a comparison reads the heap only; `Node.weight` is written alongside)
     fn up_heap(&mut self, mut i: usize) {
-        let n = self.heap[i];
-        let w = self.nodes[n].weight;
+        let e = self.heap[i];
         while i > 0 {
             let p = (i - 1) >> 1;
-            let pn = self.heap[p];
-            if !(w < self.nodes[pn].weight) {
+            let pe = self.heap[p];
+            if !(e.w < pe.w) {
                 break;
             }
-            self.heap[i] = pn;
-            self.nodes[pn].heap_index = i as i32;
+            self.heap[i] = pe;
+            self.nodes[pe.n as usize].heap_index = i as i32;
             i = p;
         }
-        self.heap[i] = n;
-        self.nodes[n].heap_index = i as i32;
+        self.heap[i] = e;
+        self.nodes[e.n as usize].heap_index = i as i32;
     }
 
     fn shift_down(&mut self, mut i: usize) {
-        let n = self.heap[i];
-        let w = self.nodes[n].weight;
+        let e = self.heap[i];
         let size = self.heap.len();
         loop {
             let l = 1 + (i << 1);
@@ -410,27 +542,26 @@ impl Search {
             if l >= size {
                 break;
             }
-            let ln = self.heap[l];
-            let lw = self.nodes[ln].weight;
-            let (rn, rw) = if r >= size { (usize::MAX, f32::INFINITY) } else { (self.heap[r], self.nodes[self.heap[r]].weight) };
-            if lw < rw {
-                if !(lw < w) {
+            let le = self.heap[l];
+            let re = if r >= size { HeapEntry { w: f32::INFINITY, n: u32::MAX } } else { self.heap[r] };
+            if le.w < re.w {
+                if !(le.w < e.w) {
                     break;
                 }
-                self.heap[i] = ln;
-                self.nodes[ln].heap_index = i as i32;
+                self.heap[i] = le;
+                self.nodes[le.n as usize].heap_index = i as i32;
                 i = l;
             } else {
-                if !(rw < w) {
+                if !(re.w < e.w) {
                     break;
                 }
-                self.heap[i] = rn;
-                self.nodes[rn].heap_index = i as i32;
+                self.heap[i] = re;
+                self.nodes[re.n as usize].heap_index = i as i32;
                 i = r;
             }
         }
-        self.heap[i] = n;
-        self.nodes[n].heap_index = i as i32;
+        self.heap[i] = e;
+        self.nodes[e.n as usize].heap_index = i as i32;
     }
 }
 
@@ -452,6 +583,35 @@ fn can_walk_through(w: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
     }
 }
 
+/// What the box scan of `getBlockingType` does with a block when only its id matters: nothing (`SCAN_PASS`), answer 0
+/// (`SCAN_STOP`) or the full evaluation (`SCAN_FULL`: water, lava, doors, trapdoors, gates, rails, fences, walls, ids with
+/// metadata-dependent `canWalkThrough`, unregistered ids). Built from the same rules as the evaluation below.
+const SCAN_FULL: u8 = 0;
+const SCAN_PASS: u8 = 1;
+const SCAN_STOP: u8 = 2;
+
+fn scan_class(id: i32) -> u8 {
+    static TABLE: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(|| {
+        let mut t = [SCAN_FULL; 256];
+        for id in 1..256 {
+            let Some(b) = block::by_id(id) else { continue };
+            let rt = b.render_type;
+            if matches!(id, 8 | 9 | 10 | 11 | 64 | 71 | 96 | 107) || rt == 9 || rt == 11 || rt == 32 || b.material == Material::Lava {
+                continue;
+            }
+            let walk = match id {
+                70 | 72 | 147 | 148 | 63 | 68 => true,
+                85 | 113 | 139 => false,
+                _ => !b.material.props().blocks_movement,
+            };
+            t[id as usize] = if walk { SCAN_PASS } else { SCAN_STOP };
+        }
+        t
+    });
+    t.get(id as usize).copied().unwrap_or(SCAN_FULL)
+}
+
 impl World {
     /// `PathFinder.getBlockingType(entity, x, y, z, bounds, canFloat, canOpenDoors, canWalkThroughDoors)` as a caller outside a
     /// search makes it.
@@ -469,7 +629,7 @@ impl World {
         }
         let chunks = self.chunks.map().len();
         if chunks != s.memo.chunks {
-            s.memo.clear();
+            s.clear_memo();
             s.memo.chunks = chunks;
         }
         let Some((b, o)) = s.memo.slot(x, y, z) else {
@@ -483,7 +643,7 @@ impl World {
         let t = self.blocking_type_raw(e, flags, x, y, z, bounds);
         // (the evaluation can load a chunk, which drops the memo; the cell is then re-made)
         if self.chunks.map().len() != s.memo.chunks {
-            s.memo.clear();
+            s.clear_memo();
             s.memo.chunks = self.chunks.map().len();
         } else {
             s.memo.bands[b].cells[o] = t as i8;
@@ -502,6 +662,11 @@ impl World {
                     let id = self.get_block(bx, by, bz);
                     if id <= 0 {
                         continue;
+                    }
+                    match scan_class(id) {
+                        SCAN_PASS => continue,
+                        SCAN_STOP => return 0,
+                        _ => {}
                     }
                     if id == 96 {
                         wet = true;
@@ -550,9 +715,41 @@ impl World {
         }
     }
 
+    /// `PathFinder.getValidNode` inside a search: a cell is asked by up to four nodes, and the answer (a node of the search,
+    /// made by hash) depends only on the memoised blocking types, the flags and `safe_fall` (fixed per search), so a repeat
+    /// returns the first answer. The nodes the first evaluation made stay in the map, a repeat would make none.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn valid_node(&mut self, e: &EntityBase, s: &mut Search, x: i32, y: i32, z: i32, bounds: (i32, i32, i32), up: i32, safe_fall: i32) -> Option<usize> {
+        if !s.memo.active || !(0..=1).contains(&up) {
+            return self.valid_node_raw(e, s, x, y, z, bounds, up, safe_fall);
+        }
+        let chunks = self.chunks.map().len();
+        if chunks != s.memo.chunks {
+            s.clear_memo();
+            s.memo.chunks = chunks;
+        }
+        let Some((b, o)) = s.memo.slot(x, y, z) else {
+            return self.valid_node_raw(e, s, x, y, z, bounds, up, safe_fall);
+        };
+        let m = s.memo.bands[b].vn[o][up as usize];
+        if m != VN_UNSET {
+            let r = if m == VN_NONE { None } else { Some(m as usize) };
+            debug_assert_eq!(r, self.valid_node_raw(e, s, x, y, z, bounds, up, safe_fall), "memoised valid node at {x} {y} {z} up {up}");
+            return r;
+        }
+        let gen = s.memo.gen;
+        let r = self.valid_node_raw(e, s, x, y, z, bounds, up, safe_fall);
+        // (a chunk load inside the evaluation dropped the memo: the band index is stale, nothing is stored)
+        if s.memo.gen == gen && self.chunks.map().len() == s.memo.chunks {
+            s.memo.bands[b].vn[o][up as usize] = r.map_or(VN_NONE, |i| i as u32);
+        }
+        r
+    }
+
     /// `PathFinder.getValidNode`.
     #[allow(clippy::too_many_arguments)]
-    fn valid_node(&mut self, e: &EntityBase, s: &mut Search, x: i32, mut y: i32, z: i32, bounds: (i32, i32, i32), up: i32, safe_fall: i32) -> Option<usize> {
+    fn valid_node_raw(&mut self, e: &EntityBase, s: &mut Search, x: i32, mut y: i32, z: i32, bounds: (i32, i32, i32), up: i32, safe_fall: i32) -> Option<usize> {
         let mut n = None;
         let t = self.blocking_type(e, s, x, y, z, bounds);
         if t == 2 {
@@ -647,7 +844,7 @@ impl World {
             // (the neighbour cells) and the bounds' reads are inside the evaluation, not memoised
             let (t_x, t_z) = (s.nodes[target].x, s.nodes[target].z);
             let half = if range.is_finite() && range < 96.0 { range.ceil() as i32 + 3 } else { 1000 };
-            s.memo.begin(t_x, t_z, half, self.chunks.map().len());
+            s.begin_memo(t_x, t_z, half, self.chunks.map().len());
         }
         let path = self.build_path(e, &mut s, start, target, bounds, range, safe_fall);
         s.can_float = saved_float;
@@ -660,36 +857,43 @@ impl World {
     fn build_path(&mut self, e: &EntityBase, s: &mut Search, start: usize, target: usize, bounds: (i32, i32, i32), range: f32, safe_fall: i32) -> Option<Path> {
         s.nodes[start].from_start = 0.0;
         let d = sq_dist(&s.nodes[start], &s.nodes[target]);
-        s.nodes[start].to_target = d;
         s.nodes[start].weight = d;
         s.heap.clear();
         s.insert(start);
         let mut closest = start;
+        let mut closest_d = d;
         while !s.heap.is_empty() {
             let cur = s.pop();
+            #[cfg(test)]
+            {
+                let n = &s.nodes[cur];
+                s.trace.push((n.x, n.y, n.z));
+            }
             {
                 let (a, b) = (&s.nodes[cur], &s.nodes[target]);
-                if a.hash == b.hash && a.x == b.x && a.y == b.y && a.z == b.z {
+                // (the hash is a function of the cell)
+                if a.x == b.x && a.y == b.y && a.z == b.z {
                     return Some(Self::path_from(s, target));
                 }
             }
-            if sq_dist(&s.nodes[cur], &s.nodes[target]) < sq_dist(&s.nodes[closest], &s.nodes[target]) {
+            let cur_d = sq_dist(&s.nodes[cur], &s.nodes[target]);
+            if cur_d < closest_d {
                 closest = cur;
+                closest_d = cur_d;
             }
             s.nodes[cur].visited = true;
             let (neighbors, count) = self.neighbors(e, s, cur, bounds, target, range, safe_fall);
             for &n in &neighbors[..count] {
                 let g = s.nodes[cur].from_start + sq_dist(&s.nodes[cur], &s.nodes[n]);
                 if !(s.nodes[n].heap_index >= 0) || g < s.nodes[n].from_start {
-                    s.nodes[n].prev = Some(cur);
+                    s.nodes[n].prev = cur as u32;
                     s.nodes[n].from_start = g;
                     let h = sq_dist(&s.nodes[n], &s.nodes[target]);
-                    s.nodes[n].to_target = h;
+                    let w = g + h;
                     if s.nodes[n].heap_index >= 0 {
-                        let w = s.nodes[n].from_start + s.nodes[n].to_target;
                         s.set_weight(n, w);
                     } else {
-                        s.nodes[n].weight = s.nodes[n].from_start + s.nodes[n].to_target;
+                        s.nodes[n].weight = w;
                         s.insert(n);
                     }
                 }
@@ -713,9 +917,14 @@ impl World {
         let d = self.valid_node(e, s, x, y, z - 1, bounds, up, safe_fall);
         let mut out = [0usize; 4];
         let mut count = 0;
+        let rb = range_bounds(range);
         for m in [a, b, c, d].into_iter().flatten() {
             let (mn, tn) = (&s.nodes[m], &s.nodes[target]);
-            if !mn.visited && sqrt_f(sq_dist(mn, tn)) < range {
+            if mn.visited {
+                continue;
+            }
+            let near = within_range(sq_dist(mn, tn), range, rb);
+            if near {
                 out[count] = m;
                 count += 1;
             }
@@ -725,8 +934,9 @@ impl World {
 
     fn path_from(s: &Search, end: usize) -> Path {
         let mut nodes = Vec::new();
-        let mut n = Some(end);
-        while let Some(i) = n {
+        let mut n = end as u32;
+        while n != NO_PREV {
+            let i = n as usize;
             nodes.push((s.nodes[i].x, s.nodes[i].y, s.nodes[i].z));
             n = s.nodes[i].prev;
         }
@@ -1139,5 +1349,7 @@ impl World {
     }
 }
 
+#[cfg(test)]
+mod path_ref;
 #[cfg(test)]
 mod sp12_tests;
