@@ -1,0 +1,15 @@
+# LOWEND-4: a Rust-only scene (Vulkan renderer): Render Scale 75 % with the FSR 1 (EASU + RCAS) upscaler, sharpness 50 %; the same view at 100 % is the scene `forest`. The GUI stays at the window's resolution.
+golden=forest
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+env.MC_RENDER_SCALE=75
+env.MC_UPSCALER=fsr
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200

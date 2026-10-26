@@ -1,5 +1,5 @@
 //! Render Scale for low-end hardware (slice LOWEND-2; **not vanilla**, Rust-only, Vulkan renderer, off by default): the options `render_scale`
-//! (25 to 100 per cent, 100 is off) and `upscaler` (`nearest`, `bilinear`, `taau`; `--render-scale`, `MC_RENDER_SCALE`, `MC_UPSCALER`, the
+//! (25 to 100 per cent, 100 is off) and `upscaler` (`nearest`, `bilinear`, `sharp`, `fsr`, `taau`; `--render-scale`, `MC_RENDER_SCALE`, `MC_UPSCALER`, the
 //! Extensions screen and the launcher's Extensions page).
 //!
 //! With a scale under 100 the 3D world (`Game::render_world`: sky, terrain, entities, particles, weather, the hand) is drawn into an
@@ -10,6 +10,9 @@
 //! `taau` (AA-2) is the temporal upscaler: the world is drawn with a jittered projection and rebuilt from the frames before (`taau.rs`,
 //! `render_vk::emu::taau`). It works at any scale, at 100 it is plain temporal anti-aliasing (the frame is drawn through the world target even
 //! then), it replaces the `antialiasing` option while it is on, and `taau_sharpness` sets its sharpening.
+//!
+//! `sharp` (Sharp Bilinear) and `fsr` (FSR 1: AMD's EASU + RCAS, LOWEND-4) are spatial: no history, no ghosting. Both sharpen by
+//! `upscale_sharpness` (their own row; TAAU keeps `taau_sharpness`).
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -17,17 +20,27 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub const MIN_PERCENT: u8 = 25;
 
 /// The upscalers, in the order of their file words.
-pub const UPSCALERS: [&str; 3] = ["nearest", "bilinear", "taau"];
+pub const UPSCALERS: [&str; 5] = ["nearest", "bilinear", "sharp", "fsr", "taau"];
+
+/// The index of `sharp` (Sharp Bilinear: bilinear taps, RCAS sharpening) in [`UPSCALERS`].
+pub const SHARP: u8 = 2;
+
+/// The index of `fsr` (FSR 1: EASU + RCAS) in [`UPSCALERS`].
+pub const FSR: u8 = 3;
 
 /// The index of `taau` in [`UPSCALERS`].
-pub const TAAU: u8 = 2;
+pub const TAAU: u8 = 4;
 
 static SCALE: AtomicU8 = AtomicU8::new(100);
 static UPSCALER: AtomicU8 = AtomicU8::new(1);
 static TAAU_SHARPNESS: AtomicU8 = AtomicU8::new(DEFAULT_TAAU_SHARPNESS);
+static UPSCALE_SHARPNESS: AtomicU8 = AtomicU8::new(DEFAULT_UPSCALE_SHARPNESS);
 
 /// The default sharpening strength of the temporal upscaler, in per cent.
 pub const DEFAULT_TAAU_SHARPNESS: u8 = 70;
+
+/// The default sharpening strength of Sharp Bilinear and FSR 1 (RCAS), in per cent: one stop down from the full strength.
+pub const DEFAULT_UPSCALE_SHARPNESS: u8 = 50;
 
 /// The share of the window's size the world is drawn at now, in per cent: 100 is off.
 pub fn get() -> u8 {
@@ -39,7 +52,7 @@ pub fn set(percent: u8) {
     SCALE.store(percent.clamp(MIN_PERCENT, 100), Ordering::Relaxed);
 }
 
-/// The upscaler now: 0 nearest, 1 bilinear, 2 taau.
+/// The upscaler now: 0 nearest, 1 bilinear, 2 sharp, 3 fsr, 4 taau.
 pub fn upscaler() -> u8 {
     UPSCALER.load(Ordering::Relaxed)
 }
@@ -57,6 +70,16 @@ pub fn taau_sharpness() -> u8 {
 /// Sets the temporal upscaler's sharpening strength (limited to 0 to 100).
 pub fn set_taau_sharpness(percent: u8) {
     TAAU_SHARPNESS.store(percent.min(100), Ordering::Relaxed);
+}
+
+/// The sharpening strength of Sharp Bilinear and FSR 1 now, in per cent (0 is off: plain bilinear / plain EASU).
+pub fn upscale_sharpness() -> u8 {
+    UPSCALE_SHARPNESS.load(Ordering::Relaxed)
+}
+
+/// Sets the sharpening strength of Sharp Bilinear and FSR 1 (limited to 0 to 100).
+pub fn set_upscale_sharpness(percent: u8) {
+    UPSCALE_SHARPNESS.store(percent.min(100), Ordering::Relaxed);
 }
 
 /// A share in the file's words: `25` to `100` (a number, optionally with `%`, limited to the range). Anything else is `None`.
@@ -124,10 +147,12 @@ mod tests {
         assert_eq!(parse_upscaler("Nearest"), Some(0));
         assert_eq!(parse_upscaler(" bilinear "), Some(1));
         assert_eq!(parse_upscaler("TAAU"), Some(TAAU));
-        assert_eq!(parse_upscaler("fsr"), None);
+        assert_eq!((parse_upscaler("sharp"), parse_upscaler("FSR")), (Some(SHARP), Some(FSR)));
+        assert_eq!(parse_upscaler("fsr2"), None);
         assert_eq!(parse_upscaler_arg(None, None), 1);
         assert_eq!(parse_upscaler_arg(Some("nearest"), Some("bilinear")), 0);
-        assert_eq!(parse_upscaler_arg(Some("fsr"), Some("nearest")), 1);
+        assert_eq!(parse_upscaler_arg(Some("fsr"), Some("nearest")), FSR);
+        assert_eq!(parse_upscaler_arg(Some("fsr2"), Some("nearest")), 1);
         for i in 0..UPSCALERS.len() as u8 {
             assert_eq!(parse_upscaler(upscaler_text(i)), Some(i));
         }
@@ -160,5 +185,16 @@ mod tests {
         set_taau_sharpness(0);
         assert_eq!(taau_sharpness(), 0);
         set_taau_sharpness(old);
+    }
+
+    #[test]
+    fn the_spatial_sharpening_is_limited_to_0_to_100() {
+        let old = upscale_sharpness();
+        assert_eq!(DEFAULT_UPSCALE_SHARPNESS, 50);
+        set_upscale_sharpness(250);
+        assert_eq!(upscale_sharpness(), 100);
+        set_upscale_sharpness(0);
+        assert_eq!(upscale_sharpness(), 0);
+        set_upscale_sharpness(old);
     }
 }

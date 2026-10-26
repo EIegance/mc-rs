@@ -26,7 +26,7 @@ use crate::device::{Device, Target};
 use crate::error::{VkCtx, VkError};
 use crate::frame::{FrameCtx, DEPTH_FORMAT};
 use crate::post::{AaMode, MsaaTargets, Post};
-use crate::shaders::upscale_spirv;
+use crate::shaders::{fsr_easu_spirv, upscale_spirv};
 
 /// How the world target is stretched over the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,13 +35,29 @@ pub enum Upscaler {
     Nearest,
     /// A linear-clamp sample at the pixel centre.
     Bilinear,
+    /// Sharp Bilinear (LOWEND-4): RCAS (AMD FSR 1's sharpening) over five bilinear samples, one pass. The strength in per cent; 0 is plain
+    /// bilinear.
+    SharpBilinear(u8),
+    /// FSR 1 (LOWEND-4): EASU into an image of the frame's size, then RCAS into the frame; two passes. The strength in per cent; 0 skips RCAS
+    /// (EASU writes the frame).
+    Fsr(u8),
 }
 
 impl Upscaler {
-    fn mode(self) -> u32 {
+    /// The shader's mode and RCAS constant of the single-pass forms (`upscale.wgsl`); FSR 1 has its passes of its own, and where one is not
+    /// possible (its image could not be made) the picture is bilinear.
+    fn mode(self) -> (u32, f32) {
         match self {
-            Upscaler::Nearest => 0,
-            Upscaler::Bilinear => 1,
+            Upscaler::Nearest => (0, 0.0),
+            Upscaler::Bilinear | Upscaler::Fsr(_) => (1, 0.0),
+            Upscaler::SharpBilinear(p) => {
+                let con = crate::emu::fsr::rcas_con(p);
+                if con > 0.0 {
+                    (2, con)
+                } else {
+                    (1, 0.0)
+                }
+            }
         }
     }
 }
@@ -81,15 +97,105 @@ pub struct WorldScope {
     pub post: AaMode,
 }
 
-const PUSH_BYTES: u32 = 20;
+const PUSH_BYTES: u32 = 24;
 
-fn push_bytes(src: (u32, u32), dst: (u32, u32), upscaler: Upscaler) -> [u8; PUSH_BYTES as usize] {
+fn push_bytes(src: (u32, u32), dst: (u32, u32), mode: u32, con: f32) -> [u8; PUSH_BYTES as usize] {
     let mut b = [0u8; PUSH_BYTES as usize];
     for (i, v) in [src.0 as f32, src.1 as f32, dst.0 as f32, dst.1 as f32].into_iter().enumerate() {
         b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
-    b[16..20].copy_from_slice(&upscaler.mode().to_le_bytes());
+    b[16..20].copy_from_slice(&mode.to_le_bytes());
+    b[20..24].copy_from_slice(&con.to_le_bytes());
     b
+}
+
+/// A full-screen-triangle pipeline for `module` (`vs_main` / `fs_main`) writing one `color_format` attachment; `depth`: the pass runs in the
+/// frame's scope, which has a depth attachment that it neither tests nor writes.
+fn fullscreen_pipeline(d: &ash::Device, module: vk::ShaderModule, layout: vk::PipelineLayout, color_format: vk::Format, depth: bool) -> Result<vk::Pipeline, VkError> {
+    let stages = [
+        vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(module).name(c"vs_main"),
+        vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(module).name(c"fs_main"),
+    ];
+    let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+    let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+    let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).cull_mode(vk::CullModeFlags::NONE).line_width(1.0);
+    let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let depth_state = vk::PipelineDepthStencilStateCreateInfo::default();
+    let attachment = [vk::PipelineColorBlendAttachmentState::default().blend_enable(false).color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachment);
+    let states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states);
+    let color_formats = [color_format];
+    let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
+    if depth {
+        rendering = rendering.depth_attachment_format(DEPTH_FORMAT);
+    }
+    let pci = [vk::GraphicsPipelineCreateInfo::default()
+        .push_next(&mut rendering)
+        .stages(&stages)
+        .vertex_input_state(&vertex_input)
+        .input_assembly_state(&input_assembly)
+        .viewport_state(&viewport)
+        .rasterization_state(&raster)
+        .multisample_state(&multisample)
+        .depth_stencil_state(&depth_state)
+        .color_blend_state(&blend)
+        .dynamic_state(&dynamic)
+        .layout(layout)];
+    // SAFETY: every object the create info points at is alive for the call
+    Ok(unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0])
+}
+
+/// FSR 1's EASU pass (LOWEND-4): its shader, layout (the upscale pass's descriptor set, 64 bytes of push constants) and two pipelines, one for
+/// the intermediate image (no depth attachment) and one for the frame's scope (RCAS off: EASU writes the frame itself).
+struct Easu {
+    shader: vk::ShaderModule,
+    layout: vk::PipelineLayout,
+    into_image: vk::Pipeline,
+    into_frame: vk::Pipeline,
+}
+
+impl Easu {
+    fn new(d: &ash::Device, set_layout: vk::DescriptorSetLayout, color_format: vk::Format) -> Result<Easu, VkError> {
+        let mut me = Easu { shader: vk::ShaderModule::null(), layout: vk::PipelineLayout::null(), into_image: vk::Pipeline::null(), into_frame: vk::Pipeline::null() };
+        let made = (|| -> Result<(), VkError> {
+            let spirv = fsr_easu_spirv();
+            me.shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spirv), None) }.ctx("vkCreateShaderModule")?;
+            let set_layouts = [set_layout];
+            let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::FRAGMENT).offset(0).size(64)];
+            me.layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&ranges), None) }
+                .ctx("vkCreatePipelineLayout")?;
+            me.into_image = fullscreen_pipeline(d, me.shader, me.layout, color_format, false)?;
+            me.into_frame = fullscreen_pipeline(d, me.shader, me.layout, color_format, true)?;
+            Ok(())
+        })();
+        match made {
+            Ok(()) => Ok(me),
+            Err(e) => {
+                me.destroy(d);
+                Err(e)
+            }
+        }
+    }
+
+    fn destroy(&self, d: &ash::Device) {
+        // SAFETY: the device is idle or the objects are not in use; null handles are skipped
+        unsafe {
+            if self.into_image != vk::Pipeline::null() {
+                d.destroy_pipeline(self.into_image, None);
+            }
+            if self.into_frame != vk::Pipeline::null() {
+                d.destroy_pipeline(self.into_frame, None);
+            }
+            if self.layout != vk::PipelineLayout::null() {
+                d.destroy_pipeline_layout(self.layout, None);
+            }
+            if self.shader != vk::ShaderModule::null() {
+                d.destroy_shader_module(self.shader, None);
+            }
+        }
+    }
 }
 
 struct WorldSlot {
@@ -97,9 +203,12 @@ struct WorldSlot {
     depth: Target,
     /// The result of a post-process pass below 100 % (the upscale reads it instead of `color`); null unless `has_post`.
     post: Target,
-    /// The upscale's descriptor sets reading `color` and `post`.
+    /// FSR 1's EASU result, an image of the frame's size (null unless FSR 1 ran at this size).
+    fsr: Target,
+    /// The upscale's descriptor sets reading `color`, `post` and `fsr`.
     set: vk::DescriptorSet,
     post_set: vk::DescriptorSet,
+    fsr_set: vk::DescriptorSet,
 }
 
 /// The world targets of the frame slots, the upscale pipeline and its descriptors.
@@ -112,6 +221,10 @@ pub struct WorldTargets {
     /// The slots' depth images can be sampled (TAAU reads them).
     depth_sampled: bool,
     slots: Vec<WorldSlot>,
+    /// FSR 1's EASU pass, made on first use.
+    easu: Option<Easu>,
+    /// The size of the slots' `fsr` images (0 x 0: none).
+    fsr_size: (u32, u32),
     shader: vk::ShaderModule,
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
@@ -129,6 +242,8 @@ impl WorldTargets {
             has_post: false,
             depth_sampled: false,
             slots: Vec::new(),
+            easu: None,
+            fsr_size: (0, 0),
             shader: vk::ShaderModule::null(),
             set_layout: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
@@ -166,10 +281,10 @@ impl WorldTargets {
             .max_lod(0.0);
         self.sampler = unsafe { d.create_sampler(&sampler, None) }.ctx("vkCreateSampler")?;
         let sizes = [
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(2 * frames as u32),
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(2 * frames as u32),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(3 * frames as u32),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(3 * frames as u32),
         ];
-        self.pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(2 * frames as u32).pool_sizes(&sizes), None) }
+        self.pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(3 * frames as u32).pool_sizes(&sizes), None) }
             .ctx("vkCreateDescriptorPool")?;
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_main"),
@@ -203,7 +318,15 @@ impl WorldTargets {
         self.pipeline = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
         // (the slots' images are made by `resize`)
         self.slots = (0..frames)
-            .map(|_| WorldSlot { color: Target::null(), depth: Target::null(), post: Target::null(), set: vk::DescriptorSet::null(), post_set: vk::DescriptorSet::null() })
+            .map(|_| WorldSlot {
+                color: Target::null(),
+                depth: Target::null(),
+                post: Target::null(),
+                fsr: Target::null(),
+                set: vk::DescriptorSet::null(),
+                post_set: vk::DescriptorSet::null(),
+                fsr_set: vk::DescriptorSet::null(),
+            })
             .collect();
         Ok(())
     }
@@ -249,13 +372,15 @@ impl WorldTargets {
             }
         }
         unsafe { d.reset_descriptor_pool(self.pool, vk::DescriptorPoolResetFlags::empty()) }.ctx("vkResetDescriptorPool")?;
-        let layouts = vec![self.set_layout; 2 * self.slots.len()];
+        let layouts = vec![self.set_layout; 3 * self.slots.len()];
         let sets = unsafe { d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&layouts)) }
             .ctx("vkAllocateDescriptorSets")?;
         let sampler = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
-        for (slot, pair) in self.slots.iter_mut().zip(sets.chunks(2)) {
+        for (slot, pair) in self.slots.iter_mut().zip(sets.chunks(3)) {
             slot.set = pair[0];
             slot.post_set = pair[1];
+            // (written when FSR 1 makes its image)
+            slot.fsr_set = pair[2];
             for (set, view) in [(pair[0], slot.color.view), (pair[1], slot.post.view)] {
                 if view == vk::ImageView::null() {
                     continue;
@@ -279,14 +404,57 @@ impl WorldTargets {
             self.device.destroy_target(&mut s.color);
             self.device.destroy_target(&mut s.depth);
             self.device.destroy_target(&mut s.post);
+            self.device.destroy_target(&mut s.fsr);
             s.set = vk::DescriptorSet::null();
             s.post_set = vk::DescriptorSet::null();
+            s.fsr_set = vk::DescriptorSet::null();
         }
+        self.fsr_size = (0, 0);
     }
 
-    /// The bytes the targets hold now (colour 4 bytes, depth 4 bytes a pixel, per slot).
+    /// FSR 1 (LOWEND-4): makes the EASU pass (once) and the slots' images of the frame's size `frame` (after the device is idle, when they
+    /// existed at another size), and points the slots' third descriptor set at them.
+    fn ensure_fsr(&mut self, frame: (u32, u32)) -> Result<(), VkError> {
+        let d = self.device.raw().clone();
+        if self.easu.is_none() {
+            self.easu = Some(Easu::new(&d, self.set_layout, self.color_format)?);
+        }
+        if self.fsr_size == frame {
+            return Ok(());
+        }
+        // SAFETY: the device is alive; the call only waits
+        unsafe {
+            let _ = d.device_wait_idle();
+        }
+        self.fsr_size = (0, 0);
+        let extent = vk::Extent2D { width: frame.0, height: frame.1 };
+        let sampler = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
+        for slot in &mut self.slots {
+            self.device.destroy_target(&mut slot.fsr);
+            slot.fsr = self.device.create_target(
+                extent,
+                self.color_format,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+                vk::ImageAspectFlags::COLOR,
+                "FSR 1 upscaled picture",
+            )?;
+            let image = [vk::DescriptorImageInfo::default().image_view(slot.fsr.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+            let writes = [
+                vk::WriteDescriptorSet::default().dst_set(slot.fsr_set).dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image),
+                vk::WriteDescriptorSet::default().dst_set(slot.fsr_set).dst_binding(1).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sampler),
+            ];
+            // SAFETY: the set is allocated (by `resize`), nothing uses it (the device is idle); the view is alive
+            unsafe { d.update_descriptor_sets(&writes, &[]) };
+        }
+        self.fsr_size = frame;
+        Ok(())
+    }
+
+    /// The bytes the targets hold now (colour 4 bytes, depth 4 bytes a pixel, per slot; FSR 1's image 4 bytes a pixel of the frame).
     pub fn bytes(&self) -> u64 {
-        u64::from(self.size.0) * u64::from(self.size.1) * if self.has_post { 12 } else { 8 } * self.slots.len() as u64
+        let world = u64::from(self.size.0) * u64::from(self.size.1) * if self.has_post { 12 } else { 8 };
+        let fsr = u64::from(self.fsr_size.0) * u64::from(self.fsr_size.1) * 4;
+        (world + fsr) * self.slots.len() as u64
     }
 }
 
@@ -297,6 +465,9 @@ impl Drop for WorldTargets {
         unsafe {
             let _ = d.device_wait_idle();
             self.free_images();
+            if let Some(e) = self.easu.take() {
+                e.destroy(&d);
+            }
             if self.pipeline != vk::Pipeline::null() {
                 d.destroy_pipeline(self.pipeline, None);
             }
@@ -499,7 +670,16 @@ impl Inner {
             }
             return;
         };
-        let Some(t) = world.as_ref() else { return };
+        let Some(t) = world.as_mut() else { return };
+        // FSR 1 (LOWEND-4): its pass and image are made before anything is recorded; a failure is the plain bilinear upscale
+        let mut fsr_ok = false;
+        if matches!(upscaler, Upscaler::Fsr(_)) && scope.percent < 100 && !scope.post.is_temporal() {
+            match t.ensure_fsr((scope.saved.extent.width, scope.saved.extent.height)) {
+                Ok(()) => fsr_ok = true,
+                Err(e) => unsup.error("the FSR 1 passes", &e),
+            }
+        }
+        let t: &WorldTargets = t;
         let world_ctx = frame.ctx;
         // (ending the scope resolves a multisampled world into the world target)
         frame.end_rendering(&device);
@@ -634,17 +814,91 @@ impl Inner {
             frame.begin_rendering_ops(&device, vk::AttachmentLoadOp::LOAD, vk::AttachmentLoadOp::CLEAR);
             return;
         }
-        // the colour is overwritten whole; the GUI clears the depth itself, so a cleared depth is what it expects
-        frame.begin_rendering_ops(&device, vk::AttachmentLoadOp::DONT_CARE, vk::AttachmentLoadOp::CLEAR);
         let ext = scope.saved.extent;
         let raw = device.raw();
+        if let (true, Some(easu)) = (fsr_ok, t.easu.as_ref()) {
+            // FSR 1: EASU reads the world target (or the anti-aliased copy of it) with 12 taps and writes a picture of the frame's size, RCAS
+            // sharpens that into the frame (with RCAS off, strength 0, EASU writes the frame itself)
+            let con = crate::emu::fsr::rcas_con(if let Upscaler::Fsr(p) = upscaler { p } else { 0 });
+            let push = crate::emu::fsr::easu_push(&crate::emu::fsr::easu_constants((t.size.0 as f32, t.size.1 as f32), (ext.width as f32, ext.height as f32)));
+            let viewport = vk::Viewport { x: 0.0, y: 0.0, width: ext.width as f32, height: ext.height as f32, min_depth: 0.0, max_depth: 1.0 };
+            let scissor = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: ext };
+            if con > 0.0 {
+                let (b, bs, bd) = image_barrier(
+                    slot.fsr.image,
+                    vk::ImageAspectFlags::COLOR,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    (vk::PipelineStageFlags::FRAGMENT_SHADER, vk::AccessFlags::SHADER_READ),
+                    (vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags::COLOR_ATTACHMENT_WRITE),
+                );
+                // SAFETY: `cmd` is recording outside a rendering scope; the image is the slot's own
+                unsafe { raw.cmd_pipeline_barrier(cmd, bs, bd, vk::DependencyFlags::empty(), &[], &[], &[b]) };
+                let att = [vk::RenderingAttachmentInfo::default()
+                    .image_view(slot.fsr.view)
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    // (every pixel is written)
+                    .load_op(vk::AttachmentLoadOp::DONT_CARE)
+                    .store_op(vk::AttachmentStoreOp::STORE)];
+                let info = vk::RenderingInfo::default().render_area(scissor).layer_count(1).color_attachments(&att);
+                // SAFETY: `cmd` is recording outside a rendering scope; the pipeline, layout and set are alive and made for this colour format
+                unsafe {
+                    device.cmd_begin_rendering(cmd, &info);
+                    raw.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, easu.into_image);
+                    raw.cmd_set_viewport(cmd, 0, &[viewport]);
+                    raw.cmd_set_scissor(cmd, 0, &[scissor]);
+                    raw.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, easu.layout, 0, &[upscale_set], &[]);
+                    raw.cmd_push_constants(cmd, easu.layout, vk::ShaderStageFlags::FRAGMENT, 0, &push);
+                    raw.cmd_draw(cmd, 3, 1, 0, 0);
+                    device.cmd_end_rendering(cmd);
+                }
+                let (b, bs, bd) = image_barrier(
+                    slot.fsr.image,
+                    vk::ImageAspectFlags::COLOR,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    (vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags::COLOR_ATTACHMENT_WRITE),
+                    (vk::PipelineStageFlags::FRAGMENT_SHADER, vk::AccessFlags::SHADER_READ),
+                );
+                // SAFETY: as above
+                unsafe { raw.cmd_pipeline_barrier(cmd, bs, bd, vk::DependencyFlags::empty(), &[], &[], &[b]) };
+                frame.begin_rendering_ops(&device, vk::AttachmentLoadOp::DONT_CARE, vk::AttachmentLoadOp::CLEAR);
+                // SAFETY: a scope is open on `cmd`; the pipeline, layout and set are alive and made for this colour format
+                unsafe {
+                    raw.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, t.pipeline);
+                    raw.cmd_set_viewport(cmd, 0, &[viewport]);
+                    raw.cmd_set_scissor(cmd, 0, &[scissor]);
+                    raw.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, t.layout, 0, &[slot.fsr_set], &[]);
+                    let pc = push_bytes((ext.width, ext.height), (ext.width, ext.height), 3, con);
+                    raw.cmd_push_constants(cmd, t.layout, vk::ShaderStageFlags::FRAGMENT, 0, &pc);
+                    raw.cmd_draw(cmd, 3, 1, 0, 0);
+                }
+            } else {
+                frame.begin_rendering_ops(&device, vk::AttachmentLoadOp::DONT_CARE, vk::AttachmentLoadOp::CLEAR);
+                // SAFETY: a scope is open on `cmd`; the pipeline, layout and set are alive and made for this colour format
+                unsafe {
+                    raw.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, easu.into_frame);
+                    raw.cmd_set_viewport(cmd, 0, &[viewport]);
+                    raw.cmd_set_scissor(cmd, 0, &[scissor]);
+                    raw.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, easu.layout, 0, &[upscale_set], &[]);
+                    raw.cmd_push_constants(cmd, easu.layout, vk::ShaderStageFlags::FRAGMENT, 0, &push);
+                    raw.cmd_draw(cmd, 3, 1, 0, 0);
+                }
+            }
+            // (the passes bound their own pipelines, sets and dynamic state)
+            frame.reset_bound();
+            return;
+        }
+        // the colour is overwritten whole; the GUI clears the depth itself, so a cleared depth is what it expects
+        frame.begin_rendering_ops(&device, vk::AttachmentLoadOp::DONT_CARE, vk::AttachmentLoadOp::CLEAR);
         // SAFETY: a scope is open on `cmd`; the pipeline, layout and set are alive and made for this colour format
         unsafe {
             raw.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, t.pipeline);
             raw.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: ext.width as f32, height: ext.height as f32, min_depth: 0.0, max_depth: 1.0 }]);
             raw.cmd_set_scissor(cmd, 0, &[vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: ext }]);
             raw.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, t.layout, 0, &[upscale_set], &[]);
-            let pc = push_bytes(t.size, (ext.width, ext.height), upscaler);
+            let (mode, con) = upscaler.mode();
+            let pc = push_bytes(t.size, (ext.width, ext.height), mode, con);
             raw.cmd_push_constants(cmd, t.layout, vk::ShaderStageFlags::FRAGMENT, 0, &pc);
             raw.cmd_draw(cmd, 3, 1, 0, 0);
         }
@@ -783,13 +1037,28 @@ mod tests {
     }
 
     #[test]
-    fn the_push_block_is_the_sizes_and_the_mode() {
-        let b = push_bytes((960, 540), (1920, 1080), Upscaler::Bilinear);
+    fn the_push_block_is_the_sizes_the_mode_and_the_rcas_constant() {
+        let (mode, con) = Upscaler::Bilinear.mode();
+        let b = push_bytes((960, 540), (1920, 1080), mode, con);
         assert_eq!(f32::from_le_bytes(b[0..4].try_into().unwrap()), 960.0);
         assert_eq!(f32::from_le_bytes(b[4..8].try_into().unwrap()), 540.0);
         assert_eq!(f32::from_le_bytes(b[8..12].try_into().unwrap()), 1920.0);
         assert_eq!(f32::from_le_bytes(b[12..16].try_into().unwrap()), 1080.0);
         assert_eq!(u32::from_le_bytes(b[16..20].try_into().unwrap()), 1);
-        assert_eq!(u32::from_le_bytes(push_bytes((1, 1), (1, 1), Upscaler::Nearest)[16..20].try_into().unwrap()), 0);
+        assert_eq!(f32::from_le_bytes(b[20..24].try_into().unwrap()), 0.0);
+        let (mode, con) = Upscaler::Nearest.mode();
+        assert_eq!(u32::from_le_bytes(push_bytes((1, 1), (1, 1), mode, con)[16..20].try_into().unwrap()), 0);
+        let (mode, con) = Upscaler::SharpBilinear(50).mode();
+        let b = push_bytes((1, 1), (1, 1), mode, con);
+        assert_eq!(u32::from_le_bytes(b[16..20].try_into().unwrap()), 2);
+        assert_eq!(f32::from_le_bytes(b[20..24].try_into().unwrap()), 0.5);
+    }
+
+    /// Sharp Bilinear at 0 % is plain bilinear (the pass has nothing to do); a failed FSR 1 is bilinear too.
+    #[test]
+    fn the_single_pass_forms_fall_back_to_bilinear() {
+        assert_eq!(Upscaler::SharpBilinear(0).mode(), (1, 0.0));
+        assert_eq!(Upscaler::Fsr(50).mode(), (1, 0.0));
+        assert_eq!(Upscaler::SharpBilinear(100).mode(), (2, 1.0));
     }
 }

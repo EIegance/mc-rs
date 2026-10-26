@@ -341,10 +341,18 @@ mod real {
         });
     }
 
-    /// Render Scale: the world target is stretched over the frame (`upscaler` as `render_scale::upscaler`: 0 nearest, 1 bilinear) and the GUI is
-    /// drawn on the frame itself after it.
-    pub fn world_end(upscaler: u8) {
-        let u = if upscaler == 0 { render_vk::emu::world_target::Upscaler::Nearest } else { render_vk::emu::world_target::Upscaler::Bilinear };
+    /// Render Scale: the world target is stretched over the frame (`upscaler` as `render_scale::upscaler`; `sharpness` per cent for Sharp Bilinear
+    /// and FSR 1) and the GUI is drawn on the frame itself after it. `taau` is not a stretch of its own: a frame it could not resolve is bilinear.
+    pub fn world_end(upscaler: u8, sharpness: u8) {
+        use crate::render_scale::{FSR, SHARP};
+        use render_vk::emu::world_target::Upscaler;
+        let sharpness = sharpness.min(100);
+        let u = match upscaler {
+            0 => Upscaler::Nearest,
+            SHARP => Upscaler::SharpBilinear(sharpness),
+            FSR => Upscaler::Fsr(sharpness),
+            _ => Upscaler::Bilinear,
+        };
         render_vk::emu::world_target::world_end(u);
     }
 
@@ -982,7 +990,7 @@ mod none {
     /// No Vulkan in this build: nothing to tell.
     pub fn taau_camera(_proj: [f32; 16], _mv: [f32; 16], _pos: [f64; 3], _jitter: [f32; 2], _sharpness: u8, _cut: bool) {}
 
-    pub fn world_end(_upscaler: u8) {}
+    pub fn world_end(_upscaler: u8, _sharpness: u8) {}
 
     /// No Vulkan in this build: no emulator to take the camera.
     pub fn snapshot_camera() -> bool {

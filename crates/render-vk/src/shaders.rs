@@ -30,6 +30,11 @@ pub fn upscale_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/upscale.spv")))
 }
 
+/// FSR 1's upscaling pass (LOWEND-4, EASU): entry points `vs_main` and `fs_main` (`fsr_easu.wgsl`).
+pub fn fsr_easu_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/fsr_easu.spv")))
+}
+
 /// The terrain's culling compute shader: entry point `cs_main` (`terrain_cull.wgsl`, VK11).
 pub fn terrain_cull_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain_cull.spv")))

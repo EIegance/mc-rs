@@ -24,6 +24,7 @@ pub mod cloud;
 pub mod draw;
 pub mod dry;
 pub mod flat;
+pub mod fsr;
 pub mod glenum;
 pub mod gpu;
 pub mod gui;
