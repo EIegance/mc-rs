@@ -51,6 +51,8 @@ Work fast and stay in scope.
   root. Never delete a worktree or a target dir you did not create. Delete your VM target dirs when done
   (`preland.py` does it unless `--keep`).
 - Don't read CLAUDE.md, docs/DECISIONS.md, docs/history/* or docs/PERF.md whole; grep.
+- Never edit `docs/QUEUE.md` (the coordinator owns it; agent edits there conflicted at every land). Put status notes in
+  your report and decision file.
 - Big edits: write a Python edit script with the Write tool and run it.
 - Wait for your own background jobs in the foreground; never end your turn while one runs.
 - Unsure about a feature decision that the spec doesn't settle: pick the option closest to the spec, note it in
