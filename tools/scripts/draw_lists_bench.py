@@ -78,6 +78,7 @@ def main():
     ap.add_argument("--views", default="8,16,32")
     ap.add_argument("--places", default="surface,cave")
     ap.add_argument("--renderer", default="vulkan")
+    ap.add_argument("--sview", type=int, default=15, help="the server's view distance of the bench world (chunks kept loaded)")
     ap.add_argument("--knob", default="draw_lists", choices=["draw_lists", "be_cache"],
                     help="draw_lists: PERF-1/2 (MC_GFX_DRAW_LISTS); be_cache: PERF-3 alone (MC_BE_LIST_CACHE=0|1, draw_lists on)")
     ap.add_argument("--wait", type=int, default=900, help="seconds to wait for other game clients before measuring anyway")
@@ -90,7 +91,7 @@ def main():
             for view in map(int, a.views.split(",")):
                 for setting in (settings if rnd % 2 == 0 else settings[::-1]):
                     tag = f"dl-{place}-{view}-{setting}-{rnd}"
-                    cmd = [sys.executable, "-I", str(HERE / "perf_bench.py"), "run", "rust", "--exe", a.exe, "--tag", tag, "--view", "15", "--render", "0",
+                    cmd = [sys.executable, "-I", str(HERE / "perf_bench.py"), "run", "rust", "--exe", a.exe, "--tag", tag, "--view", str(a.sview), "--render", "0",
                            "--x", str(x), "--y", str(y), "--z", str(z), "--warm", str(warm), "--spin", str(spin), "--fly", str(fly), "--timeout", "900",
                            "--env", f"MC_GFX_RENDERER={a.renderer}", "--env", f"MC_GFX_RENDER_DISTANCE={view}", "--env", (f"MC_GFX_DRAW_LISTS={setting}" if a.knob == "draw_lists" else f"MC_BE_LIST_CACHE={'1' if setting == 'on' else '0'}"),
                            "--env", "MC_GFX_FPS_LIMIT=unlimited"]
