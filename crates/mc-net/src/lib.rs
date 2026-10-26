@@ -13,6 +13,7 @@ pub use mc_jvm::jstring::JString;
 
 pub mod cfb8;
 pub mod ench_channel;
+pub mod ext_channel;
 pub mod packets;
 pub mod packets_gen;
 mod registry;

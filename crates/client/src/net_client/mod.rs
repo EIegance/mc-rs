@@ -298,6 +298,10 @@ pub struct Remote {
     /// that layout (ENCH-6), so the acknowledgement is on by default; a test can clear it to be a vanilla-like client at an extended
     /// table (lapis from the inventory, the level cost as the green number).
     pub ench_ack: bool,
+    /// `MCRS|Ext` (extension `modern-trapdoors`): the server announced the switch, so this client's world predicts the modern placement.
+    /// False for a vanilla server, a Rust one without the switch and a client that never registers (it then predicts vanilla). The
+    /// world is set from it on every login and dimension change (`game::remote`).
+    pub modern_trapdoors: bool,
     /// The block of the last use packet (15) that named one, and the ticks since it (EXT-SORT-7: a window that opens soon after is that block's).
     last_use: Option<(i32, i32, i32)>,
     use_age: u32,
@@ -387,6 +391,7 @@ impl Remote {
             #[cfg(test)]
             vanilla: false,
             ench_ack: true,
+            modern_trapdoors: false,
             last_use: None,
             use_age: 0,
         }
@@ -524,13 +529,24 @@ impl Remote {
         #[cfg(not(test))]
         let announce = true;
         if announce {
-            // (one REGISTER lists both channels; a server with the rework off ignores the second, a vanilla one both)
-            let data = mc_net::ench_channel::register_list(&[mc_net::skin_channel::CHANNEL, mc_net::ench_channel::CHANNEL]);
+            // (one REGISTER lists the three channels; a server with the rework off ignores the second, a vanilla one all of them)
+            let data = mc_net::ench_channel::register_list(&[mc_net::skin_channel::CHANNEL, mc_net::ench_channel::CHANNEL, mc_net::ext_channel::CHANNEL]);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
         }
         if let Some(Ok(data)) = skin.map(mc_net::skin_channel::encode_upload) {
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
         }
+    }
+
+    /// `MCRS|Ext` of the server: `modern-trapdoors` on sets this client's world to predict the modern placement; any other payload (an
+    /// unknown VERSION included) is refused and the prediction stays vanilla.
+    fn ext_message(&mut self, data: Option<&[u8]>, world: &mut World) {
+        let Some(flags) = data.and_then(mc_net::ext_channel::decode) else {
+            self.note(format!("{}: refused", mc_net::ext_channel::CHANNEL));
+            return;
+        };
+        self.modern_trapdoors = mc_net::ext_channel::modern_trapdoors(flags);
+        world.modern_trapdoors = self.modern_trapdoors;
     }
 
     /// A `MCRS|Ench` message of the server: its Config is acknowledged (when this client has the table layout, `ench_ack`), a Notice
@@ -1052,6 +1068,9 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_net::ench_channel::CHANNEL {
                     self.ench_message(p.data.as_deref(), ev);
+                }
+                if p.channel.to_string() == mc_net::ext_channel::CHANNEL {
+                    self.ext_message(p.data.as_deref(), world);
                 }
                 if p.channel.to_string() == "MC|TrList" {
                     let data = p.data.unwrap_or_default();
@@ -1899,6 +1918,44 @@ mod tests {
             let p = &server.host.server.net().players[0];
             assert_eq!(got, if on { vec![text.clone()] } else { vec![] }, "rework {on}");
             assert_eq!((p.ench_registered, p.ench_capable), (on, on && ack), "rework {on}, ack {ack}");
+            remote.disconnect();
+            server.step();
+            server.step();
+            server.shutdown();
+        }
+    }
+
+    /// `MCRS|Ext` (extension `modern-trapdoors`): the client's world predicts the modern placement only when the server announces the switch
+    /// in answer to its REGISTER. A server with the switch off says nothing, and a vanilla-like client never registers: both predict vanilla.
+    #[test]
+    fn the_client_predicts_modern_trapdoors_only_when_the_server_announces_them() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        for (server_on, vanilla, want) in [(true, false, true), (false, false, false), (true, true, false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let pipe = MemoryPipe::new();
+            let mut host = host_config(tmp.path());
+            host.modern_trapdoors = server_on;
+            let mut server = IntegratedServer::open(IntegratedConfig::new(host, "McLocal"), pipe.clone()).expect("the world opens");
+            server.step();
+            let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+            remote.vanilla = vanilla;
+            let mut steps = 0;
+            loop {
+                server.step();
+                steps += 1;
+                match remote.pump_login() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                    Err(f) => panic!("the login failed: {f:?}"),
+                }
+            }
+            let mut world = live_client_world();
+            assert!(!world.modern_trapdoors, "before the announcement the prediction is vanilla");
+            for _ in 0..20 {
+                server.step();
+                remote.tick(&mut world);
+            }
+            assert_eq!((world.modern_trapdoors, remote.modern_trapdoors), (want, want), "server {server_on}, vanilla client {vanilla}");
             remote.disconnect();
             server.step();
             server.step();

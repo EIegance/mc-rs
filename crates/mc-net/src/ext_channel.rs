@@ -1,0 +1,65 @@
+//! `MCRS|Ext`: the plugin channel (packet 250, extension, not a vanilla one) on which a Rust server announces the switches of its
+//! extensions that change what a client predicts. Today that is one flag, `modern-trapdoors` (a trapdoor places on a floor or a
+//! ceiling and needs no support): a client predicts that placement only when its server says so. A vanilla server never says so,
+//! and neither does a Rust server with the switch off, so those clients predict vanilla.
+//!
+//! Same convention as `MCRS|Ench`: a Rust client announces the channel in its `REGISTER` message; the server answers once per
+//! REGISTER with `[VERSION][flags]`. A server with the switch off sends nothing at all. A payload of an unknown VERSION or of
+//! another length is ignored by the client, which then predicts vanilla.
+
+/// The channel's name (at most 20 characters, the limit of packet 250's channel string).
+pub const CHANNEL: &str = "MCRS|Ext";
+/// The payload format.
+pub const VERSION: u8 = 1;
+/// Bit 0: the server runs `modern-trapdoors`.
+pub const FLAG_MODERN_TRAPDOORS: u8 = 1;
+/// A `REGISTER` over this is refused before it is looked at (the same limit as the other channels).
+pub const MAX_PAYLOAD: usize = 16 * 1024;
+
+/// Whether a `REGISTER` message lists this channel (NUL separated names).
+pub fn registers(data: &[u8]) -> bool {
+    data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == CHANNEL.as_bytes())
+}
+
+/// The server's announcement: `[VERSION][flags]`.
+pub fn encode(flags: u8) -> Vec<u8> {
+    vec![VERSION, flags]
+}
+
+/// The flags of a payload; `None` for a payload of another length or VERSION.
+pub fn decode(data: &[u8]) -> Option<u8> {
+    match data {
+        [VERSION, flags] => Some(*flags),
+        _ => None,
+    }
+}
+
+/// Whether the flags say `modern-trapdoors` is on.
+pub fn modern_trapdoors(flags: u8) -> bool {
+    flags & FLAG_MODERN_TRAPDOORS != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_announcement_round_trips_and_only_the_known_version_counts() {
+        assert_eq!(decode(&encode(FLAG_MODERN_TRAPDOORS)), Some(FLAG_MODERN_TRAPDOORS));
+        assert!(modern_trapdoors(decode(&encode(FLAG_MODERN_TRAPDOORS)).unwrap()));
+        assert!(!modern_trapdoors(decode(&encode(0)).unwrap()));
+        assert_eq!(decode(&[VERSION + 1, FLAG_MODERN_TRAPDOORS]), None, "an unknown VERSION is ignored");
+        assert_eq!(decode(&[VERSION]), None);
+        assert_eq!(decode(&[VERSION, 1, 0]), None);
+        assert_eq!(decode(&[]), None);
+    }
+
+    #[test]
+    fn a_register_lists_the_channel_among_others() {
+        assert!(registers(CHANNEL.as_bytes()));
+        assert!(registers(b"MCRS|Skin\0MCRS|Ench\0MCRS|Ext"));
+        assert!(!registers(b"MCRS|Ext2"));
+        assert!(!registers(b"xMCRS|Ext"));
+        assert!(!registers(&vec![b'a'; MAX_PAYLOAD + 1]));
+    }
+}

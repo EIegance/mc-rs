@@ -43,6 +43,7 @@ pub mod respawn;
 pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
+pub mod ext_net;
 pub mod tickstat;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
@@ -343,6 +344,8 @@ pub struct Net {
     pub announce_achievements: bool,
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
+    /// `modern-trapdoors` is on: a client that registers `MCRS|Ext` is told so (`ext_net`). Off = nothing is sent.
+    pub modern_trapdoors: bool,
     /// `mob-difficulty` (DMD-1, extension, default off = None): the Dynamic Mob Difficulty parameters (the commands of DMD-3 read it).
     pub dmd_config: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
     /// The parameter file `mob-difficulty.properties` (DMD-3: the exemption commands rewrite its `exempt.players` line, `reload` reads it).
@@ -485,6 +488,7 @@ impl Net {
             share_skins: true,
             announce_achievements: false,
             ench_config: None,
+            modern_trapdoors: false,
             dmd_config: None,
             dmd_file: None,
             achievement_records: std::collections::HashMap::new(),
@@ -1391,6 +1395,7 @@ impl Server {
         for o in self.net().others.iter_mut() {
             o.world.modern_trapdoors = on;
         }
+        self.net().modern_trapdoors = on;
     }
 
     /// The extension `simulation-distance` (D1): sets [`World::simulation_distance`] on the overworld, the Nether and the End, clamped
