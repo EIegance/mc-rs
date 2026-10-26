@@ -37,7 +37,8 @@ Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `
 | DMD-6 | skeleton burst | S | builder | running (with DMD-5) |
 | DMD-7 | parkour leap (adapted from mobs-attempt-parkour, 1.6.4 physics simulated) | M | Sonnet + Opus review | todo (after 4) |
 | DMD-8 | config reference + playtest checklist + tick-cost A/B | S | Haiku | landed (docs/extensions/dynamic-mob-difficulty-{config,playtest}.md) |
-| DMD-PERF | Profile the DMD-on tick: 60 mobs at level 60 = 15.8 ms vs 6.9 off (dmd_tick_bench.py); expected from more chasing (pathfinding with larger follow range), check for a hot path (detection queries, ping, attach) and fix what is not inherent | S | builder | todo |
+| DMD-PERF | profiled: +8.2 of +8.5 ms is vanilla A* (World::find_path) growing with the larger follow range (nodes ~ range^2); extension bookkeeping <= 0.3 ms; no game change (docs/decisions dmd-perf) | S | builder | landed |
+| PATH-PERF | Lossless (Lithium-style) A* speedup, vanilla-identical paths: `blocking_type` is 39 % of a busy DMD tick, plus `valid_node` and the node map; e.g. cached block-type lookups per search, a flat node map instead of a hash map, early-out for failed floods only where identical. Gate: the oracle path tests (oracle_* mob tests identical) + perfbench A/B (`remote.py perf --probe-args`, dmd_tick_bench.py). Helps vanilla and DMD | M | builder | todo |
 
 ## Running (2026-10-17 00:10 UTC; user playtests on the PC: all builds/tests on GCP only; landed log below)
 | # | Item | Size | Model | Status |
