@@ -1,0 +1,13 @@
+# CLOUDS-FAR reference (Vulkan, fancy clouds): the option off draws the vanilla clouds (the saved world of plains, its clouds cached on the graphics card)
+golden=plains
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=180
+pitch=8
+time=6000
+weather=clear
+wait=200

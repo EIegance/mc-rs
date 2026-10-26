@@ -184,6 +184,17 @@ pub static SETTINGS: &[Setting] = &[
     tog("stars", Details, "Stars", "on", Live).env(&["MC_GFX_STARS"]).hint("Off leaves the stars out."),
     tog("sun_moon", Details, "Sun and Moon", "on", Live).env(&["MC_GFX_SUN_MOON"]).hint("Off leaves the sun and the moon out."),
     tog("clouds", Details, "Clouds", "on", Live).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says."),
+    tog("clouds_far", Details, "Far Clouds", "off", Live)
+        .env(&["MC_GFX_CLOUDS_FAR"])
+        .hint("The clouds reach past the render distance and fade out towards their end instead of stopping in the fog; off is vanilla's."),
+    slider("clouds_far_distance", Details, "Far Cloud Dist.", 8, 64, 1, "", "32", Live)
+        .needs("clouds_far")
+        .env(&["MC_GFX_CLOUDS_FAR_DISTANCE"])
+        .hint("How many chunks away the far clouds end."),
+    slider("clouds_far_fade", Details, "Far Cloud Fade", 0, 100, 5, "%", "70", Live)
+        .needs("clouds_far")
+        .env(&["MC_GFX_CLOUDS_FAR_FADE"])
+        .hint("Where the far clouds begin to fade, as a share of their distance; 100% is a hard edge."),
     tog("animated_textures", Details, "Animated Textures", "on", Live)
         .env(&["MC_GFX_ANIMATED_TEXTURES"])
         .hint("Off keeps water, lava, fire, the portal, the compass and the clock on their first frame."),

@@ -278,7 +278,10 @@ impl SkyRenderer {
 
     /// `renderClouds(tickDelta)`: `cam` is the camera's interpolated position (`lastX + (x - lastX) * tickDelta`
     /// for x / z, `prevY + (y - prevY) * tickDelta` for y), `ticks` the world renderer's tick counter.
-    pub fn render_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32, fancy: bool, phase: CloudPhase) {
+    ///
+    /// `far` (CLOUDS-FAR, not vanilla; `None` is vanilla's clouds): the clouds reach the fade's end and turn transparent towards it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32, fancy: bool, phase: CloudPhase, far: Option<crate::clouds_far::Fade>) {
         // (`MC_GFX_DIFF=vk_cached_clouds` draws the clouds at other times too)
         let ticks = ticks.wrapping_add(DIFF_TICKS.load(std::sync::atomic::Ordering::Relaxed));
         let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Sky);
@@ -286,7 +289,7 @@ impl SkyRenderer {
             return;
         }
         if fancy {
-            self.render_fancy_clouds(ctx, env, cam, ticks, partial, phase);
+            self.render_fancy_clouds(ctx, env, cam, ticks, partial, phase, far);
             return;
         }
         let mut t = crate::buf_pool::tesselator();
@@ -318,6 +321,11 @@ impl SkyRenderer {
         t.begin();
         t.color_f(var7, var8, var9, 0.8);
         let mut var22 = -var3 * var4;
+        // (CLOUDS-FAR: the grid out to the fade's end, every vertex with its own alpha, instead of the 16 x 16 squares below)
+        if let Some(fade) = far {
+            fast_cells_far(&mut t, &fade, [var7, var8, var9], var19, var20, var21);
+            var22 = var3 * var4;
+        }
         while var22 < var3 * var4 {
             let mut var23 = -var3 * var4;
             while var23 < var3 * var4 {
@@ -341,7 +349,8 @@ impl SkyRenderer {
     }
 
     /// `renderFancyClouds(tickDelta)`; `phase`: both passes (the original), or one of them (SOD-22b).
-    fn render_fancy_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32, phase: CloudPhase) {
+    #[allow(clippy::too_many_arguments)]
+    fn render_fancy_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32, phase: CloudPhase, far: Option<crate::clouds_far::Fade>) {
         let passes = phase.passes();
         let mut t = crate::buf_pool::tesselator();
         unsafe { gl::Disable(gl::CULL_FACE) };
@@ -371,7 +380,29 @@ impl SkyRenderer {
         let fv = FancyVars { var12, var16, var17, var18, var22, var23, var37, var39 };
         // one cell of the 8 x 8 grid: its faces, as one tesselator batch (`var28`, `var29`: the cell)
         let cell = |t: &mut render_gl::Tesselator, var28: i32, var29: i32| fancy_cell(t, &fv, var28, var29);
-        if native_clouds() && crate::vk_backend::cached_clouds() {
+        if let Some(fade) = far {
+            // CLOUDS-FAR (not vanilla): the grid reaches the fade's end and every vertex has its own alpha, so the cached mesh (a fixed 8 x 8
+            // grid with one colour a face group) is not used: one batch of all the cells, drawn by both passes
+            t.begin();
+            let n = crate::clouds_far::fancy_cells(fade.end);
+            for var28 in (-n + 1)..=n {
+                for var29 in (-n + 1)..=n {
+                    fancy_cell_far(&mut t, &fv, var28, var29, &fade);
+                }
+            }
+            let batch = t.take();
+            for var27 in passes.clone() {
+                unsafe {
+                    if var27 == 0 {
+                        gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE);
+                    } else {
+                        gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE);
+                    }
+                }
+                batch.draw();
+            }
+            drop(t.set_buffer(batch.data));
+        } else if native_clouds() && crate::vk_backend::cached_clouds() {
             // SOD-20 (`vk_cached_clouds`, Vulkan only): the 64 cells are a mesh kept on the graphics card, whose vertex shader adds the scroll (`var22`,
             // `var23`, the height `var12` and the texture offset `var37`, `var39`) with the operations above, in their order; the colour is the
             // tesselator's bytes of the four face groups. Each pass is one draw of that mesh, as each pass drew the batch of the next branch.
@@ -546,6 +577,122 @@ pub fn fancy_cell(t: &mut render_gl::Tesselator, fv: &FancyVars, var28: i32, var
     }
 }
 
+/// CLOUDS-FAR: the fast clouds' quads (`renderClouds`' 32-block squares at the height `var19`, texture offsets `var20` / `var21`) over
+/// `[-half, half)`, each quad cut into pieces where the fade needs it and every vertex coloured with its own alpha.
+fn fast_cells_far(t: &mut render_gl::Tesselator, fade: &crate::clouds_far::Fade, rgb: [f32; 3], var19: f32, var20: f32, var21: f32) {
+    let var24 = 4.8828125E-4f32;
+    let half = crate::clouds_far::fast_half(fade.end);
+    let mut x = -half;
+    while x < half {
+        let mut z = -half;
+        while z < half {
+            if let Some(n) = fade.pieces(x as f32, (x + 32) as f32, z as f32, (z + 32) as f32, crate::clouds_far::FAST_PIECES) {
+                let step = 32.0 / n as f32;
+                for i in 0..n {
+                    for j in 0..n {
+                        let (x0, x1) = (x as f32 + step * i as f32, x as f32 + step * (i + 1) as f32);
+                        let (z0, z1) = (z as f32 + step * j as f32, z as f32 + step * (j + 1) as f32);
+                        // (the corners in the order of vanilla's: (x0, z1), (x1, z1), (x1, z0), (x0, z0))
+                        for (px, pz) in [(x0, z1), (x1, z1), (x1, z0), (x0, z0)] {
+                            t.color_f(rgb[0], rgb[1], rgb[2], 0.8 * fade.at(px, pz));
+                            t.vertex_uv(px as f64, var19 as f64, pz as f64, (px * var24 + var20) as f64, (pz * var24 + var21) as f64);
+                        }
+                    }
+                }
+            }
+            z += 32;
+        }
+        x += 32;
+    }
+}
+
+/// CLOUDS-FAR: one cell of `renderFancyClouds`' grid as `fancy_cell` makes it, with the alpha of every vertex from the fade (the distance
+/// of the vertex on the ground, 12 blocks to the unit) and the underside and the top cut into pieces where the fade crosses them. The
+/// cells wholly past the fade's end are left out. The faces and their order are `fancy_cell`'s.
+pub fn fancy_cell_far(t: &mut render_gl::Tesselator, fv: &FancyVars, var28: i32, var29: i32, fade: &crate::clouds_far::Fade) {
+    let FancyVars { var12, var16, var17, var18, var22, var23, var37, var39 } = *fv;
+    let var5 = 4.0f32;
+    let var24 = 8;
+    let var26 = 9.765625E-4f32;
+    let var41 = 0.00390625f32;
+    let var30 = (var28 * var24) as f32;
+    let var31 = (var29 * var24) as f32;
+    let var32 = var30 - var22;
+    let var33 = var31 - var23;
+    let p = var24 as f32;
+    // (the cell in blocks from the camera: 12 to the unit)
+    let Some(pieces) = fade.pieces(var32 * 12.0, (var32 + p) * 12.0, var33 * 12.0, (var33 + p) * 12.0, crate::clouds_far::FANCY_PIECES) else { return };
+    let u = |a: f32| ((var30 + a) * var41 + var37) as f64;
+    let v = |a: f32| ((var31 + a) * var41 + var39) as f64;
+    let alpha = |x: f32, z: f32| 0.8 * fade.at(x * 12.0, z * 12.0);
+    // one vertex: the colour of its face group (`m` the shade) with its alpha, then the position and the texture
+    let vert = |t: &mut render_gl::Tesselator, m: f32, x: f32, y: f32, z: f32, uu: f64, vv: f64| {
+        t.color_f(var16 * m, var17 * m, var18 * m, alpha(x, z));
+        t.vertex_uv(x as f64, y as f64, z as f64, uu, vv);
+    };
+    // a horizontal face at `y`, in pieces
+    let cap = |t: &mut render_gl::Tesselator, m: f32, ny: f32, y: f32| {
+        t.normal(0.0, ny, 0.0);
+        let step = p / pieces as f32;
+        for i in 0..pieces {
+            for j in 0..pieces {
+                let (a0, a1) = (step * i as f32, step * (i + 1) as f32);
+                let (b0, b1) = (step * j as f32, step * (j + 1) as f32);
+                vert(t, m, var32 + a0, y, var33 + b1, u(a0), v(b1));
+                vert(t, m, var32 + a1, y, var33 + b1, u(a1), v(b1));
+                vert(t, m, var32 + a1, y, var33 + b0, u(a1), v(b0));
+                vert(t, m, var32 + a0, y, var33 + b0, u(a0), v(b0));
+            }
+        }
+    };
+    if var12 > -var5 - 1.0 {
+        cap(t, 0.7, -1.0, var12 + 0.0);
+    }
+    if var12 <= var5 + 1.0 {
+        cap(t, 1.0, 1.0, var12 + var5 - var26);
+    }
+    if var28 > -1 {
+        t.normal(-1.0, 0.0, 0.0);
+        for var34 in 0..var24 {
+            let a = var34 as f32;
+            vert(t, 0.9, var32 + a + 0.0, var12 + 0.0, var33 + p, u(a + 0.5), v(p));
+            vert(t, 0.9, var32 + a + 0.0, var12 + var5, var33 + p, u(a + 0.5), v(p));
+            vert(t, 0.9, var32 + a + 0.0, var12 + var5, var33 + 0.0, u(a + 0.5), v(0.0));
+            vert(t, 0.9, var32 + a + 0.0, var12 + 0.0, var33 + 0.0, u(a + 0.5), v(0.0));
+        }
+    }
+    if var28 <= 1 {
+        t.normal(1.0, 0.0, 0.0);
+        for var42 in 0..var24 {
+            let a = var42 as f32;
+            vert(t, 0.9, var32 + a + 1.0 - var26, var12 + 0.0, var33 + p, u(a + 0.5), v(p));
+            vert(t, 0.9, var32 + a + 1.0 - var26, var12 + var5, var33 + p, u(a + 0.5), v(p));
+            vert(t, 0.9, var32 + a + 1.0 - var26, var12 + var5, var33 + 0.0, u(a + 0.5), v(0.0));
+            vert(t, 0.9, var32 + a + 1.0 - var26, var12 + 0.0, var33 + 0.0, u(a + 0.5), v(0.0));
+        }
+    }
+    if var29 > -1 {
+        t.normal(0.0, 0.0, -1.0);
+        for var43 in 0..var24 {
+            let a = var43 as f32;
+            vert(t, 0.8, var32 + 0.0, var12 + var5, var33 + a + 0.0, u(0.0), v(a + 0.5));
+            vert(t, 0.8, var32 + p, var12 + var5, var33 + a + 0.0, u(p), v(a + 0.5));
+            vert(t, 0.8, var32 + p, var12 + 0.0, var33 + a + 0.0, u(p), v(a + 0.5));
+            vert(t, 0.8, var32 + 0.0, var12 + 0.0, var33 + a + 0.0, u(0.0), v(a + 0.5));
+        }
+    }
+    if var29 <= 1 {
+        t.normal(0.0, 0.0, 1.0);
+        for var44 in 0..var24 {
+            let a = var44 as f32;
+            vert(t, 0.8, var32 + 0.0, var12 + var5, var33 + a + 1.0 - var26, u(0.0), v(a + 0.5));
+            vert(t, 0.8, var32 + p, var12 + var5, var33 + a + 1.0 - var26, u(p), v(a + 0.5));
+            vert(t, 0.8, var32 + p, var12 + 0.0, var33 + a + 1.0 - var26, u(p), v(a + 0.5));
+            vert(t, 0.8, var32 + 0.0, var12 + 0.0, var33 + a + 1.0 - var26, u(0.0), v(a + 0.5));
+        }
+    }
+}
+
 impl Drop for SkyRenderer {
     fn drop(&mut self) {
         unsafe { gl::DeleteLists(self.stars, 3) };
@@ -681,5 +828,131 @@ mod tests {
                 panic!("{i}: vertex {} byte {} differs ({var12}, {var22}, {var23}, {var37}, {var39}, {rgb:?})", at / 32, at % 32);
             }
         }
+    }
+
+}
+
+/// CLOUDS-FAR: the geometry of the faded clouds (needs no Vulkan).
+#[cfg(test)]
+mod far_tests {
+    use super::*;
+
+    /// The vertices of a batch: (x, y, z, u, v, alpha byte, normal y).
+    fn verts(b: &render_gl::TessBuffer) -> Vec<[f32; 7]> {
+        b.data.chunks(8).map(|w| [f32::from_bits(w[0]), f32::from_bits(w[1]), f32::from_bits(w[2]), f32::from_bits(w[3]), f32::from_bits(w[4]), (w[5] >> 24) as f32, ((w[6] >> 8) & 0xff) as i8 as f32]).collect()
+    }
+
+    fn far_batch(fv: &FancyVars, n: i32, fade: &crate::clouds_far::Fade) -> render_gl::TessBuffer {
+        let mut t = render_gl::Tesselator::new();
+        t.begin();
+        for var28 in (-n + 1)..=n {
+            for var29 in (-n + 1)..=n {
+                fancy_cell_far(&mut t, fv, var28, var29, fade);
+            }
+        }
+        t.take()
+    }
+
+    fn some_vars(var12: f32, var22: f32, var23: f32) -> FancyVars {
+        FancyVars { var12, var16: 0.9, var17: 0.8, var18: 0.7, var22, var23, var37: 3.0 * 0.00390625, var39: 5.0 * 0.00390625 }
+    }
+
+    /// A fade that never begins inside the vanilla grid is the vanilla cell: the same bytes for the 64 cells (positions, texture, colour,
+    /// normal), whatever the height and the scroll.
+    #[test]
+    fn a_fade_beyond_the_grid_draws_the_original_cells() {
+        let fade = crate::clouds_far::Fade { start: 1.0e9, end: 2.0e9 };
+        for (var12, var22, var23) in [(58.33, 0.0, 0.0), (58.33, 0.25, 0.75), (-3.67, 0.5, 0.1), (6.0, 0.9, 0.9), (-20.0, 0.3, 0.6)] {
+            let fv = some_vars(var12, var22, var23);
+            let mut t = render_gl::Tesselator::new();
+            t.begin();
+            for var28 in -3..=4 {
+                for var29 in -3..=4 {
+                    fancy_cell(&mut t, &fv, var28, var29);
+                }
+            }
+            let want = t.take();
+            let got = far_batch(&fv, 4, &fade);
+            assert_eq!(got.data, want.data, "{var12} {var22} {var23}");
+        }
+    }
+
+    /// With the fade on: nothing past the end, alpha 0.8 inside the start, falling to 0 towards the end, never above 0.8, and the grid
+    /// reaches the end on every side.
+    #[test]
+    fn the_far_cells_fade_towards_the_end_and_reach_it_on_every_side() {
+        let fade = crate::clouds_far::Fade::new(32, 70);
+        let fv = some_vars(58.33, 0.4, 0.6);
+        let n = crate::clouds_far::fancy_cells(fade.end);
+        let b = far_batch(&fv, n, &fade);
+        assert!(b.vertex_count > 0 && b.vertex_count % 4 == 0);
+        let vs = verts(&b);
+        let (mut near_ok, mut max_d) = (0, 0.0f32);
+        let mut reach = [0.0f32; 4];
+        for v in &vs {
+            let (bx, bz) = (v[0] * 12.0, v[2] * 12.0);
+            let d = bx.hypot(bz);
+            max_d = max_d.max(d);
+            // (the 8-bit alpha: 204 = 0.8; a vertex at distance d has `0.8 * factor(d)`, truncated like the tesselator)
+            let want = ((0.8 * fade.factor(d)) * 255.0) as i32;
+            assert!((v[5] as i32 - want).abs() <= 1, "{d}: {} vs {want}", v[5]);
+            assert!(v[5] <= 204.0);
+            if d <= fade.start {
+                assert_eq!(v[5], 204.0, "inside the start");
+                near_ok += 1;
+            }
+            reach[0] = reach[0].max(bx);
+            reach[1] = reach[1].min(bx);
+            reach[2] = reach[2].max(bz);
+            reach[3] = reach[3].min(bz);
+        }
+        assert!(near_ok > 100);
+        // (the cells wholly past the end are left out: nothing lies a whole cell beyond it)
+        assert!(max_d < fade.end + 96.0 * 2.0f32.sqrt() + 1.0, "{max_d}");
+        // the grid goes out to the end on the short side, too
+        assert!(reach[0] >= fade.end && -reach[1] >= fade.end - 100.0 && reach[2] >= fade.end && -reach[3] >= fade.end - 100.0, "{reach:?}");
+        // the vertices at the end itself are transparent
+        assert!(vs.iter().filter(|v| (v[0] * 12.0).hypot(v[2] * 12.0) >= fade.end).all(|v| v[5] == 0.0));
+    }
+
+    /// The pieces of the fade zone: more quads than the plain cells there, none where the fade has not begun, and the texture coordinates
+    /// of a vertex follow its position (u = (x + scroll) / 256 + offset) in the pieces too.
+    #[test]
+    fn the_fade_zone_is_cut_into_pieces_with_matching_texture_coordinates() {
+        let fv = some_vars(58.33, 0.4, 0.6);
+        let plain = far_batch(&fv, 4, &crate::clouds_far::Fade { start: 1.0e9, end: 2.0e9 }).vertex_count;
+        // a fade starting at the camera cuts every cell
+        let cut = far_batch(&fv, 4, &crate::clouds_far::Fade::new(64, 0));
+        assert!(cut.vertex_count > plain, "{} {plain}", cut.vertex_count);
+        for v in verts(&cut) {
+            // top and underside vertices: the unit position x + scroll is a multiple of 1/4 of a unit
+            if v[6] != 0.0 {
+                let cell_x = v[0] + fv.var22;
+                let u = cell_x * 0.00390625 + fv.var37;
+                assert!((v[3] - u).abs() < 1e-5, "{} {u}", v[3]);
+                let cell_z = v[2] + fv.var23;
+                assert!((v[4] - (cell_z * 0.00390625 + fv.var39)).abs() < 1e-5);
+            }
+        }
+    }
+
+    /// The fast clouds: 32-block quads out to the end, cut where the fade crosses them; the alpha falls monotonically with the distance.
+    #[test]
+    fn the_far_fast_clouds_fade_with_the_distance() {
+        let fade = crate::clouds_far::Fade::new(16, 50);
+        let mut t = render_gl::Tesselator::new();
+        t.begin();
+        fast_cells_far(&mut t, &fade, [1.0, 1.0, 1.0], 70.0, 0.0, 0.0);
+        let b = t.take();
+        assert!(b.vertex_count > 0 && b.vertex_count % 4 == 0);
+        let mut by_d: Vec<(f32, f32)> = verts(&b).iter().map(|v| (v[0].hypot(v[2]), v[5])).collect();
+        by_d.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(by_d.windows(2).all(|w| w[1].1 <= w[0].1 + 1.0), "alpha rises with the distance somewhere");
+        assert_eq!(by_d[0].1, 204.0);
+        // every quad lies within the end plus its own size
+        assert!(by_d.last().unwrap().0 < fade.end + 32.0 * 2.0f32.sqrt());
+        // the quads past the end are left out: the count is below the whole 16-chunk grid's
+        let all = (2 * crate::clouds_far::fast_half(fade.end) / 32).pow(2) * 4;
+        assert!(b.vertex_count < all * crate::clouds_far::FAST_PIECES.pow(2));
     }
 }

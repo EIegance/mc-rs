@@ -1,0 +1,18 @@
+# CLOUDS-FAR (OpenGL, fancy clouds): view distance 8, the clouds out to 32 chunks with the fade from 70 %; a Rust-only look scene
+golden=plains
+rustonly=1
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=180
+pitch=-6
+time=6000
+weather=clear
+wait=200
+anim=0
+opt.renderDistance=1
+opt.fancyGraphics=true
+env.MC_GFX_CLOUDS_FAR=on
+env.MC_GFX_CLOUDS_FAR_DISTANCE=32
+env.MC_GFX_CLOUDS_FAR_FADE=70
