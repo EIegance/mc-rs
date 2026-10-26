@@ -44,7 +44,7 @@ const TOP_NUMBERS: [(&str, &str); 6] = [
 ];
 
 /// The booleans of the nested `graphics` object, whose field is the key.
-const GRAPHICS_BOOLS: [&str; 23] = [
+const GRAPHICS_BOOLS: [&str; 24] = [
     "particle_culling",
     "client_relight",
     "rod_fix",

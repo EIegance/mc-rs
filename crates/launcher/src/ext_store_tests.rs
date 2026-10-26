@@ -44,7 +44,7 @@ fn expected() -> HashMap<String, String> {
 /// The keys the `launcher.json` of the launcher before SET-5 carried, as `legacy.rs` reads them (its fields, the nested `graphics` object and
 /// the derived ones). FROZEN: the old format never gains a field, so this list never changes. Every other registry key is new (see
 /// [`not_in_launcher_json`]), which keeps a new option from editing this file.
-const OLD_LAUNCHER_JSON_KEYS: [&str; 104] = [
+const OLD_LAUNCHER_JSON_KEYS: [&str; 105] = [
     "animated_textures", "anisotropic", "announce_achievements", "background_fps", "beacon_beam", "client_relight", "clouds",
     "connected_textures", "ctrl_sprint", "cull_leaves", "depth_fog", "emu_thread", "enchanting_hints", "enchanting_rework",
     "entity_distance", "entity_indirect", "entity_path", "far_block_particles", "fill_order", "flight_key", "flight_recorder",
