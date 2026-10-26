@@ -41,6 +41,8 @@ pub enum PageId {
     Video,
     Fog,
     Details,
+    /// Video > Details > Chunk Fade: the fade-in of new terrain sections (FADE-IN). A "..." page of Details, so Details stays at 12 controls.
+    ChunkFade,
     /// Video > Fixes: the look fixes that are not vanilla (Slab Shading, Fishing Line, Watertight Seams, Item Model Fix).
     Fixes,
     Performance,
