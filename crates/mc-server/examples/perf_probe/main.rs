@@ -6,7 +6,9 @@
 //!   cargo run --release -p mc-server --features perf-probe --example perf_probe -- [--profile] [--digest] [--out DIR] [phases]
 //! Phases: gen (spawn area of a new world), fly (a creative player flies 3 blocks a tick through new terrain, chunks
 //! unload to region files), back (the same flight again over the saved chunks), busy (night, monsters, animals, 16
-//! repeater clocks around a standing player), save (save-all of the worlds), tnt (a 9^3 TNT cube), crowd (`--crowd N`
+//! repeater clocks around a standing player; `--dmd LEVEL` turns Dynamic Mob Difficulty on with its defaults and sets the
+//! player's experience level, for the DMD-8 A/B: tools/scripts/dmd_tick_bench.py; `--mobs N` places N zombies and skeletons
+//! on a ring around the player, `--vulnerable` lets mobs chase it), save (save-all of the worlds), tnt (a 9^3 TNT cube), crowd (`--crowd N`
 //! players fly outwards from the spawn at `--crowd-speed` blocks a tick for `--fly` ticks). Nothing here changes the port; the
 //! packets a client would get are encrypted with AES/CFB8 as `netio` does and then dropped.
 
@@ -301,6 +303,9 @@ fn run() {
     let mut digest = false;
     let mut crowd = 8usize;
     let mut crowd_speed = 1.0f64;
+    let mut dmd_level: Option<i32> = None;
+    let mut mobs = 0usize;
+    let mut vulnerable = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -312,6 +317,9 @@ fn run() {
             "--digest" => digest = true,
             "--crowd" => crowd = args.next().unwrap().parse().unwrap(),
             "--crowd-speed" => crowd_speed = args.next().unwrap().parse().unwrap(),
+            "--dmd" => dmd_level = Some(args.next().unwrap().parse().unwrap()),
+            "--mobs" => mobs = args.next().unwrap().parse().unwrap(),
+            "--vulnerable" => vulnerable = true,
             p => phases.push(p.to_string()),
         }
     }
@@ -393,13 +401,38 @@ fn run() {
                 server.teleport_player_at(idx, tk, x, y, z, 0.0, 0.0);
                 if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
                     pl.abilities.creative_mode = false;
-                    pl.abilities.invulnerable = true;
+                    // a mob targets a vulnerable player only (vanilla: disableDamage; DMD: `dmd_key`): with --vulnerable or --dmd the
+                    // player is vulnerable and its health is reset by hand each tick instead, so the mobs chase it in both arms
+                    pl.abilities.invulnerable = !(vulnerable || dmd_level.is_some());
+                    if let Some(level) = dmd_level {
+                        pl.xp_level = level;
+                    }
+                }
+                if dmd_level.is_some() {
+                    // DMD-8: the extension on with its defaults (the off arm is the vanilla path: no flag, no DmdWorld)
+                    server.set_mob_difficulty(Some(std::sync::Arc::new(mc_core::dmd_ext::DmdConfig::default())));
                 }
                 server.world.day_time = 13800;
                 server.world.difficulty = 2;
                 server.world.spawn_animals = true;
                 server.world.spawn_monsters = true;
                 build_clocks(&mut server, spawn);
+                if mobs > 0 {
+                    // DMD-8 bench (`--mobs N`, both arms): N zombies and every third one a skeleton, on a ring 6 to 12 blocks from
+                    // the spawn, where the standing player is: the crowd the extension is measured on
+                    let t = server.net().ticks + 1;
+                    server.world_edit_at(t, |w| {
+                        for i in 0..mobs {
+                            let a = i as f64 * std::f64::consts::TAU / mobs as f64;
+                            let r = 6.0 + (i % 7) as f64;
+                            let (x, y, z) = (spawn.0 as f64 + 0.5 + r * a.cos(), spawn.1 as f64 + 2.0, spawn.2 as f64 + 0.5 + r * a.sin());
+                            let kind = if i % 3 == 2 { mc_core::entity::MobKind::Skeleton } else { mc_core::entity::MobKind::Zombie };
+                            let mut m = w.new_animal(kind, x, y, z);
+                            mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
+                            let _ = w.add_entity(Entity::PathMob(m));
+                        }
+                    });
+                }
                 let (px, py, pz, yaw, pitch) = player_pos(&server, eid);
                 let start = server.net().ticks;
                 for t in 1..=busy_ticks as i32 {
@@ -407,6 +440,11 @@ fn run() {
                     server.queue_incoming(idx, start + t, move_packet(px, py, pz, yaw, pitch, true));
                 }
                 for k in 0..busy_ticks {
+                    if vulnerable || dmd_level.is_some() {
+                        if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
+                            pl.living.health = 20.0;
+                        }
+                    }
                     let c = cpu();
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.tick()));
                     if let Err(e) = r {
@@ -424,6 +462,24 @@ fn run() {
                     *kinds.entry(kind(e)).or_default() += 1;
                 }
                 p.notes.push(format!("kinds {kinds:?}"));
+                if dmd_level.is_some() {
+                    // DMD-8: how many mobs carry the extension's speed bonus at the end (the A/B's proof that it acted)
+                    let boosted = server
+                        .world
+                        .entity_map
+                        .values()
+                        .filter(|e| matches!(e, Entity::PathMob(m) if m.living.speed_mods.iter().any(|x| x.id == mc_core::dmd_ext::SPEED_UUID)))
+                        .count();
+                    let (px, py, pz, _, _) = player_pos(&server, eid);
+                    let near = server
+                        .world
+                        .entity_map
+                        .values()
+                        .filter(|e| matches!(e, Entity::PathMob(m) if (m.base.x - px).hypot(m.base.z - pz) <= 32.0 && (m.base.y - py).abs() <= 8.0))
+                        .count();
+                    let targeted = server.world.entity_map.values().filter(|e| matches!(e, Entity::PathMob(m) if m.mob.attack_target.is_some())).count();
+                    p.notes.push(format!("dmd speed bonus on {boosted} mobs at the end; {near} mobs within 32 blocks; {targeted} with an attack target"));
+                }
             }
             "crowd" => {
                 // PERF.md round 6: `--crowd N` creative players log in at the spawn and fly outwards, each along its
