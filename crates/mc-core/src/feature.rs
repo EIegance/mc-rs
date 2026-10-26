@@ -28,7 +28,119 @@ impl VeinFeature {
         Self { block, size, replaceable: STONE }
     }
 
+    /// `WorldGenMinable.generate`: the same Random draws, the same cells in the same order as
+    /// [`VeinFeature::place_reference`] (WG-PERF-1). What is faster: the per-axis terms of the ellipsoid test
+    /// (`((b + 0.5 - c) / half)^2`, a division each) depend on one coordinate only, so they are computed once per
+    /// cell column / row / layer of the step's box instead of once per cell; each cell then costs two additions and
+    /// two comparisons. The values are the same doubles, the sums are formed in the same order.
     pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        let size = self.size;
+        let angle = random.next_float() * PI_F;
+        // `x + 8 + sin * size / 8.0F`: int + float is computed in float, then widened to double.
+        let x0 = ((x + 8) as f32 + sin(angle) * size as f32 / 8.0f32) as f64;
+        let x1 = ((x + 8) as f32 - sin(angle) * size as f32 / 8.0f32) as f64;
+        let z0 = ((z + 8) as f32 + crate::math_helper::cos(angle) * size as f32 / 8.0f32) as f64;
+        let z1 = ((z + 8) as f32 - crate::math_helper::cos(angle) * size as f32 / 8.0f32) as f64;
+        let y0 = (y + random.next_int_bounded(3) - 2) as f64;
+        let y1 = (y + random.next_int_bounded(3) - 2) as f64;
+        // (a vein of size 32 has boxes of at most 6 cells per axis; a larger box takes the plain loops)
+        const SPAN: usize = 24;
+        let mut sq_x = [0f64; SPAN];
+        let mut sq_y = [0f64; SPAN];
+        let mut sq_z = [0f64; SPAN];
+        for i in 0..=size {
+            let cx = x0 + (x1 - x0) * i as f64 / size as f64;
+            let cy = y0 + (y1 - y0) * i as f64 / size as f64;
+            let cz = z0 + (z1 - z0) * i as f64 / size as f64;
+            let r = random.next_double() * size as f64 / 16.0;
+            let s = sin(i as f32 * PI_F / size as f32) + 1.0f32;
+            let w = s as f64 * r + 1.0;
+            let h = s as f64 * r + 1.0;
+            let min_x = floor_d(cx - w / 2.0);
+            let min_y = floor_d(cy - h / 2.0);
+            let min_z = floor_d(cz - w / 2.0);
+            let max_x = floor_d(cx + w / 2.0);
+            let max_y = floor_d(cy + h / 2.0);
+            let max_z = floor_d(cz + w / 2.0);
+            let (half_w, half_h) = (w / 2.0, h / 2.0);
+            let (nx, ny, nz) = (max_x as i64 - min_x as i64 + 1, max_y as i64 - min_y as i64 + 1, max_z as i64 - min_z as i64 + 1);
+            if nx <= 0 || ny <= 0 || nz <= 0 {
+                continue; // (the plain loops would not run)
+            }
+            if nx > SPAN as i64 || ny > SPAN as i64 || nz > SPAN as i64 {
+                self.cells_plain(world, (cx, cy, cz), (half_w, half_h), (min_x, min_y, min_z), (max_x, max_y, max_z));
+                continue;
+            }
+            let (nx, ny, nz) = (nx as usize, ny as usize, nz as usize);
+            for k in 0..nx {
+                let dx = ((min_x + k as i32) as f64 + 0.5 - cx) / half_w;
+                sq_x[k] = dx * dx;
+            }
+            for k in 0..ny {
+                let dy = ((min_y + k as i32) as f64 + 0.5 - cy) / half_h;
+                sq_y[k] = dy * dy;
+            }
+            for k in 0..nz {
+                let dz = ((min_z + k as i32) as f64 + 0.5 - cz) / half_w;
+                sq_z[k] = dz * dz;
+            }
+            for kx in 0..nx {
+                let dx2 = sq_x[kx];
+                if dx2 < 1.0 {
+                    let bx = min_x + kx as i32;
+                    for ky in 0..ny {
+                        let dxy = dx2 + sq_y[ky];
+                        if dxy < 1.0 {
+                            let by = min_y + ky as i32;
+                            for kz in 0..nz {
+                                if dxy + sq_z[kz] < 1.0 {
+                                    let bz = min_z + kz as i32;
+                                    if world.get_block(bx, by, bz) == self.replaceable {
+                                        world.set_block_with_metadata(bx, by, bz, self.block, 0, 2);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// One step's box with the plain loops (the reference's), for a box too large for [`VeinFeature::place`]'s tables.
+    fn cells_plain(&self, world: &mut World, c: (f64, f64, f64), half: (f64, f64), min: (i32, i32, i32), max: (i32, i32, i32)) {
+        let ((cx, cy, cz), (half_w, half_h)) = (c, half);
+        let mut bx = min.0;
+        while bx <= max.0 {
+            let dx = (bx as f64 + 0.5 - cx) / half_w;
+            let dx2 = dx * dx;
+            if dx2 < 1.0 {
+                let mut by = min.1;
+                while by <= max.1 {
+                    let dy = (by as f64 + 0.5 - cy) / half_h;
+                    let dxy = dx2 + dy * dy;
+                    if dxy < 1.0 {
+                        let mut bz = min.2;
+                        while bz <= max.2 {
+                            let dz = (bz as f64 + 0.5 - cz) / half_w;
+                            if dxy + dz * dz < 1.0 && world.get_block(bx, by, bz) == self.replaceable {
+                                world.set_block_with_metadata(bx, by, bz, self.block, 0, 2);
+                            }
+                            bz += 1;
+                        }
+                    }
+                    by += 1;
+                }
+            }
+            bx += 1;
+        }
+    }
+
+    /// WG-PERF-1: the straight port of `WorldGenMinable.generate`, kept as the reference the faster `place` is tested
+    /// against (`tests/vein_equiv.rs`, `examples/wg_perf1_bench.rs`).
+    #[doc(hidden)]
+    pub fn place_reference(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let size = self.size;
         let angle = random.next_float() * PI_F;
         // `x + 8 + sin * size / 8.0F`: int + float is computed in float, then widened to double.
