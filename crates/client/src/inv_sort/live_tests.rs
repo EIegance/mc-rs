@@ -121,7 +121,7 @@ impl Live {
                 }
             }
             Event::CloseWindow(_) => self.p.net_window_closed(),
-            Event::OpenWindow { id, kind: 0, slots, .. } => {
+            Event::OpenWindow { id, kind: 0, slots, at, .. } => {
                 // `Game::remote_event`: a chest window over an inventory that is empty until the contents arrive
                 let size = slots as usize;
                 let chest = MenuKind::Chest(mc_core::world::chests::ChestInventory { parts: vec![(0, 0, 0); size.div_ceil(27)], name: if size == 27 { "container.chest" } else { "container.chestDouble" }, size });
@@ -129,6 +129,9 @@ impl Live {
                 let mut o = OpenContainer::new(chest, "container.chest");
                 o.network_id = id;
                 o.menu.client = true;
+                // (`Game::remote_event`: the block the window belongs to, for the remembered layouts)
+                let dim = self.world.dimension;
+                o.at = super::remember::block_at(at, dim, size, |x, y, z| self.world.get_block(x, y, z));
                 self.p.open = Some(o);
             }
             _ => {}
@@ -194,7 +197,7 @@ impl Live {
     }
 
     fn sort(&mut self, part: Part, order: Order, speed: Speed) {
-        self.p.sort.request(Request { part, order, speed, section: None, kept: Vec::new() });
+        self.p.sort.request(Request { part, order, speed, section: None, kept: Vec::new(), remembered: None });
         let mut n = 0;
         while self.p.sort.busy() {
             self.step();
@@ -226,7 +229,7 @@ fn a_chest_is_sorted_by_clicks_and_the_servers_contents_are_the_layout() {
         l.open(chest);
         let before = dump(&l.server_chest(chest));
         assert_eq!(before, (0..27).map(|i| l.p.open_slot(i).map(|s| (s.id, s.metadata, s.size))).collect::<Vec<_>>(), "the client has the server's chest");
-        let goal = trigger::goal(&l.p, &Request { part: Part::Container, order, speed, section: None, kept: Vec::new() }).unwrap();
+        let goal = trigger::goal(&l.p, &Request { part: Part::Container, order, speed, section: None, kept: Vec::new(), remembered: None }).unwrap();
         l.sort(Part::Container, order, speed);
         let after = l.server_chest(chest);
         for (i, want) in goal.target.iter().enumerate() {
@@ -261,7 +264,7 @@ fn the_players_inventory_is_sorted_through_window_zero() {
     assert!(has >= 4, "the gives arrived: {has} slots");
     let section = trigger::player_section(&l.p.menu);
     let (inv_before, target) = {
-        let g = trigger::goal(&l.p, &Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: None, kept: Vec::new() }).unwrap();
+        let g = trigger::goal(&l.p, &Request { part: Part::Player, order: Order::Rows, speed: Speed::Fast, section: None, kept: Vec::new(), remembered: None }).unwrap();
         (section.iter().map(|&s| l.p.menu_slot(s).cloned()).collect::<Vec<_>>(), g.target)
     };
     l.sort(Part::Player, Order::Rows, Speed::Fast);
@@ -285,7 +288,7 @@ fn the_players_inventory_is_sorted_through_window_zero() {
 
 impl Live {
     fn deposit(&mut self, mode: mc_core::inv_sort::DepositMode, kept: &[bool]) {
-        self.p.sort.request(Request { part: Part::Deposit(mode), order: Order::Groups, speed: Speed::Fast, section: None, kept: kept.to_vec() });
+        self.p.sort.request(Request { part: Part::Deposit(mode), order: Order::Groups, speed: Speed::Fast, section: None, kept: kept.to_vec(), remembered: None });
         let mut n = 0;
         while self.p.sort.busy() {
             self.step();
@@ -498,4 +501,129 @@ fn a_saved_layout_is_what_the_sort_key_produces_on_the_integrated_server() {
     assert_eq!([0, 1, 2, 8].map(|i| sp.inventory.items[i].as_ref().map(|s| s.id)), [Some(278), Some(276), Some(297), Some(50)]);
     assert!(l.p.inv.cursor.is_none());
     assert!(!l.p.sort.log.iter().any(|m| m.contains("refused") || m.contains("giving up")), "{:?}", l.p.sort.log);
+}
+
+// ---- Shift / Ctrl actions, remembered chests (EXT-SORT-7) ----
+
+mod modifiers {
+    use super::*;
+    use crate::inv_sort::trigger::{do_act, Env, Modifier};
+
+    fn env(dir: &std::path::Path) -> Env<'_> {
+        Env { game_dir: dir, player: "McLocal", scope: Some("world-live".into()), chest: Order::Rows, inventory: Order::Rows, speed: Speed::Fast }
+    }
+
+    fn press(l: &mut Live, part: Part, m: Modifier, dir: &std::path::Path) {
+        assert!(do_act(&mut l.p, part, m, &env(dir)), "the combination does something here");
+        let mut n = 0;
+        while l.p.sort.busy() {
+            l.step();
+            n += 1;
+            assert!(n < 600, "the sort did not end: {:?}", l.p.sort.log);
+        }
+        l.run(15);
+    }
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("mcr-sort7-live-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn ctrl_r_remembers_the_servers_chest_and_a_later_sort_follows_it() {
+        let d = tmp("remember");
+        let mut l = Live::new();
+        // cobblestone in cell 0, coal in 5, stone in 9, a diamond in 20: the player's own arrangement
+        let chest = l.chest_with(&[(0, ItemStack::new(4, 64, 0)), (5, ItemStack::new(263, 10, 0)), (9, ItemStack::new(1, 20, 0)), (20, ItemStack::new(264, 3, 0))]);
+        l.open(chest);
+        let at = l.p.open.as_ref().unwrap().at.expect("the window knows its block (the use packet named it)");
+        assert_eq!((at.x, at.y, at.z, at.dim, at.ender), (chest.0, chest.1, chest.2, 0, false));
+        let arranged = dump(&l.server_chest(chest));
+        press(&mut l, Part::Container, Modifier::Ctrl, &d);
+        assert_eq!(l.p.overlay_message, "Layout remembered");
+        let text = std::fs::read_to_string(crate::inv_sort::store::path(&d)).unwrap();
+        assert!(text.contains(&format!("chest world-live 0 {} {} {} 27 = 0:4:0 5:263:0 9:1:0 20:264:0", chest.0, chest.1, chest.2)), "{text}");
+        // a plain tidy by rows packs the items to the front (the test's own request carries no remembered layout)
+        l.sort(Part::Container, Order::Rows, Speed::Fast);
+        let packed = dump(&l.server_chest(chest));
+        assert_ne!(packed, arranged, "the sort moved things");
+        assert!(packed[..4].iter().all(Option::is_some) && packed[4..].iter().all(Option::is_none));
+        // R: the remembered layout brings every kind back to its cell, on the server
+        press(&mut l, Part::Container, Modifier::None, &d);
+        let after = dump(&l.server_chest(chest));
+        assert_eq!(after, arranged, "the chest is as it was remembered; log {:?}", l.p.sort.log);
+        assert_eq!(dump(&l.server_chest(chest)), (0..27).map(|i| l.p.open_slot(i).map(|s| (s.id, s.metadata, s.size))).collect::<Vec<_>>(), "the client has the server's chest");
+        assert!(!l.p.sort.log.iter().any(|m| m.contains("refused") || m.contains("giving up")), "{:?}", l.p.sort.log);
+        // Ctrl + R again forgets: R then sorts by the chest order alone
+        press(&mut l, Part::Container, Modifier::Ctrl, &d);
+        assert_eq!(l.p.overlay_message, "Layout forgotten");
+        press(&mut l, Part::Container, Modifier::None, &d);
+        let plain = dump(&l.server_chest(chest));
+        assert!(plain[..4].iter().all(Option::is_some) && plain[4..].iter().all(Option::is_none), "{plain:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A game with the hotbar full of single items, so that what the gives add lands in the main inventory.
+    fn full_hotbar_game() -> Live {
+        let mut l = Live::new();
+        l.server.host.server.net().cheats = true;
+        for id in 281..290 {
+            l.give(id, 1);
+        }
+        l
+    }
+
+    #[test]
+    fn shift_r_over_the_chest_quick_stacks_the_matching_inventory_stacks() {
+        let d = tmp("quick");
+        let mut l = full_hotbar_game();
+        let chest = l.chest_with(&[(3, ItemStack::new(4, 30, 0)), (8, ItemStack::new(263, 10, 0)), (12, ItemStack::new(1, 5, 0))]);
+        for (id, n) in [(4, 50), (3, 64), (263, 25)] {
+            l.give(id, n);
+        }
+        l.run(10);
+        l.open(chest);
+        let inv_before = l.server_inventory();
+        assert_eq!((total(&inv_before, 4), total(&inv_before, 3), total(&inv_before, 263)), (50, 64, 25), "the gives arrived");
+        assert!((0..9).all(|i| inv_before[i].is_some()), "the hotbar is full");
+        press(&mut l, Part::Container, Modifier::Shift, &d);
+        let (chest_after, inv_after) = (l.server_chest(chest), l.server_inventory());
+        assert!(!l.p.sort.log.iter().any(|m| m.contains("refused") || m.contains("giving up")), "{:?}", l.p.sort.log);
+        assert_eq!((total(&chest_after, 4), total(&chest_after, 263), total(&chest_after, 1), total(&chest_after, 3)), (80, 35, 5, 0));
+        assert_eq!((total(&inv_after, 4), total(&inv_after, 263), total(&inv_after, 3)), (0, 0, 64), "the dirt stays: the chest has none");
+        assert_eq!(dump(&inv_after[..9]), dump(&inv_before[..9]), "the hotbar is never moved");
+        // the chest is laid out afresh (Rows): packed from the front
+        let n = chest_after.iter().take_while(|s| s.is_some()).count();
+        assert!(n >= 3 && chest_after[n..].iter().all(Option::is_none), "{:?}", dump(&chest_after));
+        assert_eq!(dump(&chest_after), (0..27).map(|i| l.p.open_slot(i).map(|s| (s.id, s.metadata, s.size))).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn restock_fills_the_ruled_hotbar_slots_from_the_servers_chest() {
+        use mc_core::inv_sort::{Layout, Rule};
+        let d = tmp("restock");
+        let mut l = Live::new();
+        l.server.host.server.net().cheats = true;
+        l.give(50, 10); // torches, hotbar slot 0
+        let chest = l.chest_with(&[(4, ItemStack::new(50, 50, 0)), (6, ItemStack::new(50, 30, 0)), (10, ItemStack::new(4, 7, 0))]);
+        l.run(10);
+        l.open(chest);
+        let mut lay = Layout::empty();
+        lay.set_rules(0, vec![Rule::Item { id: 50, meta: 0 }]).unwrap();
+        lay.set_rules(1, vec![Rule::ItemType { id: 4 }]).unwrap(); // an empty slot that takes cobblestone
+        l.p.sort.layout = Some(lay);
+        l.sort(Part::Restock, Order::Rows, Speed::Fast);
+        let (chest_after, inv_after) = (l.server_chest(chest), l.server_inventory());
+        assert!(!l.p.sort.log.iter().any(|m| m.contains("refused") || m.contains("giving up")), "{:?}", l.p.sort.log);
+        assert_eq!(inv_after[0].as_ref().map(|s| (s.id, s.size)), Some((50, 64)), "h1 is topped up");
+        assert_eq!(inv_after[1].as_ref().map(|s| (s.id, s.size)), Some((4, 7)), "h2 takes the cobblestone");
+        assert_eq!(total(&chest_after, 50), 80 - 54);
+        assert_eq!(total(&chest_after, 4), 0);
+        assert_eq!(dump(&chest_after), (0..27).map(|i| l.p.open_slot(i).map(|s| (s.id, s.metadata, s.size))).collect::<Vec<_>>());
+        assert!(l.p.inv.cursor.is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

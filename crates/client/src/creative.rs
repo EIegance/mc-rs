@@ -642,6 +642,11 @@ impl Container for CreativeScreen {
         selected_tab() == INVENTORY_TAB
     }
 
+    /// The creative screen has no sort buttons (its Inventory tab is sorted by the key or the middle click).
+    fn sort_buttons_shown(&self) -> bool {
+        false
+    }
+
     /// `CreativeInventoryScreen.clickSlot(actualSlot, slot, clickData, actionType)`.
     fn click_slot(&mut self, slot: Option<usize>, id: i32, click_data: i32, action: i32) {
         self.scrolling = true;

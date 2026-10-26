@@ -19,7 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::key::{lookup, sort_key};
 use super::kind::{max_stack, Kind};
-use super::layout::{layout, Grid, Order};
+use super::layout::{Grid, Order};
+use super::remember::layout_container;
 use super::rules::Rule;
 use crate::item::ItemStack;
 
@@ -107,6 +108,22 @@ pub fn deposit(
     cursor: Option<&ItemStack>,
     mode: DepositMode,
     order: Order,
+) -> Option<Deposit> {
+    deposit_with(chest, grid, player, kept, cursor, mode, order, None)
+}
+
+/// [`deposit`] for a container that is remembered (EXT-SORT-7, design 6.3): its preset layout is the remembered one (`remembered[i]` the
+/// `(id, meta)` slot `i` should hold) with the chest order for the rest.
+#[allow(clippy::too_many_arguments)]
+pub fn deposit_with(
+    chest: &[Option<ItemStack>],
+    grid: &Grid,
+    player: &[Option<ItemStack>],
+    kept: &[bool],
+    cursor: Option<&ItemStack>,
+    mode: DepositMode,
+    order: Order,
+    remembered: Option<&[Option<(i32, i32)>]>,
 ) -> Option<Deposit> {
     let n = grid.len();
     if chest.len() != n {
@@ -196,7 +213,7 @@ pub fn deposit(
     if all_stacks.len() > grid.cells() {
         return None;
     }
-    let preset = layout(&all_stacks, grid, order);
+    let preset = layout_container(&all_stacks, grid, order, remembered);
     let chest_target = match mode {
         DepositMode::All => preset,
         DepositMode::Smart => {

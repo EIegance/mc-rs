@@ -73,6 +73,12 @@ pub enum Part {
     /// The Deposit bind (EXT-SORT-9): the player's items that are not in a kept slot go into the open container (the stacks the container already
     /// holds an item or group of, or all of them), and the container and the stacks that took part are laid out for it.
     Deposit(DepositMode),
+    /// Quick Stack (EXT-SORT-7, Shift + the sort key over the container): the main-inventory stacks whose item the container already holds move
+    /// into it, and the container is laid out afresh.
+    QuickStack,
+    /// Restock (EXT-SORT-7, Shift + the sort key over the player's part): the ruled hotbar slots that are empty or not full take stacks from the
+    /// container (the layout of the sorter's `layout`).
+    Restock,
 }
 
 /// A sort asked for.
@@ -87,6 +93,16 @@ pub struct Request {
     pub section: Option<Vec<usize>>,
     /// `kept[i]` for the Deposit bind: the layout's slots that never move (0..9 the hotbar, 9..36 the main inventory; empty: none).
     pub kept: Vec<bool>,
+    /// The layout remembered for the open container (EXT-SORT-7, design 6.3): `remembered[i]` is the `(id, meta)` slot `i` of the container should
+    /// hold. Read from the file at the key press; `None`: the container is laid out with `order` alone.
+    pub remembered: Option<Vec<Option<(i32, i32)>>>,
+}
+
+impl Request {
+    /// A request for `part` with nothing else asked.
+    pub fn new(part: Part, order: Order, speed: Speed) -> Request {
+        Request { part, order, speed, section: None, kept: Vec::new(), remembered: None }
+    }
 }
 
 /// What the connection told the executor since its last tick.
@@ -517,7 +533,7 @@ impl Sorter {
                     } else {
                         self.foreign_change();
                     }
-                } else if !resync && ((w == window && slot >= 0) || (w == 0 && matches!(part, Part::Player | Part::Deposit(_)) && window != 0 && (36..45).contains(&slot))) {
+                } else if !resync && ((w == window && slot >= 0) || (w == 0 && matches!(part, Part::Player | Part::Deposit(_) | Part::QuickStack | Part::Restock) && window != 0 && (36..45).contains(&slot))) {
                     // (the second case: the server put something into a hotbar slot of the player's own menu, which is the inventory under
                     // the open window)
                     self.foreign_change();

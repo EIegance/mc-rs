@@ -3,7 +3,9 @@
 
 use super::executor::{Part, Request};
 use crate::player::SandboxPlayer;
-use mc_core::inv_sort::{deposit, layout, merged_multiset, resolve, section_stacks, DepositMode, FreeHotbar, Grid, Layout, Options, Order, RankOptions, SlotState};
+use mc_core::inv_sort::{
+    deposit_with, layout_container, merged_multiset, quick_stack, resolve, restock, section_stacks, DepositMode, FreeHotbar, Grid, Layout, Options, Order, RankOptions, SlotState,
+};
 use mc_core::item::ItemStack;
 use mc_core::menu::{MenuKind, PlayerMenu};
 
@@ -46,8 +48,22 @@ pub fn player_target(inv: &mc_core::inventory::PlayerInventory, menu: &PlayerMen
 }
 
 fn layout_of(inv: &mc_core::inventory::PlayerInventory, menu: &PlayerMenu, section: &[usize], grid: &Grid, order: Order) -> Option<Vec<Option<ItemStack>>> {
+    layout_of_remembered(inv, menu, section, grid, order, None)
+}
+
+/// [`layout_of`] for a container that may be remembered (`remembered[i]`: the `(id, meta)` slot `i` should hold; EXT-SORT-7). A remembered layout of
+/// another size than the grid is ignored.
+fn layout_of_remembered(
+    inv: &mc_core::inventory::PlayerInventory,
+    menu: &PlayerMenu,
+    section: &[usize],
+    grid: &Grid,
+    order: Order,
+    remembered: Option<&[Option<(i32, i32)>]>,
+) -> Option<Vec<Option<ItemStack>>> {
     let merged: Vec<Option<ItemStack>> = merged_multiset(&section_stacks(inv, menu, section)).into_iter().map(Some).collect();
-    (merged.len() <= grid.cells() && grid.len() == section.len()).then(|| layout(&merged, grid, order))
+    let remembered = remembered.filter(|r| r.len() == grid.len());
+    (merged.len() <= grid.cells() && grid.len() == section.len()).then(|| layout_container(&merged, grid, order, remembered))
 }
 
 /// Whether a layout sets anything (a rule, Keep Empty or Locked; a Kept mark alone changes nothing about a sort).
@@ -105,7 +121,7 @@ pub fn goal_with(p: &SandboxPlayer, req: &Request, player_layout: Option<&Layout
         Part::Container => {
             let (section, grid) = container_section(menu).ok_or("this window is not sorted")?;
             let section = req.section.clone().unwrap_or(section);
-            let target = layout_of(&p.inv, menu, &section, &grid, req.order).ok_or("the stacks do not fit the grid")?;
+            let target = layout_of_remembered(&p.inv, menu, &section, &grid, req.order, req.remembered.as_deref()).ok_or("the stacks do not fit the grid")?;
             Ok(Goal { window, section, target })
         }
         Part::Player => {
@@ -119,6 +135,8 @@ pub fn goal_with(p: &SandboxPlayer, req: &Request, player_layout: Option<&Layout
             Ok(Goal { window, section, target })
         }
         Part::Deposit(mode) => deposit_goal(p, req, mode),
+        Part::QuickStack => quick_stack_goal(p, req),
+        Part::Restock => restock_goal(p, req, player_layout),
     }
 }
 
@@ -146,7 +164,7 @@ fn deposit_goal(p: &SandboxPlayer, req: &Request, mode: DepositMode) -> Result<G
     let mut kept = req.kept.clone();
     kept.resize(36, false);
     // (the container's grid cells are the section's order: a horse chest is slots 2..17 of a 5 x 3 grid)
-    let d = deposit(&chest, &grid, &player, &kept, p.inv.cursor.as_ref(), mode, req.order).ok_or("nothing to deposit")?;
+    let d = deposit_with(&chest, &grid, &player, &kept, p.inv.cursor.as_ref(), mode, req.order, req.remembered.as_deref().filter(|r| r.len() == grid.len())).ok_or("nothing to deposit")?;
     let mut section = csection;
     section.extend(d.player_idx.iter().map(|&i| layout_slot(menu, i)));
     let mut target = d.chest;
@@ -174,34 +192,222 @@ pub fn key_wanted(key: i32, sort: i32, pick: i32, drop: i32, f3_down: bool, enab
     enabled && key == sort && key != pick && key != drop && !(2..=10).contains(&key) && !f3_down
 }
 
-/// The sort key was pressed in a container or inventory screen: asks the executor for a sort of what the mouse is over. The caller checked that
-/// the extension is on. Nothing happens in a game that is not on a server, while a sort runs, or when the window cannot be sorted.
+/// The plain sort key (no modifier) over the part under the mouse (tests; the screens use [`do_act`]).
+#[cfg(test)]
 pub fn press(p: &mut SandboxPlayer, hovered: Option<i32>, order: Order, speed: super::Speed) {
     if !p.net || p.sort.busy() {
         return;
     }
     if let Some(part) = part_for(p, hovered) {
-        p.sort.request(Request { part, order, speed, section: None, kept: Vec::new() });
+        p.sort.request(Request::new(part, order, speed));
     }
 }
 
 /// The Deposit key was pressed with a container open (`all`: Ctrl was held). The caller checked that the extension is on. Nothing happens in a game
 /// that is not on a server, while a sort runs, or when the open window takes no deposit (the player's own window, a furnace, a table).
-pub fn press_deposit(p: &mut SandboxPlayer, all: bool, kept: Vec<bool>, order: Order, speed: super::Speed) {
+pub fn press_deposit(p: &mut SandboxPlayer, all: bool, kept: Vec<bool>, remembered: Option<Vec<Option<(i32, i32)>>>, order: Order, speed: super::Speed) {
     if !p.net || p.sort.busy() || p.open.as_ref().is_none_or(|o| container_section(&o.menu).is_none()) {
         return;
     }
     let mode = if all { DepositMode::All } else { DepositMode::Smart };
-    p.sort.request(Request { part: Part::Deposit(mode), order, speed, section: None, kept });
+    p.sort.request(Request { part: Part::Deposit(mode), order, speed, section: None, kept, remembered });
 }
 
 /// [`press`] with the player layout the sort follows (`None`: the plain tidy of the main inventory).
+#[cfg(test)]
 pub fn press_with(p: &mut SandboxPlayer, hovered: Option<i32>, order: Order, speed: super::Speed, layout: Option<Layout>) {
     if !p.net || p.sort.busy() {
         return;
     }
     p.sort.layout = layout;
     press(p, hovered, order, speed);
+}
+
+/// The goal of Quick Stack (EXT-SORT-7): the main-inventory stacks (not the hotbar, nothing kept or locked) whose item the container already holds
+/// move into it, and the container is laid out afresh (its remembered layout, else the chest order). With nothing to stack the container is just
+/// sorted.
+fn quick_stack_goal(p: &SandboxPlayer, req: &Request) -> Result<Goal, String> {
+    let menu = menu_of(p);
+    let window = window_of(p);
+    if window == 0 {
+        return Err("no container is open".into());
+    }
+    if p.inv.cursor.as_ref().is_some_and(|c| c.size > 0) {
+        return Err("put the item down first".into());
+    }
+    let (csection, grid) = container_section(menu).ok_or("this window takes no quick stack")?;
+    let stack_at = |s: usize| mc_core::menu::slot_of(&p.inv, menu, s).filter(|x| x.size > 0).cloned();
+    let chest: Vec<Option<ItemStack>> = csection.iter().map(|&s| stack_at(s)).collect();
+    let player: Vec<Option<ItemStack>> = (0..36).map(|i| stack_at(layout_slot(menu, i))).collect();
+    let mut kept = req.kept.clone();
+    kept.resize(36, false);
+    let remembered = req.remembered.as_deref().filter(|r| r.len() == grid.len());
+    match quick_stack(&chest, &grid, &player, &kept, req.order, remembered) {
+        Some(d) => {
+            let mut section = csection;
+            section.extend(d.player_idx.iter().map(|&i| layout_slot(menu, i)));
+            let mut target = d.chest;
+            target.extend(d.player);
+            Ok(Goal { window, section, target })
+        }
+        None => {
+            let target = layout_of_remembered(&p.inv, menu, &csection, &grid, req.order, remembered).ok_or("the stacks do not fit the grid")?;
+            Ok(Goal { window, section: csection, target })
+        }
+    }
+}
+
+/// The goal of Restock (EXT-SORT-7): the ruled hotbar slots of `layout` that are empty or not full take stacks from the container. The container's
+/// other cells stay where they are.
+fn restock_goal(p: &SandboxPlayer, _req: &Request, layout: Option<&Layout>) -> Result<Goal, String> {
+    let menu = menu_of(p);
+    let window = window_of(p);
+    if window == 0 {
+        return Err("no container is open".into());
+    }
+    if p.inv.cursor.as_ref().is_some_and(|c| c.size > 0) {
+        return Err("put the item down first".into());
+    }
+    let lay = layout.filter(|l| has_rules(l)).ok_or("the layout has no rules")?;
+    let (csection, _) = container_section(menu).ok_or("this window gives nothing to restock")?;
+    let stack_at = |s: usize| mc_core::menu::slot_of(&p.inv, menu, s).filter(|x| x.size > 0).cloned();
+    let chest: Vec<Option<ItemStack>> = csection.iter().map(|&s| stack_at(s)).collect();
+    let player: Vec<Option<ItemStack>> = (0..36).map(|i| stack_at(layout_slot(menu, i))).collect();
+    let r = restock(&chest, &player, lay, &RankOptions::default()).ok_or("nothing to restock")?;
+    let mut section: Vec<usize> = r.chest_idx.iter().map(|&i| csection[i]).collect();
+    section.extend(r.player_idx.iter().map(|&i| layout_slot(menu, i)));
+    let mut target = r.chest;
+    target.extend(r.player);
+    Ok(Goal { window, section, target })
+}
+
+/// The modifier held with the sort key (or a button's click): Ctrl wins when both are held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modifier {
+    None,
+    Shift,
+    Ctrl,
+}
+
+impl Modifier {
+    pub fn of(shift: bool, ctrl: bool) -> Modifier {
+        if ctrl {
+            Modifier::Ctrl
+        } else if shift {
+            Modifier::Shift
+        } else {
+            Modifier::None
+        }
+    }
+}
+
+/// What a press of the sort key (or a sort button, or the middle click) asks for. The key map (design 10):
+///
+/// | part | key | Shift + key | Ctrl + key |
+/// |---|---|---|---|
+/// | the container | sort it (its remembered layout, else the chest order) | Quick Stack, then sort it | remember / forget its layout |
+/// | the player's part | sort it (the layout's rules, else the inventory order) | Restock the ruled hotbar slots from the container | nothing |
+///
+/// The Deposit key is V / Ctrl + V (`press_deposit`); Shift + the sort key never collides with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Sort(Part),
+    QuickStack,
+    Restock,
+    Remember,
+}
+
+/// The action of `part` (`Part::Container` or `Part::Player`) with the modifier held, in the window the player has open. `None`: that combination
+/// does nothing there (no sortable container, no block to remember, no container to restock from).
+pub fn act_for(p: &SandboxPlayer, part: Part, m: Modifier) -> Option<Act> {
+    let open = p.open.as_ref();
+    let sortable = open.is_some_and(|o| container_section(&o.menu).is_some());
+    match (part, m) {
+        (Part::Container, Modifier::None) => sortable.then_some(Act::Sort(Part::Container)),
+        (Part::Container, Modifier::Shift) => sortable.then_some(Act::QuickStack),
+        (Part::Container, Modifier::Ctrl) => (sortable && open.is_some_and(|o| o.at.is_some())).then_some(Act::Remember),
+        (Part::Player, Modifier::None) => Some(Act::Sort(Part::Player)),
+        (Part::Player, Modifier::Shift) => sortable.then_some(Act::Restock),
+        _ => None,
+    }
+}
+
+/// Everything an action reads from the settings and the file at the press (the tick path reads none of it).
+#[derive(Clone, Debug, Default)]
+pub struct Inputs {
+    pub chest: Option<Order>,
+    pub inventory: Option<Order>,
+    pub speed: Option<super::Speed>,
+    /// The player's layout of this scope (`store::active_layout`).
+    pub layout: Option<Layout>,
+    /// The slots Quick Stack leaves alone (`store::kept_slots`).
+    pub kept: Vec<bool>,
+    /// The container's remembered layout.
+    pub remembered: Option<Vec<Option<(i32, i32)>>>,
+}
+
+/// The part a middle click sorts, `None` when the click stays vanilla's pick-item click: the rule of `buttons::middle_sorts` (creative keeps its copy
+/// on a stack) and a part that has something to do (`act_for`). `hovered`: the window slot id under the mouse (`None`: outside the slots).
+pub fn middle_part(p: &SandboxPlayer, hovered: Option<i32>, slot_has_stack: bool) -> Option<Part> {
+    if !super::buttons::middle_sorts(p.creative, slot_has_stack) {
+        return None;
+    }
+    let part = part_for(p, hovered)?;
+    act_for(p, part, Modifier::None).map(|_| part)
+}
+
+/// What a press needs to know about the game: where the files are, who plays where, and the settings.
+#[derive(Clone, Debug)]
+pub struct Env<'a> {
+    pub game_dir: &'a std::path::Path,
+    pub player: &'a str,
+    /// The world or server the game is in (`store::scope`).
+    pub scope: Option<String>,
+    pub chest: Order,
+    pub inventory: Order,
+    pub speed: super::Speed,
+}
+
+/// The whole press: the action of `part` with the modifier, its inputs read from the file now, and the request (or, for Ctrl + key on a chest, the
+/// remembering, which sends no click). True when the combination did something at all (the middle click then replaces the pick click).
+pub fn do_act(p: &mut SandboxPlayer, part: Part, m: Modifier, env: &Env) -> bool {
+    let Some(act) = act_for(p, part, m) else { return false };
+    if act == Act::Remember {
+        super::remember::remember_open(p, env.game_dir, env.player, env.scope.as_deref());
+        return true;
+    }
+    let wants_layout = matches!(act, Act::Sort(Part::Player) | Act::Restock);
+    let wants_remembered = matches!(act, Act::Sort(Part::Container) | Act::QuickStack);
+    let inputs = Inputs {
+        chest: Some(env.chest),
+        inventory: Some(env.inventory),
+        speed: Some(env.speed),
+        layout: if wants_layout { super::store::active_layout(env.game_dir, env.player) } else { None },
+        kept: if act == Act::QuickStack { super::store::kept_slots(env.game_dir, env.player) } else { Vec::new() },
+        remembered: if wants_remembered { super::remember::remembered_of(p, env.game_dir, env.player, env.scope.as_deref()) } else { None },
+    };
+    request_act(p, act, inputs);
+    true
+}
+
+/// Asks the executor for the action (not `Act::Remember`, which the screen does itself: it writes the file and sends no click). Nothing happens in
+/// a game that is not on a server or while a sort runs.
+pub fn request_act(p: &mut SandboxPlayer, act: Act, i: Inputs) {
+    if !p.net || p.sort.busy() {
+        return;
+    }
+    let chest = i.chest.unwrap_or(Order::Groups);
+    let inventory = i.inventory.unwrap_or(Order::Groups);
+    let speed = i.speed.unwrap_or_default();
+    p.sort.layout = i.layout;
+    let req = match act {
+        Act::Sort(Part::Container) => Request { remembered: i.remembered, ..Request::new(Part::Container, chest, speed) },
+        Act::Sort(part) => Request::new(part, inventory, speed),
+        Act::QuickStack => Request { kept: i.kept, remembered: i.remembered, ..Request::new(Part::QuickStack, chest, speed) },
+        Act::Restock => Request::new(Part::Restock, inventory, speed),
+        Act::Remember => return,
+    };
+    p.sort.request(req);
 }
 
 /// Creative mode sorts the player's own window without clicks (design 8.6): the window-0 slots of the target are set, and each slot that

@@ -266,6 +266,9 @@ pub struct SceneExtra {
     /// those inputs, the player at that level, the mouse pinned; with `anvilrework=1` the extension's quote panel and tooltips (the default
     /// Config), without it the vanilla anvil.
     pub anvil: Option<SceneAnvil>,
+    /// `chestgui=<mouseX>:<mouseY>`, `chestrows=<3|6>`, `chestitems=<slot>:<id>:<count>:<damage>,...` (EXT-SORT-7, Rust-only scenes): a chest's screen open
+    /// over the world with those stacks in its cells and the `invitems` in the inventory, the mouse pinned.
+    pub chest: Option<SceneChest>,
     /// `signgui=<x>:<y>:<z>:<row>:<ticks>:<mouseX>:<mouseY>` (Q6): the sign editor open on the sign block entity at that place, with its
     /// `row` and `ticks` and the mouse pinned (the oracle pins the screen's fields after every tick).
     pub sign: Option<SceneSign>,
@@ -339,6 +342,16 @@ pub struct SceneAnvil {
     pub level: i32,
     pub rework: bool,
     pub creative: bool,
+}
+
+/// A scene's open chest screen (see [`SceneExtra::chest`]).
+#[derive(Clone, Debug, Default)]
+pub struct SceneChest {
+    pub mouse: (i32, i32),
+    /// Rows of nine (3: a chest, 6: a large chest).
+    pub rows: usize,
+    /// (slot, id, count, damage) of the chest's cells.
+    pub items: Vec<(usize, i32, i32, i32)>,
 }
 
 /// A scene's open enchanting screen (see [`SceneExtra::ench`]).

@@ -1,0 +1,19 @@
+# EXT-SORT-7: a Rust-only scene: the survival inventory with Inventory Sorting and Sort Buttons on: one button right of the main grid's top edge (order Columns:
+# three vertical bars), the mouse away from it.
+golden=ench_gui_15
+rustonly=1
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+env.MC_OPT_INV_SORT=on
+env.MC_OPT_INV_SORT_BUTTONS=on
+env.MC_OPT_INV_SORT_INVENTORY=columns
+inventory=60:60
+invitems=0:276:1:0,1:257:1:0,9:4:30:0,10:3:64:0,11:263:12:0

@@ -1,0 +1,19 @@
+# EXT-SORT-7: a Rust-only scene: a chest's screen with Inventory Sorting and Sort Buttons on: the buttons at the right end of the chest's title row and of the
+# "Inventory" row (rows glyph, the default order is Groups: the 2 x 2 block), the mouse away from them.
+golden=ench_gui_15
+rustonly=1
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+env.MC_OPT_INV_SORT=on
+env.MC_OPT_INV_SORT_BUTTONS=on
+chestgui=60:60
+chestitems=0:4:64:0,2:263:10:0,5:264:3:0,9:1:20:0,14:297:8:0
+invitems=0:276:1:0,1:257:1:0,9:4:30:0,10:3:64:0

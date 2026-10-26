@@ -31,11 +31,15 @@ pub struct OpenContainer {
     /// A server game: the window id the server gave (`menu.networkId`) and `nextInteractionId`.
     pub network_id: i32,
     pub counter: i16,
+    /// The block the container belongs to, when the sorting extension can tell (EXT-SORT-7; a server game only).
+    pub at: Option<crate::inv_sort::remember::BlockAt>,
+    /// The container's layout is remembered (the sort button shows a dot; read from the file when the window opens, kept by Ctrl+R).
+    pub remembered: bool,
 }
 
 impl OpenContainer {
     pub fn new(kind: MenuKind, name: &str) -> Self {
-        Self { menu: PlayerMenu::new(kind), dirty: false, closing: false, invalid: false, furnace: (0, 0, 0), name: name.to_string(), preview: None, network_id: 0, counter: 0 }
+        Self { menu: PlayerMenu::new(kind), dirty: false, closing: false, invalid: false, furnace: (0, 0, 0), name: name.to_string(), preview: None, network_id: 0, counter: 0, at: None, remembered: false }
     }
 }
 

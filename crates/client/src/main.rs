@@ -1463,6 +1463,23 @@ impl App {
                     self.pinned_mouse = Some(mouse);
                     self.open_container_screen(event_loop);
                 }
+                // a scene's `chestgui=<mouseX>:<mouseY>` (EXT-SORT-7, Rust-only): a chest's screen over the world with the scene's stacks, the mouse pinned
+                if let (Some(c), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.chest.clone()), self.game.as_mut()) {
+                    let items = self.scene.as_ref().map_or_else(Vec::new, |s| s.extra.inv_items.clone());
+                    {
+                        let mut p = g.player.borrow_mut();
+                        p.creative = false;
+                        p.inv = Default::default();
+                        for (slot, id, count, damage) in items {
+                            p.inv.items[slot] = Some(mc_core::item::ItemStack::new(id, count, damage));
+                        }
+                    }
+                    let mouse = c.mouse;
+                    g.open_scene_chest(c);
+                    g.take_screen_request();
+                    self.pinned_mouse = Some(mouse);
+                    self.open_container_screen(event_loop);
+                }
                 // a scene's `respacks=<mouseX>:<mouseY>`: the Resource Packs screen over the world, the mouse pinned
                 if let Some((mx, my)) = self.scene.as_ref().and_then(|s| s.extra.respacks) {
                     self.pinned_mouse = Some((mx, my));
@@ -3290,6 +3307,24 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 item: keys.get("enchitem").and_then(|n| n.trim().parse().ok()).unwrap_or(0),
                 level: keys.get("enchlevel").and_then(|n| n.trim().parse().ok()).unwrap_or(0),
                 book: [book[0], book[1], book[2], book[3]],
+            })
+        }),
+        chest: keys.get("chestgui").and_then(|v| {
+            let (a, b) = v.split_once(':')?;
+            let items = keys.get("chestitems").map_or_else(Vec::new, |v| {
+                v.split(',')
+                    .map(|s| {
+                        let mut it = s.trim().split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
+                        let slot = it.next().unwrap_or(0) as usize;
+                        let id = it.next().unwrap_or(0);
+                        (slot, id, it.next().unwrap_or(1), it.next().unwrap_or(0))
+                    })
+                    .collect()
+            });
+            Some(worlds::SceneChest {
+                mouse: (a.trim().parse().ok()?, b.trim().parse().ok()?),
+                rows: keys.get("chestrows").and_then(|n| n.trim().parse().ok()).unwrap_or(3),
+                items,
             })
         }),
         anvil: keys.get("anvilgui").and_then(|v| {

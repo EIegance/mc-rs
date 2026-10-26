@@ -412,8 +412,15 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Quality of Life > Sorting (no `needs`: a toggle a row needs must be on the same page; they act only while Inventory Sorting is on) ----
     choice("inv_sort_chest", InventorySorting, "Chests", SORT_CHESTS, "groups", Live)
         .hint("How a sorted chest is laid out: in rows, in columns, or by group of items."),
+    choice("inv_sort_inventory", InventorySorting, "Inventory", SORT_CHESTS, "groups", Live)
+        .hint("How the main inventory is laid out after the slot rules."),
     choice("inv_sort_speed", InventorySorting, "Sort Speed", SORT_SPEEDS, "fast", Live)
         .hint("Slow sorts work on servers that limit how fast you may click."),
+    // EXT-SORT-7: both change a vanilla screen or input, so both are off even with sorting on
+    tog("inv_sort_buttons", InventorySorting, "Sort Buttons", "off", Live)
+        .hint("Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers."),
+    tog("inv_sort_middle", InventorySorting, "Middle-Click Sort", "off", Live)
+        .hint("The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied."),
     Setting::new("inv_sort_editor", InventorySorting, "Edit Layouts...", Control::Editor("inv_sort"), Fixed(""), Live)
         .absent()
         .hint("Set what each inventory slot should hold, and which slots a deposit leaves alone."),

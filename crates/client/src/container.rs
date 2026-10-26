@@ -297,6 +297,8 @@ pub trait Container {
             }
         }
         self.render_labels(ctx, mouse_x, mouse_y);
+        // the sort buttons (EXT-SORT-7; only with Inventory Sorting and Sort Buttons on: otherwise nothing here runs)
+        let sort_tip = if crate::inv_sort::buttons_on() { self.render_sort_buttons(ctx, mouse_x, mouse_y) } else { None };
         if let Some(mut cursor) = self.cursor() {
             let mut info = None;
             let (dragging, n) = (self.st_ref().is_dragging_item, self.st_ref().dragged_slots.len());
@@ -315,6 +317,9 @@ pub trait Container {
                     self.render_item_tooltip(ctx, &stack, mouse_x, mouse_y);
                 }
             }
+        }
+        if let Some(tip) = sort_tip {
+            render_tooltip(ctx, self.st(), &[tip], mouse_x, mouse_y);
         }
         unsafe {
             gl::Enable(gl::LIGHTING);
@@ -428,9 +433,25 @@ pub trait Container {
         if self.player().borrow().sort.busy() {
             return;
         }
+        // a click on a sort button (EXT-SORT-7): the button takes it
+        if crate::inv_sort::buttons_on() && self.sort_button_clicked(ctx, mouse_x, mouse_y, button) {
+            return;
+        }
         let pick = ctx.options.keys[12].code + 100;
         let is_pick = button == pick;
         let slot = self.slot_at(mouse_x, mouse_y);
+        // the middle click sorts (EXT-SORT-7; Middle-Click Sort on): with an empty cursor, in place of the pick-item click, whose rule is in
+        // `inv_sort::buttons`: creative keeps its copy on a slot that holds a stack
+        if is_pick && crate::inv_sort::middle_on() && self.cursor().is_none() && !self.st_ref().is_dragging_item && self.sort_allowed() && self.middle_click_sort(ctx, slot) {
+            let now = ctx.time_ms();
+            let st = self.st();
+            st.cancel_next_mouse_release = true;
+            st.clicked_slot = slot;
+            st.last_button_click_time = now;
+            st.last_clicked_button = button;
+            st.is_double_clicking = false;
+            return;
+        }
         let now = ctx.time_ms();
         {
             let st = self.st();
@@ -622,8 +643,94 @@ pub trait Container {
             return;
         }
         let hover = self.sort_hover();
-        let layout = crate::inv_sort::store::active_layout(&ctx.game_dir, &ctx.local.name);
-        crate::inv_sort::trigger::press_with(&mut self.player().borrow_mut(), hover, crate::inv_sort::chest_order(), crate::inv_sort::speed(), layout);
+        let part = crate::inv_sort::trigger::part_for(&self.player().borrow(), hover);
+        if let Some(part) = part {
+            // (Shift: Quick Stack / Restock, Ctrl: remember the chest; the table is `trigger::Act`)
+            self.sort_act(ctx, part, crate::inv_sort::trigger::Modifier::of(is_shift_down(ctx), is_control_down(ctx)));
+        }
+    }
+
+    /// An action of the sort key's family on `part` (`Part::Container` or `Part::Player`), from the key, a button or the middle click
+    /// (`trigger::do_act`: what it asks for is `trigger::act_for`; the player's layout, the kept slots and the remembered layout are read from
+    /// the file at the press).
+    fn sort_act(&mut self, ctx: &Ctx, part: crate::inv_sort::executor::Part, m: crate::inv_sort::trigger::Modifier) -> bool {
+        let env = crate::inv_sort::trigger::Env {
+            game_dir: &ctx.game_dir,
+            player: &ctx.local.name,
+            scope: crate::inv_sort::store::scope(),
+            chest: crate::inv_sort::chest_order(),
+            inventory: crate::inv_sort::inventory_order(),
+            speed: crate::inv_sort::speed(),
+        };
+        crate::inv_sort::trigger::do_act(&mut self.player().borrow_mut(), part, m, &env)
+    }
+
+    /// Whether this screen has the sort buttons (the creative screen has none).
+    fn sort_buttons_shown(&self) -> bool {
+        true
+    }
+
+    /// The buttons of this screen, relative to the panel.
+    fn sort_button_places(&self) -> Vec<crate::inv_sort::buttons::Button> {
+        if !self.sort_buttons_shown() {
+            return Vec::new();
+        }
+        let p = self.player();
+        let p = p.borrow();
+        let sortable = p.open.as_ref().is_some_and(|o| crate::inv_sort::trigger::container_section(&o.menu).is_some());
+        let st = self.st_ref();
+        crate::inv_sort::buttons::places(p.open.is_some(), sortable, st.background_width, st.background_height)
+    }
+
+    /// Draws the sort buttons (inside the panel's matrix) and takes the wheel turns over one; the tooltip text of the hovered button with Option
+    /// Hints on.
+    fn render_sort_buttons(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) -> Option<String> {
+        use crate::inv_sort::buttons;
+        let (rx, ry) = (mouse_x - self.st_ref().x, mouse_y - self.st_ref().y);
+        let mut tip = None;
+        for b in self.sort_button_places() {
+            let hovered = b.contains(rx, ry);
+            let key = buttons::order_key(b.which);
+            let order = if b.which == buttons::Which::Container { crate::inv_sort::chest_order() } else { crate::inv_sort::inventory_order() };
+            if hovered {
+                // the wheel over a button changes that section's order (a registry row, so the settings page shows it)
+                if let Some(next) = buttons::wheel_order(order, &std::mem::take(&mut ctx.wheel)) {
+                    crate::settings_store::with(|s| s.set(key, Some(buttons::word(next))));
+                    crate::settings_store::save_if_dirty();
+                }
+                if crate::settings_store::option_hints() {
+                    tip = Some(buttons::tooltip(b.which, &crate::options::GameOptions::key_name(ctx.options.keys[crate::inv_sort::KEY_INDEX].code, &ctx.lang)));
+                }
+            }
+            let order = if b.which == buttons::Which::Container { crate::inv_sort::chest_order() } else { crate::inv_sort::inventory_order() };
+            let remembered = b.which == buttons::Which::Container && self.player().borrow().open.as_ref().is_some_and(|o| o.remembered);
+            buttons::draw(ctx, &b, hovered, order, remembered);
+        }
+        tip
+    }
+
+    /// A click at the mouse position: true when a sort button took it (left, right; the action of the click's modifier).
+    fn sort_button_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> bool {
+        let (rx, ry) = (mouse_x - self.st_ref().x, mouse_y - self.st_ref().y);
+        let Some(b) = self.sort_button_places().into_iter().find(|b| b.contains(rx, ry)) else { return false };
+        let Some(m) = crate::inv_sort::buttons::click_modifier(button, is_shift_down(ctx), is_control_down(ctx)) else { return false };
+        // (`Screen.mouseClicked`: a button that took the click plays the GUI click)
+        crate::sound::click();
+        self.sort_act(ctx, b.which.part(), m);
+        self.st().cancel_next_mouse_release = true;
+        true
+    }
+
+    /// The middle click on `slot` (`None`: no slot): sorts what the mouse is over when there is something to sort. The creative pick-block on a
+    /// stack is left to vanilla (`inv_sort::buttons::middle_sorts`).
+    fn middle_click_sort(&mut self, ctx: &Ctx, slot: Option<usize>) -> bool {
+        let hover = slot.map(|s| self.slot_index(s));
+        let has_stack = slot.is_some_and(|s| self.slot_item(s).is_some());
+        let part = crate::inv_sort::trigger::middle_part(&self.player().borrow(), hover, has_stack);
+        match part {
+            Some(part) => self.sort_act(ctx, part, crate::inv_sort::trigger::Modifier::None),
+            None => false,
+        }
     }
 
     /// The deposit key (EXT-SORT-9): with the extension on and a container open, the player's items that are not in a kept slot go into it
@@ -638,7 +745,8 @@ pub trait Container {
         }
         let ctrl = ctx.keys_down.contains(&29) || ctx.keys_down.contains(&157);
         let kept = crate::inv_sort::store::kept_slots(&ctx.game_dir, &ctx.local.name);
-        crate::inv_sort::trigger::press_deposit(&mut self.player().borrow_mut(), ctrl, kept, crate::inv_sort::chest_order(), crate::inv_sort::speed());
+        let remembered = crate::inv_sort::remember::remembered_of(&self.player().borrow(), &ctx.game_dir, &ctx.local.name, crate::inv_sort::store::scope().as_deref());
+        crate::inv_sort::trigger::press_deposit(&mut self.player().borrow_mut(), ctrl, kept, remembered, crate::inv_sort::chest_order(), crate::inv_sort::speed());
     }
 
     /// `moveHoveredSlotToHotbar(key)`.
