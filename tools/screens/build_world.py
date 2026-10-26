@@ -1396,6 +1396,39 @@ def world_mp_containers():
 WORLDS["mp_containers"] = (world_mp_containers, (264, 4, 250))
 
 
+def world_mp_sort():
+    """Sorting live check (tools/scripts/check_sorting.py, EXT-SORT-4): `mp_containers` plus a hopper tower at x 273, z 251, within reach of a second
+    standing spot (273.5, 254.5), the first waypoint of the walk to the usual one. From the bottom: a hopper (y 4, down, nothing below) that PULLS out of
+    the chest above it (y 5, the one the harness sorts), a hopper (y 6, down) that PUSHES into the chest, and a feed chest (y 7) holding 6 dirt.
+    The chest is full (27 stacks, two of them partial cobblestone that a sort merges, so a sort frees a cell), so nothing is pushed until a sort frees
+    a cell. The puller holds four stacks of bedrock and 61 dirt: it takes dirt only, at most 3, and only once the chest holds dirt (what the pusher
+    puts in). Every item stays in the tower's five containers, so the harness can count them all once the hoppers have run dry."""
+    w = world_mp_containers()
+    # (no villager: it wanders into the line of sight of the tower's windows when a run takes a while)
+    w.entities = [e for e in w.entities if (e[0], e[1]) != (270.5, 256.5)]
+    x, z = 273, 251
+
+    def item(slot, item_id, n, damage=0):
+        return comp(Slot=b_(slot), id=sh(item_id), Count=b_(n), Damage=sh(damage))
+
+    # (id, count, damage) of the chest's 27 cells, scrambled on purpose
+    cells = [(4, 30, 0), (265, 12, 0), (5, 64, 0), (276, 1, 0), (35, 20, 14), (260, 5, 0), (24, 64, 0), (264, 3, 0), (4, 20, 0), (280, 16, 0), (35, 7, 0), (297, 9, 0),
+             (17, 40, 0), (257, 1, 120), (12, 64, 0), (351, 12, 4), (262, 50, 0), (332, 16, 0), (1, 33, 0), (320, 3, 0), (5, 9, 2), (46, 6, 0), (256, 1, 0), (50, 64, 0),
+             (45, 3, 0), (13, 22, 0), (388, 2, 0)]
+    chest(w, x, 7, z, 54, 2)
+    w.tile(x, 7, z, "Chest", Items=lst(COMPOUND, [item(0, 3, 6)]))
+    w.set(x, 6, z, 154, 0)
+    w.tile(x, 6, z, "Hopper", TransferCooldown=i(-1), Items=lst(COMPOUND, []))
+    chest(w, x, 5, z, 54, 2)
+    w.tile(x, 5, z, "Chest", Items=lst(COMPOUND, [item(n, *c) for n, c in enumerate(cells)]))
+    w.set(x, 4, z, 154, 0)
+    w.tile(x, 4, z, "Hopper", TransferCooldown=i(-1), Items=lst(COMPOUND, [item(0, 7, 64), item(1, 7, 64), item(2, 7, 64), item(3, 7, 64), item(4, 3, 61)]))
+    return w
+
+
+WORLDS["mp_sort"] = (world_mp_sort, (264, 4, 250))
+
+
 def world_afseams():
     """AF seams (tools/scripts/af_seam_shots.py): long strips along z at ground level, each of one sprite, for a grazing view: oak planks (x 4..11),
     still water (12..19), oak leaves (20..25), glass over dirt (26..31), the grass of the flat world (32..39), z 0..140."""

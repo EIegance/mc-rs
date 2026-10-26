@@ -26,6 +26,9 @@ pub enum ToClient {
     Close,
 }
 
+/// `(slot, click_data, action, the client's prediction, the server's result)` of a refused click.
+pub type RefusedClick = (i32, i32, i32, Option<ItemStack>, Option<ItemStack>);
+
 pub struct FakeVanillaServer {
     pub inv: PlayerInventory,
     pub menu: PlayerMenu,
@@ -49,6 +52,10 @@ pub struct FakeVanillaServer {
     pub always_refuse: bool,
     /// The creative packets (107) that arrived.
     pub creative_slots: Vec<(i32, Option<ItemStack>)>,
+    /// The 103s of changes a hopper made that the window's listener has not sent yet (`foreign_set_late`).
+    late: Vec<usize>,
+    /// The refused clicks as `(slot, click_data, action, the client's prediction, the server's result)` (the tests read them).
+    pub refused_clicks: Vec<RefusedClick>,
 }
 
 impl FakeVanillaServer {
@@ -78,6 +85,8 @@ impl FakeVanillaServer {
             mute: false,
             always_refuse: false,
             creative_slots: Vec::new(),
+            late: Vec::new(),
+            refused_clicks: Vec::new(),
         }
     }
 
@@ -97,8 +106,18 @@ impl FakeVanillaServer {
         self.to_client.push_back((self.now + self.latency, m));
     }
 
-    /// The server's tick: the packets that have arrived are handled in order.
+    /// The server's tick: the packets that have arrived are handled in order, then the listener of the window sends what changed (the hoppers' changes).
     pub fn process(&mut self) {
+        self.handle_packets();
+        for slot in std::mem::take(&mut self.late) {
+            // (the listener sends the slot's contents NOW, which may include what a refused click did in between)
+            let window = self.window;
+            let item = slot_of(&self.inv, &self.menu, slot).cloned();
+            self.reply(ToClient::Slot { window, slot: slot as i32, item });
+        }
+    }
+
+    fn handle_packets(&mut self) {
         while self.to_server.front().is_some_and(|(due, _)| *due <= self.now) {
             let (_, o) = self.to_server.pop_front().unwrap();
             self.received.push(o.clone());
@@ -147,6 +166,7 @@ impl FakeVanillaServer {
             self.reply(ToClient::Confirm { window, id, accepted: true });
         } else {
             self.refusals += 1;
+            self.refused_clicks.push((slot, click_data, action, item.clone(), result.clone()));
             self.transactions.insert(window, id);
             self.synced = false;
             self.reply(ToClient::Confirm { window, id, accepted: false });
@@ -169,6 +189,16 @@ impl FakeVanillaServer {
         }
         let window = self.window;
         self.reply(ToClient::Slot { window, slot: slot as i32, item });
+    }
+
+    /// A hopper changes a slot of the player's window the way the original server does it: `World.updateEntities` runs the players (their window
+    /// listeners send what changed) BEFORE the tile entities, so the change is in the window now but its 103 goes out only with the next tick's
+    /// `detectAndSendChanges`, after the network tick that may refuse a click on the slot (106 and 104 first, the 103 later).
+    pub fn foreign_set_late(&mut self, slot: usize, item: Option<ItemStack>) {
+        if let Some(dst) = slot_of_mut(&mut self.inv, &mut self.menu, slot) {
+            *dst = item;
+        }
+        self.late.push(slot);
     }
 
     /// The server closes the window (101).

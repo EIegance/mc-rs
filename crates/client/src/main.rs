@@ -2213,6 +2213,14 @@ impl App {
                     self.handle(a, event_loop);
                 }
             }
+            // sort:container|player[:shift|ctrl] / sort:deposit[:ctrl]: the sorting key's actions with no mouse (EXT-SORT-4's harness)
+            "sort" => {
+                if let (Some(ctx), Some(s)) = (self.ctx.as_mut(), self.stack.last_mut()) {
+                    s.script_sort(ctx, arg);
+                } else {
+                    eprintln!("[client] sort:{arg}: no screen is open");
+                }
+            }
             "click" => {
                 let n = nums(arg);
                 if self.stack.is_empty() {
@@ -2270,6 +2278,12 @@ impl App {
             }
             "untilscreen" => {
                 if self.stack.is_empty() {
+                    self.script.push_front(step.clone());
+                }
+            }
+            // untilsort: waits until no sort is asked for or running (EXT-SORT-4's harness; nothing to wait for when none was started)
+            "untilsort" => {
+                if self.game.as_ref().is_some_and(|g| g.player.borrow().sort.busy()) {
                     self.script.push_front(step.clone());
                 }
             }

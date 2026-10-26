@@ -744,9 +744,45 @@ pub trait Container {
             return;
         }
         let ctrl = ctx.keys_down.contains(&29) || ctx.keys_down.contains(&157);
+        self.deposit_act(ctx, ctrl);
+    }
+
+    /// The deposit (`ctrl`: all of it, Ctrl + the key) of the player's items that are not kept into the open container.
+    fn deposit_act(&mut self, ctx: &Ctx, ctrl: bool) {
         let kept = crate::inv_sort::store::kept_slots(&ctx.game_dir, &ctx.local.name);
         let remembered = crate::inv_sort::remember::remembered_of(&self.player().borrow(), &ctx.game_dir, &ctx.local.name, crate::inv_sort::store::scope().as_deref());
         crate::inv_sort::trigger::press_deposit(&mut self.player().borrow_mut(), ctrl, kept, remembered, crate::inv_sort::chest_order(), crate::inv_sort::speed());
+    }
+
+    /// `--do sort:WHAT` (EXT-SORT-4): `container` / `player` with an optional `:shift` / `:ctrl` is the action of the sort key (or a sort button)
+    /// over that part; `deposit` / `deposit:ctrl` is the deposit key. No mouse: the part is named.
+    fn container_script_sort(&mut self, ctx: &Ctx, what: &str) {
+        let mut it = what.split(':');
+        let target = it.next().unwrap_or("");
+        let modifier = it.next();
+        if target == "deposit" {
+            self.deposit_act(ctx, modifier == Some("ctrl") || modifier == Some("all"));
+            return;
+        }
+        let part = match target {
+            "container" => crate::inv_sort::executor::Part::Container,
+            "player" => crate::inv_sort::executor::Part::Player,
+            _ => {
+                eprintln!("[client] sort:{what}: container, player or deposit expected");
+                return;
+            }
+        };
+        let m = match modifier {
+            Some("shift") => crate::inv_sort::trigger::Modifier::Shift,
+            Some("ctrl") => crate::inv_sort::trigger::Modifier::Ctrl,
+            _ => crate::inv_sort::trigger::Modifier::None,
+        };
+        if !crate::inv_sort::enabled() {
+            eprintln!("[client] sort:{what}: Inventory Sorting is off");
+            return;
+        }
+        let did = self.sort_act(ctx, part, m);
+        eprintln!("[client] sort:{what}: {}", if did { "asked" } else { "nothing to do" });
     }
 
     /// `moveHoveredSlotToHotbar(key)`.
