@@ -676,7 +676,8 @@ mod tests {
             for l in [0.0, 1.0, next(), next(), 1.0 - f32::EPSILON, f32::from_bits(1.0f32.to_bits() + 1)] {
                 // (the last `l` is one ulp over 1: filtering that rounds up must not matter either)
                 let a = a0 * l;
-                assert!(!(a > r) && !(a >= r), "a0 {a0} ref {r} l {l}");
+                // (a < r fails GREATER (keeps a > r) and GEQUAL (keeps a >= r))
+                assert!(a < r, "a0 {a0} ref {r} l {l}");
             }
         }
         assert!(discarded > 100_000, "the rule must discard something: {discarded}");
@@ -715,7 +716,9 @@ mod tests {
         assert_eq!(f & FLAG_VERTEX_UV0, 0);
         assert_ne!(f & FLAG_VERTEX_UV1, 0);
         // the fields do not overlap
-        assert_eq!(f, 1 | FLAG_RADIAL | (5 << FLAG_ALPHA_SHIFT) | FLAG_VERTEX_COLOR | FLAG_VERTEX_UV1);
+        // (GREATER: the early alpha test's bit comes with the option)
+        let early = if early_alpha() { FLAG_EARLY_ALPHA } else { 0 };
+        assert_eq!(f, 1 | FLAG_RADIAL | (5 << FLAG_ALPHA_SHIFT) | FLAG_VERTEX_COLOR | FLAG_VERTEX_UV1 | early);
     }
 
     fn tess_arrays(base: usize) -> Arrays {

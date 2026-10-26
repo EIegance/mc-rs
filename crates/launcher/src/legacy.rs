@@ -64,7 +64,6 @@ const GRAPHICS_BOOLS: [&str; 24] = [
     "vk_native_model_walk",
     "vk_cached_clouds",
     "vk_sky_after_opaque",
-    "vk_early_alpha",
     "potion_particles",
     "far_block_particles",
     "zoom_key",

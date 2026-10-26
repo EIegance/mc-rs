@@ -1,7 +1,7 @@
 ## D-pending: PERF-RAIN - the alpha test before the lightmap lookup (`vk_early_alpha`, default on)
 
 **What.** Vulkan emulator, `emu.wgsl` (`fs_main`) and its bindless twin (`fs_inst_b`). A draw with the alpha test GREATER or GEQUAL carries `FLAG_EARLY_ALPHA` (bit 26,
-set in `GlState::flags` from the option `vk_early_alpha`, Vulkan page, Live, env `MC_GFX_VK_EARLY_ALPHA`, `MC_EMU_EARLY_ALPHA=0|1` wins). Its fragment stage samples
+set in `GlState::flags` from the option `vk_early_alpha`, Low-End page (the Vulkan page already holds the 12 rows a page may have), Live, env `MC_GFX_VK_EARLY_ALPHA`, `MC_EMU_EARLY_ALPHA=0|1` wins). Its fragment stage samples
 texture 0, and when `a0 = colour.a * texel.a` is already below the reference (by a 0.1 % margin) it discards before it samples the lightmap (unit 1).
 Rain and snow are 90 % transparent texels, so most of their fragments skip a texture lookup. The same applies to every other alpha-tested draw of the emulator (entities, GUI).
 
