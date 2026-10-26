@@ -59,6 +59,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 PHASE_RE = re.compile(
     r"^phase (\S+)\s+cpu\s+([\d.]+) s\s+wall\s+([\d.]+) s\s+ticks\s+(\d+)\s+tick cpu ms: mean\s+([\d.]+)"
     r"\s+median\s+([\d.]+)\s+p90\s+([\d.]+)\s+p95\s+([\d.]+)\s+p99\s+([\d.]+)\s+max\s+([\d.]+)\s*$")
+# `insn NAME ticks N  total Minsn X  total Mcyc Y  ipc Z  Minsn/tick: mean .. median .. p90 .. p95 .. p99 .. max ..` (BENCH-DET)
+INSN_RE = re.compile(
+    r"^insn (\S+)\s+ticks\s+(\d+)\s+total Minsn\s+([\d.]+)\s+total Mcyc\s+([\d.]+)\s+ipc\s+([\d.]+)\s+Minsn/tick: mean\s+([\d.]+)"
+    r"\s+median\s+([\d.]+)\s+p90\s+([\d.]+)\s+p95\s+([\d.]+)\s+p99\s+([\d.]+)\s+max\s+([\d.]+)\s*$")
 WINDOW_RE = re.compile(r"^window (\S+) (\d+) (\d+)\s*$")
 THREAD_RE = re.compile(r"^clock .*\(thread (\d+)\)\s*$")
 ENTITIES_RE = re.compile(r"pending block ticks \d+, entities (\d+)")
@@ -66,6 +70,7 @@ ENTITIES_RE = re.compile(r"pending block ticks \d+, entities (\d+)")
 PERF_RE = re.compile(r"^\s*(\d+)\s+(\d+)\.(\d{9}):\s+([0-9a-f]+)\s*(.*?)\s*$")
 DSO_RE = re.compile(r"^(.*?)\s*\(([^()]*(?:/|\[|\.so)[^()]*)\)$")
 STATS = ("mean", "median", "p90", "p95", "p99", "max", "cpu", "wall")
+INSN_STATS = ("minsn", "mcyc", "ipc", "imean", "imedian", "ip90", "ip95", "ip99", "imax")
 
 
 def parse_probe(text):
@@ -92,6 +97,11 @@ def parse_probe(text):
             g = [float(x) for x in m.groups()[1:]]
             out["phases"][cur] = {"ticks": int(m.group(4)), "cpu": g[0], "wall": g[1], "mean": g[3], "median": g[4],
                                   "p90": g[5], "p95": g[6], "p99": g[7], "max": g[8], "entities": None}
+            continue
+        m = INSN_RE.match(line)
+        if m and m.group(1) in out["phases"]:
+            g = [float(x) for x in m.groups()[2:]]
+            out["phases"][m.group(1)].update(minsn=g[0], mcyc=g[1], ipc=g[2], imean=g[3], imedian=g[4], ip90=g[5], ip95=g[6], ip99=g[7], imax=g[8])
             continue
         m = WINDOW_RE.match(line)
         if m:
@@ -220,6 +230,13 @@ def summarise(runs):
             means = [r["mean"] for r in rounds]
             s.update(rounds=len(rounds), ticks=rounds[-1]["ticks"], entities=rounds[-1]["entities"],
                      mean_range=[min(means), max(means)])
+            if all("minsn" in r for r in rounds):  # BENCH-DET: the counters (instructions do not move with the VM's load)
+                for k in INSN_STATS:
+                    s[k] = statistics.median(r[k] for r in rounds)
+                tot = [r["minsn"] for r in rounds]
+                s["minsn_range"] = [min(tot), max(tot)]
+                s["mcyc_min"] = min(r["mcyc"] for r in rounds)  # the best round: the least disturbed by the other jobs on the VM
+                s["minsn_spread_pct"] = round(100.0 * (max(tot) - min(tot)) / statistics.median(tot), 3) if statistics.median(tot) else 0.0
             out[label][name] = s
     return out
 
@@ -239,6 +256,17 @@ def table(summary, labels, phases, shares=None, top=8):
                 continue
             lines.append(f"{name:<7} {label:<4} {s['rounds']:>6} {s['ticks']:>6} {str(s['entities']):>9} {s['mean']:>8.3f} "
                          f"{s['median']:>10.3f} {s['p95']:>7.3f} {s['cpu']:>7.2f}   {s['mean_range'][0]:.3f} to {s['mean_range'][1]:.3f}")
+    if any("minsn" in summary.get(label, {}).get(name, {}) for label in labels for name in phases):
+        lines.append("")
+        lines.append("phase   rev  Minsn/tick mean  median    p95     total Minsn  total spread %  Mcyc/tick  ipc   (user-space, tick thread; medians of the rounds)")
+        for name in phases:
+            for label in labels:
+                s = summary.get(label, {}).get(name)
+                if s is None or "minsn" not in s:
+                    continue
+                lines.append(f"{name:<7} {label:<4} {s['imean']:>14.4f} {s['imedian']:>7.4f} {s['ip95']:>7.4f} {s['minsn']:>14.2f} {s['minsn_spread_pct']:>14.3f} "
+                             f"{s['mcyc'] / s['ticks']:>10.4f} {s['ipc']:>5.3f}")
+        lines.append("")
     if len(labels) == 2:
         a, b = labels
         for name in phases:
@@ -246,6 +274,11 @@ def table(summary, labels, phases, shares=None, top=8):
                 sa, sb = summary[a][name], summary[b][name]
                 lines.append(f"gain {b} over {a}, {name}: mean {gain(sa['mean'], sb['mean']):+.1f} %  "
                              f"p95 {gain(sa['p95'], sb['p95']):+.1f} %  (+ = {b} is quicker; medians of the rounds)")
+                if "minsn" in sa and "minsn" in sb:
+                    lines.append(f"gain {b} over {a}, {name}: instructions {gain(sa['minsn'], sb['minsn']):+.2f} %  "
+                                 f"cycles {gain(sa['mcyc'], sb['mcyc']):+.2f} %  (+ = {b} needs fewer; the instruction count is the trusted figure)")
+                    lines.append(f"gain {b} over {a}, {name}: best round of {sa['rounds']}: mean ms {gain(sa['mean_range'][0], sb['mean_range'][0]):+.1f} %  "
+                                 f"cycles {gain(sa['mcyc_min'], sb['mcyc_min']):+.2f} %  (the least disturbed round of each side)")
     for label, per in (shares or {}).items():
         for name in phases:
             h = per.get(name)
@@ -265,6 +298,41 @@ def load_line():
         return Path("/proc/loadavg").read_text().split()[:3]
     except OSError:
         return None
+
+
+def allow_counters():
+    """The probe counts instructions with perf_event_open on its own thread: needs kernel.perf_event_paranoid <= 2 (4 on the
+    VM, where only root may count). Lowers it to 2 (user-space counting only, no kernel access) through sudo when it is higher;
+    returns the value in force, or None where there is no /proc entry (not Linux)."""
+    f = Path("/proc/sys/kernel/perf_event_paranoid")
+    try:
+        v = int(f.read_text())
+    except (OSError, ValueError):
+        return None
+    if v > 2:
+        subprocess.run(["sudo", "-n", "sysctl", "-q", "-w", "kernel.perf_event_paranoid=2"], check=False)
+        try:
+            v = int(f.read_text())
+        except (OSError, ValueError):
+            pass
+    return v
+
+
+def loadavg1():
+    line = load_line()
+    return float(line[0]) if line else None
+
+
+def wait_quiet(max_load, timeout=600, poll=10):
+    """Waits until the 1-minute load average is at most `max_load` (other jobs on the shared VM slow the tick thread down by
+    up to 50 %: BENCH-DET), at most `timeout` seconds; returns (load at the end, seconds waited). max_load None: no wait."""
+    import time
+    t0 = time.time()
+    cur = loadavg1()
+    while max_load is not None and cur is not None and cur > max_load and time.time() - t0 < timeout:
+        time.sleep(poll)
+        cur = loadavg1()
+    return cur, round(time.time() - t0)
 
 
 def build(cargo, env, target, repo, frame_pointers=False):
@@ -287,8 +355,8 @@ def checkout(repo, sha, tool):
     subprocess.run(["git", "-C", str(repo), "checkout", "-q", tool, "--", PROBE_DIR], check=True)
 
 
-def run_probe(binary, out, phases, log, perf_data=None, callgraph=False, probe_args=()):
-    cmd = [str(binary), "--out", str(out), *probe_args, *phases]
+def run_probe(binary, out, phases, log, perf_data=None, callgraph=False, probe_args=(), ticklog=None):
+    cmd = [str(binary), "--out", str(out), *(["--ticklog", str(ticklog)] if ticklog else []), *probe_args, *phases]
     if perf_data is not None:
         cmd = ["sudo", "-n", "perf", "record", "-F", "999", "-e", "cpu-clock", "-k", "CLOCK_MONOTONIC", *(["-g"] if callgraph else []),
                "-o", str(perf_data), "--", *cmd]
@@ -335,6 +403,7 @@ def cmd_run(a):
     labels = ["A", "B"] if len(a.rev) == 2 else ["R"]
     revs = a.rev if a.rev else [None]
     tool = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    print(f"[perfbench] perf_event_paranoid {allow_counters()} (<= 2: the probe counts instructions)", flush=True)
     bins, meta = {}, {}
     for label, sha in zip(labels, revs):
         if sha is not None:
@@ -356,16 +425,21 @@ def cmd_run(a):
     for r in range(1, a.rounds + 1):
         for label in labels:
             log = bench / f"run-{label}-{r}.txt"
-            load = run_probe(bins[label], bench / f"work-{label}", a.phases, log, probe_args=pargs[label])
-            loads.append({"round": r, "rev": label, "load": load})
+            quiet = wait_quiet(a.max_load)
+            load = run_probe(bins[label], bench / f"work-{label}", a.phases, log, probe_args=pargs[label],
+                             ticklog=bench / f"ticks-{label}-{r}.csv")
+            loads.append({"round": r, "rev": label, "load": load, "load_before_wait": quiet[0], "waited_s": quiet[1],
+                          "load_after": load_line()})
             parsed = parse_probe(log.read_text(encoding="utf-8"))
             for name in a.phases:
                 if name not in parsed["phases"]:
                     raise SystemExit(f"[perfbench] phase {name} missing from {log}")
                 if parsed["phases"][name]["ticks"] > 0:  # gen / save have no per-tick timing: nothing to take medians of
                     runs[label].setdefault(name, []).append(parsed["phases"][name])
-            line = "  ".join(f"{n} mean {parsed['phases'][n]['mean']:.3f} p95 {parsed['phases'][n]['p95']:.3f}" for n in a.phases if parsed["phases"][n]["ticks"] > 0)
-            print(f"[perfbench] round {r} {label}: {line}", flush=True)
+            line = "  ".join(f"{n} mean {parsed['phases'][n]['mean']:.3f} p95 {parsed['phases'][n]['p95']:.3f}"
+                             + (f" Minsn/tick {parsed['phases'][n]['imean']:.4f}" if "imean" in parsed["phases"][n] else "")
+                             for n in a.phases if parsed["phases"][n]["ticks"] > 0)
+            print(f"[perfbench] round {r} {label} (load {load[0] if load else '?'} at the start): {line}", flush=True)
     shares = {}
     if not a.no_profile:
         for label in labels:
@@ -394,6 +468,7 @@ def main(argv):
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--probe-args", help="extra flags for the probe, before the phase names (quoted string, e.g. \"--seed 7 --dmd 60\")")
     ap.add_argument("--probe-args-b", help="the same for side B (default: --probe-args)")
+    ap.add_argument("--max-load", type=float, help="before each probe run wait (up to 10 min) until the VM's 1-minute load average is at most this (other jobs slow the tick thread down: BENCH-DET)")
     ap.add_argument("--no-profile", action="store_true")
     ap.add_argument("--callgraph", action="store_true", help="the profile run uses frame pointers + perf record -g: inclusive shares, stacks-*.txt files")
     ap.add_argument("--report")
