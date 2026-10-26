@@ -272,6 +272,47 @@ valid order (question 12).
 
 Benches run on the PC for latency numbers and on the Oracle/AWS VM for throughput, per the usual rules.
 
+### Baseline (WG-A1)
+
+`worldgen_bench` (`mc-core/examples/worldgen_bench.rs`, run with `python -I tools/scripts/wgbench.py [--vm aws]`; stage timers in
+`mc-core/src/gen_timing.rs`, one relaxed atomic load per scope when off: +0.7 % on the full pipeline, A/B 4 interleaved rounds).
+Setup: vanilla settings, structures on, one thread, no perf layer, a 21x21-chunk area around the origin (441 chunks generated,
+400 populated) per seed, seeds 12345 / 1 / 424242 / -8675309, 5 runs (a timers-off and a timers-on pass each), mean of the per-seed
+medians. Stage times are exclusive and have the timers' own cost taken off (about 55 ns per scope, calibrated; the stage sum
+ends 5 % below the timers-off wall time). Raw stages are per generated chunk, population stages per populated chunk, so the column
+sums to the steady-state cost of one finished chunk. The hash of every seed is the same on the PC and on AWS (same chunks).
+
+| Stage | PC ms/chunk | chunks/s/core | AWS (EPYC 9R14) ms/chunk | share |
+|---|---|---|---|---|
+| biome layers (all lookups) | 0.067 | 15 000 | 0.071 | 4.6 % |
+| terrain noise (density grid) | 0.312 | 3 200 | 0.337 | 21 % |
+| surface | 0.117 | 8 500 | 0.097 | 8 % |
+| caves | 0.099 | 10 100 | 0.113 | 6.7 % |
+| ravines | 0.016 | 64 600 | 0.017 | 1.1 % |
+| height map + initial sky light | 0.122 | 8 200 | 0.112 | 8.3 % |
+| **raw chunk total (these six)** | **0.733** | 1 360 | 0.747 | 50 % |
+| structure starts + placement | 0.024 | 41 600 | 0.018 | 1.6 % |
+| lakes + dungeons | 0.015 | | 0.016 | 1.1 % |
+| ores (veins) | 0.369 | 2 700 | 0.402 | 25 % |
+| trees | 0.021 | 48 400 | 0.022 | 1.4 % |
+| plants, patches, flowers, cane, cacti | 0.035 | 28 800 | 0.030 | 2.4 % |
+| springs (water + lava `LiquidFall`) | 0.169 | 5 900 | 0.169 | 11.6 % |
+| animals + snow/ice | 0.018 | | 0.018 | 1.2 % |
+| light updates (`updateLight`, vanilla path) | 0.075 | 13 300 | 0.082 | 5.1 % |
+| unscoped (world bookkeeping) | 0.008 | | 0.005 | 0.5 % |
+| **full pipeline, timers off** | **1.548** | **646** | **1.589** | |
+
+Findings that shape the plan: the raw chunk (0.73 ms incl. the height map) is half of the finished chunk, not the 0.50 / 19 % of
+section 0 (that figure left out the height map and sky light and used another area); **ores (0.37 ms) and springs (0.17 ms) are the
+two biggest population costs, trees are small** (0.02, more in forests: spread 22 % over the seeds); light updates are only 5 %
+with vanilla light. The WG-B1 "raw gen <= +3 %" budget is therefore relative to 0.73 ms, not 0.52.
+
+Records (1 600 populated chunks of the four seeds, saved as the game saves): per chunk 11.0 of the 16 sections are empty (not
+saved), **0.00 are stone-only**, 4.96 are mixed (0.08 of them with >= 95 % stone) - population, caves, dirt/gravel and ores leave
+no pure-stone section in the vanilla height, so a sparse "uniform stone" section kind only pays in untouched deep bands. Resident
+51.8 KB per chunk; saved NBT 79.8 KB raw / 4.5 KB zlib per chunk; zlib of one saved section's arrays 422 bytes on average
+(45..1 866; raw 10 240), i.e. the plan's 1-3 KB per mined deep section is an upper bound for sections with real variety.
+
 ## 8. Compatibility
 
 - Old worlds of our game: load unchanged; no `MCRS.Gen` = version 0 = the vanilla generator of the world's seed and type (exact
