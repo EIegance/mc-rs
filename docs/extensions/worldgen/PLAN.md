@@ -58,6 +58,10 @@ Principle: **generator output is frozen per version.** Every chunk records which
 Once a version generated chunks in a world, its output must never change: old versions are needed for blending (exact
 continuation) and for regenerating pristine below-bedrock sections. Enforced by Rust-vs-Rust golden hashes per released engine
 version (N chunks per preset), like the oracle goldens.
+Test `crates/mc-core/tests/worldgen_frozen.rs` (WG-A5): the 6x6 chunks at the origin, fully populated, for every preset and seeds
+12345/7/42, against `crates/mc-core/tests/data/worldgen_frozen.txt` (rows: engine, preset, seed, hash). A changed output fails
+"engine vN output for preset X changed"; the fix is a new `ENGINE_VERSION` (old worlds keep vN), then `WORLDGEN_BLESS=1` records
+the new rows. Blessing never overwrites a row of the same engine version. Rows are never edited by hand.
 
 ## 2. Chunk blending
 

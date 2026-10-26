@@ -1,0 +1,157 @@
+//! Frozen-output goldens of the world generator (world gen project, WG-A5; PLAN.md section 5, "a version's output never
+//! changes once used").
+//!
+//! For every preset of `mc_worldgen_config` (vanilla and the A3 presets), the 6x6 chunks around the origin are generated with the
+//! full population (decoration and structures included) for three fixed seeds, and the FNV hash of those chunks is compared with
+//! `tests/data/worldgen_frozen.txt`, one row per (engine version, preset, seed). The test checks the rows of the engine version
+//! this code is, and fails when the output changed without a version bump:
+//!
+//!   engine vN output for preset X changed - bump the engine version (old worlds keep vN) or revert
+//!
+//! An engine version that has no rows yet (a new bump) is recorded with `WORLDGEN_BLESS=1`. Blessing never overwrites a row of
+//! the same engine version: a different hash there means the version must be bumped first. Run it on a VM:
+//!
+//!   python -I tools/scripts/remote.py test -- --profile release -k worldgen_frozen
+//!   python -I tools/scripts/remote.py test -- --profile release -k worldgen_frozen --env WORLDGEN_BLESS=1
+
+#[allow(dead_code)]
+#[path = "../examples/worldgen_bench.rs"]
+mod bench;
+
+use mc_core::biome_layer::WorldGeneratorType;
+use mc_core::world::{ChunkSource, World};
+use mc_core::worldgen_ext::initial_config;
+use mc_worldgen_config::{preset_ids, ENGINE_VERSION};
+use std::sync::Arc;
+
+/// The seeds of every preset. (Seeds 99 and 424242 give the same origin area for three of the presets, so they are not used.)
+const SEEDS: [i64; 3] = [12345, 7, 42];
+/// The chunk area: 6 x 6 chunks around the origin.
+const AREA: std::ops::RangeInclusive<i32> = -3..=2;
+const DATA_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/worldgen_frozen.txt");
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    engine: u32,
+    preset: String,
+    seed: i64,
+    hash: String,
+}
+
+/// Parses the golden file: `engine preset seed hash` per line, `#` comments and blank lines ignored.
+fn parse(text: &str) -> Vec<Row> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            assert_eq!(f.len(), 4, "worldgen_frozen.txt: bad row {l:?}");
+            Row {
+                engine: f[0].parse().expect("engine version"),
+                preset: f[1].to_string(),
+                seed: f[2].parse().expect("seed"),
+                hash: f[3].to_string(),
+            }
+        })
+        .collect()
+}
+
+fn render(rows: &[Row]) -> String {
+    let mut rows = rows.to_vec();
+    rows.sort_by(|a, b| (a.engine, &a.preset, a.seed).cmp(&(b.engine, &b.preset, b.seed)));
+    let mut out = String::from(
+        "# Frozen worldgen output (WG-A5, docs/extensions/worldgen/PLAN.md section 5). One row per engine version, preset and seed:\n\
+         # the FNV hash of the 6x6 chunks around the origin, fully populated. Never edit a row; a changed output bumps the engine\n\
+         # version (mc-worldgen-config ENGINE_VERSION) and is recorded with WORLDGEN_BLESS=1.\n\
+         # engine preset seed hash\n",
+    );
+    for r in rows {
+        out.push_str(&format!("{} {} {} {}\n", r.engine, r.preset, r.seed, r.hash));
+    }
+    out
+}
+
+/// Runs `f` on a big stack (population recurses deeply); `World` is not `Send`, so everything stays inside.
+fn big<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new().stack_size(256 << 20).spawn(f).unwrap().join().unwrap()
+}
+
+/// The hash of the chunk area for one preset and seed, generated the way a new world of that preset is (`WorldGenSetup::create`).
+fn frozen_hash(preset: &'static str, seed: i64) -> String {
+    let cfg = initial_config(preset, WorldGeneratorType::Default).expect("preset");
+    let mut world = World::new(true);
+    world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, Arc::new(cfg.gen))));
+    world.seed_unpinned(seed);
+    for cx in AREA {
+        for cz in AREA {
+            world.load_chunk(cx, cz);
+        }
+    }
+    format!("{:016x}", bench::chunk_hash(&world).0)
+}
+
+/// Every (preset, seed) hash of this engine, presets in registry order.
+fn current_hashes() -> Vec<(&'static str, i64, String)> {
+    big(|| {
+        let mut out = Vec::new();
+        for preset in preset_ids() {
+            for seed in SEEDS {
+                out.push((preset, seed, frozen_hash(preset, seed)));
+            }
+        }
+        out
+    })
+}
+
+#[test]
+fn frozen_output_of_the_current_engine_is_unchanged() {
+    let got = current_hashes();
+    let path = std::path::Path::new(DATA_FILE);
+    let mut rows: Vec<Row> = match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text),
+        Err(_) => Vec::new(),
+    };
+
+    if std::env::var_os("WORLDGEN_BLESS").is_some() {
+        for (preset, seed, hash) in &got {
+            match rows.iter().find(|r| r.engine == ENGINE_VERSION && r.preset == *preset && r.seed == *seed) {
+                Some(r) if r.hash == *hash => {}
+                Some(r) => panic!(
+                    "engine v{ENGINE_VERSION} already has a frozen hash for preset {preset} seed {seed} ({}): the output changed, so bump \
+                     ENGINE_VERSION first (blessing never overwrites a row of the same engine version)",
+                    r.hash
+                ),
+                None => rows.push(Row { engine: ENGINE_VERSION, preset: preset.to_string(), seed: *seed, hash: hash.clone() }),
+            }
+        }
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, render(&rows)).unwrap();
+        eprintln!("worldgen_frozen: blessed engine v{ENGINE_VERSION} into {DATA_FILE}");
+        return;
+    }
+
+    for (preset, seed, hash) in &got {
+        match rows.iter().find(|r| r.engine == ENGINE_VERSION && r.preset == *preset && r.seed == *seed) {
+            None => panic!(
+                "no frozen hash for engine v{ENGINE_VERSION}, preset {preset}, seed {seed}: a new engine version (or preset) is recorded \
+                 with WORLDGEN_BLESS=1 (remote.py test --env WORLDGEN_BLESS=1 -k worldgen_frozen)"
+            ),
+            Some(r) if r.hash != *hash => panic!(
+                "engine v{ENGINE_VERSION} output for preset {preset} changed (seed {seed}: frozen {}, now {hash}) - bump the engine \
+                 version (old worlds keep v{ENGINE_VERSION}) or revert",
+                r.hash
+            ),
+            Some(_) => {}
+        }
+    }
+}
+
+/// The golden file's rows parse, and the presets it names are the registry's (a preset without rows fails the test above).
+#[test]
+fn frozen_file_parses_and_is_sorted() {
+    let text = std::fs::read_to_string(DATA_FILE).expect("worldgen_frozen.txt");
+    let rows = parse(&text);
+    assert!(!rows.is_empty());
+    // (a checkout with CRLF line endings is the same file)
+    assert_eq!(render(&rows), text.replace("\r\n", "\n"), "worldgen_frozen.txt is not in canonical form (rewrite it with WORLDGEN_BLESS=1)");
+}
