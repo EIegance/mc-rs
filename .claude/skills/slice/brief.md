@@ -1,4 +1,4 @@
-# Porter brief template (fill every section; delete the hints)
+# Porter brief template - PARITY fixes only (docs/ref/PARITY.md); features use feature-brief.md
 
 First read `.claude/agents/porter.md` and follow it: it is your role definition.
 [worktree only] You work in a fresh git worktree: first `python -I tools/scripts/worktree.py link`, then
@@ -48,8 +48,6 @@ Scope: <"stay within the brief" | "extend freely">.
 3. One conventional commit in the worktree.
 4. `docs/decisions/pending/<slug>.md` if anything was non-obvious.
 5. No helper processes left running.
-6. Mutants on your own commit before reporting: `python -I tools/scripts/mutgen.py HEAD -o tests/mutants/<slug>.py --max 30`
-   and `python -I tools/scripts/remote.py mutate tests/mutants/<slug>.py --test <crate>/<test> -n 1 --vm oracle` (only the tests that can kill them; delete your mutation targets after); every survivor
-   is killed (stronger scenario) or explained in the decision note. (Done while the slice is still in context: cheaper than a
-   second agent re-reading it later.)
+6. [only when the brief asks] Mutants on your own commit: `mutgen.py HEAD -o tests/mutants/<slug>.py --max 30` and
+   `remote.py mutate tests/mutants/<slug>.py --test <crate>/<test> -n 1 --vm oracle`; survivors killed or explained.
 7. Report <= 200 words: branch + commit, result, evidence, open items.
