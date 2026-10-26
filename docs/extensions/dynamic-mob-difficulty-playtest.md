@@ -115,8 +115,24 @@ numbers are the tick thread's CPU time per tick, ms.
 - **On / off, mean tick: 2.28 (+128 %, about +9 ms a tick).** The on arm is still well under 50 ms a tick.
 - Bookkeeping only (on at level 0: no bonus, the scans and the reconciliation still run): off 7.14 ms, on 6.69 ms (median
   of the means, -6 %), inside the round-to-round spread (6.5 to 7.2 ms). The extension's per-tick scans cost nothing visible here.
-- So the +9 ms is the bonuses at work: 29 chasers at higher speed and detection attack, path and track more. It is not yet
-  split into "more chase work" and "a hot path"; that is the open question for a profile (`remote.py perf` on the busy phase with `--dmd 60`).
+- **Where the +9 ms goes (DMD-PERF, `remote.py perf --callgraph` on AWS Linux, same scene, 3 rounds, `perf record` of the tick
+  thread):** 8.12 ms off, 16.66 ms on. `find_path` (the A* in `World::find_path`, called from the goal selector) is 73 % of the
+  off tick (5.9 ms) and 85 % of the on tick (14.2 ms): **+8.2 of the +8.5 ms is path finding**. Everything else is 2.2 ms off
+  and 2.5 ms on; the extension's own work (reconcile, detection scans, sight ticks, attribute churn) is not visible in the
+  profile (+0.3 ms at most, inside the noise).
+- Why path finding: counting the A* (calls, nodes popped) per busy run gives off 4713 searches and 4366 nodes per search
+  (follow range 28.1 on average), on 5349 searches and 8212 nodes (range 38.4). Nodes per search grow with the range squared
+  ((38.4 / 28.1)^2 = 1.87, measured 1.88), the number of searches by 13 % (more mobs target the player, so more re-paths on the
+  vanilla 4 to 11 tick timer). 1.88 x 1.13 = 2.1 x the nodes, 2.0 x the time. Both are the wider follow range itself.
+- Why every search is a full flood in this scene: the probe's standing player hovers 2 blocks above the ground (the position
+  packets keep it at spawn y + 2), so the target block is never reachable; 98 % of the searches end without finding it and
+  expand every node inside the range ("closest node" result, as in vanilla). A reachable player costs next to nothing (the
+  rare found paths took 3 to 13 nodes). So +9 ms is the worst case, a crowd that cannot reach its target; it appears in play
+  when a player stands on a tower, in water or behind walls with many mobs awake around.
+- Verdict: inherent to "more mobs chase from farther" with vanilla's A*; no code changed. Making the search itself cheaper
+  (`blocking_type` 39 % and `valid_node` of the on tick, the node hash map) would help vanilla and the extension alike and is
+  a pathfinder optimisation, not a DMD one. Lever for a server owner: `detection.max-blocks` down (the cost follows the
+  squared range).
 - An earlier run without `--vulnerable` (the off arm invulnerable, so no mob chased) read 9.3x: that comparison measured the
   chase, not the extension, and is not the number above.
 
