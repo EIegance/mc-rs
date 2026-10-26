@@ -41,6 +41,53 @@ pub static TESTED: AtomicU64 = AtomicU64::new(0);
 pub static CULLED: AtomicU64 = AtomicU64::new(0);
 
 
+/// SOD-9 (`entity_graph_cull`): the entities and block entities C1 judges are also hidden when every section their bounds touch is one the section
+/// graph's walk did not reach (`Source::unreached`). On for this run / held back by the differential test.
+static GRAPH_ENABLED: AtomicBool = AtomicBool::new(false);
+static GRAPH_SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// Objects the graph rule tested and hid since the start (the differential test and the benchmark read them).
+pub static GRAPH_TESTED: AtomicU64 = AtomicU64::new(0);
+pub static GRAPH_CULLED: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_graph_enabled(on: bool) {
+    GRAPH_ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// Whether the graph rule is on and not held back (it also needs the section graph itself, which `WorldRenderer::unreached` asks).
+pub fn graph_active() -> bool {
+    GRAPH_ENABLED.load(Ordering::Relaxed) && !GRAPH_SUSPENDED.load(Ordering::Relaxed) && crate::section_graph::active()
+}
+
+/// Holds the graph rule back (true) or lets it work again; for the differential test only.
+pub fn set_graph_suspended(on: bool) {
+    GRAPH_SUSPENDED.store(on, Ordering::Relaxed);
+}
+
+/// SOD-9: whether every section a box touches is one `reached` says the section graph did not reach. `reached(key)` is true for a section the
+/// walk touched and for any the caller cannot tell (outside the render window); a box that leaves the world's height (sections 0..16) or has no
+/// finite or small extent is never unreached.
+pub fn bounds_unreached(b: [f64; 6], reached: impl Fn((i32, i32, i32)) -> bool) -> bool {
+    if b.iter().any(|v| !v.is_finite()) || (0..3).any(|a| b[a] > b[a + 3]) {
+        return false;
+    }
+    // (both ends inclusive: a box that ends exactly on a section's face still touches the next section)
+    let sec = |v: f64| (v.floor() as i64) >> 4;
+    let (lo, hi) = ((sec(b[0]), sec(b[1]), sec(b[2])), (sec(b[3]), sec(b[4]), sec(b[5])));
+    if lo.1 < 0 || hi.1 > 15 || hi.0 - lo.0 > 8 || hi.2 - lo.2 > 8 || lo.0.abs().max(hi.0.abs()).max(lo.2.abs()).max(hi.2.abs()) > i32::MAX as i64 / 2 {
+        return false;
+    }
+    for x in lo.0..=hi.0 {
+        for y in lo.1..=hi.1 {
+            for z in lo.2..=hi.2 {
+                if reached((x as i32, y as i32, z as i32)) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Whether the culling is on for this run.
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
@@ -256,6 +303,11 @@ impl FaceMasks {
 /// render window).
 pub trait Source {
     fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks>;
+
+    /// SOD-9: whether this frame's walk of the section graph left every section the box touches untouched (false when there is no walk).
+    fn unreached(&self, _b: [f64; 6]) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -299,11 +351,36 @@ pub struct Query<'a> {
     /// Objects tested and culled this frame (for the frame log).
     pub tested: Cell<u32>,
     pub culled: Cell<u32>,
+    /// C1's line-of-sight test is used (`occlusion_culling`).
+    ray: bool,
+    /// SOD-9: the section graph's walk is asked first (`entity_graph_cull`), and what it tested and hid this frame.
+    graph: bool,
+    pub graph_tested: Cell<u32>,
+    pub graph_culled: Cell<u32>,
 }
 
 impl<'a> Query<'a> {
     pub fn new(src: &'a dyn Source, eye: [f64; 3]) -> Self {
-        Self { src, eye, tested: Cell::new(0), culled: Cell::new(0) }
+        Self { src, eye, tested: Cell::new(0), culled: Cell::new(0), ray: true, graph: false, graph_tested: Cell::new(0), graph_culled: Cell::new(0) }
+    }
+
+    /// SOD-9: which of the two rules decide (C1's line of sight, the section graph's walk); both false hides nothing.
+    pub fn with_rules(mut self, ray: bool, graph: bool) -> Self {
+        self.ray = ray;
+        self.graph = graph;
+        self
+    }
+
+    /// A box the objects' own tests found: hidden by the section graph's walk, or by C1's line of sight.
+    fn hidden_object(&self, b: [f64; 6]) -> bool {
+        if self.graph {
+            self.graph_tested.set(self.graph_tested.get() + 1);
+            if self.src.unreached(b) {
+                self.graph_culled.set(self.graph_culled.get() + 1);
+                return true;
+            }
+        }
+        self.ray && self.is_hidden(b)
     }
 
     /// The face `dir` of cell `(x, y, z)` is a drawn, opaque, whole-cell quad.
@@ -544,7 +621,7 @@ impl<'a> Query<'a> {
             return entity_bounds(e, partial).is_some();
         }
         match entity_bounds(e, partial) {
-            Some(b) => self.is_hidden(b),
+            Some(b) => self.hidden_object(b),
             None => false,
         }
     }
@@ -560,7 +637,7 @@ impl<'a> Query<'a> {
         // (a double chest is one model over two blocks; the inflation covers the neighbour)
         let m = 1.25;
         let (x, y, z) = (pos.0 as f64, pos.1 as f64, pos.2 as f64);
-        self.is_hidden([x - m, y - m, z - m, x + 1.0 + m, y + 1.0 + m, z + 1.0 + m])
+        self.hidden_object([x - m, y - m, z - m, x + 1.0 + m, y + 1.0 + m, z + 1.0 + m])
     }
 }
 
@@ -581,6 +658,8 @@ impl Drop for Query<'_> {
     fn drop(&mut self) {
         TESTED.fetch_add(self.tested.get() as u64, Ordering::Relaxed);
         CULLED.fetch_add(self.culled.get() as u64, Ordering::Relaxed);
+        GRAPH_TESTED.fetch_add(self.graph_tested.get() as u64, Ordering::Relaxed);
+        GRAPH_CULLED.fetch_add(self.graph_culled.get() as u64, Ordering::Relaxed);
     }
 }
 
@@ -679,6 +758,66 @@ pub fn eye_from_matrix(model: &[f32; 16], cam: (f64, f64, f64)) -> Option<[f64; 
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_box_is_unreached_only_when_every_section_it_touches_is() {
+        use std::collections::HashSet;
+        let reached: HashSet<(i32, i32, i32)> = [(0, 0, 0), (-1, 3, 5)].into_iter().collect();
+        let r = |k: (i32, i32, i32)| reached.contains(&k);
+        // one section, not reached
+        assert!(bounds_unreached([20.0, 5.0, 20.0, 25.0, 9.0, 25.0], r));
+        // one section, reached
+        assert!(!bounds_unreached([2.0, 5.0, 2.0, 5.0, 9.0, 5.0], r));
+        // spanning two sections, one reached
+        assert!(!bounds_unreached([14.0, 5.0, 2.0, 18.0, 9.0, 5.0], |k| k == (0, 0, 0)));
+        assert!(bounds_unreached([14.0, 5.0, 2.0, 18.0, 9.0, 5.0], |k| k == (2, 0, 0)));
+        // negative coordinates floor: x -0.5 is section -1
+        assert!(!bounds_unreached([-0.5, 50.0, 80.0, -0.1, 51.0, 81.0], r));
+        assert!(bounds_unreached([-0.5, 50.0, 80.0, -0.1, 51.0, 81.0], |k| k == (0, 0, 0)));
+        // a box that ends exactly on a section face touches the next one
+        assert!(!bounds_unreached([4.0, 5.0, 4.0, 16.0, 9.0, 8.0], |k| k == (1, 0, 0)));
+        // outside the world's height, not finite, upside down, huge: never unreached
+        assert!(!bounds_unreached([4.0, -3.0, 4.0, 6.0, 2.0, 6.0], |_| false));
+        assert!(!bounds_unreached([4.0, 250.0, 4.0, 6.0, 260.0, 6.0], |_| false));
+        assert!(!bounds_unreached([4.0, f64::NAN, 4.0, 6.0, 9.0, 6.0], |_| false));
+        assert!(!bounds_unreached([6.0, 5.0, 4.0, 4.0, 9.0, 6.0], |_| false));
+        assert!(!bounds_unreached([0.0, 5.0, 0.0, 4000.0, 9.0, 6.0], |_| false));
+    }
+
+    /// A source whose walk reached exactly the sections it lists.
+    struct Walked(Grid, Vec<(i32, i32, i32)>);
+
+    impl Source for Walked {
+        fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks> {
+            self.0.masks(sx, sy, sz)
+        }
+
+        fn unreached(&self, b: [f64; 6]) -> bool {
+            bounds_unreached(b, |k| self.1.contains(&k))
+        }
+    }
+
+    #[test]
+    fn the_graph_rule_hides_a_chest_in_an_unreached_section_and_the_rules_switch_independently() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let src = Walked(Grid::new(), vec![(0, 0, 0)]);
+        let eye = [8.0, 8.0, 8.0];
+        // the chest in the walk's section is drawn; one two sections off is not
+        let q = Query::new(&src, eye).with_rules(false, true);
+        assert!(!q.hides_block_entity(&chest, (8, 8, 8)));
+        assert!(q.hides_block_entity(&chest, (40, 8, 8)));
+        assert_eq!((q.graph_tested.get(), q.graph_culled.get(), q.tested.get()), (2, 1, 0), "the ray test did not run");
+        // the graph rule off, the ray rule on: nothing between the eye and the chest, nothing hidden
+        let q = Query::new(&src, eye).with_rules(true, false);
+        assert!(!q.hides_block_entity(&chest, (40, 8, 8)));
+        // both off: nothing is hidden
+        let q = Query::new(&src, eye).with_rules(false, false);
+        assert!(!q.hides_block_entity(&chest, (40, 8, 8)));
+        // a block entity C1 does not judge keeps drawing
+        let q = Query::new(&src, eye).with_rules(false, true);
+        assert!(!q.hides_block_entity(&BlockEntity::DaylightDetector, (40, 8, 8)));
+    }
 
     struct Grid(HashMap<(i32, i32, i32), Box<FaceMasks>>);
 

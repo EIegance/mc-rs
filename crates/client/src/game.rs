@@ -3458,6 +3458,8 @@ impl Game {
         if let Some(q) = occlusion.as_ref() {
             crate::frame_log::count("#occ_tested", q.tested.get() as u64);
             crate::frame_log::count("#occ_culled", q.culled.get() as u64);
+            crate::frame_log::count("#entgraph_tested", q.graph_tested.get() as u64);
+            crate::frame_log::count("#entgraph_culled", q.graph_culled.get() as u64);
         }
         unsafe {
             if culling {
@@ -3486,12 +3488,14 @@ impl Game {
     /// The occlusion query for the camera matrices as they stand (`occlusion`): None when the culling is off, the render window is not
     /// known yet (nothing is proven drawn) or the matrix has no inverse.
     fn occlusion_query(&self, ctx: &Ctx, cam: (f64, f64, f64), frustum: &Frustum) -> Option<crate::occlusion::Query<'_>> {
-        if !crate::occlusion::active() || ctx.options.anaglyph || !self.renderer.window_known() {
+        // (SOD-9: the section graph's rule needs no C1 line of sight: either of the two makes a query)
+        let (ray, graph) = (crate::occlusion::active(), crate::occlusion::graph_active());
+        if !(ray || graph) || ctx.options.anaglyph || !self.renderer.window_known() {
             return None;
         }
         // (the matrix the frame's frustum was made from: no second read of the GL state, which can wait for the driver)
         let eye = crate::occlusion::eye_from_matrix(frustum.model(), cam)?;
-        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye))
+        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_rules(ray, graph))
     }
 
     /// A chunk of the live world, or of the viewed one.

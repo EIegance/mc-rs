@@ -229,6 +229,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("region_cull", Performance, "Region Culling", "on", Live)
         .env(&["MC_GFX_REGION_CULL"])
         .hint("Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical."),
+    tog("entity_graph_cull", Performance, "Entity Graph Culling", "on", Live)
+        .env(&["MC_GFX_ENTITY_GRAPH_CULL"])
+        .hint("With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical."),
     tog("section_graph", Performance, "Graph Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_SECTION_GRAPH"])
