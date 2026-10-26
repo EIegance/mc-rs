@@ -67,10 +67,10 @@ fn run(caps: MobCaps, ticks: usize) -> (usize, usize, usize) {
             }
             alive += 1;
             if seen.insert(id) {
-                if world.has_sky_access(x, y, z) {
-                    surface += 1;
-                } else {
+                if world.is_underground(x, y, z) {
                     underground += 1;
+                } else {
+                    surface += 1;
                 }
             }
         }
