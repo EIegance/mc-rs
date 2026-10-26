@@ -12,7 +12,7 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
   remote.py test [--vm auto] [--no-goldens] [--dry-run] -- <testpar args>
                                                     sync + testpar.py for the current work (uncommitted tracked and
                                                     new files included, via a temporary commit) in a per-checkout snapshot
-  remote.py perf [--vm aws] [--rev A [--rev B]] [--rounds N] [--phases P...] [--no-profile]
+  remote.py perf [--vm aws] [--rev A [--rev B]] [--rounds N] [--phases P...|--scene survey-busy] [--no-profile]
                                                     the server perf probe on Linux (perfbench.py, SPB): perf_probe built
                                                     at A (before) and B (after), N interleaved A B rounds of crowd + busy,
                                                     one perf record per side (tick-thread hotspots); no --rev = the current
@@ -68,6 +68,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify  # noqa: E402  (CLIPPY_PASSES: one definition for the land's clippy and the agents')
 import worktree  # noqa: E402
+import perfbench  # noqa: E402  (SCENES / resolve_phases: the perf phase lists)
 
 ROOT = worktree.ROOT
 VMS = {
@@ -964,6 +965,7 @@ def cmd_perf(a):
     work (uncommitted included, like `test`). The job's log has the table; the JSON comes back to U:/mcwt/reports/."""
     if len(a.rev) > 2:
         raise SystemExit("usage: remote.py perf [--rev A [--rev B]] ... (two revisions: A is before, B is after)")
+    a.phases = perfbench.resolve_phases(a.scene, a.phases)
     disk_guard(a.vm, disk_estimate_gb("test"), "perf", a.force_disk)
     # the job runs perfbench.py from the current work (its probe source is the one both sides get); the revisions are
     # checked out inside the job, each with that probe source
@@ -1151,7 +1153,8 @@ def main(argv):
     p = sub.add_parser("perf"); vm_arg(p); force_arg(p)
     p.add_argument("--rev", action="append", default=[], help="a commit: give two for an A (before) / B (after) bench")
     p.add_argument("--rounds", type=int, default=3, help="interleaved rounds per side")
-    p.add_argument("--phases", nargs="+", default=["crowd", "busy"], help="probe phases (perf_probe's names)")
+    p.add_argument("--phases", nargs="+", default=None, help="probe phases (perf_probe's names; default crowd busy)")
+    p.add_argument("--scene", help="a named phase list (perfbench.SCENES): survey-busy = fly crowd busy tnt, the survey's ~2900-entity busy")
     p.add_argument("--no-profile", action="store_true", help="timings only, no perf record")
     p.add_argument("--callgraph", action="store_true", help="profile with frame pointers and perf record -g: inclusive shares + stacks files (perf_stacks.py)")
     p.add_argument("--probe-args", help="extra flags for perf_probe (quoted), e.g. \"--seed 7 --dmd 60\"")
