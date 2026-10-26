@@ -35,7 +35,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 28] = [
+pub const KEYS: [&str; 29] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -52,6 +52,7 @@ pub const KEYS: [&str; 28] = [
     "server_view_distance",
     "announce_achievements",
     "enchanting_rework",
+    "modern_trapdoors",
     "enchanting_hints",
     "mob_difficulty",
     "flight_recorder",
@@ -104,6 +105,9 @@ pub struct ExtOptions {
     /// The single-player server runs the enchanting / anvil / repair rework (`enchanting-rework`, ENCH-1; default off). Its parameters are
     /// `<game dir>/enchanting-rework.properties`.
     pub enchanting_rework: bool,
+    /// Trapdoors place on floors and ceilings and need no support (`modern-trapdoors`; default off). The single-player server and this
+    /// client's prediction both follow it; a vanilla server's rules win (it removes the block again).
+    pub modern_trapdoors: bool,
     /// The single-player server runs Dynamic Mob Difficulty (`mob-difficulty`, DMD-1; default off). Its parameters are
     /// `<game dir>/mob-difficulty.properties`.
     pub mob_difficulty: bool,
@@ -154,6 +158,7 @@ impl Default for ExtOptions {
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
             enchanting_rework: false,
+            modern_trapdoors: false,
             mob_difficulty: false,
             enchanting_hints: false,
             flight_recorder: true,
@@ -206,6 +211,7 @@ impl ExtOptions {
             "server_view_distance" => self.server_view_distance.to_string(),
             "announce_achievements" => on_off(self.announce_achievements),
             "enchanting_rework" => on_off(self.enchanting_rework),
+            "modern_trapdoors" => on_off(self.modern_trapdoors),
             "mob_difficulty" => on_off(self.mob_difficulty),
             "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
@@ -252,6 +258,7 @@ impl ExtOptions {
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
+            "modern_trapdoors" => parse_bool(value).map(|v| self.modern_trapdoors = v).is_some(),
             "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
@@ -629,6 +636,7 @@ mod tests {
             server_view_distance: 5,
             announce_achievements: false,
             enchanting_rework: true,
+            modern_trapdoors: true,
             mob_difficulty: true,
             enchanting_hints: true,
             flight_recorder: false,
@@ -868,8 +876,8 @@ taau_sharpness=30");
             }
             .to_string())
         };
-        // (an old file with other values is not looked at: the launcher's say wins; `enchanting_rework`, `enchanting_hints` and `mob_difficulty` have no flag, so they come from the file)
-        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on\nenchanting_hints=on\nmob_difficulty=on")), {
+        // (an old file with other values is not looked at: the launcher's say wins; `enchanting_rework`, `modern_trapdoors`, `enchanting_hints` and `mob_difficulty` have no flag, so they come from the file)
+        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on\nmodern_trapdoors=on\nenchanting_hints=on\nmob_difficulty=on")), {
             // (`item_model_fix` and `survival_pick_block` have no launcher flag: they stay at their default, on)
             let mut want = sample();
             // (nor do `taau_sharpness` and `upscale_sharpness`)

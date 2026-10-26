@@ -97,6 +97,7 @@ fn host_config(
         view_distance: view.clamp(3, max_view),
         simulation_distance: simulation,
         announce_achievements: ext.announce_achievements,
+        modern_trapdoors: ext.modern_trapdoors,
         enchanting_rework,
         mob_difficulty,
         ..HostConfig::integrated(dir, name, level.game_type, ctx.options.difficulty, ctx.game_dir.clone())

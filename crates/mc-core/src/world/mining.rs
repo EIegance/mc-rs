@@ -889,6 +889,8 @@ impl World {
             // AbstractPressurePlateBlock.canBePlaced: a solid top below, or a fence (the static FenceBlock.shouldConnectTo)
             70 | 72 | 147 | 148 => self.has_solid_top(x, y - 1, z) || matches!(below, 85 | 113),
             // TrapdoorBlock.canBePlaced(face): the block behind the clicked side is canBePlacedOn (never up or down)
+            // (the extension `modern-trapdoors`: any face, no support)
+            96 if self.modern_trapdoors => true,
             96 => match face {
                 2 => Self::trapdoor_can_be_placed_on(self.get_block(x, y, z + 1)),
                 3 => Self::trapdoor_can_be_placed_on(self.get_block(x, y, z - 1)),
@@ -1041,6 +1043,20 @@ impl World {
             return true;
         }
         block > 0 && ex.is_none() && self.can_be_placed(block, x, y, z, face)
+    }
+
+    /// The extension `modern-trapdoors`: the metadata of a trapdoor placed against a block's top (`face` 1: the bottom half) or bottom face
+    /// (`face` 0: the top half, bit 3). The hinge side is the one toward the player (the closed door lies on the side the player stands on):
+    /// a player looking along +z (yaw direction 0) hinges at z-1 (direction bits 1), -x at x+1 (2), -z at z+1 (0), +x at x-1 (3).
+    fn modern_trapdoor_meta(face: i32, yaw: f32) -> i32 {
+        let look = floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 0.5) & 3;
+        let dir = match look {
+            0 => 1,
+            1 => 2,
+            2 => 0,
+            _ => 3,
+        };
+        dir | if face == 0 { 8 } else { 0 }
     }
 
     /// `Block.getPlacementMetadata(world, x, y, z, dir, dx, dy, dz, metadata)`.
@@ -1820,7 +1836,10 @@ impl World {
         }
         // getBlockMetadata(damage) (item_block_meta), then getPlacementMetadata
         let meta = item_block_meta(block, stack.metadata);
-        let meta = self.placement_metadata(block, x, y, z, face, face_y, meta);
+        let mut meta = self.placement_metadata(block, x, y, z, face, face_y, meta);
+        if block == 96 && self.modern_trapdoors && face < 2 {
+            meta = Self::modern_trapdoor_meta(face, p.base.yaw);
+        }
         if self.set_block_with_metadata(x, y, z, block, meta, 3) {
             if self.get_block(x, y, z) == block {
                 // (onPlaced(world, x, y, z, entity, item), then onPlaced(world, x, y, z, metadata): nothing)

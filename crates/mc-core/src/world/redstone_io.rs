@@ -248,7 +248,8 @@ impl World {
             _ => bx -= 1,
         }
         let support = self.get_block(bx, y, bz);
-        if !Self::trapdoor_can_be_placed_on(support) {
+        // (the extension `modern-trapdoors`: it stays without a support)
+        if !self.modern_trapdoors && !Self::trapdoor_can_be_placed_on(support) {
             self.set_block_with_metadata(x, y, z, 0, 0, 3);
             self.drop_items(x, y, z, 96, m);
         }
