@@ -238,6 +238,25 @@ const PLACEABLE: [i32; 164] = [
     158, 159, 170, 171, 172, 173,
 ];
 
+/// WG-PERF-1: `ids.contains(&id)` for the two lists above as a bitmap lookup (the list scan cost up to 164 compares for
+/// every block written, twice). Ids outside 0..4096 are in neither list.
+const fn id_bitmap(ids: &[i32; 164]) -> [u64; 64] {
+    let mut m = [0u64; 64];
+    let mut i = 0;
+    while i < ids.len() {
+        m[(ids[i] >> 6) as usize] |= 1u64 << (ids[i] & 63);
+        i += 1;
+    }
+    m
+}
+static REMOVABLE_MAP: [u64; 64] = id_bitmap(&REMOVABLE);
+static PLACEABLE_MAP: [u64; 64] = id_bitmap(&PLACEABLE);
+
+#[inline(always)]
+fn in_bitmap(m: &[u64; 64], id: i32) -> bool {
+    (id as u32) < 4096 && m[(id >> 6) as usize] >> (id & 63) & 1 != 0
+}
+
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
 const LEAVES: i32 = 18;
 /// `Block.LOG` (LogBlock: `onRemoved` flags unflagged leaves within 4 for a decay check).
@@ -1461,7 +1480,7 @@ impl World {
 
     /// Whether `set_block_with_metadata` can place this block id (its callbacks are ported or verified no-ops).
     pub fn can_place_id(id: i32) -> bool {
-        PLACEABLE.contains(&id)
+        in_bitmap(&PLACEABLE_MAP, id)
     }
 
     pub fn chunk(&self, cx: i32, cz: i32) -> Option<&Chunk> {
@@ -2136,7 +2155,7 @@ impl World {
             return false;
         }
         assert!(
-            REMOVABLE.contains(&old) && PLACEABLE.contains(&id),
+            in_bitmap(&REMOVABLE_MAP, old) && in_bitmap(&PLACEABLE_MAP, id),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         let mut created = false;
