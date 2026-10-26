@@ -6,6 +6,8 @@
 
 #![windows_subsystem = "windows"]
 
+mod map;
+mod map_ui;
 mod model;
 mod open;
 mod schema;
@@ -80,6 +82,8 @@ struct App {
     last_title: String,
     /// MC_STUDIO_SHOT=file.png: save a screenshot of the window after a moment and close (for checking the layout).
     shot: Option<(PathBuf, u32)>,
+    /// The 2D seed map of the preview pane (WG-B2).
+    map: map_ui::MapView,
 }
 
 fn vanilla_for(base: BaseKind) -> (BaseKind, Value) {
@@ -102,7 +106,9 @@ impl App {
             allow_close: false,
             last_title: String::new(),
             shot: None,
+            map: map_ui::MapView::new(),
         };
+        app.map.start_from_env();
         app.start_from_env();
         app
     }
@@ -294,10 +300,11 @@ impl App {
 
     /// The screenshot hook (MC_STUDIO_SHOT): a frame after a moment, written as a PNG, then the window closes.
     fn screenshot(&mut self, ctx: &egui::Context) {
+        let map_settled = self.map.settled();
         let Some((path, asked)) = self.shot.as_mut() else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let delay: f64 = std::env::var("MC_STUDIO_SHOT_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(2.0);
-        if ctx.input(|i| i.time) > delay && *asked == 0 {
+        if ctx.input(|i| i.time) > delay && *asked == 0 && (map_settled || ctx.input(|i| i.time) > delay + 30.0) {
             *asked = 1;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -368,7 +375,7 @@ impl eframe::App for App {
 
             let body = egui::Rect::from_min_max(egui::pos2(inner.min.x, top.max.y + 6.0), inner.max);
             let left_w = 188.0;
-            let right_w = (body.width() * 0.32).clamp(240.0, 460.0);
+            let right_w = if self.map.wide() { (body.width() * 0.6).clamp(300.0, 900.0) } else { (body.width() * 0.32).clamp(240.0, 460.0) };
             let left = egui::Rect::from_min_size(body.min, egui::vec2(left_w, body.height()));
             let right = egui::Rect::from_min_max(egui::pos2(body.max.x - right_w, body.min.y), body.max);
             let mid = egui::Rect::from_min_max(egui::pos2(left.max.x + 14.0, body.min.y), egui::pos2(right.min.x - 14.0, body.max.y));
@@ -387,7 +394,7 @@ impl eframe::App for App {
             }
 
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right));
-            self.preview(&mut rui, &cx);
+            Self::preview(&mut self.map, &self.source, &self.editor, &mut rui, &cx);
 
             // thin rules between the columns
             let rule = if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) };
@@ -570,30 +577,19 @@ impl App {
         jump
     }
 
-    /// The preview pane: a placeholder until B2 (2D biome map) and B3 (3D view), and a summary of the changes.
-    fn preview(&self, ui: &mut egui::Ui, cx: &Cx) {
-        theme::heading(ui, "Preview");
-        let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, (width * 0.62).min(300.0)), egui::Sense::hover());
-        let painter = ui.painter_at(rect);
-        let dark = ui.visuals().dark_mode;
-        painter.rect_filled(rect, 0.0, if dark { Color32::from_rgb(18, 20, 24) } else { Color32::from_rgb(214, 218, 224) });
-        let line = if dark { Color32::from_white_alpha(14) } else { Color32::from_black_alpha(20) };
-        let mut x = rect.min.x + 32.0;
-        while x < rect.max.x {
-            painter.line_segment([egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)], egui::Stroke::new(1.0, line));
-            x += 32.0;
-        }
-        let mut y = rect.min.y + 32.0;
-        while y < rect.max.y {
-            painter.line_segment([egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, y)], egui::Stroke::new(1.0, line));
-            y += 32.0;
-        }
-        painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, if dark { Color32::from_gray(70) } else { Color32::from_gray(150) }), egui::StrokeKind::Inside);
-        painter.text(rect.center() - egui::vec2(0.0, 10.0), egui::Align2::CENTER_CENTER, "No preview yet", egui::FontId::proportional(18.0), ui.visuals().text_color());
-        painter.text(rect.center() + egui::vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, "The 2D biome map comes next", egui::FontId::proportional(12.0), ui.visuals().weak_text_color());
-        ui.add_space(8.0);
+    /// The preview pane: the 2D seed map (WG-B2; the 3D view is B3) and a summary of the changes.
+    fn preview(map: &mut map_ui::MapView, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
+        egui::ScrollArea::vertical().id_salt("preview").auto_shrink([false, false]).show(ui, |ui| {
+            theme::heading(ui, "Preview");
+            let world_seed = if let Source::World(w) = source { Some(w.seed) } else { None };
+            map.show(ui, &map_ui::MapInput { gen: &editor.cfg().gen, hash: editor.hash(), valid: editor.issues().is_empty(), world_seed });
+            ui.add_space(8.0);
+            Self::change_summary(source, ui, cx);
+        });
+    }
 
+    fn change_summary(source: &Source, ui: &mut egui::Ui, cx: &Cx) {
+        let dark = ui.visuals().dark_mode;
         let mut total = 0;
         let mut lines = Vec::new();
         for page in Page::ALL {
@@ -612,7 +608,7 @@ impl App {
                 ui.weak(l);
             }
         }
-        if let Source::World(w) = &self.source {
+        if let Source::World(w) = source {
             ui.add_space(6.0);
             ui.label(format!("World '{}'", w.name));
             ui.weak(format!("seed {}   {}", w.seed, w.generator));
@@ -664,6 +660,7 @@ mod tests {
             allow_close: false,
             last_title: String::new(),
             shot: None,
+            map: map_ui::MapView::new(),
         };
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(app.editor.dirty());
@@ -704,6 +701,7 @@ mod tests {
             allow_close: false,
             last_title: String::new(),
             shot: None,
+            map: map_ui::MapView::new(),
         };
         assert!(app.read_only());
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);

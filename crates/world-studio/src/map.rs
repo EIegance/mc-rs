@@ -1,0 +1,1175 @@
+//! The 2D seed map engine (world generation project, WG-B2): biome and terrain-height samples of a seed under an edited
+//! `GenConfig`, made by the game's own generator on a worker pool.
+//!
+//! Exactness: the samples come from `OverworldGenerator::with_config(seed, config)`, the constructor the server uses, through
+//! its public stages (`BiomeSource::get_biomes` for the biome ids, `build_terrain` for the density-grid terrain). Nothing is
+//! re-implemented here, so a sample is the server's value by construction (`samples_equal_the_server_generator`).
+//!
+//! Epochs: every change of the generation inputs bumps an epoch. Workers drop jobs of an older epoch at the next chunk and
+//! results carry the epoch of their job, so a stale result never reaches the cache. Stage awareness: a change of `layers`
+//! (or of the seed) invalidates everything; a change of `terrain` keeps the biome ids and re-runs the heights only; any other
+//! key (ores, decoration, structures, ...) does not touch the map at all. Carvers can open a column's top (rarely): the map
+//! shows the terrain before caves.
+//!
+//! Progressive: biome ids (cheap, ~0.07 ms/chunk) are requested before heights (~0.4 ms/chunk), both ordered by distance from
+//! the view centre, so the colours of a view appear first and the shading fills in from the middle.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use mc_core::biome::{block, Biome};
+use mc_core::biome_source::BiomeSource;
+use mc_core::overworld::OverworldGenerator;
+use mc_worldgen_config::GenConfig;
+
+/// `Biome.baseColor` of the 23 biomes (the colours of the original's biome map), 0xRRGGBB.
+const BASE_COLORS: [u32; 23] = [
+    112, 9286496, 16421912, 6316128, 353825, 747097, 522674, 255, 16711680, 8421631, 9474208, 10526975, 16777215, 10526880,
+    16711935, 10486015, 16440917, 13786898, 2250012, 1456435, 7501978, 5470985, 2900485,
+];
+
+pub fn biome_color(id: u8) -> [u8; 3] {
+    let c = BASE_COLORS.get(id as usize).copied().unwrap_or(0x808080);
+    [(c >> 16) as u8, (c >> 8) as u8, c as u8]
+}
+
+pub fn biome_name(id: u8) -> &'static str {
+    Biome::by_id(id as i32).map(|b| b.name).unwrap_or("?")
+}
+
+/// Highest y of the terrain stage's 128-high column array.
+pub const MAX_Y: usize = 127;
+
+/// The generator inputs of one map: a seed and the config.
+pub struct Spec {
+    pub id: u64,
+    pub seed: i64,
+    pub gen: Arc<GenConfig>,
+}
+
+/// Per column (index `x | z << 4`): the highest stone block and the highest non-air block (the water surface over an
+/// ocean) of the terrain stage.
+pub struct Columns {
+    pub ground: [u8; 256],
+    pub surface: [u8; 256],
+}
+
+pub fn new_generator(spec: &Spec) -> OverworldGenerator {
+    OverworldGenerator::with_config(spec.seed, spec.gen.clone())
+}
+
+/// Biome ids of chunk (cx, cz), index `x | z << 4` (what `OverworldGenerator::generate` stores).
+pub fn sample_biomes(gen: &mut OverworldGenerator, cx: i32, cz: i32) -> [u8; 256] {
+    let ids = gen.biome_source.get_biomes(cx.wrapping_mul(16), cz.wrapping_mul(16), 16, 16);
+    let mut out = [0u8; 256];
+    for (o, b) in out.iter_mut().zip(ids.iter()) {
+        *o = *b as u8;
+    }
+    out
+}
+
+/// Terrain heights of chunk (cx, cz): `build_terrain` into `scratch` (32768 bytes), then the top of every column.
+pub fn sample_heights(gen: &mut OverworldGenerator, cx: i32, cz: i32, scratch: &mut Vec<u8>) -> Columns {
+    scratch.resize(mc_core::overworld::CHUNK_BLOCKS, 0);
+    gen.build_terrain(cx, cz, scratch);
+    columns_of(scratch)
+}
+
+/// The column tops of a block array laid out `x << 11 | z << 7 | y`.
+pub fn columns_of(blocks: &[u8]) -> Columns {
+    let mut cols = Columns { ground: [0; 256], surface: [0; 256] };
+    for x in 0..16usize {
+        for z in 0..16usize {
+            let col = &blocks[(x << 11) | (z << 7)..][..128];
+            let i = x | z << 4;
+            let mut y = MAX_Y;
+            while y > 0 && col[y] == block::AIR {
+                y -= 1;
+            }
+            cols.surface[i] = y as u8;
+            while y > 0 && col[y] != block::STONE {
+                y -= 1;
+            }
+            cols.ground[i] = y as u8;
+        }
+    }
+    cols
+}
+
+// ---------------------------------------------------------------- chunk store
+
+#[derive(Default)]
+pub struct ChunkData {
+    pub biomes: Option<Box<[u8; 256]>>,
+    pub heights: Option<Box<Columns>>,
+}
+
+/// An inclusive rectangle of chunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkRect {
+    pub x0: i32,
+    pub z0: i32,
+    pub x1: i32,
+    pub z1: i32,
+}
+
+impl ChunkRect {
+    pub fn contains(&self, x: i32, z: i32) -> bool {
+        x >= self.x0 && x <= self.x1 && z >= self.z0 && z <= self.z1
+    }
+    pub fn count(&self) -> usize {
+        ((self.x1 - self.x0 + 1).max(0) as usize) * ((self.z1 - self.z0 + 1).max(0) as usize)
+    }
+    fn centre(&self) -> (f64, f64) {
+        ((self.x0 + self.x1) as f64 / 2.0, (self.z0 + self.z1) as f64 / 2.0)
+    }
+}
+
+/// What a change of the inputs invalidated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Nothing the map shows.
+    None,
+    /// Only the terrain numbers: the biome ids stay, the heights are made again.
+    Heights,
+    /// Seed or biome layers: everything.
+    All,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Biomes,
+    Heights,
+}
+
+struct Job {
+    epoch: u64,
+    kind: Kind,
+    spec: Arc<Spec>,
+    chunks: Vec<(i32, i32)>,
+    next: AtomicUsize,
+}
+
+enum Msg {
+    Biomes { epoch: u64, cx: i32, cz: i32, data: Box<[u8; 256]> },
+    Heights { epoch: u64, cx: i32, cz: i32, cols: Box<Columns> },
+    /// Chunk left out because it is no longer in view (so it can be asked for again).
+    Skipped { epoch: u64, kind: Kind, cx: i32, cz: i32 },
+    Failed { epoch: u64, text: String },
+}
+
+struct Shared {
+    latest: AtomicU64,
+    /// The chunk rectangle in view (x0, z0, x1, z1): chunks outside are skipped.
+    view: [AtomicI32; 4],
+    queue: Mutex<VecDeque<Arc<Job>>>,
+    cv: Condvar,
+    quit: AtomicBool,
+    /// Chunks the workers took (done or skipped), for the cancel test and the statistics.
+    taken: AtomicUsize,
+}
+
+impl Shared {
+    fn in_view(&self, cx: i32, cz: i32) -> bool {
+        let v = |i: usize| self.view[i].load(Ordering::Relaxed);
+        cx >= v(0) && cz >= v(1) && cx <= v(2) && cz <= v(3)
+    }
+}
+
+fn worker(shared: Arc<Shared>, tx: mpsc::Sender<Msg>) {
+    let mut gen: Option<(u64, OverworldGenerator)> = None;
+    let mut scratch: Vec<u8> = Vec::new();
+    loop {
+        let job = {
+            let mut q = shared.queue.lock().unwrap();
+            loop {
+                if shared.quit.load(Ordering::Relaxed) {
+                    return;
+                }
+                let latest = shared.latest.load(Ordering::Relaxed);
+                while let Some(j) = q.front() {
+                    if j.epoch != latest || j.next.load(Ordering::Relaxed) >= j.chunks.len() {
+                        q.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(j) = q.front() {
+                    break j.clone();
+                }
+                q = shared.cv.wait(q).unwrap();
+            }
+        };
+        loop {
+            let i = job.next.fetch_add(1, Ordering::Relaxed);
+            if i >= job.chunks.len() || job.epoch != shared.latest.load(Ordering::Relaxed) {
+                break;
+            }
+            shared.taken.fetch_add(1, Ordering::Relaxed);
+            let (cx, cz) = job.chunks[i];
+            if !shared.in_view(cx, cz) {
+                let _ = tx.send(Msg::Skipped { epoch: job.epoch, kind: job.kind, cx, cz });
+                continue;
+            }
+            let g = match &mut gen {
+                Some((id, g)) if *id == job.spec.id => g,
+                slot => {
+                    *slot = Some((job.spec.id, new_generator(&job.spec)));
+                    &mut slot.as_mut().unwrap().1
+                }
+            };
+            let work = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job.kind {
+                Kind::Biomes => Msg::Biomes { epoch: job.epoch, cx, cz, data: Box::new(sample_biomes(g, cx, cz)) },
+                Kind::Heights => Msg::Heights { epoch: job.epoch, cx, cz, cols: Box::new(sample_heights(g, cx, cz, &mut scratch)) },
+            }));
+            match work {
+                Ok(m) => {
+                    let _ = tx.send(m);
+                }
+                Err(e) => {
+                    let text = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                    gen = None;
+                    let _ = tx.send(Msg::Failed { epoch: job.epoch, text });
+                }
+            }
+        }
+    }
+}
+
+/// Timings of the current epoch, for the status line and the budget check.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Timing {
+    pub started: Option<Instant>,
+    pub biomes_done: Option<Duration>,
+    pub heights_done: Option<Duration>,
+}
+
+pub struct MapEngine {
+    shared: Arc<Shared>,
+    rx: mpsc::Receiver<Msg>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+    spec: Option<Arc<Spec>>,
+    seed: i64,
+    layers_key: String,
+    terrain_key: String,
+    epoch: u64,
+    next_spec_id: u64,
+    chunks: HashMap<(i32, i32), ChunkData>,
+    b_req: HashSet<(i32, i32)>,
+    h_req: HashSet<(i32, i32)>,
+    b_out: usize,
+    h_out: usize,
+    /// Bumped whenever the cache changed (the picture must be made again).
+    pub revision: u64,
+    pub timing: Timing,
+    pub failure: Option<String>,
+}
+
+impl MapEngine {
+    /// A pool of `threads` workers (at least 1).
+    pub fn new(threads: usize) -> Self {
+        let shared = Arc::new(Shared {
+            latest: AtomicU64::new(0),
+            view: [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(-1), AtomicI32::new(-1)],
+            queue: Mutex::new(VecDeque::new()),
+            cv: Condvar::new(),
+            quit: AtomicBool::new(false),
+            taken: AtomicUsize::new(0),
+        });
+        let (tx, rx) = mpsc::channel();
+        let threads = (0..threads.max(1))
+            .map(|n| {
+                let (s, t) = (shared.clone(), tx.clone());
+                std::thread::Builder::new().name(format!("map-worker-{n}")).spawn(move || worker(s, t)).expect("a map worker thread")
+            })
+            .collect();
+        Self {
+            shared,
+            rx,
+            threads,
+            spec: None,
+            seed: 0,
+            layers_key: String::new(),
+            terrain_key: String::new(),
+            epoch: 0,
+            next_spec_id: 1,
+            chunks: HashMap::new(),
+            b_req: HashSet::new(),
+            h_req: HashSet::new(),
+            b_out: 0,
+            h_out: 0,
+            revision: 0,
+            timing: Timing::default(),
+            failure: None,
+        }
+    }
+
+    /// The default pool size: all cores but one (the window thread), at most 8.
+    pub fn default_threads() -> usize {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).clamp(1, 8)
+    }
+
+    #[cfg(test)]
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Gives the engine the seed and config. Bumps the epoch (cancelling the stale work) only when something the map shows
+    /// changed; see the module docs for what that is.
+    pub fn set_inputs(&mut self, seed: i64, gen: &GenConfig) -> Change {
+        let layers_key = serde_json::to_string(&gen.layers).unwrap_or_default();
+        let terrain_key = serde_json::to_string(&gen.terrain).unwrap_or_default();
+        let change = if self.spec.is_none() || seed != self.seed || layers_key != self.layers_key {
+            Change::All
+        } else if terrain_key != self.terrain_key {
+            Change::Heights
+        } else {
+            Change::None
+        };
+        if change == Change::None {
+            return change;
+        }
+        self.epoch += 1;
+        self.shared.latest.store(self.epoch, Ordering::SeqCst);
+        self.seed = seed;
+        self.layers_key = layers_key;
+        self.terrain_key = terrain_key;
+        self.spec = Some(Arc::new(Spec { id: self.next_spec_id, seed, gen: Arc::new(gen.clone()) }));
+        self.next_spec_id += 1;
+        self.failure = None;
+        self.h_req.clear();
+        self.h_out = 0;
+        self.b_out = 0;
+        match change {
+            Change::All => {
+                self.chunks.clear();
+                self.b_req.clear();
+            }
+            _ => {
+                for d in self.chunks.values_mut() {
+                    d.heights = None;
+                }
+                self.chunks.retain(|_, d| d.biomes.is_some());
+                self.b_req = self.chunks.keys().copied().collect();
+            }
+        }
+        self.timing = Timing::default();
+        self.revision += 1;
+        change
+    }
+
+    pub fn has_spec(&self) -> bool {
+        self.spec.is_some()
+    }
+
+    /// Asks for everything in `rect` that is not there yet (nearest to the middle first).
+    pub fn want(&mut self, rect: ChunkRect) {
+        let Some(spec) = self.spec.clone() else { return };
+        for (i, v) in [rect.x0, rect.z0, rect.x1, rect.z1].into_iter().enumerate() {
+            self.shared.view[i].store(v, Ordering::Relaxed);
+        }
+        let (mx, mz) = rect.centre();
+        let by_distance = |a: &(i32, i32), b: &(i32, i32)| {
+            let d = |c: &(i32, i32)| (c.0 as f64 - mx).powi(2) + (c.1 as f64 - mz).powi(2);
+            d(a).total_cmp(&d(b))
+        };
+        let mut missing_b = Vec::new();
+        let mut missing_h = Vec::new();
+        for cz in rect.z0..=rect.z1 {
+            for cx in rect.x0..=rect.x1 {
+                if !self.b_req.contains(&(cx, cz)) {
+                    missing_b.push((cx, cz));
+                }
+                if !self.h_req.contains(&(cx, cz)) {
+                    missing_h.push((cx, cz));
+                }
+            }
+        }
+        if missing_b.is_empty() && missing_h.is_empty() {
+            return;
+        }
+        if self.timing.started.is_none() || (self.pending() == 0) {
+            self.timing.started = Some(Instant::now());
+            self.timing.biomes_done = None;
+            self.timing.heights_done = None;
+        }
+        missing_b.sort_by(by_distance);
+        missing_h.sort_by(by_distance);
+        let mut q = self.shared.queue.lock().unwrap();
+        if !missing_b.is_empty() {
+            self.b_req.extend(missing_b.iter().copied());
+            self.b_out += missing_b.len();
+            // biomes go in front of any heights still waiting
+            q.push_front(Arc::new(Job { epoch: self.epoch, kind: Kind::Biomes, spec: spec.clone(), chunks: missing_b, next: AtomicUsize::new(0) }));
+        }
+        if !missing_h.is_empty() {
+            self.h_req.extend(missing_h.iter().copied());
+            self.h_out += missing_h.len();
+            q.push_back(Arc::new(Job { epoch: self.epoch, kind: Kind::Heights, spec, chunks: missing_h, next: AtomicUsize::new(0) }));
+        }
+        drop(q);
+        self.shared.cv.notify_all();
+    }
+
+    /// Chunks asked for and not answered yet.
+    pub fn pending(&self) -> usize {
+        self.b_out + self.h_out
+    }
+
+    #[cfg(test)]
+    pub fn biomes_pending(&self) -> usize {
+        self.b_out
+    }
+
+    #[cfg(test)]
+    pub fn heights_pending(&self) -> usize {
+        self.h_out
+    }
+
+    /// Takes the finished results of the current epoch into the cache; returns how many chunks changed.
+    pub fn poll(&mut self) -> usize {
+        let mut n = 0;
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Biomes { epoch, cx, cz, data } if epoch == self.epoch => {
+                    self.chunks.entry((cx, cz)).or_default().biomes = Some(data);
+                    self.b_out = self.b_out.saturating_sub(1);
+                    n += 1;
+                }
+                Msg::Heights { epoch, cx, cz, cols } if epoch == self.epoch => {
+                    self.chunks.entry((cx, cz)).or_default().heights = Some(cols);
+                    self.h_out = self.h_out.saturating_sub(1);
+                    n += 1;
+                }
+                Msg::Skipped { epoch, kind, cx, cz } if epoch == self.epoch => match kind {
+                    Kind::Biomes => {
+                        self.b_req.remove(&(cx, cz));
+                        self.b_out = self.b_out.saturating_sub(1);
+                    }
+                    Kind::Heights => {
+                        self.h_req.remove(&(cx, cz));
+                        self.h_out = self.h_out.saturating_sub(1);
+                    }
+                },
+                Msg::Failed { epoch, text } if epoch == self.epoch => {
+                    self.failure = Some(text);
+                }
+                _ => {}
+            }
+        }
+        if let Some(t0) = self.timing.started {
+            if self.b_out == 0 && self.timing.biomes_done.is_none() && !self.b_req.is_empty() {
+                self.timing.biomes_done = Some(t0.elapsed());
+            }
+            if self.h_out == 0 && self.timing.heights_done.is_none() && !self.h_req.is_empty() {
+                self.timing.heights_done = Some(t0.elapsed());
+            }
+        }
+        if n > 0 {
+            self.revision += 1;
+        }
+        n
+    }
+
+    pub fn chunk(&self, cx: i32, cz: i32) -> Option<&ChunkData> {
+        self.chunks.get(&(cx, cz))
+    }
+
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// Drops cached chunks far outside `keep` (the cache is bounded; far chunks are made again when the view returns).
+    pub fn evict(&mut self, keep: ChunkRect, limit: usize) {
+        if self.chunks.len() <= limit {
+            return;
+        }
+        let wide = ChunkRect { x0: keep.x0 - 32, z0: keep.z0 - 32, x1: keep.x1 + 32, z1: keep.z1 + 32 };
+        self.chunks.retain(|&(x, z), _| wide.contains(x, z));
+        self.b_req.retain(|&(x, z)| wide.contains(x, z));
+        self.h_req.retain(|&(x, z)| wide.contains(x, z));
+        self.revision += 1;
+    }
+
+    /// Block-coordinate sample.
+    pub fn sample(&self, bx: i32, bz: i32) -> Option<Sample> {
+        let d = self.chunks.get(&(bx >> 4, bz >> 4))?;
+        let i = ((bx & 15) | (bz & 15) << 4) as usize;
+        Some(Sample {
+            biome: d.biomes.as_ref().map(|b| b[i]),
+            ground: d.heights.as_ref().map(|h| h.ground[i]),
+            surface: d.heights.as_ref().map(|h| h.surface[i]),
+        })
+    }
+
+    /// Per-biome column counts over the loaded chunks of `rect`: (counts by biome id, columns counted).
+    pub fn biome_counts(&self, rect: ChunkRect) -> ([u64; 256], u64) {
+        let mut counts = [0u64; 256];
+        let mut total = 0;
+        for cz in rect.z0..=rect.z1 {
+            for cx in rect.x0..=rect.x1 {
+                if let Some(b) = self.chunks.get(&(cx, cz)).and_then(|d| d.biomes.as_ref()) {
+                    for &id in b.iter() {
+                        counts[id as usize] += 1;
+                    }
+                    total += 256;
+                }
+            }
+        }
+        (counts, total)
+    }
+
+    /// Chunks of `rect` that have their biome ids / heights.
+    pub fn loaded(&self, rect: ChunkRect) -> (usize, usize) {
+        let (mut b, mut h) = (0, 0);
+        for cz in rect.z0..=rect.z1 {
+            for cx in rect.x0..=rect.x1 {
+                if let Some(d) = self.chunks.get(&(cx, cz)) {
+                    b += d.biomes.is_some() as usize;
+                    h += d.heights.is_some() as usize;
+                }
+            }
+        }
+        (b, h)
+    }
+
+    #[cfg(test)]
+    /// Chunks the workers took since the engine started.
+    pub fn taken(&self) -> usize {
+        self.shared.taken.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for MapEngine {
+    fn drop(&mut self) {
+        self.shared.quit.store(true, Ordering::SeqCst);
+        self.shared.latest.store(u64::MAX, Ordering::SeqCst);
+        self.shared.cv.notify_all();
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sample {
+    pub biome: Option<u8>,
+    pub ground: Option<u8>,
+    pub surface: Option<u8>,
+}
+
+// ---------------------------------------------------------------- picture
+
+/// The map's window on the world: block coordinates under the middle of the picture and the scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub centre_x: f64,
+    pub centre_z: f64,
+    pub blocks_per_px: f64,
+}
+
+impl View {
+    /// The chunks a `w` x `h` picture covers.
+    pub fn chunk_rect(&self, w: usize, h: usize) -> ChunkRect {
+        let half_x = w as f64 * self.blocks_per_px / 2.0;
+        let half_z = h as f64 * self.blocks_per_px / 2.0;
+        let f = |v: f64| (v.floor() as i64 >> 4) as i32;
+        ChunkRect { x0: f(self.centre_x - half_x), z0: f(self.centre_z - half_z), x1: f(self.centre_x + half_x), z1: f(self.centre_z + half_z) }
+    }
+
+    /// The block under pixel (px, py) of a `w` x `h` picture.
+    pub fn block_at(&self, px: f64, py: f64, w: usize, h: usize) -> (i32, i32) {
+        let bx = self.centre_x + (px - w as f64 / 2.0) * self.blocks_per_px;
+        let bz = self.centre_z + (py - h as f64 / 2.0) * self.blocks_per_px;
+        (bx.floor() as i32, bz.floor() as i32)
+    }
+}
+
+/// Direct (hash-free) access to the chunks of a rectangle, for the picture's many per-pixel lookups.
+struct Lookup<'a> {
+    rect: ChunkRect,
+    width: usize,
+    grid: Vec<Option<&'a ChunkData>>,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(engine: &'a MapEngine, rect: ChunkRect) -> Self {
+        let width = (rect.x1 - rect.x0 + 1).max(0) as usize;
+        let mut grid = Vec::with_capacity(rect.count());
+        for cz in rect.z0..=rect.z1 {
+            for cx in rect.x0..=rect.x1 {
+                grid.push(engine.chunk(cx, cz));
+            }
+        }
+        Self { rect, width, grid }
+    }
+
+    fn sample(&self, bx: i32, bz: i32) -> Option<Sample> {
+        let (cx, cz) = (bx >> 4, bz >> 4);
+        if !self.rect.contains(cx, cz) {
+            return None;
+        }
+        let d = self.grid[(cz - self.rect.z0) as usize * self.width + (cx - self.rect.x0) as usize]?;
+        let i = ((bx & 15) | (bz & 15) << 4) as usize;
+        Some(Sample {
+            biome: d.biomes.as_ref().map(|b| b[i]),
+            ground: d.heights.as_ref().map(|h| h.ground[i]),
+            surface: d.heights.as_ref().map(|h| h.surface[i]),
+        })
+    }
+}
+
+/// RGBA8 of the picture. Biome colour, darkened/lightened by the slope (light from the north-west) and the altitude, water
+/// tinted by its depth. Columns without data yet are a dark checker.
+pub fn render(engine: &MapEngine, view: &View, w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![255u8; w * h * 4];
+    let stride = view.blocks_per_px.round().max(1.0) as i32;
+    let r = view.chunk_rect(w, h);
+    let lookup = Lookup::new(engine, ChunkRect { x0: r.x0 - 1, z0: r.z0 - 1, x1: r.x1 + 1, z1: r.z1 + 1 });
+    for py in 0..h {
+        for px in 0..w {
+            let (bx, bz) = view.block_at(px as f64 + 0.5, py as f64 + 0.5, w, h);
+            let rgb = match lookup.sample(bx, bz) {
+                Some(Sample { biome: Some(b), ground, surface }) => {
+                    let mut c = biome_color(b).map(|v| v as f32);
+                    if let (Some(g), Some(s)) = (ground, surface) {
+                        let hg = |dx: i32, dz: i32| lookup.sample(bx + dx, bz + dz).and_then(|s| s.ground).unwrap_or(g) as f32;
+                        let slope = hg(-stride, -stride) - hg(stride, stride) + 0.5 * (hg(-stride, 0) - hg(stride, 0) + hg(0, -stride) - hg(0, stride));
+                        let shade = (1.0 + slope * 0.05 / (stride as f32).sqrt()).clamp(0.55, 1.5);
+                        let alt = (0.88 + (g as f32 - 60.0) * 0.004).clamp(0.8, 1.15);
+                        for v in &mut c {
+                            *v *= shade * alt;
+                        }
+                        if s > g {
+                            // water over the terrain: darker and bluer the deeper it is
+                            let depth = (s - g) as f32;
+                            let t = (0.35 + depth * 0.03).min(0.8);
+                            let water = [28.0, 62.0, 150.0];
+                            for (v, wv) in c.iter_mut().zip(water) {
+                                *v = *v * (1.0 - t) + wv * t * shade.min(1.15);
+                            }
+                        }
+                    }
+                    [c[0].clamp(0.0, 255.0) as u8, c[1].clamp(0.0, 255.0) as u8, c[2].clamp(0.0, 255.0) as u8]
+                }
+                _ => {
+                    if (px / 8 + py / 8) % 2 == 0 {
+                        [22, 24, 28]
+                    } else {
+                        [30, 32, 38]
+                    }
+                }
+            };
+            let o = (py * w + px) * 4;
+            out[o..o + 3].copy_from_slice(&rgb);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- seed text
+
+/// The original's seed rule: a whole number is the seed, any other text is its Java `String.hashCode()`; empty is none.
+pub fn parse_seed(text: &str) -> Option<i64> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Ok(n) = t.parse::<i64>() {
+        return Some(n);
+    }
+    let mut h: i32 = 0;
+    for u in t.encode_utf16() {
+        h = h.wrapping_mul(31).wrapping_add(u as i32);
+    }
+    Some(h as i64)
+}
+
+/// A fresh seed from the clock (the button; nothing needs it to be unguessable).
+pub fn random_seed() -> i64 {
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+    let mut x = n ^ 0x9E37_79B9_7F4A_7C15;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    (x as i64) >> 12 // a 52-bit seed: short enough to read and type
+}
+
+// ---------------------------------------------------------------- rarity simulator
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RarityRow {
+    pub biome: u8,
+    pub cells: u64,
+    /// Share of the area, 0..1.
+    pub share: f64,
+    pub regions: u64,
+    /// Mean area of one connected region, in blocks squared.
+    pub mean_region_area: f64,
+    /// sqrt(area / regions): the typical distance from one region of this biome to the next, in blocks.
+    pub spacing: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rarity {
+    pub side_blocks: i32,
+    pub rows: Vec<RarityRow>,
+}
+
+/// Biome regions over a square of `side_blocks` around (centre_x, centre_z), sampled at the noise-biome resolution (one
+/// cell = 4 x 4 blocks, the grid the terrain's biome weights read) on `threads` threads. Regions are 4-connected cells of one
+/// biome; regions cut by the border count whole. `None` when `cancel` was set.
+pub fn simulate_rarity(spec: &Spec, centre_x: i32, centre_z: i32, side_blocks: i32, threads: usize, cancel: &AtomicBool, progress: &AtomicUsize) -> Option<Rarity> {
+    let side = (side_blocks / 4).max(1) as usize;
+    let x0 = centre_x.wrapping_sub(side_blocks / 2) >> 2;
+    let z0 = centre_z.wrapping_sub(side_blocks / 2) >> 2;
+    const STRIP: usize = 64;
+    let strips = side.div_ceil(STRIP);
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<(usize, Vec<i32>)>> = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..threads.max(1) {
+            s.spawn(|| {
+                let mut src = BiomeSource::with_config(spec.seed, &spec.gen.layers);
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= strips || cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let rows = STRIP.min(side - i * STRIP);
+                    let cells = src.get_noise_biomes(x0, z0 + (i * STRIP) as i32, side as i32, rows as i32);
+                    results.lock().unwrap().push((i, cells));
+                    progress.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut parts = results.into_inner().unwrap();
+    parts.sort_by_key(|p| p.0);
+    let mut grid: Vec<u8> = Vec::with_capacity(side * side);
+    for (_, p) in parts {
+        grid.extend(p.into_iter().map(|b| b as u8));
+    }
+    Some(analyse_grid(&mut grid, side, side_blocks))
+}
+
+/// Share and regions of a `side` x `side` grid of biome ids (ids below 128; the grid is used as scratch).
+pub fn analyse_grid(grid: &mut [u8], side: usize, side_blocks: i32) -> Rarity {
+    let mut cells = [0u64; 128];
+    let mut regions = [0u64; 128];
+    let mut stack: Vec<u32> = Vec::new();
+    for start in 0..grid.len() {
+        let id = grid[start];
+        if id & 0x80 != 0 {
+            continue;
+        }
+        regions[id as usize] += 1;
+        grid[start] |= 0x80;
+        stack.push(start as u32);
+        while let Some(c) = stack.pop() {
+            let c = c as usize;
+            cells[id as usize] += 1;
+            let (x, z) = (c % side, c / side);
+            let mut visit = |n: usize| {
+                if grid[n] == id {
+                    grid[n] |= 0x80;
+                    stack.push(n as u32);
+                }
+            };
+            if x > 0 {
+                visit(c - 1);
+            }
+            if x + 1 < side {
+                visit(c + 1);
+            }
+            if z > 0 {
+                visit(c - side);
+            }
+            if z + 1 < side {
+                visit(c + side);
+            }
+        }
+    }
+    let total: u64 = cells.iter().sum();
+    let area = total as f64 * 16.0;
+    let mut rows: Vec<RarityRow> = (0..128u8)
+        .filter(|&b| cells[b as usize] > 0)
+        .map(|b| {
+            let (c, r) = (cells[b as usize], regions[b as usize]);
+            RarityRow { biome: b, cells: c, share: c as f64 / total as f64, regions: r, mean_region_area: c as f64 * 16.0 / r as f64, spacing: (area / r as f64).sqrt() }
+        })
+        .collect();
+    rows.sort_by(|a, b| b.cells.cmp(&a.cells).then(a.biome.cmp(&b.biome)));
+    Rarity { side_blocks, rows }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_core::biome_layer::WorldGeneratorType;
+    use std::sync::Arc;
+
+    fn wait_idle(e: &mut MapEngine) {
+        let t0 = Instant::now();
+        while e.pending() > 0 && t0.elapsed() < Duration::from_secs(60) {
+            e.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        e.poll();
+        assert_eq!(e.pending(), 0, "the pool finished");
+    }
+
+    fn spec(seed: i64, gen: GenConfig) -> Spec {
+        Spec { id: 1, seed, gen: Arc::new(gen) }
+    }
+
+    /// A cheap deterministic generator of test numbers.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+        fn range(&mut self, lo: i32, hi: i32) -> i32 {
+            lo + (self.next() % (hi - lo + 1) as u64) as i32
+        }
+    }
+
+    /// Edits the biome and terrain numbers of a config at random, within what the validator accepts.
+    fn random_config(r: &mut Lcg) -> GenConfig {
+        let mut c = GenConfig::vanilla(WorldGeneratorType::Default);
+        c.layers.zoom_count = r.range(2, 6);
+        c.layers.biome_zooms = r.range(1, 3);
+        c.layers.island_chance = r.range(3, 14);
+        c.layers.snowy_chance = r.range(2, 8);
+        c.layers.mushroom_chance = r.range(20, 200);
+        c.layers.hills_chance = r.range(2, 6);
+        for (_, w) in c.layers.biome_table.iter_mut() {
+            *w = r.range(0, 6);
+        }
+        if c.layers.biome_table.iter().all(|e| e.1 == 0) {
+            c.layers.biome_table[0].1 = 1;
+        }
+        c.terrain.sea_level = r.range(50, 80);
+        c.terrain.horizontal_scale *= 0.7 + r.range(0, 60) as f64 / 100.0;
+        c.terrain.vertical_scale *= 0.7 + r.range(0, 60) as f64 / 100.0;
+        c.carvers.caves.enabled = false;
+        c.carvers.ravines.enabled = false;
+        c
+    }
+
+    /// The samples equal the server generator's own output for random configs: the biome bytes of `generate`, and the column
+    /// tops of its terrain stage and (with caves off) of the finished chunk.
+    #[test]
+    fn samples_equal_the_server_generator() {
+        let mut r = Lcg(7);
+        for round in 0..6 {
+            let cfg = random_config(&mut r);
+            assert!(mc_worldgen_config::WorldgenConfig::new("t", mc_worldgen_config::BaseKind::VanillaDefault, cfg.clone()).validate().is_empty(), "round {round}: the random config is valid");
+            let seed = r.next() as i64 - 1_000_000;
+            let sp = spec(seed, cfg.clone());
+            let mut map_gen = new_generator(&sp);
+            let mut scratch = Vec::new();
+            for _ in 0..3 {
+                let (cx, cz) = (r.range(-40, 40), r.range(-40, 40));
+                // the server's generator: a fresh one, full `generate`
+                let mut server = OverworldGenerator::with_config(seed, Arc::new(cfg.clone()));
+                let full = server.generate(cx, cz);
+                assert_eq!(sample_biomes(&mut map_gen, cx, cz), full.biomes, "round {round} chunk {cx},{cz} biomes");
+                let cols = sample_heights(&mut map_gen, cx, cz, &mut scratch);
+                // the terrain stage of the server generator
+                let mut server2 = OverworldGenerator::with_config(seed, Arc::new(cfg.clone()));
+                let mut stage0 = vec![0u8; mc_core::overworld::CHUNK_BLOCKS];
+                let mut at0 = None;
+                server2.generate_stages(cx, cz, &mut stage0, &mut |s, b| {
+                    if s == 0 {
+                        at0 = Some(columns_of(b));
+                    }
+                });
+                let at0 = at0.unwrap();
+                assert_eq!(cols.ground, at0.ground, "round {round} chunk {cx},{cz} ground");
+                assert_eq!(cols.surface, at0.surface, "round {round} chunk {cx},{cz} surface");
+                // With caves and ravines off, the finished chunk's top solid block is the terrain's, or one lower where the
+                // surface stage turned the top stone block into air / water (surface noise <= 0, or the block at sea level - 1).
+                for i in 0..256usize {
+                    let (x, z) = (i & 15, i >> 4);
+                    let col = &full.blocks[(x << 11) | (z << 7)..][..128];
+                    let top = (1..128).rev().find(|&y| !matches!(col[y], block::AIR | block::WATER | block::ICE));
+                    let g = cols.ground[i] as usize;
+                    let top = top.unwrap_or(0);
+                    let replaced = matches!(col[g], block::AIR | block::WATER | block::ICE);
+                    let ok = if replaced { top + 1 == g } else { top == g };
+                    assert!(ok, "round {round} chunk {cx},{cz} column {i}: finished top {top}, terrain ground {g}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn column_tops_find_stone_and_water() {
+        let mut blocks = vec![0u8; mc_core::overworld::CHUNK_BLOCKS];
+        // column (0,0): stone to 40, water to 62; column (1,0): stone to 90; column (0,1): air
+        for y in 0..=40 {
+            blocks[y] = block::STONE;
+        }
+        for y in 41..=62 {
+            blocks[y] = block::WATER;
+        }
+        for y in 0..=90 {
+            blocks[(1 << 11) | y] = block::STONE;
+        }
+        let c = columns_of(&blocks);
+        assert_eq!((c.ground[0], c.surface[0]), (40, 62));
+        assert_eq!((c.ground[1], c.surface[1]), (90, 90));
+        assert_eq!((c.ground[16], c.surface[16]), (0, 0));
+    }
+
+    #[test]
+    fn the_epoch_only_moves_for_what_the_map_shows() {
+        let mut e = MapEngine::new(1);
+        let base = GenConfig::default();
+        assert_eq!(e.set_inputs(1, &base), Change::All);
+        let ep = e.epoch();
+        assert_eq!(e.set_inputs(1, &base), Change::None);
+        assert_eq!(e.epoch(), ep);
+        // ores, decoration, structures, caves: not on the map
+        let mut other = base.clone();
+        other.ores[0].count += 3;
+        other.structures = base.structures.clone();
+        other.carvers.caves.enabled = false;
+        other.surface.noise_scale *= 2.0;
+        assert_eq!(e.set_inputs(1, &other), Change::None);
+        assert_eq!(e.epoch(), ep);
+        // terrain: heights only
+        let mut t = base.clone();
+        t.terrain.sea_level = 70;
+        assert_eq!(e.set_inputs(1, &t), Change::Heights);
+        assert_eq!(e.epoch(), ep + 1);
+        // layers, then the seed: everything
+        let mut l = t.clone();
+        l.layers.zoom_count = 6;
+        assert_eq!(e.set_inputs(1, &l), Change::All);
+        assert_eq!(e.set_inputs(2, &l), Change::All);
+        assert_eq!(e.epoch(), ep + 3);
+    }
+
+    #[test]
+    fn a_terrain_change_keeps_the_biomes_and_remakes_the_heights() {
+        let mut e = MapEngine::new(2);
+        let base = GenConfig::default();
+        e.set_inputs(12345, &base);
+        let rect = ChunkRect { x0: -2, z0: -2, x1: 2, z1: 2 };
+        e.want(rect);
+        wait_idle(&mut e);
+        assert_eq!(e.loaded(rect), (25, 25));
+        let before: Vec<_> = (0..32).map(|i| e.sample(i - 16, 2 * i - 30).unwrap().biome).collect();
+        let mut t = base.clone();
+        t.terrain.sea_level = 90;
+        assert_eq!(e.set_inputs(12345, &t), Change::Heights);
+        assert_eq!(e.loaded(rect), (25, 0), "biomes kept, heights dropped");
+        e.want(rect);
+        assert_eq!(e.biomes_pending(), 0, "no biome is asked for again");
+        assert_eq!(e.heights_pending(), 25);
+        wait_idle(&mut e);
+        let after: Vec<_> = (0..32).map(|i| e.sample(i - 16, 2 * i - 30).unwrap()).collect();
+        assert_eq!(before, after.iter().map(|s| s.biome).collect::<Vec<_>>());
+        assert!(after.iter().all(|s| s.surface.unwrap() >= 89), "sea level 90 raised the water");
+    }
+
+    #[test]
+    fn stale_results_never_reach_the_cache() {
+        let mut e = MapEngine::new(2);
+        let base = GenConfig::default();
+        e.set_inputs(1, &base);
+        let rect = ChunkRect { x0: 0, z0: 0, x1: 5, z1: 5 };
+        e.want(rect);
+        // a result of an older epoch arrives after the bump
+        let mut other = base.clone();
+        other.layers.zoom_count = 6;
+        e.set_inputs(1, &other);
+        let old = e.epoch() - 1;
+        e.shared.latest.store(e.epoch(), Ordering::SeqCst);
+        // (feed through the engine's own channel the way a worker would)
+        let (tx, rx) = mpsc::channel();
+        tx.send(Msg::Biomes { epoch: old, cx: 99, cz: 99, data: Box::new([1; 256]) }).unwrap();
+        tx.send(Msg::Heights { epoch: old, cx: 98, cz: 98, cols: Box::new(Columns { ground: [1; 256], surface: [1; 256] }) }).unwrap();
+        e.rx = rx;
+        e.poll();
+        assert!(e.chunk(99, 99).is_none() && e.chunk(98, 98).is_none());
+    }
+
+    #[test]
+    fn a_new_epoch_cancels_the_running_work() {
+        let mut e = MapEngine::new(2);
+        let base = GenConfig::default();
+        e.set_inputs(1, &base);
+        let big = ChunkRect { x0: -150, z0: -150, x1: 149, z1: 149 }; // 90 000 chunks: far more than 100 ms of work
+        e.want(big);
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(e.taken() > 0, "the workers started");
+        let mut other = base.clone();
+        other.layers.zoom_count = 5;
+        e.set_inputs(1, &other);
+        std::thread::sleep(Duration::from_millis(100)); // a chunk in flight finishes
+        let t1 = e.taken();
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(e.taken(), t1, "no worker takes a chunk of the stale job");
+        assert!(t1 < 90_000 * 2);
+        // and the new epoch works
+        e.want(ChunkRect { x0: 0, z0: 0, x1: 3, z1: 3 });
+        wait_idle(&mut e);
+        assert_eq!(e.loaded(ChunkRect { x0: 0, z0: 0, x1: 3, z1: 3 }), (16, 16));
+    }
+
+    #[test]
+    fn chunks_out_of_view_are_skipped_and_asked_for_again() {
+        let mut e = MapEngine::new(1);
+        e.set_inputs(3, &GenConfig::default());
+        let a = ChunkRect { x0: 0, z0: 0, x1: 40, z1: 40 };
+        e.want(a);
+        // the view moves away before the workers got far
+        let b = ChunkRect { x0: 1000, z0: 1000, x1: 1003, z1: 1003 };
+        e.want(b);
+        wait_idle(&mut e);
+        assert_eq!(e.loaded(b), (16, 16));
+        assert!(e.loaded(a).0 < 41 * 41, "the old view was dropped on the way");
+        // coming back asks for what is missing
+        e.want(a);
+        wait_idle(&mut e);
+        assert_eq!(e.loaded(a), (41 * 41, 41 * 41));
+    }
+
+    #[test]
+    fn a_bad_config_reports_instead_of_killing_the_pool() {
+        let mut e = MapEngine::new(1);
+        let mut bad = GenConfig::default();
+        bad.layers.biome_table.clear();
+        e.set_inputs(1, &bad);
+        e.want(ChunkRect { x0: 0, z0: 0, x1: 0, z1: 0 });
+        let t0 = Instant::now();
+        while e.failure.is_none() && t0.elapsed() < Duration::from_secs(20) {
+            e.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(e.failure.is_some(), "the panic was caught and reported");
+        // the pool still serves a good config
+        e.set_inputs(1, &GenConfig::default());
+        let r = ChunkRect { x0: 0, z0: 0, x1: 1, z1: 1 };
+        e.want(r);
+        wait_idle(&mut e);
+        assert_eq!(e.loaded(r), (4, 4));
+    }
+
+    #[test]
+    fn view_maths_and_empty_columns() {
+        let v = View { centre_x: 0.0, centre_z: 0.0, blocks_per_px: 2.0 };
+        let r = v.chunk_rect(64, 64); // 128 blocks across: -64..64
+        assert_eq!((r.x0, r.z0, r.x1, r.z1), (-4, -4, 4, 4));
+        assert_eq!(v.block_at(32.0, 32.0, 64, 64), (0, 0));
+        assert_eq!(v.block_at(0.0, 0.0, 64, 64), (-64, -64));
+        let e = MapEngine::new(1);
+        // nothing loaded: a picture still comes out
+        let img = render(&e, &v, 16, 16);
+        assert_eq!(img.len(), 16 * 16 * 4);
+    }
+
+    #[test]
+    fn seeds_follow_the_original_rule() {
+        assert_eq!(parse_seed("12345"), Some(12345));
+        assert_eq!(parse_seed(" -7 "), Some(-7));
+        assert_eq!(parse_seed(""), None);
+        assert_eq!(parse_seed("hello"), Some(99162322)); // "hello".hashCode()
+        assert_eq!(parse_seed("glacier"), Some(108_181_935));
+    }
+
+    #[test]
+    fn rarity_counts_regions_and_shares() {
+        // 4x4: left half biome 1, right half biome 2, one island of 1 in the right half
+        #[rustfmt::skip]
+        let mut g: Vec<u8> = vec![
+            1, 1, 2, 2,
+            1, 1, 2, 1,
+            1, 1, 2, 2,
+            1, 1, 2, 2,
+        ];
+        let r = analyse_grid(&mut g, 4, 16);
+        let one = r.rows.iter().find(|x| x.biome == 1).unwrap();
+        let two = r.rows.iter().find(|x| x.biome == 2).unwrap();
+        assert_eq!((one.cells, one.regions), (9, 2));
+        assert_eq!((two.cells, two.regions), (7, 1));
+        assert!((one.share + two.share - 1.0).abs() < 1e-12);
+        assert!((two.mean_region_area - 7.0 * 16.0).abs() < 1e-9);
+        assert!((one.spacing - (16.0f64 * 16.0 / 2.0).sqrt()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rarity_equals_a_direct_biome_scan_and_is_deterministic() {
+        let sp = spec(777, GenConfig::default());
+        let (cancel, prog) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let a = simulate_rarity(&sp, 100, -200, 1024, 3, &cancel, &prog).unwrap();
+        let b = simulate_rarity(&sp, 100, -200, 1024, 1, &cancel, &prog).unwrap();
+        assert_eq!(a, b, "thread count does not matter");
+        let side = 256usize;
+        let (x0, z0) = ((100 - 512) >> 2, (-200 - 512) >> 2);
+        let mut src = BiomeSource::with_config(777, &sp.gen.layers);
+        let direct = src.get_noise_biomes(x0, z0, side as i32, side as i32);
+        let mut counts = HashMap::new();
+        for b in direct {
+            *counts.entry(b as u8).or_insert(0u64) += 1;
+        }
+        for row in &a.rows {
+            assert_eq!(counts[&row.biome], row.cells);
+        }
+        assert_eq!(a.rows.len(), counts.len());
+        assert_eq!(a.rows.iter().map(|r| r.cells).sum::<u64>(), (side * side) as u64);
+        // a cancelled run gives nothing
+        let stop = AtomicBool::new(true);
+        assert!(simulate_rarity(&sp, 0, 0, 1024, 2, &stop, &prog).is_none());
+    }
+
+    /// More weight for a biome gives it a bigger share (the tweak the map exists to show).
+    #[test]
+    fn a_heavier_biome_covers_more() {
+        let base = GenConfig::default();
+        let mut heavy = base.clone();
+        for (id, w) in heavy.layers.biome_table.iter_mut() {
+            if *id == 3 {
+                *w = 4;
+            }
+        }
+        let (cancel, prog) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let share = |g: GenConfig| {
+            let r = simulate_rarity(&spec(5, g), 0, 0, 4096, 2, &cancel, &prog).unwrap();
+            r.rows.iter().find(|x| x.biome == 3).map(|x| x.share).unwrap_or(0.0)
+        };
+        assert!(share(heavy) > share(base) * 1.5);
+    }
+
+    /// Time to the first full 64 x 64 chunk map (prints; asserts a loose bound only).
+    #[test]
+    fn time_to_a_full_64_chunk_map() {
+        let threads = MapEngine::default_threads();
+        let mut e = MapEngine::new(threads);
+        e.set_inputs(12345, &GenConfig::default());
+        let rect = ChunkRect { x0: -32, z0: -32, x1: 31, z1: 31 };
+        let t0 = Instant::now();
+        e.want(rect);
+        let mut tb = None;
+        while e.pending() > 0 {
+            e.poll();
+            if tb.is_none() && e.biomes_pending() == 0 {
+                tb = Some(t0.elapsed());
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        e.poll();
+        let full = t0.elapsed();
+        println!("MAP64 threads={threads} biomes={:?} full={:?}", tb, full);
+        assert!(full < Duration::from_secs(30));
+    }
+}
