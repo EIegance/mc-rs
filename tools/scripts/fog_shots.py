@@ -61,7 +61,7 @@ def main():
     variants = []
     for v in a.variant or ["vanilla:", "cull:MC_GFX_FOG_CULL=on"]:
         name, _, envs = v.partition(":")
-        variants.append((name, dict(kv.split("=", 1) for kv in envs.split(",") if kv)))
+        variants.append((name, dict(kv.split("=", 1) for kv in envs.split(";" if ";" in envs else ",") if kv)))
     size = tuple(int(v) for v in a.size.split("x"))
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)

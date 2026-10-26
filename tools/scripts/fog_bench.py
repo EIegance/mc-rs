@@ -121,14 +121,14 @@ def main():
     ap.add_argument("--frames", type=int, default=600)
     ap.add_argument("--skip", type=int, default=150)
     ap.add_argument("--timeout", type=int, default=900)
-    ap.add_argument("--variant", action="append", default=[], help="NAME:ENV=v,ENV=v (the first one is the baseline)")
+    ap.add_argument("--variant", action="append", default=[], help="NAME:ENV=v,ENV=v (the first one is the baseline; use ; between the pairs when a value holds commas)")
     ap.add_argument("--wait", action="store_true", help="wait until no other game client runs")
     a = ap.parse_args()
     a.exe = str(Path(a.exe).resolve())
     variants = []
     for v in a.variant or ["fog:", "nofog:MC_DEBUG_NO_FOG=1"]:
         name, _, envs = v.partition(":")
-        variants.append((name, dict(kv.split("=", 1) for kv in envs.split(",") if kv)))
+        variants.append((name, dict(kv.split("=", 1) for kv in envs.split(";" if ";" in envs else ",") if kv)))
     size = tuple(int(v) for v in a.size.split("x"))
     jobs = [("place", p, int(vw)) for p in a.places.split(",") if p for vw in a.views.split(",")]
     jobs += [("scene", sc, 0) for sc in a.scenes.split(",") if sc]
