@@ -161,7 +161,7 @@ Counts: 162 game-path sites, 16 open, 146 D (kept).
 | `crates/mc-core/src/world/projectiles.rs:993` | an arrow whose shooter (entity {sid}) is gone, with no position known, is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/projectiles.rs:1071` | thorns damage to an arrow's shooter that left the world and is neither a player nor a mob is not ported | skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np10-pearl-thorns |
 | `crates/mc-core/src/world/projectiles.rs:1073` | thorns damage to an arrow's shooter that is neither a player nor a mob is not ported | `arrow_attacker` panics first for any shooter in the map that is no player or mob; skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np9-open-sites |
-| `crates/mc-core/src/world/projectiles.rs:1219` | releasing an item that left its slot is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-core/src/world/projectiles.rs:1226` | releasing an item that left its slot is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/protection.rs:87` | an enchantment id outside 0..255 (ArrayIndexOutOfBoundsException) is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/redstone.rs:232` | signal of block {id} (a redstone signal source) not ported yet | all 19 is_signal_source ids have arms | np1-block-arms |
 | `crates/mc-core/src/world/redstone_io.rs:29` | use of block {other} is not ported | only levers and buttons reach use_block from play | np1-block-arms |
