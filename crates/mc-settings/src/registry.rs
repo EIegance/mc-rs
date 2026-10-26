@@ -84,7 +84,7 @@ const SORT_SPEEDS: &[(&str, &str)] = &[("fast", "Fast"), ("normal", "Normal"), (
 const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
 const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
 const OVERLAY_SOURCES: &[(&str, &str)] = &[("block", "Block"), ("both", "Block + Sky")];
-const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear"), ("taau", "TAAU")];
+const UPSCALERS: &[(&str, &str)] = &[("nearest", "Nearest"), ("bilinear", "Bilinear"), ("sharp", "Sharp Bilinear"), ("fsr", "FSR 1"), ("taau", "TAAU")];
 const MIPMAPS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 const ANTIALIASING: &[(&str, &str)] = &[("off", "Off"), ("fxaa", "FXAA"), ("smaa", "SMAA"), ("msaa2", "MSAA 2x"), ("msaa4", "MSAA 4x"), ("msaa8", "MSAA 8x")];
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
@@ -314,7 +314,11 @@ pub static SETTINGS: &[Setting] = &[
     choice("upscaler", LowEnd, "Upscaler", UPSCALERS, "bilinear", Live)
         .vk()
         .env(&["MC_UPSCALER"])
-        .hint("How the smaller picture is stretched to the window; TAAU rebuilds it from earlier frames and replaces Anti-Aliasing."),
+        .hint("How the smaller picture is stretched; Sharp Bilinear and FSR 1 sharpen it, TAAU uses past frames and replaces Anti-Aliasing."),
+    slider("upscale_sharpness", LowEnd, "Sharpness", 0, 100, 5, "%", "50", Live)
+        .vk()
+        .env(&["MC_UPSCALE_SHARPNESS"])
+        .hint("How much Sharp Bilinear and FSR 1 sharpen the stretched picture; it has no effect with another upscaler."),
     slider("taau_sharpness", LowEnd, "TAAU Sharpness", 0, 100, 5, "%", "70", Live)
         .vk()
         .env(&["MC_TAAU_SHARPNESS"])

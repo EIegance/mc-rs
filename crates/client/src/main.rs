@@ -2638,7 +2638,7 @@ impl App {
                 taau::end_frame();
             }
             if bracket {
-                vk_backend::world_end(render_scale::upscaler());
+                vk_backend::world_end(render_scale::upscaler(), render_scale::upscale_sharpness());
                 frame_log::lap("l_upscale");
             }
             if taau {
@@ -4672,6 +4672,15 @@ fn main() {
             "[client] render scale {} % with the {} upscaler (not vanilla; Vulkan only; --render-scale 100 / MC_RENDER_SCALE=100 turns it off)",
             ext.render_scale,
             render_scale::upscaler_text(ext.upscaler)
+        );
+    }
+    // `--upscaler sharp|fsr` / `MC_UPSCALER` (LOWEND-4, not vanilla; Vulkan only): the spatial upscalers, sharpened by `upscale_sharpness`
+    if ext.render_scale < 100 && (ext.upscaler == render_scale::SHARP || ext.upscaler == render_scale::FSR) {
+        eprintln!(
+            "[client] {} upscaler at {} %, sharpening {} % (not vanilla; Vulkan only; --upscaler bilinear / MC_UPSCALER=bilinear turns it off)",
+            render_scale::upscaler_text(ext.upscaler),
+            ext.render_scale,
+            ext.upscale_sharpness
         );
     }
     // `--upscaler taau` / `MC_UPSCALER=taau` (AA-2, not vanilla; Vulkan only): the temporal upscaler; at 100 % it is temporal anti-aliasing
