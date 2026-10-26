@@ -402,5 +402,9 @@ heavy one) -> E -> F. F1/F4 can start right after B if the user wants new biomes
   previewing what that biome's world gen looks like from the settings entered (the preview area is all the biome being
   designed). So the decoration-order question is moot for the builder; plugging the biome into the real world (rarity,
   blending with neighbours) is checked in-game, not in the preview.
+- **Builder preview (user, 2026-10-26):** an ISOMETRIC-style 3D view of a slice of world gen featuring the biome being built,
+  updating in real time as values change; the user can switch the seed and the coordinates to see how the biome's gen looks on
+  different seeds / places. (So: isometric camera over a chunk area cut as a slice, re-generated incrementally on each edit;
+  seed + coordinate inputs; the preview budget must allow interactive edits - regenerate only what a changed value affects.)
 - **Vanilla compatibility (rule, 2026-10-26):** none required - our client and server only (CLAUDE.md rule 3).
 - The other questions (3-5, 7-11, 13-16) take the recommendations above unless the user says otherwise.
