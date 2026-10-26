@@ -105,8 +105,8 @@ pub struct ExtOptions {
     /// The single-player server runs the enchanting / anvil / repair rework (`enchanting-rework`, ENCH-1; default off). Its parameters are
     /// `<game dir>/enchanting-rework.properties`.
     pub enchanting_rework: bool,
-    /// Trapdoors place on floors and ceilings and need no support (`modern-trapdoors`; default off). The single-player server and this
-    /// client's prediction both follow it; a vanilla server's rules win (it removes the block again).
+    /// Trapdoors place on floors and ceilings and need no support (`modern-trapdoors`; default on). The single-player server runs it from
+    /// this value; a client predicts it only when its server announces it (`MCRS|Ext`), so a vanilla server's rules win.
     pub modern_trapdoors: bool,
     /// The single-player server runs Dynamic Mob Difficulty (`mob-difficulty`, DMD-1; default off). Its parameters are
     /// `<game dir>/mob-difficulty.properties`.
@@ -158,7 +158,7 @@ impl Default for ExtOptions {
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
             enchanting_rework: false,
-            modern_trapdoors: false,
+            modern_trapdoors: true,
             mob_difficulty: false,
             enchanting_hints: false,
             flight_recorder: true,
@@ -636,7 +636,7 @@ mod tests {
             server_view_distance: 5,
             announce_achievements: false,
             enchanting_rework: true,
-            modern_trapdoors: true,
+            modern_trapdoors: false,
             mob_difficulty: true,
             enchanting_hints: true,
             flight_recorder: false,
@@ -885,6 +885,8 @@ taau_sharpness=30");
             want.upscale_sharpness = render_scale::DEFAULT_UPSCALE_SHARPNESS;
             want.item_model_fix = true;
             want.survival_pick_block = true;
+            // (the file below says `modern_trapdoors=on`, the sample has it off)
+            want.modern_trapdoors = true;
             want
         });
     }
