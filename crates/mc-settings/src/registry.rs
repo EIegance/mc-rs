@@ -142,7 +142,7 @@ pub static SETTINGS: &[Setting] = &[
     slider("entity_distance", Video, "Entity Distance", 25, 400, 5, "%", "100", Live)
         .env(&["MC_ENTITY_DISTANCE"])
         .hint("How far mobs, items and chests are drawn, as a share of vanilla's; 100% is vanilla, 25% the least."),
-    tog("entity_shadows", LowEnd, "Entity Shadows", "on", Live)
+    tog("entity_shadows", Video, "Entity Shadows", "on", Live)
         .env(&["MC_GFX_ENTITY_SHADOWS"])
         .hint("Off skips the dark shadows under mobs and players; the picture is otherwise the same."),
     pct("weather_opacity", Video, "Rain and Snow")
