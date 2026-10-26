@@ -47,11 +47,21 @@ impl ChunkError {
     }
 }
 
+/// PERF-6: ids of the blocks whose material is water or lava (the test `liquid_ids_are_exactly_the_liquid_materials`
+/// pins this to the block table).
+#[inline]
+pub fn is_liquid_id(id: i32) -> bool {
+    (8..=11).contains(&id)
+}
+
 /// `WorldChunkSection`: 16x16x16 blocks.
 #[derive(Clone, Debug)]
 pub struct Section {
     offset_y: i32,
     non_air: i32,
+    /// PERF-6: blocks of a liquid material (water, lava; ids 8..=11) in the section, kept next to `non_air` at every
+    /// write (`set_block`, `validate_block_counters`). Box scans skip a section with none. Not saved.
+    liquid: i32,
     random_ticking: i32,
     /// `blockIdsLower` (4096 bytes when created by the game; as stored when loaded).
     pub blocks: Vec<u8>,
@@ -67,6 +77,7 @@ impl Section {
         Self {
             offset_y,
             non_air: 0,
+            liquid: 0,
             random_ticking: 0,
             blocks: vec![0; 4096],
             add: None,
@@ -82,6 +93,11 @@ impl Section {
 
     pub fn non_air_block_count(&self) -> i32 {
         self.non_air
+    }
+
+    /// PERF-6: the number of blocks whose material is water or lava.
+    pub fn liquid_block_count(&self) -> i32 {
+        self.liquid
     }
 
     pub fn random_ticking_block_count(&self) -> i32 {
@@ -109,6 +125,7 @@ impl Section {
         assert!((0..4096).contains(&id), "ArrayIndexOutOfBoundsException: Block.BY_ID[{id}]");
         let old = self.get_block(x, y, z);
         let ticks = block::ticks_randomly;
+        self.liquid += is_liquid_id(id) as i32 - is_liquid_id(old) as i32;
         if old == 0 && id != 0 {
             self.non_air += 1;
             if ticks(id) {
@@ -170,6 +187,7 @@ impl Section {
     /// a block, e.g. from mods). Iterates x, then y, then z, like the original.
     fn validate_block_counters(&mut self) -> Result<(), ChunkError> {
         self.non_air = 0;
+        self.liquid = 0;
         self.random_ticking = 0;
         for x in 0..16 {
             for y in 0..16 {
@@ -185,6 +203,7 @@ impl Section {
                             }
                             Some(b) => {
                                 self.non_air += 1;
+                                self.liquid += is_liquid_id(id) as i32;
                                 if b.ticks_randomly {
                                     self.random_ticking += 1;
                                 }
