@@ -1,0 +1,586 @@
+//! The parameter pages: rows generated from the schema (value, vanilla value, range, reset, tooltip, inline problems).
+//! Drawing never edits the document: a changed control pushes an [`Op`], the app applies the ops after the frame.
+
+use eframe::egui::{self, Color32, RichText, Ui};
+use mc_worldgen_config::Issue;
+use serde_json::{json, Value};
+
+use crate::model::get;
+use crate::schema::{self, biome_name, block_name, instances, range_text, show_value, Inst, Kind, Page, Section, Spec};
+use crate::theme;
+
+/// An edit asked for by a control.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    Set(String, Value),
+    /// Several values as one undo step (a page reset), with the name that step merges under.
+    Many(Vec<(String, Value)>, String),
+}
+
+/// What the pages read.
+pub struct Cx<'a> {
+    pub cur: &'a Value,
+    pub vanilla: &'a Value,
+    pub issues: &'a [Issue],
+    /// No edits (the game holds the world).
+    pub read_only: bool,
+}
+
+impl Cx<'_> {
+    /// The vanilla value that belongs to a path. A biome's decorator row compares with the vanilla row of the same biome,
+    /// every other value with the same path.
+    pub fn vanilla_value(&self, path: &str) -> Option<&Value> {
+        if let Some(rest) = path.strip_prefix("decorators[") {
+            let (i, tail) = rest.split_once(']')?;
+            let biome = get(self.cur, &format!("decorators[{i}].biome"))?;
+            let j = self.vanilla.get("decorators")?.as_array()?.iter().position(|d| d.get("biome") == Some(biome))?;
+            return get(self.vanilla, &format!("decorators[{j}]{tail}"));
+        }
+        get(self.vanilla, path)
+    }
+
+    /// Whether the value differs from vanilla (a value vanilla does not have counts as changed).
+    pub fn changed(&self, path: &str) -> bool {
+        match (get(self.cur, path), self.vanilla_value(path)) {
+            (Some(c), Some(v)) => c != v,
+            (Some(_), None) => true,
+            _ => false,
+        }
+    }
+
+    /// The problems shown on a row: its own, a parent's for a value checked together with a sibling.
+    fn problems(&self, path: &str, spec: &Spec) -> Vec<&Issue> {
+        self.issues
+            .iter()
+            .filter(|i| {
+                i.path == path
+                    || (spec.cross && path.strip_prefix(i.path.as_str()).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('[')))
+            })
+            .collect()
+    }
+}
+
+/// How many values of a page differ from vanilla, and how many problems the page's rows show.
+pub fn page_stats(page: Page, cx: &Cx) -> (usize, usize) {
+    let insts = instances(cx.cur);
+    let mut changed = 0;
+    let mut problems = 0;
+    for i in &insts {
+        let Some(spec) = i.spec else { continue };
+        if schema::locate(&i.pattern).is_some_and(|(p, _)| p == page) {
+            changed += usize::from(cx.changed(&i.path));
+            problems += cx.problems(&i.path, spec).len();
+        }
+    }
+    (changed, problems)
+}
+
+/// The problems of the document that belong to a page (by the first spec they name), for the problem list's "go to".
+pub fn page_of_issue(path: &str) -> Option<Page> {
+    let pat = schema::pattern_of(path);
+    // a parent path names a group of values: the page of its first value
+    schema::SPECS.iter().find(|s| s.pat == pat || s.pat.starts_with(&format!("{pat}.")) || s.pat.starts_with(&format!("{pat}["))).and_then(|s| schema::locate(s.pat)).map(|(p, _)| p)
+}
+
+fn accent(ui: &Ui) -> Color32 {
+    theme::palette(ui.visuals().dark_mode).heading
+}
+
+fn int_speed(lo: i32, hi: i32) -> f64 {
+    if lo == i32::MIN || hi == i32::MAX {
+        1.0
+    } else {
+        ((hi as f64 - lo as f64) / 300.0).clamp(0.1, 25.0)
+    }
+}
+
+fn float_speed(lo: f64, hi: f64, now: f64) -> f64 {
+    if lo.is_finite() && hi.is_finite() {
+        ((hi - lo) / 300.0).max(0.0005)
+    } else {
+        (now.abs() * 0.004).max(0.001)
+    }
+}
+
+/// Rounds an edited number to 6 decimals, so a drag does not leave `684.4120000000001` in the document.
+fn round6(v: f64) -> f64 {
+    (v * 1e6).round() / 1e6
+}
+
+/// One control. Returns the new value when the user changed it.
+fn control(ui: &mut Ui, id: &str, kind: Kind, cur: &Value, error: bool) -> Option<Value> {
+    let mut out = None;
+    ui.scope(|ui| {
+        if error {
+            let stroke = egui::Stroke::new(1.5, ui.visuals().error_fg_color);
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.bg_stroke = stroke;
+            w.hovered.bg_stroke = stroke;
+        }
+        match kind {
+            Kind::Int { lo, hi } => {
+                let mut n = cur.as_i64().unwrap_or(0).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                if ui.add(egui::DragValue::new(&mut n).speed(int_speed(lo, hi))).changed() {
+                    out = Some(json!(n));
+                }
+            }
+            Kind::Float { lo, hi, .. } => {
+                let mut n = cur.as_f64().unwrap_or(0.0);
+                let speed = float_speed(lo, hi, n);
+                if ui.add(egui::DragValue::new(&mut n).speed(speed).max_decimals(6)).changed() && n.is_finite() {
+                    out = Some(json!(round6(n)));
+                }
+            }
+            Kind::Bool => {
+                let mut b = cur.as_bool().unwrap_or(false);
+                if ui.checkbox(&mut b, "").changed() {
+                    out = Some(json!(b));
+                }
+            }
+            Kind::Choice(opts) => {
+                let now = cur.as_str().unwrap_or("");
+                let shown = opts.iter().find(|o| o.0 == now).map_or(now, |o| o.1);
+                egui::ComboBox::from_id_salt(id).width(150.0).selected_text(shown).show_ui(ui, |ui| {
+                    for (value, label) in opts {
+                        if ui.selectable_label(*value == now, *label).clicked() && *value != now {
+                            out = Some(json!(value));
+                        }
+                    }
+                });
+            }
+            Kind::Biome => {
+                let now = cur.as_i64().unwrap_or(0);
+                egui::ComboBox::from_id_salt(id).width(150.0).selected_text(biome_name(now)).show_ui(ui, |ui| {
+                    for (i, name) in schema::BIOME_NAMES.iter().enumerate() {
+                        if ui.selectable_label(i as i64 == now, *name).clicked() && i as i64 != now {
+                            out = Some(json!(i));
+                        }
+                    }
+                });
+            }
+            Kind::Block => {
+                let mut n = cur.as_i64().unwrap_or(0).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                ui.horizontal(|ui| {
+                    if ui.add(egui::DragValue::new(&mut n).speed(0.2)).changed() {
+                        out = Some(json!(n));
+                    }
+                    ui.weak(block_name(n as i64));
+                });
+            }
+            Kind::ReadOnly => {
+                ui.label(show_value(None, cur));
+            }
+        }
+    });
+    out
+}
+
+/// A read-only biome id shows the biome's name.
+fn read_only_text(cur: &Value, spec: &Spec) -> String {
+    if spec.pat.ends_with(".biome") {
+        cur.as_i64().map(biome_name).unwrap_or_default()
+    } else {
+        show_value(None, cur)
+    }
+}
+
+/// One row of a value grid: label, control, reset, info (vanilla value, range, problems).
+fn row(ui: &mut Ui, cx: &Cx, inst: &Inst, ops: &mut Vec<Op>) {
+    let Some(spec) = inst.spec else { return };
+    let Some(cur) = get(cx.cur, &inst.path) else { return };
+    let vanilla = cx.vanilla_value(&inst.path);
+    let changed = cx.changed(&inst.path);
+    let problems = cx.problems(&inst.path, spec);
+
+    let mut label = RichText::new(inst.label());
+    if changed {
+        label = label.strong().color(accent(ui));
+    }
+    ui.label(label).on_hover_text(spec.tip);
+
+    if matches!(spec.kind, Kind::ReadOnly) {
+        ui.label(read_only_text(cur, spec));
+    } else {
+        ui.add_enabled_ui(!cx.read_only, |ui| {
+            if let Some(v) = control(ui, &inst.path, spec.kind, cur, !problems.is_empty()) {
+                ops.push(Op::Set(inst.path.clone(), v));
+            }
+        })
+        .response
+        .on_hover_text(spec.tip);
+    }
+
+    let can_reset = changed && vanilla.is_some() && !cx.read_only && !matches!(spec.kind, Kind::ReadOnly);
+    let reset = ui.add_enabled(can_reset, egui::Button::new("Reset").small());
+    if let Some(v) = vanilla {
+        let reset = reset.on_hover_text(format!("Back to the vanilla value ({})", show_value(Some(spec), v)));
+        if reset.clicked() {
+            ops.push(Op::Set(inst.path.clone(), v.clone()));
+        }
+    }
+
+    ui.vertical(|ui| {
+        ui.set_max_width(260.0);
+        let mut info = match vanilla {
+            Some(v) => format!("vanilla {}", show_value(Some(spec), v)),
+            None => "no vanilla value".to_string(),
+        };
+        let range = range_text(spec.kind);
+        if !range.is_empty() {
+            info.push_str(&format!("   ({range})"));
+        }
+        ui.weak(info);
+        for p in problems {
+            ui.colored_label(ui.visuals().error_fg_color, &p.message);
+        }
+    });
+    ui.end_row();
+}
+
+/// A section that starts open.
+fn collapsing_open(ui: &mut Ui, title: &str, id: &str, add: impl FnOnce(&mut Ui)) {
+    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true).show(ui, add);
+}
+
+fn grid(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui)) {
+    egui::Grid::new(id).num_columns(4).spacing([10.0, 6.0]).show(ui, add);
+}
+
+/// The whole page.
+pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
+    theme::heading(ui, page.title());
+    ui.weak(page.intro());
+    ui.add_space(4.0);
+    if cx.read_only {
+        ui.colored_label(ui.visuals().warn_fg_color, "Read-only: the game has this world open. Close it and press Check again.");
+    }
+    ui.horizontal(|ui| {
+        let reset = reset_ops(page, cx);
+        if ui.add_enabled(!reset.is_empty() && !cx.read_only, egui::Button::new("Reset page to vanilla").small()).clicked() {
+            ops.push(Op::Many(reset, format!("page:{}", page.title())));
+        }
+    });
+    let insts = instances(cx.cur);
+    for (n, section) in page.sections().iter().enumerate() {
+        match section {
+            Section::Fields(title, _) => {
+                collapsing_open(ui, title, &format!("sec-{}-{n}", page.title()), |ui| {
+                    grid(ui, ("grid", page.title(), n), |ui| {
+                        for i in insts.iter().filter(|i| section.covers(&i.pattern)) {
+                            row(ui, cx, i, ops);
+                        }
+                    });
+                });
+            }
+            Section::BiomeTable => biome_table(ui, cx, ops),
+            Section::Ores => ores(ui, cx, &insts, ops),
+            Section::Decorators => decorators(ui, cx, &insts, ops),
+        }
+        ui.add_space(4.0);
+    }
+}
+
+/// The edits that put every value of the page back to vanilla (lists are replaced as a whole).
+pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    let insts = instances(cx.cur);
+    for section in page.sections() {
+        let list = match section {
+            Section::BiomeTable => Some("layers.biome_table"),
+            Section::Ores => Some("ores"),
+            Section::Decorators => Some("decorators"),
+            Section::Fields(..) => None,
+        };
+        if let Some(root) = list {
+            if let Some(v) = get(cx.vanilla, root) {
+                if get(cx.cur, root) != Some(v) {
+                    out.push((root.to_string(), v.clone()));
+                }
+            }
+            continue;
+        }
+        for i in insts.iter().filter(|i| section.covers(&i.pattern)) {
+            if cx.changed(&i.path) {
+                if let Some(v) = cx.vanilla_value(&i.path) {
+                    out.push((i.path.clone(), v.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn table_total(table: &[Value]) -> i64 {
+    table.iter().filter_map(|e| e.get(1).and_then(Value::as_i64)).filter(|w| *w > 0).sum()
+}
+
+fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
+    let section = Section::BiomeTable;
+    collapsing_open(ui, section.title(), "sec-biome-table", |ui| {
+        let Some(table) = get(cx.cur, "layers.biome_table").and_then(Value::as_array) else { return };
+        let van_table = get(cx.vanilla, "layers.biome_table").and_then(Value::as_array);
+        let total = table_total(table);
+        ui.weak("How often each biome is picked: weight divided by the sum of all weights. Vanilla gives every biome the same weight.");
+        let spec = schema::spec_for("layers.biome_table[][1]").expect("spec");
+        let mut removed = None;
+        egui::Grid::new("biome_table_grid").num_columns(5).spacing([10.0, 6.0]).show(ui, |ui| {
+            for (i, entry) in table.iter().enumerate() {
+                let id = entry.get(0).cloned().unwrap_or(Value::Null);
+                let weight = entry.get(1).cloned().unwrap_or(Value::Null);
+                let van_w = van_table.and_then(|t| t.iter().find(|e| e.get(0) == Some(&id))).and_then(|e| e.get(1)).cloned();
+                let changed = van_w.as_ref() != Some(&weight);
+                ui.add_enabled_ui(!cx.read_only, |ui| {
+                    if let Some(v) = control(ui, &format!("bt-{i}"), Kind::Biome, &id, false) {
+                        ops.push(Op::Set(format!("layers.biome_table[{i}][0]"), v));
+                    }
+                });
+                let own = format!("layers.biome_table[{i}][1]");
+                let problems = cx.problems(&own, spec);
+                ui.add_enabled_ui(!cx.read_only, |ui| {
+                    if let Some(v) = control(ui, &own, spec.kind, &weight, !problems.is_empty()) {
+                        ops.push(Op::Set(own.clone(), v));
+                    }
+                })
+                .response
+                .on_hover_text(spec.tip);
+                let w = weight.as_i64().unwrap_or(0).max(0);
+                let share = if total > 0 { w as f64 * 100.0 / total as f64 } else { 0.0 };
+                let mut info = format!("{share:.1} %");
+                match &van_w {
+                    Some(v) => info.push_str(&format!("   vanilla weight {v}")),
+                    None => info.push_str("   not in the vanilla table"),
+                }
+                let mut text = RichText::new(info);
+                if changed {
+                    text = text.color(accent(ui));
+                }
+                ui.label(text);
+                if ui.add_enabled(table.len() > 1 && !cx.read_only, egui::Button::new("Remove").small()).on_hover_text("Take this biome out of the table").clicked() {
+                    removed = Some(i);
+                }
+                ui.vertical(|ui| {
+                    ui.set_max_width(260.0);
+                    for p in problems {
+                        ui.colored_label(ui.visuals().error_fg_color, &p.message);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        if let Some(i) = removed {
+            let mut t = table.to_vec();
+            t.remove(i);
+            ops.push(Op::Set("layers.biome_table".into(), Value::Array(t)));
+        }
+        // problems of the table as a whole (the weights add up to 0 ...)
+        for p in cx.issues.iter().filter(|p| p.path == "layers.biome_table") {
+            ui.colored_label(ui.visuals().error_fg_color, &p.message);
+        }
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!cx.read_only, |ui| {
+                let present: Vec<i64> = table.iter().filter_map(|e| e.get(0).and_then(Value::as_i64)).collect();
+                egui::ComboBox::from_id_salt("bt-add").width(170.0).selected_text("Add a biome ...").show_ui(ui, |ui| {
+                    for (id, name) in schema::BIOME_NAMES.iter().enumerate() {
+                        if !present.contains(&(id as i64)) && ui.selectable_label(false, *name).clicked() {
+                            let mut t = table.to_vec();
+                            t.push(json!([id, 1]));
+                            ops.push(Op::Set("layers.biome_table".into(), Value::Array(t)));
+                        }
+                    }
+                });
+            });
+            ui.weak(format!("Total weight {total}"));
+        });
+    });
+}
+
+fn ore_title(cx: &Cx, i: usize) -> String {
+    let id = get(cx.cur, &format!("ores[{i}].block")).and_then(Value::as_i64).unwrap_or(0);
+    let count = get(cx.cur, &format!("ores[{i}].count")).and_then(Value::as_i64).unwrap_or(0);
+    let size = get(cx.cur, &format!("ores[{i}].size")).and_then(Value::as_i64).unwrap_or(0);
+    format!("{}   {count} veins of {size}", block_name(id))
+}
+
+fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
+    collapsing_open(ui, Section::Ores.title(), "sec-ores", |ui| {
+        let Some(list) = get(cx.cur, "ores").and_then(Value::as_array) else { return };
+        let van_len = get(cx.vanilla, "ores").and_then(Value::as_array).map_or(0, Vec::len);
+        if list.len() != van_len {
+            ui.weak(format!("The list has {} ores, vanilla has {van_len}: the vanilla column compares by position.", list.len()));
+        }
+        let mut removed = None;
+        for i in 0..list.len() {
+            let any_changed = insts.iter().filter(|n| n.pattern.starts_with("ores[") && n.idx.first() == Some(&i)).any(|n| cx.changed(&n.path));
+            let mut title = RichText::new(ore_title(cx, i));
+            if any_changed {
+                title = title.strong().color(accent(ui));
+            }
+            egui::CollapsingHeader::new(title).id_salt(("ore", i)).default_open(true).show(ui, |ui| {
+                grid(ui, ("ore-grid", i), |ui| {
+                    for n in insts.iter().filter(|n| n.pattern.starts_with("ores[") && n.idx.first() == Some(&i)) {
+                        row(ui, cx, n, ops);
+                    }
+                });
+                if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this ore").small()).clicked() {
+                    removed = Some(i);
+                }
+            });
+        }
+        if let Some(i) = removed {
+            let mut l = list.clone();
+            l.remove(i);
+            ops.push(Op::Set("ores".into(), Value::Array(l)));
+        }
+        if ui.add_enabled(!cx.read_only, egui::Button::new("Add an ore")).on_hover_text("A new coal-like ore at the end of the list; change its block and numbers").clicked() {
+            let mut l = list.clone();
+            l.push(json!({"block": 16, "size": 8, "count": 1, "min_y": 0, "max_y": 64, "dist": "linear"}));
+            ops.push(Op::Set("ores".into(), Value::Array(l)));
+        }
+    });
+}
+
+fn decorators(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
+    collapsing_open(ui, Section::Decorators.title(), "sec-decorators", |ui| {
+        let Some(list) = get(cx.cur, "decorators").and_then(Value::as_array) else { return };
+        ui.weak("Attempts per chunk of each plant or patch, by biome. A negative number means none.");
+        for (i, d) in list.iter().enumerate() {
+            let id = d.get("biome").and_then(Value::as_i64).unwrap_or(-1);
+            let rows: Vec<&Inst> = insts.iter().filter(|n| n.pattern.starts_with("decorators[") && n.idx.first() == Some(&i)).collect();
+            let any_changed = rows.iter().any(|n| cx.changed(&n.path));
+            let problems: usize = rows.iter().map(|n| n.spec.map_or(0, |s| cx.problems(&n.path, s).len())).sum();
+            let mut title = RichText::new(biome_name(id));
+            if any_changed {
+                title = title.strong().color(accent(ui));
+            }
+            if problems > 0 {
+                title = title.color(ui.visuals().error_fg_color);
+            }
+            egui::CollapsingHeader::new(title).id_salt(("decorator", i)).default_open(false).show(ui, |ui| {
+                grid(ui, ("dec-grid", i), |ui| {
+                    for n in rows.into_iter().filter(|n| n.pattern != "decorators[].biome") {
+                        row(ui, cx, n, ops);
+                    }
+                });
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::gen_value;
+    use mc_worldgen_config::{GenConfig, WorldgenConfig};
+
+    fn cx_of<'a>(cur: &'a Value, vanilla: &'a Value, issues: &'a [Issue]) -> Cx<'a> {
+        Cx { cur, vanilla, issues, read_only: false }
+    }
+
+    #[test]
+    fn vanilla_values_pair_by_path_and_decorators_by_biome() {
+        let vanilla = gen_value(&GenConfig::default());
+        let mut cur = vanilla.clone();
+        // swap two decorator rows: row 0 of cur is the old row 1, and the vanilla value is still found by biome
+        let list = cur["decorators"].as_array_mut().unwrap();
+        list.swap(0, 1);
+        let b0 = cur["decorators"][0]["biome"].clone();
+        let cx = cx_of(&cur, &vanilla, &[]);
+        let v = cx.vanilla_value("decorators[0].tree_attempts").unwrap();
+        let expect = vanilla["decorators"].as_array().unwrap().iter().find(|d| d["biome"] == b0).unwrap()["tree_attempts"].clone();
+        assert_eq!(v, &expect);
+        assert!(!cx.changed("decorators[0].tree_attempts"));
+        assert!(!cx.changed("terrain.sea_level"));
+        assert!(cx.vanilla_value("ores[99].size").is_none());
+    }
+
+    #[test]
+    fn changed_and_reset_ops_cover_a_page() {
+        let vanilla = gen_value(&GenConfig::default());
+        let mut cfg = WorldgenConfig::vanilla();
+        cfg.gen.carvers.caves.rarity = 3;
+        cfg.gen.carvers.lava_level = 12;
+        cfg.gen.ores[2].count = 99;
+        cfg.gen.ores.pop();
+        let cur = gen_value(&cfg.gen);
+        let cx = cx_of(&cur, &vanilla, &[]);
+        assert_eq!(page_stats(Page::Caves, &cx).0, 2);
+        assert_eq!(page_stats(Page::Terrain, &cx).0, 0);
+        let caves = reset_ops(Page::Caves, &cx);
+        assert_eq!(caves.len(), 2);
+        assert!(caves.iter().any(|(p, v)| p == "carvers.caves.rarity" && *v == json!(15)));
+        // the ore list is replaced as a whole
+        let ores = reset_ops(Page::Ores, &cx);
+        assert_eq!(ores.len(), 1);
+        assert_eq!(ores[0].0, "ores");
+        assert_eq!(ores[0].1.as_array().unwrap().len(), 8);
+        // a vanilla document has nothing to reset
+        let same = cx_of(&vanilla, &vanilla, &[]);
+        assert!(Page::ALL.into_iter().all(|p| reset_ops(p, &same).is_empty()));
+    }
+
+    #[test]
+    fn issues_map_to_pages() {
+        assert_eq!(page_of_issue("terrain.sea_level"), Some(Page::SeaLevel));
+        assert_eq!(page_of_issue("terrain.octaves[3]"), Some(Page::Terrain));
+        assert_eq!(page_of_issue("ores[1].size"), Some(Page::Ores));
+        assert_eq!(page_of_issue("ores[1]"), Some(Page::Ores));
+        assert_eq!(page_of_issue("decoration.flower_y"), Some(Page::Decoration));
+        assert_eq!(page_of_issue("layers.biome_table"), Some(Page::Biomes));
+        assert_eq!(page_of_issue("decorators"), Some(Page::Decoration));
+        assert_eq!(page_of_issue("carvers.caves.rarity"), Some(Page::Caves));
+        assert_eq!(page_of_issue("name"), None);
+    }
+
+    #[test]
+    fn problems_show_on_their_row_and_cross_rows() {
+        let vanilla = gen_value(&GenConfig::default());
+        let issues = vec![
+            Issue { path: "terrain.sea_level".into(), message: "bad".into() },
+            Issue { path: "ores[0]".into(), message: "range".into() },
+        ];
+        let cx = cx_of(&vanilla, &vanilla, &issues);
+        let sea = schema::spec_for("terrain.sea_level").unwrap();
+        assert_eq!(cx.problems("terrain.sea_level", sea).len(), 1);
+        assert_eq!(cx.problems("terrain.horizontal_scale", schema::spec_for("terrain.horizontal_scale").unwrap()).len(), 0);
+        let min_y = schema::spec_for("ores[].min_y").unwrap();
+        let size = schema::spec_for("ores[].size").unwrap();
+        assert_eq!(cx.problems("ores[0].min_y", min_y).len(), 1, "a checked-together value shows its parent's problem");
+        assert_eq!(cx.problems("ores[0].size", size).len(), 0);
+        assert_eq!(cx.problems("ores[1].min_y", min_y).len(), 0);
+    }
+
+    #[test]
+    fn rounding_keeps_documents_clean() {
+        assert_eq!(round6(684.4120000000001), 684.412);
+        assert_eq!(round6(0.30000000000000004), 0.3);
+        assert!(int_speed(0, 255) > 0.5 && int_speed(i32::MIN, 10) == 1.0);
+        assert!(float_speed(f64::NEG_INFINITY, f64::INFINITY, 684.412) > 1.0);
+        assert!((float_speed(0.0, 1.0, 0.01) - 1.0 / 300.0).abs() < 1e-9);
+    }
+
+    /// Draws every page for a vanilla document and for one full of problems (twice, so the second frame lays out with the
+    /// first frame's sizes): nothing panics and no control reports an edit nobody made.
+    #[test]
+    fn every_page_draws_without_edits() {
+        let vanilla = gen_value(&GenConfig::default());
+        let mut broken = WorldgenConfig::vanilla();
+        broken.gen.terrain.sea_level = 999;
+        broken.gen.ores[0].min_y = 200;
+        broken.gen.layers.biome_table.clear();
+        broken.gen.carvers.caves.rarity = 0;
+        let broken_doc = gen_value(&broken.gen);
+        let issues = broken.validate();
+        assert!(issues.len() >= 3);
+        let ctx = egui::Context::default();
+        for (cur, issues, read_only) in [(&vanilla, Vec::new(), false), (&broken_doc, issues, false), (&vanilla, Vec::new(), true)] {
+            let cx = Cx { cur, vanilla: &vanilla, issues: &issues, read_only };
+            for page in Page::ALL {
+                for _ in 0..2 {
+                    let mut ops = Vec::new();
+                    let _ = ctx.run_ui(egui::RawInput::default(), |ui| show_page(ui, page, &cx, &mut ops));
+                    assert!(ops.is_empty(), "{}: {ops:?}", page.title());
+                }
+            }
+        }
+    }
+}

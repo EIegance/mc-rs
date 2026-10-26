@@ -1,0 +1,235 @@
+//! Opening a world folder: what level.dat says, whether the game holds the world (`session.lock`), and the world's
+//! worldgen config (`<world>/worldgen/`, written by the worldgen extension) or, without one, the vanilla config of the
+//! world's generator type as a draft.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use mc_core::level::{load_level, LevelLoad};
+use mc_worldgen_config::{BaseKind, GenConfig, WorldgenConfig};
+
+/// A `session.lock` touched within this long ago counts as held: the game writes it when it opens the world and the
+/// studio has no better way to tell (the game keeps no OS lock on it).
+pub const FRESH_LOCK: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lock {
+    /// No `session.lock`, or an old one: nobody has the world open.
+    Free,
+    /// The game has the world open (or opened it a moment ago): the studio only reads.
+    Held(String),
+}
+
+impl Lock {
+    pub fn is_held(&self) -> bool {
+        matches!(self, Lock::Held(_))
+    }
+}
+
+/// Whether the game holds the world. `now` is a parameter so the check is testable.
+pub fn lock_state(world: &Path, now: SystemTime) -> Lock {
+    let lock = world.join("session.lock");
+    let Ok(meta) = std::fs::metadata(&lock) else { return Lock::Free };
+    // another process has the file open with no sharing (Windows): the game
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        if std::fs::OpenOptions::new().read(true).share_mode(0).open(&lock).is_err() {
+            return Lock::Held("session.lock is open in another program".into());
+        }
+    }
+    match meta.modified().ok().and_then(|m| now.duration_since(m).ok()) {
+        Some(age) if age < FRESH_LOCK => Lock::Held(format!("session.lock was written {} s ago: the game has this world open", age.as_secs())),
+        _ => Lock::Free,
+    }
+}
+
+/// What the studio shows of an opened world.
+#[derive(Clone, Debug)]
+pub struct WorldSummary {
+    pub folder: PathBuf,
+    pub name: String,
+    pub seed: i64,
+    /// `default`, `largeBiomes`, `flat`, `default_1_1`.
+    pub generator: String,
+    pub lock: Lock,
+    /// Where the config came from: a `worldgen/versions` file, or a note that it is the vanilla draft.
+    pub config_source: String,
+    pub notes: Vec<String>,
+}
+
+pub fn base_for_generator(generator: &str) -> BaseKind {
+    match generator.to_ascii_lowercase().as_str() {
+        "largebiomes" => BaseKind::VanillaLargeBiomes,
+        "default_1_1" => BaseKind::Vanilla11,
+        _ => BaseKind::VanillaDefault,
+    }
+}
+
+/// Reads level.dat (or level.dat_old, as the game does) and the world's worldgen config.
+pub fn open_world(folder: &Path, now: SystemTime) -> Result<(WorldSummary, WorldgenConfig), String> {
+    let read = |name: &str| std::fs::read(folder.join(name)).ok();
+    let (dat, old) = (read("level.dat"), read("level.dat_old"));
+    if dat.is_none() && old.is_none() {
+        return Err(format!("{}: not a world (no level.dat)", folder.display()));
+    }
+    let data = match load_level(dat.as_deref(), old.as_deref()) {
+        LevelLoad::Loaded { data, .. } => data,
+        LevelLoad::NewWorld { primary_error, .. } => {
+            return Err(format!("{}: level.dat cannot be read ({})", folder.display(), primary_error.unwrap_or_else(|| "unusable".into())))
+        }
+        LevelLoad::Crash(e) => return Err(format!("{}: {e}", folder.display())),
+    };
+    let generator = data.generator_name.as_ref().map(|g| g.to_string_lossy()).unwrap_or_else(|| "default".into());
+    let name = {
+        let n = data.level_name.to_string_lossy();
+        if n.is_empty() {
+            folder.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            n
+        }
+    };
+    let mut notes = Vec::new();
+    if generator.eq_ignore_ascii_case("flat") {
+        notes.push("A superflat world: the generator config does not apply to it.".to_string());
+    }
+    let base = base_for_generator(&generator);
+    let (cfg, config_source) = match read_worldgen(folder) {
+        Some(Ok((cfg, file))) => (cfg, format!("worldgen/versions/{file}")),
+        Some(Err(e)) => {
+            notes.push(format!("The world's worldgen config cannot be read ({e}); showing the vanilla draft."));
+            (WorldgenConfig::new(name.clone(), base, GenConfig::vanilla(base)), "vanilla draft".to_string())
+        }
+        None => (WorldgenConfig::new(name.clone(), base, GenConfig::vanilla(base)), "vanilla draft (the world has no worldgen config yet)".to_string()),
+    };
+    let lock = lock_state(folder, now);
+    Ok((WorldSummary { folder: folder.to_path_buf(), name, seed: data.seed, generator, lock, config_source, notes }, cfg))
+}
+
+/// The active version of `<world>/worldgen/`: `active.txt` holds a version number or file name; without it the newest file.
+/// `None` when the world has no such folder.
+fn read_worldgen(folder: &Path) -> Option<Result<(WorldgenConfig, String), String>> {
+    let versions = folder.join("worldgen").join("versions");
+    let mut files: Vec<String> = std::fs::read_dir(&versions)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".json"))
+        .collect();
+    files.sort();
+    let active = std::fs::read_to_string(folder.join("worldgen").join("active.txt")).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let file = match active {
+        Some(a) => files.iter().find(|f| **f == a || **f == format!("{a}.json") || f.starts_with(&format!("{a}-")) || f.starts_with(&format!("{a:0>4}-"))).cloned(),
+        None => files.last().cloned(),
+    };
+    let file = file?;
+    let result = std::fs::read_to_string(versions.join(&file))
+        .map_err(|e| e.to_string())
+        .and_then(|t| WorldgenConfig::from_json_str(&t).map_err(|e| e.to_string()))
+        .map(|c| (c, file));
+    Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_core::nbt::{self, Nbt, NamedCompound, NbtCompound};
+    use mc_jvm::JString;
+
+    fn level_dat(name: &str, seed: i64, generator: Option<&str>) -> Vec<u8> {
+        let mut data = NbtCompound::new();
+        data.put("LevelName", Nbt::String(JString::from(name)));
+        data.put("RandomSeed", Nbt::Long(seed));
+        if let Some(g) = generator {
+            data.put("generatorName", Nbt::String(JString::from(g)));
+        }
+        let mut root = NbtCompound::new();
+        root.put("Data", Nbt::Compound(data));
+        mc_core::compression::gzip_compress(&nbt::write(&NamedCompound { name: JString::new(), compound: root }).unwrap())
+    }
+
+    fn world(dir: &Path, name: &str, generator: Option<&str>) -> PathBuf {
+        let w = dir.join("w");
+        std::fs::create_dir_all(&w).unwrap();
+        std::fs::write(w.join("level.dat"), level_dat(name, -77, generator)).unwrap();
+        w
+    }
+
+    #[test]
+    fn opens_a_world_and_reads_level_dat() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = world(tmp.path(), "My World", None);
+        let (s, cfg) = open_world(&w, SystemTime::now()).unwrap();
+        assert_eq!((s.name.as_str(), s.seed, s.generator.as_str()), ("My World", -77, "default"));
+        assert_eq!(cfg.base, BaseKind::VanillaDefault);
+        assert_eq!(cfg.gen, GenConfig::default());
+        assert!(s.config_source.starts_with("vanilla draft"));
+        assert_eq!(s.lock, Lock::Free);
+    }
+
+    #[test]
+    fn the_generator_type_picks_the_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = world(tmp.path(), "Big", Some("largeBiomes"));
+        let (_, cfg) = open_world(&w, SystemTime::now()).unwrap();
+        assert_eq!(cfg.base, BaseKind::VanillaLargeBiomes);
+        assert_eq!(cfg.gen.layers.zoom_count, 6);
+        let w = world(tmp.path(), "Flat", Some("flat"));
+        let (s, _) = open_world(&w, SystemTime::now()).unwrap();
+        assert!(s.notes.iter().any(|n| n.contains("superflat")));
+    }
+
+    #[test]
+    fn not_a_world_and_broken_worlds_are_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(open_world(&tmp.path().join("missing"), SystemTime::now()).unwrap_err().contains("not a world"));
+        let w = tmp.path().join("w");
+        std::fs::create_dir_all(&w).unwrap();
+        std::fs::write(w.join("level.dat"), b"garbage").unwrap();
+        assert!(open_world(&w, SystemTime::now()).unwrap_err().contains("level.dat"));
+    }
+
+    #[test]
+    fn a_fresh_session_lock_means_the_game_holds_the_world() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = world(tmp.path(), "Locked", None);
+        assert_eq!(lock_state(&w, SystemTime::now()), Lock::Free, "no session.lock");
+        std::fs::write(w.join("session.lock"), 1i64.to_be_bytes()).unwrap();
+        let held = lock_state(&w, SystemTime::now());
+        assert!(held.is_held(), "{held:?}");
+        let (s, _) = open_world(&w, SystemTime::now()).unwrap();
+        assert!(s.lock.is_held());
+        // an hour later the same file is just a leftover
+        let later = SystemTime::now() + Duration::from_secs(3600);
+        assert_eq!(lock_state(&w, later), Lock::Free);
+    }
+
+    #[test]
+    fn the_active_worldgen_version_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = world(tmp.path(), "Tweaked", None);
+        let versions = w.join("worldgen").join("versions");
+        std::fs::create_dir_all(&versions).unwrap();
+        let mut a = WorldgenConfig::vanilla();
+        let mut b = WorldgenConfig::vanilla();
+        b.gen.terrain.sea_level = 70;
+        b.name = "tweaked".into();
+        a.name = "first".into();
+        std::fs::write(versions.join(a.version_file_name(0)), a.pretty_json()).unwrap();
+        std::fs::write(versions.join(b.version_file_name(1)), b.pretty_json()).unwrap();
+        // no active.txt: the newest
+        let (s, cfg) = open_world(&w, SystemTime::now()).unwrap();
+        assert_eq!(cfg.gen.terrain.sea_level, 70);
+        assert!(s.config_source.contains(&b.version_file_name(1)));
+        // active.txt names a version by number
+        std::fs::write(w.join("worldgen").join("active.txt"), "0\n").unwrap();
+        let (_, cfg) = open_world(&w, SystemTime::now()).unwrap();
+        assert_eq!(cfg.gen.terrain.sea_level, 63);
+        // an unreadable version falls back to the draft with a note
+        std::fs::write(versions.join(b.version_file_name(1)), "{").unwrap();
+        std::fs::write(w.join("worldgen").join("active.txt"), "1").unwrap();
+        let (s, cfg) = open_world(&w, SystemTime::now()).unwrap();
+        assert_eq!(cfg.gen.terrain.sea_level, 63);
+        assert!(s.notes.iter().any(|n| n.contains("cannot be read")));
+    }
+}
