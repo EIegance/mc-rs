@@ -1,0 +1,14 @@
+# CLOUDS-FAR off, Vulkan: looking up at the vanilla clouds (cached mesh); the same picture as cloudsfar_up_gl, which is the vanilla OpenGL clouds
+golden=plains
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=180
+pitch=-40
+time=6000
+weather=clear
+wait=200
+anim=0

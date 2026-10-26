@@ -2321,7 +2321,9 @@ impl Game {
             if let Some(j) = crate::taau::jitter_ndc() {
                 gl::Translatef(j[0], j[1], 0.0);
             }
-            let projection = glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far as f32 * 2.0);
+            // (CLOUDS-FAR, not vanilla: with the option on the far plane reaches the clouds' end; off, it is vanilla's)
+            let far_plane = self.clouds_far_fade(ctx, env.dimension).map_or(far as f32 * 2.0, |f| (far as f32 * 2.0).max(f.far_plane()));
+            let projection = glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far_plane);
             gl::MatrixMode(gl::MODELVIEW);
             gl::LoadIdentity();
             crate::cam_matrix::begin(projection);
@@ -2985,6 +2987,14 @@ impl Game {
         }
     }
 
+    /// CLOUDS-FAR (not vanilla): the fade of the clouds when the option is on and the clouds are drawn at all (the overworld, `clouds` on).
+    fn clouds_far_fade(&self, ctx: &Ctx, dimension: i32) -> Option<crate::clouds_far::Fade> {
+        if !ctx.options.render_clouds || !crate::gfx_options::clouds() || dimension != 0 {
+            return None;
+        }
+        crate::gfx_options::clouds_far().plan()
+    }
+
     /// `GameRenderer.renderClouds`: fog on around the cloud layer.
     fn render_clouds(&mut self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
         // (`clouds`, VK-D: the Rust launcher's switch skips the whole layer, as the video option "Clouds: OFF" does)
@@ -2992,10 +3002,23 @@ impl Game {
             return;
         }
         let env = self.sky_env(partial);
+        // (CLOUDS-FAR: not under water, in lava or blind, where the fog hides the clouds as it did)
+        let far = self.clouds_far_fade(ctx, env.dimension).filter(|_| self.blindness_ticks().is_none() && !matches!(self.liquid_inside(cam), 8..=11));
         unsafe { gl::PushMatrix() };
         self.setup_fog(ctx, 0, cam);
         unsafe { gl::Enable(gl::FOG) };
-        self.sky_renderer.render_clouds(ctx, &env, cam, self.render_ticks, partial, ctx.options.fancy_graphics);
+        if let Some(f) = far {
+            // the clouds' own fog: it begins where the terrain's does and reaches the fog colour at the clouds' end, not at the render distance,
+            // which would hide them (the fade's alpha takes them out from `f.start`)
+            let was = self.fog_state.get();
+            let start = if matches!(was.kind, crate::terrain_sink::FogKind::Linear) { was.start.min(f.start) } else { 0.0 };
+            unsafe {
+                gl::Fogi(gl::FOG_MODE, gl::LINEAR as i32);
+                gl::Fogf(gl::FOG_START, start);
+                gl::Fogf(gl::FOG_END, f.end);
+            }
+        }
+        self.sky_renderer.render_clouds(ctx, &env, cam, self.render_ticks, partial, ctx.options.fancy_graphics, far);
         unsafe { gl::Disable(gl::FOG) };
         self.setup_fog(ctx, 1, cam);
         unsafe { gl::PopMatrix() };

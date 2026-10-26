@@ -33,6 +33,7 @@ mod rod_fix;
 mod gpu_marks;
 mod gpu_timer;
 mod bg_fps;
+mod clouds_far;
 mod ctm;
 mod ctm_pack;
 mod ctm_pack_load;

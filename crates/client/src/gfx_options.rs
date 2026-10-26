@@ -257,6 +257,8 @@ pub struct GfxOptions {
     pub light_overlay: crate::light_overlay::OverlayOptions,
     /// The `hud_*` keys (HUD-FADE, not vanilla; `hud_fade.rs`): the HUD parts' opacity and the idle fade, vanilla by default.
     pub hud: crate::hud_fade::HudOptions,
+    /// The `clouds_far*` keys (CLOUDS-FAR, not vanilla; `clouds_far.rs`): clouds past the render distance with a fade-out, off by default.
+    pub clouds_far: crate::clouds_far::CloudsFar,
 }
 
 impl Default for GfxOptions {
@@ -318,6 +320,7 @@ impl Default for GfxOptions {
             aa: crate::aa_options::AaOption::default(),
             light_overlay: crate::light_overlay::OverlayOptions::default(),
             hud: crate::hud_fade::HudOptions::default(),
+            clouds_far: crate::clouds_far::CloudsFar::default(),
         }
     }
 }
@@ -515,6 +518,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.aa = crate::aa_options::resolve(&value, warnings);
     o.light_overlay = crate::light_overlay::resolve(&value, warnings);
     o.hud = crate::hud_fade::resolve(&value, warnings);
+    o.clouds_far = crate::clouds_far::resolve(&value, warnings);
     o
 }
 
@@ -1121,6 +1125,11 @@ pub fn zoom() -> crate::zoom::Options {
     crate::zoom::Options { amount: o.zoom_amount, easing: o.zoom_easing, speed: o.zoom_easing_speed, scroll: o.zoom_scroll, hide: o.zoom_hide }
 }
 
+/// The far clouds now (CLOUDS-FAR): off, or the distance and the fade.
+pub fn clouds_far() -> crate::clouds_far::CloudsFar {
+    current().clouds_far
+}
+
 /// The HUD options now (HUD-FADE): the parts' opacity and the idle fade.
 pub fn hud() -> crate::hud_fade::HudOptions {
     current().hud
@@ -1289,6 +1298,7 @@ pub fn file_order() -> Vec<String> {
     v.extend(crate::sound_category::KEYS.iter().map(|k| k.to_string()));
     v.push("fog_scale".to_string());
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
+    v.extend(crate::clouds_far::KEYS.iter().map(|k| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
     v.push("antialiasing".to_string());
@@ -1410,6 +1420,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     for ((k, _), on) in DETAIL_BOOL_KEYS.iter().zip(o.details.flags) {
         v.push((k.to_string(), onoff(on)));
     }
+    v.extend(crate::clouds_far::entries(&o.clouds_far));
     v.push(("fog_mode".into(), o.fog.mode.key().into()));
     v.push(("fog_start".into(), o.fog.start.key().into()));
     v.push(("fog_curve".into(), o.fog.curve.to_string()));
