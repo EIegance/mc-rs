@@ -133,15 +133,17 @@ fn no_diamonds_and_bigger_veins() {
 #[test]
 fn an_ore_can_use_the_triangular_height() {
     big(|| {
-        let mut cfg = GenConfig::default();
-        cfg.ores = vec![OreSpec {
-            block: DIAMOND_ORE,
-            size: 16,
-            count: 40,
-            min_y: 40,
-            max_y: 8,
-            dist: OreDist::Triangular,
-        }];
+        let cfg = GenConfig {
+            ores: vec![OreSpec {
+                block: DIAMOND_ORE,
+                size: 16,
+                count: 40,
+                min_y: 40,
+                max_y: 8,
+                dist: OreDist::Triangular,
+            }],
+            ..GenConfig::default()
+        };
         let w = make(5, cfg, 2, false);
         let mut ys = Vec::new();
         for cx in -1..=1 {
