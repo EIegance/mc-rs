@@ -294,7 +294,7 @@ fn the_file_lists_only_the_values_that_differ_from_the_defaults_and_keeps_unknow
     let keys: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
     // registry order (Details before Zoom), the unknown key last
     assert_eq!(keys, ["clouds=off", "zoom_amount=6", "future_key=1"], "{text}");
-    assert!(text.contains("# [Details]\nclouds=off\n") && text.contains("# [Zoom]\nzoom_amount=6\n"), "{text}");
+    assert!(text.contains("# [Sky & Clouds]\nclouds=off\n") && text.contains("# [Zoom]\nzoom_amount=6\n"), "{text}");
     // back to the default: the line goes
     assert!(store.set("clouds", Some("on")));
     assert!(!std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap().contains("clouds"));
@@ -335,7 +335,7 @@ fn defaults_resets_the_keys_of_a_page_only() {
     store.set("sky", Some("off"));
     store.set("clouds", Some("off"));
     store.set("zoom_amount", Some("6"));
-    let details: Vec<&str> = mc_settings::page_settings(mc_settings::PageId::Details).map(|s| s.key).collect();
+    let details: Vec<&str> = mc_settings::page_settings(mc_settings::PageId::SkyClouds).map(|s| s.key).collect();
     assert!(store.reset(&details));
     assert_eq!((store.get("sky"), store.get("clouds"), store.get("zoom_amount")), (None, None, Some("6")));
     assert!(!store.reset(&details), "nothing left to reset");

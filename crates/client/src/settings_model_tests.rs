@@ -375,6 +375,7 @@ fn page_names_for_open() {
     for (name, id) in [
         ("video", PageId::Video),
         ("Fog", PageId::Fog),
+        ("Sky & Clouds", PageId::SkyClouds),
         ("performance", PageId::Performance),
         ("frame rate", PageId::FrameRate),
         ("framerate", PageId::FrameRate),
