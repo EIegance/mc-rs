@@ -631,11 +631,15 @@ impl World {
             for cz in z0..=z1 {
                 // (the section lists first: most chunks of a wide box hold no entity, and the loaded test is a second lookup)
                 let Some(s) = self.entity_sections.get(&(cx, cz)) else { continue };
-                if !self.is_chunk_loaded_at(cx, cz) {
+                // (a column or list with no entry of the mask contributes nothing: skipped without a walk)
+                if !s.has_any(mask) || !self.is_chunk_loaded_at(cx, cz) {
                     continue;
                 }
-                for list in &s[y0 as usize..=y1 as usize] {
-                    for en in list {
+                for cy in y0 as usize..=y1 as usize {
+                    if !s.has(cy, mask) {
+                        continue;
+                    }
+                    for en in &s[cy] {
                         if en.class & mask == 0 || Some(en.id) == except {
                             continue;
                         }
@@ -1399,7 +1403,8 @@ mod query_tests {
             }
             // every entry's group is its entity's group
             for s in w.entity_sections.values() {
-                for list in s {
+                assert!(s.unions_are_exact(), "round {round}: the class unions of a column");
+                for list in s.iter() {
                     for en in list {
                         if let Some(e) = w.entity_map.get(&en.id) {
                             assert_eq!(en.class, section_class::of(e), "round {round}");
@@ -1416,6 +1421,8 @@ mod query_tests {
                 let all = reference(&w, except, &b);
                 assert_eq!(w.entities_in_box(except, &b), all, "round {round} box {b:?}");
                 asked += all.len();
+                let items: Vec<u64> = reference(&w, None, &b).into_iter().filter(|id| matches!(w.entity_map.get(id), Some(Entity::Item(_)))).collect();
+                assert_eq!(w.items_in_box(&b), items, "round {round} items box {b:?}");
                 for mask in [section_class::PLAYER, section_class::MOB, section_class::BOAT, section_class::MINECART, section_class::ITEM, section_class::MOB | section_class::BOAT, section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART, section_class::OTHER] {
                     let want: Vec<u64> = all.iter().copied().filter(|id| w.entity_map.get(id).is_some_and(|e| section_class::of(e) & mask != 0)).collect();
                     assert_eq!(w.entities_in_box_of(except, &b, mask), want, "round {round} mask {mask} box {b:?}");

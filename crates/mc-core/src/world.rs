@@ -35,7 +35,7 @@ mod golems;
 mod zombies;
 mod drops;
 mod entities;
-pub use entities::{section_class, SectionEntry};
+pub use entities::{section_class, EntityColumn, SectionEntry};
 mod chunk_cache;
 mod chunk_lookup;
 mod players;
@@ -515,7 +515,7 @@ pub struct World {
     /// nothing observable can depend on it; the order lives in `entity_order`. PERF.md 10.3)
     pub entity_map: crate::pos_hash::PosMap<u64, crate::entity::Entity>,
     /// The chunks' entity lists (`WorldChunk.entities`, one per section) as ids.
-    pub entity_sections: crate::pos_hash::ChunkMap<Vec<Vec<SectionEntry>>>,
+    pub entity_sections: crate::pos_hash::ChunkMap<EntityColumn>,
     /// The players in `entity_sections`' lists, as (id, chunk x, section, chunk z) of the list each is in: the `PLAYER` class group
     /// of every section, so a query for players only (a mob's target selector) visits these few instead of every chunk of its box.
     pub player_slots: Vec<(u64, i32, i32, i32)>,

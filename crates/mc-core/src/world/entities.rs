@@ -26,6 +26,73 @@ pub struct SectionEntry {
     pub class: u8,
 }
 
+/// A chunk column's 16 section entity lists (`WorldChunk.entities`) with, per list, the union of the class groups in it
+/// (`present`) and the union over the column (`any`): a box query skips a list (or the whole column) that holds no entry of
+/// its mask without walking it (PERF-5, Lithium's `entity_class_groups` count check).
+///
+/// The lists are only changed through [`EntityColumn::push`] / [`EntityColumn::remove`], which keep the unions exact; the
+/// type derefs to the plain lists for the readers.
+#[derive(Clone, Debug)]
+pub struct EntityColumn {
+    lists: Vec<Vec<SectionEntry>>,
+    present: [u8; 16],
+    any: u8,
+}
+
+impl EntityColumn {
+    pub fn new() -> Self {
+        EntityColumn { lists: vec![Vec::new(); 16], present: [0; 16], any: 0 }
+    }
+
+    /// `List.add`: at the end of section `cy`'s list.
+    pub fn push(&mut self, cy: usize, en: SectionEntry) {
+        self.lists[cy].push(en);
+        self.present[cy] |= en.class;
+        self.any |= en.class;
+    }
+
+    /// `List.remove(Object)`: the first entry with this id in section `cy`'s list.
+    pub fn remove(&mut self, cy: usize, id: u64) -> Option<SectionEntry> {
+        let list = &mut self.lists[cy];
+        let p = list.iter().position(|e| e.id == id)?;
+        let en = list.remove(p);
+        self.present[cy] = list.iter().fold(0, |m, e| m | e.class);
+        self.any = self.present.iter().fold(0, |m, &c| m | c);
+        Some(en)
+    }
+
+    /// Whether any list of the column holds an entry of the groups in `mask`.
+    #[inline]
+    pub fn has_any(&self, mask: u8) -> bool {
+        self.any & mask != 0
+    }
+
+    /// Whether section `cy`'s list holds an entry of the groups in `mask`.
+    #[inline]
+    pub fn has(&self, cy: usize, mask: u8) -> bool {
+        self.present[cy] & mask != 0
+    }
+
+    /// The unions recomputed from the lists (a consistency check).
+    pub fn unions_are_exact(&self) -> bool {
+        let p: Vec<u8> = self.lists.iter().map(|l| l.iter().fold(0, |m, e| m | e.class)).collect();
+        p == self.present && self.any == p.iter().fold(0, |m, &c| m | c)
+    }
+}
+
+impl Default for EntityColumn {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::ops::Deref for EntityColumn {
+    type Target = Vec<Vec<SectionEntry>>;
+    fn deref(&self) -> &Self::Target {
+        &self.lists
+    }
+}
+
 /// The class groups of [`SectionEntry`] (bits, so a query takes a union).
 pub mod section_class {
     use crate::entity::Entity;
@@ -536,7 +603,7 @@ impl World {
         b.chunk_x = cx;
         b.chunk_y = cy;
         b.chunk_z = cz;
-        self.entity_sections.entry((cx, cz)).or_insert_with(|| vec![Vec::new(); 16])[cy as usize].push(SectionEntry { id: b.id, class });
+        self.entity_sections.entry((cx, cz)).or_default().push(cy as usize, SectionEntry { id: b.id, class });
         if class == section_class::PLAYER {
             self.player_slots.push((b.id, cx, cy, cz));
         }
@@ -566,10 +633,8 @@ impl World {
 
     pub(super) fn section_remove(&mut self, id: u64, cx: i32, cy: i32, cz: i32) {
         if let Some(s) = self.entity_sections.get_mut(&(cx, cz)) {
-            let list = &mut s[cy.clamp(0, 15) as usize];
-            if let Some(p) = list.iter().position(|e| e.id == id) {
-                let class = list.remove(p).class;
-                if class == section_class::PLAYER {
+            if let Some(en) = s.remove(cy.clamp(0, 15) as usize, id) {
+                if en.class == section_class::PLAYER {
                     let cy = cy.clamp(0, 15);
                     if let Some(q) = self.player_slots.iter().position(|s| *s == (id, cx, cy, cz)) {
                         self.player_slots.remove(q);
@@ -590,11 +655,14 @@ impl World {
         for cx in x0..=x1 {
             for cz in z0..=z1 {
                 let Some(s) = self.entity_sections.get(&(cx, cz)) else { continue };
-                if !self.is_chunk_loaded_at(cx, cz) {
+                if !s.has_any(section_class::ITEM) || !self.is_chunk_loaded_at(cx, cz) {
                     continue;
                 }
-                for list in &s[y0 as usize..=y1 as usize] {
-                    for en in list {
+                for cy in y0 as usize..=y1 as usize {
+                    if !s.has(cy, section_class::ITEM) {
+                        continue;
+                    }
+                    for en in &s[cy] {
                         if en.class & section_class::ITEM == 0 {
                             continue;
                         }
