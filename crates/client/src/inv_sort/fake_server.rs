@@ -26,6 +26,9 @@ pub enum ToClient {
     Close,
 }
 
+/// `(slot, click_data, action, the client's prediction, the server's result)` of a refused click.
+pub type RefusedClick = (i32, i32, i32, Option<ItemStack>, Option<ItemStack>);
+
 pub struct FakeVanillaServer {
     pub inv: PlayerInventory,
     pub menu: PlayerMenu,
@@ -52,7 +55,7 @@ pub struct FakeVanillaServer {
     /// The 103s of changes a hopper made that the window's listener has not sent yet (`foreign_set_late`).
     late: Vec<usize>,
     /// The refused clicks as `(slot, click_data, action, the client's prediction, the server's result)` (the tests read them).
-    pub refused_clicks: Vec<(i32, i32, i32, Option<ItemStack>, Option<ItemStack>)>,
+    pub refused_clicks: Vec<RefusedClick>,
 }
 
 impl FakeVanillaServer {
