@@ -3552,6 +3552,22 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (section_graph::TESTED.load(Ordering::Relaxed), section_graph::CULLED.load(Ordering::Relaxed)),
             exact: true,
         }),
+        // SOD-9: `MC_GFX_DIFF=entity_graph_cull:2000:7` draws random cameras with the entities and chests the section graph's walk did not reach drawn in full and drawn
+        // dry (run it with `occlusion_culling=off`, so C1's line of sight hides none of them; the graph on). The counts are (objects tested, objects hidden)
+        "entity_graph_cull" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "entities and chests",
+            verb: "skipped",
+            set: |on| {
+                // (each frame of the test has another camera: the walk is made for it, on this thread)
+                section_graph::set_sync(true);
+                occlusion::set_graph_enabled(true);
+                occlusion::set_graph_suspended(!on);
+            },
+            counts: || (occlusion::GRAPH_TESTED.load(Ordering::Relaxed), occlusion::GRAPH_CULLED.load(Ordering::Relaxed)),
+            exact: true,
+        }),
         // SOD-5: `MC_GFX_DIFF=vertex_palette:2000:7` draws random cameras with the 28-byte terrain vertices, then (after meshing the world again) with the
         // palette vertices, and compares the frames (a switch costs a remesh, so the two runs are not interleaved: see `palette_diff`)
         "vertex_palette" => Some(GfxToggle {
@@ -3763,7 +3779,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_cached_clouds, vk_sky_after_opaque, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_cached_clouds, vk_sky_after_opaque, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;
