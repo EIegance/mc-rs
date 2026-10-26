@@ -63,7 +63,7 @@ fn parse_time(v: &str) -> Option<u16> {
 
 /// The text of a time: `0.6`, `1.0`, `0.25`.
 pub fn time_text(cs: u16) -> String {
-    if cs % 10 == 0 { format!("{}.{}", cs / 100, (cs % 100) / 10) } else { format!("{}.{:02}", cs / 100, cs % 100) }
+    if cs.is_multiple_of(10) { format!("{}.{}", cs / 100, (cs % 100) / 10) } else { format!("{}.{:02}", cs / 100, cs % 100) }
 }
 
 /// The options from the file / environment values: a bad value warns once and keeps the default.
