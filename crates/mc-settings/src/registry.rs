@@ -289,6 +289,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("uncapped_fps", FrameRate, "Uncapped FPS", "off", Live)
         .env(&["MC_UNCAPPED_FPS"])
         .hint("No vsync and no frame limit, for performance testing."),
+    tog("draw_lists", FrameRate, "Draw Lists", "on", Live)
+        .env(&["MC_GFX_DRAW_LISTS"])
+        .hint("Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical."),
     // ---- Performance > Vulkan ----
     choice("vk_tier", Vulkan, "Vulkan Tier", TIERS, "auto", Restart)
         .vk()

@@ -332,6 +332,33 @@ struct Slot {
     graph: crate::section_graph::Entry,
 }
 
+/// PERF-1: the slots that have a display list in a layer, in `sorted` order (what `render_pass` and `chunk_counts` walk instead of every slot of the
+/// window). `rank` is each slot's position in `sorted`; `by_layer[l]` holds the slots whose `lists[l]` is not 0, ascending by rank. Made from `sorted`
+/// when it is invalid (the window or the sort changed) and patched by `refresh_slot` when a slot's lists appear or go.
+#[derive(Default)]
+struct Listed {
+    valid: bool,
+    rank: Vec<u32>,
+    by_layer: [Vec<usize>; 2],
+}
+
+static DRAW_LISTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// `draw_lists` (PERF-1): the passes and the counts walk the lists of the slots that have geometry; off, every slot of the window as before.
+pub fn set_draw_lists(on: bool) {
+    DRAW_LISTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn draw_lists() -> bool {
+    DRAW_LISTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// PERF-1: `MC_LIST_CHECK=1` compares every pass's slot list with the scan of the whole window it replaces (the slots, in order) and panics on a difference.
+fn list_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_LIST_CHECK").is_some_and(|v| v != "0"))
+}
+
 /// SOD-6: the walks of the section graph (`section_graph`): the one the frame uses, the worker that makes the next, and the changes since.
 #[derive(Default)]
 struct GraphRun {
@@ -392,6 +419,8 @@ pub struct WorldRenderer {
     slots: Vec<Slot>,
     /// `sortedChunks`: slot indices, kept between sorts (a stable sort starts from the last order).
     sorted: Vec<usize>,
+    /// PERF-1: the slots with a list in each layer, in `sorted` order.
+    listed: Listed,
     prev_cam: (f64, f64, f64),
     /// The slots have been sorted round the camera since the window was (re)made: their origins say which sections the window
     /// holds (`in_window`). False until the first `render_pass`.
@@ -461,6 +490,7 @@ impl WorldRenderer {
             count_z: 0,
             slots: Vec::new(),
             sorted: Vec::new(),
+            listed: Listed::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
             occ: HashMap::default(),
@@ -515,6 +545,7 @@ impl WorldRenderer {
         self.count_z = self.count_x;
         let n = (self.count_x * 16 * self.count_z) as usize;
         self.slots.clear();
+        self.listed.valid = false;
         for i in 0..n as i32 {
             let x = i % self.count_x;
             let y = i / self.count_x % 16;
@@ -525,6 +556,7 @@ impl WorldRenderer {
             self.refresh_slot(i);
         }
         self.sorted = (0..n).collect();
+        self.listed.valid = false;
         self.prev_cam = (-9999.0, -9999.0, -9999.0);
         self.window_sorted = false;
         self.walk.epoch += 1;
@@ -547,7 +579,26 @@ impl WorldRenderer {
     fn refresh_slot(&mut self, i: usize) {
         let o = self.slots[i].origin;
         let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
-        self.slots[i].lists = self.sections.get(&key).map_or([0; 2], |l| l.0);
+        let old = self.slots[i].lists;
+        let new = self.sections.get(&key).map_or([0; 2], |l| l.0);
+        self.slots[i].lists = new;
+        if self.listed.valid {
+            // PERF-1: the slot enters or leaves the layer's list at its place in the order
+            let Listed { rank, by_layer, .. } = &mut self.listed;
+            for (layer, v) in by_layer.iter_mut().enumerate() {
+                let (was, now) = (old[layer] != 0, new[layer] != 0);
+                if was != now {
+                    let r = rank[i];
+                    let at = v.partition_point(|&s| rank[s] < r);
+                    if now {
+                        v.insert(at, i);
+                    } else {
+                        debug_assert_eq!(v[at], i);
+                        v.remove(at);
+                    }
+                }
+            }
+        }
         self.slots[i].anim = self.section_anim.get(&key).copied().unwrap_or([0; 2]);
         self.slots[i].graph = self.graph.get(&key).cloned().unwrap_or_default();
     }
@@ -759,6 +810,8 @@ impl WorldRenderer {
     fn sort_chunks(&mut self, cx: i32, cy: i32, cz: i32) {
         let _ = cy;
         self.window_sorted = true;
+        // (PERF-1: `sort_by_distance` follows, and the lists are made again from the new order)
+        self.listed.valid = false;
         let (x0, z0) = (cx - 8, cz - 8);
         let span = self.count_x * 16;
         let half = span / 2;
@@ -842,6 +895,30 @@ impl WorldRenderer {
             width *= 2;
         }
         self.sorted = v;
+        self.listed.valid = false;
+    }
+
+    /// PERF-1: makes `listed` from `sorted` if it is not current.
+    fn ensure_listed(&mut self) {
+        if self.listed.valid {
+            return;
+        }
+        let Listed { rank, by_layer, valid } = &mut self.listed;
+        rank.clear();
+        rank.resize(self.slots.len(), 0);
+        for (i, &s) in self.sorted.iter().enumerate() {
+            rank[s] = i as u32;
+        }
+        for (layer, v) in by_layer.iter_mut().enumerate() {
+            v.clear();
+            v.extend(self.sorted.iter().copied().filter(|&s| self.slots[s].lists[layer] != 0));
+        }
+        *valid = true;
+    }
+
+    /// The slots with a list in `layer` as the scan of the whole window finds them (the check of `MC_LIST_CHECK` and the tests).
+    fn scan_listed(&self, layer: usize) -> Vec<usize> {
+        self.sorted.iter().copied().filter(|&s| self.slots[s].lists[layer] != 0).collect()
     }
 
     /// `WorldRenderer.render(camera, layer)` + `renderChunks`: draws one layer (0 opaque and cut-out, 1 translucent)
@@ -878,7 +955,17 @@ impl WorldRenderer {
         // the chunks of this layer in sorted order (the sink groups them by render origin: the four ChunkRenderers)
         let mut draws = std::mem::take(&mut self.pass_scratch);
         draws.clear();
-        for &s in &self.sorted {
+        // (PERF-1: only the slots that have a list in this layer, in the order of `sorted`)
+        let order: &[usize] = if draw_lists() {
+            self.ensure_listed();
+            if list_check() {
+                assert_eq!(self.listed.by_layer[pass], self.scan_listed(pass), "PERF-1: the layer {pass} list differs from the scan of the window");
+            }
+            &self.listed.by_layer[pass]
+        } else {
+            &self.sorted
+        };
+        for &s in order {
             let slot = &self.slots[s];
             let list = slot.lists[pass];
             if list == 0 {
@@ -1156,21 +1243,27 @@ impl WorldRenderer {
     /// (`sortedChunks`, loaded or not) is counted; one with no opaque geometry (no compiled section: vanilla's `layerEmpty`)
     /// is empty, else one the frustum test left out (`visible`) is invisible, else it is compiled. Occluded is always 0:
     /// the occlusion queries run only with `advancedOpengl`, which the port does not do.
-    pub fn chunk_counts(&self, visible: impl Fn((i32, i32, i32)) -> bool) -> crate::debug_info::RenderCounts {
+    pub fn chunk_counts(&mut self, visible: impl Fn((i32, i32, i32)) -> bool) -> crate::debug_info::RenderCounts {
         let mut c = crate::debug_info::RenderCounts { chunks: self.sorted.len() as i32, ..Default::default() };
-        for &s in &self.sorted {
+        // (PERF-1: the slots without a layer 0 list are the rest of the window; only the others are tested)
+        let on = draw_lists();
+        if on {
+            self.ensure_listed();
+        }
+        let order: &[usize] = if on { &self.listed.by_layer[0] } else { &self.sorted };
+        for &s in order {
             let slot = &self.slots[s];
+            if slot.lists[0] == 0 {
+                continue;
+            }
             let o = slot.origin;
-            let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
-            let drawn = slot.lists[0] != 0;
-            if !drawn {
-                c.empty += 1;
-            } else if !visible(key) {
+            if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
                 c.invisible += 1;
             } else {
                 c.compiled += 1;
             }
         }
+        c.empty = c.chunks - c.invisible - c.compiled;
         c
     }
 
@@ -1349,6 +1442,15 @@ mod tests {
         }
     }
 
+    impl WorldRenderer {
+        /// The test's stand-in for `replace`'s last step: the slot that holds `key` copies its lists.
+        fn replace_slot_of(&mut self, key: (i32, i32, i32)) {
+            if let Some(i) = self.slot_of(key) {
+                self.refresh_slot(i);
+            }
+        }
+    }
+
     /// A renderer without a GL context: the sink records instead of making display lists, and the atlas texture is not deleted
     /// (the value is forgotten, not dropped).
     fn headless(view_distance: i32) -> std::mem::ManuallyDrop<WorldRenderer> {
@@ -1372,6 +1474,7 @@ mod tests {
             count_z: 0,
             slots: Vec::new(),
             sorted: Vec::new(),
+            listed: Listed::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
             occ: HashMap::default(),
@@ -1684,5 +1787,82 @@ mod tests {
         let mut left: Vec<_> = r.sections.keys().copied().collect();
         left.sort();
         assert_eq!(left, vec![(0, 4, 0), (1, 0, 1), (201, 4, 200)]);
+    }
+
+    /// PERF-1: the per-layer slot lists, patched by `refresh_slot` as sections appear, change and go and made again after every sort, hand the sink
+    /// the sequence the scan of the whole window made, and `chunk_counts` gives the numbers the scan gave.
+    #[test]
+    fn the_layer_lists_match_the_scan_of_the_window_through_uploads_removals_and_sorts() {
+        let rec = Rec::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let visible = |k: (i32, i32, i32)| (k.0 * 7 + k.1 * 3 + k.2) % 5 != 0;
+        let scan = |r: &WorldRenderer, pass: usize| -> Vec<(u32, (i32, i32, i32))> {
+            r.sorted
+                .iter()
+                .map(|&s| &r.slots[s])
+                .filter(|sl| sl.lists[pass] != 0 && visible((sl.origin.0 >> 4, sl.origin.1 >> 4, sl.origin.2 >> 4)))
+                .map(|sl| (sl.lists[pass], sl.origin))
+                .collect()
+        };
+        let scan_counts = |r: &WorldRenderer| {
+            let mut c = crate::debug_info::RenderCounts { chunks: r.sorted.len() as i32, ..Default::default() };
+            for &s in &r.sorted {
+                let sl = &r.slots[s];
+                let key = (sl.origin.0 >> 4, sl.origin.1 >> 4, sl.origin.2 >> 4);
+                if sl.lists[0] == 0 {
+                    c.empty += 1;
+                } else if !visible(key) {
+                    c.invisible += 1;
+                } else {
+                    c.compiled += 1;
+                }
+            }
+            (c.chunks, c.empty, c.invisible, c.compiled)
+        };
+        let mut cam = (200.0, 70.0, 200.0);
+        for round in 0..60 {
+            // sections come, change and go (inside the window, some outside it)
+            for _ in 0..300 {
+                let key = (next(40) as i32 - 5, next(16) as i32, next(40) as i32 - 5);
+                match next(3) {
+                    0 => {
+                        r.sections.remove(&key);
+                    }
+                    1 => {
+                        r.sections.insert(key, SectionHandle([1 + next(1000) as u32, if next(2) == 0 { 0 } else { 1 + next(1000) as u32 }]));
+                    }
+                    _ => {
+                        r.sections.insert(key, SectionHandle([0, 1 + next(1000) as u32]));
+                    }
+                }
+                r.replace_slot_of(key);
+            }
+            if round % 3 == 0 {
+                // the camera moves far enough to sort again
+                cam = (cam.0 + 5.0 + next(20) as f64, cam.1, cam.2 - 6.0 + next(10) as f64);
+            }
+            assert_eq!(r.chunk_counts(visible).chunks, r.sorted.len() as i32);
+            let c = r.chunk_counts(visible);
+            assert_eq!((c.chunks, c.empty, c.invisible, c.compiled), scan_counts(&r), "round {round}");
+            rec.0.borrow_mut().clear();
+            r.render_pass(cam, cam, 0, 0, &visible);
+            r.render_pass(cam, cam, 0, 1, &visible);
+            let events = std::mem::take(&mut *rec.0.borrow_mut());
+            assert_eq!(events, vec![Ev::Draw(0, scan(&r, 0)), Ev::Draw(1, scan(&r, 1))], "round {round}");
+            r.ensure_listed();
+            for layer in 0..2 {
+                assert_eq!(r.listed.by_layer[layer], r.scan_listed(layer));
+            }
+            if round == 59 {
+                assert!(scan(&r, 0).len() > 100 && scan(&r, 1).len() > 100, "the test draws something");
+            }
+        }
     }
 }

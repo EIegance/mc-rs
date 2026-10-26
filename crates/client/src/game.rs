@@ -2380,7 +2380,10 @@ impl Game {
         // "culling": `Frustum.getInstance()` and `WorldRenderer.cullChunks` (the compile order reads the flags)
         let frustum = crate::frame_log::span("cull", || self.cull_chunks(cam));
         crate::frame_log::lap("l_cull");
-        self.count_render(cam, &frustum);
+        // PERF-2: the counts feed only the F3 lines, the F6 overlay and the phase log, which read the numbers of this frame; the frames that show none skip them
+        if !crate::render_world::draw_lists() || self.debug || ctx.perf.overlay || crate::phase_log::enabled() {
+            self.count_render(cam, &frustum);
+        }
         crate::frame_log::lap("l_count");
         // `renderWorld`: `pick(tickDelta)` ran first (its ray trace leaves the shapes of the blocks it crossed in their shared bounds) and then
         // `compileChunks`, whose section builds leave theirs; both before the frame's drawing, so what the next tick's click tests is what the
