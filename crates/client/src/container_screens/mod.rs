@@ -518,6 +518,10 @@ impl Screen for ContainerScreen {
         self.kind == Kind::Anvil
     }
 
+    fn script_sort(&mut self, ctx: &mut Ctx, what: &str) {
+        self.container_script_sort(ctx, what);
+    }
+
     fn script_click(&mut self, slot: i32, button: i32, mode: i32) {
         if slot == -999 {
             self.click_slot(None, -999, button, mode);

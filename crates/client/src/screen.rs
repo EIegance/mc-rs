@@ -60,6 +60,11 @@ pub trait Screen {
     fn removed(&mut self) {}
     /// Scripted runs (`--do click:SLOT,BUTTON,MODE`): the click a mouse press would have made on the slot (-999: outside the panel).
     fn script_click(&mut self, _slot: i32, _button: i32, _mode: i32) {}
+    /// Scripted runs (`--do sort:container|player[:shift|ctrl]`, `sort:deposit[:ctrl]`; EXT-SORT-4): the sorting action a key press or a sort button
+    /// would have made, with no mouse. Only the container screens know it.
+    fn script_sort(&mut self, _ctx: &mut Ctx, what: &str) {
+        eprintln!("[client] sort:{what}: this screen has no sorting");
+    }
     /// Scripted runs (`--do page:N`): the trader screen shows offer N, as its page buttons would have it.
     fn script_page(&mut self, _page: i32) {}
     /// Scripted runs (`--do screen:WHAT`, `MC_MENU_DO`): a click on one of this screen's buttons by name. `None`: not possible yet (the

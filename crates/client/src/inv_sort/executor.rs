@@ -170,6 +170,10 @@ pub struct Sorter {
     tick: u64,
     /// A refusal that no foreign change explains was seen on this connection: the clicks go out Slow from now on.
     slow: bool,
+    /// The tick and window of the refusal that just switched `slow` on: a 103 of a slot of that window within [`SUSPECT_TICKS`] ticks takes it back
+    /// (the original server runs the players' window listeners before the hoppers, so a click is refused against a hopper's change first and the
+    /// change is announced by its 103 only in the next tick: the refusal was a foreign change after all).
+    suspect: Option<(u64, i32)>,
     /// The server refused a double-click collect (mode 6): plans do without it.
     no_collect: bool,
     /// The lines the executor wrote (state changes), newest last; tests read them.
@@ -180,6 +184,18 @@ pub struct Sorter {
     /// laid out like a chest and the hotbar stays (`trigger::player_target`).
     pub layout: Option<mc_core::inv_sort::Layout>,
 }
+
+/// The plan's target as the live checks (`tools/scripts/check_sorting.py`) read it: every slot of the section as `slot=id*count@damage` (`slot=-`: empty), the
+/// way `remote_dump` writes the window (EXT-SORT-4).
+fn target_text(window: i32, section: &[usize], target: &[Option<ItemStack>]) -> String {
+    let stacks: Vec<String> =
+        section.iter().zip(target).map(|(&s, t)| t.as_ref().filter(|t| t.size > 0).map_or(format!("{s}=-"), |t| format!("{s}={}*{}@{}", t.id, t.size, t.metadata))).collect();
+    format!("target w{window}: {}", stacks.join(" "))
+}
+
+/// How long after an unexplained refusal a slot change of the same window still explains it (the 103 of a hopper's change follows the refusal by one
+/// server tick; the transport delays both alike).
+const SUSPECT_TICKS: u64 = 5;
 
 impl Sorter {
     /// A sort is running or asked for: the screens hold the player's own clicks meanwhile.
@@ -233,6 +249,21 @@ impl Sorter {
     pub fn observe(&mut self, o: Obs) {
         if self.state != State::Idle {
             self.obs.push(o);
+        } else {
+            self.explain_refusal(o);
+        }
+    }
+
+    /// A slot change of the window soon after an unexplained refusal was a foreign change announced late: the connection is not Slow after all.
+    /// (Called in the order the packets came: with the refusal's own observation applied first.)
+    fn explain_refusal(&mut self, o: Obs) {
+        let (Some((since, window)), Obs::Slot { window: w, slot }) = (self.suspect, o) else { return };
+        if self.tick.saturating_sub(since) > SUSPECT_TICKS {
+            self.suspect = None;
+        } else if w == window && slot >= 0 {
+            self.suspect = None;
+            self.slow = false;
+            self.note("the refusal was a foreign change after all (its 103 came after the 106): not Slow".into());
         }
     }
 
@@ -312,6 +343,7 @@ impl Sorter {
             }
         };
         if p.creative && goal.window == 0 {
+            self.note(target_text(goal.window, &goal.section, &goal.target));
             match trigger::creative_apply(p, &goal) {
                 Some(n) => {
                     self.done += 1;
@@ -327,6 +359,7 @@ impl Sorter {
         };
         let now = self.tick;
         self.note(format!("window {} {:?}: {} clicks", goal.window, req.part, steps.len()));
+        self.note(target_text(goal.window, &goal.section, &goal.target));
         if steps.is_empty() {
             return;
         }
@@ -388,6 +421,7 @@ impl Sorter {
         };
         run.replans += 1;
         self.note(format!("plan {}: {} clicks", run.replans + 1, steps.len()));
+        self.note(target_text(goal.window, &goal.section, &goal.target));
         run.section = goal.section;
         run.target = goal.target;
         run.steps = steps;
@@ -483,6 +517,7 @@ impl Sorter {
 
     fn apply(&mut self, _p: &mut SandboxPlayer, o: Obs) {
         let tick = self.tick;
+        self.explain_refusal(o);
         let Some((window, part)) = self.run.as_ref().map(|r| (r.window, r.req.part)) else { return };
         match o {
             Obs::Closed | Obs::Opened => {
@@ -514,6 +549,9 @@ impl Sorter {
                     if foreign {
                         self.note(format!("click {id} refused after a foreign change"));
                     } else {
+                        if !self.slow {
+                            self.suspect = Some((tick, window));
+                        }
                         self.slow = true;
                         self.note(format!("click {id} refused with no foreign change: Slow from now on"));
                     }

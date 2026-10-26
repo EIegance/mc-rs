@@ -503,6 +503,50 @@ fn a_refusal_without_a_foreign_change_makes_the_sort_slow_and_replans() {
     assert!(rig.srv.ignored > 0 || rig.srv.refusals >= 1);
 }
 
+/// EXT-SORT-4 (found against the original server, check_sorting.py `tower`): the original server runs the players' window listeners before the tile
+/// entities, so a hopper's change to the chest is announced (103) only in the next tick, after the network tick that refuses a click made against
+/// the old contents (106 and 104 first). The refusal is no prediction error and must not slow the connection down for good.
+#[test]
+fn a_refusal_against_a_hoppers_change_announced_after_the_refusal_is_not_an_unexplained_one() {
+    let (mut refused, mut cleared) = (0, 0);
+    for t in 1..=7u64 {
+        for (case, latency) in [(0, 0), (1, 2), (2, 3), (3, 6)] {
+            let what = format!("t={t} case {case} latency {latency}");
+            let mut rig = chest_rig(27, 4300 + t * 29 + case, latency);
+            let before = totals(&window_dump(&rig.p), None);
+            let victim = (0..27).map(|s| (s + case as usize * 5) % 27).find(|&s| rig.srv.slot(s).is_some()).unwrap();
+            rig.request(Part::Container, Order::Rows, Speed::Normal);
+            for _ in 0..t {
+                rig.step();
+            }
+            let Some(now) = rig.srv.slot(victim) else { continue };
+            let left = if case % 2 == 0 || now.size < 2 { None } else { Some(ItemStack::new(now.id, now.size / 2, now.metadata)) };
+            let taken = now.size - left.as_ref().map_or(0, |s| s.size);
+            rig.srv.foreign_set_late(victim, left);
+            rig.run_while_busy(4000);
+            assert!(!rig.p.sort.busy(), "{what}: {:?}", rig.p.sort.log);
+            rig.assert_same(&what);
+            let after = totals(&window_dump(&rig.p), None);
+            let mut want = before.clone();
+            *want.get_mut(&(now.id, now.metadata)).unwrap() -= taken;
+            want.retain(|_, v| *v != 0);
+            assert_eq!(after, want, "{what}: no item but the hopper's lost or made, log {:?}", rig.p.sort.log);
+            if rig.srv.refusals > 0 {
+                refused += 1;
+                assert!(!rig.p.sort.is_slow(), "{what}: the refusal was the hopper's, not a prediction error: {:?}", rig.p.sort.log);
+                assert_eq!(rig.p.sort.effective_speed(Speed::Fast), Speed::Fast);
+                // (with latency the 103 comes first when clicks are in flight, and the refusal says so; at latency 0 it is announced after the refusal)
+                if rig.log_has("not Slow") {
+                    cleared += 1;
+                }
+                rig.assert_sorted(Part::Container, Order::Rows, &what);
+            }
+        }
+    }
+    assert!(refused >= 6, "the hopper's change was refused against in {refused} cases");
+    assert!(cleared >= 2, "the late 103 took the Slow back in {cleared} cases");
+}
+
 #[test]
 fn two_plans_are_the_most_then_the_sort_gives_up() {
     let mut rig = chest_rig(27, 61, 1);
