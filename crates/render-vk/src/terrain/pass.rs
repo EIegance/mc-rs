@@ -203,6 +203,35 @@ pub fn set_dyn_lights(block: &mut [u8], lights: &super::dynlight::DynLights, cam
     }
 }
 
+/// Where the fade lanes are (FADE-IN): `aa.y` (the fade time in seconds, 0 = off), `aa.z` (the terrain clock now) and `aa.w` (the slide in blocks).
+pub const UNIFORM_OFF_FADE: usize = UNIFORM_OFF_AA + 4;
+
+/// Writes the fade lanes of a pass block made by [`uniform_bytes`] (FADE-IN, `chunk_fade_in`, not vanilla). `seconds` 0 leaves the block as it was: the
+/// shader then does exactly what it did before the feature.
+pub fn set_fade_lanes(block: &mut [u8], seconds: f32, now: f32, slide_blocks: f32) {
+    if seconds <= 0.0 {
+        return;
+    }
+    for (i, v) in [seconds, now, slide_blocks].iter().enumerate() {
+        block[UNIFORM_OFF_FADE + i * 4..UNIFORM_OFF_FADE + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// The clock lane that holds every section at a fixed progress (`Terrain::set_fade_hold`, a hook for screenshots): `-1 - progress`, which no real clock is.
+pub fn hold_clock(progress: f32) -> f32 {
+    -1.0 - progress.clamp(0.0, 1.0)
+}
+
+/// The fade of a section as the shader computes it: 0 = the fog colour, 1 = the section's own colour (a smoothstep of the seconds since `first_drawn`
+/// over `seconds`; no fade, `seconds` 0, is 1).
+pub fn fade_amount(now: f32, first_drawn: f32, seconds: f32) -> f32 {
+    if seconds <= 0.0 {
+        return 1.0;
+    }
+    let p = ((now - first_drawn) / seconds).clamp(0.0, 1.0);
+    p * p * (3.0 - 2.0 * p)
+}
+
 /// Where the layer of the pass goes in the block (SOD-5): `grp.z`, which the palette vertex shader reads to pick the section's palette of that layer.
 pub const UNIFORM_OFF_LAYER: usize = UNIFORM_OFF_GRP + 8;
 
@@ -632,6 +661,43 @@ mod tests {
             let b = place([o[0] + 16, o[1], o[2]], [0.0, ly, lz]);
             assert_eq!(a, b, "cam {cam:?} origin {o:?}");
         }
+    }
+
+    #[test]
+    fn the_fade_lanes_are_off_in_a_plain_block_and_sit_in_the_anti_aliasing_vec4() {
+        let p = PassParams {
+            layer: 0,
+            depth_only: false,
+            cam: (0.0, 0.0, 0.0),
+            proj: IDENTITY,
+            model_view: IDENTITY,
+            fog: Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false },
+            alpha_ref: 0.1,
+            lightmap: [0; 256],
+        };
+        let plain = uniform_bytes(&p);
+        let mut off = plain;
+        set_fade_lanes(&mut off, 0.0, 12.0, 4.0);
+        assert_eq!(off, plain, "no fade time leaves the block as it was");
+        let mut on = plain;
+        set_fade_lanes(&mut on, 0.6, 12.5, 4.0);
+        let f = |at: usize| f32::from_le_bytes(on[at..at + 4].try_into().unwrap());
+        assert_eq!(UNIFORM_OFF_FADE, UNIFORM_OFF_AA + 4, "aa.y");
+        assert_eq!([f(UNIFORM_OFF_FADE), f(UNIFORM_OFF_FADE + 4), f(UNIFORM_OFF_FADE + 8)], [0.6, 12.5, 4.0]);
+        assert_eq!(&on[..UNIFORM_OFF_FADE], &plain[..UNIFORM_OFF_FADE], "aa.x and everything before it is untouched");
+        assert_eq!(&on[UNIFORM_OFF_FADE + 12..], &plain[UNIFORM_OFF_FADE + 12..], "so is everything after aa.w");
+    }
+
+    #[test]
+    fn the_fade_is_a_smoothstep_from_the_fog_to_the_section() {
+        assert_eq!(fade_amount(10.0, 10.0, 0.6), 0.0, "just made: all fog");
+        assert!((fade_amount(10.3, 10.0, 0.6) - 0.5).abs() < 1e-5, "half way");
+        assert_eq!(fade_amount(10.6, 10.0, 0.6), 1.0);
+        assert_eq!(fade_amount(500.0, 10.0, 0.6), 1.0, "an old section is untouched");
+        assert_eq!(fade_amount(9.0, 10.0, 0.6), 0.0, "(a clock behind the section clamps)");
+        assert_eq!(fade_amount(10.0, 10.0, 0.0), 1.0, "no fade time: the section's own colour");
+        let (a, b) = (fade_amount(10.1, 10.0, 0.6), fade_amount(10.2, 10.0, 0.6));
+        assert!(0.0 < a && a < b && b < 0.5, "rising: {a} {b}");
     }
 
     #[test]

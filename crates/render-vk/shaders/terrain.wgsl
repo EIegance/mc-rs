@@ -33,6 +33,8 @@ struct Pass {
     // the atlas' sprites bigger than its tile: x, y, edge in texels (edge 0 = unused), see atlas_color
     big: array<vec4<f32>, 8>,
     // x = 1: the pass draws into multisampled targets and its fragments output alpha-to-coverage instead of discarding (F2, MSAA)
+    // FADE-IN (`chunk_fade_in`, not vanilla): y = the fade time in seconds (0 = off, the shader's output is then exactly what it was without it), z = the
+    // terrain clock now (the clock `SectionEntry.first_drawn` is on), w = how many blocks below its place a section starts (0 = no slide)
     aa: vec4<f32>,
     // the render origins' block x and z of the lowest one (VKDIFF, see `vs_main`), then per render origin the translation of model-view * T(origin - camera)
     grp: vec4<i32>,
@@ -75,6 +77,8 @@ struct VertexOut {
     @location(2) @interpolate(perspective, centroid) light: vec2<f32>,
     // the fog distance: |z| of the eye position, or its length with radial fog, made per vertex and interpolated (the fixed function's fog coordinate)
     @location(3) @interpolate(perspective, centroid) fog_dist: f32,
+    // FADE-IN: 1 = the section's own colour, 0 = the fog colour (flat: the section's); 1 while the fade is off
+    @location(4) @interpolate(flat) fade: f32,
 }
 
 // row . t + w, summed left to right as the original's matrix product does (`s += a * b`); build.rs decorates the sums and products
@@ -121,10 +125,22 @@ fn vs_pal(v: PaletteIn) -> VertexOut {
     return place(v.section, pos, uv, v.color, v.light);
 }
 
-fn place(section: u32, local: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, light: vec2<u32>) -> VertexOut {
+fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, light: vec2<u32>) -> VertexOut {
     let e = table[section];
     let origin = vec3<i32>(e.ox, e.oy, e.oz);
     var out: VertexOut;
+    var local = local_in;
+    out.fade = 1.0;
+    if pass_u.aa.y > 0.0 {
+        // FADE-IN: a smoothstep of the time since the section was first made drawable; the slide lowers the section by what is left of it
+        var p = clamp((pass_u.aa.z - e.first_drawn) / pass_u.aa.y, 0.0, 1.0);
+        if pass_u.aa.z <= -1.0 {
+            // (a test hook, `Terrain::set_fade_hold`: every section is held at the progress -1 - z, for the screenshots of a mid-fade)
+            p = clamp(-1.0 - pass_u.aa.z, 0.0, 1.0);
+        }
+        out.fade = p * p * (3.0 - 2.0 * p);
+        local.y = local.y - (1.0 - out.fade) * pass_u.aa.w;
+    }
     if pass_u.cam_floor.w == 1 {
         // The original's chain of f32 operations (VKDIFF), the same sums in the same order as the GL matrix stack: the render origin's translation
         // (ChunkRenderer.render), the section's (RenderChunk.glTranslate: origin & 1023), the display list's scale by 1.000001 about the centre
@@ -459,5 +475,10 @@ fn shade(f: VertexOut, c: vec4<f32>) -> vec4<f32> {
     if (mode < 0.5) {
         k = 1.0;
     }
-    return vec4<f32>(mix(pass_u.fog_color.rgb, c.rgb, k), c.a);
+    var rgb = mix(pass_u.fog_color.rgb, c.rgb, k);
+    if pass_u.aa.y > 0.0 {
+        // FADE-IN: the new section comes out of the fog
+        rgb = mix(pass_u.fog_color.rgb, rgb, f.fade);
+    }
+    return vec4<f32>(rgb, c.a);
 }

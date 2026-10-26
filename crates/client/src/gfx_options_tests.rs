@@ -50,6 +50,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog), (7, true, 8, true, crate::zoom::Hide::Both, 30));
     assert_eq!(o.hud, crate::hud_fade::HudOptions { link: true, hotbar: 80, status: 70, crosshair: 60, chat: 50, fade: true, delay: 30, fade_time: 4 });
     assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true]);
+    assert_eq!(o.chunk_fade, crate::chunk_fade::FadeOptions { on: true, time_cs: 150, slide: true });
     assert_eq!((o.fog.mode, o.fog.start), (crate::fog_options::FogMode::Curve, crate::fog_options::FogStart::P02));
     assert_eq!(o.fog.curve.to_string(), "0:0.1,0.3:0.2,0.6:0.5,1:1");
     assert_eq!((o.mip.levels, o.mip.anisotropic, o.mip.effective_anisotropy()), (3, 8, 8));

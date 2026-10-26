@@ -296,6 +296,12 @@ mod real {
         }
     }
 
+    /// `chunk_fade_*` (FADE-IN) to the terrain. `MC_GFX_CHUNK_FADE_HOLD=0..1` (a hook for screenshots) holds every section at that fade progress.
+    fn apply_fade(t: &Arc<Terrain>, o: crate::chunk_fade::FadeOptions) {
+        t.set_fade(o.seconds(), o.slide_blocks());
+        t.set_fade_hold(std::env::var("MC_GFX_CHUNK_FADE_HOLD").ok().and_then(|v| v.trim().parse::<f32>().ok()));
+    }
+
     fn set_solid_split_of(t: &Arc<Terrain>, on: bool) {
         t.set_solid_split(on);
         SOLID_SPLIT_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -548,6 +554,8 @@ mod real {
             }
             // `vk_watertight_seams` (SOD-6b): the vertices are placed seam-exact
             terrain.set_watertight(paths.vk_watertight_seams);
+            // `chunk_fade_*` (FADE-IN): new sections fade in out of the fog
+            apply_fade(&terrain, paths.chunk_fade);
             // `vk_gpu_translucent` (SOD-7): the blended pass in the game's order on the GPU (the environment variable of the bench tools wins)
             if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {
                 terrain.set_gpu_translucent(paths.vk_gpu_translucent);
@@ -710,6 +718,11 @@ mod real {
                     t.set_watertight(now.vk_watertight_seams);
                 }
             }
+            if now.chunk_fade != was.chunk_fade {
+                if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    apply_fade(&t, now.chunk_fade);
+                }
+            }
             if now.vk_vertex_palette != was.vk_vertex_palette {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     set_vertex_palette(&t, now.vk_vertex_palette);
@@ -808,6 +821,7 @@ mod real {
                         terrain.set_gpu_culling(now.gpu_culling);
                     }
                     terrain.set_watertight(now.vk_watertight_seams);
+                    apply_fade(&terrain, now.chunk_fade);
                     if std::env::var_os("MC_VK_TERRAIN_FRONT_TO_BACK").is_none() {
                         terrain.set_front_to_back(now.vk_opaque_front_to_back);
                     }

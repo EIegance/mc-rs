@@ -228,6 +228,12 @@ impl Book {
         self.regions.iter()
     }
 
+    /// The time `key` is to carry in its table entry when it is made drawable at `now` (FADE-IN): the one it already has when the section is there (a
+    /// rebuild after a block change keeps its place in the fade), else `now`.
+    pub fn first_drawn_for(&self, key: SectionKey, now: f32) -> f32 {
+        self.by_key.get(&key).and_then(|&s| self.slots.get(s as usize)).and_then(Option::as_ref).map_or(now, |r| r.first_drawn)
+    }
+
     /// Makes `key` drawable with `counts` vertices per layer (None: the layer draws nothing). A section already there is removed first.
     /// Arenas that are full grow (the caller makes the buffer behind them match: `Region::arenas[l].capacity()`).
     pub fn insert(&mut self, key: SectionKey, lod: u8, counts: [Option<u32>; LAYERS], shapes: [LayerShape; LAYERS], first_drawn: f32, tag: u64) -> Inserted {
@@ -385,6 +391,40 @@ mod tests {
 
     fn one(book: &mut Book, key: SectionKey, n0: Option<u32>, n1: Option<u32>, tag: u64) -> Inserted {
         book.insert(key, 0, [n0, n1], [LayerShape::default(); LAYERS], 0.0, tag)
+    }
+
+    /// What the renderer's `upload_section` does with the time (FADE-IN): `first_drawn_for`, then `insert` with it.
+    fn upload(book: &mut Book, key: SectionKey, now: f32, tag: u64) -> Inserted {
+        let first_drawn = book.first_drawn_for(key, now);
+        book.insert(key, 0, [Some(8), None], [LayerShape::default(); LAYERS], first_drawn, tag)
+    }
+
+    #[test]
+    fn a_rebuild_keeps_the_time_the_section_was_first_drawn_so_it_does_not_fade_again() {
+        let mut b = Book::new();
+        let first = upload(&mut b, (3, 4, 5), 10.0, 0);
+        assert_eq!(b.section(first.slot).unwrap().first_drawn, 10.0);
+        // a block change: the section is meshed again 30 seconds later, in the same place or another slot
+        let again = upload(&mut b, (3, 4, 5), 40.0, 1);
+        assert_eq!(b.section(again.slot).unwrap().first_drawn, 10.0, "the fade does not restart");
+        let third = upload(&mut b, (3, 4, 5), 99.0, 2);
+        assert_eq!(b.section(third.slot).unwrap().first_drawn, 10.0);
+    }
+
+    #[test]
+    fn sections_loaded_at_the_same_time_fade_together_and_a_reload_fades_anew() {
+        let mut b = Book::new();
+        let slots: Vec<u32> = (0..4).map(|i| upload(&mut b, (i, 0, 0), 5.5, 0).slot).collect();
+        assert!(slots.iter().all(|&s| b.section(s).unwrap().first_drawn == 5.5));
+        // an unrelated section made later has its own time
+        let late = upload(&mut b, (9, 0, 0), 7.0, 0);
+        assert_eq!(b.section(late.slot).unwrap().first_drawn, 7.0);
+        // the chunk is unloaded and comes back: a new section, a new fade
+        b.remove(slots[0], 0);
+        let back = upload(&mut b, (0, 0, 0), 20.0, 1);
+        assert_eq!(b.section(back.slot).unwrap().first_drawn, 20.0);
+        // an empty book (no section, a key never seen) takes the time it is given
+        assert_eq!(Book::new().first_drawn_for((1, 2, 3), 3.25), 3.25);
     }
 
     #[test]
