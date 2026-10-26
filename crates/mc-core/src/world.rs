@@ -644,6 +644,9 @@ pub struct World {
     /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
     /// False (the default) is vanilla: no hook runs, nothing is queued, no extra packet is sent.
     pub server_relight: bool,
+    /// The extension `modern-trapdoors` (not a vanilla property): trapdoors place on floors and ceilings (the top face gives a bottom-half
+    /// trapdoor, the bottom face a top-half one, the hinge toward the player) and need no supporting block. False (the default) is vanilla.
+    pub modern_trapdoors: bool,
     /// The corrector's suspect queue (`server-relight`); empty and untouched while the option is off.
     pub(crate) relight_ext: relight_ext::RelightExt,
     /// `World.spawnMonsters` (the port's default is off: monsters' natural spawning is not ported) and the gamerule
@@ -1041,6 +1044,7 @@ impl World {
             mob_caps: MobCaps::VANILLA,
             dmd: None,
             server_relight: false,
+            modern_trapdoors: false,
             relight_ext: Default::default(),
             spawn_monsters: false,
             do_mob_spawning: true,

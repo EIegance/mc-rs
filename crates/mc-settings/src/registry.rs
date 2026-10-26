@@ -241,6 +241,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("region_cull", Performance, "Region Culling", "on", Live)
         .env(&["MC_GFX_REGION_CULL"])
         .hint("Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical."),
+    tog("entity_graph_cull", Performance, "Entity Graph Culling", "on", Live)
+        .env(&["MC_GFX_ENTITY_GRAPH_CULL"])
+        .hint("With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical."),
     tog("section_graph", Performance, "Graph Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_SECTION_GRAPH"])
@@ -316,7 +319,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("vk_sky_after_opaque", Vulkan, "Sky After Terrain", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_SKY_AFTER_OPAQUE"])
-        .hint("The sky is drawn after the terrain, only where it is visible, unless clouds come first; the picture is the same."),
+        .hint("The sky is drawn after the terrain, only where it is visible; the picture is the same."),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
         .env(&["MC_CULL_LEAVES"])
@@ -497,6 +500,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
         .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties."),
+    tog("modern_trapdoors", Gameplay, "Modern Trapdoors", "off", NextWorld)
+        .integrated("modern-trapdoors")
+        .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft."),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes."),

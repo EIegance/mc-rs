@@ -3,8 +3,8 @@
     python -I tools/scripts/sky_late_diff.py [--exe EXE] [--n 300] [--seed 7] [--size WxH] [--emu-thread on|off] [--tier T] [VARIANT...]
 
 Each variant is a copy of a scene with something changed, written to a temporary scene directory: the sunset sky (the sunrise glow and the sun), the
-day sky, the night sky (moon and stars), rain, fast graphics, the End's sky box, under water, and the cases the sky keeps its old place in (clouds drawn
-before the terrain, the Nether). For each variant the client draws N random cameras round the scene's (any yaw and pitch) twice, with the sky before the
+day sky, the night sky (moon and stars), rain, fast graphics, the End's sky box, under water, the clouds drawn before the terrain (SOD-22b, fancy and
+fast, with each of those skies) and the Nether, where the sky keeps its old place (there is none). For each variant the client draws N random cameras round the scene's (any yaw and pitch) twice, with the sky before the
 terrain and after it, compares the two frames byte for byte and exits (crates/client/src/main.rs `gfx_diff`). Ends with `SKY LATE DIFF OK n/n`
 or `... FAILED ...`. A variant passes when every camera is identical and the sky was (or, for the old-place cases, was not) drawn after the terrain.
 """
@@ -32,9 +32,17 @@ VARIANTS = {
     # (the saved plains world with the End's sky: `MC_SCENE_DIMENSION=1`; its clouds are never drawn)
     "end": ("vkd_clouds", {}, ["env.MC_SCENE_DIMENSION=1"], True),
     "water": ("view_water_up", {}, NOCLOUDS, True),
-    # (the sky keeps its place: clouds are drawn between the sky and the terrain / the Nether has no sky)
-    "clouds": ("vkd_clouds", {}, [], False),
-    "clouds_fast": ("vkd_clouds", {}, ["opt.fancyGraphics=false"], False),
+    # (SOD-22b: the clouds are drawn before the terrain, below y 128: their depth, the sky on the pixels they cover, their colour, the terrain,
+    # the rest of the sky)
+    "clouds": ("vkd_clouds", {}, [], True),
+    "clouds_fast": ("vkd_clouds", {}, ["opt.fancyGraphics=false"], True),
+    "c_sunset": ("vkd_sky", {}, [], True),
+    "c_sunset_fast": ("vkd_sky", {}, ["opt.fancyGraphics=false"], True),
+    "c_night": ("vkd_night", {}, [], True),
+    "c_night_fast": ("vkd_night", {}, ["opt.fancyGraphics=false"], True),
+    "c_rain": ("vkd_clouds", {"weather": "rain"}, [], True),
+    "c_rain_fast": ("vkd_clouds", {"weather": "rain"}, ["opt.fancyGraphics=false"], True),
+    # (the Nether has no sky)
     "nether": ("vkd_clouds", {}, ["env.MC_SCENE_DIMENSION=-1"], False),
 }
 

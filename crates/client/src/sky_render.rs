@@ -280,7 +280,8 @@ impl SkyRenderer {
     /// for x / z, `prevY + (y - prevY) * tickDelta` for y), `ticks` the world renderer's tick counter.
     ///
     /// `far` (CLOUDS-FAR, not vanilla; `None` is vanilla's clouds): the clouds reach the fade's end and turn transparent towards it.
-    pub fn render_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32, fancy: bool, far: Option<crate::clouds_far::Fade>) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32, fancy: bool, phase: CloudPhase, far: Option<crate::clouds_far::Fade>) {
         // (`MC_GFX_DIFF=vk_cached_clouds` draws the clouds at other times too)
         let ticks = ticks.wrapping_add(DIFF_TICKS.load(std::sync::atomic::Ordering::Relaxed));
         let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Sky);
@@ -288,7 +289,7 @@ impl SkyRenderer {
             return;
         }
         if fancy {
-            self.render_fancy_clouds(ctx, env, cam, ticks, partial, far);
+            self.render_fancy_clouds(ctx, env, cam, ticks, partial, phase, far);
             return;
         }
         let mut t = crate::buf_pool::tesselator();
@@ -313,19 +314,18 @@ impl SkyRenderer {
         let var19 = 128.0f32 - var2 + 0.33;
         let var20 = (var13 * var24 as f64) as f32;
         let var21 = (var15 * var24 as f64) as f32;
+        // (SOD-22b: the depth-only half of the two draws the late sky puts the sky between; the colour half is the plane drawn once more)
+        if phase == CloudPhase::Depth {
+            unsafe { gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE) };
+        }
         t.begin();
         t.color_f(var7, var8, var9, 0.8);
+        let mut var22 = -var3 * var4;
+        // (CLOUDS-FAR: the grid out to the fade's end, every vertex with its own alpha, instead of the 16 x 16 squares below)
         if let Some(fade) = far {
             fast_cells_far(&mut t, &fade, [var7, var8, var9], var19, var20, var21);
-            t.end();
-            unsafe {
-                gl::Color4f(1.0, 1.0, 1.0, 1.0);
-                gl::Disable(gl::BLEND);
-                gl::Enable(gl::CULL_FACE);
-            }
-            return;
+            var22 = var3 * var4;
         }
-        let mut var22 = -var3 * var4;
         while var22 < var3 * var4 {
             let mut var23 = -var3 * var4;
             while var23 < var3 * var4 {
@@ -338,6 +338,9 @@ impl SkyRenderer {
             var22 += var3;
         }
         t.end();
+        if phase == CloudPhase::Depth {
+            unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
+        }
         unsafe {
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
             gl::Disable(gl::BLEND);
@@ -345,8 +348,10 @@ impl SkyRenderer {
         }
     }
 
-    /// `renderFancyClouds(tickDelta)`.
-    fn render_fancy_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32, far: Option<crate::clouds_far::Fade>) {
+    /// `renderFancyClouds(tickDelta)`; `phase`: both passes (the original), or one of them (SOD-22b).
+    #[allow(clippy::too_many_arguments)]
+    fn render_fancy_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32, phase: CloudPhase, far: Option<crate::clouds_far::Fade>) {
+        let passes = phase.passes();
         let mut t = crate::buf_pool::tesselator();
         unsafe { gl::Disable(gl::CULL_FACE) };
         let var2 = cam.1 as f32;
@@ -386,7 +391,7 @@ impl SkyRenderer {
                 }
             }
             let batch = t.take();
-            for var27 in 0..2 {
+            for var27 in passes.clone() {
                 unsafe {
                     if var27 == 0 {
                         gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE);
@@ -401,7 +406,7 @@ impl SkyRenderer {
             // SOD-20 (`vk_cached_clouds`, Vulkan only): the 64 cells are a mesh kept on the graphics card, whose vertex shader adds the scroll (`var22`,
             // `var23`, the height `var12` and the texture offset `var37`, `var39`) with the operations above, in their order; the colour is the
             // tesselator's bytes of the four face groups. Each pass is one draw of that mesh, as each pass drew the batch of the next branch.
-            for var27 in 0..2 {
+            for var27 in passes.clone() {
                 unsafe {
                     if var27 == 0 {
                         gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE);
@@ -422,7 +427,7 @@ impl SkyRenderer {
                 }
             }
             let batch = t.take();
-            for var27 in 0..2 {
+            for var27 in passes.clone() {
                 unsafe {
                     if var27 == 0 {
                         gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE);
@@ -435,7 +440,7 @@ impl SkyRenderer {
             // (the allocation goes back to the tesselator)
             drop(t.set_buffer(batch.data));
         } else {
-            for var27 in 0..2 {
+            for var27 in passes.clone() {
                 unsafe {
                     if var27 == 0 {
                         gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE);
@@ -452,10 +457,35 @@ impl SkyRenderer {
                 }
             }
         }
+        if phase == CloudPhase::Depth {
+            // (the loop ends with its colour mask off)
+            unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
+        }
         unsafe {
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
             gl::Disable(gl::BLEND);
             gl::Enable(gl::CULL_FACE);
+        }
+    }
+}
+
+/// Which of the clouds' draws a call makes. `Both` is the original's; the other two are the halves SOD-22b (`vk_sky_after_opaque` with the clouds
+/// drawn before the terrain) puts the sky between: the clouds' depth (fancy: pass 0; fast: the plane with the colour mask off), then the colour
+/// (fancy: pass 1; fast: the plane again, which finds its own depth under `GL_LEQUAL`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CloudPhase {
+    Both,
+    Depth,
+    Colour,
+}
+
+impl CloudPhase {
+    /// The fancy clouds' passes (`var27`) of this phase.
+    pub fn passes(self) -> std::ops::Range<i32> {
+        match self {
+            CloudPhase::Both => 0..2,
+            CloudPhase::Depth => 0..1,
+            CloudPhase::Colour => 1..2,
         }
     }
 }

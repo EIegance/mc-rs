@@ -1385,6 +1385,14 @@ impl Server {
         }
     }
 
+    /// The extension `modern-trapdoors`: sets [`World::modern_trapdoors`] on the overworld, the Nether and the End. False is vanilla.
+    pub fn set_modern_trapdoors(&mut self, on: bool) {
+        self.world.modern_trapdoors = on;
+        for o in self.net().others.iter_mut() {
+            o.world.modern_trapdoors = on;
+        }
+    }
+
     /// The extension `simulation-distance` (D1): sets [`World::simulation_distance`] on the overworld, the Nether and the End, clamped
     /// to [`mc_core::world::SIMULATION_DISTANCE_RANGE`]; returns the value used. Call after the dimensions exist. 7 is vanilla.
     pub fn set_simulation_distance(&mut self, n: i32) -> i32 {

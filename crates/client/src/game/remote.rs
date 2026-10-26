@@ -426,6 +426,8 @@ pub fn client_world(info: &LoginInfo) -> World {
     w.log_changes = false;
     w.empty_for_missing = true;
     w.is_multiplayer = true;
+    // the extension `modern-trapdoors`: the client predicts a placement the way the (single-player) server decides it
+    w.modern_trapdoors = crate::ext_options::current().modern_trapdoors;
     // the static `Item.random` (the pitch of flint and steel's sound): unseeded in vanilla
     w.item_random = Some(mc_jvm::JavaRandom::new(crate::clock_seed()));
     // the renderer follows the changes the packets make: a world made at a dimension change needs it as much as the first (without

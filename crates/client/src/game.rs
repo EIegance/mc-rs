@@ -3,6 +3,7 @@
 //! ticks). The camera, the renderer's frame (`render_world`), the HUD, the F3 lines, the loading screen and `GameMenuScreen`. The
 //! old client-side simulated world (the sandbox) is gone (slice 1.7, docs/SANDBOX.md).
 
+use crate::sky_render::CloudPhase;
 use crate::gui::{self, Button};
 use crate::hud_fade;
 use crate::item_render::{self, lighting, ItemRenderer, RESCALE_NORMAL};
@@ -2354,13 +2355,15 @@ impl Game {
         crate::frame_log::lap("l_camera");
         self.sky_fog_end.set(None);
         // SOD-22 (`vk_sky_after_opaque`, not vanilla's order, the same picture): the sky is drawn after the opaque terrain, on the pixels it left clear.
-        // Only when nothing between the two reads the colour buffer: the clouds drawn before the terrain (camera below their layer) blend over the sky
-        // and write depth, so with them the sky keeps its place. The native terrain does not read the GL state the sky leaves.
+        // The native terrain does not read the GL state the sky leaves.
+        // SOD-22b: the clouds drawn before the terrain (camera below their layer) blend over the sky and write depth (`docs/decisions/pending/sod-22b.md`):
+        // their depth goes first, the sky on the pixels they cover (`GL_NOTEQUAL` against the cleared depth) and their colour after it; the terrain then
+        // finds the depth it found in the original, and the rest of the sky comes after it, on the pixels still clear.
         let late_sky = ctx.options.view_preset() < 2
             && matches!(env.dimension, 0 | 1)
             && crate::vk_backend::sky_after_opaque()
-            && crate::vk_backend::terrain_active()
-            && !(cam.1 < 128.0 && ctx.options.render_clouds && crate::gfx_options::clouds() && env.dimension == 0);
+            && crate::vk_backend::terrain_active();
+        let sky_in_clouds = late_sky && cam.1 < 128.0 && ctx.options.render_clouds && crate::gfx_options::clouds() && env.dimension == 0;
         if ctx.options.view_preset() < 2 {
             // (the fog end of the sky is read by the terrain's fog culling in both orders)
             self.setup_fog(ctx, -1, cam);
@@ -2388,7 +2391,11 @@ impl Game {
         self.update_chunks(ctx.options.fps_limit, cam, &frustum);
         crate::frame_log::lap("l_update");
         if cam.1 < 128.0 {
-            self.render_clouds(ctx, cam, partial);
+            if sky_in_clouds {
+                self.render_clouds_with_sky(ctx, &env, cam, partial);
+            } else {
+                self.render_clouds(ctx, cam, partial, CloudPhase::Both);
+            }
         }
         crate::frame_log::lap("l_clouds");
         // prepareterrain
@@ -2599,7 +2606,7 @@ impl Game {
         }
         // the clouds come after the weather when the camera is above the cloud height
         if cam.1 >= 128.0 {
-            self.render_clouds(ctx, cam, partial);
+            self.render_clouds(ctx, cam, partial, CloudPhase::Both);
         }
         crate::frame_log::lap("l_clouds2");
         if crate::taau::active() {
@@ -2996,7 +3003,25 @@ impl Game {
     }
 
     /// `GameRenderer.renderClouds`: fog on around the cloud layer.
-    fn render_clouds(&mut self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
+    /// SOD-22b (`vk_sky_after_opaque`, clouds drawn before the terrain): the clouds' depth, the sky on the pixels it covers, the clouds' colour. The sky
+    /// draws with the viewport's depth range `[0, 0]` under `GL_NOTEQUAL`: it reaches the pixels the clouds wrote (any depth but the cleared 0) and, as the
+    /// original's sky does, writes no depth. The rest of the sky comes after the opaque terrain (`late_sky`).
+    fn render_clouds_with_sky(&mut self, ctx: &mut Ctx, env: &crate::sky::SkyEnv, cam: (f64, f64, f64), partial: f32) {
+        self.render_clouds(ctx, cam, partial, CloudPhase::Depth);
+        self.setup_fog(ctx, -1, cam);
+        unsafe { gl::DepthFunc(gl::NOTEQUAL) };
+        crate::vk_backend::sky_depth_flat(true);
+        self.sky_renderer.render_sky(ctx, env, self.pos.1, partial);
+        crate::vk_backend::sky_depth_flat(false);
+        unsafe { gl::DepthFunc(gl::LEQUAL) };
+        if ctx.options.ambient_occlusion != 0 {
+            // (as before the clouds in the original order, after the sky left it flat)
+            unsafe { gl::ShadeModel(gl::SMOOTH) };
+        }
+        self.render_clouds(ctx, cam, partial, CloudPhase::Colour);
+    }
+
+    fn render_clouds(&mut self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32, phase: CloudPhase) {
         // (`clouds`, VK-D: the Rust launcher's switch skips the whole layer, as the video option "Clouds: OFF" does)
         if !ctx.options.render_clouds || !crate::gfx_options::clouds() {
             return;
@@ -3018,7 +3043,7 @@ impl Game {
                 gl::Fogf(gl::FOG_END, f.end);
             }
         }
-        self.sky_renderer.render_clouds(ctx, &env, cam, self.render_ticks, partial, ctx.options.fancy_graphics, far);
+        self.sky_renderer.render_clouds(ctx, &env, cam, self.render_ticks, partial, ctx.options.fancy_graphics, phase, far);
         unsafe { gl::Disable(gl::FOG) };
         self.setup_fog(ctx, 1, cam);
         unsafe { gl::PopMatrix() };
@@ -3510,6 +3535,8 @@ impl Game {
         if let Some(q) = occlusion.as_ref() {
             crate::frame_log::count("#occ_tested", q.tested.get() as u64);
             crate::frame_log::count("#occ_culled", q.culled.get() as u64);
+            crate::frame_log::count("#entgraph_tested", q.graph_tested.get() as u64);
+            crate::frame_log::count("#entgraph_culled", q.graph_culled.get() as u64);
         }
         unsafe {
             if culling {
@@ -3538,12 +3565,14 @@ impl Game {
     /// The occlusion query for the camera matrices as they stand (`occlusion`): None when the culling is off, the render window is not
     /// known yet (nothing is proven drawn) or the matrix has no inverse.
     fn occlusion_query(&self, ctx: &Ctx, cam: (f64, f64, f64), frustum: &Frustum) -> Option<crate::occlusion::Query<'_>> {
-        if !crate::occlusion::active() || ctx.options.anaglyph || !self.renderer.window_known() {
+        // (SOD-9: the section graph's rule needs no C1 line of sight: either of the two makes a query)
+        let (ray, graph) = (crate::occlusion::active(), crate::occlusion::graph_active());
+        if !(ray || graph) || ctx.options.anaglyph || !self.renderer.window_known() {
             return None;
         }
         // (the matrix the frame's frustum was made from: no second read of the GL state, which can wait for the driver)
         let eye = crate::occlusion::eye_from_matrix(frustum.model(), cam)?;
-        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye))
+        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_rules(ray, graph))
     }
 
     /// A chunk of the live world, or of the viewed one.

@@ -16,6 +16,7 @@ vk_solid_split=on
 section_graph=off
 section_graph_gl=on
 region_cull=off
+entity_graph_cull=off
 vk_watertight_seams=off
 vk_vertex_palette=off
 emu_thread=off

@@ -15,6 +15,7 @@ simulation_distance=12
 server_view_distance=5
 announce_achievements=off
 enchanting_rework=on
+modern_trapdoors=on
 enchanting_hints=on
 mob_difficulty=on
 flight_recorder=off

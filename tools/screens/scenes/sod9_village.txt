@@ -1,0 +1,94 @@
+# SOD-9 (entity graph cull): the plains village of seed 60 (sg_village world and camera) with passive mobs scattered among and inside its houses; MC_GFX_DIFF=entity_graph_cull
+golden=sg_village
+rustonly=1
+seed=60
+x=179.5
+y=71.62
+z=0.5
+yaw=30
+pitch=10
+time=6000
+weather=clear
+wait=200
+opt.viewDistance=0
+mask=771,239,790,249
+e1=villager 166.9 70 2.6 yaw=309 profession=0
+e2=cow 178.3 72 4.4 yaw=6
+e3=sheep 199.1 72 -1.0 yaw=119
+e4=pig 164.7 72 10.9 yaw=281
+e5=villager 178.4 70 7.2 yaw=118 profession=1
+e6=chicken 186.0 72 18.2 yaw=199
+e7=villager 191.1 70 8.7 yaw=81 profession=3
+e8=sheep 191.9 70 4.9 yaw=15 color=5
+e9=villager 195.0 72 -10.6 yaw=198 profession=0
+e10=cow 189.8 71 20.7 yaw=295
+e11=sheep 176.8 70 21.4 yaw=49
+e12=pig 157.2 70 0.3 yaw=344
+e13=villager 176.4 70 6.6 yaw=215 profession=1
+e14=chicken 179.8 70 -5.0 yaw=273
+e15=villager 183.6 70 4.5 yaw=349 profession=3
+e16=sheep 199.5 70 -22.1 yaw=310 color=5
+e17=villager 187.7 70 -15.7 yaw=277 profession=0
+e18=cow 198.9 75 3.8 yaw=335
+e19=sheep 165.6 72 16.4 yaw=136
+e20=pig 169.2 75 -20.5 yaw=247
+e21=villager 159.7 71 14.9 yaw=77 profession=1
+e22=chicken 156.5 71 -3.0 yaw=60
+e23=villager 157.6 70 6.0 yaw=193 profession=3
+e24=sheep 190.0 70 -7.6 yaw=258 color=5
+e25=villager 166.8 70 -21.8 yaw=39 profession=0
+e26=cow 160.7 70 2.2 yaw=208
+e27=sheep 169.5 75 -10.9 yaw=21
+e28=pig 202.5 70 -7.2 yaw=70
+e29=villager 198.5 71 -5.4 yaw=266 profession=1
+e30=chicken 174.0 75 18.1 yaw=286
+e31=villager 160.4 72 23.2 yaw=138 profession=3
+e32=sheep 176.2 70 11.1 yaw=154 color=5
+e33=villager 176.5 70 -11.1 yaw=280 profession=0
+e34=cow 171.8 72 14.3 yaw=161
+e35=sheep 156.5 75 6.1 yaw=68
+e36=pig 158.4 71 6.6 yaw=180
+e37=villager 188.1 75 -6.6 yaw=142 profession=1
+e38=chicken 190.9 70 -22.4 yaw=346
+e39=villager 156.5 75 -5.8 yaw=233 profession=3
+e40=sheep 169.8 70 5.4 yaw=186 color=5
+e41=villager 164.4 72 12.9 yaw=135 profession=0
+e42=cow 169.9 70 -5.4 yaw=291
+e43=sheep 188.3 72 -17.2 yaw=113
+e44=pig 186.9 70 -10.6 yaw=95
+e45=villager 188.0 70 7.7 yaw=52 profession=1
+e46=chicken 184.3 75 22.1 yaw=114
+e47=villager 176.5 70 17.6 yaw=40 profession=3
+e48=sheep 171.7 72 7.7 yaw=230 color=5
+e49=villager 168.5 70 14.3 yaw=271 profession=0
+e50=cow 201.5 72 -8.4 yaw=93
+e51=sheep 197.0 75 -7.2 yaw=43
+e52=pig 194.2 70 -6.9 yaw=215
+e53=villager 169.5 70 14.6 yaw=237 profession=1
+e54=chicken 172.1 71 -3.5 yaw=290
+e55=villager 175.2 70 20.7 yaw=102 profession=3
+e56=sheep 155.7 72 21.8 yaw=261 color=5
+e57=villager 176.3 75 22.1 yaw=113 profession=0
+e58=cow 157.1 75 -1.6 yaw=265
+e59=sheep 201.7 70 2.6 yaw=34
+e60=pig 196.7 70 23.1 yaw=125
+e61=villager 157.7 75 19.9 yaw=262 profession=1
+e62=chicken 199.8 71 19.5 yaw=295
+e63=villager 157.9 70 -0.4 yaw=87 profession=3
+e64=sheep 179.7 70 -12.0 yaw=268 color=5
+e65=villager 181.3 72 -20.9 yaw=58 profession=0
+e66=cow 171.9 72 -11.4 yaw=244
+e67=sheep 194.5 70 -20.6 yaw=101
+e68=pig 161.4 70 19.1 yaw=87
+e69=villager 167.0 70 -10.4 yaw=3 profession=1
+e70=chicken 178.9 71 3.9 yaw=25
+e71=villager 191.8 72 -11.6 yaw=269 profession=3
+e72=sheep 180.4 70 -21.1 yaw=0 color=5
+e73=villager 196.6 70 13.7 yaw=63 profession=0
+e74=cow 157.9 70 -0.3 yaw=44
+e75=sheep 180.2 70 0.0 yaw=161
+e76=pig 158.9 71 -5.0 yaw=300
+e77=villager 170.1 70 -10.8 yaw=219 profession=1
+e78=chicken 161.4 75 3.2 yaw=194
+e79=villager 193.7 70 3.7 yaw=191 profession=3
+e80=sheep 177.6 72 7.7 yaw=194 color=5

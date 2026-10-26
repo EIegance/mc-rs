@@ -183,6 +183,7 @@ fn main() {
         monster_spawn_block_light_limit: s.monster_spawn_block_light_limit,
         mob_caps: s.mob_caps,
         server_relight: s.server_relight,
+        modern_trapdoors: s.modern_trapdoors,
         announce_achievements: s.announce_achievements,
         enchanting_rework,
         mob_difficulty,

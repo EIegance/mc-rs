@@ -106,6 +106,9 @@ pub struct DedicatedSettings {
     /// The extension `server-relight` (P7-14; not a vanilla property): the server relights stale light and resends it to clients. Default
     /// false (vanilla); read only when the file has the key, and never written back.
     pub server_relight: bool,
+    /// The extension `modern-trapdoors` (not a vanilla property): trapdoors place on floors and ceilings and need no supporting block.
+    /// Default false (vanilla); read only when the file has the key, and never written back.
+    pub modern_trapdoors: bool,
     /// The extension `max-lod-render-distance` (SRV-RD groundwork, not a vanilla property): the farthest distance, in chunks, a future level-of-detail
     /// renderer may be offered to clients, 0..=80. 0 (the default, and when the file lacks the key) = off. Nothing uses it yet.
     pub max_lod_render_distance: i32,
@@ -199,6 +202,7 @@ impl DedicatedSettings {
             mc_core::world::MobCaps { monster, creature, ambient, water, split_monsters, monster_surface, monster_underground }
         };
         let server_relight = p.contains("server-relight") && p.get_bool("server-relight", false);
+        let modern_trapdoors = p.contains("modern-trapdoors") && p.get_bool("modern-trapdoors", false);
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
@@ -248,6 +252,7 @@ impl DedicatedSettings {
             monster_spawn_block_light_limit,
             mob_caps,
             server_relight,
+            modern_trapdoors,
             max_lod_render_distance,
             simulation_distance,
             share_skins,
@@ -322,6 +327,9 @@ impl DedicatedSettings {
         }
         if self.mob_difficulty {
             v.push("mob-difficulty=true: an extension: hostile mobs grow faster, stronger and smarter with the level of the player they chase (parameters in mob-difficulty.properties; vanilla 1.6.4 has none of it)".to_string());
+        }
+        if self.modern_trapdoors {
+            v.push("modern-trapdoors=true: an extension: trapdoors place on floors and ceilings and need no supporting block (a vanilla 1.6.4 server drops one without support on the next neighbour update)".to_string());
         }
         if self.server_relight {
             v.push("server-relight=true: an extension: the server relights stale light and resends it; changes mob spawning / grass / snow where light was wrong".to_string());
@@ -427,6 +435,21 @@ mod tests {
         let (v, notice, file) = read(b"");
         assert!(!v && !notice && !file.contains("server-relight"), "{file}");
         for (text, want) in [(&b"server-relight=true\n"[..], true), (b"server-relight=false\n", false), (b"server-relight=maybe\n", false)] {
+            let (v, notice, _) = read(text);
+            assert_eq!((v, notice), (want, want), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn modern_trapdoors_is_off_unless_the_file_says_true_and_is_never_added_to_the_file() {
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+            (s.modern_trapdoors, s.notices().iter().any(|n| n.starts_with("modern-trapdoors=true")), p.store_text(0))
+        };
+        let (v, notice, file) = read(b"");
+        assert!(!v && !notice && !file.contains("modern-trapdoors"), "{file}");
+        for (text, want) in [(&b"modern-trapdoors=true\n"[..], true), (b"modern-trapdoors=false\n", false), (b"modern-trapdoors=maybe\n", false)] {
             let (v, notice, _) = read(text);
             assert_eq!((v, notice), (want, want), "{text:?}");
         }

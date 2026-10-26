@@ -947,6 +947,8 @@ impl WorldRenderer {
     /// visible section).
     pub fn set_graph_view(&mut self, view: Option<GraphView>) {
         self.graph_view = view;
+        // (SOD-9: the entities of this frame ask for a walk of this frame; the first terrain pass makes it)
+        self.walk.used = false;
     }
 
     /// The slot that holds the section `key` now (None: the window does not hold it, or it is above or below the world).
@@ -1204,6 +1206,16 @@ impl crate::occlusion::Source for WorldRenderer {
             return None;
         }
         Some(m)
+    }
+
+    /// SOD-9: the frame's walk of the section graph exists (`walk.used`: it holds for this eye and view) and touched none of the sections the box
+    /// touches. A section outside the render window, or one the walk has no entry for, counts as reached.
+    fn unreached(&self, b: [f64; 6]) -> bool {
+        if !self.window_sorted || !self.walk.used || !crate::section_graph::active() {
+            return false;
+        }
+        let Some(done) = self.walk.done.as_ref() else { return false };
+        crate::occlusion::bounds_unreached(b, |key| self.slot_of(key).is_none_or(|i| done.touched.get(i).copied().unwrap_or(true)))
     }
 }
 
