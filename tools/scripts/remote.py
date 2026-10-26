@@ -98,7 +98,8 @@ GOLDENS_VMS = ("aws",)
 NEW_TARGET_MIN_GB = 25  # a NEW agent target dir (25-55 GB once built) starts only on a VM with this much free
 NEW_TARGET_RESERVE_GB = 30  # what a job starting a new target dir books on its VM until the dir shows in df
 PROBE_TTL_S = 60  # a VM's free disk and golden count are reused this long (else one ssh per probe)
-RESERVE_TTL_S = 1800  # a booking lapses after this
+RESERVE_TTL_S = 600  # a booking lapses after this (a new target dir shows in df within minutes; 1800 s stacked
+# 4 bookings per preland run into ~120 GB that blocked every other job on a VM with 50+ GB really free)
 PROBE_FILE = worktree.WT / "vm-probe-cache.json"  # probes and bookings, shared by the checkouts on this PC
 PROBE_SH = ('echo "GOLDENS $(ls "$HOME/%s/oracle/golden" 2>/dev/null | wc -l)"\n' % REPO) + 'df -B1 -P "$HOME" | tail -1\n'
 CLEAN_AGENT_SH = r"""
@@ -542,7 +543,7 @@ def fresh(entry, now, ttl):
 
 def reserved_bytes(reserves, vm, now):
     """Bytes booked on `vm` by jobs that started a new target dir less than RESERVE_TTL_S ago.
-    >>> reserved_bytes([{"vm": "aws", "t": 900, "gb": 30}, {"vm": "aws", "t": 0, "gb": 5}, {"vm": "aws", "t": -5000, "gb": 7},
+    >>> reserved_bytes([{"vm": "aws", "t": 900, "gb": 30}, {"vm": "aws", "t": 500, "gb": 5}, {"vm": "aws", "t": -5000, "gb": 7},
     ...                 {"vm": "oracle", "t": 900, "gb": 9}], "aws", 1000) // GB
     35
     """
