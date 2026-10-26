@@ -136,6 +136,11 @@ impl fmt::Display for FogCurve {
 }
 
 impl FogCurve {
+    /// True when the amount is 0 at every distance (every point at 0): the curve draws no fog.
+    pub fn is_clear(&self) -> bool {
+        self.points.iter().all(|&(_, y)| y == 0.0)
+    }
+
     /// The curve through `points`, or what is wrong with them.
     pub fn new(points: Vec<(f32, f32)>) -> Result<FogCurve, String> {
         if points.len() < 2 {
@@ -248,6 +253,8 @@ impl FogOptions {
     pub fn plan(&self, far: f32, curve_supported: bool) -> FogPlan {
         match self.mode {
             FogMode::Vanilla => FogPlan::Vanilla,
+            // (PT9-FOGCURVE: a curve with no fog anywhere is "fog off": factor 1 either way, but no per-fragment curve work)
+            FogMode::Curve if curve_supported && self.curve.is_clear() => FogPlan::Off,
             FogMode::Curve if curve_supported => FogPlan::Curve,
             FogMode::Curve => FogPlan::Vanilla,
             FogMode::Preset => match self.start.fraction() {
@@ -348,6 +355,20 @@ mod tests {
         let o = FogOptions { mode: FogMode::Curve, ..Default::default() };
         assert_eq!(o.plan(128.0, true), FogPlan::Curve);
         assert_eq!(o.plan(128.0, false), FogPlan::Vanilla);
+    }
+
+    #[test]
+    fn a_curve_without_fog_plans_as_fog_off() {
+        let clear = FogCurve::parse("0:0,0.5:0,1:0").unwrap();
+        assert!(clear.is_clear());
+        let o = FogOptions { mode: FogMode::Curve, curve: clear, ..Default::default() };
+        assert_eq!(o.plan(128.0, true), FogPlan::Off);
+        // GL does not draw the curve: vanilla, as before
+        assert_eq!(o.plan(128.0, false), FogPlan::Vanilla);
+        // any fog anywhere keeps the curve
+        let faint = FogCurve::parse("0:0,1:0.01").unwrap();
+        assert!(!faint.is_clear());
+        assert_eq!(FogOptions { mode: FogMode::Curve, curve: faint, ..Default::default() }.plan(128.0, true), FogPlan::Curve);
     }
 
     #[test]
