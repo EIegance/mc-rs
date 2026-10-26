@@ -2111,3 +2111,154 @@ fn the_flat_depth_range_ends_with_the_frame() {
     rig.end();
     rig.finish();
 }
+
+/// SOD-22b: with a cloud layer drawn before the terrain (blended over the sky, writing depth where it has transparent texels too) the order "the
+/// cloud's depth, the sky on the pixels it covers (`GL_NOTEQUAL` against the cleared depth, flat range), the cloud's colour, the terrain, the rest of
+/// the sky (`GL_EQUAL`)" is the original's "the sky, the cloud, the terrain": terrain behind the layer is hidden by it, terrain in front of it
+/// overdraws it, and the sky reaches the pixels left over.
+#[test]
+fn the_sky_with_a_cloud_layer_drawn_before_the_terrain_is_the_original_order() {
+    let Some(rig) = Rig::new(96, 72) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    let tex = texture(e, 2, 2, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 255]);
+    let cloud_tex = texture(e, 2, 2, gl::RGBA, gl::UNSIGNED_BYTE, &[240, 240, 240, 200, 240, 240, 240, 0, 240, 240, 240, 0, 240, 240, 240, 200]);
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let sky = |rig: &Rig| unsafe {
+        let e = &rig.emu;
+        e.Disable(gl::TEXTURE_2D);
+        e.DepthMask(0);
+        e.Enable(gl::FOG);
+        rig.color([0.45, 0.65, 0.95, 1.0]);
+        rig.quad(-70.0, -70.0, 70.0, 70.0, -60.0);
+        e.Disable(gl::FOG);
+        e.Disable(gl::ALPHA_TEST);
+        e.Enable(gl::BLEND);
+        e.BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        e.ShadeModel(gl::SMOOTH);
+        e.Begin(gl::TRIANGLE_FAN);
+        rig.color([1.0, 0.5, 0.1, 0.9]);
+        e.Vertex3f(0.0, -10.0, -55.0);
+        rig.color([1.0, 0.5, 0.1, 0.0]);
+        for k in 0..=8 {
+            let a = k as f32 * std::f32::consts::PI / 4.0;
+            e.Vertex3f(a.sin() * 40.0, -10.0 + a.cos() * 30.0, -55.0);
+        }
+        e.End();
+        e.ShadeModel(gl::FLAT);
+        e.BlendFunc(gl::SRC_ALPHA, gl::ONE);
+        rig.color([1.0, 1.0, 1.0, 0.4]);
+        rig.quad(-12.0, -6.0, 18.0, 20.0, -50.0);
+        e.Disable(gl::BLEND);
+        e.Enable(gl::ALPHA_TEST);
+        e.DepthMask(1);
+    };
+    // the layer: blended, writes depth (transparent texels too); `phase` 0 both, 1 depth only, 2 colour only
+    let cloud = |rig: &Rig, c: [f32; 5], phase: u8| unsafe {
+        let e = &rig.emu;
+        e.Disable(gl::ALPHA_TEST);
+        e.Enable(gl::BLEND);
+        e.BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        e.Enable(gl::TEXTURE_2D);
+        e.BindTexture(gl::TEXTURE_2D, cloud_tex);
+        if phase == 1 {
+            e.ColorMask(0, 0, 0, 0);
+        }
+        rig.color([1.0, 1.0, 1.0, 0.8]);
+        textured_quad(e, c[0], c[1], c[0] + c[2], c[1] + c[3], c[4]);
+        if phase == 1 {
+            e.ColorMask(1, 1, 1, 1);
+        }
+        e.Disable(gl::TEXTURE_2D);
+        e.Disable(gl::BLEND);
+        e.Enable(gl::ALPHA_TEST);
+    };
+    let terrain = |rig: &Rig, quads: &[[f32; 5]]| unsafe {
+        let e = &rig.emu;
+        e.DepthMask(1);
+        e.Disable(gl::BLEND);
+        e.Enable(gl::ALPHA_TEST);
+        e.AlphaFunc(gl::GREATER, 0.1);
+        e.Enable(gl::FOG);
+        for (i, q) in quads.iter().enumerate() {
+            rig.color([0.2 + 0.1 * (i % 7) as f32, 0.6 - 0.05 * (i % 9) as f32, 0.3, 1.0]);
+            if i % 3 == 2 {
+                e.Enable(gl::TEXTURE_2D);
+                e.BindTexture(gl::TEXTURE_2D, tex);
+                textured_quad(e, q[0], q[1], q[0] + q[2], q[1] + q[3], q[4]);
+                e.Disable(gl::TEXTURE_2D);
+            } else {
+                rig.quad(q[0], q[1], q[0] + q[2], q[1] + q[3], q[4]);
+            }
+        }
+        e.Disable(gl::FOG);
+    };
+    let frame = |rig: &Rig, quads: &[[f32; 5]], layer: [f32; 5], order: u8| -> Vec<u8> {
+        let e = &rig.emu;
+        setup_3d(rig);
+        unsafe {
+            e.ClearColor(0.1, 0.2, 0.3, 1.0);
+            e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            e.Enable(gl::DEPTH_TEST);
+            e.DepthFunc(gl::LEQUAL);
+            e.Disable(gl::CULL_FACE);
+            e.Fogfv(gl::FOG_COLOR, [0.7f32, 0.8, 1.0, 1.0].as_ptr());
+            e.Fogi(gl::FOG_MODE, gl::LINEAR as i32);
+            e.Fogf(gl::FOG_START, 10.0);
+            e.Fogf(gl::FOG_END, 100.0);
+        }
+        match order {
+            // the original's: the sky, the layer, the terrain
+            0 => {
+                sky(rig);
+                cloud(rig, layer, 0);
+                terrain(rig, quads);
+            }
+            // SOD-22b: the layer's depth, the sky where it wrote, its colour, the terrain, the sky where nothing wrote (order 2 draws the first sky
+            // with EQUAL instead: it leaves the layer's pixels without sky)
+            1 | 2 => {
+                cloud(rig, layer, 1);
+                unsafe { e.DepthFunc(if order == 1 { gl::NOTEQUAL } else { gl::EQUAL }) };
+                e.sky_depth_flat(true, 0);
+                sky(rig);
+                e.sky_depth_flat(false, 0);
+                unsafe { e.DepthFunc(gl::LEQUAL) };
+                cloud(rig, layer, 2);
+                terrain(rig, quads);
+                unsafe { e.DepthFunc(gl::EQUAL) };
+                e.sky_depth_flat(true, 0);
+                sky(rig);
+                e.sky_depth_flat(false, 0);
+                unsafe { e.DepthFunc(gl::LEQUAL) };
+            }
+            _ => unreachable!(),
+        }
+        rig.read().rgba
+    };
+    let mut mixed = 0;
+    for i in 0..24 {
+        let n = 1 + i % 6;
+        let quads: Vec<[f32; 5]> = (0..n)
+            .map(|_| [(next() * 80.0 - 40.0) as f32 * 0.5, (next() * 60.0 - 30.0) as f32 * 0.5, (next() * 25.0 + 4.0) as f32, (next() * 20.0 + 3.0) as f32, -(next() * 85.0 + 4.0) as f32])
+            .collect();
+        // a layer over part of the view, nearer than some of the terrain and farther than the rest
+        let layer = [(next() * 20.0 - 30.0) as f32, (next() * 20.0 - 25.0) as f32, (next() * 30.0 + 30.0) as f32, (next() * 30.0 + 25.0) as f32, -(next() * 50.0 + 15.0) as f32];
+        let old = frame(&rig, &quads, layer, 0);
+        let late = frame(&rig, &quads, layer, 1);
+        let bad = old.iter().zip(&late).filter(|(a, b)| a != b).count();
+        assert_eq!(bad, 0, "frame {i}: {bad} bytes differ ({quads:?}, {layer:?})");
+        // (the EQUAL first sky leaves the layer's pixels bare: the NOTEQUAL one is what fills them)
+        let wrong = frame(&rig, &quads, layer, 2);
+        let differs = old.iter().zip(&wrong).filter(|(a, b)| a != b).count();
+        mixed += usize::from(differs > 20);
+    }
+    assert!(mixed >= 18, "only {mixed} of 24 frames had the layer over the sky");
+    rig.end();
+    rig.finish();
+}
