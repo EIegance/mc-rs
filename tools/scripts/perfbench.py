@@ -16,6 +16,7 @@ the perf samples to the windows, and prints one table of medians over the rounds
 Pure parts (the parsers, hotspots, summary, table) are tested by test_perfbench.py.
 """
 import argparse
+import shlex
 import json
 import os
 import re
@@ -261,8 +262,8 @@ def checkout(repo, sha, tool):
     subprocess.run(["git", "-C", str(repo), "checkout", "-q", tool, "--", PROBE_DIR], check=True)
 
 
-def run_probe(binary, out, phases, log, perf_data=None, callgraph=False):
-    cmd = [str(binary), "--out", str(out), *phases]
+def run_probe(binary, out, phases, log, perf_data=None, callgraph=False, probe_args=()):
+    cmd = [str(binary), "--out", str(out), *probe_args, *phases]
     if perf_data is not None:
         cmd = ["sudo", "-n", "perf", "record", "-F", "999", "-e", "cpu-clock", "-k", "CLOCK_MONOTONIC", *(["-g"] if callgraph else []),
                "-o", str(perf_data), "--", *cmd]
@@ -274,13 +275,13 @@ def run_probe(binary, out, phases, log, perf_data=None, callgraph=False):
     return before
 
 
-def profile(binary, bench, label, phases, top, callgraph=False):
+def profile(binary, bench, label, phases, top, callgraph=False, probe_args=()):
     """One `perf record` run of the probe: the tick thread's self shares inside each phase window (callgraph: the
     inclusive and self shares; the collapsed stacks go to stacks-<label>-<phase>.txt, one `a;b;c COUNT` line each)."""
     data = bench / f"prof-{label}.data"
     out = bench / f"prof-{label}"
     log = bench / f"prof-{label}.txt"
-    run_probe(binary, out, phases, log, perf_data=data, callgraph=callgraph)
+    run_probe(binary, out, phases, log, perf_data=data, callgraph=callgraph, probe_args=probe_args)
     uid, gid = os.getuid(), os.getgid()
     subprocess.run(["sudo", "-n", "chown", f"{uid}:{gid}", str(data)], check=False)
     subprocess.run(["sudo", "-n", "chown", "-R", f"{uid}:{gid}", str(out)], check=False)
@@ -321,12 +322,15 @@ def cmd_run(a):
         bins[label] = bench / f"perf_probe-{label}"
         shutil.copy2(exe, bins[label])
         meta[label] = head
+    pargs = {labels[0]: shlex.split(a.probe_args or "")}
+    if len(labels) == 2:  # --probe-args-b: side B runs the probe with other flags (an on/off A/B of one revision: --rev X --rev X)
+        pargs["B"] = shlex.split(a.probe_args_b if a.probe_args_b is not None else (a.probe_args or ""))
     runs = {label: {} for label in labels}
     loads = []
     for r in range(1, a.rounds + 1):
         for label in labels:
             log = bench / f"run-{label}-{r}.txt"
-            load = run_probe(bins[label], bench / f"work-{label}", a.phases, log)
+            load = run_probe(bins[label], bench / f"work-{label}", a.phases, log, probe_args=pargs[label])
             loads.append({"round": r, "rev": label, "load": load})
             parsed = parse_probe(log.read_text(encoding="utf-8"))
             for name in a.phases:
@@ -340,7 +344,7 @@ def cmd_run(a):
     if not a.no_profile:
         for label in labels:
             print(f"[perfbench] profiling {label} (perf record)", flush=True)
-            shares[label] = profile(bins.get(label + "-fp", bins[label]), bench, label, a.phases, a.top, callgraph=a.callgraph)
+            shares[label] = profile(bins.get(label + "-fp", bins[label]), bench, label, a.phases, a.top, callgraph=a.callgraph, probe_args=pargs[label])
     summary = summarise(runs)
     timed = [n for n in a.phases if any(n in summary[label] for label in labels)]
     text = table(summary, labels, timed, shares, top=8 if not a.callgraph else 20)
@@ -361,6 +365,8 @@ def main(argv):
     ap.add_argument("--out", default=str(ROOT / "perfbench-out"), help="the bench's dir (wiped first)")
     ap.add_argument("--target", help="the cargo target dir (default: inside --out)")
     ap.add_argument("--top", type=int, default=10)
+    ap.add_argument("--probe-args", help="extra flags for the probe, before the phase names (quoted string, e.g. \"--seed 7 --dmd 60\")")
+    ap.add_argument("--probe-args-b", help="the same for side B (default: --probe-args)")
     ap.add_argument("--no-profile", action="store_true")
     ap.add_argument("--callgraph", action="store_true", help="the profile run uses frame pointers + perf record -g: inclusive shares, stacks-*.txt files")
     ap.add_argument("--report")

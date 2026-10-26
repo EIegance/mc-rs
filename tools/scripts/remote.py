@@ -974,6 +974,7 @@ def cmd_perf(a):
     revs = " ".join(f"--rev {s}" for s in shas)
     body = (f"mkdir -p \"$HOME/mcwt/reports\" && python3 -I tools/scripts/perfbench.py {revs} --rounds {int(a.rounds)} "
             f"--phases {' '.join(shlex.quote(x) for x in a.phases)} {'--no-profile ' if a.no_profile else ''}{'--callgraph ' if a.callgraph else ''}"
+            f"{('--probe-args ' + shlex.quote(a.probe_args) + ' ') if a.probe_args else ''}{('--probe-args-b ' + shlex.quote(a.probe_args_b) + ' ') if a.probe_args_b is not None else ''}"
             f"--out \"$HOME/mcwt/perfbench/{name}\" --target \"$HOME/mcwt/target-{name}-perf\" "
             f"--report \"$HOME/mcwt/reports/perf-{name}.json\"")
     job, rc = run(a.vm, "perf", name, tool, body)
@@ -1153,6 +1154,8 @@ def main(argv):
     p.add_argument("--phases", nargs="+", default=["crowd", "busy"], help="probe phases (perf_probe's names)")
     p.add_argument("--no-profile", action="store_true", help="timings only, no perf record")
     p.add_argument("--callgraph", action="store_true", help="profile with frame pointers and perf record -g: inclusive shares + stacks files (perf_stacks.py)")
+    p.add_argument("--probe-args", help="extra flags for perf_probe (quoted), e.g. \"--seed 7 --dmd 60\"")
+    p.add_argument("--probe-args-b", help="the same for side B (default: --probe-args); with --rev X --rev X an on/off A/B of one revision")
     p.set_defaults(f=cmd_perf)
     p = sub.add_parser("capture"); vm_arg(p); force_arg(p); p.add_argument("suites", nargs="+")
     p.add_argument("-j", type=int, default=8); p.set_defaults(f=cmd_capture)
