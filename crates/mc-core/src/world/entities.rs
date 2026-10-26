@@ -1529,7 +1529,22 @@ impl World {
         for x in x0..x1 {
             for z in z0..z1 {
                 if self.is_chunk_loaded_at(x >> 4, z >> 4) {
-                    for y in y0 - 1..y1 {
+                    // PERF-6: whole sections that read as air are skipped (the section of a cell is looked up afresh at
+                    // each section, because the helpers below may load a neighbour chunk and so populate this one)
+                    let mut y = y0 - 1;
+                    while y < y1 {
+                        let ye = y1.min((y | 15).saturating_add(1));
+                        if !(0..256).contains(&y)
+                            || self.chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| {
+                                c.sections[(y >> 4) as usize].as_ref().is_none_or(|s| s.non_air_block_count() == 0)
+                            })
+                        {
+                            y = ye;
+                            continue;
+                        }
+                        let seg = y..ye;
+                        y = ye;
+                        for y in seg {
                         let id = self.get_block(x, y, z);
                         if id == 85 || id == 113 {
                             self.fence_collisions(id, x, y, z, b, &mut out);
@@ -1553,6 +1568,7 @@ impl World {
                                     out.push(c);
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -2258,3 +2274,7 @@ mod add_log_tests {
         assert_eq!(w.removed_positions.get(&newest), Some(&(1.0, 2.0, 3.0)));
     }
 }
+
+#[cfg(test)]
+#[path = "perf6_collision_tests.rs"]
+mod perf6_collision_tests;

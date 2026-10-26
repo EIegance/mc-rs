@@ -170,22 +170,87 @@ impl World {
         false
     }
 
+    /// PERF-6: may the cells of one section row (fixed `x`, the section of `y`, the chunk column of `z`) be skipped in a
+    /// box scan for material `m`? Only when every one of them reads as air (the chunk's section is missing or empty) or,
+    /// for water / lava, holds no liquid: then none can answer "material found" (air has no material match, and a
+    /// non-liquid is not water or lava). Cells outside the world or the height range read 0 without touching a chunk.
+    /// The chunk is loaded here exactly when the scan's first cell of the row would have loaded it (`get_block`), so a
+    /// scan loads the same chunks in the same order. A chunk that stays absent (assumed loaded, or empty-for-missing)
+    /// is never skipped: the cells are read one by one as before.
+    pub(super) fn box_row_skippable(&mut self, x: i32, y: i32, z: i32, m: Material) -> bool {
+        if !super::in_world(x, z) || !(0..256).contains(&y) {
+            return true;
+        }
+        let key = (x >> 4, z >> 4);
+        if self.chunks.get(&key).is_none() {
+            let _ = self.get_block(x, y, z);
+        }
+        match self.chunks.get(&key) {
+            None => false,
+            Some(c) => match &c.sections[(y >> 4) as usize] {
+                None => true,
+                Some(s) => {
+                    if matches!(m, Material::Water | Material::Lava) {
+                        s.liquid_block_count() == 0
+                    } else {
+                        s.non_air_block_count() == 0
+                    }
+                }
+            },
+        }
+    }
+
+    /// PERF-6: visits the cells of a box in the order `x`, `y`, `z` (ascending), skipping the rows
+    /// [`box_row_skippable`](Self::box_row_skippable) accepts; `f` returns true to stop the scan (returns true then).
+    /// A box inside one chunk column checks a whole section row at once; a box across several checks each `y` row's
+    /// column runs in the visiting order, so chunk loads happen at the same cell as before.
+    pub(super) fn scan_box_cells(
+        &mut self,
+        (x0, y0, z0): (i32, i32, i32),
+        (x1, y1, z1): (i32, i32, i32),
+        m: Material,
+        mut f: impl FnMut(&mut World, i32, i32, i32) -> bool,
+    ) -> bool {
+        let single_column = z0 < z1 && z0 >> 4 == (z1 - 1) >> 4;
+        for x in x0..x1 {
+            let mut y = y0;
+            while y < y1 {
+                let ye = y1.min((y | 15).saturating_add(1));
+                if single_column && self.box_row_skippable(x, y, z0, m) {
+                    y = ye;
+                    continue;
+                }
+                for yy in y..ye {
+                    let mut z = z0;
+                    while z < z1 {
+                        let ze = z1.min((z | 15).saturating_add(1));
+                        if !single_column && self.box_row_skippable(x, yy, z, m) {
+                            z = ze;
+                            continue;
+                        }
+                        for zz in z..ze {
+                            if f(self, x, yy, zz) {
+                                return true;
+                            }
+                        }
+                        z = ze;
+                    }
+                }
+                y = ye;
+            }
+        }
+        false
+    }
+
     /// `World.containsMaterial(box, material)` (no loaded check).
     fn contains_material(&mut self, b: &Aabb, m: Material) -> bool {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));
-        for x in x0..x1 {
-            for y in y0..y1 {
-                for z in z0..z1 {
-                    let id = self.get_block(x, y, z);
-                    if id != 0 && block::by_id(id).is_some_and(|p| p.material == m) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        self.scan_box_cells((x0, y0, z0), (x1, y1, z1), m, |w, x, y, z| {
+            let id = w.get_block(x, y, z);
+            id != 0 && block::by_id(id).is_some_and(|p| p.material == m)
+        })
     }
 
     /// `World.applyLiquidDrag(box, material, entity)`: the flow of every block of the liquid reaching into the box
@@ -210,21 +275,18 @@ impl World {
         self.vec3_pool.create_n(1);
         let mut found = false;
         let mut v = (0.0f64, 0.0f64, 0.0f64);
-        for x in x0..x1 {
-            for y in y0..y1 {
-                for z in z0..z1 {
-                    let id = self.get_block(x, y, z);
-                    if id != 0 && block::by_id(id).is_some_and(|p| p.material == m) {
-                        let surface = (y + 1) as f64 - height_loss(self.get_block_metadata(x, y, z)) as f64;
-                        if y1 as f64 >= surface {
-                            found = true;
-                            let f = self.liquid_flow(m, x, y, z);
-                            v = (v.0 + f.0, v.1 + f.1, v.2 + f.2);
-                        }
-                    }
+        self.scan_box_cells((x0, y0, z0), (x1, y1, z1), m, |w, x, y, z| {
+            let id = w.get_block(x, y, z);
+            if id != 0 && block::by_id(id).is_some_and(|p| p.material == m) {
+                let surface = (y + 1) as f64 - height_loss(w.get_block_metadata(x, y, z)) as f64;
+                if y1 as f64 >= surface {
+                    found = true;
+                    let f = w.liquid_flow(m, x, y, z);
+                    v = (v.0 + f.0, v.1 + f.1, v.2 + f.2);
                 }
             }
-        }
+            false
+        });
         if length(v) > 0.0 {
             let n = normalize(v);
             self.vec3_pool.create_n(1);
@@ -456,3 +518,7 @@ fn normalize(v: (f64, f64, f64)) -> (f64, f64, f64) {
     let l = sqrt_d(v.0 * v.0 + v.1 * v.1 + v.2 * v.2) as f64;
     if l < 1.0E-4 { (0.0, 0.0, 0.0) } else { (v.0 / l, v.1 / l, v.2 / l) }
 }
+
+#[cfg(test)]
+#[path = "perf6_items_tests.rs"]
+pub(in crate::world) mod perf6_items_tests;
