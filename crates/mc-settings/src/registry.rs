@@ -25,6 +25,7 @@ pub static PAGES: &[Page] = &[
     page(Video, "Video", None, "Video..."),
     page(Fog, "Fog", Some(Video), "Fog..."),
     page(Details, "Details", Some(Video), "Details..."),
+    page(SkyClouds, "Sky & Clouds", Some(Video), "Sky & Clouds..."),
     page(Fixes, "Fixes", Some(Video), "Fixes..."),
     page(Performance, "Performance", None, "Performance..."),
     page(FrameRate, "Frame Rate", Some(Performance), "Frame Rate..."),
@@ -160,7 +161,7 @@ pub static SETTINGS: &[Setting] = &[
     choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
         .env(&["MC_GFX_BIOME_BLEND"])
         .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none."),
-    choice("dynamic_lights", Video, "Dynamic Lights", DYNAMIC_LIGHTS, "off", Live)
+    choice("dynamic_lights", Details, "Dynamic Lights", DYNAMIC_LIGHTS, "off", Live)
         .vk()
         .env(&["MC_GFX_DYNAMIC_LIGHTS"])
         .hint("Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second."),
@@ -181,38 +182,39 @@ pub static SETTINGS: &[Setting] = &[
     pct("depth_fog", Fog, "Depth Fog")
         .env(&["MC_GFX_DEPTH_FOG"])
         .hint("How far the fog colour darkens towards the void as you go down; 100% is vanilla, 0% keeps the surface colour."),
-    // ---- Video > Details ----
-    tog("sky", Details, "Sky", "on", Live).env(&["MC_GFX_SKY"]).hint("Off draws no sky planes, no dark disc at the horizon and no sunrise glow."),
-    tog("stars", Details, "Stars", "on", Live).env(&["MC_GFX_STARS"]).hint("Off leaves the stars out."),
-    tog("sun_moon", Details, "Sun and Moon", "on", Live).env(&["MC_GFX_SUN_MOON"]).hint("Off leaves the sun and the moon out."),
-    tog("clouds", Details, "Clouds", "on", Live).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says."),
-    tog("clouds_far", Details, "Far Clouds", "off", Live)
+    // ---- Video > Sky & Clouds ----
+    tog("sky", SkyClouds, "Sky", "on", Live).env(&["MC_GFX_SKY"]).hint("Off draws no sky planes, no dark disc at the horizon and no sunrise glow."),
+    tog("stars", SkyClouds, "Stars", "on", Live).env(&["MC_GFX_STARS"]).hint("Off leaves the stars out."),
+    tog("sun_moon", SkyClouds, "Sun and Moon", "on", Live).env(&["MC_GFX_SUN_MOON"]).hint("Off leaves the sun and the moon out."),
+    tog("clouds", SkyClouds, "Clouds", "on", Live).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says."),
+    tog("clouds_far", SkyClouds, "Far Clouds", "off", Live)
         .env(&["MC_GFX_CLOUDS_FAR"])
         .hint("The clouds reach past the render distance and fade out towards their end instead of stopping in the fog; off is vanilla's."),
-    slider("clouds_far_distance", Details, "Far Cloud Dist.", 8, 64, 1, "", "32", Live)
+    slider("clouds_far_distance", SkyClouds, "Far Cloud Dist.", 8, 64, 1, "", "32", Live)
         .needs("clouds_far")
         .env(&["MC_GFX_CLOUDS_FAR_DISTANCE"])
         .hint("How many chunks away the far clouds end."),
-    slider("clouds_far_fade", Details, "Far Cloud Fade", 0, 100, 5, "%", "70", Live)
+    slider("clouds_far_fade", SkyClouds, "Far Cloud Fade", 0, 100, 5, "%", "70", Live)
         .needs("clouds_far")
         .env(&["MC_GFX_CLOUDS_FAR_FADE"])
         .hint("Where the far clouds begin to fade, as a share of their distance; 100% is a hard edge."),
+    // ---- Video > Details ----
     tog("animated_textures", Details, "Animated Textures", "on", Live)
         .env(&["MC_GFX_ANIMATED_TEXTURES"])
         .hint("Off keeps water, lava, fire, the portal, the compass and the clock on their first frame."),
     tog("name_tags", Details, "Name Tags", "on", Live).env(&["MC_GFX_NAME_TAGS"]).hint("Off draws no name tags above players and named mobs."),
     tog("beacon_beam", Details, "Beacon Beams", "on", Live).env(&["MC_GFX_BEACON_BEAM"]).hint("Off leaves out the beam above a beacon."),
     // FADE-IN (Vulkan only): the fade lives in the native terrain shader
-    tog("chunk_fade_in", Fixes, "Chunk Fade-In", "off", Live)
+    tog("chunk_fade_in", Details, "Chunk Fade-In", "off", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_FADE_IN"])
         .hint("New terrain sections fade in out of the fog instead of popping in; a changed block never fades again."),
-    choice("chunk_fade_time", Fixes, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)
+    choice("chunk_fade_time", Details, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)
         .vk()
         .needs("chunk_fade_in")
         .env(&["MC_GFX_CHUNK_FADE_TIME"])
         .hint("Seconds a new section takes to fade in."),
-    tog("chunk_fade_slide", Fixes, "Fade Slide", "off", Live)
+    tog("chunk_fade_slide", Details, "Fade Slide", "off", Live)
         .vk()
         .needs("chunk_fade_in")
         .env(&["MC_GFX_CHUNK_FADE_SLIDE"])
