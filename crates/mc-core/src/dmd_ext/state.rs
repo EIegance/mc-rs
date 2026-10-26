@@ -9,6 +9,9 @@ use std::sync::Arc;
 /// Mixed into the world seed for [`DmdWorld::random`] (the extension never draws a vanilla Random).
 pub const RANDOM_SEED_MIX: i64 = 0x444D_445F_5241_4E44;
 
+/// How many ticks vanilla's `TrackTargetGoal` keeps a target it cannot see (`time_without_visibility > 60` drops it).
+pub const VANILLA_MEMORY: i32 = 60;
+
 /// The key of the modifiers now on a mob: the target's entity id, its (capped) level and the reload epoch (design 2.1).
 pub type AppliedKey = (u64, i32, u32);
 
@@ -21,12 +24,62 @@ pub struct DmdMobState {
     pub applied: Option<AppliedKey>,
     /// The damage bonus its arrows get (0 = vanilla arrows): `damage.arrows` and a skeleton.
     pub arrow_bonus: f64,
+    /// The extra detection range (blocks) of the applied target's level, for every kind (the old AI has no follow-range attribute).
+    pub detection: f64,
+    /// Through-wall tracking is unlocked for the applied target (design 4.2).
+    pub tracking: bool,
+    /// Consecutive ticks the target was not in sight (counted while `tracking`).
+    pub unseen: i32,
+    /// Ticks until the next ping (a ping is taken when it reaches 0).
+    pub ping_timer: i32,
+    /// The last ping: the target's feet position at that time plus the inaccuracy offset.
+    pub ping_pos: Option<(f64, f64, f64)>,
+    /// A ping was taken this tick (the goals re-path to it).
+    pub ping_due: bool,
 }
 
 impl DmdMobState {
     /// The state of a fresh mob of the kind at `mob` in [`super::MOBS`]: nothing applied.
     pub fn new(mob: u8) -> DmdMobState {
-        DmdMobState { mob, applied: None, arrow_bonus: 0.0 }
+        DmdMobState { mob, applied: None, arrow_bonus: 0.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false }
+    }
+
+    /// Forgets the sight counter and the pings (the target changed, or it is in sight again).
+    pub fn reset_tracking(&mut self) {
+        self.unseen = 0;
+        self.ping_timer = 0;
+        self.ping_pos = None;
+        self.ping_due = false;
+    }
+
+    /// One tick of the through-wall tracking (design 4.2) for a target that `sees` says is in sight or not. Returns true when a ping
+    /// must be taken now: the target has been out of sight for more than vanilla's own 60 ticks, and then every `refresh` ticks
+    /// (the first one at tick 61). Seeing the target again resets everything.
+    pub fn sight_step(&mut self, sees: bool, refresh: i32) -> bool {
+        self.ping_due = false;
+        if sees {
+            self.reset_tracking();
+            return false;
+        }
+        self.unseen = self.unseen.saturating_add(1);
+        if self.unseen <= VANILLA_MEMORY {
+            return false;
+        }
+        self.ping_timer -= 1;
+        if self.ping_timer <= 0 {
+            self.ping_timer = refresh;
+            self.ping_due = true;
+        }
+        self.ping_due
+    }
+
+    /// Is the mob past vanilla's window with a ping to walk to (the goals then aim at the ping instead of the target)?
+    pub fn pinging(&self) -> Option<(f64, f64, f64)> {
+        if self.tracking && self.unseen > VANILLA_MEMORY {
+            self.ping_pos
+        } else {
+            None
+        }
     }
 }
 
@@ -57,6 +110,11 @@ impl DmdWorld {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
+    /// Does the system scale the kind of this mob (`mobs=`)?
+    pub fn mob_on(&self, st: &DmdMobState) -> bool {
+        self.config.mob_enabled(super::MOBS[st.mob as usize])
+    }
+
     /// Is this username exempt (case-insensitive)?
     pub fn is_exempt(&self, name: &str) -> bool {
         self.exempt.contains(&name.to_lowercase())
@@ -84,5 +142,60 @@ mod tests {
         d.set_config(Arc::new(DmdConfig { exempt_players: vec!["bob".into()], ..DmdConfig::default() }));
         assert_eq!(d.epoch, 1);
         assert!(!d.is_exempt("alice") && d.is_exempt("BOB"));
+    }
+
+    #[test]
+    fn a_target_in_sight_keeps_the_counters_at_zero() {
+        let mut st = DmdMobState::new(0);
+        for _ in 0..100 {
+            assert!(!st.sight_step(true, 40));
+        }
+        assert_eq!((st.unseen, st.ping_timer, st.ping_pos, st.ping_due), (0, 0, None, false));
+    }
+
+    #[test]
+    fn pings_start_after_vanillas_60_unseen_ticks_and_repeat_every_refresh_ticks() {
+        let mut st = DmdMobState::new(0);
+        st.tracking = true;
+        let mut pings = Vec::new();
+        for tick in 1..=200 {
+            if st.sight_step(false, 40) {
+                pings.push(tick);
+            }
+        }
+        assert_eq!(pings, vec![61, 101, 141, 181], "the first at 61, then every 40");
+        assert_eq!(st.unseen, 200);
+        // a window of 1 ping per tick for refresh 1
+        let mut st = DmdMobState::new(0);
+        let n = (1..=70).filter(|_| st.sight_step(false, 1)).count();
+        assert_eq!(n, 10);
+    }
+
+    #[test]
+    fn seeing_the_target_again_resets_the_window_and_the_ping() {
+        let mut st = DmdMobState::new(0);
+        st.tracking = true;
+        for _ in 0..70 {
+            st.sight_step(false, 40);
+        }
+        st.ping_pos = Some((1.0, 2.0, 3.0));
+        assert_eq!(st.pinging(), Some((1.0, 2.0, 3.0)));
+        assert!(!st.sight_step(true, 40));
+        assert_eq!((st.unseen, st.pinging()), (0, None));
+        // the window starts again: no ping for 60 ticks
+        assert_eq!((1..=60).filter(|_| st.sight_step(false, 40)).count(), 0);
+        assert!(st.sight_step(false, 40));
+    }
+
+    #[test]
+    fn pinging_needs_tracking_and_the_end_of_vanillas_window() {
+        let mut st = DmdMobState::new(0);
+        st.ping_pos = Some((1.0, 2.0, 3.0));
+        st.unseen = 61;
+        assert_eq!(st.pinging(), None, "not unlocked");
+        st.tracking = true;
+        assert_eq!(st.pinging(), Some((1.0, 2.0, 3.0)));
+        st.unseen = 60;
+        assert_eq!(st.pinging(), None, "vanilla's own window");
     }
 }

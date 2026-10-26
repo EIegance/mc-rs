@@ -14,6 +14,7 @@ use super::*;
 use super::ai::Navigation;
 use super::mobs::AnimalCtx;
 use crate::entity::{Aabb, Entity, EntityBase, LivingBase, MobBase, MobKind, TameState, TargetGoal, TargetKind, TargetSelector};
+use crate::dmd_ext::DmdMobState;
 use crate::math_helper::floor_d;
 
 /// `Monster.FILTER`: the mobs that implement `Monster`.
@@ -133,7 +134,8 @@ impl World {
         if !ax.vil.is_valid_goal_target(floor_d(tx), floor_d(ty), floor_d(tz)) {
             return false;
         }
-        if check_visibility && !self.mob_can_see_cached(e, l, t) {
+        // Dynamic Mob Difficulty (`tracking.hear-range`): a player of a tracking level close by is noticed without line of sight
+        if check_visibility && !self.dmd_hears(e, ax.dmd.as_ref(), t) && !self.mob_can_see_cached(e, l, t) {
             return false;
         }
         if let Some((flag, cooldown)) = nav_state {
@@ -166,7 +168,7 @@ impl World {
     }
 
     /// `TrackTargetGoal.shouldContinue()`.
-    fn track_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, check_visibility: bool, time_without_visibility: &mut i32) -> bool {
+    fn track_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, check_visibility: bool, time_without_visibility: &mut i32, dmd: Option<DmdMobState>) -> bool {
         let Some(t) = m.attack_target else { return false };
         if !self.entity_alive(t) {
             return false;
@@ -177,13 +179,21 @@ impl World {
         if dx * dx + dy * dy + dz * dz > range * range {
             return false;
         }
-        if check_visibility {
+        // Dynamic Mob Difficulty (design 4.2): a target of a tracking level is kept `tracking.memory-ticks` instead of 60 unseen ticks,
+        // but not beyond `tracking.max-distance`; a heard player is not asked for sight
+        let tracking = dmd.filter(|s| s.tracking).and(self.dmd.as_deref()).map(|d| (d.config.tracking_memory_ticks, d.config.tracking_max_distance));
+        if check_visibility && !(tracking.is_some() && self.dmd_hears(e, dmd.as_ref(), t)) {
             if self.mob_can_see_cached(e, l, t) {
                 *time_without_visibility = 0;
             } else {
                 *time_without_visibility += 1;
-                if *time_without_visibility > 60 {
+                if *time_without_visibility > tracking.map_or(60, |t| t.0) {
                     return false;
+                }
+                if let Some((_, max_distance)) = tracking {
+                    if dx * dx + dy * dy + dz * dz > max_distance * max_distance {
+                        return false;
+                    }
                 }
             }
         }
@@ -197,18 +207,18 @@ impl World {
         !ts.goals.iter().enumerate().any(|(j, (pj, _))| j != i && p >= *pj && ts.active.contains(&j))
     }
 
-    fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, goal: &mut TargetGoal) -> bool {
+    fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, goal: &mut TargetGoal, dmd: Option<DmdMobState>) -> bool {
         match goal {
             TargetGoal::Revenge { time_without_visibility, .. }
             | TargetGoal::AttackWithOwner { time_without_visibility, .. }
             | TargetGoal::OwnerHurt { time_without_visibility, .. }
             | TargetGoal::ActiveNonUndead { time_without_visibility, .. }
-            | TargetGoal::TrackIronGolem { time_without_visibility, .. } => self.track_should_continue(e, l, m, false, time_without_visibility),
+            | TargetGoal::TrackIronGolem { time_without_visibility, .. } => self.track_should_continue(e, l, m, false, time_without_visibility, dmd),
             TargetGoal::ActiveTarget { check_visibility, time_without_visibility, .. }
             | TargetGoal::UntamedActiveTarget { check_visibility, time_without_visibility, .. }
             | TargetGoal::ActiveMonster { check_visibility, time_without_visibility, .. } => {
                 let cv = *check_visibility;
-                self.track_should_continue(e, l, m, cv, time_without_visibility)
+                self.track_should_continue(e, l, m, cv, time_without_visibility, dmd)
             }
         }
     }
@@ -331,7 +341,11 @@ impl World {
                 match kind {
                     TargetKind::Player | TargetKind::Sheep | TargetKind::Villager | TargetKind::Chicken => {
                         let range = l.follow_range();
-                        let b = e.shape.grown(range, 4.0, range);
+                        // Dynamic Mob Difficulty (design 4.1): with a detection bonus online the query is wider and each player is
+                        // tested against the range of his own level; otherwise vanilla's box
+                        let wide = *kind == TargetKind::Player && self.dmd_detects(ax.dmd.as_ref());
+                        let reach = if wide { range + self.dmd.as_deref().map_or(0.0, |d| d.max_detect_bonus) } else { range };
+                        let b = e.shape.grown(reach, 4.0, reach);
                         let mut found: Vec<(u64, f64)> = Vec::new();
                         let cv = *check_visibility;
                         let want_sheep = *kind == TargetKind::Sheep;
@@ -345,6 +359,9 @@ impl World {
                                 Some(Entity::PathMob(o)) if want_sheep && o.kind == MobKind::Sheep => {}
                                 Some(Entity::PathMob(o)) if want_villager && o.kind == MobKind::Villager => {}
                                 _ => continue,
+                            }
+                            if wide && !self.dmd_player_in_reach(e, range, id) {
+                                continue;
                             }
                             if !self.track_can_target(e, l, m, nav, ax, Some(id), cv, None) {
                                 continue;
@@ -457,7 +474,7 @@ impl World {
         if t % 3 == 0 {
             for i in 0..ts.goals.len() {
                 if let Some(pos) = ts.active.iter().position(|&a| a == i) {
-                    if Self::target_can_use(ts, i) && self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1) {
+                    if Self::target_can_use(ts, i) && self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd) {
                         continue;
                     }
                     // TrackTargetGoal.stop
@@ -473,7 +490,7 @@ impl World {
             let mut k = 0;
             while k < ts.active.len() {
                 let i = ts.active[k];
-                if !self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1) {
+                if !self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd) {
                     Self::wolf_set_attack_target(m, &mut ax.tame, kind == MobKind::Wolf, None);
                     ts.active.remove(k);
                 } else {

@@ -63,21 +63,35 @@ impl World {
 
     /// `World.findPath(entity, target, 16.0F, true, false, false, true)`.
     pub(super) fn old_path_to_entity(&mut self, e: &EntityBase, l: &LivingBase, target: u64) -> Option<Path> {
+        self.old_path_to_entity_range(e, l, target, 16.0)
+    }
+
+    /// The same search with another range (Dynamic Mob Difficulty: 16 plus the detection bonus of the target's level).
+    pub(super) fn old_path_to_entity_range(&mut self, e: &EntityBase, l: &LivingBase, target: u64, range: f32) -> Option<Path> {
         let (tx, _, tz, _, min_y, _) = self.target_body(target)?;
         let mut nav = Navigation::new();
         nav.can_swim = true;
-        self.find_path_to_entity(e, l.in_water, &nav, (tx, min_y, tz), 16.0, 3)
+        self.find_path_to_entity(e, l.in_water, &nav, (tx, min_y, tz), range, 3)
+    }
+
+    /// `getNearestPlayerToAttack` of the old AI's `findTarget`s: with the Dynamic Mob Difficulty detection bonus when `detect`.
+    fn old_nearest_player(&self, detect: bool, x: f64, y: f64, z: f64, range: f64) -> Option<u64> {
+        if detect {
+            self.dmd_nearest_player(x, y, z, range)
+        } else {
+            self.nearest_player_to_attack(x, y, z, range)
+        }
     }
 
     /// `PathFinderMobEntity.findTarget()` of a spider or an enderman.
-    fn old_find_target(&mut self, e: &EntityBase, l: &mut LivingBase, kind: MobKind, ender: &mut EnderState, pigman: &crate::entity::PigmanState) -> Option<u64> {
+    fn old_find_target(&mut self, e: &EntityBase, l: &mut LivingBase, kind: MobKind, ender: &mut EnderState, pigman: &crate::entity::PigmanState, detect: bool) -> Option<u64> {
         match kind {
             // ZombiePigmanEntity.findTarget: nothing until it is angry, then MonsterEntity.findTarget
             MobKind::ZombiePigman => {
                 if pigman.anger == 0 {
                     return None;
                 }
-                let p = self.nearest_player_to_attack(e.x, e.y, e.z, 16.0)?;
+                let p = self.old_nearest_player(detect, e.x, e.y, e.z, 16.0)?;
                 if self.mob_can_see(e, l, p) {
                     Some(p)
                 } else {
@@ -86,7 +100,7 @@ impl World {
             }
             // MonsterEntity.findTarget: the nearest player within 16 that it sees
             MobKind::Blaze => {
-                let p = self.nearest_player_to_attack(e.x, e.y, e.z, 16.0)?;
+                let p = self.old_nearest_player(detect, e.x, e.y, e.z, 16.0)?;
                 if self.mob_can_see(e, l, p) {
                     Some(p)
                 } else {
@@ -96,13 +110,13 @@ impl World {
             MobKind::Spider | MobKind::CaveSpider => {
                 let b = self.entity_brightness(e);
                 if b < 0.5f32 {
-                    self.nearest_player_to_attack(e.x, e.y, e.z, 16.0)
+                    self.old_nearest_player(detect, e.x, e.y, e.z, 16.0)
                 } else {
                     None
                 }
             }
             // SilverfishEntity.findTarget: the nearest player within 8 (no line of sight needed)
-            MobKind::Silverfish => self.nearest_player_to_attack(e.x, e.y, e.z, 8.0),
+            MobKind::Silverfish => self.old_nearest_player(detect, e.x, e.y, e.z, 8.0),
             MobKind::Enderman => {
                 let p = self.nearest_player_to_attack(e.x, e.y, e.z, 64.0)?;
                 if self.enderman_looked_at_by(e, p) {
@@ -233,12 +247,14 @@ impl World {
         // stoppedMoving = hasStoppedMoving() (false); a blaze's targetInSight sets it
         let mut stopped_moving = false;
         if m.walk_target.is_none() {
-            m.walk_target = self.old_find_target(e, l, kind, ender, pigman);
+            // Dynamic Mob Difficulty (design 4.1): the search honours the detection bonus of each player's level
+            let detect = self.dmd_detects(dmd.as_ref());
+            m.walk_target = self.old_find_target(e, l, kind, ender, pigman, detect);
             if let Some(st) = dmd.as_mut() {
                 self.dmd_reconcile(l, st, m.walk_target);
             }
             if let Some(t) = m.walk_target {
-                *path = self.old_path_to_entity(e, l, t);
+                *path = self.old_path_to_entity_range(e, l, t, 16.0 + dmd.map_or(0.0, |s| s.detection) as f32);
             }
         } else if self.entity_alive(m.walk_target.expect("some")) {
             let t = m.walk_target.expect("some");
@@ -259,7 +275,7 @@ impl World {
             _ => None,
         };
         if let Some(t) = walk_target {
-            *path = self.old_path_to_entity(e, l, t);
+            *path = self.old_path_to_entity_range(e, l, t, 16.0 + dmd.map_or(0.0, |s| s.detection) as f32);
         } else {
             // the wandering path: a new one on 1 tick in 180 (none yet) or 120, unless away from players for 100 ticks
             let rolled = !stopped_moving && ((path.is_none() && l.random.next_int_bounded(180) == 0) || l.random.next_int_bounded(120) == 0 || *fast_cooldown > 0);
