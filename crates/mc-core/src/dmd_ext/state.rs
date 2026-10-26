@@ -15,6 +15,17 @@ pub const VANILLA_MEMORY: i32 = 60;
 /// The key of the modifiers now on a mob: the target's entity id, its (capped) level and the reload epoch (design 2.1).
 pub type AppliedKey = (u64, i32, u32);
 
+/// The parkour leap of a mob (design 4.3): none, walking to the take-off edge, or in the air.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum LeapState {
+    #[default]
+    None,
+    /// Walking to `edge` (x, z) along `dir`; `block` is the landing block column, `aim` the point of it to land on, `land_top` its top.
+    Approach { edge: (f64, f64), dir: (f64, f64), block: (i32, i32), aim: (f64, f64), land_top: f64, ticks: i32 },
+    /// Flying along `dir` with a full forward input; `airborne` once the feet have left the ground.
+    Air { dir: (f64, f64), ticks: i32, airborne: bool },
+}
+
 /// Per mob state (design 2.3; `Copy`, never saved, never part of an estate dump). Later slices add the ability state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DmdMobState {
@@ -48,12 +59,18 @@ pub struct DmdMobState {
     pub burst_timer: i32,
     /// The explosion power this creeper adds to vanilla's (0 = vanilla), from the applied target's level.
     pub blast_bonus: f64,
+    /// The parkour leap is unlocked for the applied target (a new-AI kind only, design 4.3).
+    pub parkour: bool,
+    /// The running leap.
+    pub leap: LeapState,
+    /// Ticks until the next jump search (0: search now).
+    pub parkour_check: i32,
 }
 
 impl DmdMobState {
     /// The state of a fresh mob of the kind at `mob` in [`super::MOBS`]: nothing applied.
     pub fn new(mob: u8) -> DmdMobState {
-        DmdMobState { mob, applied: None, arrow_bonus: 0.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false, lunge: false, lunge_cooldown: 0, burst: false, burst_left: 0, burst_timer: 0, blast_bonus: 0.0 }
+        DmdMobState { mob, applied: None, arrow_bonus: 0.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false, lunge: false, lunge_cooldown: 0, burst: false, burst_left: 0, burst_timer: 0, blast_bonus: 0.0, parkour: false, leap: LeapState::None, parkour_check: 0 }
     }
 
     /// Forgets the sight counter and the pings (the target changed, or it is in sight again).
@@ -62,6 +79,12 @@ impl DmdMobState {
         self.ping_timer = 0;
         self.ping_pos = None;
         self.ping_due = false;
+    }
+
+    /// Drops a running leap and the search countdown (the target changed, or the ability was lost).
+    pub fn reset_leap(&mut self) {
+        self.leap = LeapState::None;
+        self.parkour_check = 0;
     }
 
     /// Drops a running burst (the goal stopped, or the target changed).
@@ -112,13 +135,16 @@ pub struct DmdWorld {
     pub random: JavaRandom,
     /// The largest detection bonus (blocks) among the online non-exempt players this tick; 0 = the vanilla query.
     pub max_detect_bonus: f64,
+    /// Parkour statistics: jump searches run, leaps started (tests and the tick-cost bench read them).
+    pub parkour_searches: u64,
+    pub parkour_leaps: u64,
 }
 
 impl DmdWorld {
     /// The runtime of a world with `seed`, starting from `config` (its `exempt.players` become the exempt set).
     pub fn new(config: Arc<DmdConfig>, seed: i64) -> DmdWorld {
         let exempt = config.exempt_players.iter().map(|n| n.to_lowercase()).collect();
-        DmdWorld { config, epoch: 0, exempt, random: JavaRandom::new(seed ^ RANDOM_SEED_MIX), max_detect_bonus: 0.0 }
+        DmdWorld { config, epoch: 0, exempt, random: JavaRandom::new(seed ^ RANDOM_SEED_MIX), max_detect_bonus: 0.0, parkour_searches: 0, parkour_leaps: 0 }
     }
 
     /// Replaces the config (a `/mobdifficulty reload`): the exempt set follows it and every mob re-applies.

@@ -39,6 +39,10 @@ pub fn dmd_apply(cfg: &DmdConfig, l: &mut LivingBase, st: &mut DmdMobState, leve
     st.tracking = u.is_some_and(|u| u.tracking);
     st.lunge = st.mob == 3 && u.is_some_and(|u| u.lunge);
     st.burst = st.mob == 1 && u.is_some_and(|u| u.burst);
+    st.parkour = dmd_ext::new_ai(st.mob) && u.is_some_and(|u| u.parkour);
+    if !st.parkour {
+        st.reset_leap();
+    }
     st.blast_bonus = if st.mob == 3 { u.map_or(0.0, |u| u.blast_bonus) } else { 0.0 };
     if !st.burst {
         st.reset_burst();
@@ -290,6 +294,7 @@ impl World {
         if key.map(|k| k.0) != st.applied.map(|k| k.0) {
             st.reset_tracking();
             st.reset_burst();
+            st.reset_leap();
         }
         st.applied = key;
         dmd_apply(&d.config, l, st, key.map(|k| k.1));

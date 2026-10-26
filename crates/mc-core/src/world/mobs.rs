@@ -3136,7 +3136,14 @@ impl World {
         ax.attack_target = m.attack_target;
         ax.safe_fall = self.mob_safe_fall(l, m.attack_target);
         self.goal_selector_tick(e, l, m, nav, look, g, ax);
-        self.nav_tick(e, l, nav, mv);
+        // Dynamic Mob Difficulty: the parkour leap (design 4.3) steers the mob itself while it runs, the navigation stands by
+        let leaping = match ax.dmd.as_mut() {
+            Some(st) => self.dmd_parkour_tick(e, l, nav, mv, st, m.attack_target),
+            None => false,
+        };
+        if !leaping {
+            self.nav_tick(e, l, nav, mv);
+        }
         if ax.kind == MobKind::Villager {
             // VillagerEntity.mobAiTick (it extends PassiveEntity: no AnimalEntity.mobAiTick)
             self.villager_ai_tick(e, l, ax);

@@ -81,6 +81,7 @@ mod monsters;
 mod enchanting;
 mod old_ai;
 pub mod dmd;
+mod dmd_parkour;
 mod combat;
 mod protection;
 mod targets;

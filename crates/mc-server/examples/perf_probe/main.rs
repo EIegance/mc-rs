@@ -306,6 +306,7 @@ fn run() {
     let mut dmd_level: Option<i32> = None;
     let mut mobs = 0usize;
     let mut vulnerable = false;
+    let mut no_parkour = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -320,6 +321,7 @@ fn run() {
             "--dmd" => dmd_level = Some(args.next().unwrap().parse().unwrap()),
             "--mobs" => mobs = args.next().unwrap().parse().unwrap(),
             "--vulnerable" => vulnerable = true,
+            "--no-parkour" => no_parkour = true,
             p => phases.push(p.to_string()),
         }
     }
@@ -410,7 +412,7 @@ fn run() {
                 }
                 if dmd_level.is_some() {
                     // DMD-8: the extension on with its defaults (the off arm is the vanilla path: no flag, no DmdWorld)
-                    server.set_mob_difficulty(Some(std::sync::Arc::new(mc_core::dmd_ext::DmdConfig::default())));
+                    server.set_mob_difficulty(Some(std::sync::Arc::new(mc_core::dmd_ext::DmdConfig { parkour_enabled: !no_parkour, ..mc_core::dmd_ext::DmdConfig::default() })));
                 }
                 server.world.day_time = 13800;
                 server.world.difficulty = 2;
@@ -479,6 +481,9 @@ fn run() {
                         .count();
                     let targeted = server.world.entity_map.values().filter(|e| matches!(e, Entity::PathMob(m) if m.mob.attack_target.is_some())).count();
                     p.notes.push(format!("dmd speed bonus on {boosted} mobs at the end; {near} mobs within 32 blocks; {targeted} with an attack target"));
+                    if let Some(d) = server.world.dmd.as_deref() {
+                        p.notes.push(format!("dmd parkour: {} jump searches, {} leaps", d.parkour_searches, d.parkour_leaps));
+                    }
                 }
             }
             "crowd" => {
