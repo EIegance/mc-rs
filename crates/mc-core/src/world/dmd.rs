@@ -37,6 +37,12 @@ pub fn dmd_apply(cfg: &DmdConfig, l: &mut LivingBase, st: &mut DmdMobState, leve
     };
     st.detection = u.map_or(0.0, |u| u.detection_blocks);
     st.tracking = u.is_some_and(|u| u.tracking);
+    st.lunge = st.mob == 3 && u.is_some_and(|u| u.lunge);
+    st.burst = st.mob == 1 && u.is_some_and(|u| u.burst);
+    st.blast_bonus = if st.mob == 3 { u.map_or(0.0, |u| u.blast_bonus) } else { 0.0 };
+    if !st.burst {
+        st.reset_burst();
+    }
     st.arrow_bonus = match u {
         Some(u) if st.mob == 1 && cfg.damage_arrows => u.damage,
         _ => 0.0,
@@ -56,6 +62,27 @@ pub fn detect_range(range: f64, bonus: f64, sneaking: bool) -> f64 {
         r *= 0.8f32 as f64;
     }
     r
+}
+
+/// The creeper lunge velocity (design 4.4): the spider's leap formula with the configured strengths. `dx` / `dz` is the vector to the
+/// target, `d` its horizontal length, `(vx, vz)` the creeper's current horizontal velocity. Returns the new `(vx, vy, vz)`.
+pub fn lunge_velocity(cfg: &DmdConfig, dx: f64, dz: f64, d: f64, vx: f64, vz: f64) -> (f64, f64, f64) {
+    (
+        dx / d * cfg.lunge_horizontal * 0.8f32 as f64 + vx * 0.2f32 as f64,
+        cfg.lunge_vertical,
+        dz / d * cfg.lunge_horizontal * 0.8f32 as f64 + vz * 0.2f32 as f64,
+    )
+}
+
+/// A creeper's explosion power: vanilla's `radius` (3, charged 6), plus `bonus` (Dynamic Mob Difficulty, design addendum "creeper
+/// blast"). A bonus of 0.0 gives vanilla's exact value.
+pub fn blast_power(radius: i32, bonus: f64) -> f32 {
+    let power = radius as f32;
+    if bonus != 0.0 {
+        power + bonus as f32
+    } else {
+        power
+    }
 }
 
 /// The offset of a tracking ping from the true position: uniform in `[-inaccuracy, inaccuracy)` per axis from two draws of the
@@ -162,6 +189,79 @@ impl World {
 }
 
 impl World {
+    /// Once per AI tick before the goals: the lunge cooldown runs down.
+    pub(super) fn dmd_cooldown_tick(st: &mut DmdMobState) {
+        if st.lunge_cooldown > 0 {
+            st.lunge_cooldown -= 1;
+        }
+    }
+
+    /// The creeper lunge (design 4.4), called from the ignite goal's tick when the fuse burns up (`target` in sight within 7 blocks):
+    /// a grounded creeper whose fuse reached `lunge.min-fuse-ticks`, with the target between the two distances and the cooldown over,
+    /// leaps at it. The chance draw (only below 1.0) comes from the extension's Random, and only once everything else allows.
+    pub(super) fn dmd_creeper_lunge(&self, e: &mut EntityBase, l: &LivingBase, st: &mut DmdMobState, target: (f64, f64)) {
+        let Some(d) = self.dmd.as_deref() else { return };
+        let cfg = &*d.config;
+        if !st.lunge || st.lunge_cooldown > 0 || !e.on_ground || !d.mob_on(st) {
+            return;
+        }
+        if l.creeper_fuse.unwrap_or(0) < cfg.lunge_min_fuse_ticks {
+            return;
+        }
+        let (dx, dz) = (target.0 - e.x, target.1 - e.z);
+        let dist = (dx * dx + dz * dz).sqrt();
+        if !(dist > cfg.lunge_min_distance && dist < cfg.lunge_max_distance) {
+            return;
+        }
+        if cfg.lunge_chance < 1.0 && f64::from(d.random.next_float()) >= cfg.lunge_chance {
+            return;
+        }
+        let (vx, vy, vz) = lunge_velocity(cfg, dx, dz, dist, e.velocity_x, e.velocity_z);
+        e.velocity_x = vx;
+        e.velocity_y = vy;
+        e.velocity_z = vz;
+        e.velocity_dirty = true;
+        st.lunge_cooldown = cfg.lunge_cooldown_ticks;
+    }
+
+    /// After a skeleton's vanilla shot (design 4.5): a burst-unlocked target starts a burst of `burst.shots` arrows and the reload
+    /// grows by `burst.extra-cooldown-ticks`. Returns the extra ticks to add to the reload (0: no burst).
+    pub(super) fn dmd_burst_start(&self, st: &mut DmdMobState) -> i32 {
+        let Some(d) = self.dmd.as_deref() else { return 0 };
+        let cfg = &*d.config;
+        if !st.burst || cfg.burst_shots <= 1 || !d.mob_on(st) {
+            return 0;
+        }
+        st.burst_left = cfg.burst_shots - 1;
+        st.burst_timer = cfg.burst_interval_ticks;
+        cfg.burst_extra_cooldown_ticks
+    }
+
+    /// One tick of a running burst, before vanilla's reload countdown: at the end of the interval the next arrow is shot when the
+    /// target is in sight and in range (`(divergence scale, damage scale)` for the arrow is returned), otherwise the burst is dropped.
+    pub(super) fn dmd_burst_step(&self, st: &mut DmdMobState, can_shoot: bool) -> Option<(f64, f64)> {
+        if st.burst_left <= 0 {
+            return None;
+        }
+        let Some(d) = self.dmd.as_deref().filter(|d| st.burst && d.mob_on(st)) else {
+            st.reset_burst();
+            return None;
+        };
+        st.burst_timer -= 1;
+        if st.burst_timer > 0 {
+            return None;
+        }
+        if !can_shoot {
+            st.reset_burst();
+            return None;
+        }
+        st.burst_left -= 1;
+        st.burst_timer = d.config.burst_interval_ticks;
+        Some((d.config.burst_divergence_scale, d.config.burst_damage_scale))
+    }
+}
+
+impl World {
     /// The difficulty state of a mob of kind `kind` (skeleton type `skeleton_type`): `Some` when the extension is on and the kind is
     /// one it scales.
     pub(super) fn dmd_state_for(&self, kind: crate::entity::MobKind, skeleton_type: i32) -> Option<DmdMobState> {
@@ -189,6 +289,7 @@ impl World {
         }
         if key.map(|k| k.0) != st.applied.map(|k| k.0) {
             st.reset_tracking();
+            st.reset_burst();
         }
         st.applied = key;
         dmd_apply(&d.config, l, st, key.map(|k| k.1));
@@ -350,6 +451,33 @@ mod tests {
             assert!(!AttrMod { name: mc_jvm::JString::from("x"), amount: 0.1, operation: 1, id }.serialized());
         }
         assert!(AttrMod { name: mc_jvm::JString::from("x"), amount: 0.1, operation: 1, id: (1, 2) }.serialized());
+    }
+
+    #[test]
+    fn creeper_blast_is_vanilla_up_to_the_unlock_level_then_grows_to_the_cap() {
+        let cfg = DmdConfig::default();
+        let power = |level: i32, radius: i32| blast_power(radius, Unlocks::for_level(&cfg, level).blast_bonus);
+        assert_eq!((power(0, 3), power(30, 3), power(30, 6)), (3.0, 3.0, 6.0), "vanilla at and below the unlock level");
+        assert_eq!(power(31, 3), 3.0 + 0.02f64 as f32);
+        assert_eq!(power(40, 3), 3.0 + (0.02f64 * 10.0) as f32);
+        // level 80: 50 levels x 0.02 = exactly the cap of 1.0; level 200 stays at the cap, charged creepers too
+        assert_eq!((power(80, 3), power(80, 6)), (4.0, 7.0));
+        assert_eq!((power(200, 3), power(200, 6)), (4.0, 7.0), "capped");
+        // the switches
+        let off = DmdConfig { blast_enabled: false, ..DmdConfig::default() };
+        assert_eq!(Unlocks::for_level(&off, 80).blast_bonus, 0.0);
+        let custom = DmdConfig { blast_unlock_level: 10, blast_power_per_level: 0.5, blast_max_bonus: 2.0, ..DmdConfig::default() };
+        assert_eq!(Unlocks::for_level(&custom, 12).blast_bonus, 1.0);
+        assert_eq!(Unlocks::for_level(&custom, 50).blast_bonus, 2.0);
+        // only a creeper carries it, and only while it has a scaled target
+        let mut st = DmdMobState::new(3);
+        dmd_apply(&cfg, &mut living(), &mut st, Some(80));
+        assert_eq!(st.blast_bonus, 1.0);
+        dmd_apply(&cfg, &mut living(), &mut st, None);
+        assert_eq!(st.blast_bonus, 0.0);
+        let mut zombie = DmdMobState::new(0);
+        dmd_apply(&cfg, &mut living(), &mut zombie, Some(80));
+        assert_eq!(zombie.blast_bonus, 0.0);
     }
 
     #[test]

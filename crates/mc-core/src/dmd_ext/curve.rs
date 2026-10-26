@@ -43,6 +43,8 @@ pub struct Unlocks {
     pub parkour: bool,
     pub lunge: bool,
     pub burst: bool,
+    /// The explosion power a creeper adds at this level (0 at and below the unlock level, capped by `blast.max-bonus`).
+    pub blast_bonus: f64,
 }
 
 impl Unlocks {
@@ -61,6 +63,11 @@ impl Unlocks {
             parkour: unlocked(cfg.parkour_enabled, cfg.parkour_unlock_level),
             lunge: unlocked(cfg.lunge_enabled, cfg.lunge_unlock_level),
             burst: unlocked(cfg.burst_enabled, cfg.burst_unlock_level),
+            blast_bonus: if cfg.blast_enabled && l > cfg.blast_unlock_level {
+                (cfg.blast_power_per_level * (l - cfg.blast_unlock_level) as f64).min(cfg.blast_max_bonus)
+            } else {
+                0.0
+            },
         }
     }
 }

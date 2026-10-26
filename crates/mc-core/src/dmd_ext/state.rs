@@ -36,12 +36,24 @@ pub struct DmdMobState {
     pub ping_pos: Option<(f64, f64, f64)>,
     /// A ping was taken this tick (the goals re-path to it).
     pub ping_due: bool,
+    /// The creeper lunge is unlocked for the applied target (a creeper only, design 4.4).
+    pub lunge: bool,
+    /// Ticks until this creeper may lunge again.
+    pub lunge_cooldown: i32,
+    /// The skeleton burst is unlocked for the applied target (a skeleton only, design 4.5).
+    pub burst: bool,
+    /// Follow-up arrows of the running burst still to fire.
+    pub burst_left: i32,
+    /// Ticks until the next follow-up arrow.
+    pub burst_timer: i32,
+    /// The explosion power this creeper adds to vanilla's (0 = vanilla), from the applied target's level.
+    pub blast_bonus: f64,
 }
 
 impl DmdMobState {
     /// The state of a fresh mob of the kind at `mob` in [`super::MOBS`]: nothing applied.
     pub fn new(mob: u8) -> DmdMobState {
-        DmdMobState { mob, applied: None, arrow_bonus: 0.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false }
+        DmdMobState { mob, applied: None, arrow_bonus: 0.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false, lunge: false, lunge_cooldown: 0, burst: false, burst_left: 0, burst_timer: 0, blast_bonus: 0.0 }
     }
 
     /// Forgets the sight counter and the pings (the target changed, or it is in sight again).
@@ -50,6 +62,12 @@ impl DmdMobState {
         self.ping_timer = 0;
         self.ping_pos = None;
         self.ping_due = false;
+    }
+
+    /// Drops a running burst (the goal stopped, or the target changed).
+    pub fn reset_burst(&mut self) {
+        self.burst_left = 0;
+        self.burst_timer = 0;
     }
 
     /// One tick of the through-wall tracking (design 4.2) for a target that `sees` says is in sight or not. Returns true when a ping

@@ -1165,9 +1165,13 @@ impl World {
     /// its damage `range * 2 + (nextGaussian() * 0.25 + difficulty * 0.11F)` from the skeleton's Random (no power or
     /// punch enchantment on the bow; no flame, not a wither skeleton: not burning), the bow sound with the pitch from
     /// the skeleton's Random, the arrow added.
-    pub(super) fn skeleton_ranged_attack(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64, range: f32, dmd_arrow_bonus: Option<f64>) {
+    pub(super) fn skeleton_ranged_attack(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64, range: f32, dmd_arrow_bonus: Option<f64>, dmd_burst: Option<(f64, f64)>) {
         let eye = l.eye_height(e);
-        let divergence = (14 - self.difficulty * 4) as f32;
+        let mut divergence = (14 - self.difficulty * 4) as f32;
+        // Dynamic Mob Difficulty: a follow-up arrow of a burst is less accurate; a scale of 1.0 is skipped, not multiplied
+        if let Some((scale, _)) = dmd_burst.filter(|b| b.0 != 1.0) {
+            divergence = (divergence as f64 * scale) as f32;
+        }
         let mut a = self.new_aimed_arrow(e, eye, target, 1.6f32, divergence);
         // EnchantmentHelper.getLevel of power, punch (no arrow field for it yet) and flame on the stack in the hand (a tag with
         // no enchantments, a custom name, changes nothing)
@@ -1184,6 +1188,9 @@ impl World {
         // Dynamic Mob Difficulty (an extension): the arrow carries the target's damage bonus; skipped, not multiplied by 1.0, when off
         if let Some(bonus) = dmd_arrow_bonus {
             a.damage *= 1.0 + bonus;
+        }
+        if let Some((_, scale)) = dmd_burst.filter(|b| b.1 != 1.0) {
+            a.damage *= scale;
         }
         if punch > 0 {
             a.punch_level = punch;
