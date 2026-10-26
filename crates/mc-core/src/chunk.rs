@@ -489,34 +489,34 @@ impl Chunk {
     /// (the ordered set, then the current-tick list); those with x in `[chunkX*16 - 2, chunkX*16 + 16)` and the same
     /// for z (the original's asymmetric margin) are written. No match: no `TileTicks` tag at all.
     pub fn write_nbt(&self, world_time: i64, has_sky_light: bool, world_ticks: &[TickEntry]) -> NbtCompound {
-        let mut nbt = NbtCompound::new();
-        nbt.put("xPos", Nbt::Int(self.x));
-        nbt.put("zPos", Nbt::Int(self.z));
-        nbt.put("LastUpdate", Nbt::Long(world_time));
-        nbt.put("HeightMap", Nbt::IntArray(self.height_map.clone()));
-        nbt.put("TerrainPopulated", Nbt::Byte(self.terrain_populated as i8));
-        nbt.put("InhabitedTime", Nbt::Long(self.inhabited_time));
+        let mut nbt = NbtCompound::with_expected(11);
+        nbt.put_key(crate::nbt_key!("xPos"), Nbt::Int(self.x));
+        nbt.put_key(crate::nbt_key!("zPos"), Nbt::Int(self.z));
+        nbt.put_key(crate::nbt_key!("LastUpdate"), Nbt::Long(world_time));
+        nbt.put_key(crate::nbt_key!("HeightMap"), Nbt::IntArray(self.height_map.clone()));
+        nbt.put_key(crate::nbt_key!("TerrainPopulated"), Nbt::Byte(self.terrain_populated as i8));
+        nbt.put_key(crate::nbt_key!("InhabitedTime"), Nbt::Long(self.inhabited_time));
         let mut sections = NbtList::new();
         for s in self.sections.iter().flatten() {
-            let mut c = NbtCompound::new();
-            c.put("Y", Nbt::Byte((s.offset_y >> 4 & 0xFF) as u8 as i8));
-            c.put("Blocks", Nbt::ByteArray(s.blocks.clone()));
+            let mut c = NbtCompound::with_expected(7);
+            c.put_key(crate::nbt_key!("Y"), Nbt::Byte((s.offset_y >> 4 & 0xFF) as u8 as i8));
+            c.put_key(crate::nbt_key!("Blocks"), Nbt::ByteArray(s.blocks.clone()));
             if let Some(add) = &s.add {
-                c.put("Add", Nbt::ByteArray(add.clone()));
+                c.put_key(crate::nbt_key!("Add"), Nbt::ByteArray(add.clone()));
             }
-            c.put("Data", Nbt::ByteArray(s.data.clone()));
-            c.put("BlockLight", Nbt::ByteArray(s.block_light.clone()));
+            c.put_key(crate::nbt_key!("Data"), Nbt::ByteArray(s.data.clone()));
+            c.put_key(crate::nbt_key!("BlockLight"), Nbt::ByteArray(s.block_light.clone()));
             if has_sky_light {
-                c.put("SkyLight", Nbt::ByteArray(s.sky_light.clone().expect("NullPointerException")));
+                c.put_key(crate::nbt_key!("SkyLight"), Nbt::ByteArray(s.sky_light.clone().expect("NullPointerException")));
             } else {
-                c.put("SkyLight", Nbt::ByteArray(vec![0; s.block_light.len()]));
+                c.put_key(crate::nbt_key!("SkyLight"), Nbt::ByteArray(vec![0; s.block_light.len()]));
             }
             sections.add(Nbt::Compound(c));
         }
-        nbt.put("Sections", Nbt::List(sections));
-        nbt.put("Biomes", Nbt::ByteArray(self.biomes.clone()));
+        nbt.put_key(crate::nbt_key!("Sections"), Nbt::List(sections));
+        nbt.put_key(crate::nbt_key!("Biomes"), Nbt::ByteArray(self.biomes.clone()));
         // No entities yet (loading refuses chunks that have them). Block entities in the map's order.
-        nbt.put("Entities", Nbt::List(NbtList::new()));
+        nbt.put_key(crate::nbt_key!("Entities"), Nbt::List(NbtList::new()));
         let mut tile = NbtList::new();
         for (pos, be) in self.block_entities.iter() {
             let (x, z) = ((self.x << 4).wrapping_add(pos.x), (self.z << 4).wrapping_add(pos.z));
@@ -526,7 +526,7 @@ impl Chunk {
         for k in &self.kept_block_entities {
             tile.add(Nbt::Compound(k.nbt.clone()));
         }
-        nbt.put("TileEntities", Nbt::List(tile));
+        nbt.put_key(crate::nbt_key!("TileEntities"), Nbt::List(tile));
         let x0 = (self.x << 4).wrapping_sub(2);
         let x1 = x0.wrapping_add(16 + 2);
         let z0 = (self.z << 4).wrapping_sub(2);
@@ -535,17 +535,17 @@ impl Chunk {
         let mut any = false;
         for t in world_ticks.iter().filter(|t| t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1) {
             any = true;
-            let mut c = NbtCompound::new();
-            c.put("i", Nbt::Int(t.block));
-            c.put("x", Nbt::Int(t.x));
-            c.put("y", Nbt::Int(t.y));
-            c.put("z", Nbt::Int(t.z));
-            c.put("t", Nbt::Int(t.time.wrapping_sub(world_time) as i32));
-            c.put("p", Nbt::Int(t.priority));
+            let mut c = NbtCompound::with_expected(6);
+            c.put_key(crate::nbt_key!("i"), Nbt::Int(t.block));
+            c.put_key(crate::nbt_key!("x"), Nbt::Int(t.x));
+            c.put_key(crate::nbt_key!("y"), Nbt::Int(t.y));
+            c.put_key(crate::nbt_key!("z"), Nbt::Int(t.z));
+            c.put_key(crate::nbt_key!("t"), Nbt::Int(t.time.wrapping_sub(world_time) as i32));
+            c.put_key(crate::nbt_key!("p"), Nbt::Int(t.priority));
             ticks.add(Nbt::Compound(c));
         }
         if any {
-            nbt.put("TileTicks", Nbt::List(ticks));
+            nbt.put_key(crate::nbt_key!("TileTicks"), Nbt::List(ticks));
         }
         nbt
     }
@@ -1081,5 +1081,195 @@ mod tests {
         assert_eq!(c.block_entities.len(), 1, "a chest has one");
         c.add_block_entity(BlockEntity::Chest(ChestBlockEntity::default()), 3, 5, 4).unwrap();
         assert_eq!(c.block_entities.len(), 1, "a second one at the same place replaces the first");
+    }
+}
+
+#[cfg(test)]
+mod write_nbt_equivalence {
+    use super::*;
+    use mc_jvm::JString;
+    use crate::block_entity::ChestBlockEntity;
+
+    impl Chunk {
+        /// The chunk writer as it was before PERF-8: every key a fresh `JString`, every compound grown one `put` at a time.
+        pub(crate) fn write_nbt_reference(&self, world_time: i64, has_sky_light: bool, world_ticks: &[TickEntry]) -> NbtCompound {
+            let mut nbt = NbtCompound::new();
+            nbt.put("xPos", Nbt::Int(self.x));
+            nbt.put("zPos", Nbt::Int(self.z));
+            nbt.put("LastUpdate", Nbt::Long(world_time));
+            nbt.put("HeightMap", Nbt::IntArray(self.height_map.clone()));
+            nbt.put("TerrainPopulated", Nbt::Byte(self.terrain_populated as i8));
+            nbt.put("InhabitedTime", Nbt::Long(self.inhabited_time));
+            let mut sections = NbtList::new();
+            for s in self.sections.iter().flatten() {
+                let mut c = NbtCompound::new();
+                c.put("Y", Nbt::Byte((s.offset_y >> 4 & 0xFF) as u8 as i8));
+                c.put("Blocks", Nbt::ByteArray(s.blocks.clone()));
+                if let Some(add) = &s.add {
+                    c.put("Add", Nbt::ByteArray(add.clone()));
+                }
+                c.put("Data", Nbt::ByteArray(s.data.clone()));
+                c.put("BlockLight", Nbt::ByteArray(s.block_light.clone()));
+                if has_sky_light {
+                    c.put("SkyLight", Nbt::ByteArray(s.sky_light.clone().expect("NullPointerException")));
+                } else {
+                    c.put("SkyLight", Nbt::ByteArray(vec![0; s.block_light.len()]));
+                }
+                sections.add(Nbt::Compound(c));
+            }
+            nbt.put("Sections", Nbt::List(sections));
+            nbt.put("Biomes", Nbt::ByteArray(self.biomes.clone()));
+            // No entities yet (loading refuses chunks that have them). Block entities in the map's order.
+            nbt.put("Entities", Nbt::List(NbtList::new()));
+            let mut tile = NbtList::new();
+            for (pos, be) in self.block_entities.iter() {
+                let (x, z) = ((self.x << 4).wrapping_add(pos.x), (self.z << 4).wrapping_add(pos.z));
+                tile.add(Nbt::Compound(be.clone().write_nbt(x, pos.y, z)));
+            }
+            // the kept ones after the port's, verbatim
+            for k in &self.kept_block_entities {
+                tile.add(Nbt::Compound(k.nbt.clone()));
+            }
+            nbt.put("TileEntities", Nbt::List(tile));
+            let x0 = (self.x << 4).wrapping_sub(2);
+            let x1 = x0.wrapping_add(16 + 2);
+            let z0 = (self.z << 4).wrapping_sub(2);
+            let z1 = z0.wrapping_add(16 + 2);
+            let mut ticks = NbtList::new();
+            let mut any = false;
+            for t in world_ticks.iter().filter(|t| t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1) {
+                any = true;
+                let mut c = NbtCompound::new();
+                c.put("i", Nbt::Int(t.block));
+                c.put("x", Nbt::Int(t.x));
+                c.put("y", Nbt::Int(t.y));
+                c.put("z", Nbt::Int(t.z));
+                c.put("t", Nbt::Int(t.time.wrapping_sub(world_time) as i32));
+                c.put("p", Nbt::Int(t.priority));
+                ticks.add(Nbt::Compound(c));
+            }
+            if any {
+                nbt.put("TileTicks", Nbt::List(ticks));
+            }
+            nbt
+        }
+
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, n: u32) -> u32 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as u32) % n
+        }
+    }
+
+    fn random_chunk(r: &mut Lcg, sky: bool) -> (Chunk, Vec<TickEntry>) {
+        let (cx, cz) = (r.next(2001) as i32 - 1000, r.next(2001) as i32 - 1000);
+        let mut c = Chunk::empty(cx, cz);
+        c.terrain_populated = r.next(2) == 0;
+        c.inhabited_time = r.next(100000) as i64;
+        for v in c.height_map.iter_mut() {
+            *v = r.next(256) as i32;
+        }
+        for b in c.biomes.iter_mut() {
+            *b = r.next(40) as u8;
+        }
+        for i in 0..16 {
+            if r.next(3) == 0 {
+                continue;
+            }
+            let mut s = Section::new(i * 16, sky);
+            for _ in 0..r.next(40) {
+                let id = if r.next(4) == 0 { 256 + r.next(100) as i32 } else { r.next(200) as i32 };
+                s.set_block(r.next(16) as i32, r.next(16) as i32, r.next(16) as i32, id);
+            }
+            c.sections[i as usize] = Some(Box::new(s));
+        }
+        for _ in 0..1 + r.next(8) {
+            let (x, z) = (r.next(16) as i32, r.next(16) as i32);
+            let y = r.next(16) as i32;
+            if let Some(s) = c.sections[0].as_mut() {
+                s.set_block(x, y, z, if r.next(2) == 0 { 54 } else { 63 });
+                let be = if r.next(2) == 0 {
+                    BlockEntity::Chest(ChestBlockEntity::default())
+                } else {
+                    BlockEntity::create(63).unwrap()
+                };
+                let _ = c.add_block_entity(be, cx * 16 + x, y, cz * 16 + z);
+            }
+        }
+        let mut ticks = Vec::new();
+        for _ in 0..r.next(12) {
+            ticks.push(TickEntry {
+                block: r.next(200) as i32,
+                x: cx * 16 - 4 + r.next(24) as i32,
+                y: r.next(256) as i32,
+                z: cz * 16 - 4 + r.next(24) as i32,
+                time: 1000 + r.next(500) as i64,
+                priority: r.next(3) as i32 - 1,
+            });
+        }
+        (c, ticks)
+    }
+
+    /// The written bytes (so the Java HashMap iteration order of every compound) are those of the old writer, for chunks
+    /// with and without sky light, `Add` arrays, block entities and pending ticks.
+    #[test]
+    fn chunk_nbt_bytes_equal_the_reference_writer() {
+        let mut r = Lcg(0x5eed);
+        let (mut with_add, mut with_be, mut with_ticks, mut without_ticks) = (0, 0, 0, 0);
+        for n in 0..300 {
+            let sky = n % 2 == 0;
+            let (c, ticks) = random_chunk(&mut r, sky);
+            let t = 5000 + r.next(1000) as i64;
+            let new = c.write_nbt(t, sky, &ticks);
+            let old = c.write_nbt_reference(t, sky, &ticks);
+            let a = crate::nbt::write_ref(&JString::new(), &new).unwrap();
+            let b = crate::nbt::write_ref(&JString::new(), &old).unwrap();
+            assert!(a == b, "chunk {n}: bytes differ");
+            with_add += c.sections.iter().flatten().any(|s| s.add.is_some()) as u32;
+            with_be += !c.block_entities.is_empty() as u32;
+            let any_tick = new.get("TileTicks").is_some();
+            with_ticks += any_tick as u32;
+            without_ticks += !any_tick as u32;
+        }
+        assert!(with_add > 20 && with_be > 20 && with_ticks > 20 && without_ticks > 20, "{with_add} {with_be} {with_ticks} {without_ticks}");
+    }
+
+    /// `with_expected(n)` + static keys give the iteration order of a compound grown by `put`, for key sets of every size
+    /// around the resize points (12 -> 13, 24 -> 25) in random insertion orders.
+    #[test]
+    fn presized_compounds_iterate_like_grown_ones() {
+        let names: Vec<String> = (0..60).map(|i| format!("k{}x{}", i * 7, i % 5)).collect();
+        let statics = [crate::nbt_key!("Blocks"), crate::nbt_key!("Data"), crate::nbt_key!("xPos"), crate::nbt_key!("Y")];
+        let mut r = Lcg(77);
+        for n in 1..=40usize {
+            for _ in 0..5 {
+                let mut keys: Vec<String> = names.clone();
+                for i in (1..keys.len()).rev() {
+                    keys.swap(i, r.next(i as u32 + 1) as usize);
+                }
+                keys.truncate(n);
+                let mut grown = NbtCompound::new();
+                let mut sized = NbtCompound::with_expected(n);
+                for (i, k) in keys.iter().enumerate() {
+                    grown.put(k.as_str(), Nbt::Int(i as i32));
+                    sized.put(k.as_str(), Nbt::Int(i as i32));
+                }
+                let (a, b) = (crate::nbt::write_ref(&JString::new(), &grown).unwrap(), crate::nbt::write_ref(&JString::new(), &sized).unwrap());
+                assert!(a == b, "n = {n}");
+            }
+        }
+        let mut grown = NbtCompound::new();
+        let mut keyed = NbtCompound::with_expected(4);
+        for (i, k) in statics.iter().enumerate() {
+            grown.put(k.string().as_str(), Nbt::Int(i as i32));
+            keyed.put_key(k, Nbt::Int(i as i32));
+        }
+        assert_eq!(crate::nbt::write_ref(&JString::new(), &grown).unwrap(), crate::nbt::write_ref(&JString::new(), &keyed).unwrap());
+        // lookups and copies work with static keys
+        assert!(matches!(keyed.get("Data"), Some(Nbt::Int(1))));
+        assert!(matches!(keyed.copy().get_j(&JString::from("Y")), Some(Nbt::Int(3))));
     }
 }

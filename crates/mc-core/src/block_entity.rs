@@ -422,10 +422,10 @@ impl BlockEntity {
             BlockEntity::Hopper(_) => "Hopper",
             BlockEntity::BrewingStand(_) => "Cauldron",
         };
-        nbt.put("id", Nbt::String(JString::from(id)));
-        nbt.put("x", Nbt::Int(x));
-        nbt.put("y", Nbt::Int(y));
-        nbt.put("z", Nbt::Int(z));
+        nbt.put_key(crate::nbt_key!("id"), Nbt::String(JString::from(id)));
+        nbt.put_key(crate::nbt_key!("x"), Nbt::Int(x));
+        nbt.put_key(crate::nbt_key!("y"), Nbt::Int(y));
+        nbt.put_key(crate::nbt_key!("z"), Nbt::Int(z));
         match self {
             BlockEntity::Chest(c) => write_inventory(&mut nbt, &c.inventory, &c.custom_name, false),
             BlockEntity::Dispenser(d) => write_inventory(&mut nbt, &d.inventory, &d.custom_name, true),
