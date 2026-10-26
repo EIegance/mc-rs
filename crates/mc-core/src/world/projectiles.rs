@@ -1176,6 +1176,7 @@ impl World {
     /// its damage `range * 2 + (nextGaussian() * 0.25 + difficulty * 0.11F)` from the skeleton's Random (no power or
     /// punch enchantment on the bow; no flame, not a wither skeleton: not burning), the bow sound with the pitch from
     /// the skeleton's Random, the arrow added.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn skeleton_ranged_attack(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64, range: f32, dmd_arrow_bonus: Option<f64>, dmd_burst: Option<(f64, f64)>, dmd_aim: Option<(crate::dmd_ext::aim::DmdAim, f64)>) {
         let eye = l.eye_height(e);
         let mut divergence = (14 - self.difficulty * 4) as f32;

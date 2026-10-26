@@ -93,6 +93,9 @@ struct Cell {
     gaps: u8,
 }
 
+/// The waypoints of a walk: block x, block z and the floor height there.
+type Route = [(i32, i32, f32); MAX_ROUTE];
+
 /// A planned jump before the simulation: from `cell`'s brink point `edge` to `land`.
 #[derive(Clone, Copy, Debug)]
 struct Cand {
@@ -191,7 +194,7 @@ fn yaw_of(dir: (f64, f64)) -> f32 {
 
 /// The waypoints of the walk to cell `at`: the corners of the route (where it turns, and the first cell at a new height, so the move control
 /// jumps up the step), ending in `at` itself. `None` when there are more than [`MAX_ROUTE`].
-fn route_of(cells: &[Cell], at: usize) -> Option<([(i32, i32, f32); MAX_ROUTE], usize)> {
+fn route_of(cells: &[Cell], at: usize) -> Option<(Route, usize)> {
     let mut chain = Vec::new();
     let mut k = at;
     while cells[k].parent != NO_PARENT {
