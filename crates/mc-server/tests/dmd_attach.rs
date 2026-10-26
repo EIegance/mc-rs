@@ -472,8 +472,8 @@ fn the_old_ai_applies_the_bonuses_for_a_found_target_and_for_one_set_from_outsid
     assert_eq!(m.living.speed_attribute(), m.living.movement_speed + m.living.movement_speed * speed);
     assert_eq!(m.living.attack_damage_value(), Some(1.0 + 1.0 * damage));
     assert!(m.living.follow_mods.is_empty(), "the old AI has no followRange modifier");
-    // a spider (it finds no target by day-light brightness rules): a revenge target is set from outside
-    let sp = f.add_mob(MobKind::Spider, 25.0, 0.0, &[]);
+    // a spider (it finds no target by day-light brightness rules): a revenge target is set from outside (30 blocks: beyond 16 + the level-50 detection bonus of 9.6)
+    let sp = f.add_mob(MobKind::Spider, 30.0, 0.0, &[]);
     f.tick(1);
     f.assert_mods(sp, None, "spider without a target");
     f.mob_mut(sp).mob.walk_target = Some(a);

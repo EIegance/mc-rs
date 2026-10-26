@@ -3125,6 +3125,11 @@ impl World {
         if let Some(st) = ax.dmd.as_mut() {
             self.dmd_reconcile(l, st, m.attack_target);
         }
+        // Dynamic Mob Difficulty: the out-of-sight count and the pings of a tracked target (design 4.2)
+        if let Some(mut st) = ax.dmd {
+            self.dmd_sight_tick(e, l, &mut st, m.attack_target);
+            ax.dmd = Some(st);
+        }
         ax.attack_target = m.attack_target;
         ax.safe_fall = self.mob_safe_fall(l, m.attack_target);
         self.goal_selector_tick(e, l, m, nav, look, g, ax);
@@ -3252,6 +3257,9 @@ impl World {
                             *update_countdown = 4 + l.random.next_int_bounded(7);
                             self.nav_move_to_entity(e, l, nav, (tx, min_y, tz), s, ax.safe_fall);
                         }
+                    } else if let Some(ping) = ax.dmd.as_ref().filter(|st| st.ping_due).and_then(|st| st.pinging()) {
+                        // Dynamic Mob Difficulty: a fresh ping re-paths at once (no countdown, no vanilla Random draw)
+                        self.nav_move_to_entity(e, l, nav, ping, s, ax.safe_fall);
                     }
                     *attack_cooldown = (*attack_cooldown - 1).max(0);
                     let w = e.width;
@@ -3301,7 +3309,9 @@ impl World {
                         nav.path = None;
                     } else {
                         let s = *speed;
-                        self.nav_move_to_entity(e, l, nav, (tx, min_y, tz), s, ax.safe_fall);
+                        // Dynamic Mob Difficulty: past vanilla's window a tracked target is approached at its last ping
+                        let aim = ax.dmd.as_ref().and_then(|s| s.pinging()).unwrap_or((tx, min_y, tz));
+                        self.nav_move_to_entity(e, l, nav, aim, s, ax.safe_fall);
                     }
                     look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
                     *ticks_until_next_attack -= 1;
@@ -3697,7 +3707,9 @@ impl World {
                     return false;
                 }
                 let (tx, _, tz, _, min_y, _) = self.target_body(t).expect("an alive target has a body");
-                *path = self.nav_find_path_entity(e, l, nav, (tx, min_y, tz), ax.safe_fall);
+                // Dynamic Mob Difficulty: past vanilla's window a tracked target is approached at its last ping, not its position
+                let aim = ax.dmd.as_ref().and_then(|s| s.pinging()).unwrap_or((tx, min_y, tz));
+                *path = self.nav_find_path_entity(e, l, nav, aim, ax.safe_fall);
                 path.is_some()
             }
             // ProjectileAttackGoal.canStart: the attack target, kept as the goal's own
