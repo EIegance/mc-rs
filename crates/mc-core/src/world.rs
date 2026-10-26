@@ -238,6 +238,36 @@ const PLACEABLE: [i32; 164] = [
     158, 159, 170, 171, 172, 173,
 ];
 
+/// WG-PERF-1: `ids.contains(&id)` for the two lists above as a bitmap lookup (the list scan cost up to 164 compares for
+/// every block written, twice). Ids outside 0..4096 are in neither list.
+const fn id_bitmap(ids: &[i32]) -> [u64; 64] {
+    let mut m = [0u64; 64];
+    let mut i = 0;
+    while i < ids.len() {
+        m[(ids[i] >> 6) as usize] |= 1u64 << (ids[i] & 63);
+        i += 1;
+    }
+    m
+}
+static REMOVABLE_MAP: [u64; 64] = id_bitmap(&REMOVABLE);
+static PLACEABLE_MAP: [u64; 64] = id_bitmap(&PLACEABLE);
+
+/// The blocks `set_block_in_chunk` runs an `onRemoved` for when they are replaced (besides those with a block entity):
+/// every branch of the chain there. Any other old block takes no callback.
+static REMOVED_CALLBACK_MAP: [u64; 64] =
+    id_bitmap(&[18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143]);
+/// The blocks `set_block_in_chunk` runs an `onAdded` chain for (the arms of that chain; the block entity and the pumpkin
+/// follow it separately).
+static ADDED_CALLBACK_MAP: [u64; 64] = id_bitmap(&[
+    12, 13, 145, 122, 8, 9, 10, 11, 54, 146, 119, 50, 75, 76, 66, 27, 28, 157, 55, 132, 29, 33, 93, 94, 149, 150, 23, 158, 61, 62, 46,
+    51, 123, 124, 154,
+]);
+
+#[inline(always)]
+fn in_bitmap(m: &[u64; 64], id: i32) -> bool {
+    (id as u32) < 4096 && m[(id >> 6) as usize] >> (id & 63) & 1 != 0
+}
+
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
 const LEAVES: i32 = 18;
 /// `Block.LOG` (LogBlock: `onRemoved` flags unflagged leaves within 4 for a decay check).
@@ -1461,7 +1491,7 @@ impl World {
 
     /// Whether `set_block_with_metadata` can place this block id (its callbacks are ported or verified no-ops).
     pub fn can_place_id(id: i32) -> bool {
-        PLACEABLE.contains(&id)
+        in_bitmap(&PLACEABLE_MAP, id)
     }
 
     pub fn chunk(&self, cx: i32, cz: i32) -> Option<&Chunk> {
@@ -2101,7 +2131,7 @@ impl World {
         if self.track_dirty {
             self.dirty.push((x, y, z));
         }
-        if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+        if id > 0 && block::has_block_entity(id) {
             // getBlockEntityAt creates a missing block entity; clearBlockCache / the cached metadata are not modelled
             self.get_block_entity(x, y, z);
         }
@@ -2136,7 +2166,7 @@ impl World {
             return false;
         }
         assert!(
-            REMOVABLE.contains(&old) && PLACEABLE.contains(&id),
+            in_bitmap(&REMOVABLE_MAP, old) && in_bitmap(&PLACEABLE_MAP, id),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         let mut created = false;
@@ -2158,6 +2188,8 @@ impl World {
             // `isMultiplayer`: no `beforeRemoved` / `onRemoved` (the server's work, which the client sees as block changes); an old block that
             // has a block entity and is not the new block loses it
             self.client_block_entity_removed(wx, y, wz, old, id);
+        } else if !in_bitmap(&REMOVED_CALLBACK_MAP, old) && !block::has_block_entity(old) {
+            // (no `onRemoved` for this block: the chain below would match nothing)
         } else if old == LEAVES {
             self.leaves_on_removed(wx, y, wz);
         } else if old == LOG {
@@ -2189,7 +2221,7 @@ impl World {
             self.moving_block_on_removed(wx, y, wz);
         } else if old == 77 || old == 143 {
             self.button_on_removed(old, wx, y, wz, old_meta);
-        } else if block::by_id(old).is_some_and(|b| b.has_block_entity) {
+        } else if block::has_block_entity(old) {
             // every other provider: its onRemoved (if any) then BlockWithBlockEntity.onRemoved, the block entity goes
             // (36, 149 and 150 are handled above)
             self.block_entity_on_removed(wx, y, wz, old, old_meta);
@@ -2232,7 +2264,7 @@ impl World {
             c.recheck_gaps = true;
         }
         // (`Chunk.setBlockWithMetadataAt`: `if (!this.world.isMultiplayer) block.onAdded(...)`)
-        if !self.is_multiplayer {
+        if !self.is_multiplayer && in_bitmap(&ADDED_CALLBACK_MAP, id) {
             if id != 0 && is_falling_block(id) {
                 // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)
                 self.schedule_tick(wx, y, wz, id, 2, 0);
@@ -2279,7 +2311,7 @@ impl World {
                 _ => {}
             }
         }
-        if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+        if id > 0 && block::has_block_entity(id) {
             // getBlockEntityAt: create the block entity if missing (clearBlockCache: not modelled)
             self.get_block_entity(wx, y, wz);
         }
@@ -2784,3 +2816,35 @@ impl ChunkSource {
     }
 }
 
+#[cfg(test)]
+mod wg_perf1_tests {
+    use super::*;
+
+    /// The bitmaps answer like `contains` on the lists they were made from, for every id (and outside the table).
+    #[test]
+    fn id_bitmaps_equal_the_lists() {
+        for id in -5..4200 {
+            assert_eq!(in_bitmap(&REMOVABLE_MAP, id), REMOVABLE.contains(&id), "removable {id}");
+            assert_eq!(in_bitmap(&PLACEABLE_MAP, id), PLACEABLE.contains(&id), "placeable {id}");
+            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id), "can_place_id {id}");
+        }
+    }
+
+    /// Every id the `onRemoved` / `onAdded` chains of `set_block_in_chunk` test for is in the bitmap that guards the chain.
+    #[test]
+    fn callback_bitmaps_cover_the_chains() {
+        for id in [18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143] {
+            assert!(in_bitmap(&REMOVED_CALLBACK_MAP, id), "removed {id}");
+        }
+        for id in [
+            12, 13, 145, 122, 8, 9, 10, 11, 54, 146, 119, 50, 75, 76, 66, 27, 28, 157, 55, 132, 29, 33, 93, 94, 149, 150, 23, 158, 61, 62,
+            46, 51, 123, 124, 154,
+        ] {
+            assert!(in_bitmap(&ADDED_CALLBACK_MAP, id), "added {id}");
+        }
+        // a plain block takes neither chain
+        for id in [1, 2, 3, 4, 14, 15, 16, 21, 56, 73, 87, 153] {
+            assert!(!in_bitmap(&REMOVED_CALLBACK_MAP, id) && !in_bitmap(&ADDED_CALLBACK_MAP, id), "plain {id}");
+        }
+    }
+}

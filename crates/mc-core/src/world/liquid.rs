@@ -26,6 +26,24 @@ const NEIGHBOR_NOOP: [i32; 86] = [
     155, 156, 159, 170, 172, 173,
 ];
 
+/// WG-PERF-1: `ids.contains(&id)` for an id list below 256 as a bitmap (the list scan was up to 86 compares for every
+/// liquid or plant neighbour).
+const fn id_bits(ids: &[i32]) -> [u64; 4] {
+    let mut m = [0u64; 4];
+    let mut i = 0;
+    while i < ids.len() {
+        m[(ids[i] >> 6) as usize] |= 1u64 << (ids[i] & 63);
+        i += 1;
+    }
+    m
+}
+static NEIGHBOR_NOOP_BITS: [u64; 4] = id_bits(&NEIGHBOR_NOOP);
+
+#[inline(always)]
+fn in_bits(m: &[u64; 4], id: i32) -> bool {
+    (id as u32) < 256 && m[(id >> 6) as usize] >> (id & 63) & 1 != 0
+}
+
 /// `PlantBlock` subclasses whose `canSurvive` is ported (`block_logic::can_survive`): `neighborChanged` ->
 /// `canSurviveOrBreak`.
 const PLANTS: [i32; 14] = [6, 31, 32, 37, 38, 39, 40, 111, 59, 141, 142, 104, 105, 115];
@@ -33,6 +51,32 @@ const PLANTS: [i32; 14] = [6, 31, 32, 37, 38, 39, 40, 111, 59, 141, 142, 104, 10
 /// Index of a liquid's shared block object state (water 0, lava 1).
 fn liquid_index(material: Material) -> usize {
     if material == Material::Lava { 1 } else { 0 }
+}
+
+/// WG-PERF-1: what one `getSpread` computation has read so far. `getDistanceToGap` visits the same cells again and again
+/// (up to 120 recursive calls, 3 reads each, in a box of 11 x 11 columns); the world does not change while it runs, so
+/// each cell is read once and remembered. A column of the box (offsets -5..=5 from the liquid in x and z) holds three
+/// two-bit answers (0 unknown, 1 no, 2 yes): `liquid_blocking` in the layer of the liquid (bits 0-1), the test that the
+/// cell can take the liquid (`material != liquid || metadata != 0`, bits 2-3) and `liquid_blocking` one layer below
+/// (bits 4-5). Only used when every chunk of the box is loaded (a read of a missing chunk loads it, which is a change).
+struct GapCache {
+    x: i32,
+    y: i32,
+    z: i32,
+    cells: [u8; 121],
+}
+
+impl GapCache {
+    fn new(x: i32, y: i32, z: i32) -> Self {
+        Self { x, y, z, cells: [0; 121] }
+    }
+
+    /// The column of the offset (dx, dz), both in -5..=5.
+    #[inline(always)]
+    fn index(dx: i32, dz: i32) -> usize {
+        debug_assert!((-5..=5).contains(&dx) && (-5..=5).contains(&dz));
+        ((dz + 5) * 11 + dx + 5) as usize
+    }
 }
 
 impl World {
@@ -57,7 +101,7 @@ impl World {
         if block::by_id(id).is_none() {
             return; // air or an unregistered id: BY_ID is null
         }
-        if NEIGHBOR_NOOP.contains(&id) {
+        if in_bits(&NEIGHBOR_NOOP_BITS, id) {
             return;
         }
         match id {
@@ -427,6 +471,82 @@ impl World {
         if m == Material::Portal { true } else { m.props().blocks_movement }
     }
 
+    /// `isLiquidBlocking` of the column at offset (dx, dz) from the liquid, in its layer (`below` 0) or one below (1), through
+    /// the cache.
+    #[inline(always)]
+    fn gap_blocking(&mut self, c: &mut GapCache, dx: i32, dz: i32, below: i32) -> bool {
+        let i = GapCache::index(dx, dz);
+        let shift = below * 4;
+        let v = c.cells[i] >> shift & 3;
+        if v != 0 {
+            return v == 2;
+        }
+        let r = self.liquid_blocking(c.x + dx, c.y - below, c.z + dz);
+        c.cells[i] |= (1 + r as u8) << shift;
+        r
+    }
+
+    /// `getMaterial(x, y, z) != material || getBlockMetadata(x, y, z) != 0` in the liquid's layer, through the cache.
+    #[inline(always)]
+    fn gap_open(&mut self, c: &mut GapCache, material: Material, dx: i32, dz: i32) -> bool {
+        let i = GapCache::index(dx, dz);
+        let v = c.cells[i] >> 2 & 3;
+        if v != 0 {
+            return v == 2;
+        }
+        let (x, y, z) = (c.x + dx, c.y, c.z + dz);
+        let r = self.get_material(x, y, z) != material || self.get_block_metadata(x, y, z) != 0;
+        c.cells[i] |= (1 + r as u8) << 2;
+        r
+    }
+
+    /// [`World::liquid_distance_to_gap`] over the cache, in offsets from the liquid (the box was loaded when the cache was
+    /// made, so every read is a pure read).
+    fn liquid_gap_cached(&mut self, c: &mut GapCache, material: Material, dx: i32, dz: i32, distance: i32, from: i32) -> i32 {
+        let mut best = 1000;
+        for d in 0..4 {
+            if (d != 0 || from != 1) && (d != 1 || from != 0) && (d != 2 || from != 3) && (d != 3 || from != 2) {
+                let (mut nx, mut nz) = (dx, dz);
+                if d == 0 {
+                    nx -= 1;
+                }
+                if d == 1 {
+                    nx += 1;
+                }
+                if d == 2 {
+                    nz -= 1;
+                }
+                if d == 3 {
+                    nz += 1;
+                }
+                if !self.gap_blocking(c, nx, nz, 0) && self.gap_open(c, material, nx, nz) {
+                    if !self.gap_blocking(c, nx, nz, 1) {
+                        return distance;
+                    }
+                    if distance < 4 {
+                        let r = self.liquid_gap_cached(c, material, nx, nz, distance + 1, d);
+                        if r < best {
+                            best = r;
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Whether every chunk of the 11 x 11 columns around a liquid is in memory (the cache's condition).
+    fn gap_area_loaded(&self, x: i32, z: i32) -> bool {
+        for cx in (x - 5) >> 4..=(x + 5) >> 4 {
+            for cz in (z - 5) >> 4..=(z + 5) >> 4 {
+                if !self.chunks.contains_key(&(cx, cz)) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// `FlowingLiquidBlock.canSpreadTo`.
     fn liquid_can_spread_to(&mut self, material: Material, x: i32, y: i32, z: i32) -> bool {
         let m = self.get_material(x, y, z);
@@ -534,7 +654,23 @@ impl World {
     /// `FlowingLiquidBlock.getSpread`: fills the block object's shared `distanceToGap` / `spread` arrays (vanilla
     /// returns the `spread` field itself, so a recursive tick of the same liquid overwrites what the caller reads).
     fn liquid_get_spread(&mut self, material: Material, x: i32, y: i32, z: i32) {
+        self.liquid_get_spread_with(material, x, y, z, true);
+    }
+
+    /// WG-PERF-1: `getSpread` of water or lava at a cell, read through the cell cache or not (the test compares both);
+    /// returns the shared `distanceToGap` and `spread` arrays it filled.
+    #[doc(hidden)]
+    pub fn liquid_spread_probe(&mut self, lava: bool, x: i32, y: i32, z: i32, allow_cache: bool) -> ([i32; 4], [bool; 4]) {
+        let material = if lava { Material::Lava } else { Material::Water };
+        self.liquid_get_spread_with(material, x, y, z, allow_cache);
         let k = liquid_index(material);
+        (self.liquid_distance[k], self.liquid_spread[k])
+    }
+
+    fn liquid_get_spread_with(&mut self, material: Material, x: i32, y: i32, z: i32, allow_cache: bool) {
+        let k = liquid_index(material);
+        let cached = allow_cache && self.gap_area_loaded(x, z);
+        let mut cache = GapCache::new(x, y, z);
         for d in 0..4 {
             self.liquid_distance[k][d] = 1000;
             let (mut nx, ny, mut nz) = (x, y, z);
@@ -550,7 +686,16 @@ impl World {
             if d == 3 {
                 nz += 1;
             }
-            if !self.liquid_blocking(nx, ny, nz)
+            if cached {
+                let (dx, dz) = (nx - x, nz - z);
+                if !self.gap_blocking(&mut cache, dx, dz, 0) && self.gap_open(&mut cache, material, dx, dz) {
+                    if self.gap_blocking(&mut cache, dx, dz, 1) {
+                        self.liquid_distance[k][d] = self.liquid_gap_cached(&mut cache, material, dx, dz, 1, d as i32);
+                    } else {
+                        self.liquid_distance[k][d] = 0;
+                    }
+                }
+            } else if !self.liquid_blocking(nx, ny, nz)
                 && (self.get_material(nx, ny, nz) != material || self.get_block_metadata(nx, ny, nz) != 0)
             {
                 if self.liquid_blocking(nx, ny - 1, nz) {
@@ -674,5 +819,18 @@ impl World {
     fn liquid_convert_to_source(&mut self, id: i32, x: i32, y: i32, z: i32) {
         let meta = self.get_block_metadata(x, y, z);
         self.set_block_with_metadata(x, y, z, id + 1, meta, 2);
+    }
+}
+
+#[cfg(test)]
+mod wg_perf1_tests {
+    use super::*;
+
+    /// The bitmap answers like `contains` on the no-op list, for every id.
+    #[test]
+    fn neighbor_noop_bitmap_equals_the_list() {
+        for id in 0..4096 {
+            assert_eq!(in_bits(&NEIGHBOR_NOOP_BITS, id), NEIGHBOR_NOOP.contains(&id), "neighbour no-op {id}");
+        }
     }
 }

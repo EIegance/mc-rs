@@ -105,14 +105,65 @@ pub fn all() -> &'static [BlockProps] {
     &BLOCKS
 }
 
+// WG-PERF-1: the hot one-field lookups (opacity, light, ticks randomly, block entity) as compact tables built at
+// compile time from the block table: a row of the table is about 200 bytes, and these are read for every block
+// written and every light step. Same values as the rows; ids 256..4095 are unregistered (0 / false) as before.
+macro_rules! id_bits {
+    ($field:ident) => {{
+        let mut m = [0u64; 4];
+        let mut i = 0;
+        while i < BLOCKS.len() {
+            if BLOCKS[i].$field {
+                let id = BLOCKS[i].id as usize;
+                m[id >> 6] |= 1u64 << (id & 63);
+            }
+            i += 1;
+        }
+        m
+    }};
+}
+macro_rules! id_bytes {
+    ($field:ident) => {{
+        let mut t = [0u8; 256];
+        let mut i = 0;
+        while i < BLOCKS.len() {
+            let v = BLOCKS[i].$field;
+            assert!(v >= 0 && v <= 255);
+            t[BLOCKS[i].id as usize] = v as u8;
+            i += 1;
+        }
+        t
+    }};
+}
+static TICKS_RANDOMLY_BITS: [u64; 4] = id_bits!(ticks_randomly);
+static HAS_BLOCK_ENTITY_BITS: [u64; 4] = id_bits!(has_block_entity);
+static OPACITY_BYTES: [u8; 256] = id_bytes!(opacity);
+static LIGHT_BYTES: [u8; 256] = id_bytes!(light);
+
+#[inline(always)]
+fn bit(m: &[u64; 4], id: i32) -> bool {
+    check(id);
+    id < 256 && m[(id >> 6) as usize] >> (id & 63) & 1 != 0
+}
+
 /// `Block.OPACITIES[id]` (0 for unregistered ids).
+#[inline]
 pub fn opacity(id: i32) -> i32 {
-    by_id(id).map_or(0, |b| b.opacity)
+    check(id);
+    OPACITY_BYTES.get(id as usize).map_or(0, |&v| v as i32)
 }
 
 /// `Block.LIGHT[id]`.
+#[inline]
 pub fn light(id: i32) -> i32 {
-    by_id(id).map_or(0, |b| b.light)
+    check(id);
+    LIGHT_BYTES.get(id as usize).map_or(0, |&v| v as i32)
+}
+
+/// `Block.BY_ID[id] != null && Block.BY_ID[id].hasBlockEntity()`.
+#[inline]
+pub fn has_block_entity(id: i32) -> bool {
+    bit(&HAS_BLOCK_ENTITY_BITS, id)
 }
 
 /// `Block.IS_SOLID_RENDER[id]`.
@@ -137,6 +188,7 @@ pub fn is_solid(id: i32) -> bool {
 }
 
 /// `Block.BY_ID[id] != null && Block.BY_ID[id].ticksRandomly()`.
+#[inline]
 pub fn ticks_randomly(id: i32) -> bool {
-    by_id(id).is_some_and(|b| b.ticks_randomly)
+    bit(&TICKS_RANDOMLY_BITS, id)
 }
