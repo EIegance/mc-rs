@@ -421,6 +421,7 @@ fn the_middle_click_sorts_what_is_under_the_mouse_and_leaves_the_creative_copy_a
     assert_eq!(trigger::middle_part(&f, Some(3 + 5), true), Some(Part::Player));
     // the player's own window (the survival inventory, the creative inventory tab): the player's part
     let mut own = SandboxPlayer::new();
+    own.creative = false;
     assert_eq!(trigger::middle_part(&own, Some(20), true), Some(Part::Player));
     own.creative = true;
     assert_eq!(trigger::middle_part(&own, Some(20), true), None);
