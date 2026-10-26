@@ -42,6 +42,7 @@ impl BiomeSource {
 
     /// `getBiome(x, z)` (through `BiomeCache`).
     pub fn get_biome(&mut self, x: i32, z: i32) -> &'static Biome {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Biomes);
         if let Some((id, _, _)) = self.fixed {
             return Biome::get(id);
         }
@@ -51,6 +52,7 @@ impl BiomeSource {
 
     /// `getDownfalls`: `scaledDownfall / 65536`, capped at 1.
     pub fn get_downfalls(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<f32> {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Biomes);
         if let Some((_, _, downfall)) = self.fixed {
             return vec![downfall; (sx as usize).wrapping_mul(sz as usize)];
         }
@@ -59,6 +61,7 @@ impl BiomeSource {
 
     /// `getTemperatures`: `scaledTemperature / 65536`, capped at 1.
     pub fn get_temperatures(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<f32> {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Biomes);
         if let Some((_, temperature, _)) = self.fixed {
             return vec![temperature; (sx as usize).wrapping_mul(sz as usize)];
         }
@@ -73,6 +76,7 @@ impl BiomeSource {
 
     /// `getNoiseBiomes(x, z, sx, sz)` (1/4 resolution coordinates).
     pub fn get_noise_biomes(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<i32> {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Biomes);
         if let Some((id, _, _)) = self.fixed {
             return vec![id; (sx as usize).wrapping_mul(sz as usize)];
         }
@@ -81,6 +85,7 @@ impl BiomeSource {
 
     /// `getBiomes(x, z, sx, sz[, useCache])` (block coordinates); the cache gives the same ids.
     pub fn get_biomes(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<i32> {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Biomes);
         if let Some((id, _, _)) = self.fixed {
             return vec![id; (sx as usize).wrapping_mul(sz as usize)];
         }
@@ -88,6 +93,7 @@ impl BiomeSource {
     }
 
     fn noise_area(&mut self, x: i32, z: i32, range: i32) -> (i32, i32, i32, Vec<i32>) {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Biomes);
         let x0 = x.wrapping_sub(range) >> 2;
         let z0 = z.wrapping_sub(range) >> 2;
         let x1 = x.wrapping_add(range) >> 2;

@@ -114,16 +114,23 @@ impl OverworldGenerator {
         // ids as `biomes` (index x | z << 4).
         let surface_at = |x: i32, z: i32| Biome::get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
         let mut caves = Carver::new(self.seed);
-        caves.place(chunk_x, chunk_z, blocks, &surface_at, Carver::cave_start);
+        {
+            let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Caves);
+            caves.place(chunk_x, chunk_z, blocks, &surface_at, Carver::cave_start);
+        }
         after(2, blocks);
         let mut ravines = Carver::new(self.seed);
-        ravines.place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start);
+        {
+            let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Ravines);
+            ravines.place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start);
+        }
         after(3, blocks);
         biomes
     }
 
     /// `buildTerrain`: the 5x17x5 density grid, trilinearly interpolated to stone / water (below y 63) / air.
     pub fn build_terrain(&mut self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
         let (cells, size_y, sea) = (4i32, 16i32, 63i32);
         let (sx, sy, sz) = (cells + 1, 17i32, cells + 1);
         let noise_biomes = self.biome_source.get_noise_biomes(
@@ -271,6 +278,7 @@ impl OverworldGenerator {
 
     /// `buildSurfaces`: bedrock, top/filler blocks per biome, ice/water at sea level, sandstone under sand.
     pub fn build_surfaces(&mut self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8], biomes: &[i32]) {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Surface);
         let sea = 63i32;
         let scale = 0.03125f64;
         let depth_buffer = self.surface.get_region(

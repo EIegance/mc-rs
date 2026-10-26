@@ -34,6 +34,7 @@ const DESERT_HILLS: i32 = 17;
 /// straddle four chunks - freeze the water just below the precipitation height (`canFreeze`, without the
 /// non-water-neighbour requirement) and put a snow layer at it (`canSnowFall`). Both with flags 2.
 pub fn snow_and_ice(world: &mut World, chunk_x: i32, chunk_z: i32) {
+    let _t = crate::gen_timing::scope(crate::gen_timing::Stage::SnowIce);
     let x0 = chunk_x.wrapping_mul(16) + 8;
     let z0 = chunk_z.wrapping_mul(16) + 8;
     for dx in 0..16 {
@@ -51,6 +52,7 @@ pub fn snow_and_ice(world: &mut World, chunk_x: i32, chunk_z: i32) {
 
 /// `OverworldChunkGenerator.populateChunk(source, chunkX, chunkZ)` with the generator's shared Random.
 pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
+    let mut stage = crate::gen_timing::scope(crate::gen_timing::Stage::Populate);
     world.fall_immediately = true;
     let x = cx.wrapping_mul(16);
     let z = cz.wrapping_mul(16);
@@ -65,6 +67,7 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
     let b = (rnd.next_long() / 2).wrapping_mul(2).wrapping_add(1);
     rnd.set_seed((cx as i64).wrapping_mul(a).wrapping_add((cz as i64).wrapping_mul(b)) ^ seed);
     let mut village = false;
+    stage.switch(crate::gen_timing::Stage::Structures);
     if place_structures {
         // mineshaft, village (its result suppresses lakes), stronghold, temple
         for i in 0..4 {
@@ -76,6 +79,7 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
             }
         }
     }
+    stage.switch(crate::gen_timing::Stage::Lakes);
     if biome != DESERT && biome != DESERT_HILLS && !village && rnd.next_int_bounded(4) == 0 {
         let lx = x + rnd.next_int_bounded(16) + 8;
         let ly = rnd.next_int_bounded(128);
@@ -91,12 +95,14 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
             LakeFeature { liquid: LAVA }.place(world, rnd, lx, ly, lz);
         }
     }
+    stage.switch(crate::gen_timing::Stage::Dungeons);
     for _ in 0..8 {
         let dx = x + rnd.next_int_bounded(16) + 8;
         let dy = rnd.next_int_bounded(128);
         let dz = z + rnd.next_int_bounded(16) + 8;
         DungeonFeature.place(world, rnd, dx, dy, dz);
     }
+    drop(stage);
     biome_decorate(world, rnd, biome, x, z);
     spawn_animals(world, biome, x + 8, z + 8, 16, 16, rnd);
     snow_and_ice(world, cx, cz);
@@ -226,6 +232,7 @@ pub(crate) fn sheep_color(world: &World) -> i32 {
 /// `initialize`: only sheep draw `World.random` (their colour); the rest use the entity's own unseeded Random.
 #[allow(clippy::too_many_arguments)]
 fn spawn_animals(world: &mut World, biome: i32, x0: i32, z0: i32, range_x: i32, range_z: i32, random: &JavaRandom) {
+    let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Animals);
     let entries = creature_entries(biome);
     if entries.is_empty() {
         return;
@@ -282,6 +289,7 @@ fn biome_decorate(world: &mut World, rnd: &JavaRandom, biome: i32, x: i32, z: i3
     assert!(fresh, "RuntimeException: Already decorating!! (biome {biome})");
     decorate(world, rnd, d, x, z);
     world.source.as_mut().unwrap().decorating.remove(&biome);
+    let _t = crate::gen_timing::scope(crate::gen_timing::Stage::BiomeExtras);
     match d.kind {
         BiomeKind::Desert => {
             if rnd.next_int_bounded(1000) == 0 {
@@ -440,6 +448,7 @@ fn decorate(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps, x: i32, z: 
 /// `FeatureDecorator.placeVeins()`: dirt, gravel, coal, iron, gold, redstone, diamond (linear heights), lapis
 /// (triangular), all replacing stone.
 fn place_veins(world: &mut World, rnd: &JavaRandom, x: i32, z: i32) {
+    let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Ores);
     veins_linear(world, rnd, x, z, 20, 3, 32, 0, 128);
     veins_linear(world, rnd, x, z, 10, 13, 32, 0, 128);
     veins_linear(world, rnd, x, z, 20, 16, 16, 0, 128);
@@ -459,6 +468,7 @@ fn place_veins(world: &mut World, rnd: &JavaRandom, x: i32, z: i32) {
 
 /// The rest of `FeatureDecorator.decorate()` after `placeVeins`.
 fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps, x: i32, z: i32) {
+    let mut stage = crate::gen_timing::scope(crate::gen_timing::Stage::Plants);
     let sand_patch = BlockPatchFeature { block: 12, size: 7 };
     for _ in 0..d.sand_patch_attempts {
         let px = x + rnd.next_int_bounded(16) + 8;
@@ -479,6 +489,7 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps,
         let py = world.get_surface_height(px, pz);
         sand_patch.place(world, rnd, px, py, pz);
     }
+    stage.switch(crate::gen_timing::Stage::Trees);
     let mut trees = d.tree_attempts;
     if rnd.next_int_bounded(10) == 0 {
         trees += 1;
@@ -488,6 +499,7 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps,
         let tz = z + rnd.next_int_bounded(16) + 8;
         place_tree(world, rnd, d.biome, d.kind, tx, tz);
     }
+    stage.switch(crate::gen_timing::Stage::Plants);
     for _ in 0..d.huge_mushroom_attempts {
         let mx = x + rnd.next_int_bounded(16) + 8;
         let mz = z + rnd.next_int_bounded(16) + 8;
@@ -578,6 +590,7 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps,
         let cz = z + rnd.next_int_bounded(16) + 8;
         CactusFeature.place(world, rnd, cx, cy, cz);
     }
+    stage.switch(crate::gen_timing::Stage::Springs);
     if d.place_lakes {
         for _ in 0..50 {
             let fx = x + rnd.next_int_bounded(16) + 8;

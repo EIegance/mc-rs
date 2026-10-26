@@ -226,6 +226,7 @@ impl World {
         if !self.server_relight || self.relight_ext.pending.is_empty() || self.source.as_ref().is_some_and(|s| s.populating > 0) {
             return;
         }
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Light);
         let queue = std::mem::take(&mut self.relight_ext.pending);
         let mut kept = Vec::new();
         for (cx, cz) in queue {
