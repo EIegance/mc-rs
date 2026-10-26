@@ -544,8 +544,12 @@ impl MapEngine {
 
 impl Drop for MapEngine {
     fn drop(&mut self) {
-        self.shared.quit.store(true, Ordering::SeqCst);
-        self.shared.latest.store(u64::MAX, Ordering::SeqCst);
+        // quit is set with the queue lock held: a worker is either before its check (sees it) or already waiting (is woken)
+        {
+            let _q = self.shared.queue.lock().unwrap();
+            self.shared.quit.store(true, Ordering::SeqCst);
+            self.shared.latest.store(u64::MAX, Ordering::SeqCst);
+        }
         self.shared.cv.notify_all();
         for t in self.threads.drain(..) {
             let _ = t.join();
@@ -1148,6 +1152,14 @@ mod tests {
             r.rows.iter().find(|x| x.biome == 3).map(|x| x.share).unwrap_or(0.0)
         };
         assert!(share(heavy) > share(base) * 1.5);
+    }
+
+    /// Dropping an engine whose workers have only just started must not hang (a lost wake-up once did, on a loaded VM).
+    #[test]
+    fn an_engine_drops_at_once() {
+        for _ in 0..300 {
+            drop(MapEngine::new(4));
+        }
     }
 
     /// Time to the first full 64 x 64 chunk map (prints; asserts a loose bound only).
