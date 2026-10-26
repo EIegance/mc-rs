@@ -1634,6 +1634,7 @@ impl World {
 
     /// The structure generators' scan for a chunk (`getChunk` / `placeStructures`): their starts are created.
     fn scan_structures(source: &mut ChunkSource, world_random: &JavaRandom, cx: i32, cz: i32) {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Structures);
         let seed = source.seed;
         for f in source.structures.iter_mut() {
             let f = f.as_mut().expect("a chunk was generated while this structure type was placing (vanilla: ConcurrentModificationException)");
@@ -1786,6 +1787,7 @@ impl World {
     /// The end of `getChunk`: the chunk from the generated block array, its biome ids, and (except in the Nether)
     /// `populateHeightMap` (height map and sky light). A pure function of its arguments.
     pub(crate) fn chunk_from_raw(raw: &crate::overworld::RawChunk, cx: i32, cz: i32, has_sky: bool, nether: bool) -> Chunk {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::HeightMap);
         let mut c = Chunk::from_blocks(&raw.blocks, cx, cz, has_sky);
         c.biomes = raw.biomes.to_vec();
         if !nether {
@@ -2401,6 +2403,7 @@ impl World {
     pub fn check_light(&mut self, x: i32, y: i32, z: i32) {
         if self.server_relight {
             // the extension: the engine relights the cell and the column changes the height map recorded
+            let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Light);
             self.light_block_changed(x, y, z);
             return;
         }
@@ -2504,6 +2507,7 @@ impl World {
             // (the extension's engine owns the light: `light_block_changed`)
             return;
         }
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Light);
         if !self.is_area_loaded(x, y, z, 17) {
             return;
         }
