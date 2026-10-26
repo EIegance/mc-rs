@@ -437,8 +437,9 @@ fn a_re_read_of_a_file_that_is_not_format_2_changes_nothing() {
     assert_eq!(store.get("sky"), Some("off"));
 }
 
-// ---- the process-wide store, through the views ----------------------------------------------------------------------------------------
-// (the store and the views are process-wide; the test binary runs each test in its own process under testpar)
+// ---- the store, through the views ----------------------------------------------------------------------------------------
+// (the store is per test thread in test builds, so tests in parallel threads cannot replace each other's store; the views (`ext_options`,
+// `gfx_options`) are still process-wide, and testpar runs each test in its own process)
 
 #[test]
 fn an_extension_edit_goes_to_the_file_as_one_key_and_a_launcher_edit_is_applied() {
