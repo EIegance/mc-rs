@@ -242,11 +242,15 @@ def sync(vm, commits):
 SNAP_PREP = r"""
 set -e
 snap="$HOME/mcwt/$SNAPNAME"
+# preland's parallel jobs can prepare the same snapshot at once: serialise the git part (two checkouts in one worktree
+# collided on its index.lock, 2026-10-27)
+mkdir -p "$HOME/mcwt"; exec 9>"$snap.preplock"; flock 9
 if [ -e "$snap/.git" ]; then git -C "$snap" checkout -q --detach -f "$SHA"; git -C "$snap" clean -fdq -e target -e oracle/golden -e oracle/golden-overlay -e vendor-private -e reference -e tools/rust -e tools/jdk -e tools/bin -e oracle/build;
 else mkdir -p "$HOME/mcwt"; git -C "$HOME/mc-rs" worktree prune; rm -rf "$snap"; git -C "$HOME/mc-rs" worktree add -q --detach "$snap" "$SHA"; fi
 for l in oracle/golden vendor-private reference tools/rust tools/jdk tools/bin; do
   [ -e "$snap/$l" ] || { mkdir -p "$(dirname "$snap/$l")"; ln -s "$HOME/mc-rs/$l" "$snap/$l"; }
 done
+exec 9>&-
 # golden overlay (golden_paths.py): a worktree's captures stay in its own snapshot until land.py promotes them. A verify
 # snapshot (OVERLAY_SRC set) borrows the working copy's overlay by symlink; any other symlink there is a stale one.
 ov="$snap/oracle/golden-overlay"
