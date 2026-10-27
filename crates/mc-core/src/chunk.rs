@@ -973,8 +973,8 @@ impl Chunk {
         }
         if let Some(Nbt::ByteArray(h)) = nbt.get("MCRS.Heights") {
             if h.len() == 512 && self.height_map.len() == 256 {
-                for (i, v) in h.chunks_exact(2).enumerate() {
-                    self.height_map[i] = i32::from(u16::from_be_bytes([v[0], v[1]])) + bounds.min_y;
+                for (i, v) in h.as_chunks::<2>().0.iter().enumerate() {
+                    self.height_map[i] = i32::from(u16::from_be_bytes(*v)) + bounds.min_y;
                 }
             }
         }

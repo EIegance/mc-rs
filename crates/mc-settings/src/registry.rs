@@ -94,8 +94,8 @@ const WORLDGEN_PRESETS: &[(&str, &str)] = &[
     ("rare-diamonds", "Rare Diamonds"),
     ("wild-caves", "Wild Caves"),
 ];
-/// The vertical bounds of a new world (`mc_worldgen_config::WorldBounds`): vanilla `0..256` or the tall `-128..512`.
-const WORLDGEN_HEIGHTS: &[(&str, &str)] = &[("vanilla", "Vanilla (0 to 256)"), ("tall", "Tall (-128 to 512)")];
+/// The vertical bounds of a new world (`mc_worldgen_config::WorldBounds`): Vanilla is `0..256`, Tall is `-128..512`.
+const WORLDGEN_HEIGHTS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("tall", "Tall")];
 const SORT_SPEEDS: &[(&str, &str)] = &[("fast", "Fast"), ("normal", "Normal"), ("slow", "Slow")];
 const ZOOM_HIDES: &[(&str, &str)] = &[("nothing", "Nothing"), ("crosshair", "Crosshair"), ("hud", "HUD"), ("both", "Both")];
 const OVERLAY_MODES: &[(&str, &str)] = &[("cross", "Cross"), ("carpet", "Carpet"), ("number", "Numbers"), ("marker", "Marker")];
@@ -639,7 +639,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The world generation preset of a new world; used when World Generation is on."),
     choice("worldgen-height", WorldGen, "World Height", WORLDGEN_HEIGHTS, "vanilla", NextWorld)
         .dedicated()
-        .hint("The vertical range of a new world: tall adds a deep layer below bedrock and a high layer above y 256; used when World Generation is on."),
+        .hint("A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation."),
 ];
 
 const PARTICLE_HINT: &str = "The share of this group's particles that are drawn; 100% is vanilla.";
