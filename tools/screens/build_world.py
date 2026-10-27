@@ -746,6 +746,101 @@ def world_slabs():
     return w
 
 
+def world_stairs():
+    """PT9-STAIRS (slab_shading_fix on stairs): (1) in the open, a stone brick wall (x 10..24, z 12..14, y 4..10) with an eave of upside-down stone
+    brick stairs in front of it (z 11, y 8; facings east, west, south, north in blocks of four), a cobblestone pillar under the eave (x 12), an
+    alcove cut into the wall under the eave (x 16..17, y 4..7) and a ledge of upside-down stairs over it, the user's playtest picture;
+    (2) a closed room x 30..42, z 10..22 (interior y 4..9) with a cornice of upside-down stone brick stairs under the stone ceiling (y 8, all four
+    walls and the corners), normal stairs of all four facings and a few slabs on the floor, one torch; (3) in the open, a small stair garden
+    (x 50..60, z 10..20): normal and upside-down stairs of every facing side by side, an L of stairs (a corner stair), a stair next to a bottom
+    and a top slab, against a stone brick wall; (4) a closed torch-lit room (x 68..78, z 10..22) with stacks of stairs and slabs."""
+    w = World()
+    SB, SBS = 98, 109
+    # (1) the wall with an eave
+    w.fill(10, 4, 12, 24, 10, 14, SB)
+    for k, x in enumerate(range(10, 25)):
+        w.set(x, 8, 11, SBS, 4 | (k // 4) % 4)
+    w.fill(12, 4, 11, 12, 7, 11, 4)
+    w.fill(16, 4, 12, 17, 7, 13, 0)
+    w.fill(16, 8, 12, 17, 8, 13, SBS, 4 | 3)
+    w.fill(20, 4, 11, 20, 7, 11, SB)
+    # (2) a closed room with a cornice
+    w.fill(29, 3, 9, 43, 10, 23, SB)
+    w.fill(30, 4, 10, 42, 9, 22, 0)
+    w.fill(29, 9, 9, 43, 10, 23, 1)
+    for x in range(30, 43):
+        w.set(x, 8, 10, SBS, 4 | 2)
+        w.set(x, 8, 22, SBS, 4 | 3)
+    for z in range(11, 22):
+        w.set(30, 8, z, SBS, 4 | 0)
+        w.set(42, 8, z, SBS, 4 | 1)
+    w.fill(30, 3, 10, 42, 3, 22, 98)  # a brick floor (the grass layer replaced)
+    for k in range(4):
+        w.set(33 + 2 * k, 4, 13, SBS, k)  # normal stairs, the four facings
+        w.set(33 + 2 * k, 4, 15, SBS, 4 | k)  # the same upside down
+    w.set(34, 4, 18, 44, 5)
+    w.set(35, 4, 18, 44, 13)
+    w.set(37, 4, 18, 44, 0)
+    w.set(38, 4, 18, 53, 1)
+    w.set(38, 4, 19, SBS, 0)
+    w.set(38, 4, 20, SBS, 1)
+    w.set(36, 4, 20, SBS, 2)
+    w.set(36, 4, 21, SBS, 3)
+    w.set(40, 4, 18, SBS, 0)
+    w.set(41, 4, 18, SBS, 2)
+    w.set(41, 4, 19, SBS, 2)
+    for tx, tz in ((36, 16), (32, 12), (40, 12), (32, 21), (40, 21)):
+        w.set(tx, 4, tz, 50, 5)
+    # (3) a stair garden against a stone brick wall
+    w.fill(49, 4, 20, 61, 8, 21, SB)
+    for k in range(4):
+        w.set(51 + 2 * k, 4, 18, SBS, k)
+        w.set(51 + 2 * k, 3, 16, SB)
+        w.set(51 + 2 * k, 4, 16, SBS, 4 | k)
+    w.set(51, 4, 13, SBS, 0)
+    w.set(52, 4, 13, SBS, 2)
+    w.set(52, 4, 12, SBS, 0)
+    w.set(55, 4, 13, 44, 5)
+    w.set(56, 4, 13, SBS, 0)
+    w.set(57, 4, 13, 44, 13)
+    w.set(58, 5, 13, SBS, 4 | 0)
+    w.set(58, 4, 13, SB)
+    w.set(59, 5, 13, 44, 13)
+    # stairs in niches of the wall (z 20) whose front cell is a slab or a stair: all their neighbours are solid or half blocks, vanilla reads them black
+    w.set(53, 5, 20, SBS, 2)  # a stair, its step against the wall, a bottom slab in front
+    w.set(53, 5, 19, 44, 5)
+    w.set(57, 6, 20, SBS, 4 | 2)  # an upside-down stair, a top slab in front
+    w.set(57, 6, 19, 44, 13)
+    w.set(60, 5, 20, SBS, 2)  # a stair with a stair in front, facing along the wall
+    w.set(60, 5, 19, SBS, 0)
+    # (4) a closed room x 68..78 (interior y 4..8, torches in the corners) with a stack of stair bowls: normal stairs facing outwards round a bottom
+    # slab centre, a ring of upside-down stairs on it and a ring of normal stairs on that, in the middle (x 72..74, z 17..19); a stair above a slab
+    # and a slab above a stair at x 70
+    w.fill(67, 3, 9, 79, 10, 23, SB)
+    w.fill(68, 4, 10, 78, 9, 22, 0)
+    w.fill(67, 9, 9, 79, 10, 23, 1)
+    w.fill(68, 3, 10, 78, 3, 22, 98)
+    for tx, tz in ((68, 10), (78, 10), (68, 22), (78, 22), (71, 15), (75, 15), (73, 21)):
+        w.set(tx, 4, tz, 50, 5)
+    for k, y in enumerate((4, 5, 6)):
+        ud = 4 if k == 1 else 0
+        w.set(73, y, 17, SBS, ud | 3)
+        w.set(73, y, 19, SBS, ud | 2)
+        w.set(72, y, 18, SBS, ud | 1)
+        w.set(74, y, 18, SBS, ud | 0)
+        for cx, cz in ((72, 17), (74, 17), (72, 19), (74, 19)):
+            w.set(cx, y, cz, 44, 5 | (8 if k == 1 else 0))
+    w.set(73, 4, 18, 44, 5)
+    w.set(70, 4, 14, 44, 5)
+    w.set(70, 5, 14, SBS, 4 | 0)
+    w.set(70, 4, 16, SBS, 0)
+    w.set(70, 5, 16, 44, 13)
+    w.set(76, 4, 14, SBS, 1)
+    w.set(76, 5, 14, SBS, 4 | 1)
+    w.set(76, 6, 14, SBS, 1)
+    return w
+
+
 def world_tnt_cave():
     """Q26 leftover: a stone room (x 10..20, z 10..20, floor y 4, roof y 8: no sky light) whose only light is a standing torch
     at (19, 4, 15). Primed TNT in it: the block takes the entity's getBrightness (the torch's light at its cell)."""
@@ -1200,6 +1295,7 @@ WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))
 WORLDS["ents_shade"] = (world_ents_shade, (16, 4, 8))
 WORLDS["tnt_cave"] = (world_tnt_cave, (16, 4, 11))
 WORLDS["slabs"] = (world_slabs, (13, 4, 13))
+WORLDS["stairs"] = (world_stairs, (16, 4, 6))
 WORLDS["diode"] = (world_diode, (16, 4, 4))
 WORLDS["p7portal"] = (world_p7portal, (264, 70, 250))
 

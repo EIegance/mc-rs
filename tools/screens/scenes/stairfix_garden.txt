@@ -1,0 +1,13 @@
+# PT9-STAIRS (slab_shading_fix on stairs): a stair garden in the open: stairs of every facing, corner stairs, a stair next to slabs, a stone brick
+# wall behind (world 'stairs'). `rustonly=1`: no original to compare with; tools/scripts/pt9_stairs_shots.py renders off / on.
+golden=pt9_stairs
+rustonly=1
+seed=1
+x=55.5
+y=5.62
+z=8.0
+yaw=0
+pitch=18
+time=6000
+weather=clear
+wait=60

@@ -1,0 +1,14 @@
+# PT9-STAIRS (slab_shading_fix on stairs): a closed torch-lit room, the cornice of upside-down stairs in the north-west corner (world 'stairs',
+# tools/screens/build_world.py). `rustonly=1`: no original to compare with; tools/scripts/pt9_stairs_shots.py renders off / on.
+golden=pt9_stairs
+rustonly=1
+seed=1
+x=39.5
+y=5.62
+z=21.0
+yaw=138
+pitch=-15
+time=6000
+weather=clear
+wait=60
+opt.gamma=1.0

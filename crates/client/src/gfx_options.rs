@@ -69,7 +69,8 @@
 //!   instead of the light the world holds. Server games only; the world's own light and the server are untouched.
 //! - `slab_shading_fix=off` (VK-S): a face next to a half block that hangs from above (a top slab, an upside-down stair) is lit by the light
 //!   of the open half under it as well, as vanilla already does with the air above a bottom slab; off keeps vanilla's black band along ceilings
-//!   (`block_renderer.rs`, both renderers). Read at start-up.
+//!   (`block_renderer.rs`, both renderers). A stair (PT9-STAIRS) also takes the light of a slab or stair beside it on its open sides (the side its half
+//!   slab leaves free, its front and flanks, not its back), which vanilla reads as a wall. Read at start-up.
 //!
 //! - `render_distance=2..32` (VK-RD, `renderer=vulkan` only): the render distance in chunks, instead of the game's Far / Normal / Short / Tiny presets
 //!   (which are 16 / 8 / 4 / 2 chunks); a value outside 2..32 is limited with a warning. Also the single-player server's view distance (it sends

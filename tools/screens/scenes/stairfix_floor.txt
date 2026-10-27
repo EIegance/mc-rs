@@ -1,0 +1,14 @@
+# PT9-STAIRS (slab_shading_fix on stairs): the same room, floor stairs of all four facings (normal and upside down), a stair corner and slabs
+# (world 'stairs'). `rustonly=1`: no original to compare with; tools/scripts/pt9_stairs_shots.py renders off / on.
+golden=pt9_stairs
+rustonly=1
+seed=1
+x=31.5
+y=6.2
+z=20.5
+yaw=217
+pitch=22
+time=6000
+weather=clear
+wait=60
+opt.gamma=1.0
