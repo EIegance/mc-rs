@@ -169,7 +169,7 @@ impl OverworldGenerator {
         if let Some(p) = &plan {
             p.dither_biomes(self.seed, chunk_x, chunk_z, &mut biomes);
         }
-        self.build_surfaces_ext(chunk_x, chunk_z, blocks, &biomes, plan.as_ref().map(|p| (&p.sea, &p.zone)));
+        self.build_surfaces_ext(chunk_x, chunk_z, blocks, &biomes, plan.as_ref().map(|p| p.surface_blend()));
         after(1, blocks);
         biomes
     }
@@ -352,15 +352,15 @@ impl OverworldGenerator {
         self.build_surfaces_ext(chunk_x, chunk_z, blocks, biomes, None);
     }
 
-    /// [`build_surfaces`](Self::build_surfaces) with, for a blended chunk, each column's sea level and whether it lies in the blend zone
-    /// (where a ground within 2 blocks of the sea is a beach).
+    /// [`build_surfaces`](Self::build_surfaces) with, for a blended chunk, the surface blend of its columns (WG-C2b): the sea level, the
+    /// beach columns, the surface rules of the old config and the old chunk's top block (see [`blend_gen::SurfaceBlend`]).
     pub(crate) fn build_surfaces_ext(
         &mut self,
         chunk_x: i32,
         chunk_z: i32,
         blocks: &mut [u8],
         biomes: &[i32],
-        blended: Option<(&[i32; 256], &[bool; 256])>,
+        blended: Option<blend_gen::SurfaceBlend<'_>>,
     ) {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Surface);
         let sf = &self.config.surface;
@@ -381,8 +381,14 @@ impl OverworldGenerator {
         for a in 0..16i32 {
             for b in 0..16i32 {
                 let column = (b + a * 16) as usize;
-                let sea = blended.map_or(config_sea, |(sea, _)| sea[column]);
-                let beach = blended.is_some_and(|(_, zone)| zone[column]);
+                let sea = blended.as_ref().map_or(config_sea, |bl| bl.sea[column]);
+                let beach = blended.as_ref().is_some_and(|bl| bl.beach[column]);
+                // (blend zone) a column the old config wins uses the old config's surface rules and, when the old chunk cannot be
+                // re-run, its top block
+                let (sf, hint) = match &blended {
+                    Some(bl) => (bl.rules(column).unwrap_or(sf), bl.top_hint[column]),
+                    None => (sf, 0),
+                };
                 let biome = Biome::get(biomes[column]);
                 let temperature = biome.temperature;
                 let depth =
@@ -408,6 +414,9 @@ impl OverworldGenerator {
                             } else if y >= sea - sf.shore_below && y <= sea + sf.shore_above {
                                 top = biome.surface_block;
                                 filler = biome.subsurface_block;
+                            }
+                            if hint != 0 && depth > 0 {
+                                (top, filler) = blend_gen::hint_blocks(hint, biome.subsurface_block);
                             }
                             // (blend zone) the coast between land and sea made of two configs is sand, not a cliff of grass
                             if beach && depth > 0 && (y - sea).abs() <= 2 {

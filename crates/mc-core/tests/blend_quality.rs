@@ -37,6 +37,9 @@ fn extreme_configs_stay_within_thresholds() {
     // sea level +30: the unblended seam is a water wall, blending leaves none beside the old chunks
     let s = results.iter().find(|r| r.name == "s12345_sea+30_edge").unwrap();
     assert!(s.plain.leak_h_seam >= 20 && s.blend.leak_h_seam == 0, "water wall {} -> {}", s.plain.leak_h_seam, s.blend.leak_h_seam);
+    // WG-C2b: the surface material continues across the seam (grass next to grass, no sand line where the sea differs by 30)
+    assert!(s.plain.seam_top_frac() >= 0.5 && s.blend.seam_top_frac() <= 0.08, "top block {} -> {}", s.plain.seam_top_frac(), s.blend.seam_top_frac());
+    assert!(s.blend.straight_top <= 40, "top-block line {}", s.blend.straight_top);
     // the control (vanilla next to vanilla) has no zone and is not touched
     let v = results.iter().find(|r| r.name == "s12345_vanilla_edge").unwrap();
     assert_eq!(v.zone_chunks, 0);
