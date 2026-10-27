@@ -282,7 +282,7 @@ fn the_world_accessors_follow_the_bounds() {
     assert_eq!(w.get_height(7, 7), 0, "an empty column has height 0, as in vanilla");
     // a chunk loaded after the bounds were set gets its bands too
     w.insert_chunk(Chunk::empty(5, 5));
-    assert!(w.set_block_with_metadata(5 * 16, -100, 5 * 16, 1, 0, 3));
+    assert!(w.set_block_with_metadata(5 * 16, -100, 5 * 16, 1, 0, 2));
     assert_eq!(w.get_block(5 * 16, -100, 5 * 16), 1);
 }
 
@@ -335,7 +335,7 @@ fn heights_and_bounds_survive_a_world_that_widens_later() {
     assert_eq!(w.get_block(2 * 16 + 4, 70, -3 * 16 + 5), 3);
     w.save_all_chunks().unwrap();
     assert_eq!(bytes(&RegionStorage::new(&dir).read(2, -3).unwrap()), v1_bytes, "loading and saving an old chunk in a tall world changes nothing");
-    assert!(w.set_block_with_metadata(2 * 16, 500, -3 * 16, 1, 0, 3));
+    assert!(w.set_block_with_metadata(2 * 16, 500, -3 * 16, 1, 0, 2));
     w.save_all_chunks().unwrap();
     assert_ne!(bytes(&RegionStorage::new(&dir).read(2, -3).unwrap()), v1_bytes);
     let _ = std::fs::remove_dir_all(&dir);
