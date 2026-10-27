@@ -303,6 +303,9 @@ fn grid_point(cx: i32, cz: i32, ix: usize, iz: usize) -> (i32, i32) {
     (cx * 16 + 4 * ix as i32, cz * 16 + 4 * iz as i32)
 }
 
+/// (squared distance, chunk, column) of one frontier chunk seen from a grid point.
+type Candidate = (i64, (i32, i32), (i32, i32));
+
 /// For the 5 x 5 density grid points of chunk (cx, cz) (index `ix + 5 * iz`): the nearest column of a frontier chunk for which
 /// `accept(chunk)` is true, if closer than [`MAX_BLEND_BLOCKS`]. The chunk itself is never a candidate. Chunks are asked in order of
 /// distance and each at most once, so `accept` may be expensive. Pure geometry over the frontier: ties go to the smaller (cx, cz).
@@ -330,7 +333,7 @@ pub fn distance_field(frontier: &Frontier, cx: i32, cz: i32, accept: &mut dyn Fn
     for iz in 0..GRID {
         for ix in 0..GRID {
             let (px, pz) = grid_point(cx, cz, ix, iz);
-            let mut cand: Vec<(i64, (i32, i32), (i32, i32))> = near
+            let mut cand: Vec<Candidate> = near
                 .iter()
                 .filter_map(|&(qx, qz)| {
                     let col = (px.clamp(qx * 16, qx * 16 + 15), pz.clamp(qz * 16, qz * 16 + 15));
