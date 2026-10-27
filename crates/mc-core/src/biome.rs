@@ -18,6 +18,7 @@ pub mod block {
     pub const LAVA: u8 = 11;
     pub const SAND: u8 = 12;
     pub const SANDSTONE: u8 = 24;
+    pub const SNOW_LAYER: u8 = 78;
     pub const ICE: u8 = 79;
     pub const MYCELIUM: u8 = 110;
 }

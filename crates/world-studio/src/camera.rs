@@ -54,6 +54,18 @@ impl Camera {
         cam
     }
 
+    /// Frames a tall preview (WG-D7, `top` = the world top the config makes terrain for): looks higher up and from further away. Nothing
+    /// changes for a vanilla-height config (`top` 256 or less).
+    pub fn lift(&mut self, top: i32) {
+        if top > 256 {
+            let up = (top - 128) as f32;
+            self.target[1] = 64.0 + up * 0.3;
+            self.dist += up * 0.35;
+            self.iso_half += up * 0.2;
+            self.eye = self.orbit_eye();
+        }
+    }
+
     pub fn fwd(yaw: f32, pitch: f32) -> [f32; 3] {
         [yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()]
     }

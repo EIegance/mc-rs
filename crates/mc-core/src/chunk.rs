@@ -59,6 +59,20 @@ pub fn is_liquid_id(id: i32) -> bool {
     (8..=11).contains(&id)
 }
 
+/// The index of the last non-zero byte (a tall raw column is mostly air above its peak: scanned 16 bytes at a time).
+#[inline]
+pub(crate) fn last_nonzero(col: &[u8]) -> Option<usize> {
+    let mut end = col.len();
+    while end >= 16 {
+        let word = u128::from_ne_bytes(col[end - 16..end].try_into().expect("16 bytes"));
+        if word != 0 {
+            break;
+        }
+        end -= 16;
+    }
+    col[..end].iter().rposition(|&b| b != 0)
+}
+
 /// `WorldChunkSection`: 16x16x16 blocks.
 #[derive(Clone, Debug)]
 pub struct Section {
@@ -487,6 +501,41 @@ impl Chunk {
                     let id = blocks[(bx << 11 | bz << 7 | y) as usize] as i8 as i32;
                     assert!(id >= 0, "ArrayIndexOutOfBoundsException: block id {id} in a generated chunk");
                     if id != 0 {
+                        let s = c.sections[(y >> 4) as usize]
+                            .get_or_insert_with(|| Box::new(Section::new((y >> 4) << 4, has_sky_light)));
+                        s.set_block(bx, y & 15, bz, id);
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    /// [`Chunk::from_blocks`] for the raw chunk of a tall column (WG-D7, `OverworldGenerator::generate` with `terrain.max_height` above
+    /// 128): the array is `x * 16 * H + z * H + y` with `H = blocks.len() / 256` (a multiple of 16, at most 512). The part from y 256 up goes
+    /// into the high band, which the chunk then has (a chunk of a world with bands gets the world's bounds when it is inserted).
+    pub fn from_tall_blocks(blocks: &[u8], x: i32, z: i32, has_sky_light: bool) -> Self {
+        let mut c = Self::empty(x, z);
+        let height = (blocks.len() / 256) as i32;
+        if height > 256 {
+            c.ext = Some(Box::new(ExtBands::new(WorldBounds { min_y: 0, max_y: (height + 15) / 16 * 16 })));
+        }
+        for bx in 0..16 {
+            for bz in 0..16 {
+                let col = &blocks[((bx * 16 + bz) * height) as usize..][..height as usize];
+                // (only up to the highest block: a tall column is mostly air)
+                let used = last_nonzero(col).map_or(0, |p| p + 1);
+                for (y, &raw) in col[..used].iter().enumerate() {
+                    let y = y as i32;
+                    let id = raw as i8 as i32;
+                    assert!(id >= 0, "ArrayIndexOutOfBoundsException: block id {id} in a generated chunk");
+                    if id == 0 {
+                        continue;
+                    }
+                    if y >= 256 {
+                        let s = c.ext.as_mut().and_then(|e| e.section_or_create(y >> 4, has_sky_light)).expect("the high band covers the raw chunk");
+                        s.set_block(bx, y & 15, bz, id);
+                    } else {
                         let s = c.sections[(y >> 4) as usize]
                             .get_or_insert_with(|| Box::new(Section::new((y >> 4) << 4, has_sky_light)));
                         s.set_block(bx, y & 15, bz, id);

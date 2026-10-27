@@ -102,6 +102,8 @@ pub struct View3d {
     ore_focus: Option<u8>,
     cam: Camera,
     cam_framed_for: i32,
+    /// The world top (WG-D7) the camera is framed for: 256 for a vanilla-height config.
+    cam_top: i32,
     // numbers
     seed: i64,
     first_view: Option<Duration>,
@@ -146,7 +148,7 @@ impl View3d {
             n: 16,
             centre: (0, 0),
             mode: Mode::Surface,
-            y_cut: 127,
+            y_cut: i32::MAX,
             x_slice: Slice { on: false, pos: 128, keep_low: true },
             z_slice: Slice { on: false, pos: 128, keep_low: true },
             overlay: false,
@@ -154,6 +156,7 @@ impl View3d {
             ore_focus: None,
             cam: Camera::framing(CamMode::Orbit, 256.0),
             cam_framed_for: 16,
+            cam_top: 256,
             seed: 0,
             first_view: None,
             request_started: None,
@@ -194,7 +197,7 @@ impl View3d {
                 "yaw" => yaw = f(),
                 "pitch" => pitch = f(),
                 "dist" => dist = f(),
-                "ycut" => self.y_cut = val.parse().unwrap_or(127).clamp(0, 127),
+                "ycut" => self.y_cut = val.parse().unwrap_or(i32::MAX).clamp(0, 511),
                 "xcut" => self.x_slice = Slice { on: true, pos: val.parse().unwrap_or(128), keep_low: true },
                 "zcut" => self.z_slice = Slice { on: true, pos: val.parse().unwrap_or(128), keep_low: true },
                 "overlay" => self.overlay = val == "1",
@@ -230,6 +233,7 @@ impl View3d {
 
     fn reframe(&mut self, mode: CamMode) {
         self.cam = Camera::framing(mode, self.region_width());
+        self.cam.lift(self.cam_top);
         self.cam_framed_for = self.n;
     }
 
@@ -375,6 +379,12 @@ impl View3d {
                 self.blend.update(&BlendRequest { world, cfg, cx0, cz0, n: self.n.min(MAX_FULL) });
             } else {
                 let gen = self.gen_arc(input.hash, input.gen);
+                let top = crate::gen3d::preview_top(&gen);
+                if top != self.cam_top {
+                    // a config of another height: frame the area again for it
+                    self.cam_top = top;
+                    self.reframe(self.cam.mode);
+                }
                 let req = Request { seed: input.seed, gen, cx0, cz0, n: self.n };
                 let _change: Change3d = self.gen.update(&req);
             }
@@ -606,9 +616,14 @@ impl View3d {
         let w = self.n * 16;
         ui.horizontal_wrapped(|ui| {
             ui.label("Cut above y");
-            ui.add(egui::Slider::new(&mut self.y_cut, 0..=127)).on_hover_text("Remove everything above this height to look inside");
+            // (the slider reaches the top of the tallest chunk: 127 for a vanilla-height config, up to 511 for a tall one; "off" = no cut)
+            let top = self.region.height() as i32 - 1;
+            let mut cut = self.y_cut.min(top);
+            if ui.add(egui::Slider::new(&mut cut, 0..=top)).on_hover_text("Remove everything above this height to look inside").changed() {
+                self.y_cut = cut;
+            }
             if ui.small_button("off").clicked() {
-                self.y_cut = 127;
+                self.y_cut = i32::MAX;
             }
             for (label, s) in [("Slice X", &mut self.x_slice), ("Slice Z", &mut self.z_slice)] {
                 ui.checkbox(&mut s.on, label).on_hover_text("Cut the area with a vertical plane");

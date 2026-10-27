@@ -1,15 +1,19 @@
 //! Block storage of the 3D preview (WG-B3): one chunk's blocks as the generator makes them, and the rectangle of chunks the
-//! mesher reads. The layout is the generator's own (`x << 11 | z << 7 | y`, 128 high), so a raw chunk is moved in as it is.
+//! mesher reads. The layout is the generator's own (`(x * 16 + z) * H + y`, `H` = 128 for the vanilla `x << 11 | z << 7 | y`; a tall
+//! config's raw chunk is `H` = 256..512 high, WG-D7), so a raw chunk is moved in as it is. `H` is `ids.len() / 256`.
 
 use std::sync::Arc;
 
 use mc_core::chunk::Chunk;
 use mc_core::overworld::RawChunk;
 
+/// The vanilla column height; a chunk is never lower.
 pub const HEIGHT: usize = 128;
+#[allow(dead_code)] // (the vanilla chunk size: the tests build 128-high chunks)
 pub const CHUNK_BLOCKS: usize = 32768;
 
-/// Index of local block (x, y, z) in a chunk array.
+/// Index of local block (x, y, z) in a vanilla-height (128) chunk array.
+#[allow(dead_code)] // (the tests build 128-high chunks)
 #[inline]
 pub fn idx(x: usize, y: usize, z: usize) -> usize {
     (x << 11) | (z << 7) | y
@@ -53,12 +57,27 @@ impl ChunkBlocks {
         Self { cx, cz, kind, ids: raw.blocks.clone(), meta: Vec::new(), biomes: raw.biomes, origin: ORIGIN_PLAIN }
     }
 
-    /// The blocks and metadata of a loaded world chunk.
+    /// Blocks per column of this chunk (128 unless the generator made a tall one).
+    #[inline]
+    pub fn height(&self) -> usize {
+        self.ids.len() / 256
+    }
+
+    /// Index of local block (x, y, z) in this chunk's arrays (`y < height()`).
+    #[inline]
+    pub fn at(&self, x: usize, y: usize, z: usize) -> usize {
+        ((x << 4) | z) * self.height() + y
+    }
+
+    /// The blocks and metadata of a loaded world chunk. The column is 128 high, or as high as the chunk's highest block needs
+    /// (the high band of a tall world, WG-D7).
     pub fn from_chunk(c: &Chunk, kind: Kind) -> Self {
-        let mut ids = vec![0u8; CHUNK_BLOCKS];
-        let mut meta = vec![0u8; CHUNK_BLOCKS / 2];
-        for (si, sec) in c.sections.iter().enumerate() {
-            let Some(sec) = sec else { continue };
+        let top = c.sections.iter().flatten().map(|s| s.offset_y() + 16).max().unwrap_or(0).max(c.ext.as_ref().and_then(|e| e.highest_high_offset()).map_or(0, |o| o + 16));
+        let h = (top as usize).div_ceil(16).max(1) * 16;
+        let h = h.max(HEIGHT);
+        let mut ids = vec![0u8; 256 * h];
+        let mut meta = vec![0u8; 256 * h / 2];
+        let mut put = |si: usize, sec: &mc_core::chunk::Section| {
             for ly in 0..16usize {
                 for z in 0..16usize {
                     for x in 0..16usize {
@@ -66,13 +85,25 @@ impl ChunkBlocks {
                         if id == 0 {
                             continue;
                         }
-                        let i = idx(x, si * 16 + ly, z);
+                        let i = ((x << 4) | z) * h + si * 16 + ly;
                         ids[i] = id as u8;
                         let m = sec.get_metadata(x as i32, ly as i32, z as i32) as u8 & 15;
                         if m != 0 {
                             meta[i >> 1] |= m << ((i & 1) * 4);
                         }
                     }
+                }
+            }
+        };
+        for (si, sec) in c.sections.iter().enumerate() {
+            if let Some(sec) = sec {
+                put(si, sec);
+            }
+        }
+        if let Some(e) = c.ext.as_ref() {
+            for (sy, sec) in e.sections() {
+                if sy >= 16 {
+                    put(sy as usize, sec);
                 }
             }
         }
@@ -83,17 +114,21 @@ impl ChunkBlocks {
         Self { cx: c.x, cz: c.z, kind, ids, meta, biomes, origin: ORIGIN_PLAIN }
     }
 
+    /// The block at local (x, y, z); air above the column.
     #[inline]
     pub fn id(&self, x: usize, y: usize, z: usize) -> u8 {
-        self.ids[idx(x, y, z)]
+        if y >= self.height() {
+            return 0;
+        }
+        self.ids[self.at(x, y, z)]
     }
 
     #[inline]
     pub fn meta_at(&self, x: usize, y: usize, z: usize) -> u8 {
-        if self.meta.is_empty() {
+        if self.meta.is_empty() || y >= self.height() {
             0
         } else {
-            let i = idx(x, y, z);
+            let i = self.at(x, y, z);
             (self.meta[i >> 1] >> ((i & 1) * 4)) & 15
         }
     }
@@ -133,9 +168,14 @@ impl Region {
         self.n * 16
     }
 
+    /// The tallest column of the chunks that are there (never below the vanilla 128).
+    pub fn height(&self) -> usize {
+        self.chunks.iter().flatten().map(|c| c.height()).max().unwrap_or(HEIGHT).max(HEIGHT)
+    }
+
     /// Block id at region-relative (x, z) and y; air outside the region or the height.
     pub fn id_rel(&self, x: i32, y: i32, z: i32) -> u8 {
-        if y < 0 || y >= HEIGHT as i32 || x < 0 || z < 0 || x >= self.width() || z >= self.width() {
+        if y < 0 || x < 0 || z < 0 || x >= self.width() || z >= self.width() {
             return 0;
         }
         match &self.chunks[((x >> 4) + (z >> 4) * self.n) as usize] {

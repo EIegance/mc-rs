@@ -31,7 +31,7 @@ pub struct TerrainPrefetch {
 const CAP: usize = 1536;
 
 impl TerrainPrefetch {
-    pub fn new(seed: i64, config: std::sync::Arc<GenConfig>, blend: Option<crate::overworld::BlendLink>, has_sky: bool, cfg: super::PerfConfig) -> Self {
+    pub fn new(seed: i64, config: std::sync::Arc<GenConfig>, blend: Option<crate::overworld::BlendLink>, has_sky: bool, top: i32, cfg: super::PerfConfig) -> Self {
         let pool = Pool::new(
             "terrain",
             cfg.workers,
@@ -39,6 +39,7 @@ impl TerrainPrefetch {
             cfg.jitter,
             move || {
                 let mut g = OverworldGenerator::with_config(seed, config.clone());
+                g.set_top(top);
                 g.set_blend(blend.clone());
                 g
             },
@@ -101,7 +102,7 @@ mod tests {
         let cfg = crate::perf::PerfConfig { enabled: true, workers: 3, jitter: Some(5) };
         use crate::biome_layer::WorldGeneratorType;
         for (seed, ty) in [(3i64, WorldGeneratorType::Default), (-7_123_456_789, WorldGeneratorType::LargeBiomes)] {
-            let mut pre = TerrainPrefetch::new(seed, std::sync::Arc::new(GenConfig::vanilla(ty)), None, true, cfg);
+            let mut pre = TerrainPrefetch::new(seed, std::sync::Arc::new(GenConfig::vanilla(ty)), None, true, 256, cfg);
             let keys: Vec<(i32, i32)> = (-3..3).flat_map(|x| (-3..3).map(move |z| (x * 7 + 1, z * 5 - 2))).collect();
             for &(x, z) in &keys {
                 pre.request(x, z);
@@ -127,6 +128,36 @@ mod tests {
             }
             assert!(from_pool > 0);
         }
+    }
+
+    /// A world with a high band (WG-D7): the workers' chunks (tall arrays, bands, heights) equal the inline generator's.
+    #[test]
+    fn tall_worker_chunks_equal_the_inline_generator() {
+        let cfg = crate::perf::PerfConfig { enabled: true, workers: 2, jitter: Some(3) };
+        let gen = std::sync::Arc::new(mc_worldgen_config::preset("tall-mountains").unwrap().gen);
+        let mut pre = TerrainPrefetch::new(43, gen.clone(), None, true, 512, cfg);
+        let keys: Vec<(i32, i32)> = (-9..-6).flat_map(|x| (4..7).map(move |z| (x, z))).collect();
+        for &(x, z) in &keys {
+            pre.request(x, z);
+        }
+        while pre.sizes().0 + pre.sizes().1 > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let mut inline = OverworldGenerator::with_config(43, gen);
+        inline.set_top(512);
+        let (mut from_pool, mut tall) = (0, 0);
+        for &(x, z) in &keys {
+            let want = inline.generate(x, z);
+            let want_seed = inline.random.internal_seed();
+            if let Some((c, r)) = pre.take(x, z) {
+                from_pool += 1;
+                let w = crate::world::World::chunk_from_raw(&want, x, z, true, false);
+                tall += w.ext.as_ref().is_some_and(|e| e.has_content()) as i32;
+                assert_eq!(chunk_bytes(&c), chunk_bytes(&w), "chunk {x},{z}");
+                assert_eq!(r.internal_seed(), want_seed);
+            }
+        }
+        assert!(from_pool > 0 && tall > 0, "{from_pool} chunks from the pool, {tall} with blocks above 255");
     }
 
     /// Everything a generated chunk holds: its saved NBT (sections with blocks, metadata, block and sky light;

@@ -32,7 +32,23 @@ const HALF_PI_F: f32 = (std::f64::consts::PI / 2.0) as f32;
 
 pub const CHUNK_BLOCKS: usize = 32768;
 
+/// The vanilla column height of a raw chunk (blocks): 17 density rows of 8.
+pub const VANILLA_COLUMN: usize = 128;
+
+/// An upper bound of what one `ImprovedNoise` sample can reach in absolute value, for the tall-terrain early-out (WG-D7). A sample is a
+/// weighted mean of `g . d` over the eight cell corners (`g` a gradient with two non-zero components of +-1, `d` the offset to the corner),
+/// so it is at most 2 whatever the offsets are. The largest value the port's noise can take (vanilla's stale-`dy` corner cache included) is
+/// 1.535, found by searching all offsets (`1 + sum w * max(|dx - cx|, |dz - cz|)` at `dy = 1` with the corners cached at `dy = 0`); the
+/// samples of `noise_bound_holds` reach 1.499. 1.6 keeps a margin.
+const NOISE_BOUND: f64 = 1.6;
+
+/// `ChunkProviderGenerate`'s reference grid height: the shape of a column (`sy / 16`, `sy / 2`) is that of 17 rows whatever the
+/// height of the grid is, so the lower part of a tall column is the vanilla one.
+const REFERENCE_ROWS: f64 = 17.0;
+
 mod blend_gen;
+#[cfg(test)]
+mod tall_tests;
 pub use blend_gen::BlendLink;
 use blend_gen::CarvePlan;
 
@@ -55,6 +71,25 @@ pub struct OverworldGenerator {
     biome_weights: [f32; 25],
     /// Extension `worldgen` (chunk blending, WG-C2): the context that makes chunks next to older terrain continue it. `None` = vanilla.
     blend: Option<blend_gen::BlendGen>,
+    /// The top of the world this generator makes chunks for (exclusive y; 256 = vanilla bounds). Together with
+    /// `terrain.max_height` it decides how tall a raw chunk is ([`OverworldGenerator::column_height`]).
+    top: i32,
+}
+
+/// The shape of one column of the density grid (see `height_map`).
+#[derive(Clone, Copy)]
+struct Column {
+    /// The row (in vanilla 17-row units) where the falloff is zero.
+    center_y: f64,
+    /// The height variation: the falloff slope is `falloff / v`.
+    v: f64,
+    /// How much the part above the sea level is stretched (1 = not).
+    stretch: f64,
+}
+
+/// Grid rows for a column of `height` blocks (17 for the vanilla 128).
+pub(crate) fn rows_for(height: usize) -> i32 {
+    (height / 8) as i32 + 1
 }
 
 /// One generated chunk: block ids and the per-column biome ids (`WorldChunk.getBiomes()`, index `x | z << 4`).
@@ -106,6 +141,28 @@ impl OverworldGenerator {
             biome_source,
             biome_weights,
             blend: None,
+            top: 256,
+        }
+    }
+
+    /// The top of the world (exclusive y) this generator serves; a world with a high band passes its `max_y`. The raw chunks get taller
+    /// than the vanilla 128 only when the config's `terrain.max_height` is above 128 too.
+    pub fn set_top(&mut self, top: i32) {
+        self.top = top;
+    }
+
+    pub fn top(&self) -> i32 {
+        self.top
+    }
+
+    /// Blocks per column of the raw chunk [`generate`](Self::generate) makes: the config's `terrain.max_height`, capped by the world's
+    /// top, never below the vanilla 128.
+    pub fn column_height(&self) -> usize {
+        let m = self.config.terrain.max_height;
+        if m <= VANILLA_COLUMN as i32 {
+            VANILLA_COLUMN
+        } else {
+            (m.min(self.top) / 16 * 16).max(VANILLA_COLUMN as i32) as usize
         }
     }
 
@@ -122,7 +179,7 @@ impl OverworldGenerator {
 
     /// `getChunk(chunkX, chunkZ)` up to the block array and biome ids (lighting/height map are chunk concerns).
     pub fn generate(&mut self, chunk_x: i32, chunk_z: i32) -> RawChunk {
-        let mut blocks = vec![0u8; CHUNK_BLOCKS];
+        let mut blocks = vec![0u8; 256 * self.column_height()];
         let biomes = self.generate_stages(chunk_x, chunk_z, &mut blocks, &mut |_, _| {});
         let mut ids = [0u8; 256];
         for (o, b) in ids.iter_mut().zip(biomes.iter()) {
@@ -160,7 +217,7 @@ impl OverworldGenerator {
     ) -> Vec<i32> {
         self.random.set_seed((chunk_x as i64).wrapping_mul(341873128712).wrapping_add((chunk_z as i64).wrapping_mul(132897987541)));
         // chunk blending: only a chunk with an old chunk within reach gets a plan (the common answer is `None`, after a few lookups)
-        let plan = if self.blend.is_some() { self.plan_blend(chunk_x, chunk_z) } else { None };
+        let plan = if self.blend.is_some() { self.plan_blend(chunk_x, chunk_z, rows_for(blocks.len() / 256)) } else { None };
         match &plan {
             None => self.build_terrain(chunk_x, chunk_z, blocks),
             Some(p) => {
@@ -181,14 +238,18 @@ impl OverworldGenerator {
     /// `buildTerrain`: the 5x17x5 density grid, trilinearly interpolated to stone / water (below y 63) / air.
     pub fn build_terrain(&mut self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
-        let h = self.density_grid(chunk_x, chunk_z);
-        self.fill_terrain(&h, &[self.config.terrain.sea_level; 256], blocks);
+        // (a tall column, WG-D7: the rows above the vanilla grid are only evaluated where a column can still hold stone)
+        let rows = rows_for(blocks.len() / 256);
+        let (h, cells) = self.density_grid_rows(chunk_x, chunk_z, rows, rows > 17);
+        self.fill_terrain_cells(&h, &[self.config.terrain.sea_level; 256], blocks, cells);
     }
 
-    /// The 5x17x5 density grid of a chunk (index `(i * 5 + j) * 17 + k`: i along x, j along z, k up in steps of 8 blocks; the last
-    /// row/column of i and j is the neighbour's first).
-    pub(crate) fn density_grid(&mut self, chunk_x: i32, chunk_z: i32) -> Vec<f64> {
-        let (cells, sy) = (4i32, 17i32);
+    /// The 5 x rows x 5 density grid of a chunk (index `(i * 5 + j) * rows + k`: i along x, j along z, k up in steps of 8 blocks; the last
+    /// row/column of i and j is the neighbour's first), `rows` rows of 8 blocks (17 = the vanilla grid). With `early_out` the rows above the ones
+    /// any column of the chunk can still be solid in are not evaluated (WG-D7): the answer is how many cell layers hold data, the rows
+    /// above are `-inf` and every cell from that layer on is air. Without it the whole grid is evaluated and the layer count is `rows - 1`.
+    pub(crate) fn density_grid_rows(&mut self, chunk_x: i32, chunk_z: i32, rows: i32, early_out: bool) -> (Vec<f64>, usize) {
+        let cells = 4i32;
         let (sx, sz) = (cells + 1, cells + 1);
         let noise_biomes = self.biome_source.get_noise_biomes(
             chunk_x.wrapping_mul(4).wrapping_sub(2),
@@ -196,13 +257,21 @@ impl OverworldGenerator {
             sx + 5,
             sz + 5,
         );
-        self.height_map(&noise_biomes, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, sy, sz)
+        self.height_map(&noise_biomes, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, rows, sz, early_out)
     }
 
     /// The trilinear interpolation of a density grid into stone / water (below the column's sea level, `sea[x | z << 4]`) / air.
     pub(crate) fn fill_terrain(&self, h: &[f64], sea: &[i32; 256], blocks: &mut [u8]) {
-        let (cells, size_y) = (4i32, 16i32);
-        let (sy, sz) = (17i32, cells + 1);
+        let cells = rows_for(blocks.len() / 256) as usize - 1;
+        self.fill_terrain_cells(h, sea, blocks, cells);
+    }
+
+    /// [`fill_terrain`](Self::fill_terrain) for the first `layers` cell layers of the grid; the cells above are air (water below the sea
+    /// level). The block array is `x * 16 * H + z * H + y` with `H = blocks.len() / 256` (128: the vanilla `x << 11 | z << 7 | y`).
+    pub(crate) fn fill_terrain_cells(&self, h: &[f64], sea: &[i32; 256], blocks: &mut [u8], layers: usize) {
+        let height = (blocks.len() / 256) as i32;
+        let (cells, size_y) = (4i32, layers as i32);
+        let (sy, sz) = (rows_for(height as usize), cells + 1);
         let at = |i: i32, j: i32, k: i32| h[((i * sz + j) * sy + k) as usize];
         for i in 0..cells {
             for j in 0..cells {
@@ -223,13 +292,13 @@ impl OverworldGenerator {
                         let sa = (d10 - d00) * step_x;
                         let sb = (d11 - d01) * step_x;
                         for x4 in 0..4 {
-                            let mut idx = ((x4 + i * 4) << 11 | (j * 4) << 7 | (k * 8 + y8)) - 128;
+                            let mut idx = ((x4 + i * 4) * 16 + j * 4) * height + (k * 8 + y8) - height;
                             let step_z = 0.25f64;
                             let mut v = a;
                             let sv = (b - a) * step_z;
                             v -= sv;
                             for zz in 0..4 {
-                                idx += 128;
+                                idx += height;
                                 v += sv;
                                 blocks[idx as usize] = if v > 0.0 {
                                     block::STONE
@@ -250,32 +319,38 @@ impl OverworldGenerator {
                 }
             }
         }
+        // (an early-out column: above the evaluated layers everything is air, and water up to the sea level)
+        let from = size_y * 8;
+        if from < height {
+            for x in 0..16i32 {
+                for z in 0..16i32 {
+                    let top = sea[(x | z << 4) as usize].min(height);
+                    for y in from..top {
+                        let idx = ((x * 16 + z) * height + y) as usize;
+                        if blocks[idx] == block::AIR {
+                            blocks[idx] = block::WATER;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// `generateHeightMap(x, y, z, sizeX, sizeY, sizeZ)` with the 10x10 noise-biome grid around the chunk.
+    ///
+    /// `sy` rows of 8 blocks: 17 is the vanilla grid. More rows (WG-D7) continue the same column function upwards; with `early_out` the
+    /// noise is only evaluated up to the first row from which every column of the chunk is certainly air (see [`air_rows`]), and the
+    /// answer says how many cell layers that is (the rows above are `-inf`). Without `early_out` it is `sy - 1`.
     #[allow(clippy::too_many_arguments)]
-    fn height_map(&self, biomes: &[i32], x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32) -> Vec<f64> {
+    fn height_map(&self, biomes: &[i32], x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32, early_out: bool) -> (Vec<f64>, usize) {
         let t = &self.config.terrain;
         let horizontal = t.horizontal_scale;
         let vertical = t.vertical_scale;
         // scaleNoise is sampled by the original too, but its values are never used.
         let depth = self.depth.get_region_2d(None, x, z, sx, sz, t.depth_scale, t.depth_scale, 0.5);
-        let main = self.main.get_region(
-            None,
-            x,
-            y,
-            z,
-            sx,
-            sy,
-            sz,
-            horizontal / t.main_xz_div,
-            vertical / t.main_y_div,
-            horizontal / t.main_xz_div,
-        );
-        let min = self.min_limit.get_region(None, x, y, z, sx, sy, sz, horizontal, vertical, horizontal);
-        let max = self.max_limit.get_region(None, x, y, z, sx, sy, sz, horizontal, vertical, horizontal);
-        let mut out = vec![0f64; (sx * sy * sz) as usize];
-        let mut i3 = 0usize;
+        // the shape of every column (they do not depend on the row)
+        let pivot = t.sea_level as f64 / 8.0;
+        let mut cols: Vec<Column> = Vec::with_capacity((sx * sz) as usize);
         let mut i2 = 0usize;
         for i in 0..sx {
             for j in 0..sz {
@@ -318,13 +393,49 @@ impl OverworldGenerator {
                     d = d3 / 8.0;
                 }
                 i2 += 1;
-                for k in 0..sy {
-                    let mut h = height as f64;
-                    let v = variation as f64;
-                    h += d * t.depth_influence;
-                    h = h * sy as f64 / 16.0;
-                    let center_y = sy as f64 / 2.0 + h * 4.0;
-                    let mut falloff = (k as f64 - center_y) * t.falloff * 128.0 / 128.0 / v;
+                let mut h = height as f64;
+                let v = variation as f64;
+                h += d * t.depth_influence;
+                h = h * REFERENCE_ROWS / 16.0;
+                let center_y = REFERENCE_ROWS / 2.0 + h * 4.0;
+                // (tall terrain: rough columns are stretched upwards from the sea level; 1 = the vanilla column)
+                let stretch = if t.height_scale != 1.0 {
+                    let r = ((v - 0.5) / 0.9).clamp(0.0, 1.0);
+                    1.0 + (t.height_scale - 1.0) * (r * r * (3.0 - 2.0 * r))
+                } else {
+                    1.0
+                };
+                cols.push(Column { center_y, v, stretch });
+            }
+        }
+        let rows_eval = if early_out { self.air_rows(&cols, pivot, sy) } else { sy };
+        let vertical = if t.height_scale != 1.0 { vertical / t.height_scale } else { vertical };
+        let main = self.main.get_region(
+            None,
+            x,
+            y,
+            z,
+            sx,
+            rows_eval,
+            sz,
+            horizontal / t.main_xz_div,
+            vertical / t.main_y_div,
+            horizontal / t.main_xz_div,
+        );
+        let min = self.min_limit.get_region(None, x, y, z, sx, rows_eval, sz, horizontal, vertical, horizontal);
+        let max = self.max_limit.get_region(None, x, y, z, sx, rows_eval, sz, horizontal, vertical, horizontal);
+        let mut out = vec![if rows_eval < sy { f64::NEG_INFINITY } else { 0f64 }; (sx * sy * sz) as usize];
+        let mut i3 = 0usize;
+        let mut col = 0usize;
+        for i in 0..sx {
+            for j in 0..sz {
+                let Column { center_y, v, stretch } = cols[col];
+                col += 1;
+                let base = ((i * sz + j) * sy) as usize;
+                for k in 0..rows_eval {
+                    let kf = k as f64;
+                    let ky = if stretch != 1.0 && kf > pivot { pivot + (kf - pivot) / stretch } else { kf };
+                    let mut falloff = (ky - center_y) * t.falloff * 128.0 / 128.0 / v;
                     if falloff < 0.0 {
                         falloff *= t.falloff_below_mult;
                     }
@@ -343,12 +454,42 @@ impl OverworldGenerator {
                         let top = ((k - (sy - t.top_blend)) as f32 / (t.top_blend - 1) as f32) as f64;
                         value = value * (1.0 - top) + t.top_value * top;
                     }
-                    out[i3] = value;
+                    out[base + k as usize] = value;
                     i3 += 1;
                 }
             }
         }
-        out
+        (out, rows_eval as usize - 1)
+    }
+
+    /// How many rows of the grid the noise has to be evaluated for (WG-D7): from the first row on where every column of the chunk is
+    /// certainly air - the noise cannot lift the density above the falloff any more - the rows are skipped. Never fewer than 2, never
+    /// more than `sy`. A chunk whose columns reach the top of the grid evaluates them all.
+    ///
+    /// The bound: the density is `lerp(lo, hi, mix) - falloff` with `|lo|, |hi| <= (2^octaves - 1) * NOISE_BOUND / limit_div` (octave `i`
+    /// has amplitude `2^i`). A column with falloff slope `F / v` is air from `y = centre + bound * v / F` upwards.
+    fn air_rows(&self, cols: &[Column], pivot: f64, sy: i32) -> i32 {
+        let t = &self.config.terrain;
+        // (the fade to the top value only lowers a density that is <= 0 when the top value is <= 0)
+        if !(t.falloff > 0.0 && t.top_value <= 0.0 && t.limit_div > 0.0) {
+            return sy;
+        }
+        let amp = |o: usize| (2f64.powi(o.min(60) as i32) - 1.0).max(0.0);
+        let bound = amp(t.octaves[0]).max(amp(t.octaves[1])) * NOISE_BOUND / t.limit_div;
+        let mut need = 2f64;
+        for c in cols {
+            if !(c.v > 0.0 && c.v.is_finite() && c.center_y.is_finite()) {
+                return sy;
+            }
+            let air_from = c.center_y + bound * c.v / t.falloff;
+            let row = if air_from <= pivot { air_from } else { pivot + (air_from - pivot) * c.stretch };
+            if !row.is_finite() || row >= sy as f64 {
+                return sy;
+            }
+            // (+2: the first row that is certainly air, and the row above it that the cell below it reads)
+            need = need.max(row.floor() + 2.0);
+        }
+        (need as i32).min(sy)
     }
 
     /// `buildSurfaces`: bedrock, top/filler blocks per biome, ice/water at sea level, sandstone under sand.
@@ -370,6 +511,8 @@ impl OverworldGenerator {
         let sf = &self.config.surface;
         let config_sea = self.config.terrain.sea_level;
         let scale = sf.noise_scale;
+        let height = (blocks.len() / 256) as i32;
+        let snow_line = sf.snow_line;
         let depth_buffer = self.surface.get_region(
             None,
             chunk_x.wrapping_mul(16),
@@ -401,9 +544,17 @@ impl OverworldGenerator {
                 let mut run = -1i32;
                 let mut top = biome.surface_block;
                 let mut filler = biome.subsurface_block;
-                for y in (0..=127i32).rev() {
-                    let idx = ((b * 16 + a) * 128 + y) as usize;
-                    if y <= self.random.next_int_bounded(sf.bedrock_thickness) {
+                // (a tall column starts at its highest block: the air above it changes nothing, and its rows above 127 draw nothing)
+                let start = if height > 128 {
+                    let col = &blocks[((b * 16 + a) * height) as usize..][..height as usize];
+                    crate::chunk::last_nonzero(col).map_or(0, |p| p as i32).max(127)
+                } else {
+                    127
+                };
+                for y in (0..=start).rev() {
+                    let idx = ((b * 16 + a) * height + y) as usize;
+                    // (above the vanilla 128 rows of a tall column there is no bedrock and no draw: the stream of a column is the vanilla one)
+                    if y < 128 && y <= self.random.next_int_bounded(sf.bedrock_thickness) {
                         blocks[idx] = block::BEDROCK;
                         continue;
                     }
@@ -432,6 +583,13 @@ impl OverworldGenerator {
                             }
                             run = depth;
                             blocks[idx] = if y >= sea - 1 { top } else { filler };
+                            // (tall terrain: snow on the ground from the snow line up)
+                            if snow_line > 0 && y >= snow_line && y + 1 < height && blocks[idx] != block::AIR && blocks[idx] != block::WATER && blocks[idx] != block::ICE {
+                                let above = idx + 1;
+                                if blocks[above] == block::AIR {
+                                    blocks[above] = block::SNOW_LAYER;
+                                }
+                            }
                         } else if run > 0 {
                             run -= 1;
                             blocks[idx] = filler;
@@ -858,7 +1016,7 @@ impl Carver {
                         z,
                         width,
                         height,
-                        |yy, rx, rz, ry| (rx * rx + rz * rz) * widths[yy as usize] as f64 + ry * ry / 6.0 < 1.0,
+                        |yy, rx, rz, ry| (rx * rx + rz * rz) * widths[(yy & 127) as usize] as f64 + ry * ry / 6.0 < 1.0,
                     );
                     if carved && room {
                         break;
@@ -896,8 +1054,6 @@ fn carve_ellipsoid(
     let mut x1 = floor_d(x + width).wrapping_sub(base_x).wrapping_add(1);
     let mut y0 = floor_d(y - height).wrapping_sub(1);
     let mut y1 = floor_d(y + height).wrapping_add(1);
-    // (the chunk arrays are 128 high: a `max_y` above that carves up to the top, as one of 127 does)
-    let max_y = max_y.min(127);
     let mut z0 = floor_d(z - width).wrapping_sub(base_z).wrapping_sub(1);
     let mut z1 = floor_d(z + width).wrapping_sub(base_z).wrapping_add(1);
     if x0 < 0 {
@@ -909,6 +1065,9 @@ fn carve_ellipsoid(
     if y0 < 1 {
         y0 = 1;
     }
+    // (the column height of the block array: 128 in vanilla, more for a tall chunk; the carvers never reach its top row)
+    let col_h = (blocks.len() / 256) as i32;
+    let max_y = max_y.min(col_h - 1);
     if y1 > max_y {
         y1 = max_y;
     }
@@ -925,8 +1084,8 @@ fn carve_ellipsoid(
         while !water && bz < z1 {
             let mut by = y1 + 1;
             while !water && by >= y0 - 1 {
-                let idx = (bx * 16 + bz) * 128 + by;
-                if (0..128).contains(&by) {
+                let idx = (bx * 16 + bz) * col_h + by;
+                if (0..col_h).contains(&by) {
                     let b = blocks[idx as usize];
                     if b == block::FLOWING_WATER || b == block::WATER {
                         water = true;
@@ -948,7 +1107,7 @@ fn carve_ellipsoid(
         let rx = (bx.wrapping_add(base_x) as f64 + 0.5 - x) / width;
         for bz in z0..z1 {
             let rz = (bz.wrapping_add(base_z) as f64 + 0.5 - z) / width;
-            let mut idx = (bx * 16 + bz) * 128 + y1;
+            let mut idx = (bx * 16 + bz) * col_h + y1;
             let mut grass = false;
             if rx * rx + rz * rz < 1.0 {
                 let mut by = y1 - 1;
@@ -964,6 +1123,10 @@ fn carve_ellipsoid(
                                 blocks[idx as usize] = block::FLOWING_LAVA;
                             } else {
                                 blocks[idx as usize] = block::AIR;
+                                // (tall terrain: the snow layer on the carved block falls with it; the surface builder of a vanilla config places none)
+                                if (idx % col_h) + 1 < col_h && blocks[(idx + 1) as usize] == block::SNOW_LAYER {
+                                    blocks[(idx + 1) as usize] = block::AIR;
+                                }
                                 if grass && blocks[(idx - 1) as usize] == block::DIRT {
                                     blocks[(idx - 1) as usize] = surface_at(bx.wrapping_add(base_x), bz.wrapping_add(base_z));
                                 }

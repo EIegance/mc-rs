@@ -241,7 +241,7 @@ impl Host {
                     }
                     match &worldgen {
                         None => mc_core::server::start_with(cfg.seed, ty, cfg.generate_structures),
-                        Some(w) => mc_core::server::start_with_config(cfg.seed, ty, cfg.generate_structures, false, w.config.clone(), Some(w.stamp.clone())),
+                        Some(w) => mc_core::server::start_with_bounds(cfg.seed, ty, cfg.generate_structures, false, w.config.clone(), Some(w.stamp.clone()), w.bounds),
                     }
                 };
                 let mut world = started.world;

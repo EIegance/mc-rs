@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use mc_worldgen_config::{GenConfig, GenStamp, SurfaceConfig};
 
-use super::OverworldGenerator;
+use super::{rows_for, OverworldGenerator};
 use crate::blend::{blend_width, BlendContext, GRID, MAX_BLEND_BLOCKS};
 
 /// The steepest slope of the transition, blocks of height per block of width: a height difference of 20 gets 40 blocks of width.
@@ -52,9 +52,6 @@ fn beach_at(w: f32, n: f32) -> bool {
 fn is_river(biome: i32) -> bool {
     biome == 7 || biome == 11
 }
-
-/// Grid rows (k) of the density grid.
-const SY: usize = 17;
 
 /// What a generator needs to blend: the context and the config an unstamped old chunk was made with (the vanilla config of the
 /// world's level type).
@@ -89,6 +86,8 @@ impl BlendGen {
 /// One old generator whose output the plan uses.
 struct Source {
     grid: Vec<f64>,
+    /// Rows of the grid (17 for a vanilla-height config; the old config's own count, which can differ from the new one's).
+    rows: usize,
     sea: i32,
     biomes: Vec<i32>,
 }
@@ -150,9 +149,10 @@ fn smootherstep(t: f32) -> f32 {
 /// Where a density column crosses zero (top-down: the highest block with density > 0), as a y, and the slope there (density per
 /// block). `None`: no solid in the column.
 fn surface_of(col: &[f64]) -> Option<(f32, f32)> {
-    for k in (0..SY).rev() {
+    let sy = col.len();
+    for k in (0..sy).rev() {
         if col[k] > 0.0 {
-            return Some(if k == SY - 1 {
+            return Some(if k == sy - 1 {
                 ((k * 8) as f32, 1.0)
             } else {
                 let (a, b) = (col[k], col[k + 1]);
@@ -243,7 +243,11 @@ impl OverworldGenerator {
     /// The old generator for `key`, made on first use. `None` when its config cannot be run.
     fn old_generator<'a>(&self, bg: &'a mut BlendGen, key: &Option<GenStamp>) -> Option<&'a mut OverworldGenerator> {
         if !bg.olds.contains_key(key) {
-            let made = bg.config_of(key).map(|cfg| Box::new(OverworldGenerator::with_config(self.seed, cfg)));
+            let made = bg.config_of(key).map(|cfg| {
+                let mut g = Box::new(OverworldGenerator::with_config(self.seed, cfg));
+                g.set_top(self.top);
+                g
+            });
             bg.olds.insert(key.clone(), made);
         }
         bg.olds.get_mut(key).and_then(|g| g.as_deref_mut())
@@ -251,21 +255,25 @@ impl OverworldGenerator {
 
     /// The blend of chunk (cx, cz): `None` when no old terrain is near enough to matter (then nothing differs from the plain
     /// generator). Sets `last_blended`.
-    pub(super) fn plan_blend(&mut self, cx: i32, cz: i32) -> Option<BlendPlan> {
+    pub(super) fn plan_blend(&mut self, cx: i32, cz: i32, rows: i32) -> Option<BlendPlan> {
         let mut bg = self.blend.take()?;
         bg.last_blended = false;
-        let plan = self.plan_with(&mut bg, cx, cz);
+        let plan = self.plan_with(&mut bg, cx, cz, rows);
         bg.last_blended = plan.is_some();
         self.blend = Some(bg);
         plan
     }
 
-    fn plan_with(&mut self, bg: &mut BlendGen, cx: i32, cz: i32) -> Option<BlendPlan> {
+    fn plan_with(&mut self, bg: &mut BlendGen, cx: i32, cz: i32, rows: i32) -> Option<BlendPlan> {
         let ctx = bg.link.ctx.clone();
         let field = ctx.field(cx, cz)?;
         let new_sea = self.config.terrain.sea_level;
         let (top_blend, top_value) = (self.config.terrain.top_blend, self.config.terrain.top_value);
-        let mut grid = self.density_grid(cx, cz);
+        // (a blended chunk evaluates the whole grid: the mix of two densities is not a function of the early-out rows)
+        let mut grid = self.density_grid_rows(cx, cz, rows, false).0;
+        // (rows of the new grid: 17, or more for a tall config; an old config's grid can have another count, then the rows above its
+        // top continue its last one, which is air)
+        let sy = grid.len() / (GRID * GRID);
         // the new generator's biomes at the 17 x 17 block corners of the grid cells (the dither needs the chunk's own later)
         let new_biomes = self.biome_source.get_biomes(cx.wrapping_mul(16), cz.wrapping_mul(16), 17, 17);
 
@@ -297,19 +305,21 @@ impl OverworldGenerator {
                     let key = summary.stamp.clone();
                     *source_of.entry(key.clone()).or_insert_with(|| {
                         let old = self.old_generator(bg, &key)?;
-                        let (ogrid, osea) = (old.density_grid(cx, cz), old.config.terrain.sea_level);
+                        let orows = rows_for(old.column_height()).min(rows);
+                        let (ogrid, osea) = (old.density_grid_rows(cx, cz, orows, false).0, old.config.terrain.sea_level);
                         let obiomes = old.biome_source.get_biomes(cx.wrapping_mul(16), cz.wrapping_mul(16), 16, 16);
-                        sources.push(Source { grid: ogrid, sea: osea, biomes: obiomes });
+                        sources.push(Source { rows: ogrid.len() / (GRID * GRID), grid: ogrid, sea: osea, biomes: obiomes });
                         Some(sources.len() - 1)
                     })
                 };
-                let base = (ix * GRID + iz) * SY;
-                let new_col: Vec<f64> = grid[base..base + SY].to_vec();
+                let base = (ix * GRID + iz) * sy;
+                let new_col: Vec<f64> = grid[base..base + sy].to_vec();
                 let new_surface = surface_of(&new_col);
                 let (h_old, old_sea, old_biome) = match src {
                     Some(s) => {
                         let o = &sources[s];
-                        let h = surface_of(&o.grid[base..base + SY]).map_or(0.0, |(y, _)| y);
+                        let ob = (ix * GRID + iz) * o.rows;
+                        let h = surface_of(&o.grid[ob..ob + o.rows]).map_or(0.0, |(y, _)| y);
                         (h, o.sea, o.biomes[(4 * iz).min(15) * 16 + (4 * ix).min(15)] as u8)
                     }
                     None => {
@@ -349,13 +359,16 @@ impl OverworldGenerator {
                 let w = w as f64;
                 // the proxy's slope: the new column's own at its surface, so the mixed surface moves about linearly with the weight
                 let slope = new_surface.map_or(1.5, |(_, g)| g).clamp(0.3, 8.0) as f64;
-                for k in 0..SY {
+                for k in 0..sy {
                     let old = match src {
-                        Some(s) => sources[s].grid[base + k],
+                        Some(s) => {
+                            let o = &sources[s];
+                            o.grid[(ix * GRID + iz) * o.rows + k.min(o.rows - 1)]
+                        }
                         None => {
                             let mut v = (h_old as f64 - (k * 8) as f64) * slope;
-                            if k as i32 > SY as i32 - top_blend {
-                                let top = ((k as i32 - (SY as i32 - top_blend)) as f32 / (top_blend - 1) as f32) as f64;
+                            if k as i32 > sy as i32 - top_blend {
+                                let top = ((k as i32 - (sy as i32 - top_blend)) as f32 / (top_blend - 1) as f32) as f64;
                                 v = v * (1.0 - top) + top_value * top;
                             }
                             v
@@ -483,6 +496,7 @@ mod tests {
 
     #[test]
     fn surface_of_a_column() {
+        const SY: usize = 17;
         let mut col = [0f64; SY];
         for (k, v) in col.iter_mut().enumerate() {
             *v = 4.0 - k as f64; // positive below k = 4
