@@ -1597,6 +1597,8 @@ impl World {
         } else if let Some(e) = source.end.as_mut() {
             // TheEndChunkGenerator.getChunk: every biome is THE_END; populateHeightMap as the overworld
             Some(crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256] })
+        } else if let Some(raw) = source.raw_cache.as_ref().and_then(|c| c.get(&(cx, cz))) {
+            Some(raw.clone())
         } else {
             Some(source.generator.generate(cx, cz))
         };
@@ -2660,6 +2662,9 @@ pub struct ChunkSource {
     pub(crate) populating: usize,
     pub cascades: Vec<(i32, i32)>,
     pub generator_type: crate::biome_layer::WorldGeneratorType,
+    /// Not vanilla (World Studio's 3D preview, WG-B3): raw chunks already made by this source's generator config (same seed,
+    /// same stages), looked up before the generator runs. `None` (always, in the game and the server) = the generator runs.
+    pub raw_cache: Option<std::sync::Arc<HashMap<(i32, i32), crate::overworld::RawChunk>>>,
     /// The superflat generator (`FlatChunkGenerator`) when the world type is FLAT: the overworld's layered generator is then
     /// only the holder of the fixed biome source.
     pub flat: Option<crate::flat::FlatGenerator>,
@@ -2706,6 +2711,7 @@ impl ChunkSource {
             populating: 0,
             cascades: Vec::new(),
             generator_type,
+            raw_cache: None,
             flat: None,
             #[cfg(feature = "perf-layer")]
             terrain: None,

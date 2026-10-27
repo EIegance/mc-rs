@@ -6,12 +6,20 @@
 
 #![windows_subsystem = "windows"]
 
+mod atlas3d;
+mod camera;
+mod gen3d;
+mod gl3d;
+mod look;
 mod map;
+mod mesh;
 mod map_ui;
 mod model;
 mod open;
 mod schema;
 mod ui_pages;
+mod view3d;
+mod voxel;
 
 // The launcher's look, shared as one file (a binary crate cannot be a dependency).
 #[path = "../../launcher/src/theme.rs"]
@@ -41,7 +49,7 @@ fn main() -> eframe::Result {
     let viewport = viewport.with_icon(egui::IconData { rgba: WINDOW_ICON_RGBA.to_vec(), width: 256, height: 256 });
     // (a test window: MC_NO_FOCUS=1, as bgproc.py sets it, opens the window without taking the focus)
     let viewport = if std::env::var_os("MC_NO_FOCUS").is_some() { viewport.with_active(false) } else { viewport };
-    let options = eframe::NativeOptions { viewport, persist_window: std::env::var_os("MC_STUDIO_SHOT").is_none(), ..Default::default() };
+    let options = eframe::NativeOptions { viewport, persist_window: std::env::var_os("MC_STUDIO_SHOT").is_none(), depth_buffer: 24, ..Default::default() };
     eframe::run_native("mc-world-studio", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
 }
 
@@ -84,6 +92,15 @@ struct App {
     shot: Option<(PathBuf, u32)>,
     /// The 2D seed map of the preview pane (WG-B2).
     map: map_ui::MapView,
+    /// The 3D view of the preview pane (WG-B3) and which of the two is showing.
+    view3d: view3d::View3d,
+    tab: PreviewTab,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PreviewTab {
+    Map,
+    View3d,
 }
 
 fn vanilla_for(base: BaseKind) -> (BaseKind, Value) {
@@ -93,6 +110,10 @@ fn vanilla_for(base: BaseKind) -> (BaseKind, Value) {
 impl App {
     fn new(ctx: &egui::Context) -> Self {
         let cfg = WorldgenConfig::vanilla();
+        if std::env::var_os("MC_STUDIO_SHOT").is_some() {
+            // a screenshot never starts from the scroll positions the last window closed with
+            ctx.memory_mut(|m| m.data.clear());
+        }
         let mut app = Self {
             vanilla: vanilla_for(cfg.base),
             editor: Editor::new(cfg),
@@ -107,8 +128,14 @@ impl App {
             last_title: String::new(),
             shot: None,
             map: map_ui::MapView::new(),
+            view3d: view3d::View3d::new(),
+            tab: PreviewTab::Map,
         };
         app.map.start_from_env();
+        app.view3d.start_from_env();
+        if std::env::var("MC_STUDIO_TAB").is_ok_and(|t| t.eq_ignore_ascii_case("3d")) {
+            app.tab = PreviewTab::View3d;
+        }
         app.start_from_env();
         app
     }
@@ -300,7 +327,7 @@ impl App {
 
     /// The screenshot hook (MC_STUDIO_SHOT): a frame after a moment, written as a PNG, then the window closes.
     fn screenshot(&mut self, ctx: &egui::Context) {
-        let map_settled = self.map.settled();
+        let map_settled = if self.tab == PreviewTab::View3d { self.view3d.settled() } else { self.map.settled() };
         let Some((path, asked)) = self.shot.as_mut() else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let delay: f64 = std::env::var("MC_STUDIO_SHOT_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(2.0);
@@ -375,7 +402,7 @@ impl eframe::App for App {
 
             let body = egui::Rect::from_min_max(egui::pos2(inner.min.x, top.max.y + 6.0), inner.max);
             let left_w = 188.0;
-            let right_w = if self.map.wide() { (body.width() * 0.6).clamp(300.0, 900.0) } else { (body.width() * 0.32).clamp(240.0, 460.0) };
+            let right_w = if self.map.wide() || self.tab == PreviewTab::View3d { (body.width() * 0.6).clamp(300.0, 900.0) } else { (body.width() * 0.32).clamp(240.0, 460.0) };
             let left = egui::Rect::from_min_size(body.min, egui::vec2(left_w, body.height()));
             let right = egui::Rect::from_min_max(egui::pos2(body.max.x - right_w, body.min.y), body.max);
             let mid = egui::Rect::from_min_max(egui::pos2(left.max.x + 14.0, body.min.y), egui::pos2(right.min.x - 14.0, body.max.y));
@@ -394,7 +421,7 @@ impl eframe::App for App {
             }
 
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right));
-            Self::preview(&mut self.map, &self.source, &self.editor, &mut rui, &cx);
+            Self::preview(&mut self.map, &mut self.view3d, &mut self.tab, &self.source, &self.editor, &mut rui, &cx);
 
             // thin rules between the columns
             let rule = if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) };
@@ -577,12 +604,32 @@ impl App {
         jump
     }
 
-    /// The preview pane: the 2D seed map (WG-B2; the 3D view is B3) and a summary of the changes.
-    fn preview(map: &mut map_ui::MapView, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
+    /// The preview pane: the 2D seed map (WG-B2) or the 3D view (WG-B3), and a summary of the changes.
+    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, tab: &mut PreviewTab, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
+        // the heading and the tabs stay put; the tab's content scrolls under them
+        theme::heading(ui, "Preview");
+        ui.horizontal(|ui| {
+            ui.selectable_value(tab, PreviewTab::Map, "Seed map");
+            ui.selectable_value(tab, PreviewTab::View3d, "3D view").on_hover_text("The real terrain and decoration of the seed around the spot picked on the map");
+            if *tab == PreviewTab::Map && map.picked().is_some() && ui.small_button("Show the picked spot in 3D").clicked() {
+                *tab = PreviewTab::View3d;
+            }
+        });
         egui::ScrollArea::vertical().id_salt("preview").auto_shrink([false, false]).show(ui, |ui| {
-            theme::heading(ui, "Preview");
             let world_seed = if let Source::World(w) = source { Some(w.seed) } else { None };
-            map.show(ui, &map_ui::MapInput { gen: &editor.cfg().gen, hash: editor.hash(), valid: editor.issues().is_empty(), world_seed });
+            map.area_chunks = if *tab == PreviewTab::Map && map.picked().is_some() { v3.region_chunks() } else { 0 };
+            // both tabs keep following the document, so switching is instant
+            let input = map_ui::MapInput { gen: &editor.cfg().gen, hash: editor.hash(), valid: editor.issues().is_empty(), world_seed };
+            match *tab {
+                PreviewTab::Map => map.show(ui, &input),
+                PreviewTab::View3d => {
+                    map.follow(&input, ui.ctx());
+                    v3.show(
+                        ui,
+                        &view3d::Input { gen: input.gen, hash: input.hash, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block() },
+                    );
+                }
+            }
             ui.add_space(8.0);
             Self::change_summary(source, ui, cx);
         });
@@ -661,6 +708,8 @@ mod tests {
             last_title: String::new(),
             shot: None,
             map: map_ui::MapView::new(),
+            view3d: view3d::View3d::new(),
+            tab: PreviewTab::Map,
         };
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(app.editor.dirty());
@@ -702,6 +751,8 @@ mod tests {
             last_title: String::new(),
             shot: None,
             map: map_ui::MapView::new(),
+            view3d: view3d::View3d::new(),
+            tab: PreviewTab::Map,
         };
         assert!(app.read_only());
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);

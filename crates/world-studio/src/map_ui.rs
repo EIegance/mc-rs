@@ -68,6 +68,10 @@ pub struct MapView {
     /// MC_STUDIO_RARITY=<size index>: run the simulator once at start and scroll to its table (for the screenshot).
     auto_rarity: Option<usize>,
     auto_scroll: bool,
+    /// The block clicked on the map (the 3D tab looks at it).
+    picked: Option<(i32, i32)>,
+    /// Side of the 3D area in chunks, drawn as a square around the picked block (0 = none).
+    pub area_chunks: i32,
 }
 
 impl MapView {
@@ -94,14 +98,29 @@ impl MapView {
             rarity_done: None,
             auto_rarity: None,
             auto_scroll: false,
+            picked: None,
+            area_chunks: 0,
         }
+    }
+
+    pub fn seed(&self) -> i64 {
+        self.seed
+    }
+
+    pub fn picked(&self) -> Option<(i32, i32)> {
+        self.picked
+    }
+
+    /// The block under the middle of the map.
+    pub fn centre_block(&self) -> (i32, i32) {
+        (self.view.centre_x.round() as i32, self.view.centre_z.round() as i32)
     }
 
     pub fn wide(&self) -> bool {
         self.wide
     }
 
-    /// For the screenshot hook: MC_STUDIO_SEED=<text>, MC_STUDIO_MAP="x,z,blocks_per_px", MC_STUDIO_WIDE=1.
+    /// For the screenshot hook: MC_STUDIO_SEED=<text>, MC_STUDIO_MAP="x,z,blocks_per_px", MC_STUDIO_WIDE=1, MC_STUDIO_PICK="x,z".
     pub fn start_from_env(&mut self) {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         if let Some(t) = var("MC_STUDIO_SEED") {
@@ -117,8 +136,20 @@ impl MapView {
                 self.view_ready = true;
             }
         }
+        if let Some(v) = var("MC_STUDIO_PICK") {
+            let p: Vec<i32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if p.len() == 2 {
+                self.picked = Some((p[0], p[1]));
+            }
+        }
         self.wide = var("MC_STUDIO_WIDE").is_some();
         self.auto_rarity = var("MC_STUDIO_RARITY").and_then(|v| v.parse().ok());
+    }
+
+    /// Keeps the map's seed and engine following the document while another tab is showing.
+    pub fn follow(&mut self, input: &MapInput, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        self.feed(input, now, ctx);
     }
 
     fn feed(&mut self, input: &MapInput, now: f64, ctx: &egui::Context) {
@@ -256,6 +287,12 @@ impl MapView {
         self.view.blocks_per_px = self.view.blocks_per_px.clamp(0.25, Self::max_bpp(w, h));
 
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w as f32, h as f32), egui::Sense::click_and_drag());
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let (bx, bz) = self.view.block_at((pos.x - rect.min.x) as f64, (pos.y - rect.min.y) as f64, w, h);
+                self.picked = Some((bx, bz));
+            }
+        }
         if resp.dragged() {
             let d = resp.drag_delta();
             self.view.centre_x -= d.x as f64 * self.view.blocks_per_px;
@@ -309,6 +346,21 @@ impl MapView {
         let to_screen = |bx: f64, bz: f64| {
             egui::pos2(rect.min.x + ((bx - self.view.centre_x) / self.view.blocks_per_px + w as f64 / 2.0) as f32, rect.min.y + ((bz - self.view.centre_z) / self.view.blocks_per_px + h as f64 / 2.0) as f32)
         };
+        if let Some((px, pz)) = self.picked {
+            if self.area_chunks > 0 {
+                let half = self.area_chunks as f64 * 8.0;
+                let (cx, cz) = ((px.div_euclid(16) * 16 + 8) as f64, (pz.div_euclid(16) * 16 + 8) as f64);
+                let r = egui::Rect::from_min_max(to_screen(cx - half, cz - half), to_screen(cx + half, cz + half));
+                painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5, Color32::from_rgb(255, 220, 90)), egui::StrokeKind::Middle);
+            }
+            let p = to_screen(px as f64 + 0.5, pz as f64 + 0.5);
+            if rect.contains(p) {
+                let s = egui::Stroke::new(2.0, Color32::from_rgb(255, 220, 90));
+                painter.circle_stroke(p, 6.0, s);
+                painter.line_segment([p - egui::vec2(10.0, 0.0), p + egui::vec2(10.0, 0.0)], s);
+                painter.line_segment([p - egui::vec2(0.0, 10.0), p + egui::vec2(0.0, 10.0)], s);
+            }
+        }
         let o = to_screen(0.0, 0.0);
         if rect.contains(o) {
             let s = egui::Stroke::new(1.5, Color32::WHITE);
