@@ -263,6 +263,22 @@ fn main() {
             }
         }));
     }
+    // the extension `worldgen`, live mode (WG-B5): the loopback admin socket of the World Studio app, only for a world that has a worldgen folder;
+    // `<server folder>/worldgen/admin.json` says where it is
+    let mut admin = if host.worldgen.is_some() {
+        match mc_server::worldgen_admin::AdminServer::start(&files) {
+            Ok(a) => {
+                eprintln!("World Studio admin socket on 127.0.0.1:{} ({})", a.port(), a.info_file().display());
+                Some(a)
+            }
+            Err(e) => {
+                eprintln!("(the World Studio admin socket could not start: {e})");
+                None
+            }
+        }
+    } else {
+        None
+    };
     eprintln!("Done. Listening on {bind_ip}:{port} (type op NAME, then use commands in chat; stop to quit)");
     // the console
     let (tx, rx) = mpsc::channel::<String>();
@@ -287,6 +303,9 @@ fn main() {
                     // (queued: it runs at the end of the next tick's worlds, as `DedicatedServer.queueCommand` does)
                     host.server.net().pending_console.push(cmd);
                 }
+            }
+            if let Some(a) = admin.as_mut() {
+                a.poll(&mut host);
             }
             // (`Listener::poll` before and after the tick: login and 255 between ticks)
             let stop = host.tick(|server| {

@@ -58,6 +58,15 @@ pub fn server_command(layout: &Layout, profile_dir: &Path, settings: &ProfileSet
     Ok(cmd)
 }
 
+/// `mc-world-studio --server <profile folder>`: the World Studio app, connected to the running server of the profile (its
+/// `worldgen/admin.json` is in the profile folder, next to server.properties).
+pub fn studio_command(layout: &Layout, profile_dir: &Path) -> Result<Command, String> {
+    let exe = layout.world_studio.as_ref().ok_or("mc-world-studio was not found: it belongs in the same folder as the manager (mc-world-studio.exe).")?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("--server").arg(profile_dir);
+    Ok(cmd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +77,22 @@ mod tests {
         assert_eq!(split_args("  --op Bob   --motd \"Hello  there\" "), ["--op", "Bob", "--motd", "Hello  there"]);
         assert_eq!(split_args(""), Vec::<String>::new());
         assert_eq!(split_args("\"\""), [""]);
+    }
+
+    #[test]
+    fn the_studio_is_started_connected_to_the_profile_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("mc-world-studio.exe");
+        std::fs::write(&exe, "").unwrap();
+        let mut layout = Layout::at(dir.path().to_path_buf());
+        assert_eq!(layout.world_studio.as_deref(), Some(exe.as_path()), "found next to the manager");
+        let profile = dir.path().join("servers").join("A");
+        let cmd = studio_command(&layout, &profile).unwrap();
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(args, [OsStr::new("--server"), profile.as_os_str()]);
+        layout.world_studio = None;
+        assert!(studio_command(&layout, &profile).unwrap_err().contains("mc-world-studio was not found"));
     }
 
     #[test]

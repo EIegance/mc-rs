@@ -74,6 +74,35 @@ impl WorldGenSetup {
         Ok(())
     }
 
+    /// Store `cfg` as a version without activating it (the admin socket's `publish`). The number of an identical version when it exists.
+    pub fn add_version(&mut self, cfg: &WorldgenConfig) -> Result<u32, String> {
+        self.store.add_version(cfg).map_err(|e| e.to_string())
+    }
+
+    /// Make stored version `number` the active one (the admin socket's `activate`). Nothing changes when it does not exist or its file
+    /// is damaged. `apply` it to the running world next. Like `publish`, the blend is flushed first (activating snapshots the frontier
+    /// from the region files) and the blend context follows the newly active version.
+    pub fn activate(&mut self, number: u32) -> Result<(), String> {
+        if let Some(b) = &self.blend {
+            let _ = b.flush();
+        }
+        let previous = self.store.active_number();
+        self.store.activate(number).map_err(|e| e.to_string())?;
+        match self.store.active_config() {
+            Ok(cfg) => {
+                self.config = Arc::new(cfg.gen);
+                self.stamp = self.store.active_stamp();
+                self.blend = BlendContext::from_store(&self.store);
+                Ok(())
+            }
+            Err(e) => {
+                // (a version file that no longer loads: go back to the one that did)
+                let _ = self.store.activate(previous);
+                Err(e.to_string())
+            }
+        }
+    }
+
     /// Hand the chunk source the active version's blend context (or none). Chunks are not touched; `apply` does this too.
     pub fn apply_blend(&self, world: &mut World) {
         if let Some(source) = world.source.as_mut() {

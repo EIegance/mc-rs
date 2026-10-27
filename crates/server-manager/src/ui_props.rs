@@ -166,6 +166,15 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
                     status_note(ui, def, &view.props);
                 });
                 ui.label(def.help).on_hover_text(def.help);
+                if def.key == "worldgen-preset" {
+                    // the live mode of the World Studio app: it connects to the running server's admin socket
+                    ui.horizontal(|ui| {
+                        let tip = "Opens the World Studio app connected to this server: look at the world, publish a world generation config and make it the active one for the chunks the server makes from then on. Needs the server running with worldgen=true.";
+                        if ui.add_enabled(running, egui::Button::new("World Studio")).on_hover_text(tip).on_disabled_hover_text("Start the server first: World Studio connects to the running server.").clicked() {
+                            actions.push(Action::OpenWorldStudio);
+                        }
+                    });
+                }
                 if def.key == "extended-view-distance" {
                     let vd: i32 = view.props.get("view-distance").and_then(|v| v.parse().ok()).unwrap_or(10);
                     let on = view.props.get(def.key).is_some_and(|v| v.eq_ignore_ascii_case("true"));

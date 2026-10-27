@@ -45,6 +45,7 @@ pub mod skin_share;
 pub mod ench_net;
 pub mod ext_net;
 pub mod tickstat;
+pub mod worldgen_admin;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
 #[derive(Clone, Debug)]
