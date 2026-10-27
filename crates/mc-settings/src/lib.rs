@@ -47,6 +47,10 @@ pub enum PageId {
     Performance,
     FrameRate,
     Vulkan,
+    /// Performance > Optimisations: the same picture, faster, for both renderers and OpenGL (the rows that are not Vulkan-only).
+    Optimisations,
+    /// Performance > Vulkan Optimisations: the Vulkan renderer's same-picture rows (the page holds twelve already).
+    VulkanOptimisations,
     LowEnd,
     Particles,
     Sounds,
