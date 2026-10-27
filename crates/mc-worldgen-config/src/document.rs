@@ -106,6 +106,7 @@ impl WorldgenConfig {
     pub fn hash_input(&self) -> String {
         let Value::Object(mut map) = self.gen_value() else { unreachable!("GenConfig is a struct") };
         strip_default_additions(&mut map);
+        strip_default_deep(&mut map);
         map.insert("format".into(), Value::from(FORMAT_VERSION));
         canonical::canonical(&Value::Object(map))
     }
@@ -206,6 +207,15 @@ fn strip_default_additions(map: &mut Map<String, Value>) {
                 o.remove(*key);
             }
         }
+    }
+}
+
+/// The deep section (WG-D8) is left out of the hash while it is the default one: the version files and chunk stamps of configs made before it
+/// existed keep their names. A config that changes any deep number hashes apart.
+fn strip_default_deep(map: &mut Map<String, Value>) {
+    let default = serde_json::to_value(crate::types::DeepConfig::default()).expect("DeepConfig serialises");
+    if map.get("deep") == Some(&default) {
+        map.remove("deep");
     }
 }
 

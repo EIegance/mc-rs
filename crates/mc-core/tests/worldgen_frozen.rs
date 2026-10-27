@@ -90,7 +90,43 @@ fn frozen_hash(preset: &'static str, seed: i64) -> String {
     format!("{:016x}", bench::chunk_hash(&world).0)
 }
 
-/// Every (preset, seed) hash of this engine, presets in registry order.
+/// The hash of the deep band (WG-D8) of the chunk area for a deep config and the world's bottom: FNV over the blocks of every deep section. Unlike
+/// the rows above it needs no world: the deep generator is a pure function of (seed, chunk, `deep` config, bottom).
+fn deep_hash(seed: i64, cfg: &mc_worldgen_config::DeepConfig, bottom: i32) -> String {
+    let g = mc_core::deep_gen::DeepGenerator::new(seed, cfg, bottom);
+    let mut h = mc_core::deep_gen::FNV_BASIS;
+    for cx in AREA {
+        for cz in AREA {
+            h = mc_core::deep_gen::sections_hash(&g.sections(cx, cz, true), h);
+        }
+    }
+    format!("{h:016x}")
+}
+
+/// The deep rows: `deep` (the default config, bottom -128), `deep-bottom-64` (the same with the floor at -64) and `deep-custom` (every kind of
+/// feature changed from its default, so a change in one of those code paths shows up too).
+fn deep_rows() -> Vec<(&'static str, i64, String)> {
+    use mc_worldgen_config::{DeepConfig, OreDist, OreSpec};
+    let custom = DeepConfig {
+        ceiling_depth: 3,
+        ceiling_scale: 9.0,
+        floor_thickness: 9,
+        lava_lake_chance: 2,
+        lava_lake_max_y: -60,
+        lava_lake_radius: 10,
+        ores: vec![OreSpec { block: 56, size: 20, count: 30, min_y: -100, max_y: -20, dist: OreDist::Linear }, OreSpec { block: 21, size: 10, count: 6, min_y: -64, max_y: 40, dist: OreDist::Triangular }],
+        ..DeepConfig::default()
+    };
+    let mut out = Vec::new();
+    for seed in SEEDS {
+        out.push(("deep", seed, deep_hash(seed, &DeepConfig::default(), -128)));
+        out.push(("deep-bottom-64", seed, deep_hash(seed, &DeepConfig::default(), -64)));
+        out.push(("deep-custom", seed, deep_hash(seed, &custom, -128)));
+    }
+    out
+}
+
+/// Every (preset, seed) hash of this engine, presets in registry order, then the deep rows.
 fn current_hashes() -> Vec<(&'static str, i64, String)> {
     big(|| {
         let mut out = Vec::new();
@@ -99,8 +135,20 @@ fn current_hashes() -> Vec<(&'static str, i64, String)> {
                 out.push((preset, seed, frozen_hash(preset, seed)));
             }
         }
+        out.extend(deep_rows());
         out
     })
+}
+
+/// The deep generator is a pure function: the same inputs give the same hash again, and the rows differ by seed, bottom and config.
+#[test]
+fn deep_rows_are_deterministic_and_distinct() {
+    let a = deep_rows();
+    assert_eq!(a, deep_rows());
+    let mut hashes: Vec<&String> = a.iter().map(|r| &r.2).collect();
+    hashes.sort();
+    hashes.dedup();
+    assert_eq!(hashes.len(), a.len());
 }
 
 #[test]

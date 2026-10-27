@@ -74,6 +74,8 @@ const DISC_WHY: &str = "the patch radius is nextInt(size - 2) + 2, which needs a
 /// The top of the tallest world (`WorldBounds`); the carvers and the terrain may reach it.
 const MAX_TALL_Y: i32 = 512;
 const MAX_ATTEMPTS: i32 = 10_000;
+/// The rows of the deep band (8 sections): the carvers of the deep generator work on a column this tall.
+pub const DEEP_ROWS: i32 = 128;
 
 impl Validator<'_> {
     fn err(&mut self, path: &str, message: String) {
@@ -150,6 +152,7 @@ impl Validator<'_> {
         self.decoration(c);
         self.ores(c);
         self.extras_features_structures(c);
+        self.deep(c);
     }
 
     fn terrain(&mut self, c: &GenConfig) {
@@ -385,6 +388,52 @@ impl Validator<'_> {
                 }
             }
         }
+    }
+
+    /// The deep band (WG-D8). Its carvers work on a 128-row column (index = y + 128), so their heights stop at 127; ore heights are world y.
+    fn deep(&mut self, c: &GenConfig) {
+        let d = &c.deep;
+        self.int("deep.ceiling_depth", d.ceiling_depth, 0, 3);
+        self.float("deep.ceiling_scale", d.ceiling_scale, 1.0, 64.0);
+        self.int("deep.floor_thickness", d.floor_thickness, 1, 16);
+        let k = &d.carvers;
+        self.int_because("deep.carvers.range", k.range, 2, 16, "a range of 1 chunk leaves no room for a tunnel (its length is range * 16 - 16 blocks)");
+        self.int("deep.carvers.lava_level", k.lava_level, 0, DEEP_ROWS - 1);
+        self.int("deep.carvers.max_y", k.max_y, 1, DEEP_ROWS - 1);
+        let ca = &k.caves;
+        self.int("deep.carvers.caves.count_max", ca.count_max, 1, 1000);
+        self.int("deep.carvers.caves.rarity", ca.rarity, 1, 100_000);
+        self.int("deep.carvers.caves.y_span", ca.y_span, 1, DEEP_ROWS);
+        self.int("deep.carvers.caves.y_off", ca.y_off, 1, DEEP_ROWS);
+        self.int("deep.carvers.caves.room_chance", ca.room_chance, 1, 100_000);
+        self.int("deep.carvers.caves.extra_tunnels", ca.extra_tunnels, 1, 100);
+        let r = &k.ravines;
+        self.int("deep.carvers.ravines.rarity", r.rarity, 1, 100_000);
+        self.int("deep.carvers.ravines.y_span", r.y_span, 1, DEEP_ROWS);
+        self.int("deep.carvers.ravines.y_off", r.y_off, 1, DEEP_ROWS);
+        self.int("deep.carvers.ravines.y_min", r.y_min, 0, DEEP_ROWS - 1);
+        self.positive("deep.carvers.ravines.height_ratio", r.height_ratio);
+        for (i, o) in d.ores.iter().enumerate() {
+            let p = format!("deep.ores[{i}]");
+            self.block(&format!("{p}.block"), o.block);
+            // (a vein reaches at most size * 3 / 16 + 1 blocks from where it starts, which must stay inside the neighbouring chunks)
+            self.int(&format!("{p}.size"), o.size, 1, 64);
+            self.int(&format!("{p}.count"), o.count, 0, 1000);
+            match o.dist {
+                OreDist::Linear => {
+                    if o.min_y >= o.max_y || o.min_y < -DEEP_ROWS || o.max_y > 0 {
+                        self.err(&p, format!("a linear deep ore needs -{DEEP_ROWS} <= min_y < max_y <= 0 (got {}..{})", o.min_y, o.max_y));
+                    }
+                }
+                OreDist::Triangular => {
+                    self.int(&format!("{p}.max_y"), o.max_y, 1, DEEP_ROWS);
+                    self.int(&format!("{p}.min_y"), o.min_y, -DEEP_ROWS, 0);
+                }
+            }
+        }
+        self.int("deep.lava_lake_chance", d.lava_lake_chance, 0, 1_000_000);
+        self.int("deep.lava_lake_max_y", d.lava_lake_max_y, -DEEP_ROWS + 8, -1);
+        self.int("deep.lava_lake_radius", d.lava_lake_radius, 2, 12);
     }
 
     fn extras_features_structures(&mut self, c: &GenConfig) {

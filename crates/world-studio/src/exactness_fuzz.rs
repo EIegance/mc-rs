@@ -509,7 +509,7 @@ fn check_case(seed: i64, cfg: &GenConfig, cx0: i32, cz0: i32, tally: &mut Tally)
     }
 
     // (b) and (c) the preview
-    let preview = run_gen3d(&Request { seed, gen: cfg_arc.clone(), cx0, cz0, n: AREA });
+    let preview = run_gen3d(&Request { seed, gen: cfg_arc.clone(), cx0, cz0, n: AREA, deep: false });
     for &c in &cells {
         match preview.raw.get(&c) {
             None => problems.push(format!("the preview sent no raw chunk {},{}", c.0, c.1)),

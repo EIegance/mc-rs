@@ -93,6 +93,9 @@ pub struct GenConfig {
     pub biome_extras: BiomeExtras,
     pub features: FeatureConfig,
     pub structures: StructureConfig,
+    /// Below the bedrock layer (WG-D8): the deep band of a world with a deeper bottom. Left out of the config hash while it holds its default.
+    #[serde(default)]
+    pub deep: DeepConfig,
 }
 
 impl GenConfig {
@@ -111,6 +114,7 @@ impl GenConfig {
             biome_extras: BiomeExtras::default(),
             features: FeatureConfig::default(),
             structures: StructureConfig::default(),
+            deep: DeepConfig::default(),
         }
     }
 
@@ -657,3 +661,61 @@ impl Default for StructureConfig {
     }
 }
 
+
+/// Below the bedrock layer (WG-D8, `docs/extensions/worldgen/PLAN.md` section 3): the deep band, y -128 to -1 of a world whose bottom is
+/// below 0. Heights are world y values (negative). The vanilla bedrock layer at y 0..4 is never changed; this only describes what lies
+/// under it. Everything is a pure function of the world seed and these numbers, so a section nobody touched is not saved.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DeepConfig {
+    /// Off = the deep band stays air (the bounds still reach down).
+    pub enabled: bool,
+    /// How far the underside of the bedrock layer reaches down into the deep band, at most (0 = a flat ceiling at y -1). Irregular.
+    pub ceiling_depth: i32,
+    /// Size of the bumps of the underside, in blocks.
+    pub ceiling_scale: f64,
+    /// The floor at the bottom of the world: bedrock where `y - bottom <= nextInt(floor_thickness)` (vanilla's bedrock rule, upside down).
+    pub floor_thickness: i32,
+    /// Deep caves and ravines. `max_y`, `lava_level` and the start heights count from the bottom of the deep band (y -128): 20 is y -108.
+    pub carvers: CarverConfig,
+    /// Ores of the deep band (world y values, `-128..=0`). Veins replace stone.
+    pub ores: Vec<OreSpec>,
+    /// A lava lake in one chunk in this many (0 = none).
+    pub lava_lake_chance: i32,
+    /// The highest surface of a lava lake (world y).
+    pub lava_lake_max_y: i32,
+    /// The largest radius of a lava lake, in blocks.
+    pub lava_lake_radius: i32,
+}
+
+impl Default for DeepConfig {
+    fn default() -> Self {
+        let carvers = CarverConfig {
+            range: 6,
+            caves: CaveConfig { enabled: true, count_max: 40, rarity: 4, y_span: 110, y_off: 8, room_chance: 4, extra_tunnels: 4 },
+            ravines: RavineConfig { enabled: true, rarity: 30, y_span: 40, y_off: 8, y_min: 12, height_ratio: 3.0 },
+            lava_level: 20,
+            max_y: 118,
+        };
+        let l = |block, size, count, min_y, max_y| OreSpec { block, size, count, min_y, max_y, dist: OreDist::Linear };
+        Self {
+            enabled: true,
+            ceiling_depth: 2,
+            ceiling_scale: 4.0,
+            floor_thickness: 5,
+            carvers,
+            ores: vec![
+                l(13, 32, 8, -128, -4),
+                l(16, 16, 14, -100, -8),
+                l(15, 9, 16, -128, -16),
+                l(14, 9, 6, -128, -32),
+                l(73, 8, 10, -120, -40),
+                l(56, 8, 4, -124, -60),
+                OreSpec { block: 21, size: 7, count: 2, min_y: -90, max_y: 30, dist: OreDist::Triangular },
+            ],
+            lava_lake_chance: 6,
+            lava_lake_max_y: -104,
+            lava_lake_radius: 6,
+        }
+    }
+}
