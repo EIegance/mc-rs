@@ -890,6 +890,10 @@ pub struct Thresholds {
     pub seam_max: usize,
     pub p95_excess: i32,
     pub straight_biome: u32,
+    /// Share of seam column pairs whose top block differs (WG-C2b; inside one side it is ~1.5 %, a ragged frontier of one config ~6 %).
+    pub seam_top: f64,
+    /// Longest straight line of seam pairs that all change the top block (blocks).
+    pub straight_top: u32,
     pub water_jump_max: u32,
     /// Tallest water wall left (a column of water above a dry neighbour), at the seam or in the band.
     pub leak_wall: u32,
@@ -902,11 +906,15 @@ pub struct Thresholds {
 
 /// Today's worst over the 84-case matrix (2026-10-27): seam p95 2, seam max 39, p95 excess 1, straight biome line 9, water jump 0, wall 3,
 /// cost 1.72x, lowest score 67 (wild-caves, dead-end share 91 % vs 29 % inside). The limits leave room for noise, not for a regression.
+/// WG-C2b (surface blend): top block differs on at most 5.8 % of seam pairs (was up to 100 %; the vanilla control's ragged frontier has
+/// 5.8 % too), longest straight top-block line 32 (was 149; control 32), lowest score 75.
 pub const THRESHOLDS: Thresholds = Thresholds {
     seam_p95: 3,
     seam_max: 45,
     p95_excess: 2,
     straight_biome: 16,
+    seam_top: 0.08,
+    straight_top: 40,
     water_jump_max: 2,
     leak_wall: 4,
     cost_ratio: 2.0,
@@ -941,6 +949,14 @@ pub fn violations(r: &CaseResult, t: &Thresholds) -> Vec<String> {
             "straight biome line {} > {}",
             m.straight_biome, t.straight_biome
         ),
+    );
+    chk(
+        m.seam_top_frac() <= t.seam_top,
+        format!("seam top block differs on {:.1}% > {:.1}%", m.seam_top_frac() * 100.0, t.seam_top * 100.0),
+    );
+    chk(
+        m.straight_top <= t.straight_top,
+        format!("straight top-block line {} > {}", m.straight_top, t.straight_top),
     );
     chk(
         m.water_jump_max <= t.water_jump_max,
@@ -1172,6 +1188,8 @@ pub fn worst_lines(results: &[CaseResult]) -> Vec<String> {
             &|r| r.blend.straight_biome as f64,
             &|v| format!("{v} blocks"),
         ),
+        worst("seam top block differs", &|r| r.blend.seam_top_frac(), &|v| pc(v)),
+        worst("straight top-block line", &|r| r.blend.straight_top as f64, &|v| format!("{v} blocks")),
         worst("water jump", &|r| r.blend.water_jump_max as f64, &|v| {
             format!("{v}")
         }),

@@ -15,7 +15,9 @@
 //!   the grid point's world position, so two new chunks next to each other agree on their shared edge, as in vanilla.
 //! * **Sea level** is mixed with the same weight (a stepped water ramp between two sea levels), per column.
 //! * **Biomes** are dithered from the old to the new with a noise threshold, so surface blocks and colours do not follow a line.
-//! * **Beaches**: in the zone, ground within two blocks of the local sea level is sand.
+//! * **Surface** (WG-C2b): columns the old side wins (the biome dither's noise) keep the old config's surface rules, and the top block
+//!   of a proxy old chunk. **Beaches**: ground within two blocks of the local sea level is sand, but only in the middle of the
+//!   transition (`4 w (1 - w)` against a dithered threshold), so the old coast and the new coast are not turned into a sand line.
 //! * **Rivers** (WG-C3): an old river biome is kept while the old weight is above [`RIVER_WEIGHT`] (no dither) and its channel gets a
 //!   wider blend ([`RIVER_WIDTH_MUL`]), so the valley goes on into the zone.
 //! * **Carvers** (WG-C3): [`CarvePlan`]: each carver start belongs to the old or the new config as a whole (see `carve_chunk_mixed`).
@@ -23,7 +25,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mc_worldgen_config::{GenConfig, GenStamp};
+use mc_worldgen_config::{GenConfig, GenStamp, SurfaceConfig};
 
 use super::OverworldGenerator;
 use crate::blend::{blend_width, BlendContext, GRID, MAX_BLEND_BLOCKS};
@@ -36,6 +38,15 @@ pub const BIOME_TERM: f32 = 8.0;
 pub const RIVER_WIDTH_MUL: f32 = 1.75;
 /// An old river biome stays (no dither) while the old weight of the column is above this (plan: 0.3).
 pub const RIVER_WEIGHT: f32 = 0.3;
+
+/// A beach forms where `4 w (1 - w) > BEACH_BASE + BEACH_DITHER * noise` (w the old weight): never at either end of the transition.
+const BEACH_BASE: f32 = 0.35;
+const BEACH_DITHER: f32 = 0.3;
+
+/// Whether a ground within 2 of the sea level is a beach at a column with old weight `w` and dither noise `n`.
+fn beach_at(w: f32, n: f32) -> bool {
+    4.0 * w * (1.0 - w) > BEACH_BASE + BEACH_DITHER * n
+}
 
 /// River and frozen river.
 fn is_river(biome: i32) -> bool {
@@ -88,12 +99,47 @@ pub(super) struct BlendPlan {
     pub grid: Vec<f64>,
     /// The sea level of each column (`x | z << 4`).
     pub sea: [i32; 256],
-    /// Columns with some old influence: the beach rule applies.
-    pub zone: [bool; 256],
+    /// Columns where a ground within 2 of the local sea level is a beach (WG-C2b: only in the middle of the transition, dithered).
+    pub beach: [bool; 256],
     /// The old weight of each column.
     weight: [f32; 256],
     /// Per column: the old biome to dither in (255: none).
     old_biome: [u8; 256],
+    /// Per column: the index into `surfaces` of the old config whose surface rules win here (255: the new config's).
+    rules: [u8; 256],
+    /// The surface rules of the old configs the columns refer to.
+    surfaces: Vec<SurfaceConfig>,
+    /// Per column: the top block of the old chunk to carry over (0: none). Only where the old chunk cannot be re-run (proxy).
+    top_hint: [u8; 256],
+}
+
+/// What the surface builder takes from a [`BlendPlan`].
+pub(crate) struct SurfaceBlend<'a> {
+    pub sea: &'a [i32; 256],
+    pub beach: &'a [bool; 256],
+    pub top_hint: &'a [u8; 256],
+    rules: &'a [u8; 256],
+    surfaces: &'a [SurfaceConfig],
+}
+
+impl<'a> SurfaceBlend<'a> {
+    /// The old config's surface rules for a column the old config wins.
+    pub fn rules(&self, column: usize) -> Option<&'a SurfaceConfig> {
+        self.surfaces.get(*self.rules.get(column)? as usize)
+    }
+}
+
+/// The top and filler block for a carried-over top block `hint` of the old chunk (`biome_filler` otherwise).
+pub(crate) fn hint_blocks(hint: u8, biome_filler: u8) -> (u8, u8) {
+    use crate::biome::block;
+    match hint {
+        block::SAND => (block::SAND, block::SAND),
+        13 => (13, 13), // gravel
+        block::GRASS | block::MYCELIUM => (hint, block::DIRT),
+        block::DIRT => (block::DIRT, block::DIRT),
+        block::STONE => (block::STONE, block::STONE),
+        _ => (hint, biome_filler),
+    }
 }
 
 fn smootherstep(t: f32) -> f32 {
@@ -147,6 +193,10 @@ pub(super) fn dither_noise(seed: i64, x: i32, z: i32) -> f32 {
 }
 
 impl BlendPlan {
+    pub(crate) fn surface_blend(&self) -> SurfaceBlend<'_> {
+        SurfaceBlend { sea: &self.sea, beach: &self.beach, top_hint: &self.top_hint, rules: &self.rules, surfaces: &self.surfaces }
+    }
+
     /// The biome of every column: the old one where the old weight beats a noise threshold around one half.
     pub(super) fn dither_biomes(&self, seed: i64, cx: i32, cz: i32, biomes: &mut [i32]) {
         for z in 0..16usize {
@@ -225,6 +275,11 @@ impl OverworldGenerator {
         let mut sea_pt = [new_sea as f32; GRID * GRID];
         let mut src_pt = [-1i8; GRID * GRID];
         let mut proxy_biome = [255u8; GRID * GRID];
+        // the surface rules of the old configs (WG-C2b) and, for a proxy, the old chunk's top block, per grid point
+        let mut surfaces: Vec<SurfaceConfig> = Vec::new();
+        let mut surf_of: HashMap<Option<GenStamp>, Option<u8>> = HashMap::new();
+        let mut surf_pt = [255u8; GRID * GRID];
+        let mut top_pt = [0u8; GRID * GRID];
         let mut any = false;
 
         for iz in 0..GRID {
@@ -284,6 +339,13 @@ impl OverworldGenerator {
                 sea_pt[at] = new_sea as f32 * (1.0 - w) + old_sea as f32 * w;
                 src_pt[at] = src.map_or(-1, |s| s as i8);
                 proxy_biome[at] = if src.is_some() { 255 } else { p.old_biome };
+                surf_pt[at] = (*surf_of.entry(summary.stamp.clone()).or_insert_with(|| {
+                    let cfg = bg.config_of(&summary.stamp)?;
+                    surfaces.push(cfg.surface.clone());
+                    Some((surfaces.len() - 1).min(254) as u8)
+                }))
+                .unwrap_or(255);
+                top_pt[at] = if src.is_none() && p.old_top_block < 256 { p.old_top_block as u8 } else { 0 };
                 let w = w as f64;
                 // the proxy's slope: the new column's own at its surface, so the mixed surface moves about linearly with the weight
                 let slope = new_surface.map_or(1.5, |(_, g)| g).clamp(0.3, 8.0) as f64;
@@ -308,7 +370,16 @@ impl OverworldGenerator {
         }
 
         // per column: bilinear weight and sea level, the old biome of the nearest point
-        let mut plan = BlendPlan { grid, sea: [new_sea; 256], zone: [false; 256], weight: [0.0; 256], old_biome: [255; 256] };
+        let mut plan = BlendPlan {
+            grid,
+            sea: [new_sea; 256],
+            beach: [false; 256],
+            weight: [0.0; 256],
+            old_biome: [255; 256],
+            rules: [255; 256],
+            surfaces,
+            top_hint: [0; 256],
+        };
         for z in 0..16usize {
             for x in 0..16usize {
                 let (i0, j0) = ((x / 4).min(3), (z / 4).min(3));
@@ -321,13 +392,24 @@ impl OverworldGenerator {
                 let col = x | z << 4;
                 let w = bil(&weight);
                 plan.weight[col] = w;
-                plan.zone[col] = w > 0.0;
                 plan.sea[col] = (bil(&sea_pt) + 0.5).floor() as i32;
                 let near = ((x + 2) / 4).min(4) + GRID * ((z + 2) / 4).min(4);
                 plan.old_biome[col] = match src_pt[near] {
                     s if s >= 0 => sources[s as usize].biomes[col] as u8,
                     _ => proxy_biome[near],
                 };
+                // surface (WG-C2b): the column is decided with the same noise as its biome. Where the old side wins it keeps the old
+                // config's surface rules (and, for a proxy, its top block); a beach (ground within 2 of the sea level made of two
+                // configs becomes sand) only forms in the middle of the transition, never at the old chunk (p = 0 at w = 1) nor at the
+                // end of the zone (p = 0 at w = 0), so the first columns are the old surface and the zone fades into the new one.
+                let n = dither_noise(self.seed, cx.wrapping_mul(16).wrapping_add(x as i32), cz.wrapping_mul(16).wrapping_add(z as i32));
+                if plan.old_biome[col] != 255 && w > 0.5 + 0.2 * n {
+                    plan.rules[col] = surf_pt[near];
+                    if src_pt[near] < 0 {
+                        plan.top_hint[col] = top_pt[near];
+                    }
+                }
+                plan.beach[col] = beach_at(w, n);
             }
         }
         Some(plan)
@@ -337,6 +419,52 @@ impl OverworldGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_beach_forms_only_in_the_middle_of_the_transition() {
+        // never at either end, whatever the noise: the first columns keep the old coast, the end of the zone the new one
+        for i in 0..=20 {
+            let n = -1.0 + i as f32 / 10.0;
+            assert!(!beach_at(1.0, n) && !beach_at(0.0, n), "n {n}");
+        }
+        // a column at the old chunk (w = 0.9997) is not a beach for the usual noise, the middle always is
+        assert!(!beach_at(0.9997, 0.0) && beach_at(0.5, 1.0) && beach_at(0.5, -1.0) && beach_at(0.5, 0.0));
+        // it is a ragged border, not a line: at weight 0.9 some noise values give sand and some do not
+        let sand = (0..40).filter(|i| beach_at(0.9, -1.0 + *i as f32 / 20.0)).count();
+        assert!(sand > 5 && sand < 35, "{sand}");
+        // monotone in the weight's distance from the ends
+        assert!(beach_at(0.6, 0.0) && beach_at(0.4, 0.0) && !beach_at(0.97, 0.0) && !beach_at(0.03, 0.0));
+    }
+
+    #[test]
+    fn a_carried_over_top_block_keeps_its_filler_pair() {
+        use crate::biome::block;
+        assert_eq!(hint_blocks(block::SAND, block::DIRT), (block::SAND, block::SAND));
+        assert_eq!(hint_blocks(block::GRASS, block::SAND), (block::GRASS, block::DIRT));
+        assert_eq!(hint_blocks(13, block::DIRT), (13, 13));
+        assert_eq!(hint_blocks(block::STONE, block::DIRT), (block::STONE, block::STONE));
+        assert_eq!(hint_blocks(80, block::DIRT), (80, block::DIRT));
+    }
+
+    #[test]
+    fn the_surface_rules_of_the_old_config_win_where_the_old_side_does() {
+        let mut surfaces = vec![SurfaceConfig::default()];
+        surfaces[0].depth_base = 9.0;
+        let mut plan = BlendPlan {
+            grid: Vec::new(),
+            sea: [63; 256],
+            beach: [false; 256],
+            weight: [1.0; 256],
+            old_biome: [1; 256],
+            rules: [255; 256],
+            surfaces,
+            top_hint: [0; 256],
+        };
+        plan.rules[3] = 0;
+        let sb = plan.surface_blend();
+        assert_eq!(sb.rules(3).map(|s| s.depth_base), Some(9.0));
+        assert!(sb.rules(4).is_none() && sb.rules(255).is_none());
+    }
 
     #[test]
     fn smootherstep_is_flat_at_the_ends_and_monotone() {
@@ -368,7 +496,7 @@ mod tests {
     #[test]
     fn the_biome_boundary_is_ragged_not_a_line() {
         // old weight falling from 1 at x = 0 to 0 at x = 15, the same in every row; old biome 1, new biome 0
-        let mut plan = BlendPlan { grid: Vec::new(), sea: [63; 256], zone: [true; 256], weight: [0.0; 256], old_biome: [1; 256] };
+        let mut plan = BlendPlan { grid: Vec::new(), sea: [63; 256], beach: [true; 256], weight: [0.0; 256], old_biome: [1; 256], rules: [255; 256], surfaces: Vec::new(), top_hint: [0; 256] };
         for z in 0..16 {
             for x in 0..16 {
                 plan.weight[x | z << 4] = 1.0 - x as f32 / 15.0;
@@ -398,7 +526,7 @@ mod tests {
 
     #[test]
     fn an_old_river_is_not_dithered_while_it_has_weight() {
-        let mut plan = BlendPlan { grid: Vec::new(), sea: [63; 256], zone: [true; 256], weight: [0.35; 256], old_biome: [7; 256] };
+        let mut plan = BlendPlan { grid: Vec::new(), sea: [63; 256], beach: [true; 256], weight: [0.35; 256], old_biome: [7; 256], rules: [255; 256], surfaces: Vec::new(), top_hint: [0; 256] };
         // weight 0.35 is below the dither threshold (0.3 .. 0.7) almost everywhere: an ordinary old biome is dropped, a river stays
         let mut kept = [0usize; 2];
         for (k, old) in [1u8, 7].into_iter().enumerate() {
