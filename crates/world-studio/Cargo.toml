@@ -16,6 +16,7 @@ mc-worldgen-config = { version = "0.1.0", path = "../mc-worldgen-config" }
 png = "0.18.1"
 rfd = "0.17.2"
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
+zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 # Off Windows (the test VM) winit needs a windowing backend to build; the studio itself is Windows-only. Windows is unchanged.
 [target.'cfg(not(windows))'.dependencies]

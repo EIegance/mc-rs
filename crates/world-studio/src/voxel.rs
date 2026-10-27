@@ -1,0 +1,167 @@
+//! Block storage of the 3D preview (WG-B3): one chunk's blocks as the generator makes them, and the rectangle of chunks the
+//! mesher reads. The layout is the generator's own (`x << 11 | z << 7 | y`, 128 high), so a raw chunk is moved in as it is.
+
+use std::sync::Arc;
+
+use mc_core::chunk::Chunk;
+use mc_core::overworld::RawChunk;
+
+pub const HEIGHT: usize = 128;
+pub const CHUNK_BLOCKS: usize = 32768;
+
+/// Index of local block (x, y, z) in a chunk array.
+#[inline]
+pub fn idx(x: usize, y: usize, z: usize) -> usize {
+    (x << 11) | (z << 7) | y
+}
+
+/// What a chunk of the preview is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Terrain, surface and caves: the generator's raw chunk (no decoration).
+    Raw,
+    /// The finished chunk: raw plus every population that reaches it (ores, trees, lakes, structures...).
+    Full,
+    /// A far chunk of a big preview: terrain and surface only (a heightmap-like mesh; no caves, no decoration).
+    Far,
+}
+
+pub struct ChunkBlocks {
+    pub cx: i32,
+    pub cz: i32,
+    pub kind: Kind,
+    pub ids: Vec<u8>,
+    /// Metadata nibbles, two per byte (`idx >> 1`, low nibble first); empty = all zero (a raw chunk has none).
+    pub meta: Vec<u8>,
+    /// Per-column biome ids, index `x | z << 4`.
+    pub biomes: [u8; 256],
+}
+
+impl ChunkBlocks {
+    pub fn from_raw(cx: i32, cz: i32, kind: Kind, raw: &RawChunk) -> Self {
+        Self { cx, cz, kind, ids: raw.blocks.clone(), meta: Vec::new(), biomes: raw.biomes }
+    }
+
+    /// The blocks and metadata of a loaded world chunk.
+    pub fn from_chunk(c: &Chunk, kind: Kind) -> Self {
+        let mut ids = vec![0u8; CHUNK_BLOCKS];
+        let mut meta = vec![0u8; CHUNK_BLOCKS / 2];
+        for (si, sec) in c.sections.iter().enumerate() {
+            let Some(sec) = sec else { continue };
+            for ly in 0..16usize {
+                for z in 0..16usize {
+                    for x in 0..16usize {
+                        let id = sec.get_block(x as i32, ly as i32, z as i32);
+                        if id == 0 {
+                            continue;
+                        }
+                        let i = idx(x, si * 16 + ly, z);
+                        ids[i] = id as u8;
+                        let m = sec.get_metadata(x as i32, ly as i32, z as i32) as u8 & 15;
+                        if m != 0 {
+                            meta[i >> 1] |= m << ((i & 1) * 4);
+                        }
+                    }
+                }
+            }
+        }
+        let mut biomes = [0u8; 256];
+        for (o, b) in biomes.iter_mut().zip(c.biomes.iter()) {
+            *o = *b;
+        }
+        Self { cx: c.x, cz: c.z, kind, ids, meta, biomes }
+    }
+
+    #[inline]
+    pub fn id(&self, x: usize, y: usize, z: usize) -> u8 {
+        self.ids[idx(x, y, z)]
+    }
+
+    #[inline]
+    pub fn meta_at(&self, x: usize, y: usize, z: usize) -> u8 {
+        if self.meta.is_empty() {
+            0
+        } else {
+            let i = idx(x, y, z);
+            (self.meta[i >> 1] >> ((i & 1) * 4)) & 15
+        }
+    }
+}
+
+/// An n x n rectangle of chunks (some not there yet), as the mesher sees it. Cheap to clone (Arcs).
+#[derive(Clone)]
+pub struct Region {
+    pub cx0: i32,
+    pub cz0: i32,
+    pub n: i32,
+    pub chunks: Vec<Option<Arc<ChunkBlocks>>>,
+}
+
+impl Region {
+    pub fn new(cx0: i32, cz0: i32, n: i32) -> Self {
+        Self { cx0, cz0, n, chunks: vec![None; (n * n) as usize] }
+    }
+
+    pub fn slot(&self, cx: i32, cz: i32) -> Option<usize> {
+        let (dx, dz) = (cx - self.cx0, cz - self.cz0);
+        (dx >= 0 && dz >= 0 && dx < self.n && dz < self.n).then(|| (dx + dz * self.n) as usize)
+    }
+
+    pub fn chunk(&self, cx: i32, cz: i32) -> Option<&Arc<ChunkBlocks>> {
+        self.slot(cx, cz).and_then(|i| self.chunks[i].as_ref())
+    }
+
+    pub fn set(&mut self, c: Arc<ChunkBlocks>) {
+        if let Some(i) = self.slot(c.cx, c.cz) {
+            self.chunks[i] = Some(c);
+        }
+    }
+
+    /// Width of the region in blocks.
+    pub fn width(&self) -> i32 {
+        self.n * 16
+    }
+
+    /// Block id at region-relative (x, z) and y; air outside the region or the height.
+    pub fn id_rel(&self, x: i32, y: i32, z: i32) -> u8 {
+        if y < 0 || y >= HEIGHT as i32 || x < 0 || z < 0 || x >= self.width() || z >= self.width() {
+            return 0;
+        }
+        match &self.chunks[((x >> 4) + (z >> 4) * self.n) as usize] {
+            Some(c) => c.id((x & 15) as usize, y as usize, (z & 15) as usize),
+            None => 0,
+        }
+    }
+
+    pub fn loaded(&self) -> usize {
+        self.chunks.iter().filter(|c| c.is_some()).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_region_reads_across_chunks_and_is_air_outside() {
+        let mut r = Region::new(-1, -1, 2);
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [4; 256] };
+        c.ids[idx(0, 10, 0)] = 1;
+        r.set(Arc::new(c));
+        assert_eq!(r.id_rel(16, 10, 16), 1);
+        assert_eq!(r.id_rel(15, 10, 16), 0);
+        assert_eq!(r.id_rel(-1, 10, 0), 0);
+        assert_eq!(r.id_rel(0, 200, 0), 0);
+        assert_eq!(r.loaded(), 1);
+    }
+
+    #[test]
+    fn metadata_nibbles_pack_two_to_a_byte() {
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: vec![0; CHUNK_BLOCKS / 2], biomes: [0; 256] };
+        let a = idx(3, 64, 5);
+        let b = idx(3, 65, 5);
+        c.meta[a >> 1] |= 7 << ((a & 1) * 4);
+        c.meta[b >> 1] |= 12 << ((b & 1) * 4);
+        assert_eq!((c.meta_at(3, 64, 5), c.meta_at(3, 65, 5), c.meta_at(3, 66, 5)), (7, 12, 0));
+    }
+}

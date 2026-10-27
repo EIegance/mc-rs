@@ -52,6 +52,7 @@ pub struct OverworldGenerator {
 }
 
 /// One generated chunk: block ids and the per-column biome ids (`WorldChunk.getBiomes()`, index `x | z << 4`).
+#[derive(Clone)]
 pub struct RawChunk {
     pub blocks: Vec<u8>,
     pub biomes: [u8; 256],

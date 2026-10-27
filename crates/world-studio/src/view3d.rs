@@ -1,0 +1,693 @@
+//! The 3D tab of the preview pane (WG-B3): an n x n chunk area of the real terrain of the map's seed around the point picked on
+//! the 2D map, made by the real generator under the edited config, with the cut-away, slice, caves x-ray, ore and biome tools
+//! and an orbit / fly / isometric camera.
+//!
+//! The pieces: `gen3d` makes the blocks (raw first, then decorated, stage-aware), `mesh` turns them into triangles on a worker
+//! pool, `gl3d` draws them in an egui paint callback, `camera` moves the eye. This file feeds them from the UI and keeps the
+//! data between frames. Chunks arrive one by one and the mesh is made again at most every 120 ms while they do.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Color32, RichText};
+use mc_worldgen_config::GenConfig;
+
+use crate::atlas3d::{self, Assets, Colormaps};
+use crate::camera::{self, CamMode, Camera};
+use crate::gen3d::{Change3d, Gen3d, Msg3, Request, MAX_FULL, MAX_N, MIN_N};
+use crate::gl3d::{FrameParams, Renderer, Upload};
+use crate::look::Table;
+use crate::mesh::{MeshMsg, MeshOptions, Mesher, Mode};
+use crate::voxel::{Kind, Region};
+
+const DEBOUNCE: f64 = 0.07;
+const REMESH_EVERY: Duration = Duration::from_millis(120);
+
+/// What the app hands the 3D view every frame.
+pub struct Input<'a> {
+    pub gen: &'a GenConfig,
+    /// The document's content hash.
+    pub hash: &'a str,
+    pub valid: bool,
+    /// The map's seed.
+    pub seed: i64,
+    /// The block picked on the 2D map (a click), if any; changes re-centre the view.
+    pub pick: Option<(i32, i32)>,
+    /// The 2D map's view centre (the start point before anything is picked).
+    pub map_centre: (i32, i32),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Slice {
+    on: bool,
+    /// Position inside the area, in blocks from its corner.
+    pos: i32,
+    keep_low: bool,
+}
+
+pub struct View3d {
+    assets: Option<Arc<Assets>>,
+    table: Option<Arc<Table>>,
+    colormaps: Option<Arc<Colormaps>>,
+    renderer: Renderer,
+    gen: Gen3d,
+    mesher: Option<Mesher>,
+    threads: usize,
+    // data
+    region: Region,
+    /// False until the first `sync_region` (the placeholder region has no meaning, nothing to carry the camera from).
+    region_set: bool,
+    entries: HashMap<(i32, i32), (Kind, u64)>,
+    data_rev: u64,
+    meshed_rev: u64,
+    /// Chunks the running mesh request was made from.
+    meshed_loaded: usize,
+    last_mesh: Instant,
+    sent_opts: Option<MeshOptions>,
+    gen_arc: Option<(String, Arc<GenConfig>)>,
+    applied: String,
+    pending: Option<(String, f64)>,
+    note_invalid: bool,
+    last_pick: Option<(i32, i32)>,
+    started: bool,
+    // settings
+    n: i32,
+    centre: (i32, i32),
+    mode: Mode,
+    y_cut: i32,
+    x_slice: Slice,
+    z_slice: Slice,
+    overlay: bool,
+    ao: bool,
+    cam: Camera,
+    cam_framed_for: i32,
+    // numbers
+    seed: i64,
+    first_view: Option<Duration>,
+    request_started: Option<Instant>,
+    status_faces: usize,
+    mesh_ms: Option<u128>,
+}
+
+impl View3d {
+    pub fn new() -> Self {
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).clamp(1, 8);
+        Self {
+            assets: None,
+            table: None,
+            colormaps: None,
+            renderer: Renderer::new(),
+            gen: Gen3d::new(threads),
+            mesher: None,
+            threads,
+            region: Region::new(0, 0, 16),
+            region_set: false,
+            entries: HashMap::new(),
+            data_rev: 0,
+            meshed_rev: 0,
+            meshed_loaded: 0,
+            last_mesh: Instant::now(),
+            sent_opts: None,
+            gen_arc: None,
+            applied: String::new(),
+            pending: None,
+            note_invalid: false,
+            last_pick: None,
+            started: false,
+            n: 16,
+            centre: (0, 0),
+            mode: Mode::Surface,
+            y_cut: 127,
+            x_slice: Slice { on: false, pos: 128, keep_low: true },
+            z_slice: Slice { on: false, pos: 128, keep_low: true },
+            overlay: false,
+            ao: true,
+            cam: Camera::framing(CamMode::Orbit, 256.0),
+            cam_framed_for: 16,
+            seed: 0,
+            first_view: None,
+            request_started: None,
+            status_faces: 0,
+            mesh_ms: None,
+        }
+    }
+
+    /// For the screenshot hook: `MC_STUDIO_3D="n=16;mode=caves;cam=iso;yaw=40;pitch=-35;dist=300;ycut=90;xcut=128;zcut=128;overlay=1;at=0,0"`.
+    pub fn start_from_env(&mut self) {
+        let Some(v) = std::env::var("MC_STUDIO_3D").ok().filter(|v| !v.is_empty()) else { return };
+        self.apply_spec(&v);
+    }
+
+    fn apply_spec(&mut self, spec: &str) {
+        let mut cam_mode = None;
+        let (mut yaw, mut pitch, mut dist) = (None, None, None);
+        for kv in spec.split(';') {
+            let Some((k, val)) = kv.split_once('=') else { continue };
+            let (k, val) = (k.trim(), val.trim());
+            let f = || val.parse::<f32>().ok();
+            match k {
+                "n" => self.n = val.parse().unwrap_or(16).clamp(MIN_N, MAX_N),
+                "mode" => {
+                    self.mode = match val {
+                        "caves" => Mode::Caves,
+                        "ores" => Mode::Ores,
+                        _ => Mode::Surface,
+                    }
+                }
+                "cam" => {
+                    cam_mode = Some(match val {
+                        "iso" => CamMode::Iso,
+                        "fly" => CamMode::Fly,
+                        _ => CamMode::Orbit,
+                    })
+                }
+                "yaw" => yaw = f(),
+                "pitch" => pitch = f(),
+                "dist" => dist = f(),
+                "ycut" => self.y_cut = val.parse().unwrap_or(127).clamp(0, 127),
+                "xcut" => self.x_slice = Slice { on: true, pos: val.parse().unwrap_or(128), keep_low: true },
+                "zcut" => self.z_slice = Slice { on: true, pos: val.parse().unwrap_or(128), keep_low: true },
+                "overlay" => self.overlay = val == "1",
+                "at" => {
+                    let p: Vec<i32> = val.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if p.len() == 2 {
+                        self.centre = (p[0], p[1]);
+                        self.last_pick = Some((p[0], p[1]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.started = true;
+        self.reframe(cam_mode.unwrap_or(self.cam.mode));
+        if let Some(y) = yaw {
+            self.cam.yaw = y.to_radians();
+        }
+        if let Some(p) = pitch {
+            self.cam.pitch = p.to_radians();
+        }
+        if let Some(d) = dist {
+            self.cam.dist = d;
+        }
+    }
+
+    fn region_width(&self) -> f32 {
+        (self.n * 16) as f32
+    }
+
+    fn reframe(&mut self, mode: CamMode) {
+        self.cam = Camera::framing(mode, self.region_width());
+        self.cam_framed_for = self.n;
+    }
+
+    /// The screenshot hook waits for this: everything made, meshed and uploaded.
+    pub fn settled(&self) -> bool {
+        self.started
+            && !self.gen.running
+            && self.mesher.as_ref().is_some_and(|m| !m.busy)
+            && self.data_rev == self.meshed_rev
+            && self.renderer.pending() == 0
+            && self.region.loaded() as i32 == self.n * self.n
+    }
+
+    pub fn region_chunks(&self) -> i32 {
+        self.n
+    }
+
+    fn ensure_assets(&mut self) {
+        if self.assets.is_some() {
+            return;
+        }
+        let jar = atlas3d::find_jar();
+        self.load_assets(jar);
+    }
+
+    fn load_assets(&mut self, jar: Option<PathBuf>) {
+        let a = Arc::new(atlas3d::load(jar.as_deref()));
+        let table = Arc::new(Table::new(&a.names));
+        let cm = Arc::new(Colormaps { grass: a.colormaps.grass.clone(), foliage: a.colormaps.foliage.clone() });
+        self.renderer.set_atlas(Arc::new(a.rgba.clone()));
+        self.mesher = Some(Mesher::new(self.threads, table.clone(), cm.clone()));
+        self.table = Some(table);
+        self.colormaps = Some(cm);
+        self.assets = Some(a);
+        self.sent_opts = None;
+        self.data_rev += 1;
+    }
+
+    fn chunk_centre(&self) -> (i32, i32) {
+        (self.centre.0.div_euclid(16), self.centre.1.div_euclid(16))
+    }
+
+    fn area_origin(&self) -> (i32, i32) {
+        let (ccx, ccz) = self.chunk_centre();
+        (ccx - self.n / 2, ccz - self.n / 2)
+    }
+
+    /// Makes `region` match the wanted area, keeping the chunks that are still inside it.
+    fn sync_region(&mut self) {
+        let (cx0, cz0) = self.area_origin();
+        if self.region_set && self.region.cx0 == cx0 && self.region.cz0 == cz0 && self.region.n == self.n {
+            return;
+        }
+        let old = std::mem::replace(&mut self.region, Region::new(cx0, cz0, self.n));
+        if self.region_set {
+            self.cam.translate([((old.cx0 - cx0) * 16) as f32, 0.0, ((old.cz0 - cz0) * 16) as f32]);
+        }
+        self.region_set = true;
+        let mut keep = HashMap::new();
+        for c in old.chunks.into_iter().flatten() {
+            if self.region.slot(c.cx, c.cz).is_some() {
+                if let Some(e) = self.entries.get(&(c.cx, c.cz)) {
+                    keep.insert((c.cx, c.cz), *e);
+                }
+                self.region.set(c);
+            }
+        }
+        self.entries = keep;
+        self.renderer.queue(Upload::Keep(cx0, cz0, cx0 + self.n - 1, cz0 + self.n - 1));
+        self.data_rev += 1;
+        if self.cam_framed_for != self.n {
+            self.reframe(self.cam.mode);
+        }
+    }
+
+    fn gen_arc(&mut self, hash: &str, gen: &GenConfig) -> Arc<GenConfig> {
+        match &self.gen_arc {
+            Some((h, a)) if h == hash => a.clone(),
+            _ => {
+                let a = Arc::new(gen.clone());
+                self.gen_arc = Some((hash.to_string(), a.clone()));
+                a
+            }
+        }
+    }
+
+    fn feed(&mut self, input: &Input, now: f64, ctx: &egui::Context) {
+        self.note_invalid = !input.valid;
+        if !input.valid && self.started {
+            return;
+        }
+        let (cx0, cz0) = self.area_origin();
+        let token = format!("{}|{}|{}|{}|{}", input.hash, input.seed, cx0, cz0, self.n);
+        if token == self.applied {
+            self.pending = None;
+            return;
+        }
+        let first = self.applied.is_empty();
+        match &self.pending {
+            Some((t, _)) if *t == token => {}
+            _ => self.pending = Some((token.clone(), now)),
+        }
+        let since = self.pending.as_ref().map(|p| p.1).unwrap_or(now);
+        if first || now - since >= DEBOUNCE {
+            let gen = self.gen_arc(input.hash, input.gen);
+            let req = Request { seed: input.seed, gen, cx0, cz0, n: self.n };
+            let _change: Change3d = self.gen.update(&req);
+            self.request_started = Some(Instant::now());
+            self.first_view = None;
+            self.applied = token;
+            self.pending = None;
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+    }
+
+    fn drain_gen(&mut self) {
+        for m in self.gen.poll() {
+            if let Msg3::Chunk { raw_gen, data, .. } = m {
+                if self.region.slot(data.cx, data.cz).is_none() {
+                    continue;
+                }
+                let key = (data.cx, data.cz);
+                if !accept(self.entries.get(&key).copied(), data.kind, raw_gen) {
+                    continue;
+                }
+                self.entries.insert(key, (data.kind, raw_gen));
+                self.region.set(data);
+                self.data_rev += 1;
+            }
+        }
+    }
+
+    fn mesh_options(&self) -> MeshOptions {
+        let (ox, oz) = (self.region.cx0 * 16, self.region.cz0 * 16);
+        let cut = |s: Slice, o: i32| if s.on { Some((o + s.pos, s.keep_low)) } else { None };
+        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao }
+    }
+
+    fn schedule_mesh(&mut self, ctx: &egui::Context) {
+        let opts = self.mesh_options();
+        let Some(mesher) = self.mesher.as_mut() else { return };
+        let opts_changed = self.sent_opts != Some(opts);
+        let data_changed = self.data_rev != self.meshed_rev;
+        if !(opts_changed || data_changed) {
+            return;
+        }
+        if self.region.loaded() == 0 {
+            // nothing to show yet
+            self.meshed_rev = self.data_rev;
+            self.sent_opts = Some(opts);
+            return;
+        }
+        // streaming chunks are meshed at most every REMESH_EVERY; the moment the whole area is there, at once
+        let complete = self.region.loaded() as i32 == self.n * self.n;
+        if opts_changed || (!mesher.busy && (complete || self.last_mesh.elapsed() >= REMESH_EVERY)) {
+            mesher.request(self.region.clone(), opts);
+            self.sent_opts = Some(opts);
+            self.meshed_rev = self.data_rev;
+            self.meshed_loaded = self.region.loaded();
+            self.last_mesh = Instant::now();
+        } else {
+            ctx.request_repaint_after(REMESH_EVERY);
+        }
+    }
+
+    fn drain_mesh(&mut self) {
+        let Some(mesher) = self.mesher.as_mut() else { return };
+        for m in mesher.poll() {
+            match m {
+                MeshMsg::Chunk { mesh, .. } => {
+                    self.renderer.queue(Upload::Chunk { cx: mesh.cx, cz: mesh.cz, opaque: mesh.opaque, trans: mesh.trans });
+                }
+                MeshMsg::Done { ms, faces, .. } => {
+                    self.mesh_ms = Some(ms);
+                    self.status_faces = faces;
+                    if self.first_view.is_none() && self.meshed_loaded as i32 == self.n * self.n {
+                        self.first_view = self.request_started.map(|t| t.elapsed());
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, input: &Input) {
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        self.ensure_assets();
+        self.seed = input.seed;
+        // the start point: the picked block, else the map's centre
+        if !self.started {
+            self.started = true;
+            if self.last_pick.is_none() {
+                self.centre = input.pick.unwrap_or(input.map_centre);
+                self.last_pick = input.pick;
+            }
+        }
+        if input.pick != self.last_pick {
+            self.last_pick = input.pick;
+            if let Some(p) = input.pick {
+                self.centre = p;
+                self.sync_region();
+                self.reframe(self.cam.mode);
+            }
+        }
+        self.sync_region();
+        self.feed(input, now, &ctx);
+        self.drain_gen();
+        self.schedule_mesh(&ctx);
+        self.drain_mesh();
+
+        self.controls(ui);
+        self.viewport(ui, &ctx);
+        self.status(ui);
+        let busy = self.gen.running || self.mesher.as_ref().is_some_and(|m| m.busy) || self.data_rev != self.meshed_rev || self.renderer.pending() > 0;
+        if busy {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Seed {}", self.seed)).weak());
+            ui.label("Area");
+            let mut n = self.n;
+            if ui.add(egui::Slider::new(&mut n, MIN_N..=MAX_N).suffix(" chunks")).on_hover_text("Chunks per side. Beyond 32 the outer ring is terrain only (no decoration).").changed() {
+                self.n = n;
+            }
+            ui.label("X");
+            let mut x = self.centre.0;
+            if ui.add(egui::DragValue::new(&mut x).speed(8.0)).changed() {
+                self.centre.0 = x;
+                self.reframe(self.cam.mode);
+            }
+            ui.label("Z");
+            let mut z = self.centre.1;
+            if ui.add(egui::DragValue::new(&mut z).speed(8.0)).changed() {
+                self.centre.1 = z;
+                self.reframe(self.cam.mode);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("View");
+            ui.selectable_value(&mut self.mode, Mode::Surface, "Surface").on_hover_text("The world as seen from outside");
+            ui.selectable_value(&mut self.mode, Mode::Caves, "Caves x-ray").on_hover_text("Only the air pockets under the surface and the walls around them");
+            ui.selectable_value(&mut self.mode, Mode::Ores, "Ores").on_hover_text("Ores glow and show through; the rest of the world is dimmed");
+            if self.mode == Mode::Ores {
+                for (id, name) in crate::look::ORES {
+                    let c = crate::look::ore_color(id);
+                    ui.label(RichText::new(name).small().color(Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)));
+                }
+            }
+            ui.checkbox(&mut self.overlay, "Biome colours").on_hover_text("Paint every face with its biome's colour from the 2D map");
+            ui.checkbox(&mut self.ao, "Shadows").on_hover_text("Ambient occlusion in the corners");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Camera");
+            let mut mode = self.cam.mode;
+            ui.selectable_value(&mut mode, CamMode::Orbit, "Orbit").on_hover_text("Drag to turn, right-drag to move, wheel to zoom");
+            ui.selectable_value(&mut mode, CamMode::Fly, "Fly").on_hover_text("Drag to look, W A S D to move, Q / E down / up, Shift fast, wheel to dolly");
+            ui.selectable_value(&mut mode, CamMode::Iso, "Isometric").on_hover_text("Fixed 45 / 30 degree orthographic view, drag to move, wheel to zoom");
+            if mode != self.cam.mode {
+                self.cam.set_mode(mode);
+            }
+            if self.cam.mode == CamMode::Iso {
+                if ui.small_button("Turn left").clicked() {
+                    self.cam.rotate_iso(-1);
+                }
+                if ui.small_button("Turn right").clicked() {
+                    self.cam.rotate_iso(1);
+                }
+            }
+            if ui.small_button("Reset").on_hover_text("Frame the whole area again").clicked() {
+                self.reframe(self.cam.mode);
+            }
+        });
+        let w = self.n * 16;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Cut above y");
+            ui.add(egui::Slider::new(&mut self.y_cut, 0..=127)).on_hover_text("Remove everything above this height to look inside");
+            if ui.small_button("off").clicked() {
+                self.y_cut = 127;
+            }
+            for (label, s) in [("Slice X", &mut self.x_slice), ("Slice Z", &mut self.z_slice)] {
+                ui.checkbox(&mut s.on, label).on_hover_text("Cut the area with a vertical plane");
+                if s.on {
+                    s.pos = s.pos.clamp(0, w - 1);
+                    ui.add(egui::Slider::new(&mut s.pos, 0..=w - 1).show_value(false)).on_hover_text("Where the plane cuts, in blocks from the area's corner");
+                    ui.checkbox(&mut s.keep_low, "low side").on_hover_text("Keep the side with the smaller coordinate");
+                }
+            }
+        });
+    }
+
+    fn viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let width = ui.available_width().floor().max(160.0);
+        // as tall as the window leaves room for, with two status lines under it
+        let room = ctx.content_rect().bottom() - ui.cursor().min.y - 110.0;
+        let height = room.clamp(240.0, width * 0.85);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click_and_drag());
+        // input
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            let d = resp.drag_delta();
+            self.cam.drag(d.x, d.y);
+        }
+        if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
+            let d = resp.drag_delta();
+            self.cam.pan(d.x, d.y);
+        }
+        if resp.hovered() {
+            let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                self.cam.zoom(scroll);
+            }
+        }
+        if self.cam.mode == CamMode::Fly && (resp.hovered() || resp.dragged()) {
+            let (f, r, u, fast) = ctx.input(|i| {
+                let k = |key| i.key_down(key) as i32 as f32;
+                (k(egui::Key::W) - k(egui::Key::S), k(egui::Key::D) - k(egui::Key::A), k(egui::Key::E) - k(egui::Key::Q), i.modifiers.shift)
+            });
+            if f != 0.0 || r != 0.0 || u != 0.0 {
+                self.cam.fly(dt, f, r, u, fast);
+                ctx.request_repaint();
+            }
+        }
+        // the picture
+        let sky = match self.mode {
+            Mode::Surface => Color32::from_rgb(138, 178, 226),
+            _ => Color32::from_rgb(22, 26, 34),
+        };
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, sky);
+        let aspect = rect.width() / rect.height().max(1.0);
+        let mvp = self.cam.mvp(aspect);
+        painter.add(self.renderer.callback(rect, FrameParams { mvp, anchor: (self.region.cx0 * 16, self.region.cz0 * 16) }));
+        painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, Color32::from_gray(80)), egui::StrokeKind::Inside);
+        // a compass: where north and east point on screen
+        let gizmo = rect.right_bottom() - egui::vec2(46.0, 46.0);
+        let target = self.cam.target;
+        let o = camera::project(&mvp, target);
+        for (label, dir, col) in [("N", [0.0, 0.0, -1.0], Color32::from_rgb(235, 90, 80)), ("E", [1.0, 0.0, 0.0], Color32::from_rgb(230, 230, 230))] {
+            let p = camera::project(&mvp, [target[0] + dir[0] * 12.0, target[1] + dir[1] * 12.0, target[2] + dir[2] * 12.0]);
+            let (dx, dy) = (p[0] / p[3].abs().max(1e-4) - o[0] / o[3].abs().max(1e-4), p[1] / p[3].abs().max(1e-4) - o[1] / o[3].abs().max(1e-4));
+            let v = egui::vec2(dx * rect.width() * 0.5, -dy * rect.height() * 0.5);
+            let l = v.length().max(1e-3);
+            let tip = gizmo + v / l * 26.0 * (l / (l + 6.0)).max(0.55);
+            painter.line_segment([gizmo, tip], egui::Stroke::new(2.0, col));
+            painter.text(tip + (tip - gizmo) * 0.25, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), col);
+        }
+        if let Some(e) = &self.renderer.shared.lock().unwrap().error {
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, format!("3D view unavailable: {e}"), egui::FontId::proportional(13.0), Color32::from_rgb(240, 120, 100));
+        }
+        if self.note_invalid {
+            painter.text(rect.min + egui::vec2(8.0, 6.0), egui::Align2::LEFT_TOP, "Config has problems: showing the last valid area", egui::FontId::proportional(12.0), Color32::from_rgb(240, 190, 80));
+        }
+        if let Some(f) = &self.gen.failure {
+            painter.text(rect.min + egui::vec2(8.0, 22.0), egui::Align2::LEFT_TOP, format!("The generator refused this config: {f}"), egui::FontId::proportional(12.0), Color32::from_rgb(240, 100, 90));
+        }
+        let loaded = self.region.loaded();
+        let total = (self.n * self.n) as usize;
+        if loaded < total {
+            painter.text(rect.left_bottom() + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, format!("generating {loaded}/{total} chunks"), egui::FontId::proportional(12.0), Color32::WHITE);
+        } else if self.gen.running {
+            painter.text(rect.left_bottom() + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, "decorating...", egui::FontId::proportional(12.0), Color32::WHITE);
+        }
+    }
+
+    fn status(&mut self, ui: &mut egui::Ui) {
+        let (drawn, tris) = {
+            let g = self.renderer.shared.lock().unwrap();
+            (g.drawn, g.triangles)
+        };
+        ui.weak(format!(
+            "{n}x{n} chunks around x {}, z {}: {} faces, {} draw calls, {}k triangles",
+            self.centre.0,
+            self.centre.1,
+            self.status_faces,
+            drawn,
+            tris / 1000,
+            n = self.n
+        ));
+        let mut s = String::new();
+        if let Some(r) = self.gen.raw_ms {
+            s += &format!("terrain+caves {r} ms");
+        }
+        if let Some(f) = self.gen.full_ms {
+            s += &format!(", decorated {f} ms");
+        }
+        if let Some(m) = self.mesh_ms {
+            s += &format!(", mesh {m} ms");
+        }
+        if let Some(t) = self.first_view {
+            s += &format!(", first view {} ms", t.as_millis());
+        }
+        if !s.is_empty() {
+            ui.weak(s);
+        }
+        if self.n > MAX_FULL {
+            ui.weak(format!("Chunks outside the central {MAX_FULL} x {MAX_FULL} are terrain only."));
+        }
+        let note = self.assets.as_ref().map(|a| a.note.clone()).unwrap_or_default();
+        if !note.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Textures: {note}")).small().color(Color32::from_rgb(240, 190, 80)));
+                if ui.small_button("Locate client.jar...").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("jar", &["jar"]).set_title("1.6.4 client.jar").pick_file() {
+                        self.load_assets(Some(p));
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Whether a chunk message replaces what is held for that chunk: never from an older raw generation, never a raw chunk over a
+/// decorated one of the same generation (a population-only change re-sends the cached raw chunks first).
+fn accept(existing: Option<(Kind, u64)>, kind: Kind, raw_gen: u64) -> bool {
+    match existing {
+        None => true,
+        Some((k, g)) => {
+            if raw_gen < g {
+                false
+            } else if raw_gen > g {
+                true
+            } else {
+                !(k == Kind::Full && kind == Kind::Raw)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voxel::ChunkBlocks;
+
+    #[test]
+    fn a_raw_chunk_never_replaces_a_finished_one_of_the_same_generation() {
+        assert!(accept(None, Kind::Raw, 1));
+        assert!(!accept(Some((Kind::Full, 3)), Kind::Raw, 3));
+        assert!(accept(Some((Kind::Full, 3)), Kind::Raw, 4), "a new raw generation (the terrain changed) shows its raw chunk at once");
+        assert!(!accept(Some((Kind::Raw, 4)), Kind::Full, 3), "stale results are dropped");
+        assert!(accept(Some((Kind::Raw, 3)), Kind::Full, 3));
+        assert!(accept(Some((Kind::Far, 3)), Kind::Full, 3));
+        assert!(accept(Some((Kind::Full, 3)), Kind::Full, 3), "a population change replaces the finished chunk");
+    }
+
+    #[test]
+    fn the_spec_string_sets_the_view() {
+        let mut v = View3d::new();
+        v.apply_spec("n=8;mode=ores;cam=iso;ycut=70;xcut=40;overlay=1;at=64,-32");
+        assert_eq!((v.n, v.mode, v.cam.mode, v.y_cut), (8, Mode::Ores, CamMode::Iso, 70));
+        assert!(v.x_slice.on && v.x_slice.pos == 40 && !v.z_slice.on && v.overlay);
+        assert_eq!(v.centre, (64, -32));
+        assert_eq!(v.area_origin(), (4 - 4, -2 - 4));
+        let o = v.mesh_options();
+        assert_eq!(o.y_max, 70);
+        assert_eq!(o.x_cut, Some((v.region.cx0 * 16 + 40, true)));
+    }
+
+    #[test]
+    fn moving_the_area_keeps_the_chunks_that_are_still_inside_and_the_camera_on_the_same_spot() {
+        let mut v = View3d::new();
+        v.n = 4;
+        v.centre = (0, 0);
+        v.region = Region::new(-2, -2, 4);
+        v.region_set = true;
+        let c = Arc::new(ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; crate::voxel::CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256] });
+        v.region.set(c);
+        v.entries.insert((0, 0), (Kind::Raw, 1));
+        v.cam = Camera::framing(CamMode::Orbit, 64.0);
+        v.cam_framed_for = 4;
+        let t0 = v.cam.target;
+        v.centre = (32, 0); // two chunks east
+        v.sync_region();
+        assert_eq!(v.region.cx0, 0);
+        assert!(v.region.chunk(0, 0).is_some(), "chunk 0,0 is still inside the moved area");
+        assert!(v.entries.contains_key(&(0, 0)));
+        assert!((v.cam.target[0] - (t0[0] - 32.0)).abs() < 1e-4, "the camera keeps looking at the same world point");
+        v.centre = (3200, 0);
+        v.sync_region();
+        assert_eq!(v.region.loaded(), 0);
+        assert!(v.entries.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_settled_before_the_first_frame() {
+        let v = View3d::new();
+        assert!(!v.settled());
+    }
+}
