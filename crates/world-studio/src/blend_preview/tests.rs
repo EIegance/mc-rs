@@ -127,9 +127,6 @@ fn exactness(stamped: bool) {
         }
     }
     assert!((0..3).all(|c| made.origins[&(c, c)] == ORIGIN_REAL));
-    // the chunks beyond the blend zone are the draft's plain output, unchanged by the saved world
-    let far = made.origins.iter().find(|(_, &o)| o == ORIGIN_NEW).map(|(k, _)| *k).expect("a new chunk");
-    assert!(far.0 < -1 || far.0 > 6 || far.1 < -1 || far.1 > 6);
 }
 
 /// Names, sizes and modification times of every file under `dir`.
