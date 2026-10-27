@@ -317,18 +317,22 @@ fn a_zombie_spawns_in_a_deep_band_cave() {
 fn band_sections_random_tick() {
     // a wheat seed block at y 300 on farmland, and a sapling: random ticks grow the crop's age (metadata) in the high band
     let mut w = tall_world(2);
-    assert!(w.set_block_with_metadata(8, 299, 8, 60, 7, 3), "farmland, wet");
-    assert!(w.set_block_with_metadata(8, 300, 8, 59, 0, 3), "wheat");
-    // (the lamp on top gives the light the crop wants)
-    let mut age = 0;
+    // (a field of 8 x 8 crops, so the 3 random ticks per tick find some within the few thousand ticks)
+    for x in 0..8 {
+        for z in 0..8 {
+            assert!(w.set_block_with_metadata(x, 299, z, 60, 7, 3), "farmland, wet");
+            assert!(w.set_block_with_metadata(x, 300, z, 59, 0, 3), "wheat");
+        }
+    }
+    let mut grown = false;
     for _ in 0..4000 {
         w.tick_sandbox(vec![(8.5, 64.0, 8.5)]);
-        age = w.get_block_metadata(8, 300, 8);
-        if age > 0 {
+        grown = (0..8).any(|x| (0..8).any(|z| w.get_block(x, 300, z) == 59 && w.get_block_metadata(x, 300, z) > 0));
+        if grown {
             break;
         }
     }
-    assert!(age > 0 || w.get_block(8, 300, 8) != 59, "the crop at y 300 was random-ticked (age {age})");
+    assert!(grown, "a crop at y 300 was random-ticked and grew");
 }
 
 #[test]
