@@ -1536,9 +1536,9 @@ impl World {
                         let ye = y1.min((y | 15).saturating_add(1));
                         // (WG-D5: a band row is looked up through the chunk's bands; the core band keeps its array)
                         if !(0..256).contains(&y) && self.bounds.contains_y(y) {
-                            let has_sky = self.has_sky_light;
-                            if let Some(c) = self.chunks.get_mut(&(x >> 4, z >> 4)) {
-                                let _ = c.ensure_band_at(y, has_sky);
+                            // (WG-D4: parsed, the deep stub made, lit; not woken)
+                            if let Some(band) = crate::chunk_bands::Band::of_y(y) {
+                                self.band_ready(x >> 4, z >> 4, band);
                             }
                         }
                         if !self.bounds.contains_y(y)
