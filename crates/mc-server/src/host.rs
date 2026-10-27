@@ -103,6 +103,10 @@ impl Host {
     /// no `worldgen/` folder, or the config is invalid (nothing is changed then).
     pub fn publish_worldgen(&mut self, cfg: &mc_core::worldgen_ext::WorldgenConfig) -> Result<(), String> {
         let setup = self.worldgen.as_mut().ok_or("this world has no worldgen folder (the extension is off, or the world predates it)")?;
+        // a new active version takes the frontier from the region files: the loaded chunks go to disk first (chunk blending, WG-C1)
+        if cfg.content_hash() != setup.stamp.config {
+            self.server.world.save_all_chunks().map_err(|e| format!("saving the chunks before the switch failed: {e}"))?;
+        }
         setup.publish(cfg)?;
         setup.apply(&mut self.server.world);
         Ok(())
@@ -160,6 +164,7 @@ impl Host {
                         worldgen.as_ref().map_or_else(|| mc_core::gen_config::for_world(ty), |w| w.config.clone()),
                     );
                     source.gen_stamp = worldgen.as_ref().map(|w| w.stamp.clone());
+                    source.blend = worldgen.as_ref().and_then(|w| w.blend.clone());
                     world.source = Some(Box::new(source));
                 }
                 world.storage = Some(RegionStorage::new_server(&dir));

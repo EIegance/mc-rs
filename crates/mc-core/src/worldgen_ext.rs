@@ -14,6 +14,7 @@ pub use mc_worldgen_config::{WorldgenConfig, PRESETS};
 use mc_worldgen_config::{GenConfig, GenStamp, WorldGenStore};
 
 use crate::biome_layer::WorldGeneratorType;
+use crate::blend::BlendContext;
 use crate::gen_config::BaseKind;
 use crate::world::World;
 
@@ -22,6 +23,8 @@ pub struct WorldGenSetup {
     pub store: WorldGenStore,
     pub config: Arc<GenConfig>,
     pub stamp: GenStamp,
+    /// The frontier of the active version (WG-C1); `None` when it has none.
+    pub blend: Option<Arc<BlendContext>>,
 }
 
 /// The config a new world starts with for a preset id and the level type. `vanilla` means "the level type's own vanilla config"
@@ -38,7 +41,8 @@ impl WorldGenSetup {
     fn from_store(store: WorldGenStore) -> Result<Self, String> {
         let active = store.active_config().map_err(|e| e.to_string())?;
         let stamp = store.active_stamp();
-        Ok(Self { store, config: Arc::new(active.gen), stamp })
+        let blend = BlendContext::from_store(&store);
+        Ok(Self { store, config: Arc::new(active.gen), stamp, blend })
     }
 
     /// Make the folder of a new world (`world_dir` is created if needed).
@@ -57,11 +61,26 @@ impl WorldGenSetup {
     }
 
     /// Store `cfg` as a new version (or find the identical one) and make it the active one. `apply` it to the running world next.
+    /// Activating a version snapshots the frontier from the region files on disk: a running world must write its loaded chunks out
+    /// first (`World::save_all_chunks`; `Host::publish_worldgen` does).
     pub fn publish(&mut self, cfg: &WorldgenConfig) -> Result<(), String> {
+        if let Some(b) = &self.blend {
+            let _ = b.flush();
+        }
         self.store.publish(cfg).map_err(|e| e.to_string())?;
         self.config = Arc::new(cfg.gen.clone());
         self.stamp = self.store.active_stamp();
+        self.blend = BlendContext::from_store(&self.store);
         Ok(())
+    }
+
+    /// Hand the chunk source the active version's blend context (or none). Chunks are not touched; `apply` does this too.
+    pub fn apply_blend(&self, world: &mut World) {
+        if let Some(source) = world.source.as_mut() {
+            if source.nether.is_none() && source.end.is_none() && source.flat.is_none() {
+                source.blend = self.blend.clone();
+            }
+        }
     }
 
     /// Make the world's chunk source generate new chunks with the active config. Only the layered overworld has a config (the
@@ -70,6 +89,7 @@ impl WorldGenSetup {
         if let Some(source) = world.source.as_mut() {
             if source.nether.is_none() && source.end.is_none() && source.flat.is_none() {
                 source.switch_config(self.config.clone(), Some(self.stamp.clone()));
+                source.blend = self.blend.clone();
             }
         }
     }
