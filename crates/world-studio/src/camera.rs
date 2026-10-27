@@ -148,8 +148,8 @@ impl Camera {
             CamMode::Fly => {
                 let f = Self::fwd(self.yaw, self.pitch);
                 let step = scroll * 0.25;
-                for i in 0..3 {
-                    self.eye[i] += f[i] * step;
+                for (e, d) in self.eye.iter_mut().zip(f) {
+                    *e += d * step;
                 }
             }
         }
@@ -163,8 +163,8 @@ impl Camera {
         let speed = if fast { 90.0 } else { 24.0 } * dt;
         let f = Self::fwd(self.yaw, self.pitch);
         let r = [self.yaw.cos(), 0.0, self.yaw.sin()];
-        for i in 0..3 {
-            self.eye[i] += (f[i] * forward + r[i] * right) * speed;
+        for ((e, d), s) in self.eye.iter_mut().zip(f).zip(r) {
+            *e += (d * forward + s * right) * speed;
         }
         self.eye[1] += up * speed;
     }
@@ -175,9 +175,11 @@ impl Camera {
 
     /// Shifts the whole camera (the region's corner moved).
     pub fn translate(&mut self, d: [f32; 3]) {
-        for i in 0..3 {
-            self.target[i] += d[i];
-            self.eye[i] += d[i];
+        for (t, d) in self.target.iter_mut().zip(d) {
+            *t += d;
+        }
+        for (e, d) in self.eye.iter_mut().zip(d) {
+            *e += d;
         }
     }
 }
