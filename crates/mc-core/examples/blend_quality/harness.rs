@@ -66,7 +66,7 @@ impl Shape {
                 } else if cx < 10 {
                     (cx + cz) % 2 == 0
                 } else if cx < 13 {
-                    hash2(cx, cz) % 2 == 0
+                    hash2(cx, cz).is_multiple_of(2)
                 } else {
                     false
                 }
@@ -691,7 +691,7 @@ impl CaseResult {
 pub fn score(m: &Metrics) -> f64 {
     let mut s = 100.0;
     s -= (m.p95_excess().max(0) as f64 * 4.0).min(30.0);
-    s -= (m.seam.max() as f64 - 12.0).max(0.0).min(20.0);
+    s -= (m.seam.max() as f64 - 12.0).clamp(0.0, 20.0);
     s -= ((m.straight_biome.max(m.straight_top) as f64 - 32.0) / 8.0).clamp(0.0, 15.0);
     s -= (m.water_jump_max as f64 * 2.0).min(15.0);
     s -= ((m.leak_h_seam.max(m.leak_h_band) as f64 - 2.0).max(0.0) * 2.0).min(10.0);
@@ -1253,7 +1253,7 @@ fn colour(block: u8) -> [u8; 3] {
 pub fn render_iso(m: &Mosaic) -> (usize, usize, Vec<u8>) {
     let (cx0, cz0, ncx, ncz) = WIN;
     let (x0, z0) = ((cx0 * 16) as usize, (cz0 * 16) as usize);
-    let (wx, wz) = ((ncx * 16) as i32, (ncz * 16) as i32);
+    let (wx, wz) = (ncx * 16, ncz * 16);
     let width = ((wx + wz) * 4 + 16) as usize;
     let height = ((wx + wz) * 2 + 128 * 2 + 40) as usize;
     let mut px = vec![0u8; width * height * 3];
