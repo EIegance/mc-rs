@@ -209,7 +209,9 @@ def sync(vm, commits):
         if b != "HEAD" and sh("git", "rev-parse", "--verify", "-q", b).returncode == 0:
             refs.append("refs/heads/" + b)
     refs = sorted(set(refs))
-    bundle = Path(tempfile.gettempdir()) / f"mcrs-{vm}-{need[0][:8]}.bundle"
+    # unique per process: preland syncs clippy, tests and tests-plain at once, and a shared name let one job delete the
+    # bundle while another was still copying it ("scp: stat local ... No such file")
+    bundle = Path(tempfile.gettempdir()) / f"mcrs-{vm}-{need[0][:8]}-{os.getpid()}-{time.time_ns() % 1_000_000:06d}.bundle"
     args = ["bundle", "create", str(bundle), *refs] + [f"^{s}" for s in have]
     p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
     if p.returncode != 0:
