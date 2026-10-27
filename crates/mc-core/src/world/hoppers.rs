@@ -58,6 +58,10 @@ impl World {
     /// the list (a replaced one is marked removed and leaves its place on the next tick: the position moves to the end).
     pub(super) fn be_list_add(&mut self, x: i32, y: i32, z: i32) {
         self.be_list.retain(|&p| p != (x, y, z));
+        // (WG-D4: a block entity in a band that is not awake does not tick; waking the band lists it)
+        if (y as u32) >= 256 && !self.band_awake_at(x >> 4, z >> 4, y) {
+            return;
+        }
         self.be_list.push((x, y, z));
     }
 

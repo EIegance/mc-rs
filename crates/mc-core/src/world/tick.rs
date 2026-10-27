@@ -122,6 +122,10 @@ impl World {
         }
         // ServerChunkCache.tick: chunks nobody needs are unloaded
         self.chunk_cache_tick();
+        if !self.bounds.is_vanilla() {
+            // extension `worldgen`: the vertical loading of the bands (WG-D4)
+            self.band_tick();
+        }
         // the biome cache's cleanup and canSkipNight (players) change nothing observable here
         let dark = self.calculate_ambient_darkness(1.0);
         if dark != self.ambient_darkness {

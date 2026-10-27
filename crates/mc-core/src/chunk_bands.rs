@@ -14,7 +14,8 @@
 //! A band read from a v2 record stays as its compressed blob until someone needs it ([`Chunk::ensure_band`]): a column loaded for its core
 //! band never inflates or parses the bands. A pending band is saved back as the same blob.
 
-use crate::chunk::Section;
+use crate::chunk::{Section, StoredTick};
+use crate::nbt::NbtCompound;
 use mc_worldgen_config::WorldBounds;
 
 /// The deep band has at most this many sections (`WorldBounds` enforces the same).
@@ -47,6 +48,63 @@ impl Band {
             Band::Deep => "deep",
             Band::High => "high",
         }
+    }
+
+    /// 0 for the deep band, 1 for the high band (the index of per-band arrays).
+    #[inline]
+    pub fn index(self) -> usize {
+        match self {
+            Band::Deep => 0,
+            Band::High => 1,
+        }
+    }
+
+    /// Both bands, deep first.
+    pub const ALL: [Band; 2] = [Band::Deep, Band::High];
+}
+
+/// Per-band bookkeeping of the vertical loading (WG-D4, `world/band_load.rs`). Nothing here is a block; it says what state the band is in and
+/// holds the content that is kept stored while nobody is near.
+#[derive(Clone, Debug, Default)]
+pub struct BandMeta {
+    /// Entities of the band, as saved NBT, kept while the band sleeps. They are woken (made, added to the world) when the band is.
+    pub dormant_entities: Vec<NbtCompound>,
+    /// Pending block ticks of the band, kept while it sleeps (the delay is frozen, as for an unloaded chunk).
+    pub dormant_ticks: Vec<StoredTick>,
+    /// The band's entities, ticks and block entities are in the world (a player or a ticket is near).
+    pub awake: bool,
+    /// The light of the band was computed since it was loaded (a new, generated band is lit by its generator).
+    pub lit: bool,
+    /// Deep band: the pristine sections were made (WG-D8's generator; until then the stub of `DeepFill`).
+    pub generated: bool,
+    /// World time the band was last wanted by a player or a ticket.
+    pub wanted_at: i64,
+    /// World time something last used the band's blocks.
+    pub touched: i64,
+}
+
+impl BandMeta {
+    fn fresh() -> Self {
+        Self { lit: true, ..Self::default() }
+    }
+
+    /// Something is kept for the band beyond its sections.
+    pub fn has_dormant(&self) -> bool {
+        !self.dormant_entities.is_empty() || !self.dormant_ticks.is_empty()
+    }
+}
+
+/// What the world adds to a band's stored form when a chunk is written: the band's entities and ticks that live in the world (the
+/// band is awake). A sleeping band keeps its own in [`BandMeta`].
+#[derive(Clone, Debug, Default)]
+pub struct LiveBand {
+    pub entities: Vec<NbtCompound>,
+    pub ticks: Vec<StoredTick>,
+}
+
+impl LiveBand {
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty() && self.ticks.is_empty()
     }
 }
 
@@ -82,6 +140,8 @@ pub struct ExtBands {
     deep_dirty: u8,
     pub(crate) deep_state: BandState,
     pub(crate) high_state: BandState,
+    /// Vertical loading state per band, `Band::index`.
+    pub(crate) meta: [BandMeta; 2],
 }
 
 impl ExtBands {
@@ -93,6 +153,33 @@ impl ExtBands {
             deep_dirty: 0,
             deep_state: BandState::Loaded,
             high_state: BandState::Loaded,
+            meta: [BandMeta::fresh(), BandMeta::fresh()],
+        }
+    }
+
+    pub fn meta(&self, band: Band) -> &BandMeta {
+        &self.meta[band.index()]
+    }
+
+    pub fn meta_mut(&mut self, band: Band) -> &mut BandMeta {
+        &mut self.meta[band.index()]
+    }
+
+    /// The band's sections are in memory and consistent: parsed, its pristine sections made, its light computed.
+    #[inline]
+    pub fn is_ready(&self, band: Band) -> bool {
+        let m = &self.meta[band.index()];
+        matches!(self.state(band), BandState::Loaded) && m.lit && (band == Band::High || m.generated)
+    }
+
+    /// Drop every section of the band from memory (it was saved as a blob, or is pristine and will be generated again).
+    pub(crate) fn clear_band(&mut self, band: Band) {
+        match band {
+            Band::Deep => {
+                self.deep = Default::default();
+                self.deep_dirty = 0;
+            }
+            Band::High => self.high = Default::default(),
         }
     }
 
@@ -161,6 +248,19 @@ impl ExtBands {
         self.slot(sy)?.as_ref()?;
         if sy < 0 {
             self.deep_dirty |= 1 << (sy + DEEP_SLOTS as i32);
+            self.deep[(sy + DEEP_SLOTS as i32) as usize].as_deref_mut()
+        } else {
+            self.high[(sy - 16) as usize].as_deref_mut()
+        }
+    }
+
+    /// Mutable access to an existing section for a light write: unlike [`ExtBands::section_mut`] it does not mark a deep section changed.
+    pub fn section_light_mut(&mut self, sy: i32) -> Option<&mut Section> {
+        if matches!(self.state(Band::of_y(sy << 4)?), BandState::Corrupt(_)) {
+            return None;
+        }
+        self.slot(sy)?.as_ref()?;
+        if sy < 0 {
             self.deep[(sy + DEEP_SLOTS as i32) as usize].as_deref_mut()
         } else {
             self.high[(sy - 16) as usize].as_deref_mut()
@@ -239,9 +339,25 @@ impl ExtBands {
         deep.chain(high)
     }
 
-    /// Something of this band is saved (stored sections, or the blob it has not parsed).
+    /// Something of this band is saved (stored sections, the blob it has not parsed, or its dormant entities and ticks).
     pub fn band_has_content(&self, band: Band) -> bool {
-        self.state(band).blob().is_some() || !self.stored_sections(band).is_empty()
+        self.state(band).blob().is_some() || !self.stored_sections(band).is_empty() || self.meta(band).has_dormant()
+    }
+
+    /// Any section of the band is in memory.
+    pub fn has_sections(&self, band: Band) -> bool {
+        match band {
+            Band::Deep => self.deep.iter().any(|s| s.is_some()),
+            Band::High => self.high.iter().any(|s| s.is_some()),
+        }
+    }
+
+    /// The signed section indexes of a band inside the bounds, bottom to top.
+    pub fn band_sections(&self, band: Band) -> std::ops::Range<i32> {
+        match band {
+            Band::Deep => self.bounds.min_section()..0,
+            Band::High => 16..self.bounds.max_section(),
+        }
     }
 
     /// Either band has something to save: the chunk is written as v2.

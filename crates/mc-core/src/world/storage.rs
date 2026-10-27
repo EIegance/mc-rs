@@ -750,10 +750,31 @@ impl World {
     }
 
     /// The chunk and its entities as the chunk storage writes them (`{Level: {..., Entities: [...]}}`); its pending
-    /// ticks from an index of the current tick set when one is given.
+    /// ticks from an index of the current tick set when one is given. For a chunk that may have bands (WG-D4) the pending ticks of its
+    /// bands and `band_entities` (the saved entities standing in the deep / high band, `Band::index`) go into the bands' blobs instead of the
+    /// vanilla-shaped lists.
+    #[cfg(test)]
     pub(super) fn chunk_root_indexed(&self, cx: i32, cz: i32, entities: &[NbtCompound], index: Option<&TickIndex>) -> NbtCompound {
-        let ticks = self.chunk_ticks(cx, cz, index);
-        let mut level = self.chunks[&(cx, cz)].write_nbt(self.time, self.has_sky_light, &ticks);
+        self.chunk_root_banded(cx, cz, entities, Default::default(), index)
+    }
+
+    pub(super) fn chunk_root_banded(
+        &self,
+        cx: i32,
+        cz: i32,
+        entities: &[NbtCompound],
+        band_entities: [Vec<NbtCompound>; 2],
+        index: Option<&TickIndex>,
+    ) -> NbtCompound {
+        let mut ticks = self.chunk_ticks(cx, cz, index);
+        let chunk = &self.chunks[&(cx, cz)];
+        let mut level = if chunk.ext.is_some() {
+            let live = self.live_bands(cx, cz, band_entities);
+            ticks.retain(|t| (0..256).contains(&t.y));
+            chunk.write_nbt_banded(self.time, self.has_sky_light, &ticks, &live)
+        } else {
+            chunk.write_nbt(self.time, self.has_sky_light, &ticks)
+        };
         let mut list = NbtList::new();
         for e in entities {
             list.elements.push(Nbt::Compound(e.clone()));
@@ -768,30 +789,35 @@ impl World {
         root
     }
 
-    /// The saved entities of a loaded chunk (`saveEntities`: section by section, in list order).
-    fn chunk_entities_nbt(&self, cx: i32, cz: i32) -> Vec<NbtCompound> {
+    /// The saved entities of a loaded chunk (`saveEntities`: section by section, in list order); the ones standing in a band of a world with
+    /// bands are split off (deep, high).
+    fn chunk_entities_nbt(&self, cx: i32, cz: i32) -> (Vec<NbtCompound>, [Vec<NbtCompound>; 2]) {
         let mut out = Vec::new();
+        let mut banded: [Vec<NbtCompound>; 2] = Default::default();
         if let Some(s) = self.entity_sections.get(&(cx, cz)) {
             for list in s.iter() {
                 for en in list {
                     if let Some(e) = self.entity_map.get(&en.id) {
                         if !e.base().removed {
                             if let Some(n) = crate::entity_nbt::write_entity_for_chunk(self, e) {
-                                out.push(n);
+                                match self.entity_band(e) {
+                                    Some(b) => banded[b.index()].push(n),
+                                    None => out.push(n),
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        out
+        (out, banded)
     }
 
     /// The chunk (cx, cz) and its entities as a save writes them (`{Level: {..., Entities: [...]}}`), for tests that compare
     /// the saved bytes with the original's.
     pub fn saved_chunk_root(&self, cx: i32, cz: i32) -> NbtCompound {
-        let ents = self.chunk_entities_nbt(cx, cz);
-        self.chunk_root_indexed(cx, cz, &ents, None)
+        let (ents, banded) = self.chunk_entities_nbt(cx, cz);
+        self.chunk_root_banded(cx, cz, &ents, banded, None)
     }
 
     /// `ServerChunkCache.saveChunks(true)`: every loaded chunk and its entities to storage, then the files to disk. With the
@@ -832,8 +858,8 @@ impl World {
         let index = if self.ticks.wild_priority() { self.tick_index() } else { None };
         let stamp = self.tick_set_stamp();
         for (cx, cz) in keys {
-            let ents = self.chunk_entities_nbt(cx, cz);
-            let root = self.chunk_root_indexed(cx, cz, &ents, index.as_ref());
+            let (ents, banded) = self.chunk_entities_nbt(cx, cz);
+            let root = self.chunk_root_banded(cx, cz, &ents, banded, index.as_ref());
             self.storage.as_mut().unwrap().write_owned(cx, cz, root);
         }
         debug_assert_eq!(stamp, self.tick_set_stamp(), "the pending ticks changed while saving");
@@ -1119,7 +1145,7 @@ mod tests {
         w.load_chunk(0, 0);
         let p = w.new_server_player("Steve", (8, 64, 8), 0, 0);
         assert!(w.add_entity_id(crate::entity::Entity::Player(Box::new(p))).is_some(), "the player is added");
-        assert!(w.chunk_entities_nbt(0, 0).is_empty(), "the player is not an entity record");
+        assert!(w.chunk_entities_nbt(0, 0).0.is_empty(), "the player is not an entity record");
         w.save_all_chunks().unwrap();
         let back = RegionStorage::new(&dir).read(0, 0).expect("the chunk is saved");
         assert!(list_of(&back, "Entities").is_empty(), "the chunk holds no player");

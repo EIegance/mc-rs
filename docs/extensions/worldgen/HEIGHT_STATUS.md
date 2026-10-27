@@ -12,6 +12,14 @@ in `HEIGHT_ALLOW.txt` when it is the band layer itself; what is left in a catego
 - World accessors converted: `get_block`, `get_block_metadata`, `set_block_with_metadata`, `set_block_metadata` (band rows: block, metadata, counters,
   height, block entities only), `is_area_loaded_box`, `get_block_entity` / `lookup_block_entity`, `adopt_bounds` on every chunk that enters the world.
 
+**WG-D4 (vertical loading, light, band notify) - done**
+- `world/band_load.rs`: band tickets (players by horizontal distance and height, explicit `add_band_ticket`), the sweep (wake / sleep / evict), dormant
+  entities, pending ticks and block entities kept in the band's blob (`BandMeta`), strays parked, `DeepFill` (the stub of the deep generator until WG-D8).
+- `world/band_light.rs`: vanilla's light rules over the whole height (global heightmap for sky, removal + increase floods, load-time recompute and
+  pull from the core band / neighbouring columns); `get_light` / `set_light` / `get_actual_light` / `check_light` / `find_light` fast path / `update_height_map`'s
+  `& 0xFF` follow the bounds. Band writes (`set_block_band`, `set_block_metadata`) light and tell their neighbours (flag 1).
+- Left: the block-change packet for band rows (flag 2, WG-D5), add / remove callbacks of band rows (WG-D3), the `server-relight` engine does not see the bands.
+
 **WG-D7 (generator over the full range) - done**
 - Overworld generator: raw chunk of column height H (128..512, `terrain.max_height` capped by the world top, `OverworldGenerator::set_top`); density grid of H/8 + 1 rows,
   per-chunk early-out above the rows that can still hold stone, tall surface builder (no Random draws above 127), carvers and snow on the column height, tree limits from the

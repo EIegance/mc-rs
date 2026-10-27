@@ -8,7 +8,7 @@
 use crate::block;
 use crate::block_entity::BlockEntity;
 use mc_jvm::{JavaHashMap, JavaKey};
-use crate::chunk_bands::{Band, BandState, ExtBands};
+use crate::chunk_bands::{Band, BandState, ExtBands, LiveBand};
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 use mc_worldgen_config::WorldBounds;
 
@@ -104,6 +104,16 @@ impl Section {
             block_light: vec![0; 2048],
             sky_light: has_sky_light.then(|| vec![0; 2048]),
         }
+    }
+
+    /// A section filled with one block (id below 256 that does not tick randomly and is not a liquid), sky light 0, block light 0 (WG-D4's stub
+    /// of the deep band's stone).
+    pub fn solid(offset_y: i32, has_sky_light: bool, id: u8) -> Self {
+        debug_assert!(id != 0 && !is_liquid_id(id as i32) && !block::ticks_randomly(id as i32));
+        let mut s = Self::new(offset_y, has_sky_light);
+        s.blocks.fill(id);
+        s.non_air = 4096;
+        s
     }
 
     pub fn offset_y(&self) -> i32 {
@@ -617,6 +627,15 @@ impl Chunk {
         self.ext.as_ref().and_then(|e| e.section(y >> 4))
     }
 
+    /// [`Chunk::section_at_mut`] for a light write: a deep-band section is NOT marked changed (its light is computed when the band loads).
+    #[inline]
+    pub fn section_at_light_mut(&mut self, y: i32) -> Option<&mut Section> {
+        if (y as u32) < 256 {
+            return self.sections[(y >> 4) as usize].as_deref_mut();
+        }
+        self.ext.as_mut().and_then(|e| e.section_light_mut(y >> 4))
+    }
+
     /// [`Chunk::section_at`] for writing. A deep-band section handed out counts as changed (it is stored from then on).
     #[inline]
     pub fn section_at_mut(&mut self, y: i32) -> Option<&mut Section> {
@@ -825,9 +844,15 @@ impl Chunk {
     /// (the ordered set, then the current-tick list); those with x in `[chunkX*16 - 2, chunkX*16 + 16)` and the same
     /// for z (the original's asymmetric margin) are written. No match: no `TileTicks` tag at all.
     pub fn write_nbt(&self, world_time: i64, has_sky_light: bool, world_ticks: &[TickEntry]) -> NbtCompound {
+        self.write_nbt_banded(world_time, has_sky_light, world_ticks, &[LiveBand::default(), LiveBand::default()])
+    }
+
+    /// [`Chunk::write_nbt`] for a chunk of an extended world: `live` is, per band (`Band::index`), the entities and ticks the world holds for
+    /// a band that is awake; they are stored in the band's blob (WG-D4), never in the vanilla-shaped lists. `world_ticks` are the core band's.
+    pub fn write_nbt_banded(&self, world_time: i64, has_sky_light: bool, world_ticks: &[TickEntry], live: &[LiveBand; 2]) -> NbtCompound {
         let mut nbt = NbtCompound::with_expected(11);
         // format v2 (WG-D2): only a chunk whose bands have something to store; every other chunk is written exactly as v1
-        let v2 = self.ext.as_deref().filter(|e| e.has_content());
+        let v2 = self.ext.as_deref().filter(|e| e.has_content() || live.iter().any(|l| !l.is_empty()));
         nbt.put_key(crate::nbt_key!("xPos"), Nbt::Int(self.x));
         nbt.put_key(crate::nbt_key!("zPos"), Nbt::Int(self.z));
         nbt.put_key(crate::nbt_key!("LastUpdate"), Nbt::Long(world_time));
@@ -867,7 +892,7 @@ impl Chunk {
         }
         nbt.put_key(crate::nbt_key!("TileEntities"), Nbt::List(tile));
         if let Some(e) = v2 {
-            e.write_v2(&mut nbt, &self.height_map, has_sky_light, deep_tile, high_tile);
+            e.write_v2(&mut nbt, &self.height_map, has_sky_light, deep_tile, high_tile, live, world_time);
         }
         let x0 = (self.x << 4).wrapping_sub(2);
         let x1 = x0.wrapping_add(16 + 2);
@@ -965,7 +990,18 @@ impl Chunk {
 
 impl ExtBands {
     /// The v2 tags of a chunk record (see [`FORMAT_VERSION`]).
-    pub(crate) fn write_v2(&self, nbt: &mut NbtCompound, height_map: &[i32], has_sky_light: bool, deep_tile: NbtList, high_tile: NbtList) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_v2(
+        &self,
+        nbt: &mut NbtCompound,
+        height_map: &[i32],
+        has_sky_light: bool,
+        deep_tile: NbtList,
+        high_tile: NbtList,
+        live: &[LiveBand; 2],
+        world_time: i64,
+    ) {
+        let _ = world_time;
         nbt.put(FORMAT_KEY, Nbt::Int(FORMAT_VERSION));
         let mut b = NbtCompound::new();
         b.put("MinY", Nbt::Int(self.bounds.min_y));
@@ -978,7 +1014,7 @@ impl ExtBands {
         }
         nbt.put("MCRS.Heights", Nbt::ByteArray(heights));
         for (band, key, tile) in [(Band::Deep, "MCRS.Deep", deep_tile), (Band::High, "MCRS.High", high_tile)] {
-            if let Some(blob) = self.band_blob(band, has_sky_light, tile) {
+            if let Some(blob) = self.band_blob(band, has_sky_light, tile, &live[band.index()]) {
                 nbt.put(key, Nbt::ByteArray(blob));
             }
         }
@@ -986,12 +1022,13 @@ impl ExtBands {
 
     /// The stored form of a band: the blob it has not parsed (or could not parse) verbatim, else its stored sections and block entities
     /// compressed; `None` when there is nothing to store.
-    fn band_blob(&self, band: Band, has_sky_light: bool, tile: NbtList) -> Option<Vec<u8>> {
+    pub(crate) fn band_blob(&self, band: Band, has_sky_light: bool, tile: NbtList, live: &LiveBand) -> Option<Vec<u8>> {
         if let Some(blob) = self.state(band).blob() {
             return Some(blob.to_vec());
         }
         let stored = self.stored_sections(band);
-        if stored.is_empty() && tile.elements.is_empty() {
+        let meta = self.meta(band);
+        if stored.is_empty() && tile.elements.is_empty() && !meta.has_dormant() && live.is_empty() {
             return None;
         }
         let mut sections = NbtList::new();
@@ -1001,6 +1038,21 @@ impl ExtBands {
         let mut root = NbtCompound::new();
         root.put("Sections", Nbt::List(sections));
         root.put("TileEntities", Nbt::List(tile));
+        // WG-D4: the band's entities and pending ticks (asleep, or the awake ones the world gave), only when there are some
+        let mut entities = NbtList::new();
+        for en in meta.dormant_entities.iter().chain(live.entities.iter()) {
+            entities.add(Nbt::Compound(en.clone()));
+        }
+        if !entities.elements.is_empty() {
+            root.put("Entities", Nbt::List(entities));
+        }
+        let mut ticks = NbtList::new();
+        for t in meta.dormant_ticks.iter().chain(live.ticks.iter()) {
+            ticks.add(Nbt::Compound(stored_tick_nbt(t)));
+        }
+        if !ticks.elements.is_empty() {
+            root.put("Ticks", Nbt::List(ticks));
+        }
         let bytes = crate::nbt::write_ref(&mc_jvm::JString::from(""), &root).expect("a band blob is small");
         Some(crate::compression::zlib_compress(&bytes))
     }
@@ -1016,7 +1068,10 @@ impl Chunk {
         for (band, key) in [(Band::Deep, "MCRS.Deep"), (Band::High, "MCRS.High")] {
             match nbt.take(key) {
                 None => {}
-                Some(Nbt::ByteArray(v)) => *e.state_mut(band) = BandState::Pending(v),
+                Some(Nbt::ByteArray(v)) => {
+                    *e.state_mut(band) = BandState::Pending(v);
+                    e.meta_mut(band).lit = false;
+                }
                 Some(_) => return Err(ChunkError::WrongTagType),
             }
         }
@@ -1054,6 +1109,46 @@ impl Chunk {
             Some(band) if self.ext.is_some() => self.ensure_band(band, has_sky_light),
             _ => Ok(()),
         }
+    }
+
+    /// Take a parsed band out of memory (WG-D4): its sections, block entities and dormant content become the stored blob again (`Pending`),
+    /// what is pristine is dropped. The band's entities and ticks must already be dormant (the world puts them to sleep first). False when
+    /// the band was not parsed (nothing to do) or is corrupt (kept as stored).
+    pub fn evict_band(&mut self, band: Band, has_sky_light: bool) -> bool {
+        let Some(e) = self.ext.as_ref() else { return false };
+        if !matches!(e.state(band), BandState::Loaded) {
+            return false;
+        }
+        // the band's block entities go into its blob
+        let mut tile = NbtList::new();
+        let keys: Vec<BlockPos> = self.block_entities.iter().map(|(p, _)| *p).filter(|p| Band::of_y(p.y) == Some(band)).collect();
+        for pos in &keys {
+            if let Some(be) = self.block_entities.get(pos) {
+                let (x, z) = ((self.x << 4).wrapping_add(pos.x), (self.z << 4).wrapping_add(pos.z));
+                tile.add(Nbt::Compound(be.clone().write_nbt(x, pos.y, z)));
+            }
+        }
+        for pos in &keys {
+            self.block_entities.remove(pos);
+        }
+        let (kept, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.kept_block_entities).into_iter().partition(|k| Band::of_y(k.y) == Some(band));
+        self.kept_block_entities = rest;
+        for k in kept {
+            tile.add(Nbt::Compound(k.nbt));
+        }
+        let e = self.ext.as_mut().expect("bands");
+        let blob = e.band_blob(band, has_sky_light, tile, &LiveBand::default());
+        e.clear_band(band);
+        let m = e.meta_mut(band);
+        m.dormant_entities.clear();
+        m.dormant_ticks.clear();
+        m.awake = false;
+        m.lit = false;
+        m.generated = false;
+        if let Some(blob) = blob {
+            *e.state_mut(band) = BandState::Pending(blob);
+        }
+        true
     }
 
     /// Both bands parsed; the first error is returned (the other band is still tried).
@@ -1097,17 +1192,51 @@ impl Chunk {
                 }),
             }
         }
+        // WG-D4: the band's entities and pending ticks stay dormant until the world wakes the band
+        let mut dormant_entities = Vec::new();
+        if let Some(Nbt::List(l)) = root.get_mut("Entities") {
+            for el in std::mem::take(&mut l.elements) {
+                if let Nbt::Compound(c) = el {
+                    dormant_entities.push(c);
+                }
+            }
+        }
+        let mut dormant_ticks = Vec::new();
+        for el in take_list(&mut root, "Ticks")?.elements {
+            let Nbt::Compound(t) = el else { return Err(ChunkError::ClassCast) };
+            dormant_ticks.push(stored_tick_from_nbt(&t)?);
+        }
         let e = self.ext.as_mut().expect("bands");
         for (sy, sec) in sections {
             e.insert_stored(sy, sec);
         }
         *e.state_mut(band) = BandState::Loaded;
+        let m = e.meta_mut(band);
+        m.lit = false;
+        m.dormant_entities = dormant_entities;
+        m.dormant_ticks = dormant_ticks;
         for (be, x, y, z) in entities {
             self.add_block_entity(be, x, y, z)?;
         }
         self.kept_block_entities.extend(kept);
         Ok(())
     }
+}
+
+/// A pending tick as `TileTicks` stores it (also in a band's blob).
+pub(crate) fn stored_tick_nbt(t: &StoredTick) -> NbtCompound {
+    let mut c = NbtCompound::with_expected(6);
+    c.put_key(crate::nbt_key!("i"), Nbt::Int(t.block));
+    c.put_key(crate::nbt_key!("x"), Nbt::Int(t.x));
+    c.put_key(crate::nbt_key!("y"), Nbt::Int(t.y));
+    c.put_key(crate::nbt_key!("z"), Nbt::Int(t.z));
+    c.put_key(crate::nbt_key!("t"), Nbt::Int(t.delay));
+    c.put_key(crate::nbt_key!("p"), Nbt::Int(t.priority));
+    c
+}
+
+pub(crate) fn stored_tick_from_nbt(t: &NbtCompound) -> Result<StoredTick, ChunkError> {
+    Ok(StoredTick { x: get_int(t, "x")?, y: get_int(t, "y")?, z: get_int(t, "z")?, block: get_int(t, "i")?, delay: get_int(t, "t")?, priority: get_int(t, "p")? })
 }
 
 // Typed getters of NbtCompound: missing -> default, other tag type -> CrashException(ClassCastException).
