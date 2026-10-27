@@ -2,6 +2,8 @@
 //!
 //!   cargo run --release -p mc-core --example worldgen_bench -- [--radius R] [--seeds a,b,c] [--runs N]
 //!                                                               [--no-structures] [--large] [--quick]
+//!                                                               [--preset ID] [--bounds MIN:MAX]
+//!                                                               [--max-height N] [--height-scale S]
 //!
 //! For each seed a fresh overworld is made by loading the (2R+1)^2 chunk area around the origin, single thread, vanilla
 //! settings (no perf layer: the plain path; the perf layer only moves the raw part to worker threads). Every run is made
@@ -14,6 +16,9 @@
 //! resident bytes, NBT bytes raw and zlib per chunk, zlib bytes per section by kind.
 //!
 //! `--quick` is a small smoke run (radius 2, one seed, one run) for the tests / CI.
+//!
+//! `--preset ID` generates with a world gen preset (`mc-worldgen-config` presets; default vanilla), `--bounds MIN:MAX` gives the world
+//! vertical bounds (WG-D2; `0:512` has a high band). Without them the run is the vanilla world it always was (the hashes are unchanged).
 
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::gen_timing::{self, Stage, STAGES};
@@ -26,10 +31,15 @@ struct Args {
     runs: usize,
     structures: bool,
     large: bool,
+    preset: Option<String>,
+    bounds: Option<mc_worldgen_config::WorldBounds>,
+    /// Overrides of the config's tall-terrain numbers (WG-D7).
+    max_height: Option<i32>,
+    height_scale: Option<f64>,
 }
 
 fn parse(argv: &[String]) -> Args {
-    let mut a = Args { radius: 10, seeds: vec![12345, 1, 424242, -8675309], runs: 5, structures: true, large: false };
+    let mut a = Args { radius: 10, seeds: vec![12345, 1, 424242, -8675309], runs: 5, structures: true, large: false, preset: None, bounds: None, max_height: None, height_scale: None };
     let mut i = 0;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -47,6 +57,23 @@ fn parse(argv: &[String]) -> Args {
             }
             "--no-structures" => a.structures = false,
             "--large" => a.large = true,
+            "--preset" => {
+                i += 1;
+                a.preset = Some(argv[i].clone());
+            }
+            "--max-height" => {
+                i += 1;
+                a.max_height = Some(argv[i].parse().expect("--max-height N"));
+            }
+            "--height-scale" => {
+                i += 1;
+                a.height_scale = Some(argv[i].parse().expect("--height-scale S"));
+            }
+            "--bounds" => {
+                i += 1;
+                let (lo, hi) = argv[i].split_once(':').expect("--bounds MIN:MAX");
+                a.bounds = Some(mc_worldgen_config::WorldBounds::new(lo.parse().expect("MIN"), hi.parse().expect("MAX")).expect("valid bounds"));
+            }
             "--quick" => {
                 a.radius = 2;
                 a.seeds = vec![12345];
@@ -72,7 +99,21 @@ struct Run {
 fn make_world(seed: i64, a: &Args) -> World {
     let ty = if a.large { WorldGeneratorType::LargeBiomes } else { WorldGeneratorType::Default };
     let mut world = World::new(true);
-    world.source = Some(Box::new(ChunkSource::new(seed, ty, a.structures)));
+    if a.preset.is_none() && a.max_height.is_none() && a.height_scale.is_none() {
+        world.source = Some(Box::new(ChunkSource::new(seed, ty, a.structures)));
+    } else {
+        let mut cfg = mc_core::worldgen_ext::initial_config(a.preset.as_deref().unwrap_or("vanilla"), ty).expect("preset").gen;
+        if let Some(h) = a.max_height {
+            cfg.terrain.max_height = h;
+        }
+        if let Some(s) = a.height_scale {
+            cfg.terrain.height_scale = s;
+        }
+        world.source = Some(Box::new(ChunkSource::with_config(seed, ty, a.structures, std::sync::Arc::new(cfg))));
+    }
+    if let Some(b) = a.bounds {
+        world.set_bounds(b);
+    }
     world.seed_unpinned(seed);
     world
 }
@@ -106,6 +147,14 @@ pub fn chunk_hash(world: &World) -> (u64, u64) {
             }
         }
         fnv(&mut hash, &c.biomes);
+        // (a chunk with a high / deep band, WG-D2: its sections after the core ones; a vanilla chunk has none, its hash is the old one)
+        if let Some(e) = c.ext.as_deref() {
+            for (sy, s) in e.sections() {
+                fnv(&mut hash, &sy.to_le_bytes());
+                fnv(&mut hash, &s.blocks);
+                fnv(&mut hash, &s.data);
+            }
+        }
     }
     (hash, populated)
 }

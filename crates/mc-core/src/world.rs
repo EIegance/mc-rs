@@ -1571,6 +1571,8 @@ impl World {
         let has_sky = self.has_sky_light;
         let world_random = &self.random;
         let source = self.source.as_mut().expect("no chunk source");
+        // (the generator serves the world's top; a source set after the bounds learns it here)
+        source.set_top(self.bounds.max_y);
         let nether = source.nether.is_some();
         // the performance layer: the same chunk (terrain, blocks, biomes, height map and sky light) made by a worker,
         // with the generator Random's state after its terrain (overworld only)
@@ -1833,7 +1835,12 @@ impl World {
     /// `populateHeightMap` (height map and sky light). A pure function of its arguments.
     pub(crate) fn chunk_from_raw(raw: &crate::overworld::RawChunk, cx: i32, cz: i32, has_sky: bool, nether: bool) -> Chunk {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::HeightMap);
-        let mut c = Chunk::from_blocks(&raw.blocks, cx, cz, has_sky);
+        // (a tall raw chunk, WG-D7, has its own layout; the vanilla 128-high one is the old path)
+        let mut c = if raw.blocks.len() > crate::overworld::CHUNK_BLOCKS {
+            Chunk::from_tall_blocks(&raw.blocks, cx, cz, has_sky)
+        } else {
+            Chunk::from_blocks(&raw.blocks, cx, cz, has_sky)
+        };
         c.biomes = raw.biomes.to_vec();
         if !nether {
             c.populate_height_map(has_sky);
@@ -1897,6 +1904,10 @@ impl World {
     /// ones already loaded are widened. Vanilla bounds change nothing.
     pub fn set_bounds(&mut self, b: WorldBounds) {
         self.bounds = b;
+        // (the overworld generator makes terrain up to the top of the world when its config asks for it, WG-D7)
+        if let Some(source) = self.source.as_mut() {
+            source.set_top(b.max_y);
+        }
         if !b.is_vanilla() {
             for k in self.chunk_list.clone() {
                 if let Some(c) = self.chunks.get_mut(&k) {
@@ -2824,6 +2835,20 @@ impl ChunkSource {
         }
     }
 
+    /// The top of the world (exclusive y) the generator makes terrain for (WG-D7; 256 = vanilla bounds). The terrain workers' queue is
+    /// dropped when it changes.
+    pub fn set_top(&mut self, top: i32) {
+        if self.generator.top() == top {
+            return;
+        }
+        self.generator.set_top(top);
+        #[cfg(feature = "perf-layer")]
+        {
+            self.terrain = None;
+            self.prefetch_last = None;
+        }
+    }
+
     /// Extension `worldgen` (chunk blending, WG-C2): new chunks near the chunks of the frontier are blended with them (`None`: no
     /// blending). The terrain workers' queue is dropped (their chunks were made without it).
     pub fn set_blend(&mut self, blend: Option<std::sync::Arc<crate::blend::BlendContext>>) {
@@ -2848,7 +2873,9 @@ impl ChunkSource {
     /// saved) keep theirs and are not regenerated. The terrain workers' queue is dropped (their chunks were made with the old
     /// config); the structure features keep their starts and take the new spacing.
     pub fn switch_config(&mut self, config: std::sync::Arc<crate::gen_config::GenConfig>, stamp: Option<crate::chunk::GenStamp>) {
+        let top = self.generator.top();
         self.generator = OverworldGenerator::with_config(self.seed, config.clone());
+        self.generator.set_top(top);
         // (a new generator: it has no blend context until the caller gives it one)
         if let Some(ctx) = self.blend.clone() {
             self.generator.set_blend(Some(self.blend_link(ctx)));

@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::atlas3d::{self, Colormaps};
 use crate::look::{self, face_tile, Aabb, Shape, TDef, Table, Tint};
-use crate::voxel::{idx, Region, HEIGHT};
+use crate::voxel::Region;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub struct MeshOptions {
 
 impl Default for MeshOptions {
     fn default() -> Self {
-        Self { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: true, ore_focus: None, seam: false }
+        Self { mode: Mode::Surface, y_max: i32::MAX, x_cut: None, z_cut: None, biome_overlay: false, ao: true, ore_focus: None, seam: false }
     }
 }
 
@@ -108,8 +108,10 @@ pub struct Scene {
     z_cut: Option<(i32, bool)>,
     /// Highest opaque block per column (index `x * w + z`), -1 when none; cells above it are open to the sky.
     sky_top: Vec<i16>,
-    /// Flood-fill result: cell (x * w + z) * 128 + y reached from the open air.
+    /// Flood-fill result: cell (x * w + z) * hgt + y reached from the open air.
     vis: Vec<u64>,
+    /// Rows of the tallest chunk of the region (128, or more for a tall config, WG-D7).
+    hgt: usize,
     /// Caves view: the terrain height to compare cave cells against (window max of `sky_top`).
     ground_ref: Vec<i16>,
 }
@@ -119,6 +121,7 @@ const CAVE_WINDOW: i32 = 3;
 impl Scene {
     pub fn new(region: Region, tab: Arc<Table>, cm: Arc<Colormaps>, opts: MeshOptions) -> Self {
         let w = region.width();
+        let hgt = region.height();
         let (ox, oz) = (region.cx0 * 16, region.cz0 * 16);
         let rel = |c: Option<(i32, bool)>, o: i32| c.map(|(x, keep_low)| (x - o, keep_low));
         let mut s = Self {
@@ -126,6 +129,7 @@ impl Scene {
             z_cut: rel(opts.z_cut, oz),
             sky_top: Vec::new(),
             vis: Vec::new(),
+            hgt,
             ground_ref: Vec::new(),
             region,
             tab,
@@ -170,7 +174,7 @@ impl Scene {
     /// Block at region-relative coordinates after the cuts: air outside the region, cut away or too high.
     #[inline]
     pub fn id(&self, x: i32, y: i32, z: i32) -> u8 {
-        if y < 0 || y > self.opts.y_max.min(HEIGHT as i32 - 1) || !self.inside(x, z) || self.clipped_col(x, z) {
+        if y < 0 || y > self.opts.y_max.min(self.hgt as i32 - 1) || !self.inside(x, z) || self.clipped_col(x, z) {
             return 0;
         }
         self.region.id_rel(x, y, z)
@@ -183,7 +187,7 @@ impl Scene {
 
     fn compute_sky_top(&mut self) {
         let w = self.w;
-        let top0 = self.opts.y_max.min(HEIGHT as i32 - 1);
+        let top0 = self.opts.y_max.min(self.hgt as i32 - 1);
         let mut st = vec![-1i16; (w * w) as usize];
         for x in 0..w {
             for z in 0..w {
@@ -210,22 +214,23 @@ impl Scene {
 
     #[inline]
     fn bit(&self, x: i32, y: i32, z: i32) -> bool {
-        let i = ((x * self.w + z) as usize) * HEIGHT + y as usize;
+        let i = ((x * self.w + z) as usize) * self.hgt + y as usize;
         self.vis[i >> 6] >> (i & 63) & 1 != 0
     }
 
     #[inline]
     fn set_bit(&mut self, x: i32, y: i32, z: i32) {
-        let i = ((x * self.w + z) as usize) * HEIGHT + y as usize;
+        let i = ((x * self.w + z) as usize) * self.hgt + y as usize;
         self.vis[i >> 6] |= 1 << (i & 63);
     }
 
     /// The flood fill over non-opaque cells below each column's top, seeded where they touch open cells.
     fn flood(&mut self) {
         let w = self.w;
-        self.vis = vec![0u64; ((w * w) as usize * HEIGHT).div_ceil(64)];
+        let hg = self.hgt as u32;
+        self.vis = vec![0u64; ((w * w) as usize * self.hgt).div_ceil(64)];
         let mut queue: Vec<u32> = Vec::new();
-        let pack = |x: i32, y: i32, z: i32| ((x * w + z) as u32) * HEIGHT as u32 + y as u32;
+        let pack = |x: i32, y: i32, z: i32| ((x * w + z) as u32) * hg + y as u32;
         for x in 0..w {
             for z in 0..w {
                 let top = self.top(x, z);
@@ -244,7 +249,7 @@ impl Scene {
             }
         }
         while let Some(p) = queue.pop() {
-            let (xz, y) = ((p / HEIGHT as u32) as i32, (p % HEIGHT as u32) as i32);
+            let (xz, y) = ((p / hg) as i32, (p % hg) as i32);
             let (x, z) = (xz / w, xz % w);
             for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
                 let (nx, ny, nz) = (x + dx, y + dy, z + dz);
@@ -264,7 +269,7 @@ impl Scene {
     /// of each column, as the maximum over a small window so a ravine or a pit does not count as "above ground".
     fn compute_ground_ref(&mut self) {
         let w = self.w;
-        let top0 = self.opts.y_max.min(HEIGHT as i32 - 1);
+        let top0 = self.opts.y_max.min(self.hgt as i32 - 1);
         let mut ground = vec![-1i16; (w * w) as usize];
         for x in 0..w {
             for z in 0..w {
@@ -315,7 +320,7 @@ impl Scene {
         if y < 0 {
             return false;
         }
-        if y >= HEIGHT as i32 || !self.inside(x, z) || self.clipped_col(x, z) {
+        if y >= self.hgt as i32 || !self.inside(x, z) || self.clipped_col(x, z) {
             return true;
         }
         y > self.sky_top[(x * self.w + z) as usize] as i32
@@ -439,7 +444,8 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
     let Some(chunk) = region.chunk(cx, cz).cloned() else { return mesh };
     let tab = &sc.tab;
     let o = &sc.opts;
-    let ytop = o.y_max.min(HEIGHT as i32 - 1);
+    // (the chunk's own column: a region can mix 128-high far chunks with tall ones)
+    let ytop = o.y_max.min(sc.hgt as i32 - 1).min(chunk.height() as i32 - 1);
     let mode = o.mode;
     // per-column tints
     let mut grass = [[0u8; 3]; 256];
@@ -480,13 +486,13 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
     let slow = sc.has_xz_clip();
     // block at region-relative coordinates, with the chunk's own array as the fast path
     let get = |x: i32, y: i32, z: i32| -> u8 {
-        if y < 0 || y > ytop {
+        if y < 0 || y > o.y_max.min(sc.hgt as i32 - 1) {
             return 0;
         }
         if !slow {
             let (lx, lz) = (x - bx0, z - bz0);
             if (0..16).contains(&lx) && (0..16).contains(&lz) {
-                return chunk.ids[idx(lx as usize, y as usize, lz as usize)];
+                return chunk.id(lx as usize, y as usize, lz as usize);
             }
         }
         sc.id(x, y, z)
@@ -531,7 +537,7 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
             }
             let col = (lx | lz << 4) as usize;
             for y in 0..=ytop {
-                let id = chunk.ids[idx(lx as usize, y as usize, lz as usize)];
+                let id = chunk.ids[chunk.at(lx as usize, y as usize, lz as usize)];
                 if id == 0 {
                     continue;
                 }
@@ -847,7 +853,7 @@ pub fn mesh_all(region: &Region, tab: &Arc<Table>, cm: &Arc<Colormaps>, opts: Me
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voxel::{ChunkBlocks, Kind, CHUNK_BLOCKS};
+    use crate::voxel::{idx, ChunkBlocks, Kind, CHUNK_BLOCKS};
 
     fn tools() -> (Arc<Table>, Arc<Colormaps>) {
         let a = atlas3d::load(None);
@@ -859,7 +865,7 @@ mod tests {
         let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0 };
         for x in 0..16 {
             for z in 0..16 {
-                for y in 0..HEIGHT {
+                for y in 0..crate::voxel::HEIGHT {
                     c.ids[idx(x, y, z)] = f(x, y, z);
                 }
             }

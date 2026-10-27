@@ -12,9 +12,16 @@ in `HEIGHT_ALLOW.txt` when it is the band layer itself; what is left in a catego
 - World accessors converted: `get_block`, `get_block_metadata`, `set_block_with_metadata`, `set_block_metadata` (band rows: block, metadata, counters,
   height, block entities only), `is_area_loaded_box`, `get_block_entity` / `lookup_block_entity`, `adopt_bounds` on every chunk that enters the world.
 
+**WG-D7 (generator over the full range) - done**
+- Overworld generator: raw chunk of column height H (128..512, `terrain.max_height` capped by the world top, `OverworldGenerator::set_top`); density grid of H/8 + 1 rows,
+  per-chunk early-out above the rows that can still hold stone, tall surface builder (no Random draws above 127), carvers and snow on the column height, tree limits from the
+  world top, blending over grids of different heights, tall chunk assembly (`Chunk::from_tall_blocks`, high band, heights, sky light). Vanilla columns (H = 128) take the old loops.
+- Not converted on purpose: the Nether, End and superflat generators (vanilla only), the vanilla y ranges of ores / lakes / dungeons / springs in `populate.rs` and `feature.rs`
+  (below 128; the core band keeps its draws, no extra Random draw), structures' y checks (WG-D3), `from_blocks` (the legacy 128-stride constructor tests use).
+
 **Left in "storage / chunk format" and "world accessors"** (still the vanilla core band; vanilla-bounds worlds never reach them)
 - `chunk.rs`: `populate_height_map` / `populate_heights_only` vanilla loops (kept as the zero-risk core path), `from_blocks` / `from_flat_layers`
-  (generators: D7), the `Sections` array itself (the core band, stays), the `Y` byte of a core section.
+  (legacy 128-stride constructors; the tall generator output goes through `from_tall_blocks`, D7), the `Sections` array itself (the core band, stays), the `Y` byte of a core section.
 - `chunk_map.rs` (block-change / multi-block-change packets with y in a byte, section masks): WG-D5 (protocol v2). `worldgen_admin.rs` reports the bounds.
 - `world.rs`: sky / block light (`get_light`, `set_light`, `get_actual_light`, `update_height_map`, light dirty marks): WG-D4. The add / remove callbacks,
   neighbour updates and `changed_blocks` log for a band row: WG-D3 (a band write skips them today, on purpose: the block-change packet cannot carry the y).

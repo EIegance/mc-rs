@@ -44,12 +44,14 @@ impl World {
             if src.nether.is_some() || src.end.is_some() || src.flat.is_some() {
                 return;
             }
+            src.set_top(self.bounds.max_y);
             if src.terrain.is_none() {
                 src.terrain = Some(Box::new(crate::perf::terrain::TerrainPrefetch::new(
                     src.seed,
                     src.config.clone(),
                     src.blend.clone().map(|c| src.blend_link(c)),
                     self.has_sky_light,
+                    src.generator.top(),
                     cfg,
                 )));
             }

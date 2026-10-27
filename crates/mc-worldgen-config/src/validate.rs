@@ -49,6 +49,8 @@ struct Validator<'a> {
 }
 
 const MAX_Y: i32 = 256;
+/// The top of the tallest world (`WorldBounds`); the carvers and the terrain may reach it.
+const MAX_TALL_Y: i32 = 512;
 const MAX_ATTEMPTS: i32 = 10_000;
 
 impl Validator<'_> {
@@ -157,6 +159,10 @@ impl Validator<'_> {
         self.float("terrain.falloff_below_mult", t.falloff_below_mult, 0.0, 1000.0);
         self.int("terrain.top_blend", t.top_blend, 0, 32);
         self.finite("terrain.top_value", t.top_value);
+        if t.max_height < 128 || t.max_height > MAX_TALL_Y || t.max_height % 16 != 0 {
+            self.err("terrain.max_height", format!("must be a multiple of 16 between 128 and {MAX_TALL_Y} (got {})", t.max_height));
+        }
+        self.float("terrain.height_scale", t.height_scale, 0.25, 16.0);
     }
 
     fn surface(&mut self, c: &GenConfig) {
@@ -170,6 +176,7 @@ impl Validator<'_> {
         self.finite("surface.ice_temperature", s.ice_temperature as f64);
         self.int("surface.shore_below", s.shore_below, 0, 64);
         self.int("surface.shore_above", s.shore_above, 0, 64);
+        self.int("surface.snow_line", s.snow_line, 0, MAX_TALL_Y - 1);
     }
 
     fn layers(&mut self, c: &GenConfig) {
@@ -215,20 +222,20 @@ impl Validator<'_> {
         let k = &c.carvers;
         self.int("carvers.range", k.range, 1, 16);
         self.int("carvers.lava_level", k.lava_level, 0, MAX_Y - 1);
-        self.int("carvers.max_y", k.max_y, 1, MAX_Y - 1);
+        self.int("carvers.max_y", k.max_y, 1, MAX_TALL_Y - 1);
         let ca = &k.caves;
         self.int("carvers.caves.count_max", ca.count_max, 1, 1000);
         self.int("carvers.caves.rarity", ca.rarity, 1, 100_000);
-        self.int("carvers.caves.y_span", ca.y_span, 1, MAX_Y);
+        self.int("carvers.caves.y_span", ca.y_span, 1, MAX_TALL_Y);
         // `nextInt(nextInt(y_span) + y_off)` can see 0 + y_off.
-        self.int("carvers.caves.y_off", ca.y_off, 1, MAX_Y);
+        self.int("carvers.caves.y_off", ca.y_off, 1, MAX_TALL_Y);
         self.int("carvers.caves.room_chance", ca.room_chance, 1, 100_000);
         self.int("carvers.caves.extra_tunnels", ca.extra_tunnels, 1, 100);
         let r = &k.ravines;
         self.int("carvers.ravines.rarity", r.rarity, 1, 100_000);
-        self.int("carvers.ravines.y_span", r.y_span, 1, MAX_Y);
-        self.int("carvers.ravines.y_off", r.y_off, 1, MAX_Y);
-        self.int("carvers.ravines.y_min", r.y_min, 0, MAX_Y - 1);
+        self.int("carvers.ravines.y_span", r.y_span, 1, MAX_TALL_Y);
+        self.int("carvers.ravines.y_off", r.y_off, 1, MAX_TALL_Y);
+        self.int("carvers.ravines.y_min", r.y_min, 0, MAX_TALL_Y - 1);
         self.positive("carvers.ravines.height_ratio", r.height_ratio);
     }
 

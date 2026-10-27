@@ -228,6 +228,41 @@ fn a_world_created_tall_keeps_its_bounds_and_bands_across_a_restart() {
     assert!(!tmp.0.join("world").join("worldgen").join("bounds.txt").exists());
 }
 
+/// WG-D7: a world created tall with the tall-mountains preset generates peaks above y 255 (the generator serves the world's top), saves them
+/// in the high band and reads them back after a restart. Stack: population recurses deeply.
+#[test]
+fn a_tall_world_with_the_tall_mountains_preset_generates_peaks_and_keeps_them() {
+    use mc_worldgen_config::WorldBounds;
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            let tmp = Temp::new("tall-peaks");
+            let cfg = |dir: &Path, bounds| HostConfig { seed: 43, worldgen_bounds: bounds, ..config(dir, Some("tall-mountains")) };
+            // the chunk (-8, 5) of seed 43 has a peak above 300 (`mc-core/tests/wg_d7_tall.rs`)
+            let (cx, cz) = (-8, 5);
+            let (heights, blocks) = {
+                let mut host = Host::open(cfg(&tmp.0, Some(WorldBounds { min_y: 0, max_y: 512 })), |_, _| {}).expect("opens");
+                host.server.world.load_chunk(cx, cz);
+                let c = host.server.world.chunk(cx, cz).expect("loaded");
+                let heights = c.height_map.clone();
+                assert!(heights.iter().any(|&h| h > 300), "no peak above 300: {:?}", heights.iter().max());
+                let blocks: Vec<i32> = (0..16).flat_map(|x| (256..400).map(move |y| (x, y))).map(|(x, y)| c.get_block(x, y, 8)).collect();
+                assert!(blocks.iter().any(|&b| b != 0));
+                host.save(true);
+                (heights, blocks)
+            };
+            let mut host = Host::open(cfg(&tmp.0, None), |_, _| {}).expect("reopens");
+            host.server.world.load_chunk(cx, cz);
+            assert!(host.server.world.chunk(cx, cz).expect("loaded").height_map == heights, "the heights come back from the record");
+            // (through the world: it parses the band the record held as a blob)
+            let again: Vec<i32> = (0..16).flat_map(|x| (256..400).map(move |y| (x, y))).map(|(x, y)| host.server.world.get_block(cx * 16 + x, y, cz * 16 + 8)).collect();
+            assert!(again == blocks, "the high band comes back from the record");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 fn the_height_setting_is_listed_with_the_values_the_server_knows() {
     let listed = mc_settings::setting("worldgen-height").expect("the row");

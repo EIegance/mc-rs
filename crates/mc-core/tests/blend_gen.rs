@@ -686,3 +686,91 @@ fn trees_do_not_stand_on_a_cliff_of_the_blend() {
         assert_eq!(on_cliff, 0);
     });
 }
+
+/// The stage-0 and final blocks of a tall chunk (`H` = the generator's column height).
+fn make_tall(g: &mut OverworldGenerator, cx: i32, cz: i32) -> (Vec<u8>, Vec<u8>, bool) {
+    let h = g.column_height();
+    let mut blocks = vec![0u8; 256 * h];
+    let mut terrain = Vec::new();
+    g.generate_stages(cx, cz, &mut blocks, &mut |stage, b| {
+        if stage == 0 {
+            terrain = b.to_vec();
+        }
+    });
+    (terrain, blocks, g.last_blended())
+}
+
+fn tall_ground(blocks: &[u8], h: usize, x: usize, z: usize) -> i32 {
+    blocks[(x * 16 + z) * h..][..h].iter().rposition(|&b| !matches!(b, 0 | 8 | 9 | 78)).map_or(-1, |y| y as i32)
+}
+
+/// WG-D7: a tall config (peaks to 400 blocks) next to saved vanilla-height chunks: the old chunk's terrain continues exactly in its 128
+/// rows, there is nothing above them at the border, and the peaks grow back with the distance.
+#[test]
+fn a_tall_config_blends_with_vanilla_height_chunks() {
+    big(|| {
+        let mut tall = GenConfig::vanilla(BaseKind::VanillaDefault);
+        tall.layers.biome_table = vec![(3, 1)]; // extreme hills only: rough terrain everywhere there is land
+        tall.terrain.max_height = 512;
+        tall.terrain.height_scale = 7.0;
+        let cfg = WorldgenConfig::new("tall", BaseKind::VanillaDefault, tall.clone());
+        let tall = Arc::new(tall);
+        // a seed whose plain tall terrain rises well above the vanilla grid right east of the saved area
+        let peak = |seed: i64| {
+            let mut g = OverworldGenerator::with_config(seed, tall.clone());
+            g.set_top(512);
+            let h = g.column_height();
+            [(4, 1), (5, 1), (6, 1)]
+                .iter()
+                .map(|&(cx, cz)| {
+                    let r = g.generate(cx, cz);
+                    (0..16).flat_map(|x| (0..16).map(move |z| (x, z))).map(|(x, z)| tall_ground(&r.blocks, h, x, z)).max().unwrap()
+                })
+                .max()
+                .unwrap()
+        };
+        let seed = (1..200i64).find(|&s| peak(s) > 220).expect("a seed with tall terrain east of the old chunks");
+        let f = fixture_seeded(seed, cfg);
+        let ctx = f.context(|_, _| true);
+        let mut g = f.generator(Some(ctx.clone()));
+        g.set_top(512);
+        let mut plain = f.generator(None);
+        plain.set_top(512);
+        let h = g.column_height();
+        assert_eq!(h, 512);
+        let mut old = OverworldGenerator::with_config(seed, Arc::new(GenConfig::vanilla(BaseKind::VanillaDefault)));
+
+        // chunk (3, 1) touches the saved chunk (2, 1)
+        let (terrain, blocks, blended) = make_tall(&mut g, 3, 1);
+        assert!(blended);
+        let mut want = vec![0u8; mc_core::overworld::CHUNK_BLOCKS];
+        old.build_terrain(3, 1, &mut want);
+        for z in 0..16 {
+            let col = &terrain[z * h..][..h];
+            assert_eq!(&col[..128], column(&want, 0, z), "column x = 48, z = {z}: the old generator's terrain in the rows the old chunk has");
+            assert!(col[128..].iter().all(|&b| b == 0), "column x = 48, z = {z}: nothing above the old chunk's rows at the border");
+        }
+        // the peaks come back with the distance: the highest ground per chunk eastwards, blended vs the plain tall generator
+        let mut rows = Vec::new();
+        for cx in 3..=8 {
+            let (_, b, blended) = make_tall(&mut g, cx, 1);
+            let (_, p, _) = make_tall(&mut plain, cx, 1);
+            let top = |blocks: &[u8]| (0..16).flat_map(|x| (0..16).map(move |z| (x, z))).map(|(x, z)| tall_ground(blocks, h, x, z)).max().unwrap();
+            rows.push((cx, blended, top(&b), top(&p)));
+        }
+        eprintln!("(chunk, blended, highest blended, highest plain): {rows:?}");
+        // the far chunks are the plain tall chunks, byte for byte
+        for &(cx, blended, _, _) in &rows {
+            if !blended {
+                let (_, b, _) = make_tall(&mut g, cx, 1);
+                let (_, p, _) = make_tall(&mut plain, cx, 1);
+                assert!(b == p, "chunk {cx},1 is outside the blend zone and equals the plain generator");
+            }
+        }
+        // inside the zone the peaks are cut down against the plain tall terrain (somewhere in the zone the plain one is the higher)
+        assert!(rows.iter().any(|r| r.1 && r.3 > r.2), "no blended chunk is lower than the plain tall terrain: {rows:?}");
+        // (the blended chunk's blocks go through the chunk assembly)
+        let chunk = mc_core::chunk::Chunk::from_tall_blocks(&blocks, 3, 1, true);
+        assert!((0..256).any(|y| chunk.get_block(5, y, 5) != 0));
+    });
+}

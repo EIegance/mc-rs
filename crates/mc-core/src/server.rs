@@ -137,10 +137,25 @@ pub fn start_with_config(
     config: std::sync::Arc<crate::gen_config::GenConfig>,
     stamp: Option<crate::chunk::GenStamp>,
 ) -> StartedWorld {
+    start_with_bounds(seed, generator_type, structures, bonus_chest, config, stamp, mc_worldgen_config::WorldBounds::VANILLA)
+}
+
+/// [`start_with_config`] for a world with vertical bounds (WG-D2, the extension `worldgen`): the bounds are set before the spawn area is
+/// generated, so its terrain is as tall as the config asks for (WG-D7) and its chunks have their bands.
+pub fn start_with_bounds(
+    seed: i64,
+    generator_type: WorldGeneratorType,
+    structures: bool,
+    bonus_chest: bool,
+    config: std::sync::Arc<crate::gen_config::GenConfig>,
+    stamp: Option<crate::chunk::GenStamp>,
+    bounds: mc_worldgen_config::WorldBounds,
+) -> StartedWorld {
     let mut world = World::new(true);
     let mut source = ChunkSource::with_config(seed, generator_type, structures, config);
     source.gen_stamp = stamp;
     world.source = Some(Box::new(source));
+    world.set_bounds(bounds);
     let spawn = init_spawn_point(&mut world, seed);
     if bonus_chest {
         place_bonus_chest(&mut world, spawn);

@@ -75,6 +75,41 @@ fn presets_change_what_they_say() {
     assert_eq!(preset("wild-caves").unwrap().gen.carvers.caves.rarity, 3);
 }
 
+/// The tall-terrain numbers (WG-D7): their defaults are what every older document implies, so a config that holds them hashes as before
+/// (the pinned vanilla hash above); a tall one hashes apart, round-trips, loads from a short file and is validated.
+#[test]
+fn tall_terrain_numbers_keep_old_hashes_and_validate() {
+    let v = WorldgenConfig::vanilla();
+    assert_eq!((v.gen.terrain.max_height, v.gen.terrain.height_scale, v.gen.surface.snow_line), (128, 1.0, 0));
+    assert!(!v.hash_input().contains("max_height") && v.canonical_json().contains("\"max_height\":128"));
+
+    let tall = preset("tall-mountains").unwrap();
+    assert_eq!(tall.gen.terrain.max_height, 512);
+    assert!(tall.gen.terrain.height_scale > 1.0 && tall.gen.surface.snow_line > 256);
+    assert_ne!(tall.content_hash(), v.content_hash());
+    assert_eq!(roundtrip(&tall), tall);
+
+    // a short file with only the new key completes from the base
+    let c = WorldgenConfig::load(r#"{"format":1,"terrain":{"max_height":384,"height_scale":2.5},"surface":{"snow_line":300}}"#).unwrap();
+    assert_eq!((c.gen.terrain.max_height, c.gen.terrain.height_scale, c.gen.surface.snow_line), (384, 2.5, 300));
+    assert_eq!(c.gen.terrain.sea_level, 63);
+
+    // the ranges
+    let bad = |edit: &dyn Fn(&mut GenConfig)| {
+        let mut c = WorldgenConfig::vanilla();
+        edit(&mut c.gen);
+        c.validate().iter().map(|i| i.path.clone()).collect::<Vec<_>>()
+    };
+    assert!(bad(&|g| g.terrain.max_height = 512).is_empty());
+    assert_eq!(bad(&|g| g.terrain.max_height = 100), ["terrain.max_height"]);
+    assert_eq!(bad(&|g| g.terrain.max_height = 520), ["terrain.max_height"]);
+    assert_eq!(bad(&|g| g.terrain.max_height = 136), ["terrain.max_height"]);
+    assert_eq!(bad(&|g| g.terrain.height_scale = 0.0), ["terrain.height_scale"]);
+    assert_eq!(bad(&|g| g.terrain.height_scale = 20.0), ["terrain.height_scale"]);
+    assert_eq!(bad(&|g| g.surface.snow_line = 512), ["surface.snow_line"]);
+    assert!(bad(&|g| g.carvers.max_y = 440).is_empty() && bad(&|g| g.carvers.caves.y_span = 512).is_empty());
+}
+
 #[test]
 fn name_and_base_do_not_change_the_hash() {
     let mut a = WorldgenConfig::vanilla();

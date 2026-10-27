@@ -2,7 +2,7 @@
 //! Worldgen trees are constructed with `notifyNeighbors = false`: their `setBlock` uses flags 2. Saplings construct
 //! them with `true` (flags 3); [`World::feature_notify`] carries that flag while a sapling grows.
 
-// Conditions and constants are kept in the original's form (e.g. `y + height + 1 <= 256`, `!(h < x)`, 3.14159).
+// Conditions and constants are kept in the original's form (e.g. `y + height + 1 <= top(world, 256)`, `!(h < x)`, 3.14159).
 #![allow(
     clippy::int_plus_one,
     clippy::if_same_then_else,
@@ -37,6 +37,18 @@ fn set(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
     world.set_block_with_metadata(x, y, z, id, meta, flags);
 }
 
+/// The y limit of a tree's space (WG-D7): `vanilla` (256, or the 128 some trees carry in 1.6.4) in a world with the vanilla bounds, the top
+/// of the world in a world with a high band, so trees grow on tall peaks.
+#[inline]
+fn top(world: &World, vanilla: i32) -> i32 {
+    let b = world.bounds();
+    if b.is_vanilla() {
+        vanilla
+    } else {
+        b.max_y
+    }
+}
+
 /// `TreeFeature(notify, baseHeight, logVariant, leavesVariant, placeVines)`: oak (4, 0, 0, false) and the small
 /// jungle tree (4 + nextInt(7), 3, 3, true) with vines and cocoa.
 pub struct TreeFeature {
@@ -55,7 +67,7 @@ impl TreeFeature {
     pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let height = random.next_int_bounded(3) + self.base_height;
         let mut clear = true;
-        if !(y >= 1 && y + height + 1 <= 256) {
+        if !(y >= 1 && y + height + 1 <= top(world, 256)) {
             return false;
         }
         // (the outer loop does not stop when blocked; only the inner loops check `clear`)
@@ -71,7 +83,7 @@ impl TreeFeature {
             while xx <= x + r && clear {
                 let mut zz = z - r;
                 while zz <= z + r && clear {
-                    if (0..256).contains(&yy) {
+                    if (0..top(world, 256)).contains(&yy) {
                         let b = world.get_block(xx, yy, zz);
                         if b != 0 && b != LEAVES && b != GRASS && b != DIRT && b != LOG {
                             clear = false;
@@ -88,7 +100,7 @@ impl TreeFeature {
             return false;
         }
         let below = world.get_block(x, y - 1, z);
-        if !((below == GRASS || below == DIRT) && y < 256 - height - 1) {
+        if !((below == GRASS || below == DIRT) && y < top(world, 256) - height - 1) {
             return false;
         }
         set(world, x, y - 1, z, DIRT, 0);
@@ -231,14 +243,14 @@ pub struct BirchTreeFeature;
 impl BirchTreeFeature {
     pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let height = random.next_int_bounded(3) + 5;
-        if !(y >= 1 && y + height + 1 <= 256) {
+        if !(y >= 1 && y + height + 1 <= top(world, 256)) {
             return false;
         }
-        if !birch_like_clear(world, x, y, z, height, 2, 256, |b, _| b == 0 || b == LEAVES) {
+        if !birch_like_clear(world, x, y, z, height, 2, top(world, 256), |b, _| b == 0 || b == LEAVES) {
             return false;
         }
         let below = world.get_block(x, y - 1, z);
-        if !((below == GRASS || below == DIRT) && y < 256 - height - 1) {
+        if !((below == GRASS || below == DIRT) && y < top(world, 256) - height - 1) {
             return false;
         }
         set(world, x, y - 1, z, DIRT, 0);
@@ -304,14 +316,14 @@ impl SpruceTreeFeature {
         let bare = 1 + random.next_int_bounded(2);
         let leafy = height - bare;
         let max_r = 2 + random.next_int_bounded(2);
-        if !(y >= 1 && y + height + 1 <= 256) {
+        if !(y >= 1 && y + height + 1 <= top(world, 256)) {
             return false;
         }
-        if !conifer_clear(world, x, y, z, height, bare, max_r, 256) {
+        if !conifer_clear(world, x, y, z, height, bare, max_r, top(world, 256)) {
             return false;
         }
         let below = world.get_block(x, y - 1, z);
-        if !((below == GRASS || below == DIRT) && y < 256 - height - 1) {
+        if !((below == GRASS || below == DIRT) && y < top(world, 256) - height - 1) {
             return false;
         }
         set(world, x, y - 1, z, DIRT, 0);
@@ -360,14 +372,14 @@ impl PineTreeFeature {
         let bare = height - random.next_int_bounded(2) - 3;
         let leafy = height - bare;
         let max_r = 1 + random.next_int_bounded(leafy + 1);
-        if !(y >= 1 && y + height + 1 <= 128) {
+        if !(y >= 1 && y + height + 1 <= top(world, 128)) {
             return false;
         }
-        if !conifer_clear(world, x, y, z, height, bare, max_r, 128) {
+        if !conifer_clear(world, x, y, z, height, bare, max_r, top(world, 128)) {
             return false;
         }
         let below = world.get_block(x, y - 1, z);
-        if !((below == GRASS || below == DIRT) && y < 128 - height - 1) {
+        if !((below == GRASS || below == DIRT) && y < top(world, 128) - height - 1) {
             return false;
         }
         set(world, x, y - 1, z, DIRT, 0);
@@ -409,7 +421,7 @@ impl SwampTreeFeature {
         while world.get_material(x, y - 1, z) == Material::Water {
             y -= 1;
         }
-        if !(y >= 1 && y + height + 1 <= 128) {
+        if !(y >= 1 && y + height + 1 <= top(world, 128)) {
             return false;
         }
         let base = y;
@@ -423,11 +435,11 @@ impl SwampTreeFeature {
             }
             true
         };
-        if !birch_like_clear(world, x, y, z, height, 3, 128, ok) {
+        if !birch_like_clear(world, x, y, z, height, 3, top(world, 128), ok) {
             return false;
         }
         let below = world.get_block(x, y - 1, z);
-        if !((below == GRASS || below == DIRT) && y < 128 - height - 1) {
+        if !((below == GRASS || below == DIRT) && y < top(world, 128) - height - 1) {
             return false;
         }
         set(world, x, y - 1, z, DIRT, 0);
@@ -880,7 +892,7 @@ impl GiantTreeFeature {
     pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let height = random.next_int_bounded(3) + self.size;
         let mut clear = true;
-        if !(y >= 1 && y + height + 1 <= 256) {
+        if !(y >= 1 && y + height + 1 <= top(world, 256)) {
             return false;
         }
         // (the outer loop does not check `clear`)
@@ -896,7 +908,7 @@ impl GiantTreeFeature {
             while xx <= x + r && clear {
                 let mut zz = z - r;
                 while zz <= z + r && clear {
-                    if (0..256).contains(&yy) {
+                    if (0..top(world, 256)).contains(&yy) {
                         let b = world.get_block(xx, yy, zz);
                         if b != 0 && b != LEAVES && b != GRASS && b != DIRT && b != LOG && b != SAPLING {
                             clear = false;
@@ -913,7 +925,7 @@ impl GiantTreeFeature {
             return false;
         }
         let below = world.get_block(x, y - 1, z);
-        if !((below == GRASS || below == DIRT) && y < 256 - height - 1) {
+        if !((below == GRASS || below == DIRT) && y < top(world, 256) - height - 1) {
             return false;
         }
         world.set_block_with_metadata(x, y - 1, z, DIRT, 0, 2);
@@ -1033,7 +1045,7 @@ impl HugeMushroomFeature {
         }
         let height = random.next_int_bounded(3) + 4;
         let mut clear = true;
-        if !(y >= 1 && y + height + 1 < 256) {
+        if !(y >= 1 && y + height + 1 < top(world, 256)) {
             return false;
         }
         // (the outer loop does not check `clear`)
@@ -1046,7 +1058,7 @@ impl HugeMushroomFeature {
             while xx <= x + r && clear {
                 let mut zz = z - r;
                 while zz <= z + r && clear {
-                    if (0..256).contains(&yy) {
+                    if (0..top(world, 256)).contains(&yy) {
                         let b = world.get_block(xx, yy, zz);
                         if b != 0 && b != LEAVES {
                             clear = false;

@@ -32,7 +32,7 @@ use mc_core::world::{ChunkSource, World};
 use mc_worldgen_config::GenConfig;
 
 use crate::map::ChunkRect;
-use crate::voxel::{ChunkBlocks, Kind, CHUNK_BLOCKS};
+use crate::voxel::{ChunkBlocks, Kind};
 
 /// Largest side (chunks) that is decorated; the rest of a bigger preview is Far chunks.
 pub const MAX_FULL: i32 = 32;
@@ -362,9 +362,15 @@ impl Drop for Gen3d {
     }
 }
 
+/// The top of the world the preview generates for (WG-D7): the config's `terrain.max_height` when it asks for more than the vanilla 256
+/// (the preview is a world as tall as the config makes it, up to 512), else the vanilla bounds.
+pub fn preview_top(gen: &GenConfig) -> i32 {
+    gen.terrain.max_height.clamp(256, 512)
+}
+
 /// `far`-chunk terrain: the generator's terrain and surface stages without caves (a heightmap-like chunk).
 pub fn far_chunk(gen: &mut OverworldGenerator, cx: i32, cz: i32) -> RawChunk {
-    let mut blocks = vec![0u8; CHUNK_BLOCKS];
+    let mut blocks = vec![0u8; 256 * gen.column_height()];
     let ids = gen.generate_base(cx, cz, &mut blocks, &mut |_, _| {});
     let mut biomes = [0u8; 256];
     for (o, b) in biomes.iter_mut().zip(ids.iter()) {
@@ -378,7 +384,11 @@ fn base_of(job: &Job, gen: &mut Option<OverworldGenerator>, cx: i32, cz: i32) ->
     if let Some(hit) = job.base.lock().unwrap().get(&(cx, cz)).cloned() {
         return hit;
     }
-    let g = gen.get_or_insert_with(|| OverworldGenerator::with_config(job.req.seed, job.req.gen.clone()));
+    let g = gen.get_or_insert_with(|| {
+        let mut g = OverworldGenerator::with_config(job.req.seed, job.req.gen.clone());
+        g.set_top(preview_top(&job.req.gen));
+        g
+    });
     let b = Arc::new(far_chunk(g, cx, cz));
     job.base.lock().unwrap().insert((cx, cz), b.clone());
     b
@@ -484,6 +494,10 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
     src.raw_cache = Some(Arc::new(raws));
     world.source = Some(Box::new(src));
     world.seed_unpinned(job.req.seed);
+    let top = preview_top(&job.req.gen);
+    if top > 256 {
+        world.set_bounds(mc_worldgen_config::WorldBounds { min_y: 0, max_y: top });
+    }
     let finished = populate_area(&mut world, &order, full, region, &|| live(shared), &mut |data, _| {
         let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data: Arc::new(data) });
     });
@@ -560,6 +574,7 @@ fn blocks_hash(c: &ChunkBlocks) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voxel::Region;
 
     fn run_to_end(g: &mut Gen3d, req: &Request) -> (HashMap<(i32, i32), Arc<ChunkBlocks>>, u128, u128) {
         g.update(req);
@@ -828,6 +843,48 @@ mod tests {
         assert_eq!(a.len(), b.len());
         let ores = |m: &HashMap<(i32, i32), Arc<ChunkBlocks>>| m.values().filter(|c| c.kind == Kind::Full).map(|c| c.ids.iter().filter(|&&x| x == 16 || x == 15).count()).sum::<usize>();
         assert!(ores(&b) > ores(&a), "tripled ore counts must add ore blocks ({} vs {})", ores(&a), ores(&b));
+    }
+
+    /// A tall config (WG-D7) previews its peaks above y 255: the raw chunks are the generator's tall arrays, the finished ones are what a
+    /// world with a high band makes, and the viewer's column grows to hold them.
+    #[test]
+    fn a_tall_config_previews_its_peaks_like_a_tall_world() {
+        let gen = mc_worldgen_config::preset("tall-mountains").unwrap().gen;
+        let seed = 43;
+        // (the chunk (-8, 5) is the first of this seed's area with a peak above 300)
+        let r = req(seed, &gen, -10, 4, 4);
+        let mut g = Gen3d::new(3);
+        let (chunks, _, _) = run_to_end(&mut g, &r);
+        let mut reference = OverworldGenerator::with_config(seed, Arc::new(gen.clone()));
+        reference.set_top(512);
+        let mut tall = 0;
+        for c in chunks.values().filter(|c| c.kind == Kind::Raw) {
+            let want = reference.generate(c.cx, c.cz);
+            assert!(c.ids == want.blocks, "raw chunk {},{} differs from the generator", c.cx, c.cz);
+            assert_eq!(c.height(), 512);
+        }
+        let mut world = World::new(true);
+        world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, Arc::new(gen.clone()))));
+        world.set_bounds(mc_worldgen_config::WorldBounds { min_y: 0, max_y: 512 });
+        world.seed_unpinned(seed);
+        for (cx, cz) in load_order(r.full_rect()) {
+            world.load_chunk(cx, cz);
+        }
+        for c in chunks.values().filter(|c| c.kind == Kind::Full) {
+            let want = ChunkBlocks::from_chunk(world.chunk(c.cx, c.cz).unwrap(), Kind::Full);
+            assert!(c.ids == want.ids, "full chunk {},{} differs in block ids from the tall server path", c.cx, c.cz);
+            assert!(c.meta == want.meta);
+            if c.height() > 256 && (256..c.height()).any(|y| (0..16).any(|x| (0..16).any(|z| c.id(x, y, z) != 0))) {
+                tall += 1;
+            }
+        }
+        assert!(tall > 0, "no finished chunk has blocks above 255");
+        // the mesher's region sees the tall column
+        let mut region = Region::new(r.cx0, r.cz0, r.n);
+        for c in chunks.values() {
+            region.set(c.clone());
+        }
+        assert!(region.height() >= 320, "{}", region.height());
     }
 
     /// A job superseded by a newer epoch stops at its next chunk instead of making the whole area.

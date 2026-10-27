@@ -93,6 +93,7 @@ const WORLDGEN_PRESETS: &[(&str, &str)] = &[
     ("more-mountains", "More Mountains"),
     ("rare-diamonds", "Rare Diamonds"),
     ("wild-caves", "Wild Caves"),
+    ("tall-mountains", "Tall Mountains"),
 ];
 /// The vertical bounds of a new world (`mc_worldgen_config::WorldBounds`): Vanilla is `0..256`, Tall is `-128..512`.
 const WORLDGEN_HEIGHTS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("tall", "Tall")];
@@ -636,7 +637,7 @@ pub static SETTINGS: &[Setting] = &[
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()
-        .hint("The world generation preset of a new world; used when World Generation is on."),
+        .hint("The world generation preset of a new world; used when World Generation is on. Tall Mountains needs a Tall world height."),
     choice("worldgen-height", WorldGen, "World Height", WORLDGEN_HEIGHTS, "vanilla", NextWorld)
         .dedicated()
         .hint("A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation."),
