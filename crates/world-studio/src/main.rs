@@ -11,6 +11,7 @@ mod camera;
 mod flythrough;
 mod gen3d;
 mod gl3d;
+mod blend_preview;
 mod live;
 mod look;
 mod map;
@@ -43,10 +44,21 @@ use ui_pages::{Cx, Op};
 
 const VERSION: &str = env!("MC_VERSION");
 
+/// The window's size: 1280 x 780, or MC_STUDIO_SIZE=<width>x<height> (screenshots of the 3D view want a bigger picture).
+fn window_size() -> [f32; 2] {
+    std::env::var("MC_STUDIO_SIZE")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some([w.trim().parse::<f32>().ok()?.clamp(960.0, 3840.0), h.trim().parse::<f32>().ok()?.clamp(560.0, 2160.0)])
+        })
+        .unwrap_or([1280.0, 780.0])
+}
+
 fn main() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title(format!("World Studio - {VERSION}"))
-        .with_inner_size([1280.0, 780.0])
+        .with_inner_size(window_size())
         .with_min_inner_size([960.0, 560.0]);
     #[cfg(mcrs_window_icon)]
     let viewport = viewport.with_icon(egui::IconData { rgba: WINDOW_ICON_RGBA.to_vec(), width: 256, height: 256 });
@@ -913,9 +925,15 @@ impl App {
                 PreviewTab::Map => map.show(ui, &input),
                 PreviewTab::View3d => {
                     map.follow(&input, ui.ctx());
+                    // WG-C5: the real world the blend preview blends against (a superflat world has no generator config)
+                    let real = match source {
+                        Source::World(w) if !w.generator.eq_ignore_ascii_case("flat") => Some(blend_preview::RealWorld::Folder { dir: w.folder.clone(), seed: w.seed, generator: w.generator.clone() }),
+                        Source::Live(l) => Some(blend_preview::RealWorld::Live { picked: l.folder.clone(), seed: l.seed, level: l.name.clone() }),
+                        _ => None,
+                    };
                     v3.show(
                         ui,
-                        &view3d::Input { gen: input.gen, hash: input.hash, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block(), ore_focus },
+                        &view3d::Input { gen: input.gen, hash: input.hash, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block(), ore_focus, cfg: editor.cfg(), real },
                     );
                 }
             }
