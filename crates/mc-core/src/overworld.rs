@@ -1054,8 +1054,6 @@ fn carve_ellipsoid(
     let mut x1 = floor_d(x + width).wrapping_sub(base_x).wrapping_add(1);
     let mut y0 = floor_d(y - height).wrapping_sub(1);
     let mut y1 = floor_d(y + height).wrapping_add(1);
-    // (the chunk arrays are 128 high: a `max_y` above that carves up to the top, as one of 127 does)
-    let max_y = max_y.min(127);
     let mut z0 = floor_d(z - width).wrapping_sub(base_z).wrapping_sub(1);
     let mut z1 = floor_d(z + width).wrapping_sub(base_z).wrapping_add(1);
     if x0 < 0 {
@@ -1126,7 +1124,7 @@ fn carve_ellipsoid(
                             } else {
                                 blocks[idx as usize] = block::AIR;
                                 // (tall terrain: the snow layer on the carved block falls with it; the surface builder of a vanilla config places none)
-                                if by + 1 < col_h && blocks[(idx + 1) as usize] == block::SNOW_LAYER {
+                                if (idx % col_h) + 1 < col_h && blocks[(idx + 1) as usize] == block::SNOW_LAYER {
                                     blocks[(idx + 1) as usize] = block::AIR;
                                 }
                                 if grass && blocks[(idx - 1) as usize] == block::DIRT {
