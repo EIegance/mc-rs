@@ -101,6 +101,7 @@ fn host_config(
         enchanting_rework,
         mob_difficulty,
         worldgen: ext.world_gen.then(|| "vanilla".to_string()),
+        worldgen_bounds: None,
         ..HostConfig::integrated(dir, name, level.game_type, ctx.options.difficulty, ctx.game_dir.clone())
     }
 }

@@ -734,7 +734,7 @@ impl World {
     /// `World.getBlockEntity(x, y, z)`: the pending list while block entities tick, then the chunk, then the pending
     /// list again.
     pub(super) fn lookup_block_entity(&mut self, x: i32, y: i32, z: i32) -> Found {
-        if !(0..256).contains(&y) {
+        if !self.y_in_world(y) {
             return Found::None;
         }
         if self.ticking_block_entities {

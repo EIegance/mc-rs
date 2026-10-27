@@ -7,6 +7,9 @@ pub mod block_entity;
 pub mod block_logic;
 mod block_table;
 pub mod chunk;
+pub mod chunk_bands;
+#[cfg(test)]
+mod chunk_bands_tests;
 pub mod end;
 pub mod entity;
 pub mod entity_nbt;

@@ -8,7 +8,9 @@
 use crate::block;
 use crate::block_entity::BlockEntity;
 use mc_jvm::{JavaHashMap, JavaKey};
+use crate::chunk_bands::{Band, BandState, ExtBands};
 use crate::nbt::{Nbt, NbtCompound, NbtList};
+use mc_worldgen_config::WorldBounds;
 
 /// `ChunkNibbleStorage` with the layout every chunk array uses (`zBitOffset` 4): index `y << 8 | z << 4 | x`.
 fn nibble_get(data: &[u8], x: i32, y: i32, z: i32) -> Option<i32> {
@@ -34,6 +36,8 @@ pub enum ChunkError {
     ClassCast,
     /// Not a Java outcome: the chunk has entities or block entities, which are not ported yet.
     EntitiesNotPorted,
+    /// Not a Java outcome: the record is a chunk format newer than this game knows (`MCRS.Format` above 2); it is refused, not cut down.
+    NewerFormat,
 }
 
 impl ChunkError {
@@ -43,6 +47,7 @@ impl ChunkError {
             ChunkError::WrongTagType => "CrashException/ClassCastException",
             ChunkError::ClassCast => "ClassCastException",
             ChunkError::EntitiesNotPorted => "(entities not ported)",
+            ChunkError::NewerFormat => "(chunk format newer than this game)",
         }
     }
 }
@@ -343,12 +348,22 @@ pub struct Chunk {
     /// config, so its terrain is NOT the pure output of its stamp's config (saved as `Blended` in `MCRS.Gen`). Such a chunk is only
     /// approximated (from its blend summary) when a later config blends with it.
     pub gen_blended: bool,
+    /// Not vanilla (extension `worldgen`, WG-D2): the deep (y < 0) and high (y >= 256) bands of a world with taller / deeper bounds. `None`
+    /// in a world with the vanilla bounds: every path is then the vanilla one. See `chunk_bands.rs` and [`Chunk::write_nbt`] (format v2).
+    pub ext: Option<Box<ExtBands>>,
 }
 
 pub use mc_worldgen_config::GenStamp;
 
 /// The key of the generation stamp compound.
 const GEN_STAMP_KEY: &str = "MCRS.Gen";
+
+/// Chunk format of this game (WG-D2). A record without `MCRS.Format` is format 1 (the vanilla Anvil shape, every chunk saved before).
+/// Format 2 adds, next to the unchanged vanilla-shaped data: `MCRS.Format`, `MCRS.Bands` (`MinY`, `MaxY`), `MCRS.Heights` (256 big-endian
+/// u16, height minus `MinY`), and a zlib-compressed NBT blob per band that has something to store: `MCRS.Deep`, `MCRS.High`, each
+/// `{Sections: [vanilla section compounds, Y = signed section index], TileEntities: [...]}`.
+pub const FORMAT_VERSION: i32 = 2;
+pub(crate) const FORMAT_KEY: &str = "MCRS.Format";
 
 /// `MCRS.Gen`: `{Config: <16 hex digits>, Engine: <int>}`.
 fn gen_stamp_nbt(stamp: &GenStamp, blended: bool) -> NbtCompound {
@@ -409,7 +424,7 @@ impl Chunk {
     /// indexes out of its arrays or stores them at odd places) are not ported.
     pub fn add_block_entity(&mut self, be: BlockEntity, x: i32, y: i32, z: i32) -> Result<(), ChunkError> {
         let (lx, lz) = (x.wrapping_sub(self.x.wrapping_mul(16)), z.wrapping_sub(self.z.wrapping_mul(16)));
-        if !(0..16).contains(&lx) || !(0..16).contains(&lz) || !(0..256).contains(&y) {
+        if !(0..16).contains(&lx) || !(0..16).contains(&lz) || !(self.bounds().contains_y(y)) {
             return Err(ChunkError::EntitiesNotPorted);
         }
         let id = self.get_block(lx, y, lz);
@@ -457,6 +472,7 @@ impl Chunk {
             light_edge_check: false,
             gen_stamp: None,
             gen_blended: false,
+            ext: None,
         }
     }
 
@@ -497,18 +513,98 @@ impl Chunk {
         c
     }
 
+    /// The block at local (x, z) and world y. The core band (0..256) is the old fast path; y outside it reads the extension bands (air outside
+    /// the world's bounds, in a band nobody loaded yet, and in a world without bands).
+    #[inline]
     pub fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
-        if y >> 4 >= 16 {
-            return 0;
+        if (y as u32) < 256 {
+            return self.sections[(y >> 4) as usize].as_ref().map_or(0, |s| s.get_block(x, y & 15, z));
         }
-        self.sections[(y >> 4) as usize].as_ref().map_or(0, |s| s.get_block(x, y & 15, z))
+        self.get_block_ext(x, y, z)
     }
 
+    #[inline(never)]
+    fn get_block_ext(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.ext.as_ref().and_then(|e| e.section(y >> 4)).map_or(0, |s| s.get_block(x, y & 15, z))
+    }
+
+    #[inline]
     pub fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
-        if y >> 4 >= 16 {
-            return 0;
+        if (y as u32) < 256 {
+            return self.sections[(y >> 4) as usize].as_ref().map_or(0, |s| s.get_metadata(x, y & 15, z));
         }
-        self.sections[(y >> 4) as usize].as_ref().map_or(0, |s| s.get_metadata(x, y & 15, z))
+        self.get_metadata_ext(x, y, z)
+    }
+
+    #[inline(never)]
+    fn get_metadata_ext(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.ext.as_ref().and_then(|e| e.section(y >> 4)).map_or(0, |s| s.get_metadata(x, y & 15, z))
+    }
+
+    /// The world bounds this chunk covers (vanilla when it has no bands).
+    #[inline]
+    pub fn bounds(&self) -> WorldBounds {
+        self.ext.as_ref().map_or(WorldBounds::VANILLA, |e| e.bounds)
+    }
+
+    /// The chunk is in a world with bounds `b`: it gets bands (empty, 250 bytes) when `b` is not vanilla; an existing ones are widened to
+    /// cover `b` and never narrowed (a v2 chunk keeps what it stored). Vanilla bounds change nothing.
+    pub fn adopt_bounds(&mut self, b: WorldBounds) {
+        if b.is_vanilla() {
+            return;
+        }
+        match &mut self.ext {
+            None => self.ext = Some(Box::new(ExtBands::new(b))),
+            Some(e) => e.widen(b),
+        }
+    }
+
+    /// The section holding block y (core array or band), if it exists in memory.
+    #[inline]
+    pub fn section_at(&self, y: i32) -> Option<&Section> {
+        if (y as u32) < 256 {
+            return self.sections[(y >> 4) as usize].as_deref();
+        }
+        self.ext.as_ref().and_then(|e| e.section(y >> 4))
+    }
+
+    /// [`Chunk::section_at`] for writing. A deep-band section handed out counts as changed (it is stored from then on).
+    #[inline]
+    pub fn section_at_mut(&mut self, y: i32) -> Option<&mut Section> {
+        if (y as u32) < 256 {
+            return self.sections[(y >> 4) as usize].as_deref_mut();
+        }
+        self.ext.as_mut().and_then(|e| e.section_mut(y >> 4))
+    }
+
+    /// Raw `setBlock` + metadata for any y inside the bounds: the section is created when the block is not air (an air write into a missing
+    /// section changes nothing), the section's counters are kept, nothing else is (no light, no height map, no block entity). False when
+    /// nothing was written: y outside the bounds, or in a corrupt band.
+    pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: i32, metadata: i32, has_sky_light: bool) -> bool {
+        if (y as u32) < 256 {
+            let slot = &mut self.sections[(y >> 4) as usize];
+            if slot.is_none() {
+                if id == 0 {
+                    return false;
+                }
+                *slot = Some(Box::new(Section::new((y >> 4) << 4, has_sky_light)));
+            }
+            let s = slot.as_mut().unwrap();
+            s.set_block(x, y & 15, z, id);
+            s.set_metadata(x, y & 15, z, metadata);
+            return true;
+        }
+        let Some(e) = self.ext.as_mut() else { return false };
+        if !e.bounds.contains_y(y) {
+            return false;
+        }
+        if id == 0 && e.section(y >> 4).is_none() && Band::of_y(y) == Some(Band::High) {
+            return false;
+        }
+        let Some(s) = e.section_or_create(y >> 4, has_sky_light) else { return false };
+        s.set_block(x, y & 15, z, id);
+        s.set_metadata(x, y & 15, z, metadata);
+        true
     }
 
     /// `getHeight(localX, localZ)`.
@@ -529,6 +625,9 @@ impl Chunk {
     /// `populateHeightMap`: height map, lowest height and the initial straight-down sky light; every column is
     /// marked for a light-gap recheck.
     pub fn populate_height_map(&mut self, has_sky_light: bool) {
+        if self.ext.is_some() {
+            return self.populate_height_map_ext(has_sky_light, true);
+        }
         let top = self.highest_section_offset();
         self.lowest_height = i32::MAX;
         for x in 0..16 {
@@ -570,6 +669,9 @@ impl Chunk {
     /// [`Chunk::populate_height_map`] without its sky light (the extension `server-relight`: the engine relights the columns whose
     /// height changed). Heights, lowest height and precipitation heights as vanilla.
     pub fn populate_heights_only(&mut self) {
+        if self.ext.is_some() {
+            return self.populate_height_map_ext(false, false);
+        }
         let top = self.highest_section_offset();
         self.lowest_height = i32::MAX;
         for x in 0..16 {
@@ -592,6 +694,82 @@ impl Chunk {
         self.recheck_gaps = true;
     }
 
+    /// The height map of column (lx, lz) after block `id` was written at `y` (bands, WG-D2; the core band's writes go through the world's
+    /// `updateHeightMap`, which also relights): an opaque block at or above the height raises it; removing the block under the height lowers
+    /// it to the next opaque block (down to the bottom of the world); the column is marked for a light-gap recheck.
+    pub fn update_column_height_after_write(&mut self, lx: i32, y: i32, lz: i32, id: i32) {
+        let col = (lz << 4 | lx) as usize;
+        let old = self.height_map[col];
+        if block::opacity(id & 4095) > 0 {
+            if y >= old {
+                self.height_map[col] = y + 1;
+            }
+        } else if y == old - 1 {
+            let lo = self.bounds().min_y;
+            let mut h = y;
+            while h > lo && block::opacity(self.get_block(lx, h - 1, lz)) == 0 {
+                h -= 1;
+            }
+            // (nothing opaque down to the bottom: 0, as the vanilla walk ends)
+            self.height_map[col] = if h == lo { 0 } else { h };
+        }
+        if self.height_map[col] < self.lowest_height {
+            self.lowest_height = self.height_map[col];
+        }
+        self.recheck_gap[col] = true;
+        self.recheck_gaps = true;
+    }
+
+    /// `offset_y` of the highest section in any band.
+    fn highest_offset_all(&self) -> i32 {
+        let core = self.highest_section_offset();
+        self.ext.as_ref().and_then(|e| e.highest_high_offset()).map_or(core, |h| h.max(core))
+    }
+
+    /// [`Chunk::populate_height_map`] for a chunk with bands: the same walk, from the top of the highest band down to the bottom of the
+    /// world, over [`Chunk::get_block`]. Bands nobody parsed yet are parsed first (a height map made without them would be wrong). The
+    /// result for a chunk whose bands are empty equals the vanilla one (the first opaque block below the core band's bedrock is never reached).
+    fn populate_height_map_ext(&mut self, has_sky_light: bool, sky: bool) {
+        let _ = self.ensure_all_bands(has_sky_light);
+        let top = self.highest_offset_all();
+        let lo = self.bounds().min_y;
+        self.lowest_height = i32::MAX;
+        for x in 0..16 {
+            for z in 0..16 {
+                self.precipitation_height[(x + (z << 4)) as usize] = -999;
+                let mut y = top + 16 - 1;
+                while y > lo {
+                    if block::opacity(self.get_block(x, y - 1, z)) != 0 {
+                        self.height_map[(z << 4 | x) as usize] = y;
+                        if y < self.lowest_height {
+                            self.lowest_height = y;
+                        }
+                        break;
+                    }
+                    y -= 1;
+                }
+                if sky && has_sky_light {
+                    let mut light = 15;
+                    let mut y = top + 16 - 1;
+                    loop {
+                        light -= block::opacity(self.get_block(x, y, z));
+                        if light > 0 {
+                            if let Some(s) = self.section_at_mut(y) {
+                                s.set_sky_light(x, y & 15, z, light);
+                            }
+                        }
+                        y -= 1;
+                        if y <= lo || light <= 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.recheck_gap.iter_mut().for_each(|g| *g = true);
+        self.recheck_gaps = true;
+    }
+
     /// `AnvilChunkStorage.writeChunkToNbt` into a new `Level` compound.
     ///
     /// `world_ticks` are all of the world's pending ticks in the order `ServerWorld.getScheduledTicks` visits them
@@ -599,28 +777,21 @@ impl Chunk {
     /// for z (the original's asymmetric margin) are written. No match: no `TileTicks` tag at all.
     pub fn write_nbt(&self, world_time: i64, has_sky_light: bool, world_ticks: &[TickEntry]) -> NbtCompound {
         let mut nbt = NbtCompound::with_expected(11);
+        // format v2 (WG-D2): only a chunk whose bands have something to store; every other chunk is written exactly as v1
+        let v2 = self.ext.as_deref().filter(|e| e.has_content());
         nbt.put_key(crate::nbt_key!("xPos"), Nbt::Int(self.x));
         nbt.put_key(crate::nbt_key!("zPos"), Nbt::Int(self.z));
         nbt.put_key(crate::nbt_key!("LastUpdate"), Nbt::Long(world_time));
-        nbt.put_key(crate::nbt_key!("HeightMap"), Nbt::IntArray(self.height_map.clone()));
+        // (v2: the vanilla-shaped height map is clamped to 0..=256; the real heights are in MCRS.Heights)
+        nbt.put_key(
+            crate::nbt_key!("HeightMap"),
+            Nbt::IntArray(if v2.is_some() { self.height_map.iter().map(|&h| h.clamp(0, 256)).collect() } else { self.height_map.clone() }),
+        );
         nbt.put_key(crate::nbt_key!("TerrainPopulated"), Nbt::Byte(self.terrain_populated as i8));
         nbt.put_key(crate::nbt_key!("InhabitedTime"), Nbt::Long(self.inhabited_time));
         let mut sections = NbtList::new();
         for s in self.sections.iter().flatten() {
-            let mut c = NbtCompound::with_expected(7);
-            c.put_key(crate::nbt_key!("Y"), Nbt::Byte((s.offset_y >> 4 & 0xFF) as u8 as i8));
-            c.put_key(crate::nbt_key!("Blocks"), Nbt::ByteArray(s.blocks.clone()));
-            if let Some(add) = &s.add {
-                c.put_key(crate::nbt_key!("Add"), Nbt::ByteArray(add.clone()));
-            }
-            c.put_key(crate::nbt_key!("Data"), Nbt::ByteArray(s.data.clone()));
-            c.put_key(crate::nbt_key!("BlockLight"), Nbt::ByteArray(s.block_light.clone()));
-            if has_sky_light {
-                c.put_key(crate::nbt_key!("SkyLight"), Nbt::ByteArray(s.sky_light.clone().expect("NullPointerException")));
-            } else {
-                c.put_key(crate::nbt_key!("SkyLight"), Nbt::ByteArray(vec![0; s.block_light.len()]));
-            }
-            sections.add(Nbt::Compound(c));
+            sections.add(Nbt::Compound(section_to_nbt(s, has_sky_light)));
         }
         nbt.put_key(crate::nbt_key!("Sections"), Nbt::List(sections));
         nbt.put_key(crate::nbt_key!("Biomes"), Nbt::ByteArray(self.biomes.clone()));
@@ -630,15 +801,25 @@ impl Chunk {
         // No entities yet (loading refuses chunks that have them). Block entities in the map's order.
         nbt.put_key(crate::nbt_key!("Entities"), Nbt::List(NbtList::new()));
         let mut tile = NbtList::new();
+        // (v2: a block entity above or below the core band is stored in its band's blob, which can stay unread)
+        let (mut deep_tile, mut high_tile) = (NbtList::new(), NbtList::new());
+        let mut route = |y: i32, tag: NbtCompound, tile: &mut NbtList| match v2.and(Band::of_y(y)) {
+            Some(Band::Deep) => deep_tile.add(Nbt::Compound(tag)),
+            Some(Band::High) => high_tile.add(Nbt::Compound(tag)),
+            None => tile.add(Nbt::Compound(tag)),
+        };
         for (pos, be) in self.block_entities.iter() {
             let (x, z) = ((self.x << 4).wrapping_add(pos.x), (self.z << 4).wrapping_add(pos.z));
-            tile.add(Nbt::Compound(be.clone().write_nbt(x, pos.y, z)));
+            route(pos.y, be.clone().write_nbt(x, pos.y, z), &mut tile);
         }
         // the kept ones after the port's, verbatim
         for k in &self.kept_block_entities {
-            tile.add(Nbt::Compound(k.nbt.clone()));
+            route(k.y, k.nbt.clone(), &mut tile);
         }
         nbt.put_key(crate::nbt_key!("TileEntities"), Nbt::List(tile));
+        if let Some(e) = v2 {
+            e.write_v2(&mut nbt, &self.height_map, has_sky_light, deep_tile, high_tile);
+        }
         let x0 = (self.x << 4).wrapping_sub(2);
         let x1 = x0.wrapping_add(16 + 2);
         let z0 = (self.z << 4).wrapping_sub(2);
@@ -730,6 +911,153 @@ impl Chunk {
         let again: Vec<StoredTick> = ticks[first..].to_vec();
         ticks.extend(again);
         Ok(Some(loaded))
+    }
+}
+
+impl ExtBands {
+    /// The v2 tags of a chunk record (see [`FORMAT_VERSION`]).
+    pub(crate) fn write_v2(&self, nbt: &mut NbtCompound, height_map: &[i32], has_sky_light: bool, deep_tile: NbtList, high_tile: NbtList) {
+        nbt.put(FORMAT_KEY, Nbt::Int(FORMAT_VERSION));
+        let mut b = NbtCompound::new();
+        b.put("MinY", Nbt::Int(self.bounds.min_y));
+        b.put("MaxY", Nbt::Int(self.bounds.max_y));
+        nbt.put("MCRS.Bands", Nbt::Compound(b));
+        let mut heights = Vec::with_capacity(512);
+        for i in 0..256 {
+            let h = height_map.get(i).copied().unwrap_or(0);
+            heights.extend_from_slice(&((h - self.bounds.min_y).clamp(0, 65535) as u16).to_be_bytes());
+        }
+        nbt.put("MCRS.Heights", Nbt::ByteArray(heights));
+        for (band, key, tile) in [(Band::Deep, "MCRS.Deep", deep_tile), (Band::High, "MCRS.High", high_tile)] {
+            if let Some(blob) = self.band_blob(band, has_sky_light, tile) {
+                nbt.put(key, Nbt::ByteArray(blob));
+            }
+        }
+    }
+
+    /// The stored form of a band: the blob it has not parsed (or could not parse) verbatim, else its stored sections and block entities
+    /// compressed; `None` when there is nothing to store.
+    fn band_blob(&self, band: Band, has_sky_light: bool, tile: NbtList) -> Option<Vec<u8>> {
+        if let Some(blob) = self.state(band).blob() {
+            return Some(blob.to_vec());
+        }
+        let stored = self.stored_sections(band);
+        if stored.is_empty() && tile.elements.is_empty() {
+            return None;
+        }
+        let mut sections = NbtList::new();
+        for (_, s) in stored {
+            sections.add(Nbt::Compound(section_to_nbt(s, has_sky_light)));
+        }
+        let mut root = NbtCompound::new();
+        root.put("Sections", Nbt::List(sections));
+        root.put("TileEntities", Nbt::List(tile));
+        let bytes = crate::nbt::write_ref(&mc_jvm::JString::from(""), &root).expect("a band blob is small");
+        Some(crate::compression::zlib_compress(&bytes))
+    }
+}
+
+impl Chunk {
+    /// The v2 part of `createChunkFromNbt`: the bands (their blobs stay unparsed) and the real height map.
+    fn read_v2(&mut self, nbt: &mut NbtCompound) -> Result<(), ChunkError> {
+        let b = nbt.get_compound("MCRS.Bands").ok_or(ChunkError::WrongTagType)?;
+        let (Some(min_y), Some(max_y)) = (b.get_int("MinY"), b.get_int("MaxY")) else { return Err(ChunkError::WrongTagType) };
+        let bounds = WorldBounds::new(min_y, max_y).map_err(|_| ChunkError::WrongTagType)?;
+        let mut e = ExtBands::new(bounds);
+        for (band, key) in [(Band::Deep, "MCRS.Deep"), (Band::High, "MCRS.High")] {
+            match nbt.take(key) {
+                None => {}
+                Some(Nbt::ByteArray(v)) => *e.state_mut(band) = BandState::Pending(v),
+                Some(_) => return Err(ChunkError::WrongTagType),
+            }
+        }
+        if let Some(Nbt::ByteArray(h)) = nbt.get("MCRS.Heights") {
+            if h.len() == 512 && self.height_map.len() == 256 {
+                for (i, v) in h.as_chunks::<2>().0.iter().enumerate() {
+                    self.height_map[i] = i32::from(u16::from_be_bytes(*v)) + bounds.min_y;
+                }
+            }
+        }
+        self.ext = Some(Box::new(e));
+        Ok(())
+    }
+
+    /// Parse a band that was read as a blob (no-op when it is parsed, absent or the chunk has no bands). On error the band is marked corrupt
+    /// (its blob kept as stored, reads as air, refuses writes) and nothing is half-applied.
+    pub fn ensure_band(&mut self, band: Band, has_sky_light: bool) -> Result<(), ChunkError> {
+        let Some(e) = self.ext.as_mut() else { return Ok(()) };
+        let BandState::Pending(blob) = e.state(band).clone() else { return Ok(()) };
+        match self.parse_band(band, &blob, has_sky_light) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if let Some(e) = self.ext.as_mut() {
+                    *e.state_mut(band) = BandState::Corrupt(blob);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// [`Chunk::ensure_band`] for the band that holds block y (the core band has none).
+    #[inline]
+    pub fn ensure_band_at(&mut self, y: i32, has_sky_light: bool) -> Result<(), ChunkError> {
+        match Band::of_y(y) {
+            Some(band) if self.ext.is_some() => self.ensure_band(band, has_sky_light),
+            _ => Ok(()),
+        }
+    }
+
+    /// Both bands parsed; the first error is returned (the other band is still tried).
+    pub fn ensure_all_bands(&mut self, has_sky_light: bool) -> Result<(), ChunkError> {
+        let deep = self.ensure_band(Band::Deep, has_sky_light);
+        let high = self.ensure_band(Band::High, has_sky_light);
+        deep.and(high)
+    }
+
+    fn parse_band(&mut self, band: Band, blob: &[u8], has_sky_light: bool) -> Result<(), ChunkError> {
+        let root = crate::nbt::read_zlib(blob).map_err(|_| ChunkError::WrongTagType)?;
+        let mut root = root.compound;
+        let list = take_list(&mut root, "Sections")?;
+        let mut sections = Vec::new();
+        {
+            let e = self.ext.as_ref().expect("a chunk with a pending band has bands");
+            for el in list.elements {
+                let Nbt::Compound(mut c) = el else { return Err(ChunkError::ClassCast) };
+                let (sy, sec) = read_section(&mut c, has_sky_light)?;
+                let in_band = match band {
+                    Band::Deep => sy < 0,
+                    Band::High => sy >= 16,
+                };
+                if !in_band || !e.section_slot_exists(sy) {
+                    return Err(ChunkError::ArrayIndexOutOfBounds);
+                }
+                sections.push((sy, sec));
+            }
+        }
+        let mut entities = Vec::new();
+        let mut kept = Vec::new();
+        for el in take_list(&mut root, "TileEntities")?.elements {
+            let Nbt::Compound(t) = el else { return Err(ChunkError::ClassCast) };
+            match read_block_entity(&t)? {
+                Some(x) => entities.push(x),
+                None => kept.push(KeptBlockEntity {
+                    x: get_int(&t, "x").unwrap_or(0),
+                    y: get_int(&t, "y").unwrap_or(0),
+                    z: get_int(&t, "z").unwrap_or(0),
+                    nbt: t,
+                }),
+            }
+        }
+        let e = self.ext.as_mut().expect("bands");
+        for (sy, sec) in sections {
+            e.insert_stored(sy, sec);
+        }
+        *e.state_mut(band) = BandState::Loaded;
+        for (be, x, y, z) in entities {
+            self.add_block_entity(be, x, y, z)?;
+        }
+        self.kept_block_entities.extend(kept);
+        Ok(())
     }
 }
 
@@ -1050,6 +1378,42 @@ pub(crate) fn get_float(c: &NbtCompound, k: &str) -> Result<f32, ChunkError> {
     }
 }
 
+/// One section as `AnvilChunkStorage.writeChunkToNbt` writes it (the core band's `Sections` entries and the bands' blobs share it).
+pub(crate) fn section_to_nbt(s: &Section, has_sky_light: bool) -> NbtCompound {
+    let mut c = NbtCompound::with_expected(7);
+    c.put_key(crate::nbt_key!("Y"), Nbt::Byte((s.offset_y >> 4 & 0xFF) as u8 as i8));
+    c.put_key(crate::nbt_key!("Blocks"), Nbt::ByteArray(s.blocks.clone()));
+    if let Some(add) = &s.add {
+        c.put_key(crate::nbt_key!("Add"), Nbt::ByteArray(add.clone()));
+    }
+    c.put_key(crate::nbt_key!("Data"), Nbt::ByteArray(s.data.clone()));
+    c.put_key(crate::nbt_key!("BlockLight"), Nbt::ByteArray(s.block_light.clone()));
+    if has_sky_light {
+        c.put_key(crate::nbt_key!("SkyLight"), Nbt::ByteArray(s.sky_light.clone().expect("NullPointerException")));
+    } else {
+        c.put_key(crate::nbt_key!("SkyLight"), Nbt::ByteArray(vec![0; s.block_light.len()]));
+    }
+    c
+}
+
+/// The first half of `createChunkFromNbt`'s section loop for one entry: its `Y` and the section with its arrays moved out of `s`, counters
+/// validated (in the original's order).
+pub(crate) fn read_section(s: &mut NbtCompound, has_sky_light: bool) -> Result<(i32, Section), ChunkError> {
+    let y = get_byte(s, "Y")? as i32;
+    let mut sec = Section::new(y << 4, has_sky_light);
+    sec.blocks = take_byte_array(s, "Blocks")?;
+    if s.contains("Add") {
+        sec.add = Some(take_byte_array(s, "Add")?);
+    }
+    sec.data = take_byte_array(s, "Data")?;
+    sec.block_light = take_byte_array(s, "BlockLight")?;
+    if has_sky_light {
+        sec.sky_light = Some(take_byte_array(s, "SkyLight")?);
+    }
+    sec.validate_block_counters()?;
+    Ok((y, sec))
+}
+
 /// `(NbtCompound) list.get(i)`.
 fn as_compound(e: &Nbt) -> Result<&NbtCompound, ChunkError> {
     match e {
@@ -1102,19 +1466,7 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
             Nbt::Compound(s) => s,
             _ => return Err(ChunkError::ClassCast),
         };
-        let s = &mut s;
-        let y = get_byte(s, "Y")? as i32;
-        let mut sec = Section::new(y << 4, has_sky_light);
-        sec.blocks = take_byte_array(s, "Blocks")?;
-        if s.contains("Add") {
-            sec.add = Some(take_byte_array(s, "Add")?);
-        }
-        sec.data = take_byte_array(s, "Data")?;
-        sec.block_light = take_byte_array(s, "BlockLight")?;
-        if has_sky_light {
-            sec.sky_light = Some(take_byte_array(s, "SkyLight")?);
-        }
-        sec.validate_block_counters()?;
+        let (y, sec) = read_section(&mut s, has_sky_light)?;
         let slot = sections.get_mut(usize::try_from(y).map_err(|_| ChunkError::ArrayIndexOutOfBounds)?);
         *slot.ok_or(ChunkError::ArrayIndexOutOfBounds)? = Some(Box::new(sec));
     }
@@ -1152,6 +1504,16 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
                 delay: get_int(t, "t")?,
                 priority: get_int(t, "p")?,
             });
+        }
+    }
+    if nbt.contains(FORMAT_KEY) {
+        // format v2 (WG-D2); a record without the tag is v1 and is exactly what the code above read
+        let format = get_int(nbt, FORMAT_KEY)?;
+        if format > FORMAT_VERSION {
+            return Err(ChunkError::NewerFormat);
+        }
+        if format == FORMAT_VERSION {
+            c.read_v2(nbt)?;
         }
     }
     Ok(c)

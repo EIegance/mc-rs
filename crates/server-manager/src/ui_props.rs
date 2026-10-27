@@ -154,7 +154,7 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
         for row in props::extension_rows() {
             let def = &row.def;
             // (the world gen preset is offered only with the extension on)
-            if def.key == "worldgen-preset" && !view.props.get("worldgen").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+            if (def.key == "worldgen-preset" || def.key == "worldgen-height") && !view.props.get("worldgen").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
                 continue;
             }
             // the registry's one-sentence hint is the tooltip, always on here (the game's Option Hints switch does not apply to the manager)

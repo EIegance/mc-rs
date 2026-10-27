@@ -66,6 +66,9 @@ pub struct HostConfig {
     /// `worldgen/` folder generates with its active config (and stamps its chunks); a NEW world gets the folder with this preset as
     /// version 0. A world that exists without the folder is left alone (vanilla, nothing written). Superflat worlds never get one.
     pub worldgen: Option<String>,
+    /// The extension `worldgen`, WG-D2: the vertical bounds of a NEW world's `worldgen/` folder (`None`: vanilla 0..256). A world that exists keeps
+    /// the bounds in its folder. Ignored while `worldgen` is `None`.
+    pub worldgen_bounds: Option<mc_worldgen_config::WorldBounds>,
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
@@ -174,6 +177,10 @@ impl Host {
                     if cfg.worldgen.is_some() {
                         worldgen = mc_core::worldgen_ext::WorldGenSetup::open(&dir)?;
                     }
+                    // (WG-D2: the world's vertical bounds, set before its chunks load)
+                    if let Some(w) = &worldgen {
+                        world.set_bounds(w.bounds);
+                    }
                     let mut source = mc_core::world::ChunkSource::with_config(
                         data.seed,
                         ty,
@@ -224,7 +231,12 @@ impl Host {
                     if let Some(preset) = &cfg.worldgen {
                         worldgen = match mc_core::worldgen_ext::WorldGenSetup::open(&dir)? {
                             Some(w) => Some(w),
-                            None => Some(mc_core::worldgen_ext::WorldGenSetup::create(&dir, preset, ty)?),
+                            None => Some(mc_core::worldgen_ext::WorldGenSetup::create_with_bounds(
+                                &dir,
+                                preset,
+                                ty,
+                                cfg.worldgen_bounds.unwrap_or(mc_worldgen_config::WorldBounds::VANILLA),
+                            )?),
                         };
                     }
                     match &worldgen {
@@ -233,6 +245,10 @@ impl Host {
                     }
                 };
                 let mut world = started.world;
+                if let Some(w) = &worldgen {
+                    // (WG-D2: the spawn area's chunks are widened; a no-op for vanilla bounds)
+                    world.set_bounds(w.bounds);
+                }
                 world.seed_unpinned(t);
                 world.storage = Some(RegionStorage::new_server(&dir));
                 let level = NewLevel {
@@ -762,6 +778,7 @@ mod tests {
             enchanting_rework: None,
             mob_difficulty: None,
             worldgen: None,
+            worldgen_bounds: None,
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,

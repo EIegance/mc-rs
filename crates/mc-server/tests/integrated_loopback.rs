@@ -243,6 +243,7 @@ fn host_config(dir: &Path) -> HostConfig {
         enchanting_rework: None,
         mob_difficulty: None,
         worldgen: None,
+        worldgen_bounds: None,
         max_players: 8,
         spawn_protection: 16,
         allow_flight: true,

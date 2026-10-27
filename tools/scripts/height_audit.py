@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DOC = "docs/extensions/worldgen/HEIGHT_SITES.md"
 ALLOW = "docs/extensions/worldgen/HEIGHT_ALLOW.txt"
+STATUS = "docs/extensions/worldgen/HEIGHT_STATUS.md"
 SCAN_DIRS = ["crates"]
 SCAN_EXT = (".rs", ".wgsl")
 
@@ -620,7 +621,7 @@ def md_cell(s, limit=120):
     return s if len(s) <= limit else s[:limit - 3] + "..."
 
 
-def render(sites):
+def render(sites, status=""):
     by_cat = defaultdict(list)
     for s in sites:
         by_cat[s.category].append(s)
@@ -636,6 +637,12 @@ def render(sites):
     w("")
     w(f"**{len(sites)} sites in {files} files.**")
     w("")
+    if status.strip():
+        # the hand-written progress notes of the D slices (HEIGHT_STATUS.md), verbatim: which sites were converted, which are left and for whom
+        w("## Status by slice")
+        w("")
+        out.extend(status.rstrip("\n").split("\n"))
+        w("")
     w("## Summary by category")
     w("")
     w("| category | sites | files |")
@@ -756,7 +763,9 @@ def main(argv=None):
         return 0
     p = root / DOC
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(render(sites), encoding="utf-8", newline="\n")
+    status_path = root / STATUS
+    status = status_path.read_text(encoding="utf-8").replace("\r\n", "\n") if status_path.is_file() else ""
+    p.write_text(render(sites, status), encoding="utf-8", newline="\n")
     cnt = Counter(s.category for s in sites)
     print(f"{len(sites)} sites -> {DOC}")
     for c, n in sorted(cnt.items(), key=lambda kv: -kv[1]):

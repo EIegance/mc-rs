@@ -51,3 +51,23 @@ crates/client/src/time.rs                           | y-narrow | year: y as u16 
 crates/client/src/rd_state.rs                       | y-arg | map_or\(256 | render-distance table
 crates/world-studio/src/look.rs                     | y-narrow | fn bx\( | model box in sixteenths of a block
 crates/world-studio/src/mesh.rs                     | y-low | top < 0 | texture / shade math
+
+# --- WG-D2: the band layer. These lines ARE the converted accessors / format, written against the world bounds (reviewed 2026-10-27) ---------
+crates/mc-worldgen-config/src/bounds.rs             | * | . | WorldBounds itself (WG-D2): the per-world bounds, multiples of 16
+crates/mc-core/src/chunk_bands.rs                   | * | . | the band layer itself (WG-D2): sparse deep / high sections by signed section index
+crates/mc-core/src/chunk_bands_tests.rs             | * | . | WG-D2 tests at the band edges
+crates/mc-core/src/chunk.rs                         | * | \(y as u32\) < 256 | core-band fast path of the Chunk accessors (WG-D2): one compare, then the old array path
+crates/mc-core/src/chunk.rs                         | * | self\.sections\[\(y >> 4\) as usize\]\.as_(?:ref|deref|deref_mut)\(\) | core array, only after the 0..256 test (WG-D2)
+crates/mc-core/src/chunk.rs                         | * | \be\.section(?:_mut|_or_create)?\(y >> 4 | band accessor by signed section index (WG-D2)
+crates/mc-core/src/chunk.rs                         | * | ext\.as_(?:ref|mut)\(\)\.and_then\(\|e\| e\.section(?:_mut)?\(y >> 4\)\) | band accessor (WG-D2)
+crates/mc-core/src/chunk.rs                         | * | let slot = &mut self\.sections\[\(y >> 4\) as usize\] | core array, after the 0..256 test (WG-D2 Chunk::set_block)
+crates/mc-core/src/chunk.rs                         | * | Section::new\(\(y >> 4\) << 4, has_sky_light\) | section of the core band, after the 0..256 test (WG-D2)
+crates/mc-core/src/chunk.rs                         | * | Band::(?:Deep|High) => sy | band membership by signed section index (WG-D2)
+crates/mc-core/src/chunk.rs                         | * | fn (?:update_column_height_after_write|populate_height_map_ext) | height map over the bands (WG-D2)
+crates/mc-core/src/chunk.rs                         | * | h\.clamp\(0, 256\)|clamp\(0, 65535\)|bounds\.min_y;$ | format v2 height map: vanilla-shaped part clamped, MCRS.Heights u16 minus min_y (WG-D2)
+crates/mc-core/src/chunk.rs                         | * | h\.len\(\) == 512 && self\.height_map\.len\(\) == 256 | MCRS.Heights: 256 columns x u16 (WG-D2)
+crates/mc-core/src/chunk.rs                         | * | for i in 0\.\.256 \{$ | MCRS.Heights: 256 columns (WG-D2)
+crates/mc-core/examples/blend_quality/harness.rs    | * | . | blend-quality example harness: its own 128-high test column, not the world's
+crates/mc-core/src/world.rs                         | * | \(y as u32\) >= 256 | the band branch of the world accessors (WG-D2): outside the core band, inside the world's bounds
+crates/mc-core/src/world.rs                         | * | update_column_height_after_write | height map of a band write (WG-D2)
+crates/mc-core/src/world.rs                         | * | ^\s*if in_world\(x, z\) && \(0\.\.256\)\.contains\(&y\) \{$ | the inlined core-band fast path of get_block / get_block_metadata (WG-D2): the band branch is in the slow path next to it
