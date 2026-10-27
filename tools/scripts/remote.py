@@ -200,8 +200,10 @@ def sync(vm, commits):
     _, out, _ = ssh(vm, f"cd ~/{REPO} && git for-each-ref --format='%(objectname)'")
     have = [s for s in out.decode().split() if sh("git", "cat-file", "-e", s + "^{commit}").returncode == 0]
     refs = []
+    # per-process ref names too: parallel syncs of the same commit deleted each other's refs/pc/<sha> mid-bundle
+    tag = f"{os.getpid()}-{time.time_ns() % 1_000_000:06d}"
     for c in need:
-        name = f"refs/pc/{c[:12]}"
+        name = f"refs/pc/{c[:12]}-{tag}"
         git("update-ref", name, c)
         refs.append(name)
     # the named branches too (main and the current one), so later syncs share more history
@@ -233,7 +235,7 @@ def sync(vm, commits):
     ssh(vm, f"cd ~/{REPO} && git fetch -q /tmp/{bundle.name} {spec} && rm -f /tmp/{bundle.name}")
     bundle.unlink(missing_ok=True)
     for c in need:
-        git("update-ref", "-d", f"refs/pc/{c[:12]}", check=False)
+        git("update-ref", "-d", f"refs/pc/{c[:12]}-{tag}", check=False)
 
 
 # ---------------------------------------------------------------- detached jobs
