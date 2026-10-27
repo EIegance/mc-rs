@@ -46,6 +46,18 @@ impl JavaRandom {
         self.have_next_next_gaussian.set(other.have_next_next_gaussian.get());
     }
 
+    /// The whole state (seed, cached Gaussian and its flag), to be put back with [`set_state`](Self::set_state).
+    pub fn state(&self) -> (i64, f64, bool) {
+        (self.seed.get(), self.next_next_gaussian.get(), self.have_next_next_gaussian.get())
+    }
+
+    /// Puts back a state taken with [`state`](Self::state) (not the pin).
+    pub fn set_state(&self, s: (i64, f64, bool)) {
+        self.seed.set(s.0);
+        self.next_next_gaussian.set(s.1);
+        self.have_next_next_gaussian.set(s.2);
+    }
+
     /// The internal 48-bit state (`Random.seed`'s value), for comparing with the original's.
     pub fn internal_seed(&self) -> i64 {
         self.seed.get()

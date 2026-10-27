@@ -98,13 +98,11 @@ impl Rng {
     }
 }
 
-/// A block id the generator can place: `1..=255` (the chunks store one byte per block) and `World::can_place_id`. The
-/// validator accepts any id up to 4095, but a vein or patch of an id the port cannot place stops the server with an assertion
-/// (`set_block_in_chunk`): that gap is recorded in `docs/decisions/pending/wg-b7.md`, not fixed here.
+/// A block id the validator accepts (`is_generatable_block`: 1..=159, 170..=173; WG-B7b).
 fn placeable_block(r: &mut Rng) -> i32 {
     loop {
-        let id = r.i32(1, 255);
-        if World::can_place_id(id) {
+        let id = r.i32(1, 4095);
+        if mc_worldgen_config::is_generatable_block(id) {
             return id;
         }
     }
@@ -112,10 +110,9 @@ fn placeable_block(r: &mut Rng) -> i32 {
 
 /// A random config: every field drawn inside its range in `mc-worldgen-config/src/validate.rs`, then checked with the validator.
 /// Kept as they are: a decorator's `biome` and `kind` (the biome class is not an editable value in the app).
-/// Narrower than the validator, each with the reason the generator needs it (all in `docs/decisions/pending/wg-b7.md`):
-/// carver `range` 2..=16 (1 makes `nextInt(0)` in the cave count), patch sizes (sand, clay, gravel) 3..=128 (a disc does
-/// `nextInt(size - 2)`), carver `max_y` 1..=127 (the raw stage's chunk arrays are 128 high), decorator attempts up to 200
-/// (10000 is slow per chunk), and block ids through `placeable_block`.
+/// Every field spans the validator's whole range (WG-B7b closed the gaps the first fuzz found), except decorator attempts, which
+/// stop at 200 (10000 is slow per chunk). Sand / clay / gravel patch sizes above 9 only where no biome places that patch (the
+/// validator refuses the rest: "Already decorating").
 fn random_config(r: &mut Rng) -> GenConfig {
     let mut c = GenConfig::vanilla(match r.int(0, 2) {
         0 => BaseKind::VanillaDefault,
@@ -185,7 +182,7 @@ fn random_config(r: &mut Rng) -> GenConfig {
     let k = &mut c.carvers;
     k.range = r.skewed(2, 3, 16);
     k.lava_level = r.i32(0, 255);
-    k.max_y = r.i32(1, 127);
+    k.max_y = r.i32(1, 255);
     k.caves.enabled = r.chance(0.8);
     k.caves.count_max = r.skewed(1, 40, 200);
     k.caves.rarity = r.skewed(1, 15, 100_000);
@@ -221,6 +218,19 @@ fn random_config(r: &mut Rng) -> GenConfig {
     d.clay_size = r.skewed(3, 12, 128);
     d.gravel_block = placeable_block(r);
     d.gravel_size = r.skewed(3, 12, 128);
+    // a patch some biome places must stay inside the loaded chunks (validator: "Already decorating")
+    let uses = |f: fn(&mc_worldgen_config::types::BiomeDecorator) -> i32| c.decorators.iter().any(|x| f(x) > 0);
+    let (us, uc, ug) = (uses(|x| x.sand_patch_attempts), uses(|x| x.clay_patch_attempts), uses(|x| x.gravel_patch_attempts));
+    let d = &mut c.decoration;
+    if us {
+        d.sand_size = r.i32(3, 9);
+    }
+    if uc {
+        d.clay_size = r.i32(3, 9);
+    }
+    if ug {
+        d.gravel_size = r.i32(3, if mc_worldgen_config::placing_reads_neighbours(d.gravel_block) { 7 } else { 9 });
+    }
     d.extra_tree_chance = r.skewed(1, 10, 1_000_000);
     d.second_flower_chance = r.skewed(1, 4, 1_000_000);
     d.flower_y = r.y_range();
@@ -598,4 +608,59 @@ fn random_configs_match_the_server() {
         tally.cases, tally.compared, tally.refused, tally.mismatches
     );
     assert_eq!(tally.mismatches, 0, "the World Studio pipeline differs from the server generator (see the MISMATCH lines above)");
+}
+
+/// WG-B7b: case 184 of the long run (`WG_FUZZ_CASES=500`) differed in a few lily pads: the server generates the chunks a population
+/// reads on demand, which leaves the generator's shared `Random` in another state than a cached raw chunk did. A cache hit now
+/// puts the state back (`RawChunk::random_after`).
+#[test]
+fn a_cached_raw_chunk_leaves_the_generator_random_as_generating_does() {
+    quiet_refusals();
+    let mut r = Rng(DEFAULT_STREAM);
+    let mut case = None;
+    for n in 0..=184 {
+        let cfg = random_config(&mut r);
+        let seed = r.next_u64() as i64;
+        let cx0 = r.i32(-512, 512);
+        let cz0 = r.i32(-512, 512);
+        if n == 184 {
+            case = Some((cfg, seed, cx0, cz0));
+        }
+    }
+    let (cfg, seed, cx0, cz0) = case.unwrap();
+    let problems = check_case(seed, &cfg, cx0, cz0, &mut Tally::default());
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// The validator keeps every value the fuzz found a crash for out of reach, and says why.
+#[test]
+fn the_validator_names_the_values_that_stopped_the_generator() {
+    let issue = |edit: &dyn Fn(&mut GenConfig)| {
+        let mut c = GenConfig::default();
+        edit(&mut c);
+        validity(&c).join("\n")
+    };
+    assert!(issue(&|c| c.carvers.range = 1).contains("carvers.range: must be between 2 and 16"));
+    assert!(issue(&|c| c.decoration.sand_size = 2).contains("decoration.sand_size: must be between 3 and 128"));
+    assert!(issue(&|c| c.decoration.gravel_block = 160).contains("block id 160 cannot be placed"));
+    let text = issue(&|c| c.decoration.clay_size = 10);
+    assert!(text.contains("decoration.clay_size") && text.contains("Already decorating") && text.contains("clay_patch_attempts"), "{text}");
+    // a block that looks at its neighbours when placed (a rail) gets a smaller disc than a plain one (sand)
+    assert!(issue(&|c| {
+        c.decoration.gravel_block = 66;
+        c.decoration.gravel_size = 8;
+    })
+    .contains("use 7 or less"));
+    assert!(issue(&|c| {
+        c.decoration.gravel_block = 12;
+        c.decoration.gravel_size = 9;
+    })
+    .is_empty());
+    // the same size is fine where no biome places the patch, and carver max_y above the chunk height is accepted
+    assert!(issue(&|c| {
+        c.decoration.clay_size = 128;
+        c.decorators.iter_mut().for_each(|d| d.clay_patch_attempts = 0);
+        c.carvers.max_y = 255;
+    })
+    .is_empty());
 }

@@ -302,6 +302,16 @@ fn validation_covers_the_crashing_ranges() {
     bad(&|g| g.terrain.octaves[3] = 0, "terrain.octaves[3]");
     bad(&|g| g.carvers.caves.y_off = 0, "carvers.caves.y_off");
     bad(&|g| g.carvers.range = 0, "carvers.range");
+    // WG-B7b: values the exactness fuzz found the generator cannot run
+    bad(&|g| g.carvers.range = 1, "carvers.range");
+    bad(&|g| g.decoration.sand_size = 2, "decoration.sand_size");
+    bad(&|g| g.decoration.clay_size = 0, "decoration.clay_size");
+    bad(&|g| g.decoration.gravel_size = 1, "decoration.gravel_size");
+    bad(&|g| g.decoration.gravel_block = 160, "decoration.gravel_block");
+    bad(&|g| g.ores[0].block = 4000, "ores[0].block");
+    bad(&|g| g.decoration.sand_size = 10, "decoration.sand_size");
+    bad(&|g| g.decoration.clay_size = 128, "decoration.clay_size");
+    bad(&|g| g.decoration.gravel_size = 10, "decoration.gravel_size");
     bad(&|g| g.decorators.truncate(10), "decorators");
     bad(&|g| g.decorators[1].biome = 0, "decorators[1].biome");
     bad(&|g| g.decoration.grass_y = YRange::new(10, 10), "decoration.grass_y");

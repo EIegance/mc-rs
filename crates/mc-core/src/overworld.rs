@@ -62,6 +62,10 @@ pub struct OverworldGenerator {
 pub struct RawChunk {
     pub blocks: Vec<u8>,
     pub biomes: [u8; 256],
+    /// The generator `Random`'s state after this chunk was made (`JavaRandom::state`). The generator's one `Random` is shared with
+    /// population, so a chunk generated in the middle of a population leaves its stream different; a cache of raw chunks
+    /// (`ChunkSource::raw_cache`) puts this state back so a cache hit behaves like generating. `None`: leave the stream alone.
+    pub random_after: Option<(i64, f64, bool)>,
 }
 
 impl OverworldGenerator {
@@ -124,7 +128,7 @@ impl OverworldGenerator {
         for (o, b) in ids.iter_mut().zip(biomes.iter()) {
             *o = *b as u8;
         }
-        RawChunk { blocks, biomes: ids }
+        RawChunk { blocks, biomes: ids, random_after: Some(self.random.state()) }
     }
 
     /// `getChunk` with a callback after each stage (0 terrain, 1 surface, 2 caves, 3 ravines), for tests.
@@ -892,6 +896,8 @@ fn carve_ellipsoid(
     let mut x1 = floor_d(x + width).wrapping_sub(base_x).wrapping_add(1);
     let mut y0 = floor_d(y - height).wrapping_sub(1);
     let mut y1 = floor_d(y + height).wrapping_add(1);
+    // (the chunk arrays are 128 high: a `max_y` above that carves up to the top, as one of 127 does)
+    let max_y = max_y.min(127);
     let mut z0 = floor_d(z - width).wrapping_sub(base_z).wrapping_sub(1);
     let mut z1 = floor_d(z + width).wrapping_sub(base_z).wrapping_add(1);
     if x0 < 0 {
