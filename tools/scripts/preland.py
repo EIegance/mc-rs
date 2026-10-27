@@ -10,10 +10,12 @@ loaded VM, a fixed port that clashed. It runs, on the work in this checkout (com
            perf-layer feature set mc-server/perf-layer + client/perf-layer + client/vulkan, both --all-targets);
   tests    of the crates the branch touched (`git diff --name-only <merge-base with main>` plus untracked files, mapped to
            crates) AND of every crate that depends on them, and of every crate whose sources mention a changed non-source
-           file (a changed crates/client/testdata/x.txt pulls in the launcher test that include_str!s it). Cargo.toml /
-           Cargo.lock / rust-toolchain / .cargo changes select the whole workspace. The crates whose sources mention a golden
-           (reads_goldens) run on a VM that holds the goldens (`remote.py test`, --vm auto: AWS); the others run with
-           --no-goldens, so they can go to the other VM (--vm auto: Oracle first). A whole-workspace run needs the goldens;
+           file (a changed crates/client/testdata/x.txt pulls in the launcher test that include_str!s it). A root Cargo.toml,
+           rust-toolchain or .cargo change selects the whole workspace; a Cargo.lock change selects the crates whose resolved
+           dependency graph changed (lock_selection; the whole workspace when the lock cannot be compared). The crates whose
+           sources mention a golden (reads_goldens) run on a VM that holds the goldens (`remote.py test`, --vm auto: AWS);
+           the others run with --no-goldens, so they can go to the other VM (--vm auto: Oracle first). A whole-workspace run
+           needs the goldens;
   python   the tools/scripts/test_*.py of every changed script (or of a module it imports / a file it reads), locally;
   np       np_triage.py --check against the freshly generated NOT_PORTED table (the coordinator regenerates the committed
            one at the land, so a stale table is only a note), which still catches a stale tools/scripts/np_kept.txt line.
@@ -49,8 +51,9 @@ import worktree  # noqa: E402
 
 ROOT = worktree.ROOT
 REPORTS = worktree.WT / "reports"
-# a change to one of these affects every crate
-WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml")
+# a change to one of these affects every crate (Cargo.lock is not here: its graph diff selects, see lock_selection)
+WORKSPACE_FILES = ("Cargo.toml", "rust-toolchain", "rust-toolchain.toml")
+LOCK_FILE = "Cargo.lock"
 WORKSPACE_DIRS = (".cargo/",)
 # changed files that are not data a test could read (so they never pull crates in by name)
 NOT_DATA_PREFIXES = ("docs/", "oracle/", "tools/", ".claude/", ".github/")
@@ -64,11 +67,22 @@ def git(root, *args):
     return p.returncode, p.stdout.strip()
 
 
+def base_ref(root, base):
+    """The merge base with `base` (where this checkout forked from), or `base` itself when there is none."""
+    rc, mb = git(root, "merge-base", base, "HEAD")
+    return mb if rc == 0 and mb else base
+
+
+def file_at(root, ref, path):
+    """The text of `path` at commit `ref`, or None when it is not there."""
+    p = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=root, capture_output=True, encoding="utf-8", errors="replace")
+    return p.stdout if p.returncode == 0 else None
+
+
 def changed_files(root, base):
     """Repo-relative paths (slash-separated) changed since the merge base with `base`: commits, uncommitted edits and
     untracked files (minus .gitignore'd ones)."""
-    rc, mb = git(root, "merge-base", base, "HEAD")
-    ref = mb if rc == 0 and mb else base
+    ref = base_ref(root, base)
     _, tracked = git(root, "diff", "--name-only", ref)
     _, untracked = git(root, "ls-files", "-o", "--exclude-standard")
     return sorted({f.strip().replace("\\", "/") for f in (tracked + "\n" + untracked).splitlines() if f.strip()})
@@ -110,6 +124,63 @@ def reverse_closure(names, ws):
     return out
 
 
+def parse_lock(text):
+    """Cargo.lock text -> {(name, version, source): sorted dependency strings} of its [[package]] entries."""
+    return {(p["name"], p["version"], p.get("source", "")): tuple(sorted(p.get("dependencies", [])))
+            for p in tomllib.loads(text).get("package", [])}
+
+
+def name_graph(pkgs):
+    """{package name: the names it depends on, over every version} of a parsed lock."""
+    g = {}
+    for (name, _, _), deps in pkgs.items():
+        g.setdefault(name, set()).update(d.split()[0] for d in deps)
+    return g
+
+
+def closure(name, g):
+    """`name` and every package it reaches in the name graph `g`."""
+    seen, todo = set(), [name]
+    while todo:
+        n = todo.pop()
+        if n not in seen:
+            seen.add(n)
+            todo.extend(g.get(n, ()))
+    return seen
+
+
+def lock_selection(old_text, new_text, ws):
+    """The workspace crates a Cargo.lock change can affect, or None when it cannot be told (a lock missing on either side or
+    one that does not parse: the whole workspace). A workspace crate is selected when it is new, or its own dependency list
+    changed. An external package that is removed, changes version or changes its dependency list selects every workspace
+    crate whose dependency closure reaches it (a shared dep's bump re-tests all its users). A package only added, and used by
+    nothing that changed, selects nothing."""
+    if old_text is None or new_text is None:
+        return None
+    try:
+        old, new = parse_lock(old_text), parse_lock(new_text)
+    except (tomllib.TOMLDecodeError, KeyError, TypeError, ValueError):
+        return None
+    gone = {k[0] for k in old if k not in new}  # removed, or version-changed
+    changed = gone | {k[0] for k in old if k in new and old[k] != new[k]}  # ... or with a changed dependency list
+    added = {k[0] for k in new if k not in old}
+    g = name_graph(old)
+    for n, deps in name_graph(new).items():
+        g.setdefault(n, set()).update(deps)
+    ws_changed = {n for n in changed if n in ws}
+    ext_changed = changed - set(ws)
+    return {w for w in ws if w in added or w in ws_changed or closure(w, g) & ext_changed}
+
+
+def lock_selection_of(root, base, ws):
+    """lock_selection of this checkout's Cargo.lock (working copy) against the merge base with `base`."""
+    try:
+        new = Path(root, LOCK_FILE).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        new = None
+    return lock_selection(file_at(root, base_ref(root, base), LOCK_FILE), new, ws)
+
+
 def is_data_file(path):
     return not path.startswith(NOT_DATA_PREFIXES) and not path.endswith(NOT_DATA_SUFFIXES) and "/" in path
 
@@ -149,11 +220,15 @@ def python_tests(files, scripts_dir):
     return sorted(picked)
 
 
-def plan(files, root, ws, scripts_dir, forced=()):
+def plan(files, root, ws, scripts_dir, forced=(), lock_sel=None):
     """What to run for the changed files: {"touched", "test_crates" (sorted, [] = none, None = whole workspace), "rust" (any
-    Rust work to check), "readers", "python"}."""
-    all_ws = any(f in WORKSPACE_FILES or f.startswith(WORKSPACE_DIRS) for f in files)
+    Rust work to check), "readers", "python"}. `lock_sel` is lock_selection's result for a changed Cargo.lock; None (not
+    computed, or cannot be told) means the whole workspace."""
+    lock = LOCK_FILE in files
+    all_ws = any(f in WORKSPACE_FILES or f.startswith(WORKSPACE_DIRS) for f in files) or (lock and lock_sel is None)
     touched = {c for c in (crate_of(f, ws) for f in files) if c}
+    if lock and lock_sel is not None:
+        touched |= set(lock_sel)
     readers = data_readers(files, root, ws)
     touched |= set(readers) | set(forced)
     rust = all_ws or bool(touched) or any(f.endswith(".rs") for f in files)
@@ -314,9 +389,13 @@ def main(argv):
         if c not in ws:
             raise SystemExit(f"preland: no workspace crate {c!r} (have {', '.join(sorted(ws))})")
     files = changed_files(ROOT, a.base)
-    p = plan(files, ROOT, ws, SCRIPTS, a.crate)
+    lock_sel = lock_selection_of(ROOT, a.base, ws) if LOCK_FILE in files else None
+    p = plan(files, ROOT, ws, SCRIPTS, a.crate, lock_sel)
     profiles = ["release"] if a.quick else [x for x in a.profiles.split(",") if x]
     print(f"[preland] {len(files)} changed file(s) since {a.base}; touched crates: {', '.join(p['touched']) or 'none'}")
+    if LOCK_FILE in files:
+        print("[preland] Cargo.lock: " + ("cannot be compared with the base: the whole workspace" if lock_sel is None else
+                                          f"its dependency graph change selects {', '.join(sorted(lock_sel)) or 'no crate'}"))
     for c, fs in sorted(p["readers"].items()):
         print(f"[preland]   {c} reads changed {', '.join(fs)}")
     print(f"[preland] tests: {'the whole workspace' if p['test_crates'] is None else (', '.join(p['test_crates']) or 'none')}"
