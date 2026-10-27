@@ -418,6 +418,30 @@ impl App {
                     Err(e) => self.note(false, format!("{}: {e}", p.display())),
                 }
             }
+            Confirm::UpgradeWorld(w) => {
+                if self.procs.contains_key(&name) {
+                    self.note(false, "Stop the server first.");
+                    return;
+                }
+                let preset = self.view.as_ref().and_then(|v| v.props.get("worldgen-preset").map(String::from)).unwrap_or_default();
+                match launch::upgrade_command(&self.layout, &dir, &w, &preset) {
+                    Err(e) => self.note(false, e),
+                    Ok(mut cmd) => {
+                        // the backup lands next to the world folder (`<world>-before-deep-<time>.zip`)
+                        self.spawn_task(ctx, format!("Upgrading {w}"), move || {
+                            let result = match cmd.output() {
+                                Err(e) => Err(format!("Could not run mc_serve: {e}")),
+                                Ok(o) if o.status.success() => {
+                                    let out = String::from_utf8_lossy(&o.stdout);
+                                    Ok(out.lines().rev().find(|l| l.starts_with("Upgraded")).unwrap_or("Upgraded.").to_string())
+                                }
+                                Ok(o) => Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("The upgrade failed.").to_string()),
+                            };
+                            Outcome::Done { select: None, result }
+                        });
+                    }
+                }
+            }
             Confirm::Restore(p) => {
                 let stamp = worlds::now_stamp();
                 self.spawn_task(ctx, "Restoring", move || Outcome::Done {
@@ -433,6 +457,7 @@ impl App {
             Confirm::DeleteProfile(n) => format!("Delete the server profile '{n}' with its world, settings and logs? Backups in the backups folder stay. This cannot be undone."),
             Confirm::DeleteWorld(w) => format!("Delete the world folder '{w}' for good? Make a backup first if you may want it back."),
             Confirm::DeleteBackup(p) => format!("Delete the backup {}?", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+            Confirm::UpgradeWorld(w) => format!("Upgrade the world '{w}' to the deep & tall range (y -128 to 512)? This cannot be undone: the world gets a deeper floor and a taller sky, and the extra rows exist only in this game, not in the original. A backup of the whole world folder is made first (a .zip next to it); keep it if you may want the old world back. Existing chunks keep their blocks."),
             Confirm::Restore(p) => format!("Restore {}? A world folder with the same name is kept as <name>.before-restore-<time>.", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
         }
     }

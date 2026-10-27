@@ -942,6 +942,8 @@ impl EditWorldScreen {
                 rename(&saves_dir(ctx), &self.folder, java_trim(&self.field.text()));
                 Action::Back
             }
+            // (WG-UPG: the one-way upgrade of an old world to the deep & tall range)
+            2 => Action::Open(Box::new(crate::upgrade_world_screen::UpgradeWorldScreen::new(saves_dir(ctx).join(&self.folder)))),
             _ => Action::None,
         }
     }
@@ -957,6 +959,16 @@ impl Screen for EditWorldScreen {
         let t = |k: &str| ctx.lang.translate(k);
         self.base.buttons.push(Button::new(0, width / 2 - 100, height / 4 + 96 + 12, &t("selectWorld.renameButton")));
         self.base.buttons.push(Button::new(1, width / 2 - 100, height / 4 + 120 + 12, &t("gui.cancel")));
+        // (WG-UPG: only with the world gen extension on, and for a world that can be upgraded; inactive while the world is open elsewhere)
+        if crate::ext_options::current().world_gen {
+            let dir = saves_dir(ctx).join(&self.folder);
+            let bounds = mc_core::worldgen_ext::WorldBounds::TALL;
+            if mc_core::worldgen_upgrade::check(&dir, bounds, true).is_ok() {
+                let mut b = Button::new(2, width / 2 - 100, height / 4 + 72 + 12, "Upgrade to deep & tall world...");
+                b.active = mc_core::worldgen_upgrade::check(&dir, bounds, false).is_ok();
+                self.base.buttons.push(b);
+            }
+        }
         let name = read_level(&saves_dir(ctx), &self.folder).map(|d| d.level_name.to_string_lossy()).unwrap_or_default();
         self.field = TextField::new(width / 2 - 100, 60, 200, 20);
         self.field.set_focused(true);

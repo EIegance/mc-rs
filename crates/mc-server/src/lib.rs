@@ -356,6 +356,10 @@ pub struct Net {
     /// The parameter file `mob-difficulty.properties` (DMD-3: the exemption commands rewrite its `exempt.players` line, `reload` reads it).
     /// Set by the host together with `dmd_config`.
     pub dmd_file: Option<std::path::PathBuf>,
+    /// The world folder, when the `worldgen` extension is on (WG-UPG: `/worldgen upgrade` works on it); `None` = off. Set by the host.
+    pub worldgen_dir: Option<std::path::PathBuf>,
+    /// `/worldgen upgrade confirm <preset>` asked for: the host saves, backs up, upgrades the world folder and stops the server.
+    pub worldgen_upgrade_request: Option<String>,
     /// The achievements each player has earned on this server (`achievement_ext`), loaded on the player's first earn.
     pub(crate) achievement_records: std::collections::HashMap<String, std::collections::BTreeSet<i32>>,
     /// The command registry (built on first use), and the English text of the server's language (the console log).
@@ -496,6 +500,8 @@ impl Net {
             modern_trapdoors: false,
             dmd_config: None,
             dmd_file: None,
+            worldgen_dir: None,
+            worldgen_upgrade_request: None,
             achievement_records: std::collections::HashMap::new(),
             registry: None,
             lang: commands::Lang::default(),

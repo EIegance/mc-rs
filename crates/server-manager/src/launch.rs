@@ -58,6 +58,22 @@ pub fn server_command(layout: &Layout, profile_dir: &Path, settings: &ProfileSet
     Ok(cmd)
 }
 
+/// `mc_serve --upgrade-world <world folder> --preset <id>` (WG-UPG): upgrades a stopped world to the deep & tall range, backup first, and exits.
+pub fn upgrade_command(layout: &Layout, profile_dir: &Path, world: &str, preset: &str) -> Result<Command, String> {
+    let exe = layout
+        .mc_serve
+        .as_ref()
+        .ok_or("mc_serve was not found: it belongs in the same folder as the manager (mc_serve.exe).")?;
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(profile_dir).arg("--upgrade-world").arg(profile_dir.join(world)).arg("--preset").arg(if preset.is_empty() { "vanilla" } else { preset });
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    Ok(cmd)
+}
+
 /// `mc-world-studio --server <profile folder>`: the World Studio app, connected to the running server of the profile (its
 /// `worldgen/admin.json` is in the profile folder, next to server.properties).
 pub fn studio_command(layout: &Layout, profile_dir: &Path) -> Result<Command, String> {
@@ -93,6 +109,23 @@ mod tests {
         assert_eq!(args, [OsStr::new("--server"), profile.as_os_str()]);
         layout.world_studio = None;
         assert!(studio_command(&layout, &profile).unwrap_err().contains("mc-world-studio was not found"));
+    }
+
+    #[test]
+    fn the_upgrade_runs_mc_serve_on_the_world_folder_with_the_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("mc_serve.exe");
+        std::fs::write(&exe, "").unwrap();
+        let mut layout = Layout::at(dir.path().to_path_buf());
+        layout.mc_serve = Some(exe.clone());
+        let profile = dir.path().join("servers").join("A");
+        let cmd = upgrade_command(&layout, &profile, "world", "").unwrap();
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        assert_eq!(cmd.get_current_dir(), Some(profile.as_path()));
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(args, [OsStr::new("--upgrade-world"), profile.join("world").as_os_str(), OsStr::new("--preset"), OsStr::new("vanilla")]);
+        layout.mc_serve = None;
+        assert!(upgrade_command(&layout, &profile, "world", "x").unwrap_err().contains("mc_serve was not found"));
     }
 
     #[test]

@@ -173,6 +173,22 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
                         if ui.add_enabled(running, egui::Button::new("World Studio")).on_hover_text(tip).on_disabled_hover_text("Start the server first: World Studio connects to the running server.").clicked() {
                             actions.push(Action::OpenWorldStudio);
                         }
+                        // WG-UPG: an old world becomes a deep & tall one (offline; a running server has /worldgen upgrade in its console)
+                        let world = view.level_name();
+                        let upgraded = view.dir.join(&world).join("worldgen").join("bounds.txt").is_file();
+                        let exists = view.dir.join(&world).join("level.dat").is_file();
+                        let tip = format!("Makes '{world}' a deep & tall world (y -128 to 512). One way: a backup of the world folder is made first (a .zip next to the world folder). The server must be stopped; a running server can do it with /worldgen upgrade in its console.");
+                        let enabled = !running && exists && !upgraded;
+                        let off = if running {
+                            "Stop the server first (or type /worldgen upgrade in its console)."
+                        } else if upgraded {
+                            "This world is a deep & tall world already."
+                        } else {
+                            "The world does not exist yet: start the server once."
+                        };
+                        if ui.add_enabled(enabled, egui::Button::new("Upgrade to deep & tall world...")).on_hover_text(tip).on_disabled_hover_text(off).clicked() {
+                            actions.push(Action::Ask(crate::ui_misc::Confirm::UpgradeWorld(world)));
+                        }
                     });
                 }
                 if def.key == "extended-view-distance" {

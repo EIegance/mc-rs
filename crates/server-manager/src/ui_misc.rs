@@ -14,6 +14,8 @@ pub enum Confirm {
     DeleteWorld(String),
     DeleteBackup(PathBuf),
     Restore(PathBuf),
+    /// WG-UPG: upgrade the world folder to the deep & tall range (`mc_serve --upgrade-world`; a backup is made first).
+    UpgradeWorld(String),
 }
 
 /// What a tab asks the app to do.

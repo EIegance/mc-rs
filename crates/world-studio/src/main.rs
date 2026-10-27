@@ -144,6 +144,17 @@ struct App {
     deferred_sets: Option<String>,
     /// MC_STUDIO_LIVE=publish|activate: once connected, publish the document (and activate it).
     live_hook: Option<bool>,
+    /// WG-UPG: the "Upgrade to deep & tall world" flow of an opened world (offline mode).
+    upgrade: UpgradeUi,
+}
+
+/// The upgrade of an opened world folder to the deep & tall range (`mc_core::worldgen_upgrade`): asked, then running on a worker thread.
+#[derive(Default)]
+enum UpgradeUi {
+    #[default]
+    Idle,
+    Asking,
+    Working(std::sync::mpsc::Receiver<Result<mc_core::worldgen_upgrade::UpgradeReport, String>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -189,6 +200,7 @@ impl App {
             live: None,
             deferred_sets: None,
             live_hook: None,
+            upgrade: UpgradeUi::Idle,
         };
         app.map.start_from_env();
         app.view3d.start_from_env();
@@ -807,9 +819,18 @@ impl App {
                 ui.label(RichText::new(format!("  {text}")).color(color)).on_hover_text(text);
             }
         });
+        let mut want_upgrade = false;
+        let dirty = self.editor.dirty();
+        let busy = !matches!(self.upgrade, UpgradeUi::Idle);
         if let Source::World(w) = &mut self.source {
             ui.horizontal(|ui| {
                 ui.weak(format!("Seed {}   generator {}", w.seed, w.generator));
+                // (WG-UPG: only for a world that can be upgraded: layered, not upgraded yet, nobody has it open)
+                if mc_core::worldgen_upgrade::check(&w.folder, mc_worldgen_config::WorldBounds::TALL, false).is_ok() {
+                    let b = ui.add_enabled(!dirty && !busy, egui::Button::new("Upgrade to deep & tall world ..."));
+                    let b = if dirty { b.on_disabled_hover_text("Save or discard the changes first: the world is read again after the upgrade") } else { b.on_hover_text("One way: a backup of the world folder is made first (a .zip next to it), then the world gets the range -128 to 512") };
+                    want_upgrade = b.clicked();
+                }
                 if let open::Lock::Held(why) = &w.lock {
                     ui.colored_label(ui.visuals().warn_fg_color, format!("Read-only: {why}."));
                     if ui.small_button("Check again").clicked() {
@@ -820,6 +841,9 @@ impl App {
                     ui.colored_label(ui.visuals().warn_fg_color, n);
                 }
             });
+        }
+        if want_upgrade {
+            self.upgrade = UpgradeUi::Asking;
         }
         action
     }
@@ -980,7 +1004,67 @@ impl App {
         }
     }
 
+    /// WG-UPG: the confirmation (with the one-way warning), the wait, and the reload of the world afterwards.
+    fn upgrade_dialog(&mut self, ctx: &egui::Context) {
+        let folder = match &self.source {
+            Source::World(w) => w.folder.clone(),
+            _ => {
+                self.upgrade = UpgradeUi::Idle;
+                return;
+            }
+        };
+        match &self.upgrade {
+            UpgradeUi::Idle => {}
+            UpgradeUi::Asking => {
+                let mut go = None;
+                egui::Window::new("Upgrade to deep & tall world").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.set_max_width(460.0);
+                    ui.label(mc_core::worldgen_upgrade::warning(mc_worldgen_config::WorldBounds::TALL));
+                    ui.horizontal(|ui| {
+                        if ui.button("Back up and upgrade").clicked() {
+                            go = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            go = Some(false);
+                        }
+                    });
+                });
+                match go {
+                    Some(true) => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let (dir, repaint) = (folder, ctx.clone());
+                        std::thread::spawn(move || {
+                            let _ = tx.send(mc_core::worldgen_upgrade::upgrade_world(&dir, &mc_core::worldgen_upgrade::UpgradeOptions::default()));
+                            repaint.request_repaint();
+                        });
+                        self.upgrade = UpgradeUi::Working(rx);
+                    }
+                    Some(false) => self.upgrade = UpgradeUi::Idle,
+                    None => {}
+                }
+            }
+            UpgradeUi::Working(rx) => {
+                let result = rx.try_recv().ok();
+                egui::Window::new("Upgrading").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label("Making the backup and upgrading the world. This can take a while for a big world.");
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                if let Some(r) = result {
+                    self.upgrade = UpgradeUi::Idle;
+                    match r {
+                        Ok(report) => {
+                            self.load_world(folder);
+                            self.message = Some((true, format!("Upgraded to {}..{}. Backup: {}", report.bounds.min_y, report.bounds.max_y, report.backup.display())));
+                        }
+                        Err(e) => self.message = Some((false, format!("The world was not upgraded: {e}"))),
+                    }
+                }
+            }
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.upgrade_dialog(ctx);
         let Some(action) = self.confirm.clone() else { return };
         let mut done = None;
         egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -1038,6 +1122,7 @@ mod tests {
             live: None,
             deferred_sets: None,
             live_hook: None,
+            upgrade: UpgradeUi::Idle,
         };
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(app.editor.dirty());
@@ -1141,6 +1226,7 @@ mod tests {
             live: None,
             deferred_sets: None,
             live_hook: None,
+            upgrade: UpgradeUi::Idle,
         };
         assert!(app.read_only());
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);

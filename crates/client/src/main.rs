@@ -170,6 +170,7 @@ mod title;
 mod weather;
 mod widgets;
 mod world_load;
+mod upgrade_world_screen;
 mod worlds;
 
 use glutin::config::ConfigTemplateBuilder;
