@@ -174,7 +174,9 @@ impl Host {
                 } else {
                     let ty = generator_type(&name);
                     // (the extension `worldgen`: the world's own folder, when it has one; a damaged one refuses the world)
-                    if cfg.worldgen.is_some() {
+                    // (WG-QUICK: a single-player world that HAS the folder always plays with it - the player enabled custom world gen for this world on
+                    // purpose, and generating its new chunks as vanilla would put a seam in it; the setting only decides for worlds without one)
+                    if cfg.worldgen.is_some() || (integrated && mc_worldgen_config::WorldGenStore::exists(&dir)) {
                         worldgen = mc_core::worldgen_ext::WorldGenSetup::open(&dir)?;
                         if worldgen.is_none() && !integrated {
                             eprintln!("(note) this world predates the worldgen extension and stays vanilla; /worldgen upgrade (or the Server Manager's World Gen page) makes it a deep & tall world, with a backup first");

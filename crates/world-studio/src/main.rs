@@ -146,15 +146,47 @@ struct App {
     live_hook: Option<bool>,
     /// WG-UPG: the "Upgrade to deep & tall world" flow of an opened world (offline mode).
     upgrade: UpgradeUi,
+    /// WG-QUICK: the opened world's config versions (read from its `worldgen/` folder) and the version "Activate previous" goes back to.
+    wg: WorldWg,
 }
 
-/// The upgrade of an opened world folder to the deep & tall range (`mc_core::worldgen_upgrade`): asked, then running on a worker thread.
+/// The versions of an opened world folder (WG-QUICK).
+#[derive(Default, Clone, Debug)]
+struct WorldWg {
+    /// (active number, [(number, hash)]); `None`: the world has no `worldgen/` folder yet.
+    versions: Option<(u32, Vec<(u32, String)>)>,
+    /// The version that was active before the last apply / activate.
+    previous: Option<u32>,
+}
+
+impl WorldWg {
+    fn read(folder: &std::path::Path) -> Self {
+        Self { versions: mc_core::worldgen_upgrade::versions_of(folder), previous: None }
+    }
+
+    /// The version "Activate previous" goes to: the one active before the last change, else the newest below the active one.
+    fn undo_target(&self) -> Option<u32> {
+        let (active, all) = self.versions.as_ref()?;
+        self.previous.filter(|p| p != active && all.iter().any(|(n, _)| n == p)).or_else(|| all.iter().map(|(n, _)| *n).filter(|n| n < active).max())
+    }
+}
+
+/// What the backup-first dialog does to the opened world folder.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WorldOp {
+    /// The one-way upgrade to the deep & tall range.
+    Tall,
+    /// WG-QUICK: custom world gen at the world's own height.
+    Enable,
+}
+
+/// The upgrade of an opened world folder (`mc_core::worldgen_upgrade`): asked, then running on a worker thread (the result is the message).
 #[derive(Default)]
 enum UpgradeUi {
     #[default]
     Idle,
-    Asking,
-    Working(std::sync::mpsc::Receiver<Result<mc_core::worldgen_upgrade::UpgradeReport, String>>),
+    Asking(WorldOp),
+    Working(std::sync::mpsc::Receiver<Result<String, String>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -201,6 +233,7 @@ impl App {
             deferred_sets: None,
             live_hook: None,
             upgrade: UpgradeUi::Idle,
+            wg: WorldWg::default(),
         };
         app.map.start_from_env();
         app.view3d.start_from_env();
@@ -425,9 +458,52 @@ impl App {
             Ok((summary, cfg)) => {
                 let held = summary.lock.is_held();
                 self.message = Some((!held, if held { "The game has this world open: read-only.".to_string() } else { format!("Opened the world '{}'.", summary.name) }));
+                self.wg = WorldWg::read(&folder);
                 self.replace(cfg, Source::World(Box::new(summary)));
             }
             Err(e) => self.message = Some((false, e)),
+        }
+    }
+
+    /// WG-QUICK, "Apply to this world": the draft in the editor becomes a new immutable version of the closed world's config and the active one
+    /// (the server's publish / activate path: the frontier of the existing chunks is taken, so chunks made later blend against them).
+    fn apply_to_world(&mut self) {
+        let Source::World(w) = &self.source else { return };
+        let folder = w.folder.clone();
+        match mc_core::worldgen_upgrade::apply_config(&folder, self.editor.cfg(), false) {
+            Ok(report) => {
+                let previous = if report.unchanged { self.wg.previous } else { Some(report.previous) };
+                self.editor.mark_saved();
+                self.wg = WorldWg::read(&folder);
+                self.wg.previous = previous;
+                self.refresh_summary(&folder);
+                self.message = Some((true, report.summary()));
+            }
+            Err(e) => self.message = Some((false, format!("Not applied: {e}"))),
+        }
+    }
+
+    /// WG-QUICK, "Activate previous": the undo of the last apply.
+    fn activate_previous(&mut self) {
+        let Source::World(w) = &self.source else { return };
+        let folder = w.folder.clone();
+        let Some(target) = self.wg.undo_target() else { return };
+        match mc_core::worldgen_upgrade::activate_version(&folder, target, false) {
+            Ok(report) => {
+                // the document follows the active version (a draft with other edits stays what the user has: it asks first)
+                self.wg = WorldWg::read(&folder);
+                self.wg.previous = Some(report.previous);
+                self.message = Some((true, format!("Version {} is active again (was {}). The editor still shows your draft; reopen the world to load version {}.", report.version, report.previous, report.version)));
+                self.refresh_summary(&folder);
+            }
+            Err(e) => self.message = Some((false, format!("Not activated: {e}"))),
+        }
+    }
+
+    /// Re-read what the studio shows of the world (the config source line, the lock) without touching the document.
+    fn refresh_summary(&mut self, folder: &std::path::Path) {
+        if let Ok((summary, _)) = open::open_world(folder, SystemTime::now()) {
+            self.source = Source::World(Box::new(summary));
         }
     }
 
@@ -820,12 +896,43 @@ impl App {
             }
         });
         let mut want_upgrade = false;
+        let mut want_enable = false;
+        let mut want_apply = false;
+        let mut want_previous = false;
+        let valid = self.editor.issues().is_empty();
+        let wg = self.wg.clone();
         let dirty = self.editor.dirty();
         let busy = !matches!(self.upgrade, UpgradeUi::Idle);
         if let Source::World(w) = &mut self.source {
             ui.horizontal(|ui| {
                 ui.weak(format!("Seed {}   generator {}", w.seed, w.generator));
                 // (WG-UPG: only for a world that can be upgraded: layered, not upgraded yet, nobody has it open)
+                // (WG-QUICK: custom world gen at the world's own height, then the apply button and the version line)
+                if mc_core::worldgen_upgrade::check_enable(&w.folder, false).is_ok() {
+                    let b = ui.add_enabled(!dirty && !busy, egui::Button::new("Enable custom world gen ..."));
+                    let b = if dirty { b.on_disabled_hover_text("Save or discard the changes first: the world is read again after this") } else { b.on_hover_text("A backup of the world folder is made first (a .zip next to it); the world keeps its height and its chunks") };
+                    want_enable = b.clicked();
+                }
+                if let Some((active, all)) = &wg.versions {
+                    let can = valid && !busy && mc_core::worldgen_upgrade::check_apply(&w.folder, false).is_ok();
+                    let b = ui.add_enabled(can, egui::Button::new("Apply to this world"));
+                    let b = if can {
+                        b.on_hover_text("Store this config as a new version of the world and make it the active one. Chunks made from now on use it and blend into the existing ones; chunks that exist keep their terrain")
+                    } else if !valid {
+                        b.on_disabled_hover_text("Fix the problems first")
+                    } else {
+                        b.on_disabled_hover_text("The world is open in the game: close it first")
+                    };
+                    want_apply = b.clicked();
+                    ui.label(format!("Active version {active} of {}", all.len()));
+                    let target = wg.undo_target();
+                    let back = ui.add_enabled(target.is_some() && !busy && !w.lock.is_held(), egui::Button::new("Activate previous"));
+                    let back = match target {
+                        Some(t) => back.on_hover_text(format!("Go back to version {t}")),
+                        None => back.on_disabled_hover_text("There is no earlier version"),
+                    };
+                    want_previous = back.clicked();
+                }
                 if mc_core::worldgen_upgrade::check(&w.folder, mc_worldgen_config::WorldBounds::TALL, false).is_ok() {
                     let b = ui.add_enabled(!dirty && !busy, egui::Button::new("Upgrade to deep & tall world ..."));
                     let b = if dirty { b.on_disabled_hover_text("Save or discard the changes first: the world is read again after the upgrade") } else { b.on_hover_text("One way: a backup of the world folder is made first (a .zip next to it), then the world gets the range -128 to 512") };
@@ -843,7 +950,16 @@ impl App {
             });
         }
         if want_upgrade {
-            self.upgrade = UpgradeUi::Asking;
+            self.upgrade = UpgradeUi::Asking(WorldOp::Tall);
+        }
+        if want_enable {
+            self.upgrade = UpgradeUi::Asking(WorldOp::Enable);
+        }
+        if want_apply {
+            self.apply_to_world();
+        }
+        if want_previous {
+            self.activate_previous();
         }
         action
     }
@@ -1004,7 +1120,7 @@ impl App {
         }
     }
 
-    /// WG-UPG: the confirmation (with the one-way warning), the wait, and the reload of the world afterwards.
+    /// WG-UPG / WG-QUICK: the confirmation (with the warning), the wait, and the reload of the world afterwards.
     fn upgrade_dialog(&mut self, ctx: &egui::Context) {
         let folder = match &self.source {
             Source::World(w) => w.folder.clone(),
@@ -1015,13 +1131,18 @@ impl App {
         };
         match &self.upgrade {
             UpgradeUi::Idle => {}
-            UpgradeUi::Asking => {
+            UpgradeUi::Asking(op) => {
+                let op = *op;
+                let (title, go_text, warning) = match op {
+                    WorldOp::Tall => ("Upgrade to deep & tall world", "Back up and upgrade", mc_core::worldgen_upgrade::warning(mc_worldgen_config::WorldBounds::TALL)),
+                    WorldOp::Enable => ("Enable custom world gen", "Back up and enable", mc_core::worldgen_upgrade::enable_warning()),
+                };
                 let mut go = None;
-                egui::Window::new("Upgrade to deep & tall world").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                     ui.set_max_width(460.0);
-                    ui.label(mc_core::worldgen_upgrade::warning(mc_worldgen_config::WorldBounds::TALL));
+                    ui.label(warning);
                     ui.horizontal(|ui| {
-                        if ui.button("Back up and upgrade").clicked() {
+                        if ui.button(go_text).clicked() {
                             go = Some(true);
                         }
                         if ui.button("Cancel").clicked() {
@@ -1034,7 +1155,13 @@ impl App {
                         let (tx, rx) = std::sync::mpsc::channel();
                         let (dir, repaint) = (folder, ctx.clone());
                         std::thread::spawn(move || {
-                            let _ = tx.send(mc_core::worldgen_upgrade::upgrade_world(&dir, &mc_core::worldgen_upgrade::UpgradeOptions::default()));
+                            let result = match op {
+                                WorldOp::Tall => mc_core::worldgen_upgrade::upgrade_world(&dir, &mc_core::worldgen_upgrade::UpgradeOptions::default())
+                                    .map(|report| format!("Upgraded to {}..{}. Backup: {}", report.bounds.min_y, report.bounds.max_y, report.backup.display())),
+                                WorldOp::Enable => mc_core::worldgen_upgrade::enable_worldgen(&dir, false)
+                                    .map(|report| format!("Custom world gen is enabled. Edit the biome rarity, then press Apply to this world. Backup: {}", report.backup.display())),
+                            };
+                            let _ = tx.send(result);
                             repaint.request_repaint();
                         });
                         self.upgrade = UpgradeUi::Working(rx);
@@ -1045,18 +1172,18 @@ impl App {
             }
             UpgradeUi::Working(rx) => {
                 let result = rx.try_recv().ok();
-                egui::Window::new("Upgrading").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                    ui.label("Making the backup and upgrading the world. This can take a while for a big world.");
+                egui::Window::new("Working").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label("Making the backup and changing the world. This can take a while for a big world.");
                 });
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
                 if let Some(r) = result {
                     self.upgrade = UpgradeUi::Idle;
                     match r {
-                        Ok(report) => {
+                        Ok(text) => {
                             self.load_world(folder);
-                            self.message = Some((true, format!("Upgraded to {}..{}. Backup: {}", report.bounds.min_y, report.bounds.max_y, report.backup.display())));
+                            self.message = Some((true, text));
                         }
-                        Err(e) => self.message = Some((false, format!("The world was not upgraded: {e}"))),
+                        Err(e) => self.message = Some((false, format!("The world was not changed: {e}"))),
                     }
                 }
             }
@@ -1123,6 +1250,7 @@ mod tests {
             deferred_sets: None,
             live_hook: None,
             upgrade: UpgradeUi::Idle,
+            wg: WorldWg::default(),
         };
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(app.editor.dirty());
@@ -1227,6 +1355,7 @@ mod tests {
             deferred_sets: None,
             live_hook: None,
             upgrade: UpgradeUi::Idle,
+            wg: WorldWg::default(),
         };
         assert!(app.read_only());
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
