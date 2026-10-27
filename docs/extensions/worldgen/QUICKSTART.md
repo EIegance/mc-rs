@@ -1,6 +1,6 @@
 # Quickstart: change the biome rarity of a world you already have
 
-1. In the game: Options, Extensions, Gameplay: switch **World Generation** on (it shows up for worlds after a restart of the world list).
+1. In the game: Options, Extensions, Gameplay: switch **World Generation** on.
 2. Close the world (it must not be open in the game). Title screen, Singleplayer, select the world, **Edit**.
 3. Press **Enable custom world gen...**. A backup of the world folder is made first (a `.zip` next to the world, named
    `<world>-before-worldgen-<date>.zip`); keep it if you may want the old world back. The world keeps its height and all its chunks.
