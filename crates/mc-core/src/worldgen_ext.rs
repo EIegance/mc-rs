@@ -78,7 +78,7 @@ impl WorldGenSetup {
     pub fn apply_blend(&self, world: &mut World) {
         if let Some(source) = world.source.as_mut() {
             if source.nether.is_none() && source.end.is_none() && source.flat.is_none() {
-                source.blend = self.blend.clone();
+                source.set_blend(self.blend.clone());
             }
         }
     }
@@ -89,7 +89,7 @@ impl WorldGenSetup {
         if let Some(source) = world.source.as_mut() {
             if source.nether.is_none() && source.end.is_none() && source.flat.is_none() {
                 source.switch_config(self.config.clone(), Some(self.stamp.clone()));
-                source.blend = self.blend.clone();
+                source.set_blend(self.blend.clone());
             }
         }
     }

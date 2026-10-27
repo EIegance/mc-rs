@@ -32,6 +32,9 @@ const HALF_PI_F: f32 = (std::f64::consts::PI / 2.0) as f32;
 
 pub const CHUNK_BLOCKS: usize = 32768;
 
+mod blend_gen;
+pub use blend_gen::BlendLink;
+
 pub struct OverworldGenerator {
     seed: i64,
     /// Every number the stages read (`GenConfig::default()` is vanilla).
@@ -49,6 +52,8 @@ pub struct OverworldGenerator {
     forest: PerlinNoise,
     pub biome_source: BiomeSource,
     biome_weights: [f32; 25],
+    /// Extension `worldgen` (chunk blending, WG-C2): the context that makes chunks next to older terrain continue it. `None` = vanilla.
+    blend: Option<blend_gen::BlendGen>,
 }
 
 /// One generated chunk: block ids and the per-column biome ids (`WorldChunk.getBiomes()`, index `x | z << 4`).
@@ -95,7 +100,19 @@ impl OverworldGenerator {
             forest,
             biome_source,
             biome_weights,
+            blend: None,
         }
+    }
+
+    /// Chunk blending (extension `worldgen`): from now on a chunk close to chunks another config made is blended with them (see
+    /// [`blend_gen`]). `None` = the plain generator. Chunks far from every such chunk are made exactly as without.
+    pub fn set_blend(&mut self, link: Option<BlendLink>) {
+        self.blend = link.map(blend_gen::BlendGen::new);
+    }
+
+    /// Whether the last [`generate`](Self::generate) made a blended chunk (its terrain is not the pure output of this config).
+    pub fn last_blended(&self) -> bool {
+        self.blend.as_ref().is_some_and(|b| b.last_blended)
     }
 
     /// `getChunk(chunkX, chunkZ)` up to the block array and biome ids (lighting/height map are chunk concerns).
@@ -133,10 +150,21 @@ impl OverworldGenerator {
         after: &mut dyn FnMut(usize, &[u8]),
     ) -> Vec<i32> {
         self.random.set_seed((chunk_x as i64).wrapping_mul(341873128712).wrapping_add((chunk_z as i64).wrapping_mul(132897987541)));
-        self.build_terrain(chunk_x, chunk_z, blocks);
+        // chunk blending: only a chunk with an old chunk within reach gets a plan (the common answer is `None`, after a few lookups)
+        let plan = if self.blend.is_some() { self.plan_blend(chunk_x, chunk_z) } else { None };
+        match &plan {
+            None => self.build_terrain(chunk_x, chunk_z, blocks),
+            Some(p) => {
+                let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
+                self.fill_terrain(&p.grid, &p.sea, blocks)
+            }
+        }
         after(0, blocks);
-        let biomes = self.biome_source.get_biomes(chunk_x.wrapping_mul(16), chunk_z.wrapping_mul(16), 16, 16);
-        self.build_surfaces(chunk_x, chunk_z, blocks, &biomes);
+        let mut biomes = self.biome_source.get_biomes(chunk_x.wrapping_mul(16), chunk_z.wrapping_mul(16), 16, 16);
+        if let Some(p) = &plan {
+            p.dither_biomes(self.seed, chunk_x, chunk_z, &mut biomes);
+        }
+        self.build_surfaces_ext(chunk_x, chunk_z, blocks, &biomes, plan.as_ref().map(|p| (&p.sea, &p.zone)));
         after(1, blocks);
         biomes
     }
@@ -144,15 +172,28 @@ impl OverworldGenerator {
     /// `buildTerrain`: the 5x17x5 density grid, trilinearly interpolated to stone / water (below y 63) / air.
     pub fn build_terrain(&mut self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
-        let (cells, size_y, sea) = (4i32, 16i32, self.config.terrain.sea_level);
-        let (sx, sy, sz) = (cells + 1, 17i32, cells + 1);
+        let h = self.density_grid(chunk_x, chunk_z);
+        self.fill_terrain(&h, &[self.config.terrain.sea_level; 256], blocks);
+    }
+
+    /// The 5x17x5 density grid of a chunk (index `(i * 5 + j) * 17 + k`: i along x, j along z, k up in steps of 8 blocks; the last
+    /// row/column of i and j is the neighbour's first).
+    pub(crate) fn density_grid(&mut self, chunk_x: i32, chunk_z: i32) -> Vec<f64> {
+        let (cells, sy) = (4i32, 17i32);
+        let (sx, sz) = (cells + 1, cells + 1);
         let noise_biomes = self.biome_source.get_noise_biomes(
             chunk_x.wrapping_mul(4).wrapping_sub(2),
             chunk_z.wrapping_mul(4).wrapping_sub(2),
             sx + 5,
             sz + 5,
         );
-        let h = self.height_map(&noise_biomes, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, sy, sz);
+        self.height_map(&noise_biomes, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, sy, sz)
+    }
+
+    /// The trilinear interpolation of a density grid into stone / water (below the column's sea level, `sea[x | z << 4]`) / air.
+    pub(crate) fn fill_terrain(&self, h: &[f64], sea: &[i32; 256], blocks: &mut [u8]) {
+        let (cells, size_y) = (4i32, 16i32);
+        let (sy, sz) = (17i32, cells + 1);
         let at = |i: i32, j: i32, k: i32| h[((i * sz + j) * sy + k) as usize];
         for i in 0..cells {
             for j in 0..cells {
@@ -178,12 +219,12 @@ impl OverworldGenerator {
                             let mut v = a;
                             let sv = (b - a) * step_z;
                             v -= sv;
-                            for _ in 0..4 {
+                            for zz in 0..4 {
                                 idx += 128;
                                 v += sv;
                                 blocks[idx as usize] = if v > 0.0 {
                                     block::STONE
-                                } else if k * 8 + y8 < sea {
+                                } else if k * 8 + y8 < sea[((x4 + i * 4) | (j * 4 + zz) << 4) as usize] {
                                     block::WATER
                                 } else {
                                     block::AIR
@@ -303,9 +344,22 @@ impl OverworldGenerator {
 
     /// `buildSurfaces`: bedrock, top/filler blocks per biome, ice/water at sea level, sandstone under sand.
     pub fn build_surfaces(&mut self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8], biomes: &[i32]) {
+        self.build_surfaces_ext(chunk_x, chunk_z, blocks, biomes, None);
+    }
+
+    /// [`build_surfaces`](Self::build_surfaces) with, for a blended chunk, each column's sea level and whether it lies in the blend zone
+    /// (where a ground within 2 blocks of the sea is a beach).
+    pub(crate) fn build_surfaces_ext(
+        &mut self,
+        chunk_x: i32,
+        chunk_z: i32,
+        blocks: &mut [u8],
+        biomes: &[i32],
+        blended: Option<(&[i32; 256], &[bool; 256])>,
+    ) {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Surface);
         let sf = &self.config.surface;
-        let sea = self.config.terrain.sea_level;
+        let config_sea = self.config.terrain.sea_level;
         let scale = sf.noise_scale;
         let depth_buffer = self.surface.get_region(
             None,
@@ -321,7 +375,10 @@ impl OverworldGenerator {
         );
         for a in 0..16i32 {
             for b in 0..16i32 {
-                let biome = Biome::get(biomes[(b + a * 16) as usize]);
+                let column = (b + a * 16) as usize;
+                let sea = blended.map_or(config_sea, |(sea, _)| sea[column]);
+                let beach = blended.is_some_and(|(_, zone)| zone[column]);
+                let biome = Biome::get(biomes[column]);
                 let temperature = biome.temperature;
                 let depth =
                     (depth_buffer[(a + b * 16) as usize] / sf.depth_div + sf.depth_base + self.random.next_double() * sf.depth_rand)
@@ -346,6 +403,11 @@ impl OverworldGenerator {
                             } else if y >= sea - sf.shore_below && y <= sea + sf.shore_above {
                                 top = biome.surface_block;
                                 filler = biome.subsurface_block;
+                            }
+                            // (blend zone) the coast between land and sea made of two configs is sand, not a cliff of grass
+                            if beach && depth > 0 && (y - sea).abs() <= 2 {
+                                top = block::SAND;
+                                filler = block::SAND;
                             }
                             if y < sea && top == block::AIR {
                                 top = if temperature < sf.ice_temperature { block::ICE } else { block::WATER };

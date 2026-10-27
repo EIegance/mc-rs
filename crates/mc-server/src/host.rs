@@ -164,7 +164,7 @@ impl Host {
                         worldgen.as_ref().map_or_else(|| mc_core::gen_config::for_world(ty), |w| w.config.clone()),
                     );
                     source.gen_stamp = worldgen.as_ref().map(|w| w.stamp.clone());
-                    source.blend = worldgen.as_ref().and_then(|w| w.blend.clone());
+                    source.set_blend(worldgen.as_ref().and_then(|w| w.blend.clone()));
                     world.source = Some(Box::new(source));
                 }
                 world.storage = Some(RegionStorage::new_server(&dir));
@@ -432,6 +432,12 @@ pub fn generator_type(name: &str) -> WorldGeneratorType {
 /// `wait`: the chunks are on disk when this returns (`save-all`, `stop`, the first save); else the File IO Threads finish them.
 fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wait: bool) {
     server.save_players();
+    // (the extension `worldgen`, chunk blending: the old chunks' summaries built since the last save go to worldgen/blend/)
+    if let Some(blend) = server.world.source.as_ref().and_then(|s| s.blend.clone()) {
+        if let Err(e) = blend.flush() {
+            eprintln!("Saving the blend summaries failed: {e}");
+        }
+    }
     if wait {
         if let Err(e) = server.world.save_all_chunks() {
             eprintln!("Saving the chunks failed: {e}");

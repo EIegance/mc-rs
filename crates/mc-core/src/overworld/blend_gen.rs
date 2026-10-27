@@ -1,0 +1,374 @@
+//! Chunk blending inside the generator (world gen project, WG-C2). Used only for a chunk with a foreign frontier chunk within
+//! [`crate::blend::MAX_BLEND_BLOCKS`] ([`BlendContext::field`] says so; everything else runs the plain generator, at the cost of that
+//! lookup).
+//!
+//! For such a chunk the 5 x 17 x 5 density grid is a mix of the new generator's and the old terrain's, point by point:
+//!
+//! * **Exact continuation.** The old chunk's own generator (its stamp's config, this world's seed) is run for the same grid; the
+//!   result is what the old generator would have made here. Used when the nearest old chunk is a pure product of a known config.
+//! * **Proxy.** A chunk that was itself blended, was made by an unknown engine, or whose version file is gone cannot be re-run. Its
+//!   blend summary gives the ground height at the border column, and a height-target density `(H - y) * slope` stands in for it
+//!   (the slope is the new column's own, so the mix moves the surface smoothly).
+//! * **Weight and width.** `w = smootherstep(1 - d / W)`, `d` the distance from the grid point to the old chunk's nearest column
+//!   (less its first block, so the grid line next to the old chunk is exactly the old density), `W = blend_width(|H_old - H_new|,
+//!   MAX_SLOPE, biome term)`: the more the heights differ, the wider the transition (16..96 blocks). Every input is a function of
+//!   the grid point's world position, so two new chunks next to each other agree on their shared edge, as in vanilla.
+//! * **Sea level** is mixed with the same weight (a stepped water ramp between two sea levels), per column.
+//! * **Biomes** are dithered from the old to the new with a noise threshold, so surface blocks and colours do not follow a line.
+//! * **Beaches**: in the zone, ground within two blocks of the local sea level is sand.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use mc_worldgen_config::{GenConfig, GenStamp};
+
+use super::OverworldGenerator;
+use crate::blend::{blend_width, BlendContext, GRID};
+
+/// The steepest slope of the transition, blocks of height per block of width: a height difference of 20 gets 40 blocks of width.
+pub const MAX_SLOPE: f32 = 0.5;
+/// Extra width where the old and the new biome at a point differ: room for the biome dither.
+pub const BIOME_TERM: f32 = 8.0;
+/// Grid rows (k) of the density grid.
+const SY: usize = 17;
+
+/// What a generator needs to blend: the context and the config an unstamped old chunk was made with (the vanilla config of the
+/// world's level type).
+#[derive(Clone)]
+pub struct BlendLink {
+    pub ctx: Arc<BlendContext>,
+    pub unstamped: Arc<GenConfig>,
+}
+
+pub(super) struct BlendGen {
+    link: BlendLink,
+    /// The generators of the old configs seen so far (`None`: the config cannot be run). Each is a full generator with its noise
+    /// tables, so they are made once per stamp and kept.
+    olds: HashMap<Option<GenStamp>, Option<Box<OverworldGenerator>>>,
+    pub(super) last_blended: bool,
+}
+
+impl BlendGen {
+    pub(super) fn new(link: BlendLink) -> Self {
+        Self { link, olds: HashMap::new(), last_blended: false }
+    }
+
+    /// The config an old chunk's stamp names.
+    fn config_of(&self, stamp: &Option<GenStamp>) -> Option<Arc<GenConfig>> {
+        match stamp {
+            None => Some(self.link.unstamped.clone()),
+            Some(s) => self.link.ctx.old_config(s),
+        }
+    }
+}
+
+/// One old generator whose output the plan uses.
+struct Source {
+    grid: Vec<f64>,
+    sea: i32,
+    biomes: Vec<i32>,
+}
+
+/// The blend of one chunk.
+pub(super) struct BlendPlan {
+    /// The mixed density grid, to replace the new generator's.
+    pub grid: Vec<f64>,
+    /// The sea level of each column (`x | z << 4`).
+    pub sea: [i32; 256],
+    /// Columns with some old influence: the beach rule applies.
+    pub zone: [bool; 256],
+    /// The old weight of each column.
+    weight: [f32; 256],
+    /// Per column: the old biome to dither in (255: none).
+    old_biome: [u8; 256],
+}
+
+fn smootherstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Where a density column crosses zero (top-down: the highest block with density > 0), as a y, and the slope there (density per
+/// block). `None`: no solid in the column.
+fn surface_of(col: &[f64]) -> Option<(f32, f32)> {
+    for k in (0..SY).rev() {
+        if col[k] > 0.0 {
+            return Some(if k == SY - 1 {
+                ((k * 8) as f32, 1.0)
+            } else {
+                let (a, b) = (col[k], col[k + 1]);
+                // b <= 0 < a here; the crossing is a fraction a / (a - b) of the 8 blocks up
+                ((k * 8) as f32 + 8.0 * (a / (a - b)) as f32, ((a - b) / 8.0) as f32)
+            });
+        }
+    }
+    None
+}
+
+/// Integer hash to [-1, 1).
+fn lattice(seed: i64, x: i32, z: i32) -> f32 {
+    let mut h = (seed as u64) ^ (x as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (z as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 32;
+    ((h >> 40) as f32 / 8_388_608.0) - 1.0
+}
+
+fn value_noise(seed: i64, x: f32, z: f32) -> f32 {
+    let (x0, z0) = (x.floor(), z.floor());
+    let (fx, fz) = (x - x0, z - z0);
+    let (sx, sz) = (fx * fx * (3.0 - 2.0 * fx), fz * fz * (3.0 - 2.0 * fz));
+    let (xi, zi) = (x0 as i32, z0 as i32);
+    let a = lattice(seed, xi, zi);
+    let b = lattice(seed, xi + 1, zi);
+    let c = lattice(seed, xi, zi + 1);
+    let d = lattice(seed, xi + 1, zi + 1);
+    (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sz
+}
+
+/// The dither of the biome boundary at a column: a smooth noise in [-1, 1] with features of about 8 and 3 blocks. A function of the
+/// seed and the position only.
+pub(super) fn dither_noise(seed: i64, x: i32, z: i32) -> f32 {
+    let (fx, fz) = (x as f32, z as f32);
+    (0.65 * value_noise(seed ^ 0x51F1_5EED, fx / 8.0, fz / 8.0) + 0.35 * value_noise(seed ^ 0x2C0F_FEE5, fx / 3.0, fz / 3.0)).clamp(-1.0, 1.0)
+}
+
+impl BlendPlan {
+    /// The biome of every column: the old one where the old weight beats a noise threshold around one half.
+    pub(super) fn dither_biomes(&self, seed: i64, cx: i32, cz: i32, biomes: &mut [i32]) {
+        for z in 0..16usize {
+            for x in 0..16usize {
+                let i = x | z << 4;
+                let old = self.old_biome[i];
+                if old != 255 && self.weight[i] > 0.0 {
+                    let n = dither_noise(seed, cx.wrapping_mul(16).wrapping_add(x as i32), cz.wrapping_mul(16).wrapping_add(z as i32));
+                    if self.weight[i] > 0.5 + 0.2 * n {
+                        biomes[i] = old as i32;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl OverworldGenerator {
+    /// The old generator for `key`, made on first use. `None` when its config cannot be run.
+    fn old_generator<'a>(&self, bg: &'a mut BlendGen, key: &Option<GenStamp>) -> Option<&'a mut OverworldGenerator> {
+        if !bg.olds.contains_key(key) {
+            let made = bg.config_of(key).map(|cfg| Box::new(OverworldGenerator::with_config(self.seed, cfg)));
+            bg.olds.insert(key.clone(), made);
+        }
+        bg.olds.get_mut(key).and_then(|g| g.as_deref_mut())
+    }
+
+    /// The blend of chunk (cx, cz): `None` when no old terrain is near enough to matter (then nothing differs from the plain
+    /// generator). Sets `last_blended`.
+    pub(super) fn plan_blend(&mut self, cx: i32, cz: i32) -> Option<BlendPlan> {
+        let mut bg = self.blend.take()?;
+        bg.last_blended = false;
+        let plan = self.plan_with(&mut bg, cx, cz);
+        bg.last_blended = plan.is_some();
+        self.blend = Some(bg);
+        plan
+    }
+
+    fn plan_with(&mut self, bg: &mut BlendGen, cx: i32, cz: i32) -> Option<BlendPlan> {
+        let ctx = bg.link.ctx.clone();
+        let field = ctx.field(cx, cz)?;
+        let new_sea = self.config.terrain.sea_level;
+        let (top_blend, top_value) = (self.config.terrain.top_blend, self.config.terrain.top_value);
+        let mut grid = self.density_grid(cx, cz);
+        // the new generator's biomes at the 17 x 17 block corners of the grid cells (the dither needs the chunk's own later)
+        let new_biomes = self.biome_source.get_biomes(cx.wrapping_mul(16), cz.wrapping_mul(16), 17, 17);
+
+        let mut sources: Vec<Source> = Vec::new();
+        let mut source_of: HashMap<Option<GenStamp>, Option<usize>> = HashMap::new();
+        let mut weight = [0f32; GRID * GRID];
+        let mut sea_pt = [new_sea as f32; GRID * GRID];
+        let mut src_pt = [-1i8; GRID * GRID];
+        let mut proxy_biome = [255u8; GRID * GRID];
+        let mut any = false;
+
+        for iz in 0..GRID {
+            for ix in 0..GRID {
+                let at = ix + GRID * iz;
+                let p = field.points[at];
+                if p.nearest.is_none() || p.old_height < 0 {
+                    continue;
+                }
+                let Some(summary) = ctx.summary(p.nearest.chunk.0, p.nearest.chunk.1) else { continue };
+                // exact continuation when the old chunk is a pure product of a config we can run
+                let src = if summary.blended {
+                    None
+                } else {
+                    let key = summary.stamp.clone();
+                    *source_of.entry(key.clone()).or_insert_with(|| {
+                        let old = self.old_generator(bg, &key)?;
+                        let (ogrid, osea) = (old.density_grid(cx, cz), old.config.terrain.sea_level);
+                        let obiomes = old.biome_source.get_biomes(cx.wrapping_mul(16), cz.wrapping_mul(16), 16, 16);
+                        sources.push(Source { grid: ogrid, sea: osea, biomes: obiomes });
+                        Some(sources.len() - 1)
+                    })
+                };
+                let base = (ix * GRID + iz) * SY;
+                let new_col: Vec<f64> = grid[base..base + SY].to_vec();
+                let new_surface = surface_of(&new_col);
+                let (h_old, old_sea, old_biome) = match src {
+                    Some(s) => {
+                        let o = &sources[s];
+                        let h = surface_of(&o.grid[base..base + SY]).map_or(0.0, |(y, _)| y);
+                        (h, o.sea, o.biomes[(4 * iz).min(15) * 16 + (4 * ix).min(15)] as u8)
+                    }
+                    None => {
+                        let sea = if p.old_water >= 0 {
+                            p.old_water as i32 + 1
+                        } else {
+                            bg.config_of(&summary.stamp).map_or(63, |c| c.terrain.sea_level)
+                        };
+                        (p.old_height as f32 + 0.5, sea, p.old_biome)
+                    }
+                };
+                let h_new = new_surface.map_or(0.0, |(y, _)| y);
+                let new_biome = new_biomes[4 * ix + 17 * 4 * iz];
+                let term = if old_biome != 255 && old_biome as i32 != new_biome { BIOME_TERM } else { 0.0 };
+                let width = blend_width(h_old - h_new, MAX_SLOPE, term);
+                let w = smootherstep(1.0 - (p.nearest.distance - 1.0).max(0.0) / width);
+                if w <= 0.0 {
+                    continue;
+                }
+                any = true;
+                weight[at] = w;
+                sea_pt[at] = new_sea as f32 * (1.0 - w) + old_sea as f32 * w;
+                src_pt[at] = src.map_or(-1, |s| s as i8);
+                proxy_biome[at] = if src.is_some() { 255 } else { p.old_biome };
+                let w = w as f64;
+                // the proxy's slope: the new column's own at its surface, so the mixed surface moves about linearly with the weight
+                let slope = new_surface.map_or(1.5, |(_, g)| g).clamp(0.3, 8.0) as f64;
+                for k in 0..SY {
+                    let old = match src {
+                        Some(s) => sources[s].grid[base + k],
+                        None => {
+                            let mut v = (h_old as f64 - (k * 8) as f64) * slope;
+                            if k as i32 > SY as i32 - top_blend {
+                                let top = ((k as i32 - (SY as i32 - top_blend)) as f32 / (top_blend - 1) as f32) as f64;
+                                v = v * (1.0 - top) + top_value * top;
+                            }
+                            v
+                        }
+                    };
+                    grid[base + k] = new_col[k] * (1.0 - w) + old * w;
+                }
+            }
+        }
+        if !any {
+            return None;
+        }
+
+        // per column: bilinear weight and sea level, the old biome of the nearest point
+        let mut plan = BlendPlan { grid, sea: [new_sea; 256], zone: [false; 256], weight: [0.0; 256], old_biome: [255; 256] };
+        for z in 0..16usize {
+            for x in 0..16usize {
+                let (i0, j0) = ((x / 4).min(3), (z / 4).min(3));
+                let (fx, fz) = ((x - 4 * i0) as f32 / 4.0, (z - 4 * j0) as f32 / 4.0);
+                let bil = |a: &[f32; GRID * GRID]| {
+                    let (v00, v10) = (a[i0 + GRID * j0], a[i0 + 1 + GRID * j0]);
+                    let (v01, v11) = (a[i0 + GRID * (j0 + 1)], a[i0 + 1 + GRID * (j0 + 1)]);
+                    (v00 * (1.0 - fx) + v10 * fx) * (1.0 - fz) + (v01 * (1.0 - fx) + v11 * fx) * fz
+                };
+                let col = x | z << 4;
+                let w = bil(&weight);
+                plan.weight[col] = w;
+                plan.zone[col] = w > 0.0;
+                plan.sea[col] = (bil(&sea_pt) + 0.5).floor() as i32;
+                let near = ((x + 2) / 4).min(4) + GRID * ((z + 2) / 4).min(4);
+                plan.old_biome[col] = match src_pt[near] {
+                    s if s >= 0 => sources[s as usize].biomes[col] as u8,
+                    _ => proxy_biome[near],
+                };
+            }
+        }
+        Some(plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smootherstep_is_flat_at_the_ends_and_monotone() {
+        assert_eq!(smootherstep(0.0), 0.0);
+        assert_eq!(smootherstep(1.0), 1.0);
+        assert_eq!(smootherstep(-3.0), 0.0);
+        assert_eq!(smootherstep(2.0), 1.0);
+        let mut last = 0.0;
+        for i in 1..=100 {
+            let v = smootherstep(i as f32 / 100.0);
+            assert!(v >= last);
+            last = v;
+        }
+        assert!((smootherstep(0.5) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn surface_of_a_column() {
+        let mut col = [0f64; SY];
+        for (k, v) in col.iter_mut().enumerate() {
+            *v = 4.0 - k as f64; // positive below k = 4
+        }
+        let (y, slope) = surface_of(&col).unwrap();
+        assert!((y - 32.0).abs() < 1e-4, "{y}"); // density 0 at k = 4 -> y 32 (the last positive is k = 3 (1.0) -> 24 + 8 * 1 / 1)
+        assert!((slope - 0.125).abs() < 1e-6);
+        assert!(surface_of(&[-1.0; SY]).is_none());
+    }
+
+    #[test]
+    fn the_biome_boundary_is_ragged_not_a_line() {
+        // old weight falling from 1 at x = 0 to 0 at x = 15, the same in every row; old biome 1, new biome 0
+        let mut plan = BlendPlan { grid: Vec::new(), sea: [63; 256], zone: [true; 256], weight: [0.0; 256], old_biome: [1; 256] };
+        for z in 0..16 {
+            for x in 0..16 {
+                plan.weight[x | z << 4] = 1.0 - x as f32 / 15.0;
+            }
+        }
+        let mut edges = std::collections::BTreeSet::new();
+        let mut old_total = 0;
+        for chunk in 0..8 {
+            let mut biomes = vec![0i32; 256];
+            plan.dither_biomes(7, chunk * 3, chunk, &mut biomes);
+            for z in 0..16 {
+                // the first column that is new again
+                edges.insert((0..16).find(|&x| biomes[x | z << 4] == 0).unwrap_or(16));
+            }
+            old_total += biomes.iter().filter(|&&b| b == 1).count();
+            // the west end (weight 1) is all old, the east end (weight 0) all new
+            assert!((0..16).all(|z| biomes[z << 4] == 1 && biomes[15 | z << 4] == 0));
+        }
+        assert!(edges.len() >= 4, "the first new column varies from row to row: {edges:?}");
+        assert!(old_total > 8 * 256 / 4 && old_total < 8 * 256 * 3 / 4, "about half the columns are old: {old_total}");
+        // no old biome known: nothing changes
+        plan.old_biome = [255; 256];
+        let mut biomes = vec![0i32; 256];
+        plan.dither_biomes(7, 0, 0, &mut biomes);
+        assert!(biomes.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn dither_noise_is_deterministic_smooth_and_in_range() {
+        let mut lo = 1f32;
+        let mut hi = -1f32;
+        for x in -64..64 {
+            for z in -64..64 {
+                let n = dither_noise(7, x, z);
+                assert_eq!(n, dither_noise(7, x, z));
+                assert!((-1.0..=1.0).contains(&n));
+                lo = lo.min(n);
+                hi = hi.max(n);
+                // neighbouring columns differ by little (features are several blocks wide)
+                assert!((n - dither_noise(7, x + 1, z)).abs() < 0.5);
+            }
+        }
+        assert!(lo < -0.3 && hi > 0.3, "the noise should use its range: {lo}..{hi}");
+        assert_ne!(dither_noise(7, 5, 5), dither_noise(8, 5, 5));
+    }
+}

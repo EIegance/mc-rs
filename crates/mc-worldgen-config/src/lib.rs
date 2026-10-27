@@ -22,7 +22,7 @@ mod vanilla;
 
 pub use biome_registry::{BiomeRegistry, FIRST_CUSTOM_BIOME, LAST_CUSTOM_BIOME, VANILLA_BIOME_NAMES};
 pub use frontier::Frontier;
-pub use store::{GenStamp, StoreError, VersionInfo, WorldGenStore, ENGINE_VERSION};
+pub use store::{ConfigLoader, GenStamp, StoreError, VersionInfo, WorldGenStore, ENGINE_VERSION};
 pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
 pub use presets::{preset, preset_ids, PresetInfo, PRESETS};
 pub use types::*;

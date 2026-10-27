@@ -339,6 +339,10 @@ pub struct Chunk {
     /// `MCRS.Gen`. `None` = no stamp = the vanilla config of engine version 1 (every chunk of a world that predates the extension).
     /// A chunk keeps its stamp for ever; it is never regenerated.
     pub gen_stamp: Option<GenStamp>,
+    /// Not vanilla (extension `worldgen`, chunk blending WG-C2): the chunk was generated inside a blend zone next to chunks of another
+    /// config, so its terrain is NOT the pure output of its stamp's config (saved as `Blended` in `MCRS.Gen`). Such a chunk is only
+    /// approximated (from its blend summary) when a later config blends with it.
+    pub gen_blended: bool,
 }
 
 pub use mc_worldgen_config::GenStamp;
@@ -347,8 +351,11 @@ pub use mc_worldgen_config::GenStamp;
 const GEN_STAMP_KEY: &str = "MCRS.Gen";
 
 /// `MCRS.Gen`: `{Config: <16 hex digits>, Engine: <int>}`.
-fn gen_stamp_nbt(stamp: &GenStamp) -> NbtCompound {
+fn gen_stamp_nbt(stamp: &GenStamp, blended: bool) -> NbtCompound {
     let mut c = NbtCompound::new();
+    if blended {
+        c.put("Blended", Nbt::Int(1));
+    }
     c.put("Config", Nbt::String(mc_jvm::JString::from(stamp.config.as_str())));
     c.put("Engine", Nbt::Int(stamp.engine as i32));
     c
@@ -449,6 +456,7 @@ impl Chunk {
             light_lit: false,
             light_edge_check: false,
             gen_stamp: None,
+            gen_blended: false,
         }
     }
 
@@ -617,7 +625,7 @@ impl Chunk {
         nbt.put_key(crate::nbt_key!("Sections"), Nbt::List(sections));
         nbt.put_key(crate::nbt_key!("Biomes"), Nbt::ByteArray(self.biomes.clone()));
         if let Some(stamp) = &self.gen_stamp {
-            nbt.put(GEN_STAMP_KEY, Nbt::Compound(gen_stamp_nbt(stamp)));
+            nbt.put(GEN_STAMP_KEY, Nbt::Compound(gen_stamp_nbt(stamp, self.gen_blended)));
         }
         // No entities yet (loading refuses chunks that have them). Block entities in the map's order.
         nbt.put_key(crate::nbt_key!("Entities"), Nbt::List(NbtList::new()));
@@ -1086,6 +1094,7 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
     c.terrain_populated = get_byte(nbt, "TerrainPopulated")? != 0;
     c.inhabited_time = get_long(nbt, "InhabitedTime")?;
     c.gen_stamp = gen_stamp_from_nbt(nbt);
+    c.gen_blended = c.gen_stamp.is_some() && nbt.get_compound(GEN_STAMP_KEY).is_some_and(|g| g.get_int("Blended").is_some_and(|b| b != 0));
     let list = take_list(nbt, "Sections")?;
     let mut sections: [Option<Box<Section>>; 16] = Default::default();
     for e in list.elements {
