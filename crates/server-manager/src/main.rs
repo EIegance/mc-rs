@@ -338,6 +338,14 @@ impl App {
                 }
             }
             Action::Ask(c) => self.confirm = Some(c),
+            Action::OpenWorldStudio => match launch::studio_command(&self.layout, &self.layout.profile_dir(&name)) {
+                Ok(mut cmd) => {
+                    if let Err(e) = cmd.spawn() {
+                        self.note(false, format!("Could not start World Studio: {e}"));
+                    }
+                }
+                Err(e) => self.note(false, e),
+            },
             Action::Explorer(path) => {
                 let _ = std::fs::create_dir_all(&path);
                 if let Err(e) = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(&path).spawn() {

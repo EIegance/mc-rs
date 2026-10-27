@@ -3,6 +3,7 @@
 //! ```text
 //! <app dir>/mc-server-manager.exe
 //! <app dir>/mc_serve.exe                    (next to it; else target/release of a source checkout)
+//! <app dir>/mc-world-studio.exe             (optional, same places: the World Gen page's "World Studio" button)
 //! <app dir>/servers/<profile>/              one full 1.6.4-style server folder per profile
 //! <app dir>/backups/<profile>/<world>-<time>.zip
 //! <app dir>/vendor-private/1.6.4/client.jar (optional: the console's English text, passed to mc_serve as --jar)
@@ -15,10 +16,12 @@ pub struct Layout {
     pub servers_dir: PathBuf,
     pub backups_dir: PathBuf,
     pub mc_serve: Option<PathBuf>,
+    pub world_studio: Option<PathBuf>,
     pub jar: Option<PathBuf>,
 }
 
 const SERVE_EXE: &str = if cfg!(windows) { "mc_serve.exe" } else { "mc_serve" };
+const STUDIO_EXE: &str = if cfg!(windows) { "mc-world-studio.exe" } else { "mc-world-studio" };
 
 impl Layout {
     /// `MC_MANAGER_DIR` (a test or a second copy), else the folder of the program.
@@ -36,11 +39,15 @@ impl Layout {
             starts.push(cwd);
         }
         let mut mc_serve = None;
+        let mut world_studio = None;
         let mut jar = None;
         for start in &starts {
             for dir in start.ancestors() {
                 if mc_serve.is_none() {
                     mc_serve = [dir.join(SERVE_EXE), dir.join("target").join("release").join(SERVE_EXE)].into_iter().find(|p| p.is_file());
+                }
+                if world_studio.is_none() {
+                    world_studio = [dir.join(STUDIO_EXE), dir.join("target").join("release").join(STUDIO_EXE)].into_iter().find(|p| p.is_file());
                 }
                 if jar.is_none() {
                     let g = dir.join("vendor-private").join("1.6.4");
@@ -48,7 +55,7 @@ impl Layout {
                 }
             }
         }
-        Self { servers_dir: app_dir.join("servers"), backups_dir: app_dir.join("backups"), app_dir, mc_serve, jar }
+        Self { servers_dir: app_dir.join("servers"), backups_dir: app_dir.join("backups"), app_dir, mc_serve, world_studio, jar }
     }
 
     pub fn profile_dir(&self, name: &str) -> PathBuf {

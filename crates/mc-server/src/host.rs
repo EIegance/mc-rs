@@ -112,6 +112,23 @@ impl Host {
         Ok(())
     }
 
+    /// The extension `worldgen`, admin socket: store `cfg` as a version without activating it. The number of the identical one when it exists.
+    pub fn add_worldgen_version(&mut self, cfg: &mc_core::worldgen_ext::WorldgenConfig) -> Result<u32, String> {
+        let setup = self.worldgen.as_mut().ok_or("this world has no worldgen folder (the extension is off, or the world predates it)")?;
+        setup.add_version(cfg)
+    }
+
+    /// The extension `worldgen`, admin socket: version `number` becomes the active one and the running world generates its NEW chunks
+    /// with it. Chunks already made keep their stamp. `Err` (nothing changed): no such version, or no `worldgen/` folder.
+    pub fn activate_worldgen(&mut self, number: u32) -> Result<(), String> {
+        let setup = self.worldgen.as_mut().ok_or("this world has no worldgen folder (the extension is off, or the world predates it)")?;
+        // the same path as `publish_worldgen`: activating snapshots the frontier from the region files, so the loaded chunks go to disk first
+        self.server.world.save_all_chunks().map_err(|e| format!("saving the chunks before the switch failed: {e}"))?;
+        setup.activate(number)?;
+        setup.apply(&mut self.server.world);
+        Ok(())
+    }
+
     /// [`Host::open`] for an integrated server (`IntegratedServer.init` / `loadWorld`): no save at the start (the client's
     /// `startGame` made the level.dat of a new world; a world that was loaded is written when the game first saves it, so the
     /// `Player` data level.dat holds stays until the owner has been saved).

@@ -25,6 +25,8 @@ pub enum Action {
     Ask(Confirm),
     /// Show a folder in Explorer.
     Explorer(PathBuf),
+    /// Start the World Studio app connected to the selected profile's running server.
+    OpenWorldStudio,
 }
 
 // ------------------------------------------------------------------------------------------------ players

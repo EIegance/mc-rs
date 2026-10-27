@@ -588,6 +588,8 @@ pub struct IntegratedServer {
     paused: bool,
     /// How often the game saved because it paused ("Saving and pausing game...").
     pub pause_saves: u32,
+    /// The extension `worldgen`, live mode (WG-B5): the World Studio admin socket of a world that has a worldgen folder.
+    admin: Option<crate::worldgen_admin::AdminServer>,
 }
 
 impl IntegratedServer {
@@ -611,6 +613,8 @@ impl IntegratedServer {
         if let (Some(n), Some(lan)) = (lan_net, server.host.server.net().lan.clone()) {
             lan.borrow_mut().net = n;
         }
+        // (the extension `worldgen`: only a world that has the folder, i.e. the extension is on)
+        server.start_worldgen_admin();
         Ok(server)
     }
 
@@ -632,7 +636,28 @@ impl IntegratedServer {
             link: Link { pipe, owner: owner.to_string(), conn: None, buf: Vec::new() },
             paused: false,
             pause_saves: 0,
+            admin: None,
         }
+    }
+
+    /// Opens the World Studio admin socket (`<world>/worldgen/admin.json`) when the world has a worldgen folder (`open` does it).
+    /// A failure is a log line, never a failed world.
+    pub fn start_worldgen_admin(&mut self) {
+        if self.admin.is_some() || self.host.worldgen.is_none() {
+            return;
+        }
+        match crate::worldgen_admin::AdminServer::start(&self.host.dir) {
+            Ok(a) => {
+                eprintln!("World Studio admin socket on 127.0.0.1:{}", a.port());
+                self.admin = Some(a);
+            }
+            Err(e) => eprintln!("(the World Studio admin socket could not start: {e})"),
+        }
+    }
+
+    /// The admin socket's port, when it is open.
+    pub fn worldgen_admin_port(&self) -> Option<u16> {
+        self.admin.as_ref().map(|a| a.port())
     }
 
     pub fn pipe(&self) -> &MemoryPipe {
@@ -654,6 +679,10 @@ impl IntegratedServer {
     /// connection phase inside it, then the outbox goes into the pipe.
     pub fn tick(&mut self) {
         self.serve_publish();
+        // (before the pause check: the app's requests are answered while the game menu is open too)
+        if let Some(a) = self.admin.as_mut() {
+            a.poll(&mut self.host);
+        }
         let was = self.paused;
         self.paused = self.is_paused();
         if !was && self.paused {

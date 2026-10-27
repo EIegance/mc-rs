@@ -1,8 +1,8 @@
 //! mc-world-studio: the app to look at and change the world generation config (world generation project, phase B).
 //!
 //! B1 (this slice): open a world folder or a config pack, start from a preset, edit every `GenConfig` value on generated
-//! pages (value, vanilla value, range, reset, tooltip, problems), undo / redo, save a pack, show the config hash. The preview
-//! pane is a placeholder (B2 adds the 2D biome map, B3 the 3D view); there is no server connection yet (B5).
+//! pages (value, vanilla value, range, reset, tooltip, problems), undo / redo, save a pack, show the config hash. Preview: the 2D
+//! seed map (B2) and the 3D view (B3). Live mode (B5): connect to a running server's admin socket, publish / activate versions.
 
 #![windows_subsystem = "windows"]
 
@@ -11,6 +11,7 @@ mod camera;
 mod flythrough;
 mod gen3d;
 mod gl3d;
+mod live;
 mod look;
 mod map;
 mod mesh;
@@ -65,14 +66,28 @@ enum Source {
     Untitled(String),
     Pack(PathBuf),
     World(Box<WorldSummary>),
+    /// A running server's world gen (live mode): the active version's config when the connection came up.
+    Live(Box<LiveSource>),
+}
+
+/// What the window shows of the server it is connected to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LiveSource {
+    name: String,
+    seed: i64,
+    folder: PathBuf,
 }
 
 /// What waits for an answer to "discard the unsaved changes?".
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Action {
     NewPreset(String),
     OpenPack,
     OpenWorld,
+    /// Pick a server folder and connect to its admin socket.
+    PickServer,
+    /// A stored version of the connected server (number, config) into the editor.
+    LoadVersion(u32, Box<WorldgenConfig>),
     Close,
 }
 
@@ -109,6 +124,12 @@ struct App {
     fly_keep: bool,
     /// MC_STUDIO_FLY_SHOT=png: start a background fly-through at once (a test window that saves a picture), close when it is over.
     fly_shot: Option<PathBuf>,
+    /// The connection to a running server (WG-B5), if any.
+    live: Option<live::Live>,
+    /// MC_STUDIO_SET edits that wait for the connection (the first document replaces whatever was there).
+    deferred_sets: Option<String>,
+    /// MC_STUDIO_LIVE=publish|activate: once connected, publish the document (and activate it).
+    live_hook: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -151,13 +172,16 @@ impl App {
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
             fly_shot: None,
+            live: None,
+            deferred_sets: None,
+            live_hook: None,
         };
         app.map.start_from_env();
         app.view3d.start_from_env();
         if std::env::var("MC_STUDIO_TAB").is_ok_and(|t| t.eq_ignore_ascii_case("3d")) {
             app.tab = PreviewTab::View3d;
         }
-        app.start_from_env();
+        app.start_from_env(ctx);
         app.last_page = app.page;
         if let Some(png) = std::env::var_os("MC_STUDIO_FLY_SHOT").filter(|v| !v.is_empty()) {
             app.fly_shot = Some(PathBuf::from(png));
@@ -243,7 +267,7 @@ impl App {
 
     /// For screenshots and live checks: MC_STUDIO_PRESET=<id>, MC_STUDIO_WORLD=<folder>, MC_STUDIO_PACK=<file>,
     /// MC_STUDIO_SET="path=json;path=json" (edits), MC_STUDIO_PAGE=<page title>, MC_STUDIO_SHOT=<png>, MC_STUDIO_LIGHT=1.
-    fn start_from_env(&mut self) {
+    fn start_from_env(&mut self, ctx: &egui::Context) {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         if let Some(id) = var("MC_STUDIO_PRESET") {
             self.new_from_preset(&id);
@@ -254,22 +278,20 @@ impl App {
         if let Some(p) = var("MC_STUDIO_PACK") {
             self.load_pack(PathBuf::from(p));
         }
+        // live mode: `--server <folder or admin.json>` (the Server Manager's button) or MC_STUDIO_SERVER
+        let args: Vec<String> = std::env::args().collect();
+        let server_arg = args.iter().position(|a| a == "--server").and_then(|i| args.get(i + 1).cloned()).or_else(|| var("MC_STUDIO_SERVER"));
+        if let Some(server) = server_arg {
+            self.connect_server(ctx, PathBuf::from(server));
+        }
         if let Some(sets) = var("MC_STUDIO_SET") {
-            for item in sets.split(';') {
-                if let Some((path, json)) = item.split_once('=') {
-                    match serde_json::from_str::<Value>(json) {
-                        Ok(v) => {
-                            if let Err(e) = self.editor.set(path.trim(), v, 0.0) {
-                                self.message = Some((false, e));
-                            } else if let Some(i) = Self::ore_index(path.trim()) {
-                                self.focus_ore = Some(i);
-                            }
-                        }
-                        Err(e) => self.message = Some((false, format!("MC_STUDIO_SET {path}: {e}"))),
-                    }
-                }
+            if self.live.is_some() {
+                self.deferred_sets = Some(sets);
+            } else {
+                self.apply_env_sets(&sets);
             }
         }
+        self.live_hook = var("MC_STUDIO_LIVE").map(|v| v.eq_ignore_ascii_case("activate"));
         if let Some(name) = var("MC_STUDIO_PAGE") {
             if let Some(p) = Page::ALL.into_iter().find(|p| p.title().eq_ignore_ascii_case(&name)) {
                 self.page = p;
@@ -280,6 +302,62 @@ impl App {
         }
         if let Some(p) = var("MC_STUDIO_SHOT") {
             self.shot = Some((PathBuf::from(p), 0));
+        }
+    }
+
+    /// MC_STUDIO_SET="path=json;path=json".
+    fn apply_env_sets(&mut self, sets: &str) {
+        for item in sets.split(';') {
+            if let Some((path, json)) = item.split_once('=') {
+                match serde_json::from_str::<Value>(json) {
+                    Ok(v) => {
+                        if let Err(e) = self.editor.set(path.trim(), v, 0.0) {
+                            self.message = Some((false, e));
+                        } else if let Some(i) = Self::ore_index(path.trim()) {
+                            self.focus_ore = Some(i);
+                        }
+                    }
+                    Err(e) => self.message = Some((false, format!("MC_STUDIO_SET {path}: {e}"))),
+                }
+            }
+        }
+    }
+
+    /// Live mode: start connecting to the server whose admin.json is at / inside `path`. The document is replaced when the connection is up.
+    fn connect_server(&mut self, ctx: &egui::Context, path: PathBuf) {
+        match live::Live::connect(&path, ctx.clone()) {
+            Ok(l) => {
+                self.message = Some((true, format!("Connecting to the server in {} ...", path.display())));
+                self.live = Some(l);
+            }
+            Err(e) => self.message = Some((false, e)),
+        }
+    }
+
+    /// The connection's news, once a frame.
+    fn poll_live(&mut self, ctx: &egui::Context) {
+        let Some(live) = self.live.as_mut() else { return };
+        let folder = live.folder.clone();
+        for out in live.poll() {
+            match out {
+                live::Out::Connected(info, cfg) => {
+                    let name = info.level_name.clone();
+                    self.replace(*cfg, Source::Live(Box::new(LiveSource { name: name.clone(), seed: info.seed, folder: folder.clone() })));
+                    self.message = Some((true, format!("Connected to '{name}': the active version (#{}) is open.", info.active)));
+                    if let Some(sets) = self.deferred_sets.take() {
+                        self.apply_env_sets(&sets);
+                    }
+                    if let (Some(activate), Some(live)) = (self.live_hook.take(), self.live.as_mut()) {
+                        let cfg = Box::new(self.editor.cfg().clone());
+                        live.send(live::Cmd::Publish { cfg, activate });
+                    }
+                }
+                live::Out::Fetched(n, cfg) => self.request(ctx, Action::LoadVersion(n, cfg)),
+            }
+        }
+        // a document the server has stored as a version has nothing to lose: not "modified"
+        if self.editor.dirty() && self.live.as_ref().is_some_and(|l| l.version_of(self.editor.hash()).is_some()) {
+            self.editor.mark_saved();
         }
     }
 
@@ -348,6 +426,19 @@ impl App {
                     self.load_world(p);
                 }
             }
+            Action::PickServer => {
+                if let Some(p) = rfd::FileDialog::new().set_title("Pick the server folder (the one with server.properties)").pick_folder() {
+                    self.connect_server(ctx, p);
+                }
+            }
+            Action::LoadVersion(n, cfg) => {
+                let source = match &self.source {
+                    Source::Live(l) => Source::Live(l.clone()),
+                    _ => Source::Untitled(format!("server version {n}")),
+                };
+                self.message = Some((true, format!("Opened version {n} of the server.")));
+                self.replace(*cfg, source);
+            }
             Action::Close => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -389,6 +480,7 @@ impl App {
             Source::Untitled(id) => format!("the preset '{id}' (not saved yet)"),
             Source::Pack(p) => p.display().to_string(),
             Source::World(w) => format!("world '{}' ({})", w.name, w.config_source),
+            Source::Live(l) => format!("the server of '{}' ({})", l.name, l.folder.file_name().map_or_else(|| l.folder.display().to_string(), |n| n.to_string_lossy().into_owned())),
         }
     }
 
@@ -452,7 +544,7 @@ impl App {
 
     /// The screenshot hook (MC_STUDIO_SHOT): a frame after a moment, written as a PNG, then the window closes.
     fn screenshot(&mut self, ctx: &egui::Context) {
-        let map_settled = if self.tab == PreviewTab::View3d { self.view3d.settled() } else { self.map.settled() };
+        let map_settled = (if self.tab == PreviewTab::View3d { self.view3d.settled() } else { self.map.settled() }) && self.live.as_ref().is_none_or(|l| l.settled());
         let Some((path, asked)) = self.shot.as_mut() else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let delay: f64 = std::env::var("MC_STUDIO_SHOT_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(2.0);
@@ -497,6 +589,7 @@ impl eframe::App for App {
             self.last_title = title;
         }
         self.shortcuts(ctx);
+        self.poll_live(ctx);
         self.poll_fly(ctx);
         self.follow_page_change();
         let ore_focus = self.ore_focus_block();
@@ -543,7 +636,19 @@ impl eframe::App for App {
                 self.page = page;
             }
 
-            let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(mid));
+            // live mode: the server panel on top of the pages
+            let mut pages = mid;
+            if let Some(live) = self.live.as_mut() {
+                let h = (mid.height() * 0.45).clamp(180.0, 380.0);
+                let panel_rect = egui::Rect::from_min_size(mid.min, egui::vec2(mid.width(), h));
+                pages = egui::Rect::from_min_max(egui::pos2(mid.min.x, panel_rect.max.y + 10.0), mid.max);
+                let mut lvui = ui.new_child(egui::UiBuilder::new().max_rect(panel_rect));
+                let (cfg, hash, valid) = (self.editor.cfg(), self.editor.hash(), self.editor.issues().is_empty());
+                egui::ScrollArea::vertical().id_salt("live-panel").auto_shrink([false, false]).show(&mut lvui, |ui| live.panel(ui, cfg, hash, valid));
+                let rule = if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) };
+                ui.painter().line_segment([egui::pos2(mid.min.x, panel_rect.max.y + 5.0), egui::pos2(mid.max.x, panel_rect.max.y + 5.0)], egui::Stroke::new(1.0, rule));
+            }
+            let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(pages));
             if let Some(page) = Self::middle(&mut mui, self.page, &cx, &mut ops) {
                 self.page = page;
             }
@@ -616,6 +721,14 @@ impl App {
             }
             if ui.button("Open pack ...").on_hover_text("Open a config pack (JSON)").clicked() {
                 action = Some(Action::OpenPack);
+            }
+            if self.live.is_some() {
+                if ui.button("Disconnect").on_hover_text("Close the connection to the server; the document stays open").clicked() {
+                    self.live = None;
+                    self.message = Some((true, "Disconnected.".to_string()));
+                }
+            } else if ui.button("Connect to server ...").on_hover_text("Connect to a running server with the worldgen extension on (its folder holds worldgen/admin.json): publish and activate configs live").clicked() {
+                action = Some(Action::PickServer);
             }
             egui::ComboBox::from_id_salt("preset").selected_text("New from preset").width(150.0).show_ui(ui, |ui| {
                 for info in PRESETS {
@@ -788,7 +901,11 @@ impl App {
             }
         });
         egui::ScrollArea::vertical().id_salt("preview").auto_shrink([false, false]).show(ui, |ui| {
-            let world_seed = if let Source::World(w) = source { Some(w.seed) } else { None };
+            let world_seed = match source {
+                Source::World(w) => Some(w.seed),
+                Source::Live(l) => Some(l.seed),
+                _ => None,
+            };
             map.area_chunks = if *tab == PreviewTab::Map && map.picked().is_some() { v3.region_chunks() } else { 0 };
             // both tabs keep following the document, so switching is instant
             let input = map_ui::MapInput { gen: &editor.cfg().gen, hash: editor.hash(), valid: editor.issues().is_empty(), world_seed };
@@ -831,6 +948,11 @@ impl App {
             ui.add_space(6.0);
             ui.label(format!("World '{}'", w.name));
             ui.weak(format!("seed {}   {}", w.seed, w.generator));
+        }
+        if let Source::Live(l) = source {
+            ui.add_space(6.0);
+            ui.label(format!("Server world '{}'", l.name));
+            ui.weak(format!("seed {}", l.seed));
         }
     }
 
@@ -889,6 +1011,9 @@ mod tests {
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
             fly_shot: None,
+            live: None,
+            deferred_sets: None,
+            live_hook: None,
         };
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(app.editor.dirty());
@@ -989,10 +1114,49 @@ mod tests {
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
             fly_shot: None,
+            live: None,
+            deferred_sets: None,
+            live_hook: None,
         };
         assert!(app.read_only());
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(!app.editor.dirty(), "no edit reaches a world the game holds");
+    }
+
+    #[test]
+    fn a_live_connection_opens_the_active_version_and_a_stored_document_is_clean() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _server = live::tests::fake_server(tmp.path(), true);
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        app.apply(vec![Op::Set("terrain.sea_level".into(), json!(66))], 0.0);
+        app.connect_server(&ctx, tmp.path().to_path_buf());
+        let start = std::time::Instant::now();
+        while !matches!(app.source, Source::Live(_)) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "no connection: {:?}", app.message);
+            app.poll_live(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // the active version replaced the document
+        assert_eq!(app.editor.cfg().gen.terrain.sea_level, 63);
+        assert!(!app.editor.dirty());
+        assert!(app.source_text().contains("fake"));
+        assert!(!app.read_only(), "a live document can be edited");
+        // an edit makes it dirty; once the server holds it as a version it is clean again
+        app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 1.0);
+        assert!(app.editor.dirty());
+        let cfg = Box::new(app.editor.cfg().clone());
+        app.live.as_mut().unwrap().send(live::Cmd::Publish { cfg, activate: false });
+        let start = std::time::Instant::now();
+        while app.editor.dirty() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "never clean");
+            app.poll_live(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(app.editor.cfg().gen.terrain.sea_level, 70);
+        // Disconnect keeps the document
+        app.live = None;
+        assert_eq!(app.editor.cfg().gen.terrain.sea_level, 70);
     }
 
     #[test]

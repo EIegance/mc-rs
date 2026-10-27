@@ -1652,6 +1652,7 @@ dependencies = [
  "png",
  "rand",
  "rsa",
+ "serde_json",
  "socket2",
  "winresource",
  "zip",
