@@ -578,6 +578,7 @@ fn rivers_of_the_old_chunks_run_on_into_the_zone() {
                 let p = make(&mut plain, x + dx, z);
                 let o = old.biome_source.get_biomes((x + dx) * 16, z * 16, 16, 16);
                 let (mut n, mut k) = (0, 0);
+                #[allow(clippy::needless_range_loop)]
                 for i in 0..256 {
                     if is_river(o[i]) {
                         n += 1;
@@ -612,8 +613,7 @@ fn no_new_structure_start_within_reach_of_an_old_chunk() {
         let (mut free_total, mut free_near, mut blocked_total) = (0, 0, 0);
         // mineshafts with every random roll passing but the distance one: a few dozen starts around the 3 x 3 old chunks
         for d in 0..1 {
-            let mut cfg = mc_core::gen_config::StructureConfig::default();
-            cfg.mineshaft_chance = 1.0;
+            let cfg = mc_core::gen_config::StructureConfig { mineshaft_chance: 1.0, ..Default::default() };
             let _ = d;
             let run = |blend: bool| {
                 let mut feature = StructureFeature::from_config(StartKind::Mineshaft, &cfg);
