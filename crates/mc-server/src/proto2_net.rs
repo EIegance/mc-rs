@@ -212,9 +212,13 @@ impl Net {
                 // what exists in the column among them (a stored band is parsed now)
                 let mut exists = 0u64;
                 if window != 0 {
-                    let has_sky = world.has_sky_light;
-                    let Some(chunk) = world.chunk_mut(gx, gz) else { continue };
-                    let _ = chunk.ensure_all_bands(has_sky);
+                    // (WG-D4: the bands of the window are made readable by the world - parsed, the deep stub made, lit - not woken)
+                    for band in mc_core::chunk_bands::Band::ALL {
+                        if band_sections().any(|sy| window & bit(sy) != 0 && mc_core::chunk_bands::Band::of_y(sy << 4) == Some(band)) {
+                            world.make_band_readable(gx, gz, band);
+                        }
+                    }
+                    let Some(chunk) = world.chunk(gx, gz) else { continue };
                     for sy in band_sections() {
                         if window & bit(sy) != 0 && chunk.section_at(sy << 4).is_some_and(|s| !s.is_empty()) {
                             exists |= bit(sy);

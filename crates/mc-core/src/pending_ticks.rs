@@ -270,6 +270,70 @@ impl PendingTicks {
         }
     }
 
+    /// Every tick of chunk `key` (by its position) that `pred` accepts leaves both collections, as `pop_first` takes one (WG-D4: the ticks of
+    /// a band that goes to sleep). They come back in the chunk's creation order.
+    pub(crate) fn extract_in_chunk(&mut self, key: (i32, i32), mut pred: impl FnMut(&TickEntry) -> bool) -> Vec<TickEntry> {
+        let handles: Vec<u32> = {
+            let mut v = Vec::new();
+            let mut h = self.chunks.get(&key).map_or(NONE, |c| c.head);
+            while h != NONE {
+                let n = &self.nodes[h as usize];
+                if pred(&n.e) {
+                    v.push(h);
+                }
+                h = n.next;
+            }
+            v
+        };
+        let mut out = Vec::with_capacity(handles.len());
+        for h in handles {
+            let Node { e, prev, next, .. } = self.nodes[h as usize];
+            // the order
+            let mut ent = match self.by_time.entry(e.time) {
+                std::collections::btree_map::Entry::Occupied(o) => o,
+                std::collections::btree_map::Entry::Vacant(_) => unreachable!("a pending tick's time bucket"),
+            };
+            let b = ent.get_mut();
+            let gi = b.groups.iter().position(|g| g.priority == e.priority).expect("a pending tick's priority group");
+            let q = &mut b.groups[gi].q;
+            let at = q.iter().position(|&x| x == h).expect("a pending tick in its queue");
+            q.remove(at);
+            if q.is_empty() {
+                b.groups.remove(gi);
+                if b.groups.is_empty() {
+                    ent.remove();
+                }
+            }
+            // the chunk's list and hash set
+            let c = self.chunks.get_mut(&key).expect("a pending tick's chunk");
+            if prev == NONE {
+                c.head = next;
+            } else {
+                self.nodes[prev as usize].next = next;
+            }
+            if next == NONE {
+                c.tail = prev;
+            } else {
+                self.nodes[next as usize].prev = prev;
+            }
+            c.n -= 1;
+            let lk = local_key(&e);
+            if let Some(bl) = c.at.get_mut(&lk) {
+                if bl.remove_first_equal(e.block) {
+                    c.at.remove(&lk);
+                }
+            }
+            if c.n == 0 {
+                debug_assert!(c.at.is_empty());
+                self.chunks.remove(&key);
+            }
+            self.free.push(h);
+            self.len -= 1;
+            out.push(e);
+        }
+        out
+    }
+
     /// The first tick leaves the ordered set (and its chunk's list); the hash set loses one equal block entry at its
     /// position (`scheduledTicks.remove(t)`).
     pub(crate) fn pop_first(&mut self) -> Option<TickEntry> {

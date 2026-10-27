@@ -119,13 +119,21 @@ impl World {
             }
         }
         let mut saved = Vec::new();
+        // (WG-D4: the entities standing in a band of a world with bands are saved in the band's blob)
+        let mut banded: [Vec<NbtCompound>; 2] = Default::default();
         for id in &ids {
+            let band = self.entity_map.get(id).and_then(|e| self.entity_band(e));
             if let Some(n) = crate::entity_nbt::save_entity(self, *id, true) {
-                saved.push(n);
+                match band {
+                    Some(b) => banded[b.index()].push(n),
+                    None => saved.push(n),
+                }
             }
         }
-        let root = self.storage.is_some().then(|| self.chunk_root_indexed(cx, cz, &saved, index));
+        let root = self.storage.is_some().then(|| self.chunk_root_banded(cx, cz, &saved, banded.clone(), index));
         if root.is_none() {
+            // (kept in memory: the banded ones too, in the list; `reload_saved_chunk` sets them apart again)
+            saved.extend(banded.into_iter().flatten());
             self.saved_entities.insert((cx, cz), saved);
         }
         self.entities_to_remove.extend(ids);

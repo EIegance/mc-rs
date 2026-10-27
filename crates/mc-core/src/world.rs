@@ -38,6 +38,9 @@ mod drops;
 mod entities;
 pub use entities::{section_class, EntityColumn, SectionEntry};
 mod chunk_cache;
+mod band_load;
+mod band_light;
+pub use band_load::{BandLoad, BandLoadConfig, BandStatus, DeepFill};
 mod chunk_lookup;
 mod players;
 mod client_player;
@@ -726,7 +729,7 @@ pub struct World {
     pub saved_entities: crate::pos_hash::ChunkMap<Vec<NbtCompound>>,
     /// The entities of each chunk whose id the port cannot make (`read_entity` gives None: villagers, item frames,
     /// paintings, minecarts, ...), as stored, in their list order. Inert: never ticked, tracked or sent; written back
-    /// unchanged after the port's own entities whenever the chunk is saved (see `chunk_root_indexed`). Kept by position, so a
+    /// unchanged after the port's own entities whenever the chunk is saved (see `chunk_root_banded`). Kept by position, so a
     /// chunk that unloads and loads again keeps them.
     pub foreign_entities: crate::pos_hash::ChunkMap<Vec<NbtCompound>>,
     /// `World.entitiesToRemove`.
@@ -925,6 +928,8 @@ pub struct World {
     /// Not vanilla (extension `worldgen`, WG-D2): the world's vertical bounds. Vanilla (`0..256`) by default: then no chunk has bands and every
     /// accessor takes its old path. Set with [`World::set_bounds`] before chunks load.
     bounds: WorldBounds,
+    /// Extension `worldgen` (WG-D4): the vertical loading of the bands. Idle in a vanilla-bounds world.
+    pub band_load: band_load::BandLoad,
     /// A client world's `Dimension.biomeSource` (no chunk source): `new BiomeSource(world)` over the settings' seed, which the client makes
     /// 0 (`new WorldSettings(0L, ..)`); made on first use.
     client_biome_source: Option<Box<crate::biome_source::BiomeSource>>,
@@ -1121,6 +1126,7 @@ impl World {
             empty_for_missing: false,
             empty_chunk: Chunk::empty(0, 0),
             bounds: WorldBounds::VANILLA,
+            band_load: Default::default(),
             client_biome_source: None,
             empty_biomes: Box::new([255; 256]),
             source: None,
@@ -1256,6 +1262,10 @@ impl World {
                 t.time = (delay as i64).wrapping_add(self.time);
                 t.priority = priority;
             }
+            // (WG-D4: a tick for a band that is not awake is kept with the band)
+            if (y as u32) >= 256 && self.dormant_tick_for(&t) {
+                return;
+            }
             self.insert_tick(t, tick_id);
         }
     }
@@ -1280,6 +1290,15 @@ impl World {
     /// `getActualLight(x, y, z)`: `WorldChunk.getActualLightAt(x, y, z, 0)` = max(sky, block); a missing section
     /// counts as full sky light (15) in a world with sky.
     pub fn get_actual_light(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        if !self.bounds.is_vanilla() && !(0..256).contains(&y) {
+            // a row of a band (the light of an unparsed band is its approximation, see `band_light.rs`)
+            if !self.bounds.contains_y(y) || !in_world(x, z) {
+                return 0;
+            }
+            self.chunk_at(x >> 4, z >> 4);
+            let sky = self.bl_get(LightType::Sky, x, y, z);
+            return i32::from(sky.max(self.bl_get(LightType::Block, x, y, z)));
+        }
         if y < 0 {
             return 0;
         }
@@ -1488,6 +1507,7 @@ impl World {
         self.be_list.extend(others);
         self.chunk_list.push((chunk.x, chunk.z));
         self.chunks.insert((chunk.x, chunk.z), chunk);
+        self.watch_chunk(cx, cz);
     }
 
     /// Every chunk in memory, by chunk position.
@@ -1637,6 +1657,7 @@ impl World {
         self.chunk_list.push((cx, cz));
         c.adopt_bounds(self.bounds);
         self.chunks.insert((cx, cz), c);
+        self.watch_chunk(cx, cz);
         // chunk.load(): adds its entities / block entities to the world (none when generated)
         // population's features are their own instances with notifyNeighbors = false, even when this chunk is
         // generated in the middle of a sapling's (notifying) tree
@@ -1703,7 +1724,13 @@ impl World {
         let chunk = Chunk::load_level(level, cx, cz, self.has_sky_light, &mut ticks)
             .expect("a saved chunk reads back")
             .expect("a saved chunk has a Level and Sections");
+        // (WG-D4: a tick of this column in a band, from a list written before the bands kept their own, is dormant until the band wakes)
+        let mut band_ticks: Vec<crate::chunk::StoredTick> = Vec::new();
         for t in &ticks {
+            if !self.bounds.is_vanilla() && crate::chunk_bands::Band::of_y(t.y).is_some() && self.bounds.contains_y(t.y) && t.x >> 4 == cx && t.z >> 4 == cz {
+                band_ticks.push(*t);
+                continue;
+            }
             self.load_scheduled_tick(t);
         }
         if let Some(source) = self.source.as_mut() {
@@ -1712,63 +1739,19 @@ impl World {
             }
         }
         self.insert_chunk(chunk);
+        if !band_ticks.is_empty() {
+            self.divert_band_ticks(cx, cz, band_ticks);
+        }
         if self.server_relight {
             // (the extension: its lit neighbours' border light is checked when it is lit)
             self.loaded_mut(cx, cz).light_edge_check = true;
         }
         // AnvilChunkStorage.loadChunk: the saved entities are made (in list order) and put into the chunk's lists; then
         // WorldChunk.load() hands them to the world
-        let mut loaded = Vec::new();
-        let mut foreign = Vec::new();
-        // (rider, vehicle) as indices of `loaded`
-        let mut mounts: Vec<(usize, usize)> = Vec::new();
-        for n in self.saved_entities.get(&(cx, cz)).cloned().unwrap_or_default() {
-            match self.read_entity(&n) {
-                Some(mut e) => {
-                    let id = {
-                        self.next_entity_id += 1;
-                        self.next_entity_id
-                    };
-                    e.base_mut().id = id;
-                    let mut rider = loaded.len();
-                    loaded.push(e);
-                    // the vehicles it sits on (`Riding`, down the chain): made and added to the chunk after it, the rider mounted on each
-                    let mut tag = n.clone();
-                    while let Some(crate::nbt::Nbt::Compound(r)) = tag.get("Riding").cloned() {
-                        let Some(mut v) = self.read_entity(&r) else {
-                            // (a link that cannot be made ends the chain)
-                            break;
-                        };
-                        self.next_entity_id += 1;
-                        v.base_mut().id = self.next_entity_id;
-                        mounts.push((rider, loaded.len()));
-                        rider = loaded.len();
-                        loaded.push(v);
-                        tag = r;
-                    }
-                }
-                // an id the port cannot make (`read_entity` returns before it draws anything for those) or a damaged
-                // tag: kept as stored
-                None => foreign.push(n),
-            }
-        }
-        if !foreign.is_empty() {
-            self.foreign_entities.entry((cx, cz)).or_default().extend(foreign);
-        }
-        let mut ids = Vec::with_capacity(loaded.len());
-        for e in loaded {
-            self.add_loaded_entity_in(e, Some((cx, cz)));
-            ids.push(self.next_entity_id);
-        }
-        // Entity.startRiding(vehicle), for each link of each chain
-        for (r, v) in mounts {
-            let (rid, vid) = (ids[r], ids[v]);
-            let rb = self.entity_map.get_mut(&rid).expect("the loaded rider").base_mut();
-            rb.riding_pitch_delta = 0.0;
-            rb.riding_yaw_delta = 0.0;
-            rb.vehicle = Some(vid);
-            self.entity_map.get_mut(&vid).expect("the loaded vehicle").base_mut().rider = Some(rid);
-        }
+        let saved = self.saved_entities.get(&(cx, cz)).cloned().unwrap_or_default();
+        // (WG-D4: the ones standing in a band of a world with bands wait for the band)
+        let saved = self.divert_band_entities(cx, cz, saved);
+        self.spawn_saved_entities(cx, cz, saved);
         self.populate_neighbors(cx, cz);
         if self.server_relight {
             // the extension: a populated chunk from storage may complete its own and its +x / +z neighbours' readiness
@@ -1932,16 +1915,17 @@ impl World {
     /// band that holds `y` parsed. A band that cannot be read stays air (the error is not a vanilla outcome: the chunk keeps its stored blob).
     #[inline(never)]
     fn band_chunk(&mut self, cx: i32, cz: i32, y: i32) -> Option<&mut Chunk> {
-        let has_sky = self.has_sky_light;
         if !self.chunks.contains_key(&(cx, cz)) {
             if self.empty_for_missing {
                 return None;
             }
             self.chunk_at(cx, cz);
         }
-        let c = self.chunks.get_mut(&(cx, cz))?;
-        let _ = c.ensure_band_at(y, has_sky);
-        Some(c)
+        // (WG-D4: the band is parsed, its pristine deep sections made and its light computed; its content is not woken by this)
+        if let Some(band) = crate::chunk_bands::Band::of_y(y) {
+            self.band_ready(cx, cz, band);
+        }
+        self.chunks.get_mut(&(cx, cz))
     }
 
     /// `getBlock(x, y, z)`. (SP10: a small inlinable body for the common case, a chunk found in the slot cache; the rest
@@ -2028,13 +2012,28 @@ impl World {
     /// `getLight(type, x, y, z)`: y is clamped to 0..255 (unlike `setLight`), unloaded chunks give the default.
     #[inline]
     pub fn get_light(&self, t: LightType, x: i32, y: i32, z: i32) -> i32 {
-        let y = y.clamp(0, 255);
+        if (y as u32) >= 256 {
+            return self.get_light_outside(t, x, y, z);
+        }
         if in_world(x, z) {
             if let Some(c) = self.chunks.get_cached(&(x >> 4, z >> 4)) {
                 return Self::light_in(c, self.has_sky_light, t, x & 15, y, z & 15);
             }
         }
         self.get_light_slow(t, x, y, z)
+    }
+
+    /// `getLight` for a row outside the core band: clamped to it in a vanilla-bounds world, the band's light (or its approximation, see
+    /// `band_light.rs`) in a world with bands.
+    #[inline(never)]
+    fn get_light_outside(&self, t: LightType, x: i32, y: i32, z: i32) -> i32 {
+        if self.bounds.is_vanilla() {
+            return self.get_light(t, x, y.clamp(0, 255), z);
+        }
+        if !in_world(x, z) || !(self.chunks.contains_key(&(x >> 4, z >> 4)) || self.assumed_loaded.contains(&(x >> 4, z >> 4))) {
+            return t.default_value();
+        }
+        i32::from(self.bl_get(t, x, y, z))
     }
 
     #[inline(never)]
@@ -2079,6 +2078,9 @@ impl World {
     /// re-runs `populateHeightMap` for the whole chunk (vanilla).
     pub fn set_light(&mut self, t: LightType, x: i32, y: i32, z: i32, light: i32) {
         if !in_world(x, z) || !(0..256).contains(&y) {
+            if !self.bounds.is_vanilla() && self.bounds.contains_y(y) && in_world(x, z) {
+                self.bl_set(t, x, y, z, light.clamp(0, 15) as u8);
+            }
             return;
         }
         let has_sky = self.has_sky_light;
@@ -2136,7 +2138,7 @@ impl World {
             return false;
         }
         if (y as u32) >= 256 {
-            let changed = self.set_block_band(x, y, z, id, metadata);
+            let changed = self.set_block_band(x, y, z, id, metadata, flags);
             // (WG-D5: the chunk map sends a band row's change with the protocol v2 packets)
             if changed && flags & 2 != 0 && self.log_changes {
                 self.changed_blocks.push((x, y, z));
@@ -2167,7 +2169,7 @@ impl World {
     /// when the block is not air), the section's counters, the column's height and the chunk's block entity map follow. NOT done yet, because
     /// they belong to the slices after this one: sky / block light (D4), the add / remove callbacks and neighbour updates of the block
     /// (D3: fluids, redstone, falling blocks), and the block-change packet (D5: today's carries y in a byte). Returns whether a block changed.
-    fn set_block_band(&mut self, x: i32, y: i32, z: i32, id: i32, metadata: i32) -> bool {
+    fn set_block_band(&mut self, x: i32, y: i32, z: i32, id: i32, metadata: i32, flags: i32) -> bool {
         let has_sky = self.has_sky_light;
         let (lx, lz) = (x & 15, z & 15);
         let Some(c) = self.band_chunk(x >> 4, z >> 4, y) else { return false };
@@ -2180,14 +2182,37 @@ impl World {
             in_bitmap(&REMOVABLE_MAP, old) && in_bitmap(&PLACEABLE_MAP, id),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
+        // (a section made by this write starts with the sky light its columns have, not with a full 15: the heights are the old ones)
+        let made = id != 0 && c.section_at(y).is_none();
+        let old_height = c.height_map[(lz << 4 | lx) as usize];
         if !c.set_block(lx, y, lz, id, metadata, has_sky) {
             return false;
+        }
+        if made && has_sky {
+            let heights = c.height_map.clone();
+            if let Some(s) = c.section_at_light_mut(y) {
+                relight_ext::init_section_sky(s, &heights);
+            }
         }
         if old != id && block::has_block_entity(old) {
             c.block_entities.remove(&crate::chunk::BlockPos { x: lx, y, z: lz });
             c.forget_kept_block_entity(x, y, z);
         }
         c.update_column_height_after_write(lx, y, lz, id);
+        let new_height = c.height_map[(lz << 4 | lx) as usize];
+        // light: the heights changed the sky access of the cells between, then the cell itself (vanilla's `checkLight` after the write)
+        if new_height != old_height {
+            self.band_height_changed(x, z, old_height, new_height);
+        }
+        self.band_relight_cell(x, y, z);
+        // `flags & 1`: the neighbours are told (with the old block id), as for a core row. Flag 2 (the block-change packet) is WG-D5's: the
+        // packet cannot carry this y yet.
+        if flags & 1 != 0 && !self.is_multiplayer {
+            self.update_neighbors(x, y, z, old);
+            if block::by_id(id).is_some_and(|b| b.is_analog_signal_source) {
+                self.update_neighbor_comparators(x, y, z, id);
+            }
+        }
         true
     }
 
@@ -2241,9 +2266,16 @@ impl World {
                 return false;
             }
             c.section_at_mut(y).expect("checked above").set_metadata(lx, y & 15, lz, metadata);
-            // (no neighbour updates or light for a band row yet: see `set_block_band`; the change reaches v2 clients)
+            // (flag 1: the neighbours are told; flag 2: the change reaches v2 clients through the chunk map, WG-D5)
             if flags & 2 != 0 && self.log_changes {
                 self.changed_blocks.push((x, y, z));
+            }
+            if flags & 1 != 0 && !self.is_multiplayer {
+                let id = self.get_block(x, y, z);
+                self.update_neighbors(x, y, z, id);
+                if block::by_id(id).is_some_and(|b| b.is_analog_signal_source) {
+                    self.update_neighbor_comparators(x, y, z, id);
+                }
             }
             return true;
         }
@@ -2460,7 +2492,8 @@ impl World {
         let has_sky = self.has_sky_light;
         let col = (lz << 4 | lx) as usize;
         let c = self.loaded(cx, cz);
-        let old = c.height_map[col] & 0xFF;
+        // (`& 0xFF` is vanilla's; a world with bands has real heights above 255)
+        let old = if self.bounds.is_vanilla() { c.height_map[col] & 0xFF } else { c.height_map[col] };
         let mut h = if y > old { y } else { old };
         while h > 0 && block::opacity(c.get_block(lx, h - 1, lz)) == 0 {
             h -= 1;
@@ -2560,6 +2593,20 @@ impl World {
 
     /// `checkLight(x, y, z)`.
     pub fn check_light(&mut self, x: i32, y: i32, z: i32) {
+        if self.bounds.is_vanilla() {
+            return self.check_light_core(x, y, z);
+        }
+        // a world with bands (WG-D4): a row of a band, and a core row whose light can reach across a band edge, are relit by the band engine
+        // (vanilla's rules over the whole height, see `band_light.rs`); the rest of the core band by vanilla's code
+        if !(band_light::EDGE_REACH..256 - band_light::EDGE_REACH).contains(&y) {
+            self.band_relight_cell(x, y, z);
+            return;
+        }
+        self.check_light_core(x, y, z);
+    }
+
+    /// `checkLight` for the core band: vanilla's rules.
+    fn check_light_core(&mut self, x: i32, y: i32, z: i32) {
         if self.server_relight {
             // the extension: the engine relights the cell and the column changes the height map recorded
             let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Light);
@@ -2577,7 +2624,7 @@ impl World {
         // SP10: a cell in the world away from its chunk's x / z edges has all six neighbours in the same, loaded chunk: one lookup
         // for the sky test, the block and the six lights (the same reads, the same order, through `light_in`)
         let (lx, lz) = (x & 15, z & 15);
-        if (1..15).contains(&lx) && (1..15).contains(&lz) && in_world(x, z) {
+        if (1..15).contains(&lx) && (1..15).contains(&lz) && in_world(x, z) && (self.bounds.is_vanilla() || (1..255).contains(&y)) {
             if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
                 let fast = Self::find_light_in(c, self.has_sky_light, t, lx, y, lz);
                 #[cfg(debug_assertions)]
