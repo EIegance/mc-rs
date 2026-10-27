@@ -81,8 +81,8 @@ class Plan(unittest.TestCase):
     def tearDown(self):
         self.td.cleanup()
 
-    def plan(self, files, forced=()):
-        return pl.plan(files, self.root, self.ws, self.scripts, forced)
+    def plan(self, files, forced=(), lock_sel=None):
+        return pl.plan(files, self.root, self.ws, self.scripts, forced, lock_sel)
 
     def test_touched_crate_pulls_in_its_dependents(self):
         p = self.plan(["crates/net/src/lib.rs"])
@@ -103,10 +103,13 @@ class Plan(unittest.TestCase):
         self.assertEqual(p["test_crates"], [])
 
     def test_workspace_files_select_everything(self):
-        p = self.plan(["Cargo.lock"])
+        p = self.plan(["Cargo.lock"])  # no comparable lock: the whole workspace
         self.assertTrue(p["all"])
         self.assertIsNone(p["test_crates"])
         self.assertEqual(pl.test_args(p, ["release"]), ["--profile", "release"])
+        self.assertTrue(self.plan(["Cargo.toml"])["all"])  # the root manifest (profiles, members)
+        self.assertTrue(self.plan(["rust-toolchain.toml", "Cargo.lock"], lock_sel={"net"})["all"])  # toolchain = all
+        self.assertTrue(self.plan([".cargo/config.toml"])["all"])
 
     def test_forced_crate(self):
         p = self.plan([], forced=["tool"])
@@ -128,6 +131,106 @@ class Plan(unittest.TestCase):
         self.assertFalse(pl.is_data_file("docs/a.txt"))
         self.assertFalse(pl.is_data_file("Cargo.lock"))
         self.assertFalse(pl.is_data_file("README"))  # not inside a directory
+
+
+def pkg(name, version, deps=(), registry=True):
+    """One [[package]] entry of a Cargo.lock (a workspace crate has no source; an external one a registry source)."""
+    s = f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+    if registry:
+        s += 'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+    if deps:
+        s += "dependencies = [\n" + "".join(f' "{d}",\n' for d in deps) + "]\n"
+    return s + "\n"
+
+
+def graph(serde="1.0.1", net_deps=("core", "serde"), extra=()):
+    """The Cargo.lock of sample_workspace: net -> core, serde; server -> net; client -> server; launcher -> core; tool alone."""
+    return "version = 3\n\n" + "".join([
+        pkg("core", "0.1.0", registry=False), pkg("net", "0.1.0", net_deps, registry=False),
+        pkg("server", "0.1.0", ["net"], registry=False), pkg("client", "0.1.0", ["server"], registry=False),
+        pkg("launcher", "0.1.0", ["core"], registry=False), pkg("tool", "0.1.0", registry=False),
+        pkg("serde", serde), *extra])
+
+
+class LockSelection(unittest.TestCase):
+    """Cargo.lock changes: the crates whose resolved dependency graph changed (plus their reverse dependencies)."""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.root = self.td.name
+        sample_workspace(self.root)
+        self.scripts = Path(self.root, "tools", "scripts")
+        self.scripts.mkdir(parents=True)
+
+    def ws(self):
+        return pl.load_workspace(self.root)
+
+    def test_new_leaf_crate_selects_only_itself(self):
+        crate(self.root, "leaf", deps=["core"])
+        ws = self.ws()
+        sel = pl.lock_selection(graph(), graph(extra=[pkg("leaf", "0.1.0", ["core"], registry=False)]), ws)
+        self.assertEqual(sel, {"leaf"})
+        p = pl.plan(["Cargo.lock", "crates/leaf/src/lib.rs"], self.root, ws, self.scripts, (), sel)
+        self.assertFalse(p["all"])
+        self.assertEqual(p["test_crates"], ["leaf"])
+        self.assertTrue(p["rust"])
+
+    def test_new_dependency_in_one_crate_selects_it_and_its_dependents(self):
+        ws = self.ws()
+        new = graph(net_deps=("core", "serde", "itoa"), extra=[pkg("itoa", "1.0.0")])
+        sel = pl.lock_selection(graph(), new, ws)
+        self.assertEqual(sel, {"net"})  # the crate whose list changed; the new package has no other user
+        p = pl.plan(["Cargo.lock", "crates/net/Cargo.toml"], self.root, ws, self.scripts, (), sel)
+        self.assertEqual(p["test_crates"], ["client", "net", "server"])  # plus the reverse dependencies of net
+
+    def test_version_bump_of_shared_dep_selects_everything_that_uses_it(self):
+        ws = self.ws()
+        sel = pl.lock_selection(graph(), graph(serde="1.0.2"), ws)  # net's own list is unchanged: serde 1.0.1 -> 1.0.2
+        self.assertEqual(sel, {"net", "server", "client"})
+        self.assertNotIn("core", sel)
+        self.assertNotIn("launcher", sel)
+        self.assertNotIn("tool", sel)
+        p = pl.plan(["Cargo.lock"], self.root, ws, self.scripts, (), sel)
+        self.assertEqual(p["test_crates"], ["client", "net", "server"])
+
+    def test_removed_dependency_selects_its_former_users(self):
+        ws = self.ws()
+        new = graph(net_deps=("core",)).replace(pkg("serde", "1.0.1"), "")
+        self.assertEqual(pl.lock_selection(graph(), new, ws), {"net", "server", "client"})
+
+    def test_added_package_nobody_uses_selects_nothing(self):
+        ws = self.ws()
+        sel = pl.lock_selection(graph(), graph(extra=[pkg("zzz", "2.0.0")]), ws)
+        self.assertEqual(sel, set())
+        p = pl.plan(["Cargo.lock"], self.root, ws, self.scripts, (), sel)
+        self.assertEqual(p["test_crates"], [])
+        self.assertFalse(p["rust"])
+
+    def test_unchanged_or_unreadable_lock_is_the_whole_workspace_only_when_unknown(self):
+        ws = self.ws()
+        self.assertEqual(pl.lock_selection(graph(), graph(), ws), set())  # same graph: nothing to test
+        self.assertIsNone(pl.lock_selection(None, graph(), ws))  # the base has no lock (new repository)
+        self.assertIsNone(pl.lock_selection(graph(), "this is = not [toml", ws))
+        self.assertTrue(pl.plan(["Cargo.lock"], self.root, ws, self.scripts, (), None)["all"])
+
+    def test_lock_selection_of_reads_the_merge_base_and_the_working_copy(self):
+        env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+        def git(*a):
+            subprocess.run(["git", *a], cwd=self.root, check=True, capture_output=True, env={**os.environ, **env})
+        git("init", "-q", "-b", "main")
+        write(self.root, "Cargo.lock", graph())
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        git("checkout", "-q", "-b", "feature")
+        write(self.root, "Cargo.lock", graph(serde="1.0.2"))  # committed on the branch
+        git("commit", "-q", "-am", "bump serde")
+        write(self.root, "Cargo.lock", graph(serde="1.0.3"))  # and an uncommitted edit: the working copy is what counts
+        self.assertEqual(pl.lock_selection_of(self.root, "main", self.ws()), {"net", "server", "client"})
+
+    def test_file_at_outside_git_is_none(self):
+        self.assertIsNone(pl.file_at(self.root, "HEAD", "Cargo.lock"))  # no base text: lock_selection -> None (whole)
 
 
 class PythonTests(unittest.TestCase):

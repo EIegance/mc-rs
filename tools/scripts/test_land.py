@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock as mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -45,7 +46,8 @@ class Repo(unittest.TestCase):
         self.calls = []
         self.regen_text = "base\n"  # what the stubbed np_triage writes
         self.regen_calls = 0
-        self.hooks = {n: self.stub(n) for n in ("promote-vm", "clean-worktrees", "vm-disk", "check", "verify", "screens", "clean-merged")}
+        self.hooks = {n: self.stub(n) for n in ("promote-vm", "clean-worktrees", "vm-disk", "vm-target", "check", "verify",
+                                                 "screens", "clean-merged", "clean-verify-targets")}
         self.hooks["regen-np"] = self.regen_stub
 
     def regen_stub(self, c):
@@ -54,7 +56,8 @@ class Repo(unittest.TestCase):
 
     def stub(self, name):
         def f(c):
-            if name != "clean-merged":  # the start / end cleanup of the VMs is not part of the sequence assertions
+            # the start / end cleanups of the VMs are not part of the sequence assertions
+            if name not in ("clean-merged", "clean-verify-targets"):
                 self.calls.append(name)
             if name == "verify":
                 c.verify_note = "verify OK"
@@ -142,7 +145,7 @@ class LandTests(Repo):
         self.branch("worktree-agent-fast", {"f.txt": "f\n"})
         line, rc = self.land("worktree-agent-fast")
         self.assertEqual(rc, 0, line)
-        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "check"])
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "vm-target", "check"])
         self.assertRegex(line, r"^LANDED [0-9a-f]{7,}: 1 branch\(es\), check OK, screens skipped, pushed$")
 
     def test_fast_check_failure_stops_before_push(self):
@@ -230,7 +233,8 @@ class LandTests(Repo):
         head = git(self.root, "rev-parse", "HEAD")
         line, rc = self.land("d", "--dry-run", "--no-push")
         self.assertEqual(rc, 0, line)
-        self.assertTrue(line.startswith("LAND DRY-RUN: 1 branch(es); would run: merge d, promote-vm, clean-worktrees, check"), line)
+        self.assertTrue(line.startswith("LAND DRY-RUN: 1 branch(es); would run: merge d, promote-vm, clean-worktrees, "
+                                        "vm-target, check"), line)
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
         self.assertEqual(self.calls, [])
 
@@ -592,6 +596,109 @@ class HelperTests(unittest.TestCase):
 
     def test_final_line_failed_format(self):
         self.assertTrue(re.match(r"LAND FAILED at x: y \(log", "LAND FAILED at x: y (log z)"))
+
+
+class VmTargetTests(Repo):
+    """The VM cleanups: vm-target before the fast check, the verify targets after the --full gate. remote.ssh is replaced."""
+
+    def ctx(self):
+        c = land.Ctx(land.parse_args([]), self.root, self.reports)
+        self.addCleanup(c.close)
+        return c
+
+    def fake_ssh(self, *replies):
+        """A remote.ssh stand-in: returns (rc, out) from `replies` in turn; sent = [(vm, script text)] of each call."""
+        sent, it = [], iter(replies)
+
+        def ssh(vm, cmd, stdin=None, check=True, retries=3):
+            sent.append((vm, stdin.decode() if stdin else ""))
+            rc, out = next(it)
+            return rc, out.encode(), b""
+        ssh.sent = sent
+        return ssh
+
+    def log(self, c):
+        c._log.flush()
+        return c.log_path.read_text(encoding="utf-8")
+
+    def test_parse_size_gb(self):
+        self.assertEqual(land.parse_size_gb("junk\nSIZE 1048576\n"), 1.0)
+        self.assertEqual(land.parse_size_gb("SIZE 0\n"), 0.0)
+        self.assertIsNone(land.parse_size_gb(""))
+
+    def test_over_cap_target_is_deleted_before_the_check(self):
+        import remote
+        size_kib = (land.TARGET_CAP_GB + 64) * (1 << 20)
+        fake = self.fake_ssh((0, f"SIZE {size_kib}\n"), (0, "removed target-s-main\n"))
+        c = self.ctx()
+        with mock.patch.object(remote, "ssh", fake):
+            land.step_vm_target(c)
+        self.assertEqual([vm for vm, _ in fake.sent], ["aws", "aws"])
+        self.assertIn("NAME=target-s-main", fake.sent[0][1])  # the main checkout's target (snapname_for: s-<dir name>)
+        self.assertIn("NAMES=target-s-main", fake.sent[1][1])
+        self.assertIn("in_use()", fake.sent[1][1])  # a running process's target is kept
+        self.assertIn("removed target-s-main", self.log(c))
+
+    def test_target_under_the_cap_is_kept(self):
+        import remote
+        fake = self.fake_ssh((0, f"SIZE {10 * (1 << 20)}\n"))
+        c = self.ctx()
+        with mock.patch.object(remote, "ssh", fake):
+            land.step_vm_target(c)
+        self.assertEqual(len(fake.sent), 1)
+        self.assertIn("target-s-main is 10.0 GB (cap 50 GB)", self.log(c))
+
+    def test_unreachable_vm_or_failed_delete_only_reports(self):
+        import remote
+        c = self.ctx()
+        with mock.patch.object(remote, "ssh", self.fake_ssh((255, ""))):
+            land.step_vm_target(c)  # no exception: the check goes on
+        self.assertIn("not checked (unreachable)", self.log(c))
+        c = self.ctx()
+        with mock.patch.object(remote, "ssh", self.fake_ssh((0, f"SIZE {99 * (1 << 20)}\n"), (1, ""))):
+            land.step_vm_target(c)
+        self.assertIn("ssh exit 1", self.log(c))
+        c = self.ctx()
+
+        def boom(*a, **k):
+            raise SystemExit("[remote] ssh aws failed")
+        with mock.patch.object(remote, "ssh", boom):
+            land.step_vm_target(c)
+        self.assertIn("not cleaned ([remote] ssh aws failed)", self.log(c))
+
+    def test_verify_targets_are_removed_by_name(self):
+        import remote
+        fake = self.fake_ssh((0, "removed target-verify\nremoved target-verify-perf\n"))
+        c = self.ctx()
+        with mock.patch.object(remote, "ssh", fake):
+            land.step_clean_verify_targets(c)
+        self.assertIn("NAMES='target-verify target-verify-perf'", fake.sent[0][1])
+        self.assertIn("removed target-verify-perf", self.log(c))
+
+    def test_verify_targets_cleaned_after_the_full_gate_success_or_failure(self):
+        cleaned = []
+
+        def rec(c):
+            cleaned.append(list(self.calls))
+        def bad_verify(c):
+            raise land.Fail("verify", "VERIFY FAILED abc")
+        hooks = {**self.hooks, "clean-verify-targets": rec}
+        line, rc = self.land("--full", "--no-push", hooks=hooks)
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(cleaned, [["promote-vm", "vm-disk", "verify", "screens"]])  # after the gate
+        line, rc = self.land("--full", "--no-push", hooks={**hooks, "verify": bad_verify})
+        self.assertEqual(rc, 1, line)
+        self.assertEqual(len(cleaned), 2)
+
+    def test_no_verify_cleanup_without_the_gate(self):
+        cleaned = []
+        hooks = {**self.hooks, "clean-verify-targets": lambda c: cleaned.append(1)}
+        self.branch("worktree-agent-fastone", {"f.txt": "f\n"})
+        line, rc = self.land("worktree-agent-fastone", hooks=hooks)
+        self.assertEqual(rc, 0, line)
+        line, rc = self.land("--full", "--no-verify", "--no-push", hooks=hooks)
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(cleaned, [])
 
 
 if __name__ == "__main__":
