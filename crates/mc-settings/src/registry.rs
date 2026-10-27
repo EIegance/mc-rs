@@ -637,7 +637,7 @@ pub static SETTINGS: &[Setting] = &[
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()
-        .hint("The world generation preset of a new world; used when World Generation is on. Tall Mountains needs a Tall world height."),
+        .hint("The world generation preset of a new world; used when World Generation is on."),
     choice("worldgen-height", WorldGen, "World Height", WORLDGEN_HEIGHTS, "vanilla", NextWorld)
         .dedicated()
         .hint("A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation."),
