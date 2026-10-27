@@ -121,16 +121,19 @@ impl World {
     fn deep_generator_for(&mut self, cx: i32, cz: i32) -> Option<std::sync::Arc<crate::deep_gen::DeepGenerator>> {
         let stamp = self.chunks.get(&(cx, cz)).and_then(|c| c.gen_stamp.clone());
         let src = self.source.as_ref()?;
-        let cfg = match (&stamp, &src.gen_stamp) {
-            (Some(s), cur) if cur.as_ref() != Some(s) => src.blend.as_ref().and_then(|b| b.old_config(s)).unwrap_or_else(|| src.config.clone()),
-            _ => src.config.clone(),
+        let deep = match (&stamp, &src.gen_stamp) {
+            (Some(s), cur) if cur.as_ref() != Some(s) => src.blend.as_ref().and_then(|b| b.old_config(s)).unwrap_or_else(|| src.config.clone()).deep.clone(),
+            // (WG-UPG: a chunk without a stamp in a world that has stamps is an old one - made before the world was upgraded, by the
+            // vanilla config, whose deep section is the default; a later config's deep settings are for the chunks made after it)
+            (None, Some(_)) => crate::gen_config::DeepConfig::default(),
+            _ => src.config.deep.clone(),
         };
         let seed = src.seed;
         let bottom = self.bounds.min_y;
-        if let Some(g) = self.band_load.deep_gens.iter().find(|g| g.config() == &cfg.deep && g.bottom() == bottom && g.seed() == seed) {
+        if let Some(g) = self.band_load.deep_gens.iter().find(|g| g.config() == &deep && g.bottom() == bottom && g.seed() == seed) {
             return Some(g.clone());
         }
-        let g = std::sync::Arc::new(crate::deep_gen::DeepGenerator::new(seed, &cfg.deep, bottom));
+        let g = std::sync::Arc::new(crate::deep_gen::DeepGenerator::new(seed, &deep, bottom));
         if self.band_load.deep_gens.len() >= 8 {
             self.band_load.deep_gens.remove(0);
         }

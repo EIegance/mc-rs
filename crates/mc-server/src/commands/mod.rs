@@ -7,6 +7,7 @@
 pub mod admin;
 mod basic;
 mod dmd;
+mod worldgen;
 pub mod jv;
 pub mod player;
 mod scoreboard;
@@ -147,6 +148,8 @@ const EXTENSION_COMMANDS: &[CmdDef] = &[
     CmdDef { name: "setworldspawn", aliases: &[], level: 2, usage: "commands.setworldspawn.usage" },
     // DMD-3 (Dynamic Mob Difficulty): operators only; answers that it is off when the extension is
     CmdDef { name: "mobdifficulty", aliases: &[], level: 3, usage: "commands.mobdifficulty.usage" },
+    // WG-UPG (the worldgen extension): upgrade an existing world to the deep & tall range; answers that it is off when the extension is
+    CmdDef { name: "worldgen", aliases: &[], level: 4, usage: "commands.worldgen.usage" },
 ];
 
 /// `CommandRegistry.commandsByName` (a `HashMap`: its iteration order is the tab-completion order of command names).
@@ -496,6 +499,7 @@ impl Net {
             "spawnpoint" => self.cmd_spawnpoint(world, src, args),
             "setworldspawn" => self.cmd_setworldspawn(world, src, args),
             "mobdifficulty" => self.cmd_mobdifficulty(world, src, args),
+            "worldgen" => self.cmd_worldgen(world, src, args),
             "gamerule" => self.cmd_gamerule(world, src, args),
             "clear" => self.cmd_clear(world, src, args),
             "testfor" => self.cmd_testfor(world, src, args),

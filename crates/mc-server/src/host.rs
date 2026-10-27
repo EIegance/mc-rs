@@ -176,6 +176,9 @@ impl Host {
                     // (the extension `worldgen`: the world's own folder, when it has one; a damaged one refuses the world)
                     if cfg.worldgen.is_some() {
                         worldgen = mc_core::worldgen_ext::WorldGenSetup::open(&dir)?;
+                        if worldgen.is_none() && !integrated {
+                            eprintln!("(note) this world predates the worldgen extension and stays vanilla; /worldgen upgrade (or the Server Manager's World Gen page) makes it a deep & tall world, with a backup first");
+                        }
                     }
                     // (WG-D2: the world's vertical bounds, set before its chunks load)
                     if let Some(w) = &worldgen {
@@ -319,6 +322,9 @@ impl Host {
             server.net().dmd_file = Some(cfg.files.join(crate::dmd_config_file::FILE_NAME));
         }
         server.net().nether_allowed = cfg.allow_nether;
+        if cfg.worldgen.is_some() && !integrated {
+            server.net().worldgen_dir = Some(dir.clone());
+        }
         // (hidden test hook of tests/crash_safety.rs: MC_SERVE_TEST_PANIC_TICK=N makes server tick N panic)
         if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {
             server.net().test_panic_tick = v.parse().ok();
@@ -331,6 +337,8 @@ impl Host {
         server.net().generator_key = level.generator_name.clone();
         setup(server.net(), &level);
         std::fs::create_dir_all(&dir).expect("the world directory");
+        // (WG-UPG: the world is open - the upgrade tools look at this file)
+        mc_core::worldgen_upgrade::touch_session_lock(&dir);
         if !integrated || dat.is_none() && old.is_none() {
             write_world(&mut server, &dir, &level, true);
         }
@@ -367,6 +375,10 @@ impl Host {
                 self.autosave();
             }
         }
+        // (WG-UPG: `/worldgen upgrade confirm`)
+        if let Some(preset) = self.server.net().worldgen_upgrade_request.take() {
+            self.upgrade_worldgen(&preset);
+        }
         // `save-all` / `stop` ask for it; the players, the worlds and the data files are written after the tick
         let (save_asked, stop_asked) = {
             let net = self.server.net();
@@ -387,6 +399,23 @@ impl Host {
     /// vanilla's `saveWorlds(boolean)` flag, which only hides its progress log; this server logs nothing on a save.)
     pub fn save(&mut self, _silent: bool) {
         self.save_worlds(true);
+    }
+
+    /// WG-UPG, `/worldgen upgrade confirm`: everything is saved and written out, the world folder is backed up and upgraded to the deep &
+    /// tall range, and the server stops (its loaded world still has the old range; the next start reads the new one). A failure is
+    /// reported on the console and nothing is stopped.
+    fn upgrade_worldgen(&mut self, preset: &str) {
+        self.save(true);
+        self.wait_chunk_io();
+        let opts = mc_core::worldgen_upgrade::UpgradeOptions { preset: preset.to_string(), owner: true, ..Default::default() };
+        match mc_core::worldgen_upgrade::upgrade_world(&self.dir, &opts) {
+            Ok(report) => {
+                eprintln!("{}", report.summary());
+                eprintln!("The world is upgraded. The server stops now: start it again to play the deep & tall world.");
+                self.server.net().stop_requested = true;
+            }
+            Err(e) => eprintln!("The world could not be upgraded: {e}"),
+        }
     }
 
     /// The 900-tick `saveAllWorlds(true)`: as [`Host::save`], but the chunks are only handed to each world's File IO Thread, which
@@ -412,11 +441,14 @@ impl Host {
             self.level.game_type = self.server.net().default_game_mode;
         }
         write_world(&mut self.server, &self.dir, &self.level, wait);
+        mc_core::worldgen_upgrade::touch_session_lock(&self.dir);
     }
 
     /// `MinecraftServer.shutdown()` at a `stop`: the players and the worlds are saved.
     pub fn shutdown(&mut self) {
         self.save(false);
+        // (WG-UPG: closed cleanly; the upgrade tools need not wait for the lock to age)
+        mc_core::worldgen_upgrade::release_session_lock(&self.dir);
     }
 
     /// `MinecraftServer.run`'s `catch (Throwable)` and `finally`: the crash report is written to `FILES/crash-reports/`, then

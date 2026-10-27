@@ -1611,6 +1611,7 @@ dependencies = [
  "mc-jvm",
  "mc-worldgen-config",
  "tempfile",
+ "zip",
 ]
 
 [[package]]

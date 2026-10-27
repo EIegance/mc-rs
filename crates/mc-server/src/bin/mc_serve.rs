@@ -43,6 +43,9 @@ fn main() {
     let mut jar: Option<PathBuf> = None;
     let mut ops: Vec<String> = Vec::new();
     let mut allow_flight_arg = false;
+    let mut upgrade_arg: Option<PathBuf> = None;
+    let mut upgrade_preset = String::from("vanilla");
+    let mut upgrade_range: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value after the option");
@@ -61,8 +64,16 @@ fn main() {
             "--jar" => jar = Some(PathBuf::from(v())),
             "--op" => ops.push(v()),
             "--allow-flight" => allow_flight_arg = true,
+            // WG-UPG: `--upgrade-world <world folder> [--preset <id>] [--range tall|<min_y>:<max_y>]` upgrades a closed world to the deep &
+            // tall range (backup first) and exits; the Server Manager runs it
+            "--upgrade-world" => upgrade_arg = Some(PathBuf::from(v())),
+            "--preset" => upgrade_preset = v(),
+            "--range" => upgrade_range = Some(v()),
             other => panic!("unknown option {other}"),
         }
+    }
+    if let Some(dir) = upgrade_arg {
+        std::process::exit(upgrade_world_command(&dir, &upgrade_preset, upgrade_range.as_deref()));
     }
     // server.properties in the --files dir (`ServerProperties`): read as `DedicatedServer.init()` reads it, a missing key written
     // back with its default. What the command line names is not read (vanilla: `-port`, `--world`).
@@ -365,6 +376,40 @@ fn main() {
 }
 
 /// The English text of the console (`lang/en_US.lang` of a 1.6.4 jar): `--jar`, else the jars in `vendor-private/1.6.4`.
+/// `--upgrade-world`: the exit code (0 = upgraded). The lines are what the Server Manager shows.
+fn upgrade_world_command(dir: &std::path::Path, preset: &str, range: Option<&str>) -> i32 {
+    use mc_core::worldgen_upgrade as upg;
+    let bounds = match range {
+        None | Some("tall") => Ok(mc_worldgen_config::WorldBounds::TALL),
+        Some(r) => r
+            .split_once(':')
+            .and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)))
+            .ok_or_else(|| format!("--range {r}: use tall or <min_y>:<max_y>, e.g. -128:512"))
+            .and_then(|(a, b)| mc_worldgen_config::WorldBounds::new(a, b)),
+    };
+    let bounds = match bounds {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    println!("{}", upg::warning(bounds));
+    println!("Making the backup of {} ...", dir.display());
+    let opts = upg::UpgradeOptions { bounds, preset: preset.to_string(), owner: false };
+    match upg::upgrade_world(dir, &opts) {
+        Ok(report) => {
+            println!("{}", report.summary());
+            println!("Done. Turn on worldgen (server.properties) and start the server to play the deep & tall world.");
+            0
+        }
+        Err(e) => {
+            eprintln!("The world was not upgraded: {e}");
+            1
+        }
+    }
+}
+
 fn load_lang(jar: Option<&std::path::Path>) -> Option<mc_server::commands::Lang> {
     let mut candidates: Vec<PathBuf> = jar.map(|j| vec![j.to_path_buf()]).unwrap_or_default();
     for base in [".", "..", "../..", "../../.."] {

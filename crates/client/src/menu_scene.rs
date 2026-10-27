@@ -98,6 +98,7 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
         "select_world" => Box::new(worlds::SelectWorldScreen::new()),
         "create_world" => Box::new(worlds::CreateWorldScreen::new(ctx)),
         "edit_world" => Box::new(worlds::EditWorldScreen::new(name.unwrap_or_else(|| "World1".into()))),
+        "upgrade_world" => Box::new(crate::upgrade_world_screen::UpgradeWorldScreen::new(worlds::saves_dir(ctx).join(name.unwrap_or_else(|| "World1".into())))),
         "delete_confirm" => Box::new(worlds::delete_confirm_screen(ctx, &name.unwrap_or_else(|| "New World".into()), 0)),
         "multiplayer" => Box::new(multiplayer::MultiplayerScreen::new()),
         "add_server" => {

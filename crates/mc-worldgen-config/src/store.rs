@@ -123,6 +123,17 @@ impl WorldGenStore {
     /// Make the folder of a new world: `first` becomes version 0 and the active one. Refuses an invalid config and a folder that
     /// already exists.
     pub fn create(world_dir: &Path, first: &WorldgenConfig) -> Result<Self> {
+        Self::create_impl(world_dir, first, true)
+    }
+
+    /// The folder of a world that ALREADY has chunks (WG-UPG, the upgrade of an old world): like [`create`](Self::create), but version 0 takes
+    /// no frontier. Every existing chunk is vanilla-config terrain and version 0 is the vanilla config, so nothing is foreign yet and new
+    /// chunks continue the old terrain exactly; the first activation of another version snapshots the frontier (the existing chunks).
+    pub fn create_for_existing_world(world_dir: &Path, first: &WorldgenConfig) -> Result<Self> {
+        Self::create_impl(world_dir, first, false)
+    }
+
+    fn create_impl(world_dir: &Path, first: &WorldgenConfig, frontier: bool) -> Result<Self> {
         let root = Self::folder(world_dir);
         if root.exists() {
             return Err(StoreError(format!("{}: already exists", root.display())));
@@ -136,7 +147,7 @@ impl WorldGenStore {
         let mut store = Self { root, versions: Vec::new(), active: 0, registry: BiomeRegistry::vanilla() };
         io(&store.root, std::fs::write(store.root.join("biome_ids.json"), store.registry.to_json()))?;
         let number = store.add_version(first)?;
-        store.activate(number)?;
+        store.activate_impl(number, frontier)?;
         Ok(store)
     }
 
@@ -272,8 +283,12 @@ impl WorldGenStore {
 
     /// New chunks use this version from now on (chunks already made keep their stamp).
     pub fn activate(&mut self, number: u32) -> Result<()> {
+        self.activate_impl(number, true)
+    }
+
+    fn activate_impl(&mut self, number: u32, frontier: bool) -> Result<()> {
         let info = self.versions.iter().find(|v| v.number == number).cloned().ok_or_else(|| StoreError(format!("version {number} does not exist")))?;
-        if self.active != number || self.versions.len() == 1 {
+        if frontier && (self.active != number || self.versions.len() == 1) {
             // the frontier first: a failure leaves the old version active
             self.snapshot_frontier(number)?;
         }
