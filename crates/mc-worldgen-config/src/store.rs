@@ -239,6 +239,12 @@ impl WorldGenStore {
         self.versions.iter().find(|v| v.hash == hash).map(|v| self.load_version(v))
     }
 
+    /// A detached reader of this folder's stored versions (for the generator threads of chunk blending: they need the config an old
+    /// chunk's stamp names, long after this store is gone from their reach).
+    pub fn config_loader(&self) -> ConfigLoader {
+        ConfigLoader { root: self.root.clone(), versions: self.versions.clone(), context: self.context() }
+    }
+
     /// Store `cfg` as a version (the number of the identical one when it exists already; versions are immutable and never
     /// duplicated). Does not activate it.
     pub fn add_version(&mut self, cfg: &WorldgenConfig) -> Result<u32> {
@@ -329,5 +335,24 @@ impl WorldGenStore {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.root.join("history.log")) {
             let _ = std::io::Write::write_all(&mut f, line.as_bytes());
         }
+    }
+}
+
+/// Reads the versions of a `worldgen/` folder by hash; a snapshot of the version list at the time it was made (versions are immutable,
+/// and a stamp can only name a version that existed when its chunk was made).
+#[derive(Clone, Debug)]
+pub struct ConfigLoader {
+    root: PathBuf,
+    versions: Vec<VersionInfo>,
+    context: Context,
+}
+
+impl ConfigLoader {
+    /// The config with this hash; `None` when the world has no such version or its file cannot be read / was edited.
+    pub fn config_for_hash(&self, hash: &str) -> Option<WorldgenConfig> {
+        let v = self.versions.iter().find(|v| v.hash == hash)?;
+        let text = std::fs::read_to_string(self.root.join("versions").join(v.file_name())).ok()?;
+        let cfg = WorldgenConfig::load_with(&text, &self.context).ok()?;
+        (cfg.content_hash() == v.hash).then_some(cfg)
     }
 }

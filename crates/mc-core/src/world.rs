@@ -1589,6 +1589,7 @@ impl World {
             }
             (made, _) => made,
         };
+        let mut blended = false;
         let raw = if made.is_some() {
             None
         } else if let Some(n) = source.nether.as_mut() {
@@ -1600,7 +1601,9 @@ impl World {
         } else if let Some(raw) = source.raw_cache.as_ref().and_then(|c| c.get(&(cx, cz))) {
             Some(raw.clone())
         } else {
-            Some(source.generator.generate(cx, cz))
+            let raw = source.generator.generate(cx, cz);
+            blended = source.generator.last_blended();
+            Some(raw)
         };
         if source.place_structures {
             // getChunk: mineshaft, village, stronghold, temple scans (their starts are created here)
@@ -1617,6 +1620,7 @@ impl World {
         };
         let mut c = c;
         c.gen_stamp = self.source.as_ref().and_then(|s| s.gen_stamp.clone());
+        c.gen_blended = (c.gen_blended || blended) && c.gen_stamp.is_some();
         self.chunk_list.push((cx, cz));
         self.chunks.insert((cx, cz), c);
         // chunk.load(): adds its entities / block entities to the world (none when generated)
@@ -2724,11 +2728,32 @@ impl ChunkSource {
         }
     }
 
+    /// Extension `worldgen` (chunk blending, WG-C2): new chunks near the chunks of the frontier are blended with them (`None`: no
+    /// blending). The terrain workers' queue is dropped (their chunks were made without it).
+    pub fn set_blend(&mut self, blend: Option<std::sync::Arc<crate::blend::BlendContext>>) {
+        self.generator.set_blend(blend.clone().map(|ctx| self.blend_link(ctx)));
+        self.blend = blend;
+        #[cfg(feature = "perf-layer")]
+        {
+            self.terrain = None;
+            self.prefetch_last = None;
+        }
+    }
+
+    /// The generator's view of a blend context: the config an unstamped old chunk was made with is the vanilla one of the level type.
+    pub(crate) fn blend_link(&self, ctx: std::sync::Arc<crate::blend::BlendContext>) -> crate::overworld::BlendLink {
+        crate::overworld::BlendLink { ctx, unstamped: std::sync::Arc::new(crate::gen_config::GenConfig::vanilla(self.generator_type)) }
+    }
+
     /// Extension `worldgen`: the config (and its stamp) new chunks are generated with from now on. Chunks already made (loaded or
     /// saved) keep theirs and are not regenerated. The terrain workers' queue is dropped (their chunks were made with the old
     /// config); the structure features keep their starts and take the new spacing.
     pub fn switch_config(&mut self, config: std::sync::Arc<crate::gen_config::GenConfig>, stamp: Option<crate::chunk::GenStamp>) {
         self.generator = OverworldGenerator::with_config(self.seed, config.clone());
+        // (a new generator: it has no blend context until the caller gives it one)
+        if let Some(ctx) = self.blend.clone() {
+            self.generator.set_blend(Some(self.blend_link(ctx)));
+        }
         for f in self.structures.iter_mut().flatten() {
             f.apply_config(&config.structures);
         }

@@ -31,17 +31,23 @@ pub struct TerrainPrefetch {
 const CAP: usize = 1536;
 
 impl TerrainPrefetch {
-    pub fn new(seed: i64, config: std::sync::Arc<GenConfig>, has_sky: bool, cfg: super::PerfConfig) -> Self {
+    pub fn new(seed: i64, config: std::sync::Arc<GenConfig>, blend: Option<crate::overworld::BlendLink>, has_sky: bool, cfg: super::PerfConfig) -> Self {
         let pool = Pool::new(
             "terrain",
             cfg.workers,
             CAP,
             cfg.jitter,
-            move || OverworldGenerator::with_config(seed, config.clone()),
+            move || {
+                let mut g = OverworldGenerator::with_config(seed, config.clone());
+                g.set_blend(blend.clone());
+                g
+            },
             move |g: &mut OverworldGenerator, (cx, cz), ()| {
                 let raw = g.generate(cx, cz);
                 let r = (*g.random).clone();
-                (crate::world::World::chunk_from_raw(&raw, cx, cz, has_sky, false), r)
+                let mut c = crate::world::World::chunk_from_raw(&raw, cx, cz, has_sky, false);
+                c.gen_blended = g.last_blended();
+                (c, r)
             },
         );
         Self { pool }
@@ -95,7 +101,7 @@ mod tests {
         let cfg = crate::perf::PerfConfig { enabled: true, workers: 3, jitter: Some(5) };
         use crate::biome_layer::WorldGeneratorType;
         for (seed, ty) in [(3i64, WorldGeneratorType::Default), (-7_123_456_789, WorldGeneratorType::LargeBiomes)] {
-            let mut pre = TerrainPrefetch::new(seed, std::sync::Arc::new(GenConfig::vanilla(ty)), true, cfg);
+            let mut pre = TerrainPrefetch::new(seed, std::sync::Arc::new(GenConfig::vanilla(ty)), None, true, cfg);
             let keys: Vec<(i32, i32)> = (-3..3).flat_map(|x| (-3..3).map(move |z| (x * 7 + 1, z * 5 - 2))).collect();
             for &(x, z) in &keys {
                 pre.request(x, z);

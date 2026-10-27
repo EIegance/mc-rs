@@ -172,15 +172,15 @@ fn generation_is_unchanged_with_a_blend_context_present() {
         // the same chunk, made by a source with the context (f.world) and one without
         let mut with = f.world;
         assert!(with.source.as_ref().unwrap().blend.is_some());
-        with.load_chunk(3, 1);
+        with.load_chunk(30, 1);
         let mut without = World::new(true);
         let mut s = ChunkSource::with_config(SEED, WorldGeneratorType::Default, false, f.setup.config.clone());
         s.gen_stamp = Some(f.setup.stamp.clone());
         without.source = Some(Box::new(s));
         without.storage = Some(RegionStorage::new(dir.path()));
         without.seed_unpinned(SEED);
-        without.load_chunk(3, 1);
-        assert_eq!(blocks_hash(with.chunk(3, 1).unwrap()), blocks_hash(without.chunk(3, 1).unwrap()));
+        without.load_chunk(30, 1);
+        assert_eq!(blocks_hash(with.chunk(30, 1).unwrap()), blocks_hash(without.chunk(30, 1).unwrap()));
     });
 }
 

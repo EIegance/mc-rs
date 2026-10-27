@@ -182,7 +182,12 @@ fn publishing_snapshots_the_frontier_including_chunks_only_in_memory() {
     host.publish_worldgen(&preset("wild-caves").unwrap()).expect("published again");
     stamp(&mut host, 300, 300);
     assert!(!host.worldgen.as_ref().unwrap().blend.as_ref().unwrap().frontier().contains(300, 300));
+    // a chunk next to an old one is blended with it: that reads the old chunk's summary, and a save writes the summaries to worldgen/blend
+    stamp(&mut host, 1, 0);
+    assert!(host.server.world.chunk(1, 0).unwrap().gen_blended, "next to the old chunk (0, 0)");
+    assert!(!host.server.world.chunk(300, 300).unwrap().gen_blended);
     host.save(true);
+    assert!(tmp.0.join("world").join("worldgen").join("blend").join("r.0.0.bin").is_file(), "the save flushes the blend summaries");
     drop(host);
     // after a restart the frontier is still there and the chunk source has it
     let host = open(&tmp.0, Some("vanilla"));

@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mc_worldgen_config::{Frontier, GenStamp, WorldGenStore};
+use mc_worldgen_config::{ConfigLoader, Frontier, GenConfig, GenStamp, WorldGenStore, ENGINE_VERSION};
 
 use crate::chunk::Chunk;
 use crate::region::{IoError, RandomAccess, RegionFile};
@@ -49,6 +49,9 @@ pub struct BlendSummary {
     pub cz: i32,
     /// What made the chunk (`None` = unstamped: a vanilla-config chunk of a world that predates the extension).
     pub stamp: Option<GenStamp>,
+    /// The chunk was itself generated inside a blend zone (`Chunk::gen_blended`): its stamp's generator does not reproduce it, so
+    /// only the heights below describe it.
+    pub blended: bool,
     /// Y of the topmost natural ground block (not air, water, leaves, logs, plants, snow layers); -1: the column has none.
     pub height: [i16; 256],
     /// Y of the topmost water (or ice over water) block above the ground; -1: dry.
@@ -71,7 +74,7 @@ fn is_water(id: i32) -> bool {
 impl BlendSummary {
     /// The summary of a chunk (any chunk: the generator's own or one read from disk).
     pub fn from_chunk(chunk: &Chunk) -> Self {
-        let mut s = Self { cx: chunk.x, cz: chunk.z, stamp: chunk.gen_stamp.clone(), height: [-1; 256], water: [-1; 256], top_block: [0; 256], biome: [255; 256] };
+        let mut s = Self { cx: chunk.x, cz: chunk.z, stamp: chunk.gen_stamp.clone(), blended: chunk.gen_blended, height: [-1; 256], water: [-1; 256], top_block: [0; 256], biome: [255; 256] };
         let top = (chunk.highest_section_offset() + 15).min(255);
         for z in 0..16 {
             for x in 0..16 {
@@ -116,6 +119,7 @@ impl BlendSummary {
                 out.extend_from_slice(&st.engine.to_be_bytes());
             }
         }
+        out.push(self.blended as u8);
         for v in self.height {
             out.extend_from_slice(&v.to_be_bytes());
         }
@@ -138,7 +142,8 @@ impl BlendSummary {
             }
             _ => return None,
         };
-        let mut s = Self { cx, cz, stamp, height: [0; 256], water: [0; 256], top_block: [0; 256], biome: [0; 256] };
+        let blended = r.u8()? != 0;
+        let mut s = Self { cx, cz, stamp, blended, height: [0; 256], water: [0; 256], top_block: [0; 256], biome: [0; 256] };
         for v in s.height.iter_mut() {
             *v = r.u16()? as i16;
         }
@@ -178,7 +183,7 @@ impl<'a> Reader<'a> {
 }
 
 const SIDE_MAGIC: &[u8; 4] = b"MCBS";
-const SIDE_FORMAT: u32 = 1;
+const SIDE_FORMAT: u32 = 2;
 
 /// One region's summaries as `blend/r.X.Z.bin`: magic, format, count, then `u16 index (x + 32 z within the region)` + the summary.
 fn encode_side_file(sums: &HashMap<u16, Option<Arc<BlendSummary>>>) -> Vec<u8> {
@@ -406,17 +411,30 @@ pub struct BlendContext {
     current: Option<GenStamp>,
     regions: Mutex<HashMap<(i32, i32), RegionCache>>,
     chunks_read: std::sync::atomic::AtomicUsize,
+    /// The world's stored versions (exact continuation runs an old chunk's own generator, so it needs that config); `None`: every old
+    /// chunk is approximated from its summary.
+    loader: Option<ConfigLoader>,
+    configs: Mutex<HashMap<String, Option<Arc<GenConfig>>>>,
 }
 
 impl BlendContext {
     pub fn new(world_dir: PathBuf, blend_dir: PathBuf, frontier: Frontier, current: Option<GenStamp>) -> Self {
-        Self { world_dir, blend_dir, frontier, current, regions: Mutex::new(HashMap::new()), chunks_read: 0.into() }
+        Self {
+            world_dir,
+            blend_dir,
+            frontier,
+            current,
+            regions: Mutex::new(HashMap::new()),
+            chunks_read: 0.into(),
+            loader: None,
+            configs: Mutex::new(HashMap::new()),
+        }
     }
 
     /// The context of the store's active version: `None` when that version has no frontier (nothing to blend with).
     pub fn from_store(store: &WorldGenStore) -> Option<Arc<Self>> {
         let frontier = store.load_frontier(store.active_number())?;
-        Some(Arc::new(Self::new(store.world_dir().to_path_buf(), store.blend_dir(), frontier, Some(store.active_stamp()))))
+        Some(Arc::new(Self::new(store.world_dir().to_path_buf(), store.blend_dir(), frontier, Some(store.active_stamp())).with_loader(store.config_loader())))
     }
 
     pub fn frontier(&self) -> &Frontier {
@@ -459,11 +477,33 @@ impl BlendContext {
         self.chunks_read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut regions = self.regions.lock().unwrap_or_else(PoisonError::into_inner);
         let region = regions.get_mut(&(rx, rz)).expect("inserted above and never removed");
+        // (an unreadable chunk is not remembered: it may only have been caught while a save rewrote its region file)
+        if built.is_none() {
+            return region.sums.get(&key).cloned().flatten();
+        }
         let slot = region.sums.entry(key).or_insert_with(|| {
-            region.dirty |= built.is_some();
+            region.dirty = true;
             built
         });
         slot.clone()
+    }
+
+    /// The config an old chunk's generator used, when it can be run again: a stamp of the current engine version whose version file is
+    /// in the world's `worldgen/versions`. `None` for an unknown or newer engine, a missing version, or a context made without a store.
+    /// (An unstamped chunk has no entry here: the caller knows the vanilla config of the world's level type.)
+    pub fn old_config(&self, stamp: &GenStamp) -> Option<Arc<GenConfig>> {
+        if stamp.engine != ENGINE_VERSION {
+            return None;
+        }
+        let loader = self.loader.as_ref()?;
+        let mut cache = self.configs.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.entry(stamp.config.clone()).or_insert_with(|| loader.config_for_hash(&stamp.config).map(|c| Arc::new(c.gen))).clone()
+    }
+
+    /// Give the context a reader of the world's stored versions (what [`from_store`](Self::from_store) does).
+    pub fn with_loader(mut self, loader: ConfigLoader) -> Self {
+        self.loader = Some(loader);
+        self
     }
 
     /// Write the summaries built since the last call to their side files (atomically). Call it when the world saves.
