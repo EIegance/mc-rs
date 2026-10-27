@@ -16,6 +16,19 @@ pub struct Holder {
     last_update_time: i64,
     /// The extension `server-relight`: the world time of the last light resend to this holder's players.
     last_light_resend: i64,
+    /// WG-D5: the changed rows outside the core band (their y does not fit the 8 bits of `dirty_blocks`): (local x << 4 | local z, y).
+    band_changes: Vec<(u8, i32)>,
+    /// More than 63 band rows changed: the sections are sent whole.
+    band_overflow: bool,
+    /// Bit `sy + 8` for each band section with a change.
+    band_dirty: u64,
+}
+
+impl Holder {
+    /// Nothing changed since the last flush (the holder is not in the chunk map's dirty list).
+    fn clean(&self) -> bool {
+        self.blocks_changed == 0 && self.band_changes.is_empty() && !self.band_overflow
+    }
 }
 
 /// `ChunkMap`. Holders are identified by their chunk position (at most one holder per position exists at a time; a
@@ -67,7 +80,22 @@ impl ChunkMap {
         let key = (x >> 4, z >> 4);
         let Some(h) = self.holders.get_mut(&key) else { return };
         let (lx, lz) = (x & 15, z & 15);
-        if h.blocks_changed == 0 {
+        if !(0..256).contains(&y) {
+            // WG-D5: a band row has its own list (the vanilla one packs y into 8 bits)
+            if h.clean() {
+                self.dirty.push(key);
+            }
+            h.band_dirty |= 1 << ((y >> 4) + 8);
+            let v = (lx << 4 | lz) as u8;
+            if h.band_changes.len() >= 64 {
+                h.band_overflow = true;
+            } else if !h.band_changes.contains(&(v, y)) {
+                h.band_changes.push((v, y));
+                h.band_overflow = h.band_changes.len() >= 64;
+            }
+            return;
+        }
+        if h.clean() {
             self.dirty.push(key);
         }
         h.dirty_sections |= 1 << (y >> 4);
@@ -105,7 +133,18 @@ impl Net {
         world.load_chunk(x, z);
         self.chunk_map.holders.insert(
             key,
-            Holder { players: Vec::new(), pos: key, dirty_blocks: [0; 64], blocks_changed: 0, dirty_sections: 0, last_update_time: 0, last_light_resend: i64::MIN / 2 },
+            Holder {
+                players: Vec::new(),
+                pos: key,
+                dirty_blocks: [0; 64],
+                blocks_changed: 0,
+                dirty_sections: 0,
+                last_update_time: 0,
+                last_light_resend: i64::MIN / 2,
+                band_changes: Vec::new(),
+                band_overflow: false,
+                band_dirty: 0,
+            },
         );
         self.chunk_map.chunks.push(key);
         true
@@ -139,13 +178,15 @@ impl Net {
         if let Some(i) = self.players[idx].pending_chunks.iter().position(|&c| c == key) {
             self.players[idx].pending_chunks.remove(i);
         }
+        // (the client drops the whole chunk with the packet above, band sections included)
+        self.proto2_forget_column(idx, key);
         if self.chunk_map.holders[&key].players.is_empty() {
             self.update_inhabited_time(world, key);
             let h = self.chunk_map.holders.remove(&key).unwrap();
             if let Some(i) = self.chunk_map.chunks.iter().position(|&c| c == key) {
                 self.chunk_map.chunks.remove(i);
             }
-            if h.blocks_changed > 0 {
+            if !h.clean() {
                 if let Some(i) = self.chunk_map.dirty.iter().position(|&c| c == key) {
                     self.chunk_map.dirty.remove(i);
                 }
@@ -247,6 +288,79 @@ impl Net {
             let h = self.chunk_map.holders.get_mut(&key).unwrap();
             h.blocks_changed = 0;
             h.dirty_sections = 0;
+        }
+        self.holder_send_band_changes(world, key);
+    }
+
+    /// WG-D5: the band rows that changed in a column go to the players that have the section (protocol v2): one `BlockChangeV2`, one
+    /// `BlocksChangeV2`, or - more than 63 rows - the whole sections again. A player that does not have a changed section yet is poked: the
+    /// window pass sends it whole (when it is wanted and not empty). Players without v2 get nothing: the vanilla packets cannot carry the row.
+    fn holder_send_band_changes(&mut self, world: &mut World, key: (i32, i32)) {
+        let (changes, overflow, dirty) = {
+            let h = self.chunk_map.holders.get_mut(&key).unwrap();
+            if h.band_changes.is_empty() && !h.band_overflow {
+                return;
+            }
+            (std::mem::take(&mut h.band_changes), std::mem::take(&mut h.band_overflow), std::mem::take(&mut h.band_dirty))
+        };
+        let tick = self.ticks;
+        let bounds = world.bounds();
+        let (x0, z0) = (key.0 * 16, key.1 * 16);
+        for eid in self.chunk_map.holders[&key].players.clone() {
+            let Some(idx) = self.players.iter().position(|p| p.eid == eid) else { continue };
+            if self.players[idx].pending_chunks.contains(&key) || !self.players[idx].v2.is_active_for(bounds) {
+                continue;
+            }
+            let mut missing = false;
+            if overflow {
+                let mut again = Vec::new();
+                for sy in (bounds.min_section()..0).chain(16..bounds.max_section()) {
+                    if dirty & (1 << (sy + 8)) == 0 {
+                        continue;
+                    }
+                    if self.players[idx].v2.has_section(key, sy) {
+                        again.push(sy);
+                    } else {
+                        missing = true;
+                    }
+                }
+                self.send_band_sections(world, idx, key, &again);
+            } else {
+                let mut mine = Vec::new();
+                for &(xz, y) in &changes {
+                    if self.players[idx].v2.has_section(key, y >> 4) {
+                        mine.push((xz, y));
+                    } else {
+                        missing = true;
+                    }
+                }
+                let value = |world: &mut World, xz: u8, y: i32| {
+                    let (x, z) = (x0 + (xz >> 4) as i32, z0 + (xz & 15) as i32);
+                    (x, z, world.get_block(x, y, z), world.get_block_metadata(x, y, z))
+                };
+                if mine.len() == 1 {
+                    let (x, z, block, metadata) = value(world, mine[0].0, mine[0].1);
+                    self.send(idx, tick, &mc_net::proto2::BlockChangeV2 { x, y: mine[0].1, z, block, metadata });
+                } else if !mine.is_empty() {
+                    let changes = mine
+                        .iter()
+                        .map(|&(xz, y)| {
+                            let (_, _, block, metadata) = value(world, xz, y);
+                            mc_net::proto2::ColumnChange { x: xz >> 4, z: xz & 15, y: y as i16, block: block as u16, metadata: metadata as u8 }
+                        })
+                        .collect();
+                    self.send(idx, tick, &mc_net::proto2::BlocksChangeV2 { chunk_x: key.0, chunk_z: key.1, changes });
+                }
+                for &(xz, y) in &mine {
+                    let (x, z, _, _) = value(world, xz, y);
+                    if let Some(pkt) = data::block_entity_packet(world, x, y, z) {
+                        self.send(idx, tick, pkt.as_ref());
+                    }
+                }
+            }
+            if missing {
+                self.players[idx].v2.poke();
+            }
         }
     }
 

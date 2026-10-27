@@ -6,7 +6,7 @@ use crate::handler::with_player;
 use crate::Net;
 use mc_core::entity::Entity;
 use mc_core::world::World;
-use mc_net::packets_gen::{BlockMiningProgress, BlockUpdate, EntityAnimation, Stat, WorldEvent};
+use mc_net::packets_gen::{BlockMiningProgress, EntityAnimation, Stat, WorldEvent};
 
 /// `ServerPlayerInteractionManager`'s mining state.
 #[derive(Clone, Debug)]
@@ -28,11 +28,6 @@ impl Default for Interaction {
 }
 
 pub use mc_core::stats::{broken_stat, mined_stat, used_stat};
-
-/// `BlockUpdatePacket(x, y, z, world)`.
-pub(crate) fn block_update(world: &mut World, x: i32, y: i32, z: i32) -> BlockUpdate {
-    BlockUpdate { x, y, z, block: world.get_block(x, y, z), metadata: world.get_block_metadata(x, y, z) }
-}
 
 impl Net {
     fn player_pos(world: &World, eid: u64) -> (f64, f64, f64) {
@@ -61,7 +56,6 @@ impl Net {
     /// every player but the source within 64.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn world_event(&mut self, world: &World, source: Option<i32>, event: i32, x: i32, y: i32, z: i32, data: i32) {
-        let tick = self.ticks;
         for i in 0..self.players.len() {
             if Some(self.players[i].network_id) == source || !self.in_world(world, i) {
                 continue;
@@ -69,7 +63,7 @@ impl Net {
             let (px, py, pz) = Self::player_pos(world, self.players[i].eid);
             let (dx, dy, dz) = (x as f64 - px, y as f64 - py, z as f64 - pz);
             if dx * dx + dy * dy + dz * dz < 64.0 * 64.0 {
-                self.send(i, tick, &WorldEvent { event, data, x, y, z, global: false });
+                self.send_world_event(world, i, WorldEvent { event, data, x, y, z, global: false });
             }
         }
     }
@@ -312,9 +306,7 @@ impl Net {
         self.drain_entity_events(world);
         if creative {
             // the player is told the block as it is now; no item wears, nothing drops (afterMinedByPlayer is not called)
-            let pkt = block_update(world, x, y, z);
-            let tick = self.ticks;
-            self.send(idx, tick, &pkt);
+            self.send_block_update(world, idx, x, y, z);
             return removed;
         }
         // the held item: canMineBlock decided before it wears; ItemStack.mineBlock (the broken-item stat, then the
@@ -397,28 +389,24 @@ impl Net {
                 return;
             }
         }
-        let tick = self.ticks;
         match action {
             0 => {
                 if !self.is_spawn_protected(world, idx, x, z) {
                     self.start_mining_block(world, idx, x, y, z, face);
                 } else {
-                    let pkt = block_update(world, x, y, z);
-                    self.send(idx, tick, &pkt);
+                    self.send_block_update(world, idx, x, y, z);
                 }
             }
             2 => {
                 self.finish_mining_block(world, idx, x, y, z);
                 if world.get_block(x, y, z) != 0 {
-                    let pkt = block_update(world, x, y, z);
-                    self.send(idx, tick, &pkt);
+                    self.send_block_update(world, idx, x, y, z);
                 }
             }
             1 => {
                 self.stop_mining_block(world, idx);
                 if world.get_block(x, y, z) != 0 {
-                    let pkt = block_update(world, x, y, z);
-                    self.send(idx, tick, &pkt);
+                    self.send_block_update(world, idx, x, y, z);
                 }
             }
             _ => {}
@@ -780,8 +768,7 @@ impl Net {
             updates = true;
         }
         if updates {
-            let pkt = block_update(world, x, y, z);
-            self.send(idx, tick, &pkt);
+            self.send_block_update(world, idx, x, y, z);
             match face {
                 0 => y -= 1,
                 1 => y += 1,
@@ -791,8 +778,7 @@ impl Net {
                 5 => x += 1,
                 _ => {}
             }
-            let pkt = block_update(world, x, y, z);
-            self.send(idx, tick, &pkt);
+            self.send_block_update(world, idx, x, y, z);
         }
         // an emptied stack leaves the slot; the slot is re-copied and the menu brought up to date silently
         // (useItemCooldown), then the client is told the slot if what it said it held differs

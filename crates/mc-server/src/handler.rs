@@ -46,7 +46,7 @@ pub struct MoveIn {
 /// The client packet ids `Net::handle_incoming` handles, one per arm of its dispatch `match` (the play state; 255, the
 /// connection closing, is handled by the socket layer). `netio::is_queued` passes exactly these ids to the tick.
 /// 202 (player abilities: `handlePlayerAbilities`) was missing from the socket layer's list, so a live server dropped it.
-pub const HANDLED_IDS: &[u8] = &[0, 3, 7, 10, 11, 12, 13, 14, 15, 16, 18, 19, 27, 101, 102, 106, 107, 108, 130, 202, 203, 204, 205, 250];
+pub const HANDLED_IDS: &[u8] = &[0, 3, 7, 10, 11, 12, 13, 14, 15, 16, 18, 19, 27, 101, 102, 106, 107, 108, 130, 202, 203, 204, 205, 244, 245, 250];
 
 impl Net {
     /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`.
@@ -622,10 +622,14 @@ impl Net {
                     // (one REGISTER lists every channel the client listens on: the rework's too, ignored with the switch off)
                     self.ench_register(idx, p.data.as_deref());
                     self.ext_register(idx, p.data.as_deref());
+                    self.proto2_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
                 }
                 if ch == mc_net::ench_channel::CHANNEL {
                     return self.ench_message(idx, p.data.as_deref());
+                }
+                if ch == mc_net::proto2::CHANNEL {
+                    return self.proto2_message(idx, p.data.as_deref());
                 }
                 if ch == mc_net::skin_channel::CHANNEL {
                     return self.skin_upload(idx, p.data.as_deref());
@@ -682,6 +686,30 @@ impl Net {
                     if mc_net::packets::PlayerUse::wire_cursor(e) == [p.faceX, p.faceY, p.faceZ] {
                         [p.faceX, p.faceY, p.faceZ] = e;
                     }
+                }
+                return self.handle_player_use(world, idx, &p);
+            }
+            // WG-D5: the protocol v2 versions of 14 and 15 (a y outside the core band); only a client that negotiated v2 may send them
+            244 => {
+                let mut p = mc_net::proto2::DigV2::default();
+                p.read(&mut r).expect("a well-formed packet");
+                if !self.v2_input_allowed(world, idx) {
+                    return;
+                }
+                self.touch(idx);
+                return self.handle_hand_action(world, idx, p.action, p.x, p.y, p.z, p.face);
+            }
+            245 => {
+                let mut p = mc_net::proto2::PlaceV2::default();
+                p.read(&mut r).expect("a well-formed packet");
+                let mut p = p.0;
+                if let Some(e) = self.players[idx].exact_use.pop_front() {
+                    if mc_net::packets::PlayerUse::wire_cursor(e) == [p.faceX, p.faceY, p.faceZ] {
+                        [p.faceX, p.faceY, p.faceZ] = e;
+                    }
+                }
+                if !self.v2_input_allowed(world, idx) {
+                    return;
                 }
                 return self.handle_player_use(world, idx, &p);
             }

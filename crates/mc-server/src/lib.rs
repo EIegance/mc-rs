@@ -44,6 +44,7 @@ pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
 pub mod ext_net;
+pub mod proto2_net;
 pub mod tickstat;
 pub mod worldgen_admin;
 
@@ -176,6 +177,8 @@ pub struct ServerPlayer {
     pub ench_quote_tick: i32,
     pub skin: Option<Vec<u8>>,
     pub skin_uploads: u8,
+    /// `MCRS|Proto2` (WG-D5): the protocol v2 negotiation and the band sections this client has (see `proto2_net`).
+    pub v2: proto2_net::V2Link,
     /// `ServerPlayerEntity.lastActionTime` (`getTimeMillis()` at the last packet that counts as an action; 0: none yet).
     pub last_action_ms: i64,
 }
@@ -239,6 +242,7 @@ impl ServerPlayer {
             ench_quote_tick: i32::MIN,
             skin: None,
             skin_uploads: 0,
+            v2: Default::default(),
             last_action_ms: 0,
         }
     }
@@ -1031,6 +1035,8 @@ impl Net {
                 }
             }
         }
+        // WG-D5: a world with bands: the bounds are announced, and the band sections in the player's vertical window are sent
+        self.proto2_tick(world, idx, (p.base.x, p.base.y, p.base.z));
         // a player that has done nothing for `player-idle-timeout` minutes is kicked (`getPlayerIdleTimeout() * 1000 * 60` is an int)
         let last = self.players[idx].last_action_ms;
         if last > 0 && self.idle_timeout > 0 && time_millis() - last > self.idle_timeout.wrapping_mul(1000).wrapping_mul(60) as i64 {

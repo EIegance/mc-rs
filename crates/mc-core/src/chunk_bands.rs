@@ -214,6 +214,20 @@ impl ExtBands {
         true
     }
 
+    /// Drop the section from memory (a client whose vertical window moved on; the server never calls it). True when there was one.
+    pub fn remove_section(&mut self, sy: i32) -> bool {
+        if self.slot(sy).is_none() {
+            return false;
+        }
+        if sy < 0 {
+            let i = (sy + DEEP_SLOTS as i32) as usize;
+            self.deep_dirty &= !(1 << i);
+            self.deep[i].take().is_some()
+        } else {
+            self.high[(sy - 16) as usize].take().is_some()
+        }
+    }
+
     /// The deep section is stored (changed since generated).
     pub fn is_dirty(&self, sy: i32) -> bool {
         sy < 0 && sy >= -(DEEP_SLOTS as i32) && self.deep_dirty & (1 << (sy + DEEP_SLOTS as i32)) != 0

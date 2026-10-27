@@ -1534,9 +1534,16 @@ impl World {
                     let mut y = y0 - 1;
                     while y < y1 {
                         let ye = y1.min((y | 15).saturating_add(1));
-                        if !(0..256).contains(&y)
+                        // (WG-D5: a band row is looked up through the chunk's bands; the core band keeps its array)
+                        if !(0..256).contains(&y) && self.bounds.contains_y(y) {
+                            let has_sky = self.has_sky_light;
+                            if let Some(c) = self.chunks.get_mut(&(x >> 4, z >> 4)) {
+                                let _ = c.ensure_band_at(y, has_sky);
+                            }
+                        }
+                        if !self.bounds.contains_y(y)
                             || self.chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| {
-                                c.sections[(y >> 4) as usize].as_ref().is_none_or(|s| s.non_air_block_count() == 0)
+                                c.section_at(y).is_none_or(|s| s.non_air_block_count() == 0)
                             })
                         {
                             y = ye;
