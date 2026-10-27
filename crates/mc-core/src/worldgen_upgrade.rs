@@ -370,8 +370,8 @@ mod tests {
         let zip_path = root.path().join("W.zip");
         let (files, bytes) = backup_and_verify(&world, &zip_path).unwrap();
         assert_eq!((files, bytes), (2, 100_003));
-        let mut a = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
-        let names: Vec<String> = (0..a.len()).map(|i| a.by_index(i).unwrap().name().to_string()).collect();
+        let a = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+        let names: Vec<String> = a.file_names().map(|n| n.unwrap().to_string()).collect();
         assert!(names.contains(&"W/level.dat".to_string()) && names.contains(&"W/region/r.0.0.mca".to_string()), "{names:?}");
         assert!(!names.iter().any(|n| n.contains("session.lock")));
     }
