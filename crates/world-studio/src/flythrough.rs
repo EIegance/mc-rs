@@ -1,0 +1,871 @@
+//! "Fly through" (WG-B6): the draft config on a throw-away world, joined by our own client in creative mode.
+//!
+//! 1. [`TempWorld::create`] writes a fresh folder: `world/` (a `level.dat` with the seed and the spawn at the picked point, and the
+//!    `worldgen/` folder with the draft as its one, active version), `files/` (a `server.properties` that switches the worldgen
+//!    extension on, creative, loopback, a free port) and `stats/`.
+//! 2. [`run`] starts `mc_serve` there, waits for it to listen, starts `mc-client` joining it, and watches both. When the client
+//!    ends (or the user presses Stop) the server is told to `stop`, and the folder is deleted unless "keep world" is ticked.
+//!
+//! The processes sit behind [`Spawner`] / [`Proc`] so the orchestration is tested with stubs (no window, no server).
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use mc_core::level::NewLevel;
+use mc_worldgen_config::{BaseKind, WorldgenConfig};
+
+/// Where the player stands before the spawn search puts them on the surface (the server re-derives the height).
+const SPAWN_Y: i32 = 64;
+/// The line `mc_serve` prints when it accepts connections.
+const READY_LINE: &str = "Listening on";
+
+/// The `generatorName` a base is played with.
+pub fn generator_name(base: BaseKind) -> &'static str {
+    match base {
+        BaseKind::VanillaDefault => "default",
+        BaseKind::VanillaLargeBiomes => "largeBiomes",
+        BaseKind::Vanilla11 => "default_1_1",
+    }
+}
+
+/// What is shown of a fly-through, in the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Idle,
+    /// What is being started ("Starting the server ...").
+    Starting(String),
+    Running,
+    /// The client has ended, the server is being stopped.
+    Stopping,
+    /// Over. `kept` is the folder when "keep world" was ticked.
+    Stopped { kept: Option<PathBuf> },
+    Failed(String),
+}
+
+impl Status {
+    pub fn active(&self) -> bool {
+        matches!(self, Status::Starting(_) | Status::Running | Status::Stopping)
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Status::Idle => String::new(),
+            Status::Starting(what) => what.clone(),
+            Status::Running => "Fly-through running: the game is open (close it to finish)".into(),
+            Status::Stopping => "Stopping the server ...".into(),
+            Status::Stopped { kept: None } => "Fly-through stopped, the throw-away world is deleted".into(),
+            Status::Stopped { kept: Some(p) } => format!("Fly-through stopped, the world is kept in {}", p.display()),
+            Status::Failed(e) => format!("Fly-through failed: {e}"),
+        }
+    }
+
+    pub fn is_error(&self) -> bool {
+        matches!(self, Status::Failed(_))
+    }
+}
+
+/// The throw-away world folder.
+#[derive(Clone, Debug)]
+pub struct TempWorld {
+    pub root: PathBuf,
+    pub world: PathBuf,
+    pub files: PathBuf,
+    pub stats: PathBuf,
+    pub port: u16,
+}
+
+/// What the world is made of: the draft, the preview's seed and the preview's selected block column.
+pub struct Draft<'a> {
+    pub cfg: &'a WorldgenConfig,
+    pub seed: i64,
+    pub spawn: (i32, i32),
+}
+
+impl TempWorld {
+    /// A fresh `flythrough-<pid>-<nanos>` folder under `parent`, ready for `mc_serve --world world --files files`.
+    pub fn create(parent: &Path, draft: &Draft, port: u16) -> Result<TempWorld, String> {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let root = parent.join(format!("flythrough-{}-{nanos}", std::process::id()));
+        let w = TempWorld { world: root.join("world"), files: root.join("files"), stats: root.join("stats"), root, port };
+        let made = w.write(draft);
+        if let Err(e) = made {
+            w.remove();
+            return Err(e);
+        }
+        Ok(w)
+    }
+
+    fn write(&self, draft: &Draft) -> Result<(), String> {
+        let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+        for d in [&self.world, &self.files, &self.stats] {
+            std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
+        }
+        // the draft is the world's one version, active from the first chunk
+        mc_worldgen_config::store::WorldGenStore::create(&self.world, draft.cfg).map_err(|e| e.to_string())?;
+        // level.dat: the preview's seed, the spawn at the picked point (the server puts the player on the surface within a few blocks)
+        let name = generator_name(draft.cfg.base);
+        let level = NewLevel {
+            seed: draft.seed,
+            generator_name: name.into(),
+            generator_options: String::new(),
+            game_type: 1,
+            map_features: true,
+            spawn: (draft.spawn.0, SPAWN_Y, draft.spawn.1),
+            level_name: "Fly-through".into(),
+            hardcore: false,
+            allow_commands: true,
+            last_played: 0,
+            size_on_disk: 0,
+        };
+        let dat = self.world.join("level.dat");
+        std::fs::write(&dat, level.to_bytes()).map_err(|e| io(&dat, e))?;
+        let props = self.files.join("server.properties");
+        std::fs::write(&props, self.properties(draft.seed, name)).map_err(|e| io(&props, e))?;
+        Ok(())
+    }
+
+    /// `server.properties`: the worldgen extension on, creative, loopback, no monsters, a spawn area without protection.
+    fn properties(&self, seed: i64, generator: &str) -> String {
+        let level_type = generator.to_ascii_uppercase();
+        format!(
+            "# written by World Studio for a throw-away fly-through world\n\
+             online-mode=false\n\
+             server-ip=127.0.0.1\n\
+             server-port={}\n\
+             level-name=world\n\
+             level-seed={seed}\n\
+             level-type={level_type}\n\
+             generate-structures=true\n\
+             gamemode=1\n\
+             force-gamemode=true\n\
+             spawn-monsters=false\n\
+             spawn-protection=0\n\
+             allow-flight=true\n\
+             max-players=2\n\
+             enable-query=false\n\
+             enable-rcon=false\n\
+             worldgen=true\n\
+             worldgen-preset=vanilla\n",
+            self.port
+        )
+    }
+
+    /// Deletes the folder (a process that was just killed may hold a file a moment: it tries a few times). Only ever the
+    /// `flythrough-` folder this struct made.
+    pub fn remove(&self) -> bool {
+        let named = self.root.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("flythrough-"));
+        if !named {
+            return false;
+        }
+        for _ in 0..20 {
+            if !self.root.exists() || std::fs::remove_dir_all(&self.root).is_ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        !self.root.exists()
+    }
+}
+
+/// A free loopback port (bound and released; another program could in theory take it before the server does).
+pub fn free_port() -> Result<u16, String> {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("no free port: {e}"))?;
+    l.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
+}
+
+/// How a process ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exit {
+    /// Exit code 0.
+    pub ok: bool,
+    pub text: String,
+}
+
+/// A running process, as the orchestration sees it.
+pub trait Proc: Send {
+    /// `Some` once the process has ended.
+    fn exited(&mut self) -> Option<Exit>;
+    fn kill(&mut self);
+    /// What it printed so far (the tail).
+    fn output(&self) -> String;
+    fn send_line(&mut self, line: &str);
+}
+
+/// Starts the two programs.
+pub trait Spawner: Send {
+    fn server(&mut self, world: &TempWorld) -> Result<Box<dyn Proc>, String>;
+    fn client(&mut self, world: &TempWorld) -> Result<Box<dyn Proc>, String>;
+}
+
+/// Waits and limits of [`run`]; the tests use short ones.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    pub poll: Duration,
+    /// How long the server may take to listen (a spawn area of a heavy config).
+    pub server_ready: Duration,
+    /// How long the server gets to save and stop after the `stop` line.
+    pub stop_grace: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing { poll: Duration::from_millis(100), server_ready: Duration::from_secs(180), stop_grace: Duration::from_secs(20) }
+    }
+}
+
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(n)..].join(" / ")
+}
+
+fn set(status: &Mutex<Status>, s: Status) {
+    if let Ok(mut g) = status.lock() {
+        *g = s;
+    }
+}
+
+/// Server, then client, then wait for the client (or `cancel`), then stop the server and clean up. Everything it started is gone
+/// when it returns; the last [`Status`] is `Stopped` or `Failed`.
+pub fn run(spawner: &mut dyn Spawner, world: &TempWorld, keep: bool, status: &Mutex<Status>, cancel: &AtomicBool, timing: Timing) {
+    let outcome = run_inner(spawner, world, status, cancel, timing);
+    let kept = if keep {
+        Some(world.root.clone())
+    } else {
+        if !world.remove() {
+            set(status, Status::Failed(format!("the throw-away world {} could not be deleted", world.root.display())));
+            return;
+        }
+        None
+    };
+    match outcome {
+        Ok(()) => set(status, Status::Stopped { kept }),
+        Err(e) => set(status, Status::Failed(e)),
+    }
+}
+
+fn run_inner(spawner: &mut dyn Spawner, world: &TempWorld, status: &Mutex<Status>, cancel: &AtomicBool, timing: Timing) -> Result<(), String> {
+    set(status, Status::Starting("Starting the server ...".into()));
+    let mut server = spawner.server(world)?;
+    let result = (|| {
+        // wait until it listens
+        let started = Instant::now();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            if let Some(how) = server.exited() {
+                return Err(format!("the server ended before it was ready ({}): {}", how.text, last_lines(&server.output(), 4)));
+            }
+            if server.output().contains(READY_LINE) {
+                break;
+            }
+            if started.elapsed() > timing.server_ready {
+                return Err(format!("the server did not start listening in {} s: {}", timing.server_ready.as_secs(), last_lines(&server.output(), 4)));
+            }
+            std::thread::sleep(timing.poll);
+        }
+        set(status, Status::Starting("Starting the game ...".into()));
+        let mut client = spawner.client(world)?;
+        set(status, Status::Running);
+        let end = loop {
+            if cancel.load(Ordering::Relaxed) {
+                client.kill();
+                break Ok(());
+            }
+            if let Some(how) = client.exited() {
+                // a crash is told; a normal exit is what the user does
+                let out = client.output();
+                break if how.ok { Ok(()) } else { Err(format!("the game ended ({}): {}", how.text, last_lines(&out, 4))) };
+            }
+            if let Some(how) = server.exited() {
+                client.kill();
+                break Err(format!("the server ended while the game was open ({}): {}", how.text, last_lines(&server.output(), 4)));
+            }
+            std::thread::sleep(timing.poll);
+        };
+        end
+    })();
+    set(status, Status::Stopping);
+    stop_server(server.as_mut(), timing);
+    result
+}
+
+fn stop_server(server: &mut dyn Proc, timing: Timing) {
+    if server.exited().is_some() {
+        return;
+    }
+    server.send_line("stop");
+    let started = Instant::now();
+    while started.elapsed() < timing.stop_grace {
+        if server.exited().is_some() {
+            return;
+        }
+        std::thread::sleep(timing.poll);
+    }
+    server.kill();
+    // let the operating system release the files
+    for _ in 0..50 {
+        if server.exited().is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A fly-through in progress: its status, and the thread that runs it. Dropping it stops the game and the server.
+pub struct Session {
+    pub status: Arc<Mutex<Status>>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Session {
+    /// Writes the world and runs the orchestration on a thread. A failure before that is the returned error.
+    pub fn start(mut spawner: Box<dyn Spawner>, parent: &Path, draft: &Draft, keep: bool, timing: Timing) -> Result<Session, String> {
+        let port = free_port()?;
+        let world = TempWorld::create(parent, draft, port)?;
+        let status = Arc::new(Mutex::new(Status::Starting("Starting the server ...".into())));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (s, c) = (status.clone(), cancel.clone());
+        let thread = std::thread::Builder::new()
+            .name("fly-through".into())
+            .spawn(move || run(spawner.as_mut(), &world, keep, &s, &c, timing))
+            .map_err(|e| e.to_string())?;
+        Ok(Session { status, cancel, thread: Some(thread) })
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.lock().map(|s| s.clone()).unwrap_or(Status::Idle)
+    }
+
+    /// Asks the game and the server to end; the thread finishes the clean-up.
+    pub fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+// ---- the real programs ----------------------------------------------------------------------------------------------
+
+/// A child process with its output collected.
+struct Child_ {
+    child: Child,
+    out: Arc<Mutex<String>>,
+}
+
+const OUTPUT_CAP: usize = 24 * 1024;
+
+fn collect(stream: impl std::io::Read + Send + 'static, out: Arc<Mutex<String>>) {
+    std::thread::spawn(move || {
+        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            if let Ok(mut o) = out.lock() {
+                o.push_str(&line);
+                o.push('\n');
+                if o.len() > OUTPUT_CAP {
+                    let cut = o.len() - OUTPUT_CAP / 2;
+                    let cut = (cut..o.len()).find(|i| o.is_char_boundary(*i)).unwrap_or(o.len());
+                    o.drain(..cut);
+                }
+            }
+        }
+    });
+}
+
+impl Child_ {
+    fn spawn(mut cmd: Command, stdin: bool) -> Result<Child_, String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // no console window of its own (the studio has none)
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.stdin(if stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?;
+        let out = Arc::new(Mutex::new(String::new()));
+        if let Some(s) = child.stdout.take() {
+            collect(s, out.clone());
+        }
+        if let Some(s) = child.stderr.take() {
+            collect(s, out.clone());
+        }
+        Ok(Child_ { child, out })
+    }
+}
+
+impl Proc for Child_ {
+    fn exited(&mut self) -> Option<Exit> {
+        match self.child.try_wait() {
+            Ok(Some(st)) => Some(Exit { ok: st.success(), text: st.to_string() }),
+            Ok(None) => None,
+            Err(e) => Some(Exit { ok: false, text: e.to_string() }),
+        }
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+    }
+
+    fn output(&self) -> String {
+        self.out.lock().map(|o| o.clone()).unwrap_or_default()
+    }
+
+    fn send_line(&mut self, line: &str) {
+        if let Some(stdin) = self.child.stdin.as_mut() {
+            let _ = writeln!(stdin, "{line}");
+            let _ = stdin.flush();
+        }
+    }
+}
+
+impl Drop for Child_ {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Where the programs and the game's files are.
+#[derive(Clone, Debug)]
+pub struct Tools {
+    pub server: PathBuf,
+    pub client: PathBuf,
+    pub jar: PathBuf,
+    /// The user's game folder (`run/client-rust`: its options and `rust-extensions.txt`), or a folder of the throw-away world.
+    pub game_dir: Option<PathBuf>,
+    /// The launcher profile's offline name.
+    pub username: String,
+    /// `Some(png)`: a background test window that saves a picture and ends (no focus, no `--user`). `None`: the normal game window.
+    pub screenshot: Option<PathBuf>,
+}
+
+fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// `name` next to the studio, then in `target/release` above the studio, the working directory and the source tree.
+fn find_program(name: &str, env_key: &str) -> Result<PathBuf, String> {
+    if let Some(v) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(v);
+        return if p.is_file() { Ok(p) } else { Err(format!("{env_key} points to {}, which is not a file", p.display())) };
+    }
+    let mut starts: Vec<PathBuf> = Vec::new();
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        starts.push(d);
+    }
+    if let Ok(d) = std::env::current_dir() {
+        starts.push(d);
+    }
+    starts.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    let file = exe(name);
+    for s in &starts {
+        for dir in s.ancestors() {
+            for p in [dir.join(&file), dir.join("target").join("release").join(&file)] {
+                if p.is_file() {
+                    return Ok(p);
+                }
+            }
+        }
+    }
+    Err(format!("{file} was not found next to the studio or in a target/release folder above it. Build it with: cargo build --release -p {}", if name == "mc_serve" { "mc-server --bin mc_serve" } else { "client" }))
+}
+
+/// The project folder: the one holding `vendor-private/1.6.4/client.jar` (the studio finds the jar the same way).
+fn project_root(jar: &Path) -> Option<PathBuf> {
+    // <root>/vendor-private/1.6.4/client.jar
+    let root = jar.parent()?.parent()?.parent()?;
+    (jar.parent()?.parent()?.file_name()? == "vendor-private").then(|| root.to_path_buf())
+}
+
+/// `username` of the launcher's `run/launcher.json`, if there is one.
+pub fn launcher_username(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("run").join("launcher.json")).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let name = json.get("username")?.as_str()?.trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+impl Tools {
+    /// Finds everything, or says in one message what is missing.
+    pub fn locate() -> Result<Tools, String> {
+        let server = find_program("mc_serve", "MC_STUDIO_SERVE");
+        let client = find_program("mc-client", "MC_STUDIO_CLIENT");
+        let jar = crate::atlas3d::find_jar().ok_or_else(|| "the 1.6.4 client.jar was not found (vendor-private/1.6.4/client.jar); the game needs it".to_string());
+        let mut missing = Vec::new();
+        for r in [&server, &client] {
+            if let Err(e) = r {
+                missing.push(e.clone());
+            }
+        }
+        if let Err(e) = &jar {
+            missing.push(e.clone());
+        }
+        if !missing.is_empty() {
+            return Err(missing.join(" | "));
+        }
+        let (server, client, jar) = (server?, client?, jar?);
+        let root = project_root(&jar);
+        let username = root.as_deref().and_then(launcher_username).unwrap_or_else(|| "Player".into());
+        let game_dir = root.map(|r| r.join("run").join("client-rust")).filter(|d| d.is_dir());
+        Ok(Tools { server, client, jar, game_dir, username, screenshot: None })
+    }
+}
+
+/// The two programs as the launcher starts them.
+pub struct RealSpawner {
+    pub tools: Tools,
+}
+
+impl Spawner for RealSpawner {
+    fn server(&mut self, w: &TempWorld) -> Result<Box<dyn Proc>, String> {
+        let mut cmd = Command::new(&self.tools.server);
+        cmd.arg("--world")
+            .arg(&w.world)
+            .arg("--files")
+            .arg(&w.files)
+            .args(["--port", &w.port.to_string(), "--host", "127.0.0.1", "--op", &self.tools.username])
+            .arg("--jar")
+            .arg(&self.tools.jar)
+            .current_dir(&w.files);
+        Ok(Box::new(Child_::spawn(cmd, true)?))
+    }
+
+    fn client(&mut self, w: &TempWorld) -> Result<Box<dyn Proc>, String> {
+        let t = &self.tools;
+        let game_dir = t.game_dir.clone().unwrap_or_else(|| w.root.join("game"));
+        std::fs::create_dir_all(&game_dir).map_err(|e| format!("{}: {e}", game_dir.display()))?;
+        let mut cmd = Command::new(&t.client);
+        cmd.arg("--jar")
+            .arg(&t.jar)
+            .arg("--gameDir")
+            .arg(&game_dir)
+            .args(["--username", &t.username])
+            .args(["--connect", &format!("127.0.0.1:{}", w.port)])
+            // the statistics of a throw-away world do not go into the profile's record
+            .arg("--stats-dir")
+            .arg(&w.stats)
+            .current_dir(&game_dir);
+        let ext = game_dir.join("rust-extensions.txt");
+        if ext.is_file() {
+            cmd.arg("--extensions").arg(ext);
+        }
+        match &t.screenshot {
+            // a test window: no focus, no cursor grab, saves a picture and ends
+            Some(png) => {
+                cmd.arg("--screenshot").arg(png).env("MC_NO_FOCUS", "1");
+            }
+            // started for a human: focus and the cursor grab, as the launcher starts it
+            None => {
+                cmd.arg("--user").env_remove("MC_NO_FOCUS");
+            }
+        }
+        Ok(Box::new(Child_::spawn(cmd, false)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_core::level::{load_level, LevelLoad};
+    use mc_core::worldgen_ext::WorldGenSetup;
+    use mc_worldgen_config::GenConfig;
+    use std::collections::VecDeque;
+
+    fn draft_cfg() -> WorldgenConfig {
+        let mut cfg = WorldgenConfig::vanilla();
+        cfg.name = "my draft".into();
+        cfg.gen.terrain.sea_level = 70;
+        cfg
+    }
+
+    #[test]
+    fn the_temp_world_has_the_draft_active_the_seed_and_the_spawn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = draft_cfg();
+        let w = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: -987654321, spawn: (-1200, 345) }, 25599).unwrap();
+        // the worldgen folder: the draft is the one version and the active one
+        let setup = WorldGenSetup::open(&w.world).unwrap().expect("a worldgen folder");
+        assert_eq!(setup.store.versions().len(), 1);
+        assert_eq!(setup.config.terrain.sea_level, 70, "the draft's value generates, not the vanilla one");
+        assert_ne!(setup.config.terrain.sea_level, GenConfig::vanilla(cfg.base).terrain.sea_level);
+        assert_eq!(setup.store.active_config().unwrap().name, "my draft");
+        // level.dat: seed, creative, spawn, generator
+        let bytes = std::fs::read(w.world.join("level.dat")).unwrap();
+        let LevelLoad::Loaded { data, .. } = load_level(Some(&bytes), None) else { panic!("level.dat does not load") };
+        assert_eq!(data.seed, -987654321);
+        assert_eq!(data.spawn, (-1200, SPAWN_Y, 345));
+        assert_eq!(data.game_type, 1);
+        assert_eq!(data.version, 19133);
+        assert_eq!(data.generator_key(), "default");
+        // server.properties
+        let props = std::fs::read_to_string(w.files.join("server.properties")).unwrap();
+        for line in ["worldgen=true", "gamemode=1", "online-mode=false", "server-port=25599", "server-ip=127.0.0.1", "level-seed=-987654321", "force-gamemode=true"] {
+            assert!(props.lines().any(|l| l == line), "missing {line} in\n{props}");
+        }
+    }
+
+    #[test]
+    fn every_base_is_played_with_its_own_generator() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (base, key) in [(BaseKind::VanillaDefault, "default"), (BaseKind::VanillaLargeBiomes, "largeBiomes"), (BaseKind::Vanilla11, "default_1_1")] {
+            let cfg = WorldgenConfig::new("b", base, GenConfig::vanilla(base));
+            let w = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0) }, 1).unwrap();
+            let bytes = std::fs::read(w.world.join("level.dat")).unwrap();
+            let LevelLoad::Loaded { data, .. } = load_level(Some(&bytes), None) else { panic!() };
+            assert_eq!(data.generator_key(), key);
+            assert!(w.remove());
+        }
+    }
+
+    #[test]
+    fn an_invalid_draft_leaves_no_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = draft_cfg();
+        cfg.gen.terrain.sea_level = 100_000;
+        assert!(!cfg.validate().is_empty(), "the test needs an invalid config");
+        let err = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0) }, 1).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "the half-written folder is removed");
+    }
+
+    #[test]
+    fn remove_only_touches_its_own_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tmp.path().join("precious");
+        std::fs::create_dir_all(&other).unwrap();
+        let fake = TempWorld { root: other.clone(), world: other.join("w"), files: other.join("f"), stats: other.join("s"), port: 1 };
+        assert!(!fake.remove());
+        assert!(other.exists());
+    }
+
+    // ---- orchestration with stubs ----
+
+    #[derive(Default)]
+    struct Script {
+        output: String,
+        /// Poll counts until it ends (None: never, until killed / stopped).
+        ends_after: Option<u32>,
+        exit_text: String,
+        stops_on_line: bool,
+    }
+
+    struct Stub {
+        script: Script,
+        polls: u32,
+        ended: bool,
+        log: Arc<Mutex<Vec<String>>>,
+        name: &'static str,
+    }
+
+    impl Proc for Stub {
+        fn exited(&mut self) -> Option<Exit> {
+            self.polls += 1;
+            if self.ended || self.script.ends_after.is_some_and(|n| self.polls > n) {
+                self.ended = true;
+                return Some(Exit { ok: self.script.exit_text.ends_with(" 0") || self.script.exit_text == "killed", text: self.script.exit_text.clone() });
+            }
+            None
+        }
+        fn kill(&mut self) {
+            self.log.lock().unwrap().push(format!("{} killed", self.name));
+            self.ended = true;
+            self.script.exit_text = "killed".into();
+        }
+        fn output(&self) -> String {
+            self.script.output.clone()
+        }
+        fn send_line(&mut self, line: &str) {
+            self.log.lock().unwrap().push(format!("{} <- {line}", self.name));
+            if line == "stop" && self.script.stops_on_line {
+                self.ended = true;
+                self.script.exit_text = "exit code: 0".into();
+            }
+        }
+    }
+
+    struct Stubs {
+        server: VecDeque<Script>,
+        client: VecDeque<Script>,
+        log: Arc<Mutex<Vec<String>>>,
+        world_seen: Arc<Mutex<Option<TempWorld>>>,
+    }
+
+    impl Spawner for Stubs {
+        fn server(&mut self, w: &TempWorld) -> Result<Box<dyn Proc>, String> {
+            *self.world_seen.lock().unwrap() = Some(w.clone());
+            self.log.lock().unwrap().push("server started".into());
+            let script = self.server.pop_front().ok_or("no server stub")?;
+            Ok(Box::new(Stub { script, polls: 0, ended: false, log: self.log.clone(), name: "server" }))
+        }
+        fn client(&mut self, w: &TempWorld) -> Result<Box<dyn Proc>, String> {
+            assert!(w.world.join("level.dat").exists(), "the world is written before the game starts");
+            self.log.lock().unwrap().push("client started".into());
+            let script = self.client.pop_front().ok_or("no client stub")?;
+            Ok(Box::new(Stub { script, polls: 0, ended: false, log: self.log.clone(), name: "client" }))
+        }
+    }
+
+    fn quick() -> Timing {
+        Timing { poll: Duration::from_millis(2), server_ready: Duration::from_millis(300), stop_grace: Duration::from_millis(100) }
+    }
+
+    fn ready_server() -> Script {
+        Script { output: "Done. Listening on 127.0.0.1:1 (type op NAME ...)\n".into(), stops_on_line: true, ..Default::default() }
+    }
+
+    fn drive(stubs: Stubs, keep: bool, cancel_after_ms: Option<u64>) -> (Status, Vec<String>, TempWorld, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = draft_cfg();
+        let log = stubs.log.clone();
+        let seen = stubs.world_seen.clone();
+        let session = Session::start(Box::new(stubs), tmp.path(), &Draft { cfg: &cfg, seed: 5, spawn: (10, 20) }, keep, quick()).unwrap();
+        if let Some(ms) = cancel_after_ms {
+            std::thread::sleep(Duration::from_millis(ms));
+            session.stop();
+        }
+        let started = Instant::now();
+        while !session.finished() && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(session.finished(), "the orchestration ended");
+        let status = session.status();
+        let world = seen.lock().unwrap().clone().expect("the server stub saw the world");
+        drop(session);
+        let log = log.lock().unwrap().clone();
+        (status, log, world, tmp)
+    }
+
+    fn stubs(server: Script, client: Script) -> Stubs {
+        Stubs { server: VecDeque::from([server]), client: VecDeque::from([client]), log: Arc::default(), world_seen: Arc::default() }
+    }
+
+    #[test]
+    fn a_normal_fly_through_ends_with_the_client_and_deletes_the_world() {
+        let client = Script { ends_after: Some(5), exit_text: "exit code: 0".into(), ..Default::default() };
+        let (status, log, world, _tmp) = drive(stubs(ready_server(), client), false, None);
+        assert_eq!(status, Status::Stopped { kept: None });
+        assert_eq!(log, ["server started", "client started", "server <- stop"]);
+        assert!(!world.root.exists(), "the throw-away world is deleted");
+    }
+
+    #[test]
+    fn keep_world_keeps_the_folder() {
+        let client = Script { ends_after: Some(2), exit_text: "exit code: 0".into(), ..Default::default() };
+        let (status, _log, world, _tmp) = drive(stubs(ready_server(), client), true, None);
+        assert_eq!(status, Status::Stopped { kept: Some(world.root.clone()) });
+        assert!(world.world.join("worldgen").is_dir(), "the world is still there");
+    }
+
+    #[test]
+    fn stop_closes_the_game_and_the_server() {
+        let (status, log, world, _tmp) = drive(stubs(ready_server(), Script::default()), false, Some(60));
+        assert_eq!(status, Status::Stopped { kept: None });
+        assert!(log.contains(&"client killed".to_string()) && log.contains(&"server <- stop".to_string()), "{log:?}");
+        assert!(!world.root.exists());
+    }
+
+    #[test]
+    fn a_server_that_dies_before_it_listens_is_an_error_and_the_client_never_starts() {
+        let server = Script { output: "thread 'main' panicked: the port is taken\n".into(), ends_after: Some(1), exit_text: "exit code: 101".into(), ..Default::default() };
+        let (status, log, world, _tmp) = drive(stubs(server, Script::default()), false, None);
+        let Status::Failed(e) = &status else { panic!("{status:?}") };
+        assert!(e.contains("before it was ready") && e.contains("port is taken"), "{e}");
+        assert!(!log.contains(&"client started".to_string()));
+        assert!(!world.root.exists(), "cleaned up after an error too");
+    }
+
+    #[test]
+    fn a_server_that_never_listens_times_out_and_is_killed() {
+        let server = Script { output: "Preparing the spawn area\n".into(), ..Default::default() };
+        let (status, log, world, _tmp) = drive(stubs(server, Script::default()), false, None);
+        let Status::Failed(e) = &status else { panic!("{status:?}") };
+        assert!(e.contains("did not start listening"), "{e}");
+        assert!(log.contains(&"server killed".to_string()), "a server that ignores stop is killed: {log:?}");
+        assert!(!world.root.exists());
+    }
+
+    #[test]
+    fn a_crashing_client_is_reported() {
+        let client = Script { output: "mc-client: no window\n".into(), ends_after: Some(1), exit_text: "exit code: 1".into(), ..Default::default() };
+        let (status, log, _world, _tmp) = drive(stubs(ready_server(), client), false, None);
+        let Status::Failed(e) = &status else { panic!("{status:?}") };
+        assert!(e.contains("the game ended") && e.contains("no window"), "{e}");
+        assert!(log.contains(&"server <- stop".to_string()));
+    }
+
+    #[test]
+    fn a_server_that_dies_under_the_game_takes_the_game_down() {
+        let mut server = ready_server();
+        server.ends_after = Some(8);
+        server.exit_text = "exit code: 101".into();
+        let (status, log, _world, _tmp) = drive(stubs(server, Script::default()), false, None);
+        let Status::Failed(e) = &status else { panic!("{status:?}") };
+        assert!(e.contains("server ended while the game was open"), "{e}");
+        assert!(log.contains(&"client killed".to_string()));
+    }
+
+    #[test]
+    fn a_missing_binary_is_a_message_and_leaves_no_folder_running() {
+        struct Missing;
+        impl Spawner for Missing {
+            fn server(&mut self, _: &TempWorld) -> Result<Box<dyn Proc>, String> {
+                Err("mc_serve.exe was not found; build it with: cargo build --release -p mc-server --bin mc_serve".into())
+            }
+            fn client(&mut self, _: &TempWorld) -> Result<Box<dyn Proc>, String> {
+                unreachable!()
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = draft_cfg();
+        let session = Session::start(Box::new(Missing), tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0) }, false, quick()).unwrap();
+        while !session.finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let Status::Failed(e) = session.status() else { panic!() };
+        assert!(e.contains("mc_serve.exe was not found"));
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_status_texts_tell_the_story() {
+        assert!(Status::Running.active() && Status::Starting("x".into()).active() && Status::Stopping.active());
+        assert!(!Status::Idle.active() && !Status::Stopped { kept: None }.active() && !Status::Failed("e".into()).active());
+        assert!(Status::Failed("boom".into()).text().contains("boom") && Status::Failed("boom".into()).is_error());
+        assert!(Status::Stopped { kept: Some(PathBuf::from("X:/w")) }.text().contains("X:/w") || Status::Stopped { kept: Some(PathBuf::from("X:/w")) }.text().contains("X:\\w"));
+    }
+
+    #[test]
+    fn the_launcher_name_is_read_when_there_is_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(launcher_username(tmp.path()), None);
+        std::fs::create_dir_all(tmp.path().join("run")).unwrap();
+        std::fs::write(tmp.path().join("run").join("launcher.json"), r#"{"username":"Steve","build":"Rust"}"#).unwrap();
+        assert_eq!(launcher_username(tmp.path()).as_deref(), Some("Steve"));
+        let jar = tmp.path().join("vendor-private").join("1.6.4").join("client.jar");
+        assert_eq!(project_root(&jar).as_deref(), Some(tmp.path()));
+        assert_eq!(project_root(Path::new("C:/x/client.jar")), None);
+    }
+
+    #[test]
+    fn a_free_port_is_a_loopback_port() {
+        let p = free_port().unwrap();
+        assert!(p > 0);
+    }
+}

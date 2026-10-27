@@ -8,6 +8,7 @@
 
 mod atlas3d;
 mod camera;
+mod flythrough;
 mod gen3d;
 mod gl3d;
 mod look;
@@ -102,6 +103,12 @@ struct App {
     focus_ore: Option<usize>,
     /// The page of the last frame (a change of it is what the preview follows).
     last_page: Page,
+    /// WG-B6: the fly-through in progress (a throw-away server and our game window), its last status, and "keep world".
+    fly: Option<flythrough::Session>,
+    fly_status: flythrough::Status,
+    fly_keep: bool,
+    /// MC_STUDIO_FLY_SHOT=png: start a background fly-through at once (a test window that saves a picture), close when it is over.
+    fly_shot: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -140,6 +147,10 @@ impl App {
             follow_page: true,
             focus_ore: None,
             last_page: Page::Biomes,
+            fly: None,
+            fly_status: flythrough::Status::Idle,
+            fly_keep: false,
+            fly_shot: None,
         };
         app.map.start_from_env();
         app.view3d.start_from_env();
@@ -148,7 +159,53 @@ impl App {
         }
         app.start_from_env();
         app.last_page = app.page;
+        if let Some(png) = std::env::var_os("MC_STUDIO_FLY_SHOT").filter(|v| !v.is_empty()) {
+            app.fly_shot = Some(PathBuf::from(png));
+            app.start_fly();
+        }
         app
+    }
+
+    /// The Fly through button: writes the draft into a throw-away world, starts the server and our game window on it.
+    fn start_fly(&mut self) {
+        if self.fly.is_some() || !self.editor.issues().is_empty() {
+            return;
+        }
+        let mut tools = match flythrough::Tools::locate() {
+            Ok(t) => t,
+            Err(e) => {
+                self.fly_status = flythrough::Status::Failed(e);
+                return;
+            }
+        };
+        tools.screenshot = self.fly_shot.clone();
+        // the preview's seed and the picked spot of the map (else its centre)
+        let (x, z) = self.map.picked().unwrap_or_else(|| self.map.centre_block());
+        let draft = flythrough::Draft { cfg: self.editor.cfg(), seed: self.map.seed(), spawn: (x, z) };
+        let spawner = Box::new(flythrough::RealSpawner { tools });
+        match flythrough::Session::start(spawner, &std::env::temp_dir(), &draft, self.fly_keep, flythrough::Timing::default()) {
+            Ok(s) => {
+                self.fly_status = s.status();
+                self.fly = Some(s);
+            }
+            Err(e) => self.fly_status = flythrough::Status::Failed(e),
+        }
+    }
+
+    /// Follows the running fly-through: its status, and the end of it.
+    fn poll_fly(&mut self, ctx: &egui::Context) {
+        let Some(s) = &self.fly else { return };
+        self.fly_status = s.status();
+        if self.fly_status.active() || !s.finished() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            return;
+        }
+        self.fly = None;
+        if self.fly_shot.is_some() {
+            eprintln!("[studio] fly-through: {}", self.fly_status.text());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.allow_close = true;
+        }
     }
 
     /// The ore list entry a path or a pointer names (`ores[3].count` -> 3).
@@ -440,6 +497,7 @@ impl eframe::App for App {
             self.last_title = title;
         }
         self.shortcuts(ctx);
+        self.poll_fly(ctx);
         self.follow_page_change();
         let ore_focus = self.ore_focus_block();
 
@@ -583,6 +641,25 @@ impl App {
             if ui.add_enabled(valid, egui::Button::new("Save as ...")).clicked() {
                 self.save_as();
             }
+            ui.separator();
+            if self.fly.is_some() {
+                if ui.button("Stop fly-through").on_hover_text("Close the game and stop the throw-away server").clicked() {
+                    if let Some(s) = &self.fly {
+                        s.stop();
+                    }
+                }
+            } else {
+                let fly = ui.add_enabled(valid, egui::Button::new("Fly through"));
+                let fly = if valid {
+                    fly.on_hover_text("Start a throw-away world with this draft at the spot picked on the map, and join it in creative mode in the game")
+                } else {
+                    fly.on_disabled_hover_text("Fix the problems first: the server would refuse this config")
+                };
+                if fly.clicked() {
+                    self.start_fly();
+                }
+            }
+            ui.checkbox(&mut self.fly_keep, "Keep world").on_hover_text("Keep the throw-away world's folder when the fly-through ends (its path is shown)");
         });
         ui.horizontal(|ui| {
             ui.label("Name");
@@ -593,6 +670,11 @@ impl App {
             ui.label(RichText::new(format!("base {}", self.editor.cfg().base.name())).weak());
             ui.label(RichText::new(if self.editor.dirty() { "  * modified" } else { "" }).color(ui.visuals().warn_fg_color));
             ui.label(RichText::new(format!("  from {}", self.source_text())).weak());
+            let text = self.fly_status.text();
+            if !text.is_empty() {
+                let color = if self.fly_status.is_error() { ui.visuals().error_fg_color } else { ui.visuals().text_color() };
+                ui.label(RichText::new(format!("  {text}")).color(color)).on_hover_text(text);
+            }
         });
         if let Source::World(w) = &mut self.source {
             ui.horizontal(|ui| {
@@ -803,6 +885,10 @@ mod tests {
             follow_page: true,
             focus_ore: None,
             last_page: Page::Biomes,
+            fly: None,
+            fly_status: flythrough::Status::Idle,
+            fly_keep: false,
+            fly_shot: None,
         };
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(app.editor.dirty());
@@ -899,6 +985,10 @@ mod tests {
             follow_page: true,
             focus_ore: None,
             last_page: Page::Biomes,
+            fly: None,
+            fly_status: flythrough::Status::Idle,
+            fly_keep: false,
+            fly_shot: None,
         };
         assert!(app.read_only());
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
