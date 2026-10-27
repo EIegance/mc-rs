@@ -162,10 +162,10 @@ pub static SPECS: &[Spec] = &[
     int("features.lava_spring.off", "Lava spring height offset", 1, Y, "See the lava spring height span. Vanilla 8."),
     int("features.lava_spring.off2", "Lava spring height offset 2", 1, Y, "See the lava spring height span. Vanilla 8."),
     // -- decoration: shared rules
-    int("decoration.sand_size", "Sand patch size", 0, 128, "Blocks per sand patch. Vanilla 7."),
-    int("decoration.clay_size", "Clay patch size", 0, 128, "Blocks per clay patch. Vanilla 4."),
+    int("decoration.sand_size", "Sand patch size", 0, 128, "Blocks per sand patch. Vanilla 7. Above about 8 a patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
+    int("decoration.clay_size", "Clay patch size", 0, 128, "Blocks per clay patch. Vanilla 4. Above about 8 a patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
     block("decoration.gravel_block", "Gravel patch block", "The block of the gravel loop. Vanilla 12 (sand: the original's bug, kept)."),
-    int("decoration.gravel_size", "Gravel patch size", 0, 128, "Blocks per gravel patch. Vanilla 7."),
+    int("decoration.gravel_size", "Gravel patch size", 0, 128, "Blocks per gravel patch. Vanilla 7. Above about 8 a patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
     int("decoration.extra_tree_chance", "Extra tree (1 chunk in)", 1, CHANCE, "One more tree in one chunk in this many. Vanilla 10."),
     int("decoration.second_flower_chance", "Second flower kind (1 in)", 1, CHANCE, "After each flower, a second kind with a chance of 1 in this. Vanilla 4."),
     int("decoration.extra_sugarcane_attempts", "Sugar cane attempts (every biome)", 0, ATTEMPTS, "The attempts of the sugar cane loop every biome has. Vanilla 10."),

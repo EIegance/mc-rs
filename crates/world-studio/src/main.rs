@@ -17,6 +17,7 @@ mod map_ui;
 mod model;
 mod open;
 mod schema;
+mod tweak;
 mod ui_pages;
 mod view3d;
 mod voxel;
@@ -95,6 +96,12 @@ struct App {
     /// The 3D view of the preview pane (WG-B3) and which of the two is showing.
     view3d: view3d::View3d,
     tab: PreviewTab,
+    /// WG-B4: opening a page switches the preview (tab, 3D view mode) to the one that shows the page's edits.
+    follow_page: bool,
+    /// The ore (index in the config's list) the ore view emphasises: the one last edited or picked.
+    focus_ore: Option<usize>,
+    /// The page of the last frame (a change of it is what the preview follows).
+    last_page: Page,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,6 +137,9 @@ impl App {
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
             tab: PreviewTab::Map,
+            follow_page: true,
+            focus_ore: None,
+            last_page: Page::Biomes,
         };
         app.map.start_from_env();
         app.view3d.start_from_env();
@@ -137,7 +147,41 @@ impl App {
             app.tab = PreviewTab::View3d;
         }
         app.start_from_env();
+        app.last_page = app.page;
         app
+    }
+
+    /// The ore list entry a path or a pointer names (`ores[3].count` -> 3).
+    fn ore_index(path: &str) -> Option<usize> {
+        path.strip_prefix("ores[")?.split_once(']')?.0.parse().ok()
+    }
+
+    /// The block id the ore view emphasises: the focused ore of the document, on the Ores page only.
+    fn ore_focus_block(&self) -> Option<u8> {
+        if self.page != Page::Ores {
+            return None;
+        }
+        let i = self.focus_ore?;
+        let id = model::get(self.editor.doc(), &format!("ores[{i}].block"))?.as_i64()?;
+        u8::try_from(id).ok()
+    }
+
+    /// A page was opened: with "follow the page" on, the preview switches to the view that shows its edits.
+    fn follow_page_change(&mut self) {
+        if self.page == self.last_page {
+            return;
+        }
+        self.last_page = self.page;
+        if !self.follow_page {
+            return;
+        }
+        let w = self.page.wiring();
+        match w.show {
+            tweak::Show::Map => self.tab = PreviewTab::Map,
+            tweak::Show::View3d => self.tab = PreviewTab::View3d,
+            tweak::Show::Keep => {}
+        }
+        self.view3d.set_mode(w.mode);
     }
 
     /// For screenshots and live checks: MC_STUDIO_PRESET=<id>, MC_STUDIO_WORLD=<folder>, MC_STUDIO_PACK=<file>,
@@ -160,6 +204,8 @@ impl App {
                         Ok(v) => {
                             if let Err(e) = self.editor.set(path.trim(), v, 0.0) {
                                 self.message = Some((false, e));
+                            } else if let Some(i) = Self::ore_index(path.trim()) {
+                                self.focus_ore = Some(i);
                             }
                         }
                         Err(e) => self.message = Some((false, format!("MC_STUDIO_SET {path}: {e}"))),
@@ -294,9 +340,31 @@ impl App {
             return;
         }
         for op in ops {
+            let ore_count = |app: &Self| model::get(app.editor.doc(), "ores").and_then(Value::as_array).map_or(0, Vec::len);
             let result = match op {
-                Op::Set(path, v) => self.editor.set(&path, v, now).map(|_| ()),
+                Op::Set(path, v) => {
+                    let before = ore_count(self);
+                    let r = self.editor.set(&path, v, now).map(|_| ());
+                    if r.is_ok() {
+                        // an edit of an ore makes it the one the ore view emphasises; a new ore too, a removed one clears it
+                        if let Some(i) = Self::ore_index(&path) {
+                            self.focus_ore = Some(i);
+                        } else if path == "ores" {
+                            let after = ore_count(self);
+                            self.focus_ore = if after > before { Some(after - 1) } else { self.focus_ore.filter(|i| *i < after) };
+                        }
+                    }
+                    r
+                }
                 Op::Many(edits, key) => self.editor.set_many(&edits, &key, now).map(|_| ()),
+                Op::Focus(path) => {
+                    if let Some(i) = Self::ore_index(&path) {
+                        self.focus_ore = Some(i);
+                        self.tab = PreviewTab::View3d;
+                        self.view3d.set_mode(mesh::Mode::Ores);
+                    }
+                    Ok(())
+                }
             };
             if let Err(e) = result {
                 self.message = Some((false, format!("Not changed: {e}")));
@@ -372,6 +440,8 @@ impl eframe::App for App {
             self.last_title = title;
         }
         self.shortcuts(ctx);
+        self.follow_page_change();
+        let ore_focus = self.ore_focus_block();
 
         let p = theme::palette(self.dark);
         if self.applied_dark != Some(p.dark) {
@@ -408,7 +478,7 @@ impl eframe::App for App {
             let mid = egui::Rect::from_min_max(egui::pos2(left.max.x + 14.0, body.min.y), egui::pos2(right.min.x - 14.0, body.max.y));
 
             let read_only = self.read_only();
-            let cx = Cx { cur: self.editor.doc(), vanilla: &self.vanilla.1, issues: self.editor.issues(), read_only };
+            let cx = Cx { cur: self.editor.doc(), vanilla: &self.vanilla.1, issues: self.editor.issues(), read_only, focus_ore: self.focus_ore };
 
             let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(left));
             if let Some(page) = Self::page_list(&mut lui, self.page, &cx) {
@@ -421,7 +491,7 @@ impl eframe::App for App {
             }
 
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right));
-            Self::preview(&mut self.map, &mut self.view3d, &mut self.tab, &self.source, &self.editor, &mut rui, &cx);
+            Self::preview(&mut self.map, &mut self.view3d, &mut self.tab, &mut self.follow_page, ore_focus, &self.source, &self.editor, &mut rui, &cx);
 
             // thin rules between the columns
             let rule = if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) };
@@ -605,7 +675,8 @@ impl App {
     }
 
     /// The preview pane: the 2D seed map (WG-B2) or the 3D view (WG-B3), and a summary of the changes.
-    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, tab: &mut PreviewTab, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
+    #[allow(clippy::too_many_arguments)]
+    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, tab: &mut PreviewTab, follow: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
         // the heading and the tabs stay put; the tab's content scrolls under them
         theme::heading(ui, "Preview");
         ui.horizontal(|ui| {
@@ -613,6 +684,25 @@ impl App {
             ui.selectable_value(tab, PreviewTab::View3d, "3D view").on_hover_text("The real terrain and decoration of the seed around the spot picked on the map");
             if *tab == PreviewTab::Map && map.picked().is_some() && ui.small_button("Show the picked spot in 3D").clicked() {
                 *tab = PreviewTab::View3d;
+            }
+            ui.checkbox(follow, "Follow the page").on_hover_text("Opening a page switches the preview to the view that shows its edits (the seed map for biomes, the caves x-ray for caves, the ore view for ores ...)");
+        });
+        // the stage-aware regeneration made visible: what is being remade and how far it is
+        let progress = match *tab {
+            PreviewTab::Map => map.progress(),
+            PreviewTab::View3d => v3.progress(),
+        };
+        ui.horizontal(|ui| match progress {
+            Some((text, done, total)) if total > 0 => {
+                ui.add(egui::Spinner::new().size(14.0));
+                ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_width(190.0).text(format!("{text} {done}/{total}")));
+            }
+            Some((text, _, _)) => {
+                ui.add(egui::Spinner::new().size(14.0));
+                ui.weak(format!("{text}..."));
+            }
+            None => {
+                ui.weak("Preview is up to date.");
             }
         });
         egui::ScrollArea::vertical().id_salt("preview").auto_shrink([false, false]).show(ui, |ui| {
@@ -626,7 +716,7 @@ impl App {
                     map.follow(&input, ui.ctx());
                     v3.show(
                         ui,
-                        &view3d::Input { gen: input.gen, hash: input.hash, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block() },
+                        &view3d::Input { gen: input.gen, hash: input.hash, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block(), ore_focus },
                     );
                 }
             }
@@ -710,6 +800,9 @@ mod tests {
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
             tab: PreviewTab::Map,
+            follow_page: true,
+            focus_ore: None,
+            last_page: Page::Biomes,
         };
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(app.editor.dirty());
@@ -725,6 +818,56 @@ mod tests {
         assert!(matches!(&app.message, Some((false, m)) if m.contains("Not changed")));
         app.new_from_preset("no-such-preset");
         assert!(matches!(&app.message, Some((false, _))));
+    }
+
+    /// WG-B4: a page asks for its preview (tab and 3D mode) when it opens, "follow the page" off keeps the preview where it is,
+    /// and the ore view emphasises the ore that was edited or picked, on the Ores page only.
+    #[test]
+    fn opening_a_page_switches_the_preview_and_edits_pick_the_ore() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        assert_eq!((app.tab, app.page), (PreviewTab::Map, Page::Biomes));
+        app.page = Page::Caves;
+        app.follow_page_change();
+        assert_eq!((app.tab, app.view3d.mode()), (PreviewTab::View3d, mesh::Mode::Caves));
+        app.page = Page::Biomes;
+        app.follow_page_change();
+        assert_eq!((app.tab, app.view3d.mode()), (PreviewTab::Map, mesh::Mode::Surface));
+        // terrain shows in both: the tab stays where the user put it
+        app.tab = PreviewTab::View3d;
+        app.page = Page::Terrain;
+        app.follow_page_change();
+        assert_eq!(app.tab, PreviewTab::View3d);
+        // the same page again changes nothing; with the switch off nothing moves
+        app.follow_page = false;
+        app.page = Page::Biomes;
+        app.follow_page_change();
+        assert_eq!(app.tab, PreviewTab::View3d);
+        app.follow_page = true;
+        app.page = Page::Ores;
+        app.follow_page_change();
+        assert_eq!((app.tab, app.view3d.mode()), (PreviewTab::View3d, mesh::Mode::Ores));
+        assert_eq!(app.ore_focus_block(), None, "nothing is emphasised before an ore is picked");
+
+        // an edit of an ore emphasises it; a vanilla config has diamonds at index 6, gravel at 1
+        app.apply(vec![Op::Set("ores[6].count".into(), json!(5))], 0.0);
+        assert_eq!(app.focus_ore, Some(6));
+        assert_eq!(app.ore_focus_block(), Some(56));
+        app.apply(vec![Op::Focus("ores[1]".into())], 1.0);
+        assert_eq!(app.ore_focus_block(), Some(13));
+        assert!(!app.editor.dirty() || app.editor.cfg().gen.ores[6].count == 5, "the pointer changes no value");
+        // a new ore is the focus, a removed one clears a focus that no longer exists
+        let mut list = app.editor.doc()["ores"].as_array().unwrap().clone();
+        list.push(json!({"block": 16, "size": 8, "count": 1, "min_y": 0, "max_y": 64, "dist": "linear"}));
+        app.apply(vec![Op::Set("ores".into(), serde_json::Value::Array(list.clone()))], 2.0);
+        assert_eq!(app.focus_ore, Some(list.len() - 1));
+        list.truncate(3);
+        app.apply(vec![Op::Set("ores".into(), serde_json::Value::Array(list))], 3.0);
+        assert_eq!(app.focus_ore, None, "the focused ore is gone");
+        // outside the Ores page nothing is emphasised
+        app.apply(vec![Op::Focus("ores[2]".into())], 4.0);
+        app.page = Page::Decoration;
+        assert_eq!(app.ore_focus_block(), None);
     }
 
     #[test]
@@ -753,6 +896,9 @@ mod tests {
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
             tab: PreviewTab::Map,
+            follow_page: true,
+            focus_ore: None,
+            last_page: Page::Biomes,
         };
         assert!(app.read_only());
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);

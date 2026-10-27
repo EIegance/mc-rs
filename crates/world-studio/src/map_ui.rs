@@ -72,6 +72,9 @@ pub struct MapView {
     picked: Option<(i32, i32)>,
     /// Side of the 3D area in chunks, drawn as a square around the picked block (0 = none).
     pub area_chunks: i32,
+    /// What the last edit remade, and the most chunks outstanding since the engine was idle (the progress line's total).
+    last_change: Change,
+    prog_peak: usize,
 }
 
 impl MapView {
@@ -100,7 +103,24 @@ impl MapView {
             auto_scroll: false,
             picked: None,
             area_chunks: 0,
+            last_change: Change::All,
+            prog_peak: 0,
         }
+    }
+
+    /// What is being remade, for the "regenerating" line: (text, done, total). `None` when the map is up to date.
+    pub fn progress(&mut self) -> Option<(String, usize, usize)> {
+        let pending = self.engine.pending();
+        if pending == 0 {
+            self.prog_peak = 0;
+            return None;
+        }
+        self.prog_peak = self.prog_peak.max(pending);
+        let what = match self.last_change {
+            Change::Heights => "the heights",
+            _ => "the biomes and heights",
+        };
+        Some((format!("Remaking {what} of the map"), self.prog_peak - pending, self.prog_peak))
     }
 
     pub fn seed(&self) -> i64 {
@@ -178,8 +198,13 @@ impl MapView {
         }
         let since = self.pending.as_ref().map(|p| p.1).unwrap_or(now);
         if first || now - since >= DEBOUNCE {
-            if self.engine.set_inputs(self.seed, input.gen) == Change::All {
+            let change = self.engine.set_inputs(self.seed, input.gen);
+            if change == Change::All {
                 self.layers_gen += 1;
+            }
+            if change != Change::None {
+                self.last_change = change;
+                self.prog_peak = 0;
             }
             self.applied = token;
             self.pending = None;
@@ -533,6 +558,41 @@ mod tests {
 
     fn input<'a>(gen: &'a GenConfig, hash: &'a str, valid: bool, world_seed: Option<i64>) -> MapInput<'a> {
         MapInput { gen, hash, valid, world_seed }
+    }
+
+    /// The progress line counts the chunks outstanding and names what the last edit remade: both stages for a biome edit,
+    /// the heights only for a terrain edit; idle once the engine has answered everything.
+    #[test]
+    fn the_progress_line_follows_the_engine() {
+        let ctx = egui::Context::default();
+        let rect = ChunkRect { x0: 0, z0: 0, x1: 5, z1: 5 };
+        let drain = |m: &mut MapView| {
+            let t = Instant::now();
+            while m.engine.pending() > 0 {
+                assert!(t.elapsed().as_secs() < 60, "the map did not finish");
+                m.engine.poll();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        let mut m = MapView::new();
+        assert!(m.progress().is_none());
+        let base = GenConfig::default();
+        m.feed(&input(&base, "h1", true, None), 0.0, &ctx);
+        m.engine.want(rect);
+        let (text, done, total) = m.progress().expect("busy");
+        assert!(text.contains("biomes and heights"), "{text}");
+        assert!(total >= 36 && done < total);
+        drain(&mut m);
+        assert!(m.progress().is_none(), "idle once everything is answered");
+        let mut t2 = base.clone();
+        t2.terrain.sea_level = 70;
+        m.feed(&input(&t2, "h2", true, None), 1.0, &ctx);
+        m.feed(&input(&t2, "h2", true, None), 1.0 + DEBOUNCE + 0.01, &ctx);
+        m.engine.want(rect);
+        let (text, _, total) = m.progress().expect("busy again");
+        assert!(text.contains("the heights") && !text.contains("biomes"), "{text}");
+        assert_eq!(total, 36, "only the heights of the 36 chunks");
+        drain(&mut m);
     }
 
     /// The first config goes in at once; a later change waits out the debounce; an invalid document never reaches the

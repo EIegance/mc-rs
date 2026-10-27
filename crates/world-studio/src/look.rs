@@ -432,6 +432,11 @@ pub fn ore_color(id: u8) -> u32 {
         56 => 0x3affea,
         73 | 74 => 0xff3030,
         129 => 0x3aff6a,
+        // blocks of the ore list that are not ores: shown only when the ore view focuses on them
+        3 => 0xc8873c,
+        13 => 0xe8d8b8,
+        12 => 0xf2e08a,
+        82 => 0xf0a0c8,
         _ => 0xffffff,
     }
 }

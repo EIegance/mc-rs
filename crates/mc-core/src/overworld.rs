@@ -117,28 +117,27 @@ impl OverworldGenerator {
         blocks: &mut [u8],
         after: &mut dyn FnMut(usize, &[u8]),
     ) -> Vec<i32> {
+        let biomes = self.generate_base(chunk_x, chunk_z, blocks, after);
+        let cfg = self.config.clone();
+        carve_chunk(self.seed, &cfg.carvers, chunk_x, chunk_z, blocks, &biomes, after);
+        biomes
+    }
+
+    /// The first two stages of `getChunk` (0 terrain, 1 surface): the chunk before the carvers. The preview of the world
+    /// studio keeps these so a cave edit reruns [`carve_chunk`] only.
+    pub fn generate_base(
+        &mut self,
+        chunk_x: i32,
+        chunk_z: i32,
+        blocks: &mut [u8],
+        after: &mut dyn FnMut(usize, &[u8]),
+    ) -> Vec<i32> {
         self.random.set_seed((chunk_x as i64).wrapping_mul(341873128712).wrapping_add((chunk_z as i64).wrapping_mul(132897987541)));
         self.build_terrain(chunk_x, chunk_z, blocks);
         after(0, blocks);
         let biomes = self.biome_source.get_biomes(chunk_x.wrapping_mul(16), chunk_z.wrapping_mul(16), 16, 16);
         self.build_surfaces(chunk_x, chunk_z, blocks, &biomes);
         after(1, blocks);
-        // World.getBiome(x, z) inside the chunk being generated: never loaded yet, so the biome source - the same
-        // ids as `biomes` (index x | z << 4).
-        let surface_at = |x: i32, z: i32| Biome::get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
-        let cfg = self.config.clone();
-        let mut caves = Carver::new(self.seed, &cfg.carvers);
-        if cfg.carvers.caves.enabled {
-            let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Caves);
-            caves.place(chunk_x, chunk_z, blocks, &surface_at, Carver::cave_start);
-        }
-        after(2, blocks);
-        let mut ravines = Carver::new(self.seed, &cfg.carvers);
-        if cfg.carvers.ravines.enabled {
-            let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Ravines);
-            ravines.place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start);
-        }
-        after(3, blocks);
         biomes
     }
 
@@ -366,6 +365,34 @@ impl OverworldGenerator {
             }
         }
     }
+}
+
+/// The last two stages of `getChunk` (2 caves, 3 ravines) on a chunk that went through [`OverworldGenerator::generate_base`].
+/// `biomes` are the ids of that call (index `x | z << 4`).
+pub fn carve_chunk(
+    seed: i64,
+    carvers: &CarverConfig,
+    chunk_x: i32,
+    chunk_z: i32,
+    blocks: &mut [u8],
+    biomes: &[i32],
+    after: &mut dyn FnMut(usize, &[u8]),
+) {
+    // World.getBiome(x, z) inside the chunk being generated: never loaded yet, so the biome source - the same
+    // ids as `biomes` (index x | z << 4).
+    let surface_at = |x: i32, z: i32| Biome::get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
+    let mut caves = Carver::new(seed, carvers);
+    if carvers.caves.enabled {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Caves);
+        caves.place(chunk_x, chunk_z, blocks, &surface_at, Carver::cave_start);
+    }
+    after(2, blocks);
+    let mut ravines = Carver::new(seed, carvers);
+    if carvers.ravines.enabled {
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Ravines);
+        ravines.place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start);
+    }
+    after(3, blocks);
 }
 
 /// The two `Generator` subclasses used by `getChunk`: `CaveWorldCarver` and `RavineWorldCarver`.

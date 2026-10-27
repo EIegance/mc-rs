@@ -1,0 +1,214 @@
+//! WG-B4: how every page of the tweak tool is wired to the previews. Which preview shows a page's edits, which view it asks
+//! for (tab, 3D mode), what the edit remakes (the stage-aware regeneration of the map and of the 3D view), and the hint line
+//! the page shows about it. The stages are not repeated here: [`crate::map::Change`] and [`crate::gen3d::Change3d`] are what the
+//! engines themselves return, and the tests below tweak every value of the config and check the page's wiring against them.
+
+use crate::gen3d::Change3d;
+use crate::map::Change;
+use crate::mesh::Mode;
+use crate::schema::Page;
+
+/// The preview tab a page asks for when "follow the page" is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    Map,
+    View3d,
+    /// Terrain and sea level show in both: stay where the user is.
+    Keep,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Wiring {
+    pub show: Show,
+    /// The 3D view's mode while the page is open (caves x-ray for the cave page, the ore view for ores).
+    pub mode: Mode,
+    /// What the 2D map remakes for an edit of this page, and what the 3D view does (the engines decide this themselves; the
+    /// table is what the tests hold them to).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub map: Change,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub view3d: Change3d,
+    /// The "effect" hint under the page's heading.
+    pub text: &'static str,
+}
+
+impl Page {
+    pub fn wiring(self) -> Wiring {
+        let w = |show, mode, map, view3d, text| Wiring { show, mode, map, view3d, text };
+        match self {
+            Page::Biomes => w(
+                Show::Map,
+                Mode::Surface,
+                Change::All,
+                Change3d::Everything,
+                "Shown in the seed map (biome colours) and the 3D view. A biome setting remakes everything, so the map and the view redo their whole picture.",
+            ),
+            Page::Terrain => w(
+                Show::Keep,
+                Mode::Surface,
+                Change::Heights,
+                Change3d::Everything,
+                "Shown in the seed map (heights and shading) and the 3D view. Remakes the terrain, caves and decoration; the map keeps its biomes and redoes the heights (the surface layers are not on the map).",
+            ),
+            Page::SeaLevel => w(
+                Show::Keep,
+                Mode::Surface,
+                Change::Heights,
+                Change3d::Everything,
+                "Shown in the seed map (water depth) and the 3D view. Remakes the terrain, caves and decoration; the map keeps its biomes and redoes the heights.",
+            ),
+            Page::Caves => w(
+                Show::View3d,
+                Mode::Caves,
+                Change::None,
+                Change3d::Carvers,
+                "Shown in the 3D view, switched to the caves x-ray. Remakes the caves, ravines and decoration; the terrain is kept. The seed map does not show caves.",
+            ),
+            Page::Ores => w(
+                Show::View3d,
+                Mode::Ores,
+                Change::None,
+                Change3d::Population,
+                "Shown in the 3D view's ore view: the ore you edit glows brightest. Remakes the decoration only; terrain and caves are kept. The seed map does not show ores.",
+            ),
+            Page::Lakes => w(
+                Show::View3d,
+                Mode::Surface,
+                Change::None,
+                Change3d::Population,
+                "Shown in the 3D view (lower \"Cut above y\" or use the caves x-ray to see lakes, springs and dungeons underground). Remakes the decoration only.",
+            ),
+            Page::Decoration => w(
+                Show::View3d,
+                Mode::Surface,
+                Change::None,
+                Change3d::Population,
+                "Shown in the 3D view. Remakes the decoration only; terrain and caves are kept. Pick the biome to edit, or tick \"Apply to all biomes\".",
+            ),
+            Page::Structures => w(
+                Show::View3d,
+                Mode::Surface,
+                Change::None,
+                Change3d::Population,
+                "Shown in the 3D view; structures are rare, so widen the area (32 chunks or more) to find one. Remakes the decoration only.",
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gen3d::{Keys, Request};
+    use crate::map::MapEngine;
+    use crate::model::{gen_value, set};
+    use crate::schema::{instances, locate, Kind, Spec, SPECS};
+    use mc_worldgen_config::GenConfig;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    /// A different value of the same type, for every kind of control.
+    fn tweak(v: &Value, spec: &Spec) -> Value {
+        match (spec.kind, v) {
+            (Kind::Bool, Value::Bool(b)) => json!(!b),
+            (Kind::Choice(opts), Value::String(s)) => json!(opts.iter().map(|o| o.0).find(|o| o != s).unwrap()),
+            (Kind::Float { .. }, Value::Number(n)) => json!(n.as_f64().unwrap() + 1.0),
+            (_, Value::Number(n)) => json!(n.as_i64().unwrap() + 1),
+            _ => v.clone(),
+        }
+    }
+
+    /// The first instance of every spec, with its tweaked config.
+    fn tweaked_configs() -> Vec<(&'static Spec, String, GenConfig)> {
+        let doc = gen_value(&GenConfig::default());
+        let mut out = Vec::new();
+        for spec in SPECS {
+            if matches!(spec.kind, Kind::ReadOnly) {
+                continue;
+            }
+            let inst = instances(&doc).into_iter().find(|i| i.pattern == spec.pat).expect("an instance");
+            let cur = crate::model::get(&doc, &inst.path).unwrap().clone();
+            let mut d = doc.clone();
+            set(&mut d, &inst.path, tweak(&cur, spec)).unwrap();
+            let cfg: GenConfig = serde_json::from_value(d).unwrap_or_else(|e| panic!("{}: tweaked value does not fit: {e}", spec.pat));
+            out.push((spec, inst.path, cfg));
+        }
+        out
+    }
+
+    /// Field reachability and stage mapping: every editable value of the config is on a page, and an edit of it makes the
+    /// previews do what its page says (the real keys of the map engine and of the 3D generator decide, not a copy of them).
+    #[test]
+    fn every_value_reaches_the_preview_its_page_promises() {
+        let base = GenConfig::default();
+        let mut engine = MapEngine::new(1);
+        assert_eq!(engine.set_inputs(7, &base), Change::All);
+        let base_keys = Keys::of(7, &base);
+        let tweaked = tweaked_configs();
+        assert!(tweaked.len() > 140, "{} tweaked values", tweaked.len());
+        for (spec, path, cfg) in &tweaked {
+            let (page, _) = locate(spec.pat).unwrap_or_else(|| panic!("{} is on no page", spec.pat));
+            let w = page.wiring();
+            let got3d = Keys::of(7, cfg).change_from(&base_keys);
+            assert_eq!(got3d, w.view3d, "{path} ({}): the 3D view remakes {got3d:?}, page {} says {:?}", spec.pat, page.title(), w.view3d);
+            let got_map = engine.set_inputs(7, cfg);
+            // (the surface layers share the Terrain page but are not on the map: it shows the terrain stage)
+            let want_map = if spec.pat.starts_with("surface.") { Change::None } else { w.map };
+            assert_eq!(got_map, want_map, "{path}: the map does {got_map:?}, page {} says {:?}", page.title(), w.map);
+            // back to the base for the next one
+            let back = engine.set_inputs(7, &base);
+            assert!(matches!((got_map, back), (Change::None, Change::None) | (Change::Heights, Change::Heights) | (Change::All, Change::All)));
+        }
+    }
+
+    /// Every page names the preview it shows in, and the claim agrees with its values.
+    #[test]
+    fn page_hints_agree_with_the_stages() {
+        for page in Page::ALL {
+            let w = page.wiring();
+            assert!(w.text.len() > 40, "{}", page.title());
+            // a page that shows on the map remakes something there; one that does not, never does
+            assert_eq!(w.map != Change::None, w.text.contains("seed map ("), "{}", page.title());
+            // the cave page is the only one that asks for the caves x-ray, the ore page for the ore view
+            assert_eq!(w.mode == Mode::Caves, page == Page::Caves);
+            assert_eq!(w.mode == Mode::Ores, page == Page::Ores);
+            // the tab a page asks for is one where its edit shows
+            if w.map == Change::None {
+                assert_eq!(w.show, Show::View3d, "{}", page.title());
+            }
+        }
+        assert_eq!(Page::Biomes.wiring().show, Show::Map);
+        assert_eq!(Page::Terrain.wiring().show, Show::Keep);
+        assert_eq!(Page::SeaLevel.wiring().show, Show::Keep);
+    }
+
+    /// The population pages rerun stage 2 only: a request after such an edit keeps the cached raw chunks (and for caves the
+    /// base chunks). Checked on the generator's own bookkeeping.
+    #[test]
+    fn population_and_cave_edits_keep_the_caches() {
+        use crate::gen3d::Gen3d;
+        let base = GenConfig::default();
+        let req = |gen: &GenConfig| Request { seed: 3, gen: Arc::new(gen.clone()), cx0: 0, cz0: 0, n: 4 };
+        let mut g = Gen3d::new(1);
+        assert_eq!(g.update(&req(&base)), Change3d::Everything);
+        // one value per page is enough here: the test above covers every value's key
+        let mut seen = std::collections::HashSet::new();
+        for (spec, path, cfg) in tweaked_configs() {
+            let (page, _) = locate(spec.pat).unwrap();
+            let want = page.wiring().view3d;
+            if want == Change3d::Everything || !seen.insert(page.title()) {
+                continue;
+            }
+            let before = g.raw_generation();
+            assert_eq!(g.update(&req(&cfg)), want, "{path}");
+            let after = g.raw_generation();
+            match want {
+                Change3d::Population => assert_eq!(after, before, "{path}: population edits keep the raw generation"),
+                Change3d::Carvers => assert_eq!(after, before + 1, "{path}: cave edits start a new raw generation"),
+                _ => unreachable!(),
+            }
+            g.update(&req(&base));
+        }
+        assert!(seen.len() >= 5);
+    }
+}
