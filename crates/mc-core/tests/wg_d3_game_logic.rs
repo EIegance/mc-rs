@@ -3,6 +3,7 @@
 //! with vanilla bounds behaves as before (the oracle tests prove that; here only the limits are looked at once more).
 
 use mc_core::chunk::Chunk;
+use mc_core::chunk_bands::Band;
 use mc_core::entity::{Entity, MobKind};
 use mc_core::world::World;
 use mc_worldgen_config::WorldBounds;
@@ -26,6 +27,9 @@ fn tall_world(r: i32) -> World {
             let mut c = Chunk::empty(cx, cz);
             c.biomes = vec![1; 256];
             w.insert_chunk(c);
+            // (WG-D4: a band's ticks, entities and random ticks run only while it is awake; these worlds want every band awake)
+            w.add_band_ticket(cx, cz, Band::Deep, 1_000_000);
+            w.add_band_ticket(cx, cz, Band::High, 1_000_000);
         }
     }
     w

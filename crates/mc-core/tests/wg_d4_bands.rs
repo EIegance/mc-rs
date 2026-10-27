@@ -245,7 +245,9 @@ fn sky_light_follows_the_global_heights_even_with_the_high_band_out_of_memory() 
 fn block_light_crosses_the_band_edges_before_and_after_a_load() {
     let mut w = tall_world();
     // a torch in the high band lights the core band under it
-    assert!(w.set_block_with_metadata(8, 258, 8, TORCH, 5, 2));
+    // (WG-D3: the torch hangs on a wall block, or its added callback breaks it)
+    assert!(w.set_block_with_metadata(7, 258, 8, STONE, 0, 2));
+    assert!(w.set_block_with_metadata(8, 258, 8, TORCH, 1, 2));
     assert_eq!(w.get_light(LightType::Block, 8, 258, 8), 14);
     assert_eq!(w.get_light(LightType::Block, 8, 256, 8), 12);
     assert_eq!(w.get_light(LightType::Block, 8, 255, 8), 11, "across the edge");
