@@ -2136,7 +2136,12 @@ impl World {
             return false;
         }
         if (y as u32) >= 256 {
-            return self.set_block_band(x, y, z, id, metadata);
+            let changed = self.set_block_band(x, y, z, id, metadata);
+            // (WG-D5: the chunk map sends a band row's change with the protocol v2 packets)
+            if changed && flags & 2 != 0 && self.log_changes {
+                self.changed_blocks.push((x, y, z));
+            }
+            return changed;
         }
         // (`getChunkAt`: a chunk that is not loaded is loaded or generated)
         self.chunk_at(x >> 4, z >> 4);
@@ -2236,8 +2241,10 @@ impl World {
                 return false;
             }
             c.section_at_mut(y).expect("checked above").set_metadata(lx, y & 15, lz, metadata);
-            // (no neighbour updates, light or packets for a band row yet: see `set_block_band`)
-            let _ = flags;
+            // (no neighbour updates or light for a band row yet: see `set_block_band`; the change reaches v2 clients)
+            if flags & 2 != 0 && self.log_changes {
+                self.changed_blocks.push((x, y, z));
+            }
             return true;
         }
         let c = self.loaded_mut(x >> 4, z >> 4);

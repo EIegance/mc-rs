@@ -6,9 +6,10 @@ use mc_core::block_entity::BlockEntity;
 use mc_core::world::World;
 use mc_net::packets::{BlockEntityUpdate, SignUpdate};
 
-/// `World.isChunkLoaded(x, y, z)`: a height inside the world and a loaded chunk.
+/// `World.isChunkLoaded(x, y, z)`: a height inside the world (its bounds: the core band, and the bands of a world that has them) and a
+/// loaded chunk.
 fn is_chunk_loaded(world: &World, x: i32, y: i32, z: i32) -> bool {
-    (0..256).contains(&y) && world.is_chunk_loaded_at(x >> 4, z >> 4)
+    world.bounds().contains_y(y) && world.is_chunk_loaded_at(x >> 4, z >> 4)
 }
 
 /// `handleSignBlockEntityUpdate`: the four lines go into the sign there (when it can be edited, as a new one can), the block entity

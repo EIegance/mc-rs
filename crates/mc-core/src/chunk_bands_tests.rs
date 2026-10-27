@@ -340,3 +340,5 @@ fn heights_and_bounds_survive_a_world_that_widens_later() {
     assert_ne!(bytes(&RegionStorage::new(&dir).read(2, -3).unwrap()), v1_bytes);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+mod wg_d5;

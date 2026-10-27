@@ -798,9 +798,8 @@ impl Net {
             EntityEvent::WorldEvent { event, x, y, z, data, except } => self.world_event(world, except, event, x, y, z, data),
             // World.doGlobalEvent: the global WorldEventPacket goes to every player of the server
             EntityEvent::GlobalEvent { event, x, y, z, data } => {
-                let tick = self.ticks;
                 for i in 0..self.players.len() {
-                    self.send(i, tick, &mc_net::packets_gen::WorldEvent { event, data, x, y, z, global: true });
+                    self.send_world_event(world, i, mc_net::packets_gen::WorldEvent { event, data, x, y, z, global: true });
                 }
             }
             EntityEvent::Scoreboard => {
@@ -863,10 +862,12 @@ impl Net {
                 let nid = self.players[idx].network_id;
                 let pkt = mc_net::packets_gen::PlayerSleep { id: nid, x, y, z, action: 0 };
                 // entityMap.sendPacket(player, packet): the trackers; the teleport; the packet to the player itself
-                self.tracker_send_others(nid, &pkt);
+                // (WG-D5: a bed outside the core band does not fit the vanilla packet: the others do not see it, the player gets `UseBedV2`)
+                if (0..256).contains(&y) || world.bounds().is_vanilla() {
+                    self.tracker_send_others(nid, &pkt);
+                }
                 self.teleport_net(idx, px, py, pz, yaw, pitch);
-                let tick = self.ticks;
-                self.send(idx, tick, &pkt);
+                self.send_sleep(world, idx, pkt);
             }
             EntityEvent::CritAnimation { player, target, action } => {
                 // EntityMap.sendPacketToAll(player, ...): the player's trackers and the player
@@ -1321,7 +1322,7 @@ impl Net {
                 if let Entity::Player(pl) = &world.entity_map[&eid] {
                     if pl.living.sleeping {
                         let (fx, fy, fz) = (mc_core::math_helper::floor_d(pl.base.x), mc_core::math_helper::floor_d(pl.base.y), mc_core::math_helper::floor_d(pl.base.z));
-                        self.send(pidx, tick, &mc_net::packets_gen::PlayerSleep { id: nid, x: fx, y: fy, z: fz, action: 0 });
+                        self.send_sleep(world, pidx, mc_net::packets_gen::PlayerSleep { id: nid, x: fx, y: fy, z: fz, action: 0 });
                     }
                 }
                 // the living entity's status effects (packet 41 each, in the map's order)

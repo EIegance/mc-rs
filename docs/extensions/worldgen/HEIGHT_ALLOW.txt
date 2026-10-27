@@ -71,3 +71,22 @@ crates/mc-core/examples/blend_quality/harness.rs    | * | . | blend-quality exam
 crates/mc-core/src/world.rs                         | * | \(y as u32\) >= 256 | the band branch of the world accessors (WG-D2): outside the core band, inside the world's bounds
 crates/mc-core/src/world.rs                         | * | update_column_height_after_write | height map of a band write (WG-D2)
 crates/mc-core/src/world.rs                         | * | ^\s*if in_world\(x, z\) && \(0\.\.256\)\.contains\(&y\) \{$ | the inlined core-band fast path of get_block / get_block_metadata (WG-D2): the band branch is in the slow path next to it
+
+# --- protocol v2, the band layer of the wire (WG-D5) ------------------------------------------------------------------------------
+crates/mc-net/src/proto2.rs                         | * | . | protocol v2: signed section indices and wide y by design
+crates/mc-net/src/proto2/tests.rs                   | * | . | protocol v2 round-trip tests (y far outside a byte on purpose)
+crates/mc-server/src/proto2_net.rs                  | * | . | the vertical send window and the v2 senders (WG-D5)
+crates/client/src/net_client/tests/proto2_tests.rs  | * | . | protocol v2 loopback tests (WG-D5)
+crates/mc-net/src/packets.rs                        | y-narrow | w\.byte\(self\.y as i8\) | v1 codec of PlayerUse: y is a byte on the vanilla wire; rows outside the core band use PlaceV2 (WG-D5)
+crates/mc-net/src/packets.rs                        | y-narrow | w\.short\(self\.y as i16\) | block entity packets carry a short y, wide enough for -128..512 (WG-D5)
+crates/mc-net/src/packets.rs                        | packet-mask | sectionsWith(?:Data|BlockIdsUpper) & 65535 | v1 chunk packet 51: the core band's 16-bit mask; band sections travel in BandSections (WG-D5)
+crates/mc-net/src/packets_gen.rs                    | y-narrow | w\.short\(self\.y as i16\)|w\.byte\(self\.y as i8\) | v1 codecs: y is a byte (or a short) on the vanilla wire; rows outside the core band use the v2 packets (WG-D5)
+crates/mc-net/src/packets_gen.rs                    | y-top | \(r\.byte\(\)\? as i32\) & 255|w\.byte\(\(self\.y & 0xFF\) as i8\) | v1 codec of WorldEvent (61); EffectV2 carries the wide y (WG-D5)
+crates/mc-server/src/data.rs                        | packet-mask | write_chunk_data\(chunk, true, 65535 | the bulk packet 56 carries the core band; band sections follow in BandSections (WG-D5)
+crates/mc-server/src/data.rs                        | y-tuple | p as i32 & 255 | v1 BlocksUpdate entry: core band rows only, band rows go in BlocksChangeV2 (WG-D5)
+crates/mc-server/src/chunk_map.rs                   | * | !\(0\.\.256\)\.contains\(&y\)|h\.band_dirty \|= 1 << \(\(y >> 4\) \+ 8\)|v2\.has_section\(key, y >> 4\)|y: y as i16, block: block as u16 | band rows of the chunk map: their own list, signed section index, i16 y of BlocksChangeV2 (WG-D5)
+crates/mc-server/src/tracker.rs                     | range-top | \(0\.\.256\)\.contains\(&y\).{1,4}world\.bounds\(\)\.is_vanilla | a bed outside the core band is sent as UseBedV2 (WG-D5)
+crates/client/src/net_client/chunks.rs              | * | if !\(0\.\.256\)\.contains\(&y\) \{|update_column_height_after_write | band rows of the client's chunk store (WG-D5)
+crates/client/src/net_client/mod.rs                 | range-top | self\.proto2\.is_some\(\) && !\(0\.\.256\)\.contains\(&y\) | DigV2 / PlaceV2 for rows outside the core band (WG-D5)
+crates/mc-core/src/world/entities.rs                | range-top | !\(0\.\.256\)\.contains\(&y\) && self\.bounds\.contains_y\(y\) | band parse before the collision scan of a band row (WG-D5)
+crates/client/src/net_client/mod.rs                 | y-low | face != 255 && \(y >= 0 | the window a use packet opens counts rows below 0 too once the bounds were echoed (WG-D5)
