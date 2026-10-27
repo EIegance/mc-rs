@@ -48,7 +48,29 @@ struct Validator<'a> {
     issues: Vec<Issue>,
 }
 
+/// The block ids world generation can place: `1..=159` and `170..=173` (hay bale, carpet, hardened clay, coal block). Any other
+/// id stops the server with "block callbacks not ported yet" (`World::can_place_id`, which a test in mc-core pins to this).
+pub fn is_generatable_block(id: i32) -> bool {
+    (1..=159).contains(&id) || (170..=173).contains(&id)
+}
+
 const MAX_Y: i32 = 256;
+/// The largest sand / clay / gravel patch size that stays inside the chunks a population has loaded: the origin lies 8..=23 blocks into
+/// the chunk's 32-block square and the disc radius is at most `size - 1`, so `size - 1 <= 8`.
+pub const MAX_SAFE_PATCH: i32 = 9;
+/// The gravel patch's block is any block (`gravel_block`): one whose `onAdded` looks at its neighbours (a torch, a rail, a fluid,
+/// a chest) reads the blocks around the disc too (a rail up to 2 away), so the disc gets two blocks less.
+pub const MAX_SAFE_GRAVEL_NEIGHBOURS: i32 = 7;
+
+/// Whether placing this block runs an `onAdded` that reads the blocks around it (every block `World` gives an `onAdded` chain, except
+/// the falling blocks sand and gravel, which only schedule a tick). A test in mc-core pins this to `World`'s list.
+pub fn placing_reads_neighbours(id: i32) -> bool {
+    matches!(
+        id,
+        145 | 122 | 8 | 9 | 10 | 11 | 54 | 146 | 119 | 50 | 75 | 76 | 66 | 27 | 28 | 157 | 55 | 132 | 29 | 33 | 93 | 94 | 149 | 150 | 23 | 158 | 61 | 62 | 46 | 51 | 123 | 124 | 154
+    )
+}
+const DISC_WHY: &str = "the patch radius is nextInt(size - 2) + 2, which needs a size of at least 3";
 const MAX_ATTEMPTS: i32 = 10_000;
 
 impl Validator<'_> {
@@ -59,6 +81,13 @@ impl Validator<'_> {
     fn int(&mut self, path: &str, v: i32, lo: i32, hi: i32) {
         if v < lo || v > hi {
             self.err(path, format!("must be between {lo} and {hi} (got {v})"));
+        }
+    }
+
+    /// Like [`int`](Self::int), with the reason the lower bound exists.
+    fn int_because(&mut self, path: &str, v: i32, lo: i32, hi: i32, why: &str) {
+        if v < lo || v > hi {
+            self.err(path, format!("must be between {lo} and {hi} (got {v}): {why}"));
         }
     }
 
@@ -91,8 +120,11 @@ impl Validator<'_> {
         }
     }
 
+    /// A block the generator places (an ore, the gravel patch block): one the server can set during generation.
     fn block(&mut self, path: &str, v: i32) {
-        self.int(path, v, 1, 4095);
+        if !is_generatable_block(v) {
+            self.err(path, format!("block id {v} cannot be placed by the generator (usable ids: 1..=159 and 170..=173, the blocks of Minecraft 1.6.4 whose placement is ported)"));
+        }
     }
 
     fn biome_id(&mut self, path: &str, id: i32) {
@@ -213,7 +245,7 @@ impl Validator<'_> {
 
     fn carvers(&mut self, c: &GenConfig) {
         let k = &c.carvers;
-        self.int("carvers.range", k.range, 1, 16);
+        self.int_because("carvers.range", k.range, 2, 16, "a range of 1 chunk leaves no room for a tunnel (its length is range * 16 - 16 blocks)");
         self.int("carvers.lava_level", k.lava_level, 0, MAX_Y - 1);
         self.int("carvers.max_y", k.max_y, 1, MAX_Y - 1);
         let ca = &k.caves;
@@ -273,12 +305,34 @@ impl Validator<'_> {
         }
     }
 
+    /// A sand / clay / gravel patch bigger than [`MAX_SAFE_PATCH`] can reach a chunk that is not loaded yet during population; loading
+    /// it populates it and the generator stops with "Already decorating!!" (the original's quirk, the server panics). Only a patch
+    /// some decorator actually places counts (`attempts` of that biome above 0).
+    fn patch_reach(&mut self, path: &str, key: &str, size: i32, max: i32, c: &GenConfig, attempts: impl Fn(&crate::types::BiomeDecorator) -> i32) {
+        if size <= max {
+            return;
+        }
+        if let Some((i, d)) = c.decorators.iter().enumerate().find(|(_, d)| attempts(d) > 0) {
+            self.err(
+                path,
+                format!(
+                    "a patch of {size} can reach a chunk that is not loaded yet while a chunk is populated, and the generator then stops with 'Already decorating' (a quirk of the original): use {max} or less, or set {key} to 0 in every biome (it is {} in decorators[{i}], biome {})",
+                    attempts(d),
+                    d.biome
+                ),
+            );
+        }
+    }
+
     fn decoration(&mut self, c: &GenConfig) {
         let d = &c.decoration;
-        self.int("decoration.sand_size", d.sand_size, 0, 128);
-        self.int("decoration.clay_size", d.clay_size, 0, 128);
+        self.int_because("decoration.sand_size", d.sand_size, 3, 128, DISC_WHY);
+        self.patch_reach("decoration.sand_size", "sand_patch_attempts", d.sand_size, MAX_SAFE_PATCH, c, |x| x.sand_patch_attempts);
+        self.int_because("decoration.clay_size", d.clay_size, 3, 128, DISC_WHY);
+        self.patch_reach("decoration.clay_size", "clay_patch_attempts", d.clay_size, MAX_SAFE_PATCH, c, |x| x.clay_patch_attempts);
         self.block("decoration.gravel_block", d.gravel_block);
-        self.int("decoration.gravel_size", d.gravel_size, 0, 128);
+        self.int_because("decoration.gravel_size", d.gravel_size, 3, 128, DISC_WHY);
+        self.patch_reach("decoration.gravel_size", "gravel_patch_attempts", d.gravel_size, if placing_reads_neighbours(d.gravel_block) { MAX_SAFE_GRAVEL_NEIGHBOURS } else { MAX_SAFE_PATCH }, c, |x| x.gravel_patch_attempts);
         for (p, v) in [
             ("extra_tree_chance", d.extra_tree_chance),
             ("second_flower_chance", d.second_flower_chance),

@@ -1594,11 +1594,16 @@ impl World {
             None
         } else if let Some(n) = source.nether.as_mut() {
             // NetherChunkGenerator.getChunk: every biome is HELL; no height map pass (only the border light checks reset)
-            Some(crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256] })
+            Some(crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256], random_after: None })
         } else if let Some(e) = source.end.as_mut() {
             // TheEndChunkGenerator.getChunk: every biome is THE_END; populateHeightMap as the overworld
-            Some(crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256] })
+            Some(crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256], random_after: None })
         } else if let Some(raw) = source.raw_cache.as_ref().and_then(|c| c.get(&(cx, cz))) {
+            // generating leaves the shared generator Random in a state population goes on with (a chunk generated in the middle
+            // of a population is the vanilla cascade): a cached chunk puts the same state back
+            if let Some(s) = raw.random_after {
+                source.generator.random.set_state(s);
+            }
             Some(raw.clone())
         } else {
             let raw = source.generator.generate(cx, cz);
@@ -2902,6 +2907,15 @@ mod wg_perf1_tests {
             46, 51, 123, 124, 154,
         ] {
             assert!(in_bitmap(&ADDED_CALLBACK_MAP, id), "added {id}");
+        }
+        // the config validator's lists (patch sizes, placeable blocks) are this file's
+        for id in 0..4096 {
+            assert_eq!(mc_worldgen_config::is_generatable_block(id), id >= 1 && PLACEABLE.contains(&id), "generatable {id}");
+            assert_eq!(
+                mc_worldgen_config::placing_reads_neighbours(id),
+                in_bitmap(&ADDED_CALLBACK_MAP, id) && id != 12 && id != 13,
+                "reads neighbours {id}"
+            );
         }
         // a plain block takes neither chain
         for id in [1, 2, 3, 4, 14, 15, 16, 21, 56, 73, 87, 153] {

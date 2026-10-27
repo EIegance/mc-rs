@@ -20,7 +20,7 @@ pub enum Kind {
     Choice(&'static [(&'static str, &'static str)]),
     /// A biome id, picked by name (vanilla `0..=22`).
     Biome,
-    /// A block id (`1..=4095`), shown with its name.
+    /// A block id the generator can place (`1..=159`, `170..=173`), shown with its name.
     Block,
     /// Shown, not edited.
     ReadOnly,
@@ -128,7 +128,7 @@ pub static SPECS: &[Spec] = &[
         cross: false,
     },
     // -- carvers
-    int("carvers.range", "Reach (chunks)", 1, 16, "How many chunks around a chunk a cave or ravine start can lie. Vanilla 8."),
+    int("carvers.range", "Reach (chunks)", 2, 16, "How many chunks around a chunk a cave or ravine start can lie (2 or more: a tunnel is reach * 16 - 16 blocks long). Vanilla 8."),
     int("carvers.lava_level", "Lava below y", 0, Y - 1, "Carved cells below this layer fill with lava. Vanilla 10."),
     int("carvers.max_y", "Highest carved y", 1, Y - 1, "Carving stops at this layer. Vanilla 120."),
     boolean("carvers.caves.enabled", "Caves", "Off = no caves."),
@@ -162,10 +162,10 @@ pub static SPECS: &[Spec] = &[
     int("features.lava_spring.off", "Lava spring height offset", 1, Y, "See the lava spring height span. Vanilla 8."),
     int("features.lava_spring.off2", "Lava spring height offset 2", 1, Y, "See the lava spring height span. Vanilla 8."),
     // -- decoration: shared rules
-    int("decoration.sand_size", "Sand patch size", 0, 128, "Blocks per sand patch. Vanilla 7. Above about 8 a patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
-    int("decoration.clay_size", "Clay patch size", 0, 128, "Blocks per clay patch. Vanilla 4. Above about 8 a patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
+    int_x("decoration.sand_size", "Sand patch size", 3, 128, "Blocks per sand patch. Vanilla 7. While a biome places sand patches (attempts above 0) the size is 9 at most: a bigger patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
+    int_x("decoration.clay_size", "Clay patch size", 3, 128, "Blocks per clay patch. Vanilla 4. While a biome places clay patches (attempts above 0) the size is 9 at most: a bigger patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
     block("decoration.gravel_block", "Gravel patch block", "The block of the gravel loop. Vanilla 12 (sand: the original's bug, kept)."),
-    int("decoration.gravel_size", "Gravel patch size", 0, 128, "Blocks per gravel patch. Vanilla 7. Above about 8 a patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
+    int_x("decoration.gravel_size", "Gravel patch size", 3, 128, "Blocks per gravel patch. Vanilla 7. While a biome places gravel patches (attempts above 0) the size is 9 at most (7 for a block that looks at its neighbours when placed: torch, rail, fluid, chest): a bigger patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
     int("decoration.extra_tree_chance", "Extra tree (1 chunk in)", 1, CHANCE, "One more tree in one chunk in this many. Vanilla 10."),
     int("decoration.second_flower_chance", "Second flower kind (1 in)", 1, CHANCE, "After each flower, a second kind with a chance of 1 in this. Vanilla 4."),
     int("decoration.extra_sugarcane_attempts", "Sugar cane attempts (every biome)", 0, ATTEMPTS, "The attempts of the sugar cane loop every biome has. Vanilla 10."),
@@ -586,7 +586,7 @@ pub fn range_text(kind: Kind) -> String {
             }
         }
         Kind::Biome => "a biome".into(),
-        Kind::Block => "1 to 4095".into(),
+        Kind::Block => "1 to 159 or 170 to 173".into(),
         Kind::Bool | Kind::Choice(_) | Kind::ReadOnly => String::new(),
     }
 }
@@ -684,7 +684,7 @@ mod tests {
                 (Kind::Bool, v) => assert!(v.is_boolean(), "{}", i.path),
                 (Kind::Choice(opts), Value::String(s)) => assert!(opts.iter().any(|o| o.0 == s), "{} = {s}", i.path),
                 (Kind::Biome, v) => assert!(v.as_i64().is_some_and(|n| (0..=22).contains(&n)), "{}", i.path),
-                (Kind::Block, v) => assert!(v.as_i64().is_some_and(|n| (1..=4095).contains(&n)), "{}", i.path),
+                (Kind::Block, v) => assert!(v.as_i64().is_some_and(|n| mc_worldgen_config::is_generatable_block(n as i32)), "{}", i.path),
                 (Kind::ReadOnly, _) => {}
                 (k, v) => panic!("{}: {k:?} for {v}", i.path),
             }
@@ -738,8 +738,8 @@ mod tests {
                     probed += 1;
                 }
                 Kind::Block => {
-                    assert!(refused(json!(0)) && refused(json!(4096)), "{}", i.path);
-                    assert!(accepted(json!(1)) && accepted(json!(4095)), "{}", i.path);
+                    assert!(refused(json!(0)) && refused(json!(160)) && refused(json!(174)) && refused(json!(4096)), "{}", i.path);
+                    assert!(accepted(json!(1)) && accepted(json!(159)) && accepted(json!(170)) && accepted(json!(173)), "{}", i.path);
                     probed += 1;
                 }
                 Kind::Bool | Kind::Choice(_) | Kind::ReadOnly => {}
