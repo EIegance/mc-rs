@@ -24,6 +24,8 @@ mod tweak;
 mod ui_pages;
 mod view3d;
 mod voxel;
+#[cfg(test)]
+mod exactness_fuzz;
 
 // The launcher's look, shared as one file (a binary crate cannot be a dependency).
 #[path = "../../launcher/src/theme.rs"]
