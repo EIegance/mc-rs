@@ -780,7 +780,7 @@ impl World {
                 m.damage -= 1.0;
                 m.synced_touched |= 4;
             }
-            if m.base.y < -64.0 {
+            if m.base.y < self.void_y() {
                 self.minecart_remove(m);
             }
             // the portal step (the nether is allowed; a rider does not count)

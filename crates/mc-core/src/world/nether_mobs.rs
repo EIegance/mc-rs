@@ -390,7 +390,7 @@ impl World {
             }
             f.base.fall_distance *= 0.5f32;
         }
-        if f.base.y < -64.0 {
+        if f.base.y < self.void_y() {
             f.base.removed = true;
         }
         f.base.set_fire_flag(f.base.on_fire_timer > 0);
@@ -401,7 +401,7 @@ impl World {
     pub(super) fn fireball_tick(&mut self, f: &mut FireballEntity) {
         let shooter_gone = f.shooter.is_some_and(|s| self.entity_map.get(&s).is_none_or(|x| x.base().removed));
         let (ix, iy, iz) = (f.base.x as i32, f.base.y as i32, f.base.z as i32);
-        let loaded = (0..256).contains(&iy) && self.is_chunk_loaded_at(ix >> 4, iz >> 4);
+        let loaded = self.bounds.contains_y(iy) && self.is_chunk_loaded_at(ix >> 4, iz >> 4);
         if shooter_gone || !loaded {
             f.base.removed = true;
             return;

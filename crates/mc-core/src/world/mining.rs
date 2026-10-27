@@ -921,7 +921,7 @@ impl World {
             // DeadBushBlock.canBePlacedOn: sand
             32 => free && below == 12,
             // MushroomPlantBlock.canBePlaced: canSurvive (mycelium, or dark with a solid-render block below)
-            39 | 40 => free && (0..256).contains(&y) && (below == 110 || (self.get_actual_light(x, y, z) < 13 && crate::block::is_solid_render(below))),
+            39 | 40 => free && self.bounds.contains_y(y) && (below == 110 || (self.get_actual_light(x, y, z) < 13 && crate::block::is_solid_render(below))),
             // CactusBlock.canBePlaced: canSurvive (no solid material next to it; sand or cactus below)
             81 => {
                 free && !self.get_material(x - 1, y, z).props().solid
@@ -984,7 +984,7 @@ impl World {
             51 => self.has_solid_top(x, y - 1, z) || self.fire_has_flammable_neighbor(x, y, z),
             // DoorBlock.canBePlaced: a solid top below, and both cells free (Block's canBePlaced)
             64 | 71 => {
-                if y >= 255 {
+                if y >= self.bounds.max_y - 1 {
                     false
                 } else {
                     let top = self.get_block(x, y + 1, z);
@@ -1828,7 +1828,7 @@ impl World {
         }
         // canUseItemOn: the abilities allow building
         // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
-        if y == 255 && b.material.props().solid {
+        if y == self.bounds.max_y - 1 && b.material.props().solid {
             return false;
         }
         if !self.can_place_among(block, x, y, z, face, p.base.id, others) {

@@ -385,7 +385,7 @@ impl Net {
             if dx * dx + dy * dy + dz * dz > 36.0 {
                 return;
             }
-            if y >= self.world_height {
+            if y >= self.build_limit(world) {
                 return;
             }
         }
@@ -503,6 +503,16 @@ impl Net {
             return None;
         }
         Some(self.spawn_protection)
+    }
+
+    /// The build limit of the packet handlers: `max-build-height` (`getWorldHeight()`), or the top of the world when it is taller than vanilla
+    /// (WG-D3: an extended world builds up to `max_y - 1`; the property's vanilla range 64..256 cannot describe it, so it does not apply there).
+    pub fn build_limit(&self, world: &World) -> i32 {
+        if world.bounds().has_bands() {
+            world.max_y()
+        } else {
+            self.world_height
+        }
     }
 
     /// `isSpawnProtected(world, x, y, z, player)` for the player `idx`.
@@ -666,7 +676,7 @@ impl Net {
                 self.send_player_menu(world, idx);
                 return;
             }
-        } else if y < self.world_height - 1 || face != 1 && y < self.world_height {
+        } else if y < self.build_limit(world) - 1 || face != 1 && y < self.build_limit(world) {
             let (px, py, pz) = Self::player_pos(world, eid);
             let (dx, dy, dz) = (px - (x as f64 + 0.5), py - (y as f64 + 0.5), pz - (z as f64 + 0.5));
             if self.players[idx].teleported && dx * dx + dy * dy + dz * dz < 64.0 && !self.is_spawn_protected(world, idx, x, z) {
@@ -763,7 +773,7 @@ impl Net {
             updates = true;
         } else {
             // the top face of a block at the height limit (`getWorldHeight() - 1`; 256 unless `max-build-height` says less): "build.tooHigh", in red
-            let json = crate::chat::translatable("build.tooHigh", Some("red"), &[&self.world_height.to_string()]);
+            let json = crate::chat::translatable("build.tooHigh", Some("red"), &[&self.build_limit(world).to_string()]);
             self.send(idx, tick, &mc_net::packets_gen::ChatMessage { message: mc_net::JString::from(json.as_str()), system: true });
             updates = true;
         }

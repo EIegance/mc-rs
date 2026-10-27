@@ -169,14 +169,14 @@ impl World {
     /// `DragonEggBlock.tick` -> `tryFall`: like sand, but the entity is built without the metadata and the block is
     /// re-placed with metadata 0.
     pub(super) fn dragon_egg_try_fall(&mut self, x: i32, mut y: i32, z: i32) {
-        if self.falling_can_fall_through(x, y - 1, z) && y >= 0 {
+        if self.falling_can_fall_through(x, y - 1, z) && y >= self.bounds.min_y {
             let r = 32;
             if self.fall_immediately || !self.is_area_loaded_box(x - r, y - r, z - r, x + r, y + r, z + r) {
                 self.set_block_with_metadata(x, y, z, 0, 0, 3);
-                while self.falling_can_fall_through(x, y - 1, z) && y > 0 {
+                while self.falling_can_fall_through(x, y - 1, z) && y > self.bounds.min_y {
                     y -= 1;
                 }
-                if y > 0 {
+                if y > self.bounds.min_y {
                     self.set_block_with_metadata(x, y, z, 122, 0, 2);
                 }
             } else {

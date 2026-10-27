@@ -399,7 +399,9 @@ impl Net {
         let pos = if args.len() == 4 {
             let big = 30_000_000;
             let x = Self::parse_int_range(&args[1], -big, big)?;
-            let y = Self::parse_int_range(&args[2], 0, 256)?;
+            // (the player's world rows: 0..=256 in vanilla, the bounds of an extended world)
+            let (lo, hi) = self.in_dim(world, dim, |_, w| (w.min_y(), w.max_y()));
+            let y = Self::parse_int_range(&args[2], lo, hi)?;
             let z = Self::parse_int_range(&args[3], -big, big)?;
             (x, y, z)
         } else {
@@ -427,7 +429,8 @@ impl Net {
             0 => self.source_block_pos(world, src),
             3 => {
                 let big = 30_000_000;
-                (Self::parse_int_range(&args[0], -big, big)?, Self::parse_int_range(&args[1], 0, 256)?, Self::parse_int_range(&args[2], -big, big)?)
+                let (lo, hi) = self.in_dim(world, 0, |_, w| (w.min_y(), w.max_y()));
+                (Self::parse_int_range(&args[0], -big, big)?, Self::parse_int_range(&args[1], lo, hi)?, Self::parse_int_range(&args[2], -big, big)?)
             }
             _ => {
                 // (a plain line: the usage is not in the lang file the clients have)

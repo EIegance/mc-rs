@@ -1364,14 +1364,21 @@ impl World {
             // the client's `EmptyChunk`: nothing blocks, nothing is liquid -> -1 (its map is only ever computed that way)
             return -1;
         }
+        let has_sky = self.has_sky_light;
         let c = self.loaded_mut(x >> 4, z >> 4);
         let (lx, lz) = (x & 15, z & 15);
         let col = (lx | lz << 4) as usize;
         let mut h = c.precipitation_height[col];
         if h == -999 {
-            let mut y = c.highest_section_offset() + 15;
+            // (an extended chunk walks down from its highest band section to the world's bottom, WG-D3)
+            let (mut y, lo) = if c.ext.is_some() {
+                let _ = c.ensure_all_bands(has_sky);
+                (c.highest_offset_all() + 15, c.bounds().min_y)
+            } else {
+                (c.highest_section_offset() + 15, 0)
+            };
             h = -1;
-            while y > 0 && h == -1 {
+            while y > lo && h == -1 {
                 let id = c.get_block(lx, y, lz);
                 let m = if id == 0 { Material::Air } else { block::by_id(id).expect("registered").material };
                 if !m.props().blocks_movement && !m.props().liquid {
@@ -1392,7 +1399,7 @@ impl World {
         if temperature > 0.15 {
             return false;
         }
-        if (0..256).contains(&y) && self.get_light(LightType::Block, x, y, z) < 10 {
+        if self.bounds.contains_y(y) && self.block_light_at(x, y, z) < 10 {
             let id = self.get_block(x, y, z);
             if (id == 9 || id == 8) && self.get_block_metadata(x, y, z) == 0 {
                 if !needs_adjacent_non_water {
@@ -1425,7 +1432,7 @@ impl World {
         if self.get_biome(x, z).temperature > 0.15 {
             return false;
         }
-        if (0..256).contains(&y) && self.get_light(LightType::Block, x, y, z) < 10 {
+        if self.bounds.contains_y(y) && self.block_light_at(x, y, z) < 10 {
             let below = self.get_block(x, y - 1, z);
             let here = self.get_block(x, y, z);
             if here == 0
@@ -1905,6 +1912,24 @@ impl World {
         self.bounds
     }
 
+    /// The lowest block row of the world (`0` for vanilla bounds; WG-D3 game logic reads this instead of a literal 0).
+    #[inline]
+    pub fn min_y(&self) -> i32 {
+        self.bounds.min_y
+    }
+
+    /// One past the highest block row (`256` for vanilla bounds).
+    #[inline]
+    pub fn max_y(&self) -> i32 {
+        self.bounds.max_y
+    }
+
+    /// Below this y an entity is "out of the world" (`-64` in vanilla; `min_y - 64` in a deep world, WG-D3).
+    #[inline]
+    pub fn void_y(&self) -> f64 {
+        (self.bounds.min_y - 64) as f64
+    }
+
     /// Set the world's bounds (a world is opened with them: the server reads `worldgen/bounds.txt`). Chunks loaded afterwards get bands; the
     /// ones already loaded are widened. Vanilla bounds change nothing.
     pub fn set_bounds(&mut self, b: WorldBounds) {
@@ -2136,10 +2161,18 @@ impl World {
             return false;
         }
         if (y as u32) >= 256 {
+            let old = if flags & 1 != 0 { self.get_block(x, y, z) } else { 0 };
             let changed = self.set_block_band(x, y, z, id, metadata);
             // (WG-D5: the chunk map sends a band row's change with the protocol v2 packets)
             if changed && flags & 2 != 0 && self.log_changes {
                 self.changed_blocks.push((x, y, z));
+            }
+            // (WG-D3: the neighbours of a band row hear of the change like those of a core row)
+            if changed && flags & 1 != 0 && !self.is_multiplayer {
+                self.update_neighbors(x, y, z, old);
+                if block::by_id(id).is_some_and(|b| b.is_analog_signal_source) {
+                    self.update_neighbor_comparators(x, y, z, id);
+                }
             }
             return changed;
         }
@@ -2163,14 +2196,18 @@ impl World {
         changed
     }
 
-    /// `setBlockWithMetadata` for a block row outside the core band (WG-D2): the block and its metadata go into the band's section (created
-    /// when the block is not air), the section's counters, the column's height and the chunk's block entity map follow. NOT done yet, because
-    /// they belong to the slices after this one: sky / block light (D4), the add / remove callbacks and neighbour updates of the block
-    /// (D3: fluids, redstone, falling blocks), and the block-change packet (D5: today's carries y in a byte). Returns whether a block changed.
+    /// `setBlockWithMetadata` for a block row outside the core band (WG-D2, callbacks WG-D3): the block and its metadata go into the band's
+    /// section (created when the block is not air), the section's counters, the column's height and the chunk's block entity map follow, and
+    /// the removed / added callbacks of the blocks run as for a core row (`WorldChunk.setBlockWithMetadataAt`). NOT done here: sky / block
+    /// light (D4) and the block-change packet (D5: the chunk map sends band rows with the v2 packets). Returns whether a block changed.
     fn set_block_band(&mut self, x: i32, y: i32, z: i32, id: i32, metadata: i32) -> bool {
         let has_sky = self.has_sky_light;
         let (lx, lz) = (x & 15, z & 15);
         let Some(c) = self.band_chunk(x >> 4, z >> 4, y) else { return false };
+        let col = (lz << 4 | lx) as usize;
+        if y >= c.precipitation_height[col] - 1 {
+            c.precipitation_height[col] = -999;
+        }
         let old = c.get_block(lx, y, lz);
         let old_meta = c.get_metadata(lx, y, lz);
         if old == id && old_meta == metadata {
@@ -2180,15 +2217,135 @@ impl World {
             in_bitmap(&REMOVABLE_MAP, old) && in_bitmap(&PLACEABLE_MAP, id),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
-        if !c.set_block(lx, y, lz, id, metadata, has_sky) {
+        // (as the core row: the new block id goes in first, the old metadata stays until the callbacks have run)
+        if !c.set_block(lx, y, lz, id, old_meta, has_sky) {
             return false;
         }
-        if old != id && block::has_block_entity(old) {
-            c.block_entities.remove(&crate::chunk::BlockPos { x: lx, y, z: lz });
-            c.forget_kept_block_entity(x, y, z);
+        self.run_removed_callbacks(x, y, z, id, old, old_meta);
+        let c = self.loaded_mut(x >> 4, z >> 4);
+        let Some(s) = c.section_at_mut(y) else { return false };
+        if s.get_block(lx, y & 15, lz) != id {
+            return false;
         }
+        s.set_metadata(lx, y & 15, lz, metadata);
         c.update_column_height_after_write(lx, y, lz, id);
+        self.run_added_callbacks(x, y, z, id, old);
         true
+    }
+
+    /// The `onRemoved` / `beforeRemoved` chain of `WorldChunk.setBlockWithMetadataAt` (the block `old` was replaced by `id` at the world
+    /// position; the cell already holds `id`). Shared by the core band and, since WG-D3, the band rows.
+    #[inline(always)]
+    fn run_removed_callbacks(&mut self, wx: i32, y: i32, wz: i32, id: i32, old: i32, old_meta: i32) {
+        if self.is_multiplayer {
+            // `isMultiplayer`: no `beforeRemoved` / `onRemoved` (the server's work, which the client sees as block changes); an old block that
+            // has a block entity and is not the new block loses it
+            self.client_block_entity_removed(wx, y, wz, old, id);
+        } else if !in_bitmap(&REMOVED_CALLBACK_MAP, old) && !block::has_block_entity(old) {
+            // (no `onRemoved` for this block: the chain below would match nothing)
+        } else if old == LEAVES {
+            self.leaves_on_removed(wx, y, wz);
+        } else if old == LOG {
+            self.log_on_removed(wx, y, wz);
+        } else if old == 76 {
+            // RedstoneTorchBlock.onRemoved (lit): the six neighbours are updated
+            for (dx, dy, dz) in [(0, -1, 0), (0, 1, 0), (-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1)] {
+                self.update_neighbors(wx + dx, y + dy, wz + dz, 76);
+            }
+        } else if matches!(old, 66 | 27 | 28 | 157) {
+            self.rail_on_removed(wx, y, wz, old, old_meta);
+        } else if old == 55 {
+            self.wire_on_removed(wx, y, wz);
+        } else if old == 132 {
+            self.tripwire_on_removed(wx, y, wz, old_meta);
+        } else if old == 131 {
+            self.hook_on_removed(wx, y, wz, old_meta);
+        } else if old == 69 {
+            self.lever_on_removed(wx, y, wz, old_meta);
+        } else if matches!(old, 70 | 72 | 147 | 148) {
+            self.plate_on_removed(wx, y, wz, old, old_meta);
+        } else if old == 93 || old == 94 {
+            self.repeater_on_removed(wx, y, wz, old);
+        } else if old == 149 || old == 150 {
+            self.comparator_on_removed(old, wx, y, wz);
+        } else if old == 34 {
+            self.piston_head_on_removed(wx, y, wz, old_meta);
+        } else if old == 36 {
+            self.moving_block_on_removed(wx, y, wz);
+        } else if old == 77 || old == 143 {
+            self.button_on_removed(old, wx, y, wz, old_meta);
+        } else if block::has_block_entity(old) {
+            // every other provider: its onRemoved (if any) then BlockWithBlockEntity.onRemoved, the block entity goes
+            // (36, 149 and 150 are handled above)
+            self.block_entity_on_removed(wx, y, wz, old, old_meta);
+        }
+    }
+
+    /// The `onAdded` chain and what follows it in `WorldChunk.setBlockWithMetadataAt` (block entity, client bookkeeping, dirty log, golems).
+    #[inline(always)]
+    fn run_added_callbacks(&mut self, wx: i32, y: i32, wz: i32, id: i32, old: i32) {
+        // (`Chunk.setBlockWithMetadataAt`: `if (!this.world.isMultiplayer) block.onAdded(...)`)
+        if !self.is_multiplayer && in_bitmap(&ADDED_CALLBACK_MAP, id) {
+            if id != 0 && is_falling_block(id) {
+                // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)
+                self.schedule_tick(wx, y, wz, id, 2, 0);
+            }
+            if id == 122 {
+                // DragonEggBlock.onAdded: scheduleTick(getTickRate() = 5)
+                self.schedule_tick(wx, y, wz, id, 5, 0);
+            }
+            if (8..=11).contains(&id) {
+                self.liquid_on_added(wx, y, wz, id);
+            }
+            if id == 54 || id == 146 {
+                self.chest_on_added(id, wx, y, wz);
+            }
+            if id == 119 && !self.end_portal_force_place && self.dimension != 0 {
+                // EndPortalBlock.onAdded: outside the overworld the block removes itself (`world.removeBlock`; only the dragon's
+                // exit portal, `forcePlace`, stays)
+                self.set_block_with_metadata(wx, y, wz, 0, 0, 3);
+            }
+            if id == 50 {
+                self.torch_on_added(50, wx, y, wz);
+            }
+            if id == 75 || id == 76 {
+                self.rstorch_on_added(id, wx, y, wz);
+            }
+            if matches!(id, 66 | 27 | 28 | 157) {
+                self.rail_on_added(wx, y, wz, id);
+            }
+            match id {
+                // RedstoneWireBlock, TripwireBlock, PistonBaseBlock (no block entity at a piston), DiodeBlock,
+                // DispenserBlock (BlockWithBlockEntity.onAdded is a no-op), TntBlock
+                55 => self.wire_on_added(wx, y, wz),
+                132 => self.tripwire_on_added(wx, y, wz),
+                29 | 33 => self.piston_on_added(wx, y, wz),
+                93 | 94 => self.repeater_on_added(wx, y, wz, id),
+                149 | 150 => self.comparator_on_added(id, wx, y, wz),
+                23 | 158 => self.dispenser_on_added(wx, y, wz),
+                // FurnaceBlock.onAdded: the same facing rule as the dispenser
+                61 | 62 => self.dispenser_on_added(wx, y, wz),
+                46 => self.tnt_check(wx, y, wz),
+                51 => self.fire_on_added(wx, y, wz),
+                123 | 124 => self.lamp_update(id, wx, y, wz),
+                154 => self.hopper_update_enabled(wx, y, wz),
+                _ => {}
+            }
+        }
+        if id > 0 && block::has_block_entity(id) {
+            // getBlockEntityAt: create the block entity if missing (clearBlockCache: not modelled)
+            self.get_block_entity(wx, y, wz);
+        }
+        if self.is_multiplayer {
+            self.client_block_entity_placed(wx, y, wz, old, id);
+        }
+        if self.track_dirty {
+            self.dirty.push((wx, y, wz));
+        }
+        if (id == 86 || id == 91) && !self.is_multiplayer {
+            // PumpkinBlock.onAdded: the golems
+            self.pumpkin_on_added(wx, y, wz);
+        }
     }
 
     /// `LeavesBlock.onRemoved`: every leaves block in the 3x3x3 around gets the decay-check flag (metadata | 8),
@@ -2241,9 +2398,22 @@ impl World {
                 return false;
             }
             c.section_at_mut(y).expect("checked above").set_metadata(lx, y & 15, lz, metadata);
-            // (no neighbour updates or light for a band row yet: see `set_block_band`; the change reaches v2 clients)
+            let id = c.get_block(lx, y, lz);
+            // (the light of a band row is the lighting slice's; the change reaches v2 clients)
+            if self.track_dirty {
+                self.dirty.push((x, y, z));
+            }
+            if id > 0 && block::has_block_entity(id) {
+                self.get_block_entity(x, y, z);
+            }
             if flags & 2 != 0 && self.log_changes {
                 self.changed_blocks.push((x, y, z));
+            }
+            if flags & 1 != 0 && !self.is_multiplayer {
+                self.update_neighbors(x, y, z, id);
+                if block::by_id(id).is_some_and(|b| b.is_analog_signal_source) {
+                    self.update_neighbor_comparators(x, y, z, id);
+                }
             }
             return true;
         }
@@ -2311,48 +2481,7 @@ impl World {
         }
         let (wx, wz) = (cx.wrapping_mul(16).wrapping_add(lx), cz.wrapping_mul(16).wrapping_add(lz));
         c.sections[(y >> 4) as usize].as_mut().unwrap().set_block(lx, y & 15, lz, id);
-        if self.is_multiplayer {
-            // `isMultiplayer`: no `beforeRemoved` / `onRemoved` (the server's work, which the client sees as block changes); an old block that
-            // has a block entity and is not the new block loses it
-            self.client_block_entity_removed(wx, y, wz, old, id);
-        } else if !in_bitmap(&REMOVED_CALLBACK_MAP, old) && !block::has_block_entity(old) {
-            // (no `onRemoved` for this block: the chain below would match nothing)
-        } else if old == LEAVES {
-            self.leaves_on_removed(wx, y, wz);
-        } else if old == LOG {
-            self.log_on_removed(wx, y, wz);
-        } else if old == 76 {
-            // RedstoneTorchBlock.onRemoved (lit): the six neighbours are updated
-            for (dx, dy, dz) in [(0, -1, 0), (0, 1, 0), (-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1)] {
-                self.update_neighbors(wx + dx, y + dy, wz + dz, 76);
-            }
-        } else if matches!(old, 66 | 27 | 28 | 157) {
-            self.rail_on_removed(wx, y, wz, old, old_meta);
-        } else if old == 55 {
-            self.wire_on_removed(wx, y, wz);
-        } else if old == 132 {
-            self.tripwire_on_removed(wx, y, wz, old_meta);
-        } else if old == 131 {
-            self.hook_on_removed(wx, y, wz, old_meta);
-        } else if old == 69 {
-            self.lever_on_removed(wx, y, wz, old_meta);
-        } else if matches!(old, 70 | 72 | 147 | 148) {
-            self.plate_on_removed(wx, y, wz, old, old_meta);
-        } else if old == 93 || old == 94 {
-            self.repeater_on_removed(wx, y, wz, old);
-        } else if old == 149 || old == 150 {
-            self.comparator_on_removed(old, wx, y, wz);
-        } else if old == 34 {
-            self.piston_head_on_removed(wx, y, wz, old_meta);
-        } else if old == 36 {
-            self.moving_block_on_removed(wx, y, wz);
-        } else if old == 77 || old == 143 {
-            self.button_on_removed(old, wx, y, wz, old_meta);
-        } else if block::has_block_entity(old) {
-            // every other provider: its onRemoved (if any) then BlockWithBlockEntity.onRemoved, the block entity goes
-            // (36, 149 and 150 are handled above)
-            self.block_entity_on_removed(wx, y, wz, old, old_meta);
-        }
+        self.run_removed_callbacks(wx, y, wz, id, old, old_meta);
         let c = self.loaded_mut(cx, cz);
         let s = c.sections[(y >> 4) as usize].as_mut().unwrap();
         if s.get_block(lx, y & 15, lz) != id {
@@ -2390,68 +2519,7 @@ impl World {
             c.recheck_gap[(lx + lz * 16) as usize] = true;
             c.recheck_gaps = true;
         }
-        // (`Chunk.setBlockWithMetadataAt`: `if (!this.world.isMultiplayer) block.onAdded(...)`)
-        if !self.is_multiplayer && in_bitmap(&ADDED_CALLBACK_MAP, id) {
-            if id != 0 && is_falling_block(id) {
-                // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)
-                self.schedule_tick(wx, y, wz, id, 2, 0);
-            }
-            if id == 122 {
-                // DragonEggBlock.onAdded: scheduleTick(getTickRate() = 5)
-                self.schedule_tick(wx, y, wz, id, 5, 0);
-            }
-            if (8..=11).contains(&id) {
-                self.liquid_on_added(wx, y, wz, id);
-            }
-            if id == 54 || id == 146 {
-                self.chest_on_added(id, wx, y, wz);
-            }
-            if id == 119 && !self.end_portal_force_place && self.dimension != 0 {
-                // EndPortalBlock.onAdded: outside the overworld the block removes itself (`world.removeBlock`; only the dragon's
-                // exit portal, `forcePlace`, stays)
-                self.set_block_with_metadata(wx, y, wz, 0, 0, 3);
-            }
-            if id == 50 {
-                self.torch_on_added(50, wx, y, wz);
-            }
-            if id == 75 || id == 76 {
-                self.rstorch_on_added(id, wx, y, wz);
-            }
-            if matches!(id, 66 | 27 | 28 | 157) {
-                self.rail_on_added(wx, y, wz, id);
-            }
-            match id {
-                // RedstoneWireBlock, TripwireBlock, PistonBaseBlock (no block entity at a piston), DiodeBlock,
-                // DispenserBlock (BlockWithBlockEntity.onAdded is a no-op), TntBlock
-                55 => self.wire_on_added(wx, y, wz),
-                132 => self.tripwire_on_added(wx, y, wz),
-                29 | 33 => self.piston_on_added(wx, y, wz),
-                93 | 94 => self.repeater_on_added(wx, y, wz, id),
-                149 | 150 => self.comparator_on_added(id, wx, y, wz),
-                23 | 158 => self.dispenser_on_added(wx, y, wz),
-                // FurnaceBlock.onAdded: the same facing rule as the dispenser
-                61 | 62 => self.dispenser_on_added(wx, y, wz),
-                46 => self.tnt_check(wx, y, wz),
-                51 => self.fire_on_added(wx, y, wz),
-                123 | 124 => self.lamp_update(id, wx, y, wz),
-                154 => self.hopper_update_enabled(wx, y, wz),
-                _ => {}
-            }
-        }
-        if id > 0 && block::has_block_entity(id) {
-            // getBlockEntityAt: create the block entity if missing (clearBlockCache: not modelled)
-            self.get_block_entity(wx, y, wz);
-        }
-        if self.is_multiplayer {
-            self.client_block_entity_placed(wx, y, wz, old, id);
-        }
-        if self.track_dirty {
-            self.dirty.push((wx, y, wz));
-        }
-        if (id == 86 || id == 91) && !self.is_multiplayer {
-            // PumpkinBlock.onAdded: the golems
-            self.pumpkin_on_added(wx, y, wz);
-        }
+        self.run_added_callbacks(wx, y, wz, id, old);
         true
     }
 

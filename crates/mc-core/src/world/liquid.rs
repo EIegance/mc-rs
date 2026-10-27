@@ -391,14 +391,14 @@ impl World {
     /// unless that is at y 0. Otherwise a falling-block entity is spawned (recorded in
     /// [`World::spawned_falling_blocks`]); the block itself stays.
     fn falling_block_try_fall(&mut self, id: i32, x: i32, mut y: i32, z: i32) {
-        if self.falling_can_fall_through(x, y - 1, z) && y >= 0 {
+        if self.falling_can_fall_through(x, y - 1, z) && y >= self.bounds.min_y {
             let r = 32;
             if self.fall_immediately || !self.is_area_loaded_box(x - r, y - r, z - r, x + r, y + r, z + r) {
                 self.set_block_with_metadata(x, y, z, 0, 0, 3); // removeBlock
-                while self.falling_can_fall_through(x, y - 1, z) && y > 0 {
+                while self.falling_can_fall_through(x, y - 1, z) && y > self.bounds.min_y {
                     y -= 1;
                 }
-                if y > 0 {
+                if y > self.bounds.min_y {
                     self.set_block_with_metadata(x, y, z, id, 0, 3); // setBlock
                 }
             } else {

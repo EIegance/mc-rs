@@ -90,3 +90,31 @@ crates/client/src/net_client/chunks.rs              | * | if !\(0\.\.256\)\.cont
 crates/client/src/net_client/mod.rs                 | range-top | self\.proto2\.is_some\(\) && !\(0\.\.256\)\.contains\(&y\) | DigV2 / PlaceV2 for rows outside the core band (WG-D5)
 crates/mc-core/src/world/entities.rs                | range-top | !\(0\.\.256\)\.contains\(&y\) && self\.bounds\.contains_y\(y\) | band parse before the collision scan of a band row (WG-D5)
 crates/client/src/net_client/mod.rs                 | y-low | face != 255 && \(y >= 0 | the window a use packet opens counts rows below 0 too once the bounds were echoed (WG-D5)
+
+# --- WG-D3: server game logic over the world's bounds. These lines ARE the converted logic, or a vanilla rule kept on purpose (reviewed 2026-10-27) ---
+crates/mc-core/src/world/ai.rs                      | y-top | \(y & 0xFF\) | PathNode.hash: vanilla's identity of a node in a vanilla-bounds world; an extended world keys nodes by the exact cell (Search::key, WG-D3)
+crates/mc-core/src/world/ai.rs                      | y-top | min_y: 0, max_y: 256, gen: 0 | the path memo's default rows (vanilla); Search::reset sets the world's rows (WG-D3)
+crates/mc-core/src/world/ai/path_ref.rs             | * | . | the pre-speed-up pathfinder, kept for the differential test only (vanilla bounds)
+crates/mc-core/src/world/ai/wg_d3_tests.rs          | * | . | WG-D3 pathfinder tests at the band edges
+crates/mc-core/src/world/dragon.rs                  | y-low | y[01] < 0 | entity section bucket: an entity above or below the core band lives in the nearest core section list (vanilla's clamp, queries clamp the same way)
+crates/mc-core/src/world/explosion.rs               | y-low | y0 < 0 | entity section bucket clamp, as above (WG-D3)
+crates/mc-core/src/world/old_ai.rs                  | y-random | next_int_bounded\(64\) - 32 | enderman teleport: a vertical offset from the mob's own y, no absolute height
+crates/mc-core/src/world/portal.rs                  | y-arg | ^\s*128$ | the Nether's dimension height (its bounds stay vanilla); the overworld's is the world's max_y (WG-D3)
+crates/mc-core/src/world/protection.rs              | range-top | contains\(&id\) | an enchantment id, not a height
+crates/mc-core/src/world/items.rs                   | range-top | !\(0\.\.256\)\.contains\(&y\) && c\.ext | band row of the box-scan skip test: a band not parsed yet is read cell by cell (WG-D3)
+crates/mc-core/src/world/random_ticks.rs            | * | !\(0\.\.256\)\.contains\(&y\) \{|y >= 256 \{|match &c\.sections\[\(y >> 4\) as usize\] | raw brightness: the core band keeps its array path, band rows read their section (WG-D3)
+crates/mc-core/src/world/spawner.rs                 | * | \(0\.\.256\)\.contains\(&y\) .{1,4}!self\.bounds|y >= 256 && self\.has_sky_light|\*sy < 0 && !s\.is_empty | light of band rows and the band spawn passes (WG-D3): below the core band is dark, above it open sky
+crates/mc-core/src/world/spawner.rs                 | y-low | if y < 0 \{ | is_underground: every row below y 0 is underground (the deep band has no sky), also in vanilla
+crates/mc-core/src/world/tick.rs                    | section-loop | for sy in 0\.\.16 \{ | random ticks of the core band; the band sections follow in tick_band_sections (WG-D3)
+crates/mc-core/src/world/tick.rs                    | section-shift | ly \+ \(sy << 4\) | random tick of a band section (signed section index, WG-D3)
+crates/mc-core/src/world/tick.rs                    | y-tuple | v >> 16 & 127 | the cave ambience sound picks rows 0..127 as vanilla does (a mood sound, not a limit)
+crates/mc-core/src/world.rs                         | void-y | \(self\.bounds\.min_y - 64\) as f64 | World::void_y: the void threshold relative to the world's bottom (WG-D3)
+crates/mc-server/src/dimension.rs                   | y-top | worldHeight: 256 | the vanilla Respawn packet field; the bounds of an extended world reach the client in MCRS|Proto2 (WG-D5)
+crates/mc-server/src/respawn.rs                     | y-top | worldHeight: 256 | the vanilla Respawn packet field (see dimension.rs)
+crates/mc-server/src/interact.rs                    | height-const | build_limit | the build limit: the world's top in an extended world, the property otherwise (WG-D3)
+crates/mc-server/src/interact.rs                    | height-const | self\.world_height$ | build_limit's property branch (WG-D3)
+crates/mc-server/src/lib.rs                         | height-const | world_height: 256|pub world_height: i32 | the max-build-height property of a vanilla-bounds world (WG-D3: build_limit)
+crates/mc-server/src/lib.rs                         | y-arg | block_entities_in\(world, pos\.0 \* 16, 0, pos\.1 \* 16, pos\.0 \* 16 \+ 16, 256 | chunk packet block entities: the core band; band block entities travel in BandSections (WG-D5)
+crates/mc-server/src/settings.rs                    | * | max_build_height|max-build-height|build_height | the max-build-height property, vanilla 64..256 (WG-D3: an extended world builds up to its top, see Net::build_limit)
+crates/mc-server/tests/wg_d3_server.rs              | * | . | WG-D3 server tests at the band edges
+crates/mc-core/tests/wg_d3_game_logic.rs            | * | . | WG-D3 game logic tests at the band edges

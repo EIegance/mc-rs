@@ -247,6 +247,9 @@ struct BlockMemo {
     touched: Vec<u32>,
     bands: Vec<Band>,
     chunks: usize,
+    /// the world's rows (WG-D3; vanilla 0..256)
+    min_y: i32,
+    max_y: i32,
     /// bumped by every clear / begin: a band index taken before a call is stale when it changed
     gen: u32,
 }
@@ -272,7 +275,7 @@ const NODE_UNSET: u32 = u32::MAX;
 
 impl BlockMemo {
     const fn new() -> Self {
-        Self { active: false, cx: 0, cz: 0, half: 0, width: 0, cols: Vec::new(), touched: Vec::new(), bands: Vec::new(), chunks: 0, gen: 0 }
+        Self { active: false, cx: 0, cz: 0, half: 0, width: 0, cols: Vec::new(), touched: Vec::new(), bands: Vec::new(), chunks: 0, min_y: 0, max_y: 256, gen: 0 }
     }
 
     /// Drop every answer (cheap: only the columns that were used are cleared).
@@ -304,11 +307,11 @@ impl BlockMemo {
         }
     }
 
-    /// The band cell of (x, y, z), made on demand; `None` outside the window or the world's height.
+    /// The band cell of (x, y, z), made on demand; `None` outside the window or the world's height (`min_y..max_y`, vanilla 0..256).
     #[inline]
     fn slot(&mut self, x: i32, y: i32, z: i32) -> Option<(usize, usize)> {
         let (dx, dz) = (x - self.cx + self.half, z - self.cz + self.half);
-        if (dx | dz) < 0 || dx >= self.width || dz >= self.width || !(0..256).contains(&y) {
+        if (dx | dz) < 0 || dx >= self.width || dz >= self.width || y < self.min_y || y >= self.max_y {
             return None;
         }
         let col = (dz * self.width + dx) as usize;
@@ -342,7 +345,10 @@ struct HeapEntry {
 pub(super) struct Search {
     nodes: Vec<Node>,
     // (lookups only: the order is the heap's; the fast deterministic hasher, PERF.md 10.3)
-    by_hash: crate::pos_hash::PosMap<i32, usize>,
+    by_hash: crate::pos_hash::PosMap<i64, usize>,
+    /// A world taller or deeper than vanilla (WG-D3): nodes are told apart by the exact cell, not by `node_hash` (whose `y & 0xFF` would make
+    /// the cells at y and y + 256 one node). Vanilla bounds keep the vanilla hash identity.
+    exact: bool,
     heap: Vec<HeapEntry>,
     can_float: bool,
     can_open_doors: bool,
@@ -368,6 +374,7 @@ impl Default for Search {
         Self {
             nodes: Vec::new(),
             by_hash: Default::default(),
+            exact: false,
             heap: Vec::new(),
             can_float: false,
             can_open_doors: false,
@@ -385,7 +392,10 @@ impl Default for Search {
 
 impl Search {
     /// Empty it for the next search (a map or vector that grew large is dropped: clearing costs its capacity).
-    fn reset(&mut self, can_float: bool, can_open_doors: bool, can_walk_through_doors: bool) {
+    fn reset(&mut self, can_float: bool, can_open_doors: bool, can_walk_through_doors: bool, rows: (i32, i32)) {
+        self.exact = rows != (0, 256);
+        self.memo.min_y = rows.0;
+        self.memo.max_y = rows.1;
         if self.nodes.capacity() > 1 << 17 {
             self.nodes = Vec::new();
         }
@@ -436,7 +446,7 @@ impl Search {
         self.dense_nodes = false;
         self.by_hash.clear();
         for (i, n) in self.nodes.iter().enumerate() {
-            self.by_hash.insert(node_hash(n.x, n.y, n.z), i);
+            self.by_hash.insert(Self::key(self.exact, n.x, n.y, n.z), i);
         }
     }
 
@@ -474,8 +484,18 @@ impl Search {
         }
     }
 
+    /// The identity of a cell in `by_hash`: vanilla's hash, or the exact cell in an extended world.
+    #[inline]
+    fn key(exact: bool, x: i32, y: i32, z: i32) -> i64 {
+        if exact {
+            ((x as i64 & 0x3FF_FFFF) << 36) | ((z as i64 & 0x3FF_FFFF) << 10) | ((y + 512) as i64 & 0x3FF)
+        } else {
+            node_hash(x, y, z) as i64
+        }
+    }
+
     fn node_hashed(&mut self, x: i32, y: i32, z: i32) -> usize {
-        let h = node_hash(x, y, z);
+        let h = Self::key(self.exact, x, y, z);
         if let Some(&i) = self.by_hash.get(&h) {
             return i;
         }
@@ -765,7 +785,7 @@ impl World {
         if n.is_some() {
             let mut fallen = 0;
             let mut below = 0;
-            while y > 0 {
+            while y > self.bounds.min_y {
                 below = self.blocking_type(e, s, x, y - 1, z, bounds);
                 if s.can_float && below == -1 {
                     return None;
@@ -779,7 +799,7 @@ impl World {
                     return None;
                 }
                 y -= 1;
-                if y > 0 {
+                if y > self.bounds.min_y {
                     n = Some(s.node(x, y, z));
                 }
             }
@@ -817,7 +837,7 @@ impl World {
         }
         let (tx, ty, tz) = target;
         let mut s = self.path_search.take().unwrap_or_default();
-        s.reset(nav.can_float, nav.can_open_doors, nav.can_walk_through_doors);
+        s.reset(nav.can_float, nav.can_open_doors, nav.can_walk_through_doors, (self.bounds.min_y, self.bounds.max_y));
         let saved_float = s.can_float;
         let start_y = if nav.can_swim && in_water {
             let mut y = e.shape.min_y as i32;
@@ -1353,3 +1373,5 @@ impl World {
 mod path_ref;
 #[cfg(test)]
 mod sp12_tests;
+#[cfg(test)]
+mod wg_d3_tests;

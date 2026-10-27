@@ -115,13 +115,45 @@ impl World {
         if y < 0 {
             return true;
         }
-        if y > 255 {
+        if y >= self.bounds.max_y {
             return false;
         }
         if self.has_chunk(x >> 4, z >> 4) {
-            return self.get_light(LightType::Sky, x, y, z) == 0;
+            return self.sky_light_at(x, y, z) == 0;
         }
         !self.has_sky_access(x, y, z)
+    }
+
+    /// `getLight(SKY, x, y, z)` for any row of the world (WG-D3): see [`World::light_at`].
+    pub(super) fn sky_light_at(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.light_at(LightType::Sky, x, y, z)
+    }
+
+    /// `getLight(BLOCK, x, y, z)` for any row of the world (WG-D3).
+    pub(crate) fn block_light_at(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.light_at(LightType::Block, x, y, z)
+    }
+
+    /// `getLight(t, x, y, z)` for any row of the world (WG-D3): the core band as `get_light`; a band row from its section's stored light
+    /// (open sky above the core band and darkness below it where there is no section). The light engine of the bands is the lighting slice's;
+    /// this only reads what is stored.
+    pub(crate) fn light_at(&self, t: LightType, x: i32, y: i32, z: i32) -> i32 {
+        if (0..256).contains(&y) || !self.bounds.contains_y(y) {
+            return self.get_light(t, x, y, z);
+        }
+        match self.chunks.get(&(x >> 4, z >> 4)) {
+            Some(c) => match c.section_at(y) {
+                Some(s) => match t {
+                    LightType::Sky => s.get_sky_light(x & 15, y & 15, z & 15),
+                    LightType::Block => s.get_block_light(x & 15, y & 15, z & 15),
+                },
+                None => match t {
+                    LightType::Sky => i32::from(y >= 256 && self.has_sky_light) * 15,
+                    LightType::Block => 0,
+                },
+            },
+            None => t.default_value(),
+        }
     }
 
     /// The split monster pools as the spawner counts them: (monsters on the surface, monsters underground), each by its
@@ -211,68 +243,101 @@ impl World {
             } else if MobCaps::exceeded(category.cap(&caps), chunks, count) {
                 continue;
             }
-            'chunks: for (pos, edge) in self.spawn_chunks.iter().map(|(k, v)| ((k.x, k.z), *v)).collect::<Vec<_>>() {
+            for (pos, edge) in self.spawn_chunks.iter().map(|(k, v)| ((k.x, k.z), *v)).collect::<Vec<_>>() {
                 if edge {
                     continue;
                 }
                 let (x, y, z) = self.random_pos_in_chunk(pos.0, pos.1);
-                let material = if category.water() { Material::Water } else { Material::Air };
-                if self.is_solid_block(x, y, z) || self.get_material(x, y, z) != material {
-                    continue;
-                }
-                let mut spawned = 0;
-                for _ in 0..3 {
-                    let (mut x1, mut y1, mut z1) = (x, y, z);
-                    let mut entry: Option<(&'static str, i32, i32, i32)> = None;
-                    let mut data: Option<SpawnData> = None;
-                    self.horse_group = None;
-                    for _ in 0..4 {
-                        x1 += self.random.next_int_bounded(6) - self.random.next_int_bounded(6);
-                        y1 += self.random.next_int_bounded(1) - self.random.next_int_bounded(1);
-                        z1 += self.random.next_int_bounded(6) - self.random.next_int_bounded(6);
-                        if !self.is_valid_spawn_pos(category, x1, y1, z1) {
-                            continue;
-                        }
-                        // the split's full pool stops only its own spots (no draw is made here)
-                        if split && (over_surface || over_underground) {
-                            let underground = self.is_underground(x1, y1, z1);
-                            if (!underground && over_surface) || (underground && over_underground) {
-                                continue;
-                            }
-                        }
-                        let (fx, fy, fz) = (x1 as f32 + 0.5f32, y1 as f32, z1 as f32 + 0.5f32);
-                        if self.nearest_player(fx as f64, fy as f64, fz as f64, 24.0).is_some() {
-                            continue;
-                        }
-                        let (dx, dy, dz) = (fx - sx as f32, fy - sy as f32, fz - sz as f32);
-                        if dx * dx + dy * dy + dz * dz < 576.0f32 {
-                            continue;
-                        }
-                        if entry.is_none() {
-                            entry = self.pick_spawn_entry(category, x1, y1, z1);
-                            if entry.is_none() {
-                                break;
-                            }
-                        }
-                        let name = entry.expect("picked").0;
-                        if self.natural_spawn_one(name, fx as f64, fy as f64, fz as f64, &mut data) {
-                            spawned += 1;
-                            // getLimitPerChunk: 4, a wolf's 8, a horse's 6
-                            let limit = match name {
-                                "Wolf" => 8,
-                                "EntityHorse" => 6,
-                                // GhastEntity.getLimitPerChunk
-                                "Ghast" => 1,
-                                _ => 4,
-                            };
-                            if spawned >= limit {
-                                continue 'chunks;
-                            }
-                        }
+                self.spawn_attempt(category, (x, y, z), split, over_surface, over_underground, (sx, sy, sz));
+                // WG-D3: an extended world adds one attempt per loaded band that has content (the vanilla draws above stay as they are)
+                if self.bounds.has_bands() {
+                    for (lo, len) in self.band_spawn_ranges(pos.0, pos.1) {
+                        let y = lo + self.random.next_int_bounded(len - 1);
+                        let x = pos.0 * 16 + self.random.next_int_bounded(16);
+                        let z = pos.1 * 16 + self.random.next_int_bounded(16);
+                        self.spawn_attempt(category, (x, y, z), split, over_surface, over_underground, (sx, sy, sz));
                     }
                 }
             }
         }
+    }
+
+    /// One spawn attempt of `NaturalSpawner.tick` at a picked spot: the spot must be free (or water for the water category), then up to
+    /// three groups of four wandering tries.
+    fn spawn_attempt(&mut self, category: Category, (x, y, z): (i32, i32, i32), split: bool, over_surface: bool, over_underground: bool, (sx, sy, sz): (i32, i32, i32)) {
+        let material = if category.water() { Material::Water } else { Material::Air };
+        if self.is_solid_block(x, y, z) || self.get_material(x, y, z) != material {
+            return;
+        }
+        let mut spawned = 0;
+        for _ in 0..3 {
+            let (mut x1, mut y1, mut z1) = (x, y, z);
+            let mut entry: Option<(&'static str, i32, i32, i32)> = None;
+            let mut data: Option<SpawnData> = None;
+            self.horse_group = None;
+            for _ in 0..4 {
+                x1 += self.random.next_int_bounded(6) - self.random.next_int_bounded(6);
+                y1 += self.random.next_int_bounded(1) - self.random.next_int_bounded(1);
+                z1 += self.random.next_int_bounded(6) - self.random.next_int_bounded(6);
+                if !self.is_valid_spawn_pos(category, x1, y1, z1) {
+                    continue;
+                }
+                // the split's full pool stops only its own spots (no draw is made here)
+                if split && (over_surface || over_underground) {
+                    let underground = self.is_underground(x1, y1, z1);
+                    if (!underground && over_surface) || (underground && over_underground) {
+                        continue;
+                    }
+                }
+                let (fx, fy, fz) = (x1 as f32 + 0.5f32, y1 as f32, z1 as f32 + 0.5f32);
+                if self.nearest_player(fx as f64, fy as f64, fz as f64, 24.0).is_some() {
+                    continue;
+                }
+                let (dx, dy, dz) = (fx - sx as f32, fy - sy as f32, fz - sz as f32);
+                if dx * dx + dy * dy + dz * dz < 576.0f32 {
+                    continue;
+                }
+                if entry.is_none() {
+                    entry = self.pick_spawn_entry(category, x1, y1, z1);
+                    if entry.is_none() {
+                        break;
+                    }
+                }
+                let name = entry.expect("picked").0;
+                if self.natural_spawn_one(name, fx as f64, fy as f64, fz as f64, &mut data) {
+                    spawned += 1;
+                    // getLimitPerChunk: 4, a wolf's 8, a horse's 6
+                    let limit = match name {
+                        "Wolf" => 8,
+                        "EntityHorse" => 6,
+                        // GhastEntity.getLimitPerChunk
+                        "Ghast" => 1,
+                        _ => 4,
+                    };
+                    if spawned >= limit {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// WG-D3: the extension bands of a chunk that get their own spawn attempt: `(first row, rows)` from the lowest to the highest non-empty deep section in memory (caves:
+    /// the spot rules are the same, darkness decides who spawns) and of the high band up to its highest non-empty section (like the surface;
+    /// a random spot in that tall, mostly empty volume rarely has ground and room, so the high band spawns rarely). Bands with no section in
+    /// memory (not loaded, nothing written) give nothing; a band that is only a stored blob is not parsed here (the loading is WG-D4's).
+    fn band_spawn_ranges(&mut self, cx: i32, cz: i32) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        let Some(c) = self.chunks.get(&(cx, cz)) else { return out };
+        let Some(e) = c.ext.as_ref() else { return out };
+        let deep: Vec<i32> = e.sections().filter(|(sy, s)| *sy < 0 && !s.is_empty()).map(|(sy, _)| sy << 4).collect();
+        if let (Some(&lo), Some(&hi)) = (deep.iter().min(), deep.iter().max()) {
+            out.push((lo, hi + 16 - lo));
+        }
+        if let Some(top) = e.highest_high_offset() {
+            out.push((256, top + 16 - 256));
+        }
+        out
     }
 
     /// `NaturalSpawner.getRandomPosInChunk`: x and z in the chunk, y below the top of its highest section.

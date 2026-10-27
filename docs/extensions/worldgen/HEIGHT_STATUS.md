@@ -19,7 +19,7 @@ in `HEIGHT_ALLOW.txt` when it is the band layer itself; what is left in a catego
 - Server (`mc-server/src/proto2_net.rs`, `chunk_map.rs`): the vertical send window (`wanted`), band rows in the chunk map's own change list, v2 senders for block updates, world
   events and beds. Client (`net_client/chunks.rs`): band sections and band block changes in the chunk store (`set_band_block`, `apply_bands`), heights over the bands.
 - World: band writes with flag 2 reach the chunk map (`changed_blocks`), block collisions read the bands (`block_collisions_list`).
-- Not done: light of band rows (WG-D4), the build limit for DigV2 / PlaceV2 (WG-D3: `max-build-height` still refuses digs at y >= 256), renderers (WG-D6).
+- Not done: light of band rows (WG-D4), renderers (WG-D6). (The build limit for DigV2 / PlaceV2 is WG-D3's, done.)
 
 **WG-D7 (generator over the full range) - done**
 - Overworld generator: raw chunk of column height H (128..512, `terrain.max_height` capped by the world top, `OverworldGenerator::set_top`); density grid of H/8 + 1 rows,
@@ -28,9 +28,23 @@ in `HEIGHT_ALLOW.txt` when it is the band layer itself; what is left in a catego
 - Not converted on purpose: the Nether, End and superflat generators (vanilla only), the vanilla y ranges of ores / lakes / dungeons / springs in `populate.rs` and `feature.rs`
   (below 128; the core band keeps its draws, no extra Random draw), structures' y checks (WG-D3), `from_blocks` (the legacy 128-stride constructor tests use).
 
+**WG-D3 (server game logic over the world's bounds) - done**
+- `World::min_y / max_y / void_y` (vanilla 0 / 256 / -64). Every game-logic literal now reads the bounds: the void kill (`min_y - 64`) of players, mobs, items, boats, carts, bobbers, pearls,
+  fireworks; falling blocks and dragon eggs (floor `min_y`, removal outside `min_y + 1..=max_y`); pistons and redstone (`piston_push` / `piston_can_extend` / moving blocks); doors, vines,
+  mushrooms, signs, fireballs, endermen, portals (search from `max_y` down to `min_y`), beacons, bats; the pathfinder (nodes keyed by the exact cell in an extended world, memo rows from the bounds).
+- Band rows are real blocks now: `set_block_band` runs the removed / added callbacks (`run_removed_callbacks` / `run_added_callbacks`, shared with the core row), block entities, scheduled
+  ticks (sand, water, lava), neighbour updates and the dirty log; `set_block_metadata` of a band row likewise. Random ticks reach loaded band sections (`tick_band_sections`).
+- Weather: `get_precipitation_height` walks from the highest band section to `min_y`; band writes drop the cached height; `can_freeze` / `can_snow_fall` read the block light of band rows.
+- Spawning: the vanilla attempt per chunk is unchanged; an extended world adds one attempt per chunk for the deep band (its loaded non-empty sections) and the high band (up to its highest
+  non-empty section); the sky-light and underground rules read the band sections' stored light (`light_at`, `sky_light_at`). Mob caps are untouched.
+- Server: `Net::build_limit` (the world's top in an extended world, `max-build-height` otherwise), `/setworldspawn` and `/spawnpoint` take `min_y..=max_y`, `/spreadplayers` scans the bounds.
+- Kept on purpose (allowlisted): entity section lists clamp to the core band (queries clamp the same way: correct, only slower at the edges), `PathNode.hash` for vanilla bounds, the cave
+  ambience rows 0..127, the Nether's dimension height 128, the `worldHeight: 256` field of the vanilla Respawn packet, the `max-build-height` property itself.
+- Not done: light of band rows (WG-D4), structures' y rules (generation: they stay in the core band), the client's own void / limits (WG-D6).
+
 **Left in "storage / chunk format" and "world accessors"** (still the vanilla core band; vanilla-bounds worlds never reach them)
 - `chunk.rs`: `populate_height_map` / `populate_heights_only` vanilla loops (kept as the zero-risk core path), `from_blocks` / `from_flat_layers`
   (legacy 128-stride constructors; the tall generator output goes through `from_tall_blocks`, D7), the `Sections` array itself (the core band, stays), the `Y` byte of a core section.
 - `chunk_map.rs` (block-change / multi-block-change packets with y in a byte, section masks): WG-D5 (protocol v2). `worldgen_admin.rs` reports the bounds.
 - `world.rs`: sky / block light (`get_light`, `set_light`, `get_actual_light`, `update_height_map`, light dirty marks): WG-D4. The add / remove callbacks,
-  neighbour updates and `changed_blocks` log for a band row: WG-D3 (a band write skips them today, on purpose: the block-change packet cannot carry the y).
+  neighbour updates and `changed_blocks` log for a band row: WG-D3, done.
