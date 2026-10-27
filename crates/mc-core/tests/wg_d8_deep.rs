@@ -17,7 +17,7 @@ const STONE: i32 = 1;
 fn flat_chunk(cx: i32, cz: i32) -> Chunk {
     let mut blocks = [0u8; 256];
     for (y, b) in blocks.iter_mut().enumerate().take(64) {
-        *b = if y == 0 { 7 } else if y < 3 && (cx + cz + y as i32) % 2 == 0 { 7 } else { 1 };
+        *b = if y == 0 || (y < 3 && (cx + cz + y as i32) % 2 == 0) { 7 } else { 1 };
     }
     let mut c = Chunk::from_flat_layers(&blocks, &[0u8; 256], cx, cz, true);
     c.populate_height_map(true);
@@ -221,7 +221,8 @@ fn a_world_without_a_chunk_source_or_a_column_does_not_crash() {
 #[test]
 fn extreme_deep_numbers_make_chunks_without_a_panic() {
     use mc_worldgen_config::{OreDist, OreSpec};
-    let edits: Vec<Box<dyn Fn(&mut DeepConfig)>> = vec![
+    type Edit = Box<dyn Fn(&mut DeepConfig)>;
+    let edits: Vec<Edit> = vec![
         Box::new(|d| d.carvers.range = 16),
         Box::new(|d| d.carvers.range = 2),
         Box::new(|d| {
