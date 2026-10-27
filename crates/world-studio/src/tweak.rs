@@ -85,6 +85,13 @@ impl Page {
                 Change3d::Population,
                 "Shown in the 3D view. Remakes the decoration only; terrain and caves are kept. Pick the biome to edit, or tick \"Apply to all biomes\".",
             ),
+            Page::Deep => w(
+                Show::View3d,
+                Mode::Surface,
+                Change::None,
+                Change3d::Deep,
+                "Shown in the 3D view with \"Deep layer\" ticked: the view then reaches down to y -128; lower \"Cut above y\" below 0 to look into it. Remakes the deep layer only; the seed map does not show it.",
+            ),
             Page::Structures => w(
                 Show::View3d,
                 Mode::Surface,
@@ -188,7 +195,7 @@ mod tests {
     fn population_and_cave_edits_keep_the_caches() {
         use crate::gen3d::Gen3d;
         let base = GenConfig::default();
-        let req = |gen: &GenConfig| Request { seed: 3, gen: Arc::new(gen.clone()), cx0: 0, cz0: 0, n: 4 };
+        let req = |gen: &GenConfig| Request { seed: 3, gen: Arc::new(gen.clone()), cx0: 0, cz0: 0, n: 4, deep: true };
         let mut g = Gen3d::new(1);
         assert_eq!(g.update(&req(&base)), Change3d::Everything);
         // one value per page is enough here: the test above covers every value's key
@@ -205,6 +212,7 @@ mod tests {
             match want {
                 Change3d::Population => assert_eq!(after, before, "{path}: population edits keep the raw generation"),
                 Change3d::Carvers => assert_eq!(after, before + 1, "{path}: cave edits start a new raw generation"),
+                Change3d::Deep => assert_eq!(after, before, "{path}: deep edits keep the raw generation"),
                 _ => unreachable!(),
             }
             g.update(&req(&base));

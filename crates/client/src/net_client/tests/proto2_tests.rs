@@ -34,6 +34,8 @@ impl Game {
         if let Some(b) = bounds {
             assert_eq!(server.host.server.world.bounds(), b);
             let w = &mut server.host.server.world;
+            // (WG-D8: the deep band is generated now; these tests are about the window, so they keep the deep band empty and write their own floor)
+            w.set_deep_fill(mc_core::world::DeepFill::Air);
             for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
                 assert!(w.set_block_with_metadata(x, PLATFORM_HIGH, z, STONE, 0, 3));
                 assert!(w.set_block_with_metadata(x, FLOOR_DEEP, z, STONE, 0, 3));

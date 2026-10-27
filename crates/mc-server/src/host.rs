@@ -180,6 +180,9 @@ impl Host {
                     // (WG-D2: the world's vertical bounds, set before its chunks load)
                     if let Some(w) = &worldgen {
                         world.set_bounds(w.bounds);
+                        if w.bounds.min_y < 0 {
+                            world.enable_deep_generation();
+                        }
                     }
                     let mut source = mc_core::world::ChunkSource::with_config(
                         data.seed,
@@ -248,6 +251,9 @@ impl Host {
                 if let Some(w) = &worldgen {
                     // (WG-D2: the spawn area's chunks are widened; a no-op for vanilla bounds)
                     world.set_bounds(w.bounds);
+                    if w.bounds.min_y < 0 {
+                        world.enable_deep_generation();
+                    }
                 }
                 world.seed_unpinned(t);
                 world.storage = Some(RegionStorage::new_server(&dir));

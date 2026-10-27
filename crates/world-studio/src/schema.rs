@@ -282,6 +282,42 @@ pub static SPECS: &[Spec] = &[
         "How much taller the peaks of rough biomes (extreme hills) get; plains and forests keep their height. Vanilla 1; 7 reaches 300-480 blocks.",
     ),
     int("surface.snow_line", "Snow line", 0, YT - 1, "Ground at or above this layer is covered with snow. 0 = no snow line (vanilla)."),
+    // -- below the bedrock (the deep band of a world with a deeper bottom, WG-D8)
+    boolean("deep.enabled", "Make the deep layer", "Off = the deep band stays empty air (the world still reaches down). Only worlds whose bottom is below 0 have it."),
+    int("deep.ceiling_depth", "Underside of the bedrock: reaches down", 0, 3, "The bedrock layer at y 0 to 4 keeps its shape; under it, bedrock hangs down irregularly up to this many blocks. 0 = a flat ceiling."),
+    flt("deep.ceiling_scale", "Underside: bump size", 1.0, 64.0, "How wide the bumps of the underside are, in blocks."),
+    int("deep.floor_thickness", "Floor at the bottom: thickness", 1, 16, "The second bedrock floor at the bottom of the world is up to this thick (vanilla's rule, upside down: bedrock where the layer is at most a random number below this)."),
+    int("deep.carvers.range", "Reach (chunks)", 2, 16, "How many chunks around a chunk a deep cave or ravine start can lie (2 or more)."),
+    int("deep.carvers.lava_level", "Lava below row", 0, 127, "Carved cells below this row fill with lava. Rows count up from the bottom (y -128): 20 is y -108."),
+    int("deep.carvers.max_y", "Highest carved row", 1, 127, "Carving stops at this row (counted up from y -128; 118 is y -10)."),
+    boolean("deep.carvers.caves.enabled", "Caves", "Off = no deep caves."),
+    int("deep.carvers.caves.count_max", "Caves per start (max)", 1, 1000, "Caves per start: a random number below a random number below a random number below this."),
+    int("deep.carvers.caves.rarity", "Rarity (1 start in)", 1, 100_000, "Only one start in this many has caves: lower = more caves."),
+    int("deep.carvers.caves.y_span", "Start height span", 1, 128, "A cave starts at a random row below a random number below this plus the offset."),
+    int("deep.carvers.caves.y_off", "Start height offset", 1, 128, "See the start height span."),
+    int("deep.carvers.caves.room_chance", "Round room (1 cave in)", 1, 100_000, "One cave in this many starts with a round room."),
+    int("deep.carvers.caves.extra_tunnels", "Tunnels out of a room (max)", 1, 100, "A room adds up to this many tunnels."),
+    boolean("deep.carvers.ravines.enabled", "Ravines", "Off = no deep ravines."),
+    int("deep.carvers.ravines.rarity", "Rarity (1 start in)", 1, 100_000, "One start in this many has a ravine: lower = more ravines."),
+    int("deep.carvers.ravines.y_span", "Start height span", 1, 128, "A ravine starts at a random row below a random number below this plus the offset, plus the minimum."),
+    int("deep.carvers.ravines.y_off", "Start height offset", 1, 128, "See the start height span."),
+    int("deep.carvers.ravines.y_min", "Lowest start row", 0, 127, "Added to the start height."),
+    pos("deep.carvers.ravines.height_ratio", "Height over width", "How tall the ravine's cross-section is compared with its width."),
+    block("deep.ores[].block", "Block", "The ore block id. Veins replace stone."),
+    int("deep.ores[].size", "Vein size", 1, 64, "Up to this many blocks per vein."),
+    int("deep.ores[].count", "Veins per chunk", 0, 1000, "How many veins are tried in every chunk."),
+    int_x("deep.ores[].min_y", "Lowest y", -128, 0, "Linear: the lowest layer (y -128 to -1). Triangular: the centre of the triangle."),
+    int_x("deep.ores[].max_y", "Highest y", -128, 128, "Linear: the first layer above the range (at most 0). Triangular: the spread around the centre (1 or more)."),
+    Spec {
+        pat: "deep.ores[].dist",
+        label: "Height distribution",
+        kind: Kind::Choice(ORE_DIST),
+        tip: "Linear: every layer in the range is equally likely. Triangular: most veins at the centre, fewer towards the edges.",
+        cross: false,
+    },
+    int("deep.lava_lake_chance", "Lava lake (1 chunk in)", 0, CHANCE, "A lava pool in one chunk in this many, near the bottom. 0 = none."),
+    int("deep.lava_lake_max_y", "Lava lake: highest surface y", -120, -1, "The surface of a lava lake lies at or below this y."),
+    int("deep.lava_lake_radius", "Lava lake: largest radius", 2, 12, "The widest a lava lake gets, in blocks."),
     // -- surface
     pos("surface.noise_scale", "Surface noise scale", "Vanilla 0.03125."),
     pos("surface.depth_div", "Surface depth divisor", "depth = noise / this + base + random x spread. Vanilla 3."),
@@ -308,10 +344,12 @@ pub enum Page {
     Structures,
     Terrain,
     SeaLevel,
+    /// The layer below the bedrock (WG-D8).
+    Deep,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [Page::Biomes, Page::Ores, Page::Caves, Page::Lakes, Page::Decoration, Page::Structures, Page::Terrain, Page::SeaLevel];
+    pub const ALL: [Page; 9] = [Page::Biomes, Page::Ores, Page::Caves, Page::Lakes, Page::Decoration, Page::Structures, Page::Terrain, Page::SeaLevel, Page::Deep];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -323,6 +361,7 @@ impl Page {
             Page::Structures => "Structures",
             Page::Terrain => "Terrain",
             Page::SeaLevel => "Sea level",
+            Page::Deep => "Below bedrock",
         }
     }
 
@@ -336,6 +375,7 @@ impl Page {
             Page::Structures => "Villages, temples, strongholds and mineshafts.",
             Page::Terrain => "The noise that shapes the land, and the surface layers on top of it.",
             Page::SeaLevel => "Where the water stands, and the beach band around it.",
+            Page::Deep => "The layer under the bedrock of a world that reaches below y 0 (down to -128): its bedrock, caves, ores and lava. Untouched parts of it are never saved; they are made again from the seed.",
         }
     }
 
@@ -393,6 +433,15 @@ impl Page {
                 Section::Fields("Surface layers", &["surface.noise_scale", "surface.depth_*", "surface.bedrock_thickness", "surface.ice_temperature"]),
             ],
             Page::SeaLevel => &[Section::Fields("Sea level", &["terrain.sea_level", "surface.shore_*"])],
+            Page::Deep => &[
+                Section::Fields("Deep layer", &["deep.enabled"]),
+                Section::Fields("Bedrock", &["deep.ceiling_*", "deep.floor_*"]),
+                Section::Fields("Caves and ravines", &["deep.carvers.range", "deep.carvers.lava_level", "deep.carvers.max_y"]),
+                Section::Fields("Caves", &["deep.carvers.caves.*"]),
+                Section::Fields("Ravines", &["deep.carvers.ravines.*"]),
+                Section::DeepOres,
+                Section::Fields("Lava lakes", &["deep.lava_lake_*"]),
+            ],
         }
     }
 }
@@ -406,6 +455,8 @@ pub enum Section {
     BiomeTable,
     /// The ore list.
     Ores,
+    /// The deep band's ore list (`deep.ores`).
+    DeepOres,
     /// The per-biome decoration counts.
     Decorators,
 }
@@ -416,6 +467,7 @@ impl Section {
             Section::Fields(t, _) => t,
             Section::BiomeTable => "Biome rarity",
             Section::Ores => "Ores",
+            Section::DeepOres => "Deep ores",
             Section::Decorators => "Counts per biome",
         }
     }
@@ -426,6 +478,7 @@ impl Section {
             Section::Fields(_, globs) => globs.iter().any(|g| glob(g, pattern)),
             Section::BiomeTable => pattern.starts_with("layers.biome_table["),
             Section::Ores => pattern.starts_with("ores["),
+            Section::DeepOres => pattern.starts_with("deep.ores["),
             Section::Decorators => pattern.starts_with("decorators["),
         }
     }

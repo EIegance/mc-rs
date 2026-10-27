@@ -66,6 +66,17 @@ impl Camera {
         }
     }
 
+    /// Frames a preview that has the deep layer (WG-D8) under it: `bias` rows (128) lie below world y 0, so the target moves down with them
+    /// and the view backs off a little. Nothing changes for `bias` 0.
+    pub fn drop_for_deep(&mut self, bias: i32) {
+        if bias > 0 {
+            self.target[1] += bias as f32 * 0.5;
+            self.dist += bias as f32 * 0.6;
+            self.iso_half += bias as f32 * 0.3;
+            self.eye = self.orbit_eye();
+        }
+    }
+
     pub fn fwd(yaw: f32, pitch: f32) -> [f32; 3] {
         [yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()]
     }

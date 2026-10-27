@@ -116,6 +116,21 @@ impl Section {
         s
     }
 
+    /// A section made from 4096 block ids (low byte; `y << 8 | z << 4 | x`), the counters worked out (the deep generator's, WG-D8). Sky and block light 0.
+    pub fn from_blocks(offset_y: i32, has_sky_light: bool, blocks: Vec<u8>) -> Self {
+        assert_eq!(blocks.len(), 4096, "a section has 4096 blocks");
+        let mut s = Self::new(offset_y, has_sky_light);
+        for &id in &blocks {
+            if id != 0 {
+                s.non_air += 1;
+                s.liquid += is_liquid_id(id as i32) as i32;
+                s.random_ticking += block::ticks_randomly(id as i32) as i32;
+            }
+        }
+        s.blocks = blocks;
+        s
+    }
+
     pub fn offset_y(&self) -> i32 {
         self.offset_y
     }

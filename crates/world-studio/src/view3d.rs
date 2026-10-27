@@ -102,6 +102,10 @@ pub struct View3d {
     ore_focus: Option<u8>,
     cam: Camera,
     cam_framed_for: i32,
+    /// Show the deep band (WG-D8): the chunks get 128 rows below the bedrock layer, so every row index is the world y plus `bias()`.
+    deep: bool,
+    /// MC_STUDIO_3D `ycut` in world y, applied once `deep` is known.
+    ycut_world: Option<i32>,
     /// The world top (WG-D7) the camera is framed for: 256 for a vanilla-height config.
     cam_top: i32,
     // numbers
@@ -156,6 +160,8 @@ impl View3d {
             ore_focus: None,
             cam: Camera::framing(CamMode::Orbit, 256.0),
             cam_framed_for: 16,
+            deep: false,
+            ycut_world: None,
             cam_top: 256,
             seed: 0,
             first_view: None,
@@ -174,6 +180,7 @@ impl View3d {
     fn apply_spec(&mut self, spec: &str) {
         let mut cam_mode = None;
         let (mut yaw, mut pitch, mut dist) = (None, None, None);
+        let mut target_y: Option<f32> = None;
         for kv in spec.split(';') {
             let Some((k, val)) = kv.split_once('=') else { continue };
             let (k, val) = (k.trim(), val.trim());
@@ -197,7 +204,9 @@ impl View3d {
                 "yaw" => yaw = f(),
                 "pitch" => pitch = f(),
                 "dist" => dist = f(),
-                "ycut" => self.y_cut = val.parse().unwrap_or(i32::MAX).clamp(0, 511),
+                "ty" => target_y = f(),
+                "ycut" => self.ycut_world = val.parse().ok(),
+                "deep" => self.deep = val == "1",
                 "xcut" => self.x_slice = Slice { on: true, pos: val.parse().unwrap_or(128), keep_low: true },
                 "zcut" => self.z_slice = Slice { on: true, pos: val.parse().unwrap_or(128), keep_low: true },
                 "overlay" => self.overlay = val == "1",
@@ -214,6 +223,9 @@ impl View3d {
                 _ => {}
             }
         }
+        if let Some(y) = self.ycut_world.take() {
+            self.y_cut = (y + self.bias()).clamp(0, 511 + self.bias());
+        }
         self.started = true;
         self.reframe(cam_mode.unwrap_or(self.cam.mode));
         if let Some(y) = yaw {
@@ -225,6 +237,33 @@ impl View3d {
         if let Some(d) = dist {
             self.cam.dist = d;
         }
+        if let Some(t) = target_y {
+            // (the world y the orbit camera looks at)
+            self.cam.target[1] = t + self.bias() as f32;
+        }
+    }
+
+    /// Shows or hides the deep layer. The rows shift by 128, so a cut keeps its world height.
+    pub fn set_deep(&mut self, on: bool) {
+        if self.deep == on {
+            return;
+        }
+        let old = self.bias();
+        self.deep = on;
+        if self.y_cut != i32::MAX {
+            self.y_cut = (self.y_cut - old + self.bias()).max(0);
+        }
+        self.applied.clear();
+        self.reframe(self.cam.mode);
+    }
+
+    /// Rows under world y 0 in the chunks of the view: 128 with the deep layer shown, else 0.
+    fn bias(&self) -> i32 {
+        if self.deep {
+            crate::voxel::DEEP_ROWS as i32
+        } else {
+            0
+        }
     }
 
     fn region_width(&self) -> f32 {
@@ -234,6 +273,7 @@ impl View3d {
     fn reframe(&mut self, mode: CamMode) {
         self.cam = Camera::framing(mode, self.region_width());
         self.cam.lift(self.cam_top);
+        self.cam.drop_for_deep(self.bias());
         self.cam_framed_for = self.n;
     }
 
@@ -351,7 +391,7 @@ impl View3d {
             return;
         }
         let (cx0, cz0) = self.area_origin();
-        let mut token = format!("{}|{}|{}|{}|{}", input.hash, input.seed, cx0, cz0, self.n);
+        let mut token = format!("{}|{}|{}|{}|{}|{}", input.hash, input.seed, cx0, cz0, self.n, self.deep);
         if self.blend_on {
             token = format!("blend|{token}|{:?}", self.real);
         }
@@ -385,7 +425,7 @@ impl View3d {
                     self.cam_top = top;
                     self.reframe(self.cam.mode);
                 }
-                let req = Request { seed: input.seed, gen, cx0, cz0, n: self.n };
+                let req = Request { seed: input.seed, gen, cx0, cz0, n: self.n, deep: self.deep };
                 let _change: Change3d = self.gen.update(&req);
             }
             self.request_started = Some(Instant::now());
@@ -615,11 +655,17 @@ impl View3d {
         });
         let w = self.n * 16;
         ui.horizontal_wrapped(|ui| {
+            let mut deep = self.deep;
+            if ui.checkbox(&mut deep, "Deep layer").on_hover_text("Show the layer below the bedrock (y -128 to -1) under the world; lower \"Cut above y\" below 0 to look into it").changed() {
+                self.set_deep(deep);
+            }
             ui.label("Cut above y");
-            // (the slider reaches the top of the tallest chunk: 127 for a vanilla-height config, up to 511 for a tall one; "off" = no cut)
-            let top = self.region.height() as i32 - 1;
+            // (the slider reaches the top of the tallest chunk: 127 for a vanilla-height config, up to 511 for a tall one; "off" = no cut.
+            // With the deep layer the rows start at y -128: the slider shows the world y)
+            let top = (self.region.height() as i32 - 1).max(0);
+            let bias = self.bias();
             let mut cut = self.y_cut.min(top);
-            if ui.add(egui::Slider::new(&mut cut, 0..=top)).on_hover_text("Remove everything above this height to look inside").changed() {
+            if ui.add(egui::Slider::new(&mut cut, 0..=top).custom_formatter(move |v, _| format!("{}", v as i32 - bias)).custom_parser(move |s| s.trim().parse::<i32>().ok().map(|v| (v + bias) as f64))).on_hover_text("Remove everything above this height to look inside").changed() {
                 self.y_cut = cut;
             }
             if ui.small_button("off").clicked() {

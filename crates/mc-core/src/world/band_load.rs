@@ -24,15 +24,17 @@ use crate::entity::Entity;
 use crate::math_helper::floor_d;
 use std::collections::{HashMap, HashSet};
 
-/// What the deep band holds where nothing was generated or stored, until WG-D8's generator exists (a stub so the mechanism can be tested and
-/// played with).
+/// What the deep band holds where nothing was stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DeepFill {
-    /// Air (the D2 behaviour, the default).
+    /// Air (the D2 behaviour, the default of a `World` until the host turns the generator on).
     #[default]
     Air,
-    /// Stone in every cell of the bounds.
+    /// Stone in every cell of the bounds (a stub for the mechanism's tests).
     Stone,
+    /// The deep generator (WG-D8, `deep_gen.rs`): the world's seed and its `deep` config section, per chunk, a pure function. What the host
+    /// uses for a world with a deeper bottom ([`World::enable_deep_generation`]).
+    Generated,
 }
 
 /// The distances of the vertical loading.
@@ -63,6 +65,10 @@ impl Default for BandLoadConfig {
 pub struct BandLoad {
     pub cfg: BandLoadConfig,
     pub deep_fill: DeepFill,
+    /// The deep generators made so far, one per (deep config, bottom) the columns in memory were made with (usually one).
+    deep_gens: Vec<std::sync::Arc<crate::deep_gen::DeepGenerator>>,
+    /// Totals of the deep generator: sections made, and the time spent (ns), for the diagnostics and the benches.
+    pub deep_made: (u64, u64),
     /// (cx, cz, band index) -> world time the ticket expires.
     tickets: HashMap<(i32, i32, u8), i64>,
     /// Columns that may have a band in memory: the sweep looks at these.
@@ -99,9 +105,37 @@ impl World {
         self.band_load.cfg = cfg;
     }
 
-    /// What the deep band is where nothing was generated (the stub for WG-D8).
+    /// What the deep band is where nothing was stored.
     pub fn set_deep_fill(&mut self, f: DeepFill) {
         self.band_load.deep_fill = f;
+    }
+
+    /// The host of a world with a deeper bottom calls this: the deep band is made by the deep generator (WG-D8) from the world's seed and the
+    /// `deep` section of the config the column was made with. Nothing changes for a vanilla-bounds world (it has no deep band).
+    pub fn enable_deep_generation(&mut self) {
+        self.band_load.deep_fill = DeepFill::Generated;
+    }
+
+    /// The deep generator for column (cx, cz): the config its stamp names when the world's blend context can run it again, else the source's
+    /// current config; the seed of the source. `None` without a chunk source.
+    fn deep_generator_for(&mut self, cx: i32, cz: i32) -> Option<std::sync::Arc<crate::deep_gen::DeepGenerator>> {
+        let stamp = self.chunks.get(&(cx, cz)).and_then(|c| c.gen_stamp.clone());
+        let src = self.source.as_ref()?;
+        let cfg = match (&stamp, &src.gen_stamp) {
+            (Some(s), cur) if cur.as_ref() != Some(s) => src.blend.as_ref().and_then(|b| b.old_config(s)).unwrap_or_else(|| src.config.clone()),
+            _ => src.config.clone(),
+        };
+        let seed = src.seed;
+        let bottom = self.bounds.min_y;
+        if let Some(g) = self.band_load.deep_gens.iter().find(|g| g.config() == &cfg.deep && g.bottom() == bottom && g.seed() == seed) {
+            return Some(g.clone());
+        }
+        let g = std::sync::Arc::new(crate::deep_gen::DeepGenerator::new(seed, &cfg.deep, bottom));
+        if self.band_load.deep_gens.len() >= 8 {
+            self.band_load.deep_gens.remove(0);
+        }
+        self.band_load.deep_gens.push(g.clone());
+        Some(g)
     }
 
     pub fn band_load_stats(&self) -> (u64, u64, u64, u64) {
@@ -171,6 +205,7 @@ impl World {
         if !matches!(e.state(band), BandState::Loaded) {
             return false;
         }
+        let mut made = false;
         if band == Band::Deep && !e.meta(Band::Deep).generated {
             e.meta_mut(Band::Deep).generated = true;
             e.meta_mut(Band::Deep).lit = false;
@@ -180,8 +215,27 @@ impl World {
                         e.insert_generated(sy, Section::solid(sy << 4, has_sky, 1));
                     }
                 }
+            } else if fill == DeepFill::Generated {
+                made = true;
             }
         }
+        if made {
+            // (the pristine sections: a pure function of the world, so only the ones nobody stored are put in; a stored (dirty) section wins)
+            if let Some(gen) = self.deep_generator_for(cx, cz) {
+                let t = std::time::Instant::now();
+                let sections = gen.sections(cx, cz, has_sky);
+                self.band_load.deep_made.0 += sections.len() as u64;
+                self.band_load.deep_made.1 += t.elapsed().as_nanos() as u64;
+                if let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext.as_deref_mut()) {
+                    for (sy, s) in sections {
+                        if e.section(sy).is_none() {
+                            e.insert_generated(sy, s);
+                        }
+                    }
+                }
+            }
+        }
+        let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext.as_deref_mut()) else { return false };
         let lit = e.meta(band).lit;
         self.watch_chunk(cx, cz);
         if !lit {
@@ -352,7 +406,7 @@ impl World {
         if matches!(e.state(band), BandState::Corrupt(_)) {
             return false;
         }
-        e.band_has_content(band) || e.has_sections(band) || (band == Band::Deep && self.band_load.deep_fill == DeepFill::Stone && !e.meta(Band::Deep).generated)
+        e.band_has_content(band) || e.has_sections(band) || (band == Band::Deep && self.band_load.deep_fill != DeepFill::Air && !e.meta(Band::Deep).generated)
     }
 
     /// Once per tick of a world with bands: the sweep every `interval` ticks.

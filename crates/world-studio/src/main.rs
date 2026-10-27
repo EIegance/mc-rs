@@ -277,6 +277,10 @@ impl App {
             tweak::Show::Keep => {}
         }
         self.view3d.set_mode(w.mode);
+        if self.page == Page::Deep {
+            // (the page is about what lies under the bedrock: the view reaches down there)
+            self.view3d.set_deep(true);
+        }
     }
 
     /// For screenshots and live checks: MC_STUDIO_PRESET=<id>, MC_STUDIO_WORLD=<folder>, MC_STUDIO_PACK=<file>,
