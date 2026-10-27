@@ -80,3 +80,14 @@ docs/QUEUE.md").
   status` when a job fails with "No space" / bus errors and delete finished agents' `~/mcwt/*agent-<id>*`.
 - Never push on top of a failed land; read the land's line first.
 - Phase 1 lessons (oracle captures, mutation campaigns, GCP): `docs/reports/workflow-lessons-phase1.md`.
+
+## Lessons (phase 2)
+- Chain several lands in one background script (`land a; land b; ...`) or one `land.py a b c` call. Never use waiters that watch each other's output files: a bad wait condition stalled 6 lands for 2 h.
+- `land.py a b c` merges several branches with one check. Settings branches still collide on key lists (ext_options KEYS length, page counts): use a Haiku integration branch (INTEG-n) when they do.
+- Agents never edit `docs/QUEUE.md`: every agent edit conflicted at land.
+- Coordinator doc commits go on main only between lands: an uncommitted tracked file blocks the next land's preconditions.
+- AWS disk: `land.py` caps and cleans the land's target and target-verify (LAND-TGT). When an agent reports "no VM qualifies", check `remote.py status`.
+- Server perf A/Bs are judged by tick-thread instruction counts (BENCH-DET); wall time on the shared AWS box drifts with load.
+- Run `--full` before every user build. The fast land tests the release profile only, so debug-assertion failures show up only in `--full` (WG-B1 test).
+- Measure first: SOD-11, PERF-4 and PERF-7 measured no gain and were dropped. Briefs say "stop and report if the gain is below a stated threshold".
+- Usage: check the weekly % and the hours to the weekly reset, not only the 5-hour window.

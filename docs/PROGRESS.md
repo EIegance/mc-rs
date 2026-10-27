@@ -31,7 +31,7 @@ No vanilla client/server/world compatibility is required for new work (user, CLA
 | Performance layer | `docs/PERF.md` |
 | Cloud VMs (AWS, Oracle) | `docs/CLOUD.md` |
 | Mutation results | `docs/MUTANTS_VM.md` |
-| Client sandbox | `docs/SANDBOX.md` |
+| Client sandbox (deleted, slice 1.7; tombstone only) | `docs/SANDBOX.md` |
 | Hosting mc_serve for friends | `docs/HOSTING.md` |
 | Latest project review (ranked flaws) | `docs/REVIEW_2026-10-15.md` |
 | Agent history | `docs/AGENTS_LEDGER.md` |
