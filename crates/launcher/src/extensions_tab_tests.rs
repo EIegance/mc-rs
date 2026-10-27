@@ -61,7 +61,7 @@ fn the_vulkan_rows_are_hidden_when_no_vulkan_client_is_in_the_build_list() {
     }
     // Render Distance and Graph Culling keep their row (one key per renderer)
     assert!(page_rows(PageId::Video, &gl_build()).iter().any(|s| s.label == "Render Dist."));
-    assert!(page_rows(PageId::Performance, &gl_build()).iter().any(|s| s.label == "Graph Culling"));
+    assert!(page_rows(PageId::Optimisations, &gl_build()).iter().any(|s| s.label == "Graph Culling"));
     // no client found at all: no Vulkan client either
     assert!(!page_list(&BuildFeatures::default()).iter().any(|(id, _)| *id == PageId::Vulkan));
 }

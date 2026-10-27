@@ -28,7 +28,9 @@ pub static PAGES: &[Page] = &[
     page(Fixes, "Fixes", Some(Video), "Fixes..."),
     page(Performance, "Performance", None, "Performance..."),
     page(FrameRate, "Frame Rate", Some(Performance), "Frame Rate..."),
+    page(Optimisations, "Optimisations", Some(Performance), "Optimisations..."),
     page(Vulkan, "Vulkan", Some(Performance), "Vulkan..."),
+    page(VulkanOptimisations, "Vulkan Optimisations", Some(Performance), "Vulkan Optimisations..."),
     page(LowEnd, "Low-End", None, "Low-End..."),
     page(Particles, "Particles", Some(LowEnd), "Particles..."),
     page(Sounds, "Music & Sounds", None, "Music & Sounds..."),
@@ -243,10 +245,6 @@ pub static SETTINGS: &[Setting] = &[
     choice("renderer", Performance, "Renderer", RENDERERS, "gl", Restart)
         .env(&["MC_GFX_RENDERER"])
         .hint("OpenGL is the original-exact renderer; Vulkan is the fast one and needs a Vulkan 1.2 graphics card."),
-    tog("gl_no_error_context", Performance, "No-Error Context", "off", Restart)
-        .gl()
-        .env(&["MC_GFX_GL_NO_ERROR_CONTEXT"])
-        .hint("The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support."),
     tog("perf_layer", Performance, "Performance Layer", "on", Restart)
         .env(&["MC_PERF_LAYER"])
         .hint("Chunk generation, meshing and saving run on several threads; the game behaves the same."),
@@ -254,26 +252,34 @@ pub static SETTINGS: &[Setting] = &[
         .needs("perf_layer")
         .env(&["MC_FILL_ORDER"])
         .hint("Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you."),
-    Setting::new("occlusion_culling", Performance, "Occlusion Culling", Control::Toggle, ByBuild { perf_layer: "on", faithful: "off" }, Live)
+    // ---- Performance > Optimisations (the same picture, faster; the Vulkan-only ones are in Vulkan > Optimisations) ----
+    tog("gl_no_error_context", Optimisations, "No-Error Context", "off", Restart)
+        .gl()
+        .env(&["MC_GFX_GL_NO_ERROR_CONTEXT"])
+        .hint("The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support."),
+    Setting::new("occlusion_culling", Optimisations, "Occlusion Culling", Control::Toggle, ByBuild { perf_layer: "on", faithful: "off" }, Live)
         .env(&["MC_OCCLUSION_CULLING"])
         .hint("Entities and chests wholly behind drawn terrain are skipped; every frame stays pixel-identical."),
-    tog("particle_culling", Performance, "Particle Culling", "on", Live)
+    tog("particle_culling", Optimisations, "Particle Culling", "on", Live)
         .env(&["MC_GFX_PARTICLE_CULLING"])
         .hint("Particles wholly outside the view are not built; every frame stays pixel-identical."),
-    Setting::new("lazy_animation", Performance, "Lazy Animation", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
+    Setting::new("lazy_animation", Optimisations, "Lazy Animation", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
         .env(&["MC_GFX_LAZY_ANIMATION", "MC_LAZY_ANIMATION"])
         .hint("An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan."),
-    tog("region_cull", Performance, "Region Culling", "on", Live)
+    tog("region_cull", Optimisations, "Region Culling", "on", Live)
         .env(&["MC_GFX_REGION_CULL"])
         .hint("Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical."),
-    tog("entity_graph_cull", Performance, "Entity Graph Culling", "on", Live)
+    tog("entity_graph_cull", Optimisations, "Entity Graph Culling", "on", Live)
         .env(&["MC_GFX_ENTITY_GRAPH_CULL"])
         .hint("With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical."),
-    tog("section_graph", Performance, "Graph Culling", "on", Live)
+    tog("draw_lists", Optimisations, "Draw Lists", "on", Live)
+        .env(&["MC_GFX_DRAW_LISTS"])
+        .hint("Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical."),
+    tog("section_graph", Optimisations, "Graph Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_SECTION_GRAPH"])
         .hint("Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical."),
-    tog("section_graph_gl", Performance, "Graph Culling", "off", Live)
+    tog("section_graph_gl", Optimisations, "Graph Culling", "off", Live)
         .gl()
         .shown(Shown::With("section_graph"))
         .env(&["MC_GFX_SECTION_GRAPH_GL"])
@@ -295,59 +301,61 @@ pub static SETTINGS: &[Setting] = &[
     tog("uncapped_fps", FrameRate, "Uncapped FPS", "off", Live)
         .env(&["MC_UNCAPPED_FPS"])
         .hint("No vsync and no frame limit, for performance testing."),
-    tog("draw_lists", FrameRate, "Draw Lists", "on", Live)
-        .env(&["MC_GFX_DRAW_LISTS"])
-        .hint("Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical."),
     // ---- Performance > Vulkan ----
     choice("vk_tier", Vulkan, "Vulkan Tier", TIERS, "auto", Restart)
         .vk()
         .env(&["MC_GFX_VK_TIER"])
         .hint("Auto uses the modern paths where the card can; Baseline never does; Modern insists."),
-    tog("gpu_culling", Vulkan, "GPU Culling", "on", Live)
+    // ---- Performance > Vulkan Optimisations (the same picture, faster) ----
+    tog("gpu_culling", VulkanOptimisations, "GPU Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_GPU_CULLING"])
         .hint("The terrain's frustum and facing tests run in a compute shader."),
-    tog("vk_gpu_translucent", Vulkan, "GPU Translucent", "on", Live)
+    tog("vk_gpu_translucent", VulkanOptimisations, "GPU Translucent", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_GPU_TRANSLUCENT"])
         .hint("The water, ice and glass pass is made by the compute shader too, in the same near-to-far order."),
-    tog("vk_opaque_front_to_back", Vulkan, "Near-to-Far Terrain", "on", Live)
+    tog("vk_opaque_front_to_back", VulkanOptimisations, "Near-to-Far Terrain", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_OPAQUE_FRONT_TO_BACK"])
         .hint("The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same."),
-    tog("vk_solid_split", Vulkan, "Early-Z Terrain", "off", Live)
+    tog("vk_solid_split", VulkanOptimisations, "Early-Z Terrain", "off", Live)
         .vk()
         .env(&["MC_GFX_VK_SOLID_SPLIT"])
         .hint("Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same."),
-    tog("vk_vertex_palette", Vulkan, "Compact Vertices", "on", Live)
+    tog("vk_vertex_palette", VulkanOptimisations, "Compact Vertices", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_VERTEX_PALETTE"])
         .hint("Terrain vertices take 16 bytes on the graphics card instead of 28; changing it builds the sections again."),
-    tog("entity_indirect", Vulkan, "Indirect Entities", "on", Live)
+    tog("entity_indirect", VulkanOptimisations, "Indirect Entities", "on", Live)
         .vk()
         .env(&["MC_GFX_ENTITY_INDIRECT"])
         .hint("A batch of mobs, items and item frames is one indirect draw instead of one per mesh."),
-    tog("emu_thread", Vulkan, "Emulator Thread", "on", Live)
+    tog("emu_thread", VulkanOptimisations, "Emulator Thread", "on", Live)
         .vk()
         .env(&["MC_GFX_EMU_THREAD"])
         .hint("The GL emulator's work runs on a worker thread while the main thread goes on to the next frame."),
-    tog("vk_dry_entities_sink", Vulkan, "Cheap Hidden Entities", "on", Live)
-        .vk()
-        .env(&["MC_GFX_VK_DRY_ENTITIES_SINK"])
-        .hint("A mob hidden behind terrain passes only what it changes on to the emulator, in one command."),
-    tog("vk_native_model_walk", Vulkan, "Native Model Walk", "on", Live)
+    tog("vk_native_model_walk", VulkanOptimisations, "Native Model Walk", "on", Live)
         .vk()
         .needs("emu_thread")
         .env(&["MC_GFX_VK_NATIVE_MODEL_WALK"])
         .hint("The matrix calls of a mob's model parts reach the emulator thread as one command per batch."),
-    tog("vk_cached_clouds", Vulkan, "Cached Clouds", "on", Live)
+    tog("vk_dry_entities_sink", VulkanOptimisations, "Cheap Hidden Entities", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_DRY_ENTITIES_SINK"])
+        .hint("A mob hidden behind terrain passes only what it changes on to the emulator, in one command."),
+    tog("vk_cached_clouds", VulkanOptimisations, "Cached Clouds", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_CACHED_CLOUDS"])
         .hint("The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same."),
-    tog("vk_sky_after_opaque", Vulkan, "Sky After Terrain", "on", Live)
+    tog("vk_sky_after_opaque", VulkanOptimisations, "Sky After Terrain", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_SKY_AFTER_OPAQUE"])
         .hint("The sky is drawn after the terrain, only where it is visible; the picture is the same."),
+    tog("vk_early_alpha", VulkanOptimisations, "Early Alpha", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_EARLY_ALPHA"])
+        .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same."),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
         .env(&["MC_CULL_LEAVES"])
@@ -385,10 +393,6 @@ pub static SETTINGS: &[Setting] = &[
     choice("rain_radius", LowEnd, "Rain", RAIN_RADII, "fancy", Live)
         .env(&["MC_GFX_RAIN_RADIUS"])
         .hint("Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay."),
-    tog("vk_early_alpha", LowEnd, "Early Alpha", "on", Live)
-        .vk()
-        .env(&["MC_GFX_VK_EARLY_ALPHA"])
-        .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same."),
     choice("fog_cull", LowEnd, "Fog Culling", FOG_CULLS, "exact", Live)
         .vk()
         .env(&["MC_GFX_FOG_CULL"])

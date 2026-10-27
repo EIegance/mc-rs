@@ -133,15 +133,16 @@ fn the_status_line_names_the_renderer_a_greyed_row_needs() {
 #[test]
 fn restart_and_next_world_lines_name_the_pages_rows_only() {
     let lines = status_lines(PageId::Performance, VULKAN_RUNS, &["renderer", "vk_tier", "sound_music"], &["simulation_distance"]);
-    // (the OpenGL-only No-Error Context row is greyed while Vulkan runs, which the status line names)
-    assert_eq!(lines, ["Needs the OpenGL renderer.", "Restart to apply: Renderer"]);
+    assert_eq!(lines, ["Restart to apply: Renderer"]);
+    // (the OpenGL-only No-Error Context row is greyed while Vulkan runs, which the status line names; it is on Optimisations)
+    assert_eq!(status_lines(PageId::Optimisations, VULKAN_RUNS, &[], &[]), ["Needs the OpenGL renderer."]);
     let lines = status_lines(PageId::Gameplay, VULKAN_RUNS, &["renderer"], &["simulation_distance", "share_skin", "enchanting_rework"]);
     assert_eq!(lines, ["Applies to the next world: Simulation, Enchanting Rework"]);
     assert!(status_lines(PageId::Gameplay, VULKAN_RUNS, &[], &[]).is_empty());
     // (the pair's button names the running renderer's key)
-    assert_eq!(status_lines(PageId::Performance, OPENGL_RUNS, &["section_graph_gl"], &[]), ["Restart to apply: Graph Culling"]);
+    assert_eq!(status_lines(PageId::Optimisations, OPENGL_RUNS, &["section_graph_gl"], &[]), ["Restart to apply: Graph Culling"]);
     // (the greyed OpenGL-only No-Error Context row names the renderer it needs, as the Vulkan rows do under OpenGL)
-    assert_eq!(status_lines(PageId::Performance, VULKAN_RUNS, &["section_graph_gl"], &[]), ["Needs the OpenGL renderer."]);
+    assert_eq!(status_lines(PageId::Optimisations, VULKAN_RUNS, &["section_graph_gl"], &[]), ["Needs the OpenGL renderer."]);
 }
 
 #[test]
@@ -230,7 +231,7 @@ fn defaults_follow_the_running_renderer_and_the_build() {
     for (env, lazy) in [(OPENGL_RUNS, "off"), (VULKAN_RUNS, "on")] {
         let mut v = Values::defaults(env);
         v.apply(row("lazy_animation"), &Edit::Set(if lazy == "on" { "off" } else { "on" }.into()), env);
-        for (s, e) in reset_edits(PageId::Performance, env) {
+        for (s, e) in reset_edits(PageId::Optimisations, env) {
             v.apply(s, &e, env);
         }
         assert_eq!(v.get("lazy_animation"), Some(lazy), "{env:?}");
@@ -238,7 +239,7 @@ fn defaults_follow_the_running_renderer_and_the_build() {
     let faithful = Env { perf_layer_build: false, ..OPENGL_RUNS };
     let mut v = Values::defaults(faithful);
     v.apply(row("occlusion_culling"), &Edit::Set("on".into()), faithful);
-    for (s, e) in reset_edits(PageId::Performance, faithful) {
+    for (s, e) in reset_edits(PageId::Optimisations, faithful) {
         v.apply(s, &e, faithful);
     }
     assert_eq!(v.get("occlusion_culling"), Some("off"));
@@ -260,7 +261,7 @@ fn a_pair_of_renderer_keys_is_one_button_that_edits_the_running_renderers_key() 
     let video: Vec<&str> = page_items(PageId::Video, OPENGL_RUNS).iter().filter_map(|i| if let Item::Setting(s) = i { Some(s.key) } else { None }).collect();
     assert_eq!(video.iter().filter(|k| k.starts_with("render_distance")).count(), 1, "one Render Dist. button");
     assert_eq!(video.iter().filter(|k| k.starts_with("section_graph")).count(), 0);
-    assert_eq!(page_items(PageId::Performance, OPENGL_RUNS).iter().filter(|i| matches!(i, Item::Setting(s) if s.key.starts_with("section_graph"))).count(), 1);
+    assert_eq!(page_items(PageId::Optimisations, OPENGL_RUNS).iter().filter(|i| matches!(i, Item::Setting(s) if s.key.starts_with("section_graph"))).count(), 1);
     // the range is the running renderer's: 2 to 32 with Vulkan, 2 to 16 with OpenGL; the left notch removes the key
     let v = Values::defaults(VULKAN_RUNS);
     assert_eq!(text(rd, VULKAN_RUNS, &v), "Render Dist.: Game Setting");
