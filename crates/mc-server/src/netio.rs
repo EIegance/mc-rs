@@ -82,7 +82,7 @@ pub fn is_queued(id: u8) -> bool {
 }
 
 /// The ids a client may send (`Packet.register(id, s2c, c2s, ..)` with `c2s`): any other id is "Bad packet id", an exception of the reader.
-const C2S: [u8; 30] = [0, 1, 2, 3, 7, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 27, 101, 102, 106, 107, 108, 130, 202, 203, 204, 205, 250, 252, 254, 255];
+const C2S: [u8; 32] = [0, 1, 2, 3, 7, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 27, 101, 102, 106, 107, 108, 130, 202, 203, 204, 205, 244, 245, 250, 252, 254, 255];
 
 /// `StringUtils.stripFormatting`: every `\u00A7` followed by one of `0-9 a-f k-o r` (any case) is cut out.
 pub fn strip_formatting(s: &str) -> String {

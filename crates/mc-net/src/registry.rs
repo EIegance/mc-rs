@@ -1,6 +1,6 @@
 //! Packet ids -> constructors (`Packet.ID_TO_TYPE`).
 
-use crate::{packets, packets_gen, Packet};
+use crate::{packets, packets_gen, proto2, Packet};
 
 /// `Packet.create(id)`: a fresh packet of the registered type, or `None` for an unregistered id.
 pub fn create(id: u8) -> Option<Box<dyn Packet>> {
@@ -82,6 +82,15 @@ pub fn create(id: u8) -> Option<Box<dyn Packet>> {
         207 => Box::new(packets::ScoreboardScore::default()),
         208 => Box::new(packets_gen::ScoreboardDisplay::default()),
         209 => Box::new(packets::Team::default()),
+        // protocol v2 (WG-D5): sent only to a peer that negotiated it (`proto2`)
+        240 => Box::new(proto2::BandSections::default()),
+        241 => Box::new(proto2::BandUnload::default()),
+        242 => Box::new(proto2::BlockChangeV2::default()),
+        243 => Box::new(proto2::BlocksChangeV2::default()),
+        244 => Box::new(proto2::DigV2::default()),
+        245 => Box::new(proto2::PlaceV2::default()),
+        246 => Box::new(proto2::UseBedV2::default()),
+        247 => Box::new(proto2::EffectV2::default()),
         250 => Box::new(packets::CustomPayload::default()),
         252 => Box::new(packets::ClientReply::default()),
         253 => Box::new(packets::Key::default()),

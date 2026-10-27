@@ -1,0 +1,318 @@
+//! The server's side of protocol v2 (WG-D5, `mc_net::proto2`): the negotiation on `MCRS|Proto2`, the **vertical send window** (which
+//! band sections a player has), the band block changes, and the v2 versions of the packets that carry a y in a byte.
+//!
+//! A vanilla-bounds world never gets here past the first `if`: no announcement, no window, not one extra byte.
+//!
+//! **Window rule** (a pure function, [`wanted`]): a band section is sent to a player while
+//! * deep band (`sy < 0`): the player is within [`DEEP_ENTER_BLOCKS`] blocks of it vertically and within [`DEEP_CHUNKS`] chunks
+//!   horizontally; it is dropped again past the larger keep distances (a hysteresis, so a player at the edge does not flip it);
+//! * high band (`sy >= 16`): the player stands at y >= [`HIGH_ENTER_Y`] (dropped below [`HIGH_KEEP_Y`]), anywhere in the view distance, so
+//!   the mountains one sees from the surface are there.
+//!
+//! The core band is always sent (the v1 packets), so a player in a cave still sees the surface chunks as before.
+
+use mc_core::pos_hash::PosMap as HashMap;
+use mc_core::world::World;
+use mc_net::packets::CustomPayload;
+use mc_net::packets_gen::{BlockUpdate, PlayerSleep, WorldEvent};
+use mc_net::proto2 as p2;
+use mc_net::proto2::WorldBounds;
+use mc_net::JString;
+
+use crate::{data, Net};
+
+/// A deep section is first sent to a player within this many blocks of it vertically, ...
+pub const DEEP_ENTER_BLOCKS: f64 = 64.0;
+/// ... and dropped past this many.
+pub const DEEP_KEEP_BLOCKS: f64 = 80.0;
+/// A deep section is first sent within this many chunks (Chebyshev) of the player's column, ...
+pub const DEEP_CHUNKS: i32 = 6;
+/// ... and dropped past this many.
+pub const DEEP_KEEP_CHUNKS: i32 = 7;
+/// The high band is first sent to a player at or above this y, ...
+pub const HIGH_ENTER_Y: f64 = 32.0;
+/// ... and dropped when the player is below this y.
+pub const HIGH_KEEP_Y: f64 = 16.0;
+/// Columns whose band sections are sent (or dropped) per player and tick; the rest waits for the next tick.
+pub const COLUMNS_PER_TICK: usize = 8;
+/// The window is looked at again at least this often (ticks) when nothing moved.
+pub const PASS_INTERVAL: i32 = 20;
+
+/// The vertical send window: whether section `sy` (signed index, outside the core band) is wanted by a player at height `py` whose column
+/// is `chunk_dist` chunks (Chebyshev) from the section's column. `was_sent` selects the keep distances.
+pub fn wanted(sy: i32, py: f64, chunk_dist: i32, was_sent: bool) -> bool {
+    if (0..16).contains(&sy) {
+        return true;
+    }
+    if sy < 0 {
+        let (y0, y1) = ((sy * 16) as f64, (sy * 16 + 16) as f64);
+        let gap = if py < y0 { y0 - py } else if py > y1 { py - y1 } else { 0.0 };
+        let (blocks, chunks) = if was_sent { (DEEP_KEEP_BLOCKS, DEEP_KEEP_CHUNKS) } else { (DEEP_ENTER_BLOCKS, DEEP_CHUNKS) };
+        gap <= blocks && chunk_dist <= chunks
+    } else {
+        py >= if was_sent { HIGH_KEEP_Y } else { HIGH_ENTER_Y }
+    }
+}
+
+/// Bit of section `sy` in a column's sent mask.
+#[inline]
+fn bit(sy: i32) -> u64 {
+    1u64 << (sy + 8)
+}
+
+/// What the server knows about one player's protocol v2 state.
+#[derive(Debug)]
+pub struct V2Link {
+    /// The client listed `MCRS|Proto2` in its REGISTER.
+    pub registered: bool,
+    /// The dimension the client's world is (a change resets everything below: it is a new world to the client).
+    pub dim: i32,
+    /// The bounds announced for that world (vanilla until something else was said).
+    pub told: WorldBounds,
+    /// The client echoed `told`: v2 packets may be sent.
+    pub active: Option<WorldBounds>,
+    /// Per column: the band sections the client has (bit `sy + 8`).
+    pub sent: HashMap<(i32, i32), u64>,
+    /// What the window pass last looked at: the player's chunk, section and the number of chunks it still waited for.
+    last_key: Option<(i32, i32, i32, usize)>,
+    last_pass: i32,
+    /// A pass ran out of its per-tick budget.
+    backlog: bool,
+}
+
+impl Default for V2Link {
+    fn default() -> Self {
+        Self { registered: false, dim: 0, told: WorldBounds::VANILLA, active: None, sent: HashMap::default(), last_key: None, last_pass: i32::MIN / 2, backlog: false }
+    }
+}
+
+impl V2Link {
+    /// The client has v2 for a world of these bounds.
+    pub fn is_active_for(&self, b: WorldBounds) -> bool {
+        self.active == Some(b) && !b.is_vanilla()
+    }
+
+    /// The number of band sections the client has of the column.
+    pub fn sent_count(&self, key: (i32, i32)) -> u32 {
+        self.sent.get(&key).map_or(0, |m| m.count_ones())
+    }
+
+    /// Whether the client has section `sy` of the column.
+    pub fn has_section(&self, key: (i32, i32), sy: i32) -> bool {
+        self.sent.get(&key).is_some_and(|m| m & bit(sy) != 0)
+    }
+
+    /// Forces the window pass at the next player tick.
+    pub fn poke(&mut self) {
+        self.last_key = None;
+    }
+}
+
+impl Net {
+    fn p2_send_payload(&mut self, idx: usize, data: Vec<u8>) {
+        let tick = self.ticks;
+        let size = data.len() as i32;
+        self.send(idx, tick, &CustomPayload { channel: JString::from(p2::CHANNEL), size, data: Some(data) });
+    }
+
+    /// `REGISTER` from player `idx`: it listed `MCRS|Proto2`. Nothing is sent yet: the first player tick of a world with bands announces.
+    pub(crate) fn proto2_register(&mut self, idx: usize, data: Option<&[u8]>) {
+        if data.is_some_and(p2::registers) {
+            self.players[idx].v2.registered = true;
+            self.players[idx].v2.poke();
+        }
+    }
+
+    /// `MCRS|Proto2` from player `idx`: the echo of the bounds announced; anything else is ignored.
+    pub(crate) fn proto2_message(&mut self, idx: usize, data: Option<&[u8]>) {
+        let v2 = &mut self.players[idx].v2;
+        if v2.registered && data.and_then(p2::decode_bounds) == Some(v2.told) && !v2.told.is_vanilla() {
+            v2.active = Some(v2.told);
+            v2.sent.clear();
+            v2.poke();
+        }
+    }
+
+    /// A column left the player's view: the client dropped the whole chunk, bands included.
+    pub(crate) fn proto2_forget_column(&mut self, idx: usize, key: (i32, i32)) {
+        self.players[idx].v2.sent.remove(&key);
+    }
+
+    /// Whether v2 packets can go to player `idx` in `world`.
+    pub(crate) fn v2_to(&self, world: &World, idx: usize) -> bool {
+        self.players[idx].v2.is_active_for(world.bounds())
+    }
+
+    /// The window pass of player `idx` (called from its tick): announces the world's bounds when they changed, then sends and drops band
+    /// sections so the client has what the window wants.
+    pub(crate) fn proto2_tick(&mut self, world: &mut World, idx: usize, pos: (f64, f64, f64)) {
+        let bounds = world.bounds();
+        if !self.players[idx].v2.registered {
+            return;
+        }
+        let dim = self.players[idx].dim;
+        if self.players[idx].v2.dim != dim {
+            // another world: a new `ClientWorld` with vanilla bounds and nothing in it
+            let v2 = &mut self.players[idx].v2;
+            v2.dim = dim;
+            v2.told = WorldBounds::VANILLA;
+            v2.active = None;
+            v2.sent.clear();
+            v2.poke();
+        }
+        if self.players[idx].v2.told != bounds {
+            let v2 = &mut self.players[idx].v2;
+            v2.told = bounds;
+            v2.active = None;
+            v2.sent.clear();
+            self.p2_send_payload(idx, p2::encode_bounds(bounds));
+            return;
+        }
+        if !self.players[idx].v2.is_active_for(bounds) {
+            return;
+        }
+        let (pcx, pcz) = ((pos.0 as i32) >> 4, (pos.2 as i32) >> 4);
+        let psy = (pos.1.floor() as i32) >> 4;
+        let waiting = self.players[idx].pending_chunks.len();
+        let tick = self.ticks;
+        let key = Some((pcx, pcz, psy, waiting));
+        {
+            let v2 = &mut self.players[idx].v2;
+            if v2.last_key == key && !v2.backlog && tick.wrapping_sub(v2.last_pass) < PASS_INTERVAL {
+                return;
+            }
+            v2.last_key = key;
+            v2.last_pass = tick;
+            v2.backlog = false;
+        }
+        let eid = self.players[idx].eid;
+        let v = self.chunk_map.view_distance;
+        let (min_s, max_s) = (bounds.min_section(), bounds.max_section());
+        let band_sections = || (min_s..0).chain(16..max_s);
+        let mut budget = COLUMNS_PER_TICK;
+        for gx in pcx - v..=pcx + v {
+            for gz in pcz - v..=pcz + v {
+                let col = (gx, gz);
+                let in_view = self.chunk_map.holders.get(&col).is_some_and(|h| h.players.contains(&eid)) && !self.players[idx].pending_chunks.contains(&col);
+                if !in_view {
+                    continue;
+                }
+                let dist = (gx - pcx).abs().max((gz - pcz).abs());
+                let had = self.players[idx].v2.sent.get(&col).copied().unwrap_or(0);
+                // the window, by geometry alone
+                let mut window = 0u64;
+                for sy in band_sections() {
+                    if wanted(sy, pos.1, dist, had & bit(sy) != 0) {
+                        window |= bit(sy);
+                    }
+                }
+                if window == 0 && had == 0 {
+                    continue;
+                }
+                // what exists in the column among them (a stored band is parsed now)
+                let mut exists = 0u64;
+                if window != 0 {
+                    // (WG-D4: the bands of the window are made readable by the world - parsed, the deep stub made, lit - not woken)
+                    for band in mc_core::chunk_bands::Band::ALL {
+                        if band_sections().any(|sy| window & bit(sy) != 0 && mc_core::chunk_bands::Band::of_y(sy << 4) == Some(band)) {
+                            world.make_band_readable(gx, gz, band);
+                        }
+                    }
+                    let Some(chunk) = world.chunk(gx, gz) else { continue };
+                    for sy in band_sections() {
+                        if window & bit(sy) != 0 && chunk.section_at(sy << 4).is_some_and(|s| !s.is_empty()) {
+                            exists |= bit(sy);
+                        }
+                    }
+                }
+                let to_send = exists & !had;
+                let to_drop = had & !window;
+                if to_send == 0 && to_drop == 0 {
+                    continue;
+                }
+                if budget == 0 {
+                    self.players[idx].v2.backlog = true;
+                    continue;
+                }
+                budget -= 1;
+                if to_drop != 0 {
+                    let list: Vec<i8> = band_sections().filter(|&sy| to_drop & bit(sy) != 0).map(|sy| sy as i8).collect();
+                    self.send(idx, tick, &p2::BandUnload { chunk_x: gx, chunk_z: gz, sections: list });
+                }
+                if to_send != 0 {
+                    let list: Vec<i32> = band_sections().filter(|&sy| to_send & bit(sy) != 0).collect();
+                    self.send_band_sections(world, idx, col, &list);
+                }
+                let m = self.players[idx].v2.sent.entry(col).or_insert(0);
+                *m = (*m & !to_drop) | to_send;
+                if *m == 0 {
+                    self.players[idx].v2.sent.remove(&col);
+                }
+            }
+        }
+    }
+
+    /// Sends whole band sections of a column (and the block entities in them) to player `idx`. The sections must exist.
+    pub(crate) fn send_band_sections(&mut self, world: &mut World, idx: usize, col: (i32, i32), list: &[i32]) {
+        let tick = self.ticks;
+        let Some(chunk) = world.chunk(col.0, col.1) else { return };
+        let secs: Vec<(i32, &mc_core::chunk::Section)> = list.iter().filter_map(|&sy| chunk.section_at(sy << 4).map(|s| (sy, s))).collect();
+        if secs.is_empty() {
+            return;
+        }
+        let present: Vec<i32> = secs.iter().map(|&(sy, _)| sy).collect();
+        let pkt = p2::BandSections::build(col.0, col.1, &secs, world.has_sky_light);
+        self.send(idx, tick, &pkt);
+        let (x0, z0) = (col.0 * 16, col.1 * 16);
+        for sy in present {
+            for (bx, by, bz) in data::block_entities_in(world, x0, sy * 16, z0, x0 + 16, sy * 16 + 16, z0 + 16) {
+                if let Some(p) = data::block_entity_packet(world, bx, by, bz) {
+                    self.send(idx, tick, p.as_ref());
+                }
+            }
+        }
+    }
+
+    // ---- the v2 versions of the packets that carry a y in a byte
+
+    /// `BlockUpdatePacket(x, y, z, world)` to one player: a row of the core band is the v1 packet; a band row goes to a v2 client as
+    /// `BlockChangeV2` and to nobody else (a v1 packet would write the block at `y & 255`).
+    pub(crate) fn send_block_update(&mut self, world: &mut World, idx: usize, x: i32, y: i32, z: i32) {
+        let tick = self.ticks;
+        if (0..256).contains(&y) || world.bounds().is_vanilla() {
+            let pkt = BlockUpdate { x, y, z, block: world.get_block(x, y, z), metadata: world.get_block_metadata(x, y, z) };
+            self.send(idx, tick, &pkt);
+        } else if self.v2_to(world, idx) {
+            let pkt = p2::BlockChangeV2 { x, y, z, block: world.get_block(x, y, z), metadata: world.get_block_metadata(x, y, z) };
+            self.send(idx, tick, &pkt);
+        }
+    }
+
+    /// A `WorldEventPacket` to one player (same rule as [`Net::send_block_update`]).
+    pub(crate) fn send_world_event(&mut self, world: &World, idx: usize, p: WorldEvent) {
+        let tick = self.ticks;
+        if (0..256).contains(&p.y) || world.bounds().is_vanilla() {
+            self.send(idx, tick, &p);
+        } else if self.v2_to(world, idx) {
+            self.send(idx, tick, &p2::EffectV2 { event: p.event, x: p.x, y: p.y, z: p.z, data: p.data, global: p.global });
+        }
+    }
+
+    /// A `PlayerSleepPacket` to one player (same rule).
+    pub(crate) fn send_sleep(&mut self, world: &World, idx: usize, p: PlayerSleep) {
+        let tick = self.ticks;
+        if (0..256).contains(&p.y) || world.bounds().is_vanilla() {
+            self.send(idx, tick, &p);
+        } else if self.v2_to(world, idx) {
+            self.send(idx, tick, &p2::UseBedV2 { id: p.id, action: p.action, x: p.x, y: p.y, z: p.z });
+        }
+    }
+
+    /// `DigV2` / `PlaceV2` from player `idx`: only a client that negotiated v2 for this world may send them.
+    pub(crate) fn v2_input_allowed(&self, world: &World, idx: usize) -> bool {
+        self.v2_to(world, idx)
+    }
+}
+
+#[cfg(test)]
+mod tests;

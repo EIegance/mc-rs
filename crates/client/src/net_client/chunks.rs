@@ -90,6 +90,11 @@ pub fn update_chunk(chunk: &mut Chunk, data: &[u8], sections: i32, upper: i32, f
 
 /// `WorldChunk.populateHeightMapOnly()`: the height map and the lowest height, without touching the light.
 pub fn populate_height_map_only(chunk: &mut Chunk) {
+    if chunk.ext.is_some() {
+        // (WG-D5: a chunk of a world with bands: the walk starts at the top of the highest band and ends at the bottom of the world)
+        chunk.height_map.iter_mut().for_each(|h| *h = 0);
+        return chunk.populate_heights_only();
+    }
     let top = chunk.highest_section_offset();
     chunk.lowest_height = i32::MAX;
     for x in 0..16 {
@@ -187,8 +192,11 @@ pub fn unload(world: &mut World, cx: i32, cz: i32) -> ChunkEvent {
 /// `WorldChunk.tick` (`lightGaps`; only `ServerWorld` does), so this is all the sky light a placed roof gets. Returns whether
 /// the chunk exists.
 pub fn set_block(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) -> bool {
-    if !(-30000000..30000000).contains(&x) || !(-30000000..30000000).contains(&z) || !(0..256).contains(&y) {
+    if !(-30000000..30000000).contains(&x) || !(-30000000..30000000).contains(&z) {
         return false;
+    }
+    if !(0..256).contains(&y) {
+        return set_band_block(world, x, y, z, id, meta);
     }
     let (cx, cz) = (x >> 4, z >> 4);
     if world.chunk(cx, cz).is_none() {
@@ -205,6 +213,78 @@ pub fn set_block(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) 
         world.dirty.push((x, y, z));
     }
     true
+}
+
+/// A block change in a row outside the core band (protocol v2, WG-D5): stored in the chunk's band, the column's height follows. No light
+/// yet (the client's light engine and the renderers know the core band only until WG-D6). False: the row is outside the world's bounds
+/// (the client never negotiated them) or the chunk is not there.
+pub fn set_band_block(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) -> bool {
+    if !world.bounds().contains_y(y) {
+        return false;
+    }
+    let has_sky = world.has_sky_light;
+    let (cx, cz, lx, lz) = (x >> 4, z >> 4, x & 15, z & 15);
+    let Some(chunk) = world.chunk_mut(cx, cz) else { return false };
+    let (old_id, old_meta) = (chunk.get_block(lx, y, lz), chunk.get_metadata(lx, y, lz));
+    let id = id.clamp(0, 4095);
+    let meta = meta & 15;
+    if old_id == id && old_meta == meta {
+        return true;
+    }
+    if !chunk.set_block(lx, y, lz, id, meta, has_sky) {
+        // (an air write into a section the client does not have)
+        return true;
+    }
+    chunk.update_column_height_after_write(lx, y, lz, id);
+    world.client_block_entity_removed(x, y, z, old_id, id);
+    world.client_block_entity_placed(x, y, z, old_id, id);
+    if world.track_dirty {
+        world.dirty.push((x, y, z));
+    }
+    true
+}
+
+/// `BandSections` (240): the sections replace the client's copies. A chunk the client does not have yet is made empty (the v1 packet of
+/// the core band fills it in when it comes).
+pub fn apply_bands(world: &mut World, p: &mc_net::proto2::BandSections) -> Result<ChunkEvent, String> {
+    if world.bounds().is_vanilla() {
+        return Err("band sections for a world without bands".into());
+    }
+    let sections = p.sections().map_err(|e| format!("band sections {} {}: {e:?}", p.chunk_x, p.chunk_z))?;
+    let (cx, cz) = (p.chunk_x, p.chunk_z);
+    if world.chunk(cx, cz).is_none() {
+        world.insert_chunk(Chunk::empty(cx, cz));
+    }
+    let chunk = world.chunk_mut(cx, cz).expect("just inserted");
+    let Some(ext) = chunk.ext.as_mut() else { return Err("the chunk has no bands".into()) };
+    for (sy, s) in sections {
+        ext.insert_generated(sy, s);
+    }
+    populate_height_map_only(chunk);
+    Ok(ChunkEvent::Loaded(cx, cz))
+}
+
+/// `BandUnload` (241): the sections the player's vertical window left.
+pub fn apply_band_unload(world: &mut World, p: &mc_net::proto2::BandUnload) -> ChunkEvent {
+    let Some(chunk) = world.chunk_mut(p.chunk_x, p.chunk_z) else { return ChunkEvent::Ignored };
+    let Some(ext) = chunk.ext.as_mut() else { return ChunkEvent::Ignored };
+    for &sy in &p.sections {
+        ext.remove_section(sy as i32);
+    }
+    populate_height_map_only(chunk);
+    ChunkEvent::Loaded(p.chunk_x, p.chunk_z)
+}
+
+/// `BlockChangeV2` (242).
+pub fn apply_block_v2(world: &mut World, p: &mc_net::proto2::BlockChangeV2) {
+    set_block(world, p.x, p.y, p.z, p.block, p.metadata);
+}
+
+/// `BlocksChangeV2` (243).
+pub fn apply_blocks_v2(world: &mut World, p: &mc_net::proto2::BlocksChangeV2) {
+    for c in &p.changes {
+        set_block(world, p.chunk_x * 16 + c.x as i32, c.y as i32, p.chunk_z * 16 + c.z as i32, c.block as i32, c.metadata as i32);
+    }
 }
 
 /// `WorldChunk.setBlockWithMetadataAt` as the client runs it (`isMultiplayer`: no `beforeRemoved` / `onRemoved` / `onAdded`).

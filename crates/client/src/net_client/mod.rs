@@ -302,6 +302,11 @@ pub struct Remote {
     /// False for a vanilla server, a Rust one without the switch and a client that never registers (it then predicts vanilla). The
     /// world is set from it on every login and dimension change (`game::remote`).
     pub modern_trapdoors: bool,
+    /// `MCRS|Proto2` (WG-D5): the bounds of the world protocol v2 was negotiated for (the server announced them and this client echoed them),
+    /// else `None`: the packets are the v1 ones. Reset by a dimension change (the new world starts vanilla).
+    pub proto2: Option<mc_net::proto2::WorldBounds>,
+    /// A client that never lists `MCRS|Proto2` (an old Rust client): the server serves it the core band with the v1 packets.
+    pub proto2_off: bool,
     /// The block of the last use packet (15) that named one, and the ticks since it (EXT-SORT-7: a window that opens soon after is that block's).
     last_use: Option<(i32, i32, i32)>,
     use_age: u32,
@@ -392,6 +397,8 @@ impl Remote {
             vanilla: false,
             ench_ack: true,
             modern_trapdoors: false,
+            proto2: None,
+            proto2_off: false,
             last_use: None,
             use_age: 0,
         }
@@ -530,7 +537,11 @@ impl Remote {
         let announce = true;
         if announce {
             // (one REGISTER lists the three channels; a server with the rework off ignores the second, a vanilla one all of them)
-            let data = mc_net::ench_channel::register_list(&[mc_net::skin_channel::CHANNEL, mc_net::ench_channel::CHANNEL, mc_net::ext_channel::CHANNEL]);
+            let mut channels = vec![mc_net::skin_channel::CHANNEL, mc_net::ench_channel::CHANNEL, mc_net::ext_channel::CHANNEL];
+            if !self.proto2_off {
+                channels.push(mc_net::proto2::CHANNEL);
+            }
+            let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
         }
         if let Some(Ok(data)) = skin.map(mc_net::skin_channel::encode_upload) {
@@ -547,6 +558,21 @@ impl Remote {
         };
         self.modern_trapdoors = mc_net::ext_channel::modern_trapdoors(flags);
         world.modern_trapdoors = self.modern_trapdoors;
+    }
+
+    /// `MCRS|Proto2` of the server: the bounds of this world. A good announcement (the rules of `WorldBounds`, taller than vanilla) is echoed
+    /// and the world takes the bounds; the v2 packets and the band sections follow. Anything else is refused and the connection stays v1.
+    fn proto2_message(&mut self, data: Option<&[u8]>, world: &mut World) {
+        match data.and_then(mc_net::proto2::decode_bounds) {
+            Some(b) if !b.is_vanilla() && !self.proto2_off => {
+                world.set_bounds(b);
+                self.proto2 = Some(b);
+                let ack = mc_net::proto2::encode_bounds(b);
+                self.conn.send(&CustomPayload { channel: JString::from(mc_net::proto2::CHANNEL), size: ack.len() as i32, data: Some(ack) });
+                self.note(format!("{}: bounds {}..{}", mc_net::proto2::CHANNEL, b.min_y, b.max_y));
+            }
+            _ => self.note(format!("{}: refused", mc_net::proto2::CHANNEL)),
+        }
     }
 
     /// A `MCRS|Ench` message of the server: its Config is acknowledged (when this client has the table layout, `ench_ack`), a Notice
@@ -646,6 +672,7 @@ impl Remote {
                     // handlePlayerRespawn: another dimension is a new `ClientWorld` - nothing of the old one stays (the entities it
                     // held are gone with it; the chunks and entities of the new one come in the packets that follow)
                     self.dimension = p.dimension;
+                    self.proto2 = None;
                     self.world_switch = true;
                     self.started = false;
                     self.entities.map.clear();
@@ -894,6 +921,39 @@ impl Remote {
                 let p: BlockUpdate = raw.parse();
                 chunks::apply_block(world, &p);
             }
+            // protocol v2 (WG-D5): only sent after the bounds were echoed; a packet that arrives without them is dropped
+            240 if self.proto2.is_some() => {
+                let p: mc_net::proto2::BandSections = raw.parse();
+                match chunks::apply_bands(world, &p) {
+                    Ok(chunks::ChunkEvent::Loaded(x, z)) => ev.push(Event::ChunkLoaded(x, z)),
+                    Ok(_) => {}
+                    Err(e) => self.note(e),
+                }
+            }
+            241 if self.proto2.is_some() => {
+                let p: mc_net::proto2::BandUnload = raw.parse();
+                if let chunks::ChunkEvent::Loaded(x, z) = chunks::apply_band_unload(world, &p) {
+                    ev.push(Event::ChunkLoaded(x, z));
+                }
+            }
+            242 if self.proto2.is_some() => {
+                let p: mc_net::proto2::BlockChangeV2 = raw.parse();
+                chunks::apply_block_v2(world, &p);
+            }
+            243 if self.proto2.is_some() => {
+                let p: mc_net::proto2::BlocksChangeV2 = raw.parse();
+                chunks::apply_blocks_v2(world, &p);
+            }
+            246 if self.proto2.is_some() => {
+                let p: mc_net::proto2::UseBedV2 = raw.parse();
+                if p.action == 0 {
+                    ev.push(Event::Sleep { id: p.id, x: p.x, y: p.y, z: p.z });
+                }
+            }
+            247 if self.proto2.is_some() => {
+                let p: mc_net::proto2::EffectV2 = raw.parse();
+                ev.push(Event::Aux { event: p.event, x: p.x, y: p.y, z: p.z, data: p.data, global: p.global });
+            }
             // `handleAddGlobalEntity`: type 1 is a lightning bolt (anything else makes nothing); the client's bolt starts no fire and strikes
             // nothing, it flashes the sky and is drawn
             71 => {
@@ -1072,6 +1132,9 @@ impl Remote {
                 if p.channel.to_string() == mc_net::ext_channel::CHANNEL {
                     self.ext_message(p.data.as_deref(), world);
                 }
+                if p.channel.to_string() == mc_net::proto2::CHANNEL {
+                    self.proto2_message(p.data.as_deref(), world);
+                }
                 if p.channel.to_string() == "MC|TrList" {
                     let data = p.data.unwrap_or_default();
                     match parse_offers(&mut mc_net::In::new(&data)) {
@@ -1185,18 +1248,29 @@ impl Remote {
 
     /// `PlayerHandActionPacket` (14): 0 start digging, 1 abort, 2 finish, 3 / 4 drop.
     pub fn send_dig(&mut self, action: i32, x: i32, y: i32, z: i32, face: i32) {
+        // (WG-D5: a row outside the core band does not fit the byte of packet 14: `DigV2`, once the server's bounds were echoed)
+        if self.proto2.is_some() && !(0..256).contains(&y) {
+            self.send(&mc_net::proto2::DigV2 { action, x, y, z, face });
+            return;
+        }
         self.send(&PlayerHandAction { x, y, z, face, action });
     }
 
     /// `PlayerUsePacket` (15): the block clicked (y 255 / face -1 for an item used in the air).
     #[allow(clippy::too_many_arguments)]
     pub fn send_use(&mut self, x: i32, y: i32, z: i32, face: i32, item: &Option<ItemStack>, cursor: (f32, f32, f32)) {
-        if face != 255 && y >= 0 {
+        if face != 255 && (y >= 0 || self.proto2.is_some()) {
             self.last_use = Some((x, y, z));
             self.use_age = 0;
         }
         let item = item.as_ref().map(entities::net_item);
-        self.send(&PlayerUse { x, y, z, face, itemInHand: item, faceX: cursor.0, faceY: cursor.1, faceZ: cursor.2 });
+        let p = PlayerUse { x, y, z, face, itemInHand: item, faceX: cursor.0, faceY: cursor.1, faceZ: cursor.2 };
+        if self.proto2.is_some() && !(0..256).contains(&y) {
+            // (WG-D5: `PlaceV2`, as for the dig packet)
+            self.send(&mc_net::proto2::PlaceV2(p));
+            return;
+        }
+        self.send(&p);
     }
 
     /// What the menus queued (`ClientPlayerInteractionManager.clickSlot`, `closeMenu`, `clickMenuButton`, the `MC|` payloads).
@@ -1339,6 +1413,8 @@ mod predict_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod proto2_tests;
 
     /// Packet 54 of a note block: the action for the game, and the note's particle for an instrument other than the harp - not for the harp
     /// (the game's own handler of the action makes that one) and not for another block.

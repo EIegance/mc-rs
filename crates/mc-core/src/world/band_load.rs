@@ -155,6 +155,12 @@ impl World {
         self.band_make_ready(cx, cz, band)
     }
 
+    /// [`World::band_ready`] for callers outside the world (the send window of protocol v2): the band is parsed, its pristine sections made and
+    /// its light computed, so its sections can be read; its content is not woken.
+    pub fn make_band_readable(&mut self, cx: i32, cz: i32, band: Band) -> bool {
+        self.band_ready(cx, cz, band)
+    }
+
     #[inline(never)]
     fn band_make_ready(&mut self, cx: i32, cz: i32, band: Band) -> bool {
         let has_sky = self.has_sky_light;

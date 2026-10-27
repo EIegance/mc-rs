@@ -18,7 +18,16 @@ in `HEIGHT_ALLOW.txt` when it is the band layer itself; what is left in a catego
 - `world/band_light.rs`: vanilla's light rules over the whole height (global heightmap for sky, removal + increase floods, load-time recompute and
   pull from the core band / neighbouring columns); `get_light` / `set_light` / `get_actual_light` / `check_light` / `find_light` fast path / `update_height_map`'s
   `& 0xFF` follow the bounds. Band writes (`set_block_band`, `set_block_metadata`) light and tell their neighbours (flag 1).
-- Left: the block-change packet for band rows (flag 2, WG-D5), add / remove callbacks of band rows (WG-D3), the `server-relight` engine does not see the bands.
+- Left: add / remove callbacks of band rows (WG-D3), the `server-relight` engine does not see the bands.
+
+**WG-D5 (protocol v2, negotiation, vertical send window, client chunk store) - done**
+- `MCRS|Proto2` (`mc-net/src/proto2.rs`): a Rust client lists it in its REGISTER, a server whose world has bands announces `[2][min_y][max_y]`, the client echoes it. Vanilla-bounds
+  worlds and clients that never list the channel get the v1 packets only (the core band, not one extra byte). New ids 240..247: BandSections, BandUnload, BlockChangeV2,
+  BlocksChangeV2, DigV2, PlaceV2, UseBedV2, EffectV2; the v1 packets and their codecs are untouched (allowlisted as the vanilla path).
+- Server (`mc-server/src/proto2_net.rs`, `chunk_map.rs`): the vertical send window (`wanted`), band rows in the chunk map's own change list, v2 senders for block updates, world
+  events and beds. Client (`net_client/chunks.rs`): band sections and band block changes in the chunk store (`set_band_block`, `apply_bands`), heights over the bands.
+- World: band writes with flag 2 reach the chunk map (`changed_blocks`), block collisions read the bands (`block_collisions_list`).
+- Not done: the build limit for DigV2 / PlaceV2 (WG-D3: `max-build-height` still refuses digs at y >= 256), renderers (WG-D6).
 
 **WG-D7 (generator over the full range) - done**
 - Overworld generator: raw chunk of column height H (128..512, `terrain.max_height` capped by the world top, `OverworldGenerator::set_top`); density grid of H/8 + 1 rows,
