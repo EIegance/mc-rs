@@ -57,11 +57,23 @@ pub struct MeshOptions {
     /// Paint every face with its biome's map colour (mixed with the texture).
     pub biome_overlay: bool,
     pub ao: bool,
+    /// The ore view (WG-B4) emphasises this block: it glows brighter than the other ores, and it is also picked out when it is
+    /// not an ore (dirt, gravel, sand ... veins of the ore list). `None` = every ore alike.
+    pub ore_focus: Option<u8>,
 }
 
 impl Default for MeshOptions {
     fn default() -> Self {
-        Self { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: true }
+        Self { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: true, ore_focus: None }
+    }
+}
+
+/// Lit redstone ore counts as redstone ore.
+fn ore_key(id: u8) -> u8 {
+    if id == 74 {
+        73
+    } else {
+        id
     }
 }
 
@@ -503,8 +515,12 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                 }
                 let base = [lx * 16, y * 16, lz * 16];
                 let nbs: [u8; 6] = [get(x, y - 1, z), get(x, y + 1, z), get(x, y, z - 1), get(x, y, z + 1), get(x - 1, y, z), get(x + 1, y, z)];
+                // what the ore view picks out: the ores, and the focused block of the ore list (gravel, dirt ...)
+                let focus = o.ore_focus.map(ore_key);
+                let oreish = |b: u8| look::is_ore(b) || focus == Some(ore_key(b));
+                let d_ore = mode == Mode::Ores && oreish(id) || d.ore;
                 // a buried opaque cube has nothing to show (the ore view still needs its ore faces)
-                if d.opaque && !d.ore && nbs.iter().all(|&n| tab.opaque[n as usize]) {
+                if d.opaque && !d_ore && nbs.iter().all(|&n| tab.opaque[n as usize]) {
                     continue;
                 }
                 let tint_of = |face: usize| -> [u8; 3] {
@@ -537,8 +553,8 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                         }
                         // which pass and look
                         let ore_view = mode == Mode::Ores;
-                        let is_ore = d.ore && ore_view;
-                        let to_trans = d.trans || (ore_view && !d.ore);
+                        let is_ore = d_ore && ore_view;
+                        let to_trans = d.trans || (ore_view && !d_ore);
                         for f in 0..6 {
                             let nid = nbs[f];
                             let (nx, ny, nz) = nb_pos(f);
@@ -554,8 +570,8 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                                     }
                                 }
                                 Mode::Ores => {
-                                    if d.ore {
-                                        !look::is_ore(nid)
+                                    if d_ore {
+                                        !oreish(nid)
                                     } else {
                                         !hides && !same && sc.visible(nx, ny, nz)
                                     }
@@ -573,7 +589,7 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                             } else {
                                 [3; 4]
                             };
-                            let (alpha, dim) = if ore_view && !d.ore {
+                            let (alpha, dim) = if ore_view && !d_ore {
                                 (66u8, 0.55f32)
                             } else if d.trans {
                                 (if id == 79 { 190 } else { 160 }, 1.0)
@@ -595,9 +611,16 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                             if is_ore {
                                 // the texture mixed toward the ore's own hue, unshaded and boosted: reads as a glowing nugget
                                 let c = look::ore_color(id);
-                                flags |= FLAG_GLOW | FLAG_BOOST | FLAG_BIOME_MIX;
+                                flags |= FLAG_BIOME_MIX;
                                 tint = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
-                                shade = [255; 4];
+                                // with a focus the others stay in their hue but quiet (shaded, no glow); the focused block
+                                // keeps the full glow
+                                if focus.is_none() || focus == Some(ore_key(id)) {
+                                    flags |= FLAG_GLOW | FLAG_BOOST;
+                                    shade = [255; 4];
+                                } else {
+                                    shade = [90; 4];
+                                }
                             }
                             let out = if to_trans { &mut mesh.trans } else { &mut mesh.opaque };
                             push_quad(out, base, f, bmin, bmax, tile, shade, tint, alpha, flags);
@@ -809,7 +832,7 @@ mod tests {
         (m.iter().map(|m| m.opaque.len() / 6).sum(), m.iter().map(|m| m.trans.len() / 6).sum())
     }
 
-    const NO_AO: MeshOptions = MeshOptions { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: false };
+    const NO_AO: MeshOptions = MeshOptions { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: false, ore_focus: None };
 
     #[test]
     fn a_lone_cube_has_six_faces_and_two_touching_cubes_ten() {
@@ -857,6 +880,36 @@ mod tests {
         assert_eq!(t, 6 * 12 * 12, "the stone's visible shell is dimmed into the see-through pass");
         let (o, t) = faces(&r, NO_AO);
         assert_eq!((o, t), (6 * 12 * 12, 0), "in the surface view the ore is hidden");
+    }
+
+    #[test]
+    fn the_focused_block_is_picked_out_even_when_it_is_not_an_ore() {
+        // a gravel vein and an iron ore block in stone
+        let r = region(|x, y, z| {
+            let inside = (2..14).contains(&x) && (40..52).contains(&y) && (2..14).contains(&z);
+            if x == 8 && y == 45 && z == 8 {
+                15
+            } else if x == 4 && y == 45 && z == 4 {
+                13
+            } else {
+                inside as u8
+            }
+        });
+        let ores = MeshOptions { mode: Mode::Ores, ..NO_AO };
+        let (o, _) = faces(&r, ores);
+        assert_eq!(o, 6, "without a focus only the iron ore is picked out");
+        let (o, _) = faces(&r, MeshOptions { ore_focus: Some(13), ..ores });
+        assert_eq!(o, 12, "the focused gravel is solid too");
+        // the shade of the unfocused ore drops, the focused one keeps the boost
+        let (t, c) = tools();
+        let verts = |focus: Option<u8>| -> Vec<Vertex> {
+            mesh_all(&r, &t, &c, MeshOptions { ore_focus: focus, ..ores }).into_iter().flat_map(|m| m.opaque).collect()
+        };
+        let boosted = |v: &[Vertex]| v.iter().filter(|x| x.flags & FLAG_BOOST != 0).count();
+        assert_eq!(boosted(&verts(None)), 36, "every ore alike: only the iron faces, boosted");
+        assert_eq!(boosted(&verts(Some(15))), 36);
+        assert_eq!(boosted(&verts(Some(13))), 36, "iron is quiet now, the gravel carries the boost");
+        assert_eq!(verts(Some(13)).len(), 72);
     }
 
     #[test]

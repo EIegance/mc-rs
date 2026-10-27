@@ -7,15 +7,19 @@
 //! 2. **Full** (population): one thread loads the area through the server's own path (`World` + `ChunkSource::with_config`,
 //!    `load_chunk`), with the raw chunks of stage 1 handed in (`ChunkSource::raw_cache`) so nothing is generated twice. A chunk
 //!    is final (sent as `Full`) once it and its -x, -z, -x-z neighbours are populated, because those are the populations
-//!    that can write into it. The area is loaded one ring wider so the border chunks get all four.
+//!    that can write into it. The area is loaded one ring wider so the border chunks get all four. A cascade of a later
+//!    population (water from a spring flowing on) can still change a chunk that was sent: at the end every chunk is compared
+//!    with what was sent and the changed ones are sent again, so the end state equals the server path's world.
 //!
 //! Exactness: no stage is re-implemented, so a raw chunk is `generate()`'s array and a full chunk is what the server's
 //! `load_chunk` makes for the same load order (tests `raw_chunks_are_the_generators` and `full_chunks_are_the_servers`).
 //!
-//! Stage awareness (the B2 epochs): the inputs are two keys. The *raw key* (seed, terrain, surface, layers, carvers) decides the
-//! raw cache; a change drops the cache and everything reruns. The *population key* (decorators, decoration, ores, biome extras,
-//! features, structures) only reruns stage 2 on the cached raw chunks. Panning or resizing the area keeps both caches. Every
-//! change bumps the epoch; a job drops its work at the next chunk when its epoch is no longer the latest.
+//! Stage awareness (the B2 epochs): the inputs are three keys. The *base key* (seed, terrain, surface, layers) decides the
+//! base cache (chunks before the carvers); a change drops both caches and everything reruns. The *carve key* (carvers) only
+//! reruns the caves and ravines on the cached base chunks, then the population. The *population key* (decorators,
+//! decoration, ores, biome extras, features, structures) only reruns stage 2 on the cached raw chunks. Panning or resizing
+//! the area keeps all caches. Every change bumps the epoch; a job drops its work at the next chunk when its epoch is no longer
+//! the latest.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -23,7 +27,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mc_core::biome_layer::WorldGeneratorType;
-use mc_core::overworld::{OverworldGenerator, RawChunk};
+use mc_core::overworld::{carve_chunk, OverworldGenerator, RawChunk};
 use mc_core::world::{ChunkSource, World};
 use mc_worldgen_config::GenConfig;
 
@@ -85,32 +89,62 @@ pub enum Change3d {
     None,
     /// Only population keys: the raw cache stays, stage 2 runs again.
     Population,
-    /// Seed, terrain, surface, layers or carvers: everything.
+    /// Only the carvers: the base chunks stay, caves and ravines run again, then stage 2.
+    Carvers,
+    /// Seed, terrain, surface or layers: everything.
     Everything,
 }
 
-pub fn raw_key(seed: i64, gen: &GenConfig) -> String {
-    let j = |v: Result<String, serde_json::Error>| v.unwrap_or_default();
-    format!(
-        "{seed}|{}|{}|{}|{}",
-        j(serde_json::to_string(&gen.terrain)),
-        j(serde_json::to_string(&gen.surface)),
-        j(serde_json::to_string(&gen.layers)),
-        j(serde_json::to_string(&gen.carvers))
-    )
+impl Change3d {
+    /// Short words for the progress line ("Remaking ...").
+    pub fn what(self) -> &'static str {
+        match self {
+            Change3d::None => "the view",
+            Change3d::Population => "the decoration",
+            Change3d::Carvers => "the caves and the decoration",
+            Change3d::Everything => "the terrain, caves and decoration",
+        }
+    }
 }
 
-pub fn pop_key(gen: &GenConfig) -> String {
-    let j = |v: Result<String, serde_json::Error>| v.unwrap_or_default();
-    format!(
-        "{}|{}|{}|{}|{}|{}",
-        j(serde_json::to_string(&gen.decorators)),
-        j(serde_json::to_string(&gen.decoration)),
-        j(serde_json::to_string(&gen.ores)),
-        j(serde_json::to_string(&gen.biome_extras)),
-        j(serde_json::to_string(&gen.features)),
-        j(serde_json::to_string(&gen.structures))
-    )
+/// The three cache keys of a seed and a config.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keys {
+    pub base: String,
+    pub carve: String,
+    pub pop: String,
+}
+
+impl Keys {
+    pub fn of(seed: i64, gen: &GenConfig) -> Self {
+        let j = |v: Result<String, serde_json::Error>| v.unwrap_or_default();
+        Self {
+            base: format!("{seed}|{}|{}|{}", j(serde_json::to_string(&gen.terrain)), j(serde_json::to_string(&gen.surface)), j(serde_json::to_string(&gen.layers))),
+            carve: j(serde_json::to_string(&gen.carvers)),
+            pop: format!(
+                "{}|{}|{}|{}|{}|{}",
+                j(serde_json::to_string(&gen.decorators)),
+                j(serde_json::to_string(&gen.decoration)),
+                j(serde_json::to_string(&gen.ores)),
+                j(serde_json::to_string(&gen.biome_extras)),
+                j(serde_json::to_string(&gen.features)),
+                j(serde_json::to_string(&gen.structures))
+            ),
+        }
+    }
+
+    /// What going from `old` to `self` invalidates.
+    pub fn change_from(&self, old: &Keys) -> Change3d {
+        if self.base != old.base {
+            Change3d::Everything
+        } else if self.carve != old.carve {
+            Change3d::Carvers
+        } else if self.pop != old.pop {
+            Change3d::Population
+        } else {
+            Change3d::None
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,7 +174,18 @@ struct Job {
     raw_gen: u64,
     req: Request,
     cache: RawCache,
+    /// Chunks before the carvers (terrain + surface), kept across cave edits.
+    base: RawCache,
     threads: usize,
+}
+
+/// How far the running job is, for the "regenerating" line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Progress {
+    pub what: &'static str,
+    pub stage: &'static str,
+    pub done: usize,
+    pub total: usize,
 }
 
 pub struct Gen3d {
@@ -150,10 +195,16 @@ pub struct Gen3d {
     threads: usize,
     epoch: u64,
     raw_gen: u64,
-    raw_key: String,
-    pop_key: String,
+    keys: Keys,
     area: Option<(i32, i32, i32)>,
     cache: RawCache,
+    base: RawCache,
+    /// What the last `update` invalidated, and how many chunks of the running job arrived.
+    last_change: Change3d,
+    raw_seen: usize,
+    full_seen: usize,
+    raw_total: usize,
+    full_total: usize,
     /// When the running job started; `None` once its last phase came.
     pub started: Option<Instant>,
     /// Time of the last job to the end of its raw stage and of its population stage.
@@ -173,10 +224,15 @@ impl Gen3d {
             threads: threads.max(1),
             epoch: 0,
             raw_gen: 0,
-            raw_key: String::new(),
-            pop_key: String::new(),
+            keys: Keys::default(),
             area: None,
             cache: Arc::new(Mutex::new(HashMap::new())),
+            base: Arc::new(Mutex::new(HashMap::new())),
+            last_change: Change3d::Everything,
+            raw_seen: 0,
+            full_seen: 0,
+            raw_total: 0,
+            full_total: 0,
             started: None,
             raw_ms: None,
             full_ms: None,
@@ -191,6 +247,11 @@ impl Gen3d {
     }
 
     #[cfg(test)]
+    pub fn raw_generation(&self) -> u64 {
+        self.raw_gen
+    }
+
+    #[cfg(test)]
     pub fn taken(&self) -> usize {
         self.shared.taken.load(Ordering::Relaxed)
     }
@@ -198,28 +259,38 @@ impl Gen3d {
     /// Hands over the inputs and the area. Starts a new job (cancelling the running one) when anything changed; returns what
     /// the change invalidated. The raw generation of this `raw_gen` is what the chunks of the messages carry.
     pub fn update(&mut self, req: &Request) -> Change3d {
-        let rk = raw_key(req.seed, &req.gen);
-        let pk = pop_key(&req.gen);
+        let keys = Keys::of(req.seed, &req.gen);
         let area = (req.cx0, req.cz0, req.n);
-        let change = if rk != self.raw_key {
-            Change3d::Everything
-        } else if pk != self.pop_key {
-            Change3d::Population
-        } else {
-            Change3d::None
-        };
+        let change = keys.change_from(&self.keys);
         if change == Change3d::None && self.area == Some(area) {
             return change;
         }
-        if change == Change3d::Everything {
-            self.raw_gen += 1;
-            self.cache = Arc::new(Mutex::new(HashMap::new()));
-        } else if self.cache.lock().map(|c| c.len()).unwrap_or(0) > CACHE_LIMIT {
-            self.cache = Arc::new(Mutex::new(HashMap::new()));
+        match change {
+            Change3d::Everything => {
+                self.raw_gen += 1;
+                self.cache = Arc::new(Mutex::new(HashMap::new()));
+                self.base = Arc::new(Mutex::new(HashMap::new()));
+            }
+            Change3d::Carvers => {
+                self.raw_gen += 1;
+                self.cache = Arc::new(Mutex::new(HashMap::new()));
+            }
+            _ => {
+                if self.cache.lock().map(|c| c.len()).unwrap_or(0) > CACHE_LIMIT {
+                    self.cache = Arc::new(Mutex::new(HashMap::new()));
+                }
+                if self.base.lock().map(|c| c.len()).unwrap_or(0) > CACHE_LIMIT {
+                    self.base = Arc::new(Mutex::new(HashMap::new()));
+                }
+            }
         }
-        self.raw_key = rk;
-        self.pop_key = pk;
+        self.keys = keys;
         self.area = Some(area);
+        self.last_change = change;
+        self.raw_seen = 0;
+        self.full_seen = 0;
+        self.raw_total = (req.n * req.n) as usize;
+        self.full_total = req.full_rect().count();
         self.epoch += 1;
         self.shared.latest.store(self.epoch, Ordering::SeqCst);
         self.failure = None;
@@ -227,13 +298,26 @@ impl Gen3d {
         self.raw_ms = None;
         self.full_ms = None;
         self.running = true;
-        let job = Job { epoch: self.epoch, raw_gen: self.raw_gen, req: req.clone(), cache: self.cache.clone(), threads: self.threads };
+        let job = Job { epoch: self.epoch, raw_gen: self.raw_gen, req: req.clone(), cache: self.cache.clone(), base: self.base.clone(), threads: self.threads };
         let (shared, tx) = (self.shared.clone(), self.tx.clone());
         std::thread::Builder::new()
             .name("gen3d-job".into())
             .spawn(move || run_job(shared, tx, job))
             .expect("a preview generation thread");
         change
+    }
+
+    /// The running job's progress (`None` when idle).
+    pub fn progress(&self) -> Option<Progress> {
+        if !self.running {
+            return None;
+        }
+        let what = self.last_change.what();
+        Some(if self.raw_ms.is_none() {
+            Progress { what, stage: if self.last_change == Change3d::Carvers { "caves" } else { "terrain and caves" }, done: self.raw_seen.min(self.raw_total), total: self.raw_total }
+        } else {
+            Progress { what, stage: "decoration", done: self.full_seen.min(self.full_total), total: self.full_total }
+        })
     }
 
     /// The messages of the current epoch that arrived (older epochs are dropped).
@@ -247,6 +331,10 @@ impl Gen3d {
                 continue;
             }
             match &m {
+                Msg3::Chunk { data, .. } => match data.kind {
+                    Kind::Full => self.full_seen += 1,
+                    _ => self.raw_seen += 1,
+                },
                 Msg3::Phase { phase, since_start, .. } => {
                     match phase {
                         Phase::RawDone => self.raw_ms = Some(since_start.as_millis()),
@@ -260,7 +348,6 @@ impl Gen3d {
                     self.failure = Some(text.clone());
                     self.running = false;
                 }
-                _ => {}
             }
             out.push(m);
         }
@@ -277,16 +364,24 @@ impl Drop for Gen3d {
 
 /// `far`-chunk terrain: the generator's terrain and surface stages without caves (a heightmap-like chunk).
 pub fn far_chunk(gen: &mut OverworldGenerator, cx: i32, cz: i32) -> RawChunk {
-    gen.random.set_seed((cx as i64).wrapping_mul(341873128712).wrapping_add((cz as i64).wrapping_mul(132897987541)));
     let mut blocks = vec![0u8; CHUNK_BLOCKS];
-    gen.build_terrain(cx, cz, &mut blocks);
-    let ids = gen.biome_source.get_biomes(cx.wrapping_mul(16), cz.wrapping_mul(16), 16, 16);
-    gen.build_surfaces(cx, cz, &mut blocks, &ids);
+    let ids = gen.generate_base(cx, cz, &mut blocks, &mut |_, _| {});
     let mut biomes = [0u8; 256];
     for (o, b) in biomes.iter_mut().zip(ids.iter()) {
         *o = *b as u8;
     }
     RawChunk { blocks, biomes }
+}
+
+/// The chunk before the carvers, from the cache or made (and kept).
+fn base_of(job: &Job, gen: &mut Option<OverworldGenerator>, cx: i32, cz: i32) -> Arc<RawChunk> {
+    if let Some(hit) = job.base.lock().unwrap().get(&(cx, cz)).cloned() {
+        return hit;
+    }
+    let g = gen.get_or_insert_with(|| OverworldGenerator::with_config(job.req.seed, job.req.gen.clone()));
+    let b = Arc::new(far_chunk(g, cx, cz));
+    job.base.lock().unwrap().insert((cx, cz), b.clone());
+    b
 }
 
 fn run_job(shared: Arc<Shared>, tx: mpsc::Sender<Msg3>, job: Job) {
@@ -350,8 +445,11 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                             let raw = match hit {
                                 Some(r) => r,
                                 None => {
-                                    let g = gen.get_or_insert_with(|| OverworldGenerator::with_config(job.req.seed, job.req.gen.clone()));
-                                    let r = Arc::new(g.generate(cx, cz));
+                                    let base = base_of(job, &mut gen, cx, cz);
+                                    let mut blocks = base.blocks.clone();
+                                    let ids: Vec<i32> = base.biomes.iter().map(|&b| b as i32).collect();
+                                    carve_chunk(job.req.seed, &job.req.gen.carvers, cx, cz, &mut blocks, &ids, &mut |_, _| {});
+                                    let r = Arc::new(RawChunk { blocks, biomes: base.biomes });
                                     job.cache.lock().unwrap().insert((cx, cz), r.clone());
                                     r
                                 }
@@ -362,8 +460,7 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                             }
                         }
                         Make::Far => {
-                            let g = gen.get_or_insert_with(|| OverworldGenerator::with_config(job.req.seed, job.req.gen.clone()));
-                            let raw = far_chunk(g, cx, cz);
+                            let raw = base_of(job, &mut gen, cx, cz);
                             let data = Arc::new(ChunkBlocks::from_raw(cx, cz, Kind::Far, &raw));
                             let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
                         }
@@ -388,7 +485,8 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
     world.source = Some(Box::new(src));
     world.seed_unpinned(job.req.seed);
     let mut populated: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
-    let mut sent: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+    // (chunk -> hash of the blocks as sent: a later population can still change a finished chunk)
+    let mut sent: HashMap<(i32, i32), u64> = HashMap::new();
     let is_pop = |w: &World, c: (i32, i32)| w.chunk(c.0, c.1).is_some_and(|ch| ch.terrain_populated);
     for &(cx, cz) in &order {
         if !live(shared) {
@@ -404,15 +502,15 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                 // the chunks this population can have finished: itself and the +x / +z / +x+z neighbours
                 for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let c = (px + dx, pz + dz);
-                    if !full.contains(c.0, c.1) || sent.contains(&c) {
+                    if !full.contains(c.0, c.1) || sent.contains_key(&c) {
                         continue;
                     }
                     let ready = [(0, 0), (-1, 0), (0, -1), (-1, -1)].iter().all(|(ox, oz)| populated.contains(&(c.0 + ox, c.1 + oz)));
                     if ready {
-                        sent.insert(c);
+                        let ch = world.chunk(c.0, c.1).expect("a populated neighbour is loaded");
+                        let data = Arc::new(ChunkBlocks::from_chunk(ch, Kind::Full));
+                        sent.insert(c, blocks_hash(&data));
                         if region.contains(c.0, c.1) {
-                            let ch = world.chunk(c.0, c.1).expect("a populated neighbour is loaded");
-                            let data = Arc::new(ChunkBlocks::from_chunk(ch, Kind::Full));
                             let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
                         }
                     }
@@ -420,9 +518,32 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
             }
         }
     }
+    // Fluids and other cascades of a population can reach a chunk after it was sent (water poured into a cave by a spring of
+    // a ring chunk's population). The server's world is final only now: send the chunks that changed, so the end state is
+    // exactly the server path's.
+    let mut late: Vec<(i32, i32)> = sent.keys().copied().filter(|c| region.contains(c.0, c.1)).collect();
+    late.sort_unstable();
+    for c in late {
+        if !live(shared) {
+            return;
+        }
+        let ch = world.chunk(c.0, c.1).expect("a sent chunk is loaded");
+        let data = Arc::new(ChunkBlocks::from_chunk(ch, Kind::Full));
+        if blocks_hash(&data) != sent[&c] {
+            let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
+        }
+    }
     if live(shared) {
         let _ = tx.send(Msg3::Phase { epoch: job.epoch, phase: Phase::FullDone, since_start: t0.elapsed() });
     }
+}
+
+fn blocks_hash(c: &ChunkBlocks) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    c.ids.hash(&mut h);
+    c.meta.hash(&mut h);
+    h.finish()
 }
 
 #[cfg(test)]
@@ -507,6 +628,150 @@ mod tests {
         assert!(decorated, "population left no trees or ores in 16 chunks");
     }
 
+    /// The plain server path for a config: the area loaded in the preview's order, no cache.
+    fn server_chunks(seed: i64, gen: &GenConfig, r: &Request) -> World {
+        let mut world = World::new(true);
+        world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, Arc::new(gen.clone()))));
+        world.seed_unpinned(seed);
+        for (cx, cz) in load_order(r.full_rect()) {
+            world.load_chunk(cx, cz);
+        }
+        world
+    }
+
+    fn assert_matches_server(what: &str, chunks: &HashMap<(i32, i32), Arc<ChunkBlocks>>, world: &World) {
+        let full: Vec<_> = chunks.values().filter(|c| c.kind == Kind::Full).collect();
+        assert_eq!(full.len(), 16, "{what}: every chunk of a 4 x 4 area ends Full");
+        for c in full {
+            let want = ChunkBlocks::from_chunk(world.chunk(c.cx, c.cz).unwrap(), Kind::Full);
+            assert!(c.ids == want.ids, "{what}: chunk {},{} differs in block ids from the server path", c.cx, c.cz);
+            assert!(c.meta == want.meta, "{what}: chunk {},{} differs in metadata", c.cx, c.cz);
+        }
+    }
+
+    /// The edits the pages make, a few per page (WG-B4): every one gives the server's chunks, made from scratch and made as
+    /// an edit of the default config (the stage-aware path: cached base / raw chunks reused).
+    #[test]
+    fn tweaked_configs_match_the_server() {
+        let seed = 31337;
+        let base = GenConfig::default();
+        let ore = |c: &GenConfig, block: i64| c.ores.iter().position(|o| o.block as i64 == block).expect("a vanilla ore");
+        let mut cases: Vec<(&str, GenConfig)> = Vec::new();
+        let mut c = base.clone();
+        c.layers.zoom_count = 5;
+        c.layers.biome_table.retain(|e| e.0 != 2);
+        cases.push(("biomes: larger regions, no desert", c));
+        let mut c = base.clone();
+        c.terrain.sea_level = 70;
+        c.terrain.horizontal_scale = 760.0;
+        cases.push(("terrain: sea level 70, scale 760", c));
+        let mut c = base.clone();
+        c.carvers.caves.rarity = 3;
+        c.carvers.caves.count_max = 20;
+        c.carvers.lava_level = 20;
+        c.carvers.ravines.rarity = 10;
+        cases.push(("caves: frequent caves and ravines", c));
+        let mut c = base.clone();
+        let i = ore(&c, 56);
+        c.ores[i].count *= 5;
+        c.ores[i].max_y = 64;
+        let g = ore(&c, 13);
+        c.ores[g].min_y = 60;
+        c.ores[g].max_y = 128;
+        cases.push(("ores: diamonds x5, gravel above 60", c));
+        let mut c = base.clone();
+        let forest = c.decorators.iter().position(|d| d.biome == 4).unwrap();
+        c.decorators[forest].tree_attempts += 2;
+        c.decoration.sand_size = 9;
+        c.decoration.flower_y.min = 60;
+        cases.push(("decoration: more trees, bigger sand, flower heights", c));
+        let mut c = base.clone();
+        c.features.water_lake_chance = 1;
+        c.features.dungeon_attempts = 30;
+        c.features.lava_spring.count = 60;
+        cases.push(("lakes: water lakes everywhere, dungeons, springs", c));
+        let mut c = base.clone();
+        c.structures.mineshaft_chance = 0.2;
+        c.structures.village_distance = 12;
+        c.structures.village_gap = 3;
+        cases.push(("structures: mineshafts and villages", c));
+
+        let r = req(seed, &base, 0, 0, 4);
+        let mut incremental = Gen3d::new(3);
+        run_to_end(&mut incremental, &r);
+        for (what, cfg) in &cases {
+            let r = req(seed, cfg, 0, 0, 4);
+            let world = server_chunks(seed, cfg, &r);
+            let mut fresh = Gen3d::new(3);
+            let (chunks, _, _) = run_to_end(&mut fresh, &r);
+            assert_matches_server(&format!("{what} (from scratch)"), &chunks, &world);
+            let (chunks, _, _) = run_to_end(&mut incremental, &r);
+            assert_matches_server(&format!("{what} (as an edit)"), &chunks, &world);
+            // back to the default for the next edit
+            run_to_end(&mut incremental, &req(seed, &base, 0, 0, 4));
+        }
+    }
+
+    /// A cave edit starts from the cached base chunks: the base cache survives, the raw cache and its generation do not, and the
+    /// raw chunks that come out are the generator's.
+    #[test]
+    fn a_cave_edit_reuses_the_base_chunks() {
+        let base = GenConfig::default();
+        let mut g = Gen3d::new(2);
+        run_to_end(&mut g, &req(8, &base, 0, 0, 4));
+        let cached = g.base.lock().unwrap().len();
+        assert!(cached >= 16, "the base chunks are kept ({cached})");
+        let mut caves = base.clone();
+        caves.carvers.caves.rarity = 2;
+        caves.carvers.ravines.rarity = 5;
+        g.update(&req(8, &caves, 0, 0, 4));
+        let t = Instant::now();
+        let mut raw = HashMap::new();
+        while g.running && t.elapsed() < Duration::from_secs(120) {
+            for m in g.poll() {
+                if let Msg3::Chunk { data, .. } = m {
+                    if data.kind == Kind::Raw {
+                        raw.insert((data.cx, data.cz), data);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(g.base.lock().unwrap().len() >= cached, "the base cache was not dropped");
+        let mut reference = OverworldGenerator::with_config(8, Arc::new(caves));
+        assert_eq!(raw.len(), 16);
+        for (&(cx, cz), c) in &raw {
+            let want = reference.generate(cx, cz);
+            assert!(c.ids == want.blocks, "raw chunk {cx},{cz} after a cave edit differs from the generator");
+        }
+    }
+
+    /// The progress line follows the job: the stage it is in, how many chunks of how many.
+    #[test]
+    fn progress_counts_chunks_and_names_the_remade_part() {
+        let base = GenConfig::default();
+        let mut g = Gen3d::new(2);
+        assert!(g.progress().is_none());
+        g.update(&req(2, &base, 0, 0, 4));
+        let p = g.progress().expect("running");
+        assert_eq!((p.total, p.stage, p.what), (16, "terrain and caves", "the terrain, caves and decoration"));
+        let t = Instant::now();
+        while g.running && t.elapsed() < Duration::from_secs(120) {
+            g.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(g.progress().is_none(), "idle once the decoration is done");
+        let mut ores = base.clone();
+        ores.ores[0].count += 1;
+        g.update(&req(2, &ores, 0, 0, 4));
+        let p = g.progress().expect("running again");
+        assert_eq!(p.what, "the decoration");
+        while g.running && t.elapsed() < Duration::from_secs(120) {
+            g.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// An ore change reruns population only (the raw cache and its generation are kept); a terrain change reruns everything.
     #[test]
     fn stage_aware_invalidation() {
@@ -527,7 +792,7 @@ mod tests {
         assert_eq!(g.raw_gen, rg, "population changes keep the raw generation");
         let mut caves = trees.clone();
         caves.carvers.caves.enabled = false;
-        assert_eq!(g.update(&req(1, &caves, 0, 0, 4)), Change3d::Everything);
+        assert_eq!(g.update(&req(1, &caves, 0, 0, 4)), Change3d::Carvers, "caves keep the base chunks");
         assert_eq!(g.raw_gen, rg + 1);
         let mut terrain = caves.clone();
         terrain.terrain.sea_level = 70;

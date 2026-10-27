@@ -37,6 +37,8 @@ pub struct Input<'a> {
     pub pick: Option<(i32, i32)>,
     /// The 2D map's view centre (the start point before anything is picked).
     pub map_centre: (i32, i32),
+    /// The ore view emphasises this block (the ore being edited on the Ores page).
+    pub ore_focus: Option<u8>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,6 +83,7 @@ pub struct View3d {
     z_slice: Slice,
     overlay: bool,
     ao: bool,
+    ore_focus: Option<u8>,
     cam: Camera,
     cam_framed_for: i32,
     // numbers
@@ -124,6 +127,7 @@ impl View3d {
             z_slice: Slice { on: false, pos: 128, keep_low: true },
             overlay: false,
             ao: true,
+            ore_focus: None,
             cam: Camera::framing(CamMode::Orbit, 256.0),
             cam_framed_for: 16,
             seed: 0,
@@ -170,6 +174,7 @@ impl View3d {
                 "xcut" => self.x_slice = Slice { on: true, pos: val.parse().unwrap_or(128), keep_low: true },
                 "zcut" => self.z_slice = Slice { on: true, pos: val.parse().unwrap_or(128), keep_low: true },
                 "overlay" => self.overlay = val == "1",
+                "ore" => self.ore_focus = val.parse().ok(),
                 "at" => {
                     let p: Vec<i32> = val.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if p.len() == 2 {
@@ -210,6 +215,27 @@ impl View3d {
             && self.data_rev == self.meshed_rev
             && self.renderer.pending() == 0
             && self.region.loaded() as i32 == self.n * self.n
+    }
+
+    /// A page asks for a view mode (the caves x-ray on the cave page, the ore view on the ore page).
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+    }
+
+    #[cfg(test)]
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// What is being remade, for the "regenerating" line: (text, done, total). `None` when the view is up to date.
+    pub fn progress(&self) -> Option<(String, usize, usize)> {
+        if let Some(p) = self.gen.progress() {
+            return Some((format!("Remaking {}: {}", p.what, p.stage), p.done, p.total));
+        }
+        if self.mesher.as_ref().is_some_and(|m| m.busy) || self.data_rev != self.meshed_rev || self.renderer.pending() > 0 {
+            return Some(("Drawing".to_string(), 0, 0));
+        }
+        None
     }
 
     pub fn region_chunks(&self) -> i32 {
@@ -335,7 +361,7 @@ impl View3d {
     fn mesh_options(&self) -> MeshOptions {
         let (ox, oz) = (self.region.cx0 * 16, self.region.cz0 * 16);
         let cut = |s: Slice, o: i32| if s.on { Some((o + s.pos, s.keep_low)) } else { None };
-        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao }
+        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao, ore_focus: if self.mode == Mode::Ores { self.ore_focus } else { None } }
     }
 
     fn schedule_mesh(&mut self, ctx: &egui::Context) {
@@ -388,6 +414,7 @@ impl View3d {
         let now = ctx.input(|i| i.time);
         self.ensure_assets();
         self.seed = input.seed;
+        self.ore_focus = input.ore_focus;
         // the start point: the picked block, else the map's centre
         if !self.started {
             self.started = true;
@@ -449,6 +476,10 @@ impl View3d {
                 for (id, name) in crate::look::ORES {
                     let c = crate::look::ore_color(id);
                     ui.label(RichText::new(name).small().color(Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)));
+                }
+                if let Some(b) = self.ore_focus {
+                    let c = crate::look::ore_color(b);
+                    ui.label(RichText::new(format!("| glowing: {}", crate::schema::block_name(b as i64))).strong().color(Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)));
                 }
             }
             ui.checkbox(&mut self.overlay, "Biome colours").on_hover_text("Paint every face with its biome's colour from the 2D map");
@@ -650,13 +681,17 @@ mod tests {
     #[test]
     fn the_spec_string_sets_the_view() {
         let mut v = View3d::new();
-        v.apply_spec("n=8;mode=ores;cam=iso;ycut=70;xcut=40;overlay=1;at=64,-32");
+        v.apply_spec("n=8;mode=ores;cam=iso;ycut=70;xcut=40;overlay=1;at=64,-32;ore=56");
         assert_eq!((v.n, v.mode, v.cam.mode, v.y_cut), (8, Mode::Ores, CamMode::Iso, 70));
         assert!(v.x_slice.on && v.x_slice.pos == 40 && !v.z_slice.on && v.overlay);
         assert_eq!(v.centre, (64, -32));
         assert_eq!(v.area_origin(), (4 - 4, -2 - 4));
         let o = v.mesh_options();
         assert_eq!(o.y_max, 70);
+        assert_eq!(o.ore_focus, Some(56), "the ore view carries the focused ore");
+        v.set_mode(Mode::Surface);
+        assert_eq!(v.mesh_options().ore_focus, None, "no emphasis outside the ore view");
+        v.set_mode(Mode::Ores);
         assert_eq!(o.x_cut, Some((v.region.cx0 * 16 + 40, true)));
     }
 

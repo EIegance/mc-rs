@@ -15,6 +15,8 @@ pub enum Op {
     Set(String, Value),
     /// Several values as one undo step (a page reset), with the name that step merges under.
     Many(Vec<(String, Value)>, String),
+    /// The user pointed at a list entry (`ores[2]`): the previews emphasise it. Changes no value.
+    Focus(String),
 }
 
 /// What the pages read.
@@ -24,6 +26,23 @@ pub struct Cx<'a> {
     pub issues: &'a [Issue],
     /// No edits (the game holds the world).
     pub read_only: bool,
+    /// The ore the previews emphasise (index in `ores`).
+    pub focus_ore: Option<usize>,
+}
+
+/// Fields of a per-biome row that "Apply to all biomes" leaves alone (they name the row).
+const NOT_BROADCAST: [&str; 2] = ["biome", "kind"];
+
+/// The edit that sets one value of a biome's decorator row in every row (the "Apply to all biomes" toggle). `None` for a path
+/// that is not a per-biome number or switch.
+pub fn all_biomes_edit(cur: &Value, path: &str, v: &Value) -> Option<Op> {
+    let rest = path.strip_prefix("decorators[")?;
+    let (_, field) = rest.split_once("].")?;
+    if NOT_BROADCAST.contains(&field) {
+        return None;
+    }
+    let n = get(cur, "decorators")?.as_array()?.len();
+    Some(Op::Many((0..n).map(|j| (format!("decorators[{j}].{field}"), v.clone())).collect(), format!("all-biomes:{field}")))
 }
 
 impl Cx<'_> {
@@ -185,7 +204,7 @@ fn read_only_text(cur: &Value, spec: &Spec) -> String {
 }
 
 /// One row of a value grid: label, control, reset, info (vanilla value, range, problems).
-fn row(ui: &mut Ui, cx: &Cx, inst: &Inst, ops: &mut Vec<Op>) {
+fn row(ui: &mut Ui, cx: &Cx, inst: &Inst, ops: &mut Vec<Op>, all_biomes: bool) {
     let Some(spec) = inst.spec else { return };
     let Some(cur) = get(cx.cur, &inst.path) else { return };
     let vanilla = cx.vanilla_value(&inst.path);
@@ -203,7 +222,8 @@ fn row(ui: &mut Ui, cx: &Cx, inst: &Inst, ops: &mut Vec<Op>) {
     } else {
         ui.add_enabled_ui(!cx.read_only, |ui| {
             if let Some(v) = control(ui, &inst.path, spec.kind, cur, !problems.is_empty()) {
-                ops.push(Op::Set(inst.path.clone(), v));
+                let all = if all_biomes { all_biomes_edit(cx.cur, &inst.path, &v) } else { None };
+                ops.push(all.unwrap_or_else(|| Op::Set(inst.path.clone(), v)));
             }
         })
         .response
@@ -250,6 +270,11 @@ fn grid(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnc
 pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
     theme::heading(ui, page.title());
     ui.weak(page.intro());
+    // which preview shows this page's edits, and what they remake (WG-B4)
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Preview:").strong().color(accent(ui)));
+        ui.label(page.wiring().text);
+    });
     ui.add_space(4.0);
     if cx.read_only {
         ui.colored_label(ui.visuals().warn_fg_color, "Read-only: the game has this world open. Close it and press Check again.");
@@ -267,7 +292,7 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
                 collapsing_open(ui, title, &format!("sec-{}-{n}", page.title()), |ui| {
                     grid(ui, ("grid", page.title(), n), |ui| {
                         for i in insts.iter().filter(|i| section.covers(&i.pattern)) {
-                            row(ui, cx, i, ops);
+                            row(ui, cx, i, ops, false);
                         }
                     });
                 });
@@ -418,12 +443,18 @@ fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
             egui::CollapsingHeader::new(title).id_salt(("ore", i)).default_open(true).show(ui, |ui| {
                 grid(ui, ("ore-grid", i), |ui| {
                     for n in insts.iter().filter(|n| n.pattern.starts_with("ores[") && n.idx.first() == Some(&i)) {
-                        row(ui, cx, n, ops);
+                        row(ui, cx, n, ops, false);
                     }
                 });
-                if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this ore").small()).clicked() {
-                    removed = Some(i);
-                }
+                ui.horizontal(|ui| {
+                    let shown = cx.focus_ore == Some(i);
+                    if ui.add_enabled(!shown, egui::Button::new(if shown { "Glowing in the 3D view" } else { "Show in 3D" }).small()).on_hover_text("Switch the 3D view to the ore view and make this ore glow brightest (editing a value of it does the same)").clicked() {
+                        ops.push(Op::Focus(format!("ores[{i}]")));
+                    }
+                    if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this ore").small()).clicked() {
+                        removed = Some(i);
+                    }
+                });
             });
         }
         if let Some(i) = removed {
@@ -443,26 +474,47 @@ fn decorators(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
     collapsing_open(ui, Section::Decorators.title(), "sec-decorators", |ui| {
         let Some(list) = get(cx.cur, "decorators").and_then(Value::as_array) else { return };
         ui.weak("Attempts per chunk of each plant or patch, by biome. A negative number means none.");
-        for (i, d) in list.iter().enumerate() {
-            let id = d.get("biome").and_then(Value::as_i64).unwrap_or(-1);
-            let rows: Vec<&Inst> = insts.iter().filter(|n| n.pattern.starts_with("decorators[") && n.idx.first() == Some(&i)).collect();
-            let any_changed = rows.iter().any(|n| cx.changed(&n.path));
-            let problems: usize = rows.iter().map(|n| n.spec.map_or(0, |s| cx.problems(&n.path, s).len())).sum();
-            let mut title = RichText::new(biome_name(id));
-            if any_changed {
-                title = title.strong().color(accent(ui));
-            }
-            if problems > 0 {
-                title = title.color(ui.visuals().error_fg_color);
-            }
-            egui::CollapsingHeader::new(title).id_salt(("decorator", i)).default_open(false).show(ui, |ui| {
-                grid(ui, ("dec-grid", i), |ui| {
-                    for n in rows.into_iter().filter(|n| n.pattern != "decorators[].biome") {
-                        row(ui, cx, n, ops);
-                    }
-                });
-            });
+        if list.is_empty() {
+            return;
         }
+        // one biome at a time (picked here), or every biome at once ("Apply to all biomes")
+        let (sel_key, all_key) = (egui::Id::new("decorator-biome"), egui::Id::new("decorator-all"));
+        let mut sel: usize = ui.data_mut(|d| d.get_temp(sel_key)).unwrap_or(0).min(list.len() - 1);
+        let mut all: bool = ui.data_mut(|d| d.get_temp(all_key)).unwrap_or(false);
+        let tag = |i: usize| -> String {
+            let id = list[i].get("biome").and_then(Value::as_i64).unwrap_or(-1);
+            let marks = insts.iter().filter(|n| n.pattern.starts_with("decorators[") && n.idx.first() == Some(&i));
+            let (changed, bad) = marks.fold((false, false), |(c, b), n| (c || cx.changed(&n.path), b || n.spec.is_some_and(|s| !cx.problems(&n.path, s).is_empty())));
+            format!("{}{}{}", biome_name(id), if changed { " *" } else { "" }, if bad { " (problem)" } else { "" })
+        };
+        ui.horizontal(|ui| {
+            ui.label("Biome");
+            egui::ComboBox::from_id_salt("decorator-biome-pick").width(220.0).selected_text(tag(sel)).show_ui(ui, |ui| {
+                for i in 0..list.len() {
+                    if ui.selectable_label(i == sel, tag(i)).clicked() {
+                        sel = i;
+                    }
+                }
+            });
+            ui.checkbox(&mut all, "Apply to all biomes").on_hover_text("An edit of a number below sets the same number in every biome's row. Reset still puts back only the biome shown.");
+        });
+        ui.data_mut(|d| {
+            d.insert_temp(sel_key, sel);
+            d.insert_temp(all_key, all);
+        });
+        if all {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("Edits below change all {} biomes. A * in the list marks biomes that differ from vanilla.", list.len()));
+        } else {
+            ui.weak("A * in the list marks biomes that differ from vanilla.");
+        }
+        let id = list[sel].get("biome").and_then(Value::as_i64).unwrap_or(-1);
+        ui.label(RichText::new(biome_name(id)).strong());
+        let rows: Vec<&Inst> = insts.iter().filter(|n| n.pattern.starts_with("decorators[") && n.idx.first() == Some(&sel)).collect();
+        grid(ui, ("dec-grid", sel), |ui| {
+            for n in rows.into_iter().filter(|n| n.pattern != "decorators[].biome") {
+                row(ui, cx, n, ops, all);
+            }
+        });
     });
 }
 
@@ -473,7 +525,7 @@ mod tests {
     use mc_worldgen_config::{GenConfig, WorldgenConfig};
 
     fn cx_of<'a>(cur: &'a Value, vanilla: &'a Value, issues: &'a [Issue]) -> Cx<'a> {
-        Cx { cur, vanilla, issues, read_only: false }
+        Cx { cur, vanilla, issues, read_only: false, focus_ore: None }
     }
 
     #[test]
@@ -550,6 +602,28 @@ mod tests {
     }
 
     #[test]
+    fn apply_to_all_biomes_sets_the_same_value_in_every_row() {
+        let cur = gen_value(&GenConfig::default());
+        let n = cur["decorators"].as_array().unwrap().len();
+        let Some(Op::Many(edits, key)) = all_biomes_edit(&cur, "decorators[4].tree_attempts", &json!(7)) else { panic!("a broadcast") };
+        assert_eq!(edits.len(), n);
+        assert!(edits.iter().all(|(p, v)| p.ends_with(".tree_attempts") && *v == json!(7)));
+        assert_eq!(edits[0].0, "decorators[0].tree_attempts");
+        assert_eq!(key, "all-biomes:tree_attempts");
+        // the row's name and class are never copied, other lists are not per-biome
+        assert!(all_biomes_edit(&cur, "decorators[4].kind", &json!("desert")).is_none());
+        assert!(all_biomes_edit(&cur, "decorators[4].biome", &json!(2)).is_none());
+        assert!(all_biomes_edit(&cur, "ores[1].size", &json!(2)).is_none());
+        // applied to the document: every biome gets it and the result is a config the generator takes
+        let mut doc = cur.clone();
+        for (p, v) in &edits {
+            crate::model::set(&mut doc, p, v.clone()).unwrap();
+        }
+        let cfg: GenConfig = serde_json::from_value(doc).unwrap();
+        assert!(cfg.decorators.iter().all(|d| d.tree_attempts == 7));
+    }
+
+    #[test]
     fn rounding_keeps_documents_clean() {
         assert_eq!(round6(684.4120000000001), 684.412);
         assert_eq!(round6(0.30000000000000004), 0.3);
@@ -573,7 +647,7 @@ mod tests {
         assert!(issues.len() >= 3);
         let ctx = egui::Context::default();
         for (cur, issues, read_only) in [(&vanilla, Vec::new(), false), (&broken_doc, issues, false), (&vanilla, Vec::new(), true)] {
-            let cx = Cx { cur, vanilla: &vanilla, issues: &issues, read_only };
+            let cx = Cx { cur, vanilla: &vanilla, issues: &issues, read_only, focus_ore: None };
             for page in Page::ALL {
                 for _ in 0..2 {
                     let mut ops = Vec::new();
