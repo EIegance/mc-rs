@@ -918,8 +918,10 @@ pub struct Job {
     pub core: f64,
     pub radius: f64,
     pub cone: Cone,
-    /// The camera the frame is drawn at and the window's size (slots `count_x * 16 * count_z`).
+    /// The camera the frame is drawn at and the window's size (slots `count_x * rows.1 * count_z`).
     pub count: (i32, i32),
+    /// WG-D6: the lowest section index of a slot column and how many it has (vanilla 0 and 16).
+    pub rows: (i32, i32),
     pub origins: Vec<(i32, i32, i32)>,
     pub vis: Vec<Option<Arc<SectionVis>>>,
     pub masks: Vec<((i32, i32, i32), FaceMasks)>,
@@ -960,11 +962,13 @@ impl Done {
 pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
     walk.seams = job.seams;
     let (cx, cz) = job.count;
+    let (row0, rows) = job.rows;
     let slot_of = |k: (i32, i32, i32)| -> Option<usize> {
-        if cx <= 0 || !(0..16).contains(&k.1) {
+        let y = k.1.wrapping_sub(row0);
+        if cx <= 0 || y < 0 || y >= rows {
             return None;
         }
-        let i = ((k.2.rem_euclid(cz) * 16 + k.1) * cx + k.0.rem_euclid(cx)) as usize;
+        let i = ((k.2.rem_euclid(cz) * rows + y) * cx + k.0.rem_euclid(cx)) as usize;
         (job.origins.get(i) == Some(&(k.0.wrapping_mul(16), k.1 * 16, k.2.wrapping_mul(16)))).then_some(i)
     };
     // (a section's box widened by 2 blocks; an eye anywhere in the eye box)

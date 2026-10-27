@@ -81,6 +81,9 @@ pub struct ChunkMapView<'a> {
     pub overlay: Option<crate::client_light::OverlayRef<'a>>,
     /// SOD-1: the cells in and round the section being compiled, copied flat (`level_slice.rs`); a read inside is answered from it, the rest as before.
     pub slice: Option<crate::level_slice::LevelSlice>,
+    /// WG-D6: the world's block range `(min_y, max_y - 1)` when the view was made for one column's window (`around_with`: the centre chunk's);
+    /// None: each read asks the chunk it reads (`y_span`). Vanilla bounds are `(0, 255)` either way.
+    pub span: Option<(i32, i32)>,
 }
 
 /// What a copied part of the world holds (see [`ChunkMapView::bound`]), and whether a read went outside it.
@@ -93,7 +96,7 @@ pub struct ViewBound {
 impl<'a> ChunkMapView<'a> {
     /// A view of the map.
     pub fn new(chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) -> Self {
-        Self { chunks, has_sky, window: None, bound: None, overlay: crate::client_light::read(), slice: None }
+        Self { chunks, has_sky, window: None, bound: None, overlay: crate::client_light::read(), slice: None, span: None }
     }
 
     /// A view with the chunks round (cx, cz) looked up once.
@@ -108,10 +111,27 @@ impl<'a> ChunkMapView<'a> {
             let (dx, dz) = ((i % 3) as i32 - 1, (i / 3) as i32 - 1);
             *slot = chunks.get(&(cx.wrapping_add(dx), cz.wrapping_add(dz)));
         }
-        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)), bound: None, overlay, slice: None }
+        let span = w[4].map_or((0, 255), |c| {
+            let b = c.bounds();
+            (b.min_y, b.max_y - 1)
+        });
+        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)), bound: None, overlay, slice: None, span: Some(span) }
     }
 
-    /// A read of the section of block y (0..256) of a chunk that is there: flagged when a bounded view's copy does not
+    /// WG-D6: the block range `(min_y, max_y - 1)` of the world at column (x, z): the view's, or the one the chunk there is in (vanilla `(0, 255)`
+    /// where it has no bands or is not there).
+    #[inline]
+    pub fn y_span(&self, x: i32, z: i32) -> (i32, i32) {
+        match self.span {
+            Some(s) => s,
+            None => self.chunk(x, z).map_or((0, 255), |c| {
+                let b = c.bounds();
+                (b.min_y, b.max_y - 1)
+            }),
+        }
+    }
+
+    /// A read of the section of block y (inside the world's bounds) of a chunk that is there: flagged when a bounded view's copy does not
     /// hold that section.
     #[inline]
     fn touch(&self, y: i32) {
@@ -148,7 +168,7 @@ impl<'a> ChunkMapView<'a> {
         if let Some(v) = self.overlay.as_ref().and_then(|o| o.get(if sky { Kind::Sky } else { Kind::Block }, x, y, z)) {
             return if sky && !self.has_sky { 0 } else { v };
         }
-        match &c.sections[(y >> 4) as usize] {
+        match c.section_at(y) {
             None => {
                 if c.has_sky_access_at(x & 15, y, z & 15) {
                     if sky { 15 } else { 0 }
@@ -168,12 +188,13 @@ impl<'a> ChunkMapView<'a> {
 
     /// `WorldRegion.getBrightness(LightType, x, y, z)`.
     fn brightness(&self, sky: bool, x: i32, y: i32, z: i32) -> i32 {
-        let y = y.clamp(0, 255);
+        let (lo, hi) = self.y_span(x, z);
+        let y = y.clamp(lo, hi);
         if sky && !self.has_sky {
             return 0;
         }
         if block::uses_neighbor_light(self.get_block(x, y, z)) {
-            let mut v = self.light(sky, x, (y + 1).min(255), z);
+            let mut v = self.light(sky, x, (y + 1).min(hi), z);
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let n = self.light(sky, x + dx, y, z + dz);
                 if n > v {
@@ -197,11 +218,14 @@ impl ChunkMapView<'_> {
             }
             return v;
         }
-        if y < 0 {
-            return 0;
-        }
-        if y >= 256 {
-            return 15;
+        if (y as u32) >= 256 {
+            let (lo, hi) = self.y_span(x, z);
+            if y < lo {
+                return 0;
+            }
+            if y > hi {
+                return 15;
+            }
         }
         if let Some(v) = self.slice.as_ref().and_then(|s| s.raw(x, y, z)) {
             return v;
@@ -213,9 +237,10 @@ impl ChunkMapView<'_> {
                 return (if self.has_sky { sky } else { 0 }).max(blk);
             }
         }
-        match &c.sections[(y >> 4) as usize] {
+        match c.section_at(y) {
             None => {
-                if self.has_sky { 15 } else { 0 }
+                // (WG-D6: a missing section below the core band is dark, not open sky; the core band's rows are always y >= 0)
+                if self.has_sky && y >= 0 { 15 } else { 0 }
             }
             Some(s) => {
                 let sky = if self.has_sky { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
@@ -231,8 +256,11 @@ impl BlockView for ChunkMapView<'_> {
     }
 
     fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
-        if !(0..256).contains(&y) {
-            return 0;
+        if (y as u32) >= 256 {
+            let (lo, hi) = self.y_span(x, z);
+            if y < lo || y > hi {
+                return 0;
+            }
         }
         if let Some(v) = self.slice.as_ref().and_then(|s| s.block(x, y, z)) {
             return v;
@@ -242,8 +270,11 @@ impl BlockView for ChunkMapView<'_> {
     }
 
     fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
-        if !(0..256).contains(&y) {
-            return 0;
+        if (y as u32) >= 256 {
+            let (lo, hi) = self.y_span(x, z);
+            if y < lo || y > hi {
+                return 0;
+            }
         }
         if let Some(v) = self.slice.as_ref().and_then(|s| s.metadata(x, y, z)) {
             return v;

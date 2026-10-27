@@ -101,7 +101,8 @@ fn stage(tx: &mpsc::Sender<Progress>, s: &str) {
 /// The topmost non-air block's y + 1 in a column (the player's feet), or 64.
 fn ground(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, x: i32, z: i32) -> i32 {
     if let Some(c) = chunks.get(&(x >> 4, z >> 4)) {
-        for y in (0..256).rev() {
+        let b = c.bounds();
+        for y in (b.min_y..b.max_y).rev() {
             if c.get_block(x & 15, y, z & 15) != 0 {
                 return y + 1;
             }

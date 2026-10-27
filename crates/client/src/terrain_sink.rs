@@ -151,6 +151,8 @@ pub trait TerrainSink {
     fn preparer(&self) -> Option<Arc<dyn SectionPreparer>> {
         None
     }
+    /// WG-D6: the sections of a column are `min_sy .. min_sy + count` (the world's bounds; vanilla 0 and 16). The native terrain sizes its regions' boxes by it.
+    fn set_section_range(&mut self, _min_sy: i32, _count: i32) {}
 }
 
 /// The vanilla path: a display list per section and layer.

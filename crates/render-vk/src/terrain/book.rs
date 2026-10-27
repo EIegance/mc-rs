@@ -13,6 +13,21 @@ pub type SectionKey = (i32, i32, i32);
 /// A region: chunk x >> 3, chunk z >> 3 (all 16 sections of the column group).
 pub type RegionKey = (i32, i32);
 
+/// WG-D6: the vertical range of the world being drawn, in blocks (`min_y`, `max_y`; vanilla 0 and 256). A region's box in the draw culling spans it, and
+/// a column of a world with bands has sections below 0 and from 16 on. Process-wide like the atlas' solid map: one world is drawn at a time; the game
+/// sets it when the world's bounds are known (`TerrainSink::set_section_range`).
+static WORLD_Y: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(256 << 32);
+
+pub fn set_world_y(min_y: i32, max_y: i32) {
+    WORLD_Y.store(((max_y as u32 as u64) << 32) | min_y as u32 as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The vertical range set by [`set_world_y`] (default `0..256`).
+pub fn world_y() -> (i32, i32) {
+    let v = WORLD_Y.load(std::sync::atomic::Ordering::Relaxed);
+    (v as u32 as i32, (v >> 32) as u32 as i32)
+}
+
 pub const LAYERS: usize = 2;
 /// The first capacity of an arena: 64 Ki vertices = 1 MiB.
 pub const INITIAL_ARENA_VERTICES: u32 = 1 << 16;

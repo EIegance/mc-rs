@@ -249,6 +249,10 @@ impl LightMap {
     /// A chunk arrived (or was sent again): `blocks` holds it. Returns the sections whose light changed (the chunk's own included).
     pub fn chunk_loaded(&mut self, blocks: &ChunkMap<Chunk>, cx: i32, cz: i32) -> Vec<(i32, i32, i32)> {
         let Some(c) = blocks.get(&(cx, cz)) else { return Vec::new() };
+        // WG-D6: the overlay covers the core band only; a chunk with bands is drawn with the light the server sent (readers find no entry)
+        if c.ext.is_some() {
+            return Vec::new();
+        }
         let mut touched = Vec::new();
         if self.chunks.contains_key(&(cx, cz)) {
             // sent again: what the old one fed its neighbours goes first
@@ -305,7 +309,7 @@ impl LightMap {
                 let k = (cx.wrapping_add(dx), cz.wrapping_add(dz));
                 if let Some(c) = self.chunks.get(&k) {
                     let mut t = LightChunk { sky: Default::default(), block: Default::default(), heights: c.heights };
-                    for s in lo..=hi {
+                    for s in lo.max(0)..=hi.min(15) {
                         t.sky[s as usize] = c.sky[s as usize].clone();
                         t.block[s as usize] = c.block[s as usize].clone();
                     }
@@ -325,7 +329,7 @@ impl LightMap {
                 match (self.chunks.get(&k), copy.chunks.get(&k)) {
                     (None, None) => {}
                     (Some(a), Some(b)) => {
-                        if a.heights != b.heights || !(lo..=hi).all(|s| a.sky[s as usize] == b.sky[s as usize] && a.block[s as usize] == b.block[s as usize]) {
+                        if a.heights != b.heights || !(lo.max(0)..=hi.min(15)).all(|s| a.sky[s as usize] == b.sky[s as usize] && a.block[s as usize] == b.block[s as usize]) {
                             return false;
                         }
                     }

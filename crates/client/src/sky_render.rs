@@ -311,7 +311,7 @@ impl SkyRenderer {
         let var18 = (var15 / 2048.0).floor() as i32;
         var13 -= (var17 * 2048) as f64;
         var15 -= (var18 * 2048) as f64;
-        let var19 = 128.0f32 - var2 + 0.33;
+        let var19 = crate::gfx_options::cloud_height() - var2 + 0.33;
         let var20 = (var13 * var24 as f64) as f32;
         let var21 = (var15 * var24 as f64) as f32;
         // (SOD-22b: the depth-only half of the two draws the late sky puts the sky between; the colour half is the plane drawn once more)
@@ -359,7 +359,7 @@ impl SkyRenderer {
         let var6 = (ticks as f32 + partial) as f64;
         let var8 = (cam.0 + var6 * 0.03f32 as f64) / var4 as f64;
         let var10 = cam.2 / var4 as f64 + 0.33f32 as f64;
-        let var12 = 128.0f32 - var2 + 0.33;
+        let var12 = crate::gfx_options::cloud_height() - var2 + 0.33;
         let var13 = (var8 / 2048.0).floor() as i32;
         let var14 = (var10 / 2048.0).floor() as i32;
         let var35 = var8 - (var13 * 2048) as f64;

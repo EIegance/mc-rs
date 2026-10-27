@@ -253,7 +253,7 @@ fn pass(w: &BenchWorld, atlas: &Atlas, colors: &Colormaps) -> Pass {
 const ROUNDS: usize = 7;
 
 /// The read modes are process-wide switches: the tests that flip them run one at a time.
-static MODES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static MODES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What a mode accumulates over the rounds.
 struct Acc {

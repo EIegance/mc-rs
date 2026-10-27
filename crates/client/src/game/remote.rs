@@ -2072,6 +2072,10 @@ impl Game {
             Event::ChunkUnloaded(x, z) => {
                 self.mesh.notify_chunk(x, z);
             }
+            Event::BandsLoaded(x, z) => {
+                // (WG-D6) the band sections of the column, and the core sections next to them
+                self.mesh.notify_bands(x, z);
+            }
             Event::BlockAction { x, y, z, block, kind, data } => {
                 if let Some(w) = self.world.as_mut() {
                     // `World.addBlockEvent`: the block's `doEvent` on the client's world

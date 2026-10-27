@@ -118,3 +118,26 @@ crates/mc-server/src/lib.rs                         | y-arg | block_entities_in\
 crates/mc-server/src/settings.rs                    | * | max_build_height|max-build-height|build_height | the max-build-height property, vanilla 64..256 (WG-D3: an extended world builds up to its top, see Net::build_limit)
 crates/mc-server/tests/wg_d3_server.rs              | * | . | WG-D3 server tests at the band edges
 crates/mc-core/tests/wg_d3_game_logic.rs            | * | . | WG-D3 game logic tests at the band edges
+
+# --- WG-D6: the client over the bounds. These lines ARE the converted code, or a vanilla rule kept on purpose (reviewed 2026-10-27) -----------------
+crates/client/src/block_renderer/special.rs         | y-low | \(y > 1 [|][|] y < 0\) | redstone wire: vanilla's y > 1 rule; a deep row (y < 0) takes the neighbour test too (WG-D6)
+crates/client/src/block_renderer.rs                 | y-top | \(y as u32\) >= 256 | the view's fast path: the core band is read as ever, any other row asks the world's bounds (y_span, WG-D6)
+crates/client/src/block_renderer.rs                 | y-low | self\.has_sky && y >= 0 | a missing section below the core band is dark, the core band's rows are all >= 0 (WG-D6)
+crates/client/src/clouds_far.rs                     | * | HEIGHT_RANGE|DEFAULT_HEIGHT|height: 128|height, 128|\(128, 1\) | the cloud_height option: the cloud layer's height in blocks, vanilla 128 (WG-D6)
+crates/client/src/game.rs                           | y-top | \(y as u32\) < 256 [|][|] self\.bounds\(\)\.contains_y | Game::y_in_world: the core band's fast path, then the world's bounds (WG-D6)
+crates/client/src/game.rs                           | y-low | has_sky && dark < 15 && y >= 0 | a missing section below the core band is dark (WG-D6)
+crates/client/src/game.rs                           | * | let band = if fy < 0 | the F3 band line (WG-D6)
+crates/client/src/level_slice.rs                    | y-low | has_sky && y >= 0 | a missing section below the core band is dark (WG-D6)
+crates/client/src/render_world.rs                   | y-low | y < 0 [|][|] y >= self\.sy_count | slot_index: the window's section rows counted from the world's lowest section (WG-D6)
+crates/client/src/section_graph.rs                  | y-low | y < 0 [|][|] y >= rows | slot_of: the same rows in the graph worker's copy (WG-D6)
+crates/client/src/tall_tests.rs                     | * | . | WG-D6 tests of the client over a world with bands
+crates/mc-server/tests/wg_upg.rs                    | * | . | WG-UPG tests of the upgrade (vanilla-height scans of a saved world)
+crates/client/src/block_renderer.rs                 | section-shift | let s = y >> 4; | ViewBound::touch: a signed section index compared with the copy's range (WG-D6)
+crates/client/src/block_renderer.rs                 | heightmap | static HEIGHTS | the mesher's fluid-height scratch arrays (cells of one section), not a height map
+crates/client/src/occlusion.rs                      | section-shift | let key = \(x >> 4, y >> 4, z >> 4\) | a signed section key; a section outside the world has no masks (WG-D6)
+crates/client/src/render_world.rs                   | grid | let span = self\.count_x \* 16 | the window's x / z span in blocks (sortChunks), not the height
+crates/client/src/section_graph.rs                  | range-top | for l in 0\.\.256 | the 16 x 16 cells of a section face (a layer), not rows
+crates/render-vk/src/terrain/book.rs                | grid | RegionKey|region_of | a region is 8 x 8 columns; the sections of a column of any height live in its arenas (WG-D6)
+crates/render-vk/src/terrain/octree.rs              | * | const CELLS|const SECTIONS|self\.regions\.push | the culling tree's cells over one 16-section block; a taller column has one block per 16 sections (tree_key, WG-D6)
+crates/client/src/game/play_d210.rs                 | section-shift | sy >> 4 | the scripted torch check of the sandbox: a ground cell of the core band
+crates/client/src/world_load.rs                     | section-shift | c\.sections\[\(y >> 4\) as usize\]\.as_mut\(\)\.unwrap_or_else | the scene builder's moving-block placement in a vanilla-height viewed world

@@ -37,11 +37,19 @@ pub struct RegionCuller<'a> {
     cam: (f64, f64, f64),
     /// Direct-mapped table of the regions' classes (by their coordinates modulo 16).
     table: [Option<((i32, i32), Class)>; 256],
+    /// WG-D6: the sections of a column (the lowest index and how many); a region's box spans all of them. Vanilla 0 and 16.
+    span: (i32, i32),
 }
 
 impl<'a> RegionCuller<'a> {
     pub fn new(frustum: &'a Frustum, cam: (f64, f64, f64)) -> Self {
-        Self { frustum, cam, table: [None; 256] }
+        Self { frustum, cam, table: [None; 256], span: (0, 16) }
+    }
+
+    /// The culler for a world whose columns have the sections `min..min + count`.
+    pub fn with_span(mut self, min: i32, count: i32) -> Self {
+        self.span = (min, count);
+        self
     }
 
     /// The class of the box of the sections `y0..y1` of the columns `x0..=x1` x `z0..=z1`: the union of those sections' bounds (`mesh_queue::bounds`,
@@ -71,13 +79,14 @@ impl<'a> RegionCuller<'a> {
 
     fn class_unchecked(&mut self, x: i32, z: i32, y0: i32, y1: i32) -> Class {
         // the whole column first through its region (a column lies in one region)
-        if y0 == 0 && y1 == 16 {
+        let (min, count) = self.span;
+        if y0 == min && y1 == min + count {
             let (rx, rz) = (x.div_euclid(REGION), z.div_euclid(REGION));
             let slot = (((rx & 15) << 4) | (rz & 15)) as usize;
             let region = match self.table[slot] {
                 Some((k, c)) if k == (rx, rz) => c,
                 _ => {
-                    let c = self.class_of_box(rx * REGION, rx * REGION + REGION - 1, rz * REGION, rz * REGION + REGION - 1, 0, 16);
+                    let c = self.class_of_box(rx * REGION, rx * REGION + REGION - 1, rz * REGION, rz * REGION + REGION - 1, min, min + count);
                     self.table[slot] = Some(((rx, rz), c));
                     c
                 }
@@ -232,15 +241,27 @@ mod tests {
     /// over a moving camera, with some sections compiled empty.
     #[test]
     fn the_flags_after_many_frames_are_identical() {
+        flags_agree(0, 16);
+    }
+
+    /// WG-D6: the same over a tall column (sections -8..32), the camera anywhere in it.
+    #[test]
+    fn the_flags_of_a_tall_column_are_identical() {
+        flags_agree(-8, 40);
+    }
+
+    fn flags_agree(smin: i32, rows: i32) {
         let mut r = Rng(0x1234_5678_9ABC_DEF1);
         for view in [4, 8, 16] {
             let count = view * 2 + 1;
             let (mut a, mut b) = (MeshQueue::new(count), MeshQueue::new(count));
+            a.set_span(smin, rows);
+            b.set_span(smin, rows);
             let mut cols = Vec::new();
             for x in -view..=view {
                 for z in -view..=view {
                     cols.push((x, z));
-                    for y in 0..16 {
+                    for y in smin..smin + rows {
                         // (some sections end up empty: compiled with both layers empty)
                         if (x * 31 + y * 17 + z * 7).rem_euclid(5) == 0 {
                             a.compiled((x, y, z), true);
@@ -254,14 +275,18 @@ mod tests {
             for frame in 0..120 {
                 cam.0 += r.f(-1.0, 1.0);
                 cam.2 += r.f(-1.0, 1.0);
+                // (a tall world: the camera moves through the whole column)
+                if rows > 16 {
+                    cam.1 = r.f(f64::from(smin * 16), f64::from((smin + rows) * 16));
+                }
                 yaw += r.f(-30.0, 30.0);
                 let (p, m) = matrices(70.0, 1.6, 16.0 * view as f32 * 2.0, yaw as f32, r.f(-60.0, 60.0) as f32);
                 let f = Frustum::from_matrices(&p, &m);
-                a.cull(cols.iter().flat_map(|&(x, z)| (0..16).map(move |y| (x, y, z))), |(x, y, z)| {
+                a.cull(cols.iter().flat_map(|&(x, z)| (smin..smin + rows).map(move |y| (x, y, z))), |(x, y, z)| {
                     let (lo, hi) = bounds((x, y, z));
                     f.is_visible(cam, lo, hi)
                 });
-                let mut rc = RegionCuller::new(&f, cam);
+                let mut rc = RegionCuller::new(&f, cam).with_span(smin, rows);
                 let mut straddled = 0u64;
                 let mut tested = 0u64;
                 b.cull_classified(cols.iter().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), |k| {
@@ -271,7 +296,7 @@ mod tests {
                     f.is_visible(cam, lo, hi)
                 });
                 for &(x, z) in &cols {
-                    for y in 0..16 {
+                    for y in smin..smin + rows {
                         assert_eq!(a.is_visible((x, y, z)), b.is_visible((x, y, z)), "view {view} frame {frame} section {:?}", (x, y, z));
                     }
                 }

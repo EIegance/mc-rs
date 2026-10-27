@@ -157,6 +157,8 @@ pub enum Event {
     Abilities { invulnerable: bool, flying: bool, allow_flying: bool, creative: bool, fly_speed: f32, walk_speed: f32 },
     ChunkLoaded(i32, i32),
     ChunkUnloaded(i32, i32),
+    /// WG-D6: the band sections of a column came or went (protocol v2): the render chunks above and below the core band are marked, not the core band's.
+    BandsLoaded(i32, i32),
     /// `handleGameEvent` 4: `openScreen(new CreditsScreen())` (the way out of the End; its end answers with `ClientStatus 1`).
     Credits,
     /// The entity the player is riding changed (`attach`): the id, or -1.
@@ -925,7 +927,7 @@ impl Remote {
             240 if self.proto2.is_some() => {
                 let p: mc_net::proto2::BandSections = raw.parse();
                 match chunks::apply_bands(world, &p) {
-                    Ok(chunks::ChunkEvent::Loaded(x, z)) => ev.push(Event::ChunkLoaded(x, z)),
+                    Ok(chunks::ChunkEvent::Loaded(x, z)) => ev.push(Event::BandsLoaded(x, z)),
                     Ok(_) => {}
                     Err(e) => self.note(e),
                 }
@@ -933,7 +935,7 @@ impl Remote {
             241 if self.proto2.is_some() => {
                 let p: mc_net::proto2::BandUnload = raw.parse();
                 if let chunks::ChunkEvent::Loaded(x, z) = chunks::apply_band_unload(world, &p) {
-                    ev.push(Event::ChunkLoaded(x, z));
+                    ev.push(Event::BandsLoaded(x, z));
                 }
             }
             242 if self.proto2.is_some() => {
@@ -2822,6 +2824,7 @@ mod tests {
                 for e in std::mem::take(&mut events) {
                     match e {
                         Event::ChunkLoaded(x, z) | Event::ChunkUnloaded(x, z) => self.mesh.notify_chunk(x, z),
+                        Event::BandsLoaded(x, z) => self.mesh.notify_bands(x, z),
                         Event::Respawn { dimension, difficulty, .. } => {
                             if dimension != self.dimension {
                                 self.dimension = dimension;
