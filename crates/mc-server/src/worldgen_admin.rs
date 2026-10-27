@@ -201,7 +201,7 @@ impl AdminServer {
             let _ = job.reply.send(answer);
         }
         self.polls = self.polls.wrapping_add(1);
-        if self.polls % CHUNK_SAMPLE_EVERY == 0 {
+        if self.polls.is_multiple_of(CHUNK_SAMPLE_EVERY) {
             self.sample_chunks(host);
         }
     }
