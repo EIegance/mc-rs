@@ -1,0 +1,601 @@
+//! WG-B7: exactness fuzz. For random but valid `GenConfig`s (every editable field drawn inside its `mc-worldgen-config`
+//! validation range, see `random_config`) at random seeds and areas, the World Studio pipeline must equal the server generator:
+//! (a) the 2D map samples (`MapEngine`: biome ids and the terrain columns), (b) the raw chunks (`Gen3d` Raw = `generate()`),
+//! (c) the populated chunks (`Gen3d` Full = the server's `load_chunk` in the preview's load order).
+//!
+//! Cases: 25 by default (a fixed stream; a few seconds in release). `WG_FUZZ_CASES=500` runs 500 cases of the same stream,
+//! `WG_FUZZ_SEED=<n>` starts another stream. A config the generator refuses ("Already decorating", the vanilla quirk of WG-B4)
+//! is skipped for (c) and counted; (a) and (b) are still compared for it. A mismatch prints the config JSON and the first
+//! differing block, and fails the test at the end (after every case ran, so the count is complete).
+
+use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
+
+use mc_core::biome_layer::WorldGeneratorType;
+use mc_core::overworld::{OverworldGenerator, RawChunk};
+use mc_core::world::{ChunkSource, World};
+use mc_worldgen_config::types::biome;
+use mc_worldgen_config::{BaseKind, GenConfig, OreDist, WorldgenConfig, YRange};
+
+use crate::gen3d::{load_order, Gen3d, Msg3, Request};
+use crate::map::{columns_of, ChunkRect, Columns, MapEngine};
+use crate::voxel::{ChunkBlocks, Kind, CHUNK_BLOCKS};
+
+const DEFAULT_CASES: usize = 25;
+const DEFAULT_STREAM: u64 = 0x0B7_F022_5EED;
+/// The area of every case: 2 x 2 chunks (the populated ring around it is loaded too, as in the preview).
+const AREA: i32 = 2;
+/// The generator's own refusal (`populate.rs`, `biome_decorate`): an `assert!` in the server path.
+const REFUSED: &str = "Already decorating";
+
+/// splitmix64: a small deterministic stream of test numbers.
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in `lo..=hi`.
+    fn int(&mut self, lo: i64, hi: i64) -> i64 {
+        lo + (self.next_u64() % (hi - lo + 1) as u64) as i64
+    }
+
+    fn i32(&mut self, lo: i32, hi: i32) -> i32 {
+        self.int(lo as i64, hi as i64) as i32
+    }
+
+    /// Uniform in `[lo, hi)`.
+    fn f64(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64 * (hi - lo)
+    }
+
+    /// Log-uniform in `[lo, hi]`: scales that span decades.
+    fn log(&mut self, lo: f64, hi: f64) -> f64 {
+        (lo.ln() + self.f64(0.0, 1.0) * (hi.ln() - lo.ln())).exp()
+    }
+
+    fn chance(&mut self, p: f64) -> bool {
+        self.f64(0.0, 1.0) < p
+    }
+
+    /// Mostly `lo..=small`, now and then the whole `lo..=hi`: the edges get hit while the per-chunk costs stay small.
+    fn skewed(&mut self, lo: i32, small: i32, hi: i32) -> i32 {
+        if self.chance(0.8) {
+            self.i32(lo, small)
+        } else {
+            self.i32(lo, hi)
+        }
+    }
+
+    fn skewed_f64(&mut self, lo: f64, small: f64, hi: f64) -> f64 {
+        if self.chance(0.8) {
+            self.f64(lo, small)
+        } else {
+            self.f64(lo, hi)
+        }
+    }
+
+    fn y_range(&mut self) -> YRange {
+        let min = self.i32(0, 255);
+        YRange::new(min, self.i32(min + 1, 256))
+    }
+
+    /// A decorator attempt count: a share of "none" (negative, as vanilla's -999), mostly small, rarely up to 200.
+    fn attempts(&mut self) -> i32 {
+        match self.int(0, 9) {
+            0 => self.i32(-999, -1),
+            1..=7 => self.i32(0, 6),
+            8 => self.i32(0, 40),
+            _ => self.i32(0, 200),
+        }
+    }
+}
+
+/// A block id the generator can place: `1..=255` (the chunks store one byte per block) and `World::can_place_id`. The
+/// validator accepts any id up to 4095, but a vein or patch of an id the port cannot place stops the server with an assertion
+/// (`set_block_in_chunk`): that gap is recorded in `docs/decisions/pending/wg-b7.md`, not fixed here.
+fn placeable_block(r: &mut Rng) -> i32 {
+    loop {
+        let id = r.i32(1, 255);
+        if World::can_place_id(id) {
+            return id;
+        }
+    }
+}
+
+/// A random config: every field drawn inside its range in `mc-worldgen-config/src/validate.rs`, then checked with the validator.
+/// Kept as they are: a decorator's `biome` and `kind` (the biome class is not an editable value in the app).
+/// Narrower than the validator, each with the reason the generator needs it (all in `docs/decisions/pending/wg-b7.md`):
+/// carver `range` 2..=16 (1 makes `nextInt(0)` in the cave count), patch sizes (sand, clay, gravel) 3..=128 (a disc does
+/// `nextInt(size - 2)`), carver `max_y` 1..=127 (the raw stage's chunk arrays are 128 high), decorator attempts up to 200
+/// (10000 is slow per chunk), and block ids through `placeable_block`.
+fn random_config(r: &mut Rng) -> GenConfig {
+    let mut c = GenConfig::vanilla(match r.int(0, 2) {
+        0 => BaseKind::VanillaDefault,
+        1 => BaseKind::VanillaLargeBiomes,
+        _ => BaseKind::Vanilla11,
+    });
+
+    let t = &mut c.terrain;
+    t.sea_level = r.i32(0, 255);
+    t.octaves = t.octaves.map(|_| r.skewed(1, 8, 32) as usize);
+    t.horizontal_scale = r.log(10.0, 5000.0);
+    t.vertical_scale = r.log(10.0, 5000.0);
+    t.main_xz_div = r.log(1.0, 1000.0);
+    t.main_y_div = r.log(1.0, 1000.0);
+    t.depth_scale = r.log(10.0, 2000.0);
+    t.depth_div = r.log(100.0, 20000.0);
+    t.limit_div = r.log(16.0, 2048.0);
+    t.main_div = r.log(1.0, 100.0);
+    t.kernel_base = r.log(1.0, 100.0) as f32;
+    t.kernel_eps = r.log(0.01, 2.0) as f32;
+    t.height_weight_offset = r.f64(-4.0, 4.0) as f32;
+    t.variation_mul = r.f64(-2.0, 2.0) as f32;
+    t.variation_add = r.f64(-2.0, 2.0) as f32;
+    t.height_mul = r.f64(-8.0, 8.0) as f32;
+    t.height_sub = r.f64(-4.0, 4.0) as f32;
+    t.height_div = r.log(0.5, 32.0) as f32;
+    t.depth_influence = r.f64(-1.0, 1.0);
+    t.falloff = r.skewed_f64(0.0, 40.0, 1000.0);
+    t.falloff_below_mult = r.skewed_f64(0.0, 40.0, 1000.0);
+    t.top_blend = r.i32(0, 32);
+    t.top_value = r.f64(-40.0, 40.0);
+
+    let s = &mut c.surface;
+    s.noise_scale = r.log(0.001, 1.0);
+    s.depth_div = r.log(0.1, 20.0);
+    s.depth_base = r.f64(-10.0, 10.0);
+    s.depth_rand = r.f64(0.0, 5.0);
+    s.bedrock_thickness = r.skewed(1, 8, 64);
+    s.ice_temperature = r.f64(-2.0, 2.0) as f32;
+    s.shore_below = r.skewed(0, 8, 64);
+    s.shore_above = r.skewed(0, 8, 64);
+
+    let l = &mut c.layers;
+    let mut table: Vec<(i32, i32)> = Vec::new();
+    for id in 0..=biome::LAST_VANILLA {
+        if r.chance(0.5) {
+            table.push((id, r.skewed(0, 6, 100)));
+        }
+    }
+    if table.is_empty() {
+        table.push((biome::PLAINS, 1));
+    }
+    if table.iter().all(|e| e.1 == 0) {
+        table[0].1 = 1;
+    }
+    l.biome_table = table;
+    l.cold_keep = r.i32(0, biome::LAST_VANILLA);
+    l.cold_fallback = r.i32(0, biome::LAST_VANILLA);
+    l.biome_zooms = r.skewed(0, 3, 8);
+    l.zoom_count = r.skewed(0, 6, 10);
+    l.river_zoom_extra = r.skewed(0, 3, 8);
+    l.island_chance = r.skewed(1, 30, 1_000_000);
+    l.snowy_chance = r.skewed(1, 8, 1_000_000);
+    l.mushroom_chance = r.skewed(1, 100, 1_000_000);
+    l.hills_chance = r.skewed(1, 10, 1_000_000);
+
+    let k = &mut c.carvers;
+    k.range = r.skewed(2, 3, 16);
+    k.lava_level = r.i32(0, 255);
+    k.max_y = r.i32(1, 127);
+    k.caves.enabled = r.chance(0.8);
+    k.caves.count_max = r.skewed(1, 40, 200);
+    k.caves.rarity = r.skewed(1, 15, 100_000);
+    k.caves.y_span = r.i32(1, 256);
+    k.caves.y_off = r.i32(1, 256);
+    k.caves.room_chance = r.skewed(1, 4, 100_000);
+    k.caves.extra_tunnels = r.skewed(1, 4, 100);
+    k.ravines.enabled = r.chance(0.8);
+    k.ravines.rarity = r.skewed(1, 50, 100_000);
+    k.ravines.y_span = r.i32(1, 256);
+    k.ravines.y_off = r.i32(1, 256);
+    k.ravines.y_min = r.i32(0, 255);
+    k.ravines.height_ratio = r.log(0.2, 10.0);
+
+    for d in c.decorators.iter_mut() {
+        d.lily_pad_attempts = r.attempts();
+        d.tree_attempts = r.attempts();
+        d.flower_attempts = r.attempts();
+        d.grass_attempts = r.attempts();
+        d.dead_bush_attempts = r.attempts();
+        d.mushroom_attempts = r.attempts();
+        d.sugarcane_attempts = r.attempts();
+        d.cactus_attempts = r.attempts();
+        d.gravel_patch_attempts = r.attempts();
+        d.sand_patch_attempts = r.attempts();
+        d.clay_patch_attempts = r.attempts();
+        d.huge_mushroom_attempts = r.attempts();
+        d.place_lakes = r.chance(0.5);
+    }
+
+    let d = &mut c.decoration;
+    d.sand_size = r.skewed(3, 12, 128);
+    d.clay_size = r.skewed(3, 12, 128);
+    d.gravel_block = placeable_block(r);
+    d.gravel_size = r.skewed(3, 12, 128);
+    d.extra_tree_chance = r.skewed(1, 10, 1_000_000);
+    d.second_flower_chance = r.skewed(1, 4, 1_000_000);
+    d.flower_y = r.y_range();
+    d.grass_y = r.y_range();
+    d.dead_bush_y = r.y_range();
+    d.lily_pad_y = r.y_range();
+    d.mushroom_y = r.y_range();
+    d.sugarcane_y = r.y_range();
+    d.cactus_y = r.y_range();
+    d.pumpkin_y = r.y_range();
+    d.extra_sugarcane_attempts = r.skewed(0, 10, 200);
+    d.pumpkin_chance = r.skewed(1, 32, 1_000_000);
+    d.brown_mushroom_chance = r.skewed(1, 4, 1_000_000);
+    d.red_mushroom_chance = r.skewed(1, 8, 1_000_000);
+
+    for o in c.ores.iter_mut() {
+        o.block = placeable_block(r);
+        o.size = r.skewed(1, 8, 32);
+        o.count = r.skewed(0, 20, 60);
+        // mostly the vanilla distribution, now and then the other one (its own valid range below)
+        if r.chance(0.2) {
+            o.dist = if o.dist == OreDist::Linear { OreDist::Triangular } else { OreDist::Linear };
+        }
+        match o.dist {
+            OreDist::Linear => {
+                o.min_y = r.i32(0, 255);
+                o.max_y = r.i32(o.min_y + 1, 256);
+            }
+            OreDist::Triangular => {
+                o.min_y = r.i32(0, 256);
+                o.max_y = r.i32(1, 256);
+            }
+        }
+    }
+
+    let e = &mut c.biome_extras;
+    e.desert_well_chance = r.skewed(1, 50, 1_000_000);
+    e.emerald_base = r.skewed(0, 10, 100);
+    e.emerald_extra = r.skewed(1, 10, 100);
+    e.emerald_y_span = r.i32(1, 256);
+    e.emerald_y_min = r.i32(0, 255);
+    e.silverfish_count = r.skewed(0, 10, 100);
+    e.silverfish_size = r.skewed(1, 8, 32);
+    e.silverfish_max_y = r.i32(1, 256);
+    e.jungle_vines = r.skewed(0, 20, 200);
+
+    let f = &mut c.features;
+    f.water_lake_chance = r.skewed(1, 20, 1_000_000);
+    f.water_lake_y = r.i32(1, 256);
+    f.lava_lake_chance = r.skewed(1, 20, 1_000_000);
+    f.lava_lake_span = r.i32(1, 256);
+    f.lava_lake_off = r.i32(1, 256);
+    f.lava_lake_surface = r.i32(0, 255);
+    f.lava_lake_surface_chance = r.skewed(1, 10, 1_000_000);
+    f.dungeon_attempts = r.skewed(0, 20, 100);
+    f.dungeon_y = r.i32(1, 256);
+    f.water_spring.count = r.skewed(0, 50, 200);
+    f.water_spring.span = r.i32(1, 256);
+    f.water_spring.off = r.i32(1, 256);
+    f.lava_spring.count = r.skewed(0, 20, 100);
+    f.lava_spring.span = r.i32(1, 256);
+    f.lava_spring.off = r.i32(1, 256);
+    f.lava_spring.off2 = r.i32(1, 256);
+
+    let s = &mut c.structures;
+    s.mineshaft = r.chance(0.8);
+    s.mineshaft_chance = r.skewed_f64(0.0, 0.05, 1.0);
+    s.village = r.chance(0.8);
+    s.village_gap = r.skewed(0, 8, 1000);
+    // the distance must be above the gap and at most 10000 (validate.rs)
+    s.village_distance = if r.chance(0.8) { s.village_gap + r.i32(1, 64) } else { r.i32(s.village_gap + 1, 10_000) };
+    s.village_size = r.i32(0, 3);
+    s.stronghold = r.chance(0.8);
+    s.stronghold_count = r.skewed(1, 3, 128) as usize;
+    s.stronghold_distance = r.log(1.0, 1000.0);
+    s.stronghold_spread = r.skewed(1, 3, 1000);
+    s.temple = r.chance(0.8);
+    s.temple_gap = r.skewed(0, 8, 1000);
+    s.temple_distance = if r.chance(0.8) { s.temple_gap + r.i32(1, 64) } else { r.i32(s.temple_gap + 1, 10_000) };
+    c
+}
+
+/// The config's problems, if any (the fuzz only runs valid configs).
+fn validity(cfg: &GenConfig) -> Vec<String> {
+    WorldgenConfig::new("wg-b7", BaseKind::VanillaDefault, cfg.clone()).validate().iter().map(|i| i.to_string()).collect()
+}
+
+fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
+    e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "panic".into())
+}
+
+fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|e| panic_text(&*e))
+}
+
+/// The refusal is the vanilla quirk, not a bug: keep its panic message off the test output (other panics still print).
+fn quiet_refusals() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !panic_text(info.payload()).contains(REFUSED) {
+                prev(info);
+            }
+        }));
+    });
+}
+
+/// The first differing block of two chunk arrays, decoded from the layout `x << 11 | z << 7 | y`.
+fn first_diff_block(got: &[u8], want: &[u8]) -> String {
+    if got.len() != want.len() {
+        return format!("length {} vs {}", got.len(), want.len());
+    }
+    match got.iter().zip(want).position(|(a, b)| a != b) {
+        Some(i) => format!("first differing block x={} y={} z={}: got {} want {}", i >> 11, i & 127, (i >> 7) & 15, got[i], want[i]),
+        None => "no differing block".into(),
+    }
+}
+
+/// The first differing column of two biome arrays (`x | z << 4`).
+fn first_diff_column(got: &[u8], want: &[u8]) -> String {
+    match got.iter().zip(want).position(|(a, b)| a != b) {
+        Some(i) => format!("first differing column x={} z={}: got biome {} want {}", i & 15, i >> 4, got[i], want[i]),
+        None => "no differing column".into(),
+    }
+}
+
+/// The server's answer for a chunk: terrain, caves and biomes (`generate`), and the terrain stage's column tops.
+struct RawRef {
+    raw: RawChunk,
+    ground: [u8; 256],
+    surface: [u8; 256],
+}
+
+/// The server's populated chunks of the area (its own load path, the preview's order, no cache).
+fn server_populated(seed: i64, cfg: &Arc<GenConfig>, rect: ChunkRect) -> HashMap<(i32, i32), ChunkBlocks> {
+    let mut world = World::new(true);
+    world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, cfg.clone())));
+    world.seed_unpinned(seed);
+    for (cx, cz) in load_order(rect) {
+        world.load_chunk(cx, cz);
+    }
+    let mut out = HashMap::new();
+    for cz in rect.z0..=rect.z1 {
+        for cx in rect.x0..=rect.x1 {
+            out.insert((cx, cz), ChunkBlocks::from_chunk(world.chunk(cx, cz).expect("the server loaded the area"), Kind::Full));
+        }
+    }
+    out
+}
+
+/// The map's samples of the area through the real `MapEngine` (worker pool, the same inputs as the app gives it).
+struct MapSample {
+    biomes: [u8; 256],
+    ground: [u8; 256],
+    surface: [u8; 256],
+}
+
+fn map_samples(seed: i64, cfg: &GenConfig, rect: ChunkRect) -> Result<HashMap<(i32, i32), MapSample>, String> {
+    let mut e = MapEngine::new(4);
+    e.set_inputs(seed, cfg);
+    e.want(rect);
+    let t = Instant::now();
+    while e.pending() > 0 {
+        assert!(t.elapsed() < Duration::from_secs(120), "the map did not finish");
+        e.poll();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    e.poll();
+    if let Some(f) = e.failure.clone() {
+        return Err(f);
+    }
+    let mut out = HashMap::new();
+    for cz in rect.z0..=rect.z1 {
+        for cx in rect.x0..=rect.x1 {
+            let d = e.chunk(cx, cz).ok_or_else(|| format!("the map has no chunk {cx},{cz}"))?;
+            let biomes = *d.biomes.as_deref().ok_or_else(|| format!("the map has no biomes for {cx},{cz}"))?;
+            let cols: &Columns = d.heights.as_deref().ok_or_else(|| format!("the map has no heights for {cx},{cz}"))?;
+            out.insert((cx, cz), MapSample { biomes, ground: cols.ground, surface: cols.surface });
+        }
+    }
+    Ok(out)
+}
+
+/// What the preview sent: its raw chunks, its full chunks, and the failure if the job ended in one.
+struct Preview {
+    raw: HashMap<(i32, i32), Arc<ChunkBlocks>>,
+    full: HashMap<(i32, i32), Arc<ChunkBlocks>>,
+    failure: Option<String>,
+}
+
+fn run_gen3d(req: &Request) -> Preview {
+    let mut g = Gen3d::new(4);
+    g.update(req);
+    let mut p = Preview { raw: HashMap::new(), full: HashMap::new(), failure: None };
+    let t = Instant::now();
+    while g.running {
+        assert!(t.elapsed() < Duration::from_secs(120), "the preview job did not finish");
+        for m in g.poll() {
+            if let Msg3::Chunk { data, .. } = m {
+                let key = (data.cx, data.cz);
+                match data.kind {
+                    Kind::Raw => {
+                        p.raw.insert(key, data);
+                    }
+                    Kind::Full => {
+                        p.full.insert(key, data);
+                    }
+                    Kind::Far => {}
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    p.failure = g.failure.clone();
+    p
+}
+
+#[derive(Default)]
+struct Tally {
+    cases: usize,
+    /// Chunk comparisons made (map samples, raw chunks, populated chunks).
+    compared: usize,
+    refused: usize,
+    mismatches: usize,
+}
+
+/// One case: returns the problems found (empty = the pipeline equals the server).
+fn check_case(seed: i64, cfg: &GenConfig, cx0: i32, cz0: i32, tally: &mut Tally) -> Vec<String> {
+    let mut problems = Vec::new();
+    let rect = ChunkRect { x0: cx0, z0: cz0, x1: cx0 + AREA - 1, z1: cz0 + AREA - 1 };
+    let cells: Vec<(i32, i32)> = (rect.z0..=rect.z1).flat_map(|cz| (rect.x0..=rect.x1).map(move |cx| (cx, cz))).collect();
+    let cfg_arc = Arc::new(cfg.clone());
+
+    // (a) and (b), the server side: the generator's own output for the area
+    let server: HashMap<(i32, i32), RawRef> = match guard(|| -> HashMap<(i32, i32), RawRef> {
+        let mut g = OverworldGenerator::with_config(seed, cfg_arc.clone());
+        cells
+            .iter()
+            .map(|&(cx, cz)| {
+                let raw = g.generate(cx, cz);
+                let mut stage0 = vec![0u8; CHUNK_BLOCKS];
+                let mut cols = None;
+                g.generate_stages(cx, cz, &mut stage0, &mut |s, b| {
+                    if s == 0 {
+                        cols = Some(columns_of(b));
+                    }
+                });
+                let cols = cols.expect("the terrain stage ran");
+                ((cx, cz), RawRef { raw, ground: cols.ground, surface: cols.surface })
+            })
+            .collect()
+    }) {
+        Ok(s) => s,
+        Err(e) => {
+            problems.push(format!("the server generator crashed on a valid config: {e}"));
+            return problems;
+        }
+    };
+
+    // (a) the 2D map samples
+    match map_samples(seed, cfg, rect) {
+        Err(e) => problems.push(format!("the map engine failed: {e}")),
+        Ok(map) => {
+            for &c in &cells {
+                let (m, s) = (&map[&c], &server[&c]);
+                tally.compared += 1;
+                if m.biomes != s.raw.biomes {
+                    problems.push(format!("map biomes of chunk {},{} differ from the generator: {}", c.0, c.1, first_diff_column(&m.biomes, &s.raw.biomes)));
+                }
+                if m.ground != s.ground || m.surface != s.surface {
+                    problems.push(format!("map heights of chunk {},{} differ from the terrain stage", c.0, c.1));
+                }
+            }
+        }
+    }
+
+    // (b) and (c) the preview
+    let preview = run_gen3d(&Request { seed, gen: cfg_arc.clone(), cx0, cz0, n: AREA });
+    for &c in &cells {
+        match preview.raw.get(&c) {
+            None => problems.push(format!("the preview sent no raw chunk {},{}", c.0, c.1)),
+            Some(r) => {
+                tally.compared += 1;
+                let s = &server[&c].raw;
+                if r.ids != s.blocks {
+                    problems.push(format!("raw chunk {},{} differs from generate(): {}", c.0, c.1, first_diff_block(&r.ids, &s.blocks)));
+                } else if r.biomes != s.biomes {
+                    problems.push(format!("raw chunk {},{} biomes differ from generate(): {}", c.0, c.1, first_diff_column(&r.biomes, &s.biomes)));
+                }
+            }
+        }
+    }
+
+    match (guard(|| server_populated(seed, &cfg_arc, rect)), &preview.failure) {
+        (Err(se), Some(pf)) if se.contains(REFUSED) && pf.contains(REFUSED) => tally.refused += 1,
+        (Err(se), pf) if se.contains(REFUSED) => problems.push(format!("the server refused the config ({se}) but the preview did not: {pf:?}")),
+        (Err(se), _) => problems.push(format!("the server generator crashed on a valid config: {se}")),
+        (Ok(_), Some(pf)) => problems.push(format!("the preview failed where the server did not: {pf}")),
+        (Ok(want), None) => {
+            for &c in &cells {
+                match (preview.full.get(&c), want.get(&c)) {
+                    (None, _) => problems.push(format!("the preview sent no populated chunk {},{}", c.0, c.1)),
+                    (Some(got), Some(w)) => {
+                        tally.compared += 1;
+                        if got.ids != w.ids {
+                            let diffs: Vec<String> = got
+                                .ids
+                                .iter()
+                                .zip(&w.ids)
+                                .enumerate()
+                                .filter(|(_, (a, b))| a != b)
+                                .take(8)
+                                .map(|(i, (a, b))| format!("({},{},{}) {a}/{b}", i >> 11, i & 127, (i >> 7) & 15))
+                                .collect();
+                            problems.push(format!("populated chunk {},{} differs from the server, first blocks (x,y,z) preview/server: {}", c.0, c.1, diffs.join(" ")));
+                        } else if got.meta != w.meta {
+                            let at = got.meta.iter().zip(&w.meta).position(|(a, b)| a != b).unwrap_or(0);
+                            problems.push(format!("populated chunk {},{} metadata differs from the server at byte {at} (blocks {} and {})", c.0, c.1, 2 * at, 2 * at + 1));
+                        }
+                    }
+                    (Some(_), None) => {}
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// `WG_FUZZ_CASES` / `WG_FUZZ_SEED` from the environment (defaults: 25 cases of the fixed stream).
+fn env_u64(name: &str) -> Option<u64> {
+    std::env::var(name).ok().and_then(|v| {
+        let v = v.trim();
+        match v.strip_prefix("0x") {
+            Some(hex) => u64::from_str_radix(hex, 16).ok(),
+            None => v.parse().ok(),
+        }
+    })
+}
+
+#[test]
+fn random_configs_match_the_server() {
+    quiet_refusals();
+    let cases = env_u64("WG_FUZZ_CASES").map(|n| n as usize).unwrap_or(DEFAULT_CASES);
+    let stream = env_u64("WG_FUZZ_SEED").unwrap_or(DEFAULT_STREAM);
+    // replays one case of the stream (the earlier configs are drawn and skipped, so the case is the same one)
+    let only = env_u64("WG_FUZZ_CASE").map(|n| n as usize);
+    let mut r = Rng(stream);
+    let mut tally = Tally::default();
+    let t0 = Instant::now();
+    for case in 0..cases {
+        let cfg = random_config(&mut r);
+        let seed = r.next_u64() as i64;
+        let cx0 = r.i32(-512, 512);
+        let cz0 = r.i32(-512, 512);
+        let issues = validity(&cfg);
+        assert!(issues.is_empty(), "case {case}: the fuzz made an invalid config: {issues:?}");
+        if only.is_some_and(|o| o != case) {
+            continue;
+        }
+        tally.cases += 1;
+        let problems = check_case(seed, &cfg, cx0, cz0, &mut tally);
+        if !problems.is_empty() {
+            tally.mismatches += problems.len();
+            eprintln!("WG-B7 MISMATCH case {case} (stream {stream:#x}) seed {seed} area {cx0},{cz0} n {AREA}:");
+            for p in &problems {
+                eprintln!("  {p}");
+            }
+            eprintln!("  config: {}", serde_json::to_string(&cfg).unwrap_or_default());
+        }
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    eprintln!(
+        "WG-B7 exactness fuzz: {} cases, {} chunk comparisons (map, raw, populated), {} refused by the generator (population check skipped), {} mismatches, {secs:.1} s (stream {stream:#x})",
+        tally.cases, tally.compared, tally.refused, tally.mismatches
+    );
+    assert_eq!(tally.mismatches, 0, "the World Studio pipeline differs from the server generator (see the MISMATCH lines above)");
+}
