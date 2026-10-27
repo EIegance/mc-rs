@@ -299,7 +299,8 @@ impl AdminServer {
         WorldInfo {
             seed: host.server.world.source.as_ref().map_or(0, |s| s.seed),
             level_name: host.level.level_name.clone(),
-            bounds: Bounds { min_y: 0, max_y: 255 },
+            // (inclusive top, as the protocol always had it: vanilla is 0..255)
+            bounds: { let b = host.server.world.bounds(); Bounds { min_y: b.min_y, max_y: b.max_y - 1 } },
             engine: ENGINE_VERSION,
             versions,
             active,

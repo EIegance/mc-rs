@@ -257,6 +257,14 @@ class CheckMode(unittest.TestCase):
         self.assertEqual(sum(1 for ln in text.splitlines() if H.KEY_ROW.match(ln)), 3)
         self.assertEqual(len(H.read_listed(self.make_repo({H.DOC: text}))), 3)
 
+    def test_the_status_notes_are_copied_and_do_not_disturb_the_site_rows(self):
+        root = self.make_repo({"crates/mc-core/src/world/pistons.rs": "if y >= 256 { }\n"})
+        plain = H.render(H.scan_repo(root))
+        self.assertNotIn("## Status by slice", plain)
+        text = H.render(H.scan_repo(root), "**WG-D2 - done**\n- a note\n")
+        self.assertIn("## Status by slice\n\n**WG-D2 - done**\n- a note\n\n## Summary by category", text)
+        self.assertEqual(len(H.read_listed(self.make_repo({H.DOC: text}))), 1)
+
 
 @unittest.skipUnless(os.environ.get("HEIGHT_AUDIT_REAL"), "set HEIGHT_AUDIT_REAL=1 (about 15 s): the repo-wide --check")
 class RealRepo(unittest.TestCase):

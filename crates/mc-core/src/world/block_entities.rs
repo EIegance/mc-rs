@@ -24,7 +24,7 @@ impl World {
     /// has one, a new one (`createBlockEntity` + `setBlockEntity`); None otherwise or outside y 0..255. A moving
     /// block entity waiting in the pending list is only found through `lookup_block_entity`.
     pub fn get_block_entity(&mut self, x: i32, y: i32, z: i32) -> Option<&mut BlockEntity> {
-        if !(0..256).contains(&y) {
+        if !self.y_in_world(y) {
             return None;
         }
         if matches!(self.lookup_block_entity(x, y, z), pistons::Found::None) {

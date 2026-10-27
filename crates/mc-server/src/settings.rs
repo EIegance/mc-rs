@@ -133,6 +133,8 @@ pub struct DedicatedSettings {
     pub worldgen: bool,
     /// `worldgen-preset`: the preset id of a new world (read only when the file has it; `vanilla` otherwise).
     pub worldgen_preset: String,
+    /// `worldgen-height`: the vertical bounds of a new world, `vanilla` (0..256) or `tall` (-128..512); read only when the file has it.
+    pub worldgen_height: String,
     pub max_players: i32,
     pub white_list: bool,
     /// None when the command line named the world.
@@ -218,6 +220,7 @@ impl DedicatedSettings {
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
         let worldgen_preset = if p.contains("worldgen-preset") { p.get_string("worldgen-preset", "vanilla") } else { "vanilla".to_string() };
+        let worldgen_height = if p.contains("worldgen-height") { p.get_string("worldgen-height", "vanilla") } else { "vanilla".to_string() };
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -269,6 +272,7 @@ impl DedicatedSettings {
             mob_difficulty,
             worldgen,
             worldgen_preset,
+            worldgen_height,
             max_players,
             white_list,
             level_name,
@@ -457,6 +461,19 @@ worldgen-preset=rare-diamonds
         assert!(!on && preset == "rare-diamonds" && !notice);
         assert!(!read(b"worldgen=maybe
 ").0);
+    }
+
+    #[test]
+    fn worldgen_height_is_vanilla_unless_the_file_says_otherwise_and_is_never_added_to_the_file() {
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+            (s.worldgen_height.clone(), p.store_text(0))
+        };
+        let (h, file) = read(b"");
+        assert!(h == "vanilla" && !file.contains("worldgen-height"), "{file}");
+        assert_eq!(read(b"worldgen-height=tall
+").0, "tall");
     }
 
     #[test]

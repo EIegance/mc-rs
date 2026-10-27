@@ -27,6 +27,7 @@ fn config(dir: &Path, worldgen: Option<&str>) -> HostConfig {
         seed: 4242,
         generate_structures: false,
         worldgen: worldgen.map(String::from),
+        worldgen_bounds: None,
         ..HostConfig::integrated(dir.join("world"), "wghost", 0, 0, dir.to_path_buf())
     }
 }
@@ -192,4 +193,47 @@ fn publishing_snapshots_the_frontier_including_chunks_only_in_memory() {
     // after a restart the frontier is still there and the chunk source has it
     let host = open(&tmp.0, Some("vanilla"));
     assert!(host.server.world.source.as_ref().unwrap().blend.as_ref().unwrap().frontier().contains(150, 150));
+}
+
+/// WG-D2: a new world opts in to taller bounds at creation (`worldgen/bounds.txt`), keeps them after a restart, and its bands survive a
+/// save. A vanilla-bounds world writes no bounds file and has no bands.
+#[test]
+fn a_world_created_tall_keeps_its_bounds_and_bands_across_a_restart() {
+    use mc_worldgen_config::WorldBounds;
+    let tmp = Temp::new("tall");
+    let cfg = |dir: &Path, bounds| HostConfig { worldgen_bounds: bounds, ..config(dir, Some("vanilla")) };
+    let (x, z) = (8, 8);
+    {
+        let mut host = Host::open(cfg(&tmp.0, Some(WorldBounds::TALL)), |_, _| {}).expect("opens");
+        assert_eq!(host.worldgen.as_ref().unwrap().bounds, WorldBounds::TALL);
+        assert_eq!(host.server.world.bounds(), WorldBounds::TALL);
+        let text = std::fs::read_to_string(tmp.0.join("world").join("worldgen").join("bounds.txt")).unwrap();
+        assert_eq!(text.replace("\r\n", "\n"), "min_y=-128\nmax_y=512\n");
+        let w = &mut host.server.world;
+        assert!(w.set_block_with_metadata(x, 400, z, 1, 0, 3) && w.set_block_with_metadata(x, -100, z, 4, 0, 3));
+        assert_eq!((w.get_block(x, 400, z), w.get_block(x, -100, z), w.get_block(x, 512, z)), (1, 4, 0));
+        host.save(true);
+    }
+    // restart: the world's own bounds win over whatever the config asks for now
+    let mut host = Host::open(cfg(&tmp.0, None), |_, _| {}).expect("reopens");
+    assert_eq!(host.server.world.bounds(), WorldBounds::TALL);
+    host.server.world.load_chunk(0, 0);
+    let w = &mut host.server.world;
+    assert_eq!((w.get_block(x, 400, z), w.get_block(x, -100, z)), (1, 4));
+    drop(host);
+
+    let tmp = Temp::new("vanilla-bounds");
+    let host = Host::open(cfg(&tmp.0, None), |_, _| {}).expect("opens");
+    assert_eq!(host.server.world.bounds(), WorldBounds::VANILLA);
+    assert!(!tmp.0.join("world").join("worldgen").join("bounds.txt").exists());
+}
+
+#[test]
+fn the_height_setting_is_listed_with_the_values_the_server_knows() {
+    let listed = mc_settings::setting("worldgen-height").expect("the row");
+    let ids: Vec<&str> = match listed.control {
+        mc_settings::Control::Choice(list) => list.iter().map(|(id, _)| *id).collect(),
+        _ => panic!("a choice"),
+    };
+    assert_eq!(ids, ["vanilla", "tall"]);
 }

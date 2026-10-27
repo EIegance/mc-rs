@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use crate::biome::Biome;
 use crate::block::{self, Material};
 use crate::chunk::{Chunk, Section, TickEntry};
+use mc_worldgen_config::WorldBounds;
 use crate::overworld::OverworldGenerator;
 use crate::tree::LargeOakTreeFeature;
 use mc_jvm::JavaRandom;
@@ -921,6 +922,9 @@ pub struct World {
     pub empty_for_missing: bool,
     /// The `EmptyChunk` a client world answers for a chunk that has not arrived (reset before every mutable use: it stores nothing).
     empty_chunk: Chunk,
+    /// Not vanilla (extension `worldgen`, WG-D2): the world's vertical bounds. Vanilla (`0..256`) by default: then no chunk has bands and every
+    /// accessor takes its old path. Set with [`World::set_bounds`] before chunks load.
+    bounds: WorldBounds,
     /// A client world's `Dimension.biomeSource` (no chunk source): `new BiomeSource(world)` over the settings' seed, which the client makes
     /// 0 (`new WorldSettings(0L, ..)`); made on first use.
     client_biome_source: Option<Box<crate::biome_source::BiomeSource>>,
@@ -1116,6 +1120,7 @@ impl World {
             assumed_loaded: Default::default(),
             empty_for_missing: false,
             empty_chunk: Chunk::empty(0, 0),
+            bounds: WorldBounds::VANILLA,
             client_biome_source: None,
             empty_biomes: Box::new([255; 256]),
             source: None,
@@ -1459,7 +1464,8 @@ impl World {
         -1
     }
 
-    pub fn insert_chunk(&mut self, chunk: Chunk) {
+    pub fn insert_chunk(&mut self, mut chunk: Chunk) {
+        chunk.adopt_bounds(self.bounds);
         // WorldChunk.load -> World.loadBlockEntities: the moving blocks of the chunk join the ticking (or pending) list
         let moving: Vec<_> = chunk
             .block_entities
@@ -1622,6 +1628,7 @@ impl World {
         c.gen_stamp = self.source.as_ref().and_then(|s| s.gen_stamp.clone());
         c.gen_blended = (c.gen_blended || blended) && c.gen_stamp.is_some();
         self.chunk_list.push((cx, cz));
+        c.adopt_bounds(self.bounds);
         self.chunks.insert((cx, cz), c);
         // chunk.load(): adds its entities / block entities to the world (none when generated)
         // population's features are their own instances with notifyNeighbors = false, even when this chunk is
@@ -1872,12 +1879,53 @@ impl World {
 
     /// `isAreaLoaded(minX, minY, minZ, maxX, maxY, maxZ)`.
     pub fn is_area_loaded_box(&self, min_x: i32, min_y: i32, min_z: i32, max_x: i32, max_y: i32, max_z: i32) -> bool {
-        if max_y >= 0 && min_y < 256 {
+        if max_y >= self.bounds.min_y && min_y < self.bounds.max_y {
             // (the scan over the chunk range, memoised per range and loaded-set generation: `ChunkLookup::area_loaded`)
             self.chunks.area_loaded(min_x >> 4, min_z >> 4, max_x >> 4, max_z >> 4, &self.assumed_loaded)
         } else {
             false
         }
+    }
+
+    /// The world's vertical bounds (vanilla `0..256` unless the world opted in).
+    #[inline]
+    pub fn bounds(&self) -> WorldBounds {
+        self.bounds
+    }
+
+    /// Set the world's bounds (a world is opened with them: the server reads `worldgen/bounds.txt`). Chunks loaded afterwards get bands; the
+    /// ones already loaded are widened. Vanilla bounds change nothing.
+    pub fn set_bounds(&mut self, b: WorldBounds) {
+        self.bounds = b;
+        if !b.is_vanilla() {
+            for k in self.chunk_list.clone() {
+                if let Some(c) = self.chunks.get_mut(&k) {
+                    c.adopt_bounds(b);
+                }
+            }
+        }
+    }
+
+    /// `y` is a block row of this world: the core band, or inside the bands of an extended world.
+    #[inline]
+    pub fn y_in_world(&self, y: i32) -> bool {
+        self.bounds.contains_y(y)
+    }
+
+    /// The chunk of a block outside the core band, loaded or generated as `getChunkAt` does (None for a client's missing chunk), with the
+    /// band that holds `y` parsed. A band that cannot be read stays air (the error is not a vanilla outcome: the chunk keeps its stored blob).
+    #[inline(never)]
+    fn band_chunk(&mut self, cx: i32, cz: i32, y: i32) -> Option<&mut Chunk> {
+        let has_sky = self.has_sky_light;
+        if !self.chunks.contains_key(&(cx, cz)) {
+            if self.empty_for_missing {
+                return None;
+            }
+            self.chunk_at(cx, cz);
+        }
+        let c = self.chunks.get_mut(&(cx, cz))?;
+        let _ = c.ensure_band_at(y, has_sky);
+        Some(c)
     }
 
     /// `getBlock(x, y, z)`. (SP10: a small inlinable body for the common case, a chunk found in the slot cache; the rest
@@ -1894,8 +1942,11 @@ impl World {
 
     #[inline(never)]
     fn get_block_slow(&mut self, x: i32, y: i32, z: i32) -> i32 {
-        if !in_world(x, z) || !(0..256).contains(&y) {
+        if !in_world(x, z) || !self.bounds.contains_y(y) {
             return 0;
+        }
+        if (y as u32) >= 256 {
+            return self.band_chunk(x >> 4, z >> 4, y).map_or(0, |c| c.get_block(x & 15, y, z & 15));
         }
         // a loaded chunk in one lookup; otherwise getChunkAt loads or generates it
         if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
@@ -1920,8 +1971,11 @@ impl World {
 
     #[inline(never)]
     fn get_block_metadata_slow(&mut self, x: i32, y: i32, z: i32) -> i32 {
-        if !in_world(x, z) || !(0..256).contains(&y) {
+        if !in_world(x, z) || !self.bounds.contains_y(y) {
             return 0;
+        }
+        if (y as u32) >= 256 {
+            return self.band_chunk(x >> 4, z >> 4, y).map_or(0, |c| c.get_metadata(x & 15, y, z & 15));
         }
         if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
             return c.get_metadata(x & 15, y, z & 15);
@@ -2062,8 +2116,11 @@ impl World {
     /// `setBlockWithMetadata(x, y, z, block, metadata, flags)`: flag 1 updates the neighbours (with the old block
     /// id), flag 2 notifies listeners (none here). Blocks with unported callbacks panic.
     pub fn set_block_with_metadata(&mut self, x: i32, y: i32, z: i32, id: i32, metadata: i32, flags: i32) -> bool {
-        if !in_world(x, z) || !(0..256).contains(&y) {
+        if !in_world(x, z) || !self.bounds.contains_y(y) {
             return false;
+        }
+        if (y as u32) >= 256 {
+            return self.set_block_band(x, y, z, id, metadata);
         }
         // (`getChunkAt`: a chunk that is not loaded is loaded or generated)
         self.chunk_at(x >> 4, z >> 4);
@@ -2083,6 +2140,34 @@ impl World {
             }
         }
         changed
+    }
+
+    /// `setBlockWithMetadata` for a block row outside the core band (WG-D2): the block and its metadata go into the band's section (created
+    /// when the block is not air), the section's counters, the column's height and the chunk's block entity map follow. NOT done yet, because
+    /// they belong to the slices after this one: sky / block light (D4), the add / remove callbacks and neighbour updates of the block
+    /// (D3: fluids, redstone, falling blocks), and the block-change packet (D5: today's carries y in a byte). Returns whether a block changed.
+    fn set_block_band(&mut self, x: i32, y: i32, z: i32, id: i32, metadata: i32) -> bool {
+        let has_sky = self.has_sky_light;
+        let (lx, lz) = (x & 15, z & 15);
+        let Some(c) = self.band_chunk(x >> 4, z >> 4, y) else { return false };
+        let old = c.get_block(lx, y, lz);
+        let old_meta = c.get_metadata(lx, y, lz);
+        if old == id && old_meta == metadata {
+            return false;
+        }
+        assert!(
+            in_bitmap(&REMOVABLE_MAP, old) && in_bitmap(&PLACEABLE_MAP, id),
+            "block callbacks not ported yet (replacing {old} with {id})"
+        );
+        if !c.set_block(lx, y, lz, id, metadata, has_sky) {
+            return false;
+        }
+        if old != id && block::has_block_entity(old) {
+            c.block_entities.remove(&crate::chunk::BlockPos { x: lx, y, z: lz });
+            c.forget_kept_block_entity(x, y, z);
+        }
+        c.update_column_height_after_write(lx, y, lz, id);
+        true
     }
 
     /// `LeavesBlock.onRemoved`: every leaves block in the 3x3x3 around gets the decay-check flag (metadata | 8),
@@ -2125,8 +2210,19 @@ impl World {
     /// `World.setBlockMetadata(x, y, z, metadata, flags)` -> `WorldChunk.setBlockMetadataAt`; flag 1 updates the
     /// neighbours. Blocks with block entities are not ported yet and panic.
     pub fn set_block_metadata(&mut self, x: i32, y: i32, z: i32, metadata: i32, flags: i32) -> bool {
-        if !in_world(x, z) || !(0..256).contains(&y) {
+        if !in_world(x, z) || !self.bounds.contains_y(y) {
             return false;
+        }
+        if (y as u32) >= 256 {
+            let Some(c) = self.band_chunk(x >> 4, z >> 4, y) else { return false };
+            let (lx, lz) = (x & 15, z & 15);
+            if c.section_at(y).is_none() || c.get_metadata(lx, y, lz) == metadata {
+                return false;
+            }
+            c.section_at_mut(y).expect("checked above").set_metadata(lx, y & 15, lz, metadata);
+            // (no neighbour updates, light or packets for a band row yet: see `set_block_band`)
+            let _ = flags;
+            return true;
         }
         let c = self.loaded_mut(x >> 4, z >> 4);
         let Some(s) = c.sections[(y >> 4) as usize].as_mut() else { return false };

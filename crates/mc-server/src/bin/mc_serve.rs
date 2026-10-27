@@ -188,6 +188,7 @@ fn main() {
         enchanting_rework,
         mob_difficulty,
         worldgen: s.worldgen.then(|| s.worldgen_preset.clone()),
+        worldgen_bounds: (s.worldgen_height == "tall").then_some(mc_worldgen_config::WorldBounds::TALL),
         max_players: max,
         spawn_protection,
         allow_flight,

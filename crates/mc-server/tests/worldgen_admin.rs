@@ -30,6 +30,7 @@ fn config(dir: &Path, worldgen: Option<&str>) -> HostConfig {
         seed: 4242,
         generate_structures: false,
         worldgen: worldgen.map(String::from),
+        worldgen_bounds: None,
         ..HostConfig::integrated(dir.join("world"), "wgadmin", 0, 0, dir.to_path_buf())
     }
 }

@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-pub use mc_worldgen_config::{WorldgenConfig, PRESETS};
+pub use mc_worldgen_config::{WorldBounds, WorldgenConfig, PRESETS};
 use mc_worldgen_config::{GenConfig, GenStamp, WorldGenStore};
 
 use crate::biome_layer::WorldGeneratorType;
@@ -25,6 +25,8 @@ pub struct WorldGenSetup {
     pub stamp: GenStamp,
     /// The frontier of the active version (WG-C1); `None` when it has none.
     pub blend: Option<Arc<BlendContext>>,
+    /// The world's vertical bounds (WG-D2; `worldgen/bounds.txt`, vanilla `0..256` when it has none).
+    pub bounds: WorldBounds,
 }
 
 /// The config a new world starts with for a preset id and the level type. `vanilla` means "the level type's own vanilla config"
@@ -42,14 +44,25 @@ impl WorldGenSetup {
         let active = store.active_config().map_err(|e| e.to_string())?;
         let stamp = store.active_stamp();
         let blend = BlendContext::from_store(&store);
-        Ok(Self { store, config: Arc::new(active.gen), stamp, blend })
+        let bounds = WorldBounds::load(store.world_dir()).map_err(|e| e.to_string())?;
+        Ok(Self { store, config: Arc::new(active.gen), stamp, blend, bounds })
     }
 
     /// Make the folder of a new world (`world_dir` is created if needed).
     pub fn create(world_dir: &Path, preset_id: &str, generator_type: WorldGeneratorType) -> Result<Self, String> {
+        Self::create_with_bounds(world_dir, preset_id, generator_type, WorldBounds::VANILLA)
+    }
+
+    /// [`WorldGenSetup::create`] with the world's vertical bounds (a world opts in to the deep / high bands at creation; vanilla bounds write no file).
+    pub fn create_with_bounds(world_dir: &Path, preset_id: &str, generator_type: WorldGeneratorType, bounds: WorldBounds) -> Result<Self, String> {
         let first = initial_config(preset_id, generator_type)?;
+        bounds.validate()?;
         std::fs::create_dir_all(world_dir).map_err(|e| format!("{}: {e}", world_dir.display()))?;
-        Self::from_store(WorldGenStore::create(world_dir, &first).map_err(|e| e.to_string())?)
+        let store = WorldGenStore::create(world_dir, &first).map_err(|e| e.to_string())?;
+        if !bounds.is_vanilla() {
+            bounds.save(world_dir).map_err(|e| e.to_string())?;
+        }
+        Self::from_store(store)
     }
 
     /// The folder of an existing world; `Ok(None)` when it has none (vanilla). A damaged folder is an error.

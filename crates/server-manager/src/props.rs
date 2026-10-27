@@ -494,6 +494,7 @@ mod tests {
         assert_eq!(default("announce-achievements"), "false");
         assert_eq!(default("worldgen"), "false");
         assert_eq!(default("worldgen-preset"), "vanilla");
+        assert_eq!(default("worldgen-height"), "vanilla");
         assert_eq!(find("share-skins").unwrap().kind, Kind::Bool);
         assert_eq!(find("simulation-distance").unwrap().kind, Kind::Int(1, 15));
         // every server key the registry names is a row here or a vanilla key
