@@ -22,8 +22,11 @@ pub struct Wiring {
     pub show: Show,
     /// The 3D view's mode while the page is open (caves x-ray for the cave page, the ore view for ores).
     pub mode: Mode,
-    /// What the 2D map remakes for an edit of this page, and what the 3D view does.
+    /// What the 2D map remakes for an edit of this page, and what the 3D view does (the engines decide this themselves; the
+    /// table is what the tests hold them to).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub map: Change,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub view3d: Change3d,
     /// The "effect" hint under the page's heading.
     pub text: &'static str,
