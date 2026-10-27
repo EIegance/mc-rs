@@ -274,6 +274,7 @@ fn biomes_are_dithered_not_cut_in_a_line() {
             let m = make(&mut g, cx, 1);
             let p = make(&mut plain, cx, 1);
             let o = old.biome_source.get_biomes(cx * 16, 16, 16, 16);
+            #[allow(clippy::needless_range_loop)]
             for i in 0..256 {
                 total += 1;
                 if m.biomes[i] == o[i] && o[i] != p.biomes[i] {

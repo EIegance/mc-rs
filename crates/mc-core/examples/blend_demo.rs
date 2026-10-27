@@ -159,7 +159,7 @@ fn ground(r: &RawChunk, x: usize, z: usize) -> i32 {
 fn max_step(map: &BTreeMap<(i32, i32), RawChunk>) -> i32 {
     let at = |wx: i32, wz: i32| map.get(&(wx.div_euclid(16), wz.div_euclid(16))).map(|r| ground(r, wx.rem_euclid(16) as usize, wz.rem_euclid(16) as usize));
     let mut worst = 0;
-    for (&(cx, cz), _) in map {
+    for &(cx, cz) in map.keys() {
         for x in 0..16 {
             for z in 0..16 {
                 let (wx, wz) = (cx * 16 + x, cz * 16 + z);
