@@ -830,6 +830,9 @@ pub struct StructureFeature {
     opts: StructOptions,
     /// False: no new starts are made (starts already saved keep placing their pieces). `GenConfig.structures`.
     enabled: bool,
+    /// Extension `worldgen` (WG-C3): the blend context of the world. A new start is not made where a foreign (old) chunk is within
+    /// reach of its pieces, so the seam never cuts a structure. `None` = vanilla.
+    blend: Option<std::sync::Arc<crate::blend::BlendContext>>,
 }
 
 /// The constructor options of the structure features (`VillageStructure(Map)`, `MineshaftStructure(Map)`,
@@ -868,7 +871,13 @@ impl StructureFeature {
             dirty: false,
             opts: StructOptions::default(),
             enabled: true,
+            blend: None,
         }
+    }
+
+    /// Extension `worldgen` (WG-C3): give the feature the world's blend context (`None`: vanilla).
+    pub fn set_blend(&mut self, blend: Option<std::sync::Arc<crate::blend::BlendContext>>) {
+        self.blend = blend;
     }
 
     /// The overworld's feature of `kind` with the numbers of a config (`StructureConfig::default()` is [`StructureFeature::new`]).
@@ -1068,6 +1077,11 @@ impl StructureFeature {
         }
         self.random.next_int();
         if self.is_feature_chunk(sx, sz, ctx) {
+            // chunk blending: no new start within reach of a chunk the previous config made (its pieces would be cut at the seam).
+            // Strongholds are exempt: their three positions are fixed and a lost one cannot come back (the End must stay reachable).
+            if self.kind != StartKind::Stronghold && self.blend.as_ref().is_some_and(|b| b.blocks_new_start(sx, sz)) {
+                return;
+            }
             let start = self.create_start(sx, sz, ctx);
             self.starts.push(start);
             self.map.insert(key, self.starts.len() - 1);

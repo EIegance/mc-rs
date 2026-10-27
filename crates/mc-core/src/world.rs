@@ -2732,6 +2732,9 @@ impl ChunkSource {
     /// blending). The terrain workers' queue is dropped (their chunks were made without it).
     pub fn set_blend(&mut self, blend: Option<std::sync::Arc<crate::blend::BlendContext>>) {
         self.generator.set_blend(blend.clone().map(|ctx| self.blend_link(ctx)));
+        for f in self.structures.iter_mut().flatten() {
+            f.set_blend(blend.clone());
+        }
         self.blend = blend;
         #[cfg(feature = "perf-layer")]
         {

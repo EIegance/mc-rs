@@ -16,6 +16,9 @@
 //! * **Sea level** is mixed with the same weight (a stepped water ramp between two sea levels), per column.
 //! * **Biomes** are dithered from the old to the new with a noise threshold, so surface blocks and colours do not follow a line.
 //! * **Beaches**: in the zone, ground within two blocks of the local sea level is sand.
+//! * **Rivers** (WG-C3): an old river biome is kept while the old weight is above [`RIVER_WEIGHT`] (no dither) and its channel gets a
+//!   wider blend ([`RIVER_WIDTH_MUL`]), so the valley goes on into the zone.
+//! * **Carvers** (WG-C3): [`CarvePlan`]: each carver start belongs to the old or the new config as a whole (see `carve_chunk_mixed`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,12 +26,22 @@ use std::sync::Arc;
 use mc_worldgen_config::{GenConfig, GenStamp};
 
 use super::OverworldGenerator;
-use crate::blend::{blend_width, BlendContext, GRID};
+use crate::blend::{blend_width, BlendContext, GRID, MAX_BLEND_BLOCKS};
 
 /// The steepest slope of the transition, blocks of height per block of width: a height difference of 20 gets 40 blocks of width.
 pub const MAX_SLOPE: f32 = 0.5;
 /// Extra width where the old and the new biome at a point differ: room for the biome dither.
 pub const BIOME_TERM: f32 = 8.0;
+/// The blend width along an old river's channel is this many times the ordinary one (at most [`crate::blend::MAX_BLEND_BLOCKS`]).
+pub const RIVER_WIDTH_MUL: f32 = 1.75;
+/// An old river biome stays (no dither) while the old weight of the column is above this (plan: 0.3).
+pub const RIVER_WEIGHT: f32 = 0.3;
+
+/// River and frozen river.
+fn is_river(biome: i32) -> bool {
+    biome == 7 || biome == 11
+}
+
 /// Grid rows (k) of the density grid.
 const SY: usize = 17;
 
@@ -140,7 +153,10 @@ impl BlendPlan {
             for x in 0..16usize {
                 let i = x | z << 4;
                 let old = self.old_biome[i];
-                if old != 255 && self.weight[i] > 0.0 {
+                // an old river is not dithered: it continues as a whole while the old terrain still has some weight
+                if old != 255 && is_river(old as i32) && self.weight[i] > RIVER_WEIGHT {
+                    biomes[i] = old as i32;
+                } else if old != 255 && self.weight[i] > 0.0 {
                     let n = dither_noise(seed, cx.wrapping_mul(16).wrapping_add(x as i32), cz.wrapping_mul(16).wrapping_add(z as i32));
                     if self.weight[i] > 0.5 + 0.2 * n {
                         biomes[i] = old as i32;
@@ -151,7 +167,29 @@ impl BlendPlan {
     }
 }
 
+/// The carvers' view of the old chunks around a new chunk (WG-C3).
+pub(super) struct CarvePlan {
+    pub map: crate::blend::CarveMap,
+    /// The old config of each stamp of the map (`None`: it cannot be run, its starts are the new config's).
+    pub olds: Vec<Option<Arc<GenConfig>>>,
+    /// The widest carver reach (chunks) the map's window supports.
+    pub max_band: i32,
+}
+
+/// Half the side of the carve window for ordinary ranges (<= 8): starts within 8 of the chunk, each looking 8 further.
+const CARVE_HALF_SMALL: i32 = 16;
+const CARVE_HALF_LARGE: i32 = 32;
+
 impl OverworldGenerator {
+    /// The carver plan of chunk (cx, cz): `None` when no foreign chunk can matter (the plain carvers run).
+    pub(super) fn carve_plan(&self, cx: i32, cz: i32) -> Option<CarvePlan> {
+        let bg = self.blend.as_ref()?;
+        let half = if self.config.carvers.range <= 8 { CARVE_HALF_SMALL } else { CARVE_HALF_LARGE };
+        let map = bg.link.ctx.carve_map(cx, cz, half)?;
+        let olds = map.stamps.iter().map(|s| bg.config_of(s)).collect();
+        Some(CarvePlan { map, olds, max_band: half / 2 })
+    }
+
     /// The old generator for `key`, made on first use. `None` when its config cannot be run.
     fn old_generator<'a>(&self, bg: &'a mut BlendGen, key: &Option<GenStamp>) -> Option<&'a mut OverworldGenerator> {
         if !bg.olds.contains_key(key) {
@@ -231,7 +269,12 @@ impl OverworldGenerator {
                 let h_new = new_surface.map_or(0.0, |(y, _)| y);
                 let new_biome = new_biomes[4 * ix + 17 * 4 * iz];
                 let term = if old_biome != 255 && old_biome as i32 != new_biome { BIOME_TERM } else { 0.0 };
-                let width = blend_width(h_old - h_new, MAX_SLOPE, term);
+                let mut width = blend_width(h_old - h_new, MAX_SLOPE, term);
+                // an old river keeps its valley further into the zone: the weight is higher along its channel (a function of the
+                // grid point, as everything else)
+                if is_river(old_biome as i32) && !is_river(new_biome) {
+                    width = (width * RIVER_WIDTH_MUL).min(MAX_BLEND_BLOCKS as f32);
+                }
                 let w = smootherstep(1.0 - (p.nearest.distance - 1.0).max(0.0) / width);
                 if w <= 0.0 {
                     continue;
@@ -351,6 +394,29 @@ mod tests {
         let mut biomes = vec![0i32; 256];
         plan.dither_biomes(7, 0, 0, &mut biomes);
         assert!(biomes.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn an_old_river_is_not_dithered_while_it_has_weight() {
+        let mut plan = BlendPlan { grid: Vec::new(), sea: [63; 256], zone: [true; 256], weight: [0.35; 256], old_biome: [7; 256] };
+        // weight 0.35 is below the dither threshold (0.3 .. 0.7) almost everywhere: an ordinary old biome is dropped, a river stays
+        let mut kept = [0usize; 2];
+        for (k, old) in [1u8, 7].into_iter().enumerate() {
+            plan.old_biome = [old; 256];
+            for chunk in 0..16 {
+                let mut biomes = vec![0i32; 256];
+                plan.dither_biomes(5, chunk, -chunk, &mut biomes);
+                kept[k] += biomes.iter().filter(|&&b| b == old as i32).count();
+            }
+        }
+        assert!(kept[0] < 16 * 256 / 20, "an ordinary biome at weight 0.35 is almost all new: {}", kept[0]);
+        assert_eq!(kept[1], 16 * 256, "the river is kept everywhere");
+        // below the river weight it goes through the dither like any other biome
+        plan.weight = [0.2; 256];
+        let mut biomes = vec![0i32; 256];
+        plan.dither_biomes(5, 0, 0, &mut biomes);
+        assert!(biomes.iter().all(|&b| b == 0));
+        assert!(is_river(11) && !is_river(1));
     }
 
     #[test]

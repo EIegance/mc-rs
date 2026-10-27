@@ -28,6 +28,7 @@ fn extreme() -> WorldgenConfig {
 }
 
 struct Fixture {
+    seed: i64,
     _dir: tempfile::TempDir,
     world_dir: std::path::PathBuf,
     setup: WorldGenSetup,
@@ -37,15 +38,23 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with(extreme())
+}
+
+fn fixture_with(cfg: WorldgenConfig) -> Fixture {
+    fixture_seeded(SEED, cfg)
+}
+
+fn fixture_seeded(seed: i64, cfg: WorldgenConfig) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let world_dir = dir.path().join("w");
     let mut setup = WorldGenSetup::create(&world_dir, "vanilla", WorldGeneratorType::Default).unwrap();
     let mut w = World::new(true);
-    let mut s = ChunkSource::with_config(SEED, WorldGeneratorType::Default, false, setup.config.clone());
+    let mut s = ChunkSource::with_config(seed, WorldGeneratorType::Default, false, setup.config.clone());
     s.gen_stamp = Some(setup.stamp.clone());
     w.source = Some(Box::new(s));
     w.storage = Some(RegionStorage::new(&world_dir));
-    w.seed_unpinned(SEED);
+    w.seed_unpinned(seed);
     for cx in 0..3 {
         for cz in 0..3 {
             w.load_chunk(cx, cz);
@@ -53,9 +62,8 @@ fn fixture() -> Fixture {
     }
     let old: BTreeSet<(i32, i32)> = (-12..12).flat_map(|x| (-12..12).map(move |z| (x, z))).filter(|&(x, z)| w.chunk(x, z).is_some()).collect();
     w.save_all_chunks().unwrap();
-    let cfg = extreme();
     setup.publish(&cfg).unwrap();
-    Fixture { _dir: dir, world_dir, setup, old, new_cfg: Arc::new(cfg.gen) }
+    Fixture { seed, _dir: dir, world_dir, setup, old, new_cfg: Arc::new(cfg.gen) }
 }
 
 impl Fixture {
@@ -72,7 +80,7 @@ impl Fixture {
     }
 
     fn generator(&self, ctx: Option<Arc<BlendContext>>) -> OverworldGenerator {
-        let mut g = OverworldGenerator::with_config(SEED, self.new_cfg.clone());
+        let mut g = OverworldGenerator::with_config(self.seed, self.new_cfg.clone());
         g.set_blend(ctx.map(|ctx| BlendLink { ctx, unstamped: Arc::new(GenConfig::vanilla(BaseKind::VanillaDefault)) }));
         g
     }
@@ -80,6 +88,8 @@ impl Fixture {
 
 struct Made {
     terrain: Vec<u8>,
+    /// After the surface stage, before the carvers.
+    terrain_after_surface: Vec<u8>,
     blocks: Vec<u8>,
     biomes: Vec<i32>,
     blended: bool,
@@ -88,12 +98,16 @@ struct Made {
 fn make(g: &mut OverworldGenerator, cx: i32, cz: i32) -> Made {
     let mut blocks = vec![0u8; mc_core::overworld::CHUNK_BLOCKS];
     let mut terrain = Vec::new();
+    let mut terrain_after_surface = Vec::new();
     let biomes = g.generate_stages(cx, cz, &mut blocks, &mut |stage, b| {
         if stage == 0 {
             terrain = b.to_vec();
         }
+        if stage == 1 {
+            terrain_after_surface = b.to_vec();
+        }
     });
-    Made { terrain, blocks, biomes, blended: g.last_blended() }
+    Made { terrain, terrain_after_surface, blocks, biomes, blended: g.last_blended() }
 }
 
 /// The y of the highest stone-like block of a column (not air, not water).
@@ -199,11 +213,20 @@ fn far_chunks_are_exactly_the_plain_generator() {
         let ctx = f.context(|_, _| true);
         let mut with = f.generator(Some(ctx));
         let mut without = f.generator(None);
-        for (cx, cz) in [(3 + 8, 1), (-9, -9), (1, 20), (40, -40), (3 + 7, 1)] {
+        // beyond the carvers' reach of the old chunks (8 + 8 chunks) nothing differs at all
+        for (cx, cz) in [(30, 1), (-25, -25), (1, 30), (40, -40)] {
             let a = make(&mut with, cx, cz);
             let b = make(&mut without, cx, cz);
             assert!(!a.blended, "chunk {cx},{cz}");
             assert_eq!(a.blocks, b.blocks, "chunk {cx},{cz}");
+            assert_eq!(a.biomes, b.biomes);
+        }
+        // beyond the density zone the terrain, surface and biomes are the plain generator's (only old caves continue this far)
+        for (cx, cz) in [(3 + 8, 1), (-9, -9), (1, 20), (3 + 7, 1)] {
+            let a = make(&mut with, cx, cz);
+            let b = make(&mut without, cx, cz);
+            assert!(!a.blended, "chunk {cx},{cz}");
+            assert_eq!(a.terrain, b.terrain, "chunk {cx},{cz}");
             assert_eq!(a.biomes, b.biomes);
         }
         // a chunk inside the reach differs (the control: the context does something)
@@ -400,5 +423,266 @@ fn the_performance_layers_workers_make_the_same_blended_chunks() {
             }
         }
         assert!(a.chunk(3, 1).unwrap().gen_blended);
+    });
+}
+
+// --- WG-C3: carvers, rivers, structures, decoration ----------------------------------------------------------------------------
+
+/// `extreme()` terrain with the carvers changed by `f`.
+fn carver_variant(name: &str, f: impl FnOnce(&mut mc_core::gen_config::CarverConfig)) -> WorldgenConfig {
+    let mut gen = mc_worldgen_config::preset("more-mountains").unwrap().gen;
+    gen.terrain.sea_level = 83;
+    gen.terrain.height_sub = -2.0;
+    f(&mut gen.carvers);
+    WorldgenConfig::new(name, BaseKind::VanillaDefault, gen)
+}
+
+fn vanilla_generator(seed: i64) -> OverworldGenerator {
+    OverworldGenerator::with_config(seed, Arc::new(GenConfig::vanilla(BaseKind::VanillaDefault)))
+}
+
+/// (open cells on the east face of a chunk, of them: continuing one block into the next chunk, continuing 4+ blocks), y 11..=50.
+fn face_stats(before_carvers: &[u8], from: &[u8], to: &[u8]) -> (usize, usize, usize) {
+    let (mut open, mut one, mut four) = (0, 0, 0);
+    for z in 0..16 {
+        for y in 11..=50 {
+            // a cell a carver opened: solid before the carvers, air after
+            if from[15 << 11 | z << 7 | y] == 0 && before_carvers[15 << 11 | z << 7 | y] != 0 {
+                open += 1;
+                let run = (0..16).take_while(|&x| to[x << 11 | z << 7 | y] == 0).count();
+                one += (run >= 1) as usize;
+                four += (run >= 4) as usize;
+            }
+        }
+    }
+    (open, one, four)
+}
+
+/// The cells a chunk's carvers opened: solid after the surface stage, air at the end (y 11..=50, away from lava and the surface).
+fn carved(m: &Made) -> Vec<bool> {
+    (0..16 * 16 * 128).map(|i| i & 127 >= 11 && i & 127 <= 50 && m.terrain_after_surface[i] != 0 && m.blocks[i] == 0).collect()
+}
+
+#[test]
+fn caves_and_ravines_of_the_old_chunks_continue_across_the_seam() {
+    big(|| {
+        // the new config has no carvers at all: whatever is carved next to the old chunks is the old config's tunnels continuing
+        let f = fixture_with(carver_variant("no-carvers", |c| {
+            c.caves.enabled = false;
+            c.ravines.enabled = false;
+        }));
+        let mut with = f.generator(Some(f.context(|_, _| true)));
+        let mut plain = f.generator(None);
+        let mut old = vanilla_generator(f.seed);
+        // the new chunks around the 3 x 3 old ones; the old generator's own chunk there is what the tunnels would have been
+        let (mut want, mut got, mut deep_want, mut deep_got, mut plain_got, mut extra) = (0, 0, 0, 0, 0, 0);
+        for cx in -2..=5 {
+            for cz in -2..=5 {
+                if f.old.contains(&(cx, cz)) {
+                    continue;
+                }
+                let mut blocks = vec![0u8; mc_core::overworld::CHUNK_BLOCKS];
+                let mut before = Vec::new();
+                old.generate_stages(cx, cz, &mut blocks, &mut |stage, b| {
+                    if stage == 1 {
+                        before = b.to_vec();
+                    }
+                });
+                let oracle = Made { terrain: Vec::new(), terrain_after_surface: before, blocks, biomes: Vec::new(), blended: false };
+                let (want_c, m, p) = (carved(&oracle), make(&mut with, cx, cz), make(&mut plain, cx, cz));
+                let (got_c, plain_c) = (carved(&m), carved(&p));
+                // only cells that are rock in both terrains (the blend moves the surface and the caves there)
+                for i in 0..want_c.len() {
+                    let both_solid = oracle.terrain_after_surface[i] != 0 && m.terrain_after_surface[i] != 0;
+                    if want_c[i] && both_solid {
+                        want += 1;
+                        got += got_c[i] as usize;
+                        plain_got += plain_c[i] as usize;
+                        if i >> 11 >= 4 {
+                            deep_want += 1;
+                            deep_got += got_c[i] as usize;
+                        }
+                    }
+                    extra += (got_c[i] && !want_c[i]) as usize;
+                }
+            }
+        }
+        eprintln!("old generator carved {want} cells in the new chunks around the old ones ({deep_want} 4+ blocks from the west edge): blended chunks have {got} ({deep_got}), plain new chunks {plain_got}, other cells carved {extra}");
+        assert!(want >= 300 && deep_want >= 30, "the test needs old tunnels running into the new chunks: {want} / {deep_want}");
+        assert!(got * 10 >= want * 8, "the old tunnels continue: {got} of {want} cells");
+        assert!(deep_got * 10 >= deep_want * 8, "and run on beyond the first blocks: {deep_got} of {deep_want}");
+        assert_eq!(plain_got, 0, "the control (no blending, no carvers) has none");
+        // further out the old starts are fewer (the band ends 8 chunks from the old ones): the old generator's tunnels there are the
+        // ones a start inside the band made
+        let mut per_chunk = Vec::new();
+        for cx in 3..=12 {
+            let mut blocks = vec![0u8; mc_core::overworld::CHUNK_BLOCKS];
+            let mut before = Vec::new();
+            old.generate_stages(cx, 1, &mut blocks, &mut |stage, b| {
+                if stage == 1 {
+                    before = b.to_vec();
+                }
+            });
+            let oracle = Made { terrain: Vec::new(), terrain_after_surface: before, blocks, biomes: Vec::new(), blended: false };
+            let (w, m) = (carved(&oracle), make(&mut with, cx, 1));
+            let g = carved(&m);
+            per_chunk.push((cx, w.iter().filter(|&&b| b).count(), (0..w.len()).filter(|&i| w[i] && g[i]).count()));
+        }
+        eprintln!("(chunk x, cells the old generator carves, of them carved here): {per_chunk:?}");
+    });
+}
+
+#[test]
+fn a_start_belongs_to_one_config_so_neighbouring_new_chunks_agree() {
+    big(|| {
+        // new config with MORE caves than the old one: the old tunnels continue near the seam, the new ones start beyond their band
+        let f = fixture_with(carver_variant("many-caves", |c| {
+            c.caves.rarity = 3;
+            c.caves.count_max = 60;
+        }));
+        let mut g = f.generator(Some(f.context(|_, _| true)));
+        let (mut open, mut one) = (0, 0);
+        // the east face of each new chunk against the west face of the next (x = 15 | x = 0) over a row going away from the seam
+        for cx in 3..16 {
+            let a = make(&mut g, cx, 1);
+            let b = make(&mut g, cx + 1, 1);
+            let (o, n, _) = face_stats(&a.terrain_after_surface, &a.blocks, &b.blocks);
+            open += o;
+            one += n;
+        }
+        eprintln!("row of new chunks: {open} open cells on the shared faces, {one} continue");
+        assert!(open >= 50);
+        assert!(one * 10 >= open * 7, "{one} of {open}: a tunnel never ends in a wall between two new chunks");
+    });
+}
+
+#[test]
+fn rivers_of_the_old_chunks_run_on_into_the_zone() {
+    big(|| {
+        // a seed with a river just east of the old chunks (and none in the new config there: it zooms its river layer twice more), so its own rivers are
+        // elsewhere and whatever continues the old ones is the blend
+        let mut gen = mc_worldgen_config::preset("more-mountains").unwrap().gen;
+        gen.terrain.sea_level = 83;
+        gen.terrain.height_sub = -2.0;
+        gen.layers.river_zoom_extra = 4;
+        let f = fixture_seeded(35, WorldgenConfig::new("other-rivers", BaseKind::VanillaDefault, gen));
+        let mut plain = f.generator(None);
+        let mut with = f.generator(Some(f.context(|_, _| true)));
+        let mut old = vanilla_generator(f.seed);
+        let is_river = |b: i32| b == 7 || b == 11;
+        let (mut old_cols, mut kept, mut plain_kept) = (0, 0, 0);
+        let mut per_chunk = Vec::new();
+        for &(x, z) in f.old.iter().filter(|&&(x, z)| !f.old.contains(&(x + 1, z))) {
+            for dx in 1..=4 {
+                let m = make(&mut with, x + dx, z);
+                let p = make(&mut plain, x + dx, z);
+                let o = old.biome_source.get_biomes((x + dx) * 16, z * 16, 16, 16);
+                let (mut n, mut k) = (0, 0);
+                #[allow(clippy::needless_range_loop)]
+                for i in 0..256 {
+                    if is_river(o[i]) {
+                        n += 1;
+                        k += is_river(m.biomes[i]) as usize;
+                        if dx <= 3 {
+                            plain_kept += is_river(p.biomes[i]) as usize;
+                        }
+                    }
+                }
+                per_chunk.push((dx, n, k));
+                if dx <= 3 {
+                    old_cols += n;
+                    kept += k;
+                }
+            }
+        }
+        eprintln!("(chunks east of the seam, old river columns, kept) {per_chunk:?}");
+        assert!(old_cols >= 100, "the test needs a river next to the old chunks: {old_cols}");
+        eprintln!("first three chunks: {kept} of {old_cols} old river columns are river in the blend, {plain_kept} in the plain new chunks");
+        assert!(kept * 10 >= old_cols * 7, "{kept} of {old_cols} old river columns stay river in the first three chunks");
+        assert!(plain_kept * 2 <= kept, "the control (no blending) has other rivers: {plain_kept}");
+    });
+}
+
+#[test]
+fn no_new_structure_start_within_reach_of_an_old_chunk() {
+    big(|| {
+        use mc_core::structure::{StartContext, StartKind, StructureFeature};
+        let f = fixture();
+        let ctx = f.context(|_, _| true);
+        let near = |&(x, z): &(i32, i32)| f.old.iter().any(|&(ox, oz)| (ox - x).abs() <= 8 && (oz - z).abs() <= 8);
+        let (mut free_total, mut free_near, mut blocked_total) = (0, 0, 0);
+        // mineshafts with every random roll passing but the distance one: a few dozen starts around the 3 x 3 old chunks
+        for d in 0..1 {
+            let cfg = mc_core::gen_config::StructureConfig { mineshaft_chance: 1.0, ..Default::default() };
+            let _ = d;
+            let run = |blend: bool| {
+                let mut feature = StructureFeature::from_config(StartKind::Mineshaft, &cfg);
+                if blend {
+                    feature.set_blend(Some(ctx.clone()));
+                }
+                let mut bs = mc_core::biome_source::BiomeSource::new(SEED, WorldGeneratorType::Default);
+                let wr = mc_jvm::JavaRandom::new(0);
+                let mut sctx = StartContext { seed: SEED, biome_source: &mut bs, world_random: &wr };
+                for cx in (-24..=36).step_by(8) {
+                    for cz in (-24..=36).step_by(8) {
+                        feature.generate(SEED, cx, cz, &mut sctx);
+                    }
+                }
+                feature.start_chunks()
+            };
+            let (free, blocked) = (run(false), run(true));
+            assert!(blocked.iter().all(|c| !near(c)), "distance {d}: no start within 8 chunks of an old chunk: {blocked:?}");
+            let free_near_d = free.iter().filter(|c| near(c)).count();
+            assert_eq!(blocked.len() + free_near_d, free.len(), "distance {d}: every other start is made as before");
+            free_total += free.len();
+            free_near += free_near_d;
+            blocked_total += blocked.len();
+        }
+        eprintln!("mineshaft starts: {free_total} without the rule ({free_near} near an old chunk), {blocked_total} with it");
+        assert!(free_near > 0, "the control has starts next to the old chunks");
+    });
+}
+
+#[test]
+fn trees_do_not_stand_on_a_cliff_of_the_blend() {
+    big(|| {
+        let f = fixture();
+        let mut w = World::new(true);
+        let mut s = ChunkSource::with_config(SEED, WorldGeneratorType::Default, false, f.setup.config.clone());
+        s.gen_stamp = Some(f.setup.stamp.clone());
+        w.source = Some(Box::new(s));
+        w.storage = Some(RegionStorage::new(&f.world_dir));
+        w.seed_unpinned(SEED);
+        f.setup.apply(&mut w);
+        for cx in 3..=9 {
+            for cz in 0..=4 {
+                w.load_chunk(cx, cz);
+            }
+        }
+        let cover = |id: i32| matches!(id, 0 | 6 | 17 | 18 | 31 | 32 | 37 | 38 | 39 | 40 | 78 | 106);
+        let ground = |w: &World, x: i32, z: i32| (0..128).rev().find(|&y| !cover(w.chunk(x >> 4, z >> 4).unwrap().get_block(x & 15, y, z & 15))).unwrap_or(0);
+        let (mut trunks, mut on_cliff) = (0, 0);
+        for cx in 3..=7 {
+            for cz in 1..=3 {
+                if !w.chunk(cx, cz).unwrap().gen_blended {
+                    continue;
+                }
+                for x in 0..16 {
+                    for z in 0..16 {
+                        let (wx, wz) = (cx * 16 + x, cz * 16 + z);
+                        let c = w.chunk(cx, cz).unwrap();
+                        let g = ground(&w, wx, wz);
+                        // a trunk base: a log on top of ground
+                        if c.get_block(x, g + 1, z) == 17 && !cover(c.get_block(x, g, z)) {
+                            trunks += 1;
+                            let steep = [(3, 0), (-3, 0), (0, 3), (0, -3)].iter().any(|&(dx, dz)| (ground(&w, wx + dx, wz + dz) - g).abs() > mc_core::populate::BLEND_CLIFF + 1);
+                            on_cliff += steep as usize;
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("{trunks} trunk bases in blended chunks, {on_cliff} on a cliff");
+        assert_eq!(on_cliff, 0);
     });
 }

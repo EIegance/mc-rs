@@ -1,12 +1,16 @@
 //! `blend_demo` (world gen project, WG-C2): old vanilla terrain next to new terrain of an extreme config, with and without chunk
 //! blending, as two isometric PNGs, plus what blending costs.
 //!
-//!   cargo run --release -p mc-core --example blend_demo -- [out_dir] [--preset more-mountains] [--sea 83] [--raise 2.0]
+//!   cargo run --release -p mc-core --example blend_demo -- [out_dir] [--preset more-mountains] [--sea 83] [--raise 2.0] [--seed 12345]
+//!        [--no-carvers] [--river-zoom 3]
 //!
 //! A world of 8 x 8 saved vanilla chunks is made, the extreme config is activated (its frontier is those chunks), and every chunk of
 //! a 20 x 12 chunk area is shown: the saved ones as the old generator made them, the rest as the new generator makes them. Writes
 //! `seam_before.png` (no blending) and `seam_after.png`, prints the largest height step between neighbouring columns of the area
-//! and the time per chunk for chunks inside the blend zone, blended vs plain.
+//! and the time per chunk for chunks inside the blend zone, blended vs plain. WG-C3 adds `xray_before.png` / `xray_after.png`: a map
+//! of the same area from above with the caves and ravines under the ground in red and the rivers in blue (the dark line is the
+//! border of the saved chunks); `--no-carvers` gives the new config no caves at all, so every red tunnel in the new chunks is an
+//! old one that continues.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -20,12 +24,12 @@ use mc_core::world::storage::RegionStorage;
 use mc_core::world::{ChunkSource, World};
 use mc_core::worldgen_ext::{WorldGenSetup, WorldgenConfig};
 
-const SEED: i64 = 12345;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out = std::path::PathBuf::from(".");
     let (mut preset, mut sea, mut raise) = ("more-mountains".to_string(), 83, 2.0f32);
+    let (mut seed, mut no_carvers, mut river_zoom) = (12345i64, false, None::<i32>);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -41,24 +45,33 @@ fn main() {
                 i += 1;
                 raise = args[i].parse().unwrap();
             }
+            "--seed" => {
+                i += 1;
+                seed = args[i].parse().unwrap();
+            }
+            "--no-carvers" => no_carvers = true,
+            "--river-zoom" => {
+                i += 1;
+                river_zoom = Some(args[i].parse().unwrap());
+            }
             other => out = other.into(),
         }
         i += 1;
     }
-    std::thread::Builder::new().stack_size(256 << 20).spawn(move || run(&out, &preset, sea, raise)).unwrap().join().unwrap();
+    std::thread::Builder::new().stack_size(256 << 20).spawn(move || run(&out, &preset, sea, raise, seed, no_carvers, river_zoom)).unwrap().join().unwrap();
 }
 
-fn run(out: &std::path::Path, preset: &str, sea: i32, raise: f32) {
+fn run(out: &std::path::Path, preset: &str, sea: i32, raise: f32, seed: i64, no_carvers: bool, river_zoom: Option<i32>) {
     std::fs::create_dir_all(out).unwrap();
     let dir = std::env::temp_dir().join(format!("blend_demo_{}", std::process::id()));
     let world_dir = dir.join("w");
     let mut setup = WorldGenSetup::create(&world_dir, "vanilla", WorldGeneratorType::Default).unwrap();
     let mut w = World::new(true);
-    let mut s = ChunkSource::with_config(SEED, WorldGeneratorType::Default, false, setup.config.clone());
+    let mut s = ChunkSource::with_config(seed, WorldGeneratorType::Default, false, setup.config.clone());
     s.gen_stamp = Some(setup.stamp.clone());
     w.source = Some(Box::new(s));
     w.storage = Some(RegionStorage::new(&world_dir));
-    w.seed_unpinned(SEED);
+    w.seed_unpinned(seed);
     for cx in 0..8 {
         for cz in 0..8 {
             w.load_chunk(cx, cz);
@@ -70,14 +83,21 @@ fn run(out: &std::path::Path, preset: &str, sea: i32, raise: f32) {
     cfg.gen.terrain.sea_level = sea;
     cfg.gen.terrain.height_sub -= raise;
     cfg.name = "demo".into();
+    if let Some(z) = river_zoom {
+        cfg.gen.layers.river_zoom_extra = z;
+    }
+    if no_carvers {
+        cfg.gen.carvers.caves.enabled = false;
+        cfg.gen.carvers.ravines.enabled = false;
+    }
     setup.publish(&cfg).unwrap();
     let ctx = setup.blend.clone().expect("a frontier");
     eprintln!("{} saved chunks; new config {} (sea {sea}, base raised by {raise})", old.len(), preset);
 
     let vanilla = Arc::new(GenConfig::vanilla(BaseKind::VanillaDefault));
-    let mut old_gen = OverworldGenerator::with_config(SEED, vanilla.clone());
-    let mut plain = OverworldGenerator::with_config(SEED, setup.config.clone());
-    let mut blend = OverworldGenerator::with_config(SEED, setup.config.clone());
+    let mut old_gen = OverworldGenerator::with_config(seed, vanilla.clone());
+    let mut plain = OverworldGenerator::with_config(seed, setup.config.clone());
+    let mut blend = OverworldGenerator::with_config(seed, setup.config.clone());
     blend.set_blend(Some(BlendLink { ctx, unstamped: vanilla }));
 
     // the area shown: x -4..16, z -2..10 (chunks)
@@ -103,6 +123,12 @@ fn run(out: &std::path::Path, preset: &str, sea: i32, raise: f32) {
         let (w, h, px) = render(map, -4, -2, 20, 12);
         std::fs::write(out.join(name), png(w, h, &px)).unwrap();
         println!("{}: largest step between neighbouring columns {} blocks", out.join(name).display(), max_step(map));
+    }
+
+    for (name, map) in [("xray_before.png", &before), ("xray_after.png", &after)] {
+        let (w, h, px) = xray(map, -4, -2, 20, 12, &old);
+        std::fs::write(out.join(name), png(w, h, &px)).unwrap();
+        println!("{}", out.join(name).display());
     }
 
     // cost: chunks of the zone, blended vs plain (median of 5 passes)
@@ -227,6 +253,48 @@ fn render(map: &BTreeMap<(i32, i32), RawChunk>, cx0: i32, cz0: i32, nx: i32, nz:
                         let c = if dy < 3 { top_c } else { side_c };
                         px[(yy * width + xx) * 3..][..3].copy_from_slice(&c);
                     }
+                }
+            }
+        }
+    }
+    (width, height, px)
+}
+
+/// The area from above, 3 pixels per block: the ground shaded by height, rivers blue, the cells of caves and ravines (air under the
+/// ground) red by how many there are in the column; the border of the saved chunks is a dark line, chunk borders a faint one.
+fn xray(map: &BTreeMap<(i32, i32), RawChunk>, cx0: i32, cz0: i32, nx: i32, nz: i32, old: &[(i32, i32)]) -> (usize, usize, Vec<u8>) {
+    const S: usize = 3;
+    let (wx, wz) = ((nx * 16) as usize, (nz * 16) as usize);
+    let (width, height) = (wx * S, wz * S);
+    let mut px = vec![0u8; width * height * 3];
+    for bz in 0..wz {
+        for bx in 0..wx {
+            let (c, lx, lz) = ((cx0 + (bx / 16) as i32, cz0 + (bz / 16) as i32), bx % 16, bz % 16);
+            let r = &map[&c];
+            let g = ground(r, lx, lz);
+            let under = (11..(g - 3).max(11)).filter(|&y| r.blocks[lx << 11 | lz << 7 | y as usize] == 0).count();
+            let river = matches!(r.biomes[lx | lz << 4], 7 | 11);
+            let shade = 70.0 + g as f32 * 1.1;
+            let mut col = [shade, shade * 1.05, shade * 0.9];
+            if river {
+                col = [40.0, 80.0, 220.0];
+            }
+            if under > 0 {
+                let k = (under as f32 / 6.0).min(1.0);
+                col = [col[0] * (1.0 - k) + 255.0 * k, col[1] * (1.0 - k) + 30.0 * k, col[2] * (1.0 - k) + 30.0 * k];
+            }
+            let edge = |dx: i32, dz: i32| old.contains(&c) != old.contains(&(c.0 + dx, c.1 + dz));
+            let on_border = (lx == 0 && edge(-1, 0)) || (lx == 15 && edge(1, 0)) || (lz == 0 && edge(0, -1)) || (lz == 15 && edge(0, 1));
+            let faint = lx == 0 || lz == 0;
+            if on_border {
+                col = [0.0, 0.0, 0.0];
+            } else if faint {
+                col = [col[0] * 0.85, col[1] * 0.85, col[2] * 0.85];
+            }
+            for dy in 0..S {
+                for dx in 0..S {
+                    let o = ((bz * S + dy) * width + bx * S + dx) * 3;
+                    px[o..o + 3].copy_from_slice(&[col[0].clamp(0.0, 255.0) as u8, col[1].clamp(0.0, 255.0) as u8, col[2].clamp(0.0, 255.0) as u8]);
                 }
             }
         }
