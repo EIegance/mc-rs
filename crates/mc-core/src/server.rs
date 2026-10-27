@@ -156,6 +156,9 @@ pub fn start_with_bounds(
     source.gen_stamp = stamp;
     world.source = Some(Box::new(source));
     world.set_bounds(bounds);
+    if bounds.min_y < 0 {
+        world.enable_deep_generation();
+    }
     let spawn = init_spawn_point(&mut world, seed);
     if bonus_chest {
         place_bonus_chest(&mut world, spawn);

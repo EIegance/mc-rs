@@ -298,7 +298,8 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
                 });
             }
             Section::BiomeTable => biome_table(ui, cx, ops),
-            Section::Ores => ores(ui, cx, &insts, ops),
+            Section::Ores => ores(ui, cx, &insts, ops, OreList::Surface),
+            Section::DeepOres => ores(ui, cx, &insts, ops, OreList::Deep),
             Section::Decorators => decorators(ui, cx, &insts, ops),
         }
         ui.add_space(4.0);
@@ -313,6 +314,7 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
         let list = match section {
             Section::BiomeTable => Some("layers.biome_table"),
             Section::Ores => Some("ores"),
+            Section::DeepOres => Some("deep.ores"),
             Section::Decorators => Some("decorators"),
             Section::Fields(..) => None,
         };
@@ -419,37 +421,59 @@ fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
     });
 }
 
-fn ore_title(cx: &Cx, i: usize) -> String {
-    let id = get(cx.cur, &format!("ores[{i}].block")).and_then(Value::as_i64).unwrap_or(0);
-    let count = get(cx.cur, &format!("ores[{i}].count")).and_then(Value::as_i64).unwrap_or(0);
-    let size = get(cx.cur, &format!("ores[{i}].size")).and_then(Value::as_i64).unwrap_or(0);
+/// Which ore list a section edits: the surface one (`ores`) or the deep band's (`deep.ores`, WG-D8).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OreList {
+    Surface,
+    Deep,
+}
+
+impl OreList {
+    fn root(self) -> &'static str {
+        match self {
+            OreList::Surface => "ores",
+            OreList::Deep => "deep.ores",
+        }
+    }
+}
+
+fn ore_title(cx: &Cx, list: OreList, i: usize) -> String {
+    let root = list.root();
+    let id = get(cx.cur, &format!("{root}[{i}].block")).and_then(Value::as_i64).unwrap_or(0);
+    let count = get(cx.cur, &format!("{root}[{i}].count")).and_then(Value::as_i64).unwrap_or(0);
+    let size = get(cx.cur, &format!("{root}[{i}].size")).and_then(Value::as_i64).unwrap_or(0);
     format!("{}   {count} veins of {size}", block_name(id))
 }
 
-fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
-    collapsing_open(ui, Section::Ores.title(), "sec-ores", |ui| {
-        let Some(list) = get(cx.cur, "ores").and_then(Value::as_array) else { return };
-        let van_len = get(cx.vanilla, "ores").and_then(Value::as_array).map_or(0, Vec::len);
+fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>, which: OreList) {
+    let root = which.root();
+    let prefix = format!("{root}[");
+    let section = if which == OreList::Deep { Section::DeepOres } else { Section::Ores };
+    collapsing_open(ui, section.title(), if which == OreList::Deep { "sec-deep-ores" } else { "sec-ores" }, |ui| {
+        let Some(list) = get(cx.cur, root).and_then(Value::as_array) else { return };
+        let van_len = get(cx.vanilla, root).and_then(Value::as_array).map_or(0, Vec::len);
         if list.len() != van_len {
             ui.weak(format!("The list has {} ores, vanilla has {van_len}: the vanilla column compares by position.", list.len()));
         }
         let mut removed = None;
         for i in 0..list.len() {
-            let any_changed = insts.iter().filter(|n| n.pattern.starts_with("ores[") && n.idx.first() == Some(&i)).any(|n| cx.changed(&n.path));
-            let mut title = RichText::new(ore_title(cx, i));
+            let any_changed = insts.iter().filter(|n| n.pattern.starts_with(&prefix) && n.idx.first() == Some(&i)).any(|n| cx.changed(&n.path));
+            let mut title = RichText::new(ore_title(cx, which, i));
             if any_changed {
                 title = title.strong().color(accent(ui));
             }
-            egui::CollapsingHeader::new(title).id_salt(("ore", i)).default_open(true).show(ui, |ui| {
-                grid(ui, ("ore-grid", i), |ui| {
-                    for n in insts.iter().filter(|n| n.pattern.starts_with("ores[") && n.idx.first() == Some(&i)) {
+            egui::CollapsingHeader::new(title).id_salt((root, i)).default_open(true).show(ui, |ui| {
+                grid(ui, (root, "ore-grid", i), |ui| {
+                    for n in insts.iter().filter(|n| n.pattern.starts_with(&prefix) && n.idx.first() == Some(&i)) {
                         row(ui, cx, n, ops, false);
                     }
                 });
                 ui.horizontal(|ui| {
-                    let shown = cx.focus_ore == Some(i);
-                    if ui.add_enabled(!shown, egui::Button::new(if shown { "Glowing in the 3D view" } else { "Show in 3D" }).small()).on_hover_text("Switch the 3D view to the ore view and make this ore glow brightest (editing a value of it does the same)").clicked() {
-                        ops.push(Op::Focus(format!("ores[{i}]")));
+                    if which == OreList::Surface {
+                        let shown = cx.focus_ore == Some(i);
+                        if ui.add_enabled(!shown, egui::Button::new(if shown { "Glowing in the 3D view" } else { "Show in 3D" }).small()).on_hover_text("Switch the 3D view to the ore view and make this ore glow brightest (editing a value of it does the same)").clicked() {
+                            ops.push(Op::Focus(format!("ores[{i}]")));
+                        }
                     }
                     if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this ore").small()).clicked() {
                         removed = Some(i);
@@ -460,12 +484,16 @@ fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
         if let Some(i) = removed {
             let mut l = list.clone();
             l.remove(i);
-            ops.push(Op::Set("ores".into(), Value::Array(l)));
+            ops.push(Op::Set(root.into(), Value::Array(l)));
         }
         if ui.add_enabled(!cx.read_only, egui::Button::new("Add an ore")).on_hover_text("A new coal-like ore at the end of the list; change its block and numbers").clicked() {
             let mut l = list.clone();
-            l.push(json!({"block": 16, "size": 8, "count": 1, "min_y": 0, "max_y": 64, "dist": "linear"}));
-            ops.push(Op::Set("ores".into(), Value::Array(l)));
+            l.push(if which == OreList::Deep {
+                json!({"block": 16, "size": 8, "count": 1, "min_y": -100, "max_y": -20, "dist": "linear"})
+            } else {
+                json!({"block": 16, "size": 8, "count": 1, "min_y": 0, "max_y": 64, "dist": "linear"})
+            });
+            ops.push(Op::Set(root.into(), Value::Array(l)));
         }
     });
 }

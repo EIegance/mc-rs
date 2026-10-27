@@ -110,6 +110,46 @@ fn tall_terrain_numbers_keep_old_hashes_and_validate() {
     assert!(bad(&|g| g.carvers.max_y = 440).is_empty() && bad(&|g| g.carvers.caves.y_span = 512).is_empty());
 }
 
+/// The deep section (WG-D8): the default one is left out of the hash (older configs and stamps keep their names), any change hashes apart,
+/// a short file completes from the default, and the ranges are checked.
+#[test]
+fn the_deep_section_keeps_old_hashes_validates_and_round_trips() {
+    let v = WorldgenConfig::vanilla();
+    assert!(!v.hash_input().contains("\"deep\"") && v.canonical_json().contains("\"deep\":{"));
+    assert_eq!(v.content_hash(), WorldgenConfig::load(&v.pretty_json()).unwrap().content_hash());
+    let mut c = WorldgenConfig::vanilla();
+    c.gen.deep.ceiling_depth = 3;
+    assert_ne!(c.content_hash(), v.content_hash());
+    assert_eq!(roundtrip(&c), c);
+    // a file without a deep key is the default; a short one completes
+    assert_eq!(WorldgenConfig::load(r#"{"format":1}"#).unwrap().gen.deep, DeepConfig::default());
+    let s = WorldgenConfig::load(r#"{"format":1,"deep":{"floor_thickness":2,"carvers":{"lava_level":40}}}"#).unwrap();
+    assert_eq!((s.gen.deep.floor_thickness, s.gen.deep.carvers.lava_level, s.gen.deep.carvers.range), (2, 40, 6));
+    assert!(WorldgenConfig::load(r#"{"format":1,"deep":{"nope":1}}"#).is_err(), "an unknown key is refused");
+
+    let bad = |edit: &dyn Fn(&mut GenConfig)| {
+        let mut c = WorldgenConfig::vanilla();
+        edit(&mut c.gen);
+        c.validate().iter().map(|i| i.path.clone()).collect::<Vec<_>>()
+    };
+    assert!(bad(&|_| {}).is_empty());
+    assert_eq!(bad(&|g| g.deep.ceiling_depth = 4), ["deep.ceiling_depth"]);
+    assert_eq!(bad(&|g| g.deep.ceiling_depth = -1), ["deep.ceiling_depth"]);
+    assert_eq!(bad(&|g| g.deep.ceiling_scale = 0.5), ["deep.ceiling_scale"]);
+    assert_eq!(bad(&|g| g.deep.floor_thickness = 0), ["deep.floor_thickness"]);
+    assert_eq!(bad(&|g| g.deep.carvers.lava_level = 128), ["deep.carvers.lava_level"]);
+    assert_eq!(bad(&|g| g.deep.carvers.caves.rarity = 0), ["deep.carvers.caves.rarity"]);
+    assert_eq!(bad(&|g| g.deep.carvers.range = 1), ["deep.carvers.range"]);
+    assert_eq!(bad(&|g| g.deep.lava_lake_chance = -1), ["deep.lava_lake_chance"]);
+    assert_eq!(bad(&|g| g.deep.lava_lake_max_y = 0), ["deep.lava_lake_max_y"]);
+    assert_eq!(bad(&|g| g.deep.lava_lake_radius = 1), ["deep.lava_lake_radius"]);
+    assert_eq!(bad(&|g| g.deep.ores[0].size = 65), ["deep.ores[0].size"]);
+    assert_eq!(bad(&|g| g.deep.ores[0].block = 0), ["deep.ores[0].block"]);
+    assert_eq!(bad(&|g| g.deep.ores[1].max_y = 5), ["deep.ores[1]"], "a deep ore stays under y 0");
+    assert_eq!(bad(&|g| g.deep.ores[1].min_y = -129), ["deep.ores[1]"]);
+    assert!(bad(&|g| g.deep.ores.clear()).is_empty() && bad(&|g| g.deep.lava_lake_chance = 0).is_empty());
+}
+
 #[test]
 fn name_and_base_do_not_change_the_hash() {
     let mut a = WorldgenConfig::vanilla();

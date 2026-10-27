@@ -50,6 +50,9 @@ pub struct Request {
     pub cx0: i32,
     pub cz0: i32,
     pub n: i32,
+    /// Show the deep band (WG-D8): every chunk gets the 128 rows below the bedrock layer under its own (`ChunkBlocks::with_deep`), made by the
+    /// deep generator, which is what the server's world holds there until a block is changed.
+    pub deep: bool,
 }
 
 impl Request {
@@ -91,6 +94,8 @@ pub enum Change3d {
     Population,
     /// Only the carvers: the base chunks stay, caves and ravines run again, then stage 2.
     Carvers,
+    /// Only the `deep` section (or the deep layer was switched on / off): every cache stays; the chunks are sent again with a new deep band.
+    Deep,
     /// Seed, terrain, surface or layers: everything.
     Everything,
 }
@@ -102,6 +107,7 @@ impl Change3d {
             Change3d::None => "the view",
             Change3d::Population => "the decoration",
             Change3d::Carvers => "the caves and the decoration",
+            Change3d::Deep => "the deep layer",
             Change3d::Everything => "the terrain, caves and decoration",
         }
     }
@@ -113,6 +119,8 @@ pub struct Keys {
     pub base: String,
     pub carve: String,
     pub pop: String,
+    /// The `deep` section (WG-D8).
+    pub deep: String,
 }
 
 impl Keys {
@@ -130,6 +138,7 @@ impl Keys {
                 j(serde_json::to_string(&gen.features)),
                 j(serde_json::to_string(&gen.structures))
             ),
+            deep: j(serde_json::to_string(&gen.deep)),
         }
     }
 
@@ -141,6 +150,8 @@ impl Keys {
             Change3d::Carvers
         } else if self.pop != old.pop {
             Change3d::Population
+        } else if self.deep != old.deep {
+            Change3d::Deep
         } else {
             Change3d::None
         }
@@ -259,7 +270,11 @@ impl Gen3d {
     /// Hands over the inputs and the area. Starts a new job (cancelling the running one) when anything changed; returns what
     /// the change invalidated. The raw generation of this `raw_gen` is what the chunks of the messages carry.
     pub fn update(&mut self, req: &Request) -> Change3d {
-        let keys = Keys::of(req.seed, &req.gen);
+        let mut keys = Keys::of(req.seed, &req.gen);
+        if !req.deep {
+            // (no deep band shown: its numbers change nothing on screen)
+            keys.deep.clear();
+        }
         let area = (req.cx0, req.cz0, req.n);
         let change = keys.change_from(&self.keys);
         if change == Change3d::None && self.area == Some(area) {
@@ -435,6 +450,11 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
         let d = |c: &(i32, i32)| (c.0 as f64 - mx).powi(2) + (c.1 as f64 - mz).powi(2);
         d(&a.0).total_cmp(&d(&b.0))
     });
+    let deep_gen = job.req.deep.then(|| mc_core::deep_gen::DeepGenerator::new(job.req.seed, &job.req.gen.deep, mc_core::deep_gen::BOTTOM));
+    let with_deep = |c: ChunkBlocks| match &deep_gen {
+        Some(g) => c.with_deep(&g.column(c.cx, c.cz)),
+        None => c,
+    };
     let next = AtomicUsize::new(0);
     let workers = job.threads.min(work.len()).max(1);
     std::thread::scope(|s| {
@@ -465,13 +485,13 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                                 }
                             };
                             if shown && full.contains(cx, cz) {
-                                let data = Arc::new(ChunkBlocks::from_raw(cx, cz, Kind::Raw, &raw));
+                                let data = Arc::new(with_deep(ChunkBlocks::from_raw(cx, cz, Kind::Raw, &raw)));
                                 let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
                             }
                         }
                         Make::Far => {
                             let raw = base_of(job, &mut gen, cx, cz);
-                            let data = Arc::new(ChunkBlocks::from_raw(cx, cz, Kind::Far, &raw));
+                            let data = Arc::new(with_deep(ChunkBlocks::from_raw(cx, cz, Kind::Far, &raw)));
                             let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
                         }
                     }
@@ -499,7 +519,7 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
         world.set_bounds(mc_worldgen_config::WorldBounds { min_y: 0, max_y: top });
     }
     let finished = populate_area(&mut world, &order, full, region, &|| live(shared), &mut |data, _| {
-        let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data: Arc::new(data) });
+        let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data: Arc::new(with_deep(data)) });
     });
     if finished {
         let _ = tx.send(Msg3::Phase { epoch: job.epoch, phase: Phase::FullDone, since_start: t0.elapsed() });
@@ -596,7 +616,7 @@ mod tests {
     }
 
     fn req(seed: i64, gen: &GenConfig, cx0: i32, cz0: i32, n: i32) -> Request {
-        Request { seed, gen: Arc::new(gen.clone()), cx0, cz0, n }
+        Request { seed, gen: Arc::new(gen.clone()), cx0, cz0, n, deep: false }
     }
 
     /// Raw chunks are exactly the generator's: the array `OverworldGenerator::generate` makes, which is what the server's
@@ -970,5 +990,63 @@ mod tests {
         let want = far_chunk(&mut reference, 0, 0);
         assert!(far.ids == want.blocks);
         assert_eq!(chunks.get(&(10, 10)).unwrap().kind, Kind::Full);
+    }
+
+    /// The deep layer (WG-D8): with `deep` on every chunk has the 128 rows of the deep generator under its own rows, which are the same as
+    /// without; the rows are what a server world with a deeper bottom holds there; switching it on or off keeps every cache.
+    #[test]
+    fn the_deep_layer_sits_under_the_world_and_is_the_servers() {
+        let gen = GenConfig::default();
+        let mut g = Gen3d::new(3);
+        let plain = req(777, &gen, 0, 0, 4);
+        let (a, _, _) = run_to_end(&mut g, &plain);
+        let raw_gen = g.raw_generation();
+        let deep = Request { deep: true, ..plain.clone() };
+        let (b, _, _) = run_to_end(&mut g, &deep);
+        assert_eq!(g.raw_generation(), raw_gen, "the deep layer does not remake the terrain");
+        assert_eq!(b.len(), a.len());
+        let dg = mc_core::deep_gen::DeepGenerator::new(777, &gen.deep, -128);
+        for (key, with) in &b {
+            let without = &a[key];
+            assert_eq!((with.kind, with.height()), (without.kind, without.height() + 128));
+            let col = dg.column(with.cx, with.cz);
+            for c in 0..256 {
+                let nh = with.height();
+                assert_eq!(with.ids[c * nh..c * nh + 128], col[c * 128..(c + 1) * 128], "chunk {key:?} column {c}: the deep rows");
+                assert_eq!(with.ids[c * nh + 128..(c + 1) * nh], without.ids[c * without.height()..(c + 1) * without.height()], "the world rows");
+            }
+        }
+        // the server: a world whose bottom is -128 holds the same blocks (read at world y)
+        let mut world = World::new(true);
+        world.source = Some(Box::new(ChunkSource::with_config(777, WorldGeneratorType::Default, true, Arc::new(gen.clone()))));
+        world.seed_unpinned(777);
+        world.set_bounds(mc_worldgen_config::WorldBounds { min_y: -128, max_y: 256 });
+        world.enable_deep_generation();
+        for (cx, cz) in load_order(deep.full_rect()) {
+            world.load_chunk(cx, cz);
+        }
+        let c = &b[&(1, 2)];
+        for (x, y, z) in [(0, -128, 0), (3, -100, 9), (15, -60, 15), (7, -5, 2), (8, -1, 8), (4, 0, 4), (9, 63, 9)] {
+            assert_eq!(c.ids[c.at(x, (y + 128) as usize, z)] as i32, world.get_block(16 + x as i32, y, 32 + z as i32), "block {x},{y},{z}");
+        }
+        // switching it off again is a change of the deep key only
+        let (back, _, _) = run_to_end(&mut g, &plain);
+        assert_eq!(back[&(1, 2)].height(), a[&(1, 2)].height());
+        assert_eq!(g.raw_generation(), raw_gen);
+    }
+
+    /// An edit of the deep numbers remakes the deep layer only when it is shown.
+    #[test]
+    fn deep_edits_are_a_deep_change_only_while_the_layer_is_shown() {
+        let mut g = Gen3d::new(1);
+        let base = GenConfig::default();
+        let mut edited = base.clone();
+        edited.deep.ceiling_depth = 3;
+        let r = |gen: &GenConfig, deep: bool| Request { deep, ..req(5, gen, 0, 0, 4) };
+        assert_eq!(g.update(&r(&base, false)), Change3d::Everything);
+        assert_eq!(g.update(&r(&edited, false)), Change3d::None, "not shown: nothing to remake");
+        assert_eq!(g.update(&r(&edited, true)), Change3d::Deep, "switched on");
+        assert_eq!(g.update(&r(&base, true)), Change3d::Deep, "edited while shown");
+        assert_eq!(g.update(&r(&base, false)), Change3d::Deep, "switched off");
     }
 }

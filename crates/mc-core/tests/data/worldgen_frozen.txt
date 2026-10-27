@@ -2,6 +2,15 @@
 # the FNV hash of the 6x6 chunks around the origin, fully populated. Never edit a row; a changed output bumps the engine
 # version (mc-worldgen-config ENGINE_VERSION) and is recorded with WORLDGEN_BLESS=1.
 # engine preset seed hash
+1 deep 7 ff414a644e50ffb4
+1 deep 42 6af7b0243a96d749
+1 deep 12345 c7f6e8b12f6e7235
+1 deep-bottom-64 7 32b2f09d73b1e7c3
+1 deep-bottom-64 42 85f5f2340b964af8
+1 deep-bottom-64 12345 caafd9b4fc21eb8d
+1 deep-custom 7 b0334574f659f05f
+1 deep-custom 42 b644289764e08c15
+1 deep-custom 12345 cc57dc4080be0f5c
 1 more-mountains 7 7da0d5a68fc624cf
 1 more-mountains 42 de58512afacde8da
 1 more-mountains 12345 9de6af74d4d51917

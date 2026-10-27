@@ -11,6 +11,8 @@ use mc_core::overworld::RawChunk;
 pub const HEIGHT: usize = 128;
 #[allow(dead_code)] // (the vanilla chunk size: the tests build 128-high chunks)
 pub const CHUNK_BLOCKS: usize = 32768;
+/// Rows of the deep band (y -128 to -1) that `ChunkBlocks::with_deep` puts under a chunk.
+pub const DEEP_ROWS: usize = mc_core::deep_gen::ROWS;
 
 /// Index of local block (x, y, z) in a vanilla-height (128) chunk array.
 #[allow(dead_code)] // (the tests build 128-high chunks)
@@ -55,6 +57,32 @@ pub struct ChunkBlocks {
 impl ChunkBlocks {
     pub fn from_raw(cx: i32, cz: i32, kind: Kind, raw: &RawChunk) -> Self {
         Self { cx, cz, kind, ids: raw.blocks.clone(), meta: Vec::new(), biomes: raw.biomes, origin: ORIGIN_PLAIN }
+    }
+
+    /// This chunk with the deep band under it (WG-D8): `deep` is the deep generator's 128-row column array of the chunk (`DeepGenerator::column`,
+    /// the same `(x * 16 + z) * 128 + row` layout), so every column gets 128 rows below row 0 and the row of world y is `y + 128` from here on.
+    pub fn with_deep(&self, deep: &[u8]) -> ChunkBlocks {
+        assert_eq!(deep.len(), 256 * DEEP_ROWS, "a deep column array has 128 rows per column");
+        let (h, nh) = (self.height(), self.height() + DEEP_ROWS);
+        let mut ids = vec![0u8; 256 * nh];
+        for col in 0..256 {
+            ids[col * nh..col * nh + DEEP_ROWS].copy_from_slice(&deep[col * DEEP_ROWS..(col + 1) * DEEP_ROWS]);
+            ids[col * nh + DEEP_ROWS..(col + 1) * nh].copy_from_slice(&self.ids[col * h..(col + 1) * h]);
+        }
+        let mut meta = Vec::new();
+        if !self.meta.is_empty() {
+            meta = vec![0u8; 256 * nh / 2];
+            for col in 0..256 {
+                for y in 0..h {
+                    let m = self.meta_at(col >> 4, y, col & 15);
+                    if m != 0 {
+                        let i = col * nh + DEEP_ROWS + y;
+                        meta[i >> 1] |= m << ((i & 1) * 4);
+                    }
+                }
+            }
+        }
+        ChunkBlocks { cx: self.cx, cz: self.cz, kind: self.kind, ids, meta, biomes: self.biomes, origin: self.origin }
     }
 
     /// Blocks per column of this chunk (128 unless the generator made a tall one).
