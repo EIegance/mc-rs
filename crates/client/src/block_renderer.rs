@@ -325,8 +325,8 @@ pub struct BlockRenderer<'a, V: BlockView> {
     /// `options.ambientOcclusion` (0 off, 1 minimum, 2 maximum).
     pub ao_setting: i32,
     pub tess: Tesselator,
-    /// Option `slab_shading_fix` (VK-S, not vanilla): a hanging half block (a top slab, an upside-down stair) is lit by the cell under it as
-    /// well (see [`Self::light_color`]). Off: vanilla's light, byte for byte. Taken from the option when the renderer is made.
+    /// Option `slab_shading_fix` (VK-S, PT9-STAIRS, not vanilla): a hanging half block (a top slab, an upside-down stair) is lit by the cell under it as
+    /// well, and a stair by the slabs and stairs beside it on its open sides (see [`Self::light_color`]). Off: vanilla's light, byte for byte. Taken from the option when the renderer is made.
     pub slab_fix: bool,
     /// Option `cull_leaves` (LOWEND-1, not vanilla): with fancy leaves a leaf face is not made when this many blocks in front of it are all
     /// leaves (0 = off: vanilla's faces, byte for byte; see `leaf_cull.rs`). Taken from the option when the renderer is made.
@@ -714,6 +714,16 @@ thread_local! {
     pub static SLAB_FIX_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+/// The horizontal step `(dx, dz)` from a stair to the cell at its back (the side its step quarter is on): metadata 0 east, 1 west, 2 south, 3 north.
+fn stair_back(meta: i32) -> (i32, i32) {
+    match meta & 3 {
+        0 => (1, 0),
+        1 => (-1, 0),
+        2 => (0, 1),
+        _ => (0, -1),
+    }
+}
+
 fn slab_fix_now() -> bool {
     #[cfg(test)]
     if let Some(v) = SLAB_FIX_TEST.with(|c| c.get()) {
@@ -971,12 +981,59 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
     }
 
     fn light_color_direct(&self, x: i32, y: i32, z: i32) -> i32 {
-        let c = self.world.light_color(x, y, z, block::light(self.world.get_block(x, y, z)));
-        if self.slab_fix && self.hangs_from_above(x, y, z) {
-            let below = self.world.light_color(x, y - 1, z, block::light(self.world.get_block(x, y - 1, z)));
-            return (c & 0xFF).max(below & 0xFF) | ((c >> 16 & 0xFF).max(below >> 16 & 0xFF)) << 16;
+        if !self.slab_fix {
+            return self.world.light_color(x, y, z, block::light(self.world.get_block(x, y, z)));
+        }
+        let c = self.half_block_light(x, y, z);
+        let id = self.world.get_block(x, y, z);
+        if Self::is_stair(id) {
+            return self.stair_light(c, x, y, z, self.world.get_metadata(x, y, z));
         }
         c
+    }
+
+    /// The per-type maximum of two light colours (the sky part is `>> 16 & 0xFF`, the block part `& 0xFF`, as in `world.light_color`).
+    #[inline(always)]
+    fn merge_light(a: i32, b: i32) -> i32 {
+        (a & 0xFF).max(b & 0xFF) | ((a >> 16 & 0xFF).max(b >> 16 & 0xFF)) << 16
+    }
+
+    /// The slab shading fix's light of a cell (`slab_fix` on): vanilla's, and under a hanging half block also the cell under it.
+    fn half_block_light(&self, x: i32, y: i32, z: i32) -> i32 {
+        let c = self.world.light_color(x, y, z, block::light(self.world.get_block(x, y, z)));
+        if self.hangs_from_above(x, y, z) {
+            let below = self.world.light_color(x, y - 1, z, block::light(self.world.get_block(x, y - 1, z)));
+            return Self::merge_light(c, below);
+        }
+        c
+    }
+
+    /// Whether the cell holds a slab or a stair: a block whose stored light is 0 (light opacity 255) although part of the cell is open.
+    fn is_half_block(&self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.world.get_block(x, y, z);
+        id == 44 || id == 126 || Self::is_stair(id)
+    }
+
+    /// PT9-STAIRS (`slab_shading_fix` on, a stair cell): the light of the stair's open part also comes through a slab or stair beside it. The open
+    /// part of a stair (metadata `meta`: bits 0-1 the side of its step, the back, bit 4 upside down) is the side its half slab leaves free (above;
+    /// below when upside down) and its front and both flanks, so those five neighbours are read; the back is solid over the full height and is not.
+    /// A neighbour that is itself a half block stores light 0 (vanilla reads it as a wall: a stair ring, a stair beside a slab, a stair stack all
+    /// stay black); it passes its own light (`half_block_light`, not this rule again) on. `c` is the cell's light so far; the result is the
+    /// larger of it and what the open neighbours pass on.
+    fn stair_light(&self, c: i32, x: i32, y: i32, z: i32, meta: i32) -> i32 {
+        let (bx, bz) = stair_back(meta);
+        let vertical = if meta & 4 != 0 { -1 } else { 1 };
+        let mut out = c;
+        for (dx, dy, dz) in [(0, vertical, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
+            if (dx, dz) == (bx, bz) {
+                continue;
+            }
+            let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+            if self.is_half_block(nx, ny, nz) {
+                out = Self::merge_light(out, self.half_block_light(nx, ny, nz));
+            }
+        }
+        out
     }
 
     /// Whether the cell holds a half block whose open half is the lower one: a top slab (`SlabBlock` metadata bit 8) or an upside-down
@@ -3861,6 +3918,83 @@ mod slab_shading_tests {
                 assert_eq!(r.light_color(5, 7, 6), 0, "{slab:?} fix {fix}");
                 assert_eq!(r.light_color(5, 6, 6), 3 << 20 | 12 << 4, "the lit cell itself");
                 assert_eq!(r.light_color(5, 7, 5), 0, "rock");
+            }
+        }
+    }
+
+    const LIT: i32 = 7 << 20 | 3 << 4;
+
+    /// A stair `(id, meta)` at (5, 7, 6) alone in the dark, `neighbour` (id, meta) in the cell one step `(dx, dy, dz)` away holding light `LIT`.
+    fn stair_beside(stair: (i32, i32), (dx, dy, dz): (i32, i32, i32), neighbour: (i32, i32)) -> Cells {
+        let mut w = Cells::default();
+        w.blocks.insert((5, 7, 6), stair);
+        w.blocks.insert((5 + dx, 7 + dy, 6 + dz), neighbour);
+        w.light.insert((5 + dx, 7 + dy, 6 + dz), (7, 3));
+        w
+    }
+
+    const DIRS: [(i32, i32, i32); 6] = [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)];
+
+    /// PT9-STAIRS: the step of a stair's back, per facing (metadata 0 east, 1 west, 2 south, 3 north).
+    #[test]
+    fn the_back_of_a_stair_is_the_side_of_its_step() {
+        assert_eq!([0, 1, 2, 3, 4, 5, 6, 7].map(stair_back), [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 0), (-1, 0), (0, 1), (0, -1)]);
+    }
+
+    /// PT9-STAIRS: with the fix, a stair takes the light of a slab or stair in each of its open directions (the side its half slab leaves free, its
+    /// front and its flanks), not through its back or through the side of its half slab; every facing, upside down or not, every id of a stair.
+    #[test]
+    fn a_stair_takes_the_light_of_a_half_block_in_its_open_directions_only() {
+        let (a, c) = (atlas(), colors());
+        for id in [53, 109, 134] {
+            for meta in 0..8 {
+                let (back, vertical) = (stair_back(meta), if meta & 4 != 0 { -1 } else { 1 });
+                for d in DIRS {
+                    for beside in [(44, 0), (126, 8), (53, 2), (109, 5)] {
+                        let open = (d.0, d.2) != back && (d.1 == 0 || d.1 == vertical);
+                        let w = stair_beside((id, meta), d, beside);
+                        let want = if open { LIT } else { 0 };
+                        assert_eq!(renderer(&w, &a, &c, true).light_color(5, 7, 6), want, "stair {id}/{meta} beside {beside:?} at {d:?}");
+                        // vanilla's light (and the fix off) reads the cell's own value alone in this view: nothing
+                        assert_eq!(renderer(&w, &a, &c, false).light_color(5, 7, 6), 0, "off: stair {id}/{meta} beside {beside:?} at {d:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// PT9-STAIRS: only a half block passes its light on; a stair reads its neighbours one step deep (the neighbour's own rule is not run again), slabs
+    /// read as before, and the stair's own light stays when nothing beside it is a half block.
+    #[test]
+    fn only_half_blocks_pass_light_on_and_only_one_step_and_slabs_are_unchanged() {
+        let (a, c) = (atlas(), colors());
+        // a full block or a lit air cell beside the stair: nothing is added (the view's own value of the cell is all that is read)
+        for d in DIRS {
+            for beside in [(4, 0), (1, 0), (0, 0), (53, 0)] {
+                let mut w = stair_beside((109, 0), d, beside);
+                w.blocks.remove(&(5, 7, 6));
+                w.blocks.insert((5, 7, 6), (109, 0));
+                let got = renderer(&w, &a, &c, true).light_color(5, 7, 6);
+                let half = beside.0 == 53;
+                let open = (d.0, d.2) != (1, 0) && (d.1 == 0 || d.1 == 1);
+                assert_eq!(got, if half && open { LIT } else { 0 }, "{beside:?} at {d:?}");
+            }
+        }
+        // two steps: stair X (5,7,6), stair N1 east-ward (5,7,7) (a flank of X facing east... metadata 0: back +x), a lit slab N2 behind N1
+        let mut w = Cells::default();
+        w.blocks.insert((5, 7, 6), (109, 0));
+        w.blocks.insert((5, 7, 7), (109, 0));
+        w.blocks.insert((5, 7, 8), (44, 0));
+        w.light.insert((5, 7, 8), (7, 3));
+        let r = renderer(&w, &a, &c, true);
+        assert_eq!(r.light_color(5, 7, 7), LIT, "the nearer stair takes the slab's light");
+        assert_eq!(r.light_color(5, 7, 6), 0, "the farther one does not (one step only)");
+        // slabs: a top slab beside a lit stair or slab reads what it read before (its own cell and the one under it)
+        for beside in [(44, 0), (53, 3), (109, 4)] {
+            for d in DIRS {
+                let w = stair_beside((44, 8), d, beside);
+                let got = renderer(&w, &a, &c, true).light_color(5, 7, 6);
+                assert_eq!(got, if d == (0, -1, 0) { LIT } else { 0 }, "top slab, {beside:?} at {d:?}");
             }
         }
     }

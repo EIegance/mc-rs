@@ -1,0 +1,14 @@
+# PT9-STAIRS (slab_shading_fix on stairs): stairs set into a stone brick wall whose front cell is a slab or a stair: every neighbour of the stair is solid or
+# a half block (vanilla reads the stair black, the fix takes the light of the open half beside it; world 'stairs'). `rustonly=1`: no original to
+# compare with; tools/scripts/pt9_stairs_shots.py renders off / on.
+golden=pt9_stairs
+rustonly=1
+seed=1
+x=56.5
+y=5.62
+z=14.5
+yaw=0
+pitch=3
+time=6000
+weather=clear
+wait=60

@@ -237,7 +237,7 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Video > Fixes ----
     tog("slab_shading_fix", Fixes, "Slab Shading Fix", "off", Live)
         .env(&["MC_GFX_SLAB_SHADING_FIX"])
-        .hint("A top slab or an upside-down stair takes the light of the open half under it, as vanilla does not."),
+        .hint("Top slabs and stairs take the light of their open half, also through a slab or stair beside them, as vanilla does not."),
     Setting::new("rod_fix", Fixes, "Fishing Line Fix", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
         .env(&["MC_GFX_ROD_FIX"])
         .hint("The fishing line leaves the tip of the rod instead of vanilla's approximate place; off with OpenGL, on with Vulkan."),

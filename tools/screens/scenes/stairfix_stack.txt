@@ -1,0 +1,14 @@
+# PT9-STAIRS (slab_shading_fix on stairs): a closed torch-lit room with stacks of stairs and slabs (a bowl of stairs, an upside-down ring on it, a ring
+# on that; stairs above and under slabs; world 'stairs'). `rustonly=1`: no original to compare with; tools/scripts/pt9_stairs_shots.py renders off / on.
+golden=pt9_stairs
+rustonly=1
+seed=1
+x=73.5
+y=5.62
+z=12.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=60
+opt.gamma=1.0

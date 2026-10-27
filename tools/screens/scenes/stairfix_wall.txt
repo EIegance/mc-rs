@@ -1,0 +1,14 @@
+# PT9-STAIRS (slab_shading_fix on stairs): the user's playtest picture (2026-10-27): a stone brick wall with an eave of upside-down stairs and an
+# alcove under it (world 'stairs', tools/screens/build_world.py). `rustonly=1`: no original to compare with (the option is not vanilla);
+# tools/scripts/pt9_stairs_shots.py makes the world's golden dir and renders off / on.
+golden=pt9_stairs
+rustonly=1
+seed=1
+x=15.0
+y=5.62
+z=8.0
+yaw=-12
+pitch=-8
+time=6000
+weather=clear
+wait=60
