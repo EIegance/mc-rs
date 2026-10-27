@@ -437,6 +437,14 @@ pub fn client_world(info: &LoginInfo) -> World {
     w
 }
 
+/// The world a dimension change makes: [`client_world`] with the `modern-trapdoors` switch the server announced at the login
+/// (`Remote::modern_trapdoors`) set again. The new world starts vanilla and the server does not announce the switch again on a respawn.
+pub fn client_world_announced(info: &LoginInfo, modern_trapdoors: bool) -> World {
+    let mut w = client_world(info);
+    w.modern_trapdoors = modern_trapdoors;
+    w
+}
+
 /// The world handed to `Game::new` for a login: empty (the chunks come as packets), seen from above the spawn point.
 pub fn loaded_world(info: &LoginInfo, atlas: Arc<Atlas>, colors: Arc<Colormaps>, ao: i32, fancy: bool) -> LoadedWorld {
     LoadedWorld {
@@ -2016,11 +2024,8 @@ impl Game {
                     r.info.difficulty = difficulty;
                     let mut info = r.info.clone();
                     info.difficulty = difficulty;
-                    self.world = Some(Box::new(client_world(&info)));
                     // (the server announced `modern-trapdoors` at the login; the new world predicts it too)
-                    if let Some(w) = self.world.as_mut() {
-                        w.modern_trapdoors = r.net.modern_trapdoors;
-                    }
+                    self.world = Some(Box::new(client_world_announced(&info, r.net.modern_trapdoors)));
                     if let (Some(b), Some(w)) = (r.net.shared_block_bounds(), self.world.as_mut()) {
                         w.share_block_bounds(b);
                     }

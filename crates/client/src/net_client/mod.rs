@@ -2750,7 +2750,7 @@ mod tests {
                                 self.dimension = dimension;
                                 self.mesh = crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(3));
                                 let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension, difficulty, max_players: 8, generator: String::new() };
-                                self.world = crate::game::remote::client_world(&info);
+                                self.world = crate::game::remote::client_world_announced(&info, self.remote.modern_trapdoors);
                             }
                             self.respawns.push(dimension);
                         }
@@ -2815,10 +2815,16 @@ mod tests {
 
     /// [`live_game`] for a world of the given game mode (the Create New World screen's choice: 1 is creative).
     fn live_game_mode(tmp: &std::path::Path, game_mode: i32) -> (mc_server::integrated::IntegratedServer, MiniClient) {
+        live_game_with(tmp, game_mode, false)
+    }
+
+    /// [`live_game_mode`] with the server's `modern-trapdoors` switch as given (it announces the switch to a client that registers `MCRS|Ext`).
+    fn live_game_with(tmp: &std::path::Path, game_mode: i32, modern_trapdoors: bool) -> (mc_server::integrated::IntegratedServer, MiniClient) {
         let pipe = mc_server::integrated::MemoryPipe::new();
         let mut cfg = host_config(tmp);
         cfg.view_distance = 3;
         cfg.game_mode = game_mode;
+        cfg.modern_trapdoors = modern_trapdoors;
         let mut server = mc_server::integrated::IntegratedServer::open(mc_server::integrated::IntegratedConfig::new(cfg, "McLocal"), pipe.clone()).expect("the world opens");
         server.step();
         let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
@@ -2933,6 +2939,39 @@ mod tests {
         run_lagging(&mut server, &mut c, 40);
         assert!(c.chunk_under_the_body(), "the saved Nether chunks landed in the Nether's world");
         assert!(c.world.loaded_chunk_count() > 4, "{} chunks", c.world.loaded_chunk_count());
+    }
+
+    /// `modern-trapdoors` (TRAPDOOR-DEF): the switch the server announced at the login is set on the client's world again at each dimension
+    /// change, the Nether trip (a portal) and the death in it (a respawn in the overworld), so the placement stays predicted as the server decides it.
+    #[test]
+    fn the_modern_trapdoor_prediction_survives_the_dimension_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut server, mut c) = live_game_with(tmp.path(), 0, true);
+        assert!(c.world.modern_trapdoors, "the login's announcement reached the world");
+        let feet_cell = feet(&mut server);
+        let (cx, py, cz) = light_portal(&mut server, feet_cell);
+        teleport_to(&mut server, cx as f64 + 1.0, py as f64, cz as f64 + 0.5);
+        run(&mut server, &mut c, 120);
+        assert_eq!(c.dimension, -1, "the player reached the Nether ({:?})", c.respawns);
+        run(&mut server, &mut c, 40);
+        assert!(c.world.modern_trapdoors, "the Nether's world predicts the modern placement");
+        let t = server.host.server.net().ticks + 1;
+        assert!(server.host.server.damage_player_at(0, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
+        run(&mut server, &mut c, 10);
+        c.remote.send_respawn();
+        run(&mut server, &mut c, 100);
+        assert_eq!(c.dimension, 0, "the respawn put the player in the overworld ({:?})", c.respawns);
+        assert!(c.world.modern_trapdoors, "the overworld's new world predicts the modern placement after the death");
+        // a vanilla server (the switch off) announces nothing, and the same trip predicts vanilla
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut server, mut c) = live_game_with(tmp.path(), 0, false);
+        assert!(!c.world.modern_trapdoors);
+        let feet_cell = feet(&mut server);
+        let (cx, py, cz) = light_portal(&mut server, feet_cell);
+        teleport_to(&mut server, cx as f64 + 1.0, py as f64, cz as f64 + 0.5);
+        run(&mut server, &mut c, 160);
+        assert_eq!(c.dimension, -1, "the vanilla player reached the Nether ({:?})", c.respawns);
+        assert!(!c.world.modern_trapdoors, "the Nether's world stays vanilla");
     }
 
     /// Playtest 2026-10-21: an exploded primed TNT must leave the client (remove packet 29 or its own fuse, whichever comes first).
