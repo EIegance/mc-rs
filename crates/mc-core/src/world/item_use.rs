@@ -26,7 +26,7 @@ impl World {
         // canUseItemOn x2: the abilities allow building
         // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         // DoorBlock.canBePlaced: y < 255, a solid top below, and both halves' cells free
-        if !(y < 255 && self.has_solid_top(x, y - 1, z) && self.base_can_be_placed(x, y, z) && self.base_can_be_placed(x, y + 1, z)) {
+        if !(y < self.bounds.max_y - 1 && self.has_solid_top(x, y - 1, z) && self.base_can_be_placed(x, y, z) && self.base_can_be_placed(x, y + 1, z)) {
             return false;
         }
         let facing = floor_d(((p.base.yaw + 180.0f32) * 4.0f32 / 360.0f32) as f64 - 0.5) & 3;

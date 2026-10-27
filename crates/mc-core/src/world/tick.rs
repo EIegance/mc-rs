@@ -246,6 +246,37 @@ impl World {
                     }
                 }
             }
+            // WG-D3: the extension bands' sections random-tick like the core ones (crops, saplings, grass, leaves, fire above y 255 or
+            // below 0); a vanilla-bounds world has none, so the LCG draws above are all there is
+            if self.bounds.has_bands() {
+                self.tick_band_sections(pos.x, pos.z);
+            }
+        }
+    }
+
+    /// The random ticks of the loaded band sections of a chunk (3 per section that holds a randomly ticking block).
+    fn tick_band_sections(&mut self, cx: i32, cz: i32) {
+        let (x0, z0) = (cx * 16, cz * 16);
+        let sections: Vec<i32> = match self.chunks.get(&(cx, cz)).and_then(|c| c.ext.as_ref()) {
+            Some(e) => e.sections().filter(|(_, s)| s.random_ticking_block_count() > 0).map(|(sy, _)| sy).collect(),
+            None => return,
+        };
+        for sy in sections {
+            // (WG-D4: a band that is not awake is dormant, its sections do not tick)
+            if !self.band_awake_at(cx, cz, sy << 4) {
+                continue;
+            }
+            for _ in 0..3 {
+                let v = self.next_lcg();
+                let (lx, lz, ly) = (v & 15, v >> 8 & 15, v >> 16 & 15);
+                let id = match self.chunks.get(&(cx, cz)).and_then(|c| c.ext.as_ref()).and_then(|e| e.section(sy)) {
+                    Some(s) => s.get_block(lx, ly, lz),
+                    None => break,
+                };
+                if block::by_id(id).is_some_and(|b| b.ticks_randomly) {
+                    self.tick_block(id, lx + x0, ly + (sy << 4), lz + z0, None);
+                }
+            }
         }
     }
 

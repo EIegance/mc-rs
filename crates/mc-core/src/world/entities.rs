@@ -1131,7 +1131,7 @@ impl World {
                     self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, damage), 0.0);
                 }
             }
-        } else if f.falling_ticks > 100 && !(1..=256).contains(&y) || f.falling_ticks > 600 {
+        } else if f.falling_ticks > 100 && !(self.bounds.min_y + 1..=self.bounds.max_y).contains(&y) || f.falling_ticks > 600 {
             if f.dropping {
                 let damage = if f.block == 145 { f.metadata >> 2 } else { 0 };
                 self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, damage), 0.0);

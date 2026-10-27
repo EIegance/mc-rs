@@ -305,7 +305,7 @@ impl World {
         let (mut ax, mut ay, mut az) = (x + DX[d], y + DY[d], z + DZ[d]);
         let mut n = 0;
         while n < 13 {
-            if ay <= 0 || ay >= 255 {
+            if ay <= self.bounds.min_y || ay >= self.bounds.max_y - 1 {
                 return false;
             }
             let b = self.get_block(ax, ay, az);
@@ -860,7 +860,7 @@ impl World {
                 let b = m.lock().unwrap();
                 (b.removed, b.has_world, b.x, b.y, b.z)
             };
-            if !removed && has_world && (0..256).contains(&y) && self.is_chunk_loaded_at(x >> 4, z >> 4) {
+            if !removed && has_world && self.bounds.contains_y(y) && self.is_chunk_loaded_at(x >> 4, z >> 4) {
                 self.moving_tick(&m);
             }
             let (removed, x, y, z) = {

@@ -80,7 +80,7 @@ impl World {
     /// block entity is known to be a sign); the lines are copied, the block entity marked dirty and the block's
     /// change announced. (The sign stays editable by its editor: vanilla never clears it.)
     pub fn sign_update(&mut self, editor: u64, x: i32, y: i32, z: i32, lines: &mut [JString]) {
-        if !((0..256).contains(&y) && self.is_chunk_loaded_at(x >> 4, z >> 4)) {
+        if !(self.bounds.contains_y(y) && self.is_chunk_loaded_at(x >> 4, z >> 4)) {
             return;
         }
         let is_sign = match self.get_block_entity(x, y, z) {

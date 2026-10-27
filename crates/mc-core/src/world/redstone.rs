@@ -740,7 +740,7 @@ impl World {
         let d = dir as usize;
         let (mut nx, mut ny, mut nz) = (x + DX[d], y + DY[d], z + DZ[d]);
         for i in 0..13 {
-            if ny <= 0 || ny >= 255 {
+            if ny <= self.bounds.min_y || ny >= self.bounds.max_y - 1 {
                 return false;
             }
             let id = self.get_block(nx, ny, nz);

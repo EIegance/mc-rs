@@ -561,7 +561,7 @@ impl World {
     /// brightness - at the thunderstorm's darkness - against `nextInt(8)`).
     pub fn monster_light_ok(&mut self, b: &crate::entity::EntityBase, l: &crate::entity::LivingBase) -> bool {
         let (x, y, z) = (floor_d(b.x), floor_d(b.shape.min_y), floor_d(b.z));
-        if self.get_light(LightType::Sky, x, y, z) > l.random.next_int_bounded(32) {
+        if self.sky_light_at(x, y, z) > l.random.next_int_bounded(32) {
             return false;
         }
         let mut level = self.get_raw_brightness(x, y, z);

@@ -190,7 +190,7 @@ impl World {
     /// `World.getDimensionHeight()`: 128 without sky, else 256.
     fn dimension_height(&self) -> i32 {
         if self.has_sky_light {
-            256
+            self.bounds.max_y
         } else {
             128
         }
@@ -261,7 +261,7 @@ impl World {
                 for z in cz - range..=cz + range {
                     let dz = z as f64 + 0.5 - ez;
                     let mut y = height - 1;
-                    while y >= 0 {
+                    while y >= self.bounds.min_y {
                         if self.get_block(x, y, z) == NETHER_PORTAL {
                             while self.get_block(x, y - 1, z) == NETHER_PORTAL {
                                 y -= 1;
@@ -397,9 +397,9 @@ impl World {
             for z in iz - range..=iz + range {
                 let dz = z as f64 + 0.5 - ez;
                 let mut y = height - 1;
-                'column: while y >= 0 {
+                'column: while y >= self.bounds.min_y {
                     if self.is_air(x, y, z) {
-                        while y > 0 && self.is_air(x, y - 1, z) {
+                        while y > self.bounds.min_y && self.is_air(x, y - 1, z) {
                             y -= 1;
                         }
                         for o in start..start + 4 {
@@ -445,9 +445,9 @@ impl World {
                 for z in iz - range..=iz + range {
                     let dz = z as f64 + 0.5 - ez;
                     let mut y = height - 1;
-                    'column2: while y >= 0 {
+                    'column2: while y >= self.bounds.min_y {
                         if self.is_air(x, y, z) {
-                            while y > 0 && self.is_air(x, y - 1, z) {
+                            while y > self.bounds.min_y && self.is_air(x, y - 1, z) {
                                 y -= 1;
                             }
                             for o in start..start + 2 {
@@ -556,10 +556,10 @@ impl World {
         let natural = self.dimension == 0;
         if natural && self.random.next_int_bounded(2000) < self.difficulty {
             let mut yy = y;
-            while !self.has_solid_top(x, yy, z) && yy > 0 {
+            while !self.has_solid_top(x, yy, z) && yy > self.bounds.min_y {
                 yy -= 1;
             }
-            if yy > 0 && !self.is_solid_block(x, yy + 1, z) {
+            if yy > self.bounds.min_y && !self.is_solid_block(x, yy + 1, z) {
                 self.portal_spawn_pigman(x as f64 + 0.5, yy as f64 + 1.1, z as f64 + 0.5);
             }
         }

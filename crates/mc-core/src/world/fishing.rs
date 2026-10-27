@@ -108,7 +108,7 @@ impl World {
             }
             t.base.fall_distance *= 0.5f32;
         }
-        if t.base.y < -64.0 {
+        if t.base.y < self.void_y() {
             // voidTick: remove()
             self.bobber_remove(t);
         }

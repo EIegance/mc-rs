@@ -162,7 +162,7 @@ impl World {
             }
             base.fall_distance *= 0.5f32;
         }
-        if base.y < -64.0 {
+        if base.y < self.void_y() {
             base.removed = true; // voidTick
         }
         base.set_fire_flag(base.on_fire_timer > 0);
@@ -178,7 +178,7 @@ impl World {
     /// scan loads the same chunks in the same order. A chunk that stays absent (assumed loaded, or empty-for-missing)
     /// is never skipped: the cells are read one by one as before.
     pub(super) fn box_row_skippable(&mut self, x: i32, y: i32, z: i32, m: Material) -> bool {
-        if !super::in_world(x, z) || !(0..256).contains(&y) {
+        if !super::in_world(x, z) || !self.bounds.contains_y(y) {
             return true;
         }
         let key = (x >> 4, z >> 4);
@@ -187,7 +187,9 @@ impl World {
         }
         match self.chunks.get(&key) {
             None => false,
-            Some(c) => match &c.sections[(y >> 4) as usize] {
+            // (a band row: a band not parsed yet is read cell by cell, which parses it)
+            Some(c) if !(0..256).contains(&y) && c.ext.as_ref().is_some_and(|e| crate::chunk_bands::Band::of_y(y).is_some_and(|b| e.is_pending(b))) => false,
+            Some(c) => match c.section_at(y) {
                 None => true,
                 Some(s) => {
                     if matches!(m, Material::Water | Material::Lava) {

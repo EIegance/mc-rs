@@ -65,7 +65,7 @@ impl World {
             }
             t.base.fall_distance *= 0.5f32;
         }
-        if t.base.y < -64.0 {
+        if t.base.y < self.void_y() {
             t.base.removed = true;
         }
         t.base.set_fire_flag(t.base.on_fire_timer > 0);
