@@ -34,6 +34,7 @@ pub const CHUNK_BLOCKS: usize = 32768;
 
 mod blend_gen;
 pub use blend_gen::BlendLink;
+use blend_gen::CarvePlan;
 
 pub struct OverworldGenerator {
     seed: i64,
@@ -136,7 +137,11 @@ impl OverworldGenerator {
     ) -> Vec<i32> {
         let biomes = self.generate_base(chunk_x, chunk_z, blocks, after);
         let cfg = self.config.clone();
-        carve_chunk(self.seed, &cfg.carvers, chunk_x, chunk_z, blocks, &biomes, after);
+        // chunk blending: caves and ravines of the old config continue into this chunk (only with an old chunk in carver reach)
+        match self.carve_plan(chunk_x, chunk_z) {
+            None => carve_chunk(self.seed, &cfg.carvers, chunk_x, chunk_z, blocks, &biomes, after),
+            Some(plan) => carve_chunk_mixed(self.seed, &cfg.carvers, &plan, chunk_x, chunk_z, blocks, &biomes, after),
+        }
         biomes
     }
 
@@ -457,6 +462,51 @@ pub fn carve_chunk(
     after(3, blocks);
 }
 
+/// [`carve_chunk`] for a chunk near chunks another config made (extension `worldgen`, WG-C3). Every carver start (a chunk within the
+/// carvers' range) belongs to one config for its whole life: the old one when an old chunk lies within the old config's range of it
+/// (that chunk was carved by this very start, so the tunnel is the same in both), the new one otherwise (such a start cannot reach an
+/// old chunk). Starts are decided by their own position, so two new chunks next to each other agree and no tunnel ends in a wall.
+#[allow(clippy::too_many_arguments)]
+fn carve_chunk_mixed(
+    seed: i64,
+    carvers: &CarverConfig,
+    plan: &CarvePlan,
+    chunk_x: i32,
+    chunk_z: i32,
+    blocks: &mut [u8],
+    biomes: &[i32],
+    after: &mut dyn FnMut(usize, &[u8]),
+) {
+    type StartFn = fn(&mut Carver, i32, i32, i32, i32, &mut [u8], SurfaceAt);
+    let surface_at = |x: i32, z: i32| Biome::get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
+    let band = |old: &CarverConfig| old.range.max(carvers.range).min(plan.max_band);
+    // one carver per config: the new one, and the old ones by stamp
+    let mut new_c = Carver::new(seed, carvers);
+    let mut old_c: Vec<Option<Carver>> = plan.olds.iter().map(|c| c.as_ref().map(|c| Carver::new(seed, &c.carvers))).collect();
+    let reach = plan.olds.iter().flatten().map(|c| c.carvers.range).fold(carvers.range, i32::max).min(plan.max_band);
+    for (stage, start) in [(2usize, Carver::cave_start as StartFn), (3, Carver::ravine_start as StartFn)] {
+        let _t = crate::gen_timing::scope(if stage == 2 { crate::gen_timing::Stage::Caves } else { crate::gen_timing::Stage::Ravines });
+        let enabled = |c: &CarverConfig| if stage == 2 { c.caves.enabled } else { c.ravines.enabled };
+        for sx in chunk_x.wrapping_sub(reach)..=chunk_x.wrapping_add(reach) {
+            for sz in chunk_z.wrapping_sub(reach)..=chunk_z.wrapping_add(reach) {
+                let old = plan.map.start(sx, sz).and_then(|(d, i)| {
+                    let cfg = plan.olds[i].as_ref()?;
+                    (d <= band(&cfg.carvers)).then_some(i)
+                });
+                let (carver, used) = match old {
+                    Some(i) => (old_c[i].as_mut().expect("config present"), &plan.olds[i].as_ref().expect("config present").carvers),
+                    None => (&mut new_c, carvers),
+                };
+                // (a carver only runs for the chunks within its own range of the start, as in `place`)
+                if enabled(used) && (sx - chunk_x).abs() <= used.range && (sz - chunk_z).abs() <= used.range {
+                    carver.place_one(sx, sz, chunk_x, chunk_z, blocks, &surface_at, start);
+                }
+            }
+        }
+        after(stage, blocks);
+    }
+}
+
 /// The two `Generator` subclasses used by `getChunk`: `CaveWorldCarver` and `RavineWorldCarver`.
 struct Carver {
     world_seed: i64,
@@ -485,6 +535,28 @@ impl Carver {
             random: JavaRandom::new(0),
             ravine_widths: [0.0; 1024],
         }
+    }
+
+    /// One start of [`place`](Self::place): the start chunk (sx, sz) seeded as the loop does (extension `worldgen`: starts of two
+    /// configs are interleaved).
+    #[allow(clippy::too_many_arguments)]
+    fn place_one(
+        &mut self,
+        sx: i32,
+        sz: i32,
+        chunk_x: i32,
+        chunk_z: i32,
+        blocks: &mut [u8],
+        surface_at: SurfaceAt,
+        start: fn(&mut Carver, i32, i32, i32, i32, &mut [u8], SurfaceAt),
+    ) {
+        self.random.set_seed(self.world_seed);
+        let mx = self.random.next_long();
+        let mz = self.random.next_long();
+        let a = (sx as i64).wrapping_mul(mx);
+        let b = (sz as i64).wrapping_mul(mz);
+        self.random.set_seed(a ^ b ^ self.world_seed);
+        start(self, sx, sz, chunk_x, chunk_z, blocks, surface_at);
     }
 
     /// `Generator.place(source, world, chunkX, chunkZ, blocks)`.

@@ -394,6 +394,119 @@ impl BlendField {
     }
 }
 
+// --- carvers and structures (WG-C3) -------------------------------------------------------------------------------------------
+
+/// How far (chunks) a structure piece can lie from its start chunk: vanilla scans `range` 8 around every generated chunk, so a start
+/// further than this from a chunk has no piece in it.
+pub const STRUCTURE_RANGE: i32 = 8;
+/// "No foreign chunk within the window" in [`CarveMap`].
+const FAR: u8 = u8::MAX;
+
+/// For the carvers of a new chunk: per chunk of a window around it, the Chebyshev distance (in chunks) to the nearest foreign frontier
+/// chunk and which stamp that chunk has. Only the frontier's *border* chunks (a frontier chunk with a missing neighbour) are
+/// sources: a start deeper inside the old world than a carver reaches could not touch the new chunk anyway, and the border is all a
+/// stamp check (a summary) is paid for.
+#[derive(Clone, Debug)]
+pub struct CarveMap {
+    cx0: i32,
+    cz0: i32,
+    side: i32,
+    dist: Vec<u8>,
+    src: Vec<u8>,
+    /// The stamps of the sources (`None` inside: an unstamped vanilla chunk).
+    pub stamps: Vec<Option<GenStamp>>,
+}
+
+impl CarveMap {
+    /// The distance (chunks) from chunk (sx, sz) to the nearest foreign border chunk and that chunk's index in [`stamps`](Self::stamps).
+    /// `None`: none in the window (or (sx, sz) is outside it).
+    pub fn start(&self, sx: i32, sz: i32) -> Option<(i32, usize)> {
+        let (i, j) = (sx - self.cx0, sz - self.cz0);
+        if i < 0 || j < 0 || i >= self.side || j >= self.side {
+            return None;
+        }
+        let k = (j * self.side + i) as usize;
+        (self.dist[k] != FAR).then(|| (self.dist[k] as i32, self.src[k] as usize))
+    }
+}
+
+/// The [`CarveMap`] of the window `cx - half ..= cx + half` (and likewise z). `foreign(x, z)` answers for a frontier chunk: `Some(stamp)`
+/// when it is foreign, `None` when it is the generator's own. `None` when the window has no foreign border chunk.
+pub fn carve_map_from(frontier: &Frontier, cx: i32, cz: i32, half: i32, foreign: &mut dyn FnMut(i32, i32) -> Option<Option<GenStamp>>) -> Option<CarveMap> {
+    let side = 2 * half + 1;
+    let (cx0, cz0) = (cx - half, cz - half);
+    // presence of the window plus a ring around it (to tell a border chunk on the window's edge)
+    let ext = side + 2;
+    let mut present = vec![false; (ext * ext) as usize];
+    let mut any = false;
+    for j in 0..ext {
+        for i in 0..ext {
+            let p = frontier.contains(cx0 - 1 + i, cz0 - 1 + j);
+            present[(j * ext + i) as usize] = p;
+            any |= p;
+        }
+    }
+    if !any {
+        return None;
+    }
+    let mut dist = vec![FAR; (side * side) as usize];
+    let mut src = vec![0u8; (side * side) as usize];
+    let mut stamps: Vec<Option<GenStamp>> = Vec::new();
+    for j in 0..side {
+        for i in 0..side {
+            let e = ((j + 1) * ext + i + 1) as usize;
+            if !present[e] {
+                continue;
+            }
+            let border = (-1..=1).any(|dj| (-1..=1).any(|di| !present[(e as i32 + dj * ext + di) as usize]));
+            if !border {
+                continue;
+            }
+            if let Some(stamp) = foreign(cx0 + i, cz0 + j) {
+                let at = stamps.iter().position(|s| *s == stamp).unwrap_or_else(|| {
+                    stamps.push(stamp);
+                    stamps.len() - 1
+                });
+                dist[(j * side + i) as usize] = 0;
+                src[(j * side + i) as usize] = at.min(254) as u8;
+            }
+        }
+    }
+    if stamps.is_empty() {
+        return None;
+    }
+    // chessboard distance transform: two passes, exact for the 8-neighbourhood
+    let relax = |dist: &mut [u8], src: &mut [u8], k: usize, from: usize| {
+        if dist[from] != FAR && dist[from] + 1 < dist[k] {
+            dist[k] = dist[from] + 1;
+            src[k] = src[from];
+        }
+    };
+    for j in 0..side {
+        for i in 0..side {
+            let k = (j * side + i) as usize;
+            for (di, dj) in [(-1, -1), (0, -1), (1, -1), (-1, 0)] {
+                let (ni, nj) = (i + di, j + dj);
+                if ni >= 0 && nj >= 0 && ni < side {
+                    relax(&mut dist, &mut src, k, (nj * side + ni) as usize);
+                }
+            }
+        }
+    }
+    for j in (0..side).rev() {
+        for i in (0..side).rev() {
+            let k = (j * side + i) as usize;
+            for (di, dj) in [(1, 1), (0, 1), (-1, 1), (1, 0)] {
+                let (ni, nj) = (i + di, j + dj);
+                if ni >= 0 && nj < side && ni < side {
+                    relax(&mut dist, &mut src, k, (nj * side + ni) as usize);
+                }
+            }
+        }
+    }
+    Some(CarveMap { cx0, cz0, side, dist, src, stamps })
+}
+
 // --- the context -------------------------------------------------------------------------------------------------------------
 
 struct RegionCache {
@@ -523,6 +636,31 @@ impl BlendContext {
     /// Whether `summary` is of a chunk another generator made than the one making new chunks now.
     fn is_foreign(&self, s: &BlendSummary) -> bool {
         s.stamp != self.current
+    }
+
+    /// `Some(stamp)` when frontier chunk (cx, cz) was made by another generator than the one making new chunks now.
+    pub fn foreign_stamp(&self, cx: i32, cz: i32) -> Option<Option<GenStamp>> {
+        let s = self.summary(cx, cz)?;
+        self.is_foreign(&s).then(|| s.stamp.clone())
+    }
+
+    /// The carver map of new chunk (cx, cz) for a window of `half` chunks (see [`CarveMap`]): `None` when no foreign frontier chunk is
+    /// that near (after one cheap region check: the common answer, at no cost).
+    pub fn carve_map(&self, cx: i32, cz: i32, half: i32) -> Option<CarveMap> {
+        if self.frontier.contains(cx, cz) || !self.frontier.may_touch(cx - half - 1, cz - half - 1, cx + half + 1, cz + half + 1) {
+            return None;
+        }
+        carve_map_from(&self.frontier, cx, cz, half, &mut |x, z| self.foreign_stamp(x, z))
+    }
+
+    /// Whether a structure start at chunk (sx, sz) must not be made: a foreign frontier chunk lies within [`STRUCTURE_RANGE`] of it, so
+    /// some piece could land in a chunk that is already populated (the seam would cut the structure).
+    pub fn blocks_new_start(&self, sx: i32, sz: i32) -> bool {
+        let r = STRUCTURE_RANGE;
+        if !self.frontier.may_touch(sx - r, sz - r, sx + r, sz + r) {
+            return false;
+        }
+        (sz - r..=sz + r).any(|z| (sx - r..=sx + r).any(|x| self.frontier.contains(x, z) && self.foreign_stamp(x, z).is_some()))
     }
 
     /// The blend input for the new chunk (cx, cz): `None` when no foreign frontier chunk is within [`MAX_BLEND_BLOCKS`] of any
@@ -658,6 +796,59 @@ mod tests {
         assert_eq!(field[0].distance, 17.0);
         asked.sort();
         assert_eq!(asked, vec![(-2, 0), (-1, 0)], "each chunk is asked at most once, nearest first");
+    }
+
+    fn foreign_all(_: i32, _: i32) -> Option<Option<GenStamp>> {
+        Some(None)
+    }
+
+    #[test]
+    fn carve_map_distances_are_chessboard_distances_to_the_border_chunks() {
+        // old block x -3..=-1, z -3..=3: only its border chunks are sources, the chunk (-2, 0) in the middle is not
+        let f = frontier_of(&(-3..=-1).flat_map(|x| (-3..=3).map(move |z| (x, z))).collect::<Vec<_>>());
+        let mut asked = Vec::new();
+        let m = carve_map_from(&f, 4, 0, 16, &mut |x, z| {
+            asked.push((x, z));
+            Some(None)
+        })
+        .expect("foreign chunks near");
+        assert!(!asked.contains(&(-2, 0)), "an inner chunk is never asked");
+        assert!(asked.contains(&(-1, 0)));
+        // east of the block: distance = x + 1 along z in -3..=3
+        assert_eq!(m.start(-1, 0), Some((0, 0)));
+        assert_eq!(m.start(0, 0), Some((1, 0)));
+        assert_eq!(m.start(7, 0).map(|s| s.0), Some(8));
+        // diagonal: Chebyshev, so (2, 5) is max(3, 2) = 3 from (-1, 3)
+        assert_eq!(m.start(2, 5).map(|s| s.0), Some(3));
+        // inside the old block the nearest border chunk is next door
+        assert_eq!(m.start(-2, 0).map(|s| s.0), Some(1));
+        // outside the window nothing is known
+        assert_eq!(m.start(4 + 17, 0), None);
+    }
+
+    #[test]
+    fn carve_map_ignores_own_chunks_and_remembers_which_stamp() {
+        let f = frontier_of(&[(-1, 0), (-2, 0), (-1, 1), (-2, 1), (6, 0), (7, 0), (6, 1), (7, 1)]);
+        let a = GenStamp::new("aaaaaaaaaaaaaaaa");
+        let m = carve_map_from(&f, 2, 0, 16, &mut |x, _| if x < 0 { Some(Some(a.clone())) } else { None }).unwrap();
+        // the east block (x 6..7) is the generator's own: only the west one is a source, so the distance from (3, 0) is 4
+        assert_eq!(m.start(3, 0).map(|s| s.0), Some(4));
+        assert_eq!(m.stamps, vec![Some(a)]);
+        // nothing foreign at all: no map
+        assert!(carve_map_from(&f, 2, 0, 16, &mut |_, _| None).is_none());
+        // no frontier in the window: no map
+        assert!(carve_map_from(&f, 200, 200, 16, &mut foreign_all).is_none());
+    }
+
+    #[test]
+    fn carve_map_tells_two_stamps_apart() {
+        let f = frontier_of(&[(-1, 0), (9, 0)]);
+        let (a, b) = (GenStamp::new("aaaaaaaaaaaaaaaa"), GenStamp::new("bbbbbbbbbbbbbbbb"));
+        let m = carve_map_from(&f, 4, 0, 16, &mut |x, _| Some(Some(if x < 4 { a.clone() } else { b.clone() }))).unwrap();
+        let (_, near_a) = m.start(0, 0).unwrap();
+        let (_, near_b) = m.start(8, 0).unwrap();
+        assert_eq!(m.stamps[near_a], Some(a));
+        assert_eq!(m.stamps[near_b], Some(b));
     }
 
     #[test]

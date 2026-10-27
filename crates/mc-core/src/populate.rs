@@ -279,6 +279,20 @@ fn spawn_animals(world: &mut World, biome: i32, x0: i32, z0: i32, range_x: i32, 
     }
 }
 
+/// Extension `worldgen` (chunk blending, WG-C3): whether (x, z) lies in a blended chunk on ground steeper than [`BLEND_CLIFF`] blocks
+/// over three (the edge of a cliff the blend left, or a bank of the transition): trees and sand / clay / gravel patches are not placed
+/// there. Chunks the plain generator made answer `false` after one flag test, so vanilla worlds are untouched.
+fn on_blend_cliff(world: &mut World, x: i32, z: i32) -> bool {
+    if !world.chunk(x >> 4, z >> 4).is_some_and(|c| c.gen_blended) {
+        return false;
+    }
+    let h = world.get_surface_height(x, z);
+    [(3, 0), (-3, 0), (0, 3), (0, -3)].into_iter().any(|(dx, dz)| (world.get_surface_height(x + dx, z + dz) - h).abs() > BLEND_CLIFF)
+}
+
+/// The steepest ground (blocks of height over three blocks) a blended chunk still takes trees and patches on.
+pub const BLEND_CLIFF: i32 = 4;
+
 /// `nextInt(max - min) + min`.
 fn y_in(rnd: &JavaRandom, r: YRange) -> i32 {
     rnd.next_int_bounded(r.max - r.min) + r.min
@@ -479,12 +493,18 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
         let px = x + rnd.next_int_bounded(16) + 8;
         let pz = z + rnd.next_int_bounded(16) + 8;
         let py = world.get_surface_height(px, pz);
+        if on_blend_cliff(world, px, pz) {
+            continue;
+        }
         sand_patch.place(world, rnd, px, py, pz);
     }
     for _ in 0..d.clay_patch_attempts {
         let px = x + rnd.next_int_bounded(16) + 8;
         let pz = z + rnd.next_int_bounded(16) + 8;
         let py = world.get_surface_height(px, pz);
+        if on_blend_cliff(world, px, pz) {
+            continue;
+        }
         ClayPatchFeature { size: r.clay_size }.place(world, rnd, px, py, pz);
     }
     // vanilla bug: the gravel-patch loop places the sand patch
@@ -493,6 +513,9 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
         let px = x + rnd.next_int_bounded(16) + 8;
         let pz = z + rnd.next_int_bounded(16) + 8;
         let py = world.get_surface_height(px, pz);
+        if on_blend_cliff(world, px, pz) {
+            continue;
+        }
         gravel_patch.place(world, rnd, px, py, pz);
     }
     stage.switch(crate::gen_timing::Stage::Trees);
@@ -503,6 +526,9 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
     for _ in 0..trees {
         let tx = x + rnd.next_int_bounded(16) + 8;
         let tz = z + rnd.next_int_bounded(16) + 8;
+        if on_blend_cliff(world, tx, tz) {
+            continue;
+        }
         place_tree(world, rnd, d.biome, d.kind, tx, tz);
     }
     stage.switch(crate::gen_timing::Stage::Plants);
