@@ -309,7 +309,7 @@ impl World {
             }
             e.fall_distance *= 0.5f32;
         }
-        if e.y < -64.0 {
+        if e.y < self.void_y() {
             // voidTick: OUT_OF_WORLD 4 (bypasses armor)
             l.damage_flags = crate::entity::DamageFlags::OUT_OF_WORLD;
             Self::living_take_damage(self, e, l, 4.0, true, false, roosting.as_deref_mut());
@@ -538,7 +538,7 @@ impl World {
                 }
             }
         }
-        if l.damage_immune && !(bypasses_armor && e.y < -64.0) {
+        if l.damage_immune && !(bypasses_armor && e.y < w.void_y()) {
             return false;
         }
         if let Some(r) = roosting {
@@ -1656,7 +1656,7 @@ impl World {
             }
         } else {
             if let Some((hx, hy, hz)) = *hang {
-                if self.get_block(hx, hy, hz) != 0 || hy < 1 {
+                if self.get_block(hx, hy, hz) != 0 || hy < self.bounds.min_y + 1 {
                     *hang = None;
                 }
             }

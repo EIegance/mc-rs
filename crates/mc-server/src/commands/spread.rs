@@ -60,21 +60,21 @@ impl Pile {
         moved
     }
 
-    /// `getAboveHighestNonAir(world)`: 257 for a column of air.
+    /// `getAboveHighestNonAir(world)`: `max_y + 1` (257 in vanilla) for a column of air.
     fn above_highest_non_air(&self, world: &mut World) -> i32 {
         let (x, z) = (floor_d(self.x), floor_d(self.z));
-        for y in (1..=256).rev() {
+        for y in (world.min_y() + 1..=world.max_y()).rev() {
             if world.get_block(x, y, z) != 0 {
                 return y + 1;
             }
         }
-        257
+        world.max_y() + 1
     }
 
     /// `isNotFireOrLiquidAtTopOfWorld(world)`: the highest non-air block is neither a liquid nor fire; a column of air is no good.
     fn is_not_fire_or_liquid_at_top(&self, world: &mut World) -> R<bool> {
         let (x, z) = (floor_d(self.x), floor_d(self.z));
-        for y in (1..=256).rev() {
+        for y in (world.min_y() + 1..=world.max_y()).rev() {
             let id = world.get_block(x, y, z);
             if id != 0 {
                 let Some(b) = block::by_id(id) else { return Err(CmdErr::throwable("NullPointerException")) };

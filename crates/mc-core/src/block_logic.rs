@@ -63,7 +63,7 @@ pub fn can_survive(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
         }
         // MushroomPlantBlock: mycelium, or dark enough on a solid-rendering block
         BROWN_MUSHROOM | RED_MUSHROOM => {
-            if (0..256).contains(&y) {
+            if world.y_in_world(y) {
                 let below = world.get_block(x, y - 1, z);
                 below == MYCELIUM || world.get_actual_light(x, y, z) < 13 && plant_soil(id, below)
             } else {
@@ -72,7 +72,7 @@ pub fn can_survive(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
         }
         // LilyPadBlock: on still water (metadata 0)
         LILY_PAD => {
-            if (0..256).contains(&y) {
+            if world.y_in_world(y) {
                 world.get_material(x, y - 1, z) == Material::Water && world.get_block_metadata(x, y - 1, z) == 0
             } else {
                 false

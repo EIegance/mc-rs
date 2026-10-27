@@ -46,15 +46,21 @@ impl World {
             }
             return v;
         }
-        if y < 0 {
+        if y < self.bounds.min_y {
             return 0;
         }
-        if y >= 256 {
-            y = 255;
+        if y >= self.bounds.max_y {
+            y = self.bounds.max_y - 1;
         }
         // WorldChunk.getActualLightAt(x, y, z, ambientDarkness)
         let dark = self.ambient_darkness;
         let has_sky = self.has_sky_light;
+        if !(0..256).contains(&y) {
+            // a band row (WG-D3; the light is WG-D4's band light, `get_light` reads it or its approximation)
+            self.band_chunk(x >> 4, z >> 4, y);
+            let sky = if has_sky && !block_only { self.get_light(LightType::Sky, x, y, z) } else { 0 };
+            return (sky - dark).max(self.get_light(LightType::Block, x, y, z));
+        }
         let c = self.chunk_at(x >> 4, z >> 4);
         match &c.sections[(y >> 4) as usize] {
             None => {
@@ -608,7 +614,7 @@ impl World {
         let m = self.get_block_metadata(x, y, z);
         let dir = self.random.next_int_bounded(6);
         let f = FROM_DIR[dir as usize];
-        if dir == 1 && y < 255 && self.is_air(x, y + 1, z) {
+        if dir == 1 && y < self.bounds.max_y - 1 && self.is_air(x, y + 1, z) {
             if crowded {
                 return;
             }
@@ -649,7 +655,7 @@ impl World {
                     self.set_block_metadata(x, y, z, m | 1 << f, 2);
                 }
             }
-        } else if y > 1 {
+        } else if y > self.bounds.min_y + 1 {
             let below = self.get_block(x, y - 1, z);
             if below == 0 {
                 let bits = self.random.next_int_bounded(16) & m;

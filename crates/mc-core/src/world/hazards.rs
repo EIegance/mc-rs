@@ -263,7 +263,7 @@ impl World {
             }
             p.base.fall_distance *= 0.5f32;
         }
-        if p.base.y < -64.0 {
+        if p.base.y < self.void_y() {
             // voidTick (LivingEntity): OUT_OF_WORLD 4
             self.player_take_damage(p, PlayerDamage::OutOfWorld, 4.0);
         }

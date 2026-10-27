@@ -789,7 +789,7 @@ impl Chunk {
     }
 
     /// `offset_y` of the highest section in any band.
-    fn highest_offset_all(&self) -> i32 {
+    pub(crate) fn highest_offset_all(&self) -> i32 {
         let core = self.highest_section_offset();
         self.ext.as_ref().and_then(|e| e.highest_high_offset()).map_or(core, |h| h.max(core))
     }

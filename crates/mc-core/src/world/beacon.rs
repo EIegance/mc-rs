@@ -42,7 +42,7 @@ impl World {
             let mut i = 1;
             while i <= 4 {
                 let ly = y - i;
-                if ly < 0 {
+                if ly < self.bounds.min_y {
                     break;
                 }
                 let mut ok = true;

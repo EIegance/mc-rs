@@ -722,9 +722,9 @@ impl World {
         let mut by = floor_d(e.y);
         let bz = floor_d(e.z);
         // World.isChunkLoaded(x, y, z): false for a y outside the world
-        if self.is_chunk_loaded_at(bx >> 4, bz >> 4) && (0..256).contains(&by) {
+        if self.is_chunk_loaded_at(bx >> 4, bz >> 4) && self.bounds.contains_y(by) {
             let mut solid = false;
-            while !solid && by > 0 {
+            while !solid && by > self.bounds.min_y {
                 let id = self.get_block(bx, by - 1, bz);
                 if id != 0 && block::by_id(id).is_some_and(|b| b.material.props().blocks_movement) {
                     solid = true;
