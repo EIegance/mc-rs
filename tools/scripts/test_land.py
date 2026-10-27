@@ -141,6 +141,16 @@ class LandTests(Repo):
         self.assertRegex(line, r"^LANDED [0-9a-f]+: 0 branch\(es\), verify OK, screens OK 7/7, pushed$")
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), git(self.root, "rev-parse", "origin/main"))
 
+    def test_unpushed_merge_from_a_failed_land_is_refused(self):
+        self.branch("old", {"o.txt": "o\n"})
+        git(self.root, "merge", "-q", "--no-ff", "-m", "Merge old (its land failed)", "old")
+        self.branch("new", {"n.txt": "n\n"})
+        line, rc = self.land("new", "--no-verify")
+        self.assertEqual(rc, 1)
+        self.assertIn("unpushed merge", line)
+        line, rc = self.land("new", "--no-verify", "--allow-ahead")
+        self.assertEqual(rc, 0, line)
+
     def test_fast_land_is_the_default(self):
         self.branch("worktree-agent-fast", {"f.txt": "f\n"})
         line, rc = self.land("worktree-agent-fast")

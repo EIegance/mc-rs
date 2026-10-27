@@ -159,6 +159,13 @@ def step_preconditions(c):
     rc, out = c.git("status", "--porcelain", "--untracked-files=no")
     if out.strip():
         raise Fail(s, "working tree not clean: " + ", ".join(l[3:] for l in out.splitlines()[:5]))
+    # a merge left on main by an earlier land that failed (its check said no) must never ride along with this land's push:
+    # 2026-10-27 a --no-verify land pushed a failed land's merge with a red test. Plain coordinator commits are fine.
+    # (a land with no BRANCH is the way to check + push a hand merge: allowed)
+    if c.args.branches and not c.args.allow_ahead and c.git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main")[0] == 0:
+        rc, out = c.git("rev-list", "--merges", "origin/main..HEAD")
+        if rc == 0 and out.strip():
+            raise Fail(s, f"main has {len(out.split())} unpushed merge(s) from an earlier land - reset to origin/main or pass --allow-ahead")
     for b in c.args.branches:
         rc, _ = c.git("rev-parse", "--verify", "--quiet", f"refs/heads/{b}")
         if rc != 0:
@@ -571,6 +578,7 @@ def final_line(c, ok, err=None):
 def parse_args(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("branches", nargs="*")
+    ap.add_argument("--allow-ahead", action="store_true", help="land on top of unpushed merges already on main (normally refused)")
     ap.add_argument("--full", action="store_true", help="the full gate: whole verify + screenshots (before a user build)")
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-screens", action="store_true")
