@@ -1,0 +1,53 @@
+# Reviewed false positives of tools/scripts/height_audit.py (slice WG-D1).
+# One rule per line:  path-glob | pattern-id or * | regex on the code line (comments and strings blanked) | reason
+# A line matched by a rule is not a height site and is not listed in HEIGHT_SITES.md. The glob is fnmatch on the repo-relative path
+# ('*' also crosses '/'). Keep the regex as narrow as you can: a rule that is too broad hides a real site from --check.
+# Reviewed 2026-10-27 (WG-D1): every rule below was read against the lines it removes.
+
+# --- whole crates / files that have no world coordinates ---------------------------------------------------------------------------
+crates/mc-jvm/**                                    | * | . | Java-compatible math (strict trig, hashing): no world y
+crates/mc-golden/**                                 | * | . | oracle golden reader / differ: compares data, no world y
+crates/launcher/**                                  | * | . | launcher window: pixel sizes, not world heights
+crates/render-vk/src/emu/**                         | * | . | GL emulation layer: GL state ids, pixel coordinates
+crates/render-vk/src/present.rs                     | * | . | swapchain present: pixel rows
+crates/render-vk/src/post/**                        | * | . | post-processing passes: pixel sizes
+crates/render-gl/src/lib.rs                         | * | . | GL helper: colour channels 0..255, 16x16 light-map texture
+crates/render-vk/src/terrain/solid.rs               | * | . | 2D screen-space rectangle clipping
+crates/world-studio/src/atlas3d.rs                  | * | . | texture atlas pixels
+crates/mc-core/src/recipe_table.rs                  | * | . | recipe grid sizes and item ids
+crates/mc-core/src/world/maps.rs                    | * | . | map item: 128x128 pixel canvas
+crates/client/src/map_render.rs                     | * | . | map item texture: 128x128 pixels
+
+# --- icons, textures, image sizes --------------------------------------------------------------------------------------------------
+crates/*/src/main.rs                                | y-top | IconData|WINDOW_ICON | window icon size 256x256
+crates/client/src/font.rs                           | range-top | for i in 0..256 | glyph table
+crates/client/src/main.rs                           | range-top | for i in 0..256 | checkerboard texture pixels
+crates/client/src/mesh_cost.rs                      | y-top | edges_y | counts faces between two 16x16 layers of one section (4096 blocks)
+crates/client/src/level_slice.rs                    | y-top | \.len\(\) != 256 | 16x16 column arrays (biomes, heightmap length), not the height
+crates/client/src/server_ping.rs                    | range-top | contains\(&n\) | server-list byte count
+
+# --- generator noise, enum names, unrelated tables -----------------------------------------------------------------------------------
+crates/mc-core/src/gen_timing.rs                    | heightmap | HeightMap | profiling stage name
+crates/mc-core/src/world.rs                         | heightmap | Stage::HeightMap | profiling stage name
+crates/mc-core/src/noise.rs                         | y-top | & 0xFF | Perlin permutation table index
+crates/mc-core/src/noise_tests.rs                   | y-top | & 0xFF | Perlin permutation table index
+crates/mc-core/src/end.rs                           | heightmap | fn height_map\(&self | noise-grid fn named height_map (not the chunk heightmap)
+crates/mc-core/src/nether.rs                        | heightmap | fn height_map\(&self | noise-grid fn named height_map (not the chunk heightmap)
+crates/mc-core/src/overworld.rs                     | heightmap | fn height_map\(&self | noise-grid fn named height_map (not the chunk heightmap)
+crates/mc-core/src/world/dimension.rs               | void-y | b\.y - 64\.0 | AABB search radius of 64 blocks, not the void threshold
+crates/mc-core/src/crafting.rs                      | y-low | rx >= 0 && ry >= 0 | crafting grid cells
+crates/mc-core/src/world/protection.rs              | range-top | enchantment id | enchantment id range
+crates/mc-core/src/stats.rs                         | range-top | BLOCKS_MINED_BASE | block id range
+crates/mc-core/src/entity_nbt.rs                    | y-narrow | block_y as i16 | NBT "yTile" short (holds -32768..32767, enough for any world)
+crates/mc-core/src/world/monsters.rs                | y-arg | \{ 256 \} | item id 256
+crates/mc-core/src/world/ai.rs                      | range-top | for id in | block id loop
+crates/mc-core/src/entity.rs                        | height-const | const Y: \(i64, i64\) | test random constant
+crates/mc-core/src/world/liquid.rs                  | y-low | lowest < 0 | fluid flow cost, not a coordinate
+crates/mc-server/src/interact.rs                    | range-top | contains\(&len\) | packet length
+crates/mc-net/src/packets.rs                        | y-narrow | wrapping_sub\(by\) | relative entity movement delta (a byte per tick), not a world y
+crates/mc-net/src/skin_channel.rs                   | height-const | SHEET_HEIGHT | skin sheet pixels
+crates/render-vk/src/terrain/dynlight.rs            | packet-mask | section_mask | dynamic-light section bit set, not a packet field
+crates/client/src/time.rs                           | y-narrow | year: y as u16 | calendar year
+crates/client/src/rd_state.rs                       | y-arg | map_or\(256 | render-distance table
+crates/world-studio/src/look.rs                     | y-narrow | fn bx\( | model box in sixteenths of a block
+crates/world-studio/src/mesh.rs                     | y-low | top < 0 | texture / shade math
