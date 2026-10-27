@@ -88,6 +88,8 @@ const BIOME_KINDS: &[(&str, &str)] = &[
 ];
 
 const Y: i32 = 256;
+/// The top of the tallest world (the carvers and the terrain may reach it, WG-D7).
+const YT: i32 = 512;
 const CHANCE: i32 = 1_000_000;
 const ATTEMPTS: i32 = 10_000;
 
@@ -130,19 +132,19 @@ pub static SPECS: &[Spec] = &[
     // -- carvers
     int("carvers.range", "Reach (chunks)", 2, 16, "How many chunks around a chunk a cave or ravine start can lie (2 or more: a tunnel is reach * 16 - 16 blocks long). Vanilla 8."),
     int("carvers.lava_level", "Lava below y", 0, Y - 1, "Carved cells below this layer fill with lava. Vanilla 10."),
-    int("carvers.max_y", "Highest carved y", 1, Y - 1, "Carving stops at this layer. Vanilla 120."),
+    int("carvers.max_y", "Highest carved y", 1, YT - 1, "Carving stops at this layer (or the top of the terrain, whichever is lower). Vanilla 120; tall mountains need more."),
     boolean("carvers.caves.enabled", "Caves", "Off = no caves."),
     int("carvers.caves.count_max", "Caves per start (max)", 1, 1000, "Caves per start: a random number below a random number below a random number below this. Vanilla 40."),
     int("carvers.caves.rarity", "Rarity (1 start in)", 1, 100_000, "Only one start in this many has caves: lower = more caves. Vanilla 15."),
-    int("carvers.caves.y_span", "Start height span", 1, Y, "A cave starts at a random height below a random number below this plus the offset. Vanilla 120."),
-    int("carvers.caves.y_off", "Start height offset", 1, Y, "See the start height span. Vanilla 8."),
+    int("carvers.caves.y_span", "Start height span", 1, YT, "A cave starts at a random height below a random number below this plus the offset. Vanilla 120."),
+    int("carvers.caves.y_off", "Start height offset", 1, YT, "See the start height span. Vanilla 8."),
     int("carvers.caves.room_chance", "Round room (1 cave in)", 1, 100_000, "One cave in this many starts with a round room. Vanilla 4."),
     int("carvers.caves.extra_tunnels", "Tunnels out of a room (max)", 1, 100, "A room adds up to this many tunnels. Vanilla 4."),
     boolean("carvers.ravines.enabled", "Ravines", "Off = no ravines."),
     int("carvers.ravines.rarity", "Rarity (1 start in)", 1, 100_000, "One start in this many has a ravine: lower = more ravines. Vanilla 50."),
-    int("carvers.ravines.y_span", "Start height span", 1, Y, "A ravine starts at a random height below a random number below this plus the offset, plus the minimum. Vanilla 40."),
-    int("carvers.ravines.y_off", "Start height offset", 1, Y, "See the start height span. Vanilla 8."),
-    int("carvers.ravines.y_min", "Lowest start y", 0, Y - 1, "Added to the start height. Vanilla 20."),
+    int("carvers.ravines.y_span", "Start height span", 1, YT, "A ravine starts at a random height below a random number below this plus the offset, plus the minimum. Vanilla 40."),
+    int("carvers.ravines.y_off", "Start height offset", 1, YT, "See the start height span. Vanilla 8."),
+    int("carvers.ravines.y_min", "Lowest start y", 0, YT - 1, "Added to the start height. Vanilla 20."),
     pos("carvers.ravines.height_ratio", "Height over width", "How tall the ravine's cross-section is compared with its width. Vanilla 3."),
     // -- features
     int("features.water_lake_chance", "Water lake (1 chunk in)", 1, CHANCE, "A water lake is tried in one chunk in this many (not in deserts). Vanilla 4."),
@@ -265,6 +267,21 @@ pub static SPECS: &[Spec] = &[
     flt("terrain.falloff_below_mult", "Falloff below the base", 0.0, 1000.0, "The falloff below the centre is multiplied by this. Vanilla 4."),
     int("terrain.top_blend", "Top fade cells", 0, 32, "The top cells of the density grid fade to the top value. Vanilla 4."),
     fin("terrain.top_value", "Top fade value", "Vanilla -10."),
+    int_x(
+        "terrain.max_height",
+        "Terrain height limit",
+        128,
+        YT,
+        "How high the terrain can reach, in a multiple of 16. Vanilla 128. Above 256 only a world with a high band (tall world) uses it; a vanilla-bounds world stops at 256.",
+    ),
+    flt(
+        "terrain.height_scale",
+        "Mountain height scale",
+        0.25,
+        16.0,
+        "How much taller the peaks of rough biomes (extreme hills) get; plains and forests keep their height. Vanilla 1; 7 reaches 300-480 blocks.",
+    ),
+    int("surface.snow_line", "Snow line", 0, YT - 1, "Ground at or above this layer is covered with snow. 0 = no snow line (vanilla)."),
     // -- surface
     pos("surface.noise_scale", "Surface noise scale", "Vanilla 0.03125."),
     pos("surface.depth_div", "Surface depth divisor", "depth = noise / this + base + random x spread. Vanilla 3."),
@@ -369,9 +386,10 @@ impl Page {
                 Section::Fields("Noise detail", &["terrain.octaves[]"]),
                 Section::Fields(
                     "Heights and biome blend",
-                    &["terrain.kernel_*", "terrain.height_*", "terrain.variation_*", "terrain.depth_influence"],
+                    &["terrain.kernel_*", "terrain.height_weight_offset", "terrain.height_mul", "terrain.height_sub", "terrain.height_div", "terrain.variation_*", "terrain.depth_influence"],
                 ),
                 Section::Fields("Density", &["terrain.falloff*", "terrain.top_*"]),
+                Section::Fields("Tall terrain", &["terrain.max_height", "terrain.height_scale", "surface.snow_line"]),
                 Section::Fields("Surface layers", &["surface.noise_scale", "surface.depth_*", "surface.bedrock_thickness", "surface.ice_temperature"]),
             ],
             Page::SeaLevel => &[Section::Fields("Sea level", &["terrain.sea_level", "surface.shore_*"])],

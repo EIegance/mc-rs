@@ -12,12 +12,17 @@ pub struct PresetInfo {
     pub description: &'static str,
 }
 
-pub const PRESETS: [PresetInfo; 5] = [
+pub const PRESETS: [PresetInfo; 6] = [
     PresetInfo { id: "vanilla", title: "Vanilla", description: "Exactly the 1.6.4 world generation." },
     PresetInfo { id: "vanilla-large-biomes", title: "Large Biomes", description: "Vanilla with the large biomes layer stack (biome zoom 6)." },
     PresetInfo { id: "more-mountains", title: "More Mountains", description: "Extreme hills are four times as likely as any other land biome." },
     PresetInfo { id: "rare-diamonds", title: "Rare Diamonds", description: "Diamond veins of 4 blocks instead of 7, only in the lowest 12 layers." },
     PresetInfo { id: "wild-caves", title: "Wild Caves", description: "Caves start in every third chunk instead of every fifteenth." },
+    PresetInfo {
+        id: "tall-mountains",
+        title: "Tall Mountains",
+        description: "Extreme hills are common and their peaks reach 300-480 blocks, with snow above y 330 and caves up into the peaks. Needs a tall world.",
+    },
 ];
 
 /// The ids of all presets, `vanilla` first.
@@ -50,6 +55,20 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
             }
         }),
         "wild-caves" => make(default, &|g| g.carvers.caves.rarity = 3),
+        "tall-mountains" => make(default, &|g| {
+            for (b, w) in g.layers.biome_table.iter_mut() {
+                if *b == biome::EXTREME_HILLS {
+                    *w = 4;
+                }
+            }
+            g.terrain.max_height = 512;
+            g.terrain.height_scale = 7.0;
+            g.surface.snow_line = 330;
+            // caves and ravines reach up into the peaks
+            g.carvers.max_y = 440;
+            g.carvers.caves.y_span = 360;
+            g.carvers.ravines.y_span = 240;
+        }),
         _ => return None,
     })
 }

@@ -166,6 +166,25 @@ pub struct TerrainConfig {
     /// The top `top_blend` cells of the grid are faded to `top_value`.
     pub top_blend: i32,
     pub top_value: f64,
+    /// Tall terrain (WG-D7): the density grid reaches up to this y (128 = the vanilla 17-row grid; a multiple of 16). The world's own
+    /// top still caps it (a vanilla-bounds world stops at 256). Higher values add rows above the vanilla grid; a chunk whose columns
+    /// are certainly air above some row does not evaluate them.
+    #[serde(default = "default_max_height")]
+    pub max_height: i32,
+    /// Tall terrain (WG-D7): how much higher the peaks of rough biomes (high height variation) reach. 1 = vanilla. The column is
+    /// stretched upwards from the sea level by `1 + (height_scale - 1) * roughness`, `roughness` rising from 0 to 1 between a
+    /// variation of 0.5 and 1.4 (plains and forests keep their height, extreme hills grow).
+    #[serde(default = "default_height_scale")]
+    pub height_scale: f64,
+}
+
+/// `TerrainConfig::max_height` of vanilla.
+pub const VANILLA_MAX_HEIGHT: i32 = 128;
+fn default_max_height() -> i32 {
+    VANILLA_MAX_HEIGHT
+}
+fn default_height_scale() -> f64 {
+    1.0
 }
 
 impl Default for TerrainConfig {
@@ -194,6 +213,8 @@ impl Default for TerrainConfig {
             falloff_below_mult: 4.0,
             top_blend: 4,
             top_value: -10.0,
+            max_height: VANILLA_MAX_HEIGHT,
+            height_scale: 1.0,
         }
     }
 }
@@ -215,6 +236,9 @@ pub struct SurfaceConfig {
     /// The beach band: the biome's own top/filler blocks are used from `sea - shore_below` to `sea + shore_above`.
     pub shore_below: i32,
     pub shore_above: i32,
+    /// Tall terrain (WG-D7): ground at or above this y gets a layer of snow (0 = none, vanilla).
+    #[serde(default)]
+    pub snow_line: i32,
 }
 
 impl Default for SurfaceConfig {
@@ -228,6 +252,7 @@ impl Default for SurfaceConfig {
             ice_temperature: 0.15,
             shore_below: 4,
             shore_above: 1,
+            snow_line: 0,
         }
     }
 }

@@ -105,6 +105,7 @@ impl WorldgenConfig {
     /// single generated block (the document is fully expanded), so renaming a config keeps its hash.
     pub fn hash_input(&self) -> String {
         let Value::Object(mut map) = self.gen_value() else { unreachable!("GenConfig is a struct") };
+        strip_default_additions(&mut map);
         map.insert("format".into(), Value::from(FORMAT_VERSION));
         canonical::canonical(&Value::Object(map))
     }
@@ -190,6 +191,21 @@ impl WorldgenConfig {
         merge_object(&mut merged, std::mem::take(map), "")?;
         let gen: GenConfig = serde_json::from_value(merged).map_err(|e| ConfigError::Structure(e.to_string()))?;
         Ok(Self { name, base, gen })
+    }
+}
+
+/// Keys added after the first released config format (the tall-terrain numbers of WG-D7). A document that holds their default
+/// (= the value an older file implies) hashes exactly as before the key existed, so the version files and chunk stamps of existing
+/// worlds keep their names.
+const ADDED_KEYS: &[(&str, &str, f64)] = &[("terrain", "max_height", 128.0), ("terrain", "height_scale", 1.0), ("surface", "snow_line", 0.0)];
+
+fn strip_default_additions(map: &mut Map<String, Value>) {
+    for (section, key, default) in ADDED_KEYS {
+        if let Some(Value::Object(o)) = map.get_mut(*section) {
+            if o.get(*key).and_then(Value::as_f64) == Some(*default) {
+                o.remove(*key);
+            }
+        }
     }
 }
 
