@@ -212,6 +212,12 @@ pub struct AdminClient {
     pub hello: Value,
 }
 
+impl std::fmt::Debug for AdminClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminClient").field("peer", &self.writer.peer_addr().ok()).finish()
+    }
+}
+
 impl AdminClient {
     /// Connects and says hello with the protocol versions this code speaks.
     pub fn connect(info: &AdminInfo, app: &str) -> Result<Self, AdminError> {

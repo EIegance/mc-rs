@@ -186,7 +186,7 @@ fn publish_and_activate_change_the_stamp_of_new_chunks_only_and_activating_the_p
     assert_eq!((info.active, info.previous), (0, Some(1)), "and undo of the undo");
 
     // a version that does not exist is refused and nothing changes
-    let e = serve(&mut host, &mut admin, move || c.activate(7).map(|_| c)).err().expect("refused");
+    let e = serve(&mut host, &mut admin, move || c.activate(7).map(|_| c)).expect_err("refused");
     assert_eq!(e.code, "no_such_version");
     assert_eq!(host.worldgen.as_ref().unwrap().store.active_number(), 0);
 
@@ -207,20 +207,20 @@ fn an_invalid_config_is_refused_and_nothing_is_stored() {
     let mut c = client(&admin);
     let mut bad = WorldgenConfig::vanilla();
     bad.gen.terrain.sea_level = 9999;
-    let e = serve(&mut host, &mut admin, move || c.publish(&bad).map(|_| c)).err().expect("refused");
+    let e = serve(&mut host, &mut admin, move || c.publish(&bad).map(|_| c)).expect_err("refused");
     assert_eq!(e.code, "invalid_config");
     assert!(e.message.contains("sea_level"), "names the value: {e}");
     assert_eq!(host.worldgen.as_ref().unwrap().store.versions().len(), 1, "nothing stored");
 
     // not even JSON of the right shape
     let mut c = client(&admin);
-    let e = serve(&mut host, &mut admin, move || c.call("publish", json!({"config": [1, 2]})).map(|_| ())).err().expect("refused");
+    let e = serve(&mut host, &mut admin, move || c.call("publish", json!({"config": [1, 2]})).map(|_| ())).expect_err("refused");
     assert_eq!(e.code, "invalid_config");
     let mut c = client(&admin);
-    let e = serve(&mut host, &mut admin, move || c.call("publish", json!({})).map(|_| ())).err().expect("refused");
+    let e = serve(&mut host, &mut admin, move || c.call("publish", json!({})).map(|_| ())).expect_err("refused");
     assert_eq!(e.code, "bad_request");
     let mut c = client(&admin);
-    let e = serve(&mut host, &mut admin, move || c.call("frobnicate", json!({})).map(|_| ())).err().expect("refused");
+    let e = serve(&mut host, &mut admin, move || c.call("frobnicate", json!({})).map(|_| ())).expect_err("refused");
     assert_eq!(e.code, "unknown_command");
     // the connection survives a refused request
     let mut c = client(&admin);
@@ -228,7 +228,7 @@ fn an_invalid_config_is_refused_and_nothing_is_stored() {
         let first = c.call("activate", json!({"version": "x"})).map(|_| ());
         (first, c.world_info())
     });
-    assert_eq!(r.0.err().expect("refused").code, "bad_request");
+    assert_eq!(r.0.expect_err("refused").code, "bad_request");
     assert!(r.1.is_ok(), "still served");
     assert_eq!(host.worldgen.as_ref().unwrap().store.versions().len(), 1);
 }
@@ -273,7 +273,7 @@ fn chunks_are_the_real_saved_chunks_with_their_stamps() {
     let (frames, c1) = serve(&mut host, &mut admin, move || c.chunks(Area { x0: 3, z0: 3, x1: 2, z1: 2 }).map(|f| (f, c))).unwrap();
     c = c1;
     assert!(frames.is_empty());
-    let e = serve(&mut host, &mut admin, move || c.chunks(Area { x0: 0, z0: 0, x1: 40, z1: 40 }).map(|_| ())).err().expect("too big");
+    let e = serve(&mut host, &mut admin, move || c.chunks(Area { x0: 0, z0: 0, x1: 40, z1: 40 }).map(|_| ())).expect_err("too big");
     assert_eq!(e.code, "too_large");
 }
 
@@ -315,10 +315,10 @@ fn only_a_few_clients_and_a_world_without_the_folder_is_refused() {
     let mut clients: Vec<AdminClient> = (0..MAX_CLIENTS).map(|_| client(&admin)).collect();
     let (port, token) = (admin.port(), admin.token().to_string());
     let extra = serve(&mut host, &mut admin, move || AdminClient::connect_with(port, &token, &[PROTOCOL_VERSION], "x").map(|_| ()));
-    assert_eq!(extra.err().expect("one too many").code, "too_many_clients");
+    assert_eq!(extra.expect_err("one too many").code, "too_many_clients");
     // a world without a worldgen folder answers every command with no_worldgen
     let mut c = clients.pop().unwrap();
-    let e = serve(&mut host, &mut admin, move || c.world_info().map(|_| ())).err().expect("refused");
+    let e = serve(&mut host, &mut admin, move || c.world_info().map(|_| ())).expect_err("refused");
     assert_eq!(e.code, "no_worldgen");
     // a slot is free again after a client leaves
     drop(clients);
