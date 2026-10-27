@@ -577,7 +577,9 @@ mod tests {
             for page in Page::ALL {
                 for _ in 0..2 {
                     let mut ops = Vec::new();
-                    let _ = ctx.run_ui(egui::RawInput::default(), |ui| show_page(ui, page, &cx, &mut ops));
+                    // the headless context has no painter to apply texture changes to: clear them (epaint asserts on dropped ones)
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show_page(ui, page, &cx, &mut ops));
+                    out.textures_delta.clear();
                     assert!(ops.is_empty(), "{}: {ops:?}", page.title());
                 }
             }
