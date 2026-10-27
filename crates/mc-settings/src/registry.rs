@@ -223,7 +223,7 @@ pub static SETTINGS: &[Setting] = &[
     // (WG-D6: the Fog, Sky & Clouds page is full at 12 buttons, so the cloud layer's height sits with the details)
     slider("cloud_height", Details, "Cloud Height", 128, 512, 8, "", "128", Live)
         .env(&["MC_GFX_CLOUD_HEIGHT"])
-        .hint("The height of the cloud layer in blocks; 128 is vanilla's. In a tall world raise it above the mountains."),
+        .hint("The cloud layer's height in blocks, 128 being vanilla's; raise it above the mountains of a tall world."),
     // FADE-IN (Vulkan only): the fade lives in the native terrain shader
     tog("chunk_fade_in", Details, "Chunk Fade-In", "off", Live)
         .vk()
