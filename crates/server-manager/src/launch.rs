@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn the_studio_is_started_connected_to_the_profile_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("mc-world-studio.exe");
+        let exe = dir.path().join(format!("mc-world-studio{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&exe, "").unwrap();
         let mut layout = Layout::at(dir.path().to_path_buf());
         assert_eq!(layout.world_studio.as_deref(), Some(exe.as_path()), "found next to the manager");
