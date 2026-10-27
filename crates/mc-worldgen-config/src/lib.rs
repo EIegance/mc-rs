@@ -9,6 +9,7 @@
 //!
 //! No game dependencies: the server, the client and the World Studio app all link this crate.
 
+pub mod admin;
 pub mod biome_registry;
 pub mod canonical;
 pub mod document;

@@ -64,6 +64,30 @@ impl WorldGenSetup {
         Ok(())
     }
 
+    /// Store `cfg` as a version without activating it (the admin socket's `publish`). The number of an identical version when it exists.
+    pub fn add_version(&mut self, cfg: &WorldgenConfig) -> Result<u32, String> {
+        self.store.add_version(cfg).map_err(|e| e.to_string())
+    }
+
+    /// Make stored version `number` the active one (the admin socket's `activate`). Nothing changes when it does not exist or its file
+    /// is damaged. `apply` it to the running world next.
+    pub fn activate(&mut self, number: u32) -> Result<(), String> {
+        let previous = self.store.active_number();
+        self.store.activate(number).map_err(|e| e.to_string())?;
+        match self.store.active_config() {
+            Ok(cfg) => {
+                self.config = Arc::new(cfg.gen);
+                self.stamp = self.store.active_stamp();
+                Ok(())
+            }
+            Err(e) => {
+                // (a version file that no longer loads: go back to the one that did)
+                let _ = self.store.activate(previous);
+                Err(e.to_string())
+            }
+        }
+    }
+
     /// Make the world's chunk source generate new chunks with the active config. Only the layered overworld has a config (the
     /// Nether, the End and superflat worlds are left alone).
     pub fn apply(&self, world: &mut World) {
