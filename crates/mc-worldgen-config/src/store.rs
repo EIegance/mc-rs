@@ -7,6 +7,8 @@
 //!   active.txt                  the version new chunks use ("0001-<hash>")
 //!   biome_ids.json              the biome id registry
 //!   history.log                 one line per version made / activated
+//!   frontier/v0001.bin          the chunks that existed when that version was activated (WG-C1, see [`crate::frontier`])
+//!   blend/r.X.Z.bin             cached blend summaries of old chunks (written by mc-core, WG-C1)
 //! ```
 //!
 //! A world without the folder generates vanilla (its chunks carry no stamp). Chunks carry a [`GenStamp`]: the config hash and
@@ -17,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use crate::biome_registry::BiomeRegistry;
 use crate::document::{ConfigError, WorldgenConfig};
+use crate::frontier::Frontier;
 use crate::validate::Context;
 
 /// The generator engine version this code is. A chunk made by engine N must keep coming out of engine N's code (the frozen-output
@@ -98,8 +101,12 @@ pub struct WorldGenStore {
 
 /// Write through a temporary file so a crash never leaves half a file (the files here are small).
 fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    write_atomic_bytes(path, text.as_bytes())
+}
+
+fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    io(&tmp, std::fs::write(&tmp, text))?;
+    io(&tmp, std::fs::write(&tmp, bytes))?;
     io(path, std::fs::rename(&tmp, path))
 }
 
@@ -260,12 +267,52 @@ impl WorldGenStore {
     /// New chunks use this version from now on (chunks already made keep their stamp).
     pub fn activate(&mut self, number: u32) -> Result<()> {
         let info = self.versions.iter().find(|v| v.number == number).cloned().ok_or_else(|| StoreError(format!("version {number} does not exist")))?;
+        if self.active != number || self.versions.len() == 1 {
+            // the frontier first: a failure leaves the old version active
+            self.snapshot_frontier(number)?;
+        }
         write_atomic(&self.root.join("active.txt"), &format!("{}\n", info.file_name().trim_end_matches(".json")))?;
         if self.active != number || self.versions.len() == 1 {
             self.log("activated", &info, "");
         }
         self.active = number;
         Ok(())
+    }
+
+    /// `<world>/worldgen/blend`: the cached blend summaries.
+    pub fn blend_dir(&self) -> PathBuf {
+        self.root.join("blend")
+    }
+
+    /// `frontier/v0001.bin`.
+    pub fn frontier_path(&self, number: u32) -> PathBuf {
+        self.root.join("frontier").join(format!("v{number:04}.bin"))
+    }
+
+    /// The world folder this `worldgen/` folder is in.
+    pub fn world_dir(&self) -> &Path {
+        self.root.parent().unwrap_or(&self.root)
+    }
+
+    /// The chunks that existed when `number` was activated; `None` when none did (a new world) or the file is damaged (then nothing
+    /// blends: the safe direction).
+    pub fn load_frontier(&self, number: u32) -> Option<Frontier> {
+        let bytes = std::fs::read(self.frontier_path(number)).ok()?;
+        Frontier::decode(&bytes).filter(|(f, v)| *v == number && !f.is_empty()).map(|(f, _)| f)
+    }
+
+    /// Take the frontier of the world as it is on disk now (region headers only) for the activation of `number`. An empty world
+    /// leaves no file (and removes an older one of the same number): "no frontier" is the zero-cost case. The caller must have
+    /// written the loaded chunks out first (`World::save_all_chunks`), or they are missing.
+    fn snapshot_frontier(&self, number: u32) -> Result<()> {
+        let frontier = Frontier::scan_world(self.world_dir());
+        let path = self.frontier_path(number);
+        if frontier.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return Ok(());
+        }
+        io(&path, std::fs::create_dir_all(path.parent().expect("a file in frontier/")))?;
+        write_atomic_bytes(&path, &frontier.encode(number))
     }
 
     /// [`add_version`](Self::add_version) then [`activate`](Self::activate).

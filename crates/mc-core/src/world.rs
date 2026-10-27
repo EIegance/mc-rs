@@ -2642,6 +2642,9 @@ pub struct ChunkSource {
     /// Extension `worldgen` (WG-A4): the stamp every chunk this source generates gets (the active config's hash + the engine
     /// version). `None` (the default, and always for the Nether, the End and superflat) = no stamp = vanilla, as before.
     pub gen_stamp: Option<crate::chunk::GenStamp>,
+    /// Extension `worldgen` (WG-C1): the frontier and old-chunk summaries of the active config version, for chunk blending (WG-C2).
+    /// `None` (a new world, a world without a frontier, the extension off) = nothing to blend with = the generator runs as before.
+    pub blend: Option<std::sync::Arc<crate::blend::BlendContext>>,
     /// The Nether's generator (then `structures` holds only the fortress): `NetherChunkGenerator`.
     pub nether: Option<crate::nether::NetherGenerator>,
     /// The End's generator: `TheEndChunkGenerator` (no structures).
@@ -2708,6 +2711,7 @@ impl ChunkSource {
             .collect(),
             config,
             gen_stamp: None,
+            blend: None,
             populating: 0,
             cascades: Vec::new(),
             generator_type,

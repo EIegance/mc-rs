@@ -166,3 +166,25 @@ fn the_settings_presets_are_the_config_crates_presets() {
         assert_eq!(info.title, *title);
     }
 }
+
+#[test]
+fn publishing_snapshots_the_frontier_including_chunks_only_in_memory() {
+    let tmp = Temp::new("frontier");
+    let mut host = open(&tmp.0, Some("rare-diamonds"));
+    assert!(host.worldgen.as_ref().unwrap().blend.is_none(), "a new world has no frontier");
+    assert!(stamp(&mut host, 0, 0).is_some());
+    stamp(&mut host, 150, 150); // loaded now, never saved by the test: publish must write it out
+    host.publish_worldgen(&preset("wild-caves").unwrap()).expect("published");
+    let blend = host.worldgen.as_ref().unwrap().blend.clone().expect("a frontier for the new version");
+    assert!(blend.frontier().contains(0, 0) && blend.frontier().contains(150, 150));
+    assert!(host.server.world.source.as_ref().unwrap().blend.is_some());
+    // an identical publish changes nothing; a chunk made afterwards is not in the frontier
+    host.publish_worldgen(&preset("wild-caves").unwrap()).expect("published again");
+    stamp(&mut host, 300, 300);
+    assert!(!host.worldgen.as_ref().unwrap().blend.as_ref().unwrap().frontier().contains(300, 300));
+    host.save(true);
+    drop(host);
+    // after a restart the frontier is still there and the chunk source has it
+    let host = open(&tmp.0, Some("vanilla"));
+    assert!(host.server.world.source.as_ref().unwrap().blend.as_ref().unwrap().frontier().contains(150, 150));
+}
