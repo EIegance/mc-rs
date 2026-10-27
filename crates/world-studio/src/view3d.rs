@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText};
-use mc_worldgen_config::GenConfig;
+use mc_worldgen_config::{GenConfig, WorldgenConfig};
 
 use crate::atlas3d::{self, Assets, Colormaps};
+use crate::blend_preview::{self, BMsg, BlendGen, BlendRequest, RealWorld};
 use crate::camera::{self, CamMode, Camera};
 use crate::gen3d::{Change3d, Gen3d, Msg3, Request, MAX_FULL, MAX_N, MIN_N};
 use crate::gl3d::{FrameParams, Renderer, Upload};
@@ -39,6 +40,10 @@ pub struct Input<'a> {
     pub map_centre: (i32, i32),
     /// The ore view emphasises this block (the ore being edited on the Ores page).
     pub ore_focus: Option<u8>,
+    /// The whole document (the blend preview publishes it as the draft).
+    pub cfg: &'a WorldgenConfig,
+    /// The world the document was opened from or the server it is connected to: what the blend preview blends against.
+    pub real: Option<RealWorld>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -74,6 +79,17 @@ pub struct View3d {
     note_invalid: bool,
     last_pick: Option<(i32, i32)>,
     started: bool,
+    // the blend preview (WG-C5)
+    blend: BlendGen,
+    blend_on: bool,
+    /// MC_STUDIO_3D `blend=1`: switch the blend preview on as soon as a real world is there.
+    blend_want: bool,
+    seam: bool,
+    real: Option<RealWorld>,
+    blend_cfg: Option<(String, Arc<WorldgenConfig>)>,
+    /// Counts blend jobs; the chunks they send carry it as their generation.
+    blend_gen_no: u64,
+    blend_note: Option<String>,
     // settings
     n: i32,
     centre: (i32, i32),
@@ -119,6 +135,14 @@ impl View3d {
             note_invalid: false,
             last_pick: None,
             started: false,
+            blend: BlendGen::new(),
+            blend_on: false,
+            blend_want: false,
+            seam: true,
+            real: None,
+            blend_cfg: None,
+            blend_gen_no: 0,
+            blend_note: None,
             n: 16,
             centre: (0, 0),
             mode: Mode::Surface,
@@ -175,6 +199,8 @@ impl View3d {
                 "zcut" => self.z_slice = Slice { on: true, pos: val.parse().unwrap_or(128), keep_low: true },
                 "overlay" => self.overlay = val == "1",
                 "ore" => self.ore_focus = val.parse().ok(),
+                "blend" => self.blend_want = val == "1",
+                "seam" => self.seam = val != "0",
                 "at" => {
                     let p: Vec<i32> = val.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if p.len() == 2 {
@@ -211,6 +237,7 @@ impl View3d {
     pub fn settled(&self) -> bool {
         self.started
             && !self.gen.running
+            && !self.blend.running
             && self.mesher.as_ref().is_some_and(|m| !m.busy)
             && self.data_rev == self.meshed_rev
             && self.renderer.pending() == 0
@@ -229,6 +256,9 @@ impl View3d {
 
     /// What is being remade, for the "regenerating" line: (text, done, total). `None` when the view is up to date.
     pub fn progress(&self) -> Option<(String, usize, usize)> {
+        if self.blend_on && self.blend.running {
+            return Some((format!("Blend preview: {}", self.blend.stage.to_lowercase()), self.blend.seen, self.blend.total));
+        }
         if let Some(p) = self.gen.progress() {
             return Some((format!("Remaking {}: {}", p.what, p.stage), p.done, p.total));
         }
@@ -317,7 +347,10 @@ impl View3d {
             return;
         }
         let (cx0, cz0) = self.area_origin();
-        let token = format!("{}|{}|{}|{}|{}", input.hash, input.seed, cx0, cz0, self.n);
+        let mut token = format!("{}|{}|{}|{}|{}", input.hash, input.seed, cx0, cz0, self.n);
+        if self.blend_on {
+            token = format!("blend|{token}|{:?}", self.real);
+        }
         if token == self.applied {
             self.pending = None;
             return;
@@ -329,9 +362,22 @@ impl View3d {
         }
         let since = self.pending.as_ref().map(|p| p.1).unwrap_or(now);
         if first || now - since >= DEBOUNCE {
-            let gen = self.gen_arc(input.hash, input.gen);
-            let req = Request { seed: input.seed, gen, cx0, cz0, n: self.n };
-            let _change: Change3d = self.gen.update(&req);
+            if let (true, Some(world)) = (self.blend_on, self.real.clone()) {
+                let cfg = match &self.blend_cfg {
+                    Some((h, c)) if h == input.hash => c.clone(),
+                    _ => {
+                        let c = Arc::new(input.cfg.clone());
+                        self.blend_cfg = Some((input.hash.to_string(), c.clone()));
+                        c
+                    }
+                };
+                self.blend_gen_no += 1;
+                self.blend.update(&BlendRequest { world, cfg, cx0, cz0, n: self.n.min(MAX_FULL) });
+            } else {
+                let gen = self.gen_arc(input.hash, input.gen);
+                let req = Request { seed: input.seed, gen, cx0, cz0, n: self.n };
+                let _change: Change3d = self.gen.update(&req);
+            }
             self.request_started = Some(Instant::now());
             self.first_view = None;
             self.applied = token;
@@ -341,7 +387,46 @@ impl View3d {
         }
     }
 
+    /// Switches the blend preview on or off. Both generators start from nothing: what is on screen belongs to the other one.
+    fn set_blend(&mut self, on: bool) {
+        if self.blend_on == on {
+            return;
+        }
+        self.blend_on = on;
+        self.gen = Gen3d::new(self.threads);
+        self.blend.cancel();
+        self.blend_note = None;
+        if on && self.n > MAX_FULL {
+            self.n = MAX_FULL;
+            self.reframe(self.cam.mode);
+        }
+        self.region = Region::new(self.region.cx0, self.region.cz0, self.region.n);
+        self.entries.clear();
+        self.renderer.queue(Upload::Keep(1, 1, 0, 0));
+        self.data_rev += 1;
+        self.applied.clear();
+        self.pending = None;
+    }
+
+    fn drain_blend(&mut self) {
+        for m in self.blend.poll() {
+            if let BMsg::Chunk { data, .. } = m {
+                if self.region.slot(data.cx, data.cz).is_none() {
+                    continue;
+                }
+                self.entries.insert((data.cx, data.cz), (Kind::Full, self.blend_gen_no));
+                self.region.set(data);
+                self.data_rev += 1;
+            }
+        }
+    }
+
     fn drain_gen(&mut self) {
+        if self.blend_on {
+            // (a plain job of before the switch may still be sending)
+            let _ = self.gen.poll();
+            return;
+        }
         for m in self.gen.poll() {
             if let Msg3::Chunk { raw_gen, data, .. } = m {
                 if self.region.slot(data.cx, data.cz).is_none() {
@@ -361,7 +446,7 @@ impl View3d {
     fn mesh_options(&self) -> MeshOptions {
         let (ox, oz) = (self.region.cx0 * 16, self.region.cz0 * 16);
         let cut = |s: Slice, o: i32| if s.on { Some((o + s.pos, s.keep_low)) } else { None };
-        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao, ore_focus: if self.mode == Mode::Ores { self.ore_focus } else { None } }
+        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao, ore_focus: if self.mode == Mode::Ores { self.ore_focus } else { None }, seam: self.blend_on && self.seam }
     }
 
     fn schedule_mesh(&mut self, ctx: &egui::Context) {
@@ -431,27 +516,39 @@ impl View3d {
                 self.reframe(self.cam.mode);
             }
         }
+        if self.real != input.real {
+            self.real = input.real.clone();
+            if self.real.is_none() {
+                self.set_blend(false);
+            }
+        }
+        if self.blend_want && self.real.is_some() {
+            self.blend_want = false;
+            self.set_blend(true);
+        }
         self.sync_region();
         self.feed(input, now, &ctx);
         self.drain_gen();
+        self.drain_blend();
         self.schedule_mesh(&ctx);
         self.drain_mesh();
 
         self.controls(ui);
         self.viewport(ui, &ctx);
         self.status(ui);
-        let busy = self.gen.running || self.mesher.as_ref().is_some_and(|m| m.busy) || self.data_rev != self.meshed_rev || self.renderer.pending() > 0;
+        let busy = self.gen.running || self.blend.running || self.mesher.as_ref().is_some_and(|m| m.busy) || self.data_rev != self.meshed_rev || self.renderer.pending() > 0;
         if busy {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
+        self.blend_controls(ui);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Seed {}", self.seed)).weak());
             ui.label("Area");
             let mut n = self.n;
-            if ui.add(egui::Slider::new(&mut n, MIN_N..=MAX_N).suffix(" chunks")).on_hover_text("Chunks per side. Beyond 32 the outer ring is terrain only (no decoration).").changed() {
+            if ui.add(egui::Slider::new(&mut n, MIN_N..=if self.blend_on { MAX_FULL } else { MAX_N }).suffix(" chunks")).on_hover_text("Chunks per side. Beyond 32 the outer ring is terrain only (no decoration).").changed() {
                 self.n = n;
             }
             ui.label("X");
@@ -524,6 +621,46 @@ impl View3d {
         });
     }
 
+    /// The blend preview's row: the switch, the seam highlight, the jump to the edge of the explored land.
+    fn blend_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let mut on = self.blend_on;
+            let can = self.real.is_some();
+            let tip = if can {
+                "Show the draft's chunks next to the real, saved chunks of this world: the saved chunks as they are, the missing ones generated with the draft blended against them, exactly as the server does after Publish and activate"
+            } else {
+                "Open a world folder or connect to a server first: the preview blends against its saved chunks"
+            };
+            if ui.add_enabled(can, egui::Checkbox::new(&mut on, "Blend preview")).on_hover_text(tip).on_disabled_hover_text(tip).changed() {
+                self.set_blend(on);
+            }
+            if self.blend_on {
+                ui.checkbox(&mut self.seam, "Seam highlight").on_hover_text("Chunks the draft made inside the blend zone are tinted orange; a magenta line marks where the saved chunks end");
+                if ui.small_button("Go to the edge of the explored land").on_hover_text("Move the area to the nearest place where the saved chunks end").clicked() {
+                    self.blend_note = match self.edge_of_saved() {
+                        Some((x, z)) => {
+                            self.centre = (x, z);
+                            self.sync_region();
+                            self.reframe(self.cam.mode);
+                            None
+                        }
+                        None => Some("No saved chunks were found (the server's world folder is not on this PC, or the world is empty).".to_string()),
+                    };
+                }
+            }
+        });
+    }
+
+    /// The block position on the nearest border between saved and unsaved chunks (from the region file headers).
+    fn edge_of_saved(&self) -> Option<(i32, i32)> {
+        let dir = match self.real.as_ref()? {
+            RealWorld::Folder { dir, .. } => dir.clone(),
+            RealWorld::Live { picked, level, .. } => blend_preview::live_world_dir(picked, level)?,
+        };
+        let (ccx, ccz) = self.chunk_centre();
+        blend_preview::nearest_edge(&dir, ccx, ccz)
+    }
+
     fn viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let width = ui.available_width().floor().max(160.0);
         // as tall as the window leaves room for, with two status lines under it
@@ -586,6 +723,9 @@ impl View3d {
         if self.note_invalid {
             painter.text(rect.min + egui::vec2(8.0, 6.0), egui::Align2::LEFT_TOP, "Config has problems: showing the last valid area", egui::FontId::proportional(12.0), Color32::from_rgb(240, 190, 80));
         }
+        if let Some(f) = self.blend.failure.as_ref().filter(|_| self.blend_on) {
+            painter.text(rect.min + egui::vec2(8.0, 22.0), egui::Align2::LEFT_TOP, format!("The blend preview failed: {f}"), egui::FontId::proportional(12.0), Color32::from_rgb(240, 100, 90));
+        }
         if let Some(f) = &self.gen.failure {
             painter.text(rect.min + egui::vec2(8.0, 22.0), egui::Align2::LEFT_TOP, format!("The generator refused this config: {f}"), egui::FontId::proportional(12.0), Color32::from_rgb(240, 100, 90));
         }
@@ -593,8 +733,41 @@ impl View3d {
         let total = (self.n * self.n) as usize;
         if loaded < total {
             painter.text(rect.left_bottom() + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, format!("generating {loaded}/{total} chunks"), egui::FontId::proportional(12.0), Color32::WHITE);
-        } else if self.gen.running {
+        } else if self.gen.running || self.blend.running {
             painter.text(rect.left_bottom() + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, "decorating...", egui::FontId::proportional(12.0), Color32::WHITE);
+        }
+    }
+
+    /// What the blend preview found: the chunk counts, the width of the band, the legend of the seam highlight.
+    fn blend_status(&mut self, ui: &mut egui::Ui) {
+        if let Some(st) = &self.blend.stats {
+            let band = if st.blended == 0 {
+                "no chunk is blended".to_string()
+            } else {
+                format!("blend band up to {} blocks ({} chunks)", st.band_blocks, (st.band_blocks + 15) / 16)
+            };
+            ui.label(format!(
+                "{} saved chunks as they are, {} blended with the draft, {} new: {band}. {} saved chunks read around the area{}.",
+                st.saved,
+                st.blended,
+                st.new,
+                st.read,
+                self.blend.ms.map(|m| format!(", {} ms", m.as_millis())).unwrap_or_default()
+            ));
+            if !st.note.is_empty() {
+                ui.colored_label(Color32::from_rgb(240, 190, 80), &st.note);
+            }
+        }
+        if let Some(n) = &self.blend_note {
+            ui.colored_label(Color32::from_rgb(240, 190, 80), n);
+        }
+        if self.seam {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("orange").color(Color32::from_rgb(255, 150, 60)));
+                ui.weak("blended by the draft");
+                ui.label(RichText::new("magenta line").color(Color32::from_rgb(255, 40, 210)));
+                ui.weak("where the saved chunks end");
+            });
         }
     }
 
@@ -612,6 +785,9 @@ impl View3d {
             tris / 1000,
             n = self.n
         ));
+        if self.blend_on {
+            self.blend_status(ui);
+        }
         let mut s = String::new();
         if let Some(r) = self.gen.raw_ms {
             s += &format!("terrain+caves {r} ms");
@@ -702,7 +878,7 @@ mod tests {
         v.centre = (0, 0);
         v.region = Region::new(-2, -2, 4);
         v.region_set = true;
-        let c = Arc::new(ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; crate::voxel::CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256] });
+        let c = Arc::new(ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; crate::voxel::CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0 });
         v.region.set(c);
         v.entries.insert((0, 0), (Kind::Raw, 1));
         v.cam = Camera::framing(CamMode::Orbit, 64.0);
@@ -718,6 +894,28 @@ mod tests {
         v.sync_region();
         assert_eq!(v.region.loaded(), 0);
         assert!(v.entries.is_empty());
+    }
+
+    #[test]
+    fn switching_the_blend_preview_starts_from_nothing_and_needs_a_real_world() {
+        let mut v = View3d::new();
+        v.n = 40;
+        v.region = Region::new(0, 0, 40);
+        v.region_set = true;
+        let c = Arc::new(ChunkBlocks { cx: 1, cz: 1, kind: Kind::Full, ids: vec![0; crate::voxel::CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0 });
+        v.region.set(c);
+        v.entries.insert((1, 1), (Kind::Full, 1));
+        v.set_blend(true);
+        assert!(v.blend_on);
+        assert_eq!(v.n, MAX_FULL, "every chunk of a blend preview is decorated");
+        assert_eq!(v.region.loaded(), 0, "what was on screen belongs to the plain preview");
+        assert!(v.entries.is_empty() && v.applied.is_empty());
+        assert!(v.mesh_options().seam, "the seam highlight is on by default");
+        v.set_blend(false);
+        assert!(!v.blend_on && !v.mesh_options().seam);
+        // the screenshot hook asks for it; without a real world it stays off
+        v.apply_spec("blend=1;seam=0");
+        assert!(v.blend_want && !v.seam && !v.blend_on);
     }
 
     #[test]

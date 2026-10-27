@@ -26,6 +26,15 @@ pub enum Kind {
     Far,
 }
 
+/// Where a chunk of the blend preview came from (`ChunkBlocks::origin`); 0 everywhere else.
+pub const ORIGIN_PLAIN: u8 = 0;
+/// A chunk read from the real world.
+pub const ORIGIN_REAL: u8 = 1;
+/// A chunk the draft config generated inside the blend zone of real chunks.
+pub const ORIGIN_BLENDED: u8 = 2;
+/// A chunk the draft config generated outside every blend zone.
+pub const ORIGIN_NEW: u8 = 3;
+
 pub struct ChunkBlocks {
     pub cx: i32,
     pub cz: i32,
@@ -35,11 +44,13 @@ pub struct ChunkBlocks {
     pub meta: Vec<u8>,
     /// Per-column biome ids, index `x | z << 4`.
     pub biomes: [u8; 256],
+    /// `ORIGIN_*` (the blend preview tints and outlines by it).
+    pub origin: u8,
 }
 
 impl ChunkBlocks {
     pub fn from_raw(cx: i32, cz: i32, kind: Kind, raw: &RawChunk) -> Self {
-        Self { cx, cz, kind, ids: raw.blocks.clone(), meta: Vec::new(), biomes: raw.biomes }
+        Self { cx, cz, kind, ids: raw.blocks.clone(), meta: Vec::new(), biomes: raw.biomes, origin: ORIGIN_PLAIN }
     }
 
     /// The blocks and metadata of a loaded world chunk.
@@ -69,7 +80,7 @@ impl ChunkBlocks {
         for (o, b) in biomes.iter_mut().zip(c.biomes.iter()) {
             *o = *b;
         }
-        Self { cx: c.x, cz: c.z, kind, ids, meta, biomes }
+        Self { cx: c.x, cz: c.z, kind, ids, meta, biomes, origin: ORIGIN_PLAIN }
     }
 
     #[inline]
@@ -145,7 +156,7 @@ mod tests {
     #[test]
     fn a_region_reads_across_chunks_and_is_air_outside() {
         let mut r = Region::new(-1, -1, 2);
-        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [4; 256] };
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [4; 256], origin: 0 };
         c.ids[idx(0, 10, 0)] = 1;
         r.set(Arc::new(c));
         assert_eq!(r.id_rel(16, 10, 16), 1);
@@ -157,7 +168,7 @@ mod tests {
 
     #[test]
     fn metadata_nibbles_pack_two_to_a_byte() {
-        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: vec![0; CHUNK_BLOCKS / 2], biomes: [0; 256] };
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: vec![0; CHUNK_BLOCKS / 2], biomes: [0; 256], origin: 0 };
         let a = idx(3, 64, 5);
         let b = idx(3, 65, 5);
         c.meta[a >> 1] |= 7 << ((a & 1) * 4);

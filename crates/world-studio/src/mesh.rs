@@ -35,6 +35,8 @@ pub const FLAG_OVERLAY: u8 = 1;
 pub const FLAG_GLOW: u8 = 2;
 pub const FLAG_BIOME_MIX: u8 = 4;
 pub const FLAG_BOOST: u8 = 8;
+/// The colour of the blend preview's seam line.
+pub const SEAM_LINE: [u8; 3] = [255, 40, 210];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -60,11 +62,14 @@ pub struct MeshOptions {
     /// The ore view (WG-B4) emphasises this block: it glows brighter than the other ores, and it is also picked out when it is
     /// not an ore (dirt, gravel, sand ... veins of the ore list). `None` = every ore alike.
     pub ore_focus: Option<u8>,
+    /// The blend preview's seam highlight (WG-C5): chunks the draft generated inside a blend zone tinted, and the line where the
+    /// saved chunks end.
+    pub seam: bool,
 }
 
 impl Default for MeshOptions {
     fn default() -> Self {
-        Self { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: true, ore_focus: None }
+        Self { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: true, ore_focus: None, seam: false }
     }
 }
 
@@ -448,6 +453,29 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
         water[i] = atlas3d::water_for(b);
         biome_col[i] = crate::map::biome_color(b);
     }
+    // the blend preview's seam: the tint of a blended chunk and the columns along the border to the saved chunks
+    let seam_origin = if o.seam { chunk.origin } else { crate::voxel::ORIGIN_PLAIN };
+    let mut seam_line = [false; 256];
+    if seam_origin != crate::voxel::ORIGIN_PLAIN {
+        let real = |dx: i32, dz: i32| region.chunk(cx + dx, cz + dz).is_some_and(|c| c.origin == crate::voxel::ORIGIN_REAL);
+        let me_real = seam_origin == crate::voxel::ORIGIN_REAL;
+        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            // the neighbour is a chunk of the other kind (saved / generated): the edge columns facing it are the line
+            let Some(n) = region.chunk(cx + dx, cz + dz) else { continue };
+            if n.origin == crate::voxel::ORIGIN_PLAIN || real(dx, dz) == me_real {
+                continue;
+            }
+            for k in 0..16usize {
+                let (lx, lz) = match (dx, dz) {
+                    (-1, _) => (0, k),
+                    (1, _) => (15, k),
+                    (_, -1) => (k, 0),
+                    _ => (k, 15),
+                };
+                seam_line[lx | lz << 4] = true;
+            }
+        }
+    }
     let (bx0, bz0) = (cxr * 16, czr * 16);
     let slow = sc.has_xz_clip();
     // block at region-relative coordinates, with the chunk's own array as the fast path
@@ -527,14 +555,19 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                     if o.biome_overlay {
                         return biome_col[col];
                     }
-                    match d.tint {
+                    let t = match d.tint {
                         Tint::None => [255, 255, 255],
                         _ if d.overlay && face == 0 => [255, 255, 255],
                         Tint::Grass => grass[col],
                         Tint::Foliage => foliage[col],
                         Tint::Water => water[col],
                         Tint::Fixed(c) => [(c >> 16) as u8, (c >> 8) as u8, c as u8],
+                    };
+                    if seam_origin == crate::voxel::ORIGIN_BLENDED {
+                        // the blend preview: blended chunks multiplied toward orange
+                        return [t[0], (t[1] as u32 * 150 / 255) as u8, (t[2] as u32 * 60 / 255) as u8];
                     }
+                    t
                 };
                 let mix = if o.biome_overlay { FLAG_BIOME_MIX } else { 0 };
                 let nb_pos = |f: usize| (x + NORMAL[f][0], y + NORMAL[f][1], z + NORMAL[f][2]);
@@ -605,6 +638,11 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                             if d.overlay && f >= 2 && !o.biome_overlay {
                                 flags |= FLAG_OVERLAY;
                             }
+                            if seam_line[col] && f == 1 && !is_ore {
+                                // the line: the top faces along the border, mixed with magenta
+                                flags |= FLAG_BIOME_MIX;
+                                tint = SEAM_LINE;
+                            }
                             if d.glow {
                                 flags |= FLAG_GLOW;
                             }
@@ -667,7 +705,12 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                                 if d.glow {
                                     flags |= FLAG_GLOW;
                                 }
-                                push_quad(&mut mesh.opaque, base, f, b.min, b.max, tile, [s; 4], tint_of(f), 255, flags);
+                                let mut tint = tint_of(f);
+                                if seam_line[col] && f == 1 {
+                                    flags |= FLAG_BIOME_MIX;
+                                    tint = SEAM_LINE;
+                                }
+                                push_quad(&mut mesh.opaque, base, f, b.min, b.max, tile, [s; 4], tint, 255, flags);
                             }
                         }
                     }
@@ -813,7 +856,7 @@ mod tests {
 
     /// A one-chunk region with the blocks `f(x, y, z)` returns.
     fn region(f: impl Fn(usize, usize, usize) -> u8) -> Region {
-        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256] };
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0 };
         for x in 0..16 {
             for z in 0..16 {
                 for y in 0..HEIGHT {
@@ -832,7 +875,37 @@ mod tests {
         (m.iter().map(|m| m.opaque.len() / 6).sum(), m.iter().map(|m| m.trans.len() / 6).sum())
     }
 
-    const NO_AO: MeshOptions = MeshOptions { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: false, ore_focus: None };
+    const NO_AO: MeshOptions = MeshOptions { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: false, ore_focus: None, seam: false };
+
+    #[test]
+    fn the_seam_tints_blended_chunks_and_draws_a_line_along_the_edge_of_the_saved_ones() {
+        let ground = |cx: i32, origin: u8| {
+            let mut c = ChunkBlocks { cx, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin };
+            for x in 0..16 {
+                for z in 0..16 {
+                    c.ids[idx(x, 50, z)] = 1;
+                }
+            }
+            Arc::new(c)
+        };
+        let mut r = Region::new(0, 0, 2);
+        r.set(ground(0, crate::voxel::ORIGIN_REAL));
+        r.set(ground(1, crate::voxel::ORIGIN_BLENDED));
+        let (t, c) = tools();
+        let tints = |opts: MeshOptions, chunk: usize| -> Vec<[u8; 3]> { mesh_all(&r, &t, &c, opts)[chunk].opaque.iter().map(|v| v.tint).collect() };
+        let line = |v: &[[u8; 3]]| v.iter().filter(|t| **t == SEAM_LINE).count();
+        let orange = |v: &[[u8; 3]]| v.iter().filter(|t| **t == [255, 150, 60]).count();
+        let on = MeshOptions { seam: true, ..NO_AO };
+        // 16 columns along the border, one top quad (6 vertices) each, on both sides
+        assert_eq!((line(&tints(on, 0)), line(&tints(on, 1))), (96, 96));
+        assert_eq!(orange(&tints(on, 0)), 0, "the saved chunk keeps its colours");
+        assert!(orange(&tints(on, 1)) > 0, "the blended chunk is tinted");
+        // switched off: the plain picture
+        for chunk in 0..2 {
+            let v = tints(NO_AO, chunk);
+            assert_eq!((line(&v), orange(&v)), (0, 0));
+        }
+    }
 
     #[test]
     fn a_lone_cube_has_six_faces_and_two_touching_cubes_ten() {

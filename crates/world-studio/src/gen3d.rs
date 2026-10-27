@@ -484,18 +484,32 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
     src.raw_cache = Some(Arc::new(raws));
     world.source = Some(Box::new(src));
     world.seed_unpinned(job.req.seed);
+    let finished = populate_area(&mut world, &order, full, region, &|| live(shared), &mut |data, _| {
+        let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data: Arc::new(data) });
+    });
+    if finished {
+        let _ = tx.send(Msg3::Phase { epoch: job.epoch, phase: Phase::FullDone, since_start: t0.elapsed() });
+    }
+}
+
+/// Stage 2 of a preview, shared with the blend preview (WG-C5): loads `order` through the world's own path (`load_chunk`) and
+/// hands each chunk of `full` to `send` the moment it is final (itself and its -x, -z, -x-z neighbours populated), when it lies
+/// in `region`. A cascade of a later population (water from a spring flowing on) can still change a chunk that was sent: at the
+/// end every chunk is compared with what was sent and the changed ones are sent again, so the end state equals the server path's
+/// world. `send` also gets the world's chunk (generation flags). Returns false when `live` went false (the job was cancelled).
+pub fn populate_area(world: &mut World, order: &[(i32, i32)], full: ChunkRect, region: ChunkRect, live: &dyn Fn() -> bool, send: &mut dyn FnMut(ChunkBlocks, &mc_core::chunk::Chunk)) -> bool {
     let mut populated: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
     // (chunk -> hash of the blocks as sent: a later population can still change a finished chunk)
     let mut sent: HashMap<(i32, i32), u64> = HashMap::new();
     let is_pop = |w: &World, c: (i32, i32)| w.chunk(c.0, c.1).is_some_and(|ch| ch.terrain_populated);
-    for &(cx, cz) in &order {
-        if !live(shared) {
-            return;
+    for &(cx, cz) in order {
+        if !live() {
+            return false;
         }
         world.load_chunk(cx, cz);
         for px in cx - 1..=cx {
             for pz in cz - 1..=cz {
-                if populated.contains(&(px, pz)) || !is_pop(&world, (px, pz)) {
+                if populated.contains(&(px, pz)) || !is_pop(world, (px, pz)) {
                     continue;
                 }
                 populated.insert((px, pz));
@@ -508,10 +522,10 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                     let ready = [(0, 0), (-1, 0), (0, -1), (-1, -1)].iter().all(|(ox, oz)| populated.contains(&(c.0 + ox, c.1 + oz)));
                     if ready {
                         let ch = world.chunk(c.0, c.1).expect("a populated neighbour is loaded");
-                        let data = Arc::new(ChunkBlocks::from_chunk(ch, Kind::Full));
+                        let data = ChunkBlocks::from_chunk(ch, Kind::Full);
                         sent.insert(c, blocks_hash(&data));
                         if region.contains(c.0, c.1) {
-                            let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
+                            send(data, ch);
                         }
                     }
                 }
@@ -519,23 +533,20 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
         }
     }
     // Fluids and other cascades of a population can reach a chunk after it was sent (water poured into a cave by a spring of
-    // a ring chunk's population). The server's world is final only now: send the chunks that changed, so the end state is
-    // exactly the server path's.
+    // a ring chunk's population). The server's world is final only now: send the chunks that changed.
     let mut late: Vec<(i32, i32)> = sent.keys().copied().filter(|c| region.contains(c.0, c.1)).collect();
     late.sort_unstable();
     for c in late {
-        if !live(shared) {
-            return;
+        if !live() {
+            return false;
         }
         let ch = world.chunk(c.0, c.1).expect("a sent chunk is loaded");
-        let data = Arc::new(ChunkBlocks::from_chunk(ch, Kind::Full));
+        let data = ChunkBlocks::from_chunk(ch, Kind::Full);
         if blocks_hash(&data) != sent[&c] {
-            let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
+            send(data, ch);
         }
     }
-    if live(shared) {
-        let _ = tx.send(Msg3::Phase { epoch: job.epoch, phase: Phase::FullDone, since_start: t0.elapsed() });
-    }
+    true
 }
 
 fn blocks_hash(c: &ChunkBlocks) -> u64 {
