@@ -112,6 +112,8 @@ mod mesh_ahead;
 mod mesh_cost;
 #[cfg(test)]
 mod mesh_bench;
+#[cfg(test)]
+mod tall_tests;
 mod mesh_order_log;
 mod mesh_queue;
 mod menu_scene;

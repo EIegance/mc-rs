@@ -27,7 +27,7 @@ pub mod renderer;
 pub mod solid;
 pub mod vertex;
 
-pub use book::{region_of, RegionKey, SectionKey, LAYERS};
+pub use book::{region_of, set_world_y, world_y, RegionKey, SectionKey, LAYERS};
 pub use dynlight::{DynLight, DynLights};
 pub use pass::{AtlasTiles, Fog, FogMode, PassParams, MAX_BIG_TILES};
 pub use renderer::{DrawOptions, DrawStats, Terrain, TerrainFilter, TerrainStats, GHOST};

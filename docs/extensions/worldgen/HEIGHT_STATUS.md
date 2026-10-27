@@ -42,6 +42,17 @@ in `HEIGHT_ALLOW.txt` when it is the band layer itself; what is left in a catego
   ambience rows 0..127, the Nether's dimension height 128, the `worldHeight: 256` field of the vanilla Respawn packet, the `max-build-height` property itself.
 - Not done: light of band rows (WG-D4), structures' y rules (generation: they stay in the core band), the client's own void / limits (WG-D6).
 
+**WG-D6 (the client over the world's bounds) - done**
+- One section range for the whole client: `Game::sync_span` follows the world's bounds (`min_section .. max_section`, vanilla 0..16) into `WorldRenderer::set_section_range` (slot grid
+  `(z * rows + y) * count_x + x`, rows counted from the lowest section), `MeshQueue::set_span` (masks and flags per column up to `MAX_SY` = 40), `RegionCuller::with_span`, the section graph's
+  jobs (`Job::rows`) and the sink (`TerrainSink::set_section_range`: the Vulkan terrain's region boxes and its culling tree cells span the world's rows, `book::world_y`).
+- Meshing reads the bands: `ChunkMapView` (light clamps, `y_span`, `section_at`), `LevelSlice`, `compile_chunk*`, the perf layer's `mesh_ahead` copies (band sections in the snapshot), the
+  occlusion test. A missing section below the core band is dark. The client relight (`client_light`) covers the core band only: a chunk with bands is drawn with the server's light.
+- Light on the client: a band block change runs `World::check_light` (the band engine) as a core change does; the deep band counts as made once its sections arrive.
+- Sky / fog: the void darkening of the clear colour and of the render-distance fog counts from the world's bottom (`min_y`); the horizon (63) and the clouds (128, option `cloud_height`) are unchanged.
+- Weather: the client's precipitation height walks down from the top of the high band to `min_y`. F3 names the band. Particles need no change (they take the world's accessors).
+- Not done on purpose: the integrated (single-player) server still opens vanilla-bounds worlds (`worldgen: None` in `integrated.rs`); the client relight overlay for chunks with bands.
+
 **Left in "storage / chunk format" and "world accessors"** (still the vanilla core band; vanilla-bounds worlds never reach them)
 - `chunk.rs`: `populate_height_map` / `populate_heights_only` vanilla loops (kept as the zero-risk core path), `from_blocks` / `from_flat_layers`
   (legacy 128-stride constructors; the tall generator output goes through `from_tall_blocks`, D7), the `Sections` array itself (the core band, stays), the `Y` byte of a core section.

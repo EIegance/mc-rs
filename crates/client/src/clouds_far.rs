@@ -5,6 +5,8 @@
 //! - `clouds_far_distance=8..64` (chunks, default 32): where the clouds end.
 //! - `clouds_far_fade=0..100` (per cent of that distance, default 70): where the fade begins. From there to the distance the clouds turn
 //!   transparent (and take the fog colour), so they end in no hard edge; 100 is a hard edge.
+//! - `cloud_height=128..512` (blocks, default 128 = vanilla; WG-D6, listed here because it is the sky's one number): the height of the cloud layer. In a
+//!   tall world the mountains pierce the clouds at 128; raising them puts the layer above the peaks. Independent of `clouds_far`.
 //!
 //! With the option on the clouds are built by the client for every frame (the grid reaches the distance, its quads inside the fade zone are
 //! cut into smaller ones, every vertex carries its own alpha), the terrain's fog end does not hide them, and the projection's far plane is
@@ -14,7 +16,11 @@ use crate::gfx_options::{parse_bool, parse_percent, parse_ranged};
 
 /// The keys in the order of the file.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const KEYS: [&str; 3] = ["clouds_far", "clouds_far_distance", "clouds_far_fade"];
+pub const KEYS: [&str; 4] = ["clouds_far", "clouds_far_distance", "clouds_far_fade", "cloud_height"];
+
+/// `cloud_height` in blocks: the range and the default (vanilla's layer).
+pub const HEIGHT_RANGE: (u16, u16) = (128, 512);
+pub const DEFAULT_HEIGHT: u16 = 128;
 
 /// `clouds_far_distance` in chunks: the range and the default.
 pub const DISTANCE_RANGE: (u8, u8) = (8, 64);
@@ -28,11 +34,13 @@ pub struct CloudsFar {
     pub on: bool,
     pub distance: u8,
     pub fade: u8,
+    /// `cloud_height` (WG-D6): the cloud layer's height in blocks, 128 = vanilla.
+    pub height: u16,
 }
 
 impl Default for CloudsFar {
     fn default() -> Self {
-        Self { on: false, distance: DEFAULT_DISTANCE, fade: DEFAULT_FADE }
+        Self { on: false, distance: DEFAULT_DISTANCE, fade: DEFAULT_FADE, height: DEFAULT_HEIGHT }
     }
 }
 
@@ -64,6 +72,12 @@ pub fn resolve(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String
             None => warnings.push(format!("clouds_far_fade '{v}' is not 0 to 100, using {DEFAULT_FADE}")),
         }
     }
+    if let Some(v) = value("cloud_height") {
+        match v.trim().parse::<u16>().ok().filter(|n| (HEIGHT_RANGE.0..=HEIGHT_RANGE.1).contains(n)) {
+            Some(n) => o.height = n,
+            None => warnings.push(format!("cloud_height '{v}' is not {} to {}, using {DEFAULT_HEIGHT}", HEIGHT_RANGE.0, HEIGHT_RANGE.1)),
+        }
+    }
     o
 }
 
@@ -73,6 +87,7 @@ pub fn entries(o: &CloudsFar) -> Vec<(String, String)> {
         ("clouds_far".into(), if o.on { "on" } else { "off" }.into()),
         ("clouds_far_distance".into(), o.distance.to_string()),
         ("clouds_far_fade".into(), o.fade.to_string()),
+        ("cloud_height".into(), o.height.to_string()),
     ]
 }
 
@@ -171,6 +186,22 @@ mod tests {
         assert!(CloudsFar { on: true, ..o }.plan().is_some());
     }
 
+    /// WG-D6: the cloud layer's height is vanilla's 128 by default and takes 128 to 512; the draw reads it through `gfx_options::cloud_height`.
+    #[test]
+    fn the_cloud_height_is_vanillas_unless_set_between_128_and_512() {
+        assert_eq!(opts("", &[]).0.height, 128);
+        assert_eq!(f32::from(DEFAULT_HEIGHT), 128.0f32, "the draw's `height - camera y + 0.33` starts from vanilla's constant bit for bit");
+        assert_eq!(opts("cloud_height=300", &[]).0.height, 300);
+        assert_eq!(opts("", &[("cloud_height", "512")]).0.height, 512);
+        for bad in ["127", "513", "high", "-4", "12.5"] {
+            let (o, w) = opts(&format!("cloud_height={bad}"), &[]);
+            assert_eq!((o.height, w.len()), (128, 1), "{bad}");
+            assert!(w[0].contains("cloud_height"));
+        }
+        // the far clouds' plan is not touched by it
+        assert!(opts("cloud_height=400", &[]).0.plan().is_none());
+    }
+
     #[test]
     fn the_keys_parse_and_a_bad_value_warns_and_keeps_the_default() {
         let (o, w) = opts("clouds_far=on\nclouds_far_distance=48\nclouds_far_fade=0", &[]);
@@ -182,7 +213,7 @@ mod tests {
             assert!(w[0].contains(key));
             assert_eq!(o, CloudsFar::default(), "{line}");
         }
-        let e = entries(&CloudsFar { on: true, distance: 20, fade: 5 });
+        let e = entries(&CloudsFar { on: true, distance: 20, fade: 5, height: 128 });
         assert_eq!(e.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), KEYS);
         assert_eq!(e[1].1, "20");
     }

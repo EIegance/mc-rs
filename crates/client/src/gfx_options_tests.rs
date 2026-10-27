@@ -52,7 +52,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog), (7, true, 8, true, crate::zoom::Hide::Both, 30));
     assert_eq!(o.hud, crate::hud_fade::HudOptions { link: true, hotbar: 80, status: 70, crosshair: 60, chat: 50, fade: true, delay: 30, fade_time: 4 });
     assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true]);
-    assert_eq!(o.clouds_far, crate::clouds_far::CloudsFar { on: true, distance: 48, fade: 40 });
+    assert_eq!(o.clouds_far, crate::clouds_far::CloudsFar { on: true, distance: 48, fade: 40, height: 192 });
     assert_eq!(o.dynamic_lights_strength, 65);
     assert_eq!(o.chunk_fade, crate::chunk_fade::FadeOptions { on: true, time_cs: 150 });
     assert_eq!((o.fog.mode, o.fog.start), (crate::fog_options::FogMode::Curve, crate::fog_options::FogStart::P02));

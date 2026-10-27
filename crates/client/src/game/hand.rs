@@ -294,7 +294,7 @@ impl Game {
             var3 += 1.0;
             crate::cam_matrix::translatef(0.0, 0.3, 0.0);
             let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
-            if let Some((26, meta)) = self.chunk_at(x >> 4, z >> 4).filter(|_| (0..256).contains(&y)).map(|c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15))) {
+            if let Some((26, meta)) = self.chunk_at(x >> 4, z >> 4).filter(|_| self.y_in_world(y)).map(|c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15))) {
                 crate::cam_matrix::rotatef((meta & 3) as f32 * 90.0, 0.0, 1.0, 0.0);
             }
             crate::cam_matrix::rotatef(lerp_yaw + 180.0, 0.0, -1.0, 0.0);
@@ -584,7 +584,7 @@ impl Game {
 
     /// The block id and metadata of a cell (air outside the world and in unloaded chunks).
     pub(super) fn block_at(&self, x: i32, y: i32, z: i32) -> (i32, i32) {
-        if !(0..256).contains(&y) {
+        if !self.y_in_world(y) {
             return (0, 0);
         }
         self.chunk_at(x >> 4, z >> 4).map_or((0, 0), |c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15)))

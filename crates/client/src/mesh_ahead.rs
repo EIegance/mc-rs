@@ -121,7 +121,8 @@ impl ColumnCache {
                 self.cols.remove(&old);
             }
         }
-        let a = Arc::new(Snap(snapshot(c, 0, 15)));
+        let b = c.bounds();
+        let a = Arc::new(Snap(snapshot(c, b.min_section(), b.max_section() - 1)));
         self.cols.insert(pos, (a.clone(), self.clock));
         a
     }
@@ -145,15 +146,21 @@ impl ColumnCache {
 /// The copy of a column `MeshInput` needs: the sections `lo..=hi`, the height map and the biomes (a `Chunk::empty` otherwise).
 fn snapshot(c: &Chunk, lo: i32, hi: i32) -> Chunk {
     let mut t = Chunk::empty(c.x, c.z);
+    // (WG-D6: a column of a world with bands has bands in its copy too)
+    t.adopt_bounds(c.bounds());
     for s in lo..=hi {
-        t.sections[s as usize] = c.sections[s as usize].clone();
+        if (0..16).contains(&s) {
+            t.sections[s as usize] = c.sections[s as usize].clone();
+        } else if let (Some(sec), Some(ext)) = (c.section_at(s.wrapping_mul(16)), t.ext.as_mut()) {
+            ext.insert_generated(s, sec.clone());
+        }
     }
     t.height_map = c.height_map.clone();
     t.biomes = c.biomes.clone();
     t
 }
 
-fn same_section(a: &Option<Box<Section>>, b: &Option<Box<Section>>) -> bool {
+fn same_section(a: Option<&Section>, b: Option<&Section>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => a.blocks == b.blocks && a.add == b.add && a.data == b.data && a.block_light == b.block_light && a.sky_light == b.sky_light,
@@ -165,7 +172,9 @@ impl MeshInput {
     /// The copy for section `key` of the world `live`.
     pub fn capture(live: &ChunkMap<Chunk>, key: Key, cache: &mut ColumnCache) -> Self {
         let (cx, sy, cz) = key;
-        let (lo, hi) = ((sy - 1).max(0), (sy + 1).min(15));
+        // (WG-D6: the sections of the world's column, the centre chunk's bounds: 0..=15 for vanilla bounds)
+        let b = live.get(&(cx, cz)).map_or(mc_core::worldgen_ext::WorldBounds::VANILLA, |c| c.bounds());
+        let (lo, hi) = ((sy - 1).max(b.min_section()), (sy + 1).min(b.max_section() - 1));
         let shared = CLONE_CACHE.load(Ordering::Relaxed);
         let mut cols: [Option<Arc<Snap>>; 9] = Default::default();
         for dz in -1..=1 {
@@ -199,7 +208,7 @@ impl MeshInput {
                         if t.height_map != c.height_map || t.biomes != c.biomes {
                             return false;
                         }
-                        if !(self.lo..=self.hi).all(|s| same_section(&t.sections[s as usize], &c.sections[s as usize])) {
+                        if !(self.lo..=self.hi).all(|s| same_section(t.section_at(s.wrapping_mul(16)), c.section_at(s.wrapping_mul(16)))) {
                             return false;
                         }
                     }
@@ -408,11 +417,11 @@ impl MeshAhead {
             if n == room {
                 break;
             }
-            if self.pool.knows(&key) || !(0..16).contains(&key.1) {
+            if self.pool.knows(&key) {
                 continue;
             }
-            // (a section that is not there draws nothing: no job)
-            let Some(sec) = live.get(&(key.0, key.2)).and_then(|c| c.sections[key.1 as usize].as_deref()) else { continue };
+            // (a section that is not there draws nothing: no job; WG-D6: it may be one of a band)
+            let Some(sec) = live.get(&(key.0, key.2)).and_then(|c| c.section_at(key.1.wrapping_mul(16))) else { continue };
             // (a section without a block draws nothing either, and the compile only scans it)
             if sec.blocks.iter().all(|&b| b == 0) {
                 self.skipped_empty += 1;
@@ -477,6 +486,50 @@ mod tests {
             }
             _ => false,
         }
+    }
+
+    /// WG-D6: the copy of a column of a world with bands holds its band sections: a mesh made from it is the mesh made from the world (the deep band's
+    /// cave, the high band's pillar and slab, the core sections next to them), the copy matches the world until a section it holds changes, and a change
+    /// of a band section it does not hold is not its business.
+    #[test]
+    fn a_copy_holds_the_bands() {
+        let Some((atlas, colors)) = crate::mesh_bench::resources() else {
+            eprintln!("no client jar: skipped");
+            return;
+        };
+        let _g = crate::mesh_bench::MODES.lock().unwrap_or_else(|e| e.into_inner());
+        crate::level_slice::set_mode(2);
+        let mut live = crate::tall_tests::world(true);
+        let mut cache = ColumnCache::new();
+        let mut drawn = 0;
+        for key in [(0, -8, 0), (0, -7, 0), (0, -6, 0), (0, -4, 0), (0, 0, 0), (0, 3, 0), (0, 16, 0), (0, 17, 0), (0, 18, 0), (0, 20, 0), (0, 21, 0)] {
+            let input = MeshInput::capture(&live, key, &mut cache);
+            assert!(input.matches(&live), "{key:?}: a fresh copy equals the world");
+            let inline = render_world::compile_chunk(&live, &atlas, &colors, true, 2, true, key);
+            let bound = ViewBound { lo: input.lo, hi: input.hi, escaped: std::cell::Cell::new(false) };
+            let copy = render_world::compile_chunk_window(input.window(), &atlas, &colors, true, 2, true, key, &bound, input.light.as_ref());
+            assert!(!bound.escaped.get(), "{key:?}: nothing is read outside the copy");
+            let counts = |m: &Option<CompiledChunk>| m.as_ref().map(|m| m.layers.iter().map(|l| l.as_ref().map_or(0, |b| b.vertex_count)).collect::<Vec<_>>());
+            assert!(same_mesh(&inline, &copy), "{key:?}: the copy meshes as the world does ({:?} against {:?})", counts(&inline), counts(&copy));
+            drawn += usize::from(inline.is_some());
+        }
+        assert!(drawn >= 8, "{drawn} sections drawn");
+        // a block of the cave's section changes: the copy for that section is stale; one for a section far from it is not
+        let near = MeshInput::capture(&live, (0, -7, 0), &mut cache);
+        let far = MeshInput::capture(&live, (0, 18, 0), &mut cache);
+        live.get_mut(&(0, 0)).unwrap().set_block(6, -98, 6, 1, 0, true);
+        assert!(!near.matches(&live) && far.matches(&live));
+        // (the game forgets the snapshot of a column when one of its sections is marked)
+        cache.invalidate((0, 0));
+        // a block of a high section the first copy does not hold
+        let near = MeshInput::capture(&live, (0, -7, 0), &mut cache);
+        live.get_mut(&(0, 0)).unwrap().set_block(6, 310, 6, 1, 0, true);
+        assert!(near.matches(&live));
+        cache.invalidate((0, 0));
+        // a band section that goes (the client's vertical window moved) is seen
+        let high = MeshInput::capture(&live, (0, 18, 0), &mut cache);
+        live.get_mut(&(0, 0)).unwrap().ext.as_mut().unwrap().remove_section(18);
+        assert!(!high.matches(&live));
     }
 
     /// A mesh made from a copy equals the mesh made from the world, for every section of a generated and lit spawn area

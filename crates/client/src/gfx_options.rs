@@ -1177,6 +1177,11 @@ pub fn clouds_far() -> crate::clouds_far::CloudsFar {
     current().clouds_far
 }
 
+/// `cloud_height` now (WG-D6): the cloud layer's height in blocks (128, vanilla's, unless the option moved it).
+pub fn cloud_height() -> f32 {
+    f32::from(current().clouds_far.height)
+}
+
 /// The HUD options now (HUD-FADE): the parts' opacity and the idle fade.
 pub fn hud() -> crate::hud_fade::HudOptions {
     current().hud

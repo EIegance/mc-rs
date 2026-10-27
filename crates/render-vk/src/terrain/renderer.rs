@@ -2213,8 +2213,9 @@ impl Inner {
             let Some(key) = self.book.region_in_slot(rs as u32) else { continue };
             let Some(arena) = self.phys.get(&(key, layer)) else { continue };
             if self.opts.cull {
-                let lo = [f64::from(key.0 * 128) - cam.0 - 33.0, -cam.1 - 33.0, f64::from(key.1 * 128) - cam.2 - 33.0];
-                let hi = [lo[0] + 128.0 + 66.0, lo[1] + 256.0 + 66.0, lo[2] + 128.0 + 66.0];
+                let (wy0, wy1) = super::book::world_y();
+                let lo = [f64::from(key.0 * 128) - cam.0 - 33.0, f64::from(wy0) - cam.1 - 33.0, f64::from(key.1 * 128) - cam.2 - 33.0];
+                let hi = [lo[0] + 128.0 + 66.0, lo[1] + f64::from(wy1 - wy0) + 66.0, lo[2] + 128.0 + 66.0];
                 if frustum.classify(lo, hi) == Class::Out {
                     plan.regions_out += 1;
                     continue;
@@ -2292,8 +2293,9 @@ impl Inner {
                         if let Some(key) = self.book.region_in_slot(rs) {
                             if let Some(arena) = self.phys.get(&(key, layer)) {
                                 // the region's box: a section's vertices stay within 32 blocks of its origin
-                                let lo = [f64::from(key.0 * 128) - cam.0 - 33.0, -cam.1 - 33.0, f64::from(key.1 * 128) - cam.2 - 33.0];
-                                let hi = [lo[0] + 128.0 + 66.0, lo[1] + 256.0 + 66.0, lo[2] + 128.0 + 66.0];
+                                let (wy0, wy1) = super::book::world_y();
+                                let lo = [f64::from(key.0 * 128) - cam.0 - 33.0, f64::from(wy0) - cam.1 - 33.0, f64::from(key.1 * 128) - cam.2 - 33.0];
+                                let hi = [lo[0] + 128.0 + 66.0, lo[1] + f64::from(wy1 - wy0) + 66.0, lo[2] + 128.0 + 66.0];
                                 if self.opts.cull && frustum.classify(lo, hi) == Class::Out {
                                     regions_out += 1;
                                 } else {
@@ -2551,11 +2553,13 @@ fn draw_pass_gpu(dev: &Device, cmd: vk::CommandBuffer, plan: &PassPlan) -> DrawS
     st
 }
 
-/// The squared distance from the eye (`cam`, the camera in world blocks) to a region's box: x and z span the region's 128 blocks, y the world's 256.
+/// The squared distance from the eye (`cam`, the camera in world blocks) to a region's box: x and z span the region's 128 blocks, y the world's 256
+/// (WG-D6: its bounds, `book::world_y`).
 fn region_distance_sq(key: RegionKey, cam: (f64, f64, f64)) -> f64 {
     let gap = |lo: f64, hi: f64, at: f64| (lo - at).max(at - hi).max(0.0);
     let (x0, z0) = (f64::from(key.0 * 128), f64::from(key.1 * 128));
-    let (dx, dy, dz) = (gap(x0, x0 + 128.0, cam.0), gap(0.0, 256.0, cam.1), gap(z0, z0 + 128.0, cam.2));
+    let (wy0, wy1) = super::book::world_y();
+    let (dx, dy, dz) = (gap(x0, x0 + 128.0, cam.0), gap(f64::from(wy0), f64::from(wy1), cam.1), gap(z0, z0 + 128.0, cam.2));
     dx * dx + dy * dy + dz * dz
 }
 

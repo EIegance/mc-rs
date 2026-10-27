@@ -137,7 +137,7 @@ pub fn map(tick: i32, cam: (f64, f64, f64), meshed: impl Fn(i32, i32) -> bool, l
 }
 
 /// A loaded, visible column without a mesh (every 100th tick): `X <x> <z> <dirty> <held> <compiled> <empty> <in window>` (section bit masks, hex).
-pub fn hole(x: i32, z: i32, f: [u16; 4], in_window: bool) {
+pub fn hole(x: i32, z: i32, f: [u64; 4], in_window: bool) {
     if sink().is_some() {
         line(format!("X {x} {z} {:04x} {:04x} {:04x} {:04x} {}", f[0], f[1], f[2], f[3], in_window as u8));
     }

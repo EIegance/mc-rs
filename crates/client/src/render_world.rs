@@ -122,11 +122,9 @@ pub fn compile_chunk_in(
     overlay: Option<&crate::client_light::LightMap>,
 ) -> Option<CompiledChunk> {
     let (cx, sy, cz) = key;
-    if !(0..16).contains(&sy) {
-        return None;
-    }
     // a section that is not there is all air: the compile finds no block and begins no batch
-    if chunks.get(&(cx, cz)).is_none_or(|c| c.sections[sy as usize].is_none()) {
+    // (WG-D6: the section may be in a band; a section outside the world's bounds is not there)
+    if chunks.get(&(cx, cz)).is_none_or(|c| c.section_at(sy.wrapping_mul(16)).is_none()) {
         return None;
     }
     // (`has_sky`: the dimension has sky light; the Nether's and the End's sections store none)
@@ -158,17 +156,19 @@ pub fn compile_chunk_window(
     overlay: Option<&crate::client_light::LightMap>,
 ) -> Option<CompiledChunk> {
     let (cx, sy, cz) = key;
-    if !(0..16).contains(&sy) {
-        return None;
-    }
     // a section that is not there is all air: the compile finds no block and begins no batch
-    if window[4].is_none_or(|c| c.sections[sy as usize].is_none()) {
+    if window[4].is_none_or(|c| c.section_at(sy.wrapping_mul(16)).is_none()) {
         return None;
     }
     let none = mc_core::pos_hash::ChunkMap::default();
     let light = overlay.map(crate::client_light::OverlayRef::Copy);
     let mut view = ChunkMapView::around_with(&none, has_sky, cx, cz, light);
     view.window = Some((cx.wrapping_sub(1), cz.wrapping_sub(1), window));
+    // (WG-D6: the world's rows are the centre column's, which `around_with` could not see over the empty map)
+    view.span = Some(window[4].map_or((0, 255), |c| {
+        let b = c.bounds();
+        (b.min_y, b.max_y - 1)
+    }));
     view.bound = Some(bound);
     compile_view(view, atlas, colors, fancy, ao, key)
 }
@@ -315,7 +315,14 @@ fn compile_parallel(
 pub fn compile_all(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, atlas: &Atlas, colors: &Colormaps, fancy: bool, ao: i32, has_sky: bool) -> Vec<CompiledChunk> {
     let mut cols: Vec<_> = chunks.keys().copied().collect();
     cols.sort();
-    let keys: Vec<(i32, i32, i32)> = cols.iter().flat_map(|&(cx, cz)| (0..16).map(move |sy| (cx, sy, cz))).collect();
+    let keys: Vec<(i32, i32, i32)> = cols
+        .iter()
+        .flat_map(|&(cx, cz)| {
+            // (WG-D6: a column of a world with bands has its sections below 0 and from 16 on)
+            let b = chunks.get(&(cx, cz)).map_or(mc_core::worldgen_ext::WorldBounds::VANILLA, |c| c.bounds());
+            (b.min_section()..b.max_section()).map(move |sy| (cx, sy, cz))
+        })
+        .collect();
     compile_chunks(chunks, atlas, colors, fancy, ao, has_sky, &keys).into_iter().filter_map(|(_, c)| c).collect()
 }
 
@@ -415,7 +422,11 @@ pub struct WorldRenderer {
     view_distance: i32,
     count_x: i32,
     count_z: i32,
-    /// `chunks`, indexed `(z * 16 + y) * count_x + x`.
+    /// WG-D6: the sections of a column the window holds: the lowest section index and how many (vanilla 0 and 16; a world with bands has its
+    /// bounds' sections).
+    sy_min: i32,
+    sy_count: i32,
+    /// `chunks`, indexed `(z * sy_count + y) * count_x + x` (y counted from `sy_min`).
     slots: Vec<Slot>,
     /// `sortedChunks`: slot indices, kept between sorts (a stable sort starts from the last order).
     sorted: Vec<usize>,
@@ -488,6 +499,8 @@ impl WorldRenderer {
             view_distance: -1,
             count_x: 0,
             count_z: 0,
+            sy_min: 0,
+            sy_count: 16,
             slots: Vec::new(),
             sorted: Vec::new(),
             listed: Listed::default(),
@@ -506,6 +519,8 @@ impl WorldRenderer {
             recycled: Vec::new(),
         };
         r.feed_atlas(atlas, Some(anim));
+        // (WG-D6: a sink that outlives a world is told this one's rows, vanilla's until the game says otherwise)
+        r.sink.set_section_range(0, 16);
         r.reload(view_distance);
         for m in meshes {
             r.replace(m.key, Some(m));
@@ -543,13 +558,13 @@ impl WorldRenderer {
         self.view_distance = view_distance;
         self.count_x = chunk_count(view_distance);
         self.count_z = self.count_x;
-        let n = (self.count_x * 16 * self.count_z) as usize;
+        let n = (self.count_x * self.sy_count * self.count_z) as usize;
         self.slots.clear();
         self.listed.valid = false;
         for i in 0..n as i32 {
             let x = i % self.count_x;
-            let y = i / self.count_x % 16;
-            let z = i / (self.count_x * 16);
+            let y = i / self.count_x % self.sy_count + self.sy_min;
+            let z = i / (self.count_x * self.sy_count);
             self.slots.push(Slot { origin: (x * 16, y * 16, z * 16), lists: [0; 2], anim: [0; 2], graph: Default::default() });
         }
         for i in 0..self.slots.len() {
@@ -561,6 +576,34 @@ impl WorldRenderer {
         self.window_sorted = false;
         self.walk.epoch += 1;
         self.recycled.clear();
+    }
+
+    /// WG-D6: the sections of a column the window holds (`min_sy` and how many): the world's bounds (vanilla 0 and 16). A change starts the window
+    /// over (`reload`); the compiled sections stay and are found again by their keys.
+    pub fn set_section_range(&mut self, min_sy: i32, count: i32) {
+        let count = count.max(1);
+        if (min_sy, count) == (self.sy_min, self.sy_count) {
+            return;
+        }
+        self.sy_min = min_sy;
+        self.sy_count = count;
+        self.sink.set_section_range(min_sy, count);
+        self.reload(self.view_distance);
+    }
+
+    /// The sections of a column the window holds: `(lowest index, how many)`.
+    pub fn section_range(&self) -> (i32, i32) {
+        (self.sy_min, self.sy_count)
+    }
+
+    /// The index of the slot the window keeps section `key` in (the slot may hold another section: compare its origin).
+    #[inline]
+    fn slot_index(&self, key: (i32, i32, i32)) -> Option<usize> {
+        let y = key.1.wrapping_sub(self.sy_min);
+        if self.count_x <= 0 || y < 0 || y >= self.sy_count {
+            return None;
+        }
+        Some(((key.2.rem_euclid(self.count_z) * self.sy_count + y) * self.count_x + key.0.rem_euclid(self.count_x)) as usize)
     }
 
     /// Slice P6-7: whether a slot that `sortChunks` moves to another position is blank until that section is compiled again, as
@@ -728,7 +771,7 @@ impl WorldRenderer {
             return false;
         }
         let (x, z) = (cx.rem_euclid(self.count_x), cz.rem_euclid(self.count_z));
-        let o = self.slots[((z * 16) * self.count_x + x) as usize].origin;
+        let o = self.slots[((z * self.sy_count) * self.count_x + x) as usize].origin;
         o.0 == cx.wrapping_mul(16) && o.2 == cz.wrapping_mul(16)
     }
 
@@ -782,8 +825,7 @@ impl WorldRenderer {
             self.sections.insert(key, handle);
         }
         // (the slot that holds this section now, if the window holds its column)
-        if self.count_x > 0 && (0..16).contains(&key.1) {
-            let i = ((key.2.rem_euclid(self.count_z) * 16 + key.1) * self.count_x + key.0.rem_euclid(self.count_x)) as usize;
+        if let Some(i) = self.slot_index(key) {
             if let Some(slot) = self.slots.get(i) {
                 if slot.origin == (key.0 << 4, key.1 << 4, key.2 << 4) {
                     self.refresh_slot(i);
@@ -828,15 +870,16 @@ impl WorldRenderer {
             let ox = wrap(x, x0);
             for z in 0..self.count_z {
                 let oz = wrap(z, z0);
-                for y in 0..16 {
-                    let i = ((z * 16 + y) * self.count_x + x) as usize;
-                    if self.slots[i].origin != (ox, y * 16, oz) {
-                        self.slots[i].origin = (ox, y * 16, oz);
+                for y in 0..self.sy_count {
+                    let sy = self.sy_min + y;
+                    let i = ((z * self.sy_count + y) * self.count_x + x) as usize;
+                    if self.slots[i].origin != (ox, sy * 16, oz) {
+                        self.slots[i].origin = (ox, sy * 16, oz);
                         // (SOD-6: the walks were made for the slots' old sections)
                         self.walk.epoch += 1;
                         if self.reset_recycled {
                             // `setOrigin`: `reset()` (no lists, not compiled) and `markDirty()`
-                            let key = (ox >> 4, y, oz >> 4);
+                            let key = (ox >> 4, sy, oz >> 4);
                             self.replace(key, None);
                             self.recycled.push(key);
                         } else {
@@ -1040,10 +1083,7 @@ impl WorldRenderer {
 
     /// The slot that holds the section `key` now (None: the window does not hold it, or it is above or below the world).
     fn slot_of(&self, key: (i32, i32, i32)) -> Option<usize> {
-        if self.count_x <= 0 || !(0..16).contains(&key.1) {
-            return None;
-        }
-        let i = ((key.2.rem_euclid(self.count_z) * 16 + key.1) * self.count_x + key.0.rem_euclid(self.count_x)) as usize;
+        let i = self.slot_index(key)?;
         let slot = self.slots.get(i)?;
         (slot.origin == (key.0.wrapping_mul(16), key.1 * 16, key.2.wrapping_mul(16))).then_some(i)
     }
@@ -1144,6 +1184,7 @@ impl WorldRenderer {
             radius,
             cone: crate::section_graph::Cone::around(corners, crate::section_graph::margins().1),
             count: (self.count_x, self.count_z),
+            rows: (self.sy_min, self.sy_count),
             origins: self.slots.iter().map(|s| s.origin).collect(),
             vis: self.slots.iter().map(|s| if s.lists[0] != 0 { s.graph.vis.clone() } else { None }).collect(),
             masks,
@@ -1274,7 +1315,7 @@ impl WorldRenderer {
         }
         let (x, z) = (cx.rem_euclid(self.count_x), cz.rem_euclid(self.count_z));
         let _ = (x, z);
-        (0..16).any(|y| visible((cx, y, cz)))
+        (self.sy_min..self.sy_min + self.sy_count).any(|y| visible((cx, y, cz)))
     }
 
     /// `MC_MESH_ORDER_LOG`: whether the window holds a drawable mesh (a display list) in some section of the column `(cx, cz)`.
@@ -1283,7 +1324,7 @@ impl WorldRenderer {
             return false;
         }
         let (x, z) = (cx.rem_euclid(self.count_x), cz.rem_euclid(self.count_z));
-        (0..16).any(|y| self.slots[((z * 16 + y) * self.count_x + x) as usize].lists != [0; 2])
+        (0..self.sy_count).any(|y| self.slots[((z * self.sy_count + y) * self.count_x + x) as usize].lists != [0; 2])
     }
 }
 
@@ -1472,6 +1513,8 @@ mod tests {
             view_distance: -1,
             count_x: 0,
             count_z: 0,
+            sy_min: 0,
+            sy_count: 16,
             slots: Vec::new(),
             sorted: Vec::new(),
             listed: Listed::default(),
@@ -1684,6 +1727,34 @@ mod tests {
         assert!(!r.window_known(), "a new window starts unsorted: nothing is pruned by it");
     }
 
+    /// WG-D6: a window over a tall column keeps one slot per (column, section) for the sections -8..32, finds a section's slot by its key, and a
+    /// section outside the world's rows has none.
+    #[test]
+    fn a_tall_window_holds_the_sections_of_the_bands() {
+        let mut r = headless(0);
+        assert_eq!(r.section_range(), (0, 16));
+        r.set_section_range(-8, 40);
+        assert_eq!(r.section_range(), (-8, 40));
+        r.sort_chunks(8, 70, 8);
+        for key in [(0, -8, 0), (0, -1, 0), (0, 0, 0), (0, 15, 0), (0, 16, 0), (0, 31, 0), (12, -5, -12), (-13, 20, 12)] {
+            let i = r.slot_of(key).unwrap_or_else(|| panic!("{key:?} has a slot"));
+            assert_eq!(r.slots[i].origin, (key.0 * 16, key.1 * 16, key.2 * 16));
+        }
+        assert!(r.slot_of((0, -9, 0)).is_none() && r.slot_of((0, 32, 0)).is_none(), "outside the world's rows");
+        // a column is in the window by its x and z; its sections are found by the keys
+        assert!(r.in_window(0, 0) && !r.in_window(300, 0));
+        // an upload into a band section reaches its slot's lists; the column counts as meshed
+        r.sections.insert((3, -4, 2), SectionHandle([7, 0]));
+        assert!(!r.column_meshed(3, 2));
+        r.replace_slot_of((3, -4, 2));
+        assert!(r.column_meshed(3, 2) && !r.column_meshed(2, 2));
+        assert!(r.column_drawn(3, 2, &|k| k.1 == -8), "a visible section of the column, however deep");
+        assert!(!r.column_drawn(3, 2, &|k| k.1 == 32));
+        // back to a vanilla world: the window starts over with 16 rows
+        r.set_section_range(0, 16);
+        assert_eq!(r.slots.len(), 26 * 26 * 16);
+    }
+
     #[test]
     fn a_recycled_slot_is_blank_in_a_live_world() {
         // the window follows a teleport 3200 blocks east: the slot of column (200, 0) held column (-8, 0), it holds (200, 0) now
@@ -1793,8 +1864,20 @@ mod tests {
     /// the sequence the scan of the whole window made, and `chunk_counts` gives the numbers the scan gave.
     #[test]
     fn the_layer_lists_match_the_scan_of_the_window_through_uploads_removals_and_sorts() {
+        layer_lists_match_the_scan(0, 16);
+    }
+
+    /// WG-D6: the same over a window whose columns have the sections of a world with bands (-8..32).
+    #[test]
+    fn the_layer_lists_match_the_scan_of_a_tall_window() {
+        layer_lists_match_the_scan(-8, 40);
+    }
+
+    fn layer_lists_match_the_scan(min_sy: i32, rows: i32) {
         let rec = Rec::default();
         let mut r = headless_with(0, Box::new(rec.clone()));
+        r.set_section_range(min_sy, rows);
+        assert_eq!(r.slots.len(), (26 * 26 * rows) as usize);
         let mut seed = 0x2545_F491_4F6C_DD1Du64;
         let mut next = move |n: u64| {
             seed ^= seed << 13;
@@ -1830,7 +1913,7 @@ mod tests {
         for round in 0..60 {
             // sections come, change and go (inside the window, some outside it)
             for _ in 0..300 {
-                let key = (next(40) as i32 - 5, next(16) as i32, next(40) as i32 - 5);
+                let key = (next(40) as i32 - 5, min_sy + next(rows as u64) as i32, next(40) as i32 - 5);
                 match next(3) {
                     0 => {
                         r.sections.remove(&key);

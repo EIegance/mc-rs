@@ -4,7 +4,8 @@
 //! - `markDirty(minX, minY, minZ, maxX, maxY, maxZ)`: every render chunk the box touches is marked dirty (once: a dirty one is
 //!   not added again). `notifyBlockChanged` / `notifyLightChanged` mark the 3 x 3 x 3 box round the position,
 //!   `notifyRegionChanged` the region grown by one. The Y index wraps modulo 16 (`chunkCountY`), so a box reaching below 0 marks
-//!   section 15 and one above 255 marks section 0 (vanilla's `%`). Horizontally the original's window is a torus of
+//!   section 15 and one above 255 marks section 0 (vanilla's `%`). (WG-D6: in a world with bands the column has more sections, the
+//!   index is the section's own and a box outside the world marks nothing.) Horizontally the original's window is a torus of
 //!   `chunkCountX` slots; here sections are keyed by their absolute position (the whole loaded area is kept compiled), so
 //!   there is no aliasing.
 //! - `cullChunks`: a render chunk that is not empty is re-tested against the frustum every frame while visible, and one that
@@ -19,8 +20,11 @@ use mc_core::pos_hash::PosMap as HashMap;
 
 use crate::frustum::Class;
 
-/// A section: chunk x, section y (0..16), chunk z.
+/// A section: chunk x, section y (0..16; WG-D6: the world's section range, -8..32 at most), chunk z.
 pub type Key = (i32, i32, i32);
+
+/// The most sections a column can have (`WorldBounds`: 8 below the core band, 16 in it, 16 above).
+pub const MAX_SY: usize = 40;
 
 /// `RenderChunk`'s flags that the ordering reads.
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +42,29 @@ impl Default for State {
     }
 }
 
+/// The flags of one column's sections (arrays of this length have no `Default`).
+#[derive(Clone, Copy)]
+struct ColStates([State; MAX_SY]);
+
+impl Default for ColStates {
+    fn default() -> Self {
+        Self([State::default(); MAX_SY])
+    }
+}
+
+impl std::ops::Deref for ColStates {
+    type Target = [State; MAX_SY];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ColStates {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 impl State {
     /// `RenderChunk.isEmpty`.
     fn is_empty(&self) -> bool {
@@ -49,9 +76,10 @@ impl State {
 struct Column {
     x: i32,
     z: i32,
-    mask: u16,
+    /// A bit per section, counted from the queue's lowest section (`MeshQueue::iy`).
+    mask: u64,
     /// `seq` of the marking of each dirty section (its place in `dirtyChunks`).
-    seq: [u64; 16],
+    seq: [u64; MAX_SY],
 }
 
 /// How far (in columns) the far pick looks round the camera before it falls back to every column.
@@ -60,6 +88,9 @@ const RING_LIMIT: i32 = 12;
 pub struct MeshQueue {
     /// `chunkCountX` (= `chunkCountZ`).
     count: i32,
+    /// WG-D6: the sections of a column (the lowest index and how many; vanilla 0 and 16).
+    sy_min: i32,
+    sy_count: i32,
     /// `dirtyChunks` and the render chunks' `dirty` flags, kept by column: a section's place in the list is the `seq` it
     /// was marked with (the list's order is the order of the marks; removing sections keeps the rest in order).
     cols: Vec<Column>,
@@ -73,7 +104,7 @@ pub struct MeshQueue {
     #[cfg(test)]
     scan_only: bool,
     /// The flags by column, one per section y (a column's entry holds the defaults until a section is touched: the same as absent).
-    state: HashMap<(i32, i32), [State; 16]>,
+    state: HashMap<(i32, i32), ColStates>,
     /// `cullStep`.
     cull_step: i32,
     /// The performance layer's hint (`mesh_ahead`): every section marked since the last `take_touched`, dirty already
@@ -105,6 +136,8 @@ impl MeshQueue {
     pub fn new(chunk_count: i32) -> Self {
         Self {
             count: chunk_count,
+            sy_min: 0,
+            sy_count: 16,
             cols: Vec::new(),
             col_index: HashMap::default(),
             dirty_count: 0,
@@ -194,6 +227,35 @@ impl MeshQueue {
         go.len()
     }
 
+    /// WG-D6: the sections of a column are `min..min + count` (the world's bounds; vanilla 0 and 16). A change empties the queue like `reload`
+    /// (the caller marks the sections that exist).
+    pub fn set_span(&mut self, min: i32, count: i32) {
+        let count = count.clamp(1, MAX_SY as i32);
+        if (min, count) != (self.sy_min, self.sy_count) {
+            self.sy_min = min;
+            self.sy_count = count;
+            self.reload(self.count);
+        }
+    }
+
+    /// The sections of a column: `(lowest index, how many)`.
+    pub fn span(&self) -> (i32, i32) {
+        (self.sy_min, self.sy_count)
+    }
+
+    /// The place of section index `sy` in a column's masks and flags.
+    #[inline]
+    fn iy(&self, sy: i32) -> usize {
+        debug_assert!((self.sy_min..self.sy_min + self.sy_count).contains(&sy), "a render chunk's y index is in the world's sections");
+        sy.wrapping_sub(self.sy_min) as usize
+    }
+
+    /// Whether section index `sy` is one of the column's.
+    #[inline]
+    fn in_span(&self, sy: i32) -> bool {
+        (self.sy_min..self.sy_min + self.sy_count).contains(&sy)
+    }
+
     /// `WorldRenderer.reload()`: no render chunk is dirty or compiled; the caller marks the ones that exist.
     pub fn reload(&mut self, chunk_count: i32) {
         self.count = chunk_count;
@@ -216,7 +278,7 @@ impl MeshQueue {
 
     #[cfg(test)]
     pub fn is_dirty(&self, key: Key) -> bool {
-        self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> key.1 & 1 != 0)
+        self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> self.iy(key.1) & 1 != 0)
     }
 
     /// The dirty sections in the order of `dirtyChunks` (the order they were marked in).
@@ -227,7 +289,7 @@ impl MeshQueue {
             while m != 0 {
                 let sy = m.trailing_zeros() as usize;
                 m &= m - 1;
-                v.push((c.seq[sy], (c.x, sy as i32, c.z)));
+                v.push((c.seq[sy], (c.x, sy as i32 + self.sy_min, c.z)));
             }
         }
         v.sort_unstable_by_key(|t| t.0);
@@ -240,7 +302,7 @@ impl MeshQueue {
     }
 
     pub fn is_visible(&self, key: Key) -> bool {
-        self.state.get(&(key.0, key.2)).is_none_or(|c| c[key.1 as usize].visible)
+        self.state.get(&(key.0, key.2)).is_none_or(|c| !self.in_span(key.1) || c[self.iy(key.1)].visible)
     }
 
     /// Marks one render chunk dirty unless it is.
@@ -248,8 +310,8 @@ impl MeshQueue {
         if let Some(t) = self.touched.as_mut() {
             t.push(key);
         }
-        assert!((0..16).contains(&key.1), "a render chunk's y index is 0..16");
-        let sy = key.1 as usize;
+        assert!(self.in_span(key.1), "a render chunk's y index is one of the world's sections");
+        let sy = self.iy(key.1);
         if self.gate.is_some() {
             // the fill gate: a section that was never compiled waits (`fill_gate.rs`); anything else is marked as vanilla does
             let dirty = self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> sy & 1 != 0);
@@ -283,7 +345,7 @@ impl MeshQueue {
     /// Puts a section into the dirty list with the given `seq` unless it is in it; whether it was put.
     fn insert_dirty(&mut self, key: Key, seq: u64) -> bool {
         use std::collections::hash_map::Entry;
-        let sy = key.1 as usize;
+        let sy = self.iy(key.1);
         match self.col_index.entry((key.0, key.2)) {
             Entry::Occupied(o) => {
                 let c = &mut self.cols[*o.get() as usize];
@@ -298,7 +360,7 @@ impl MeshQueue {
             Entry::Vacant(v) => {
                 crate::mesh_order_log::arrived(key.0, key.2);
                 v.insert(self.cols.len() as u32);
-                let mut seqs = [0; 16];
+                let mut seqs = [0; MAX_SY];
                 seqs[sy] = seq;
                 self.cols.push(Column { x: key.0, z: key.2, mask: 1 << sy, seq: seqs });
                 self.dirty_count += 1;
@@ -309,10 +371,11 @@ impl MeshQueue {
 
     /// A section leaves the dirty list (it is dirty).
     fn remove(&mut self, key: Key) {
+        let iy = self.iy(key.1);
         let i = self.col_index[&(key.0, key.2)] as usize;
         let c = &mut self.cols[i];
-        debug_assert!(c.mask >> key.1 & 1 != 0);
-        c.mask &= !(1 << key.1);
+        debug_assert!(c.mask >> iy & 1 != 0);
+        c.mask &= !(1 << iy);
         self.dirty_count -= 1;
         if c.mask == 0 {
             self.cols.swap_remove(i);
@@ -326,11 +389,12 @@ impl MeshQueue {
     /// Forgets the columns `gone` names: their dirty sections leave the list and their flags are reset (a position outside the
     /// window has no render chunk in vanilla; if it comes back it is marked and compiled like a new one).
     pub fn prune_columns(&mut self, gone: impl Fn(i32, i32) -> bool) {
+        let (min, n) = (self.sy_min, self.sy_count);
         let dirty: Vec<Key> = self
             .cols
             .iter()
             .filter(|c| gone(c.x, c.z))
-            .flat_map(|c| (0..16).filter(move |&sy| c.mask >> sy & 1 != 0).map(move |sy| (c.x, sy, c.z)))
+            .flat_map(|c| (0..n).filter(move |&sy| c.mask >> sy & 1 != 0).map(move |sy| (c.x, sy + min, c.z)))
             .collect();
         for k in dirty {
             self.remove(k);
@@ -440,10 +504,15 @@ impl MeshQueue {
     pub fn mark_box(&mut self, min: (i32, i32, i32), max: (i32, i32, i32)) {
         let (x0, y0, z0) = (min.0.div_euclid(16), min.1.div_euclid(16), min.2.div_euclid(16));
         let (x1, y1, z1) = (max.0.div_euclid(16), max.1.div_euclid(16), max.2.div_euclid(16));
+        // (vanilla bounds: the index wraps; a world with bands marks the sections the box really touches, and none outside the world)
+        let vanilla = (self.sy_min, self.sy_count) == (0, 16);
         for x in x0..=x1 {
             for y in y0..=y1 {
                 // (`var15 % chunkCountY`, made positive)
-                let sy = y.rem_euclid(16);
+                let sy = if vanilla { y.rem_euclid(16) } else { y };
+                if !self.in_span(sy) {
+                    continue;
+                }
                 for z in z0..=z1 {
                     self.add((x, sy, z));
                 }
@@ -461,9 +530,24 @@ impl MeshQueue {
         self.mark_box((min.0 - 1, min.1 - 1, min.2 - 1), (max.0 + 1, max.1 + 1, max.2 + 1));
     }
 
-    /// A chunk column appeared (the client's `Packet51MapChunk` handler: `notifyRegionChanged(cx << 4, 0, cz << 4, +15, 256, +15)`).
+    /// A chunk column appeared (the client's `Packet51MapChunk` handler: `notifyRegionChanged(cx << 4, 0, cz << 4, +15, 256, +15)`; a world with
+    /// bands: the whole column).
     pub fn notify_chunk(&mut self, cx: i32, cz: i32) {
-        self.notify_region((cx * 16, 0, cz * 16), (cx * 16 + 15, 256, cz * 16 + 15));
+        let (lo, hi) = (self.sy_min * 16, (self.sy_min + self.sy_count) * 16);
+        self.notify_region((cx * 16, lo, cz * 16), (cx * 16 + 15, hi, cz * 16 + 15));
+    }
+
+    /// WG-D6: the band sections of a column came or went: the sections below and above the core band are marked, with the core sections next
+    /// to them (their top and bottom faces read the band's blocks and light). Nothing in a world without bands.
+    pub fn notify_bands(&mut self, cx: i32, cz: i32) {
+        let (x0, z0) = (cx * 16, cz * 16);
+        if self.sy_min < 0 {
+            self.notify_region((x0, self.sy_min * 16, z0), (x0 + 15, -1, z0 + 15));
+        }
+        let top = (self.sy_min + self.sy_count) * 16;
+        if top > 256 {
+            self.notify_region((x0, 256, z0), (x0 + 15, top - 1, z0 + 15));
+        }
     }
 
     /// A render chunk made dirty directly (a section of a loaded chunk after a reload).
@@ -473,13 +557,13 @@ impl MeshQueue {
 
     /// `x`, `y`, `z` of the slot a section lives in: its position modulo the window.
     fn slot(&self, key: Key) -> (i32, i32, i32) {
-        (key.0.rem_euclid(self.count), key.1, key.2.rem_euclid(self.count))
+        (key.0.rem_euclid(self.count), key.1 - self.sy_min, key.2.rem_euclid(self.count))
     }
 
     /// `RenderChunk.id`: assigned in `reload`'s loop order (x, then y, then z).
     pub fn chunk_id(&self, key: Key) -> i32 {
         let (x, y, z) = self.slot(key);
-        (x * 16 + y) * self.count + z
+        (x * self.sy_count + y) * self.count + z
     }
 
     /// `WorldRenderer.cullChunks`: `visible_in` tests a section's bounds (relative to nothing: the callback does the offset).
@@ -487,17 +571,18 @@ impl MeshQueue {
         let step = self.cull_step;
         let count = self.count;
         // (the sections of a column usually come one after another: its entry is looked up once for them)
-        let mut column: Option<((i32, i32), &mut [State; 16])> = None;
+        let mut column: Option<((i32, i32), &mut ColStates)> = None;
+        let (min, rows) = (self.sy_min, self.sy_count);
         for key in sections {
             // the index into `WorldRenderer.chunks`: `(z * chunkCountY + y) * chunkCountX + x` of the slot
-            let (x, y, z) = (key.0.rem_euclid(count), key.1, key.2.rem_euclid(count));
-            let idx = (z * 16 + y) * count + x;
+            let (x, y, z) = (key.0.rem_euclid(count), key.1 - min, key.2.rem_euclid(count));
+            let idx = (z * rows + y) * count + x;
             let col = (key.0, key.2);
             let states = match column.take() {
                 Some((c, s)) if c == col => s,
                 _ => self.state.entry(col).or_default(),
             };
-            let st = &mut states[key.1 as usize];
+            let st = &mut states[y as usize];
             if !st.is_empty() && (!st.visible || (idx.wrapping_add(step) & 15) == 0) {
                 st.visible = visible_in(key);
             }
@@ -506,20 +591,21 @@ impl MeshQueue {
         self.cull_step = self.cull_step.wrapping_add(1);
     }
 
-    /// `cull` over whole columns (all 16 sections each) with SOD-19's region shortcut: `class_of(x, z, y0, y1)` classifies the box of the
+    /// `cull` over whole columns (all of their sections each) with SOD-19's region shortcut: `class_of(x, z, y0, y1)` classifies the box of the
     /// sections `y0..y1` of column `(x, z)`. A group that is `Inside` the frustum gets `visible = true` and one that is `Outside` gets
     /// `false` for every section `cull` would test, without `visible_in`; only a `Straddle` group runs the per-section test. The flags are
     /// the ones `cull` leaves when `class_of` is right (a group is classified only when one of its sections is tested).
     pub fn cull_classified(&mut self, columns: impl Iterator<Item = (i32, i32)>, mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, mut visible_in: impl FnMut(Key) -> bool) {
         let step = self.cull_step;
         let count = self.count;
+        let (min, rows) = (self.sy_min, self.sy_count);
         for (x, z) in columns {
             let states = self.state.entry((x, z)).or_default();
             // the sections `cull` tests: not empty, and not visible or in this frame's 1/16
             let (sx, sz) = (x.rem_euclid(count), z.rem_euclid(count));
-            let mut need = 0u16;
-            for (sy, st) in states.iter().enumerate() {
-                let idx = (sz * 16 + sy as i32) * count + sx;
+            let mut need = 0u64;
+            for (sy, st) in states.iter().take(rows as usize).enumerate() {
+                let idx = (sz * rows + sy as i32) * count + sx;
                 if !st.is_empty() && (!st.visible || (idx.wrapping_add(step) & 15) == 0) {
                     need |= 1 << sy;
                 }
@@ -527,18 +613,20 @@ impl MeshQueue {
             if need == 0 {
                 continue;
             }
-            let whole = class_of(x, z, 0, 16);
-            for q in 0..4 {
+            let whole = class_of(x, z, min, min + rows);
+            // (groups of 4 sections from the column's lowest; a column of another height ends with a shorter group)
+            for q in 0..(rows + 3) / 4 {
                 if (need >> (q * 4)) & 15 == 0 {
                     continue;
                 }
-                let group = if whole == Class::Straddle { class_of(x, z, q * 4, q * 4 + 4) } else { whole };
-                for sy in q * 4..q * 4 + 4 {
+                let end = (q * 4 + 4).min(rows);
+                let group = if whole == Class::Straddle { class_of(x, z, min + q * 4, min + end) } else { whole };
+                for sy in q * 4..end {
                     if need & (1 << sy) != 0 {
                         states[sy as usize].visible = match group {
                             Class::Inside => true,
                             Class::Outside => false,
-                            Class::Straddle => visible_in((x, sy, z)),
+                            Class::Straddle => visible_in((x, sy + min, z)),
                         };
                     }
                 }
@@ -564,7 +652,8 @@ impl MeshQueue {
     /// `markDirty()` when the section's chunk is loaded (an unloaded one would compile to nothing; its chunk marks it when it arrives).
     pub fn recycle_section(&mut self, key: Key, loaded: bool) {
         if loaded || self.state.contains_key(&(key.0, key.2)) {
-            self.state.entry((key.0, key.2)).or_default()[key.1 as usize] = State { visible: false, compiled: false, layers_empty: true };
+            let iy = self.iy(key.1);
+            self.state.entry((key.0, key.2)).or_default()[iy] = State { visible: false, compiled: false, layers_empty: true };
         }
         if loaded {
             self.add(key);
@@ -573,21 +662,21 @@ impl MeshQueue {
 
     /// `RenderChunk.isEmpty` of a section (compiled, both layers empty): `cullChunks` never tests such a section again.
     pub fn section_is_empty(&self, key: Key) -> bool {
-        self.state.get(&(key.0, key.2)).is_some_and(|c| c[key.1 as usize].is_empty())
+        self.state.get(&(key.0, key.2)).is_some_and(|c| self.in_span(key.1) && c[self.iy(key.1)].is_empty())
     }
 
     /// `MC_MESH_ORDER_LOG`: the bits (per section y) of a column: dirty, held by the gate, compiled, compiled with both layers empty.
-    pub fn column_flags(&self, x: i32, z: i32) -> [u16; 4] {
+    pub fn column_flags(&self, x: i32, z: i32) -> [u64; 4] {
         let dirty = self.col_index.get(&(x, z)).map_or(0, |&i| self.cols[i as usize].mask);
-        let mut held = 0u16;
+        let mut held = 0u64;
         if let Some(g) = self.gate.as_ref() {
-            for y in 0..16 {
-                if g.held.contains_key(&(x, y, z)) {
+            for y in 0..self.sy_count {
+                if g.held.contains_key(&(x, y + self.sy_min, z)) {
                     held |= 1 << y;
                 }
             }
         }
-        let (mut comp, mut empty) = (0u16, 0u16);
+        let (mut comp, mut empty) = (0u64, 0u64);
         if let Some(st) = self.state.get(&(x, z)) {
             for (y, s) in st.iter().enumerate() {
                 if s.compiled {
@@ -603,7 +692,8 @@ impl MeshQueue {
 
     /// A section was compiled: `RenderChunk.compile` sets `compiled` and the layers' emptiness.
     pub fn compiled(&mut self, key: Key, layers_empty: bool) {
-        let st = &mut self.state.entry((key.0, key.2)).or_default()[key.1 as usize];
+        let iy = self.iy(key.1);
+        let st = &mut self.state.entry((key.0, key.2)).or_default()[iy];
         st.compiled = true;
         st.layers_empty = layers_empty;
     }
@@ -665,7 +755,7 @@ impl MeshQueue {
                     while m != 0 {
                         let sy = m.trailing_zeros() as usize;
                         m &= m - 1;
-                        let key = (x, sy as i32, z);
+                        let key = (x, sy as i32 + self.sy_min, z);
                         if Self::squared_distance(key, cam) <= 256.0 {
                             near.push((c.seq[sy], key));
                         }
@@ -751,7 +841,7 @@ impl MeshQueue {
         while m != 0 {
             let sy = m.trailing_zeros() as usize;
             m &= m - 1;
-            let key = (col.0, sy as i32, col.1);
+            let key = (col.0, sy as i32 + self.sy_min, col.1);
             let d = Self::squared_distance(key, cam);
             if d <= 256.0 {
                 continue;
@@ -942,6 +1032,97 @@ mod tests {
         let mut m = q();
         m.notify_position(8, 255, 8);
         assert_eq!(sorted(m.keys()), vec![(0, 0, 0), (0, 15, 0)]);
+    }
+
+    /// WG-D6: a column of a world with bands has sections -8..32; a mark names the section the box really touches (no wrap) and a box outside the
+    /// world marks nothing.
+    #[test]
+    fn a_tall_column_marks_the_sections_the_box_touches_and_none_outside_the_world() {
+        let mut m = q();
+        m.set_span(-8, 40);
+        assert_eq!(m.span(), (-8, 40));
+        // y = 0 reaches y = -1: the deep band's top section, not the top of the core band
+        m.notify_position(8, 0, 8);
+        assert_eq!(sorted(m.keys()), vec![(0, -1, 0), (0, 0, 0)]);
+        let mut m = q();
+        m.set_span(-8, 40);
+        m.notify_position(8, 255, 8);
+        assert_eq!(sorted(m.keys()), vec![(0, 15, 0), (0, 16, 0)]);
+        // the very bottom and top of the world: the box is cut at the bounds
+        let mut m = q();
+        m.set_span(-8, 40);
+        m.notify_position(8, -128, 8);
+        m.notify_position(8, 511, 8);
+        assert_eq!(sorted(m.keys()), vec![(0, -8, 0), (0, 31, 0)]);
+        let mut m = q();
+        m.set_span(-8, 40);
+        m.notify_position(8, -300, 8);
+        m.notify_position(8, 700, 8);
+        assert!(m.is_empty());
+        // the sections of every position are distinct and in order
+        let mut ids: Vec<i32> = (-8..32).map(|sy| m.chunk_id((5, sy, 9))).collect();
+        let n = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), n);
+        assert_eq!(m.chunk_id((5, -8, 9)) + 17, m.chunk_id((5, -7, 9)));
+        assert!(m.chunk_id((5, -8, 9)) < m.chunk_id((5, 31, 9)));
+    }
+
+    /// WG-D6: the band notice marks the sections below and above the core band, with the core sections next to them, and nothing else.
+    #[test]
+    fn the_band_notice_marks_the_bands_and_their_neighbours_only() {
+        let mut m = q();
+        m.set_span(-8, 40);
+        m.notify_bands(2, -3);
+        let keys = sorted(m.keys());
+        // 3 x 3 columns; per column: the sections -8..=0 (the deep band and the core section above it) and 15..=31 (the core's top and the high band)
+        assert_eq!(keys.len(), 9 * (9 + 17));
+        assert!(keys.iter().all(|k| (k.1 <= 0 || k.1 >= 15) && (1..=3).contains(&k.0) && (-4..=-2).contains(&k.2)));
+        // a world without bands has none
+        let mut m = q();
+        m.notify_bands(2, -3);
+        assert!(m.is_empty());
+        // a new chunk marks the whole tall column
+        let mut m = q();
+        m.set_span(-8, 40);
+        m.notify_chunk(0, 0);
+        assert_eq!(m.len(), 9 * 40);
+    }
+
+    /// WG-D6: the compile order, the dirty picks and the flags work over the tall column (negative section indexes included).
+    #[test]
+    fn a_tall_column_is_picked_nearest_first_and_its_flags_are_kept() {
+        let mut m = q();
+        m.set_span(-8, 40);
+        for sy in -8..32 {
+            m.mark_section((0, sy, 0));
+        }
+        assert_eq!(m.len(), 40);
+        // the camera in the deep band: the sections within 16 blocks go first, nearest first
+        let cam = (8.0, -100.0, 8.0);
+        let (take, done) = m.take_next(cam, false);
+        let (scan, _) = {
+            let mut m2 = q();
+            m2.set_span(-8, 40);
+            for sy in -8..32 {
+                m2.mark_section((0, sy, 0));
+            }
+            m2.take_next_scan(cam, false)
+        };
+        assert_eq!(take, scan, "the column search and the scan agree");
+        assert!(!done);
+        assert_eq!(take[0], (0, -7, 0), "the section the camera is in is compiled first");
+        // flags
+        m.compiled((0, -3, 0), true);
+        assert!(m.section_is_empty((0, -3, 0)) && !m.section_is_empty((0, -4, 0)));
+        assert_eq!(m.column_flags(0, 0)[2] >> 5 & 1, 1, "bit 5 of the compiled mask is section -3 (counted from -8)");
+        for _ in 0..16 {
+            m.cull(std::iter::once((0, 25, 0)), |_| false);
+        }
+        assert!(!m.is_visible((0, 25, 0)));
+        // a section outside the world is "visible" to nobody asking and never panics
+        assert!(m.is_visible((0, 99, 0)));
     }
 
     #[test]

@@ -180,6 +180,8 @@ pub struct Game {
     world: Option<Box<World>>,
     /// The chunks of a world that is only viewed (a scene, D155): what the sky and light lookups read then.
     view_chunks: mc_core::pos_hash::ChunkMap<mc_core::chunk::Chunk>,
+    /// WG-D6: the vertical bounds of a viewed world (its chunks'; a live world carries its own): vanilla `0..256` unless the chunks have bands.
+    view_bounds: mc_core::worldgen_ext::WorldBounds,
     /// The saved sky state of a viewed world (a live world carries its own).
     sky: crate::sky::SkyEnv,
     /// `GameRenderer.lightmapTexture` and its pixels (`updateLightMap` each frame).
@@ -515,9 +517,14 @@ impl Game {
         // a live world starts with every render chunk dirty (`WorldRenderer.setWorld` -> `reload()`): the sections are
         // compiled frame by frame as vanilla's are (`world_load` meshes everything up front only for a viewed world)
         let mut mesh = MeshQueue::new(render_world::chunk_count(ctx.options.window_key()));
+        // WG-D6: the sections of a column follow the world's bounds (vanilla: 0..16)
+        let view_bounds = w.chunks.values().next().map_or(mc_core::worldgen_ext::WorldBounds::VANILLA, |c| c.bounds());
+        let bounds = world.as_ref().map_or(view_bounds, |wd| wd.bounds());
+        mesh.set_span(bounds.min_section(), bounds.section_count());
+        renderer.set_section_range(bounds.min_section(), bounds.section_count());
         if let Some(wd) = world.as_ref() {
             for &(x, z) in wd.chunk_map().keys() {
-                for sy in 0..16 {
+                for sy in bounds.min_section()..bounds.max_section() {
                     mesh.mark_section((x, sy, z));
                 }
             }
@@ -540,6 +547,7 @@ impl Game {
             last_walk_distance: 0.0,
             world,
             view_chunks: w.chunks,
+            view_bounds,
             sky: w.sky,
             lightmap: render_gl::LightMapTexture::new(),
             sky_renderer: crate::sky_render::SkyRenderer::new(),
@@ -938,6 +946,7 @@ impl Game {
     }
 
     fn tick_inner(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
+        self.sync_span();
         if self.age % PRUNE_TICKS == 0 {
             self.prune_render_window();
         }
@@ -1313,6 +1322,41 @@ impl Game {
         crate::rd_state::fog_far(ctx.options.render_distance_blocks(), ctx.options.render_distance_chunks().is_some(), self.world.is_some(), ctx.multiplayer, self.served_radius)
     }
 
+    /// WG-D6: the vertical bounds of the world being drawn: a live world's, or the viewed chunks' (vanilla `0..256` unless it has bands).
+    fn bounds(&self) -> mc_core::worldgen_ext::WorldBounds {
+        self.world.as_ref().map_or(self.view_bounds, |w| w.bounds())
+    }
+
+    /// WG-D6: whether block y is inside the world (the core band is always inside).
+    #[inline]
+    fn y_in_world(&self, y: i32) -> bool {
+        (y as u32) < 256 || self.bounds().contains_y(y)
+    }
+
+    /// WG-D6: the renderer's window and the mesh queue hold the sections of the world's bounds (a login to a world with bands announces them
+    /// after the game exists; a dimension change brings other bounds). A change starts both over and marks every loaded section.
+    fn sync_span(&mut self) {
+        let b = self.bounds();
+        let span = (b.min_section(), b.section_count());
+        if self.renderer.section_range() == span && self.mesh.span() == span {
+            return;
+        }
+        self.renderer.set_section_range(span.0, span.1);
+        self.mesh.set_span(span.0, span.1);
+        #[cfg(feature = "perf-layer")]
+        if let Some(a) = self.mesh_ahead.as_mut() {
+            a.clear();
+        }
+        if let Some(w) = self.world.as_ref() {
+            let keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
+            for (x, z) in keys {
+                for sy in b.min_section()..b.max_section() {
+                    self.mesh.mark_section((x, sy, z));
+                }
+            }
+        }
+    }
+
     /// `WorldRenderer.reload()`: the window and the sort start over and every section is compiled again.
     fn rebuild_chunks(&mut self, ctx: &Ctx) {
         self.renderer.reset_window();
@@ -1324,8 +1368,9 @@ impl Game {
         match self.world.as_ref() {
             Some(w) => {
                 let keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
+                let b = w.bounds();
                 for (x, z) in keys {
-                    for sy in 0..16 {
+                    for sy in b.min_section()..b.max_section() {
                         self.mesh.mark_section((x, sy, z));
                     }
                 }
@@ -1335,7 +1380,8 @@ impl Game {
                 let has_sky = self.sky.dimension != -1 && self.sky.dimension != 1;
                 let mut cols: Vec<(i32, i32)> = self.view_chunks.keys().copied().collect();
                 cols.sort();
-                let keys: Vec<(i32, i32, i32)> = cols.iter().flat_map(|&(cx, cz)| (0..16).map(move |sy| (cx, sy, cz))).collect();
+                let b = self.view_bounds;
+                let keys: Vec<(i32, i32, i32)> = cols.iter().flat_map(|&(cx, cz)| (b.min_section()..b.max_section()).map(move |sy| (cx, sy, cz))).collect();
                 for (key, mesh) in render_world::compile_chunks(&self.view_chunks, &self.atlas, &self.colors, self.fancy, self.ao, has_sky, &keys) {
                     self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
                     if mesh.is_some() {
@@ -1603,21 +1649,23 @@ impl Game {
                 cols.clear();
                 cols.extend(chunks.keys().copied());
                 self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
+                let (smin, scount) = self.mesh.span();
                 if crate::region_cull::enabled() {
                     // SOD-19: regions, columns and quarter columns that are wholly in or out set their flags without the per-section test
-                    let mut rc = crate::region_cull::RegionCuller::new(&frustum, cam);
+                    let mut rc = crate::region_cull::RegionCuller::new(&frustum, cam).with_span(smin, scount);
                     self.mesh.cull_classified(cols.iter().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), visible);
                 } else {
-                    self.mesh.cull(cols.iter().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible);
+                    self.mesh.cull(cols.iter().flat_map(|&(x, z)| (smin..smin + scount).map(move |sy| (x, sy, z))), visible);
                 }
                 COLS.with(|c| *c.borrow_mut() = cols);
             }
             None => {
+                let (smin, scount) = self.mesh.span();
                 if crate::region_cull::enabled() {
-                    let mut rc = crate::region_cull::RegionCuller::new(&frustum, cam);
+                    let mut rc = crate::region_cull::RegionCuller::new(&frustum, cam).with_span(smin, scount);
                     self.mesh.cull_classified(self.view_chunks.keys().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), visible);
                 } else {
-                    self.mesh.cull(self.view_chunks.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible)
+                    self.mesh.cull(self.view_chunks.keys().flat_map(|&(x, z)| (smin..smin + scount).map(move |sy| (x, sy, z))), visible)
                 }
             }
         }
@@ -1791,9 +1839,12 @@ impl Game {
         // (the window of the render distance, or the radius the server was seen to send, and a ring more)
         let radius = (confirmed.max(render_world::chunk_count(self.view_distance) / 2 + 1) + 2).min(36);
         let flow = self.mesh.gate_flow(now);
+        // (WG-D6: the column's height is the world's: -6..262 for vanilla bounds)
+        let b = w.bounds();
+        let (lo_y, hi_y) = (f64::from(b.min_y) - 6.0, f64::from(b.max_y) + 6.0);
         let seen = |x: i32, z: i32| {
             let (x, z) = (x as f64 * 16.0, z as f64 * 16.0);
-            frustum.is_visible(cam, [x - 6.0, -6.0, z - 6.0], [x + 22.0, 262.0, z + 22.0])
+            frustum.is_visible(cam, [x - 6.0, lo_y, z - 6.0], [x + 22.0, hi_y, z + 22.0])
         };
         let scan = crate::fill_gate::scan(self.pos, radius, confirmed, flow, |x, z| chunks.contains_key(&(x, z)), seen);
         if !flow && scan.extent > 0 {
@@ -1909,6 +1960,7 @@ impl Game {
             None => &self.view_chunks,
         };
         let view = crate::block_renderer::ChunkMapView::new(chunks, has_sky);
+        let bounds = self.bounds();
         let mut shapes = crate::block_renderer::BlockRenderer::new(&view, &self.atlas, &self.colors, self.fancy, self.ao);
         let o = self.pos;
         let d = {
@@ -1931,7 +1983,7 @@ impl Game {
             if d.2 == 0.0 { f64::INFINITY } else { (1.0 / d.2).abs() },
         );
         loop {
-            if (0..256).contains(&y) && chunks.contains_key(&(x >> 4, z >> 4)) {
+            if bounds.contains_y(y) && chunks.contains_key(&(x >> 4, z >> 4)) {
                 use crate::block_renderer::BlockView;
                 let id = view.get_block(x, y, z);
                 if stairs_aim::is_stairs(id) {
@@ -2792,8 +2844,10 @@ impl Game {
         g *= var28;
         b *= var28;
         let fog_size = if self.flat_world() { 1.0 } else { 0.03125 };
+        // (WG-D6: the void darkening counts from the world's bottom, `min_y` = 0 in vanilla bounds: the deep band darkens towards its floor, not all of it black)
+        let min_y = f64::from(self.bounds().min_y);
         // (EXT-DEPTHFOG: the option pulls the term towards 1; at 100 % it is vanilla's, untouched)
-        let mut var14 = crate::depth_fog::scale(cam.1 * fog_size, crate::gfx_options::depth_fog());
+        let mut var14 = crate::depth_fog::scale((cam.1 - min_y) * fog_size, crate::gfx_options::depth_fog());
         // (Blindness: the fog colour fades with the time left, black while more than 20 ticks remain)
         if let Some(duration) = self.blindness_ticks() {
             if duration < 20 {
@@ -2900,7 +2954,8 @@ impl Game {
                 let (x, z) = (cam.0.floor() as i32, cam.2.floor() as i32);
                 let y = (cam.1 + (1.8f32 as f64 - 0.0) * 0.66 - 1.62f32 as f64).floor() as i32;
                 let sky = (self.light_color(x, y, z) & 15728640) >> 20;
-                let mut var11 = sky as f64 / 16.0 + (cam.1 + 4.0) / 32.0;
+                // (WG-D6: counted from the world's bottom, as the clear colour's darkening is)
+                let mut var11 = sky as f64 / 16.0 + (cam.1 - f64::from(self.bounds().min_y) + 4.0) / 32.0;
                 if var11 < 1.0 {
                     if var11 < 0.0 {
                         var11 = 0.0;
@@ -3059,7 +3114,7 @@ impl Game {
         let cam = (cam.0 + o.0, cam.1 + o.1, cam.2 + o.2);
         let (x, y, z) = (cam.0.floor() as i32, cam.1.floor() as i32, cam.2.floor() as i32);
         let at = |x: i32, y: i32, z: i32| -> (i32, i32) {
-            if !(0..256).contains(&y) {
+            if !self.y_in_world(y) {
                 return (0, 0);
             }
             self.chunk_at(x >> 4, z >> 4).map_or((0, 0), |c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15)))
@@ -3083,20 +3138,22 @@ impl Game {
         let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
         // (the client relight's light, when the option is on and it has the chunk)
         let overlay = crate::client_light::read();
+        let bounds = self.bounds();
         let raw = |x: i32, y: i32, z: i32| -> i32 {
-            if y < 0 {
+            if y < bounds.min_y {
                 return 0;
             }
-            if y >= 256 {
+            if y >= bounds.max_y {
                 return if has_sky && dark < 15 { 15 - dark } else { 0 };
             }
             let Some(c) = self.chunk_at(x >> 4, z >> 4) else { return 0 };
             if let Some((sky, blk)) = overlay.as_ref().and_then(|o| o.cell(x, y, z)) {
                 return (if has_sky { sky - dark } else { 0 }).max(blk);
             }
-            match &c.sections[(y >> 4) as usize] {
+            match c.section_at(y) {
                 None => {
-                    if has_sky && dark < 15 {
+                    // (WG-D6: a missing section below the core band is dark)
+                    if has_sky && dark < 15 && y >= 0 {
                         15 - dark
                     } else {
                         0
@@ -3108,7 +3165,7 @@ impl Game {
                 }
             }
         };
-        let id = if (0..256).contains(&y) { self.chunk_at(x >> 4, z >> 4).map_or(0, |c| c.get_block(x & 15, y, z & 15)) } else { 0 };
+        let id = if bounds.contains_y(y) { self.chunk_at(x >> 4, z >> 4).map_or(0, |c| c.get_block(x & 15, y, z & 15)) } else { 0 };
         if matches!(id, 44 | 126 | 60 | 53 | 67) {
             [raw(x, y + 1, z), raw(x + 1, y, z), raw(x - 1, y, z), raw(x, y, z + 1), raw(x, y, z - 1)].into_iter().max().unwrap()
         } else {
@@ -3242,7 +3299,7 @@ impl Game {
         let brightness = |x: i32, y: i32, z: i32| -> f32 { table[self.raw_brightness(x, y, z).clamp(0, 15) as usize] };
         // the block (id, metadata) at a cell: the rails a minecart snaps to
         let block_meta = |x: i32, y: i32, z: i32| -> (i32, i32) {
-            if !(0..256).contains(&y) {
+            if !self.y_in_world(y) {
                 return (0, 0);
             }
             self.chunk_at(x >> 4, z >> 4).map_or((0, 0), |c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15)))
@@ -3591,11 +3648,12 @@ impl Game {
     fn light_color(&self, x: i32, y: i32, z: i32) -> i32 {
         let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
         let Some(c) = self.chunk_at(x >> 4, z >> 4) else { return 15 << 20 };
-        let y = y.clamp(0, 255);
+        let b = c.bounds();
+        let y = y.clamp(b.min_y, b.max_y - 1);
         if let Some((sky, blk)) = crate::client_light::read().and_then(|o| o.cell(x, y, z)) {
             return (if has_sky { sky } else { 0 }) << 20 | blk << 4;
         }
-        match &c.sections[(y >> 4) as usize] {
+        match c.section_at(y) {
             None => {
                 if c.has_sky_access_at(x & 15, y, z & 15) {
                     15 << 20
@@ -4298,7 +4356,8 @@ impl Game {
         // `if (world.isChunkLoaded(x, y, z))`: the light and the biome at the feet's cell, and the walk and fly speeds
         if let Some(c) = self.chunk_at(fx >> 4, fz >> 4) {
             let (lx, lz) = (fx & 15, fz & 15);
-            let y = fy.clamp(0, 255);
+            let b = c.bounds();
+            let y = fy.clamp(b.min_y, b.max_y - 1);
             let has_sky = self.has_sky_light();
             let biome = mc_core::biome::Biome::get(c.biomes[(lz << 4 | lx) as usize] as i32).name;
             let lc = format!(
@@ -4317,9 +4376,18 @@ impl Game {
             gui::draw_string(ctx, &lc, 2, 96, grey);
             gui::draw_string(ctx, &ws, 2, 104, grey);
         }
+        // WG-D6 (not vanilla): a world with bands names the band the feet are in and the world's rows; vanilla bounds draw nothing here
+        let b = self.bounds();
+        let shift = if b.is_vanilla() {
+            0
+        } else {
+            let band = if fy < 0 { "deep band" } else if fy >= 256 { "high band" } else { "core band" };
+            gui::draw_string(ctx, &format!("band: {} (world y {} to {})", band, b.min_y, b.max_y - 1), 2, 112, grey);
+            10
+        };
         // the native Vulkan terrain's draw list (VK10; Rust-only, no lines while the GL renderer runs)
         for (i, l) in crate::vk_backend::terrain_f3_lines().iter().enumerate() {
-            gui::draw_string(ctx, l, 2, 116 + 10 * i as i32, grey);
+            gui::draw_string(ctx, l, 2, 116 + shift + 10 * i as i32, grey);
         }
     }
 
@@ -4366,7 +4434,7 @@ impl Game {
 /// `WorldChunk.getLightAt(type, localX, y, localZ)`: a missing section gives the type's default (sky light 15 under the
 /// sky, else 0; block light 0). `has_sky`: `!dimension.noSky`.
 fn chunk_light(c: &mc_core::chunk::Chunk, sky: bool, lx: i32, y: i32, lz: i32, has_sky: bool) -> i32 {
-    match c.sections[(y >> 4) as usize].as_ref() {
+    match c.section_at(y) {
         None => i32::from(sky && c.has_sky_access_at(lx, y, lz)) * 15,
         Some(s) if sky => {
             if has_sky {
@@ -4381,7 +4449,7 @@ fn chunk_light(c: &mc_core::chunk::Chunk, sky: bool, lx: i32, y: i32, lz: i32, h
 
 /// `WorldChunk.getActualLightAt(localX, y, localZ, 0)`: the brighter of the sky light and the block light.
 fn chunk_actual_light(c: &mc_core::chunk::Chunk, lx: i32, y: i32, lz: i32, has_sky: bool) -> i32 {
-    match c.sections[(y >> 4) as usize].as_ref() {
+    match c.section_at(y) {
         None => i32::from(has_sky) * 15,
         Some(s) => {
             let sky = if has_sky { s.get_sky_light(lx, y & 15, lz) } else { 0 };

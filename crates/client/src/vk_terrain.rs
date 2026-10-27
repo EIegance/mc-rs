@@ -185,6 +185,10 @@ impl TerrainSink for VkTerrainSink {
     fn preparer(&self) -> Option<Arc<dyn SectionPreparer>> {
         Some(Arc::new(Preparer))
     }
+
+    fn set_section_range(&mut self, min_sy: i32, count: i32) {
+        terrain::set_world_y(min_sy * 16, (min_sy + count) * 16);
+    }
 }
 
 #[cfg(test)]

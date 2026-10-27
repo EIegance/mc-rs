@@ -215,8 +215,8 @@ pub fn set_block(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) 
     true
 }
 
-/// A block change in a row outside the core band (protocol v2, WG-D5): stored in the chunk's band, the column's height follows. No light
-/// yet (the client's light engine and the renderers know the core band only until WG-D6). False: the row is outside the world's bounds
+/// A block change in a row outside the core band (protocol v2, WG-D5): stored in the chunk's band, the column's height follows, the light is
+/// made right again (WG-D6, the band engine). False: the row is outside the world's bounds
 /// (the client never negotiated them) or the chunk is not there.
 pub fn set_band_block(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) -> bool {
     if !world.bounds().contains_y(y) {
@@ -238,6 +238,9 @@ pub fn set_band_block(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: 
     chunk.update_column_height_after_write(lx, y, lz, id);
     world.client_block_entity_removed(x, y, z, old_id, id);
     world.client_block_entity_placed(x, y, z, old_id, id);
+    // (WG-D6: the client lights a band row as it lights a core one: a placed torch in the deep band must light its surroundings, the server
+    // sends no light changes)
+    world.check_light(x, y, z);
     if world.track_dirty {
         world.dirty.push((x, y, z));
     }
@@ -260,6 +263,8 @@ pub fn apply_bands(world: &mut World, p: &mc_net::proto2::BandSections) -> Resul
     for (sy, s) in sections {
         ext.insert_generated(sy, s);
     }
+    // (WG-D6: the sections hold the server's light and the client's band engine may write to them: the deep band counts as made)
+    ext.meta_mut(mc_core::chunk_bands::Band::Deep).generated = true;
     populate_height_map_only(chunk);
     Ok(ChunkEvent::Loaded(cx, cz))
 }
@@ -392,6 +397,48 @@ mod tests {
             }
         }
         w
+    }
+
+    /// WG-D6: a block change in a band row is lit by the client as one in the core band is (the server sends no light changes): a torch placed in the
+    /// deep band lights the air round it, a torch taken away darkens it again, and a block placed over the high band's sky shades what is under it.
+    #[test]
+    fn a_block_change_in_a_band_relights_the_cells_around_it() {
+        use mc_core::world::LightType;
+        let mut w = World::new(true);
+        w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+        w.insert_chunk(Chunk::empty(0, 0));
+        {
+            // a slab of stone from -64 to -33 with a cave in it, as the server's band sections hold it; and a stone floor in the high band
+            let c = w.chunk_mut(0, 0).unwrap();
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in -64..-32 {
+                        let cave = (4..12).contains(&x) && (4..12).contains(&z) && (-48..-40).contains(&y);
+                        if !cave {
+                            c.set_block(x, y, z, 1, 0, true);
+                        }
+                    }
+                    c.set_block(x, 300, z, 1, 0, true);
+                }
+            }
+            c.populate_height_map(true);
+            c.ext.as_mut().unwrap().meta_mut(mc_core::chunk_bands::Band::Deep).generated = true;
+        }
+        assert!(set_band_block(&mut w, 8, -45, 8, 50, 5));
+        let around: Vec<i32> = (4..12).map(|x| w.get_light(LightType::Block, x, -45, 8)).collect();
+        assert_eq!(around, vec![10, 11, 12, 13, 14, 13, 12, 11], "the light along the torch's row");
+        assert_eq!(w.get_light(LightType::Block, 8, -45, 8), 14, "the torch's own cell");
+        assert_eq!(w.get_light(LightType::Block, 9, -45, 8), 13);
+        assert_eq!(w.get_light(LightType::Block, 8, -44, 8), 13);
+        assert_eq!(w.get_light(LightType::Block, 8, -44, 9), 12);
+        assert_eq!(w.get_light(LightType::Block, 11, -45, 8), 11, "it spreads one less per cell");
+        assert_eq!(w.get_light(LightType::Block, 3, -45, 8), 0, "and stops in the stone");
+        assert!(set_band_block(&mut w, 8, -45, 8, 0, 0));
+        assert_eq!(w.get_light(LightType::Block, 9, -45, 8), 0, "the torch is gone, its light with it");
+        // the high band: open sky above the floor at 300, shade under it
+        assert_eq!(w.get_light(LightType::Sky, 8, 305, 8), 15);
+        assert!(set_band_block(&mut w, 8, 305, 8, 1, 0));
+        assert_eq!(w.get_light(LightType::Sky, 8, 306, 8), 15, "above the block");
     }
 
     fn same(a: &Chunk, b: &Chunk) {

@@ -11,12 +11,14 @@ use render_gl::{gl, LightMapTexture};
 /// `World.getLight(type, x, y, z)` on a chunk lookup (an unloaded chunk gives the type's default, 15 for sky).
 fn get_light<'c>(chunk: &dyn Fn(i32, i32) -> Option<&'c Chunk>, has_sky: bool, sky: bool, x: i32, y: i32, z: i32) -> i32 {
     let default = if sky { 15 } else { 0 };
-    let y = y.clamp(0, 255);
     let Some(c) = chunk(x >> 4, z >> 4) else { return default };
+    // (WG-D6: the world's rows; vanilla 0..=255)
+    let b = c.bounds();
+    let y = y.clamp(b.min_y, b.max_y - 1);
     if let Some((s, b)) = crate::client_light::read().and_then(|o| o.cell(x, y, z)) {
         return if sky { if has_sky { s } else { 0 } } else { b };
     }
-    match &c.sections[(y >> 4) as usize] {
+    match c.section_at(y) {
         None => {
             if c.has_sky_access_at(x & 15, y, z & 15) {
                 if sky { 15 } else { 0 }
@@ -40,11 +42,12 @@ fn get_brightness<'c>(chunk: &dyn Fn(i32, i32) -> Option<&'c Chunk>, has_sky: bo
     if sky && !has_sky {
         return 0;
     }
-    let y = y.max(0);
-    if y >= 256 {
+    let Some(c) = chunk(x >> 4, z >> 4) else { return default };
+    let b = c.bounds();
+    let y = y.max(b.min_y);
+    if y >= b.max_y {
         return default;
     }
-    let Some(c) = chunk(x >> 4, z >> 4) else { return default };
     if block::uses_neighbor_light(c.get_block(x & 15, y, z & 15)) {
         let mut v = get_light(chunk, has_sky, sky, x, y + 1, z);
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
@@ -67,9 +70,14 @@ fn light_color<'c>(chunk: &dyn Fn(i32, i32) -> Option<&'c Chunk>, has_sky: bool,
 }
 
 /// `WorldChunk.getPrecipitationHeightAt` (the cache of the original is a pure function of the blocks).
-fn precipitation_height(c: &Chunk, lx: i32, lz: i32) -> i32 {
-    let mut y = c.highest_section_offset() + 15;
-    while y > 0 {
+pub(crate) fn precipitation_height(c: &Chunk, lx: i32, lz: i32) -> i32 {
+    // (WG-D6: a chunk with bands walks down from its highest band section to the world's bottom, as the server's `get_precipitation_height`)
+    let core = c.highest_section_offset();
+    let (mut y, lo) = match c.ext.as_ref() {
+        Some(e) => (e.highest_high_offset().map_or(core, |h| h.max(core)) + 15, c.bounds().min_y),
+        None => (core + 15, 0),
+    };
+    while y > lo {
         let id = c.get_block(lx, y, lz);
         let m = if id == 0 { Material::Air } else { block::by_id(id).expect("registered").material };
         if m.props().blocks_movement || m.props().liquid {

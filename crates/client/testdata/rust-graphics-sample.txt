@@ -92,6 +92,7 @@ fps_overlay=on
 clouds_far=on
 clouds_far_distance=48
 clouds_far_fade=40
+cloud_height=192
 chunk_fade_in=on
 chunk_fade_time=1.5
 fog_mode=curve

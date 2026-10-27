@@ -112,16 +112,19 @@ impl LevelSlice {
             return None;
         }
         // a section without a block draws nothing and the compile only scans it: no slice (building one would cost more than the scan)
-        let centre = win[4].and_then(|c| c.sections[sy as usize].as_ref())?;
+        let centre = win[4].and_then(|c| c.section_at(sy * 16))?;
         if centre.blocks.iter().all(|&b| b == 0) && centre.add.as_ref().is_none_or(|a| a.iter().all(|&b| b == 0)) {
             return None;
         }
         let has_sky = view.has_sky;
         let light = mode >= 2 && view.overlay.is_none();
         // the columns the slice reads from: the window's, and their sections within one of `sy`
+        // (WG-D6: the world's section range, the centre chunk's: 0..16 for vanilla bounds)
+        let bounds = win[4]?.bounds();
+        let (smin, smax) = (bounds.min_section(), bounds.max_section() - 1);
         for c in win.iter().flatten() {
-            for s in (sy - 1).max(0)..=(sy + 1).min(15) {
-                if c.sections[s as usize].as_ref().is_some_and(|s| !standard(s, has_sky)) {
+            for s in (sy - 1).max(smin)..=(sy + 1).min(smax) {
+                if c.section_at(s * 16).is_some_and(|s| !standard(s, has_sky)) {
                     return None;
                 }
             }
@@ -132,8 +135,8 @@ impl LevelSlice {
         let margin = MARGIN.load(Ordering::Relaxed);
         let (ox, oy, oz) = (cx.wrapping_mul(16), sy * 16, cz.wrapping_mul(16));
         let (x0, z0) = (ox - margin, oz - margin);
-        let y0 = (oy - margin).max(0);
-        let y1 = (oy + 16 + margin).min(256);
+        let y0 = (oy - margin).max(bounds.min_y);
+        let y1 = (oy + 16 + margin).min(bounds.max_y);
         let (nx, ny, nz) = ((16 + 2 * margin) as usize, (y1 - y0) as usize, (16 + 2 * margin) as usize);
         let (mut cells, mut biomes) = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
         cells.clear();
@@ -156,12 +159,12 @@ impl LevelSlice {
                     biomes[(z - z0) as usize * nx + (x - x0) as usize] = c.biomes[((z & 15) << 4 | (x & 15)) as usize];
                 }
             }
-            for s in (sy - 1).max(0)..=(sy + 1).min(15) {
+            for s in (sy - 1).max(smin)..=(sy + 1).min(smax) {
                 let (sya, syb) = ((s * 16).max(y0), (s * 16 + 16).min(y1));
                 if sya >= syb {
                     continue;
                 }
-                match &c.sections[s as usize] {
+                match c.section_at(s * 16) {
                     Some(sec) => Self::fill_section(&mut cells, sec, light, has_sky, (x0, y0, z0), (nx, nz), (xa, xb), (sya, syb), (za, zb)),
                     None => {
                         if light {
@@ -226,8 +229,9 @@ impl LevelSlice {
         (ya, yb): (i32, i32),
         (za, zb): (i32, i32),
     ) {
-        let raw = if has_sky { 15 } else { 0 };
         for y in ya..yb {
+            // (WG-D6: below the core band a missing section is dark, `ChunkMapView::raw_brightness_with`)
+            let raw = if has_sky && y >= 0 { 15 } else { 0 };
             for z in za..zb {
                 let row = ((y - y0) as usize * nz + (z - z0) as usize) * nx;
                 for x in xa..xb {
@@ -250,7 +254,7 @@ impl LevelSlice {
         }
     }
 
-    /// `getBlock` of a cell inside the slice (y in 0..256).
+    /// `getBlock` of a cell inside the slice (y inside the world's bounds).
     #[inline(always)]
     pub fn block(&self, x: i32, y: i32, z: i32) -> Option<i32> {
         self.index(x, y, z).map(|i| self.cells[i].id as i32)

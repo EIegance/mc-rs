@@ -10,7 +10,7 @@
 //! block), where the GPU clips every triangle of it. The nodes' boxes contain the bounds of the sections below them (a section whose
 //! bounds do not fit its cell is tested alone), so the tree gives exactly what testing every section would. The tests compare both.
 
-use super::book::{LayerShape, RegionKey, SectionKey};
+use super::book::{LayerShape, SectionKey};
 use super::pass;
 
 /// Blocks beyond a plane before a box counts as outside (rounding in the GPU's clipper, the shader's `f32` positions).
@@ -125,9 +125,18 @@ fn state_of(c: Class) -> u8 {
     }
 }
 
+/// The cell group the culling tree is built over: a book region (8 x 8 columns) and 16 sections of height (WG-D6: a world with bands has more than
+/// one in a column; vanilla is always the one at 0).
+type TreeKey = (i32, i32, i32);
+
+fn tree_key(key: SectionKey) -> TreeKey {
+    let r = super::book::region_of(key);
+    (r.0, key.1 >> 4, r.1)
+}
+
 /// The classes of one region's cells, found when first asked.
 struct RegionState {
-    key: RegionKey,
+    key: TreeKey,
     l0: u8,
     l1: [u8; 8],
     l2: [u8; 64],
@@ -151,7 +160,7 @@ impl PassCull {
         PassCull { frustum, cam, regions: Vec::new(), last: 0, stats: CullStats::default() }
     }
 
-    fn region_index(&mut self, key: RegionKey) -> usize {
+    fn region_index(&mut self, key: TreeKey) -> usize {
         if self.regions.get(self.last).is_some_and(|r| r.key == key) {
             return self.last;
         }
@@ -168,18 +177,18 @@ impl PassCull {
     }
 
     /// The box of the cell (`level`, `ix iy iz`) of the region, relative to the camera and grown by [`NODE_SLACK`].
-    fn node_box(&self, region: RegionKey, level: usize, i: [usize; 3]) -> ([f64; 3], [f64; 3]) {
+    fn node_box(&self, region: TreeKey, level: usize, i: [usize; 3]) -> ([f64; 3], [f64; 3]) {
         let s = SECTIONS[level];
         let origin = [
             f64::from(region.0 * 8 + i[0] as i32 * s[0]) * 16.0 - self.cam.0,
-            f64::from(i[1] as i32 * s[1]) * 16.0 - self.cam.1,
-            f64::from(region.1 * 8 + i[2] as i32 * s[2]) * 16.0 - self.cam.2,
+            f64::from(region.1 * 16 + i[1] as i32 * s[1]) * 16.0 - self.cam.1,
+            f64::from(region.2 * 8 + i[2] as i32 * s[2]) * 16.0 - self.cam.2,
         ];
         let size = [f64::from(s[0]) * 16.0, f64::from(s[1]) * 16.0, f64::from(s[2]) * 16.0];
         (origin.map(|v| v - NODE_SLACK), [origin[0] + size[0] + NODE_SLACK, origin[1] + size[1] + NODE_SLACK, origin[2] + size[2] + NODE_SLACK])
     }
 
-    fn classify_node(&mut self, region: RegionKey, level: usize, i: [usize; 3]) -> u8 {
+    fn classify_node(&mut self, region: TreeKey, level: usize, i: [usize; 3]) -> u8 {
         let (lo, hi) = self.node_box(region, level, i);
         self.stats.node_tests += 1;
         state_of(self.frustum.classify(lo, hi))
@@ -224,7 +233,7 @@ impl PassCull {
     /// Whether the layer `shape` of the section `key` can be seen: not beyond a plane of the frustum.
     pub fn section_visible(&mut self, key: SectionKey, shape: &LayerShape) -> bool {
         if fits(shape) {
-            let ri = self.region_index(super::book::region_of(key));
+            let ri = self.region_index(tree_key(key));
             // (the deepest state: an `In` or `Out` above is the answer for the whole cell)
             match self.cell(ri, key, 2) {
                 OUT => return false,
@@ -387,6 +396,29 @@ mod tests {
             assert!(cull.stats.regions >= 1);
         }
         // the generator exercised both answers
+        assert!(visible > total / 50 && visible < total - total / 50, "{visible} of {total}");
+    }
+
+    /// WG-D6: sections below 0 and from 16 on (a world with bands) are in cells of their own: the tree gives what testing every section gives.
+    #[test]
+    fn the_tree_gives_what_testing_every_section_gives_in_a_tall_world() {
+        let mut rng = Rng(0xD6D6_D6D6_1234_5678);
+        let mut total = 0;
+        let mut visible = 0;
+        for round in 0..200 {
+            let f = Frustum::new(&perspective(rng.range(30.0, 110.0) as f32, rng.range(0.6, 2.4) as f32, 0.05, rng.range(60.0, 500.0) as f32), &look(rng.range(-3.2, 3.2), rng.range(-1.5, 1.5)));
+            // the camera anywhere in -128..512
+            let cam = (rng.range(-400.0, 400.0), rng.range(-128.0, 512.0), rng.range(-400.0, 400.0));
+            let mut cull = PassCull::new(f.clone(), cam);
+            for _ in 0..600 {
+                let key = (rng.int(-20, 20), rng.int(-8, 31), rng.int(-20, 20));
+                let s = shape(&mut rng, round % 4 != 0);
+                let want = brute_force_visible(&f, cam, key, &s);
+                assert_eq!(cull.section_visible(key, &s), want, "round {round}, section {key:?}, shape {s:?}");
+                total += 1;
+                visible += usize::from(want);
+            }
+        }
         assert!(visible > total / 50 && visible < total - total / 50, "{visible} of {total}");
     }
 

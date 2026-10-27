@@ -845,7 +845,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     self.tess.vertex_uv(var34, yd + 1.0 + 0.01, var50, var24, var32);
                     self.tess.vertex_uv(var36, yd + 1.0 + 0.01, var50, var24, var30);
                 }
-                if var59 || y > 1 && self.is_air_at(x - 1, y - 1, z) {
+                if var59 || (y > 1 || y < 0) && self.is_air_at(x - 1, y - 1, z) {
                     self.tess.vertex_uv(var34, yd - 0.01, var52, var26, var30);
                     self.tess.vertex_uv(var36, yd - 0.01, var52, var26, var32);
                     self.tess.vertex_uv(var36, yd - 0.01, var50, var24, var32);
@@ -884,7 +884,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     self.tess.vertex_uv(var36, yd + 1.0 + 0.01, var50, var24, var30);
                     self.tess.vertex_uv(var38, yd + 1.0 + 0.01, var50, var24, var28);
                 }
-                if var59 || y > 1 && self.is_air_at(x + 1, y - 1, z) {
+                if var59 || (y > 1 || y < 0) && self.is_air_at(x + 1, y - 1, z) {
                     self.tess.vertex_uv(var36, yd - 0.01, var52, var26, var28);
                     self.tess.vertex_uv(var38, yd - 0.01, var52, var26, var30);
                     self.tess.vertex_uv(var38, yd - 0.01, var50, var24, var30);
@@ -945,7 +945,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 self.tess.vertex_uv(var34, yd - 0.01, var50, var24, var28);
                 self.tess.vertex_uv(var38, yd - 0.01, var50, var24, var32);
             } else {
-                if y > 1 && self.is_air_at(x - 1, y - 1, z) {
+                if (y > 1 || y < 0) && self.is_air_at(x - 1, y - 1, z) {
                     self.tess.vertex_uv(var34, yd - 0.01, var52, var26, var30);
                     self.tess.vertex_uv(var36, yd - 0.01, var52, var26, var32);
                     self.tess.vertex_uv(var36, yd - 0.01, var50, var24, var32);
@@ -955,7 +955,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     self.tess.vertex_uv(var34, yd - 0.01, var50, var24, var32);
                     self.tess.vertex_uv(var36, yd - 0.01, var50, var24, var30);
                 }
-                if y > 1 && self.is_air_at(x + 1, y - 1, z) {
+                if (y > 1 || y < 0) && self.is_air_at(x + 1, y - 1, z) {
                     self.tess.vertex_uv(var36, yd - 0.01, var52, var26, var28);
                     self.tess.vertex_uv(var38, yd - 0.01, var52, var26, var30);
                     self.tess.vertex_uv(var38, yd - 0.01, var50, var24, var30);
@@ -997,7 +997,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     self.tess.vertex_uv(var48, yd + 1.0 + 0.005, var40, var24, var30);
                     self.tess.vertex_uv(var48, yd + 1.0 + 0.005, var42, var24, var28);
                 }
-                if var59 || y > 1 && self.is_air_at(x, y - 1, z - 1) {
+                if var59 || (y > 1 || y < 0) && self.is_air_at(x, y - 1, z - 1) {
                     self.tess.vertex_uv(var46, yd - 0.005, var40, var26, var28);
                     self.tess.vertex_uv(var46, yd - 0.005, var42, var26, var30);
                     self.tess.vertex_uv(var48, yd - 0.005, var42, var24, var30);
@@ -1036,7 +1036,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     self.tess.vertex_uv(var48, yd + 1.0 + 0.005, var42, var26, var32);
                     self.tess.vertex_uv(var48, yd + 1.0 + 0.005, var44, var26, var30);
                 }
-                if var59 || y > 1 && self.is_air_at(x, y - 1, z + 1) {
+                if var59 || (y > 1 || y < 0) && self.is_air_at(x, y - 1, z + 1) {
                     self.tess.vertex_uv(var46, yd - 0.005, var42, var24, var30);
                     self.tess.vertex_uv(var46, yd - 0.005, var44, var24, var32);
                     self.tess.vertex_uv(var48, yd - 0.005, var44, var26, var32);
@@ -1097,7 +1097,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 self.tess.vertex_uv(var46, yd - 0.005, var44, var24, var28);
                 self.tess.vertex_uv(var46, yd - 0.005, var40, var24, var32);
             } else {
-                if y > 1 && self.is_air_at(x, y - 1, z - 1) {
+                if (y > 1 || y < 0) && self.is_air_at(x, y - 1, z - 1) {
                     self.tess.vertex_uv(var46, yd - 0.005, var40, var26, var28);
                     self.tess.vertex_uv(var46, yd - 0.005, var42, var26, var30);
                     self.tess.vertex_uv(var48, yd - 0.005, var42, var24, var30);
@@ -1107,7 +1107,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     self.tess.vertex_uv(var48, yd - 0.005, var40, var24, var30);
                     self.tess.vertex_uv(var48, yd - 0.005, var42, var24, var28);
                 }
-                if y > 1 && self.is_air_at(x, y - 1, z + 1) {
+                if (y > 1 || y < 0) && self.is_air_at(x, y - 1, z + 1) {
                     self.tess.vertex_uv(var46, yd - 0.005, var42, var24, var30);
                     self.tess.vertex_uv(var46, yd - 0.005, var44, var24, var32);
                     self.tess.vertex_uv(var48, yd - 0.005, var44, var26, var32);

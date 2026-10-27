@@ -385,9 +385,7 @@ impl<'a> Query<'a> {
 
     /// The face `dir` of cell `(x, y, z)` is a drawn, opaque, whole-cell quad.
     fn face(&self, cache: &mut Cache<'a>, dir: usize, x: i32, y: i32, z: i32) -> bool {
-        if !(0..256).contains(&y) {
-            return false;
-        }
+        // (WG-D6: a section outside the world has no masks)
         let key = (x >> 4, y >> 4, z >> 4);
         if cache.0 != key {
             *cache = (key, self.src.masks(key.0, key.1, key.2));
