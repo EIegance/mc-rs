@@ -22,6 +22,7 @@ mod open;
 mod schema;
 mod side;
 mod side_ui;
+mod surface;
 mod tweak;
 mod ui_pages;
 mod vertical;

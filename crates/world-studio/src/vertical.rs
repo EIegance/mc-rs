@@ -59,7 +59,7 @@ const SPAWN_LISTS: [(&str, &str); 4] = [("monsters", "Monsters"), ("creatures", 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // reading the document
 
-fn arr<'a>(cur: &'a Value, path: &str) -> &'a [Value] {
+pub(crate) fn arr<'a>(cur: &'a Value, path: &str) -> &'a [Value] {
     get(cur, path).and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
@@ -72,9 +72,11 @@ fn rule_biome(rule: &Value) -> &str {
     rule.get("biome").and_then(Value::as_str).unwrap_or("")
 }
 
-/// How many rules name the band biome `name`.
+/// How many rules (band rules, and the placement entries of the layer stack, WG-F1) name the band biome `name`.
 pub fn rules_using(cur: &Value, name: &str) -> usize {
-    arr(cur, "bands").iter().filter(|r| rule_biome(r) == name).count()
+    let rules = arr(cur, "bands").iter().filter(|r| rule_biome(r) == name).count();
+    let id = arr(cur, "band_biomes").iter().find(|b| b.get("name").and_then(Value::as_str) == Some(name)).and_then(|b| b.get("id")).and_then(Value::as_i64);
+    rules + id.map_or(0, |id| crate::surface::entries_using(cur, id))
 }
 
 /// The lowest id from 40 up that neither a band biome of the document nor the world's registry (`reg`) uses; `None` when all are taken.
@@ -256,8 +258,12 @@ pub fn remove_biome(cur: &Value, idx: usize) -> Option<Op> {
     let mut biomes = arr(cur, "band_biomes").to_vec();
     let name = biomes.get(idx)?.get("name")?.as_str()?.to_string();
     biomes.remove(idx);
+    let id = arr(cur, "band_biomes").get(idx)?.get("id").and_then(Value::as_i64);
     let rules: Vec<Value> = arr(cur, "bands").iter().filter(|r| rule_biome(r) != name).cloned().collect();
-    Some(Op::Many(vec![("band_biomes".into(), Value::Array(biomes)), ("bands".into(), Value::Array(rules))], format!("band-remove:{idx}")))
+    let mut edits = vec![("band_biomes".to_string(), Value::Array(biomes)), ("bands".to_string(), Value::Array(rules))];
+    // (WG-F1) the placement entries that name it go too
+    edits.extend(id.map(|id| crate::surface::without_biome(cur, id)).unwrap_or_default());
+    Some(Op::Many(edits, format!("band-remove:{idx}")))
 }
 
 /// A spawn list with an entry added / removed.
@@ -288,11 +294,11 @@ pub fn rgb_json(c: [u8; 3]) -> Value {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // drawing
 
-fn issues_under<'a>(cx: &'a Cx, prefix: &str) -> Vec<&'a Issue> {
+pub(crate) fn issues_under<'a>(cx: &'a Cx, prefix: &str) -> Vec<&'a Issue> {
     cx.issues.iter().filter(|i| i.path == prefix || i.path.strip_prefix(prefix).is_some_and(|r| r.starts_with('.') || r.starts_with('['))).collect()
 }
 
-fn show_issues(ui: &mut Ui, list: &[&Issue]) {
+pub(crate) fn show_issues(ui: &mut Ui, list: &[&Issue]) {
     for p in list {
         ui.colored_label(ui.visuals().error_fg_color, &p.message);
     }
@@ -302,7 +308,7 @@ fn accent(ui: &Ui) -> Color32 {
     crate::theme::palette(ui.visuals().dark_mode).heading
 }
 
-fn collapsing_open(ui: &mut Ui, title: &str, id: &str, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn collapsing_open(ui: &mut Ui, title: &str, id: &str, add: impl FnOnce(&mut Ui)) {
     egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true).show(ui, add);
 }
 
@@ -483,6 +489,24 @@ fn color_row(ui: &mut Ui, label: &str, tip: &str, path: &str, cur: &Value, read_
     ui.end_row();
 }
 
+/// WG-F1: the terrain shape of a surface biome. Absent = the plains' numbers; on, the biome shapes the land where the layer stack places it
+/// (height around the sea level, how much the ground varies).
+fn shape_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut Vec<Op>) {
+    let on = biome.get("base_height").is_some();
+    ui.label("Terrain shape").on_hover_text("Surface biomes: the height and roughness the land has where the layer stack places this biome. Off = the plains' numbers (0.1 / 0.3). A biome used only as a vertical band shapes nothing.");
+    ui.vertical(|ui| {
+        let mut now = on;
+        if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut now, "Own shape (surface biome)")).changed() {
+            ops.extend(crate::surface::set_shape(cx.cur, sel, now));
+        }
+    });
+    ui.end_row();
+    if on {
+        field_row(ui, cx, "Base height", "Height of the ground relative to the sea level, in the units of the terrain blend: ocean -1.0, river -0.5, plains 0.1, hills 0.3, jungle hills 1.8. About 8 blocks per 0.1.", &format!("{p}.base_height"), Kind::Float { lo: -1.9, hi: 3.0, open_lo: false }, ops);
+        field_row(ui, cx, "Height variation", "How rough the ground is: desert 0.2, plains 0.3, extreme hills 1.5.", &format!("{p}.height_variation"), Kind::Float { lo: 0.0, hi: 4.0, open_lo: false }, ops);
+    }
+}
+
 fn field_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, path: &str, kind: Kind, ops: &mut Vec<Op>) {
     let Some(cur) = get(cx.cur, path) else { return };
     let bad: Vec<&Issue> = cx.issues.iter().filter(|p| p.path == path).collect();
@@ -577,6 +601,7 @@ pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             field_row(ui, cx, "Rains", "Rain falls here (off and not snowy: dry)", &format!("{p}.rainy"), Kind::Bool, ops);
             field_row(ui, cx, "Top block", "The surface block where the terrain surface lies in the band", &format!("{p}.top_block"), Kind::Block, ops);
             field_row(ui, cx, "Filler block", "The blocks under the top block", &format!("{p}.filler_block"), Kind::Block, ops);
+            shape_rows(ui, cx, sel, &p, &list[sel], ops);
             for (f, label, tip) in [
                 ("grass", "Grass colour", "Tint of grass blocks and tall grass in the band (the client's grass colour at that height)"),
                 ("foliage", "Foliage colour", "Tint of leaves and vines in the band"),

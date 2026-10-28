@@ -316,13 +316,13 @@ pub struct LayerConfig {
     pub hills_chance: f64,
     /// Custom surface biomes picked next to the table's biomes in `BiomeInit` (WG-F1). Empty (vanilla) = the table alone; left out of the config
     /// hash while empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub placements: Vec<BiomePlacement>,
     /// Rare variants like the mushroom island (WG-F1): a biome that replaces a cell of a parent biome with odds, inside a big enough region.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub rare_variants: Vec<RareVariant>,
     /// Sub-biome rules like the hills (WG-F1): a parent biome's cell becomes the sub-biome with odds when its four neighbours are the parent too.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub sub_biomes: Vec<SubBiomeRule>,
 }
 

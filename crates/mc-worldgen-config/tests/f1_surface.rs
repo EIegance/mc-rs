@@ -46,16 +46,18 @@ fn bad(edit: &dyn Fn(&mut GenConfig)) -> Vec<String> {
 fn a_config_without_placements_hashes_and_prints_as_before() {
     let v = base();
     assert_eq!(v.content_hash(), "15e51225ee32624c");
-    let text = v.canonical_json();
+    let text = v.hash_input();
     for key in ["placements", "rare_variants", "sub_biomes", "base_height", "height_variation"] {
         assert!(!text.contains(key), "{key} is left out while empty");
     }
+    // the document still lists the (empty) placement lists, so a page can edit them
+    assert!(v.canonical_json().contains("\"placements\":[]"));
     // files that predate them load to the same config
     let old = r#"{"format":1,"name":"vanilla"}"#;
     assert_eq!(WorldgenConfig::load(old).unwrap(), v);
     for id in preset_ids() {
         let p = preset(id).unwrap();
-        assert!(!p.canonical_json().contains("placements"), "{id}");
+        assert!(!p.hash_input().contains("placements"), "{id}");
     }
 }
 
