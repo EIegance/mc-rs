@@ -42,7 +42,7 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    the diff to origin/main (to the pre-land HEAD without one) touches crates/client/, crates/mc-core/ or
                    tools/screens/; failed scenes are re-rendered once on their own (those that then pass are "flaky")
   7 push           git push origin main                                         (skipped by --no-push)
-  clean-merged     remote.py clean_merged_agents on each VM (aws, oracle): removes the snapshots / targets of agents whose
+  clean-merged     remote.py clean_merged_agents on each VM of remote.AUTO_VMS (oracle): removes the snapshots / targets of agents whose
                    branch is merged into main or gone. Runs at the START of every land (after the preconditions, before
                    the merges, so verify has the disk) and at the END (also when a step fails, e.g. verify; after
                    clean-worktrees, so landed agents have lost their worktree). An agent id with a local worktree is
@@ -583,7 +583,7 @@ def parse_args(argv):
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-screens", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
-    ap.add_argument("--vm", choices=["aws", "oracle"], default="aws")
+    ap.add_argument("--vm", choices=["aws", "oracle"], default="oracle")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     a.branches = list(dict.fromkeys(a.branches))

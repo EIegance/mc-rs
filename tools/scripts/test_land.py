@@ -317,6 +317,8 @@ class OverlayTests(Repo):
         return calls
 
     def test_vm_step_counts_and_warns(self):
+        two_vms(self)
+
         def answer(vm):
             if vm == "aws":
                 return 0, ["s-agent-abc: PROMOTED 3 1048576: a.golden", "SKIPPED s-agent-abd: a process runs in it"]
@@ -506,6 +508,7 @@ class CleanMergedTests(Repo):
 
     def test_unreachable_vm_is_reported_not_fatal(self):
         import remote
+        two_vms(self)
         real = remote.clean_merged_agents
         remote.clean_merged_agents = lambda vm, root=None: (255, [f"{vm}: unreachable, merged agents not cleaned"])
         try:
@@ -580,6 +583,14 @@ class CleanMergedTests(Repo):
         self.assertEqual(seen, [("aws", ["s-agent-zed"])])
 
 
+def two_vms(case):
+    """The VM steps walk every VM of remote.AUTO_VMS; these tests name two (the Oracle-only production list holds one)."""
+    import remote
+    p = mock.patch.object(remote, "AUTO_VMS", ("aws", "oracle"))
+    p.start()
+    case.addCleanup(p.stop)
+
+
 class HelperTests(unittest.TestCase):
     def test_conflict_is_generated(self):
         self.assertTrue(land.conflict_is_generated(["docs/NOT_PORTED.md"]))
@@ -643,7 +654,7 @@ class VmTargetTests(Repo):
         c = self.ctx()
         with mock.patch.object(remote, "ssh", fake):
             land.step_vm_target(c)
-        self.assertEqual([vm for vm, _ in fake.sent], ["aws", "aws"])
+        self.assertEqual([vm for vm, _ in fake.sent], ["oracle", "oracle"])
         self.assertIn("NAME=target-s-main", fake.sent[0][1])  # the main checkout's target (snapname_for: s-<dir name>)
         self.assertIn("NAMES=target-s-main", fake.sent[1][1])
         self.assertIn("in_use()", fake.sent[1][1])  # a running process's target is kept

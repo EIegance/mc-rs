@@ -5,23 +5,23 @@ the PC stays free (docs/CLOUD.md, D218). The repo lives at ~/mc-rs on each VM (c
 there); Mojang files (jars, goldens) are fetched / captured ON the VM and never copied off it.
 
   remote.py sync [REV] [--vm aws|oracle|gcp]            bundle new commits -> VM, fetch them (refs/pc/*)
-  remote.py verify [REV] [--vm aws] [--no-clippy] [--perf-layer] [--export]
+  remote.py verify [REV] [--vm oracle] [--no-clippy] [--perf-layer] [--export]
                                                     sync + verify.py on a VM snapshot (the flags are verify.py's:
                                                     the performance layer pass, the vanilla-export check); fetches
                                                     the report back; prints "VERIFY OK <rev>" / "VERIFY FAILED <rev>" last
   remote.py test [--vm auto] [--no-goldens] [--dry-run] -- <testpar args>
                                                     sync + testpar.py for the current work (uncommitted tracked and
                                                     new files included, via a temporary commit) in a per-checkout snapshot
-  remote.py perf [--vm aws] [--rev A [--rev B]] [--rounds N] [--phases P...|--scene survey-busy] [--no-profile]
+  remote.py perf [--vm oracle] [--rev A [--rev B]] [--rounds N] [--phases P...|--scene survey-busy] [--no-profile]
                                                     the server perf probe on Linux (perfbench.py, SPB): perf_probe built
                                                     at A (before) and B (after), N interleaved A B rounds of crowd + busy,
                                                     one perf record per side (tick-thread hotspots); no --rev = the current
                                                     work alone. Prints the medians table; the JSON comes back to reports/
-  remote.py sccache [--vm aws] [--zero]               the VM's shared compile cache (sccache): hits, misses, size. test / clippy take
+  remote.py sccache [--vm oracle] [--zero]               the VM's shared compile cache (sccache): hits, misses, size. test / clippy take
                                                     --no-sccache (cold timing; MCR_NO_SCCACHE=1 for the job)
   remote.py clippy [--vm auto] [--dry-run]          verify's two clippy passes (default + perf layer) on the current
                                                     work, own target dirs; for agents (never run `verify` from a worktree)
-  remote.py capture SUITE... [--vm aws] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
+  remote.py capture SUITE... [--vm oracle] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
                                                     ~/mc-rs/oracle/golden; from a worktree they land in the overlay
                                                     ~/mcwt/s-<name>/oracle/golden-overlay until land.py promotes them
   remote.py mutate FILE --test T... [-n N] [--vm]   sync + mutate.py on the VM; fetches the report dir back
@@ -78,7 +78,7 @@ VMS = {
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key"},
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
 }
-DEFAULT_VM = "aws"  # the heavy-job VM when --vm is not given (land.py and coverage.py default to "aws" too) (GCP is being retired; its entry stays until its access ends)
+DEFAULT_VM = "oracle"  # the heavy-job VM when --vm is not given (AWS shut down 2026-10-28, credits; was "aws"). GCP is being retired; its entry stays until its access ends
 REPO = "mc-rs"  # ~/mc-rs on the VM
 REMOTE_WT = "mcwt"  # ~/mcwt: snapshots, targets, reports, jobs (what worktree.py derives from ROOT.parent)
 REPORTS = worktree.WT / "reports"
@@ -93,11 +93,11 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("aws", "oracle")  # the candidates of `--vm auto` (gcp is retired)
+AUTO_VMS = ("oracle",)  # the candidates of `--vm auto` (AWS shut down 2026-10-28; add a VM back here when one exists)
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
-GOLDENS_VMS = ("aws",)
+GOLDENS_VMS = ("oracle",)  # goldens copied AWS -> Oracle on 2026-10-28
 NEW_TARGET_GB = {"test": 32, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-10-26: a test target
 # (target-s-Minecraft_Rewrite) 31.2 GiB; a clippy target 0.7 GiB + clippy-perf 5.1 GiB
 NEW_TARGET_HEADROOM_GB = 5  # a new target dir starts when its booking and this much more are free after the other bookings
@@ -673,7 +673,7 @@ def new_target_need(kind):
     return (NEW_TARGET_GB.get(kind, NEW_TARGET_GB["test"]) + NEW_TARGET_HEADROOM_GB) * GB
 
 
-def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=AUTO_VMS, kind="test"):
+def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind="test", goldens_vms=None):
     """(vm or None, reason, notes) for `--vm auto`. `probes` maps a VM to {"free" (bytes, bookings already taken off), "raw"
     (optional: free without the bookings; a job reusing its existing target dir is checked against this, since the bookings
     are for new target dirs), "goldens" (entries in its golden dir, for the notes), "target" (this checkout's target dir is
@@ -682,18 +682,23 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=AUTO_VMS, 
     fit (new_target_need). Among the rest: the VM already holding this checkout's target (one target, not two); then, for a
     job that reads no golden file, Oracle (AWS keeps the room for the golden jobs); then the most free space. `force`
     (--force-disk) skips the free-space floors, not the goldens.
+    >>> both = {"candidates": ("aws", "oracle"), "goldens_vms": ("aws",)}  # two VMs named here (the production lists hold Oracle alone)
     >>> pr = {"aws": {"free": 100 * GB, "goldens": 544, "target": False}, "oracle": {"free": 150 * GB, "goldens": 20, "target": False}}
-    >>> [choose_vm(pr, 10, False)[0], choose_vm(pr, 10, True)[0]]
+    >>> [choose_vm(pr, 10, False, **both)[0], choose_vm(pr, 10, True, **both)[0]]
     ['oracle', 'aws']
-    >>> choose_vm(dict(pr, aws={"free": 100 * GB, "goldens": 544, "target": True}), 10, False)[0]
+    >>> choose_vm(dict(pr, aws={"free": 100 * GB, "goldens": 544, "target": True}), 10, False, **both)[0]
     'aws'
-    >>> choose_vm({"aws": None, "oracle": {"free": 20 * GB, "goldens": 0, "target": False}}, 10, False)[0] is None
+    >>> choose_vm({"aws": None, "oracle": {"free": 20 * GB, "goldens": 0, "target": False}}, 10, False, **both)[0] is None
     True
-    >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": True}, "oracle": None}, 10, True)[0]
+    >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": True}, "oracle": None}, 10, True, **both)[0]
     'aws'
-    >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": False}, "oracle": None}, 10, True)[0] is None
+    >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": False}, "oracle": None}, 10, True, **both)[0] is None
     True
+    >>> choose_vm({"oracle": {"free": 60 * GB, "goldens": 544, "target": False}}, 10, True)[0]  # the Oracle-only defaults
+    'oracle'
     """
+    candidates = AUTO_VMS if candidates is None else candidates  # read when called: tests name their own lists
+    goldens_vms = GOLDENS_VMS if goldens_vms is None else goldens_vms
     notes, ok = [], []
     for vm in candidates:
         p = probes.get(vm)
@@ -702,7 +707,7 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=AUTO_VMS, 
             continue
         desc = (f"{vm}: {p['free'] / GB:.1f} GB free, {p['goldens']} golden entries, "
                 f"target dir {'here' if p['target'] else 'not here'}")
-        if needs_goldens and vm not in GOLDENS_VMS:
+        if needs_goldens and vm not in goldens_vms:
             notes.append(f"{desc} (out: the job needs the goldens, which this VM lacks)")
         elif (p.get("raw", p["free"]) if p["target"] else p["free"]) < need_gb * GB and not force:
             notes.append(f"{desc} (out: the job needs about {need_gb} GB)")
