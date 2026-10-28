@@ -226,3 +226,20 @@ example) -> ST-5 -> ST-6 -> user build. ST-6 is the smallest content slice and c
 7. **Removing a used pack**: allowed with a usage note, content falls back to vanilla (recommended), or refused while used.
 8. **Live publish**: loot, spawns, structure odds and world gen live; entity looks / textures after a restart (recommended), or everything only at restart (simpler).
 9. **Defaults**: `content-packs` setting on by default (it does nothing without packs; recommended) - your call, as for every extension.
+
+## 7. User answers (2026-10-28)
+
+1. Pack format: the new `.mcsp` (reads `.mcwg` as format 1) - as recommended.
+2. Custom entities: a vanilla base mob + texture / scale / attributes / AI preset / drops / sounds / spawns; no new models
+   until the mod system - as recommended.
+3. Structures: MCEdit `.schematic` first, Sponge `.schem` in a later slice - as recommended.
+4. **Loot tables: modern Minecraft style** (pools with rolls, entries with weights, conditions and functions), NOT the
+   recommended 1.6.4-shaped JSON. Hard requirement: the vanilla default tables must roll exactly like 1.6.4 (same random
+   draws, same order, same results for the same seed) - test it against the 1.6.4 behaviour (chest contents of dungeons,
+   temples, strongholds, mineshafts, villages' blacksmith, bonus chest; mob drops; fishing).
+5. Servers send packs to our clients on join, cached by hash, 32 MiB cap - as recommended.
+6. A world resource pack (vanilla texture overrides): a later slice, after ST-6 - as recommended.
+7. Removing a pack that a world uses: allowed and safe (base-mob fallback, structures and items stay, backup first).
+8. Live vs restart split as in section 1 - as recommended.
+9. The `content-packs` setting: on by default.
+
