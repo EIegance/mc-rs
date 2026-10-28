@@ -352,10 +352,12 @@ pub enum Page {
     SeaLevel,
     /// The layer below the bedrock (WG-D8).
     Deep,
+    /// The band rules and band biomes (WG-E3).
+    Vertical,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [Page::Biomes, Page::Ores, Page::Caves, Page::Lakes, Page::Decoration, Page::Structures, Page::Terrain, Page::SeaLevel, Page::Deep];
+    pub const ALL: [Page; 10] = [Page::Biomes, Page::Ores, Page::Caves, Page::Lakes, Page::Decoration, Page::Structures, Page::Terrain, Page::SeaLevel, Page::Deep, Page::Vertical];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -368,6 +370,7 @@ impl Page {
             Page::Terrain => "Terrain",
             Page::SeaLevel => "Sea level",
             Page::Deep => "Below bedrock",
+            Page::Vertical => "Vertical biomes",
         }
     }
 
@@ -381,6 +384,7 @@ impl Page {
             Page::Structures => "Villages, temples, strongholds and mineshafts.",
             Page::Terrain => "The noise that shapes the land, and the surface layers on top of it.",
             Page::SeaLevel => "Where the water stands, and the beach band around it.",
+            Page::Vertical => "Biomes that depend on height: rules that give a layer of the world (under y 0, the peaks above y 200 ...) its own biome with its own colours, climate, blocks, decoration and mobs.",
             Page::Deep => "The layer under the bedrock of a world that reaches below y 0 (down to -128): its bedrock, caves, ores and lava. Untouched parts of it are never saved; they are made again from the seed.",
         }
     }
@@ -448,6 +452,7 @@ impl Page {
                 Section::DeepOres,
                 Section::Fields("Lava lakes", &["deep.lava_lake_*"]),
             ],
+            Page::Vertical => &[Section::Bands, Section::BandBiomes],
         }
     }
 }
@@ -465,6 +470,10 @@ pub enum Section {
     DeepOres,
     /// The per-biome decoration counts.
     Decorators,
+    /// The vertical biome rules (`bands`, WG-E3): its own editor, no generated rows.
+    Bands,
+    /// The band biome definitions (`band_biomes`, WG-E3).
+    BandBiomes,
 }
 
 impl Section {
@@ -475,6 +484,8 @@ impl Section {
             Section::Ores => "Ores",
             Section::DeepOres => "Deep ores",
             Section::Decorators => "Counts per biome",
+            Section::Bands => "Rules",
+            Section::BandBiomes => "Band biomes",
         }
     }
 
@@ -486,6 +497,8 @@ impl Section {
             Section::Ores => pattern.starts_with("ores["),
             Section::DeepOres => pattern.starts_with("deep.ores["),
             Section::Decorators => pattern.starts_with("decorators["),
+            Section::Bands => pattern.starts_with("bands["),
+            Section::BandBiomes => pattern.starts_with("band_biomes["),
         }
     }
 }
@@ -740,6 +753,10 @@ mod tests {
         for page in Page::ALL {
             assert!(!page.intro().is_empty());
             for (n, sec) in page.sections().iter().enumerate() {
+                // (the vertical biome lists are empty in vanilla: their rows come from the entries the user adds)
+                if matches!(sec, Section::Bands | Section::BandBiomes) {
+                    continue;
+                }
                 assert!(insts.iter().any(|i| sec.covers(&i.pattern)), "{} section {n} ({}) is empty", page.title(), sec.title());
             }
         }

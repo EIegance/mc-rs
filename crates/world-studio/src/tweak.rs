@@ -13,6 +13,8 @@ use crate::schema::Page;
 pub enum Show {
     Map,
     View3d,
+    /// The vertical biomes (WG-E3): the side view.
+    Side,
     /// Terrain and sea level show in both: stay where the user is.
     Keep,
 }
@@ -91,6 +93,13 @@ impl Page {
                 Change::None,
                 Change3d::Deep,
                 "Shown in the 3D view with \"Deep layer\" ticked: the view then reaches down to y -128; lower \"Cut above y\" below 0 to look into it. Remakes the deep layer only; the seed map does not show it.",
+            ),
+            Page::Vertical => w(
+                Show::Side,
+                Mode::Surface,
+                Change::None,
+                Change3d::Everything,
+                "Shown in the side view (a vertical cut coloured by biome, the bands as layers) and, with \"Biome colours\" on, in the 3D view. A rule edit redoes the cut from the kept terrain at once; a change to what the surface reads (top block, temperature) remakes it.",
             ),
             Page::Structures => w(
                 Show::View3d,
@@ -181,12 +190,39 @@ mod tests {
             assert_eq!(w.mode == Mode::Ores, page == Page::Ores);
             // the tab a page asks for is one where its edit shows
             if w.map == Change::None {
-                assert_eq!(w.show, Show::View3d, "{}", page.title());
+                assert!(matches!(w.show, Show::View3d | Show::Side), "{}", page.title());
+                assert_eq!(w.show == Show::Side, page == Page::Vertical);
             }
         }
         assert_eq!(Page::Biomes.wiring().show, Show::Map);
         assert_eq!(Page::Terrain.wiring().show, Show::Keep);
         assert_eq!(Page::SeaLevel.wiring().show, Show::Keep);
+    }
+
+    /// WG-E3: what an edit of the vertical biomes remakes in the 3D view: a rule or a surface block everything, decoration counts and
+    /// weather flags only the population, colours / titles / spawns nothing.
+    #[test]
+    fn band_edits_remake_only_what_they_change() {
+        let base = GenConfig {
+            band_biomes: vec![mc_worldgen_config::BandBiome::deep_caverns(), mc_worldgen_config::BandBiome::frozen_peaks()],
+            bands: vec![mc_worldgen_config::BandRule::deep_caverns(), mc_worldgen_config::BandRule::frozen_peaks()],
+            ..GenConfig::default()
+        };
+        let k0 = Keys::of(7, &base);
+        let change = |f: &dyn Fn(&mut GenConfig)| {
+            let mut g = base.clone();
+            f(&mut g);
+            Keys::of(7, &g).change_from(&k0)
+        };
+        assert_eq!(change(&|g| g.band_biomes[1].colors.sky = 0x123456), Change3d::None);
+        assert_eq!(change(&|g| g.band_biomes[1].title = "Peaks".into()), Change3d::None);
+        assert_eq!(change(&|g| g.band_biomes[1].spawns.monsters.clear()), Change3d::None);
+        assert_eq!(change(&|g| g.band_biomes[1].decorator.tree_attempts = 2.0), Change3d::Population);
+        assert_eq!(change(&|g| g.band_biomes[1].snowy = false), Change3d::Population);
+        assert_eq!(change(&|g| g.band_biomes[1].top_block = 3), Change3d::Everything);
+        assert_eq!(change(&|g| g.band_biomes[1].temperature = 0.5), Change3d::Everything);
+        assert_eq!(change(&|g| g.bands[1].above = Some(150)), Change3d::Everything);
+        assert_eq!(change(&|g| g.bands.swap(0, 1)), Change3d::Everything);
     }
 
     /// The population pages rerun stage 2 only: a request after such an edit keeps the cached raw chunks (and for caves the

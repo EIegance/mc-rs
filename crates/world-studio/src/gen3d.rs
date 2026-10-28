@@ -85,6 +85,12 @@ pub fn load_order(full: ChunkRect) -> Vec<(i32, i32)> {
     v
 }
 
+/// What the terrain and surface stages read of the band biomes (WG-E1): the class, temperature (sea-level ice) and surface blocks.
+/// Colours, titles, spawns and decoration counts are not part of it.
+pub fn band_surface_key(gen: &GenConfig) -> String {
+    gen.band_biomes.iter().map(|b| format!("{}:{}:{:?}:{}:{}:{}", b.name, b.id, b.kind, b.temperature.to_bits(), b.top_block, b.filler_block)).collect::<Vec<_>>().join(";")
+}
+
 /// What a change of the inputs invalidated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change3d {
@@ -127,24 +133,26 @@ impl Keys {
     pub fn of(seed: i64, gen: &GenConfig) -> Self {
         let j = |v: Result<String, serde_json::Error>| v.unwrap_or_default();
         Self {
-            // (the vertical biomes, WG-E1, decide surface blocks)
+            // (the vertical biomes, WG-E1, decide surface blocks; WG-E3: only what generation reads of a band biome, so a colour or a
+            // spawn list edit remakes nothing)
             base: format!(
                 "{seed}|{}|{}|{}|{}|{}",
                 j(serde_json::to_string(&gen.terrain)),
                 j(serde_json::to_string(&gen.surface)),
                 j(serde_json::to_string(&gen.layers)),
                 j(serde_json::to_string(&gen.bands)),
-                j(serde_json::to_string(&gen.band_biomes))
+                band_surface_key(gen)
             ),
             carve: j(serde_json::to_string(&gen.carvers)),
             pop: format!(
-                "{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}",
                 j(serde_json::to_string(&gen.decorators)),
                 j(serde_json::to_string(&gen.decoration)),
                 j(serde_json::to_string(&gen.ores)),
                 j(serde_json::to_string(&gen.biome_extras)),
                 j(serde_json::to_string(&gen.features)),
-                j(serde_json::to_string(&gen.structures))
+                j(serde_json::to_string(&gen.structures)),
+                j(serde_json::to_string(&gen.band_biomes.iter().map(|b| (&b.decorator, b.snowy, b.rainy, b.rainfall)).collect::<Vec<_>>()))
             ),
             deep: j(serde_json::to_string(&gen.deep)),
         }
