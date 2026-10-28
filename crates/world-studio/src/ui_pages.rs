@@ -28,6 +28,8 @@ pub struct Cx<'a> {
     pub read_only: bool,
     /// The ore the previews emphasise (index in `ores`).
     pub focus_ore: Option<usize>,
+    /// The custom biome ids the opened world's `worldgen/biome_ids.json` already gave out (a new band biome never reuses one).
+    pub reg_ids: &'a [i32],
 }
 
 /// Fields of a per-biome row that "Apply to all biomes" leaves alone (they name the row).
@@ -81,6 +83,11 @@ impl Cx<'_> {
 
 /// How many values of a page differ from vanilla, and how many problems the page's rows show.
 pub fn page_stats(page: Page, cx: &Cx) -> (usize, usize) {
+    if page == Page::Vertical {
+        // (no generated rows: the entries of the two lists, and the problems on them)
+        let problems = cx.issues.iter().filter(|i| i.path.starts_with("bands") || i.path.starts_with("band_biomes")).count();
+        return (crate::vertical::changed_count(cx.cur), problems);
+    }
     let insts = instances(cx.cur);
     let mut changed = 0;
     let mut problems = 0;
@@ -96,6 +103,9 @@ pub fn page_stats(page: Page, cx: &Cx) -> (usize, usize) {
 
 /// The problems of the document that belong to a page (by the first spec they name), for the problem list's "go to".
 pub fn page_of_issue(path: &str) -> Option<Page> {
+    if path.starts_with("bands") || path.starts_with("band_biomes") {
+        return Some(Page::Vertical);
+    }
     let pat = schema::pattern_of(path);
     // a parent path names a group of values: the page of its first value
     schema::SPECS.iter().find(|s| s.pat == pat || s.pat.starts_with(&format!("{pat}.")) || s.pat.starts_with(&format!("{pat}["))).and_then(|s| schema::locate(s.pat)).map(|(p, _)| p)
@@ -148,7 +158,7 @@ fn num_text(v: f64) -> String {
 }
 
 /// One control. Returns the new value when the user changed it.
-fn control(ui: &mut Ui, id: &str, kind: Kind, cur: &Value, error: bool) -> Option<Value> {
+pub(crate) fn control(ui: &mut Ui, id: &str, kind: Kind, cur: &Value, error: bool) -> Option<Value> {
     let mut out = None;
     ui.scope(|ui| {
         if error {
@@ -328,6 +338,8 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
             Section::Ores => ores(ui, cx, &insts, ops, OreList::Surface),
             Section::DeepOres => ores(ui, cx, &insts, ops, OreList::Deep),
             Section::Decorators => decorators(ui, cx, &insts, ops),
+            Section::Bands => crate::vertical::rules(ui, cx, ops),
+            Section::BandBiomes => crate::vertical::biomes(ui, cx, ops),
         }
         ui.add_space(4.0);
     }
@@ -343,6 +355,8 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
             Section::Ores => Some("ores"),
             Section::DeepOres => Some("deep.ores"),
             Section::Decorators => Some("decorators"),
+            Section::Bands => Some("bands"),
+            Section::BandBiomes => Some("band_biomes"),
             Section::Fields(..) => None,
         };
         if let Some(root) = list {
@@ -580,7 +594,7 @@ mod tests {
     use mc_worldgen_config::{GenConfig, WorldgenConfig};
 
     fn cx_of<'a>(cur: &'a Value, vanilla: &'a Value, issues: &'a [Issue]) -> Cx<'a> {
-        Cx { cur, vanilla, issues, read_only: false, focus_ore: None }
+        Cx { cur, vanilla, issues, read_only: false, focus_ore: None, reg_ids: &[] }
     }
 
     #[test]
@@ -702,7 +716,7 @@ mod tests {
         assert!(issues.len() >= 3);
         let ctx = egui::Context::default();
         for (cur, issues, read_only) in [(&vanilla, Vec::new(), false), (&broken_doc, issues, false), (&vanilla, Vec::new(), true)] {
-            let cx = Cx { cur, vanilla: &vanilla, issues: &issues, read_only, focus_ore: None };
+            let cx = Cx { cur, vanilla: &vanilla, issues: &issues, read_only, focus_ore: None, reg_ids: &[] };
             for page in Page::ALL {
                 for _ in 0..2 {
                     let mut ops = Vec::new();
