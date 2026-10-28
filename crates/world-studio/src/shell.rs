@@ -413,8 +413,8 @@ mod tests {
             let n = GROUPS.iter().flat_map(|g| g.entries.iter()).filter(|d| **d == Dest::Page(page)).count();
             assert_eq!(n, 1, "{}", page.title());
         }
-        for i in 0..COMING.len() {
-            assert_eq!(GROUPS.iter().flat_map(|g| g.entries.iter()).filter(|d| **d == Dest::Coming(i)).count(), 1, "{}", COMING[i].title);
+        for (i, c) in COMING.iter().enumerate() {
+            assert_eq!(GROUPS.iter().flat_map(|g| g.entries.iter()).filter(|d| **d == Dest::Coming(i)).count(), 1, "{}", c.title);
         }
         assert_eq!(page_by_name("Vertical biomes"), Some(Page::Vertical));
         assert_eq!(page_by_name("sea level"), Some(Page::SeaLevel));
@@ -458,11 +458,7 @@ mod tests {
     #[test]
     fn the_look_survives_a_session() {
         use crate::gl3d::{Aa, Outline, ViewLook};
-        let mut l = ViewLook::default();
-        l.aa = Aa::Taa;
-        l.fog = false;
-        l.outline = Outline::Always;
-        l.aniso = 4.0;
+        let l = ViewLook { aa: Aa::Taa, fog: false, outline: Outline::Always, aniso: 4.0, ..ViewLook::default() };
         let text = look_spec(&l);
         let mut back = ViewLook::off();
         apply_look_spec(&mut back, &text);
