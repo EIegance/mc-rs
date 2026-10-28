@@ -83,7 +83,20 @@ fn main() -> eframe::Result {
     // (a remembered window position and size from the last run would win over the size asked for: MC_STUDIO_SIZE and the screenshots start fresh)
     let fresh = std::env::var_os("MC_STUDIO_SHOT").is_some() || std::env::var_os("MC_STUDIO_SIZE").is_some();
     let options = eframe::NativeOptions { viewport, persist_window: !fresh, depth_buffer: 24, ..Default::default() };
-    eframe::run_native("mc-world-studio", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
+    eframe::run_native(
+        "mc-world-studio",
+        options,
+        Box::new(|cc| {
+            let mut app = App::new(&cc.egui_ctx);
+            // (a screenshot starts from the defaults, not from what the last session left)
+            if std::env::var_os("MC_STUDIO_SHOT").is_none() {
+                if let Some(text) = cc.storage.and_then(|s| s.get_string(UI_STATE_KEY)) {
+                    app.restore_ui(&text);
+                }
+            }
+            Ok(Box::new(app))
+        }),
+    )
 }
 
 /// The window icon: the build's own art when the build had the icon directory (build-support/icon.rs), 256x256 RGBA8.
@@ -879,7 +892,50 @@ impl App {
     }
 }
 
+/// The key the UI state is stored under (eframe's persistence).
+const UI_STATE_KEY: &str = "studio-ui-state";
+
+impl App {
+    /// The look and layout choices that outlive the session: dark / light, the preview's size, the 3D look, the filters.
+    fn ui_state(&self) -> String {
+        let mut parts = vec![
+            format!("dark={}", u8::from(self.dark)),
+            format!("follow={}", u8::from(self.follow_page)),
+            format!("stats={}", u8::from(self.shell.show_stats)),
+            format!("changed_only={}", u8::from(self.shell.changed_only)),
+            format!("big={}", u8::from(self.shell.dock_big)),
+        ];
+        if let Some(w) = self.shell.dock_w {
+            parts.push(format!("dock={w:.0}"));
+        }
+        parts.push(format!("look={}", shell::look_spec(&self.view3d.look)));
+        parts.join(";")
+    }
+
+    /// Reads [`Self::ui_state`] back (unknown or broken parts are skipped).
+    fn restore_ui(&mut self, text: &str) {
+        for part in text.split(';') {
+            let Some((k, v)) = part.split_once('=') else { continue };
+            let on = v == "1";
+            match k {
+                "dark" => self.dark = on,
+                "follow" => self.follow_page = on,
+                "stats" => self.shell.show_stats = on,
+                "changed_only" => self.shell.changed_only = on,
+                "big" => self.shell.dock_big = on,
+                "dock" => self.shell.dock_w = v.parse().ok(),
+                "look" => shell::apply_look_spec(&mut self.view3d.look, v),
+                _ => {}
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(UI_STATE_KEY, self.ui_state());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
@@ -987,6 +1043,7 @@ impl eframe::App for App {
             }
 
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right));
+            rui.set_clip_rect(right.expand2(egui::vec2(0.0, 4.0)));
             Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.tab, &mut self.follow_page, &mut self.shell.dock_big, ore_focus, &self.source, &self.editor, &mut rui, &cx);
 
             // thin rules between the columns; the right one is the splitter that sizes the preview dock
@@ -1022,10 +1079,15 @@ impl eframe::App for App {
         self.screenshot(ctx);
     }
 
-    /// MC_STUDIO_HOVER=x,y: the pointer rests there (a screenshot with a tooltip showing).
+    /// MC_STUDIO_HOVER=x,y: the pointer is put there once and rests (a screenshot with a tooltip showing).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        static SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if SENT.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         if let Some((x, y)) = std::env::var("MC_STUDIO_HOVER").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?)))) {
             raw_input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            SENT.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
@@ -1243,6 +1305,7 @@ impl App {
                 ui.checkbox(&mut self.follow_page, "Follow the page").on_hover_text("Opening a page switches the preview to the view that shows its edits (the seed map for biomes, the caves x-ray for caves, the ore view for ores ...)");
                 ui.checkbox(&mut self.shell.dock_big, "Big preview (Ctrl+P)");
                 ui.checkbox(&mut self.shell.show_stats, "Preview statistics in the status bar");
+                ui.menu_button("3D look", |ui| self.view3d.look_menu(ui));
                 ui.separator();
                 for (tab, label) in [(PreviewTab::Map, "Seed map"), (PreviewTab::View3d, "3D view"), (PreviewTab::Side, "Side view"), (PreviewTab::Builder, "Biome builder")] {
                     if ui.radio(self.tab == tab, label).clicked() {
@@ -1411,7 +1474,7 @@ impl App {
     fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
         // the heading and the tabs stay put; the tab's content scrolls under them
         theme::heading(ui, "Preview");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(tab, PreviewTab::Map, "Seed map");
             ui.selectable_value(tab, PreviewTab::View3d, "3D view").on_hover_text("The real terrain and decoration of the seed around the spot picked on the map");
             ui.selectable_value(tab, PreviewTab::Side, "Side view").on_hover_text("A vertical cut through the terrain coloured by biome: the vertical biomes (bands) show as layers");
@@ -1431,7 +1494,7 @@ impl App {
             PreviewTab::Side => side.progress(),
             PreviewTab::Builder => builder.progress(),
         };
-        ui.horizontal(|ui| match progress {
+        ui.horizontal_wrapped(|ui| match progress {
             Some((text, done, total)) if total > 0 => {
                 ui.add(egui::Spinner::new().size(14.0));
                 ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_width(190.0).text(format!("{text} {done}/{total}")));

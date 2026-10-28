@@ -713,6 +713,7 @@ pub fn show_value(spec: Option<&Spec>, v: &Value) -> String {
 
 /// The unit a value is measured in: shown after the control and in the row's tooltip. Never empty (a plain count says what it counts,
 /// a dimensionless number says "number"). Worked out from the kind and the label so a new spec gets one without a second table.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn unit_of(spec: &Spec) -> &'static str {
     unit_for(spec.label, spec.kind)
 }

@@ -361,7 +361,10 @@ fn row(ui: &mut Ui, cx: &Cx, inst: &Inst, ops: &mut Vec<Op>, all_biomes: bool) {
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             // (a dot in front of a changed row; an unchanged row keeps the room so the labels line up)
-            ui.label(RichText::new(if changed { "\u{25CF}" } else { " " }).small().color(accent(ui)));
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+            if changed {
+                ui.painter().circle_filled(dot.center(), 3.0, accent(ui));
+            }
             ui.label(label)
         })
         .response;
@@ -369,7 +372,12 @@ fn row(ui: &mut Ui, cx: &Cx, inst: &Inst, ops: &mut Vec<Op>, all_biomes: bool) {
         label_resp.scroll_to_me(Some(egui::Align::Center));
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
-    label_resp.on_hover_text(&tip);
+    let label_resp = label_resp.on_hover_text(&tip);
+    // (MC_STUDIO_TIP=<spec pattern>: that row's tooltip is shown without the pointer, for a screenshot)
+    static FORCE_TIP: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    if FORCE_TIP.get_or_init(|| std::env::var("MC_STUDIO_TIP").ok()).as_deref() == Some(inst.pattern.as_str()) {
+        label_resp.show_tooltip_text(&tip);
+    }
 
     if matches!(spec.kind, Kind::ReadOnly) {
         ui.label(read_only_text(cur, spec)).on_hover_text(&tip);

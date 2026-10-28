@@ -151,6 +151,32 @@ pub fn step_text(step: &Step) -> String {
     text
 }
 
+/// The 3D look as `key=value,key=value` (the keys the screenshot hook's spec uses), to keep it between sessions.
+pub fn look_spec(l: &crate::gl3d::ViewLook) -> String {
+    use crate::gl3d::{Aa, Outline};
+    let b = |v: bool| u8::from(v);
+    let aa = match l.aa {
+        Aa::Off => "off",
+        Aa::Fxaa => "fxaa",
+        Aa::Taa => "taa",
+    };
+    let outline = match l.outline {
+        Outline::Off => "off",
+        Outline::Iso => "iso",
+        Outline::Always => "always",
+    };
+    format!("aa={aa},mips={},aniso={},fog={},sky={},sun={},grade={},outline={outline},ghost={}", b(l.mips), l.aniso, b(l.fog), b(l.sky), b(l.sun), b(l.grade), b(l.ore_ghost))
+}
+
+/// Applies a [`look_spec`] on top of `l`.
+pub fn apply_look_spec(l: &mut crate::gl3d::ViewLook, spec: &str) {
+    for kv in spec.split(',') {
+        if let Some((k, v)) = kv.split_once('=') {
+            l.apply_kv(k, v);
+        }
+    }
+}
+
 /// (keys, what it does) for the help overlay.
 pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+S / Ctrl+Shift+S", "Save the pack / save as ..."),
@@ -427,6 +453,23 @@ mod tests {
         assert_eq!(e.cfg().gen.carvers.range, 8);
         e.undo_n(99);
         assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn the_look_survives_a_session() {
+        use crate::gl3d::{Aa, Outline, ViewLook};
+        let mut l = ViewLook::default();
+        l.aa = Aa::Taa;
+        l.fog = false;
+        l.outline = Outline::Always;
+        l.aniso = 4.0;
+        let text = look_spec(&l);
+        let mut back = ViewLook::off();
+        apply_look_spec(&mut back, &text);
+        assert_eq!(back, l, "{text}");
+        let mut def = ViewLook::default();
+        apply_look_spec(&mut def, "garbage;aa=off");
+        assert_eq!(def, ViewLook::default());
     }
 
     #[test]
