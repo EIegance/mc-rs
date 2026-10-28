@@ -11,6 +11,9 @@ Optional passes (off by default, so the default time does not change). Each runs
   --export       vanilla-export purity (hard rule 3): the snapshot's mc_serve writes a world and the ORIGINAL server loads
                  and re-saves it (check_world_export.py --exe)
   --no-clippy    skips every clippy pass (default and perf-layer)
+  --release-only the shipped-build gate (land.py --full's default): the default-feature test pass runs the release profile
+                 only (no checked profile), and with --perf-layer the default clippy pass is skipped (the perf-layer pass is
+                 the shipped feature set). Without the flag both profiles and both clippy passes run, as before
 
 Usage:
   python -I tools/scripts/verify.py [REV]          default HEAD
@@ -30,7 +33,7 @@ import testpar  # noqa: E402
 import worktree  # noqa: E402
 
 PERF_FEATURES = ("mc-server/perf-layer", "client/perf-layer", "client/vulkan")  # = the player builds (package_personal.py)
-OWN_FLAGS = ("--no-clippy", "--perf-layer", "--export")
+OWN_FLAGS = ("--no-clippy", "--perf-layer", "--export", "--release-only")
 # The two clippy passes: (label, cargo args, target dir under ~/mcwt). The first runs always, the second with --perf-layer.
 # remote.py clippy runs exactly these (a lint that only shows with client/vulkan once failed a land that the agent's own
 # clippy had passed), so the agents' clippy and the land's are one definition.
@@ -91,7 +94,10 @@ def main(argv):
     clippy = "--no-clippy" not in rest
     perf = "--perf-layer" in rest
     export = "--export" in rest
+    release_only = "--release-only" in rest
     rest = [a for a in rest if a not in OWN_FLAGS]
+    if release_only:
+        rest = ["--profile", "release", *rest]
     commit = worktree.rev_parse(rev)
     short = commit[:8]
     testpar.lower_priority()
@@ -104,7 +110,7 @@ def main(argv):
     rc = testpar.main(["--root", str(d), "--target-dir", str(target), "--report", str(reports / f"verify-{short}.json"), *rest]) \
         if np_check(d) else 1
     ok = rc == 0
-    if clippy and ok:
+    if clippy and ok and not (release_only and perf):
         label, cargs, tdir = CLIPPY_PASSES[0]
         ok = run_clippy(d, list(cargs), worktree.WT / tdir, label)
     if perf and ok:

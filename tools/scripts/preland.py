@@ -25,18 +25,31 @@ test jobs run on the VMs at the same time. When the jobs are done, this checkout
 they used (`remote.py clean-agent`; --keep leaves them). The last line is `PRELAND OK ...` or `PRELAND FAILED: <reasons>`;
 exit status 0/1.
 
+PC mode (--local; the default when `--vm` is auto and no VM of remote.AUTO_VMS answers, or with env MCR_LOCAL=1; an explicit
+`--vm NAME` or `--remote` offloads as above): everything runs on this PC at below-normal priority (BELOW_NORMAL_PRIORITY_CLASS
+on Windows, nice 10 elsewhere) under one machine-wide heavy slot, in the persistent target dir <checkout>/target/preland (never
+deleted: the next run is incremental). ONE clippy pass, the shipped feature set (verify.PERF_FEATURES, --all-targets), over the
+touched crates only (`-p NAME ...`); the release tests of the touched crates only. `--deps` adds the dependents of the touched
+crates to both (land.py's check on the merged main uses it). Python tests and the np check are the same as above.
+
+Stamp: when the run passes on a clean, committed checkout it writes <reports>/preland-ok/<git tree hash of HEAD>.txt (not on a
+dirty tree, a dry run or --no-remote). land.py skips its check when the merged tree has a stamp.
+
 Usage:
   python -I tools/scripts/preland.py [--vm auto|aws|oracle] [--base main] [--quick] [--dry-run] [--no-remote] [--keep]
-                                      [--crate NAME ...] [--profiles checked,release]
+                                      [--crate NAME ...] [--profiles checked,release] [--local|--remote] [--deps]
   --vm           auto (default): each remote job goes to the VM with room (remote.py choose_vm); a VM name pins every job
   --quick        release profile only (a faster, weaker test pass; the land runs both)
   --dry-run      print the plan (changed files -> crates, tests to run, the VM each remote job would use) and exit
   --no-remote    only the local parts (np, python tests)
   --keep         keep this checkout's agent target dirs on the VMs (default: deleted after the run, the biggest disk user)
+  --local        PC mode (see above); --remote forces the VM mode when MCR_LOCAL=1 or no VM answers
+  --deps         (PC mode) lint and test the dependents of the touched crates too
   --crate NAME   treat the crate as touched (repeatable; to time or re-run a pass without editing)
 Logs of the VM jobs: U:/mcwt/reports/preland-<checkout>-{clippy,tests,tests-plain}.log.
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -47,6 +60,8 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import testpar  # noqa: E402
+import verify  # noqa: E402
 import worktree  # noqa: E402
 
 ROOT = worktree.ROOT
@@ -59,6 +74,8 @@ WORKSPACE_DIRS = (".cargo/",)
 NOT_DATA_PREFIXES = ("docs/", "oracle/", "tools/", ".claude/", ".github/")
 NOT_DATA_SUFFIXES = (".rs", ".md", ".lock", ".toml", ".py", ".java", ".gitignore")
 RUST_SUFFIXES = (".rs", ".toml", ".lock")
+LOCAL_TARGET = ROOT / "target" / "preland"  # PC mode's persistent target dir (never deleted)
+STAMP_DIR = "preland-ok"  # <reports>/preland-ok/<tree hash>.txt
 
 
 # ---------------------------------------------------------------- pure parts
@@ -268,9 +285,148 @@ def test_jobs(p, root):
 
 
 def failed_lines(text, limit=8):
-    """The `FAIL ...` lines of a testpar log (names of the failed tests), for the reasons."""
+    """The failed tests of a testpar log, for the reasons: the `=== FAILED <profile> <name>` headers when there are any, else
+    the `FAIL ...` lines."""
+    named = [m.group(1) for m in re.finditer(r"^=== FAILED (\S+ \S+)", text, re.M)]
     out = [ln.strip() for ln in text.splitlines() if re.match(r"\s*(FAIL|\[FAIL\])", ln)]
-    return out[:limit]
+    return (named or out)[:limit]
+
+
+def missing_goldens(text):
+    """The golden files tests of a log could not read (the PC may lack goldens that only the Oracle VM holds), by file name."""
+    names = []
+    for m in re.finditer(r"cannot read golden file (.+?) \(", text):
+        n = re.split(r"[\\/]", m.group(1))[-1]
+        if n not in names:
+            names.append(n)
+    return names
+
+
+# ---------------------------------------------------------------- PC mode
+def vm_reachable(vms=None):
+    """True when one of the VMs (default remote.AUTO_VMS) answers a plain ssh. One short try per VM, so a VM that is off costs
+    one connect timeout, not remote.ssh's three retries."""
+    import remote
+    for vm in (remote.AUTO_VMS if vms is None else vms):
+        try:
+            if remote.ssh(vm, "true", check=False, retries=1)[0] == 0:
+                return True
+        except (Exception, SystemExit):
+            pass
+    return False
+
+
+def resolve_local(local, remote_flag, vm, env=None, reachable=vm_reachable):
+    """(PC mode?, why). Order: --remote; --local; an explicit `--vm NAME` (offload); MCR_LOCAL=1; no VM answering (`reachable()`
+    is only called when the others do not decide)."""
+    env = os.environ if env is None else env
+    if remote_flag:
+        return False, "--remote"
+    if local:
+        return True, "--local"
+    if vm != "auto":
+        return False, f"--vm {vm}"
+    if env.get("MCR_LOCAL") == "1":
+        return True, "MCR_LOCAL=1"
+    if not reachable():
+        return True, "no VM answers"
+    return False, "a VM answers"
+
+
+def low_priority_kwargs():
+    """subprocess.run kwargs that start the child (and, inherited, its children) at below-normal priority."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+    return {"preexec_fn": lambda: os.nice(10)}
+
+
+def local_crates(p, deps):
+    """The crates PC mode lints and tests: the plan's touched crates, plus their dependents with `deps`; None = the whole
+    workspace (a root Cargo.toml / toolchain change)."""
+    if p["test_crates"] is None:
+        return None
+    return list(p["test_crates"]) if deps else list(p["touched"])
+
+
+def local_clippy_args(crates):
+    """The cargo arguments of PC mode's one clippy pass: the shipped feature set (verify.PERF_FEATURES) over `crates` (None = the
+    workspace). A `pkg/feature` flag is only passed when pkg is selected: cargo refuses it otherwise."""
+    sel = ["--workspace"] if crates is None else [x for c in crates for x in ("-p", c)]
+    feats = [x for f in verify.PERF_FEATURES if crates is None or f.split("/")[0] in crates for x in ("--features", f)]
+    return ["clippy", *sel, "--all-targets", *feats, "--target-dir", str(LOCAL_TARGET), "--", "-D", "warnings"]
+
+
+def local_test_cmd(p, crates, profiles):
+    """The testpar command line of PC mode's test pass (the crates of `local_crates`)."""
+    return [sys.executable, "-I", str(SCRIPTS / "testpar.py"), "--root", str(ROOT), "--target-dir", str(LOCAL_TARGET), "--nice",
+            *test_args(p, profiles, crates)]
+
+
+def run_low(cmd, log, env=None):
+    """Runs cmd at below-normal priority with stdout / stderr in `log`; returns the exit status."""
+    with open(log, "w", encoding="utf-8") as fh:
+        return subprocess.run(cmd, cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT, **low_priority_kwargs()).returncode
+
+
+def run_local(p, crates, profiles, tag):
+    """PC mode's clippy pass, then the tests, one after the other (one target dir; cargo would serialise them anyway). Returns
+    {"clippy": (ok, detail, log), "tests": (ok, detail, log)}; a step with nothing to do is absent, and the tests are absent
+    after a failed clippy."""
+    out = {}
+    if crates is not None and not crates:
+        return out
+    env = testpar.cargo_env()
+    testpar.heavy_slot()  # one of the machine-wide full-run slots; the testpar child below must not take a second one
+    LOCAL_TARGET.mkdir(parents=True, exist_ok=True)
+    if p["rust"]:
+        log = REPORTS / f"preland-{tag}-local-clippy.log"
+        rc = run_low([testpar.cargo_exe(env), *local_clippy_args(crates)], log, env)
+        out["clippy"] = (rc == 0, "ok" if rc == 0 else f"exit {rc}", log)
+        if rc != 0:
+            return out
+    log = REPORTS / f"preland-{tag}-local-tests.log"
+    rc = run_low(local_test_cmd(p, crates, profiles), log, {**os.environ, "MCR_NO_HEAVY_LOCK": "1"})
+    text = read_text(log)
+    names = failed_lines(text)
+    detail = "ok" if rc == 0 else (f"{len(names)}+ failed: " + "; ".join(names[:3]) if names else f"exit {rc}")
+    gold = missing_goldens(text) if rc != 0 else []
+    if gold:
+        detail += (f" [{len(gold)} golden file(s) are missing on this PC ({', '.join(gold[:3])}{', ...' if len(gold) > 3 else ''}); "
+                   "the Oracle VM holds them: rerun with `--vm oracle`]")
+    out["tests"] = (rc == 0, detail, log)
+    return out
+
+
+# ---------------------------------------------------------------- stamps
+def tree_hash(root):
+    """The git tree hash of the committed HEAD of `root`, or None when the checkout is dirty (modified, staged or untracked,
+    non-ignored files): a run on uncommitted work proves nothing about a tree."""
+    rc, st = git(root, "status", "--porcelain")
+    if rc != 0 or st.strip():
+        return None
+    rc, tree = git(root, "rev-parse", "HEAD^{tree}")
+    return tree if rc == 0 and re.fullmatch(r"[0-9a-f]{40,64}", tree) else None
+
+
+def stamp_file(tree, reports=None):
+    return Path(REPORTS if reports is None else reports, STAMP_DIR, f"{tree}.txt")
+
+
+def has_stamp(tree, reports=None):
+    return bool(tree) and stamp_file(tree, reports).is_file()
+
+
+def write_stamp(root, note, reports=None):
+    """Writes the preland-ok stamp of the clean committed tree of `root`; returns its path, or None on a dirty tree."""
+    tree = tree_hash(root)
+    if tree is None:
+        return None
+    f = stamp_file(tree, reports)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    head = git(root, "rev-parse", "HEAD")[1]
+    f.write_text(f"tree {tree}\ncommit {head}\ncheckout {Path(root).name}\ntime {time.strftime('%Y-%m-%d %H:%M:%S')}\n{note}\n",
+                 encoding="utf-8", newline="\n")
+    return f
 
 
 # ---------------------------------------------------------------- the steps
@@ -382,6 +538,9 @@ def main(argv):
     ap.add_argument("--no-remote", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep this checkout's agent target dirs on the VMs")
     ap.add_argument("--crate", action="append", default=[])
+    ap.add_argument("--local", action="store_true", help="PC mode: everything here, below-normal priority, target/preland")
+    ap.add_argument("--remote", action="store_true", help="the VM mode even when MCR_LOCAL=1 or no VM answers (it then fails)")
+    ap.add_argument("--deps", action="store_true", help="PC mode: lint and test the dependents of the touched crates too")
     a = ap.parse_args(argv)
     t0 = time.time()
     ws = load_workspace(ROOT)
@@ -400,12 +559,22 @@ def main(argv):
         print(f"[preland]   {c} reads changed {', '.join(fs)}")
     print(f"[preland] tests: {'the whole workspace' if p['test_crates'] is None else (', '.join(p['test_crates']) or 'none')}"
           f" ({'+'.join(profiles)}); python: {', '.join(p['python']) or 'none'}; clippy: {'yes' if p['rust'] else 'no (no Rust change)'}")
+    local, why = resolve_local(a.local, a.remote, a.vm) if not a.no_remote else (False, "--no-remote")
+    lcrates = local_crates(p, a.deps)
+    if local:
+        print(f"[preland] PC mode ({why}): one clippy pass (the shipped feature set) and the tests of "
+              f"{'the whole workspace' if lcrates is None else (', '.join(lcrates) or 'no crate')}"
+              f"{' (touched + dependents)' if a.deps else ' (touched only; --deps adds the dependents)'}, target {LOCAL_TARGET}")
     jobs = test_jobs(p, ROOT)
-    for gold, crates in jobs:
+    for gold, crates in ([] if local else jobs):
         print(f"[preland]   test job: {'the whole workspace' if crates is None else ', '.join(crates)} "
               f"({'needs the goldens' if gold else 'no golden file: --no-goldens'})")
     if a.dry_run:
-        if p["rust"] and not a.no_remote:
+        if local:
+            if p["rust"] and (lcrates is None or lcrates):
+                print("[preland] clippy: cargo " + " ".join(local_clippy_args(lcrates)))
+                print("[preland] tests: " + " ".join(local_test_cmd(p, lcrates, profiles)))
+        elif p["rust"] and not a.no_remote:
             print(f"[preland] clippy on --vm {a.vm}:")
             remote_plan(["clippy", "--vm", a.vm])
             for gold, crates in jobs:
@@ -416,7 +585,7 @@ def main(argv):
     tag = re.sub(r"[^A-Za-z0-9_.-]", "_", ROOT.name)[-40:]
     clippy_log = REPORTS / f"preland-{tag}-clippy.log"
     procs, logs = {}, {}  # job key -> Popen / log path
-    if p["rust"] and not a.no_remote:
+    if p["rust"] and not a.no_remote and not local:
         procs["clippy"], logs["clippy"] = start_remote(["clippy", "--vm", a.vm], clippy_log), clippy_log
         # each test job starts once the previous job has synced: two syncs of one checkout at once would race on the bundle
         wait_for(clippy_log, " job ", 180)
@@ -427,6 +596,12 @@ def main(argv):
                                                   *test_args(p, profiles, crates)], log), log
             wait_for(log, " job ", 180)
     results = {}  # step -> (ok, detail)
+    if local:
+        for k, (ok, detail, log) in run_local(p, lcrates, profiles, tag).items():
+            results[k] = (ok, detail)
+            print(f"[preland] {k}: {detail} ({log})", flush=True)
+            if not ok:
+                print(tail(log, 40), flush=True)
     results["np"] = np_check(ROOT)
     print(f"[preland] np-triage: {results['np'][1]}", flush=True)
     py = run_python_tests(p["python"], SCRIPTS)
@@ -464,7 +639,14 @@ def main(argv):
         print(f"PRELAND FAILED: {'; '.join(bad)} ({elapsed:.0f}s)")
         return 1
     done = ", ".join(f"{k} {v[1].split(' (')[0]}" for k, v in results.items())
-    print(f"PRELAND OK ({done}) in {elapsed:.0f}s")
+    if not a.no_remote:  # a --no-remote run skipped the Rust jobs: it proves nothing about the tree
+        note = "".join(x + chr(10) for x in (f"mode {'local' if local else 'vm'}", f"profiles {'+'.join(profiles)}",
+                                          f"deps {'yes' if (a.deps or not local) else 'no'}",
+                                          f"crates {'workspace' if p['test_crates'] is None else ','.join(p['test_crates']) or 'none'}",
+                                          f"results {done}"))
+        stamp = write_stamp(ROOT, note)
+        print(f"[preland] stamp: {stamp}" if stamp else "[preland] no stamp: the checkout has uncommitted changes")
+    print(f"PRELAND OK ({'local, ' if local else ''}{done}) in {elapsed:.0f}s")
     return 0
 
 

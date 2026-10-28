@@ -37,19 +37,23 @@ Work fast and stay in scope.
 
 ## Commands (bash: `. tools/env.sh` first; Python always `python -I`)
 - In a worktree: first `python -I tools/scripts/worktree.py link`, then `git merge --ff-only main`.
-- Iterate locally with `cargo check -p <crate>` and `cargo test -p <crate> --release <filter>`, or on a VM:
-  `python -I tools/scripts/remote.py test -- --profile release -k <filter>` (heavy builds go to the VMs).
-- Before you report: commit, then `python -I tools/scripts/preland.py --quick` (clippy + the release tests of the
-  crates you touched and their dependents). Its last line must be `PRELAND OK ...`.
+- The PC is the build machine. Iterate with `cargo check -p <crate>` and `cargo test -p <crate> --release <filter>`
+  (own target dir; the Oracle VM is optional: `python -I tools/scripts/remote.py test -- --profile release -k <filter>`).
+- Run your OWN new / changed tests and `cargo check` / clippy of the touched crates only, not a full preland: commit,
+  then `python -I tools/scripts/preland.py --local --quick` (below-normal priority, one clippy pass with the shipped
+  features over the touched crates, the release tests of the touched crates, persistent `target/preland`). Its last
+  line must be `PRELAND OK ...`; on a clean committed tree it also writes the stamp that lets `land.py` skip its check.
+  The dependents of the touched crates are checked once, by the land (`--deps`).
+- Benches and fuzzers use their quick modes (`--quick`, few rounds / iterations) unless the brief says otherwise.
 - Do NOT run: oracle captures, `mutgen.py` / `mutate`, `remote.py verify`, the full `screens.py all`, `preland.py`
-  without `--quick`. (Parity work is a different lane: `docs/ref/PARITY.md`, the `porter` agent.)
+  without `--quick`, `preland.py --deps`. (Parity work is a different lane: `docs/ref/PARITY.md`, the `porter` agent.)
 
 ## Rules
 - Game windows only through `tools/scripts/bgproc.py` or the test harness (no focus, no cursor grab on the user's PC);
   never pass `--user`. Kill every process you start.
 - `rm -rf` only on explicit paths containing your own agent id; never on `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo
   root. Never delete a worktree or a target dir you did not create. Delete your VM target dirs when done
-  (`preland.py` does it unless `--keep`).
+  (`preland.py` does it unless `--keep`; PC mode has none; never delete `target/preland`).
 - Don't read CLAUDE.md, docs/DECISIONS.md, docs/history/* or docs/PERF.md whole; grep.
 - Never edit `docs/QUEUE.md` (the coordinator owns it; agent edits there conflicted at every land). Put status notes in
   your report and decision file.

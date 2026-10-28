@@ -1006,6 +1006,7 @@ def cmd_verify(a):
     note = goldens_note(a.vm)
     print(f"[remote] goldens on {a.vm}: {note[0]} files{'; a capture is still running there' if 'capture-running' in note else ''}", flush=True)
     flags = (["--no-clippy"] if a.no_clippy else []) + (["--perf-layer"] if a.perf_layer else []) + (["--export"] if a.export else [])
+    flags += ["--release-only"] if getattr(a, "release_only", False) else []
     extra = "".join(f" {f}" for f in flags)
     # from a worktree the verify snapshot reads that worktree's snapshot overlay too (its unlanded goldens)
     env = {"OVERLAY_SRC": f"$HOME/{REMOTE_WT}/{snapname_for_cwd()}"} if overlay_mode() == "1" else {}
@@ -1260,6 +1261,7 @@ def main(argv):
     p.add_argument("--no-clippy", action="store_true")
     p.add_argument("--perf-layer", action="store_true", help="verify.py's performance-layer passes (testpar + clippy)")
     p.add_argument("--export", action="store_true", help="verify.py's vanilla-export check (check_world_export.py)")
+    p.add_argument("--release-only", action="store_true", help="verify.py --release-only: release profile only, perf-layer clippy only")
     p.set_defaults(f=cmd_verify)
     def sccache_arg(p):
         p.add_argument("--no-sccache", action="store_true", help="build without the shared compile cache (MCR_NO_SCCACHE=1)")

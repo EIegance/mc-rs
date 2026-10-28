@@ -2,15 +2,22 @@
 """
 land.py - land finished agent branches on main with ONE command and ONE final line.
 
-    python -I tools/scripts/land.py [BRANCH ...] [--full] [--no-push] [--no-screens] [--no-verify] [--vm aws|oracle] [--dry-run]
+    python -I tools/scripts/land.py [BRANCH ...] [--full [--full-both]] [--local|--remote] [--no-push] [--no-screens]
+                                    [--no-verify] [--vm aws|oracle] [--dry-run]
 
 Two modes (docs/ref/WORKFLOW.md, "Landing"):
-  default  the FAST land (extension work, ~15-25 min): merge, then `preland.py --quick --base origin/main --keep` on the merged
-           main (clippy + the release tests of the crates the merged branches touch and their dependents), push. No full
-           verify, no screenshot gate.
-  --full   the FULL gate (~70 min): the whole verify (both profiles, perf layer, export) and the screenshot gate. Run it
-           before every user build (`land.py --full` with no branch, then package_personal.py) and for parity / renderer
-           core changes (docs/ref/PARITY.md).
+  default  the FAST land: merge, then the check on the merged main, push. No full verify, no screenshot gate. The check is
+           skipped ("check OK (stamp)") when the merged tree already has a preland-ok stamp (a branch based on the current main,
+           preland-ed clean and committed by its agent: the merged tree is the branch's tree). Otherwise it is
+           `preland.py --quick --local --deps --base origin/main --keep` on the PC (PC mode: one clippy pass, the shipped feature
+           set, and the release tests of the touched crates and their dependents, at below-normal priority in target/preland);
+           --remote runs the old VM check (`preland.py --quick --base origin/main --keep`, two full clippy passes).
+  --full   the FULL gate: verify with the shipped build only (release profile + perf-layer + export; one clippy pass) and ONE
+           screenshot pass with the shipped feature set (perf-layer). --full-both (implies --full) restores both profiles, both
+           clippy passes and both screenshot passes (plain, then perf-layer). Run it before every user build (`land.py --full`
+           with no branch, then package_personal.py) and for parity / renderer core changes (docs/ref/PARITY.md). The verify
+           runs on this PC (verify.py, below-normal priority) when --local, MCR_LOCAL=1 or no VM answers; --remote (or a
+           reachable VM, without the others) runs it on the VM as before.
 
 Steps (stops at the first failure; the full output of every step goes to <worktree.WT>/reports/land-<timestamp>.log):
   1 preconditions  main checkout, on `main`, tracked files clean, every BRANCH exists and has commits not on main
@@ -29,16 +36,17 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    (also with no BRANCH); a VM that cannot be reached, or a snapshot a job still runs in, is only
                    reported (the overlay stays; `remote.py promote NAME --vm VM` later)
   3 clean-worktrees  clean_worktrees.py (merged worktrees + branches; locked worktrees of running agents are kept)
-  4 vm-disk        (only with --full; the fast check's preland has its own disk guard) free space on the VM; under 40 GB: remove the snapshots / targets of agents that
+  4 vm-disk        (only with --full on a VM) free space on the VM; under 40 GB: remove the snapshots / targets of agents that
                    are not live local worktrees and the mutation build caches target8..target23, then remote.py clean;
                    still under 15 GB: fail
   4b vm-target     (fast mode, before the check) the check's target on the VM, ~/mcwt/target-s-<main checkout>: deleted when over
                    TARGET_CAP_GB (50 GiB); report only (an unreachable VM never fails the land)
-  5 check          (fast mode) preland.py --quick --base origin/main --keep; its last line must be PRELAND OK (skipped by --no-verify)
-  5 verify         (--full) remote.py verify HEAD --vm <vm> --perf-layer --export      (skipped by --no-verify)
+  5 check          (fast mode) the stamp test, else preland.py as above; its last line must be PRELAND OK (skipped by --no-verify)
+  5 verify         (--full) verify.py HEAD --perf-layer --export --release-only on the PC, or `remote.py verify HEAD --vm <vm>` with
+                   the same flags (no --release-only with --full-both)      (skipped by --no-verify)
   5b verify-targets (--full, after the gate, success or failure) ~/mcwt/target-verify and target-verify-perf deleted on the VM;
                    report only
-  6 screens        (--full) screens.py all, then again with MCR_CLIENT_FEATURES=perf-layer (both with MC_NO_FOCUS=1), only when
+  6 screens        (--full) screens.py all with MCR_CLIENT_FEATURES=perf-layer (plain first with --full-both; MC_NO_FOCUS=1), only when
                    the diff to origin/main (to the pre-land HEAD without one) touches crates/client/, crates/mc-core/ or
                    tools/screens/; failed scenes are re-rendered once on their own (those that then pass are "flaky")
   7 push           git push origin main                                         (skipped by --no-push)
@@ -64,6 +72,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import golden_paths  # noqa: E402
+import preland  # noqa: E402
 import worktree  # noqa: E402
 
 ROOT = worktree.ROOT
@@ -98,6 +107,8 @@ class Ctx:
         self.hooks = hooks or {}
         self.pre_head = None
         self.merged = []
+        self.merge_trees = []  # the tree hash of HEAD right after each branch's merge (before the decision rename)
+        self.gate_vm = None  # --full: True when the verify runs on a VM (gate_remote)
         self.verify_note = "verify skipped"
         self.screens_note = "screens skipped"
         self.flaky = []
@@ -243,6 +254,7 @@ def step_merge(c):
                 if files:
                     raise Fail("merge", f"conflict merging {b} in: {', '.join(files)} (merge aborted)")
                 raise Fail("merge", f"merging {b} failed: {last_line(out)}")
+        c.merge_trees.append(c.git("rev-parse", "HEAD^{tree}")[1].strip())
         rename_pending(c, b)
         c.merged.append(b)
         c.hooks.get("promote", step_promote)(c, b)
@@ -384,6 +396,25 @@ git -C "$HOME/mc-rs" worktree prune
 """
 
 
+def vm_available(vm):
+    """True when the VM answers ssh (one short try). Tests replace it."""
+    return preland.vm_reachable([vm])
+
+
+def gate_remote(c):
+    """True when the --full verify runs on the VM: --remote; else not with --local or MCR_LOCAL=1; else when the VM answers.
+    The answer is asked once per land."""
+    if c.gate_vm is None:
+        if c.args.remote:
+            c.gate_vm = True
+        elif c.args.local or os.environ.get("MCR_LOCAL") == "1":
+            c.gate_vm = False
+        else:
+            c.gate_vm = bool(vm_available(c.args.vm))
+        c.say(f"[land] --full verify runs {'on ' + c.args.vm if c.gate_vm else 'on this PC (below-normal priority)'}")
+    return c.gate_vm
+
+
 def vm_free_gb(c, remote):
     _, out, _ = remote.ssh(c.args.vm, 'df -BG --output=avail "$HOME" | tail -1')
     m = re.search(r"(\d+)", out.decode())
@@ -414,7 +445,12 @@ def step_vm_disk(c):
 
 
 def step_verify(c):
-    rc, out = c.run([sys.executable, "-I", SCRIPTS / "remote.py", "verify", "HEAD", "--vm", c.args.vm, "--perf-layer", "--export"])
+    flags = ["--perf-layer", "--export"] + ([] if c.args.full_both else ["--release-only"])
+    if gate_remote(c):
+        cmd = [sys.executable, "-I", SCRIPTS / "remote.py", "verify", "HEAD", "--vm", c.args.vm, *flags]
+    else:  # verify.py lowers its own priority (testpar.lower_priority), so cargo and the tests run below normal
+        cmd = [sys.executable, "-I", SCRIPTS / "verify.py", "HEAD", *flags]
+    rc, out = c.run(cmd)
     ll = last_line(out)
     if rc != 0 or not ll.startswith("VERIFY OK"):
         raise Fail("verify", ll)
@@ -484,9 +520,28 @@ def step_clean_verify_targets(c):
         c.say(f"[land] {c.args.vm}: verify targets not cleaned ({e})")
 
 
+def check_tree(c):
+    """The tree a preland-ok stamp would name for this land: the branch's tree for a land of one branch (HEAD right after its
+    merge: the decision rename and the NOT_PORTED regeneration only touch docs), HEAD's tree for a land with no branch, None
+    for several branches (their union was never checked as such)."""
+    if len(c.args.branches) == 1 and len(c.merge_trees) == 1:
+        return c.merge_trees[0]
+    if not c.args.branches:
+        return c.git("rev-parse", "HEAD^{tree}")[1].strip()
+    return None
+
+
 def step_check(c):
-    """The fast land's check: preland.py on the merged main against origin/main (the union of the merged branches)."""
-    rc, out = c.run([sys.executable, "-I", SCRIPTS / "preland.py", "--quick", "--base", "origin/main", "--keep"])
+    """The fast land's check: skipped when the merged tree has a preland-ok stamp (preland.py wrote it for exactly this tree);
+    else preland.py on the merged main against origin/main (the union of the merged branches): PC mode with the dependents of
+    the touched crates, or the VM mode with --remote."""
+    tree = check_tree(c)
+    if preland.has_stamp(tree, c.report_dir):
+        c.say(f"[land] preland-ok stamp for tree {tree}: the check is skipped")
+        c.verify_note = "check OK (stamp)"
+        return
+    mode = [] if c.args.remote else ["--local", "--deps"]
+    rc, out = c.run([sys.executable, "-I", SCRIPTS / "preland.py", "--quick", *mode, "--base", "origin/main", "--keep"])
     ll = last_line(out)
     if rc != 0 or not ll.startswith("PRELAND OK"):
         raise Fail("check", ll)
@@ -544,8 +599,9 @@ def step_screens(c):
     if not c.args.full and not any(p.startswith(SCREEN_PATHS) for p in changed_paths(c)):
         c.screens_note = "screens not needed"
         return
-    total = screens_pass(c, "screens", "")
-    screens_pass(c, "screens (perf-layer)", "perf-layer")
+    if c.args.full_both:
+        screens_pass(c, "screens", "")
+    total = screens_pass(c, "screens (perf-layer)", "perf-layer")
     c.screens_note = f"screens OK {total}/{total}" + (f" [flaky: {', '.join(c.flaky)}]" if c.flaky else "")
 
 
@@ -556,8 +612,8 @@ def step_push(c):
 STEPS = [
     ("promote-vm", step_promote_vm, lambda c: True),
     ("clean-worktrees", step_clean_worktrees, lambda c: bool(c.merged)),
-    ("vm-disk", step_vm_disk, lambda c: c.args.full and not c.args.no_verify),
-    ("vm-target", step_vm_target, lambda c: not c.args.full and not c.args.no_verify),
+    ("vm-disk", step_vm_disk, lambda c: c.args.full and not c.args.no_verify and gate_remote(c)),
+    ("vm-target", step_vm_target, lambda c: not c.args.full and not c.args.no_verify and c.args.remote),
     ("check", step_check, lambda c: not c.args.full and not c.args.no_verify),
     ("verify", step_verify, lambda c: c.args.full and not c.args.no_verify),
     ("screens", step_screens, lambda c: c.args.full and not c.args.no_screens),
@@ -579,7 +635,10 @@ def parse_args(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("branches", nargs="*")
     ap.add_argument("--allow-ahead", action="store_true", help="land on top of unpushed merges already on main (normally refused)")
-    ap.add_argument("--full", action="store_true", help="the full gate: whole verify + screenshots (before a user build)")
+    ap.add_argument("--full", action="store_true", help="the full gate: verify (release + perf-layer + export) + one screenshot pass")
+    ap.add_argument("--full-both", action="store_true", help="--full with both profiles, both clippy passes and both screenshot passes")
+    ap.add_argument("--local", action="store_true", help="--full: run the verify on this PC even when a VM answers")
+    ap.add_argument("--remote", action="store_true", help="run the check (fast land) and the --full verify on the VM, as before")
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-screens", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
@@ -587,6 +646,8 @@ def parse_args(argv):
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     a.branches = list(dict.fromkeys(a.branches))
+    if a.full_both:
+        a.full = True
     return a
 
 
@@ -614,7 +675,7 @@ def run(argv, root=ROOT, report_dir=None, hooks=None):
         c.say(f"FAILED {e}")
         return final_line(c, False, e), 1
     finally:
-        if c.gate_started:  # the --full gate ran: its VM verify targets go, success or failure
+        if c.gate_started and c.gate_vm:  # the --full gate ran on the VM: its verify targets go, success or failure
             c.hooks.get("clean-verify-targets", step_clean_verify_targets)(c)
         if c.cleaned_start:  # the end clean-merged also runs when a step failed (verify), never on a dry run
             clean_merged(c, "end")
