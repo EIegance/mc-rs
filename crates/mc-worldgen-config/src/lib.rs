@@ -7,6 +7,7 @@
 //! * [`validate`]: readable range errors. [`presets`]: `vanilla` and a few examples.
 //! * [`frontier`]: the chunks that existed when a config version was activated (chunk blending, WG-C1).
 //! * [`bounds`]: [`WorldBounds`], the world's vertical range (WG-D2).
+//! * [`caves`]: the cave builder's extra carvers, fills, presets and the deep stone mix (WG-F6).
 //! * [`pack`]: `.mcwg` packs (a zip of a config and its custom biomes, WG-F5): write, read, check, map the biome ids onto a world.
 //! * [`store`]: the per-world `worldgen/` folder (versions by hash, active pointer, chunk stamps); [`biome_registry`]: the world's biome ids.
 //!
@@ -16,6 +17,7 @@ pub mod admin;
 pub mod biome_registry;
 pub mod bounds;
 pub mod canonical;
+pub mod caves;
 pub mod decimal;
 pub mod decoration;
 pub mod document;
@@ -36,5 +38,6 @@ pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FOR
 pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
 pub use decoration::*;
 pub use shaping::*;
+pub use caves::*;
 pub use types::*;
-pub use validate::{is_generatable_block, placing_reads_neighbours, validate, validate_with, Context, Issue};
+pub use validate::{is_generatable_block, placing_reads_neighbours, validate, validate_with, Context, Issue, MAX_EXTRA_CARVERS, MAX_STONE_MIX};

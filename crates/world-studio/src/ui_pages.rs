@@ -94,8 +94,15 @@ pub fn page_stats(page: Page, cx: &Cx) -> (usize, usize) {
         return (crate::vertical::changed_count(cx.cur), problems);
     }
     let insts = instances(cx.cur);
-    let mut changed = 0;
-    let mut problems = 0;
+    // (the cave builder's lists have no generated rows: their entries count as changes, the problems on them as problems)
+    let (mut changed, mut problems) = match page {
+        Page::Caves => (crate::caves_ui::list_len(cx.cur, "carvers.extra"), crate::caves_ui::problems_under(cx.issues, &["carvers.extra"])),
+        Page::Deep => (
+            crate::caves_ui::list_len(cx.cur, "deep.carvers.extra") + crate::caves_ui::list_len(cx.cur, "deep.stone_mix"),
+            crate::caves_ui::problems_under(cx.issues, &["deep.carvers.extra", "deep.stone_mix"]),
+        ),
+        _ => (0, 0),
+    };
     for i in &insts {
         let Some(spec) = i.spec else { continue };
         if schema::locate(&i.pattern).is_some_and(|(p, _)| p == page) {
@@ -113,6 +120,12 @@ pub fn page_of_issue(path: &str) -> Option<Page> {
     }
     if path.starts_with("bands") || path.starts_with("band_biomes") {
         return Some(Page::Vertical);
+    }
+    if path.starts_with("carvers.extra") {
+        return Some(Page::Caves);
+    }
+    if path.starts_with("deep.carvers.extra") || path.starts_with("deep.stone_mix") {
+        return Some(Page::Deep);
     }
     let pat = schema::pattern_of(path);
     // a parent path names a group of values: the page of its first value
@@ -345,6 +358,9 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
             Section::BiomeTable => biome_table(ui, cx, ops),
             Section::Ores => ores(ui, cx, &insts, ops, OreList::Surface),
             Section::DeepOres => ores(ui, cx, &insts, ops, OreList::Deep),
+            Section::CavePreset(deep) => crate::caves_ui::preset_bar(ui, cx, ops, *deep),
+            Section::ExtraCarvers(deep) => crate::caves_ui::extra_carvers(ui, cx, ops, *deep),
+            Section::StoneMix => crate::caves_ui::stone_mix(ui, cx, ops),
             Section::Decorators => decorators(ui, cx, &insts, ops),
             Section::Bands => crate::vertical::rules(ui, cx, ops),
             Section::BandBiomes => crate::vertical::biomes(ui, cx, ops),
@@ -367,6 +383,10 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
             Section::BiomeTable => Some("layers.biome_table"),
             Section::Ores => Some("ores"),
             Section::DeepOres => Some("deep.ores"),
+            Section::CavePreset(_) => continue,
+            Section::ExtraCarvers(false) => Some("carvers.extra"),
+            Section::ExtraCarvers(true) => Some("deep.carvers.extra"),
+            Section::StoneMix => Some("deep.stone_mix"),
             Section::Decorators => Some("decorators"),
             Section::Bands => Some("bands"),
             Section::BandBiomes | Section::SurfaceBiomes => Some("band_biomes"),

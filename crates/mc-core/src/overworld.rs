@@ -47,6 +47,7 @@ const NOISE_BOUND: f64 = 1.6;
 const REFERENCE_ROWS: f64 = 17.0;
 
 mod blend_gen;
+mod extra_carvers;
 mod shaping;
 #[cfg(test)]
 mod tall_tests;
@@ -735,6 +736,26 @@ pub fn carve_chunk(
     custom: &crate::biome::CustomBiomes,
     after: &mut dyn FnMut(usize, &[u8]),
 ) {
+    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, biomes, custom, true, after);
+}
+
+/// [`carve_chunk`] for the deep band (WG-D8): a column of 128 rows without column biomes, so the extra carvers ignore their biome lists.
+pub fn carve_chunk_deep(seed: i64, carvers: &CarverConfig, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
+    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, &[0i32; 256], &crate::biome::CustomBiomes::default(), false, &mut |_, _| {});
+}
+
+#[allow(clippy::too_many_arguments)]
+fn carve_chunk_inner(
+    seed: i64,
+    carvers: &CarverConfig,
+    chunk_x: i32,
+    chunk_z: i32,
+    blocks: &mut [u8],
+    biomes: &[i32],
+    custom: &crate::biome::CustomBiomes,
+    column_biomes: bool,
+    after: &mut dyn FnMut(usize, &[u8]),
+) {
     // World.getBiome(x, z) inside the chunk being generated: never loaded yet, so the biome source - the same
     // ids as `biomes` (index x | z << 4).
     let surface_at = |x: i32, z: i32| custom.get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
@@ -748,6 +769,10 @@ pub fn carve_chunk(
     if carvers.ravines.enabled {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Ravines);
         ravines.place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start);
+    }
+    // the cave builder's extra carvers (WG-F6; none in a vanilla config)
+    if !carvers.extra.is_empty() {
+        extra_carvers::carve_extras(seed, carvers, (chunk_x, chunk_z), blocks, column_biomes.then_some(biomes), &surface_at);
     }
     after(3, blocks);
 }
@@ -794,6 +819,24 @@ fn carve_chunk_mixed(
                 }
             }
         }
+        if stage == 3 {
+            // the extra carvers (WG-F6): each start belongs to one config as above; the noise caves are the new config's
+            let any = !carvers.extra.is_empty() || plan.olds.iter().flatten().any(|c| !c.carvers.extra.is_empty());
+            if any {
+                let owner = |sx: i32, sz: i32| -> &CarverConfig {
+                    let old = plan.map.start(sx, sz).and_then(|(d, i)| {
+                        let cfg = plan.olds[i].as_ref()?;
+                        (d <= band(&cfg.carvers)).then_some(i)
+                    });
+                    match old {
+                        Some(i) => &plan.olds[i].as_ref().expect("config present").carvers,
+                        None => carvers,
+                    }
+                };
+                let foreign = plan.olds.iter().flatten().flat_map(|c| c.carvers.extra.iter()).filter(|e| e.enabled).map(|e| e.reach_chunks()).max().unwrap_or(0);
+                extra_carvers::carve_extras_owned(seed, carvers, (chunk_x, chunk_z), blocks, Some(biomes), &surface_at, &owner, foreign);
+            }
+        }
         after(stage, blocks);
     }
 }
@@ -807,6 +850,8 @@ struct Carver {
     /// Carved cells below this y are lava; carving stops at `max_y`.
     lava_level: i32,
     max_y: i32,
+    /// What the cells below `lava_level` become (lava in vanilla).
+    liquid: crate::gen_config::Fill,
     random: JavaRandom,
     /// `RavineWorldCarver.buffer` (instance field, refilled per ravine).
     ravine_widths: [f32; 1024],
@@ -823,6 +868,7 @@ impl Carver {
             ravines: cfg.ravines,
             lava_level: cfg.lava_level,
             max_y: cfg.max_y,
+            liquid: cfg.liquid,
             random: JavaRandom::new(0),
             ravine_widths: [0.0; 1024],
         }
@@ -892,7 +938,10 @@ impl Carver {
             if crate::gen_draw::one_in(&self.random, c.room_chance) {
                 // carveRoom(random.nextLong(), ...): the seed is drawn before the room's width.
                 let seed = self.random.next_long();
-                let width = 1.0f32 + self.random.next_float() * 6.0f32;
+                let mut width = 1.0f32 + self.random.next_float() * 6.0f32;
+                if c.size != 1.0 {
+                    width *= c.size as f32;
+                }
                 self.carve_tunnel(seed, chunk_x, chunk_z, blocks, s, x, y, z, width, 0.0, 0.0, -1, -1, 0.5);
                 tunnels += self.random.next_int_bounded(c.extra_tunnels);
             }
@@ -902,6 +951,9 @@ impl Carver {
                 let mut width = self.random.next_float() * 2.0f32 + self.random.next_float();
                 if self.random.next_int_bounded(10) == 0 {
                     width *= self.random.next_float() * self.random.next_float() * 3.0f32 + 1.0f32;
+                }
+                if c.size != 1.0 {
+                    width *= c.size as f32;
                 }
                 let seed = self.random.next_long();
                 self.carve_tunnel(seed, chunk_x, chunk_z, blocks, s, x, y, z, width, yaw, pitch, 0, 0, 1.0);
@@ -1020,7 +1072,7 @@ impl Carver {
                         chunk_z,
                         blocks,
                         surface_at,
-                        (self.lava_level, self.max_y),
+                        (self.lava_level, self.max_y, self.liquid),
                         x,
                         y,
                         z,
@@ -1048,7 +1100,10 @@ impl Carver {
             let z = start_z.wrapping_mul(16).wrapping_add(self.random.next_int_bounded(16)) as f64;
             let yaw = self.random.next_float() * PI_F * 2.0f32;
             let pitch = (self.random.next_float() - 0.5f32) * 2.0f32 / 8.0f32;
-            let width = (self.random.next_float() * 2.0f32 + self.random.next_float()) * 2.0f32;
+            let mut width = (self.random.next_float() * 2.0f32 + self.random.next_float()) * 2.0f32;
+            if rv.size != 1.0 {
+                width *= rv.size as f32;
+            }
             let seed = self.random.next_long();
             self.carve_ravine(seed, chunk_x, chunk_z, blocks, s, x, y, z, width, yaw, pitch, 0, 0, rv.height_ratio);
         }
@@ -1130,7 +1185,7 @@ impl Carver {
                         chunk_z,
                         blocks,
                         surface_at,
-                        (self.lava_level, self.max_y),
+                        (self.lava_level, self.max_y, self.liquid),
                         x,
                         y,
                         z,
@@ -1160,7 +1215,7 @@ fn carve_ellipsoid(
     chunk_z: i32,
     blocks: &mut [u8],
     surface_at: SurfaceAt,
-    (lava_level, max_y): (i32, i32),
+    (lava_level, max_y, liquid): (i32, i32, crate::gen_config::Fill),
     x: f64,
     y: f64,
     z: f64,
@@ -1197,6 +1252,8 @@ fn carve_ellipsoid(
     if z1 > 16 {
         z1 = 16;
     }
+    // (a flooded cave: water in the box below the fill level is the cave's own, only water above it stops the carving)
+    let water_floor = if liquid == crate::gen_config::Fill::Water { lava_level } else { 0 };
     let mut water = false;
     let mut bx = x0;
     while !water && bx < x1 {
@@ -1207,7 +1264,7 @@ fn carve_ellipsoid(
                 let idx = (bx * 16 + bz) * col_h + by;
                 if (0..col_h).contains(&by) {
                     let b = blocks[idx as usize];
-                    if b == block::FLOWING_WATER || b == block::WATER {
+                    if (b == block::FLOWING_WATER || b == block::WATER) && by >= water_floor {
                         water = true;
                     }
                     if by != y0 - 1 && bx != x0 && bx != x1 - 1 && bz != z0 && bz != z1 - 1 {
@@ -1240,7 +1297,11 @@ fn carve_ellipsoid(
                         }
                         if b == block::STONE || b == block::DIRT || b == block::GRASS {
                             if by < lava_level {
-                                blocks[idx as usize] = block::FLOWING_LAVA;
+                                blocks[idx as usize] = match liquid {
+                                    crate::gen_config::Fill::Lava => block::FLOWING_LAVA,
+                                    crate::gen_config::Fill::Water => block::WATER,
+                                    crate::gen_config::Fill::Air => block::AIR,
+                                };
                             } else {
                                 blocks[idx as usize] = block::AIR;
                                 // (tall terrain: the snow layer on the carved block falls with it; the surface builder of a vanilla config places none)
