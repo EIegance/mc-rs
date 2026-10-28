@@ -118,7 +118,7 @@ fn a_custom_biome_appears_at_about_its_configured_weight() {
     let side = 4000; // 16 000 x 16 000 blocks
     let base = counts(&GenConfig::default(), SEED, side);
     let land: f64 = base.iter().filter(|(&id, _)| ![0, 7, 10, 11, 14, 15, 16].contains(&id)).map(|(_, &n)| n as f64).sum();
-    assert!(base.get(&CRYSTAL).is_none());
+    assert!(!base.contains_key(&CRYSTAL));
     for (weight, climate) in [(1.0, Climate::Temperate), (7.0, Climate::Temperate), (21.0, Climate::Temperate)] {
         let m = counts(&with_crystal(weight, climate), SEED, side);
         let got = m.get(&CRYSTAL).copied().unwrap_or(0) as f64;
