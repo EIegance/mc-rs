@@ -46,6 +46,14 @@ pub struct Input<'a> {
     pub real: Option<RealWorld>,
 }
 
+/// The builder's forced biome (WG-F3): the biome at the middle of the area, in a disc of `radius` blocks (a huge radius = the whole area is the biome),
+/// the seed's own biomes around it. Made by the generator's own test-bed hook (`LayerConfig::test_bed`), never part of a document.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Force {
+    pub biome: i32,
+    pub radius: i32,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Slice {
     on: bool,
@@ -108,6 +116,13 @@ pub struct View3d {
     deep: bool,
     /// MC_STUDIO_3D `ycut` in world y, applied once `deep` is known.
     ycut_world: Option<i32>,
+    /// WG-F3: the builder's forced biome; `None` for the plain 3D view.
+    force: Option<Force>,
+    /// Smallest and largest area side the slider offers (the builder keeps its areas small).
+    n_min: i32,
+    n_max: i32,
+    /// The isometric camera's zoom of a framed area (1.0 = the 3D tab's; the builder looks closer at its small areas).
+    iso_scale: f32,
     /// The world top (WG-D7) the camera is framed for: 256 for a vanilla-height config.
     cam_top: i32,
     // numbers
@@ -165,6 +180,10 @@ impl View3d {
             cam_framed_for: 16,
             deep: false,
             ycut_world: None,
+            force: None,
+            n_min: MIN_N,
+            n_max: MAX_N,
+            iso_scale: 1.0,
             cam_top: 256,
             seed: 0,
             first_view: None,
@@ -180,7 +199,49 @@ impl View3d {
         self.apply_spec(&v);
     }
 
-    fn apply_spec(&mut self, spec: &str) {
+    /// The builder's forced biome (WG-F3); changing it remakes the area through the debounce like any other edit.
+    pub fn set_force(&mut self, f: Option<Force>) {
+        self.force = f;
+    }
+
+    /// The area side (chunks), the slider's largest value, and the point the area is centred on (blocks).
+    pub fn set_area(&mut self, n: i32, n_min: i32, n_max: i32) {
+        self.n_min = n_min.clamp(MIN_N, MAX_N);
+        self.n_max = n_max.clamp(self.n_min, MAX_N);
+        self.n = n.clamp(self.n_min, self.n_max);
+    }
+
+    /// How close the isometric camera frames an area (the builder's small areas fill the picture at 0.7).
+    pub fn set_iso_scale(&mut self, k: f32) {
+        self.iso_scale = k;
+    }
+
+    pub fn n(&self) -> i32 {
+        self.n
+    }
+
+    /// Frames the area again for another camera (the builder starts isometric).
+    pub fn set_camera(&mut self, mode: CamMode) {
+        self.reframe(mode);
+    }
+
+    /// The middle of the area in blocks: where the forced disc is centred (the middle chunk's centre).
+    pub fn bed_centre(&self) -> (i32, i32) {
+        let (cx0, cz0) = self.area_origin();
+        ((cx0 + self.n / 2) * 16 + 8, (cz0 + self.n / 2) * 16 + 8)
+    }
+
+    /// The config the generator gets: the document's, with the forced disc when the view is a test bed.
+    fn forced_gen(&self, gen: &GenConfig) -> GenConfig {
+        let mut g = gen.clone();
+        if let Some(f) = self.force {
+            let (x, z) = self.bed_centre();
+            g.layers.test_bed = Some(mc_worldgen_config::ForceBiome { biome: f.biome, cx: x, cz: z, radius: f.radius });
+        }
+        g
+    }
+
+    pub fn apply_spec(&mut self, spec: &str) {
         let mut cam_mode = None;
         let (mut yaw, mut pitch, mut dist) = (None, None, None);
         let mut target_y: Option<f32> = None;
@@ -275,6 +336,7 @@ impl View3d {
 
     fn reframe(&mut self, mode: CamMode) {
         self.cam = Camera::framing(mode, self.region_width());
+        self.cam.iso_half *= self.iso_scale;
         self.cam.lift(self.cam_top);
         self.cam.drop_for_deep(self.bias());
         self.cam_framed_for = self.n;
@@ -378,11 +440,15 @@ impl View3d {
     }
 
     fn gen_arc(&mut self, hash: &str, gen: &GenConfig) -> Arc<GenConfig> {
+        let key = match self.force {
+            Some(f) => format!("{hash}|{f:?}|{:?}", self.bed_centre()),
+            None => hash.to_string(),
+        };
         match &self.gen_arc {
-            Some((h, a)) if h == hash => a.clone(),
+            Some((h, a)) if *h == key => a.clone(),
             _ => {
-                let a = Arc::new(gen.clone());
-                self.gen_arc = Some((hash.to_string(), a.clone()));
+                let a = Arc::new(self.forced_gen(gen));
+                self.gen_arc = Some((key, a.clone()));
                 a
             }
         }
@@ -398,7 +464,7 @@ impl View3d {
             return;
         }
         let (cx0, cz0) = self.area_origin();
-        let mut token = format!("{}|{}|{}|{}|{}|{}", input.hash, input.seed, cx0, cz0, self.n, self.deep);
+        let mut token = format!("{}|{}|{}|{}|{}|{}|{:?}", input.hash, input.seed, cx0, cz0, self.n, self.deep, self.force);
         if self.blend_on {
             token = format!("blend|{token}|{:?}", self.real);
         }
@@ -602,12 +668,16 @@ impl View3d {
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
-        self.blend_controls(ui);
+        if self.force.is_none() {
+            self.blend_controls(ui);
+        }
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("Seed {}", self.seed)).weak());
+            if self.force.is_none() {
+                ui.label(RichText::new(format!("Seed {}", self.seed)).weak());
+            }
             ui.label("Area");
             let mut n = self.n;
-            if ui.add(egui::Slider::new(&mut n, MIN_N..=if self.blend_on { MAX_FULL } else { MAX_N }).suffix(" chunks")).on_hover_text("Chunks per side. Beyond 32 the outer ring is terrain only (no decoration).").changed() {
+            if ui.add(egui::Slider::new(&mut n, self.n_min..=if self.blend_on { MAX_FULL } else { self.n_max }).suffix(" chunks")).on_hover_text("Chunks per side. Beyond 32 the outer ring is terrain only (no decoration).").changed() {
                 self.n = n;
             }
             ui.label("X");

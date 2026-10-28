@@ -155,12 +155,14 @@ impl Keys {
             // (the vertical biomes, WG-E1, decide surface blocks; WG-E3: only what generation reads of a band biome, so a colour or a
             // spawn list edit remakes nothing)
             base: format!(
-                "{seed}|{}|{}|{}|{}|{}",
+                "{seed}|{}|{}|{}|{}|{}|{:?}",
                 j(serde_json::to_string(&gen.terrain)),
                 j(serde_json::to_string(&gen.surface)),
                 j(serde_json::to_string(&gen.layers)),
                 j(serde_json::to_string(&gen.bands)),
-                band_surface_key(gen)
+                band_surface_key(gen),
+                // (WG-F3) the builder's forced biome is not serialised with the layers, so it is part of the key by itself
+                gen.layers.test_bed
             ),
             carve: j(serde_json::to_string(&gen.carvers)),
             pop: format!(
@@ -1083,5 +1085,105 @@ mod tests {
         assert_eq!(g.update(&r(&edited, true)), Change3d::Deep, "switched on");
         assert_eq!(g.update(&r(&base, true)), Change3d::Deep, "edited while shown");
         assert_eq!(g.update(&r(&base, false)), Change3d::Deep, "switched off");
+    }
+    /// A shaped surface biome (id 40) placed in the layers: what the builder previews.
+    fn shaped_config() -> GenConfig {
+        use mc_worldgen_config::*;
+        let mut c = GenConfig::default();
+        let mut b = BandBiome::frozen_peaks();
+        b.name = "terraced_highlands".into();
+        b.title = "Terraced Highlands".into();
+        b.id = 40;
+        b.decorator.biome = 40;
+        b.kind = BiomeKind::ExtremeHills;
+        b.snowy = false;
+        b.temperature = 0.4;
+        b.top_block = 2;
+        b.filler_block = 3;
+        b.base_height = Some(0.9);
+        b.height_variation = Some(0.7);
+        b.shaping = Some(BiomeShaping { terraces: Some(Terraces { step: 10.0, smoothness: 0.0 }), ridged: Some(NoiseTerm::new(170.0, 40.0, 3)), ..Default::default() });
+        c.band_biomes = vec![b];
+        c.layers.placements.push(BiomePlacement { biome: 40, climate: Climate::Any, weight: 1.0 });
+        c
+    }
+
+    /// WG-F3: the builder's test bed. With no forced biome the preview is the server's, byte for byte. With a forced disc the terrain, caves and
+    /// biomes of every chunk beyond the disc and the blend margin are the plain ones, and so is everything (decoration too) upstream of the disc in
+    /// the population order: a population writes into the +x / +z neighbours, so a changed chunk can change the trees of the chunks after it,
+    /// exactly as it does on the server (the preview shows one valid order; question 12).
+    #[test]
+    fn a_test_bed_is_the_servers_outside_the_disc() {
+        let seed = 20261028;
+        let mut gen = shaped_config();
+        // (villages and temples ask the biome they stand in, so a forced disc can remove one and the chunks round it change)
+        gen.structures.village = false;
+        gen.structures.temple = false;
+        // (raw chunks: terrain + caves, the first message of each chunk; full chunks: the end state)
+        let area = |g: &GenConfig| {
+            let mut gen3 = Gen3d::new(3);
+            gen3.update(&req(seed, g, -6, -6, 13));
+            let (mut raw, mut full) = (HashMap::new(), HashMap::new());
+            let t = Instant::now();
+            while gen3.running {
+                assert!(t.elapsed() < Duration::from_secs(120));
+                for m in gen3.poll() {
+                    if let Msg3::Chunk { data, .. } = m {
+                        let map = if data.kind == Kind::Full { &mut full } else { &mut raw };
+                        map.insert((data.cx, data.cz), data);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            (raw, full)
+        };
+        let (plain_raw, plain) = area(&gen);
+        assert_eq!((plain.len(), plain_raw.len()), (169, 169));
+        let mut bed = gen.clone();
+        // (1) a test bed that forces nothing is the plain preview
+        bed.layers.test_bed = Some(mc_worldgen_config::ForceBiome { biome: 40, cx: 8, cz: 8, radius: 0 });
+        let (none_raw, none) = area(&bed);
+        for (k, c) in &plain {
+            assert!(c.ids == none[k].ids && c.meta == none[k].meta && c.biomes == none[k].biomes, "chunk {k:?} differs with no forced biome");
+            assert!(plain_raw[k].ids == none_raw[k].ids, "raw chunk {k:?} differs with no forced biome");
+        }
+        // (2) a forced disc
+        let force = mc_worldgen_config::ForceBiome { biome: 40, cx: 8, cz: 8, radius: 24 };
+        bed.layers.test_bed = Some(force);
+        let (forced_raw, forced) = area(&bed);
+        let margin = (force.radius + 56) as f64;
+        let (mut raw_same, mut full_same, mut differ) = (0, 0, 0);
+        for &(cx, cz) in forced.keys() {
+            let (dx, dz) = ((cx * 16 + 8 - force.cx) as f64, (cz * 16 + 8 - force.cz) as f64);
+            let (c, p) = (&forced[&(cx, cz)], &plain[&(cx, cz)]);
+            if (dx * dx + dz * dz).sqrt() >= margin {
+                assert!(forced_raw[&(cx, cz)].ids == plain_raw[&(cx, cz)].ids && c.biomes == p.biomes, "terrain of chunk {cx},{cz} outside the test bed differs from the server");
+                raw_same += 1;
+                // (the decoration of the chunks that come before the disc in the +x / +z chain)
+                if dx <= -margin || dz <= -margin {
+                    assert!(c.ids == p.ids && c.meta == p.meta, "chunk {cx},{cz} upstream of the test bed differs from the server");
+                    full_same += 1;
+                }
+            } else if c.ids != p.ids {
+                differ += 1;
+            }
+        }
+        assert!(raw_same >= 80 && full_same >= 20 && differ >= 1, "{raw_same} terrain chunks / {full_same} decorated chunks checked outside, {differ} changed inside");
+        let mid = &forced[&(0, 0)];
+        assert!(mid.biomes.iter().all(|&b| b == 40), "the middle chunk is the forced biome");
+        assert!(!plain[&(0, 0)].biomes.iter().all(|&b| b == 40));
+    }
+
+    /// The forced disc is part of the base key (it is not serialised with the layers), so moving it remakes everything and keeping it remakes nothing.
+    #[test]
+    fn the_forced_disc_is_part_of_the_base_key() {
+        let gen = shaped_config();
+        let mut a = gen.clone();
+        a.layers.test_bed = Some(mc_worldgen_config::ForceBiome { biome: 40, cx: 0, cz: 0, radius: 48 });
+        let mut b = a.clone();
+        b.layers.test_bed = Some(mc_worldgen_config::ForceBiome { biome: 40, cx: 0, cz: 0, radius: 64 });
+        assert_eq!(Keys::of(1, &a).change_from(&Keys::of(1, &gen)), Change3d::Everything);
+        assert_eq!(Keys::of(1, &b).change_from(&Keys::of(1, &a)), Change3d::Everything);
+        assert_eq!(Keys::of(1, &b).change_from(&Keys::of(1, &b.clone())), Change3d::None);
     }
 }

@@ -33,6 +33,7 @@ pub mod biome {
 
 use biome::*;
 use mc_worldgen_config::decimal::{Chance, PickTable};
+use mc_worldgen_config::ForceBiome;
 
 pub use crate::gen_config::LayerConfig;
 
@@ -76,6 +77,8 @@ enum Kind {
     /// `OceanRiverMixerLayer`; the ids are the ocean-parent variants (and their shores) the rivers must not overwrite (WG-F1, empty for vanilla).
     OceanRiverMixer(Box<Layer>, Box<Layer>, Vec<i32>),
     VoronoiZoom(Box<Layer>),
+    /// WG-F3 test bed: a disc of the output forced to one biome. Only built when `LayerConfig::test_bed` is set (never for a server or a saved world).
+    Force(Box<Layer>, ForceBiome),
 }
 
 /// `Layer`'s seed fields and its LCG.
@@ -144,11 +147,19 @@ impl Layer {
         // returned mixer). Once seeded a layer is a pure function of its arguments: `chunkSeed` is reset by
         // `setChunkSeed` before every use and re-seeding with the same world seed is idempotent. So separate
         // identical instances give identical results.
-        let mut mixer = Self::mixer(cfg);
-        let mut voronoi = Layer::new(10, Kind::VoronoiZoom(Box::new(Self::mixer(cfg))));
+        let mut mixer = Self::forced(Self::mixer(cfg), cfg);
+        let mut voronoi = Layer::new(10, Kind::VoronoiZoom(Box::new(Self::forced(Self::mixer(cfg), cfg))));
         mixer.set_local_world_seed(seed);
         voronoi.set_local_world_seed(seed);
         (mixer, voronoi)
+    }
+
+    /// The test bed's forced disc on top of a stack (WG-F3); the stack itself for every config without one.
+    fn forced(stack: Layer, cfg: &LayerConfig) -> Layer {
+        match cfg.test_bed {
+            Some(f) if f.radius > 0 => Layer::new(11, Kind::Force(Box::new(stack), f)),
+            _ => stack,
+        }
     }
 
     /// The unseeded `OceanRiverMixerLayer` stack built by `Layer.init`.
@@ -242,7 +253,8 @@ impl Layer {
             | Kind::SubBiome(p, _)
             | Kind::Shore(p, _)
             | Kind::HumidLakes(p)
-            | Kind::VoronoiZoom(p) => p.set_local_world_seed(world_seed),
+            | Kind::VoronoiZoom(p)
+            | Kind::Force(p, _) => p.set_local_world_seed(world_seed),
         }
         let mut s = world_seed;
         for _ in 0..3 {
@@ -670,6 +682,16 @@ impl Layer {
             }
             Kind::VoronoiZoom(p) => {
                 out = voronoi_area(rng, p, x, z, sx, sz);
+            }
+            Kind::Force(p, f) => {
+                out = p.get_area(x, z, sx, sz);
+                for j in 0..sz {
+                    for i in 0..sx {
+                        if f.forces_cell(x.wrapping_add(i), z.wrapping_add(j)) {
+                            out[(i + j * sx) as usize] = f.biome;
+                        }
+                    }
+                }
             }
         }
         out

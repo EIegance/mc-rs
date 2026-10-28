@@ -7,7 +7,9 @@
 #![windows_subsystem = "windows"]
 
 mod atlas3d;
+mod builder;
 mod camera;
+mod curve_ui;
 mod flythrough;
 mod gen3d;
 mod gl3d;
@@ -19,6 +21,7 @@ mod mesh;
 mod map_ui;
 mod model;
 mod open;
+mod profile;
 mod schema;
 mod shaping_ui;
 mod side;
@@ -132,6 +135,10 @@ struct App {
     view3d: view3d::View3d,
     /// The side (X-Y) view of the preview pane (WG-E3).
     side: side_ui::SideView,
+    /// The biome builder's test bed and isometric slice (WG-F3).
+    builder: builder::BuilderView,
+    /// The valid config of the frame as the height profiles of the shaping rows read it (hash, config); WG-F3.
+    profile_gen: (String, std::sync::Arc<mc_worldgen_config::GenConfig>),
     /// The custom biome ids the opened world's registry already gave out (WG-E3: a new band biome skips them).
     reg_ids: Vec<i32>,
     tab: PreviewTab,
@@ -204,6 +211,8 @@ enum PreviewTab {
     View3d,
     /// The vertical cut coloured by biome (WG-E3).
     Side,
+    /// The biome builder: the test bed and the isometric slice (WG-F3).
+    Builder,
 }
 
 /// The custom biome ids the source world's (or server's) `worldgen/biome_ids.json` has given out; none for a pack or a preset.
@@ -247,6 +256,8 @@ impl App {
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
             side: side_ui::SideView::new(),
+            builder: builder::BuilderView::new(),
+            profile_gen: (String::new(), std::sync::Arc::new(mc_worldgen_config::GenConfig::default())),
             reg_ids: Vec::new(),
             tab: PreviewTab::Map,
             follow_page: true,
@@ -265,6 +276,10 @@ impl App {
         app.map.start_from_env();
         app.view3d.start_from_env();
         app.side.start_from_env();
+        app.builder.start_from_env();
+        if std::env::var("MC_STUDIO_TAB").is_ok_and(|t| t.eq_ignore_ascii_case("builder")) {
+            app.tab = PreviewTab::Builder;
+        }
         if std::env::var("MC_STUDIO_TAB").is_ok_and(|t| t.eq_ignore_ascii_case("3d")) {
             app.tab = PreviewTab::View3d;
         }
@@ -337,6 +352,16 @@ impl App {
         u8::try_from(id).ok()
     }
 
+    /// WG-F3: hands the shaping rows' height profiles the document of the frame (the last valid one while there are problems) and the preview seed.
+    fn publish_profiles(&mut self, ctx: &egui::Context) {
+        let valid = self.editor.issues().is_empty();
+        if valid && self.profile_gen.0 != self.editor.hash() {
+            self.profile_gen = (self.editor.hash().to_string(), std::sync::Arc::new(self.editor.cfg().gen.clone()));
+        }
+        let seed = self.builder.seed(self.map.seed());
+        profile::publish(ctx, Some(profile::Published { gen: self.profile_gen.1.clone(), hash: self.profile_gen.0.clone(), seed, paused: !valid }));
+    }
+
     /// A page was opened: with "follow the page" on, the preview switches to the view that shows its edits.
     fn follow_page_change(&mut self) {
         if self.page == self.last_page {
@@ -348,6 +373,8 @@ impl App {
         }
         let w = self.page.wiring();
         match w.show {
+            // (WG-F3) the Surface biomes page edits the biome the builder shows: opening it does not take the builder away
+            tweak::Show::Map if self.tab == PreviewTab::Builder && self.page == Page::Surface => {}
             tweak::Show::Map => self.tab = PreviewTab::Map,
             tweak::Show::View3d => self.tab = PreviewTab::View3d,
             tweak::Show::Side => self.tab = PreviewTab::Side,
@@ -687,6 +714,7 @@ impl App {
             PreviewTab::View3d => self.view3d.settled(),
             PreviewTab::Side => self.side.settled(),
             PreviewTab::Map => self.map.settled(),
+            PreviewTab::Builder => self.builder.settled(),
         }) && self.live.as_ref().is_none_or(|l| l.settled());
         let Some((path, asked)) = self.shot.as_mut() else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -736,6 +764,7 @@ impl eframe::App for App {
         self.poll_fly(ctx);
         self.follow_page_change();
         let ore_focus = self.ore_focus_block();
+        self.publish_profiles(ctx);
 
         let p = theme::palette(self.dark);
         if self.applied_dark != Some(p.dark) {
@@ -766,7 +795,7 @@ impl eframe::App for App {
 
             let body = egui::Rect::from_min_max(egui::pos2(inner.min.x, top.max.y + 6.0), inner.max);
             let left_w = 188.0;
-            let right_w = if self.tab == PreviewTab::Side { (body.width() * 0.5).clamp(300.0, 800.0) } else if self.map.wide() || self.tab == PreviewTab::View3d { (body.width() * 0.6).clamp(300.0, 900.0) } else { (body.width() * 0.32).clamp(240.0, 460.0) };
+            let right_w = if matches!(self.tab, PreviewTab::Side | PreviewTab::Builder) { (body.width() * 0.5).clamp(300.0, 800.0) } else if self.map.wide() || self.tab == PreviewTab::View3d { (body.width() * 0.6).clamp(300.0, 900.0) } else { (body.width() * 0.32).clamp(240.0, 460.0) };
             let left = egui::Rect::from_min_size(body.min, egui::vec2(left_w, body.height()));
             let right = egui::Rect::from_min_max(egui::pos2(body.max.x - right_w, body.min.y), body.max);
             let mid = egui::Rect::from_min_max(egui::pos2(left.max.x + 14.0, body.min.y), egui::pos2(right.min.x - 14.0, body.max.y));
@@ -797,7 +826,7 @@ impl eframe::App for App {
             }
 
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right));
-            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.tab, &mut self.follow_page, ore_focus, &self.source, &self.editor, &mut rui, &cx);
+            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.tab, &mut self.follow_page, ore_focus, &self.source, &self.editor, &mut rui, &cx);
 
             // thin rules between the columns
             let rule = if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) };
@@ -1071,13 +1100,14 @@ impl App {
 
     /// The preview pane: the 2D seed map (WG-B2) or the 3D view (WG-B3), and a summary of the changes.
     #[allow(clippy::too_many_arguments)]
-    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, tab: &mut PreviewTab, follow: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
+    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, tab: &mut PreviewTab, follow: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
         // the heading and the tabs stay put; the tab's content scrolls under them
         theme::heading(ui, "Preview");
         ui.horizontal(|ui| {
             ui.selectable_value(tab, PreviewTab::Map, "Seed map");
             ui.selectable_value(tab, PreviewTab::View3d, "3D view").on_hover_text("The real terrain and decoration of the seed around the spot picked on the map");
             ui.selectable_value(tab, PreviewTab::Side, "Side view").on_hover_text("A vertical cut through the terrain coloured by biome: the vertical biomes (bands) show as layers");
+            ui.selectable_value(tab, PreviewTab::Builder, "Biome builder").on_hover_text("Test bed: your biome forced at the middle of a small area with the seed's own biomes around it. Isometric slice: the biome alone, cut away. Both follow every edit");
             if *tab == PreviewTab::Map && map.picked().is_some() && ui.small_button("Show the picked spot in 3D").clicked() {
                 *tab = PreviewTab::View3d;
             }
@@ -1088,6 +1118,7 @@ impl App {
             PreviewTab::Map => map.progress(),
             PreviewTab::View3d => v3.progress(),
             PreviewTab::Side => side.progress(),
+            PreviewTab::Builder => builder.progress(),
         };
         ui.horizontal(|ui| match progress {
             Some((text, done, total)) if total > 0 => {
@@ -1116,6 +1147,13 @@ impl App {
                 PreviewTab::Side => {
                     map.follow(&input, ui.ctx());
                     side.show(ui, &side_ui::Input { gen: input.gen, hash: input.hash, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block() });
+                }
+                PreviewTab::Builder => {
+                    map.follow(&input, ui.ctx());
+                    let all = surface::all_biomes(cx.cur);
+                    let custom = surface::custom_biomes(cx.cur);
+                    let first_surface = vertical::arr(cx.cur, "band_biomes").iter().find(|b| b.get("base_height").is_some()).and_then(|b| b.get("id")?.as_i64());
+                    builder.show(ui, &builder::BuilderInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed(), biomes: &all, custom: &custom }, first_surface);
                 }
                 PreviewTab::View3d => {
                     map.follow(&input, ui.ctx());
@@ -1287,6 +1325,8 @@ mod tests {
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
             side: side_ui::SideView::new(),
+            builder: builder::BuilderView::new(),
+            profile_gen: (String::new(), std::sync::Arc::new(mc_worldgen_config::GenConfig::default())),
             reg_ids: Vec::new(),
             tab: PreviewTab::Map,
             follow_page: true,
@@ -1368,6 +1408,42 @@ mod tests {
         assert_eq!(app.ore_focus_block(), None);
     }
 
+    /// WG-F3: the Surface biomes page edits the biome the builder shows, so opening it keeps the builder; any other page that asks for the seed
+    /// map still takes the preview there. The shaping rows' profiles get the last valid document, and a document with problems only pauses them.
+    #[test]
+    fn the_builder_tab_stays_on_the_surface_page_and_the_profiles_follow_the_document() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        app.tab = PreviewTab::Builder;
+        app.page = Page::Surface;
+        app.follow_page_change();
+        assert_eq!(app.tab, PreviewTab::Builder);
+        app.page = Page::Biomes;
+        app.follow_page_change();
+        assert_eq!(app.tab, PreviewTab::Map);
+        app.tab = PreviewTab::Builder;
+        app.page = Page::Surface;
+        app.follow_page_change();
+        assert_eq!(app.tab, PreviewTab::Builder, "from any page");
+        app.tab = PreviewTab::View3d;
+        app.page = Page::Biomes;
+        app.follow_page_change();
+        app.page = Page::Surface;
+        app.follow_page_change();
+        assert_eq!(app.tab, PreviewTab::Map, "only the builder tab is kept: another tab follows the page's own wiring (the seed map)");
+        // profiles
+        let h0 = app.editor.hash().to_string();
+        app.publish_profiles(&ctx);
+        assert_eq!(app.profile_gen.0, h0);
+        app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 1.0);
+        app.publish_profiles(&ctx);
+        assert_eq!((app.profile_gen.0.as_str(), app.profile_gen.1.terrain.sea_level), (app.editor.hash(), 70));
+        app.apply(vec![Op::Set("terrain.sea_level".into(), json!(9999))], 2.0);
+        assert!(!app.editor.issues().is_empty());
+        app.publish_profiles(&ctx);
+        assert_eq!(app.profile_gen.1.terrain.sea_level, 70, "a document with problems keeps the last valid one");
+    }
+
     #[test]
     fn a_world_the_game_holds_is_read_only() {
         let mut app = App {
@@ -1394,6 +1470,8 @@ mod tests {
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
             side: side_ui::SideView::new(),
+            builder: builder::BuilderView::new(),
+            profile_gen: (String::new(), std::sync::Arc::new(mc_worldgen_config::GenConfig::default())),
             reg_ids: Vec::new(),
             tab: PreviewTab::Map,
             follow_page: true,

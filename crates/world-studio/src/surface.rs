@@ -35,7 +35,7 @@ pub fn label(cur: &Value, id: i64) -> String {
 }
 
 /// Every biome that can be named as a parent, neighbour or shore: the vanilla 23, then the custom ones.
-fn all_biomes(cur: &Value) -> Vec<(i64, String)> {
+pub(crate) fn all_biomes(cur: &Value) -> Vec<(i64, String)> {
     BIOME_NAMES.iter().enumerate().map(|(i, n)| (i as i64, (*n).to_string())).chain(custom_biomes(cur)).collect()
 }
 

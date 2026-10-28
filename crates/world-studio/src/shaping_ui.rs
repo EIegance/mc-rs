@@ -1,6 +1,6 @@
 //! The shaping toolkit rows of a surface biome (WG-F2): extra density terms (ridged and billow noise, a height curve, terraces, cliffs,
 //! overhang, peak height), the blend radius and the surface rules, as plain numeric fields plus list editors for the curve points and the
-//! rules. The polished curve editors are WG-F3. The edits are pure functions of the document (the tests run them through the real `Editor`
+//! rules. WG-F3 adds the graph editor of the height curve (`curve_ui`) and a height profile chart under every term (`profile`); the numeric rows stay. The edits are pure functions of the document (the tests run them through the real `Editor`
 //! and the validator); the drawing only calls them. An optional part of the config is a key that is present or absent in the document, so
 //! switching a part on writes its default object, switching it off takes the key away (one undo step each).
 
@@ -8,6 +8,7 @@ use eframe::egui::{self, Ui};
 use serde_json::{json, Map, Value};
 
 use crate::model::get;
+use crate::profile::Term;
 use crate::schema::Kind;
 use crate::ui_pages::{control, Cx, Op};
 use crate::vertical::{arr, field_row, issues_under, show_issues};
@@ -220,6 +221,16 @@ fn opt_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, parent: &str, key: &str
     ui.end_row();
 }
 
+/// A chart row: the height profile of the biome with `term` (WG-F3), made by the real generator.
+fn profile_row(ui: &mut Ui, label: &str, tip: &str, biome: &Value, term: Term) {
+    let Some(id) = biome.get("id").and_then(Value::as_i64) else { return };
+    ui.label(label).on_hover_text(tip);
+    ui.vertical(|ui| crate::profile::chart(ui, id, term));
+    ui.end_row();
+}
+
+const PROFILE_TIP: &str = "The ground this biome makes along a 512 block line, made by the world generator itself with the biome over the whole stretch (no neighbours). Grey: the biome without any term; green: with this term alone.";
+
 /// The rows of the shaping toolkit of band biome `sel` (`p` = `band_biomes[sel]`, `biome` its object).
 pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut Vec<Op>) {
     let sp = format!("{p}.shaping");
@@ -235,6 +246,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut 
     );
     if shaping.is_some() {
         let has = |k: &str| shaping.and_then(|s| s.get(k)).is_some();
+        profile_row(ui, "Profile (all terms)", "The ground this biome makes along a 512 block line with every term on, made by the world generator itself with the biome over the whole stretch. Grey: the biome without any term.", biome, Term::All);
         for (key, label, tip) in [
             ("ridged", "Ridged noise", "Sharp crests: (1 - |noise|) squared, 0 to 1, times the amplitude, added to the ground height. Scale = wavelength of the largest feature."),
             ("billow", "Billow noise", "Rounded humps: |noise|, 0 to 1, times the amplitude, added to the ground height."),
@@ -244,6 +256,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut 
                 field_row(ui, cx, "   Scale (blocks)", "Wavelength of the largest feature (16 to 4096); each further octave halves it.", &format!("{sp}.{key}.scale"), SCALE, ops);
                 field_row(ui, cx, "   Amplitude (blocks)", "How far the term moves the ground at full strength (negative digs).", &format!("{sp}.{key}.amplitude"), AMPLITUDE, ops);
                 field_row(ui, cx, "   Octaves", "1 to 6 layers of noise.", &format!("{sp}.{key}.octaves"), OCTAVES, ops);
+                profile_row(ui, "   Profile", PROFILE_TIP, biome, Term::Only(if key == "ridged" { "ridged" } else { "billow" }));
             }
         }
         switch_row(
@@ -257,11 +270,13 @@ pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut 
         );
         if has("height_curve") {
             curve_rows(ui, cx, sel, &format!("{sp}.height_curve"), ops);
+            profile_row(ui, "   Profile", PROFILE_TIP, biome, Term::Only("height_curve"));
         }
         switch_row(ui, cx, "Terraces", "The ground height is snapped to steps; the terrain's own noise is damped on the treads.", has("terraces"), |on| set_term(cx.cur, sel, "terraces", on), ops);
         if has("terraces") {
             field_row(ui, cx, "   Step height", "Blocks per step (2 to 64).", &format!("{sp}.terraces.step"), Kind::Float { lo: 2.0, hi: 64.0, open_lo: false }, ops);
             field_row(ui, cx, "   Smoothness", "0 = flat treads and sheer risers, 1 = no terracing left; also how much terrain noise survives on the treads.", &format!("{sp}.terraces.smoothness"), UNIT, ops);
+            profile_row(ui, "   Profile", PROFILE_TIP, biome, Term::Only("terraces"));
         }
         switch_row(ui, cx, "Cliffs", "Along the contours of a noise the ground steps by a height; the sharper, the steeper the face.", has("cliffs"), |on| set_term(cx.cur, sel, "cliffs", on), ops);
         if has("cliffs") {
@@ -269,6 +284,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut 
             field_row(ui, cx, "   Step height", "How high the cliff is (blocks, negative = a drop).", &format!("{sp}.cliffs.height"), Kind::Float { lo: -256.0, hi: 256.0, open_lo: false }, ops);
             field_row(ui, cx, "   Threshold", "The noise level (0 to 1) where the cliff lies; 0.5 puts half the land on each level.", &format!("{sp}.cliffs.threshold"), UNIT, ops);
             field_row(ui, cx, "   Sharpness", "0 = a gentle slope, 1 = a sheer face.", &format!("{sp}.cliffs.sharpness"), UNIT, ops);
+            profile_row(ui, "   Profile", PROFILE_TIP, biome, Term::Only("cliffs"));
         }
         switch_row(ui, cx, "Overhang", "Strengthens the positive part of the 3D terrain noise: ledges, arches and floating bits grow.", has("overhang"), |on| set_term(cx.cur, sel, "overhang", on), ops);
         if has("overhang") {
@@ -277,6 +293,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut 
         switch_row(ui, cx, "Peak height", "The y the biome's crests reach (the biome is lifted and its relief grown until they do). At most the config's terrain.max_height.", has("peak_height"), |on| set_term(cx.cur, sel, "peak_height", on), ops);
         if has("peak_height") {
             field_row(ui, cx, "   Peak y", "From the sea level + 8 up to terrain.max_height.", &format!("{sp}.peak_height"), Kind::Int { lo: 0, hi: 2048 }, ops);
+            profile_row(ui, "   Profile", PROFILE_TIP, biome, Term::Only("peak_height"));
         }
         switch_row(
             ui,
@@ -311,6 +328,9 @@ fn curve_rows(ui: &mut Ui, cx: &Cx, sel: usize, cp: &str, ops: &mut Vec<Op>) {
         field_row(ui, cx, "   Noise scale", "Wavelength of the largest feature of the curve's noise (16 to 4096).", &format!("{cp}.scale"), SCALE, ops);
         field_row(ui, cx, "   Noise octaves", "1 to 6.", &format!("{cp}.octaves"), OCTAVES, ops);
     }
+    ui.label("   Graph").on_hover_text("Drag the points; double-click empty space to add one, double-click a point to remove it. The numbers below are the same values.");
+    ui.vertical(|ui| crate::curve_ui::graph(ui, cx, sel, ops));
+    ui.end_row();
     ui.label("   Points").on_hover_text("In increasing order of the input; flat beyond the first and last point.");
     ui.vertical(|ui| {
         let n = arr(cx.cur, &format!("{cp}.points")).len();
