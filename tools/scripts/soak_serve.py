@@ -437,7 +437,7 @@ def main(argv):
             p.add_argument("--bin", required=True)
             p.add_argument("--out", required=True)
         else:
-            p.add_argument("--vm", default="aws")
+            p.add_argument("--vm", default="oracle")
     a = ap.parse_args(argv)
     return cmd_run(a) if a.cmd == "run" else cmd_vm(a)
 

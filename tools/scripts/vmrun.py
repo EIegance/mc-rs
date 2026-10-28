@@ -1,7 +1,7 @@
 import sys
 import os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import remote
-vm = "aws"
+vm = "oracle"
 args = sys.argv[1:]
 if args and args[0] in ("aws", "oracle"):
     vm, args = args[0], args[1:]
