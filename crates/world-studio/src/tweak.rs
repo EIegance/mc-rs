@@ -203,9 +203,11 @@ mod tests {
     /// weather flags only the population, colours / titles / spawns nothing.
     #[test]
     fn band_edits_remake_only_what_they_change() {
-        let mut base = GenConfig::default();
-        base.band_biomes = vec![mc_worldgen_config::BandBiome::deep_caverns(), mc_worldgen_config::BandBiome::frozen_peaks()];
-        base.bands = vec![mc_worldgen_config::BandRule::deep_caverns(), mc_worldgen_config::BandRule::frozen_peaks()];
+        let base = GenConfig {
+            band_biomes: vec![mc_worldgen_config::BandBiome::deep_caverns(), mc_worldgen_config::BandBiome::frozen_peaks()],
+            bands: vec![mc_worldgen_config::BandRule::deep_caverns(), mc_worldgen_config::BandRule::frozen_peaks()],
+            ..GenConfig::default()
+        };
         let k0 = Keys::of(7, &base);
         let change = |f: &dyn Fn(&mut GenConfig)| {
             let mut g = base.clone();

@@ -294,7 +294,7 @@ fn present_of(s: &Slice) -> Vec<Present> {
         *m.entry((if band { s.band[i] } else { s.column[i] }, band)).or_insert(0) += 1;
     }
     let mut v: Vec<Present> = m.into_iter().map(|((id, band), blocks)| Present { id, band, blocks }).collect();
-    v.sort_by(|a, b| b.blocks.cmp(&a.blocks));
+    v.sort_by_key(|p| std::cmp::Reverse(p.blocks));
     v
 }
 
@@ -401,9 +401,7 @@ mod tests {
     #[test]
     fn the_tab_follows_the_document_and_makes_a_picture() {
         let ctx = egui::Context::default();
-        let mut gen = GenConfig::default();
-        gen.band_biomes = vec![mc_worldgen_config::BandBiome::deep_caverns()];
-        gen.bands = vec![mc_worldgen_config::BandRule::deep_caverns()];
+        let gen = GenConfig { band_biomes: vec![mc_worldgen_config::BandBiome::deep_caverns()], bands: vec![mc_worldgen_config::BandRule::deep_caverns()], ..GenConfig::default() };
         let mut v = SideView::new();
         v.n = 4;
         fn input<'a>(g: &'a GenConfig, hash: &'a str) -> Input<'a> {

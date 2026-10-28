@@ -397,7 +397,7 @@ fn run(e: &mut SideEngine, req: &Request) -> (Arc<Slice>, SideChange) {
     let change = e.update(req);
     let t = Instant::now();
     loop {
-        for m in e.poll() {
+        if let Some(m) = e.poll().into_iter().next() {
             match m {
                 Msg::Slice { slice, .. } => return (slice, change),
                 Msg::Failed { text, .. } => panic!("the side view failed: {text}"),
@@ -532,7 +532,7 @@ mod tests {
         let (s, _) = run(&mut e, &req(&gen, -3, -16, 4));
         assert!(s.band.iter().all(|&b| b == NO_CELL));
         // the deep band is air with the deep layer off? no: it is made from the seed (solid somewhere), the top is air
-        assert!(s.mat.iter().any(|&m| m == SOLID));
+        assert!(s.mat.contains(&SOLID));
         assert_eq!(s.mat[s.idx(0, s.y_max() - 1)], AIR);
         // the cut's z is a negative row: its chunk is -1
         assert_eq!(req(&gen, -3, -16, 4).cz(), -1);

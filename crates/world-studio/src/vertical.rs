@@ -307,6 +307,7 @@ fn collapsing_open(ui: &mut Ui, title: &str, id: &str, add: impl FnOnce(&mut Ui)
 }
 
 /// An optional height of a rule: a checkbox (present or not) and the number.
+#[allow(clippy::too_many_arguments)]
 fn height_row(ui: &mut Ui, cx: &Cx, i: usize, rule: &Value, field: &str, label: &str, tip: &str, default: i64, ops: &mut Vec<Op>) {
     let cur = rule.get(field).and_then(Value::as_i64);
     let path = format!("bands[{i}].{field}");
@@ -813,7 +814,7 @@ mod tests {
         let docs = [crate::model::gen_value(&preset("tall-mountains").unwrap().gen), crate::model::gen_value(&broken.gen), vanilla.clone()];
         for (n, doc) in docs.iter().enumerate() {
             let issues = if n == 1 { broken.validate() } else { Vec::new() };
-            assert_eq!(n != 1 || !issues.is_empty(), true);
+            assert!(n != 1 || !issues.is_empty());
             let cx = Cx { cur: doc, vanilla: &vanilla, issues: &issues, read_only: n == 2, focus_ore: None, reg_ids: &[] };
             for _ in 0..2 {
                 let mut ops = Vec::new();
