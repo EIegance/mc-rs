@@ -78,7 +78,7 @@ VMS = {
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key"},
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
 }
-DEFAULT_VM = "aws"  # the heavy-job VM when --vm is not given (land.py and coverage.py default to "aws" too) (GCP is being retired; its entry stays until its access ends)
+DEFAULT_VM = "oracle"  # AWS shut down 2026-10-28 (credits); was "aws"  # the heavy-job VM when --vm is not given (land.py and coverage.py default to "aws" too) (GCP is being retired; its entry stays until its access ends)
 REPO = "mc-rs"  # ~/mc-rs on the VM
 REMOTE_WT = "mcwt"  # ~/mcwt: snapshots, targets, reports, jobs (what worktree.py derives from ROOT.parent)
 REPORTS = worktree.WT / "reports"
@@ -93,11 +93,11 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("aws", "oracle")  # the candidates of `--vm auto` (gcp is retired)
+AUTO_VMS = ("oracle",)  # AWS shut down 2026-10-28; add a VM back here when one exists  # the candidates of `--vm auto` (gcp is retired)
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
-GOLDENS_VMS = ("aws",)
+GOLDENS_VMS = ("oracle",)  # goldens copied AWS -> Oracle on 2026-10-28
 NEW_TARGET_GB = {"test": 32, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-10-26: a test target
 # (target-s-Minecraft_Rewrite) 31.2 GiB; a clippy target 0.7 GiB + clippy-perf 5.1 GiB
 NEW_TARGET_HEADROOM_GB = 5  # a new target dir starts when its booking and this much more are free after the other bookings

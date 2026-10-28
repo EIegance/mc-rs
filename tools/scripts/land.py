@@ -583,7 +583,7 @@ def parse_args(argv):
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-screens", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
-    ap.add_argument("--vm", choices=["aws", "oracle"], default="aws")
+    ap.add_argument("--vm", choices=["aws", "oracle"], default="oracle")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     a.branches = list(dict.fromkeys(a.branches))
