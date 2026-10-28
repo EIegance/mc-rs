@@ -65,7 +65,7 @@ fn a_tall_world_syncs_band_biomes_and_the_client_reads_them_by_y() {
             let deep = mc_core::client_bands::get(40).expect("Deep Caverns is defined");
             let peaks = mc_core::client_bands::get(41).expect("Frozen Peaks is defined");
             assert_eq!((deep.biome.name, peaks.biome.name), ("Deep Caverns", "Frozen Peaks"));
-            assert_eq!((peaks.biome.temperature, peaks.biome.is_snowy(), peaks.sky), (0.0, true, 0xC8D8F0));
+            assert_eq!((peaks.biome.temperature, peaks.biome.is_snowy(), peaks.sky, peaks.fog), (0.0, true, 0xC8D8F0, 0xC8D8F0), "a biome with no fog colour of its own sends the sky colour as the fog");
             assert!(mc_core::client_bands::get(99).is_none(), "an id the server did not define is unknown");
             // the cells: below y 0 the column is Deep Caverns, at the surface it is the column's biome
             let (x, z) = banded_column(&world, &events);

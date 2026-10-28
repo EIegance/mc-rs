@@ -23,6 +23,7 @@ mod model;
 mod open;
 mod profile;
 mod schema;
+mod decoration_ui;
 mod shaping_ui;
 mod side;
 mod side_ui;

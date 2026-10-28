@@ -31,7 +31,7 @@ fn biome(id: i32, name: &str, base: f32, var: f32, top: i32, filler: i32) -> Ban
     b.rainy = true;
     b.top_block = top;
     b.filler_block = filler;
-    b.colors = BiomeColors { grass: 0x33CC99, foliage: 0x22AA77, water: 0x3F76E4, sky: 0x78A7FF };
+    b.colors = BiomeColors::new(0x33CC99, 0x22AA77, 0x3F76E4, 0x78A7FF);
     b.decorator.biome = id;
     b.decorator.kind = BiomeKind::Forest;
     b.decorator.tree_attempts = 4.0;
@@ -283,7 +283,7 @@ fn a_client_resolves_the_ids_the_server_defined() {
     let _lock = mc_core::client_bands::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let def = biome(CRYSTAL, "crystal_forest", 0.35, 0.9, 12, 24);
     let b = mc_core::biome::Biome::custom(&def);
-    mc_core::client_bands::set(vec![(CRYSTAL as u8, mc_core::client_bands::ClientBand { biome: b, grass: 0x33CC99, foliage: 0x22AA77, water: 0x3F76E4, sky: 0 })]);
+    mc_core::client_bands::set(vec![(CRYSTAL as u8, mc_core::client_bands::ClientBand { biome: b, grass: 0x33CC99, foliage: 0x22AA77, water: 0x3F76E4, sky: 0, fog: 0 })]);
     assert_eq!(mc_core::client_bands::biome_of(CRYSTAL as u8).name, "crystal forest");
     assert_eq!(mc_core::client_bands::biome_of(4).name, "Forest");
     assert_eq!(mc_core::client_bands::biome_of(200).name, "Plains", "an id nobody defined is plains, as in vanilla");

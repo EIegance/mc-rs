@@ -48,6 +48,7 @@ pub fn world_defs(world: &World) -> Vec<bc::BandDef> {
             foliage: b.colors.foliage & 0xFF_FFFF,
             water: b.colors.water & 0xFF_FFFF,
             sky: b.colors.sky & 0xFF_FFFF,
+            fog: b.colors.fog_or_sky() & 0xFF_FFFF,
         })
         .collect()
 }

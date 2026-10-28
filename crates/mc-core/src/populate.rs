@@ -10,7 +10,7 @@
 
 use crate::decorator_table::BiomeKind;
 use crate::feature::*;
-use crate::gen_config::{BiomeDecorator, GenConfig, OreDist, YRange};
+use crate::gen_config::{BiomeDecorator, DecorationExt, FeatureKind, FeatureRule, GenConfig, OreDist, Placement, TreeKind, TreeWeight, YRange};
 use crate::tree::*;
 use crate::world::World;
 use mc_jvm::JavaRandom;
@@ -415,11 +415,45 @@ fn pick_tree(kind: BiomeKind, rnd: &JavaRandom) -> TreePick {
     }
 }
 
+/// WG-F4: a tree of a custom biome's mix: one `nextInt(total)` draw picks the entry by weight; the jungle trees then draw their size as
+/// `pickTree` does.
+fn pick_mixed(mix: &[TreeWeight], rnd: &JavaRandom) -> TreePick {
+    let total: i64 = mix.iter().map(|t| i64::from(t.weight)).sum();
+    let mut r = rnd.next_int_bounded(total.clamp(1, i64::from(i32::MAX)) as i32);
+    let mut tree = mix[mix.len() - 1].tree;
+    for t in mix {
+        r -= t.weight as i32;
+        if r < 0 {
+            tree = t.tree;
+            break;
+        }
+    }
+    match tree {
+        TreeKind::Oak => TreePick::Oak,
+        TreeKind::BigOak => TreePick::BigOak,
+        TreeKind::Birch => TreePick::Birch,
+        TreeKind::Spruce => TreePick::Spruce,
+        TreeKind::Pine => TreePick::Pine,
+        TreeKind::Swamp => TreePick::Swamp,
+        TreeKind::JungleBush => TreePick::JungleBush,
+        TreeKind::GiantJungle => TreePick::Giant(10 + rnd.next_int_bounded(20)),
+        TreeKind::Jungle => TreePick::Jungle(4 + rnd.next_int_bounded(7)),
+    }
+}
+
+/// The tree mix of a custom biome (empty: its class's `pickTree`).
+fn mix_of(cfg: &GenConfig, biome: i32) -> &[TreeWeight] {
+    if biome <= 22 {
+        return &[];
+    }
+    cfg.band_biome(biome).and_then(|b| b.decoration.as_ref()).map_or(&[][..], |d| &d.trees[..])
+}
+
 /// `pickTree(random)`, `prepare(1, 1, 1)` and `place` at `getHeight`. The big oak is the biome's persistent
 /// instance (taken out of the source while it places: re-entering the same biome cannot happen, the decorator
 /// would have thrown first).
-fn place_tree(world: &mut World, rnd: &JavaRandom, biome: i32, kind: BiomeKind, tx: i32, tz: i32) {
-    let pick = pick_tree(kind, rnd);
+fn place_tree(world: &mut World, rnd: &JavaRandom, biome: i32, kind: BiomeKind, mix: &[TreeWeight], tx: i32, tz: i32) {
+    let pick = if mix.is_empty() { pick_tree(kind, rnd) } else { pick_mixed(mix, rnd) };
     let ty = world.get_height(tx, tz);
     match pick {
         TreePick::Oak => {
@@ -568,14 +602,14 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
             continue;
         }
         if cfg.bands.is_empty() {
-            place_tree(world, rnd, d.biome, d.kind, tx, tz);
+            place_tree(world, rnd, d.biome, d.kind, mix_of(cfg, d.biome), tx, tz);
         } else {
             // (WG-E1) a tree whose ground lies in a band biome: the band's class, and none where the band grows no trees
             let ty = world.get_height(tx, tz);
             match world.band_id_at(tx, ty, tz).and_then(|id| cfg.band_biome(i32::from(id))) {
-                Some(b) if b.decorator.tree_attempts > 0.0 => place_tree(world, rnd, b.id, b.decorator.kind, tx, tz),
+                Some(b) if b.decorator.tree_attempts > 0.0 => place_tree(world, rnd, b.id, b.decorator.kind, mix_of(cfg, b.id), tx, tz),
                 Some(_) => {}
-                None => place_tree(world, rnd, d.biome, d.kind, tx, tz),
+                None => place_tree(world, rnd, d.biome, d.kind, mix_of(cfg, d.biome), tx, tz),
             }
         }
     }
@@ -723,6 +757,151 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
             let fy = rnd.next_int_bounded(b);
             let fz = z + rnd.next_int_bounded(16) + 8;
             LiquidFallFeature { liquid: FLOWING_LAVA }.place(world, rnd, fx, fy, fz);
+        }
+    }
+    drop(stage);
+    // (WG-F4) the feature rules of a custom biome, after everything the biome did before
+    if d.biome > 22 {
+        if let Some(ext) = cfg.band_biome(d.biome).and_then(|b| b.decoration.as_ref()).filter(|e| !e.features.is_empty()) {
+            run_feature_rules(world, rnd, cfg, d, ext, x, z);
+        }
+    }
+}
+
+/// WG-F4: whether a rule's `place` accepts the column (x, z): `Surface` = the top of the column is dry, `Underwater` = it is water.
+fn placement_ok(world: &mut World, place: Placement, x: i32, z: i32) -> bool {
+    if place == Placement::Anywhere {
+        return true;
+    }
+    let top = world.get_height(x, z) - 1;
+    let wet = matches!(world.get_block(x, top, z), WATER | FLOWING_WATER);
+    (place == Placement::Underwater) == wet
+}
+
+fn in_range(y: i32, r: Option<YRange>) -> bool {
+    r.is_none_or(|r| y >= r.min && y < r.max)
+}
+
+/// The vanilla draw range of a feature that draws a height (the config's `decoration.*_y`).
+fn default_y(cfg: &GenConfig, f: FeatureKind) -> YRange {
+    let r = &cfg.decoration;
+    match f {
+        FeatureKind::Grass | FeatureKind::Fern => r.grass_y,
+        FeatureKind::Flower | FeatureKind::Rose => r.flower_y,
+        FeatureKind::BrownMushroom | FeatureKind::RedMushroom => r.mushroom_y,
+        FeatureKind::Reeds => r.sugarcane_y,
+        FeatureKind::Cactus => r.cactus_y,
+        FeatureKind::Pumpkin => r.pumpkin_y,
+        FeatureKind::LilyPad => r.lily_pad_y,
+        FeatureKind::DeadBush => r.dead_bush_y,
+        FeatureKind::Ore => YRange::new(0, 64),
+        FeatureKind::WaterLake => YRange::new(0, cfg.features.water_lake_y.max(1)),
+        FeatureKind::LavaLake => YRange::new(0, cfg.features.lava_lake_surface.max(1)),
+        FeatureKind::WaterSpring => YRange::new(0, (cfg.features.water_spring.off + cfg.features.water_spring.span).max(1)),
+        FeatureKind::LavaSpring => YRange::new(0, (cfg.features.lava_spring.off + cfg.features.lava_spring.span).max(1)),
+        _ => YRange::new(0, 256),
+    }
+}
+
+/// WG-F4: the rules of a custom biome's `decoration.features`, in order. Each attempt draws its column (x, z, +8 like the decorator's
+/// features; ores like `placeVeins` without the 8) and, for a feature that draws a height, the height; `place` and the ground height then judge
+/// it, so a rule's stream does not depend on the world around it.
+fn run_feature_rules(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &BiomeDecorator, ext: &DecorationExt, x: i32, z: i32) {
+    let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Plants);
+    let r = &cfg.decoration;
+    let mix: &[TreeWeight] = &ext.trees;
+    for rule in &ext.features {
+        for _ in 0..crate::gen_draw::count(rnd, rule.count) {
+            run_rule_attempt(world, rnd, cfg, d, mix, rule, r, x, z);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_rule_attempt(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &BiomeDecorator, mix: &[TreeWeight], rule: &FeatureRule, r: &crate::gen_config::DecorationRules, x: i32, z: i32) {
+    use FeatureKind as F;
+    let off = if rule.feature == F::Ore { 0 } else { 8 };
+    let ax = x + rnd.next_int_bounded(16) + off;
+    let az = z + rnd.next_int_bounded(16) + off;
+    let ay = if rule.feature.draws_y() { y_in(rnd, rule.y.unwrap_or_else(|| default_y(cfg, rule.feature))) } else { 0 };
+    if !placement_ok(world, rule.place, ax, az) {
+        return;
+    }
+    match rule.feature {
+        F::Tree => {
+            let ty = world.get_height(ax, az);
+            if in_range(ty, rule.y) && !on_blend_cliff(world, ax, az) {
+                place_tree(world, rnd, d.biome, d.kind, mix, ax, az);
+            }
+        }
+        F::HugeMushroom => {
+            let my = world.get_height(ax, az);
+            if in_range(my, rule.y) {
+                HugeMushroomFeature.place(world, rnd, ax, my, az);
+            }
+        }
+        F::SandPatch | F::GravelPatch | F::ClayPatch => {
+            let py = world.get_surface_height(ax, az);
+            if !in_range(py, rule.y) || on_blend_cliff(world, ax, az) {
+                return;
+            }
+            match rule.feature {
+                F::SandPatch => BlockPatchFeature { block: 12, size: rule.size.unwrap_or(r.sand_size) }.place(world, rnd, ax, py, az),
+                F::GravelPatch => BlockPatchFeature { block: 13, size: rule.size.unwrap_or(r.gravel_size) }.place(world, rnd, ax, py, az),
+                _ => ClayPatchFeature { size: rule.size.unwrap_or(r.clay_size) }.place(world, rnd, ax, py, az),
+            };
+        }
+        F::Grass => {
+            TallPlantFeature { block: 31, variant: 1 }.place(world, rnd, ax, ay, az);
+        }
+        F::Fern => {
+            TallPlantFeature { block: 31, variant: 2 }.place(world, rnd, ax, ay, az);
+        }
+        F::Flower => {
+            PlantFeature { block: 37 }.place(world, rnd, ax, ay, az);
+        }
+        F::Rose => {
+            PlantFeature { block: 38 }.place(world, rnd, ax, ay, az);
+        }
+        F::BrownMushroom => {
+            PlantFeature { block: 39 }.place(world, rnd, ax, ay, az);
+        }
+        F::RedMushroom => {
+            PlantFeature { block: 40 }.place(world, rnd, ax, ay, az);
+        }
+        F::Reeds => {
+            SugarcaneFeature.place(world, rnd, ax, ay, az);
+        }
+        F::Cactus => {
+            CactusFeature.place(world, rnd, ax, ay, az);
+        }
+        F::Pumpkin => {
+            PumpkinPatchFeature.place(world, rnd, ax, ay, az);
+        }
+        F::DeadBush => {
+            DeadBushFeature { block: 32 }.place(world, rnd, ax, ay, az);
+        }
+        F::LilyPad => {
+            let mut ly = ay;
+            while ly > 0 && world.get_block(ax, ly - 1, az) == 0 {
+                ly -= 1;
+            }
+            LilyPadFeature.place(world, rnd, ax, ly, az);
+        }
+        F::Ore => {
+            VeinFeature::new(rule.block.unwrap_or(16), rule.size.unwrap_or(8)).place(world, rnd, ax, ay, az);
+        }
+        F::WaterLake => {
+            LakeFeature { liquid: WATER }.place(world, rnd, ax, ay, az);
+        }
+        F::LavaLake => {
+            LakeFeature { liquid: LAVA }.place(world, rnd, ax, ay, az);
+        }
+        F::WaterSpring => {
+            LiquidFallFeature { liquid: FLOWING_WATER }.place(world, rnd, ax, ay, az);
+        }
+        F::LavaSpring => {
+            LiquidFallFeature { liquid: FLOWING_LAVA }.place(world, rnd, ax, ay, az);
         }
     }
 }

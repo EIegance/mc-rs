@@ -608,15 +608,16 @@ pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 ("grass", "Grass colour", "Tint of grass blocks and tall grass in the band (the client's grass colour at that height)"),
                 ("foliage", "Foliage colour", "Tint of leaves and vines in the band"),
                 ("water", "Water colour", "Tint of water in the band"),
-                ("sky", "Sky and fog colour", "The sky colour while the camera is in the band; the fog's base colour follows it (there is no separate fog colour)"),
+                ("sky", "Sky colour", "The sky colour while the camera is in the biome (a band or a surface biome); it fades in over a second"),
             ] {
                 if let Some(cur) = get(cx.cur, &format!("{p}.colors.{f}")) {
                     color_row(ui, label, tip, &format!("{p}.colors.{f}"), cur, cx.read_only, ops);
                 }
             }
+            crate::decoration_ui::fog_row(ui, cx, &p, sel, ops);
         });
         ui.add_space(4.0);
-        egui::CollapsingHeader::new(RichText::new("Decoration (attempts per chunk in the band)").strong()).id_salt(("band-deco", sel)).default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new("Decoration (attempts per chunk in the band)").strong()).id_salt(("band-deco", sel)).default_open(crate::decoration_ui::hook_open()).show(ui, |ui| {
             ui.weak("A decoration attempt that lands in the band runs only if its count here is above 0. Decimals are a chance (0.5 = every second chunk).");
             egui::Grid::new(("band-deco-grid", sel)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 for (f, label, tip) in COUNTS {
@@ -624,7 +625,8 @@ pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 }
             });
         });
-        egui::CollapsingHeader::new(RichText::new("Spawns").strong()).id_salt(("band-spawns", sel)).default_open(false).show(ui, |ui| {
+        crate::decoration_ui::sections(ui, cx, sel, ops);
+        egui::CollapsingHeader::new(RichText::new("Spawns").strong()).id_salt(("band-spawns", sel)).default_open(crate::decoration_ui::hook_open()).show(ui, |ui| {
             ui.weak("Mob, weight and group size, per list. An empty list spawns nothing of that kind in the band.");
             for (list_name, label) in SPAWN_LISTS {
                 let lp = format!("{p}.spawns.{list_name}");

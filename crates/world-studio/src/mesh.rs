@@ -118,6 +118,8 @@ pub struct Scene {
     ground_ref: Vec<i16>,
     /// The band biomes' overlay colours (WG-E3).
     band_colors: Arc<crate::voxel::BandColors>,
+    /// The tints of the custom biomes' blocks (WG-F4).
+    band_tints: Arc<crate::voxel::BandTints>,
 }
 
 const CAVE_WINDOW: i32 = 3;
@@ -136,6 +138,7 @@ impl Scene {
             hgt,
             ground_ref: Vec::new(),
             band_colors: Arc::new([None; 256]),
+            band_tints: Arc::new([None; 256]),
             region,
             tab,
             cm,
@@ -462,6 +465,10 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
         grass[i] = sc.cm.grass_for(b);
         foliage[i] = sc.cm.foliage_for(b);
         water[i] = atlas3d::water_for(b);
+        // (WG-F4) a custom column biome tints with the colours of its definition, as the game's mesher does (it was plains)
+        if let Some(t) = sc.band_tints[b as usize] {
+            (grass[i], foliage[i], water[i]) = (t[0], t[1], t[2]);
+        }
         // (WG-F3) a custom column biome (a surface biome of the document) is painted with its configured colour, not the grey of an unknown id
         biome_col[i] = sc.band_colors[b as usize].unwrap_or_else(|| crate::map::biome_color(b));
     }
@@ -570,12 +577,14 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                         }
                         return biome_col[col];
                     }
+                    // (WG-F4) a block in a custom biome's cell takes the cell's tint, as in the game
+                    let cell = chunk.band_at(lx as usize, y as usize, lz as usize).and_then(|id| sc.band_tints[id as usize]);
                     let t = match d.tint {
                         Tint::None => [255, 255, 255],
                         _ if d.overlay && face == 0 => [255, 255, 255],
-                        Tint::Grass => grass[col],
-                        Tint::Foliage => foliage[col],
-                        Tint::Water => water[col],
+                        Tint::Grass => cell.map_or(grass[col], |c| c[0]),
+                        Tint::Foliage => cell.map_or(foliage[col], |c| c[1]),
+                        Tint::Water => cell.map_or(water[col], |c| c[2]),
                         Tint::Fixed(c) => [(c >> 16) as u8, (c >> 8) as u8, c as u8],
                     };
                     if seam_origin == crate::voxel::ORIGIN_BLENDED {
@@ -756,6 +765,7 @@ pub struct Mesher {
     table: Arc<Table>,
     colormaps: Arc<Colormaps>,
     band_colors: Arc<crate::voxel::BandColors>,
+    band_tints: Arc<crate::voxel::BandTints>,
     pub busy: bool,
     pub last_ms: Option<u128>,
     pub last_faces: usize,
@@ -773,6 +783,7 @@ impl Mesher {
             table,
             colormaps,
             band_colors: Arc::new([None; 256]),
+            band_tints: Arc::new([None; 256]),
             busy: false,
             last_ms: None,
             last_faces: 0,
@@ -784,13 +795,18 @@ impl Mesher {
         self.band_colors = c;
     }
 
+    /// The tints of the custom biomes' blocks (set before the `request` whose `opts.bands` names them).
+    pub fn set_band_tints(&mut self, t: Arc<crate::voxel::BandTints>) {
+        self.band_tints = t;
+    }
+
     /// Meshes `region` with `opts`, cancelling the request before. Returns the epoch the messages will carry.
     pub fn request(&mut self, region: Region, opts: MeshOptions) -> u64 {
         self.epoch += 1;
         self.shared.latest.store(self.epoch, Ordering::SeqCst);
         self.busy = true;
         let (epoch, shared, tx, threads) = (self.epoch, self.shared.clone(), self.tx.clone(), self.threads);
-        let (tab, cm, bc) = (self.table.clone(), self.colormaps.clone(), self.band_colors.clone());
+        let (tab, cm, bc, bt) = (self.table.clone(), self.colormaps.clone(), self.band_colors.clone(), self.band_tints.clone());
         std::thread::Builder::new()
             .name("mesh-job".into())
             .spawn(move || {
@@ -801,6 +817,7 @@ impl Mesher {
                 let n = region.n;
                 let mut sc = Scene::new(region, tab, cm, opts);
                 sc.band_colors = bc;
+                sc.band_tints = bt;
                 // nearest the middle first
                 let mut order: Vec<(i32, i32)> = (0..n).flat_map(|z| (0..n).map(move |x| (x, z))).collect();
                 let m = (n as f64 - 1.0) / 2.0;
@@ -977,6 +994,59 @@ mod tests {
         pal[40] = Some([90, 170, 60]);
         sc.band_colors = Arc::new(pal);
         assert_eq!(tints(&sc), [[90, 170, 60]].into_iter().collect());
+    }
+
+    /// WG-F4: grass, leaves and water of a custom biome (as the column biome, or as a band cell) are tinted with the colours of its definition; any other
+    /// column keeps the colormap tint.
+    #[test]
+    fn a_custom_biome_tints_grass_leaves_and_water_with_its_definition() {
+        let build = |biome: u8, cell: Option<u8>| {
+            let mut cells = None;
+            if let Some(id) = cell {
+                let mut bc = mc_core::band_cells::BiomeCells::new();
+                for y in (40..60).step_by(4) {
+                    for x in (0..16).step_by(4) {
+                        for z in (0..16).step_by(4) {
+                            bc.set(x, y, z, id);
+                        }
+                    }
+                }
+                cells = Some(Arc::new(bc));
+            }
+            let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [biome; 256], origin: 0, cells, y0: 0 };
+            c.ids[idx(3, 50, 3)] = 2;
+            c.ids[idx(8, 50, 8)] = 18;
+            c.ids[idx(12, 50, 12)] = 9;
+            let mut r = Region::new(0, 0, 1);
+            r.set(Arc::new(c));
+            r
+        };
+        let (t, cm) = tools();
+        let tints = |sc: &Scene| -> std::collections::BTreeSet<[u8; 3]> {
+            let m = mesh_chunk(sc, 0, 0);
+            m.opaque.iter().chain(m.trans.iter()).map(|v| v.tint).collect()
+        };
+        let mut pal: crate::voxel::BandTints = [None; 256];
+        pal[40] = Some([[0x11, 0x22, 0x33], [0x44, 0x55, 0x66], [0x77, 0x88, 0x99]]);
+        let pal = Arc::new(pal);
+        let plain = |region| tints(&Scene::new(region, t.clone(), cm.clone(), NO_AO));
+        let want = [[0x11, 0x22, 0x33], [0x44, 0x55, 0x66], [0x77, 0x88, 0x99]];
+        // a custom column biome without a definition: plains (the colormap), as before
+        let before = plain(build(40, None));
+        assert!(want.iter().all(|w| !before.contains(w)), "{before:?}");
+        let mut sc = Scene::new(build(40, None), t.clone(), cm.clone(), NO_AO);
+        sc.band_tints = pal.clone();
+        let got = tints(&sc);
+        assert!(want.iter().all(|w| got.contains(w)), "grass, leaves and water take the definition's colours: {got:?}");
+        // the same blocks in a vanilla column keep the colormap tint
+        let mut sc = Scene::new(build(1, None), t.clone(), cm.clone(), NO_AO);
+        sc.band_tints = pal.clone();
+        assert_eq!(tints(&sc), plain(build(1, None)));
+        // a band cell of the biome over a vanilla column: the blocks inside the cell take its tint
+        let mut sc = Scene::new(build(1, Some(40)), t.clone(), cm.clone(), NO_AO);
+        sc.band_tints = pal;
+        let got = tints(&sc);
+        assert!(want.iter().all(|w| got.contains(w)), "{got:?}");
     }
 
     #[test]

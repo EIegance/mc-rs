@@ -266,6 +266,8 @@ struct Gen<'a> {
     /// Indexes into `pieces`.
     roads: Vec<usize>,
     buildings: Vec<usize>,
+    /// The biomes the village may be built over: plains, desert and (WG-F4) the custom biomes that allow villages.
+    valid: Vec<i32>,
 }
 
 /// `getPieceWeights(random, size)`: the nine building kinds with their weights and random maxima (zero-maximum
@@ -398,7 +400,7 @@ impl Gen<'_> {
         let (cx, cz) = ((b.min_x + b.max_x) / 2, (b.min_z + b.max_z) / 2);
         let (sx, sz) = (b.max_x - b.min_x, b.max_z - b.min_z);
         let s = if sx > sz { sx } else { sz };
-        if self.biome_source.is_biome_within(cx, cz, s / 2 + 4, &VALID_BIOMES) {
+        if self.biome_source.is_biome_within(cx, cz, s / 2 + 4, &self.valid) {
             self.pieces.push(p);
             let i = self.pieces.len() - 1;
             self.buildings.push(i);
@@ -436,7 +438,7 @@ impl Gen<'_> {
         let (cx, cz) = ((b.min_x + b.max_x) / 2, (b.min_z + b.max_z) / 2);
         let (sx, sz) = (b.max_x - b.min_x, b.max_z - b.min_z);
         let s = if sx > sz { sx } else { sz };
-        if self.biome_source.is_biome_within(cx, cz, s / 2 + 4, &VALID_BIOMES) {
+        if self.biome_source.is_biome_within(cx, cz, s / 2 + 4, &self.valid) {
             self.pieces.push(p);
             let i = self.pieces.len() - 1;
             self.roads.push(i);
@@ -505,7 +507,7 @@ impl Gen<'_> {
 }
 
 /// `VillageStructure.Start(world, random, chunkX, chunkZ, size)` (size 0 in the overworld's own villages).
-pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome_source: &mut BiomeSource, size: i32) -> StructureStart {
+pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome_source: &mut BiomeSource, size: i32, custom: &[(i32, bool)]) -> StructureStart {
     let weights = piece_weights(random, size);
     let (x, z) = ((cx << 4) + 2, (cz << 4) + 2);
     // VillagePieces.Start -> Well(null, 0, random, x, z): facing, bounds y 64..78 either way; desert from the null
@@ -513,7 +515,9 @@ pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome_source: &mut Bi
     let facing = random.next_int_bounded(4);
     let start = VillagePiece::new(Kind::Start, 0, false, StructureBox::new(x, 64, z, x + 6 - 1, 78, z + 6 - 1), facing);
     let id = biome_source.get_biome(x, z).id;
-    let desert = id == 2 || id == 17;
+    let desert = id == 2 || id == 17 || custom.iter().any(|&(c, d)| c == id && d);
+    let mut valid = VALID_BIOMES.to_vec();
+    valid.extend(custom.iter().map(|c| c.0));
     let mut g = Gen {
         biome_source,
         random,
@@ -525,6 +529,7 @@ pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome_source: &mut Bi
         pieces: vec![start],
         roads: Vec::new(),
         buildings: Vec::new(),
+        valid,
     };
     // Well.addChildren: roads to -x, +x, -z, +z
     let b = g.pieces[0].base.bounds;

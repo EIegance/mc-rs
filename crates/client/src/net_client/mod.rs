@@ -592,7 +592,7 @@ impl Remote {
                     defs.into_iter()
                         .map(|d| {
                             let biome = mc_core::biome::Biome::custom_raw(i32::from(d.id), &d.title, d.temperature, d.rainfall, 1, 1, d.snowy, d.rainy);
-                            (d.id, mc_core::client_bands::ClientBand { biome, grass: d.grass, foliage: d.foliage, water: d.water, sky: d.sky })
+                            (d.id, mc_core::client_bands::ClientBand { biome, grass: d.grass, foliage: d.foliage, water: d.water, sky: d.sky, fog: d.fog })
                         })
                         .collect(),
                 );

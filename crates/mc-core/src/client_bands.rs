@@ -19,6 +19,8 @@ pub struct ClientBand {
     pub foliage: u32,
     pub water: u32,
     pub sky: u32,
+    /// The fog's base colour (WG-F4).
+    pub fog: u32,
 }
 
 /// Tests that set the (process-wide) list hold this for their whole run, so that two of them never see each other's definitions.

@@ -1009,6 +1009,20 @@ pub struct BiomeColors {
     pub foliage: u32,
     pub water: u32,
     pub sky: u32,
+    /// WG-F4: the fog's base colour. Absent = the sky colour (what WG-E2 did).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog: Option<u32>,
+}
+
+impl BiomeColors {
+    pub const fn new(grass: u32, foliage: u32, water: u32, sky: u32) -> Self {
+        Self { grass, foliage, water, sky, fog: None }
+    }
+
+    /// The fog colour: its own, else the sky's.
+    pub fn fog_or_sky(&self) -> u32 {
+        self.fog.unwrap_or(self.sky)
+    }
 }
 
 /// A band biome (WG-E1): a biome that exists only as a vertical band, named by `GenConfig::bands`. Its id is from the world's biome registry
@@ -1051,6 +1065,12 @@ pub struct BandBiome {
     /// Surface rules (WG-F2), in order; the first that holds for a column picks its top and filler blocks. Empty = the biome's own blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surface_rules: Vec<crate::shaping::SurfaceRule>,
+    /// WG-F4: the tree mix and the feature rules of the biome. Absent = the decoration the `decorator` counts and the class give.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoration: Option<crate::decoration::DecorationExt>,
+    /// WG-F4: the structures that may start in the biome. Absent / all false = none (a custom biome never had any).
+    #[serde(default, skip_serializing_if = "crate::decoration::BiomeStructures::is_default")]
+    pub structures: crate::decoration::BiomeStructures,
 }
 
 impl BandBiome {
@@ -1101,7 +1121,7 @@ impl BandBiome {
             rainy: false,
             top_block: 1,
             filler_block: 1,
-            colors: BiomeColors { grass: 0x4A5D3A, foliage: 0x3D5230, water: 0x2A4A6A, sky: 0x0A0A14 },
+            colors: BiomeColors::new(0x4A5D3A, 0x3D5230, 0x2A4A6A, 0x0A0A14),
             decorator,
             spawns: BandSpawns {
                 monsters: vec![
@@ -1120,6 +1140,8 @@ impl BandBiome {
             height_variation: None,
             shaping: None,
             surface_rules: Vec::new(),
+            decoration: None,
+            structures: Default::default(),
         }
     }
 
@@ -1136,7 +1158,7 @@ impl BandBiome {
             rainy: true,
             top_block: 1,
             filler_block: 1,
-            colors: BiomeColors { grass: 0x80B497, foliage: 0x60A17B, water: 0x3938C9, sky: 0xC8D8F0 },
+            colors: BiomeColors::new(0x80B497, 0x60A17B, 0x3938C9, 0xC8D8F0),
             decorator: Self::no_decoration(41, BiomeKind::Ice),
             spawns: BandSpawns {
                 monsters: vec![
@@ -1154,6 +1176,8 @@ impl BandBiome {
             height_variation: None,
             shaping: None,
             surface_rules: Vec::new(),
+            decoration: None,
+            structures: Default::default(),
         }
     }
 }

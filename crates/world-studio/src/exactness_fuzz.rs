@@ -18,7 +18,7 @@ use mc_core::overworld::{OverworldGenerator, RawChunk};
 use mc_core::world::{ChunkSource, World};
 use mc_worldgen_config::types::biome;
 use mc_worldgen_config::{
-    BandBiome, BaseKind, BiomePlacement, BiomeShaping, Climate, Cliffs, CurveInput, CurvePoint, GenConfig, HeightCurve, NoiseTerm, OreDist, RuleNoise, SurfaceRule,
+    BandBiome, BaseKind, BiomePlacement, BiomeStructures, DecorationExt, FeatureKind, FeatureRule, Placement, TreeKind, TreeWeight, BiomeShaping, Climate, Cliffs, CurveInput, CurvePoint, GenConfig, HeightCurve, NoiseTerm, OreDist, RuleNoise, SurfaceRule,
     Terraces, WorldgenConfig, YRange,
 };
 
@@ -475,6 +475,38 @@ fn add_shaped_biome(c: &mut GenConfig, r: &mut Rng) -> bool {
         }
         b.surface_rules.push(rule);
     }
+    // (WG-F4) the decoration toolkit: a tree mix, feature rules over every kind with random heights and ground, and the structure switches
+    b.decorator.tree_attempts = r.i32(0, 8) as f64;
+    b.decorator.grass_attempts = r.i32(0, 6) as f64;
+    if r.chance(0.7) {
+        let mut ext = DecorationExt::default();
+        if r.chance(0.6) {
+            let mut pool: Vec<TreeKind> = TreeKind::ALL.to_vec();
+            for _ in 0..r.i32(1, 4) {
+                let k = pool.remove(r.i32(0, pool.len() as i32 - 1) as usize);
+                ext.trees.push(TreeWeight { tree: k, weight: r.i32(1, 30) as u32 });
+            }
+        }
+        for _ in 0..r.i32(0, 5) {
+            let kind = FeatureKind::ALL[r.i32(0, FeatureKind::ALL.len() as i32 - 1) as usize];
+            let mut rule = FeatureRule::new(kind, r.f64(0.0, 12.0));
+            if r.chance(0.4) {
+                let a = r.i32(0, 200);
+                rule.y = Some(YRange::new(a, a + r.i32(1, 56)));
+            }
+            rule.place = [Placement::Anywhere, Placement::Surface, Placement::Underwater][r.i32(0, 2) as usize];
+            if kind.takes_block() {
+                rule.block = Some(BLOCKS[r.i32(0, 9) as usize]);
+            }
+            if kind.takes_size() && r.chance(0.6) {
+                rule.size = Some(r.i32(1, if kind == FeatureKind::Ore { 24 } else { 9 }));
+            }
+            ext.features.push(rule);
+        }
+        b.decoration = Some(ext);
+    }
+    b.structures = BiomeStructures { villages: r.chance(0.3), desert_temple: r.chance(0.3), jungle_temple: r.chance(0.3), witch_hut: r.chance(0.3), strongholds: r.chance(0.3) };
+    b.colors.fog = r.chance(0.3).then_some(0x112233);
     let mut t = c.clone();
     t.band_biomes.push(b);
     t.layers.placements.push(BiomePlacement { biome: 40, climate: Climate::Any, weight: 400.0 });
