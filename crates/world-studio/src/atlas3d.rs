@@ -265,10 +265,10 @@ pub fn tile_chain(px: &[u8]) -> Vec<Vec<u8>> {
                         cnt += 1;
                     }
                 }
-                if cnt > 0 {
-                    for c in 0..3 {
-                        base[(y * TILE + x) * 4 + c] = (sum[c] / cnt) as u8;
-                    }
+                if let Some(r) = sum[0].checked_div(cnt) {
+                    base[(y * TILE + x) * 4] = r as u8;
+                    base[(y * TILE + x) * 4 + 1] = (sum[1] / cnt) as u8;
+                    base[(y * TILE + x) * 4 + 2] = (sum[2] / cnt) as u8;
                     filled[y * TILE + x] = true;
                 }
             }
@@ -357,9 +357,9 @@ mod tests {
         put_tile(&mut atlas, 5, &solid([255, 0, 0, 255]));
         put_tile(&mut atlas, 6, &solid([0, 0, 255, 255]));
         let before = build_mips(&atlas);
-        for k in 0..MIP_LEVELS {
+        for (k, level) in before.iter().enumerate() {
             let s = (TILE >> k).max(1);
-            let layer = |t: usize| &before[k][t * s * s * 4..(t + 1) * s * s * 4];
+            let layer = |t: usize| &level[t * s * s * 4..(t + 1) * s * s * 4];
             assert!(layer(5).chunks(4).all(|p| p == [255, 0, 0, 255]), "level {k} of the red tile");
             assert!(layer(6).chunks(4).all(|p| p == [0, 0, 255, 255]), "level {k} of the blue tile");
         }
@@ -381,7 +381,7 @@ mod tests {
         // a checkerboard of opaque and transparent texels: the small levels keep about half passing, and the hole colour is filled in
         let px: [u8; TILE * TILE * 4] = std::array::from_fn(|i| {
             let t = i / 4;
-            let on = (t % TILE + t / TILE) % 2 == 0;
+            let on = (t % TILE + t / TILE).is_multiple_of(2);
             match i % 4 {
                 3 => {
                     if on {
