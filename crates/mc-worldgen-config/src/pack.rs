@@ -647,7 +647,7 @@ pub fn summary_lines(pack: &Pack, plan: &ImportPlan, current: Option<&WorldgenCo
         m.pack_format,
         m.config_format,
         m.engine,
-        &plan.config.content_hash()
+        plan.config.content_hash()
     ));
     if plan.biomes.is_empty() {
         out.push("No custom biomes.".into());
