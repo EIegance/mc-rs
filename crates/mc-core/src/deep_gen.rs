@@ -291,6 +291,10 @@ impl DeepGenerator {
                 let r = JavaRandom::new(mix64(hash(self.seed, SALT_ORE as u64, ncx, ncz)) as i64);
                 let (bx, bz) = (ncx.wrapping_mul(16), ncz.wrapping_mul(16));
                 for ore in &self.cfg.ores {
+                    if ore.is_extended() {
+                        self.ore_g1(cx, cz, (bx, bz), &r, ore, a);
+                        continue;
+                    }
                     for _ in 0..crate::gen_draw::count(&r, ore.count) {
                         let vx = bx.wrapping_add(r.next_int_bounded(16));
                         let vy = match ore.dist {
@@ -301,6 +305,27 @@ impl DeepGenerator {
                         vein(a, &r, (cx, cz), (vx, vy - BOTTOM, vz), ore.size, ore.block as u8);
                     }
                 }
+            }
+        }
+    }
+
+    /// WG-G1: the veins of one ore with a height curve and / or exposure multipliers, drawn for the neighbour chunk whose corner is `(bx, bz)` and applied to
+    /// the chunk `(cx, cz)`. Attempts are `count * max(exposed, hidden)`, the height comes from the curve (one `nextDouble`) or the `dist`.
+    fn ore_g1(&self, cx: i32, cz: i32, (bx, bz): (i32, i32), r: &JavaRandom, ore: &mc_worldgen_config::OreSpec, a: &mut [u8]) {
+        let table = ore.curve_table();
+        for _ in 0..crate::gen_draw::count(r, ore.attempts()) {
+            let vx = bx.wrapping_add(r.next_int_bounded(16));
+            let vy = match &table {
+                Some(t) => t.draw(r.next_double()),
+                None => match ore.dist {
+                    OreDist::Linear => r.next_int_bounded(ore.max_y - ore.min_y) + ore.min_y,
+                    OreDist::Triangular => r.next_int_bounded(ore.max_y) + r.next_int_bounded(ore.max_y) + (ore.min_y - ore.max_y),
+                },
+            };
+            let vz = bz.wrapping_add(r.next_int_bounded(16));
+            match &ore.exposure {
+                Some(e) => vein_exposed(a, r, (cx, cz), (vx, vy - BOTTOM, vz), ore.size, ore.block as u8, e),
+                None => vein(a, r, (cx, cz), (vx, vy - BOTTOM, vz), ore.size, ore.block as u8),
             }
         }
     }
@@ -368,6 +393,62 @@ fn vein(a: &mut [u8], r: &JavaRandom, (cx, cz): (i32, i32), (x, row, z): (i32, i
                         if *cell == block::STONE {
                             *cell = id;
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// [`vein`] with exposure multipliers (WG-G1). A cell is exposed when a neighbour inside this chunk's column is air (or, with `liquids_count`, a liquid);
+/// a neighbour in another chunk is not looked at (the column is made without its neighbours) and counts as solid. A block is kept with probability
+/// `multiplier / max`, decided by a hash of the cell and one `nextLong` the vein draws first (when the multipliers differ), so the nine chunks around a
+/// vein's start draw the same stream and agree on every cell, and a block that the overlapping ellipsoids visit twice is decided once.
+fn vein_exposed(a: &mut [u8], r: &JavaRandom, (cx, cz): (i32, i32), (x, row, z): (i32, i32, i32), size: i32, id: u8, ex: &mc_worldgen_config::OreExposure) {
+    let salt = if ex.needs_draw() { r.next_long() as u64 } else { 0 };
+    let angle = r.next_float() * PI_F;
+    let x0 = (x as f32 + sin(angle) * size as f32 / 8.0f32) as f64;
+    let x1 = (x as f32 - sin(angle) * size as f32 / 8.0f32) as f64;
+    let z0 = (z as f32 + cos(angle) * size as f32 / 8.0f32) as f64;
+    let z1 = (z as f32 - cos(angle) * size as f32 / 8.0f32) as f64;
+    let y0 = (row + r.next_int_bounded(3) - 2) as f64;
+    let y1 = (row + r.next_int_bounded(3) - 2) as f64;
+    let (base_x, base_z) = (cx.wrapping_mul(16), cz.wrapping_mul(16));
+    let air_at = |a: &[u8], lx: i32, lz: i32, row: i32| -> bool {
+        (0..16).contains(&lx) && (0..16).contains(&lz) && (0..ROWS as i32).contains(&row) && ex.exposes(i32::from(a[at(lx, lz, row)]))
+    };
+    for i in 0..=size {
+        let t = i as f64 / size as f64;
+        let (px, py, pz) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, z0 + (z1 - z0) * t);
+        let rad = r.next_double() * size as f64 / 16.0;
+        let s = sin(i as f32 * PI_F / size as f32) + 1.0f32;
+        let w = s as f64 * rad + 1.0;
+        let (half, min_x, max_x) = (w / 2.0, floor_d(px - w / 2.0), floor_d(px + w / 2.0));
+        let (min_y, max_y) = (floor_d(py - half), floor_d(py + half));
+        let (min_z, max_z) = (floor_d(pz - half), floor_d(pz + half));
+        for bx in min_x.max(base_x)..=max_x.min(base_x + 15) {
+            let dx = (bx as f64 + 0.5 - px) / half;
+            if dx * dx >= 1.0 {
+                continue;
+            }
+            for by in min_y.max(1)..=max_y.min(ROWS as i32 - 2) {
+                let dy = (by as f64 + 0.5 - py) / half;
+                if dx * dx + dy * dy >= 1.0 {
+                    continue;
+                }
+                for bz in min_z.max(base_z)..=max_z.min(base_z + 15) {
+                    let dz = (bz as f64 + 0.5 - pz) / half;
+                    if dx * dx + dy * dy + dz * dz >= 1.0 {
+                        continue;
+                    }
+                    let (lx, lz) = (bx - base_x, bz - base_z);
+                    if a[at(lx, lz, by)] != block::STONE {
+                        continue;
+                    }
+                    let exposed = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().any(|&(ox, oy, oz)| air_at(a, lx + ox, lz + oz, by + oy));
+                    let keep = ex.keep_probability(exposed);
+                    if keep >= 1.0 || mc_worldgen_config::cell_unit(salt, bx, by, bz) < keep {
+                        a[at(lx, lz, by)] = id;
                     }
                 }
             }

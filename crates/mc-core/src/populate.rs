@@ -531,6 +531,10 @@ fn decorate(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &BiomeDecor
 fn place_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, x: i32, z: i32) {
     let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Ores);
     for ore in &cfg.ores {
+        if ore.is_extended() {
+            place_ore_g1(world, rnd, x, z, ore);
+            continue;
+        }
         match ore.dist {
             OreDist::Linear => veins_linear(world, rnd, x, z, ore.count, ore.block, ore.size, ore.min_y, ore.max_y),
             // placeVeinTriangular(count, block, size, minHeight, maxHeight); vanilla's lapis: 1, minHeight 16, maxHeight 16
@@ -544,6 +548,29 @@ fn place_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, x: i32, z: 
                 }
             }
         }
+    }
+}
+
+/// WG-G1: an ore with a height curve and / or air exposure multipliers (an ore without them never comes here, so its draws are vanilla's). Attempts are
+/// `count * max(exposed, hidden)`; the height comes from the curve (one `nextDouble`, inverse CDF) or from the ore's `dist`; the blocks of the vein
+/// are kept by their exposure (`VeinFeature::place_exposed`).
+fn place_ore_g1(world: &mut World, rnd: &JavaRandom, x: i32, z: i32, ore: &crate::gen_config::OreSpec) {
+    let table = ore.curve_table();
+    let vein = VeinFeature::new(ore.block, ore.size);
+    for _ in 0..crate::gen_draw::count(rnd, ore.attempts()) {
+        let vx = x + rnd.next_int_bounded(16);
+        let vy = match &table {
+            Some(t) => t.draw(rnd.next_double()),
+            None => match ore.dist {
+                OreDist::Linear => rnd.next_int_bounded(ore.max_y - ore.min_y) + ore.min_y,
+                OreDist::Triangular => rnd.next_int_bounded(ore.max_y) + rnd.next_int_bounded(ore.max_y) + (ore.min_y - ore.max_y),
+            },
+        };
+        let vz = z + rnd.next_int_bounded(16);
+        match &ore.exposure {
+            Some(e) => vein.place_exposed(world, rnd, vx, vy, vz, e),
+            None => vein.place(world, rnd, vx, vy, vz),
+        };
     }
 }
 

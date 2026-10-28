@@ -69,6 +69,8 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
             tall_mountains(g);
             g.band_biomes = vec![BandBiome::deep_caverns(), BandBiome::frozen_peaks()];
             g.bands = vec![BandRule::deep_caverns(), BandRule::frozen_peaks()];
+            // WG-G1: the deep diamonds only pay next to air (exposed 1.5x the y 11 density, hidden 0.25x)
+            g.deep.ores = crate::types::DeepConfig::balanced_ores();
         }),
         _ => return None,
     })

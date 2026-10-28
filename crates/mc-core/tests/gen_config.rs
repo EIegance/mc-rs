@@ -141,6 +141,8 @@ fn an_ore_can_use_the_triangular_height() {
                 min_y: 40,
                 max_y: 8,
                 dist: OreDist::Triangular,
+                curve: None,
+                exposure: None,
             }],
             ..GenConfig::default()
         };

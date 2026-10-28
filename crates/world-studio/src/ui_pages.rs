@@ -103,6 +103,20 @@ pub fn page_stats(page: Page, cx: &Cx) -> (usize, usize) {
         ),
         _ => (0, 0),
     };
+    // (WG-G1: a curve or exposure on an ore has no generated rows; each counts as a change, the problems on them as problems)
+    let g1_roots: &[&str] = match page {
+        Page::Ores => &["ores"],
+        Page::Deep => &["deep.ores"],
+        _ => &[],
+    };
+    for root in g1_roots {
+        for n in 0..crate::caves_ui::list_len(cx.cur, root) {
+            for key in ["curve", "exposure"] {
+                changed += usize::from(get(cx.cur, &format!("{root}[{n}].{key}")).is_some());
+                problems += cx.issues.iter().filter(|p| p.path.starts_with(&format!("{root}[{n}].{key}"))).count();
+            }
+        }
+    }
     for i in &insts {
         let Some(spec) = i.spec else { continue };
         if schema::locate(&i.pattern).is_some_and(|(p, _)| p == page) {
@@ -126,6 +140,10 @@ pub fn page_of_issue(path: &str) -> Option<Page> {
     }
     if path.starts_with("deep.carvers.extra") || path.starts_with("deep.stone_mix") {
         return Some(Page::Deep);
+    }
+    // (WG-G1) the curve and exposure of an ore have no spec: the page of the ore list
+    if (path.contains("].curve") || path.contains("].exposure")) && (path.starts_with("ores[") || path.starts_with("deep.ores[")) {
+        return Some(if path.starts_with("deep.") { Page::Deep } else { Page::Ores });
     }
     let pat = schema::pattern_of(path);
     // a parent path names a group of values: the page of its first value
@@ -631,7 +649,14 @@ fn ore_title(cx: &Cx, list: OreList, i: usize) -> String {
     let id = get(cx.cur, &format!("{root}[{i}].block")).and_then(Value::as_i64).unwrap_or(0);
     let count = num_text(get(cx.cur, &format!("{root}[{i}].count")).and_then(Value::as_f64).unwrap_or(0.0));
     let size = get(cx.cur, &format!("{root}[{i}].size")).and_then(Value::as_i64).unwrap_or(0);
-    format!("{}   {count} veins of {size}", block_name(id))
+    let g1 = |k: &str| get(cx.cur, &format!("{root}[{i}].{k}")).is_some();
+    let extras = match (g1("curve"), g1("exposure")) {
+        (true, true) => "   (curve, exposure)",
+        (true, false) => "   (curve)",
+        (false, true) => "   (exposure)",
+        (false, false) => "",
+    };
+    format!("{}   {count} veins of {size}{extras}", block_name(id))
 }
 
 fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>, which: OreList) {
@@ -660,6 +685,7 @@ fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>, which: OreList)
                         row(ui, cx, n, ops, false);
                     }
                 });
+                crate::ore_g1::editor(ui, cx, ops, root, i);
                 ui.horizontal(|ui| {
                     if which == OreList::Surface {
                         let shown = cx.focus_ore == Some(i);
@@ -687,6 +713,18 @@ fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>, which: OreList)
             });
             ops.push(Op::Set(root.into(), Value::Array(l)));
         }
+        if which == OreList::Deep
+            && ui
+                .add_enabled(!cx.read_only, egui::Button::new("Use the balanced ores"))
+                .on_hover_text("The ore list of a new deep world: the diamonds are as dense as at y 11, 1.5 times as many next to air and a quarter as many inside rock, so strip mining down here does not pay. Replaces the list.")
+                .clicked()
+        {
+            let l = serde_json::to_value(mc_worldgen_config::DeepConfig::balanced_ores()).unwrap_or(Value::Null);
+            if l.is_array() {
+                ops.push(Op::Set(root.into(), l));
+            }
+        }
+        crate::ore_stats::panel(ui, cx);
     });
 }
 

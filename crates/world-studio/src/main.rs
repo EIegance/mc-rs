@@ -22,6 +22,8 @@ mod mesh;
 mod map_ui;
 mod model;
 mod open;
+mod ore_g1;
+mod ore_stats;
 mod pack_ui;
 mod profile;
 mod schema;

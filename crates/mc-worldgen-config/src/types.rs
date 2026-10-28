@@ -693,7 +693,7 @@ pub enum OreDist {
 
 /// One ore (`placeVeinLinear` / `placeVeinTriangular`): `count` veins of up to `size` blocks of `block` per chunk,
 /// replacing stone.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OreSpec {
     pub block: i32,
@@ -703,12 +703,18 @@ pub struct OreSpec {
     pub min_y: i32,
     pub max_y: i32,
     pub dist: OreDist,
+    /// WG-G1: the rate across y (piecewise linear, relative density) inside the heights `dist` draws; vein heights are drawn from it. Absent = `dist` as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<Vec<crate::ores::OreCurvePoint>>,
+    /// WG-G1: multipliers per ore block by exposure to air. Absent = every block as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<crate::ores::OreExposure>,
 }
 
 impl OreSpec {
     /// Dirt, gravel, coal, iron, gold, redstone, diamond (linear), lapis (triangular), in vanilla order.
     pub fn vanilla() -> Vec<OreSpec> {
-        let l = |block, size, count, min_y, max_y| OreSpec { block, size, count, min_y, max_y, dist: OreDist::Linear };
+        let l = |block, size, count, min_y, max_y| OreSpec::plain(block, size, count, min_y, max_y, OreDist::Linear);
         vec![
             l(3, 32, 20.0, 0, 128),
             l(13, 32, 10.0, 0, 128),
@@ -717,7 +723,7 @@ impl OreSpec {
             l(14, 8, 2.0, 0, 32),
             l(73, 7, 8.0, 0, 16),
             l(56, 7, 1.0, 0, 16),
-            OreSpec { block: 21, size: 6, count: 1.0, min_y: 16, max_y: 16, dist: OreDist::Triangular },
+            OreSpec::plain(21, 6, 1.0, 16, 16, OreDist::Triangular),
         ]
     }
 }
@@ -910,6 +916,22 @@ pub struct DeepConfig {
     pub stone_mix: Vec<crate::caves::StoneMix>,
 }
 
+impl DeepConfig {
+    /// The ore list of a NEW deep world (WG-G1, `docs/extensions/worldgen/PLAN.md` section 13): the default ores, except that the diamonds are tuned so that
+    /// strip mining below the bedrock does not pay. Vein size 7 and 4 veins over 64 layers is the density of the surface diamonds at y 0..16 (1 vein of
+    /// 7 over 16 layers); on top of it, blocks next to air are 1.5 times as many as at y 11 and blocks inside solid rock a quarter. The default config
+    /// (`DeepConfig::default()`, what older configs mean) keeps the old list, so existing worlds and their hashes stay as they were.
+    pub fn balanced_ores() -> Vec<OreSpec> {
+        let mut ores = Self::default().ores;
+        for o in ores.iter_mut().filter(|o| o.block == 56) {
+            o.size = 7;
+            o.count = 4.0;
+            o.exposure = Some(crate::ores::OreExposure { exposed: 1.5, hidden: 0.25, liquids_count: false });
+        }
+        ores
+    }
+}
+
 impl Default for DeepConfig {
     fn default() -> Self {
         let carvers = CarverConfig {
@@ -921,7 +943,7 @@ impl Default for DeepConfig {
             liquid: crate::caves::Fill::Lava,
             extra: Vec::new(),
         };
-        let l = |block, size, count, min_y, max_y| OreSpec { block, size, count, min_y, max_y, dist: OreDist::Linear };
+        let l = |block, size, count, min_y, max_y| OreSpec::plain(block, size, count, min_y, max_y, OreDist::Linear);
         Self {
             enabled: true,
             ceiling_depth: 2,
@@ -935,7 +957,7 @@ impl Default for DeepConfig {
                 l(14, 9, 6.0, -128, -32),
                 l(73, 8, 10.0, -120, -40),
                 l(56, 8, 4.0, -124, -60),
-                OreSpec { block: 21, size: 7, count: 2.0, min_y: -90, max_y: 30, dist: OreDist::Triangular },
+                OreSpec::plain(21, 7, 2.0, -90, 30, OreDist::Triangular),
             ],
             lava_lake_chance: 6.0,
             lava_lake_max_y: -104,

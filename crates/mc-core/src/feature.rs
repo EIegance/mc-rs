@@ -201,6 +201,62 @@ impl VeinFeature {
     }
 }
 
+impl VeinFeature {
+    /// WG-G1: a vein whose blocks are kept by their exposure to air. The same draws and cells as [`VeinFeature::place_reference`]; in addition each
+    /// cell that would become ore is looked at: air (or, with `liquids_count`, water or lava) on any of its 6 sides makes it exposed, and a block is
+    /// kept with probability `multiplier / max`. The chance of a cell is a hash of the cell and one `nextLong` the vein draws first (when the two
+    /// multipliers differ), so a block that the overlapping ellipsoids visit several times is decided once. Rows under y 0 are never read (a vein of the
+    /// surface does not reach into the deep band; they count as solid).
+    pub fn place_exposed(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32, ex: &mc_worldgen_config::OreExposure) -> bool {
+        let size = self.size;
+        let salt = if ex.needs_draw() { random.next_long() as u64 } else { 0 };
+        let angle = random.next_float() * PI_F;
+        let x0 = ((x + 8) as f32 + sin(angle) * size as f32 / 8.0f32) as f64;
+        let x1 = ((x + 8) as f32 - sin(angle) * size as f32 / 8.0f32) as f64;
+        let z0 = ((z + 8) as f32 + crate::math_helper::cos(angle) * size as f32 / 8.0f32) as f64;
+        let z1 = ((z + 8) as f32 - crate::math_helper::cos(angle) * size as f32 / 8.0f32) as f64;
+        let y0 = (y + random.next_int_bounded(3) - 2) as f64;
+        let y1 = (y + random.next_int_bounded(3) - 2) as f64;
+        for i in 0..=size {
+            let cx = x0 + (x1 - x0) * i as f64 / size as f64;
+            let cy = y0 + (y1 - y0) * i as f64 / size as f64;
+            let cz = z0 + (z1 - z0) * i as f64 / size as f64;
+            let r = random.next_double() * size as f64 / 16.0;
+            let s = sin(i as f32 * PI_F / size as f32) + 1.0f32;
+            let w = s as f64 * r + 1.0;
+            let h = s as f64 * r + 1.0;
+            let (min_x, min_y, min_z) = (floor_d(cx - w / 2.0), floor_d(cy - h / 2.0), floor_d(cz - w / 2.0));
+            let (max_x, max_y, max_z) = (floor_d(cx + w / 2.0), floor_d(cy + h / 2.0), floor_d(cz + w / 2.0));
+            let (half_w, half_h) = (w / 2.0, h / 2.0);
+            for bx in min_x..=max_x {
+                let dx = (bx as f64 + 0.5 - cx) / half_w;
+                if dx * dx >= 1.0 {
+                    continue;
+                }
+                for by in min_y..=max_y {
+                    let dy = (by as f64 + 0.5 - cy) / half_h;
+                    if dx * dx + dy * dy >= 1.0 || by < 0 {
+                        continue;
+                    }
+                    for bz in min_z..=max_z {
+                        let dz = (bz as f64 + 0.5 - cz) / half_w;
+                        if dx * dx + dy * dy + dz * dz < 1.0 && world.get_block(bx, by, bz) == self.replaceable {
+                            let exposed = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+                                .iter()
+                                .any(|&(ox, oy, oz)| by + oy >= 0 && ex.exposes(world.get_block(bx + ox, by + oy, bz + oz)));
+                            let keep = ex.keep_probability(exposed);
+                            if keep >= 1.0 || mc_worldgen_config::cell_unit(salt, bx, by, bz) < keep {
+                                world.set_block_with_metadata(bx, by, bz, self.block, 0, 2);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
 /// `BlockPatchFeature(size, block)`: sand / gravel discs replacing dirt and grass around water.
 pub struct BlockPatchFeature {
     pub block: i32,

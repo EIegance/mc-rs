@@ -212,7 +212,7 @@ fn modified_config_roundtrips() {
     let mut c = preset("more-mountains").unwrap();
     c.name = "mine".into();
     c.gen.terrain.sea_level = 70;
-    c.gen.ores.push(OreSpec { block: 129, size: 5, count: 3.0, min_y: 0, max_y: 30, dist: OreDist::Triangular });
+    c.gen.ores.push(OreSpec { block: 129, size: 5, count: 3.0, min_y: 0, max_y: 30, dist: OreDist::Triangular, curve: None, exposure: None });
     c.gen.decorators[4].tree_attempts = 33.0;
     c.gen.structures.stronghold = false;
     assert_eq!(roundtrip(&c), c);

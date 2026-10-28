@@ -491,6 +491,39 @@ impl Validator<'_> {
                     self.int(&format!("{p}.min_y"), o.min_y, 0, MAX_Y);
                 }
             }
+            self.ore_g1(&p, o, MAX_ATTEMPTS as f64);
+        }
+    }
+
+    /// The G1 fields of one ore (`curve`, `exposure`; WG-G1): points in increasing y with some weight inside the heights the ore draws, multipliers
+    /// in `0 ..= MAX_EXPOSURE` with `count * max` inside the attempts limit.
+    fn ore_g1(&mut self, p: &str, o: &crate::types::OreSpec, max_attempts: f64) {
+        use crate::ores::{MAX_EXPOSURE, MAX_ORE_CURVE_POINTS};
+        if let Some(c) = &o.curve {
+            if c.is_empty() || c.len() > MAX_ORE_CURVE_POINTS {
+                self.err(&format!("{p}.curve"), format!("needs 1 to {MAX_ORE_CURVE_POINTS} points (got {}); remove the curve to draw the height from the distribution", c.len()));
+            }
+            for (i, pt) in c.iter().enumerate() {
+                self.int(&format!("{p}.curve[{i}].y"), pt.y, -2048, 2048);
+                self.float(&format!("{p}.curve[{i}].weight"), pt.weight, 0.0, 1_000_000.0);
+                if i > 0 && pt.y <= c[i - 1].y {
+                    self.err(&format!("{p}.curve[{i}].y"), format!("the points must be in increasing y ({} is not above {})", pt.y, c[i - 1].y));
+                }
+            }
+            if !c.is_empty() && c.len() <= MAX_ORE_CURVE_POINTS && c.iter().all(|pt| pt.weight.is_finite()) && o.curve_table().is_some_and(|t| t.total() <= 0.0) {
+                self.err(&format!("{p}.curve"), format!("the curve is 0 everywhere between y {} and {}, the heights this ore draws", o.height_span().0, o.height_span().1));
+            }
+        }
+        if let Some(e) = &o.exposure {
+            self.float(&format!("{p}.exposure.exposed"), e.exposed, 0.0, MAX_EXPOSURE);
+            self.float(&format!("{p}.exposure.hidden"), e.hidden, 0.0, MAX_EXPOSURE);
+            if e.exposed.is_finite() && e.hidden.is_finite() {
+                if e.max() <= 0.0 {
+                    self.err(&format!("{p}.exposure"), "both multipliers are 0: the ore would never be placed (set the veins per chunk to 0 instead)".into());
+                } else if o.count.is_finite() && o.attempts() > max_attempts {
+                    self.err(&format!("{p}.exposure"), format!("veins per chunk times the larger multiplier is {} (at most {max_attempts})", o.attempts()));
+                }
+            }
         }
     }
 
@@ -534,6 +567,7 @@ impl Validator<'_> {
                     self.int(&format!("{p}.min_y"), o.min_y, -DEEP_ROWS, 0);
                 }
             }
+            self.ore_g1(&p, o, 1000.0);
         }
         if d.lava_lake_chance != 0.0 {
             self.chance("deep.lava_lake_chance", d.lava_lake_chance);
