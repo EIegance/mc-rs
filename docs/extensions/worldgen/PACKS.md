@@ -1,0 +1,52 @@
+# World gen packs (`.mcwg`, WG-F5)
+
+A pack is a zip file with a world gen config and the custom biomes it needs, for sharing. **Data only**: nothing in it is ever run, and
+nothing is extracted to disk (the entries are read into memory). Code: `crates/mc-worldgen-config/src/pack.rs`.
+
+## Layout
+
+| Entry | What | Limit (inflated) |
+|---|---|---|
+| `manifest.json` | `pack_format` (1), `name`, `author`, `description`, `config_format`, `engine`, `config_hash` (SHA-256, 64 hex), `created_by` (app + version) | 64 KiB |
+| `config.json` | the canonical config JSON (`WorldgenConfig::pretty_json`; `format` migrations apply) | 8 MiB |
+| `biomes.json` | `{"format": 1, "biomes": [{"name", "id", "title"}]}`, sorted by id; must list exactly the config's `band_biomes` (the full definitions live in `config.json`) | 1 MiB |
+| `preview.png` | optional, the Studio's 2D map at export time, at most 512 px (read: at most 1024 x 1024) | 4 MiB |
+
+The zip is **deterministic**: entries sorted by name, timestamps 1980-01-01, deflate level 6 (the PNG stored), no extra fields. One config
+and one set of texts always give the same bytes. The manifest holds no export time for that reason.
+
+## Reading (what import checks)
+
+* Pack file at most 16 MiB, at most 32 entries, every known entry within its limit even when the zip header lies (the stream is cut at the
+  limit). Entry names must be plain relative paths: `..`, a leading `/`, `\`, `:` or control characters refuse the **whole** pack (zip-slip).
+  Directory entries are skipped; any other unknown file is ignored with a warning ("ignored the file ...").
+* `pack_format` newer than 1, `engine` newer than this game's, or a config `format` newer than this game's: refused with a plain message.
+* `config_format` in the manifest must equal `config.json`'s `format`. An older config format runs the `format` migrations
+  (`document::MIGRATIONS`) and a note says so; a config that does not load or validate is refused with the validator's paths
+  (`terrain.sea_level: ...`). A `config_hash` that does not match is only a warning (the pack was edited), except for upgraded packs.
+* A custom biome named like a vanilla biome is refused.
+
+## Applying to a world (id mapping by NAME)
+
+A chunk stores biome ids, so a pack's ids cannot simply be copied into a world. `plan_import(pack, world_registry)`:
+1. a biome whose **name** the world already has keeps the world's id (the pack's definition replaces its settings);
+2. a new name keeps the pack's id when the world does not use it;
+3. the rest get the lowest free id from 40.
+
+Every reference in the config is rewritten at once (`band_biomes[].id` and `.decorator.biome`, `decorators`, the biome table, cold keep /
+fallback, placements, rare variants with parents / neighbours / shore, sub-biome rules, band rule parents), the result is validated again,
+and the world's registry must accept it. A world with no free id left refuses the pack. A world without custom biomes gives the identity
+mapping, so the config hash survives export -> import.
+
+## In the app
+
+* **World Studio**, second toolbar row: **Export pack ...** (name, author, description, "include a picture of the map") and **Import pack ...**.
+  Import shows a summary first: who made it, the biomes (new / already there / remapped, with ids), the differences to the open config, notes.
+  **Load into the editor** puts the (remapped) config into the editor as one undoable step; for an opened world, **Apply to this world**
+  then makes it a new version through the usual path (checks, frontier, "Activate previous" undo).
+* **New world**: with the World Generation extension on, `.mcwg` files in `<game folder>/worldgen-packs/` are added after the built-in
+  presets in the "World Gen:" button of More World Options (valid packs only). The world starts with the pack's config; its biome ids are the pack's own.
+* Test hooks: `MC_STUDIO_IMPORT_PACK=<file>`, `MC_STUDIO_EXPORT_PACK=1`, `MC_STUDIO_EXPORT_TO=<file>`.
+
+Screenshot: `img/f5_import_summary.png` (a pack of the Tall Mountains preset imported into a world that already has `frozen_peaks` at id 40
+and `moss_forest` at 41).

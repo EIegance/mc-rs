@@ -195,3 +195,46 @@ fn applying_to_a_world_without_a_source_or_to_the_nether_does_nothing() {
     assert!(s.gen_stamp.is_none() && s.nether.is_some());
     let _ = Arc::strong_count(&setup.config);
 }
+
+#[test]
+fn a_pack_file_is_a_new_world_preset_and_applies_to_a_world_with_remapped_ids() {
+    use mc_worldgen_config::pack::{plan_import, read_pack_file, write_pack_file, PackMeta};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("tall.mcwg");
+    let meta = PackMeta { name: "Tall".into(), ..PackMeta::default() };
+    write_pack_file(&file, &preset("tall-mountains").unwrap(), &meta, "test", None).unwrap();
+
+    // a new world from the pack: the preset id names the file; the pack's own ids go into the registry
+    let id = format!("pack:{}", file.display());
+    let cfg = initial_config(&id, WorldGeneratorType::Default).unwrap();
+    assert_eq!(cfg.content_hash(), preset("tall-mountains").unwrap().content_hash());
+    let created = WorldGenSetup::create(&dir.path().join("w1"), &id, WorldGeneratorType::Default).unwrap();
+    assert_eq!(created.store.registry().id("deep_caverns"), Some(40));
+    assert_eq!(created.store.registry().id("frozen_peaks"), Some(41));
+    assert!(initial_config("pack:/no/such/file.mcwg", WorldGeneratorType::Default).unwrap_err().contains("no/such"));
+
+    // a pack dropped into <game dir>/worldgen-packs shows up as a preset (a broken file does not)
+    assert!(mc_core::worldgen_ext::pack_presets(dir.path()).is_empty());
+    let folder = dir.path().join(mc_core::worldgen_ext::PACK_FOLDER);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(&file, folder.join("tall.mcwg")).unwrap();
+    std::fs::write(folder.join("broken.mcwg"), b"not a zip").unwrap();
+    let found = mc_core::worldgen_ext::pack_presets(dir.path());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Tall");
+    let from_list = initial_config(&found[0].id, WorldGeneratorType::Default).unwrap();
+    assert_eq!(from_list.content_hash(), cfg.content_hash());
+
+    // an existing world that already uses id 40 for another biome: the pack's ids are mapped by name, then applied as a new version
+    let w2 = dir.path().join("w2");
+    let mut other = WorldGenSetup::create(&w2, "vanilla", WorldGeneratorType::Default).unwrap();
+    assert_eq!(other.store.register_biome("something").unwrap(), 40);
+    let pack = read_pack_file(&file).unwrap();
+    let plan = plan_import(&pack, other.store.registry()).unwrap();
+    other.publish(&plan.config).unwrap();
+    let reopened = WorldGenSetup::open(&w2).unwrap().unwrap();
+    let reg = reopened.store.registry();
+    assert_eq!((reg.id("something"), reg.id("frozen_peaks"), reg.id("deep_caverns")), (Some(40), Some(41), Some(42)));
+    assert_eq!(reopened.config.band_biome_named("deep_caverns").unwrap().id, 42);
+    assert_eq!(reopened.config.band_biome_named("deep_caverns").unwrap().decorator.biome, 42);
+}

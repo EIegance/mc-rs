@@ -59,6 +59,8 @@ pub struct MapView {
     layers_gen: u64,
     tex: Option<egui::TextureHandle>,
     tex_key: (u64, [u64; 3], usize, usize),
+    /// The size (px) of the picture last drawn: the export of a pack (WG-F5) renders the same view for its preview.
+    last_wh: (usize, usize),
     last_build: Instant,
     legend: Vec<(u8, f64)>,
     legend_key: (u64, ChunkRect),
@@ -93,6 +95,7 @@ impl MapView {
             layers_gen: 0,
             tex: None,
             tex_key: (u64::MAX, [0; 3], 0, 0),
+            last_wh: (0, 0),
             last_build: Instant::now(),
             legend: Vec::new(),
             legend_key: (u64::MAX, ChunkRect { x0: 0, z0: 0, x1: -1, z1: -1 }),
@@ -106,6 +109,12 @@ impl MapView {
             last_change: Change::All,
             prog_peak: 0,
         }
+    }
+
+    /// The map as it is on screen, as RGBA8 (width, height, pixels); `None` before the first picture. The preview of an exported pack (WG-F5).
+    pub fn snapshot_rgba(&self) -> Option<(usize, usize, Vec<u8>)> {
+        let (w, h) = self.last_wh;
+        (w > 0 && h > 0 && self.tex.is_some()).then(|| (w, h, map::render(&self.engine, &self.view, w, h)))
     }
 
     /// What is being remade, for the "regenerating" line: (text, done, total). `None` when the map is up to date.
@@ -356,6 +365,7 @@ impl MapView {
                 None => self.tex = Some(ctx.load_texture("seed-map", img, egui::TextureOptions::NEAREST)),
             }
             self.tex_key = key;
+            self.last_wh = (w, h);
             self.last_build = Instant::now();
         }
         if busy || key != self.tex_key {

@@ -155,6 +155,20 @@ mod tests {
         w
     }
 
+    /// WG-F5: a world whose biome registry already holds two custom biomes, for the import screenshot (`MC_F5_FIXTURE_OUT=<dir>`).
+    #[test]
+    #[ignore = "writes a fixture world for the F5 screenshot"]
+    fn write_the_f5_fixture_world() {
+        let out = PathBuf::from(std::env::var("MC_F5_FIXTURE_OUT").expect("MC_F5_FIXTURE_OUT"));
+        let w = out.join("Pack Test World");
+        std::fs::create_dir_all(&w).unwrap();
+        std::fs::write(w.join("level.dat"), level_dat("Pack Test World", 424242, None)).unwrap();
+        let mut setup = mc_core::worldgen_ext::WorldGenSetup::create(&w, "vanilla", mc_core::biome_layer::WorldGeneratorType::Default).unwrap();
+        // the world's own biomes: 40 and 41 are taken (frozen_peaks is in the pack too, with the id 41 there)
+        assert_eq!(setup.store.register_biome("frozen_peaks").unwrap(), 40);
+        assert_eq!(setup.store.register_biome("moss_forest").unwrap(), 41);
+    }
+
     #[test]
     fn opens_a_world_and_reads_level_dat() {
         let tmp = tempfile::tempdir().unwrap();

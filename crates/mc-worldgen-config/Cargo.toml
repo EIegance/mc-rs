@@ -9,6 +9,8 @@ publish.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 # float_roundtrip: parsing a printed float gives back exactly the same value (the hash depends on it).
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
+# packs (.mcwg): a deterministic zip of the config and its biomes
+zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

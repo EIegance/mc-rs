@@ -152,6 +152,17 @@ impl Editor {
         true
     }
 
+    /// Replaces the whole document (an imported pack) as one undo step of its own, so Undo brings the draft back. `false` when it is the same.
+    pub fn replace_config(&mut self, next: WorldgenConfig, now: f64) -> bool {
+        if next == self.cfg {
+            return false;
+        }
+        self.commit(next, "\u{0}pack", now);
+        // (never merged with a following edit)
+        self.last = None;
+        true
+    }
+
     fn commit(&mut self, next: WorldgenConfig, key: &str, now: f64) {
         let merge = matches!(&self.last, Some((k, t)) if k == key && (now - t).abs() < COALESCE_SECS) && !self.undo.is_empty();
         if !merge {
@@ -252,6 +263,27 @@ mod tests {
         assert!(e.redo());
         assert_eq!(e.cfg().gen.terrain.sea_level, 70);
         assert!(!e.redo() && !vanilla().undo());
+    }
+
+    #[test]
+    fn an_imported_pack_replaces_the_document_as_one_undoable_step() {
+        let mut e = vanilla();
+        e.set("terrain.sea_level", json!(70), 0.0).unwrap();
+        let before = e.cfg().clone();
+        let tall = preset("tall-mountains").unwrap();
+        assert!(e.replace_config(tall.clone(), 0.1), "merged with nothing even within the coalescing time");
+        assert_eq!(e.cfg(), &tall);
+        assert_eq!(e.hash(), tall.content_hash());
+        assert!(e.dirty() && e.issues().is_empty());
+        assert!(!e.replace_config(tall.clone(), 0.2), "the same config is no step");
+        // an edit right after is its own step: Undo brings back the pack, a second one the draft
+        e.set("terrain.sea_level", json!(66), 0.3).unwrap();
+        assert!(e.undo());
+        assert_eq!(e.cfg(), &tall);
+        assert!(e.undo());
+        assert_eq!(e.cfg(), &before);
+        assert!(e.redo());
+        assert_eq!(e.cfg(), &tall);
     }
 
     #[test]

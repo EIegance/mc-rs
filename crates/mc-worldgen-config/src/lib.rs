@@ -7,6 +7,7 @@
 //! * [`validate`]: readable range errors. [`presets`]: `vanilla` and a few examples.
 //! * [`frontier`]: the chunks that existed when a config version was activated (chunk blending, WG-C1).
 //! * [`bounds`]: [`WorldBounds`], the world's vertical range (WG-D2).
+//! * [`pack`]: `.mcwg` packs (a zip of a config and its custom biomes, WG-F5): write, read, check, map the biome ids onto a world.
 //! * [`store`]: the per-world `worldgen/` folder (versions by hash, active pointer, chunk stamps); [`biome_registry`]: the world's biome ids.
 //!
 //! No game dependencies: the server, the client and the World Studio app all link this crate.
@@ -19,6 +20,7 @@ pub mod decimal;
 pub mod decoration;
 pub mod document;
 pub mod frontier;
+pub mod pack;
 pub mod presets;
 pub mod shaping;
 pub mod store;
