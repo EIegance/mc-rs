@@ -62,6 +62,24 @@ pub struct ChunkBlocks {
 /// Map colour of every band biome id (WG-E3): what the 3D view's biome overlay and the side view paint a band cell with.
 pub type BandColors = [Option<[u8; 3]>; 256];
 
+/// The tint colours of a custom biome (WG-F4): grass, foliage and water, as the game's mesher gives them to the blocks of a column or cell of the biome.
+pub type BandTints = [Option<[[u8; 3]; 3]>; 256];
+
+fn rgb(c: u32) -> [u8; 3] {
+    [(c >> 16) as u8, (c >> 8) as u8, c as u8]
+}
+
+/// The tint table of the config's custom biomes (none for a config without).
+pub fn band_tints(gen: &mc_worldgen_config::GenConfig) -> Arc<BandTints> {
+    let mut t: BandTints = [None; 256];
+    for b in &gen.band_biomes {
+        if let Ok(id) = u8::try_from(b.id) {
+            t[id as usize] = Some([rgb(b.colors.grass), rgb(b.colors.foliage), rgb(b.colors.water)]);
+        }
+    }
+    Arc::new(t)
+}
+
 /// The map colour of a band biome: its grass colour.
 pub fn band_map_color(b: &mc_worldgen_config::BandBiome) -> [u8; 3] {
     [(b.colors.grass >> 16) as u8, (b.colors.grass >> 8) as u8, b.colors.grass as u8]
@@ -76,6 +94,8 @@ pub fn band_colors(gen: &mc_worldgen_config::GenConfig) -> (Arc<BandColors>, u64
             let c = band_map_color(b);
             t[id as usize] = Some(c);
             key = key.wrapping_mul(0x100000001b3).wrapping_add(((id as u64) << 24) | ((c[0] as u64) << 16) | ((c[1] as u64) << 8) | c[2] as u64).wrapping_add(1);
+            // (WG-F4) the foliage and water colours tint the blocks, so a change of them changes the picture too
+            key = key.wrapping_mul(0x100000001b3).wrapping_add(((b.colors.foliage as u64) << 24) ^ b.colors.water as u64);
         }
     }
     (Arc::new(t), key)

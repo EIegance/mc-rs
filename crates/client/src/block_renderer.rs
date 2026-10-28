@@ -3915,7 +3915,8 @@ mod slab_shading_tests {
             sky << 20 | blk.max(block_light) << 4
         }
         fn biome(&self, x: i32, z: i32) -> &'static Biome {
-            Biome::get(self.biomes.get(&(x, z)).copied().unwrap_or(1))
+            // (as the client world reads a column's biome byte: a custom surface biome resolves through the definitions the server sent)
+            mc_core::client_bands::biome_of(self.biomes.get(&(x, z)).copied().unwrap_or(1) as u8)
         }
         fn band_cell(&self, x: i32, y: i32, z: i32) -> Option<u8> {
             self.bands.get(&(x >> 2, y >> 2, z >> 2)).copied()

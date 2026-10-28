@@ -173,7 +173,7 @@ impl Keys {
                 j(serde_json::to_string(&gen.biome_extras)),
                 j(serde_json::to_string(&gen.features)),
                 j(serde_json::to_string(&gen.structures)),
-                j(serde_json::to_string(&gen.band_biomes.iter().map(|b| (&b.decorator, b.snowy, b.rainy, b.rainfall)).collect::<Vec<_>>()))
+                j(serde_json::to_string(&gen.band_biomes.iter().map(|b| (&b.decorator, b.snowy, b.rainy, b.rainfall, &b.decoration, b.structures)).collect::<Vec<_>>()))
             ),
             deep: j(serde_json::to_string(&gen.deep)),
         }
@@ -1185,5 +1185,29 @@ mod tests {
         assert_eq!(Keys::of(1, &a).change_from(&Keys::of(1, &gen)), Change3d::Everything);
         assert_eq!(Keys::of(1, &b).change_from(&Keys::of(1, &a)), Change3d::Everything);
         assert_eq!(Keys::of(1, &b).change_from(&Keys::of(1, &b.clone())), Change3d::None);
+    }
+
+    /// WG-F4: a tree mix, a feature rule or a structure switch remakes the decoration only (the test bed and the slice show it live); the colours (fog
+    /// too), the spawn lists and the title remake nothing.
+    #[test]
+    fn decoration_edits_remake_the_decoration_and_colour_edits_nothing() {
+        use mc_worldgen_config::{DecorationExt, FeatureKind, FeatureRule, TreeKind, TreeWeight};
+        let gen = shaped_config();
+        let base = Keys::of(1, &gen);
+        let mut mix = gen.clone();
+        mix.band_biomes[0].decoration = Some(DecorationExt { trees: vec![TreeWeight { tree: TreeKind::Birch, weight: 2 }], features: vec![] });
+        assert_eq!(Keys::of(1, &mix).change_from(&base), Change3d::Population);
+        let mut rule = mix.clone();
+        rule.band_biomes[0].decoration.as_mut().unwrap().features.push(FeatureRule::new(FeatureKind::Cactus, 2.0));
+        assert_eq!(Keys::of(1, &rule).change_from(&Keys::of(1, &mix)), Change3d::Population);
+        let mut village = gen.clone();
+        village.band_biomes[0].structures.villages = true;
+        assert_eq!(Keys::of(1, &village).change_from(&base), Change3d::Population);
+        let mut looks = rule.clone();
+        looks.band_biomes[0].colors.fog = Some(0x123456);
+        looks.band_biomes[0].colors.sky = 0x654321;
+        looks.band_biomes[0].title = "Another".into();
+        looks.band_biomes[0].spawns.water.push(mc_worldgen_config::SpawnEntry::new("Squid", 5, 1, 2));
+        assert_eq!(Keys::of(1, &looks).change_from(&Keys::of(1, &rule)), Change3d::None);
     }
 }

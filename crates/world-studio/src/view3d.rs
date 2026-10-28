@@ -84,6 +84,8 @@ pub struct View3d {
     gen_arc: Option<(String, Arc<GenConfig>)>,
     /// The band biomes' overlay colours of the document (hash it was made for, table, change number) (WG-E3).
     band_pal: (String, Arc<crate::voxel::BandColors>, u64),
+    /// The custom biomes' tints (WG-F4), made with the palette.
+    band_tint: Arc<crate::voxel::BandTints>,
     applied: String,
     pending: Option<(String, f64)>,
     note_invalid: bool,
@@ -154,6 +156,7 @@ impl View3d {
             sent_opts: None,
             gen_arc: None,
             band_pal: (String::new(), Arc::new([None; 256]), 0),
+            band_tint: Arc::new([None; 256]),
             applied: String::new(),
             pending: None,
             note_invalid: false,
@@ -459,6 +462,7 @@ impl View3d {
         if self.band_pal.0 != input.hash {
             let (t, key) = crate::voxel::band_colors(input.gen);
             self.band_pal = (input.hash.to_string(), t, key);
+            self.band_tint = crate::voxel::band_tints(input.gen);
         }
         if !input.valid && self.started {
             return;
@@ -569,14 +573,16 @@ impl View3d {
     fn mesh_options(&self) -> MeshOptions {
         let (ox, oz) = (self.region.cx0 * 16, self.region.cz0 * 16);
         let cut = |s: Slice, o: i32| if s.on { Some((o + s.pos, s.keep_low)) } else { None };
-        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao, ore_focus: if self.mode == Mode::Ores { self.ore_focus } else { None }, seam: self.blend_on && self.seam, bands: if self.overlay { self.band_pal.2 } else { 0 } }
+        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao, ore_focus: if self.mode == Mode::Ores { self.ore_focus } else { None }, seam: self.blend_on && self.seam, bands: self.band_pal.2 }
     }
 
     fn schedule_mesh(&mut self, ctx: &egui::Context) {
         let opts = self.mesh_options();
         let pal = self.band_pal.1.clone();
+        let tint = self.band_tint.clone();
         let Some(mesher) = self.mesher.as_mut() else { return };
         mesher.set_band_colors(pal);
+        mesher.set_band_tints(tint);
         let opts_changed = self.sent_opts != Some(opts);
         let data_changed = self.data_rev != self.meshed_rev;
         if !(opts_changed || data_changed) {

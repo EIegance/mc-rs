@@ -75,6 +75,16 @@ impl BandSky {
     }
 }
 
+/// The sky and fog colours the biome at the local block (`lx`, `y`, `lz`) of a chunk gives the camera: the band cell's definition, else (WG-F4) the
+/// column's biome when it is a custom surface biome the server defined; `None` for every vanilla biome (vanilla's sky).
+pub fn target_at(c: &mc_core::chunk::Chunk, lx: i32, y: i32, lz: i32) -> Option<BandTarget> {
+    let def = mc_core::client_bands::of_cell(c, lx, y, lz).or_else(|| {
+        let id = c.biomes.get((lz << 4 | lx) as usize).copied()?;
+        if id > 22 { mc_core::client_bands::get(id) } else { None }
+    })?;
+    Some((BandSky::rgb_of(def.sky), BandSky::rgb_of(def.fog)))
+}
+
 impl Default for SkyEnv {
     fn default() -> Self {
         Self { band: None, day_time: 6000, rain: 0.0, thunder: 0.0, lightning_cooldown: 0, ambient_darkness: 0, dimension: 0, flat: false, temperature: 0.8 }
@@ -487,6 +497,25 @@ mod tests {
         // with the fog colour equal to the sky colour, both read the same base
         let same = SkyEnv { band: Some(BandSky { rgb: sky, fog: sky, weight: 1.0 }), ..vanilla };
         assert!(same.fog_color(0.0)[2] > 0.9 && same.fog_color(0.0)[0] < 0.1);
+    }
+
+    /// WG-F4: a custom surface biome gives the camera its sky and fog colours; a vanilla column gives none; a band cell wins over the column.
+    #[test]
+    fn a_custom_column_biome_gives_the_camera_its_sky_and_fog() {
+        let _lock = mc_core::client_bands::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let def = |sky, fog| mc_core::client_bands::ClientBand { biome: mc_core::biome::Biome::get(1), grass: 0, foliage: 0, water: 0, sky, fog };
+        mc_core::client_bands::set(vec![(60, def(0x102030, 0x405060))]);
+        let mut c = mc_core::chunk::Chunk::empty(0, 0);
+        assert_eq!(target_at(&c, 3, 70, 5), None, "a vanilla column: vanilla's sky");
+        c.biomes[5 << 4 | 3] = 60;
+        let (sky, fog) = target_at(&c, 3, 70, 5).expect("the custom column biome");
+        assert_eq!((sky, fog), (BandSky::rgb_of(0x102030), BandSky::rgb_of(0x405060)));
+        assert_ne!(sky, fog, "the fog has a colour of its own");
+        c.biomes[5 << 4 | 3] = 201;
+        assert_eq!(target_at(&c, 3, 70, 5), None, "an id nobody defined: vanilla's sky");
+        mc_core::client_bands::set(Vec::new());
+        c.biomes[5 << 4 | 3] = 60;
+        assert_eq!(target_at(&c, 3, 70, 5), None, "no definitions: nothing to read");
     }
 
     #[test]
