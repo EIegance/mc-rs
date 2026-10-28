@@ -462,7 +462,8 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
         grass[i] = sc.cm.grass_for(b);
         foliage[i] = sc.cm.foliage_for(b);
         water[i] = atlas3d::water_for(b);
-        biome_col[i] = crate::map::biome_color(b);
+        // (WG-F3) a custom column biome (a surface biome of the document) is painted with its configured colour, not the grey of an unknown id
+        biome_col[i] = sc.band_colors[b as usize].unwrap_or_else(|| crate::map::biome_color(b));
     }
     // the blend preview's seam: the tint of a blended chunk and the columns along the border to the saved chunks
     let seam_origin = if o.seam { chunk.origin } else { crate::voxel::ORIGIN_PLAIN };
@@ -957,6 +958,25 @@ mod tests {
         sc.band_colors = Arc::new([None; 256]);
         let tints: std::collections::BTreeSet<[u8; 3]> = mesh_chunk(&sc, 0, 0).opaque.iter().map(|v| v.tint).collect();
         assert_eq!(tints, [plains].into_iter().collect());
+    }
+
+    /// WG-F3: a column whose biome is a custom surface biome is painted with the colour of its definition (it was the grey of an unknown id).
+    #[test]
+    fn the_biome_overlay_paints_a_custom_column_biome_with_its_colour() {
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [40; 256], origin: 0, cells: None, y0: 0 };
+        for y in 40..60 {
+            c.ids[idx(3, y, 3)] = 1;
+        }
+        let mut r = Region::new(0, 0, 1);
+        r.set(Arc::new(c));
+        let (t, cm) = tools();
+        let mut sc = Scene::new(r, t, cm, MeshOptions { biome_overlay: true, ..NO_AO });
+        let tints = |sc: &Scene| -> std::collections::BTreeSet<[u8; 3]> { mesh_chunk(sc, 0, 0).opaque.iter().map(|v| v.tint).collect() };
+        assert_eq!(tints(&sc), [crate::map::biome_color(40)].into_iter().collect(), "no definition: the unknown-id grey");
+        let mut pal: crate::voxel::BandColors = [None; 256];
+        pal[40] = Some([90, 170, 60]);
+        sc.band_colors = Arc::new(pal);
+        assert_eq!(tints(&sc), [[90, 170, 60]].into_iter().collect());
     }
 
     #[test]

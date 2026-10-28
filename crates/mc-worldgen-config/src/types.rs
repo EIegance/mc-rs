@@ -324,6 +324,30 @@ pub struct LayerConfig {
     /// Sub-biome rules like the hills (WG-F1): a parent biome's cell becomes the sub-biome with odds when its four neighbours are the parent too.
     #[serde(default)]
     pub sub_biomes: Vec<SubBiomeRule>,
+    /// WG-F3, the Studio's test bed only: one biome forced into a disc of the layer stack's output. Never serialised, never part of the hash, never set
+    /// by a server or a saved world; `None` (always, outside the Studio's builder preview) builds the stack of the config alone.
+    #[serde(skip)]
+    pub test_bed: Option<ForceBiome>,
+}
+
+/// A biome forced into a disc of block coordinates (WG-F3 test bed): every 1/4-resolution cell of the stack's output whose centre lies within
+/// `radius` blocks of (`cx`, `cz`) becomes `biome`; the rest is the layer stack unchanged. `radius <= 0` forces nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForceBiome {
+    pub biome: i32,
+    pub cx: i32,
+    pub cz: i32,
+    pub radius: i32,
+}
+
+impl ForceBiome {
+    /// Whether the biome cell (1/4-resolution coordinates) is forced. The cell's centre is its block 4 * c + 2.
+    #[inline]
+    pub fn forces_cell(&self, cell_x: i32, cell_z: i32) -> bool {
+        let dx = cell_x as i64 * 4 + 2 - self.cx as i64;
+        let dz = cell_z as i64 * 4 + 2 - self.cz as i64;
+        dx * dx + dz * dz <= self.radius as i64 * self.radius as i64
+    }
 }
 
 /// Which of `BiomeInit`'s two groups a placed biome joins: the temperate regions (every land cell of the island layers), the snowy regions
@@ -422,6 +446,7 @@ impl LayerConfig {
             placements: Vec::new(),
             rare_variants: Vec::new(),
             sub_biomes: Vec::new(),
+            test_bed: None,
         }
     }
 
