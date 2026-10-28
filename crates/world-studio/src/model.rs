@@ -72,12 +72,23 @@ pub fn set(v: &mut Value, path: &str, new: Value) -> Result<(), String> {
     Ok(())
 }
 
+/// One step of the undo history, for the history panel: what the edit touched (a value path, a marker for the name or a pack, `page:Title` ...)
+/// and, for a single value, what it was and became.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub key: String,
+    pub change: Option<(Value, Value)>,
+}
+
 pub struct Editor {
     cfg: WorldgenConfig,
     /// The document as last saved / loaded (what "dirty" compares with).
     saved: WorldgenConfig,
     undo: Vec<WorldgenConfig>,
     redo: Vec<WorldgenConfig>,
+    /// What each entry of `undo` / `redo` was (parallel lists).
+    undo_steps: Vec<Step>,
+    redo_steps: Vec<Step>,
     /// The path and time of the last edit, to merge a run of edits of one value into one undo step.
     last: Option<(String, f64)>,
     doc: Value,
@@ -87,7 +98,7 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(cfg: WorldgenConfig) -> Self {
-        let mut e = Self { saved: cfg.clone(), cfg, undo: Vec::new(), redo: Vec::new(), last: None, doc: Value::Null, issues: Vec::new(), hash: String::new() };
+        let mut e = Self { saved: cfg.clone(), cfg, undo: Vec::new(), redo: Vec::new(), undo_steps: Vec::new(), redo_steps: Vec::new(), last: None, doc: Value::Null, issues: Vec::new(), hash: String::new() };
         e.refresh();
         e
     }
@@ -136,9 +147,13 @@ impl Editor {
         if doc == self.doc {
             return Ok(false);
         }
+        let change = match edits {
+            [(path, value)] => get(&self.doc, path).map(|old| (old.clone(), value.clone())),
+            _ => None,
+        };
         let gen: GenConfig = serde_json::from_value(doc).map_err(|e| e.to_string())?;
         let next = WorldgenConfig { name: self.cfg.name.clone(), base: self.cfg.base, gen };
-        self.commit(next, key, now);
+        self.commit(next, key, change, now);
         Ok(true)
     }
 
@@ -148,7 +163,7 @@ impl Editor {
         }
         let mut next = self.cfg.clone();
         next.name = name.to_string();
-        self.commit(next, "\u{0}name", now);
+        self.commit(next, "\u{0}name", None, now);
         true
     }
 
@@ -157,21 +172,31 @@ impl Editor {
         if next == self.cfg {
             return false;
         }
-        self.commit(next, "\u{0}pack", now);
+        self.commit(next, "\u{0}pack", None, now);
         // (never merged with a following edit)
         self.last = None;
         true
     }
 
-    fn commit(&mut self, next: WorldgenConfig, key: &str, now: f64) {
+    fn commit(&mut self, next: WorldgenConfig, key: &str, change: Option<(Value, Value)>, now: f64) {
         let merge = matches!(&self.last, Some((k, t)) if k == key && (now - t).abs() < COALESCE_SECS) && !self.undo.is_empty();
-        if !merge {
+        if merge {
+            // (a run of edits of one value is one step: it keeps the first old value and shows the last new one)
+            if let (Some(step), Some((_, new))) = (self.undo_steps.last_mut(), change) {
+                if let Some((_, to)) = step.change.as_mut() {
+                    *to = new;
+                }
+            }
+        } else {
             self.undo.push(self.cfg.clone());
+            self.undo_steps.push(Step { key: key.to_string(), change });
             if self.undo.len() > HISTORY_LIMIT {
                 self.undo.remove(0);
+                self.undo_steps.remove(0);
             }
         }
         self.redo.clear();
+        self.redo_steps.clear();
         self.last = Some((key.to_string(), now));
         self.cfg = next;
         self.refresh();
@@ -179,6 +204,9 @@ impl Editor {
 
     pub fn undo(&mut self) -> bool {
         let Some(prev) = self.undo.pop() else { return false };
+        if let Some(step) = self.undo_steps.pop() {
+            self.redo_steps.push(step);
+        }
         self.redo.push(std::mem::replace(&mut self.cfg, prev));
         self.last = None;
         self.refresh();
@@ -187,10 +215,41 @@ impl Editor {
 
     pub fn redo(&mut self) -> bool {
         let Some(next) = self.redo.pop() else { return false };
+        if let Some(step) = self.redo_steps.pop() {
+            self.undo_steps.push(step);
+        }
         self.undo.push(std::mem::replace(&mut self.cfg, next));
         self.last = None;
         self.refresh();
         true
+    }
+
+    /// The steps that can be undone, oldest first (the last one is what Undo takes back).
+    pub fn undo_steps(&self) -> &[Step] {
+        &self.undo_steps
+    }
+
+    /// The steps that can be redone, in the order Redo takes them (the first one is next).
+    pub fn redo_steps(&self) -> impl Iterator<Item = &Step> {
+        self.redo_steps.iter().rev()
+    }
+
+    /// Goes back `n` steps (the history panel: a click returns to the document before that step).
+    pub fn undo_n(&mut self, n: usize) {
+        for _ in 0..n {
+            if !self.undo() {
+                break;
+            }
+        }
+    }
+
+    /// Goes forward `n` steps.
+    pub fn redo_n(&mut self, n: usize) {
+        for _ in 0..n {
+            if !self.redo() {
+                break;
+            }
+        }
     }
 
     /// The document is on disk as it is now.

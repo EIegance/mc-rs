@@ -366,6 +366,43 @@ impl View3d {
         self.mode
     }
 
+    /// ST-1 shortcut `C`: the next camera mode (orbit, fly, isometric).
+    pub fn next_camera(&mut self) {
+        let next = match self.cam.mode {
+            CamMode::Orbit => CamMode::Fly,
+            CamMode::Fly => CamMode::Iso,
+            CamMode::Iso => CamMode::Orbit,
+        };
+        self.cam.set_mode(next);
+    }
+
+    /// ST-1 shortcut `R`: frame the whole area again.
+    pub fn reset_camera(&mut self) {
+        self.reframe(self.cam.mode);
+    }
+
+    /// The preview statistics for the app's status bar (ST-1: they no longer sit under the viewport).
+    pub fn stats_text(&self) -> String {
+        let (drawn, tris) = {
+            let g = self.renderer.shared.lock().unwrap();
+            (g.drawn, g.triangles)
+        };
+        let mut s = format!("{n}x{n} chunks, {} faces, {drawn} draw calls, {}k triangles", self.status_faces, tris / 1000, n = self.n);
+        if let Some(r) = self.gen.raw_ms {
+            s += &format!(" | terrain+caves {r} ms");
+        }
+        if let Some(f) = self.gen.full_ms {
+            s += &format!(", decorated {f} ms");
+        }
+        if let Some(m) = self.mesh_ms {
+            s += &format!(", mesh {m} ms");
+        }
+        if let Some(t) = self.first_view {
+            s += &format!(", first view {} ms", t.as_millis());
+        }
+        s
+    }
+
     /// What is being remade, for the "regenerating" line: (text, done, total). `None` when the view is up to date.
     pub fn progress(&self) -> Option<(String, usize, usize)> {
         if self.blend_on && self.blend.running {
@@ -664,7 +701,7 @@ impl View3d {
         self.schedule_mesh(&ctx);
         self.drain_mesh();
 
-        self.controls(ui);
+        egui::CollapsingHeader::new("View options").default_open(true).show(ui, |ui| self.controls(ui));
         self.viewport(ui, &ctx);
         self.status(ui);
         let busy = self.gen.running || self.blend.running || self.mesher.as_ref().is_some_and(|m| m.busy) || self.data_rev != self.meshed_rev || self.renderer.pending() > 0;
@@ -918,37 +955,10 @@ impl View3d {
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
-        let (drawn, tris) = {
-            let g = self.renderer.shared.lock().unwrap();
-            (g.drawn, g.triangles)
-        };
-        ui.weak(format!(
-            "{n}x{n} chunks around x {}, z {}: {} faces, {} draw calls, {}k triangles",
-            self.centre.0,
-            self.centre.1,
-            self.status_faces,
-            drawn,
-            tris / 1000,
-            n = self.n
-        ));
+        // (ST-1: the counts and timings moved to the status bar, see `stats_text`)
+        ui.weak(format!("Around x {}, z {}", self.centre.0, self.centre.1));
         if self.blend_on {
             self.blend_status(ui);
-        }
-        let mut s = String::new();
-        if let Some(r) = self.gen.raw_ms {
-            s += &format!("terrain+caves {r} ms");
-        }
-        if let Some(f) = self.gen.full_ms {
-            s += &format!(", decorated {f} ms");
-        }
-        if let Some(m) = self.mesh_ms {
-            s += &format!(", mesh {m} ms");
-        }
-        if let Some(t) = self.first_view {
-            s += &format!(", first view {} ms", t.as_millis());
-        }
-        if !s.is_empty() {
-            ui.weak(s);
         }
         if self.n > MAX_FULL {
             ui.weak(format!("Chunks outside the central {MAX_FULL} x {MAX_FULL} are terrain only."));

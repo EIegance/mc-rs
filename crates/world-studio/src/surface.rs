@@ -194,7 +194,7 @@ fn num(ui: &mut Ui, cx: &Cx, path: &str, kind: Kind, tip: &str, ops: &mut Vec<Op
         }
     })
     .response
-    .on_hover_text(tip);
+    .on_hover_text(crate::schema::loose_tip("", tip, kind, None));
 }
 
 /// The three placement lists.

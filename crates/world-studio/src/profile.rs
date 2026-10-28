@@ -433,7 +433,7 @@ mod tests {
         for p in [None, Some(Published { gen: gen.clone(), hash: "c1".into(), seed: 3, paused: false }), Some(Published { gen, hash: "c1".into(), seed: 3, paused: true })] {
             publish(&ctx, p);
             for term in [Term::Base, Term::All, Term::Only("terraces")] {
-                let _ = ctx.run_ui(egui::RawInput::default(), |ui| chart(ui, 40, term.clone()));
+                crate::ui_pages::test_frame(&ctx, |ui| chart(ui, 40, term.clone()));
             }
         }
     }
