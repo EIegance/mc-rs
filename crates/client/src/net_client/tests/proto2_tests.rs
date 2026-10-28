@@ -308,3 +308,102 @@ fn leaving_and_teleporting_with_sections_in_flight_does_not_break_the_window() {
         .join()
         .unwrap();
 }
+
+/// WG-D9: random edits across the band edges (y 255 | 256, -1 | 0, the world's floor and ceiling) while the player moves up and down: whatever sections the
+/// client holds after the protocol-v2 sync are cell for cell what the server holds (block and metadata), and it holds the ones around the player.
+#[test]
+fn a_random_edit_stream_across_the_band_edges_leaves_the_client_store_equal_to_the_server() {
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self, n: u64) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) % n
+        }
+    }
+    const STATIC_BLOCKS: [i32; 14] = [0, 1, 3, 4, 5, 7, 12, 13, 20, 24, 41, 45, 89, 98];
+    const ROWS: [i32; 20] = [-128, -127, -113, -112, -17, -16, -2, -1, 0, 1, 15, 16, 254, 255, 256, 257, 272, 400, 510, 511];
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut g = Game::open(tmp.path(), Some(WorldBounds::TALL), false);
+            // (`WG_FUZZ_CLIENT_SEED` / `WG_FUZZ_CLIENT_STEPS` for a longer hunt)
+            let mut rng = Rng(std::env::var("WG_FUZZ_CLIENT_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0xD9));
+            let steps: i32 = std::env::var("WG_FUZZ_CLIENT_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(28);
+            let mut checked_cells = 0u64;
+            let mut held_band_sections = 0u32;
+            let mut changes_sent = 0u32;
+            let mut in_flight = 0u64;
+            for step in 0..steps {
+                // the player goes somewhere new every other step (the vertical window moves)
+                if step % 2 == 0 {
+                    let y = [80, 300, -50, 200, 400, -100, 260, -10][rng.next(8) as usize];
+                    g.tp(y);
+                }
+                // 1 to 90 edits: a few rows of one column (a BlocksChangeV2), or scattered, or enough for a section to go whole
+                let n = [1, 3, 8, 40, 90][rng.next(5) as usize];
+                let before = (240..=247u8).map(|id| g.count(id)).sum::<u32>();
+                {
+                    let w = &mut g.server.host.server.world;
+                    for _ in 0..n {
+                        let (x, z) = (rng.next(16) as i32, rng.next(16) as i32);
+                        let y = if rng.next(4) == 0 { rng.next(640) as i32 - 128 } else { ROWS[rng.next(ROWS.len() as u64) as usize] };
+                        let id = [0, 0, 1, 4, 5, 20, 41, 89][rng.next(8) as usize];
+                        w.set_block_with_metadata(x, y, z, id, 0, 3);
+                    }
+                }
+                g.run(26);
+                changes_sent += (240..=247u8).map(|id| g.count(id)).sum::<u32>() - before;
+                // the server's cells in every section the client should hold (the core band's, and the band sections the server sent), now ...
+                let mut snap: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
+                for cx in -3..=3 {
+                    for cz in -3..=3 {
+                        let Some(c) = g.world.chunk(cx, cz) else { continue };
+                        // (what the server sent and has not dropped; the client may hold more - empty sections its light writes made - which prove nothing)
+                        let sent: Vec<i32> = (-8..32).filter(|&sy| !(0..16).contains(&sy) && g.server.host.server.net().players[0].v2.has_section((cx, cz), sy)).collect();
+                        for &sy in &sent {
+                            assert!(c.section_at(sy << 4).is_some(), "step {step}: the server sent section {sy} of ({cx},{cz}) and the client has none");
+                        }
+                        let held: Vec<i32> = (0..16).filter(|&sy| c.section_at(sy << 4).is_some()).chain(sent).collect();
+                        for sy in held {
+                            if !(0..16).contains(&sy) {
+                                held_band_sections += 1;
+                            }
+                            for i in 0..4096 {
+                                let (x, y, z) = (cx * 16 + (i & 15), sy * 16 + (i >> 8), cz * 16 + ((i >> 4) & 15));
+                                let w = &mut g.server.host.server.world;
+                                snap.push((x, y, z, w.get_block(x, y, z), w.get_block_metadata(x, y, z)));
+                            }
+                        }
+                    }
+                }
+                // ... and the client's, a few ticks later: a cell the server changed in between (a fluid, a falling block that landed, leaves) is in flight
+                // - it is a tick behind by design - and not compared; every other cell must be what the server has
+                g.run(3);
+                for (x, y, z, sb, sm) in snap {
+                    let w = &mut g.server.host.server.world;
+                    if (w.get_block(x, y, z), w.get_block_metadata(x, y, z)) != (sb, sm) {
+                        in_flight += 1;
+                        continue;
+                    }
+                    let (cb, cm) = (g.world.get_block(x, y, z), g.world.get_block_metadata(x, y, z));
+                    // (growing blocks - leaves, cane, crops, saplings, cactus - change their metadata without a packet in vanilla, flag 4 of `setBlockMetadata`:
+                    // the id is compared for them, the metadata for the blocks the fuzz and the generator leave alone)
+                    let (cm, sm) = if STATIC_BLOCKS.contains(&sb) { (cm, sm) } else { (0, 0) };
+                    if (cb, cm) != (sb, sm) {
+                        let (cx, cz, sy) = (x >> 4, z >> 4, y >> 4);
+                        let server_thinks = g.server.host.server.net().players[0].v2.has_section((cx, cz), sy);
+                        let py = g.server_player_y();
+                        panic!("step {step}: the client has {cb}:{cm} at ({x},{y},{z}), the server {sb}:{sm}; the player is at y {py:.1}, the server thinks the client has section {sy} of ({cx},{cz}): {server_thinks}");
+                    }
+                    checked_cells += 1;
+                }
+            }
+            assert!(held_band_sections > 20 && checked_cells > 100_000 && changes_sent > 10, "the fuzz really compared band sections ({held_band_sections} held, {checked_cells} cells, {changes_sent} v2 packets)");
+            eprintln!("client store == server: {checked_cells} cells in {held_band_sections} band section views, {changes_sent} v2 packets; {in_flight} cells were in flight (changed by the server during the 3 ticks) and not compared");
+            g.finish();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

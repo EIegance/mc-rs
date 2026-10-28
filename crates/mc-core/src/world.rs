@@ -1747,6 +1747,18 @@ impl World {
             }
         }
         self.insert_chunk(chunk);
+        if !self.bounds.is_vanilla() {
+            // WG-D9 (found by the fuzzer): an empty high band has no blob (it is "loaded" at once, no parse will light it), but the light the core
+            // band's sources throw up into it is not stored (empty sections are not), so after a reload its lowest rows read dark. Pull it in now.
+            let empty_high = self
+                .chunks
+                .get(&(cx, cz))
+                .and_then(|c| c.ext.as_deref())
+                .is_some_and(|e| matches!(e.state(crate::chunk_bands::Band::High), crate::chunk_bands::BandState::Loaded) && !e.has_sections(crate::chunk_bands::Band::High));
+            if empty_high && self.bounds.max_y > 256 {
+                self.band_light_load(cx, cz, crate::chunk_bands::Band::High);
+            }
+        }
         if !band_ticks.is_empty() {
             self.divert_band_ticks(cx, cz, band_ticks);
         }

@@ -257,11 +257,21 @@ impl World {
     /// The random ticks of the loaded band sections of a chunk (3 per section that holds a randomly ticking block).
     fn tick_band_sections(&mut self, cx: i32, cz: i32) {
         let (x0, z0) = (cx * 16, cz * 16);
-        let sections: Vec<i32> = match self.chunks.get(&(cx, cz)).and_then(|c| c.ext.as_ref()) {
-            Some(e) => e.sections().filter(|(_, s)| s.random_ticking_block_count() > 0).map(|(sy, _)| sy).collect(),
+        // (a fixed list on the stack: 8 deep + 16 high slots at most; this runs for every ticking chunk of a tall world every tick)
+        let mut list = [0i32; 24];
+        let mut n = 0;
+        match self.chunks.get(&(cx, cz)).and_then(|c| c.ext.as_ref()) {
+            Some(e) => {
+                for (sy, _) in e.sections().filter(|(_, s)| s.random_ticking_block_count() > 0) {
+                    if n < list.len() {
+                        list[n] = sy;
+                        n += 1;
+                    }
+                }
+            }
             None => return,
-        };
-        for sy in sections {
+        }
+        for &sy in &list[..n] {
             // (WG-D4: a band that is not awake is dormant, its sections do not tick)
             if !self.band_awake_at(cx, cz, sy << 4) {
                 continue;
