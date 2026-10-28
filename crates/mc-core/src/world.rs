@@ -39,6 +39,7 @@ mod entities;
 pub use entities::{section_class, EntityColumn, SectionEntry};
 mod chunk_cache;
 mod band_load;
+mod band_biomes;
 mod band_light;
 pub use band_load::{BandLoad, BandLoadConfig, BandStatus, DeepFill};
 mod chunk_lookup;
@@ -1414,7 +1415,7 @@ impl World {
     /// `canFreeze(x, y, z, needsAdjacentNonWaterBlock)`: cold biome (temperature <= 0.15), block light < 10, and
     /// still or flowing water with metadata 0 (with the flag: also a non-water block next to it).
     pub fn can_freeze(&mut self, x: i32, y: i32, z: i32, needs_adjacent_non_water: bool) -> bool {
-        let temperature = self.get_biome(x, z).temperature;
+        let temperature = self.biome_at(x, y, z).temperature;
         if temperature > 0.15 {
             return false;
         }
@@ -1448,7 +1449,7 @@ impl World {
     /// `canSnowFall(x, y, z)`: cold biome (temperature <= 0.15), block light < 10, air here, a snow layer could be
     /// placed, and the block below is neither air nor ice and blocks movement.
     pub fn can_snow_fall(&mut self, x: i32, y: i32, z: i32) -> bool {
-        if self.get_biome(x, z).temperature > 0.15 {
+        if self.biome_at(x, y, z).temperature > 0.15 {
             return false;
         }
         if self.bounds.contains_y(y) && self.block_light_at(x, y, z) < 10 {
@@ -1629,10 +1630,10 @@ impl World {
             None
         } else if let Some(n) = source.nether.as_mut() {
             // NetherChunkGenerator.getChunk: every biome is HELL; no height map pass (only the border light checks reset)
-            Some(crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256], random_after: None })
+            Some(crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256], random_after: None, bands: None })
         } else if let Some(e) = source.end.as_mut() {
             // TheEndChunkGenerator.getChunk: every biome is THE_END; populateHeightMap as the overworld
-            Some(crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256], random_after: None })
+            Some(crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256], random_after: None, bands: None })
         } else if let Some(raw) = source.raw_cache.as_ref().and_then(|c| c.get(&(cx, cz))) {
             // generating leaves the shared generator Random in a state population goes on with (a chunk generated in the middle
             // of a population is the vanilla cascade): a cached chunk puts the same state back
@@ -1837,6 +1838,7 @@ impl World {
             Chunk::from_blocks(&raw.blocks, cx, cz, has_sky)
         };
         c.biomes = raw.biomes.to_vec();
+        c.biome3d = raw.bands.clone();
         if !nether {
             c.populate_height_map(has_sky);
         } else {

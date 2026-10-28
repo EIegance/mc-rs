@@ -96,6 +96,13 @@ pub struct GenConfig {
     /// Below the bedrock layer (WG-D8): the deep band of a world with a deeper bottom. Left out of the config hash while it holds its default.
     #[serde(default)]
     pub deep: DeepConfig,
+    /// Vertical biomes (WG-E1): the rules that put a band biome into the 4x4x4 cells of a chunk, first match wins. Empty (the default,
+    /// and vanilla) = no band biomes. Left out of the config hash while empty.
+    #[serde(default)]
+    pub bands: Vec<BandRule>,
+    /// The definitions of the band biomes the rules name (colours, climate, surface, decoration, spawn lists). The client is sent these (WG-E2).
+    #[serde(default)]
+    pub band_biomes: Vec<BandBiome>,
 }
 
 impl GenConfig {
@@ -115,7 +122,19 @@ impl GenConfig {
             features: FeatureConfig::default(),
             structures: StructureConfig::default(),
             deep: DeepConfig::default(),
+            bands: Vec::new(),
+            band_biomes: Vec::new(),
         }
+    }
+
+    /// The band biome with this id (WG-E1).
+    pub fn band_biome(&self, id: i32) -> Option<&BandBiome> {
+        self.band_biomes.iter().find(|b| b.id == id)
+    }
+
+    /// The band biome with this name (WG-E1).
+    pub fn band_biome_named(&self, name: &str) -> Option<&BandBiome> {
+        self.band_biomes.iter().find(|b| b.name == name)
     }
 
     /// The decorator of a biome id.
@@ -716,6 +735,216 @@ impl Default for DeepConfig {
             lava_lake_chance: 6,
             lava_lake_max_y: -104,
             lava_lake_radius: 6,
+        }
+    }
+}
+
+
+/// One vertical biome rule (WG-E1, `docs/extensions/worldgen/PLAN.md` section 4). It is evaluated for every 4x4x4 cell of a chunk at generation: a
+/// cell that matches gets the band biome `biome` instead of its column's biome. The first matching rule of `GenConfig::bands` wins.
+///
+/// * `below`: the cell lies entirely under this y (`cell top < below`); `above`: entirely at or over it (`cell bottom >= above`). At least one is needed.
+/// * `where_surface_above`: only where the terrain surface (one over the highest solid block) of the cell's centre column is at or over this y.
+/// * `parents`: only in columns whose own biome is one of these ids (empty = any).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BandRule {
+    /// The name of a band biome in `GenConfig::band_biomes`.
+    pub biome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub below: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub where_surface_above: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<i32>,
+}
+
+impl BandRule {
+    /// Whether the rule covers a cell of `y .. y + 3` whose centre column has `column_biome` and the terrain surface `surface`.
+    pub fn matches(&self, cell_bottom: i32, column_biome: i32, surface: i32) -> bool {
+        if let Some(below) = self.below {
+            if cell_bottom + 3 >= below {
+                return false;
+            }
+        }
+        if let Some(above) = self.above {
+            if cell_bottom < above {
+                return false;
+            }
+        }
+        if let Some(s) = self.where_surface_above {
+            if surface < s {
+                return false;
+            }
+        }
+        self.parents.is_empty() || self.parents.contains(&column_biome)
+    }
+
+    /// The rule of the example "Deep Caverns": everything under y 0.
+    pub fn deep_caverns() -> Self {
+        Self { biome: "deep_caverns".into(), below: Some(0), above: None, where_surface_above: None, parents: Vec::new() }
+    }
+
+    /// The rule of the example "Frozen Peaks": from y 200 up, where the terrain surface is at or over 200, on extreme hills (and their ice and edge variants).
+    pub fn frozen_peaks() -> Self {
+        Self { biome: "frozen_peaks".into(), below: None, above: Some(200), where_surface_above: Some(200), parents: vec![biome::EXTREME_HILLS, 13, 20] }
+    }
+}
+
+/// One spawn list entry (`Biome.SpawnEntry`): the mob's entity name, weight and group size.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SpawnEntry {
+    pub name: String,
+    pub weight: i32,
+    pub min: i32,
+    pub max: i32,
+}
+
+impl SpawnEntry {
+    pub fn new(name: &str, weight: i32, min: i32, max: i32) -> Self {
+        Self { name: name.to_string(), weight, min, max }
+    }
+}
+
+/// The mob names a band biome's spawn list may use (the natural spawner makes these without a panic).
+pub const SPAWNABLE: [&str; 18] = [
+    "Pig", "Cow", "MushroomCow", "Wolf", "EntityHorse", "Sheep", "Chicken", "Squid", "Bat", "Zombie", "Skeleton", "Creeper", "Spider", "CaveSpider",
+    "Witch", "Ocelot", "Slime", "Enderman",
+];
+
+/// The four spawn lists of a biome (`Biome.getSpawnEntries(category)`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BandSpawns {
+    pub monsters: Vec<SpawnEntry>,
+    pub creatures: Vec<SpawnEntry>,
+    pub ambient: Vec<SpawnEntry>,
+    pub water: Vec<SpawnEntry>,
+}
+
+/// Biome colours as `0xRRGGBB`; the client uses them for grass, foliage, water and the sky of the player's biome (WG-E2).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BiomeColors {
+    pub grass: u32,
+    pub foliage: u32,
+    pub water: u32,
+    pub sky: u32,
+}
+
+/// A band biome (WG-E1): a biome that exists only as a vertical band, named by `GenConfig::bands`. Its id is from the world's biome registry
+/// (40 and up, never reused).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BandBiome {
+    /// Registry name (`a-z 0-9 _ . : -`).
+    pub name: String,
+    /// The id stored in the chunks' cells (`FIRST_CUSTOM_BIOME..=LAST_CUSTOM_BIOME`).
+    pub id: i32,
+    /// The display name (F3, the client's biome line).
+    pub title: String,
+    /// The class that decides which tree a decoration attempt in the band picks (`pickTree`).
+    pub kind: BiomeKind,
+    /// `<= 0.15` snows and freezes.
+    pub temperature: f32,
+    pub rainfall: f32,
+    /// A snowy biome never rains (snow falls where the temperature allows it).
+    pub snowy: bool,
+    pub rainy: bool,
+    /// The surface and the blocks under it where the terrain surface lies in the band.
+    pub top_block: i32,
+    pub filler_block: i32,
+    pub colors: BiomeColors,
+    /// The decoration attempts of this band: a decoration attempt that lands in the band runs only if the band's count for its feature is above
+    /// 0 (the draws of the attempt are unchanged); `biome` must be the band biome's id.
+    pub decorator: BiomeDecorator,
+    pub spawns: BandSpawns,
+}
+
+impl BandBiome {
+    fn no_decoration(id: i32, kind: BiomeKind) -> BiomeDecorator {
+        BiomeDecorator {
+            biome: id,
+            kind,
+            lily_pad_attempts: 0,
+            tree_attempts: 0,
+            flower_attempts: 0,
+            grass_attempts: 0,
+            dead_bush_attempts: 0,
+            mushroom_attempts: 0,
+            sugarcane_attempts: 0,
+            cactus_attempts: 0,
+            gravel_patch_attempts: 0,
+            sand_patch_attempts: 0,
+            clay_patch_attempts: 0,
+            huge_mushroom_attempts: 0,
+            place_lakes: false,
+        }
+    }
+
+    /// The example "Deep Caverns" (id 40, `below: 0`): hot and dark, cave mobs, no weather, only mushrooms grow.
+    pub fn deep_caverns() -> Self {
+        let mut decorator = Self::no_decoration(40, BiomeKind::ExtremeHills);
+        decorator.mushroom_attempts = 1;
+        Self {
+            name: "deep_caverns".into(),
+            id: 40,
+            title: "Deep Caverns".into(),
+            kind: BiomeKind::ExtremeHills,
+            temperature: 0.8,
+            rainfall: 0.0,
+            snowy: false,
+            rainy: false,
+            top_block: 1,
+            filler_block: 1,
+            colors: BiomeColors { grass: 0x4A5D3A, foliage: 0x3D5230, water: 0x2A4A6A, sky: 0x0A0A14 },
+            decorator,
+            spawns: BandSpawns {
+                monsters: vec![
+                    SpawnEntry::new("Zombie", 10, 4, 4),
+                    SpawnEntry::new("Skeleton", 10, 4, 4),
+                    SpawnEntry::new("Creeper", 8, 4, 4),
+                    SpawnEntry::new("Spider", 8, 4, 4),
+                    SpawnEntry::new("CaveSpider", 10, 4, 4),
+                    SpawnEntry::new("Enderman", 1, 1, 4),
+                ],
+                creatures: Vec::new(),
+                ambient: vec![SpawnEntry::new("Bat", 10, 8, 8)],
+                water: Vec::new(),
+            },
+        }
+    }
+
+    /// The example "Frozen Peaks" (id 41): snowy bare rock above y 200 where the terrain is above 200, on mountains.
+    pub fn frozen_peaks() -> Self {
+        Self {
+            name: "frozen_peaks".into(),
+            id: 41,
+            title: "Frozen Peaks".into(),
+            kind: BiomeKind::Ice,
+            temperature: 0.0,
+            rainfall: 0.3,
+            snowy: true,
+            rainy: true,
+            top_block: 1,
+            filler_block: 1,
+            colors: BiomeColors { grass: 0x80B497, foliage: 0x60A17B, water: 0x3938C9, sky: 0xC8D8F0 },
+            decorator: Self::no_decoration(41, BiomeKind::Ice),
+            spawns: BandSpawns {
+                monsters: vec![
+                    SpawnEntry::new("Spider", 10, 4, 4),
+                    SpawnEntry::new("Zombie", 10, 4, 4),
+                    SpawnEntry::new("Skeleton", 10, 4, 4),
+                    SpawnEntry::new("Creeper", 10, 4, 4),
+                    SpawnEntry::new("Enderman", 1, 1, 4),
+                ],
+                creatures: Vec::new(),
+                ambient: vec![SpawnEntry::new("Bat", 10, 8, 8)],
+                water: Vec::new(),
+            },
         }
     }
 }

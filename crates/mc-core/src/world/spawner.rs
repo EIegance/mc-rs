@@ -352,6 +352,20 @@ impl World {
         crate::populate::creature_can_spawn(self, x, y, z)
     }
 
+    /// The spawn list of the band biome at (x, y, z) for a category (WG-E1); `None` when the cell is the column's biome.
+    fn band_spawn_entries(&self, category: Category, x: i32, y: i32, z: i32) -> Option<Vec<(&'static str, i32, i32, i32)>> {
+        let id = self.band_id_at(x, y, z)?;
+        let def = self.source.as_ref()?.config.band_biome(i32::from(id))?;
+        let list = match category {
+            Category::Monster => &def.spawns.monsters,
+            Category::Creature => &def.spawns.creatures,
+            Category::Ambient => &def.spawns.ambient,
+            Category::WaterCreature => &def.spawns.water,
+        };
+        // (the names are validated against `SPAWNABLE`; the static spelling is the list's)
+        Some(list.iter().filter_map(|e| mc_worldgen_config::SPAWNABLE.iter().find(|n| **n == e.name).map(|n| (*n, e.weight, e.min, e.max))).collect())
+    }
+
     /// `ServerWorld.pickSpawnEntry(category, x, y, z)`: the biome's entries, one picked with `World.random`
     /// (`WeightedPicker`); none for an empty list. (No witch huts: monsters are not ported.)
     fn pick_spawn_entry(&mut self, category: Category, x: i32, y: i32, z: i32) -> Option<(&'static str, i32, i32, i32)> {
@@ -367,6 +381,9 @@ impl World {
             vec![("Blaze", 10, 2, 3), ("PigZombie", 5, 4, 4), ("Skeleton", 10, 4, 4), ("LavaSlime", 3, 4, 4)]
         } else if category == Category::Monster && self.is_witch_hut(x, y, z) {
             vec![("Witch", 1, 1, 1)]
+        } else if let Some(band) = self.band_spawn_entries(category, x, y, z) {
+            // (WG-E1) the cell here is a band biome: its own lists
+            band
         } else {
             spawn_entries(category, biome)
         };
@@ -549,5 +566,57 @@ impl World {
 
     fn mob_entity_can_spawn(&mut self, b: &crate::entity::EntityBase) -> bool {
         self.is_unobstructed_pub(&b.shape) && self.get_collisions(&b.shape).is_empty() && !self.contains_liquid_pub(&b.shape)
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    //! WG-E1: the natural spawner picks from the band biome's lists in the cells of a band, and from the column biome's elsewhere.
+    use super::*;
+    use crate::biome_layer::WorldGeneratorType;
+
+    fn world() -> World {
+        let cfg = std::sync::Arc::new(mc_worldgen_config::preset("tall-mountains").unwrap().gen);
+        let mut w = World::new(true);
+        w.source = Some(Box::new(ChunkSource::with_config(7, WorldGeneratorType::Default, false, cfg)));
+        w.seed_unpinned(7);
+        let mut c = Chunk::empty(0, 0);
+        let cells = c.biome3d.get_or_insert_with(Default::default);
+        cells.set(1, -20, 1, 40);
+        cells.set(1, 230, 1, 41);
+        w.chunks.insert((0, 0), c);
+        w
+    }
+
+    #[test]
+    fn deep_cells_spawn_cave_mobs_and_no_animals() {
+        let mut w = world();
+        let monsters = w.band_spawn_entries(Category::Monster, 1, -20, 1).expect("a deep cell");
+        assert!(monsters.iter().any(|e| e.0 == "CaveSpider") && !monsters.iter().any(|e| e.0 == "Slime"));
+        assert!(w.band_spawn_entries(Category::Creature, 1, -20, 1).unwrap().is_empty());
+        assert_eq!(w.band_spawn_entries(Category::Ambient, 1, -20, 1).unwrap(), [("Bat", 10, 8, 8)]);
+        assert!(w.band_spawn_entries(Category::WaterCreature, 1, -20, 1).unwrap().is_empty());
+        // the full pick: only the band's names, and a cave spider among them; no creature at all
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..300 {
+            let e = w.pick_spawn_entry(Category::Monster, 1, -20, 1).expect("an entry");
+            assert!(monsters.contains(&e));
+            seen.insert(e.0);
+        }
+        assert!(seen.contains("CaveSpider") && seen.contains("Zombie"), "{seen:?}");
+        assert!(w.pick_spawn_entry(Category::Creature, 1, -20, 1).is_none());
+        // the peaks have their own monster list (no slimes) and the same column elsewhere is not a band
+        let peaks = w.band_spawn_entries(Category::Monster, 1, 230, 1).unwrap();
+        assert!(!peaks.iter().any(|e| e.0 == "CaveSpider" || e.0 == "Slime"));
+        assert!(w.band_spawn_entries(Category::Monster, 1, 60, 1).is_none());
+        assert!(w.band_spawn_entries(Category::Monster, 20, -20, 1).is_none(), "another chunk (not loaded)");
+    }
+
+    #[test]
+    fn a_world_without_bands_never_asks() {
+        let mut w = World::new(true);
+        w.source = Some(Box::new(ChunkSource::new(7, WorldGeneratorType::Default, false)));
+        w.chunks.insert((0, 0), Chunk::empty(0, 0));
+        assert!(w.band_spawn_entries(Category::Monster, 1, -20, 1).is_none());
     }
 }

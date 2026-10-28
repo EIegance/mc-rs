@@ -68,6 +68,35 @@ impl Biome {
     pub fn get(id: i32) -> &'static Biome {
         &BIOMES[id as usize]
     }
+
+    /// The biome of a band biome definition (WG-E1): one `&'static Biome` per distinct definition, made on first use and kept for the life of the
+    /// process (a handful of small records; the lookups of a world return the same reference). Its terrain numbers are the plains' (a band biome
+    /// shapes nothing, it is only ever read for climate, surface blocks and weather).
+    pub fn custom(def: &mc_worldgen_config::BandBiome) -> &'static Biome {
+        use std::sync::{Mutex, OnceLock};
+        type Key = (i32, String, u32, u32, i32, i32, bool, bool);
+        static MADE: OnceLock<Mutex<Vec<(Key, &'static Biome)>>> = OnceLock::new();
+        let key: Key = (def.id, def.name.clone(), def.temperature.to_bits(), def.rainfall.to_bits(), def.top_block, def.filler_block, def.snowy, def.rainy);
+        let mut made = MADE.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, b)) = made.iter().find(|(k, _)| *k == key) {
+            return b;
+        }
+        let name: &'static str = Box::leak(def.title.clone().into_boxed_str());
+        let biome: &'static Biome = Box::leak(Box::new(Biome {
+            id: def.id,
+            name,
+            base_height: 0.1,
+            height_variation: 0.3,
+            temperature: def.temperature,
+            downfall: def.rainfall,
+            surface_block: def.top_block as u8,
+            subsurface_block: def.filler_block as u8,
+            snowy: def.snowy,
+            rainy: def.rainy,
+        }));
+        made.push((key, biome));
+        biome
+    }
 }
 
 use block::*;

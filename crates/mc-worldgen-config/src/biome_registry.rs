@@ -52,7 +52,7 @@ impl Default for BiomeRegistry {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
 
@@ -100,6 +100,28 @@ impl BiomeRegistry {
         let id = (FIRST_CUSTOM_BIOME..=LAST_CUSTOM_BIOME).find(|i| !used.contains(i)).ok_or("the biome id registry is full (215 custom biomes)")?;
         self.by_name.insert(name.to_string(), id);
         Ok(id)
+    }
+
+    /// Make sure `name` has exactly the id `id` (a band biome's id comes from its config, WG-E1): registers it when the name and the id are both
+    /// new; an error when the name has another id or the id belongs to another name.
+    pub fn ensure(&mut self, name: &str, id: u8) -> Result<(), String> {
+        if !valid_name(name) {
+            return Err(format!("biome name \"{name}\": use 1 to 64 characters of a-z 0-9 _ . : -"));
+        }
+        if !(FIRST_CUSTOM_BIOME..=LAST_CUSTOM_BIOME).contains(&id) {
+            return Err(format!("biome \"{name}\": the id {id} is outside {FIRST_CUSTOM_BIOME}..={LAST_CUSTOM_BIOME}"));
+        }
+        match self.id(name) {
+            Some(have) if have == id => Ok(()),
+            Some(have) => Err(format!("biome \"{name}\" has the id {have} in this world's biome_ids.json, the config says {id}")),
+            None => {
+                if let Some(other) = self.name(id) {
+                    return Err(format!("the id {id} belongs to the biome \"{other}\" in this world's biome_ids.json, not \"{name}\""));
+                }
+                self.by_name.insert(name.to_string(), id);
+                Ok(())
+            }
+        }
     }
 
     /// `{"format": 1, "biomes": {name: id, ...}}`, names sorted.

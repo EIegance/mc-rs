@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::types::{biome, GenConfig, OreDist, YRange};
+use crate::types::{biome, GenConfig, OreDist, YRange, SPAWNABLE};
 
 /// One problem: where (`terrain.sea_level`, `ores[3].max_y`) and what.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +153,7 @@ impl Validator<'_> {
         self.ores(c);
         self.extras_features_structures(c);
         self.deep(c);
+        self.bands(c);
     }
 
     fn terrain(&mut self, c: &GenConfig) {
@@ -434,6 +435,110 @@ impl Validator<'_> {
         self.int("deep.lava_lake_chance", d.lava_lake_chance, 0, 1_000_000);
         self.int("deep.lava_lake_max_y", d.lava_lake_max_y, -DEEP_ROWS + 8, -1);
         self.int("deep.lava_lake_radius", d.lava_lake_radius, 2, 12);
+    }
+
+    /// The vertical biomes (WG-E1): the band biome definitions and the rules that name them.
+    fn bands(&mut self, c: &GenConfig) {
+        use crate::biome_registry::{FIRST_CUSTOM_BIOME, LAST_CUSTOM_BIOME};
+        const MAX_BAND_BIOMES: usize = 32;
+        const MAX_RULES: usize = 64;
+        if c.band_biomes.len() > MAX_BAND_BIOMES {
+            self.err("band_biomes", format!("at most {MAX_BAND_BIOMES} band biomes (got {})", c.band_biomes.len()));
+        }
+        if c.bands.len() > MAX_RULES {
+            self.err("bands", format!("at most {MAX_RULES} band rules (got {})", c.bands.len()));
+        }
+        let mut names = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for (i, b) in c.band_biomes.iter().enumerate() {
+            let p = format!("band_biomes[{i}]");
+            if !crate::biome_registry::valid_name(&b.name) {
+                self.err(&format!("{p}.name"), format!("\"{}\": use 1 to 64 characters of a-z 0-9 _ . : -", b.name));
+            } else if !names.insert(b.name.clone()) {
+                self.err(&format!("{p}.name"), format!("the band biome \"{}\" is defined twice", b.name));
+            }
+            if b.id < FIRST_CUSTOM_BIOME as i32 || b.id > LAST_CUSTOM_BIOME as i32 {
+                self.err(&format!("{p}.id"), format!("must be between {FIRST_CUSTOM_BIOME} and {LAST_CUSTOM_BIOME} (got {})", b.id));
+            } else if !ids.insert(b.id) {
+                self.err(&format!("{p}.id"), format!("the id {} is used by two band biomes", b.id));
+            }
+            if b.title.trim().is_empty() || b.title.len() > 64 {
+                self.err(&format!("{p}.title"), "must be 1 to 64 characters".into());
+            }
+            self.float(&format!("{p}.temperature"), b.temperature as f64, -2.0, 2.0);
+            self.float(&format!("{p}.rainfall"), b.rainfall as f64, 0.0, 1.0);
+            self.block(&format!("{p}.top_block"), b.top_block);
+            self.block(&format!("{p}.filler_block"), b.filler_block);
+            for (n, v) in [("grass", b.colors.grass), ("foliage", b.colors.foliage), ("water", b.colors.water), ("sky", b.colors.sky)] {
+                if v > 0xFF_FFFF {
+                    self.err(&format!("{p}.colors.{n}"), format!("must be a colour 0..=16777215 (0xRRGGBB, got {v})"));
+                }
+            }
+            let d = &b.decorator;
+            if d.biome != b.id {
+                self.err(&format!("{p}.decorator.biome"), format!("must be the band biome's own id {} (got {})", b.id, d.biome));
+            }
+            for (n, v) in [
+                ("lily_pad_attempts", d.lily_pad_attempts),
+                ("tree_attempts", d.tree_attempts),
+                ("flower_attempts", d.flower_attempts),
+                ("grass_attempts", d.grass_attempts),
+                ("dead_bush_attempts", d.dead_bush_attempts),
+                ("mushroom_attempts", d.mushroom_attempts),
+                ("sugarcane_attempts", d.sugarcane_attempts),
+                ("cactus_attempts", d.cactus_attempts),
+                ("gravel_patch_attempts", d.gravel_patch_attempts),
+                ("sand_patch_attempts", d.sand_patch_attempts),
+                ("clay_patch_attempts", d.clay_patch_attempts),
+                ("huge_mushroom_attempts", d.huge_mushroom_attempts),
+            ] {
+                if v > MAX_ATTEMPTS {
+                    self.err(&format!("{p}.decorator.{n}"), format!("must be at most {MAX_ATTEMPTS} (got {v})"));
+                }
+            }
+            for (list_name, list) in [("monsters", &b.spawns.monsters), ("creatures", &b.spawns.creatures), ("ambient", &b.spawns.ambient), ("water", &b.spawns.water)] {
+                for (j, e) in list.iter().enumerate() {
+                    let q = format!("{p}.spawns.{list_name}[{j}]");
+                    if !SPAWNABLE.contains(&e.name.as_str()) {
+                        self.err(&format!("{q}.name"), format!("\"{}\" cannot spawn naturally here (use one of {})", e.name, SPAWNABLE.join(", ")));
+                    }
+                    self.int(&format!("{q}.weight"), e.weight, 1, 1000);
+                    self.int(&format!("{q}.min"), e.min, 1, 16);
+                    self.int(&format!("{q}.max"), e.max, e.min.clamp(1, 16), 16);
+                }
+            }
+        }
+        for (i, r) in c.bands.iter().enumerate() {
+            let p = format!("bands[{i}]");
+            if !names.contains(&r.biome) {
+                self.err(&format!("{p}.biome"), format!("\"{}\" is not defined in band_biomes", r.biome));
+            }
+            if r.below.is_none() && r.above.is_none() {
+                self.err(&p, "needs \"below\" or \"above\" (a rule without a height covers every cell)".into());
+            }
+            for (n, v) in [("below", r.below), ("above", r.above), ("where_surface_above", r.where_surface_above)] {
+                if let Some(v) = v {
+                    self.int(&format!("{p}.{n}"), v, -128, MAX_TALL_Y);
+                }
+            }
+            if let (Some(b), Some(a)) = (r.below, r.above) {
+                if a >= b {
+                    self.err(&p, format!("above {a} must be below \"below\" {b} (no cell is in both)"));
+                }
+            }
+            for (j, &id) in r.parents.iter().enumerate() {
+                // (a parent is a column biome: a vanilla one or one the layer stack can make)
+                if !(0..=biome::LAST_VANILLA).contains(&id) {
+                    self.err(&format!("{p}.parents[{j}]"), format!("unknown column biome {id} (parents are vanilla ids 0..={})", biome::LAST_VANILLA));
+                }
+            }
+        }
+        // a band biome only exists as a band: the layer stack must not pick one as a column biome
+        for (i, &(id, _)) in c.layers.biome_table.iter().enumerate() {
+            if ids.contains(&id) {
+                self.err(&format!("layers.biome_table[{i}][0]"), format!("{id} is a band biome; the layer stack picks column biomes"));
+            }
+        }
     }
 
     fn extras_features_structures(&mut self, c: &GenConfig) {

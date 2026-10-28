@@ -2,7 +2,7 @@
 //! [`WorldgenConfig`] that validates and round-trips like any file.
 
 use crate::document::WorldgenConfig;
-use crate::types::{biome, BaseKind, GenConfig};
+use crate::types::{biome, BandBiome, BandRule, BaseKind, GenConfig};
 
 /// A preset's id and what it does (for the Create World list and the app).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,9 +21,13 @@ pub const PRESETS: [PresetInfo; 6] = [
     PresetInfo {
         id: "tall-mountains",
         title: "Tall Mountains",
-        description: "Extreme hills are common and their peaks reach 300-480 blocks, with snow above y 330 and caves up into the peaks. Needs a tall world.",
+        description: "Extreme hills are common and their peaks reach 300-480 blocks, snowy Frozen Peaks above y 200 and Deep Caverns under y 0, caves up into the peaks. Needs a tall world.",
     },
 ];
+
+/// Presets that are no longer offered but stay resolvable by id, because their frozen output is pinned (`worldgen_frozen.txt`): the
+/// definition a preset had before it changed.
+pub const LEGACY_PRESET_IDS: [&str; 1] = ["tall-mountains-classic"];
 
 /// The ids of all presets, `vanilla` first.
 pub fn preset_ids() -> impl Iterator<Item = &'static str> {
@@ -55,20 +59,31 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
             }
         }),
         "wild-caves" => make(default, &|g| g.carvers.caves.rarity = 3),
-        "tall-mountains" => make(default, &|g| {
-            for (b, w) in g.layers.biome_table.iter_mut() {
-                if *b == biome::EXTREME_HILLS {
-                    *w = 4;
-                }
-            }
-            g.terrain.max_height = 512;
-            g.terrain.height_scale = 7.0;
+        // the first Tall Mountains (WG-D7): a plain snow line instead of the vertical biomes; kept for its pinned output
+        "tall-mountains-classic" => make(default, &|g| {
+            tall_mountains(g);
             g.surface.snow_line = 330;
-            // caves and ravines reach up into the peaks
-            g.carvers.max_y = 440;
-            g.carvers.caves.y_span = 360;
-            g.carvers.ravines.y_span = 240;
+        }),
+        // WG-E1: the snow comes from a band biome (Frozen Peaks above y 200 on mountains) and the world below y 0 is the Deep Caverns biome
+        "tall-mountains" => make(default, &|g| {
+            tall_mountains(g);
+            g.band_biomes = vec![BandBiome::deep_caverns(), BandBiome::frozen_peaks()];
+            g.bands = vec![BandRule::deep_caverns(), BandRule::frozen_peaks()];
         }),
         _ => return None,
     })
+}
+
+/// The terrain of the Tall Mountains presets: extreme hills four times as likely, peaks to 300-480, caves reaching up into them.
+fn tall_mountains(g: &mut GenConfig) {
+    for (b, w) in g.layers.biome_table.iter_mut() {
+        if *b == biome::EXTREME_HILLS {
+            *w = 4;
+        }
+    }
+    g.terrain.max_height = 512;
+    g.terrain.height_scale = 7.0;
+    g.carvers.max_y = 440;
+    g.carvers.caves.y_span = 360;
+    g.carvers.ravines.y_span = 240;
 }

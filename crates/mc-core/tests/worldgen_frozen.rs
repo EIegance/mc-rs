@@ -21,7 +21,7 @@ mod bench;
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::world::{ChunkSource, World};
 use mc_core::worldgen_ext::initial_config;
-use mc_worldgen_config::{preset_ids, ENGINE_VERSION};
+use mc_worldgen_config::{preset_ids, ENGINE_VERSION, LEGACY_PRESET_IDS};
 use std::sync::Arc;
 
 /// The seeds of every preset. (Seeds 99 and 424242 give the same origin area for three of the presets, so they are not used.)
@@ -130,7 +130,7 @@ fn deep_rows() -> Vec<(&'static str, i64, String)> {
 fn current_hashes() -> Vec<(&'static str, i64, String)> {
     big(|| {
         let mut out = Vec::new();
-        for preset in preset_ids() {
+        for preset in preset_ids().chain(LEGACY_PRESET_IDS) {
             for seed in SEEDS {
                 out.push((preset, seed, frozen_hash(preset, seed)));
             }
