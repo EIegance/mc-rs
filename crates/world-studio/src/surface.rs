@@ -125,8 +125,10 @@ pub fn set_shape(cur: &Value, idx: usize, on: bool) -> Option<Op> {
         o.entry("base_height").or_insert(json!(0.1));
         o.entry("height_variation").or_insert(json!(0.3));
     } else {
-        o.remove("base_height");
-        o.remove("height_variation");
+        // (the shaping toolkit and the surface rules only work on a surface biome: they leave with its shape)
+        for k in ["base_height", "height_variation", "shaping", "surface_rules"] {
+            o.remove(k);
+        }
     }
     Some(Op::Set(format!("band_biomes[{idx}]"), b))
 }

@@ -90,7 +90,22 @@ pub fn load_order(full: ChunkRect) -> Vec<(i32, i32)> {
 pub fn band_surface_key(gen: &GenConfig) -> String {
     gen.band_biomes
         .iter()
-        .map(|b| format!("{}:{}:{:?}:{}:{}:{}:{:?}:{:?}", b.name, b.id, b.kind, b.temperature.to_bits(), b.top_block, b.filler_block, b.base_height.map(f32::to_bits), b.height_variation.map(f32::to_bits)))
+        .map(|b| {
+            format!(
+                "{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}",
+                b.name,
+                b.id,
+                b.kind,
+                b.temperature.to_bits(),
+                b.top_block,
+                b.filler_block,
+                b.base_height.map(f32::to_bits),
+                b.height_variation.map(f32::to_bits),
+                // (WG-F2) the shaping toolkit and the surface rules: `{:?}` of a float prints every bit that matters
+                b.shaping,
+                b.surface_rules
+            )
+        })
         .collect::<Vec<_>>()
         .join(";")
 }

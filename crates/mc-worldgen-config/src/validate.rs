@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::types::{biome, GenConfig, OreDist, YRange, SPAWNABLE};
+use crate::types::{biome, BandBiome, GenConfig, OreDist, YRange, SPAWNABLE};
 
 /// One problem: where (`terrain.sea_level`, `ores[3].max_y`) and what.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -467,6 +467,115 @@ impl Validator<'_> {
         self.int("deep.lava_lake_radius", d.lava_lake_radius, 2, 12);
     }
 
+    /// The shaping toolkit and the surface rules of one custom biome (WG-F2).
+    fn shaping(&mut self, c: &GenConfig, p: &str, b: &BandBiome) {
+        use crate::shaping::{CurveInput, MAX_BLEND_RADIUS, MAX_CURVE_POINTS, MAX_SHAPED_BIOMES, MAX_SURFACE_RULES};
+        if let Some(sh) = &b.shaping {
+            if c.band_biomes.iter().filter(|x| x.shaping.is_some()).count() > MAX_SHAPED_BIOMES {
+                self.err(&format!("{p}.shaping"), format!("at most {MAX_SHAPED_BIOMES} biomes may have shaping"));
+            }
+            for (name, term) in [("ridged", &sh.ridged), ("billow", &sh.billow)] {
+                if let Some(t) = term {
+                    let q = format!("{p}.shaping.{name}");
+                    self.float(&format!("{q}.scale"), t.scale as f64, 16.0, 4096.0);
+                    self.float(&format!("{q}.amplitude"), t.amplitude as f64, -512.0, 512.0);
+                    self.int(&format!("{q}.octaves"), t.octaves, 1, 6);
+                }
+            }
+            if let Some(hc) = &sh.height_curve {
+                let q = format!("{p}.shaping.height_curve");
+                if hc.input == CurveInput::Noise {
+                    self.float(&format!("{q}.scale"), hc.scale as f64, 16.0, 4096.0);
+                    self.int(&format!("{q}.octaves"), hc.octaves, 1, 6);
+                }
+                if hc.points.is_empty() || hc.points.len() > MAX_CURVE_POINTS {
+                    self.err(&format!("{q}.points"), format!("needs 1 to {MAX_CURVE_POINTS} points (got {})", hc.points.len()));
+                }
+                let (lo, hi) = if hc.input == CurveInput::Noise { (-1.0, 1.0) } else { (-2048.0, 2048.0) };
+                for (i, pt) in hc.points.iter().enumerate() {
+                    self.float(&format!("{q}.points[{i}].at"), pt.at as f64, lo, hi);
+                    self.float(&format!("{q}.points[{i}].offset"), pt.offset as f64, -512.0, 512.0);
+                    if i > 0 && pt.at <= hc.points[i - 1].at {
+                        self.err(&format!("{q}.points[{i}].at"), format!("points must be in increasing order of 'at' (got {} after {})", pt.at, hc.points[i - 1].at));
+                    }
+                    // (a y curve shifts the world up by `offset` at `at`: the shifted y must keep rising, or the terrain folds over itself)
+                    if hc.input == CurveInput::Y && i > 0 {
+                        let a = hc.points[i - 1];
+                        let slope = (pt.offset - a.offset) as f64 / ((pt.at - a.at) as f64).max(1e-6);
+                        if slope > 0.95 {
+                            self.err(&format!("{q}.points[{i}].offset"), format!("a y curve may rise at most 0.95 blocks per block (this segment rises {slope:.2})"));
+                        }
+                    }
+                }
+            }
+            if let Some(t) = &sh.terraces {
+                self.float(&format!("{p}.shaping.terraces.step"), t.step as f64, 2.0, 64.0);
+                self.float(&format!("{p}.shaping.terraces.smoothness"), t.smoothness as f64, 0.0, 1.0);
+            }
+            if let Some(k) = &sh.cliffs {
+                self.float(&format!("{p}.shaping.cliffs.scale"), k.scale as f64, 16.0, 4096.0);
+                self.float(&format!("{p}.shaping.cliffs.height"), k.height as f64, -256.0, 256.0);
+                self.float(&format!("{p}.shaping.cliffs.threshold"), k.threshold as f64, 0.0, 1.0);
+                self.float(&format!("{p}.shaping.cliffs.sharpness"), k.sharpness as f64, 0.0, 1.0);
+            }
+            if let Some(o) = sh.overhang {
+                self.float(&format!("{p}.shaping.overhang"), o as f64, 0.0, 2.0);
+            }
+            if let Some(h) = sh.peak_height {
+                let top = c.terrain.max_height.max(crate::types::VANILLA_MAX_HEIGHT);
+                if h < c.terrain.sea_level + 8 || h > top {
+                    self.err(&format!("{p}.shaping.peak_height"), format!("must be between {} and {top} (the sea level + 8 and the config's terrain.max_height; got {h})", c.terrain.sea_level + 8));
+                }
+            }
+            if let Some(r) = sh.blend_radius {
+                self.int(&format!("{p}.shaping.blend_radius"), r, 0, MAX_BLEND_RADIUS);
+            }
+        }
+        if b.surface_rules.len() > MAX_SURFACE_RULES {
+            self.err(&format!("{p}.surface_rules"), format!("at most {MAX_SURFACE_RULES} rules (got {})", b.surface_rules.len()));
+        }
+        for (i, r) in b.surface_rules.iter().enumerate() {
+            let q = format!("{p}.surface_rules[{i}]");
+            self.block(&format!("{q}.top"), r.top);
+            self.block(&format!("{q}.filler"), r.filler);
+            for (n, v) in [("min_y", r.min_y), ("max_y", r.max_y)] {
+                if let Some(v) = v {
+                    self.int(&format!("{q}.{n}"), v, -2048, 4096);
+                }
+            }
+            if let (Some(a), Some(z)) = (r.min_y, r.max_y) {
+                if a > z {
+                    self.err(&format!("{q}.max_y"), format!("must not be below min_y ({a})"));
+                }
+            }
+            for (n, v) in [("min_slope", r.min_slope), ("max_slope", r.max_slope)] {
+                if let Some(v) = v {
+                    self.float(&format!("{q}.{n}"), v as f64, 0.0, 16.0);
+                }
+            }
+            if let (Some(a), Some(z)) = (r.min_slope, r.max_slope) {
+                if a > z {
+                    self.err(&format!("{q}.max_slope"), format!("must not be below min_slope ({a})"));
+                }
+            }
+            for (n, v) in [("min_depth", r.min_depth), ("max_depth", r.max_depth)] {
+                if let Some(v) = v {
+                    self.int(&format!("{q}.{n}"), v, 0, 512);
+                }
+            }
+            if let (Some(a), Some(z)) = (r.min_depth, r.max_depth) {
+                if a > z {
+                    self.err(&format!("{q}.max_depth"), format!("must not be below min_depth ({a})"));
+                }
+            }
+            if let Some(n) = &r.noise {
+                self.float(&format!("{q}.noise.scale"), n.scale as f64, 4.0, 4096.0);
+                self.int(&format!("{q}.noise.octaves"), n.octaves, 1, 6);
+                self.float(&format!("{q}.noise.threshold"), n.threshold as f64, -1.0, 1.0);
+            }
+        }
+    }
+
     /// The vertical biomes (WG-E1): the band biome definitions and the rules that name them.
     fn bands(&mut self, c: &GenConfig) {
         use crate::biome_registry::{FIRST_CUSTOM_BIOME, LAST_CUSTOM_BIOME};
@@ -509,6 +618,7 @@ impl Validator<'_> {
             if let Some(v) = b.height_variation {
                 self.float(&format!("{p}.height_variation"), v as f64, 0.0, 4.0);
             }
+            self.shaping(c, &p, b);
             for (n, v) in [("grass", b.colors.grass), ("foliage", b.colors.foliage), ("water", b.colors.water), ("sky", b.colors.sky)] {
                 if v > 0xFF_FFFF {
                     self.err(&format!("{p}.colors.{n}"), format!("must be a colour 0..=16777215 (0xRRGGBB, got {v})"));

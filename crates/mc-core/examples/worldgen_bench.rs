@@ -3,7 +3,7 @@
 //!   cargo run --release -p mc-core --example worldgen_bench -- [--radius R] [--seeds a,b,c] [--runs N]
 //!                                                               [--no-structures] [--large] [--quick]
 //!                                                               [--preset ID] [--bounds MIN:MAX]
-//!                                                               [--max-height N] [--height-scale S]
+//!                                                               [--max-height N] [--height-scale S] [--shaped f1|f2]
 //!
 //! For each seed a fresh overworld is made by loading the (2R+1)^2 chunk area around the origin, single thread, vanilla
 //! settings (no perf layer: the plain path; the perf layer only moves the raw part to worker threads). Every run is made
@@ -16,6 +16,9 @@
 //! resident bytes, NBT bytes raw and zlib per chunk, zlib bytes per section by kind.
 //!
 //! `--quick` is a small smoke run (radius 2, one seed, one run) for the tests / CI.
+//!
+//! `--shaped f1|f2` (WG-F2) generates with a 256-high config that places a custom highland biome among the vanilla ones (`f1`: its heights only;
+//! `f2`: plus every shaping term, a 64-block blend radius and two surface rules): the A/B of the toolkit's cost on the same terrain height.
 //!
 //! `--preset ID` generates with a world gen preset (`mc-worldgen-config` presets; default vanilla), `--bounds MIN:MAX` gives the world
 //! vertical bounds (WG-D2; `0:512` has a high band). Without them the run is the vanilla world it always was (the hashes are unchanged).
@@ -36,10 +39,12 @@ struct Args {
     /// Overrides of the config's tall-terrain numbers (WG-D7).
     max_height: Option<i32>,
     height_scale: Option<f64>,
+    /// WG-F2: a config with a custom highland biome (`f1` = heights only, `f2` = the whole shaping toolkit).
+    shaped: Option<String>,
 }
 
 fn parse(argv: &[String]) -> Args {
-    let mut a = Args { radius: 10, seeds: vec![12345, 1, 424242, -8675309], runs: 5, structures: true, large: false, preset: None, bounds: None, max_height: None, height_scale: None };
+    let mut a = Args { radius: 10, seeds: vec![12345, 1, 424242, -8675309], runs: 5, structures: true, large: false, preset: None, bounds: None, max_height: None, height_scale: None, shaped: None };
     let mut i = 0;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -69,6 +74,10 @@ fn parse(argv: &[String]) -> Args {
                 i += 1;
                 a.height_scale = Some(argv[i].parse().expect("--height-scale S"));
             }
+            "--shaped" => {
+                i += 1;
+                a.shaped = Some(argv[i].clone());
+            }
             "--bounds" => {
                 i += 1;
                 let (lo, hi) = argv[i].split_once(':').expect("--bounds MIN:MAX");
@@ -96,10 +105,54 @@ struct Run {
     world: World,
 }
 
+/// The WG-F2 bench config: a 256-high world with a highland biome of weight 2.5 among the vanilla rows; `f2` gives it the whole toolkit.
+fn shaped_config(cfg: &mut mc_core::gen_config::GenConfig, f2: bool) {
+    use mc_core::gen_config::*;
+    cfg.terrain.max_height = 256;
+    let mut b = BandBiome::frozen_peaks();
+    b.name = "bench_highlands".into();
+    b.id = 40;
+    b.title = "Bench Highlands".into();
+    b.kind = BiomeKind::ExtremeHills;
+    b.snowy = false;
+    b.temperature = 0.4;
+    b.top_block = 2;
+    b.filler_block = 3;
+    b.decorator.biome = 40;
+    b.decorator.kind = BiomeKind::ExtremeHills;
+    b.base_height = Some(0.8);
+    b.height_variation = Some(0.9);
+    if f2 {
+        b.shaping = Some(BiomeShaping {
+            ridged: Some(NoiseTerm::new(160.0, 40.0, 4)),
+            billow: Some(NoiseTerm::new(90.0, 15.0, 3)),
+            height_curve: Some(HeightCurve {
+                input: CurveInput::Noise,
+                scale: 300.0,
+                octaves: 2,
+                points: vec![CurvePoint { at: -1.0, offset: -10.0 }, CurvePoint { at: 0.3, offset: 5.0 }, CurvePoint { at: 1.0, offset: 60.0 }],
+            }),
+            terraces: Some(Terraces { step: 6.0, smoothness: 0.3 }),
+            cliffs: Some(Cliffs { scale: 150.0, height: 20.0, threshold: 0.5, sharpness: 0.9 }),
+            overhang: Some(0.4),
+            peak_height: Some(200),
+            blend_radius: Some(64),
+        });
+        let mut high = SurfaceRule::new(1, 1);
+        high.min_y = Some(110);
+        let mut steep = SurfaceRule::new(13, 3);
+        steep.min_slope = Some(1.5);
+        steep.noise = Some(RuleNoise { scale: 24.0, octaves: 2, threshold: 0.0, above: true });
+        b.surface_rules = vec![high, steep];
+    }
+    cfg.band_biomes.push(b);
+    cfg.layers.placements.push(BiomePlacement { biome: 40, climate: Climate::Any, weight: 2.5 });
+}
+
 fn make_world(seed: i64, a: &Args) -> World {
     let ty = if a.large { WorldGeneratorType::LargeBiomes } else { WorldGeneratorType::Default };
     let mut world = World::new(true);
-    if a.preset.is_none() && a.max_height.is_none() && a.height_scale.is_none() {
+    if a.preset.is_none() && a.max_height.is_none() && a.height_scale.is_none() && a.shaped.is_none() {
         world.source = Some(Box::new(ChunkSource::new(seed, ty, a.structures)));
     } else {
         let mut cfg = mc_core::worldgen_ext::initial_config(a.preset.as_deref().unwrap_or("vanilla"), ty).expect("preset").gen;
@@ -108,6 +161,9 @@ fn make_world(seed: i64, a: &Args) -> World {
         }
         if let Some(s) = a.height_scale {
             cfg.terrain.height_scale = s;
+        }
+        if let Some(kind) = &a.shaped {
+            shaped_config(&mut cfg, kind == "f2");
         }
         world.source = Some(Box::new(ChunkSource::with_config(seed, ty, a.structures, std::sync::Arc::new(cfg))));
     }
