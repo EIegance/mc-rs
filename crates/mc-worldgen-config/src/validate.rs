@@ -95,13 +95,17 @@ impl Validator<'_> {
         }
     }
 
-    /// A "1 in N" chance (decimals allowed: 2.5 = 40 %): finite, `1 ..= 1_000_000`.
-    fn chance(&mut self, path: &str, v: f64) {
+    /// A "1 in N" chance (decimals allowed: 2.5 = 40 %): finite, `1 ..= hi`.
+    fn chance_to(&mut self, path: &str, v: f64, hi: f64) {
         if !v.is_finite() {
             self.err(path, "must be a finite number".into());
-        } else if !(1.0..=1_000_000.0).contains(&v) {
-            self.err(path, format!("must be between 1 and 1000000 (got {v}); a decimal is a chance of 1 in that many"));
+        } else if !(1.0..=hi).contains(&v) {
+            self.err(path, format!("must be between 1 and {hi} (got {v}); a decimal is a chance of 1 in that many"));
         }
+    }
+
+    fn chance(&mut self, path: &str, v: f64) {
+        self.chance_to(path, v, 1_000_000.0);
     }
 
     /// A count per chunk (decimals allowed: 2.5 = 2, plus one more half of the time): finite, `lo ..= hi`.
@@ -281,14 +285,14 @@ impl Validator<'_> {
         self.int("carvers.max_y", k.max_y, 1, MAX_TALL_Y - 1);
         let ca = &k.caves;
         self.int("carvers.caves.count_max", ca.count_max, 1, 1000);
-        self.chance("carvers.caves.rarity", ca.rarity);
+        self.chance_to("carvers.caves.rarity", ca.rarity, 100_000.0);
         self.int("carvers.caves.y_span", ca.y_span, 1, MAX_TALL_Y);
         // `nextInt(nextInt(y_span) + y_off)` can see 0 + y_off.
         self.int("carvers.caves.y_off", ca.y_off, 1, MAX_TALL_Y);
-        self.chance("carvers.caves.room_chance", ca.room_chance);
+        self.chance_to("carvers.caves.room_chance", ca.room_chance, 100_000.0);
         self.int("carvers.caves.extra_tunnels", ca.extra_tunnels, 1, 100);
         let r = &k.ravines;
-        self.chance("carvers.ravines.rarity", r.rarity);
+        self.chance_to("carvers.ravines.rarity", r.rarity, 100_000.0);
         self.int("carvers.ravines.y_span", r.y_span, 1, MAX_TALL_Y);
         self.int("carvers.ravines.y_off", r.y_off, 1, MAX_TALL_Y);
         self.int("carvers.ravines.y_min", r.y_min, 0, MAX_TALL_Y - 1);
@@ -425,13 +429,13 @@ impl Validator<'_> {
         self.int("deep.carvers.max_y", k.max_y, 1, DEEP_ROWS - 1);
         let ca = &k.caves;
         self.int("deep.carvers.caves.count_max", ca.count_max, 1, 1000);
-        self.chance("deep.carvers.caves.rarity", ca.rarity);
+        self.chance_to("deep.carvers.caves.rarity", ca.rarity, 100_000.0);
         self.int("deep.carvers.caves.y_span", ca.y_span, 1, DEEP_ROWS);
         self.int("deep.carvers.caves.y_off", ca.y_off, 1, DEEP_ROWS);
-        self.chance("deep.carvers.caves.room_chance", ca.room_chance);
+        self.chance_to("deep.carvers.caves.room_chance", ca.room_chance, 100_000.0);
         self.int("deep.carvers.caves.extra_tunnels", ca.extra_tunnels, 1, 100);
         let r = &k.ravines;
-        self.chance("deep.carvers.ravines.rarity", r.rarity);
+        self.chance_to("deep.carvers.ravines.rarity", r.rarity, 100_000.0);
         self.int("deep.carvers.ravines.y_span", r.y_span, 1, DEEP_ROWS);
         self.int("deep.carvers.ravines.y_off", r.y_off, 1, DEEP_ROWS);
         self.int("deep.carvers.ravines.y_min", r.y_min, 0, DEEP_ROWS - 1);
