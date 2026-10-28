@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use mc_core::band_cells::BiomeCells;
 use mc_core::chunk::Chunk;
 use mc_core::overworld::RawChunk;
 
@@ -52,11 +53,37 @@ pub struct ChunkBlocks {
     pub biomes: [u8; 256],
     /// `ORIGIN_*` (the blend preview tints and outlines by it).
     pub origin: u8,
+    /// The 3D biome cells of the chunk (WG-E3: the biome tint overlay reads them), in world y.
+    pub cells: Option<Arc<BiomeCells>>,
+    /// World y of row 0 (0, or -128 with the deep band under the chunk).
+    pub y0: i32,
+}
+
+/// Map colour of every band biome id (WG-E3): what the 3D view's biome overlay and the side view paint a band cell with.
+pub type BandColors = [Option<[u8; 3]>; 256];
+
+/// The map colour of a band biome: its grass colour.
+pub fn band_map_color(b: &mc_worldgen_config::BandBiome) -> [u8; 3] {
+    [(b.colors.grass >> 16) as u8, (b.colors.grass >> 8) as u8, b.colors.grass as u8]
+}
+
+/// The colours of the config's band biomes, and a number that changes when they do (0 for none).
+pub fn band_colors(gen: &mc_worldgen_config::GenConfig) -> (Arc<BandColors>, u64) {
+    let mut t: BandColors = [None; 256];
+    let mut key = 0u64;
+    for b in &gen.band_biomes {
+        if let Ok(id) = u8::try_from(b.id) {
+            let c = band_map_color(b);
+            t[id as usize] = Some(c);
+            key = key.wrapping_mul(0x100000001b3).wrapping_add(((id as u64) << 24) | ((c[0] as u64) << 16) | ((c[1] as u64) << 8) | c[2] as u64).wrapping_add(1);
+        }
+    }
+    (Arc::new(t), key)
 }
 
 impl ChunkBlocks {
     pub fn from_raw(cx: i32, cz: i32, kind: Kind, raw: &RawChunk) -> Self {
-        Self { cx, cz, kind, ids: raw.blocks.clone(), meta: Vec::new(), biomes: raw.biomes, origin: ORIGIN_PLAIN }
+        Self { cx, cz, kind, ids: raw.blocks.clone(), meta: Vec::new(), biomes: raw.biomes, origin: ORIGIN_PLAIN, cells: raw.bands.as_ref().map(|c| Arc::new((**c).clone())), y0: 0 }
     }
 
     /// This chunk with the deep band under it (WG-D8): `deep` is the deep generator's 128-row column array of the chunk (`DeepGenerator::column`,
@@ -82,7 +109,7 @@ impl ChunkBlocks {
                 }
             }
         }
-        ChunkBlocks { cx: self.cx, cz: self.cz, kind: self.kind, ids, meta, biomes: self.biomes, origin: self.origin }
+        ChunkBlocks { cx: self.cx, cz: self.cz, kind: self.kind, ids, meta, biomes: self.biomes, origin: self.origin, cells: self.cells.clone(), y0: self.y0 - DEEP_ROWS as i32 }
     }
 
     /// Blocks per column of this chunk (128 unless the generator made a tall one).
@@ -139,7 +166,7 @@ impl ChunkBlocks {
         for (o, b) in biomes.iter_mut().zip(c.biomes.iter()) {
             *o = *b;
         }
-        Self { cx: c.x, cz: c.z, kind, ids, meta, biomes, origin: ORIGIN_PLAIN }
+        Self { cx: c.x, cz: c.z, kind, ids, meta, biomes, origin: ORIGIN_PLAIN, cells: c.biome3d.as_ref().map(|b| Arc::new((**b).clone())), y0: 0 }
     }
 
     /// The block at local (x, y, z); air above the column.
@@ -149,6 +176,12 @@ impl ChunkBlocks {
             return 0;
         }
         self.ids[self.at(x, y, z)]
+    }
+
+    /// The band biome id of the cell holding row `row` of the local column (`lx`, `lz`), if a band rule put one there.
+    #[inline]
+    pub fn band_at(&self, lx: usize, row: usize, lz: usize) -> Option<u8> {
+        self.cells.as_ref()?.get(lx as i32, row as i32 + self.y0, lz as i32)
     }
 
     #[inline]
@@ -224,7 +257,7 @@ mod tests {
     #[test]
     fn a_region_reads_across_chunks_and_is_air_outside() {
         let mut r = Region::new(-1, -1, 2);
-        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [4; 256], origin: 0 };
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [4; 256], origin: 0, cells: None, y0: 0 };
         c.ids[idx(0, 10, 0)] = 1;
         r.set(Arc::new(c));
         assert_eq!(r.id_rel(16, 10, 16), 1);
@@ -236,7 +269,7 @@ mod tests {
 
     #[test]
     fn metadata_nibbles_pack_two_to_a_byte() {
-        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: vec![0; CHUNK_BLOCKS / 2], biomes: [0; 256], origin: 0 };
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: vec![0; CHUNK_BLOCKS / 2], biomes: [0; 256], origin: 0, cells: None, y0: 0 };
         let a = idx(3, 64, 5);
         let b = idx(3, 65, 5);
         c.meta[a >> 1] |= 7 << ((a & 1) * 4);

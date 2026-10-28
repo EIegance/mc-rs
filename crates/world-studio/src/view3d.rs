@@ -74,6 +74,8 @@ pub struct View3d {
     last_mesh: Instant,
     sent_opts: Option<MeshOptions>,
     gen_arc: Option<(String, Arc<GenConfig>)>,
+    /// The band biomes' overlay colours of the document (hash it was made for, table, change number) (WG-E3).
+    band_pal: (String, Arc<crate::voxel::BandColors>, u64),
     applied: String,
     pending: Option<(String, f64)>,
     note_invalid: bool,
@@ -136,6 +138,7 @@ impl View3d {
             last_mesh: Instant::now(),
             sent_opts: None,
             gen_arc: None,
+            band_pal: (String::new(), Arc::new([None; 256]), 0),
             applied: String::new(),
             pending: None,
             note_invalid: false,
@@ -387,6 +390,10 @@ impl View3d {
 
     fn feed(&mut self, input: &Input, now: f64, ctx: &egui::Context) {
         self.note_invalid = !input.valid;
+        if self.band_pal.0 != input.hash {
+            let (t, key) = crate::voxel::band_colors(input.gen);
+            self.band_pal = (input.hash.to_string(), t, key);
+        }
         if !input.valid && self.started {
             return;
         }
@@ -496,12 +503,14 @@ impl View3d {
     fn mesh_options(&self) -> MeshOptions {
         let (ox, oz) = (self.region.cx0 * 16, self.region.cz0 * 16);
         let cut = |s: Slice, o: i32| if s.on { Some((o + s.pos, s.keep_low)) } else { None };
-        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao, ore_focus: if self.mode == Mode::Ores { self.ore_focus } else { None }, seam: self.blend_on && self.seam }
+        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao, ore_focus: if self.mode == Mode::Ores { self.ore_focus } else { None }, seam: self.blend_on && self.seam, bands: if self.overlay { self.band_pal.2 } else { 0 } }
     }
 
     fn schedule_mesh(&mut self, ctx: &egui::Context) {
         let opts = self.mesh_options();
+        let pal = self.band_pal.1.clone();
         let Some(mesher) = self.mesher.as_mut() else { return };
+        mesher.set_band_colors(pal);
         let opts_changed = self.sent_opts != Some(opts);
         let data_changed = self.data_rev != self.meshed_rev;
         if !(opts_changed || data_changed) {
@@ -629,7 +638,7 @@ impl View3d {
                     ui.label(RichText::new(format!("| glowing: {}", crate::schema::block_name(b as i64))).strong().color(Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)));
                 }
             }
-            ui.checkbox(&mut self.overlay, "Biome colours").on_hover_text("Paint every face with its biome's colour from the 2D map");
+            ui.checkbox(&mut self.overlay, "Biome colours").on_hover_text("Paint every face with its biome's colour from the 2D map; a vertical band (Vertical biomes page) paints its cells with the band biome's colour at their own height");
             ui.checkbox(&mut self.ao, "Shadows").on_hover_text("Ambient occlusion in the corners");
         });
         ui.horizontal_wrapped(|ui| {
@@ -939,7 +948,7 @@ mod tests {
         v.centre = (0, 0);
         v.region = Region::new(-2, -2, 4);
         v.region_set = true;
-        let c = Arc::new(ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; crate::voxel::CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0 });
+        let c = Arc::new(ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; crate::voxel::CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0, cells: None, y0: 0 });
         v.region.set(c);
         v.entries.insert((0, 0), (Kind::Raw, 1));
         v.cam = Camera::framing(CamMode::Orbit, 64.0);
@@ -963,7 +972,7 @@ mod tests {
         v.n = 40;
         v.region = Region::new(0, 0, 40);
         v.region_set = true;
-        let c = Arc::new(ChunkBlocks { cx: 1, cz: 1, kind: Kind::Full, ids: vec![0; crate::voxel::CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0 });
+        let c = Arc::new(ChunkBlocks { cx: 1, cz: 1, kind: Kind::Full, ids: vec![0; crate::voxel::CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0, cells: None, y0: 0 });
         v.region.set(c);
         v.entries.insert((1, 1), (Kind::Full, 1));
         v.set_blend(true);

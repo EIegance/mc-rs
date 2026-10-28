@@ -20,8 +20,11 @@ mod map_ui;
 mod model;
 mod open;
 mod schema;
+mod side;
+mod side_ui;
 mod tweak;
 mod ui_pages;
+mod vertical;
 mod view3d;
 mod voxel;
 #[cfg(test)]
@@ -125,6 +128,10 @@ struct App {
     map: map_ui::MapView,
     /// The 3D view of the preview pane (WG-B3) and which of the two is showing.
     view3d: view3d::View3d,
+    /// The side (X-Y) view of the preview pane (WG-E3).
+    side: side_ui::SideView,
+    /// The custom biome ids the opened world's registry already gave out (WG-E3: a new band biome skips them).
+    reg_ids: Vec<i32>,
     tab: PreviewTab,
     /// WG-B4: opening a page switches the preview (tab, 3D view mode) to the one that shows the page's edits.
     follow_page: bool,
@@ -193,6 +200,22 @@ enum UpgradeUi {
 enum PreviewTab {
     Map,
     View3d,
+    /// The vertical cut coloured by biome (WG-E3).
+    Side,
+}
+
+/// The custom biome ids the source world's (or server's) `worldgen/biome_ids.json` has given out; none for a pack or a preset.
+fn registry_ids(source: &Source) -> Vec<i32> {
+    let dirs: Vec<PathBuf> = match source {
+        Source::World(w) => vec![w.folder.join("worldgen")],
+        Source::Live(l) => vec![l.folder.join("worldgen"), l.folder.join(&l.name).join("worldgen"), l.folder.join("world").join("worldgen")],
+        _ => Vec::new(),
+    };
+    dirs.iter()
+        .find_map(|d| std::fs::read_to_string(d.join("biome_ids.json")).ok())
+        .and_then(|t| mc_worldgen_config::BiomeRegistry::from_json(&t).ok())
+        .map(|r| r.custom_ids().into_iter().collect())
+        .unwrap_or_default()
 }
 
 fn vanilla_for(base: BaseKind) -> (BaseKind, Value) {
@@ -221,6 +244,8 @@ impl App {
             shot: None,
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
+            side: side_ui::SideView::new(),
+            reg_ids: Vec::new(),
             tab: PreviewTab::Map,
             follow_page: true,
             focus_ore: None,
@@ -237,8 +262,12 @@ impl App {
         };
         app.map.start_from_env();
         app.view3d.start_from_env();
+        app.side.start_from_env();
         if std::env::var("MC_STUDIO_TAB").is_ok_and(|t| t.eq_ignore_ascii_case("3d")) {
             app.tab = PreviewTab::View3d;
+        }
+        if std::env::var("MC_STUDIO_TAB").is_ok_and(|t| t.eq_ignore_ascii_case("side")) {
+            app.tab = PreviewTab::Side;
         }
         app.start_from_env(ctx);
         app.last_page = app.page;
@@ -319,6 +348,7 @@ impl App {
         match w.show {
             tweak::Show::Map => self.tab = PreviewTab::Map,
             tweak::Show::View3d => self.tab = PreviewTab::View3d,
+            tweak::Show::Side => self.tab = PreviewTab::Side,
             tweak::Show::Keep => {}
         }
         self.view3d.set_mode(w.mode);
@@ -429,6 +459,7 @@ impl App {
             self.vanilla = vanilla_for(cfg.base);
         }
         self.editor = Editor::new(cfg);
+        self.reg_ids = registry_ids(&source);
         self.source = source;
     }
 
@@ -650,7 +681,11 @@ impl App {
 
     /// The screenshot hook (MC_STUDIO_SHOT): a frame after a moment, written as a PNG, then the window closes.
     fn screenshot(&mut self, ctx: &egui::Context) {
-        let map_settled = (if self.tab == PreviewTab::View3d { self.view3d.settled() } else { self.map.settled() }) && self.live.as_ref().is_none_or(|l| l.settled());
+        let map_settled = (match self.tab {
+            PreviewTab::View3d => self.view3d.settled(),
+            PreviewTab::Side => self.side.settled(),
+            PreviewTab::Map => self.map.settled(),
+        }) && self.live.as_ref().is_none_or(|l| l.settled());
         let Some((path, asked)) = self.shot.as_mut() else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let delay: f64 = std::env::var("MC_STUDIO_SHOT_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(2.0);
@@ -729,13 +764,13 @@ impl eframe::App for App {
 
             let body = egui::Rect::from_min_max(egui::pos2(inner.min.x, top.max.y + 6.0), inner.max);
             let left_w = 188.0;
-            let right_w = if self.map.wide() || self.tab == PreviewTab::View3d { (body.width() * 0.6).clamp(300.0, 900.0) } else { (body.width() * 0.32).clamp(240.0, 460.0) };
+            let right_w = if self.tab == PreviewTab::Side { (body.width() * 0.5).clamp(300.0, 800.0) } else if self.map.wide() || self.tab == PreviewTab::View3d { (body.width() * 0.6).clamp(300.0, 900.0) } else { (body.width() * 0.32).clamp(240.0, 460.0) };
             let left = egui::Rect::from_min_size(body.min, egui::vec2(left_w, body.height()));
             let right = egui::Rect::from_min_max(egui::pos2(body.max.x - right_w, body.min.y), body.max);
             let mid = egui::Rect::from_min_max(egui::pos2(left.max.x + 14.0, body.min.y), egui::pos2(right.min.x - 14.0, body.max.y));
 
             let read_only = self.read_only();
-            let cx = Cx { cur: self.editor.doc(), vanilla: &self.vanilla.1, issues: self.editor.issues(), read_only, focus_ore: self.focus_ore };
+            let cx = Cx { cur: self.editor.doc(), vanilla: &self.vanilla.1, issues: self.editor.issues(), read_only, focus_ore: self.focus_ore, reg_ids: &self.reg_ids };
 
             let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(left));
             if let Some(page) = Self::page_list(&mut lui, self.page, &cx) {
@@ -760,7 +795,7 @@ impl eframe::App for App {
             }
 
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right));
-            Self::preview(&mut self.map, &mut self.view3d, &mut self.tab, &mut self.follow_page, ore_focus, &self.source, &self.editor, &mut rui, &cx);
+            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.tab, &mut self.follow_page, ore_focus, &self.source, &self.editor, &mut rui, &cx);
 
             // thin rules between the columns
             let rule = if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) };
@@ -1003,7 +1038,12 @@ impl App {
     /// The problem list and the current page. Returns a page to jump to.
     fn middle(ui: &mut egui::Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) -> Option<Page> {
         let mut jump = None;
-        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+        // (MC_STUDIO_SCROLL=<px>: the page starts scrolled, for screenshots of the lower sections)
+        let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
+        if let Some(px) = std::env::var("MC_STUDIO_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+            area = area.vertical_scroll_offset(px);
+        }
+        area.show(ui, |ui| {
             if !cx.issues.is_empty() {
                 let title = RichText::new(format!("{} problem{} to fix", cx.issues.len(), if cx.issues.len() == 1 { "" } else { "s" })).strong().color(ui.visuals().error_fg_color);
                 egui::CollapsingHeader::new(title).id_salt("problems").default_open(true).show(ui, |ui| {
@@ -1029,12 +1069,13 @@ impl App {
 
     /// The preview pane: the 2D seed map (WG-B2) or the 3D view (WG-B3), and a summary of the changes.
     #[allow(clippy::too_many_arguments)]
-    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, tab: &mut PreviewTab, follow: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
+    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, tab: &mut PreviewTab, follow: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
         // the heading and the tabs stay put; the tab's content scrolls under them
         theme::heading(ui, "Preview");
         ui.horizontal(|ui| {
             ui.selectable_value(tab, PreviewTab::Map, "Seed map");
             ui.selectable_value(tab, PreviewTab::View3d, "3D view").on_hover_text("The real terrain and decoration of the seed around the spot picked on the map");
+            ui.selectable_value(tab, PreviewTab::Side, "Side view").on_hover_text("A vertical cut through the terrain coloured by biome: the vertical biomes (bands) show as layers");
             if *tab == PreviewTab::Map && map.picked().is_some() && ui.small_button("Show the picked spot in 3D").clicked() {
                 *tab = PreviewTab::View3d;
             }
@@ -1044,6 +1085,7 @@ impl App {
         let progress = match *tab {
             PreviewTab::Map => map.progress(),
             PreviewTab::View3d => v3.progress(),
+            PreviewTab::Side => side.progress(),
         };
         ui.horizontal(|ui| match progress {
             Some((text, done, total)) if total > 0 => {
@@ -1069,6 +1111,10 @@ impl App {
             let input = map_ui::MapInput { gen: &editor.cfg().gen, hash: editor.hash(), valid: editor.issues().is_empty(), world_seed };
             match *tab {
                 PreviewTab::Map => map.show(ui, &input),
+                PreviewTab::Side => {
+                    map.follow(&input, ui.ctx());
+                    side.show(ui, &side_ui::Input { gen: input.gen, hash: input.hash, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block() });
+                }
                 PreviewTab::View3d => {
                     map.follow(&input, ui.ctx());
                     // WG-C5: the real world the blend preview blends against (a superflat world has no generator config)
@@ -1238,6 +1284,8 @@ mod tests {
             shot: None,
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
+            side: side_ui::SideView::new(),
+            reg_ids: Vec::new(),
             tab: PreviewTab::Map,
             follow_page: true,
             focus_ore: None,
@@ -1343,6 +1391,8 @@ mod tests {
             shot: None,
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
+            side: side_ui::SideView::new(),
+            reg_ids: Vec::new(),
             tab: PreviewTab::Map,
             follow_page: true,
             focus_ore: None,

@@ -1,0 +1,829 @@
+//! The Vertical biomes page (WG-E3): the band rules (`bands`: add, remove, reorder, first match wins) and the band biome editor
+//! (`band_biomes`: name, colours, climate, blocks, decoration counts, spawn lists). Both lists are edited as whole JSON values:
+//! a rule or list is written back with one `Op::Set`, so an optional `below` / `above` that is absent from the document needs no
+//! special path, and every change is one undo step. The functions that build the edits are pure (tests below run them through the
+//! real `Editor` and the validator); the drawing only calls them.
+
+use eframe::egui::{self, Color32, RichText, Ui};
+use mc_worldgen_config::{BandBiome, BandRule, BiomeDecorator, Issue, SPAWNABLE};
+use serde_json::{json, Value};
+
+use crate::model::get;
+use crate::schema::{biome_name, Kind, BIOME_NAMES};
+use crate::ui_pages::{control, Cx, Op};
+
+/// First id of the custom biomes, and the last usable one.
+const FIRST_ID: i64 = 40;
+const LAST_ID: i64 = 254;
+/// The y range the validator accepts for a rule.
+const Y_LO: i32 = -128;
+const Y_HI: i32 = 512;
+
+/// The class a band biome picks its trees by (serde names of `BiomeKind`), with a label.
+pub const KINDS: [(&str, &str); 14] = [
+    ("beach", "Beach"),
+    ("desert", "Desert"),
+    ("extreme_hills", "Extreme hills"),
+    ("forest", "Forest"),
+    ("hell", "Nether"),
+    ("ice", "Ice"),
+    ("jungle", "Jungle"),
+    ("mushroom", "Mushroom island"),
+    ("ocean", "Ocean"),
+    ("river", "River"),
+    ("stone_beach", "Plains"),
+    ("swamp", "Swamp"),
+    ("taiga", "Taiga"),
+    ("the_end", "The End"),
+];
+
+/// The decoration counts of a band biome, as (field, label, tooltip).
+const COUNTS: [(&str, &str, &str); 12] = [
+    ("tree_attempts", "Trees", "A tree attempt that lands in the band runs only if this is above 0"),
+    ("flower_attempts", "Flowers", "Flower attempts in the band (above 0 = they grow)"),
+    ("grass_attempts", "Grass", "Tall grass attempts in the band"),
+    ("dead_bush_attempts", "Dead bushes", "Dead bush attempts in the band"),
+    ("mushroom_attempts", "Mushrooms", "Mushroom attempts in the band"),
+    ("huge_mushroom_attempts", "Huge mushrooms", "Huge mushroom attempts in the band"),
+    ("sugarcane_attempts", "Sugar cane", "Sugar cane attempts in the band"),
+    ("cactus_attempts", "Cacti", "Cactus attempts in the band"),
+    ("lily_pad_attempts", "Lily pads", "Lily pad attempts in the band"),
+    ("gravel_patch_attempts", "Gravel patches", "Gravel patch attempts in the band"),
+    ("sand_patch_attempts", "Sand patches", "Sand patch attempts in the band"),
+    ("clay_patch_attempts", "Clay patches", "Clay patch attempts in the band"),
+];
+
+/// The four spawn lists, as (field, label).
+const SPAWN_LISTS: [(&str, &str); 4] = [("monsters", "Monsters"), ("creatures", "Animals"), ("ambient", "Ambient (bats)"), ("water", "Water creatures")];
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// reading the document
+
+fn arr<'a>(cur: &'a Value, path: &str) -> &'a [Value] {
+    get(cur, path).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+/// The names of the band biomes, in list order.
+pub fn biome_names(cur: &Value) -> Vec<String> {
+    arr(cur, "band_biomes").iter().filter_map(|b| b.get("name").and_then(Value::as_str).map(str::to_string)).collect()
+}
+
+fn rule_biome(rule: &Value) -> &str {
+    rule.get("biome").and_then(Value::as_str).unwrap_or("")
+}
+
+/// How many rules name the band biome `name`.
+pub fn rules_using(cur: &Value, name: &str) -> usize {
+    arr(cur, "bands").iter().filter(|r| rule_biome(r) == name).count()
+}
+
+/// The lowest id from 40 up that neither a band biome of the document nor the world's registry (`reg`) uses; `None` when all are taken.
+pub fn next_band_id(cur: &Value, reg: &[i32]) -> Option<i64> {
+    let used: std::collections::BTreeSet<i64> = arr(cur, "band_biomes").iter().filter_map(|b| b.get("id").and_then(Value::as_i64)).chain(reg.iter().map(|&i| i64::from(i))).collect();
+    (FIRST_ID..=LAST_ID).find(|i| !used.contains(i))
+}
+
+/// `base`, or `base_2`, `base_3` ... when the document already has a band biome of that name.
+pub fn unique_name(cur: &Value, base: &str) -> String {
+    let names = biome_names(cur);
+    if !names.iter().any(|n| n == base) {
+        return base.to_string();
+    }
+    (2..).map(|k| format!("{base}_{k}")).find(|n| !names.contains(n)).unwrap()
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// building edits
+
+/// A config value as JSON, through text so an f32 prints as 0.2 and not 0.20000000298023224.
+macro_rules! to_json {
+    ($v:expr) => {
+        serde_json::from_str::<Value>(&serde_json::to_string(&$v).expect("serialises")).expect("parses")
+    };
+}
+
+fn zero_decorator(id: i64, kind: &str) -> Value {
+    let mut d = to_json!(BiomeDecorator {
+        biome: id as i32,
+        kind: mc_worldgen_config::BiomeKind::StoneBeach,
+        lily_pad_attempts: 0.0,
+        tree_attempts: 0.0,
+        flower_attempts: 0.0,
+        grass_attempts: 0.0,
+        dead_bush_attempts: 0.0,
+        mushroom_attempts: 0.0,
+        sugarcane_attempts: 0.0,
+        cactus_attempts: 0.0,
+        gravel_patch_attempts: 0.0,
+        sand_patch_attempts: 0.0,
+        clay_patch_attempts: 0.0,
+        huge_mushroom_attempts: 0.0,
+        place_lakes: false,
+    });
+    d["kind"] = json!(kind);
+    d
+}
+
+/// A new band biome with plain-land defaults (grass over dirt, a plains look and the usual surface and cave mobs).
+pub fn new_band_biome(id: i64, name: &str) -> Value {
+    let spawn = |n: &str, w: i64, lo: i64, hi: i64| json!({"name": n, "weight": w, "min": lo, "max": hi});
+    json!({
+        "name": name,
+        "id": id,
+        "title": title_of(name),
+        "kind": "stone_beach",
+        "temperature": 0.5,
+        "rainfall": 0.5,
+        "snowy": false,
+        "rainy": true,
+        "top_block": 2,
+        "filler_block": 3,
+        "colors": {"grass": 0x79C05A, "foliage": 0x59AE30, "water": 0x3F76E4, "sky": 0x78A7FF},
+        "decorator": zero_decorator(id, "stone_beach"),
+        "spawns": {
+            "monsters": [spawn("Spider", 10, 4, 4), spawn("Zombie", 10, 4, 4), spawn("Skeleton", 10, 4, 4), spawn("Creeper", 10, 4, 4), spawn("Enderman", 1, 1, 4)],
+            "creatures": [spawn("Sheep", 12, 4, 4), spawn("Pig", 10, 4, 4), spawn("Chicken", 10, 4, 4), spawn("Cow", 8, 4, 4)],
+            "ambient": [spawn("Bat", 10, 8, 8)],
+            "water": [],
+        }
+    })
+}
+
+/// "my_peaks" -> "My Peaks".
+fn title_of(name: &str) -> String {
+    name.split(['_', '-', '.', ':']).filter(|w| !w.is_empty()).map(|w| w.chars().next().map_or(String::new(), |c| c.to_uppercase().collect::<String>() + &w[c.len_utf8()..])).collect::<Vec<_>>().join(" ")
+}
+
+/// The example band biome `which` ("deep_caverns" / "frozen_peaks") with the given id, and its rule.
+pub fn example(which: &str, id: i64) -> Option<(Value, Value)> {
+    let (mut b, r) = match which {
+        "deep_caverns" => (BandBiome::deep_caverns(), BandRule::deep_caverns()),
+        "frozen_peaks" => (BandBiome::frozen_peaks(), BandRule::frozen_peaks()),
+        _ => return None,
+    };
+    b.id = id as i32;
+    b.decorator.biome = id as i32;
+    Some((to_json!(b), to_json!(r)))
+}
+
+fn with_item(cur: &Value, path: &str, item: Value) -> Value {
+    let mut v = arr(cur, path).to_vec();
+    v.push(item);
+    Value::Array(v)
+}
+
+/// Adds the example biome (with its id) and its rule, unless the document already has a band biome of that name.
+pub fn add_example(cur: &Value, which: &str, reg: &[i32]) -> Option<Op> {
+    if biome_names(cur).iter().any(|n| n == which) {
+        return None;
+    }
+    let (b, r) = example(which, next_band_id(cur, reg)?)?;
+    Some(Op::Many(vec![("band_biomes".into(), with_item(cur, "band_biomes", b)), ("bands".into(), with_item(cur, "bands", r))], format!("band-example:{which}")))
+}
+
+/// A new band biome called `name` (made unique) with the next free id.
+pub fn add_biome(cur: &Value, reg: &[i32]) -> Option<(Op, String)> {
+    let name = unique_name(cur, "band_biome");
+    let id = next_band_id(cur, reg)?;
+    Some((Op::Set("band_biomes".into(), with_item(cur, "band_biomes", new_band_biome(id, &name))), name))
+}
+
+/// A new rule for `biome` ("under y 0" until the user sets heights: a rule needs `below` or `above`).
+pub fn add_rule(cur: &Value, biome: &str) -> Op {
+    Op::Set("bands".into(), with_item(cur, "bands", json!({"biome": biome, "below": 0})))
+}
+
+/// Moves rule `i` by `delta` places (-1 = earlier = higher priority). `None` at the ends.
+pub fn move_rule(cur: &Value, i: usize, delta: isize) -> Option<Op> {
+    let mut v = arr(cur, "bands").to_vec();
+    let j = i.checked_add_signed(delta).filter(|&j| j < v.len() && i < v.len())?;
+    v.swap(i, j);
+    Some(Op::Set("bands".into(), Value::Array(v)))
+}
+
+pub fn remove_rule(cur: &Value, i: usize) -> Op {
+    let mut v = arr(cur, "bands").to_vec();
+    if i < v.len() {
+        v.remove(i);
+    }
+    Op::Set("bands".into(), Value::Array(v))
+}
+
+/// Rule `i` with one height set (`Some`) or taken out (`None`). `field` is `below`, `above` or `where_surface_above`.
+pub fn set_rule_height(cur: &Value, i: usize, field: &str, value: Option<i64>) -> Option<Op> {
+    let mut rule = arr(cur, "bands").get(i)?.clone();
+    let m = rule.as_object_mut()?;
+    match value {
+        Some(v) => m.insert(field.to_string(), json!(v)),
+        None => m.remove(field),
+    };
+    Some(Op::Set(format!("bands[{i}]"), rule))
+}
+
+/// Rule `i` with these parent biome ids (empty = any column biome).
+pub fn set_rule_parents(cur: &Value, i: usize, parents: &[i64]) -> Option<Op> {
+    let mut rule = arr(cur, "bands").get(i)?.clone();
+    let m = rule.as_object_mut()?;
+    if parents.is_empty() {
+        m.remove("parents");
+    } else {
+        m.insert("parents".into(), json!(parents));
+    }
+    Some(Op::Set(format!("bands[{i}]"), rule))
+}
+
+/// Rule `i` pointed at another band biome.
+pub fn set_rule_biome(cur: &Value, i: usize, biome: &str) -> Option<Op> {
+    let mut rule = arr(cur, "bands").get(i)?.clone();
+    rule.as_object_mut()?.insert("biome".into(), json!(biome));
+    Some(Op::Set(format!("bands[{i}]"), rule))
+}
+
+/// Renames band biome `idx`; the rules that name it follow (one undo step).
+pub fn rename_biome(cur: &Value, idx: usize, new: &str) -> Option<Op> {
+    let old = arr(cur, "band_biomes").get(idx)?.get("name")?.as_str()?.to_string();
+    let mut edits = vec![(format!("band_biomes[{idx}].name"), json!(new))];
+    for (i, r) in arr(cur, "bands").iter().enumerate() {
+        if rule_biome(r) == old {
+            edits.push((format!("bands[{i}].biome"), json!(new)));
+        }
+    }
+    Some(Op::Many(edits, format!("band-name:{idx}")))
+}
+
+/// Removes band biome `idx` and the rules that name it (one undo step).
+pub fn remove_biome(cur: &Value, idx: usize) -> Option<Op> {
+    let mut biomes = arr(cur, "band_biomes").to_vec();
+    let name = biomes.get(idx)?.get("name")?.as_str()?.to_string();
+    biomes.remove(idx);
+    let rules: Vec<Value> = arr(cur, "bands").iter().filter(|r| rule_biome(r) != name).cloned().collect();
+    Some(Op::Many(vec![("band_biomes".into(), Value::Array(biomes)), ("bands".into(), Value::Array(rules))], format!("band-remove:{idx}")))
+}
+
+/// A spawn list with an entry added / removed.
+pub fn add_spawn(cur: &Value, idx: usize, list: &str) -> Op {
+    let path = format!("band_biomes[{idx}].spawns.{list}");
+    Op::Set(path.clone(), with_item(cur, &path, json!({"name": "Zombie", "weight": 10, "min": 4, "max": 4})))
+}
+
+pub fn remove_spawn(cur: &Value, idx: usize, list: &str, j: usize) -> Op {
+    let path = format!("band_biomes[{idx}].spawns.{list}");
+    let mut v = arr(cur, &path).to_vec();
+    if j < v.len() {
+        v.remove(j);
+    }
+    Op::Set(path, Value::Array(v))
+}
+
+/// A colour (`0xRRGGBB` in the document) from / to the picker's bytes.
+fn rgb_of(v: &Value) -> [u8; 3] {
+    let n = v.as_u64().unwrap_or(0) as u32;
+    [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+}
+
+pub fn rgb_json(c: [u8; 3]) -> Value {
+    json!((u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// drawing
+
+fn issues_under<'a>(cx: &'a Cx, prefix: &str) -> Vec<&'a Issue> {
+    cx.issues.iter().filter(|i| i.path == prefix || i.path.strip_prefix(prefix).is_some_and(|r| r.starts_with('.') || r.starts_with('['))).collect()
+}
+
+fn show_issues(ui: &mut Ui, list: &[&Issue]) {
+    for p in list {
+        ui.colored_label(ui.visuals().error_fg_color, &p.message);
+    }
+}
+
+fn accent(ui: &Ui) -> Color32 {
+    crate::theme::palette(ui.visuals().dark_mode).heading
+}
+
+fn collapsing_open(ui: &mut Ui, title: &str, id: &str, add: impl FnOnce(&mut Ui)) {
+    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true).show(ui, add);
+}
+
+/// An optional height of a rule: a checkbox (present or not) and the number.
+fn height_row(ui: &mut Ui, cx: &Cx, i: usize, rule: &Value, field: &str, label: &str, tip: &str, default: i64, ops: &mut Vec<Op>) {
+    let cur = rule.get(field).and_then(Value::as_i64);
+    let path = format!("bands[{i}].{field}");
+    let bad = cx.issues.iter().any(|p| p.path == path);
+    ui.horizontal(|ui| {
+        let mut on = cur.is_some();
+        if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut on, label)).on_hover_text(tip).changed() {
+            if let Some(op) = set_rule_height(cx.cur, i, field, on.then_some(default)) {
+                ops.push(op);
+            }
+        }
+        if let Some(v) = cur {
+            ui.add_enabled_ui(!cx.read_only, |ui| {
+                if let Some(nv) = control(ui, &path, Kind::Int { lo: Y_LO, hi: Y_HI }, &json!(v), bad) {
+                    if let Some(op) = set_rule_height(cx.cur, i, field, nv.as_i64()) {
+                        ops.push(op);
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn parents_text(rule: &Value) -> String {
+    let ids: Vec<i64> = rule.get("parents").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+    if ids.is_empty() {
+        "any column biome".to_string()
+    } else {
+        ids.iter().map(|&i| biome_name(i)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// The rule list.
+pub fn rules(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
+    collapsing_open(ui, "Rules (the first that matches wins)", "sec-vertical-rules", |ui| {
+        ui.weak("A rule gives every 4x4x4-block cell that fits it a band biome instead of its column's biome. Put the narrow rules first.");
+        let list = arr(cx.cur, "bands");
+        let names = biome_names(cx.cur);
+        let n = list.len();
+        for (i, rule) in list.iter().enumerate() {
+            let probs = issues_under(cx, &format!("bands[{i}]"));
+            let frame = egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.0, if probs.is_empty() { ui.visuals().widgets.noninteractive.bg_stroke.color } else { ui.visuals().error_fg_color }));
+            frame.show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{}.", i + 1)).strong().color(accent(ui)));
+                    let cur = rule_biome(rule).to_string();
+                    let shown = if names.contains(&cur) { cur.clone() } else { format!("{cur} (not defined)") };
+                    ui.add_enabled_ui(!cx.read_only, |ui| {
+                        egui::ComboBox::from_id_salt(("rule-biome", i)).width(190.0).selected_text(shown).show_ui(ui, |ui| {
+                            for name in &names {
+                                if ui.selectable_label(*name == cur, name).clicked() && *name != cur {
+                                    ops.extend(set_rule_biome(cx.cur, i, name));
+                                }
+                            }
+                            ui.separator();
+                            if ui.selectable_label(false, "New band biome...").clicked() {
+                                if let Some((op, name)) = add_biome(cx.cur, cx.reg_ids) {
+                                    // (two independent paths: the biome is appended, the rule now names it)
+                                    ops.push(op);
+                                    ops.extend(set_rule_biome(cx.cur, i, &name));
+                                    ui.data_mut(|d| d.insert_temp(egui::Id::new("band-biome-sel"), names.len()));
+                                }
+                            }
+                        });
+                    });
+                    if ui.add_enabled(!cx.read_only && i > 0, egui::Button::new("Up").small()).on_hover_text("Earlier = wins over the rules below").clicked() {
+                        ops.extend(move_rule(cx.cur, i, -1));
+                    }
+                    if ui.add_enabled(!cx.read_only && i + 1 < n, egui::Button::new("Down").small()).clicked() {
+                        ops.extend(move_rule(cx.cur, i, 1));
+                    }
+                    if ui.add_enabled(!cx.read_only, egui::Button::new("Remove").small()).clicked() {
+                        ops.push(remove_rule(cx.cur, i));
+                    }
+                });
+                height_row(ui, cx, i, rule, "below", "Under y", "The cell lies entirely under this height (its top block is below it)", 0, ops);
+                height_row(ui, cx, i, rule, "above", "From y", "The cell lies entirely at or over this height (its bottom block is at or above it)", 200, ops);
+                height_row(
+                    ui,
+                    cx,
+                    i,
+                    rule,
+                    "where_surface_above",
+                    "Only where the ground is at or over y",
+                    "Judged by the terrain surface of the cell's column: a mountain top gets the band, the valley under the same height does not",
+                    200,
+                    ops,
+                );
+                ui.horizontal(|ui| {
+                    ui.label("On");
+                    egui::CollapsingHeader::new(parents_text(rule)).id_salt(("rule-parents", i)).show(ui, |ui| {
+                        let mut sel: Vec<i64> = rule.get("parents").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+                        let before = sel.clone();
+                        ui.add_enabled_ui(!cx.read_only, |ui| {
+                            if ui.small_button("Any column biome").clicked() {
+                                sel.clear();
+                            }
+                            egui::Grid::new(("rule-parent-grid", i)).num_columns(3).show(ui, |ui| {
+                                for (b, name) in BIOME_NAMES.iter().enumerate() {
+                                    let b = b as i64;
+                                    let mut on = sel.contains(&b);
+                                    if ui.checkbox(&mut on, *name).changed() {
+                                        if on {
+                                            sel.push(b);
+                                        } else {
+                                            sel.retain(|&s| s != b);
+                                        }
+                                    }
+                                    if b % 3 == 2 {
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                        });
+                        if sel != before {
+                            sel.sort_unstable();
+                            ops.extend(set_rule_parents(cx.cur, i, &sel));
+                        }
+                    });
+                });
+                show_issues(ui, &probs);
+            });
+            ui.add_space(2.0);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(!cx.read_only, |ui| {
+                if ui.add_enabled(!names.is_empty(), egui::Button::new("Add rule")).on_disabled_hover_text("Define a band biome first").clicked() {
+                    ops.push(add_rule(cx.cur, &names[0]));
+                }
+                for (which, label) in [("deep_caverns", "Add Deep Caverns (under y 0)"), ("frozen_peaks", "Add Frozen Peaks (y 200 and up)")] {
+                    let have = names.iter().any(|n| n == which);
+                    if ui.add_enabled(!have, egui::Button::new(label)).on_hover_text("The example band biome with its rule").on_disabled_hover_text("Already in the list").clicked() {
+                        ops.extend(add_example(cx.cur, which, cx.reg_ids));
+                    }
+                }
+            });
+        });
+        if list.is_empty() {
+            ui.weak("No rules: the world has no vertical biomes.");
+        }
+        let top = issues_under(cx, "bands").into_iter().filter(|p| p.path == "bands").collect::<Vec<_>>();
+        show_issues(ui, &top);
+    });
+}
+
+fn text_row(ui: &mut Ui, label: &str, tip: &str, value: &str, bad: bool, read_only: bool) -> Option<String> {
+    let mut out = None;
+    ui.label(label).on_hover_text(tip);
+    let mut s = value.to_string();
+    ui.scope(|ui| {
+        if bad {
+            let stroke = egui::Stroke::new(1.5, ui.visuals().error_fg_color);
+            ui.visuals_mut().widgets.inactive.bg_stroke = stroke;
+        }
+        if ui.add_enabled(!read_only, egui::TextEdit::singleline(&mut s).desired_width(190.0)).on_hover_text(tip).changed() {
+            out = Some(s.clone());
+        }
+    });
+    ui.end_row();
+    out
+}
+
+fn color_row(ui: &mut Ui, label: &str, tip: &str, path: &str, cur: &Value, read_only: bool, ops: &mut Vec<Op>) {
+    ui.label(label).on_hover_text(tip);
+    let mut c = rgb_of(cur);
+    ui.horizontal(|ui| {
+        let r = ui.add_enabled(!read_only, |ui: &mut Ui| ui.color_edit_button_srgb(&mut c));
+        if r.changed() {
+            ops.push(Op::Set(path.to_string(), rgb_json(c)));
+        }
+        ui.weak(format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
+    });
+    ui.end_row();
+}
+
+fn field_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, path: &str, kind: Kind, ops: &mut Vec<Op>) {
+    let Some(cur) = get(cx.cur, path) else { return };
+    let bad: Vec<&Issue> = cx.issues.iter().filter(|p| p.path == path).collect();
+    ui.label(label).on_hover_text(tip);
+    ui.vertical(|ui| {
+        ui.add_enabled_ui(!cx.read_only, |ui| {
+            if let Some(v) = control(ui, path, kind, cur, !bad.is_empty()) {
+                ops.push(Op::Set(path.to_string(), v));
+            }
+        })
+        .response
+        .on_hover_text(tip);
+        show_issues(ui, &bad);
+    });
+    ui.end_row();
+}
+
+/// The band biome editor.
+pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
+    collapsing_open(ui, "Band biomes", "sec-vertical-biomes", |ui| {
+        let list = arr(cx.cur, "band_biomes");
+        let sel_key = egui::Id::new("band-biome-sel");
+        let mut sel: usize = ui.data_mut(|d| d.get_temp(sel_key)).unwrap_or(0).min(list.len().saturating_sub(1));
+        ui.horizontal_wrapped(|ui| {
+            if !list.is_empty() {
+                let name_of = |i: usize| list[i].get("name").and_then(Value::as_str).unwrap_or("?").to_string();
+                let tag = |i: usize| {
+                    let used = rules_using(cx.cur, &name_of(i));
+                    let bad = !issues_under(cx, &format!("band_biomes[{i}]")).is_empty();
+                    format!("{}{}{}", list[i].get("title").and_then(Value::as_str).unwrap_or("?"), if used == 0 { " (no rule)" } else { "" }, if bad { " (problem)" } else { "" })
+                };
+                egui::ComboBox::from_id_salt("band-biome-pick").width(230.0).selected_text(tag(sel)).show_ui(ui, |ui| {
+                    for i in 0..list.len() {
+                        if ui.selectable_label(i == sel, tag(i)).clicked() {
+                            sel = i;
+                        }
+                    }
+                });
+            }
+            ui.add_enabled_ui(!cx.read_only, |ui| {
+                if ui.button("New band biome").on_hover_text("A plain-land biome with the next free id from 40 up (ids are never reused)").clicked() {
+                    if let Some((op, _)) = add_biome(cx.cur, cx.reg_ids) {
+                        ops.push(op);
+                        sel = list.len();
+                    }
+                }
+                if !list.is_empty() {
+                    let used = rules_using(cx.cur, list[sel].get("name").and_then(Value::as_str).unwrap_or(""));
+                    let tip = if used > 0 { format!("Removes the biome and the {used} rule(s) that name it") } else { "Removes the biome".to_string() };
+                    if ui.button("Remove this biome").on_hover_text(tip).clicked() {
+                        ops.extend(remove_biome(cx.cur, sel));
+                        sel = sel.saturating_sub(1);
+                    }
+                }
+            });
+        });
+        ui.data_mut(|d| d.insert_temp(sel_key, sel));
+        if list.is_empty() {
+            ui.weak("No band biomes yet. Add one, or add an example above.");
+            return;
+        }
+        let p = format!("band_biomes[{sel}]");
+        let own = issues_under(cx, &p).into_iter().filter(|i| i.path == p).collect::<Vec<_>>();
+        show_issues(ui, &own);
+        let name = list[sel].get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        egui::Grid::new(("band-grid", sel)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            let bad = |f: &str| cx.issues.iter().any(|i| i.path == format!("{p}.{f}"));
+            if let Some(new) = text_row(ui, "Name", "The registry name (a-z 0-9 _ . : -) the rules and the world's biome list use. Renaming updates the rules.", &name, bad("name"), cx.read_only) {
+                ops.extend(rename_biome(cx.cur, sel, &new));
+            }
+            for i in cx.issues.iter().filter(|i| i.path == format!("{p}.name")) {
+                ui.label("");
+                ui.colored_label(ui.visuals().error_fg_color, &i.message);
+                ui.end_row();
+            }
+            let title = list[sel].get("title").and_then(Value::as_str).unwrap_or("");
+            if let Some(new) = text_row(ui, "Title", "The name shown in F3 and the side view", title, bad("title"), cx.read_only) {
+                ops.push(Op::Set(format!("{p}.title"), json!(new)));
+            }
+            for i in cx.issues.iter().filter(|i| i.path == format!("{p}.title")) {
+                ui.label("");
+                ui.colored_label(ui.visuals().error_fg_color, &i.message);
+                ui.end_row();
+            }
+            ui.label("Id").on_hover_text("The number chunks store for this biome. From the world's biome list (40 and up); never changes once given.");
+            ui.label(format!("{}", list[sel].get("id").and_then(Value::as_i64).unwrap_or(-1)));
+            ui.end_row();
+            field_row(ui, cx, "Class", "Which tree the biome's decoration attempts pick (a forest picks birch, a taiga spruce ...)", &format!("{p}.kind"), Kind::Choice(&KINDS), ops);
+            field_row(ui, cx, "Temperature", "0.15 and under snows and freezes; the surface and the sky read it. Vanilla plains 0.8, ice plains 0.0.", &format!("{p}.temperature"), Kind::Float { lo: -2.0, hi: 2.0, open_lo: false }, ops);
+            field_row(ui, cx, "Rainfall", "0 to 1; with the temperature it picks the vanilla grass and foliage tint a column biome would use", &format!("{p}.rainfall"), Kind::Float { lo: 0.0, hi: 1.0, open_lo: false }, ops);
+            field_row(ui, cx, "Snows", "Snow falls here (where the temperature allows it) and it never rains", &format!("{p}.snowy"), Kind::Bool, ops);
+            field_row(ui, cx, "Rains", "Rain falls here (off and not snowy: dry)", &format!("{p}.rainy"), Kind::Bool, ops);
+            field_row(ui, cx, "Top block", "The surface block where the terrain surface lies in the band", &format!("{p}.top_block"), Kind::Block, ops);
+            field_row(ui, cx, "Filler block", "The blocks under the top block", &format!("{p}.filler_block"), Kind::Block, ops);
+            for (f, label, tip) in [
+                ("grass", "Grass colour", "Tint of grass blocks and tall grass in the band (the client's grass colour at that height)"),
+                ("foliage", "Foliage colour", "Tint of leaves and vines in the band"),
+                ("water", "Water colour", "Tint of water in the band"),
+                ("sky", "Sky and fog colour", "The sky colour while the camera is in the band; the fog's base colour follows it (there is no separate fog colour)"),
+            ] {
+                if let Some(cur) = get(cx.cur, &format!("{p}.colors.{f}")) {
+                    color_row(ui, label, tip, &format!("{p}.colors.{f}"), cur, cx.read_only, ops);
+                }
+            }
+        });
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(RichText::new("Decoration (attempts per chunk in the band)").strong()).id_salt(("band-deco", sel)).default_open(false).show(ui, |ui| {
+            ui.weak("A decoration attempt that lands in the band runs only if its count here is above 0. Decimals are a chance (0.5 = every second chunk).");
+            egui::Grid::new(("band-deco-grid", sel)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                for (f, label, tip) in COUNTS {
+                    field_row(ui, cx, label, tip, &format!("{p}.decorator.{f}"), Kind::Dec { lo: 0.0, hi: 10_000.0, step: 0.05 }, ops);
+                }
+            });
+        });
+        egui::CollapsingHeader::new(RichText::new("Spawns").strong()).id_salt(("band-spawns", sel)).default_open(false).show(ui, |ui| {
+            ui.weak("Mob, weight and group size, per list. An empty list spawns nothing of that kind in the band.");
+            for (list_name, label) in SPAWN_LISTS {
+                let lp = format!("{p}.spawns.{list_name}");
+                let entries = arr(cx.cur, &lp);
+                ui.label(RichText::new(label).strong());
+                for (j, e) in entries.iter().enumerate() {
+                    let ep = format!("{lp}[{j}]");
+                    ui.horizontal(|ui| {
+                        let now = e.get("name").and_then(Value::as_str).unwrap_or("");
+                        ui.add_enabled_ui(!cx.read_only, |ui| {
+                            egui::ComboBox::from_id_salt(("spawn-mob", sel, list_name, j)).width(120.0).selected_text(now).show_ui(ui, |ui| {
+                                for m in SPAWNABLE {
+                                    if ui.selectable_label(m == now, m).clicked() && m != now {
+                                        ops.push(Op::Set(format!("{ep}.name"), json!(m)));
+                                    }
+                                }
+                            });
+                            for (f, l, lo, hi) in [("weight", "weight", 1, 1000), ("min", "min", 1, 16), ("max", "max", 1, 16)] {
+                                ui.label(l);
+                                if let Some(v) = e.get(f) {
+                                    let bad = cx.issues.iter().any(|i| i.path == format!("{ep}.{f}"));
+                                    if let Some(nv) = control(ui, &format!("{ep}.{f}"), Kind::Int { lo, hi }, v, bad) {
+                                        ops.push(Op::Set(format!("{ep}.{f}"), nv));
+                                    }
+                                }
+                            }
+                            if ui.small_button("x").on_hover_text("Remove this mob").clicked() {
+                                ops.push(remove_spawn(cx.cur, sel, list_name, j));
+                            }
+                        });
+                    });
+                    show_issues(ui, &cx.issues.iter().filter(|i| i.path.starts_with(&ep)).collect::<Vec<_>>());
+                }
+                if ui.add_enabled(!cx.read_only, egui::Button::new("Add mob").small()).clicked() {
+                    ops.push(add_spawn(cx.cur, sel, list_name));
+                }
+            }
+        });
+    });
+}
+
+/// Which page values changed against the vanilla document (the page badge): the number of rules and band biomes, as vanilla has none.
+pub fn changed_count(cur: &Value) -> usize {
+    arr(cur, "bands").len() + arr(cur, "band_biomes").len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Editor;
+    use mc_worldgen_config::{preset, WorldgenConfig};
+
+    fn editor(id: &str) -> Editor {
+        Editor::new(preset(id).unwrap())
+    }
+
+    fn apply(e: &mut Editor, ops: impl FnOnce(&Value) -> Vec<Op>, now: f64) {
+        let ops = ops(&e.doc().clone());
+        for op in ops {
+            match op {
+                Op::Set(p, v) => {
+                    e.set(&p, v, now).unwrap();
+                }
+                Op::Many(edits, key) => {
+                    e.set_many(&edits, &key, now).unwrap();
+                }
+                Op::Focus(_) => {}
+            }
+        }
+    }
+
+    #[test]
+    fn the_example_rules_round_trip_through_the_editor_and_validate() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        let doc = e.doc().clone();
+        assert!(biome_names(&doc).is_empty());
+        apply(&mut e, |_| add_example(&doc, "deep_caverns", &[]).into_iter().collect(), 0.0);
+        let doc = e.doc().clone();
+        apply(&mut e, |_| add_example(&doc, "frozen_peaks", &[]).into_iter().collect(), 5.0);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        let g = &e.cfg().gen;
+        assert_eq!(g.band_biomes.iter().map(|b| (b.name.as_str(), b.id)).collect::<Vec<_>>(), [("deep_caverns", 40), ("frozen_peaks", 41)]);
+        assert_eq!(g.bands, vec![BandRule::deep_caverns(), BandRule::frozen_peaks()]);
+        assert_eq!(g.band_biomes[1].decorator.biome, 41);
+        // an example already there is not added twice
+        assert!(add_example(e.doc(), "deep_caverns", &[]).is_none());
+        // two undo steps take them back
+        assert!(e.undo() && e.undo());
+        assert!(e.cfg().gen.bands.is_empty() && e.cfg().gen.band_biomes.is_empty());
+        // the preset's own list is the same thing (the page edits what the preset ships)
+        let p = editor("tall-mountains");
+        assert_eq!(p.cfg().gen.bands.len(), 2);
+    }
+
+    #[test]
+    fn ids_come_from_the_registry_and_are_never_reused() {
+        let e = editor("tall-mountains");
+        let doc = e.doc();
+        assert_eq!(next_band_id(doc, &[]), Some(42));
+        // ids the world's registry already gave away are skipped, also the ones of removed biomes
+        assert_eq!(next_band_id(doc, &[42, 43, 45]), Some(44));
+        let empty = Editor::new(WorldgenConfig::vanilla());
+        assert_eq!(next_band_id(empty.doc(), &[]), Some(40));
+        assert_eq!(next_band_id(empty.doc(), &(40..=254).collect::<Vec<_>>()), None);
+        assert_eq!(unique_name(doc, "frozen_peaks"), "frozen_peaks_2");
+        assert_eq!(unique_name(doc, "my_peaks"), "my_peaks");
+    }
+
+    #[test]
+    fn rules_are_added_moved_edited_and_removed() {
+        let mut e = editor("tall-mountains");
+        let names = |e: &Editor| e.cfg().gen.bands.iter().map(|r| r.biome.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&e), ["deep_caverns", "frozen_peaks"]);
+        // reorder: first match wins, so the order is a real edit
+        apply(&mut e, |d| move_rule(d, 1, -1).into_iter().collect(), 0.0);
+        assert_eq!(names(&e), ["frozen_peaks", "deep_caverns"]);
+        assert!(move_rule(e.doc(), 0, -1).is_none() && move_rule(e.doc(), 1, 1).is_none());
+        // heights on and off
+        apply(&mut e, |d| set_rule_height(d, 0, "above", Some(180)).into_iter().collect(), 5.0);
+        apply(&mut e, |d| set_rule_height(d, 0, "where_surface_above", None).into_iter().collect(), 10.0);
+        assert_eq!((e.cfg().gen.bands[0].above, e.cfg().gen.bands[0].where_surface_above), (Some(180), None));
+        // parents: a multi-select, empty = any
+        apply(&mut e, |d| set_rule_parents(d, 0, &[3, 13]).into_iter().collect(), 15.0);
+        assert_eq!(e.cfg().gen.bands[0].parents, vec![3, 13]);
+        apply(&mut e, |d| set_rule_parents(d, 0, &[]).into_iter().collect(), 20.0);
+        assert!(e.cfg().gen.bands[0].parents.is_empty());
+        // a new rule needs a biome and a height ("under y 0" by default), and validates
+        apply(&mut e, |d| vec![add_rule(d, "deep_caverns")], 25.0);
+        assert_eq!(e.cfg().gen.bands.len(), 3);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        apply(&mut e, |d| vec![remove_rule(d, 2)], 30.0);
+        assert_eq!(names(&e), ["frozen_peaks", "deep_caverns"]);
+        // the whole config still round-trips through the pack text
+        let text = e.cfg().pretty_json();
+        assert_eq!(WorldgenConfig::load(&text).unwrap().gen.bands, e.cfg().gen.bands);
+    }
+
+    #[test]
+    fn validation_shows_up_inline() {
+        let mut e = editor("tall-mountains");
+        // above and below that no cell can satisfy, a rule for a biome that does not exist
+        apply(&mut e, |d| set_rule_height(d, 1, "below", Some(100)).into_iter().collect(), 0.0);
+        apply(&mut e, |d| set_rule_biome(d, 0, "nope").into_iter().collect(), 5.0);
+        let paths: Vec<_> = e.issues().iter().map(|i| i.path.clone()).collect();
+        assert!(paths.contains(&"bands[0].biome".to_string()), "{paths:?}");
+        assert!(paths.contains(&"bands[1]".to_string()), "{paths:?}");
+        let doc = e.doc().clone();
+        let vanilla = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
+        let cx = Cx { cur: &doc, vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
+        assert_eq!(issues_under(&cx, "bands[0]").len(), 1);
+        assert_eq!(issues_under(&cx, "bands[1]").len(), 1);
+        assert!(issues_under(&cx, "band_biomes[0]").is_empty());
+        // a band biome with a bad name / colour / mob
+        apply(&mut e, |d| rename_biome(d, 0, "Bad Name").into_iter().collect(), 10.0);
+        assert!(e.issues().iter().any(|i| i.path == "band_biomes[0].name"));
+    }
+
+    #[test]
+    fn band_biomes_are_created_edited_renamed_and_removed() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        let (op, name) = add_biome(e.doc(), &[]).unwrap();
+        assert_eq!(name, "band_biome");
+        apply(&mut e, |_| vec![op], 0.0);
+        apply(&mut e, |d| vec![add_rule(d, &name)], 5.0);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        let b = &e.cfg().gen.band_biomes[0];
+        assert_eq!((b.id, b.decorator.biome, b.title.as_str()), (40, 40, "Band Biome"));
+        // a second one gets 41 and another name
+        let (op, name2) = add_biome(e.doc(), &[]).unwrap();
+        assert_eq!(name2, "band_biome_2");
+        apply(&mut e, |_| vec![op], 10.0);
+        assert_eq!(e.cfg().gen.band_biomes[1].id, 41);
+        // every kind of the editor's class list is one the config accepts
+        for (k, _) in KINDS {
+            e.set("band_biomes[0].kind", json!(k), 20.0).unwrap();
+        }
+        // colours, climate, blocks, decimal counts, a mob
+        apply(&mut e, |_| vec![Op::Set("band_biomes[0].colors.sky".into(), rgb_json([1, 2, 3]))], 30.0);
+        e.set("band_biomes[0].temperature", json!(0.05), 31.0).unwrap();
+        e.set("band_biomes[0].decorator.tree_attempts", json!(0.5), 32.0).unwrap();
+        e.set("band_biomes[0].top_block", json!(80), 33.0).unwrap();
+        apply(&mut e, |d| vec![add_spawn(d, 0, "water")], 34.0);
+        e.set("band_biomes[0].spawns.water[0].name", json!("Squid"), 35.0).unwrap();
+        let b = &e.cfg().gen.band_biomes[0];
+        assert_eq!((b.colors.sky, b.temperature, b.decorator.tree_attempts, b.top_block), (0x010203, 0.05, 0.5, 80));
+        assert_eq!(b.spawns.water.len(), 1);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        apply(&mut e, |d| vec![remove_spawn(d, 0, "water", 0)], 36.0);
+        assert!(e.cfg().gen.band_biomes[0].spawns.water.is_empty());
+        // rename: the rule follows, one undo step
+        apply(&mut e, |d| rename_biome(d, 0, "my_peaks").into_iter().collect(), 40.0);
+        assert_eq!(e.cfg().gen.bands[0].biome, "my_peaks");
+        assert_eq!(e.cfg().gen.band_biomes[0].name, "my_peaks");
+        assert!(e.issues().is_empty());
+        assert!(e.undo());
+        assert_eq!(e.cfg().gen.bands[0].biome, "band_biome");
+        // remove: the biome and its rules go together
+        assert_eq!(rules_using(e.doc(), "band_biome"), 1);
+        apply(&mut e, |d| remove_biome(d, 0).into_iter().collect(), 50.0);
+        assert!(e.cfg().gen.bands.is_empty());
+        assert_eq!(e.cfg().gen.band_biomes.len(), 1);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert!(e.undo());
+        assert_eq!(e.cfg().gen.bands.len(), 1);
+    }
+
+    #[test]
+    fn the_page_draws_with_the_presets_lists_and_a_broken_one() {
+        let ctx = egui::Context::default();
+        let vanilla = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
+        let mut broken = preset("tall-mountains").unwrap();
+        broken.gen.band_biomes[0].spawns.monsters[0].name = "Dragon".into();
+        broken.gen.bands[1].biome = "nope".into();
+        let docs = [crate::model::gen_value(&preset("tall-mountains").unwrap().gen), crate::model::gen_value(&broken.gen), vanilla.clone()];
+        for (n, doc) in docs.iter().enumerate() {
+            let issues = if n == 1 { broken.validate() } else { Vec::new() };
+            assert_eq!(n != 1 || !issues.is_empty(), true);
+            let cx = Cx { cur: doc, vanilla: &vanilla, issues: &issues, read_only: n == 2, focus_ore: None, reg_ids: &[] };
+            for _ in 0..2 {
+                let mut ops = Vec::new();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    rules(ui, &cx, &mut ops);
+                    biomes(ui, &cx, &mut ops);
+                });
+                out.textures_delta.clear();
+                assert!(ops.is_empty(), "{n}: {ops:?}");
+            }
+        }
+    }
+}

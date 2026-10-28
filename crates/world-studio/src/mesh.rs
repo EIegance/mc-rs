@@ -65,11 +65,13 @@ pub struct MeshOptions {
     /// The blend preview's seam highlight (WG-C5): chunks the draft generated inside a blend zone tinted, and the line where the
     /// saved chunks end.
     pub seam: bool,
+    /// Colours of the band biomes in the overlay (WG-E3): a number that changes with them (the mesher keeps the table itself).
+    pub bands: u64,
 }
 
 impl Default for MeshOptions {
     fn default() -> Self {
-        Self { mode: Mode::Surface, y_max: i32::MAX, x_cut: None, z_cut: None, biome_overlay: false, ao: true, ore_focus: None, seam: false }
+        Self { mode: Mode::Surface, y_max: i32::MAX, x_cut: None, z_cut: None, biome_overlay: false, ao: true, ore_focus: None, seam: false, bands: 0 }
     }
 }
 
@@ -114,6 +116,8 @@ pub struct Scene {
     hgt: usize,
     /// Caves view: the terrain height to compare cave cells against (window max of `sky_top`).
     ground_ref: Vec<i16>,
+    /// The band biomes' overlay colours (WG-E3).
+    band_colors: Arc<crate::voxel::BandColors>,
 }
 
 const CAVE_WINDOW: i32 = 3;
@@ -131,6 +135,7 @@ impl Scene {
             vis: Vec::new(),
             hgt,
             ground_ref: Vec::new(),
+            band_colors: Arc::new([None; 256]),
             region,
             tab,
             cm,
@@ -559,6 +564,9 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                 }
                 let tint_of = |face: usize| -> [u8; 3] {
                     if o.biome_overlay {
+                        if let Some(c) = chunk.band_at(lx as usize, y as usize, lz as usize).and_then(|id| sc.band_colors[id as usize]) {
+                            return c;
+                        }
                         return biome_col[col];
                     }
                     let t = match d.tint {
@@ -746,6 +754,7 @@ pub struct Mesher {
     epoch: u64,
     table: Arc<Table>,
     colormaps: Arc<Colormaps>,
+    band_colors: Arc<crate::voxel::BandColors>,
     pub busy: bool,
     pub last_ms: Option<u128>,
     pub last_faces: usize,
@@ -762,10 +771,16 @@ impl Mesher {
             epoch: 0,
             table,
             colormaps,
+            band_colors: Arc::new([None; 256]),
             busy: false,
             last_ms: None,
             last_faces: 0,
         }
+    }
+
+    /// The colours the biome overlay paints band cells with (set before the `request` whose `opts.bands` names them).
+    pub fn set_band_colors(&mut self, c: Arc<crate::voxel::BandColors>) {
+        self.band_colors = c;
     }
 
     /// Meshes `region` with `opts`, cancelling the request before. Returns the epoch the messages will carry.
@@ -774,7 +789,7 @@ impl Mesher {
         self.shared.latest.store(self.epoch, Ordering::SeqCst);
         self.busy = true;
         let (epoch, shared, tx, threads) = (self.epoch, self.shared.clone(), self.tx.clone(), self.threads);
-        let (tab, cm) = (self.table.clone(), self.colormaps.clone());
+        let (tab, cm, bc) = (self.table.clone(), self.colormaps.clone(), self.band_colors.clone());
         std::thread::Builder::new()
             .name("mesh-job".into())
             .spawn(move || {
@@ -783,7 +798,8 @@ impl Mesher {
                     return;
                 }
                 let n = region.n;
-                let sc = Scene::new(region, tab, cm, opts);
+                let mut sc = Scene::new(region, tab, cm, opts);
+                sc.band_colors = bc;
                 // nearest the middle first
                 let mut order: Vec<(i32, i32)> = (0..n).flat_map(|z| (0..n).map(move |x| (x, z))).collect();
                 let m = (n as f64 - 1.0) / 2.0;
@@ -862,7 +878,7 @@ mod tests {
 
     /// A one-chunk region with the blocks `f(x, y, z)` returns.
     fn region(f: impl Fn(usize, usize, usize) -> u8) -> Region {
-        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0 };
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0, cells: None, y0: 0 };
         for x in 0..16 {
             for z in 0..16 {
                 for y in 0..crate::voxel::HEIGHT {
@@ -881,12 +897,12 @@ mod tests {
         (m.iter().map(|m| m.opaque.len() / 6).sum(), m.iter().map(|m| m.trans.len() / 6).sum())
     }
 
-    const NO_AO: MeshOptions = MeshOptions { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: false, ore_focus: None, seam: false };
+    const NO_AO: MeshOptions = MeshOptions { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: false, ore_focus: None, seam: false, bands: 0 };
 
     #[test]
     fn the_seam_tints_blended_chunks_and_draws_a_line_along_the_edge_of_the_saved_ones() {
         let ground = |cx: i32, origin: u8| {
-            let mut c = ChunkBlocks { cx, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin };
+            let mut c = ChunkBlocks { cx, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin, cells: None, y0: 0 };
             for x in 0..16 {
                 for z in 0..16 {
                     c.ids[idx(x, 50, z)] = 1;
@@ -911,6 +927,36 @@ mod tests {
             let v = tints(NO_AO, chunk);
             assert_eq!((line(&v), orange(&v)), (0, 0));
         }
+    }
+
+    /// WG-E3: the biome overlay paints a face with the band biome's colour when the block's own cell is in a band, else the column's.
+    #[test]
+    fn the_biome_overlay_uses_the_band_at_the_blocks_own_height() {
+        use mc_core::band_cells::BiomeCells;
+        // a column of stone from y 40 to 59 at (3, 3); the cells of y 48..56 (two cell rows) are band 40
+        let mut cells = BiomeCells::new();
+        for y in [48, 52] {
+            cells.set(3, y, 3, 40);
+        }
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0, cells: Some(Arc::new(cells)), y0: 0 };
+        for y in 40..60 {
+            c.ids[idx(3, y, 3)] = 1;
+        }
+        let mut r = Region::new(0, 0, 1);
+        r.set(Arc::new(c));
+        let (t, cm) = tools();
+        let mut sc = Scene::new(r, t, cm, MeshOptions { biome_overlay: true, ..NO_AO });
+        let mut pal: crate::voxel::BandColors = [None; 256];
+        pal[40] = Some([200, 10, 20]);
+        sc.band_colors = Arc::new(pal);
+        let tints: std::collections::BTreeSet<[u8; 3]> = mesh_chunk(&sc, 0, 0).opaque.iter().map(|v| v.tint).collect();
+        let plains = crate::map::biome_color(1);
+        assert!(tints.contains(&[200, 10, 20]), "{tints:?}");
+        assert!(tints.contains(&plains), "the stone outside the band keeps the column biome's colour");
+        // without a colour for the id the column colour is used
+        sc.band_colors = Arc::new([None; 256]);
+        let tints: std::collections::BTreeSet<[u8; 3]> = mesh_chunk(&sc, 0, 0).opaque.iter().map(|v| v.tint).collect();
+        assert_eq!(tints, [plains].into_iter().collect());
     }
 
     #[test]
