@@ -37,12 +37,15 @@ Work fast and stay in scope.
 
 ## Commands (bash: `. tools/env.sh` first; Python always `python -I`)
 - In a worktree: first `python -I tools/scripts/worktree.py link`, then `git merge --ff-only main`.
-- The PC is the build machine. Iterate with `cargo check -p <crate>` and `cargo test -p <crate> --release <filter>`
-  (own target dir; the Oracle VM is optional: `python -I tools/scripts/remote.py test -- --profile release -k <filter>`).
-- Run your OWN new / changed tests and `cargo check` / clippy of the touched crates only, not a full preland: commit,
-  then `python -I tools/scripts/preland.py --local --quick` (below-normal priority, one clippy pass with the shipped
-  features over the touched crates, the release tests of the touched crates, persistent `target/preland`). Its last
-  line must be `PRELAND OK ...`; on a clean committed tree it also writes the stamp that lets `land.py` skip its check.
+- **Never run cargo / rustc / clippy on the user's PC** (user 2026-10-28: it fully loads their CPU). All compiling
+  and testing runs on the Azure VM (the default VM): iterate with `python -I tools/scripts/remote.py test -- --profile
+  release -k <filter>` and `python -I tools/scripts/remote.py clippy` on your committed branch (see `remote.py --help`).
+  The PC is only for GPU work the brief asks for; skip screenshots that would need a local build (describe the UI).
+- Run your OWN new / changed tests and clippy of the touched crates only, not a full preland: commit, then
+  `python -I tools/scripts/preland.py --quick` (on the VM: one clippy pass with the shipped features over the touched
+  crates, the release tests of the touched crates). Never pass `--local`. Its last line must be `PRELAND OK ...`; on a
+  clean committed tree it also writes the stamp that lets `land.py` skip its check. If the VM does not answer, stop and
+  report it instead of building locally.
   The dependents of the touched crates are checked once, by the land (`--deps`).
 - Benches and fuzzers use their quick modes (`--quick`, few rounds / iterations) unless the brief says otherwise.
 - Do NOT run: oracle captures, `mutgen.py` / `mutate`, `remote.py verify`, the full `screens.py all`, `preland.py`
