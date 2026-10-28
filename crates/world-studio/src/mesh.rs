@@ -90,6 +90,9 @@ pub struct ChunkMesh {
     pub cz: i32,
     pub opaque: Vec<Vertex>,
     pub trans: Vec<Vertex>,
+    /// The lowest and highest vertex row of the meshes in blocks (E1: the renderer's frustum box and the camera framing use the real range,
+    /// not a fixed 0..128); `(0, 0)` for an empty mesh.
+    pub y_range: (f32, f32),
 }
 
 impl ChunkMesh {
@@ -510,6 +513,13 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
         }
         sc.id(x, y, z)
     };
+    // the metadata at region-relative coordinates (a block of a neighbouring chunk too)
+    let meta_world = |x: i32, y: i32, z: i32| -> u8 {
+        match region.chunk(region.cx0 + x.div_euclid(16), region.cz0 + z.div_euclid(16)) {
+            Some(c) if y >= 0 && (y as usize) < c.height() => c.meta_at(x.rem_euclid(16) as usize, y as usize, z.rem_euclid(16) as usize),
+            _ => 0,
+        }
+    };
     let occ = |x: i32, y: i32, z: i32| -> bool {
         if y < 0 {
             return true;
@@ -601,12 +611,7 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                         // the box of this block
                         let (bmin, mut bmax) = ([0u8; 3], [16u8; 3]);
                         if d.shape == Shape::Fluid {
-                            let above = get(x, y + 1, z);
-                            bmax[1] = if look::family(above) == look::family(id) || meta & 8 != 0 {
-                                16
-                            } else {
-                                (14 - ((meta & 7) as i32 * 12 / 7)).clamp(2, 14) as u8
-                            };
+                            bmax[1] = fluid_top(id, meta, get(x, y + 1, z));
                         }
                         // which pass and look
                         let ore_view = mode == Mode::Ores;
@@ -616,7 +621,17 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                             let nid = nbs[f];
                             let (nx, ny, nz) = nb_pos(f);
                             let hides = tab.opaque[nid as usize];
-                            let same = d.same_cull && look::family(nid) == look::family(id);
+                            let mut same = d.same_cull && look::family(nid) == look::family(id);
+                            // (E5) a fluid side next to the same fluid with a lower surface shows the part above the lower one
+                            let mut y_from = 0u8;
+                            if same && d.shape == Shape::Fluid && f >= 2 {
+                                let (nx, ny, nz) = nb_pos(f);
+                                let nh = fluid_top(nid, meta_world(nx, ny, nz), get(nx, ny + 1, nz));
+                                if nh < bmax[1] {
+                                    same = false;
+                                    y_from = nh;
+                                }
+                            }
                             let ok = match mode {
                                 Mode::Surface => !hides && !same && sc.visible(nx, ny, nz),
                                 Mode::Caves => {
@@ -685,7 +700,16 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
                                 }
                             }
                             let out = if to_trans { &mut mesh.trans } else { &mut mesh.opaque };
-                            push_quad(out, base, f, bmin, bmax, tile, shade, tint, alpha, flags);
+                            let mut lo = bmin;
+                            lo[1] = y_from;
+                            push_quad(out, base, f, lo, bmax, tile, shade, tint, alpha, flags);
+                            if is_ore {
+                                // (the ore view fades an ore with its depth under the ground: the renderer reads this byte as `a_alpha.y`)
+                                let depth = (sc.top(x, z) - y).clamp(0, 255) as u8;
+                                for v in out.iter_mut().rev().take(6) {
+                                    v.pad = depth;
+                                }
+                            }
                         }
                     }
                     Shape::Cross => {
@@ -742,7 +766,31 @@ pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
             }
         }
     }
+    mesh.y_range = vertex_rows(&mesh.opaque, &mesh.trans);
     mesh
+}
+
+/// The surface of a fluid block in sixteenths: full under the same fluid or when falling, else by its level.
+fn fluid_top(id: u8, meta: u8, above: u8) -> u8 {
+    if look::family(above) == look::family(id) || meta & 8 != 0 {
+        16
+    } else {
+        (14 - ((meta & 7) as i32 * 12 / 7)).clamp(2, 14) as u8
+    }
+}
+
+/// The lowest and highest vertex row of two vertex lists in blocks (`(0, 0)` when both are empty).
+pub fn vertex_rows(a: &[Vertex], b: &[Vertex]) -> (f32, f32) {
+    let (mut lo, mut hi) = (u16::MAX, 0u16);
+    for v in a.iter().chain(b) {
+        lo = lo.min(v.pos[1]);
+        hi = hi.max(v.pos[1]);
+    }
+    if lo > hi {
+        (0.0, 0.0)
+    } else {
+        (lo as f32 / 16.0, hi as f32 / 16.0)
+    }
 }
 
 // ------------------------------------------------------------------ the worker pool
@@ -1140,6 +1188,33 @@ mod tests {
         assert_eq!(tr, 5, "the water cube: top and four sides (its bottom rests on the ground)");
         // ground top 256, four walls 16 x 20, and the plant's two crossed quads
         assert_eq!(o, 256 + 4 * 16 * 20 + 2);
+    }
+
+    #[test]
+    fn flowing_water_shows_the_step_between_two_levels_and_the_row_range_is_real() {
+        // E5: water of level 0 (surface 14/16) next to water of level 4 (8/16) on stone: the higher one shows its side above the lower
+        let mut c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Raw, ids: vec![0; CHUNK_BLOCKS], meta: vec![0; CHUNK_BLOCKS / 2], biomes: [1; 256], origin: 0, cells: None, y0: 0 };
+        for x in 0..16 {
+            for z in 0..16 {
+                c.ids[idx(x, 19, z)] = 1;
+            }
+        }
+        c.ids[idx(8, 20, 8)] = 9;
+        c.ids[idx(9, 20, 8)] = 9;
+        let i = idx(9, 20, 8);
+        c.meta[i >> 1] |= 4 << ((i & 1) * 4);
+        let mut r = Region::new(0, 0, 1);
+        r.set(Arc::new(c));
+        let (t, cm) = tools();
+        let m = mesh_all(&r, &t, &cm, NO_AO);
+        // the shared side of the higher block (x = 9 blocks = 144 sixteenths), from the lower surface to its own
+        let step: Vec<&Vertex> = m[0].trans.iter().filter(|v| v.pos[0] == 144 && v.pos[2] >= 128 && v.pos[2] <= 144 && v.pos[1] > 320).collect();
+        assert!(!step.is_empty(), "the slit between the two levels is closed");
+        let (lo, hi) = (step.iter().map(|v| v.pos[1]).min().unwrap(), step.iter().map(|v| v.pos[1]).max().unwrap());
+        assert_eq!((lo, hi), (20 * 16 + 8, 20 * 16 + 14), "from the lower surface up to the higher one");
+        // E1: the mesh reports its real rows (the stone floor at row 19 up to the water surface)
+        assert_eq!(m[0].y_range, (19.0 * 1.0, 20.0 + 14.0 / 16.0));
+        assert_eq!(vertex_rows(&[], &[]), (0.0, 0.0));
     }
 
     #[test]

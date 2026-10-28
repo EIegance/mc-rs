@@ -18,7 +18,7 @@ use crate::atlas3d::{self, Assets, Colormaps};
 use crate::blend_preview::{self, BMsg, BlendGen, BlendRequest, RealWorld};
 use crate::camera::{self, CamMode, Camera};
 use crate::gen3d::{Change3d, Gen3d, Msg3, Request, MAX_FULL, MAX_N, MIN_N};
-use crate::gl3d::{FrameParams, Renderer, Upload};
+use crate::gl3d::{Aa, FrameParams, Outline, Renderer, Upload, ViewLook};
 use crate::look::Table;
 use crate::mesh::{MeshMsg, MeshOptions, Mesher, Mode};
 use crate::voxel::{Kind, Region};
@@ -114,6 +114,12 @@ pub struct View3d {
     ore_focus: Option<u8>,
     cam: Camera,
     cam_framed_for: i32,
+    /// E6: the camera was framed by the heuristics and not moved since: once the meshes exist it is fitted to their real row range.
+    cam_fit: bool,
+    /// MC_STUDIO_BENCH: the camera turns on its own and every frame repaints.
+    bench: bool,
+    /// What the 3D view looks like (ST-2): anti-aliasing, fog, sky, grade, outline ...
+    pub look: ViewLook,
     /// Show the deep band (WG-D8): the chunks get 128 rows below the bedrock layer, so every row index is the world y plus `bias()`.
     deep: bool,
     /// MC_STUDIO_3D `ycut` in world y, applied once `deep` is known.
@@ -181,6 +187,9 @@ impl View3d {
             ore_focus: None,
             cam: Camera::framing(CamMode::Orbit, 256.0),
             cam_framed_for: 16,
+            cam_fit: false,
+            bench: std::env::var_os("MC_STUDIO_BENCH").is_some(),
+            look: ViewLook::default(),
             deep: false,
             ycut_world: None,
             force: None,
@@ -287,7 +296,7 @@ impl View3d {
                         self.last_pick = Some((p[0], p[1]));
                     }
                 }
-                _ => {}
+                other => self.look.apply_kv(other, val),
             }
         }
         if let Some(y) = self.ycut_world.take() {
@@ -295,6 +304,10 @@ impl View3d {
         }
         self.started = true;
         self.reframe(cam_mode.unwrap_or(self.cam.mode));
+        // (a spec that sets the camera itself keeps it)
+        if yaw.is_some() || pitch.is_some() || dist.is_some() || target_y.is_some() {
+            self.cam_fit = false;
+        }
         if let Some(y) = yaw {
             self.cam.yaw = y.to_radians();
         }
@@ -343,6 +356,7 @@ impl View3d {
         self.cam.lift(self.cam_top);
         self.cam.drop_for_deep(self.bias());
         self.cam_framed_for = self.n;
+        self.cam_fit = true;
     }
 
     /// The screenshot hook waits for this: everything made, meshed and uploaded.
@@ -612,11 +626,18 @@ impl View3d {
         for m in mesher.poll() {
             match m {
                 MeshMsg::Chunk { mesh, .. } => {
-                    self.renderer.queue(Upload::Chunk { cx: mesh.cx, cz: mesh.cz, opaque: mesh.opaque, trans: mesh.trans });
+                    self.renderer.queue(Upload::Chunk { cx: mesh.cx, cz: mesh.cz, opaque: mesh.opaque, trans: mesh.trans, y_range: mesh.y_range });
                 }
                 MeshMsg::Done { ms, faces, .. } => {
                     self.mesh_ms = Some(ms);
                     self.status_faces = faces;
+                    // E6: the whole area is meshed: frame its real bounding box (once, if the user has not touched the camera)
+                    if self.cam_fit && self.meshed_loaded as i32 == self.n * self.n {
+                        if let Some((y0, y1)) = self.renderer.y_range() {
+                            self.cam.fit_box(y0, y1, self.iso_scale);
+                            self.cam_fit = false;
+                        }
+                    }
                     if self.first_view.is_none() && self.meshed_loaded as i32 == self.n * self.n {
                         self.first_view = self.request_started.map(|t| t.elapsed());
                     }
@@ -765,6 +786,36 @@ impl View3d {
                 }
             }
         });
+        self.look_controls(ui);
+    }
+
+    /// The look row (ST-2): the switches of `ViewLook`.
+    fn look_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Look");
+            let l = &mut self.look;
+            egui::ComboBox::from_id_salt("look_aa")
+                .selected_text(match l.aa {
+                    Aa::Off => "No AA",
+                    Aa::Fxaa => "FXAA",
+                    Aa::Taa => "TAA",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut l.aa, Aa::Off, "No AA");
+                    ui.selectable_value(&mut l.aa, Aa::Fxaa, "FXAA").on_hover_text("One cheap pass over the picture");
+                    ui.selectable_value(&mut l.aa, Aa::Taa, "TAA").on_hover_text("Smoother when the camera is still, a few frames to settle");
+                });
+            ui.checkbox(&mut l.mips, "Smooth textures").on_hover_text("Mip maps and anisotropic filtering: no shimmer on far terrain");
+            ui.checkbox(&mut l.fog, "Haze").on_hover_text("Distance haze toward the sky colour");
+            ui.checkbox(&mut l.sky, "Sky");
+            ui.checkbox(&mut l.sun, "Sun tint").on_hover_text("Warm light on sunny faces, cool on shaded ones");
+            ui.checkbox(&mut l.grade, "Colour grade").on_hover_text("Mild contrast, saturation and vignette");
+            let mut outline = l.outline != Outline::Off;
+            if ui.checkbox(&mut outline, "Outline").on_hover_text("Dark lines along the edges of shapes (isometric view)").changed() {
+                l.outline = if outline { Outline::Iso } else { Outline::Off };
+            }
+            ui.checkbox(&mut l.ore_ghost, "Ghost ore view").on_hover_text("The ore view draws the dimmed world as one clear layer with the ores on top");
+        });
     }
 
     /// The blend preview's row: the switch, the seam highlight, the jump to the edge of the explored land.
@@ -818,16 +869,26 @@ impl View3d {
         if resp.dragged_by(egui::PointerButton::Primary) {
             let d = resp.drag_delta();
             self.cam.drag(d.x, d.y);
+            self.cam_fit = false;
         }
         if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
             let d = resp.drag_delta();
             self.cam.pan(d.x, d.y);
+            self.cam_fit = false;
         }
         if resp.hovered() {
             let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 self.cam.zoom(scroll);
+                self.cam_fit = false;
             }
+        }
+        // MC_STUDIO_BENCH=1: the camera turns by itself and the view repaints every frame (frame timings, with MC_STUDIO_GPU_TIME=1)
+        if self.bench {
+            if std::env::var("MC_STUDIO_BENCH").is_ok_and(|v| v != "still") {
+                self.cam.yaw += dt * 0.4;
+            }
+            ctx.request_repaint();
         }
         if self.cam.mode == CamMode::Fly && (resp.hovered() || resp.dragged()) {
             let (f, r, u, fast) = ctx.input(|i| {
@@ -836,6 +897,7 @@ impl View3d {
             });
             if f != 0.0 || r != 0.0 || u != 0.0 {
                 self.cam.fly(dt, f, r, u, fast);
+                self.cam_fit = false;
                 ctx.request_repaint();
             }
         }
@@ -848,7 +910,11 @@ impl View3d {
         painter.rect_filled(rect, 0.0, sky);
         let aspect = rect.width() / rect.height().max(1.0);
         let mvp = self.cam.mvp(aspect);
-        painter.add(self.renderer.callback(rect, FrameParams { mvp, anchor: (self.region.cx0 * 16, self.region.cz0 * 16) }));
+        let params = FrameParams::new(&self.cam, aspect, (self.region.cx0 * 16, self.region.cz0 * 16), self.look, self.mode == Mode::Ores, self.mode != Mode::Surface);
+        painter.add(self.renderer.callback(rect, params));
+        if self.renderer.wants_repaint() {
+            ctx.request_repaint();
+        }
         painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, Color32::from_gray(80)), egui::StrokeKind::Inside);
         // a compass: where north and east point on screen
         let gizmo = rect.right_bottom() - egui::vec2(46.0, 46.0);
