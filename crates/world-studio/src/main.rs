@@ -1303,7 +1303,7 @@ mod tests {
         assert_eq!(app.ore_focus_block(), Some(56));
         app.apply(vec![Op::Focus("ores[1]".into())], 1.0);
         assert_eq!(app.ore_focus_block(), Some(13));
-        assert!(!app.editor.dirty() || app.editor.cfg().gen.ores[6].count == 5, "the pointer changes no value");
+        assert!(!app.editor.dirty() || app.editor.cfg().gen.ores[6].count == 5.0, "the pointer changes no value");
         // a new ore is the focus, a removed one clears a focus that no longer exists
         let mut list = app.editor.doc()["ores"].as_array().unwrap().clone();
         list.push(json!({"block": 16, "size": 8, "count": 1, "min_y": 0, "max_y": 64, "dist": "linear"}));
@@ -1411,6 +1411,6 @@ mod tests {
         app.confirm = None;
         app.request(&ctx, Action::NewPreset("wild-caves".into()));
         assert!(app.confirm.is_none());
-        assert_eq!(app.editor.cfg().gen.carvers.caves.rarity, 3);
+        assert_eq!(app.editor.cfg().gen.carvers.caves.rarity, 3.0);
     }
 }

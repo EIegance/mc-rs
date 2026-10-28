@@ -712,14 +712,14 @@ mod tests {
         c.terrain.horizontal_scale = 760.0;
         cases.push(("terrain: sea level 70, scale 760", c));
         let mut c = base.clone();
-        c.carvers.caves.rarity = 3;
+        c.carvers.caves.rarity = 3.0;
         c.carvers.caves.count_max = 20;
         c.carvers.lava_level = 20;
-        c.carvers.ravines.rarity = 10;
+        c.carvers.ravines.rarity = 10.0;
         cases.push(("caves: frequent caves and ravines", c));
         let mut c = base.clone();
         let i = ore(&c, 56);
-        c.ores[i].count *= 5;
+        c.ores[i].count *= 5.0;
         c.ores[i].max_y = 64;
         let g = ore(&c, 13);
         c.ores[g].min_y = 60;
@@ -727,14 +727,14 @@ mod tests {
         cases.push(("ores: diamonds x5, gravel above 60", c));
         let mut c = base.clone();
         let forest = c.decorators.iter().position(|d| d.biome == 4).unwrap();
-        c.decorators[forest].tree_attempts += 2;
+        c.decorators[forest].tree_attempts += 2.0;
         c.decoration.sand_size = 9;
         c.decoration.flower_y.min = 60;
         cases.push(("decoration: more trees, bigger sand, flower heights", c));
         let mut c = base.clone();
-        c.features.water_lake_chance = 1;
-        c.features.dungeon_attempts = 30;
-        c.features.lava_spring.count = 60;
+        c.features.water_lake_chance = 1.0;
+        c.features.dungeon_attempts = 30.0;
+        c.features.lava_spring.count = 60.0;
         cases.push(("lakes: water lakes everywhere, dungeons, springs", c));
         let mut c = base.clone();
         c.structures.mineshaft_chance = 0.2;
@@ -768,8 +768,8 @@ mod tests {
         let cached = g.base.lock().unwrap().len();
         assert!(cached >= 16, "the base chunks are kept ({cached})");
         let mut caves = base.clone();
-        caves.carvers.caves.rarity = 2;
-        caves.carvers.ravines.rarity = 5;
+        caves.carvers.caves.rarity = 2.0;
+        caves.carvers.ravines.rarity = 5.0;
         g.update(&req(8, &caves, 0, 0, 4));
         let t = Instant::now();
         let mut raw = HashMap::new();
@@ -808,7 +808,7 @@ mod tests {
         }
         assert!(g.progress().is_none(), "idle once the decoration is done");
         let mut ores = base.clone();
-        ores.ores[0].count += 1;
+        ores.ores[0].count += 1.0;
         g.update(&req(2, &ores, 0, 0, 4));
         let p = g.progress().expect("running again");
         assert_eq!(p.what, "the decoration");
@@ -828,12 +828,12 @@ mod tests {
         assert_eq!(g.update(&req(1, &base, 0, 0, 4)), Change3d::None);
         assert_eq!(g.epoch(), e1, "same inputs and area start no job");
         let mut ores = base.clone();
-        ores.ores[0].count += 3;
+        ores.ores[0].count += 3.0;
         assert_eq!(g.update(&req(1, &ores, 0, 0, 4)), Change3d::Population);
         assert!(g.epoch() > e1);
         let rg = g.raw_gen;
         let mut trees = ores.clone();
-        trees.decorators[4].tree_attempts += 1;
+        trees.decorators[4].tree_attempts += 1.0;
         assert_eq!(g.update(&req(1, &trees, 0, 0, 4)), Change3d::Population);
         assert_eq!(g.raw_gen, rg, "population changes keep the raw generation");
         let mut caves = trees.clone();
@@ -856,7 +856,7 @@ mod tests {
         let (a, _, _) = run_to_end(&mut g, &req(5, &base, 0, 0, 4));
         let mut more = base.clone();
         for o in more.ores.iter_mut() {
-            o.count *= 3;
+            o.count *= 3.0;
         }
         let (b, _, _) = run_to_end(&mut g, &req(5, &more, 0, 0, 4));
         // the same final key set in both runs

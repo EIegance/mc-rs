@@ -66,13 +66,13 @@ fn presets_change_what_they_say() {
     let v = GenConfig::default();
     assert_eq!(preset("vanilla-large-biomes").unwrap().gen.layers.zoom_count, 6);
     let m = preset("more-mountains").unwrap().gen;
-    assert_eq!(m.layers.biome_table.iter().find(|b| b.0 == biome::EXTREME_HILLS).unwrap().1, 4);
-    assert_eq!(m.layers.biome_table.iter().filter(|b| b.1 == 1).count(), 6);
+    assert_eq!(m.layers.biome_table.iter().find(|b| b.0 == biome::EXTREME_HILLS).unwrap().1, 4.0);
+    assert_eq!(m.layers.biome_table.iter().filter(|b| b.1 == 1.0).count(), 6);
     let d = preset("rare-diamonds").unwrap().gen;
     let diamond = d.ores.iter().find(|o| o.block == 56).unwrap();
     assert_eq!((diamond.size, diamond.max_y), (4, 12));
     assert_eq!(d.ores.len(), v.ores.len());
-    assert_eq!(preset("wild-caves").unwrap().gen.carvers.caves.rarity, 3);
+    assert_eq!(preset("wild-caves").unwrap().gen.carvers.caves.rarity, 3.0);
 }
 
 /// The tall-terrain numbers (WG-D7): their defaults are what every older document implies, so a config that holds them hashes as before
@@ -138,16 +138,16 @@ fn the_deep_section_keeps_old_hashes_validates_and_round_trips() {
     assert_eq!(bad(&|g| g.deep.ceiling_scale = 0.5), ["deep.ceiling_scale"]);
     assert_eq!(bad(&|g| g.deep.floor_thickness = 0), ["deep.floor_thickness"]);
     assert_eq!(bad(&|g| g.deep.carvers.lava_level = 128), ["deep.carvers.lava_level"]);
-    assert_eq!(bad(&|g| g.deep.carvers.caves.rarity = 0), ["deep.carvers.caves.rarity"]);
+    assert_eq!(bad(&|g| g.deep.carvers.caves.rarity = 0.0), ["deep.carvers.caves.rarity"]);
     assert_eq!(bad(&|g| g.deep.carvers.range = 1), ["deep.carvers.range"]);
-    assert_eq!(bad(&|g| g.deep.lava_lake_chance = -1), ["deep.lava_lake_chance"]);
+    assert_eq!(bad(&|g| g.deep.lava_lake_chance = -1.0), ["deep.lava_lake_chance"]);
     assert_eq!(bad(&|g| g.deep.lava_lake_max_y = 0), ["deep.lava_lake_max_y"]);
     assert_eq!(bad(&|g| g.deep.lava_lake_radius = 1), ["deep.lava_lake_radius"]);
     assert_eq!(bad(&|g| g.deep.ores[0].size = 65), ["deep.ores[0].size"]);
     assert_eq!(bad(&|g| g.deep.ores[0].block = 0), ["deep.ores[0].block"]);
     assert_eq!(bad(&|g| g.deep.ores[1].max_y = 5), ["deep.ores[1]"], "a deep ore stays under y 0");
     assert_eq!(bad(&|g| g.deep.ores[1].min_y = -129), ["deep.ores[1]"]);
-    assert!(bad(&|g| g.deep.ores.clear()).is_empty() && bad(&|g| g.deep.lava_lake_chance = 0).is_empty());
+    assert!(bad(&|g| g.deep.ores.clear()).is_empty() && bad(&|g| g.deep.lava_lake_chance = 0.0).is_empty());
 }
 
 #[test]
@@ -212,8 +212,8 @@ fn modified_config_roundtrips() {
     let mut c = preset("more-mountains").unwrap();
     c.name = "mine".into();
     c.gen.terrain.sea_level = 70;
-    c.gen.ores.push(OreSpec { block: 129, size: 5, count: 3, min_y: 0, max_y: 30, dist: OreDist::Triangular });
-    c.gen.decorators[4].tree_attempts = 33;
+    c.gen.ores.push(OreSpec { block: 129, size: 5, count: 3.0, min_y: 0, max_y: 30, dist: OreDist::Triangular });
+    c.gen.decorators[4].tree_attempts = 33.0;
     c.gen.structures.stronghold = false;
     assert_eq!(roundtrip(&c), c);
     assert_eq!(roundtrip(&c).content_hash(), c.content_hash());
@@ -242,15 +242,15 @@ fn the_base_picks_the_missing_values() {
 fn decorators_merge_by_biome() {
     let c = WorldgenConfig::load(r#"{"format":1,"decorators":[{"biome":4,"tree_attempts":30}]}"#).unwrap();
     assert_eq!(c.gen.decorators.len(), 23);
-    assert_eq!(c.gen.decorator(4).tree_attempts, 30);
-    assert_eq!(c.gen.decorator(4).grass_attempts, 2, "other fields stay");
+    assert_eq!(c.gen.decorator(4).tree_attempts, 30.0);
+    assert_eq!(c.gen.decorator(4).grass_attempts, 2.0, "other fields stay");
     assert_eq!(c.gen.decorator(5), GenConfig::default().decorator(5));
 }
 
 #[test]
 fn lists_replace_instead_of_merging() {
     let c = WorldgenConfig::load(r#"{"format":1,"layers":{"biome_table":[[1,1],[2,3]]}}"#).unwrap();
-    assert_eq!(c.gen.layers.biome_table, vec![(1, 1), (2, 3)]);
+    assert_eq!(c.gen.layers.biome_table, vec![(1, 1.0), (2, 3.0)]);
     assert_eq!(c.gen.layers.zoom_count, 4);
 }
 
@@ -325,7 +325,7 @@ fn validation_reports_every_problem_with_its_path() {
     let mut c = WorldgenConfig::vanilla();
     c.gen.terrain.sea_level = 300;
     c.gen.terrain.horizontal_scale = f64::NAN;
-    c.gen.layers.biome_table = vec![(2, 0), (99, 1), (2, 1), (4, -1)];
+    c.gen.layers.biome_table = vec![(2, 0.0), (99, 1.0), (2, 1.0), (4, -1.0)];
     c.gen.ores[2].min_y = 90;
     c.gen.ores[2].max_y = 10;
     c.gen.ores[3].size = 0;
@@ -351,7 +351,7 @@ fn validation_reports_every_problem_with_its_path() {
     // `load` wraps them in one error with a count.
     let e = WorldgenConfig::load(&{
         let mut ok = WorldgenConfig::vanilla();
-        ok.gen.carvers.caves.rarity = 0;
+        ok.gen.carvers.caves.rarity = 0.0;
         ok.canonical_json()
     })
     .unwrap_err();
@@ -368,9 +368,9 @@ fn validation_covers_the_crashing_ranges() {
         let issues = validate(&g);
         assert!(issues.iter().any(|i| i.path.starts_with(path)), "{path}: {issues:?}");
     };
-    bad(&|g| g.layers.biome_table.iter_mut().for_each(|b| b.1 = 0), "layers.biome_table");
+    bad(&|g| g.layers.biome_table.iter_mut().for_each(|b| b.1 = 0.0), "layers.biome_table");
     bad(&|g| g.layers.biome_table.clear(), "layers.biome_table");
-    bad(&|g| g.layers.island_chance = 0, "layers.island_chance");
+    bad(&|g| g.layers.island_chance = 0.0, "layers.island_chance");
     bad(&|g| g.surface.bedrock_thickness = 0, "surface.bedrock_thickness");
     bad(&|g| g.terrain.kernel_eps = 0.0, "terrain.kernel_eps");
     bad(&|g| g.terrain.height_div = 0.0, "terrain.height_div");
@@ -405,7 +405,7 @@ fn validation_covers_the_crashing_ranges() {
 #[test]
 fn custom_biome_ids_need_the_registry() {
     let mut c = WorldgenConfig::vanilla();
-    c.gen.layers.biome_table.push((40, 1));
+    c.gen.layers.biome_table.push((40, 1.0));
     let mut d = c.gen.decorators[4].clone();
     d.biome = 40;
     c.gen.decorators.push(d);
@@ -430,4 +430,30 @@ fn hash_is_independent_of_key_order_and_whitespace_in_the_input() {
     let b = WorldgenConfig::load("{\n  \"terrain\": {\"falloff\": 10, \"sea_level\": 70},\n  \"format\": 1\n}").unwrap();
     assert_eq!(a, b);
     assert_eq!(a.content_hash(), b.content_hash());
+}
+
+/// WG-DEC: whole numbers keep their integer text (and so the pinned hash); a file may write them as floats; decimals are kept.
+#[test]
+fn decimal_fields_print_whole_values_as_integers() {
+    let v = WorldgenConfig::vanilla();
+    let text = v.canonical_json();
+    assert!(text.contains("\"rarity\":15,") && text.contains("\"island_chance\":10,") && text.contains("\"biome_table\":[[2,1],"), "{text}");
+    assert!(!text.contains("\"rarity\":15.0"));
+    assert_eq!(v.content_hash(), VANILLA_HASH);
+    // an older or hand-written file with floats for whole values is the same config
+    let c = WorldgenConfig::load(r#"{"format":1,"carvers":{"caves":{"rarity":15.0}},"layers":{"island_chance":10.0,"biome_table":[[2,1.0],[4,1.0],[3,1.0],[6,1.0],[1,1.0],[5,1.0],[21,1.0]]}}"#).unwrap();
+    assert_eq!(c.content_hash(), VANILLA_HASH);
+    // a decimal survives the round trip and changes the hash
+    let d = WorldgenConfig::load(r#"{"format":1,"layers":{"biome_table":[[2,0.5],[4,1],[3,1],[6,1],[1,1],[5,1],[21,1]]}}"#).unwrap();
+    assert_eq!(d.gen.layers.biome_table[0], (2, 0.5));
+    assert!(d.canonical_json().contains("[[2,0.5],[4,1],"));
+    assert_ne!(d.content_hash(), VANILLA_HASH);
+    assert_eq!(roundtrip(&d), d);
+    // validation: decimals in range pass; a nonzero weight below 0.0001 and a chance below 1 are refused
+    let mut g = GenConfig::default();
+    g.layers.biome_table[0].1 = 0.00001;
+    g.carvers.caves.rarity = 0.5;
+    g.decorators[4].tree_attempts = 2.5;
+    let paths: Vec<_> = validate(&g).into_iter().map(|i| i.path).collect();
+    assert_eq!(paths, ["layers.biome_table[0][1]", "carvers.caves.rarity"]);
 }

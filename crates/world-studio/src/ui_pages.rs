@@ -126,6 +126,27 @@ fn round6(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
 }
 
+/// A decimal setting as JSON: a whole value is an integer (the form the document and the vanilla column hold), so an edit back to
+/// the vanilla number reads as unchanged. Rounded to 4 decimals (a drag leaves no `2.3500000001`).
+fn dec_json(v: f64) -> Value {
+    let r = (v * 1e4).round() / 1e4;
+    if r.fract() == 0.0 && r.abs() < 9.0e15 {
+        json!(r as i64)
+    } else {
+        json!(r)
+    }
+}
+
+/// A number for a label: no trailing `.0`.
+fn num_text(v: f64) -> String {
+    let r = (v * 1e4).round() / 1e4;
+    if r.fract() == 0.0 {
+        format!("{r:.0}")
+    } else {
+        format!("{r}")
+    }
+}
+
 /// One control. Returns the new value when the user changed it.
 fn control(ui: &mut Ui, id: &str, kind: Kind, cur: &Value, error: bool) -> Option<Value> {
     let mut out = None;
@@ -141,6 +162,12 @@ fn control(ui: &mut Ui, id: &str, kind: Kind, cur: &Value, error: bool) -> Optio
                 let mut n = cur.as_i64().unwrap_or(0).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
                 if ui.add(egui::DragValue::new(&mut n).speed(int_speed(lo, hi))).changed() {
                     out = Some(json!(n));
+                }
+            }
+            Kind::Dec { step, .. } => {
+                let mut n = cur.as_f64().unwrap_or(0.0);
+                if ui.add(egui::DragValue::new(&mut n).speed(step).max_decimals(4)).changed() && n.is_finite() {
+                    out = Some(dec_json(n));
                 }
             }
             Kind::Float { lo, hi, .. } => {
@@ -337,8 +364,8 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
     out
 }
 
-fn table_total(table: &[Value]) -> i64 {
-    table.iter().filter_map(|e| e.get(1).and_then(Value::as_i64)).filter(|w| *w > 0).sum()
+fn table_total(table: &[Value]) -> f64 {
+    table.iter().filter_map(|e| e.get(1).and_then(Value::as_f64)).filter(|w| *w > 0.0).sum()
 }
 
 fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
@@ -370,8 +397,8 @@ fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 })
                 .response
                 .on_hover_text(spec.tip);
-                let w = weight.as_i64().unwrap_or(0).max(0);
-                let share = if total > 0 { w as f64 * 100.0 / total as f64 } else { 0.0 };
+                let w = weight.as_f64().unwrap_or(0.0).max(0.0);
+                let share = if total > 0.0 { w * 100.0 / total } else { 0.0 };
                 let mut info = format!("{share:.1} %");
                 match &van_w {
                     Some(v) => info.push_str(&format!("   vanilla weight {v}")),
@@ -416,7 +443,7 @@ fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                     }
                 });
             });
-            ui.weak(format!("Total weight {total}"));
+            ui.weak(format!("Total weight {}", num_text(total)));
         });
     });
 }
@@ -440,7 +467,7 @@ impl OreList {
 fn ore_title(cx: &Cx, list: OreList, i: usize) -> String {
     let root = list.root();
     let id = get(cx.cur, &format!("{root}[{i}].block")).and_then(Value::as_i64).unwrap_or(0);
-    let count = get(cx.cur, &format!("{root}[{i}].count")).and_then(Value::as_i64).unwrap_or(0);
+    let count = num_text(get(cx.cur, &format!("{root}[{i}].count")).and_then(Value::as_f64).unwrap_or(0.0));
     let size = get(cx.cur, &format!("{root}[{i}].size")).and_then(Value::as_i64).unwrap_or(0);
     format!("{}   {count} veins of {size}", block_name(id))
 }
@@ -577,9 +604,9 @@ mod tests {
     fn changed_and_reset_ops_cover_a_page() {
         let vanilla = gen_value(&GenConfig::default());
         let mut cfg = WorldgenConfig::vanilla();
-        cfg.gen.carvers.caves.rarity = 3;
+        cfg.gen.carvers.caves.rarity = 3.0;
         cfg.gen.carvers.lava_level = 12;
-        cfg.gen.ores[2].count = 99;
+        cfg.gen.ores[2].count = 99.0;
         cfg.gen.ores.pop();
         let cur = gen_value(&cfg.gen);
         let cx = cx_of(&cur, &vanilla, &[]);
@@ -648,7 +675,7 @@ mod tests {
             crate::model::set(&mut doc, p, v.clone()).unwrap();
         }
         let cfg: GenConfig = serde_json::from_value(doc).unwrap();
-        assert!(cfg.decorators.iter().all(|d| d.tree_attempts == 7));
+        assert!(cfg.decorators.iter().all(|d| d.tree_attempts == 7.0));
     }
 
     #[test]
@@ -669,7 +696,7 @@ mod tests {
         broken.gen.terrain.sea_level = 999;
         broken.gen.ores[0].min_y = 200;
         broken.gen.layers.biome_table.clear();
-        broken.gen.carvers.caves.rarity = 0;
+        broken.gen.carvers.caves.rarity = 0.0;
         let broken_doc = gen_value(&broken.gen);
         let issues = broken.validate();
         assert!(issues.len() >= 3);

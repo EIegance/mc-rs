@@ -137,7 +137,7 @@ fn an_ore_can_use_the_triangular_height() {
             ores: vec![OreSpec {
                 block: DIAMOND_ORE,
                 size: 16,
-                count: 40,
+                count: 40.0,
                 min_y: 40,
                 max_y: 8,
                 dist: OreDist::Triangular,
@@ -181,16 +181,16 @@ fn everything_off_does_not_crash() {
         cfg.structures.village = false;
         cfg.structures.stronghold = false;
         cfg.structures.temple = false;
-        cfg.features.dungeon_attempts = 0;
-        cfg.features.water_spring.count = 0;
-        cfg.features.lava_spring.count = 0;
+        cfg.features.dungeon_attempts = 0.0;
+        cfg.features.water_spring.count = 0.0;
+        cfg.features.lava_spring.count = 0.0;
         for d in &mut cfg.decorators {
-            d.tree_attempts = 0;
-            d.grass_attempts = 0;
-            d.flower_attempts = 0;
-            d.sand_patch_attempts = 0;
-            d.gravel_patch_attempts = 0;
-            d.clay_patch_attempts = 0;
+            d.tree_attempts = 0.0;
+            d.grass_attempts = 0.0;
+            d.flower_attempts = 0.0;
+            d.sand_patch_attempts = 0.0;
+            d.gravel_patch_attempts = 0.0;
+            d.clay_patch_attempts = 0.0;
         }
         let w = make(99, cfg, 2, true);
         assert_eq!(count(&w, 1, DIAMOND_ORE), 0);
@@ -251,7 +251,7 @@ fn the_biome_table_weights_pick_the_biomes() {
     };
     let base = area(&GenConfig::default());
     let mut only_desert = GenConfig::default();
-    only_desert.layers.biome_table = vec![(2, 1)];
+    only_desert.layers.biome_table = vec![(2, 1.0)];
     let d = area(&only_desert);
     let has = |v: &[i32], id| v.contains(&id);
     assert!(
@@ -264,7 +264,7 @@ fn the_biome_table_weights_pick_the_biomes() {
     assert!(has(&d, 2));
     // weights: a 1:3 table gives about three times as many deserts as plains cells
     let mut w = GenConfig::default();
-    w.layers.biome_table = vec![(2, 3), (1, 1)];
+    w.layers.biome_table = vec![(2, 3.0), (1, 1.0)];
     let v = area(&w);
     let (de, pl) = (
         v.iter().filter(|&&b| b == 2).count(),

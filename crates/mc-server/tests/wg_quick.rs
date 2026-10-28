@@ -93,7 +93,7 @@ fn extreme_hills_x4() -> WorldgenConfig {
     let mut gen = GenConfig::vanilla(BaseKind::VanillaDefault);
     for (b, w) in gen.layers.biome_table.iter_mut() {
         if *b == biome::EXTREME_HILLS {
-            *w = 4;
+            *w = 4.0;
         }
     }
     gen.layers.zoom_count += 2;

@@ -82,19 +82,30 @@ impl Rng {
         }
     }
 
+    /// WG-DEC: a decimal setting. A third of the values get a fraction in steps of 0.05 (`2` -> `2.35`); the rest stay whole, so the
+    /// whole-number draw sequence of vanilla is exercised as before. `cap` keeps `v + fraction` inside the validator's upper bound.
+    fn dec(&mut self, v: i32, cap: i32) -> f64 {
+        if v < cap && self.chance(0.33) {
+            v as f64 + self.i32(1, 19) as f64 * 0.05
+        } else {
+            v as f64
+        }
+    }
+
     fn y_range(&mut self) -> YRange {
         let min = self.i32(0, 255);
         YRange::new(min, self.i32(min + 1, 256))
     }
 
     /// A decorator attempt count: a share of "none" (negative, as vanilla's -999), mostly small, rarely up to 200.
-    fn attempts(&mut self) -> i32 {
-        match self.int(0, 9) {
+    fn attempts(&mut self) -> f64 {
+        let v = match self.int(0, 9) {
             0 => self.i32(-999, -1),
             1..=7 => self.i32(0, 6),
             8 => self.i32(0, 40),
             _ => self.i32(0, 200),
-        }
+        };
+        self.dec(v, 10_000)
     }
 }
 
@@ -156,17 +167,20 @@ fn random_config(r: &mut Rng) -> GenConfig {
     s.shore_above = r.skewed(0, 8, 64);
 
     let l = &mut c.layers;
-    let mut table: Vec<(i32, i32)> = Vec::new();
+    let mut table: Vec<(i32, f64)> = Vec::new();
     for id in 0..=biome::LAST_VANILLA {
         if r.chance(0.5) {
-            table.push((id, r.skewed(0, 6, 100)));
+            {
+                let w = r.skewed(0, 6, 100);
+                table.push((id, r.dec(w, 100_000)));
+            }
         }
     }
     if table.is_empty() {
-        table.push((biome::PLAINS, 1));
+        table.push((biome::PLAINS, 1.0));
     }
-    if table.iter().all(|e| e.1 == 0) {
-        table[0].1 = 1;
+    if table.iter().all(|e| e.1 == 0.0) {
+        table[0].1 = 1.0;
     }
     l.biome_table = table;
     l.cold_keep = r.i32(0, biome::LAST_VANILLA);
@@ -174,10 +188,22 @@ fn random_config(r: &mut Rng) -> GenConfig {
     l.biome_zooms = r.skewed(0, 3, 8);
     l.zoom_count = r.skewed(0, 6, 10);
     l.river_zoom_extra = r.skewed(0, 3, 8);
-    l.island_chance = r.skewed(1, 30, 1_000_000);
-    l.snowy_chance = r.skewed(1, 8, 1_000_000);
-    l.mushroom_chance = r.skewed(1, 100, 1_000_000);
-    l.hills_chance = r.skewed(1, 10, 1_000_000);
+    l.island_chance = {
+        let v = r.skewed(1, 30, 1_000_000);
+        r.dec(v, 1000000)
+    };
+    l.snowy_chance = {
+        let v = r.skewed(1, 8, 1_000_000);
+        r.dec(v, 1000000)
+    };
+    l.mushroom_chance = {
+        let v = r.skewed(1, 100, 1_000_000);
+        r.dec(v, 1000000)
+    };
+    l.hills_chance = {
+        let v = r.skewed(1, 10, 1_000_000);
+        r.dec(v, 1000000)
+    };
 
     let k = &mut c.carvers;
     k.range = r.skewed(2, 3, 16);
@@ -185,13 +211,22 @@ fn random_config(r: &mut Rng) -> GenConfig {
     k.max_y = r.i32(1, 255);
     k.caves.enabled = r.chance(0.8);
     k.caves.count_max = r.skewed(1, 40, 200);
-    k.caves.rarity = r.skewed(1, 15, 100_000);
+    k.caves.rarity = {
+        let v = r.skewed(1, 15, 100_000);
+        r.dec(v, 100000000)
+    };
     k.caves.y_span = r.i32(1, 256);
     k.caves.y_off = r.i32(1, 256);
-    k.caves.room_chance = r.skewed(1, 4, 100_000);
+    k.caves.room_chance = {
+        let v = r.skewed(1, 4, 100_000);
+        r.dec(v, 100000000)
+    };
     k.caves.extra_tunnels = r.skewed(1, 4, 100);
     k.ravines.enabled = r.chance(0.8);
-    k.ravines.rarity = r.skewed(1, 50, 100_000);
+    k.ravines.rarity = {
+        let v = r.skewed(1, 50, 100_000);
+        r.dec(v, 100000000)
+    };
     k.ravines.y_span = r.i32(1, 256);
     k.ravines.y_off = r.i32(1, 256);
     k.ravines.y_min = r.i32(0, 255);
@@ -219,7 +254,7 @@ fn random_config(r: &mut Rng) -> GenConfig {
     d.gravel_block = placeable_block(r);
     d.gravel_size = r.skewed(3, 12, 128);
     // a patch some biome places must stay inside the loaded chunks (validator: "Already decorating")
-    let uses = |f: fn(&mc_worldgen_config::types::BiomeDecorator) -> i32| c.decorators.iter().any(|x| f(x) > 0);
+    let uses = |f: fn(&mc_worldgen_config::types::BiomeDecorator) -> f64| c.decorators.iter().any(|x| f(x) > 0.0);
     let (us, uc, ug) = (uses(|x| x.sand_patch_attempts), uses(|x| x.clay_patch_attempts), uses(|x| x.gravel_patch_attempts));
     let d = &mut c.decoration;
     if us {
@@ -231,8 +266,14 @@ fn random_config(r: &mut Rng) -> GenConfig {
     if ug {
         d.gravel_size = r.i32(3, if mc_worldgen_config::placing_reads_neighbours(d.gravel_block) { 7 } else { 9 });
     }
-    d.extra_tree_chance = r.skewed(1, 10, 1_000_000);
-    d.second_flower_chance = r.skewed(1, 4, 1_000_000);
+    d.extra_tree_chance = {
+        let v = r.skewed(1, 10, 1_000_000);
+        r.dec(v, 1000000)
+    };
+    d.second_flower_chance = {
+        let v = r.skewed(1, 4, 1_000_000);
+        r.dec(v, 1000000)
+    };
     d.flower_y = r.y_range();
     d.grass_y = r.y_range();
     d.dead_bush_y = r.y_range();
@@ -241,15 +282,30 @@ fn random_config(r: &mut Rng) -> GenConfig {
     d.sugarcane_y = r.y_range();
     d.cactus_y = r.y_range();
     d.pumpkin_y = r.y_range();
-    d.extra_sugarcane_attempts = r.skewed(0, 10, 200);
-    d.pumpkin_chance = r.skewed(1, 32, 1_000_000);
-    d.brown_mushroom_chance = r.skewed(1, 4, 1_000_000);
-    d.red_mushroom_chance = r.skewed(1, 8, 1_000_000);
+    d.extra_sugarcane_attempts = {
+        let v = r.skewed(0, 10, 200);
+        r.dec(v, 10000)
+    };
+    d.pumpkin_chance = {
+        let v = r.skewed(1, 32, 1_000_000);
+        r.dec(v, 1000000)
+    };
+    d.brown_mushroom_chance = {
+        let v = r.skewed(1, 4, 1_000_000);
+        r.dec(v, 1000000)
+    };
+    d.red_mushroom_chance = {
+        let v = r.skewed(1, 8, 1_000_000);
+        r.dec(v, 1000000)
+    };
 
     for o in c.ores.iter_mut() {
         o.block = placeable_block(r);
         o.size = r.skewed(1, 8, 32);
-        o.count = r.skewed(0, 20, 60);
+        o.count = {
+            let v = r.skewed(0, 20, 60);
+            r.dec(v, 10000)
+        };
         // mostly the vanilla distribution, now and then the other one (its own valid range below)
         if r.chance(0.2) {
             o.dist = if o.dist == OreDist::Linear { OreDist::Triangular } else { OreDist::Linear };
@@ -267,30 +323,60 @@ fn random_config(r: &mut Rng) -> GenConfig {
     }
 
     let e = &mut c.biome_extras;
-    e.desert_well_chance = r.skewed(1, 50, 1_000_000);
-    e.emerald_base = r.skewed(0, 10, 100);
+    e.desert_well_chance = {
+        let v = r.skewed(1, 50, 1_000_000);
+        r.dec(v, 1000000)
+    };
+    e.emerald_base = {
+        let v = r.skewed(0, 10, 100);
+        r.dec(v, 10000)
+    };
     e.emerald_extra = r.skewed(1, 10, 100);
     e.emerald_y_span = r.i32(1, 256);
     e.emerald_y_min = r.i32(0, 255);
-    e.silverfish_count = r.skewed(0, 10, 100);
+    e.silverfish_count = {
+        let v = r.skewed(0, 10, 100);
+        r.dec(v, 10000)
+    };
     e.silverfish_size = r.skewed(1, 8, 32);
     e.silverfish_max_y = r.i32(1, 256);
-    e.jungle_vines = r.skewed(0, 20, 200);
+    e.jungle_vines = {
+        let v = r.skewed(0, 20, 200);
+        r.dec(v, 10000)
+    };
 
     let f = &mut c.features;
-    f.water_lake_chance = r.skewed(1, 20, 1_000_000);
+    f.water_lake_chance = {
+        let v = r.skewed(1, 20, 1_000_000);
+        r.dec(v, 1000000)
+    };
     f.water_lake_y = r.i32(1, 256);
-    f.lava_lake_chance = r.skewed(1, 20, 1_000_000);
+    f.lava_lake_chance = {
+        let v = r.skewed(1, 20, 1_000_000);
+        r.dec(v, 1000000)
+    };
     f.lava_lake_span = r.i32(1, 256);
     f.lava_lake_off = r.i32(1, 256);
     f.lava_lake_surface = r.i32(0, 255);
-    f.lava_lake_surface_chance = r.skewed(1, 10, 1_000_000);
-    f.dungeon_attempts = r.skewed(0, 20, 100);
+    f.lava_lake_surface_chance = {
+        let v = r.skewed(1, 10, 1_000_000);
+        r.dec(v, 1000000)
+    };
+    f.dungeon_attempts = {
+        let v = r.skewed(0, 20, 100);
+        r.dec(v, 1000)
+    };
     f.dungeon_y = r.i32(1, 256);
-    f.water_spring.count = r.skewed(0, 50, 200);
+    f.water_spring.count = {
+        let v = r.skewed(0, 50, 200);
+        r.dec(v, 10000)
+    };
     f.water_spring.span = r.i32(1, 256);
     f.water_spring.off = r.i32(1, 256);
-    f.lava_spring.count = r.skewed(0, 20, 100);
+    f.lava_spring.count = {
+        let v = r.skewed(0, 20, 100);
+        r.dec(v, 10000)
+    };
     f.lava_spring.span = r.i32(1, 256);
     f.lava_spring.off = r.i32(1, 256);
     f.lava_spring.off2 = r.i32(1, 256);
@@ -659,7 +745,7 @@ fn the_validator_names_the_values_that_stopped_the_generator() {
     // the same size is fine where no biome places the patch, and carver max_y above the chunk height is accepted
     assert!(issue(&|c| {
         c.decoration.clay_size = 128;
-        c.decorators.iter_mut().for_each(|d| d.clay_patch_attempts = 0);
+        c.decorators.iter_mut().for_each(|d| d.clay_patch_attempts = 0.0);
         c.carvers.max_y = 255;
     })
     .is_empty());

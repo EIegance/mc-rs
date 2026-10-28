@@ -178,7 +178,7 @@ impl DeepGenerator {
 
     fn lava_lakes(&self, cx: i32, cz: i32, a: &mut [u8]) {
         let c = &self.cfg;
-        if c.lava_lake_chance <= 0 {
+        if c.lava_lake_chance <= 0.0 {
             return;
         }
         let floor_row = self.bottom - BOTTOM;
@@ -187,7 +187,7 @@ impl DeepGenerator {
         for ncx in cx - 1..=cx + 1 {
             for ncz in cz - 1..=cz + 1 {
                 let r = JavaRandom::new(mix64(hash(self.seed, SALT_LAKE as u64, ncx, ncz)) as i64);
-                if r.next_int_bounded(c.lava_lake_chance) != 0 {
+                if !crate::gen_draw::one_in(&r, c.lava_lake_chance) {
                     continue;
                 }
                 let lx = ncx.wrapping_mul(16).wrapping_add(r.next_int_bounded(16));
@@ -244,7 +244,7 @@ impl DeepGenerator {
                 let r = JavaRandom::new(mix64(hash(self.seed, SALT_ORE as u64, ncx, ncz)) as i64);
                 let (bx, bz) = (ncx.wrapping_mul(16), ncz.wrapping_mul(16));
                 for ore in &self.cfg.ores {
-                    for _ in 0..ore.count {
+                    for _ in 0..crate::gen_draw::count(&r, ore.count) {
                         let vx = bx.wrapping_add(r.next_int_bounded(16));
                         let vy = match ore.dist {
                             OreDist::Linear => r.next_int_bounded(ore.max_y - ore.min_y) + ore.min_y,

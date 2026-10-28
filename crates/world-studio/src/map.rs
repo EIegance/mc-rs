@@ -849,15 +849,15 @@ mod tests {
         let mut c = GenConfig::vanilla(WorldGeneratorType::Default);
         c.layers.zoom_count = r.range(2, 6);
         c.layers.biome_zooms = r.range(1, 3);
-        c.layers.island_chance = r.range(3, 14);
-        c.layers.snowy_chance = r.range(2, 8);
-        c.layers.mushroom_chance = r.range(20, 200);
-        c.layers.hills_chance = r.range(2, 6);
+        c.layers.island_chance = r.range(3, 14) as f64;
+        c.layers.snowy_chance = r.range(2, 8) as f64;
+        c.layers.mushroom_chance = r.range(20, 200) as f64;
+        c.layers.hills_chance = r.range(2, 6) as f64;
         for (_, w) in c.layers.biome_table.iter_mut() {
-            *w = r.range(0, 6);
+            *w = r.range(0, 6) as f64;
         }
-        if c.layers.biome_table.iter().all(|e| e.1 == 0) {
-            c.layers.biome_table[0].1 = 1;
+        if c.layers.biome_table.iter().all(|e| e.1 == 0.0) {
+            c.layers.biome_table[0].1 = 1.0;
         }
         c.terrain.sea_level = r.range(50, 80);
         c.terrain.horizontal_scale *= 0.7 + r.range(0, 60) as f64 / 100.0;
@@ -939,7 +939,7 @@ mod tests {
         assert_eq!(e.epoch(), ep);
         // ores, decoration, structures, caves: not on the map
         let mut other = base.clone();
-        other.ores[0].count += 3;
+        other.ores[0].count += 3.0;
         other.structures = base.structures.clone();
         other.carvers.caves.enabled = false;
         other.surface.noise_scale *= 2.0;
@@ -1139,7 +1139,7 @@ mod tests {
         let mut heavy = base.clone();
         for (id, w) in heavy.layers.biome_table.iter_mut() {
             if *id == 3 {
-                *w = 4;
+                *w = 4.0;
             }
         }
         let (cancel, prog) = (AtomicBool::new(false), AtomicUsize::new(0));

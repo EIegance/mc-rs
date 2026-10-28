@@ -119,7 +119,7 @@ mod tests {
         match (spec.kind, v) {
             (Kind::Bool, Value::Bool(b)) => json!(!b),
             (Kind::Choice(opts), Value::String(s)) => json!(opts.iter().map(|o| o.0).find(|o| o != s).unwrap()),
-            (Kind::Float { .. }, Value::Number(n)) => json!(n.as_f64().unwrap() + 1.0),
+            (Kind::Float { .. } | Kind::Dec { .. }, Value::Number(n)) => json!(n.as_f64().unwrap() + 1.0),
             (_, Value::Number(n)) => json!(n.as_i64().unwrap() + 1),
             _ => v.clone(),
         }

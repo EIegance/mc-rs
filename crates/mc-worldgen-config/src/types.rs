@@ -267,7 +267,8 @@ impl Default for SurfaceConfig {
 pub struct LayerConfig {
     /// `BiomeInit`'s table: `(biome id, weight)`; a pick draws `nextInt(sum of weights)`, so weights of 1 are the
     /// original's `nextInt(length)`.
-    pub biome_table: Vec<(i32, i32)>,
+    #[serde(with = "crate::decimal::pairs")]
+    pub biome_table: Vec<(i32, f64)>,
     /// The snowy regions keep a taiga pick and turn every other pick into `cold_fallback`.
     pub cold_keep: i32,
     pub cold_fallback: i32,
@@ -278,13 +279,17 @@ pub struct LayerConfig {
     /// The river branch zooms `zoom_count + river_zoom_extra` times (2).
     pub river_zoom_extra: i32,
     /// `IslandLayer`: land where `nextInt(island_chance) == 0` (10).
-    pub island_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub island_chance: f64,
     /// `AddSnowyBiomes`: ice plains where `nextInt(snowy_chance) == 0` (5).
-    pub snowy_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub snowy_chance: f64,
     /// `AddMushroomIsland`: `nextInt(mushroom_chance) == 0` in open ocean (100).
-    pub mushroom_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub mushroom_chance: f64,
     /// `RegionHills`: a hill where `nextInt(hills_chance) == 0` (3).
-    pub hills_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub hills_chance: f64,
 }
 
 impl LayerConfig {
@@ -297,22 +302,27 @@ impl LayerConfig {
             &[DESERT, FOREST, EXTREME_HILLS, SWAMPLAND, PLAINS, TAIGA, JUNGLE]
         };
         Self {
-            biome_table: list.iter().map(|&b| (b, 1)).collect(),
+            biome_table: list.iter().map(|&b| (b, 1.0)).collect(),
             cold_keep: TAIGA,
             cold_fallback: ICE_PLAINS,
             biome_zooms: 2,
             zoom_count: if base == BaseKind::VanillaLargeBiomes { 6 } else { 4 },
             river_zoom_extra: 2,
-            island_chance: 10,
-            snowy_chance: 5,
-            mushroom_chance: 100,
-            hills_chance: 3,
+            island_chance: 10.0,
+            snowy_chance: 5.0,
+            mushroom_chance: 100.0,
+            hills_chance: 3.0,
         }
     }
 
-    /// The table with every biome repeated by its weight: `expanded[nextInt(len)]` is the weighted pick.
+    /// The table with every biome repeated by its (whole) weight: `expanded[nextInt(len)]` is the weighted pick.
     pub fn expanded_table(&self) -> Vec<i32> {
-        self.biome_table.iter().flat_map(|&(b, w)| std::iter::repeat_n(b, w.max(0) as usize)).collect()
+        self.biome_table.iter().flat_map(|&(b, w)| std::iter::repeat_n(b, w.max(0.0) as usize)).collect()
+    }
+
+    /// The pick table of `BiomeInit` (WG-DEC): whole weights draw as before, fractional ones by cumulative weight.
+    pub fn pick_table(&self) -> crate::decimal::PickTable {
+        crate::decimal::PickTable::new(&self.biome_table)
     }
 }
 
@@ -344,19 +354,21 @@ pub struct CaveConfig {
     /// Caves per start: `nextInt(nextInt(nextInt(count_max) + 1) + 1)` (40).
     pub count_max: i32,
     /// Only one start in `rarity` has caves (15).
-    pub rarity: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub rarity: f64,
     /// A cave starts at `nextInt(nextInt(y_span) + y_off)` (120, 8).
     pub y_span: i32,
     pub y_off: i32,
     /// One cave in `room_chance` has a round room (4).
-    pub room_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub room_chance: f64,
     /// A room adds `nextInt(extra_tunnels)` tunnels (4).
     pub extra_tunnels: i32,
 }
 
 impl Default for CaveConfig {
     fn default() -> Self {
-        Self { enabled: true, count_max: 40, rarity: 15, y_span: 120, y_off: 8, room_chance: 4, extra_tunnels: 4 }
+        Self { enabled: true, count_max: 40, rarity: 15.0, y_span: 120, y_off: 8, room_chance: 4.0, extra_tunnels: 4 }
     }
 }
 
@@ -366,7 +378,8 @@ impl Default for CaveConfig {
 pub struct RavineConfig {
     pub enabled: bool,
     /// One start in `rarity` has a ravine (50).
-    pub rarity: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub rarity: f64,
     /// Starts at `nextInt(nextInt(y_span) + y_off) + y_min` (40, 8, 20).
     pub y_span: i32,
     pub y_off: i32,
@@ -377,7 +390,7 @@ pub struct RavineConfig {
 
 impl Default for RavineConfig {
     fn default() -> Self {
-        Self { enabled: true, rarity: 50, y_span: 40, y_off: 8, y_min: 20, height_ratio: 3.0 }
+        Self { enabled: true, rarity: 50.0, y_span: 40, y_off: 8, y_min: 20, height_ratio: 3.0 }
     }
 }
 
@@ -388,18 +401,30 @@ impl Default for RavineConfig {
 pub struct BiomeDecorator {
     pub biome: i32,
     pub kind: BiomeKind,
-    pub lily_pad_attempts: i32,
-    pub tree_attempts: i32,
-    pub flower_attempts: i32,
-    pub grass_attempts: i32,
-    pub dead_bush_attempts: i32,
-    pub mushroom_attempts: i32,
-    pub sugarcane_attempts: i32,
-    pub cactus_attempts: i32,
-    pub gravel_patch_attempts: i32,
-    pub sand_patch_attempts: i32,
-    pub clay_patch_attempts: i32,
-    pub huge_mushroom_attempts: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub lily_pad_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub tree_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub flower_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub grass_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub dead_bush_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub mushroom_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub sugarcane_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub cactus_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub gravel_patch_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub sand_patch_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub clay_patch_attempts: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub huge_mushroom_attempts: f64,
     pub place_lakes: bool,
 }
 
@@ -428,9 +453,11 @@ pub struct DecorationRules {
     pub gravel_block: i32,
     pub gravel_size: i32,
     /// One more tree with chance 1 in this (10).
-    pub extra_tree_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub extra_tree_chance: f64,
     /// After each flower, a second kind with chance 1 in this (4).
-    pub second_flower_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub second_flower_chance: f64,
     pub flower_y: YRange,
     pub grass_y: YRange,
     pub dead_bush_y: YRange,
@@ -440,12 +467,16 @@ pub struct DecorationRules {
     pub cactus_y: YRange,
     pub pumpkin_y: YRange,
     /// The attempts of the sugar cane loop every biome has (10).
-    pub extra_sugarcane_attempts: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub extra_sugarcane_attempts: f64,
     /// A pumpkin patch with chance 1 in this (32).
-    pub pumpkin_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub pumpkin_chance: f64,
     /// The mushroom chances: brown 1 in 4, red 1 in 8, per attempt and once per chunk.
-    pub brown_mushroom_chance: i32,
-    pub red_mushroom_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub brown_mushroom_chance: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub red_mushroom_chance: f64,
 }
 
 impl Default for DecorationRules {
@@ -456,8 +487,8 @@ impl Default for DecorationRules {
             clay_size: 4,
             gravel_block: 12,
             gravel_size: 7,
-            extra_tree_chance: 10,
-            second_flower_chance: 4,
+            extra_tree_chance: 10.0,
+            second_flower_chance: 4.0,
             flower_y: y,
             grass_y: y,
             dead_bush_y: y,
@@ -466,10 +497,10 @@ impl Default for DecorationRules {
             sugarcane_y: y,
             cactus_y: y,
             pumpkin_y: y,
-            extra_sugarcane_attempts: 10,
-            pumpkin_chance: 32,
-            brown_mushroom_chance: 4,
-            red_mushroom_chance: 8,
+            extra_sugarcane_attempts: 10.0,
+            pumpkin_chance: 32.0,
+            brown_mushroom_chance: 4.0,
+            red_mushroom_chance: 8.0,
         }
     }
 }
@@ -486,12 +517,13 @@ pub enum OreDist {
 
 /// One ore (`placeVeinLinear` / `placeVeinTriangular`): `count` veins of up to `size` blocks of `block` per chunk,
 /// replacing stone.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OreSpec {
     pub block: i32,
     pub size: i32,
-    pub count: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub count: f64,
     pub min_y: i32,
     pub max_y: i32,
     pub dist: OreDist,
@@ -502,14 +534,14 @@ impl OreSpec {
     pub fn vanilla() -> Vec<OreSpec> {
         let l = |block, size, count, min_y, max_y| OreSpec { block, size, count, min_y, max_y, dist: OreDist::Linear };
         vec![
-            l(3, 32, 20, 0, 128),
-            l(13, 32, 10, 0, 128),
-            l(16, 16, 20, 0, 128),
-            l(15, 8, 20, 0, 64),
-            l(14, 8, 2, 0, 32),
-            l(73, 7, 8, 0, 16),
-            l(56, 7, 1, 0, 16),
-            OreSpec { block: 21, size: 6, count: 1, min_y: 16, max_y: 16, dist: OreDist::Triangular },
+            l(3, 32, 20.0, 0, 128),
+            l(13, 32, 10.0, 0, 128),
+            l(16, 16, 20.0, 0, 128),
+            l(15, 8, 20.0, 0, 64),
+            l(14, 8, 2.0, 0, 32),
+            l(73, 7, 8.0, 0, 16),
+            l(56, 7, 1.0, 0, 16),
+            OreSpec { block: 21, size: 6, count: 1.0, min_y: 16, max_y: 16, dist: OreDist::Triangular },
         ]
     }
 }
@@ -519,32 +551,36 @@ impl OreSpec {
 #[serde(deny_unknown_fields)]
 pub struct BiomeExtras {
     /// Deserts: a well with chance 1 in this (1000).
-    pub desert_well_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub desert_well_chance: f64,
     /// Extreme hills: `emerald_base + nextInt(emerald_extra)` emerald attempts at `nextInt(emerald_y_span) + emerald_y_min`.
-    pub emerald_base: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub emerald_base: f64,
     pub emerald_extra: i32,
     pub emerald_y_span: i32,
     pub emerald_y_min: i32,
     /// Extreme hills: silverfish veins (monster egg, size 8) below y 64.
-    pub silverfish_count: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub silverfish_count: f64,
     pub silverfish_size: i32,
     pub silverfish_max_y: i32,
     /// Jungles: vine attempts (50) at y 64.
-    pub jungle_vines: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub jungle_vines: f64,
 }
 
 impl Default for BiomeExtras {
     fn default() -> Self {
         Self {
-            desert_well_chance: 1000,
-            emerald_base: 3,
+            desert_well_chance: 1000.0,
+            emerald_base: 3.0,
             emerald_extra: 6,
             emerald_y_span: 28,
             emerald_y_min: 4,
-            silverfish_count: 7,
+            silverfish_count: 7.0,
             silverfish_size: 8,
             silverfish_max_y: 64,
-            jungle_vines: 50,
+            jungle_vines: 50.0,
         }
     }
 }
@@ -554,16 +590,20 @@ impl Default for BiomeExtras {
 #[serde(deny_unknown_fields)]
 pub struct FeatureConfig {
     /// A water lake with chance 1 in this (4), not in deserts, at `nextInt(lake_y)`.
-    pub water_lake_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub water_lake_chance: f64,
     pub water_lake_y: i32,
     /// A lava lake with chance 1 in this (8), at `nextInt(nextInt(lava_lake_span) + lava_lake_off)`; above
     /// `lava_lake_surface` only with chance 1 in `lava_lake_surface_chance` (63, 10).
-    pub lava_lake_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub lava_lake_chance: f64,
     pub lava_lake_span: i32,
     pub lava_lake_off: i32,
     pub lava_lake_surface: i32,
-    pub lava_lake_surface_chance: i32,
-    pub dungeon_attempts: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub lava_lake_surface_chance: f64,
+    #[serde(with = "crate::decimal::num")]
+    pub dungeon_attempts: f64,
     pub dungeon_y: i32,
     pub water_spring: WaterSpring,
     pub lava_spring: LavaSpring,
@@ -572,14 +612,14 @@ pub struct FeatureConfig {
 impl Default for FeatureConfig {
     fn default() -> Self {
         Self {
-            water_lake_chance: 4,
+            water_lake_chance: 4.0,
             water_lake_y: 128,
-            lava_lake_chance: 8,
+            lava_lake_chance: 8.0,
             lava_lake_span: 120,
             lava_lake_off: 8,
             lava_lake_surface: 63,
-            lava_lake_surface_chance: 10,
-            dungeon_attempts: 8,
+            lava_lake_surface_chance: 10.0,
+            dungeon_attempts: 8.0,
             dungeon_y: 128,
             water_spring: WaterSpring::default(),
             lava_spring: LavaSpring::default(),
@@ -588,25 +628,27 @@ impl Default for FeatureConfig {
 }
 
 /// `LiquidFallFeature(water)` attempts: `count` at `nextInt(nextInt(span) + off)`.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WaterSpring {
-    pub count: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub count: f64,
     pub span: i32,
     pub off: i32,
 }
 
 impl Default for WaterSpring {
     fn default() -> Self {
-        Self { count: 50, span: 120, off: 8 }
+        Self { count: 50.0, span: 120, off: 8 }
     }
 }
 
 /// `LiquidFallFeature(lava)` attempts: `count` at `nextInt(nextInt(nextInt(span) + off) + off2)`.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LavaSpring {
-    pub count: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub count: f64,
     pub span: i32,
     pub off: i32,
     pub off2: i32,
@@ -614,7 +656,7 @@ pub struct LavaSpring {
 
 impl Default for LavaSpring {
     fn default() -> Self {
-        Self { count: 20, span: 112, off: 8, off2: 8 }
+        Self { count: 20.0, span: 112, off: 8, off2: 8 }
     }
 }
 
@@ -681,7 +723,8 @@ pub struct DeepConfig {
     /// Ores of the deep band (world y values, `-128..=0`). Veins replace stone.
     pub ores: Vec<OreSpec>,
     /// A lava lake in one chunk in this many (0 = none).
-    pub lava_lake_chance: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub lava_lake_chance: f64,
     /// The highest surface of a lava lake (world y).
     pub lava_lake_max_y: i32,
     /// The largest radius of a lava lake, in blocks.
@@ -692,8 +735,8 @@ impl Default for DeepConfig {
     fn default() -> Self {
         let carvers = CarverConfig {
             range: 6,
-            caves: CaveConfig { enabled: true, count_max: 40, rarity: 4, y_span: 110, y_off: 8, room_chance: 4, extra_tunnels: 4 },
-            ravines: RavineConfig { enabled: true, rarity: 30, y_span: 40, y_off: 8, y_min: 12, height_ratio: 3.0 },
+            caves: CaveConfig { enabled: true, count_max: 40, rarity: 4.0, y_span: 110, y_off: 8, room_chance: 4.0, extra_tunnels: 4 },
+            ravines: RavineConfig { enabled: true, rarity: 30.0, y_span: 40, y_off: 8, y_min: 12, height_ratio: 3.0 },
             lava_level: 20,
             max_y: 118,
         };
@@ -705,15 +748,15 @@ impl Default for DeepConfig {
             floor_thickness: 5,
             carvers,
             ores: vec![
-                l(13, 32, 8, -128, -4),
-                l(16, 16, 14, -100, -8),
-                l(15, 9, 16, -128, -16),
-                l(14, 9, 6, -128, -32),
-                l(73, 8, 10, -120, -40),
-                l(56, 8, 4, -124, -60),
-                OreSpec { block: 21, size: 7, count: 2, min_y: -90, max_y: 30, dist: OreDist::Triangular },
+                l(13, 32, 8.0, -128, -4),
+                l(16, 16, 14.0, -100, -8),
+                l(15, 9, 16.0, -128, -16),
+                l(14, 9, 6.0, -128, -32),
+                l(73, 8, 10.0, -120, -40),
+                l(56, 8, 4.0, -124, -60),
+                OreSpec { block: 21, size: 7, count: 2.0, min_y: -90, max_y: 30, dist: OreDist::Triangular },
             ],
-            lava_lake_chance: 6,
+            lava_lake_chance: 6.0,
             lava_lake_max_y: -104,
             lava_lake_radius: 6,
         }

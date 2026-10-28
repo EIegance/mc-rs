@@ -51,7 +51,7 @@ mod tests {
     fn weights_expand_to_the_uniform_table() {
         let c = LayerConfig::vanilla(WorldGeneratorType::Default);
         assert_eq!(c.expanded_table(), vec![2, 4, 3, 6, 1, 5, 21]);
-        let w = LayerConfig { biome_table: vec![(2, 3), (1, 1), (4, 0)], ..c };
+        let w = LayerConfig { biome_table: vec![(2, 3.0), (1, 1.0), (4, 0.0)], ..c };
         assert_eq!(w.expanded_table(), vec![2, 2, 2, 1]);
     }
 
@@ -74,18 +74,18 @@ mod tests {
             let b = BiomeDecorator {
                 biome: d.biome,
                 kind: d.kind,
-                lily_pad_attempts: d.lily_pad_attempts,
-                tree_attempts: d.tree_attempts,
-                flower_attempts: d.flower_attempts,
-                grass_attempts: d.grass_attempts,
-                dead_bush_attempts: d.dead_bush_attempts,
-                mushroom_attempts: d.mushroom_attempts,
-                sugarcane_attempts: d.sugarcane_attempts,
-                cactus_attempts: d.cactus_attempts,
-                gravel_patch_attempts: d.gravel_patch_attempts,
-                sand_patch_attempts: d.sand_patch_attempts,
-                clay_patch_attempts: d.clay_patch_attempts,
-                huge_mushroom_attempts: d.huge_mushroom_attempts,
+                lily_pad_attempts: d.lily_pad_attempts as f64,
+                tree_attempts: d.tree_attempts as f64,
+                flower_attempts: d.flower_attempts as f64,
+                grass_attempts: d.grass_attempts as f64,
+                dead_bush_attempts: d.dead_bush_attempts as f64,
+                mushroom_attempts: d.mushroom_attempts as f64,
+                sugarcane_attempts: d.sugarcane_attempts as f64,
+                cactus_attempts: d.cactus_attempts as f64,
+                gravel_patch_attempts: d.gravel_patch_attempts as f64,
+                sand_patch_attempts: d.sand_patch_attempts as f64,
+                clay_patch_attempts: d.clay_patch_attempts as f64,
+                huge_mushroom_attempts: d.huge_mushroom_attempts as f64,
                 place_lakes: d.place_lakes,
             };
             assert_eq!(a, &b, "biome {}", d.biome);
