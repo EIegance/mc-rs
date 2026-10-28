@@ -713,6 +713,17 @@ fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>, which: OreList)
             });
             ops.push(Op::Set(root.into(), Value::Array(l)));
         }
+        if which == OreList::Deep
+            && ui
+                .add_enabled(!cx.read_only, egui::Button::new("Use the balanced ores"))
+                .on_hover_text("The ore list of a new deep world: the diamonds are as dense as at y 11, 1.5 times as many next to air and a quarter as many inside rock, so strip mining down here does not pay. Replaces the list.")
+                .clicked()
+        {
+            let l = serde_json::to_value(mc_worldgen_config::DeepConfig::balanced_ores()).unwrap_or(Value::Null);
+            if l.is_array() {
+                ops.push(Op::Set(root.into(), l));
+            }
+        }
         crate::ore_stats::panel(ui, cx);
     });
 }

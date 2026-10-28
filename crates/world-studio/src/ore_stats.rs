@@ -463,6 +463,23 @@ mod tests {
         assert!(bands(&s, 16, 16).iter().all(|r| r.hi - r.lo == 15));
     }
 
+    /// The user's goal (PLAN section 13): y 11 of the overworld stays the strip-mining layer; the deep band of a new deep world pays more on cave walls and
+    /// less in the rock. The numbers go to the decision file.
+    #[test]
+    fn the_balanced_deep_diamonds_do_not_pay_for_strip_mining() {
+        let mut gen = GenConfig::default();
+        gen.deep.ores = DeepConfig::balanced_ores();
+        let s = std::thread::Builder::new().stack_size(256 << 20).spawn(move || run(2026, &gen, 12, true)).unwrap().join().unwrap();
+        let (surface, deep) = (range_row(&s, 56, 5, 16), range_row(&s, 56, -128, -1));
+        eprintln!(
+            "diamonds, 12 x 12 chunks: surface y 5..16: {:.3} per 1000 mined, {:.3} per 1000 wall ({} exposed / {} hidden); deep: {:.3} per 1000 mined, {:.3} per 1000 wall ({} / {})",
+            surface.per_1000_mined(), surface.per_1000_wall(), surface.exposed, surface.hidden, deep.per_1000_mined(), deep.per_1000_wall(), deep.exposed, deep.hidden
+        );
+        assert!(surface.exposed + surface.hidden > 50 && deep.exposed + deep.hidden > 100);
+        assert!(deep.per_1000_mined() < surface.per_1000_mined(), "strip mining below must pay less than at y 11");
+        assert!(deep.per_1000_wall() > surface.per_1000_wall(), "the cave walls below must pay more than at y 11");
+    }
+
     #[test]
     fn rows_divide_by_the_right_totals() {
         let mut s = OreStats::default();
