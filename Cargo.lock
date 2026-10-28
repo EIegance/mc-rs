@@ -1602,6 +1602,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-content"
+version = "0.1.0"
+dependencies = [
+ "mc-worldgen-config",
+ "png",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "mc-core"
 version = "0.1.0"
 dependencies = [

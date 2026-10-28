@@ -1,0 +1,518 @@
+//! A world's content folder (ST-3):
+//!
+//! ```text
+//! <world>/content/
+//!   packs/10-villages-plus.mcsp     the packs this world uses, applied in file name order (a later pack wins on the same id)
+//!   packs/20-deep-mobs.mcsp
+//!   lock.json                       per pack: name, id, sha256, version, enabled; the ids this world gave the content ([`crate::lock`])
+//!   backups/0001-<reason>/          the lock and packs as they were before a change (undo = [`restore_latest`])
+//! ```
+//!
+//! A world without the folder has no content: [`open`] gives `None` and nothing else in the game looks at packs (the vanilla code path).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use mc_worldgen_config::canonical::sha256_hex;
+use mc_worldgen_config::pack::{self as wg, ImportPlan};
+use mc_worldgen_config::{BiomeRegistry, FORMAT_VERSION};
+
+use crate::lock::{Lock, PackRecord};
+use crate::pack::{self, ContentPack, PackError, Summary};
+
+/// The folder inside a world.
+pub const FOLDER: &str = "content";
+/// The most backups kept.
+pub const MAX_BACKUPS: usize = 10;
+/// The most packs a world uses.
+pub const MAX_PACKS: usize = 64;
+
+pub fn folder(world: &Path) -> PathBuf {
+    world.join(FOLDER)
+}
+
+pub fn packs_dir(world: &Path) -> PathBuf {
+    folder(world).join("packs")
+}
+
+pub fn lock_path(world: &Path) -> PathBuf {
+    folder(world).join("lock.json")
+}
+
+pub fn backups_dir(world: &Path) -> PathBuf {
+    folder(world).join("backups")
+}
+
+/// A pack of the world, read.
+#[derive(Clone, Debug)]
+pub struct LoadedPack {
+    /// The file name in `content/packs/`.
+    pub file: String,
+    /// The file's bytes (what the sync sends).
+    pub bytes: Arc<Vec<u8>>,
+    pub sha256: String,
+    pub pack: ContentPack,
+    pub enabled: bool,
+    /// The ids of the packs it needs that this world does not have (enabled and readable). Not empty: the pack is not used.
+    pub unmet: Vec<String>,
+    pub pending_restart: bool,
+}
+
+impl LoadedPack {
+    /// Used by the world: enabled and its needs are there.
+    pub fn active(&self) -> bool {
+        self.enabled && self.unmet.is_empty()
+    }
+}
+
+/// An open content folder.
+#[derive(Clone, Debug)]
+pub struct WorldContent {
+    pub world: PathBuf,
+    pub lock: Lock,
+    /// In order.
+    pub packs: Vec<LoadedPack>,
+    /// Files that were skipped and other things worth telling (a pack that does not read, the same id twice, a need that is missing).
+    pub warnings: Vec<String>,
+    /// `lock` differs from the file on disk ([`save`](Self::save) writes it).
+    dirty: bool,
+}
+
+fn io<T>(path: &Path, r: std::io::Result<T>) -> Result<T, String> {
+    r.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The pack files of a folder: `*.mcsp` and `*.mcwg`, by name.
+fn pack_files(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| {
+            let l = n.to_ascii_lowercase();
+            l.ends_with(".mcsp") || l.ends_with(".mcwg")
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Open the world's content folder and bring the lock in line with the files: `Ok(None)` when the world has none. Reads every pack (a pack that
+/// does not read is skipped with a warning). Nothing is written; [`WorldContent::save`] writes the lock.
+pub fn open(world: &Path) -> Result<Option<WorldContent>, String> {
+    let root = folder(world);
+    if !root.is_dir() {
+        return Ok(None);
+    }
+    let lock_file = lock_path(world);
+    let old_lock = match std::fs::read_to_string(&lock_file) {
+        Ok(text) => Some(Lock::parse(&text)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", lock_file.display())),
+    };
+    let mut lock = old_lock.clone().unwrap_or_default();
+    let mut warnings = Vec::new();
+    let mut loaded: Vec<LoadedPack> = Vec::new();
+    for file in pack_files(&packs_dir(world)) {
+        if loaded.len() >= MAX_PACKS {
+            warnings.push(format!("{file}: skipped, a world uses at most {MAX_PACKS} packs"));
+            continue;
+        }
+        let path = packs_dir(world).join(&file);
+        let bytes = match std::fs::metadata(&path) {
+            Ok(m) if m.len() > pack::MAX_PACK_BYTES => {
+                warnings.push(format!("{file}: skipped, it is {} bytes (the limit is {})", m.len(), pack::MAX_PACK_BYTES));
+                continue;
+            }
+            Ok(_) => match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(e) => {
+                    warnings.push(format!("{file}: skipped, {e}"));
+                    continue;
+                }
+            },
+            Err(e) => {
+                warnings.push(format!("{file}: skipped, {e}"));
+                continue;
+            }
+        };
+        let pack = match pack::read(&bytes) {
+            Ok(p) => p,
+            Err(e) => {
+                warnings.push(format!("{file}: skipped, {e}"));
+                continue;
+            }
+        };
+        if let Some(first) = loaded.iter().find(|l| l.pack.manifest.id == pack.manifest.id) {
+            warnings.push(format!("{file}: skipped, the pack id \"{}\" is already used by {}", pack.manifest.id, first.file));
+            continue;
+        }
+        let sha256 = sha256_hex(&bytes);
+        let record = lock.record(&file);
+        let enabled = record.is_none_or(|r| r.enabled);
+        let pending_restart = match record {
+            Some(r) if r.sha256 == sha256 => r.pending_restart,
+            _ => pack.client_facing(),
+        };
+        loaded.push(LoadedPack { file, bytes: Arc::new(bytes), sha256, pack, enabled, unmet: Vec::new(), pending_restart });
+    }
+    // needs
+    let present: Vec<(String, bool)> = loaded.iter().map(|l| (l.pack.manifest.id.clone(), l.enabled)).collect();
+    for l in &mut loaded {
+        l.unmet = l.pack.manifest.needs.iter().filter(|n| !present.iter().any(|(id, en)| id == *n && *en)).cloned().collect();
+        if l.enabled && !l.unmet.is_empty() {
+            warnings.push(format!("{}: not used, it needs the pack{} {}", l.file, if l.unmet.len() == 1 { "" } else { "s" }, l.unmet.join(", ")));
+        }
+    }
+    // the lock: records in order, ids allocated (ids of removed packs stay in the map)
+    lock.packs = loaded
+        .iter()
+        .map(|l| PackRecord {
+            file: l.file.clone(),
+            id: l.pack.manifest.id.clone(),
+            name: l.pack.manifest.name.clone(),
+            version: l.pack.manifest.version.clone(),
+            sha256: l.sha256.clone(),
+            enabled: l.enabled,
+            pending_restart: l.pending_restart,
+        })
+        .collect();
+    for l in &loaded {
+        for (kind, name) in l.pack.provides() {
+            lock.id_for(kind, &format!("{}:{name}", l.pack.manifest.id));
+        }
+    }
+    let dirty = old_lock.as_ref() != Some(&lock);
+    Ok(Some(WorldContent { world: world.to_path_buf(), lock, packs: loaded, warnings, dirty }))
+}
+
+impl WorldContent {
+    /// Write `lock.json` when it changed.
+    pub fn save(&mut self) -> Result<(), String> {
+        if !self.dirty {
+            return Ok(());
+        }
+        write_text(&lock_path(&self.world), &self.lock.to_text())?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// The packs the world uses, in order.
+    pub fn active(&self) -> impl Iterator<Item = &LoadedPack> {
+        self.packs.iter().filter(|p| p.active())
+    }
+
+    /// The pack whose world gen part the world uses: the last active pack that has one (a later pack wins).
+    pub fn worldgen_source(&self) -> Option<&LoadedPack> {
+        self.active().filter(|p| p.pack.worldgen.is_some()).last()
+    }
+
+    /// [`worldgen_source`](Self::worldgen_source) when the world's `worldgen/` folder has not taken it over yet.
+    pub fn worldgen_pending(&self) -> Option<&LoadedPack> {
+        self.worldgen_source().filter(|p| self.lock.applied_worldgen.as_deref() != Some(p.sha256.as_str()))
+    }
+
+    /// The world's `worldgen/` folder took over the pack with this hash (or, `None`, there is no world gen part any more).
+    pub fn mark_worldgen_applied(&mut self, sha256: Option<&str>) {
+        let want = sha256.map(str::to_string);
+        if self.lock.applied_worldgen != want {
+            self.lock.applied_worldgen = want;
+            self.dirty = true;
+        }
+    }
+
+    /// A server start: a restart shows everything, so nothing is pending any more.
+    pub fn clear_pending_restart(&mut self) {
+        for p in &mut self.packs {
+            p.pending_restart = false;
+        }
+        for r in &mut self.lock.packs {
+            if r.pending_restart {
+                r.pending_restart = false;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// The numeric id this world gave `name` of pack `pack_id`.
+    pub fn id_of(&self, kind: &str, pack_id: &str, name: &str) -> Option<u32> {
+        self.lock.id_of(kind, &format!("{pack_id}:{name}"))
+    }
+
+    /// The sum of the file sizes of the active packs (what a join would send at most).
+    pub fn active_bytes(&self) -> u64 {
+        self.active().map(|p| p.bytes.len() as u64).sum()
+    }
+
+    /// What removing `file` does to a world that uses it (shown before; always allowed, PLAN section 7 answer 7).
+    pub fn removal_notes(&self, file: &str) -> Vec<String> {
+        let Some(p) = self.packs.iter().find(|p| p.file == file) else { return Vec::new() };
+        let s = p.pack.summary();
+        let mut out = vec!["Removing a pack is safe: packs only use 1.6.4 blocks and items, so what the world has built or filled stays.".to_string()];
+        if s.worldgen {
+            out.push("Its world gen settings stay in the world's worldgen folder as a version; removing the pack does not undo them (\"Activate previous\" in the World Studio does).".into());
+        }
+        if s.entities > 0 {
+            out.push(format!("Its {} entity variant{} load as the plain base mob (the variant tag stays, inert; adding the pack back restores it).", s.entities, if s.entities == 1 { "" } else { "s" }));
+        }
+        if s.structures > 0 {
+            out.push("Its structures already placed stay; saved starts that name a removed piece stop extending and no new ones generate.".into());
+        }
+        if s.loot > 0 {
+            out.push("Chests already filled keep their items; new chests and mob drops are vanilla again.".into());
+        }
+        out
+    }
+}
+
+fn write_text(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        io(parent, std::fs::create_dir_all(parent))?;
+    }
+    let tmp = path.with_extension("tmp");
+    io(&tmp, std::fs::write(&tmp, text))?;
+    io(path, std::fs::rename(&tmp, path))
+}
+
+/// [`open`], then save the lock; a failure to save is a warning, not an error.
+pub fn open_and_sync(world: &Path) -> Result<Option<WorldContent>, String> {
+    let Some(mut c) = open(world)? else { return Ok(None) };
+    if let Err(e) = c.save() {
+        c.warnings.push(format!("the lock could not be saved: {e}"));
+    }
+    Ok(Some(c))
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------ changes
+
+/// What [`add_pack`] did.
+#[derive(Clone, Debug)]
+pub struct AddReport {
+    pub file: String,
+    /// A pack with the same id was there: its file was replaced in place (same position).
+    pub replaced: bool,
+    pub id: String,
+    pub name: String,
+    pub sha256: String,
+    pub summary: Summary,
+    pub warnings: Vec<String>,
+    pub backup: Option<PathBuf>,
+    /// It changes something a client draws: that shows after a restart / rejoin.
+    pub pending_restart: bool,
+}
+
+fn leading_number(name: &str) -> Option<u32> {
+    let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// The part of a file name after `NN-`.
+fn rest_of(name: &str) -> &str {
+    let t = name.trim_start_matches(|c: char| c.is_ascii_digit());
+    t.strip_prefix('-').unwrap_or(t)
+}
+
+fn plain_file_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') || name.chars().any(char::is_control) {
+        return Err(format!("\"{name}\" is not a pack file name"));
+    }
+    Ok(())
+}
+
+/// Put a pack (`.mcsp` or `.mcwg` bytes) into the world's content folder (made when needed) and update the lock. The previous state is backed up
+/// first. A pack with an id the world has replaces that file in place; a new one goes last.
+pub fn add_pack(world: &Path, bytes: &[u8]) -> Result<AddReport, String> {
+    let pack = pack::read(bytes).map_err(|e| e.to_string())?;
+    let stored: Vec<u8> = if pack.source_format == 1 { pack.to_bytes().map_err(|e| e.to_string())? } else { bytes.to_vec() };
+    let existing = open(world)?;
+    let had_content = existing.as_ref().is_some_and(|c| !c.packs.is_empty());
+    let (file, replaced) = match existing.as_ref().and_then(|c| c.packs.iter().find(|p| p.pack.manifest.id == pack.manifest.id)) {
+        Some(p) => (p.file.clone(), true),
+        None => {
+            let next = existing.as_ref().map_or(0, |c| c.packs.iter().filter_map(|p| leading_number(&p.file)).max().unwrap_or(0)) + 10;
+            if existing.as_ref().is_some_and(|c| c.packs.len() >= MAX_PACKS) {
+                return Err(format!("a world uses at most {MAX_PACKS} packs"));
+            }
+            (format!("{next:02}-{}.{}", pack.manifest.id.replace('_', "-"), pack::EXTENSION), false)
+        }
+    };
+    let backup = if had_content { Some(backup(world, "add")?) } else { None };
+    let dir = packs_dir(world);
+    io(&dir, std::fs::create_dir_all(&dir))?;
+    // (a replaced .mcwg file keeps its name and is now an .mcsp inside: renamed to .mcsp)
+    let file = if file.to_ascii_lowercase().ends_with(".mcwg") {
+        let new = format!("{}.{}", &file[..file.len() - 5], pack::EXTENSION);
+        let _ = std::fs::remove_file(dir.join(&file));
+        new
+    } else {
+        file
+    };
+    pack::write_bytes_file(&dir.join(&file), &stored).map_err(|e| e.to_string())?;
+    let mut content = open(world)?.ok_or("the content folder vanished")?;
+    content.save()?;
+    let rec = content.lock.record(&file).cloned().ok_or_else(|| format!("{file} was not read back (see the warnings: {})", content.warnings.join("; ")))?;
+    Ok(AddReport {
+        file,
+        replaced,
+        id: rec.id,
+        name: rec.name,
+        sha256: rec.sha256,
+        summary: pack.summary(),
+        warnings: pack.warnings.iter().chain(content.warnings.iter()).cloned().collect(),
+        backup,
+        pending_restart: rec.pending_restart,
+    })
+}
+
+/// Remove a pack file from the world (backup first) and update the lock. The ids it had stay reserved.
+pub fn remove_pack(world: &Path, file: &str) -> Result<Option<PathBuf>, String> {
+    plain_file_name(file)?;
+    let path = packs_dir(world).join(file);
+    if !path.is_file() {
+        return Err(format!("the world has no pack {file}"));
+    }
+    let b = backup(world, "remove")?;
+    io(&path, std::fs::remove_file(&path))?;
+    if let Some(mut c) = open(world)? {
+        c.save()?;
+    }
+    Ok(Some(b))
+}
+
+/// Enable or disable a pack in the lock (a disabled pack stays in the folder and is not used).
+pub fn set_enabled(world: &Path, file: &str, enabled: bool) -> Result<(), String> {
+    plain_file_name(file)?;
+    let mut c = open(world)?.ok_or("the world has no content folder")?;
+    let rec = c.lock.packs.iter_mut().find(|r| r.file == file).ok_or_else(|| format!("the world has no usable pack {file}"))?;
+    if rec.enabled != enabled {
+        rec.enabled = enabled;
+        c.dirty = true;
+    }
+    c.save()
+}
+
+/// Move a pack `delta` places in the order (negative = earlier). Files are renumbered 10, 20, ...; the lock follows the new names.
+pub fn move_pack(world: &Path, file: &str, delta: i32) -> Result<(), String> {
+    plain_file_name(file)?;
+    let c = open(world)?.ok_or("the world has no content folder")?;
+    let mut order: Vec<String> = c.packs.iter().map(|p| p.file.clone()).collect();
+    let from = order.iter().position(|f| f == file).ok_or_else(|| format!("the world has no usable pack {file}"))?;
+    let to = (from as i64 + delta as i64).clamp(0, order.len() as i64 - 1) as usize;
+    if to == from {
+        return Ok(());
+    }
+    let item = order.remove(from);
+    order.insert(to, item);
+    backup(world, "order")?;
+    let dir = packs_dir(world);
+    let renamed: Vec<(String, String)> = order.iter().enumerate().map(|(i, f)| (f.clone(), format!("{:02}-{}", (i + 1) * 10, rest_of(f)))).collect();
+    // via temporary names, so two files never meet on one name
+    for (old, _) in &renamed {
+        io(&dir, std::fs::rename(dir.join(old), dir.join(format!("{old}.moving"))))?;
+    }
+    for (old, new) in &renamed {
+        io(&dir, std::fs::rename(dir.join(format!("{old}.moving")), dir.join(new)))?;
+    }
+    // the lock records follow the names
+    let mut lock = c.lock.clone();
+    for r in &mut lock.packs {
+        if let Some((_, new)) = renamed.iter().find(|(o, _)| *o == r.file) {
+            r.file = new.clone();
+        }
+    }
+    write_text(&lock_path(world), &lock.to_text())?;
+    if let Some(mut c) = open(world)? {
+        c.save()?;
+    }
+    Ok(())
+}
+
+/// Copy the lock and the packs to `backups/NNNN-<reason>/`; keeps the newest [`MAX_BACKUPS`]. Returns the folder.
+pub fn backup(world: &Path, reason: &str) -> Result<PathBuf, String> {
+    let root = backups_dir(world);
+    io(&root, std::fs::create_dir_all(&root))?;
+    let n = backup_names(world).iter().filter_map(|b| leading_number(b)).max().unwrap_or(0) + 1;
+    let reason: String = reason.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let dir = root.join(format!("{n:04}-{reason}"));
+    io(&dir, std::fs::create_dir_all(dir.join("packs")))?;
+    if lock_path(world).is_file() {
+        io(&dir, std::fs::copy(lock_path(world), dir.join("lock.json")).map(|_| ()))?;
+    }
+    for f in pack_files(&packs_dir(world)) {
+        io(&dir, std::fs::copy(packs_dir(world).join(&f), dir.join("packs").join(&f)).map(|_| ()))?;
+    }
+    let mut names = backup_names(world);
+    while names.len() > MAX_BACKUPS {
+        let old = names.remove(0);
+        let _ = std::fs::remove_dir_all(root.join(old));
+    }
+    Ok(dir)
+}
+
+/// The backup folder names, oldest first.
+pub fn backup_names(world: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(backups_dir(world)) else { return Vec::new() };
+    let mut v: Vec<String> = rd.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    v
+}
+
+/// Put the newest backup back (the current state is backed up first, so this can be undone too). Returns the name restored.
+pub fn restore_latest(world: &Path) -> Result<String, String> {
+    let names = backup_names(world);
+    let latest = names.last().ok_or("there is no backup to restore")?.clone();
+    let src = backups_dir(world).join(&latest);
+    backup(world, "before-restore")?;
+    let dir = packs_dir(world);
+    for f in pack_files(&dir) {
+        io(&dir, std::fs::remove_file(dir.join(f)))?;
+    }
+    io(&dir, std::fs::create_dir_all(&dir))?;
+    for f in pack_files(&src.join("packs")) {
+        io(&dir, std::fs::copy(src.join("packs").join(&f), dir.join(&f)).map(|_| ()))?;
+    }
+    if src.join("lock.json").is_file() {
+        io(&src, std::fs::copy(src.join("lock.json"), lock_path(world)).map(|_| ()))?;
+    } else {
+        let _ = std::fs::remove_file(lock_path(world));
+    }
+    if let Some(mut c) = open(world)? {
+        c.save()?;
+    }
+    Ok(latest)
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------ world gen
+
+/// A content pack's world gen part as a `.mcwg` pack value, for the world gen import code.
+fn as_wg_pack(pack: &ContentPack) -> Option<wg::Pack> {
+    let part = pack.worldgen.as_ref()?;
+    let m = &pack.manifest;
+    Some(wg::Pack {
+        manifest: wg::Manifest {
+            pack_format: 1,
+            name: m.name.clone(),
+            author: m.author.clone(),
+            description: m.description.clone(),
+            config_format: FORMAT_VERSION,
+            engine: m.engine,
+            config_hash: part.config.content_hash_full(),
+            created_by: m.created_by.clone(),
+        },
+        config: part.config.clone(),
+        biomes: part.biomes.clone(),
+        preview: None,
+        warnings: Vec::new(),
+        migrated: part.migrated,
+    })
+}
+
+/// The pack's world gen config mapped onto a world's biome ids (by name; see `mc_worldgen_config::pack::plan_import`). `Ok(None)`: the pack has
+/// no world gen part.
+pub fn plan_worldgen(pack: &ContentPack, registry: &BiomeRegistry) -> Result<Option<ImportPlan>, PackError> {
+    match as_wg_pack(pack) {
+        None => Ok(None),
+        Some(p) => Ok(Some(wg::plan_import(&p, registry)?)),
+    }
+}

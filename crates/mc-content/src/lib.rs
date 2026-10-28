@@ -1,0 +1,20 @@
+//! `mc-content`: content packs (ST-3 of the World Studio rework, `docs/extensions/studio/PLAN.md` section 2).
+//!
+//! * [`pack`]: the `.mcsp` pack - a deterministic zip of a manifest and typed sections (world gen today; entities, spawns, loot, structures and
+//!   textures are carried and checked, their code comes with ST-4 to ST-6). A `.mcwg` is read as pack format 1.
+//! * [`lock`]: `<world>/content/lock.json` - the packs of a world in order and the numeric ids it gave their content (never reused).
+//! * [`world`]: the world's `content/` folder - open and sync, add / remove / order / enable packs, backups and restore, the world gen part.
+//! * [`library`]: `<game dir>/packs/` (and the old `worldgen-packs/`).
+//! * [`wire`]: `MCRS|Content`, the join sync of a world's packs to our clients, cached by hash.
+//!
+//! No game dependencies: the server, the client, the World Studio and the Server Manager all link this crate.
+
+pub mod b64;
+pub mod library;
+pub mod lock;
+pub mod pack;
+pub mod wire;
+pub mod world;
+
+pub use pack::{read, read_file, ContentPack, Manifest, Meta, PackError, Section, Summary, EXTENSION, PACK_FORMAT};
+pub use world::{LoadedPack, WorldContent};
