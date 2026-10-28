@@ -235,9 +235,15 @@ pub fn set_band_block(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: 
         // (an air write into a section the client does not have)
         return true;
     }
+    let old_height = chunk.height_map[(lz << 4 | lx) as usize];
     chunk.update_column_height_after_write(lx, y, lz, id);
+    let new_height = chunk.height_map[(lz << 4 | lx) as usize];
     world.client_block_entity_removed(x, y, z, old_id, id);
     world.client_block_entity_placed(x, y, z, old_id, id);
+    // (WG-D5b: the cells between the old and the new height changed their sky access, as on the server: a roof over the high band shades them)
+    if new_height != old_height {
+        world.band_height_changed(x, z, old_height, new_height);
+    }
     // (WG-D6: the client lights a band row as it lights a core one: a placed torch in the deep band must light its surroundings, the server
     // sends no light changes)
     world.check_light(x, y, z);
@@ -439,6 +445,33 @@ mod tests {
         assert_eq!(w.get_light(LightType::Sky, 8, 305, 8), 15);
         assert!(set_band_block(&mut w, 8, 305, 8, 1, 0));
         assert_eq!(w.get_light(LightType::Sky, 8, 306, 8), 15, "above the block");
+    }
+
+    #[test]
+    fn a_roof_placed_over_the_high_band_shades_the_cells_under_it() {
+        use mc_core::world::LightType;
+        let mut w = World::new(true);
+        w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+        w.insert_chunk(Chunk::empty(0, 0));
+        {
+            let c = w.chunk_mut(0, 0).unwrap();
+            for x in 0..16 {
+                for z in 0..16 {
+                    c.set_block(x, 299, z, 1, 0, true);
+                }
+            }
+            c.populate_height_map(true);
+        }
+        assert_eq!(w.get_light(LightType::Sky, 8, 301, 8), 15);
+        for x in 6..11 {
+            for z in 6..11 {
+                assert!(set_band_block(&mut w, x, 310, z, 1, 0));
+            }
+        }
+        // (the cells between the old height 300 and the new one 311 lost their sky access: light comes in from the sides, 1 less per cell)
+        let col: Vec<i32> = (300..310).map(|y| w.get_light(LightType::Sky, 8, y, 8)).collect();
+        assert_eq!(col, vec![14, 13, 12, 12, 12, 12, 12, 12, 12, 12]);
+        assert_eq!(w.get_light(LightType::Sky, 8, 311, 8), 15, "above the roof");
     }
 
     fn same(a: &Chunk, b: &Chunk) {

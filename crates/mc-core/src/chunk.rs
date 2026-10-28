@@ -152,6 +152,17 @@ impl Section {
         self.non_air == 0
     }
 
+    /// WG-D5b: the section holds light that a reader without the section would not assume: any block light, or sky light other than what a
+    /// missing section of signed index `sy` reads as (the approximation: 0 in the deep band, 15 above the core band). An air section
+    /// that carries light (a cave lit by a torch next door) is worth sending to a client; one that does not is not.
+    pub fn carries_light(&self, sy: i32) -> bool {
+        if self.block_light.iter().any(|&b| b != 0) {
+            return true;
+        }
+        let default = if sy >= 16 { 0xFF } else { 0 };
+        self.sky_light.as_ref().is_some_and(|sky| sky.iter().any(|&b| b != default))
+    }
+
     fn try_get_block(&self, x: i32, y: i32, z: i32) -> Result<i32, ChunkError> {
         let lower = *self.blocks.get((y << 8 | z << 4 | x) as usize).ok_or(ChunkError::ArrayIndexOutOfBounds)? as i32;
         match &self.add {
@@ -1747,6 +1758,26 @@ mod tests {
         root.put("Level", Nbt::Compound(level));
         let mut ticks = Vec::new();
         assert_eq!(Chunk::load_nbt(&root, 0, 0, true, &mut ticks).unwrap_err(), ChunkError::EntitiesNotPorted);
+    }
+
+    /// WG-D5b: an air section is worth sending when its light is not what a missing section of its band reads as.
+    #[test]
+    fn an_air_section_carries_light_when_it_differs_from_a_missing_one() {
+        let deep = Section::new(-16, true);
+        assert!(!deep.carries_light(-1), "a dark deep air section is what a missing one reads as");
+        let mut lit = Section::new(-16, true);
+        lit.set_block_light(3, 4, 5, 1);
+        assert!(lit.carries_light(-1));
+        let mut sky = Section::new(-16, true);
+        sky.set_sky_light(0, 0, 0, 7);
+        assert!(sky.carries_light(-1));
+        // above the core band a missing section is open sky: full sky light is the default, shade is not
+        let mut high = Section::new(256, true);
+        high.sky_light.as_mut().unwrap().fill(0xFF);
+        assert!(!high.carries_light(16));
+        high.set_sky_light(0, 0, 0, 14);
+        assert!(high.carries_light(16));
+        assert!(!Section::new(-16, false).carries_light(-1), "no sky light array, no block light");
     }
 
     /// `WorldChunk.addBlockEntity` -> `setBlockEntityAt` (D147): the block entity is stored only where the block there is

@@ -35,6 +35,8 @@ pub const HIGH_ENTER_Y: f64 = 32.0;
 pub const HIGH_KEEP_Y: f64 = 16.0;
 /// Columns whose band sections are sent (or dropped) per player and tick; the rest waits for the next tick.
 pub const COLUMNS_PER_TICK: usize = 8;
+/// Band sections whose light changed that are sent again per tick (the rest waits for the next tick).
+pub const LIGHT_SECTIONS_PER_TICK: usize = 24;
 /// The window is looked at again at least this often (ticks) when nothing moved.
 pub const PASS_INTERVAL: i32 = 20;
 
@@ -220,7 +222,7 @@ impl Net {
                     }
                     let Some(chunk) = world.chunk(gx, gz) else { continue };
                     for sy in band_sections() {
-                        if window & bit(sy) != 0 && chunk.section_at(sy << 4).is_some_and(|s| !s.is_empty()) {
+                        if window & bit(sy) != 0 && chunk.section_at(sy << 4).is_some_and(|s| !s.is_empty() || s.carries_light(sy)) {
                             exists |= bit(sy);
                         }
                     }
@@ -268,6 +270,46 @@ impl Net {
             for (bx, by, bz) in data::block_entities_in(world, x0, sy * 16, z0, x0 + 16, sy * 16 + 16, z0 + 16) {
                 if let Some(p) = data::block_entity_packet(world, bx, by, bz) {
                     self.send(idx, tick, p.as_ref());
+                }
+            }
+        }
+    }
+
+    /// WG-D5b: the band sections whose light was written this tick (a torch, a roof over the high band's sky, the light that spilled across a
+    /// section edge) go whole to the players that have them. The client relights a block change itself, but it cannot know the light of a
+    /// section it lacks or of one next to a section that arrived with the change, so the server's values are the truth. Players that
+    /// do not have a section yet get it with the window pass (an air section that carries light counts as existing). Called once a tick
+    /// after the block changes went out; with no v2 player the record is dropped.
+    pub(crate) fn proto2_send_band_light(&mut self, world: &mut World) {
+        if world.bounds().is_vanilla() {
+            return;
+        }
+        world.band_light_track = true;
+        if !self.players.iter().any(|p| p.v2.active.is_some()) {
+            world.clear_band_light_dirty();
+            return;
+        }
+        let marks = world.take_band_light_dirty(LIGHT_SECTIONS_PER_TICK);
+        if marks.is_empty() {
+            return;
+        }
+        let mut columns: Vec<((i32, i32), Vec<i32>)> = Vec::new();
+        for (cx, cz, sy) in marks {
+            match columns.iter_mut().find(|(k, _)| *k == (cx, cz)) {
+                Some((_, l)) => l.push(sy),
+                None => columns.push(((cx, cz), vec![sy])),
+            }
+        }
+        for (col, sections) in columns {
+            let Some(holder) = self.chunk_map.holders.get(&col) else { continue };
+            for eid in holder.players.clone() {
+                let Some(idx) = self.players.iter().position(|p| p.eid == eid) else { continue };
+                if self.players[idx].pending_chunks.contains(&col) || !self.v2_to(world, idx) {
+                    continue;
+                }
+                let have: Vec<i32> = sections.iter().copied().filter(|&sy| self.players[idx].v2.has_section(col, sy)).collect();
+                if !have.is_empty() {
+                    self.send_band_sections(world, idx, col, &have);
                 }
             }
         }
