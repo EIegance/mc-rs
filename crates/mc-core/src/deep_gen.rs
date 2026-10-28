@@ -17,8 +17,12 @@
 //!    with a per-column hash). The layer at y 0..4 itself belongs to the core band and is never touched;
 //! 4. caves and ravines: the overworld's carvers (`overworld::carve_chunk`) with the config's deep carver numbers and their own seed; they carve
 //!    stone only, so the bedrock above cannot be breached; cells below the lava level fill with lava;
-//! 5. lava lakes (flat pools with a small dome of air over them) near the bottom;
-//! 6. ores, replacing stone.
+//! 5. the **stone mix** (WG-F6, `stone_mix`): soft 3D-noise blotches of other blocks in the stone (gravel, dirt, obsidian ...);
+//! 6. lava lakes (flat pools with a small dome of air over them) near the bottom;
+//! 7. ores, replacing stone.
+//!
+//! The cave builder (WG-F6) adds to stage 4: the config's extra carvers (large caverns, noise caves, shafts, `overworld::extra_carvers`) run
+//! after the caves and ravines, with the deep carvers' liquid; a config that lists none, and has no stone mix, makes the blocks it always made.
 
 use crate::biome::block;
 use crate::chunk::Section;
@@ -37,6 +41,7 @@ const SALT_CEIL_WHITE: u64 = 0x3c6e_f372_fe94_f82b;
 const SALT_CARVE: i64 = 0x51ed_270b_a54f_f53a;
 const SALT_LAKE: i64 = 0x1f83_d9ab_fb41_bd6b;
 const SALT_ORE: i64 = 0x5be0_cd19_137e_2179;
+const SALT_MIX: u64 = 0x9b05_688c_2b3e_6c1f;
 
 /// `(float) Math.PI`.
 const PI_F: f32 = std::f64::consts::PI as f32;
@@ -161,7 +166,8 @@ impl DeepGenerator {
         }
         // 4. caves and ravines (the overworld's carvers; stone only)
         self.carve(cx, cz, &mut a);
-        // 5. lava lakes, 6. ores
+        // 5. the stone mix, 6. lava lakes, 7. ores
+        self.stone_mix(cx, cz, &mut a);
         self.lava_lakes(cx, cz, &mut a);
         self.ores(cx, cz, &mut a);
         a
@@ -172,8 +178,49 @@ impl DeepGenerator {
         if !k.caves.enabled && !k.ravines.enabled {
             return;
         }
-        let biomes = [0i32; 256];
-        crate::overworld::carve_chunk(self.seed ^ SALT_CARVE, k, cx, cz, a, &biomes, &crate::biome::CustomBiomes::default(), &mut |_, _| {});
+        crate::overworld::carve_chunk_deep(self.seed ^ SALT_CARVE, k, cx, cz, a);
+    }
+
+    /// Blotches of other blocks in the stone: where a smooth 3D noise (sampled every 4 blocks, interpolated) is above the threshold that makes
+    /// `fraction` of the cells, the stone is the entry's block. Entries apply in list order, each only to stone.
+    fn stone_mix(&self, cx: i32, cz: i32, a: &mut [u8]) {
+        for (i, m) in self.cfg.stone_mix.iter().enumerate() {
+            if m.fraction <= 0.0 || !(0..=255).contains(&m.block) {
+                continue;
+            }
+            let (lo, hi) = ((m.min_y - BOTTOM).max(1), (m.max_y - BOTTOM).min(ROWS as i32 - 2));
+            if lo > hi {
+                continue;
+            }
+            let t = mix_threshold(m.fraction);
+            let g0 = lo >> 2;
+            let ny = ((hi >> 2) - g0 + 2) as usize;
+            let seed = mix64(hash(self.seed, SALT_MIX, i as i32, 0) ^ SALT_MIX);
+            let field = grid3(seed, (cx.wrapping_mul(16), g0 * 4, cz.wrapping_mul(16)), (5, ny, 5), m.scale);
+            let id = m.block as u8;
+            for x in 0..16usize {
+                let (gx, fx) = (x >> 2, ((x & 3) as f32 + 0.5) / 4.0);
+                for z in 0..16usize {
+                    let (gz, fz) = (z >> 2, ((z & 3) as f32 + 0.5) / 4.0);
+                    for row in lo..=hi {
+                        let cell = &mut a[at(x as i32, z as i32, row)];
+                        if *cell != block::STONE {
+                            continue;
+                        }
+                        let (gy, fy) = (((row >> 2) - g0) as usize, ((row & 3) as f32 + 0.5) / 4.0);
+                        let v = |dx: usize, dz: usize, dy: usize| field[((gx + dx) * 5 + gz + dz) * ny + gy + dy];
+                        let l = |p: f32, q: f32, s: f32| p + (q - p) * s;
+                        let c00 = l(v(0, 0, 0), v(1, 0, 0), fx);
+                        let c10 = l(v(0, 0, 1), v(1, 0, 1), fx);
+                        let c01 = l(v(0, 1, 0), v(1, 1, 0), fx);
+                        let c11 = l(v(0, 1, 1), v(1, 1, 1), fx);
+                        if l(l(c00, c10, fy), l(c01, c11, fy), fz) > t {
+                            *cell = id;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn lava_lakes(&self, cx: i32, cz: i32, a: &mut [u8]) {
@@ -326,6 +373,61 @@ fn vein(a: &mut [u8], r: &JavaRandom, (cx, cz): (i32, i32), (x, row, z): (i32, i
             }
         }
     }
+}
+
+/// The noise value above which a share `fraction` of the cells lie (the smooth noise of [`grid3`] is close to normal around 0.5).
+fn mix_threshold(fraction: f64) -> f32 {
+    const SIGMA: f64 = 0.135;
+    if fraction >= 0.999 {
+        return -1.0;
+    }
+    let f = fraction.clamp(0.001, 0.999);
+    (0.5 - SIGMA * 0.5513 * (f / (1.0 - f)).ln()) as f32
+}
+
+/// Smooth 3D value noise (0..1, blotches about `scale` blocks wide) at the points of a grid 4 blocks apart: `n` points from the world position
+/// `origin`, index `(gx * n.0... ` as `(ix * n.2 + iz) * n.1 + iy` (x outermost, y innermost).
+fn grid3(seed: u64, origin: (i32, i32, i32), n: (usize, usize, usize), scale: f64) -> Vec<f32> {
+    let axis = |o: i32, count: usize| -> (i32, Vec<(usize, f32)>) {
+        let first = floor_d(o as f64 / scale);
+        let pts = (0..count)
+            .map(|g| {
+                let f = (o as f64 + 4.0 * g as f64) / scale;
+                let i = floor_d(f);
+                let t = f - i as f64;
+                ((i - first) as usize, (t * t * (3.0 - 2.0 * t)) as f32)
+            })
+            .collect();
+        (first, pts)
+    };
+    let (fx, ax) = axis(origin.0, n.0);
+    let (fy, ay) = axis(origin.1, n.1);
+    let (fz, az) = axis(origin.2, n.2);
+    let (nx, ny, nz) = (ax.iter().map(|p| p.0).max().unwrap_or(0) + 2, ay.iter().map(|p| p.0).max().unwrap_or(0) + 2, az.iter().map(|p| p.0).max().unwrap_or(0) + 2);
+    let mut nodes = vec![0f32; nx * ny * nz];
+    for i in 0..nx {
+        for j in 0..ny {
+            for k in 0..nz {
+                let h = mix64(mix64(mix64(seed ^ (fx + i as i32) as u32 as u64).wrapping_add((fy + j as i32) as u32 as u64)).wrapping_add((fz + k as i32) as u32 as u64));
+                nodes[(i * nz + k) * ny + j] = unit(h) as f32;
+            }
+        }
+    }
+    let node = |i: usize, j: usize, k: usize| nodes[(i * nz + k) * ny + j];
+    let l = |p: f32, q: f32, s: f32| p + (q - p) * s;
+    let mut out = vec![0f32; n.0 * n.1 * n.2];
+    for (gx, &(ix, sx)) in ax.iter().enumerate() {
+        for (gz, &(iz, sz)) in az.iter().enumerate() {
+            for (gy, &(iy, sy)) in ay.iter().enumerate() {
+                let x00 = l(node(ix, iy, iz), node(ix + 1, iy, iz), sx);
+                let x10 = l(node(ix, iy + 1, iz), node(ix + 1, iy + 1, iz), sx);
+                let x01 = l(node(ix, iy, iz + 1), node(ix + 1, iy, iz + 1), sx);
+                let x11 = l(node(ix, iy + 1, iz + 1), node(ix + 1, iy + 1, iz + 1), sx);
+                out[(gx * n.2 + gz) * n.1 + gy] = l(l(x00, x10, sy), l(x01, x11, sy), sz);
+            }
+        }
+    }
+    out
 }
 
 /// FNV-1a over the blocks of the sections (the frozen hash of the deep band, `tests/data/worldgen_frozen.txt`).

@@ -402,6 +402,60 @@ fn random_config(r: &mut Rng) -> GenConfig {
     c
 }
 
+/// WG-F6: the cave builder's fields drawn over their validator ranges: the width factors, the liquid, 1-3 extra carvers (any kind, any fill,
+/// sometimes a biome list) on the surface and in the deep band, and a stone mix. Left alone when the draw is not valid together with the config.
+fn add_cave_builder(c: &mut GenConfig, r: &mut Rng) -> bool {
+    use mc_worldgen_config::{ExtraCarver, ExtraKind, Fill, StoneMix};
+    let fills = [Fill::Air, Fill::Water, Fill::Lava];
+    let before = c.clone();
+    let extras = |r: &mut Rng, rows: i32, deep: bool| -> Vec<ExtraCarver> {
+        (0..r.i32(1, 3))
+            .map(|_| {
+                let kind = ExtraKind::ALL[r.i32(0, 2) as usize];
+                let (fl, fh) = kind.frequency_range();
+                let (sl, sh) = kind.size_range();
+                let (a, b) = (r.i32(1, rows - 2), r.i32(1, rows - 2));
+                let mut e = ExtraCarver::new(kind, deep);
+                e.enabled = r.chance(0.9);
+                e.frequency = (r.skewed_f64(fl, (fl + fh) / 4.0, fh) * 100.0).round() / 100.0;
+                e.frequency = e.frequency.clamp(fl, fh);
+                e.size = (r.f64(sl, sh) * 10.0).round() / 10.0;
+                e.size = e.size.clamp(sl, sh);
+                e.min_y = a.min(b);
+                e.max_y = a.max(b);
+                e.fill = fills[r.i32(0, 2) as usize];
+                e.fill_level = r.i32(0, rows - 1);
+                if !deep && r.chance(0.3) {
+                    e.biomes = (0..r.i32(1, 4)).map(|_| r.i32(0, 22)).collect();
+                    e.biomes.sort_unstable();
+                    e.biomes.dedup();
+                }
+                e
+            })
+            .collect()
+    };
+    if r.chance(0.7) {
+        c.carvers.extra = extras(r, 128, false);
+    }
+    c.carvers.liquid = fills[r.i32(0, 2) as usize];
+    c.carvers.caves.size = (r.f64(0.25, 3.0) * 100.0).round() / 100.0;
+    c.carvers.ravines.size = (r.f64(0.25, 3.0) * 100.0).round() / 100.0;
+    c.deep.carvers.liquid = fills[r.i32(0, 2) as usize];
+    c.deep.carvers.caves.size = (r.f64(0.25, 3.0) * 100.0).round() / 100.0;
+    c.deep.carvers.extra = extras(r, 128, true);
+    c.deep.stone_mix = (0..r.i32(0, 3))
+        .map(|_| {
+            let (a, b) = (r.i32(-128, -1), r.i32(-128, -1));
+            StoneMix::new(placeable_block(r), (r.f64(0.0, 1.0) * 100.0).round() / 100.0, (r.f64(8.0, 128.0) * 10.0).round() / 10.0, a.min(b), a.max(b))
+        })
+        .collect();
+    if !validity(c).is_empty() {
+        *c = before;
+        return false;
+    }
+    true
+}
+
 /// WG-F2: puts a custom surface biome with a random shaping toolkit (every part drawn over the validator's whole range) and random surface rules
 /// into the config, placed with a weight that makes it most of the land. The config is left alone when the draw is not valid together with it.
 fn add_shaped_biome(c: &mut GenConfig, r: &mut Rng) -> bool {
@@ -662,6 +716,8 @@ struct Tally {
     mismatches: usize,
     /// Cases that carried a shaped custom biome (WG-F2).
     shaped: usize,
+    /// Cases that carried cave builder fields (WG-F6).
+    caves: usize,
 }
 
 /// One case: returns the problems found (empty = the pipeline equals the server).
@@ -731,6 +787,30 @@ fn check_case(seed: i64, cfg: &GenConfig, cx0: i32, cz0: i32, tally: &mut Tally)
         }
     }
 
+    // (WG-F6) the deep band of a config with cave builder fields: the preview's deep rows are the deep generator's column
+    if !cfg.carvers.extra.is_empty() || !cfg.deep.carvers.extra.is_empty() || !cfg.deep.stone_mix.is_empty() || cfg.carvers.liquid != mc_worldgen_config::Fill::Lava {
+        let deep = run_gen3d(&Request { seed, gen: cfg_arc.clone(), cx0, cz0, n: AREA, deep: true });
+        let dg = mc_core::deep_gen::DeepGenerator::new(seed, &cfg.deep, mc_core::deep_gen::BOTTOM);
+        for &c in &cells {
+            match deep.raw.get(&c) {
+                None => problems.push(format!("the deep preview sent no raw chunk {},{}", c.0, c.1)),
+                Some(d) => {
+                    tally.compared += 1;
+                    let col = dg.column(c.0, c.1);
+                    let nh = d.height();
+                    if (0..256).any(|k| d.ids[k * nh..k * nh + 128] != col[k * 128..(k + 1) * 128]) {
+                        problems.push(format!("the deep rows of chunk {},{} differ from the deep generator", c.0, c.1));
+                    }
+                    // and the rows above are the surface chunk
+                    let s = &server[&c].raw;
+                    if (0..256).any(|k| d.ids[k * nh + 128..(k + 1) * nh] != s.blocks[k * 128..(k + 1) * 128]) {
+                        problems.push(format!("the world rows of the deep preview of chunk {},{} differ from generate()", c.0, c.1));
+                    }
+                }
+            }
+        }
+    }
+
     match (guard(|| server_populated(seed, &cfg_arc, rect)), &preview.failure) {
         (Err(se), Some(pf)) if se.contains(REFUSED) && pf.contains(REFUSED) => tally.refused += 1,
         (Err(se), pf) if se.contains(REFUSED) => problems.push(format!("the server refused the config ({se}) but the preview did not: {pf:?}")),
@@ -787,11 +867,14 @@ fn random_configs_match_the_server() {
     let mut r = Rng(stream);
     // (the shaped biomes of WG-F2 come from their own stream, so the configs of the stream above are the ones they always were)
     let mut r2 = Rng(stream ^ 0xF2F2_F2F2_F2F2);
+    // (and the cave builder of WG-F6 from a third)
+    let mut r3 = Rng(stream ^ 0xF6F6_F6F6_F6F6);
     let mut tally = Tally::default();
     let t0 = Instant::now();
     for case in 0..cases {
         let mut cfg = random_config(&mut r);
         let shaped = case % 3 == 1 && add_shaped_biome(&mut cfg, &mut r2);
+        let caves = case % 3 != 1 && case % 2 == 0 && add_cave_builder(&mut cfg, &mut r3);
         let seed = r.next_u64() as i64;
         let cx0 = r.i32(-512, 512);
         let cz0 = r.i32(-512, 512);
@@ -802,6 +885,7 @@ fn random_configs_match_the_server() {
         }
         tally.cases += 1;
         tally.shaped += shaped as usize;
+        tally.caves += caves as usize;
         let problems = check_case(seed, &cfg, cx0, cz0, &mut tally);
         if !problems.is_empty() {
             tally.mismatches += problems.len();
@@ -814,10 +898,11 @@ fn random_configs_match_the_server() {
     }
     let secs = t0.elapsed().as_secs_f64();
     eprintln!(
-        "WG-B7 exactness fuzz: {} cases, {} chunk comparisons (map, raw, populated), {} refused by the generator (population check skipped), {} mismatches, {} cases with a shaped biome (WG-F2), {secs:.1} s (stream {stream:#x})",
-        tally.cases, tally.compared, tally.refused, tally.mismatches, tally.shaped
+        "WG-B7 exactness fuzz: {} cases, {} chunk comparisons (map, raw, populated, deep), {} refused by the generator (population check skipped), {} mismatches, {} cases with a shaped biome (WG-F2), {} with cave builder fields (WG-F6), {secs:.1} s (stream {stream:#x})",
+        tally.cases, tally.compared, tally.refused, tally.mismatches, tally.shaped, tally.caves
     );
     assert!(tally.shaped * 8 >= tally.cases.saturating_sub(2) / 3, "the shaped-biome cases are being skipped");
+    assert!(tally.caves * 8 >= tally.cases.saturating_sub(2) / 3, "the cave builder cases are being skipped");
     assert_eq!(tally.mismatches, 0, "the World Studio pipeline differs from the server generator (see the MISMATCH lines above)");
 }
 

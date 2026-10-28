@@ -106,6 +106,7 @@ impl WorldgenConfig {
     pub fn hash_input(&self) -> String {
         let Value::Object(mut map) = self.gen_value() else { unreachable!("GenConfig is a struct") };
         strip_default_additions(&mut map);
+        strip_default_cave_builder(&mut map);
         strip_default_deep(&mut map);
         strip_empty_bands(&mut map);
         map.insert("format".into(), Value::from(FORMAT_VERSION));
@@ -214,9 +215,40 @@ fn strip_default_additions(map: &mut Map<String, Value>) {
 /// The deep section (WG-D8) is left out of the hash while it is the default one: the version files and chunk stamps of configs made before it
 /// existed keep their names. A config that changes any deep number hashes apart.
 fn strip_default_deep(map: &mut Map<String, Value>) {
-    let default = serde_json::to_value(crate::types::DeepConfig::default()).expect("DeepConfig serialises");
-    if map.get("deep") == Some(&default) {
+    // (the default, seen through the same strips as the document)
+    let mut default = Map::new();
+    default.insert("deep".into(), serde_json::to_value(crate::types::DeepConfig::default()).expect("DeepConfig serialises"));
+    strip_default_cave_builder(&mut default);
+    if map.get("deep") == default.get("deep") {
         map.remove("deep");
+    }
+}
+
+/// The cave builder's keys (WG-F6) are left out of the hash while they hold what an older file implies (lava, no extra carvers, size 1, no stone mix):
+/// every config made before them keeps its hash, and so do its version files and chunk stamps.
+fn strip_default_cave_builder(map: &mut Map<String, Value>) {
+    fn carvers(v: Option<&mut Value>) {
+        let Some(Value::Object(k)) = v else { return };
+        if k.get("liquid").and_then(Value::as_str) == Some("lava") {
+            k.remove("liquid");
+        }
+        if k.get("extra").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            k.remove("extra");
+        }
+        for key in ["caves", "ravines"] {
+            if let Some(Value::Object(o)) = k.get_mut(key) {
+                if o.get("size").and_then(Value::as_f64) == Some(1.0) {
+                    o.remove("size");
+                }
+            }
+        }
+    }
+    carvers(map.get_mut("carvers"));
+    if let Some(Value::Object(d)) = map.get_mut("deep") {
+        carvers(d.get_mut("carvers"));
+        if d.get("stone_mix").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            d.remove("stone_mix");
+        }
     }
 }
 

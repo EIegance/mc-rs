@@ -76,6 +76,8 @@ const fn block(pat: &'static str, label: &'static str, tip: &'static str) -> Spe
 }
 
 const ORE_DIST: &[(&str, &str)] = &[("linear", "Linear"), ("triangular", "Triangular")];
+/// What carved cells below the fill level become (`Fill`, WG-F6).
+pub const FILLS: &[(&str, &str)] = &[("lava", "Lava"), ("water", "Water"), ("air", "Nothing (air)")];
 const BIOME_KINDS: &[(&str, &str)] = &[
     ("beach", "Beach"),
     ("desert", "Desert"),
@@ -139,6 +141,13 @@ pub static SPECS: &[Spec] = &[
     int("carvers.range", "Reach (chunks)", 2, 16, "How many chunks around a chunk a cave or ravine start can lie (2 or more: a tunnel is reach * 16 - 16 blocks long). Vanilla 8."),
     int("carvers.lava_level", "Lava below y", 0, Y - 1, "Carved cells below this layer fill with lava. Vanilla 10."),
     int("carvers.max_y", "Highest carved y", 1, YT - 1, "Carving stops at this layer (or the top of the terrain, whichever is lower). Vanilla 120; tall mountains need more."),
+    Spec {
+        pat: "carvers.liquid",
+        label: "Fills with",
+        kind: Kind::Choice(FILLS),
+        tip: "What the carved cells below the lava level become: lava (vanilla), water (flooded caves) or nothing. Extra carvers have their own fill.",
+        cross: false,
+    },
     boolean("carvers.caves.enabled", "Caves", "Off = no caves."),
     int("carvers.caves.count_max", "Caves per start (max)", 1, 1000, "Caves per start: a random number below a random number below a random number below this. Vanilla 40."),
     dec("carvers.caves.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "Only one start in this many has caves: lower = more caves. Vanilla 15. Decimals are allowed: 2.5 means a chance of 2 in 5."),
@@ -146,12 +155,14 @@ pub static SPECS: &[Spec] = &[
     int("carvers.caves.y_off", "Start height offset", 1, YT, "See the start height span. Vanilla 8."),
     dec("carvers.caves.room_chance", "Round room (1 cave in)", 1.0, 100_000.0, 0.1, "One cave in this many starts with a round room. Vanilla 4. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("carvers.caves.extra_tunnels", "Tunnels out of a room (max)", 1, 100, "A room adds up to this many tunnels. Vanilla 4."),
+    flt("carvers.caves.size", "Width factor", 0.25, 3.0, "How wide the tunnels and rooms are compared with vanilla: 2 = twice as wide. Vanilla 1."),
     boolean("carvers.ravines.enabled", "Ravines", "Off = no ravines."),
     dec("carvers.ravines.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "One start in this many has a ravine: lower = more ravines. Vanilla 50. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("carvers.ravines.y_span", "Start height span", 1, YT, "A ravine starts at a random height below a random number below this plus the offset, plus the minimum. Vanilla 40."),
     int("carvers.ravines.y_off", "Start height offset", 1, YT, "See the start height span. Vanilla 8."),
     int("carvers.ravines.y_min", "Lowest start y", 0, YT - 1, "Added to the start height. Vanilla 20."),
     pos("carvers.ravines.height_ratio", "Height over width", "How tall the ravine's cross-section is compared with its width. Vanilla 3."),
+    flt("carvers.ravines.size", "Width factor", 0.25, 3.0, "How wide the ravines are compared with vanilla: 2 = twice as wide. Vanilla 1."),
     // -- features
     dec("features.water_lake_chance", "Water lake (1 chunk in)", 1.0, CHANCE as f64, 0.1, "A water lake is tried in one chunk in this many (not in deserts). Vanilla 4. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("features.water_lake_y", "Water lake height", 1, Y, "A water lake lies below a random layer under this. Vanilla 128."),
@@ -296,6 +307,13 @@ pub static SPECS: &[Spec] = &[
     int("deep.carvers.range", "Reach (chunks)", 2, 16, "How many chunks around a chunk a deep cave or ravine start can lie (2 or more)."),
     int("deep.carvers.lava_level", "Lava below row", 0, 127, "Carved cells below this row fill with lava. Rows count up from the bottom (y -128): 20 is y -108."),
     int("deep.carvers.max_y", "Highest carved row", 1, 127, "Carving stops at this row (counted up from y -128; 118 is y -10)."),
+    Spec {
+        pat: "deep.carvers.liquid",
+        label: "Fills with",
+        kind: Kind::Choice(FILLS),
+        tip: "What the carved cells below the lava row become: lava, water (a flooded deep layer) or nothing. Extra carvers have their own fill.",
+        cross: false,
+    },
     boolean("deep.carvers.caves.enabled", "Caves", "Off = no deep caves."),
     int("deep.carvers.caves.count_max", "Caves per start (max)", 1, 1000, "Caves per start: a random number below a random number below a random number below this."),
     dec("deep.carvers.caves.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "Only one start in this many has caves: lower = more caves. Decimals are allowed: 2.5 means a chance of 2 in 5."),
@@ -303,12 +321,14 @@ pub static SPECS: &[Spec] = &[
     int("deep.carvers.caves.y_off", "Start height offset", 1, 128, "See the start height span."),
     dec("deep.carvers.caves.room_chance", "Round room (1 cave in)", 1.0, 100_000.0, 0.1, "One cave in this many starts with a round room. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("deep.carvers.caves.extra_tunnels", "Tunnels out of a room (max)", 1, 100, "A room adds up to this many tunnels."),
+    flt("deep.carvers.caves.size", "Width factor", 0.25, 3.0, "How wide the deep tunnels and rooms are compared with the default: 2 = twice as wide."),
     boolean("deep.carvers.ravines.enabled", "Ravines", "Off = no deep ravines."),
     dec("deep.carvers.ravines.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "One start in this many has a ravine: lower = more ravines. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("deep.carvers.ravines.y_span", "Start height span", 1, 128, "A ravine starts at a random row below a random number below this plus the offset, plus the minimum."),
     int("deep.carvers.ravines.y_off", "Start height offset", 1, 128, "See the start height span."),
     int("deep.carvers.ravines.y_min", "Lowest start row", 0, 127, "Added to the start height."),
     pos("deep.carvers.ravines.height_ratio", "Height over width", "How tall the ravine's cross-section is compared with its width."),
+    flt("deep.carvers.ravines.size", "Width factor", 0.25, 3.0, "How wide the deep ravines are compared with the default: 2 = twice as wide."),
     block("deep.ores[].block", "Block", "The ore block id. Veins replace stone."),
     int("deep.ores[].size", "Vein size", 1, 64, "Up to this many blocks per vein."),
     dec("deep.ores[].count", "Veins per chunk", 0.0, 1000.0, 0.05, "How many veins are tried in every chunk. Decimals are allowed: 2.5 means 2, and one more half of the time."),
@@ -382,7 +402,7 @@ impl Page {
         match self {
             Page::Biomes => "How big the biomes are, how often each one is picked, rivers and special regions.",
             Page::Ores => "Every ore: the block, how many veins per chunk, how big and at which heights.",
-            Page::Caves => "Caves and ravines: how often, how big, at which heights, where the lava starts.",
+            Page::Caves => "Caves and ravines: how often, how big, at which heights, where the lava starts. Start from a preset, then add large caverns, noise caves or vertical shafts of your own.",
             Page::Lakes => "Water and lava lakes, dungeons and springs.",
             Page::Decoration => "Trees, flowers, grass and patches: the numbers every biome shares, their heights, and the counts per biome.",
             Page::Structures => "Villages, temples, strongholds and mineshafts.",
@@ -390,7 +410,7 @@ impl Page {
             Page::SeaLevel => "Where the water stands, and the beach band around it.",
             Page::Vertical => "Biomes that depend on height: rules that give a layer of the world (under y 0, the peaks above y 200 ...) its own biome with its own colours, climate, blocks, decoration and mobs.",
             Page::Surface => "New biomes for the land: a biome of your own (terrain shape, climate, colours, blocks, decoration, mobs) and where the world puts it: a weighted row of the biome pick, a rare variant like the mushroom island, or a sub-biome like the hills.",
-            Page::Deep => "The layer under the bedrock of a world that reaches below y 0 (down to -128): its bedrock, caves, ores and lava. Untouched parts of it are never saved; they are made again from the seed.",
+            Page::Deep => "The layer under the bedrock of a world that reaches below y 0 (down to -128): its bedrock, caves and extra carvers, stone mix, ores and lava. Untouched parts of it are never saved; they are made again from the seed.",
         }
     }
 
@@ -405,9 +425,11 @@ impl Page {
             ],
             Page::Ores => &[Section::Ores],
             Page::Caves => &[
-                Section::Fields("Caves and ravines", &["carvers.range", "carvers.lava_level", "carvers.max_y"]),
+                Section::CavePreset(false),
+                Section::Fields("Caves and ravines", &["carvers.range", "carvers.lava_level", "carvers.max_y", "carvers.liquid"]),
                 Section::Fields("Caves", &["carvers.caves.*"]),
                 Section::Fields("Ravines", &["carvers.ravines.*"]),
+                Section::ExtraCarvers(false),
             ],
             Page::Lakes => &[
                 Section::Fields("Water lakes", &["features.water_lake_*"]),
@@ -451,9 +473,12 @@ impl Page {
             Page::Deep => &[
                 Section::Fields("Deep layer", &["deep.enabled"]),
                 Section::Fields("Bedrock", &["deep.ceiling_*", "deep.floor_*"]),
-                Section::Fields("Caves and ravines", &["deep.carvers.range", "deep.carvers.lava_level", "deep.carvers.max_y"]),
+                Section::CavePreset(true),
+                Section::Fields("Caves and ravines", &["deep.carvers.range", "deep.carvers.lava_level", "deep.carvers.max_y", "deep.carvers.liquid"]),
                 Section::Fields("Caves", &["deep.carvers.caves.*"]),
                 Section::Fields("Ravines", &["deep.carvers.ravines.*"]),
+                Section::ExtraCarvers(true),
+                Section::StoneMix,
                 Section::DeepOres,
                 Section::Fields("Lava lakes", &["deep.lava_lake_*"]),
             ],
@@ -474,6 +499,12 @@ pub enum Section {
     Ores,
     /// The deep band's ore list (`deep.ores`).
     DeepOres,
+    /// The cave presets (WG-F6): a dropdown that replaces the page's carver config (`deep` = the deep band's).
+    CavePreset(bool),
+    /// The extra carvers (`carvers.extra` / `deep.carvers.extra`, WG-F6): its own list editor, no generated rows.
+    ExtraCarvers(bool),
+    /// The deep band's stone mix (`deep.stone_mix`, WG-F6): its own list editor.
+    StoneMix,
     /// The per-biome decoration counts.
     Decorators,
     /// The vertical biome rules (`bands`, WG-E3): its own editor, no generated rows.
@@ -493,6 +524,10 @@ impl Section {
             Section::BiomeTable => "Biome rarity",
             Section::Ores => "Ores",
             Section::DeepOres => "Deep ores",
+            Section::CavePreset(_) => "Preset",
+            Section::ExtraCarvers(false) => "Extra carvers",
+            Section::ExtraCarvers(true) => "Extra deep carvers",
+            Section::StoneMix => "Stone mix",
             Section::Decorators => "Counts per biome",
             Section::Bands => "Rules",
             Section::BandBiomes => "Band biomes",
@@ -508,6 +543,10 @@ impl Section {
             Section::BiomeTable => pattern.starts_with("layers.biome_table["),
             Section::Ores => pattern.starts_with("ores["),
             Section::DeepOres => pattern.starts_with("deep.ores["),
+            Section::CavePreset(_) => false,
+            Section::ExtraCarvers(false) => pattern.starts_with("carvers.extra["),
+            Section::ExtraCarvers(true) => pattern.starts_with("deep.carvers.extra["),
+            Section::StoneMix => pattern.starts_with("deep.stone_mix["),
             Section::Decorators => pattern.starts_with("decorators["),
             Section::Bands => pattern.starts_with("bands["),
             Section::BandBiomes => pattern.starts_with("band_biomes["),
@@ -768,8 +807,8 @@ mod tests {
         for page in Page::ALL {
             assert!(!page.intro().is_empty());
             for (n, sec) in page.sections().iter().enumerate() {
-                // (the vertical biome lists are empty in vanilla: their rows come from the entries the user adds)
-                if matches!(sec, Section::Bands | Section::BandBiomes | Section::SurfaceBiomes | Section::Placement) {
+                // (the vertical biome lists and the cave builder's lists are empty in vanilla: their rows come from the entries the user adds)
+                if matches!(sec, Section::Bands | Section::BandBiomes | Section::SurfaceBiomes | Section::Placement | Section::CavePreset(_) | Section::ExtraCarvers(_) | Section::StoneMix) {
                     continue;
                 }
                 assert!(insts.iter().any(|i| sec.covers(&i.pattern)), "{} section {n} ({}) is empty", page.title(), sec.title());

@@ -556,6 +556,49 @@ fn a_start_belongs_to_one_config_so_neighbouring_new_chunks_agree() {
     });
 }
 
+/// WG-F6: the extra carvers (caverns) of the new config. A start belongs to one config: within the old carvers' band of an old chunk it is the old
+/// config's (which has no extras), so the zone next to the old chunks has no cavern at all; further out the new config's caverns exist and two new
+/// chunks agree on a cavern across their border.
+#[test]
+fn extra_carvers_belong_to_the_new_config_beyond_the_band_of_the_old_chunks() {
+    big(|| {
+        use mc_worldgen_config::{ExtraCarver, ExtraKind};
+        let cavern = ExtraCarver { frequency: 0.6, size: 12.0, min_y: 15, max_y: 50, ..ExtraCarver::new(ExtraKind::Caverns, false) };
+        let with = fixture_with(carver_variant("caverns", |c| c.extra = vec![cavern.clone()]));
+        let plain = fixture_with(carver_variant("plain", |_| {}));
+        let mut a = with.generator(Some(with.context(|_, _| true)));
+        let mut b = plain.generator(Some(plain.context(|_, _| true)));
+        let air_added = |a: &mut OverworldGenerator, b: &mut OverworldGenerator, cx: i32, cz: i32| {
+            let (m, p) = (make(a, cx, cz), make(b, cx, cz));
+            (0..m.blocks.len()).filter(|&i| m.blocks[i] == 0 && p.blocks[i] != 0 && m.terrain_after_surface[i] != 0).count()
+        };
+        let near: usize = (3..=4).flat_map(|cx| (-1..=3).map(move |cz| (cx, cz))).map(|(cx, cz)| air_added(&mut a, &mut b, cx, cz)).sum();
+        assert_eq!(near, 0, "next to the old chunks every start is the old config's: no cavern");
+        let far: usize = (16..=19).flat_map(|cx| (0..=3).map(move |cz| (cx, cz))).map(|(cx, cz)| air_added(&mut a, &mut b, cx, cz)).sum();
+        assert!(far > 2000, "far from the old chunks the new config's caverns exist: {far}");
+        // two new chunks agree on a cavern over their border
+        let (mut both, mut one) = (0, 0);
+        for cx in 16..19 {
+            for cz in 0..=3 {
+                let (l, r) = (make(&mut a, cx, cz), make(&mut a, cx + 1, cz));
+                let (lp, rp) = (make(&mut b, cx, cz), make(&mut b, cx + 1, cz));
+                for z in 0..16 {
+                    for y in 15..=50 {
+                        let nl = l.blocks[15 << 11 | z << 7 | y] == 0 && lp.blocks[15 << 11 | z << 7 | y] != 0;
+                        let nr = r.blocks[z << 7 | y] == 0 && rp.blocks[z << 7 | y] != 0;
+                        match (nl, nr) {
+                            (true, true) => both += 1,
+                            (true, false) | (false, true) => one += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        assert!(both > 100 && one * 4 < both, "a cavern crosses the border of two new chunks: {both} cells on both sides, {one} on one");
+    });
+}
+
 #[test]
 fn rivers_of_the_old_chunks_run_on_into_the_zone() {
     big(|| {

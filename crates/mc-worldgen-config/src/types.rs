@@ -490,11 +490,25 @@ pub struct CarverConfig {
     pub lava_level: i32,
     /// Carving stops at this y (120).
     pub max_y: i32,
+    /// What carved cells below `lava_level` become (WG-F6): lava as in 1.6.4, or water, or air. Left out of the config hash while lava.
+    #[serde(default = "crate::caves::Fill::lava")]
+    pub liquid: crate::caves::Fill,
+    /// Carvers in addition to the caves and ravines (WG-F6): large caverns, noise caves, shafts. Empty (vanilla) = none; left out of the hash while empty.
+    #[serde(default)]
+    pub extra: Vec<crate::caves::ExtraCarver>,
 }
 
 impl Default for CarverConfig {
     fn default() -> Self {
-        Self { range: 8, caves: CaveConfig::default(), ravines: RavineConfig::default(), lava_level: 10, max_y: 120 }
+        Self {
+            range: 8,
+            caves: CaveConfig::default(),
+            ravines: RavineConfig::default(),
+            lava_level: 10,
+            max_y: 120,
+            liquid: crate::caves::Fill::Lava,
+            extra: Vec::new(),
+        }
     }
 }
 
@@ -516,11 +530,18 @@ pub struct CaveConfig {
     pub room_chance: f64,
     /// A room adds `nextInt(extra_tunnels)` tunnels (4).
     pub extra_tunnels: i32,
+    /// A factor on the width of the tunnels and rooms (WG-F6, 1 = vanilla; left out of the hash at 1).
+    #[serde(default = "one")]
+    pub size: f64,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 impl Default for CaveConfig {
     fn default() -> Self {
-        Self { enabled: true, count_max: 40, rarity: 15.0, y_span: 120, y_off: 8, room_chance: 4.0, extra_tunnels: 4 }
+        Self { enabled: true, count_max: 40, rarity: 15.0, y_span: 120, y_off: 8, room_chance: 4.0, extra_tunnels: 4, size: 1.0 }
     }
 }
 
@@ -538,11 +559,14 @@ pub struct RavineConfig {
     pub y_min: i32,
     /// Height of the ellipsoid over its width (3).
     pub height_ratio: f64,
+    /// A factor on the width of the ravine (WG-F6, 1 = vanilla; left out of the hash at 1).
+    #[serde(default = "one")]
+    pub size: f64,
 }
 
 impl Default for RavineConfig {
     fn default() -> Self {
-        Self { enabled: true, rarity: 50.0, y_span: 40, y_off: 8, y_min: 20, height_ratio: 3.0 }
+        Self { enabled: true, rarity: 50.0, y_span: 40, y_off: 8, y_min: 20, height_ratio: 3.0, size: 1.0 }
     }
 }
 
@@ -881,16 +905,21 @@ pub struct DeepConfig {
     pub lava_lake_max_y: i32,
     /// The largest radius of a lava lake, in blocks.
     pub lava_lake_radius: i32,
+    /// Blotches of other blocks in the stone (WG-F6: gravel, dirt, obsidian ...), in list order. Empty (the default) = plain stone.
+    #[serde(default)]
+    pub stone_mix: Vec<crate::caves::StoneMix>,
 }
 
 impl Default for DeepConfig {
     fn default() -> Self {
         let carvers = CarverConfig {
             range: 6,
-            caves: CaveConfig { enabled: true, count_max: 40, rarity: 4.0, y_span: 110, y_off: 8, room_chance: 4.0, extra_tunnels: 4 },
-            ravines: RavineConfig { enabled: true, rarity: 30.0, y_span: 40, y_off: 8, y_min: 12, height_ratio: 3.0 },
+            caves: CaveConfig { enabled: true, count_max: 40, rarity: 4.0, y_span: 110, y_off: 8, room_chance: 4.0, extra_tunnels: 4, size: 1.0 },
+            ravines: RavineConfig { enabled: true, rarity: 30.0, y_span: 40, y_off: 8, y_min: 12, height_ratio: 3.0, size: 1.0 },
             lava_level: 20,
             max_y: 118,
+            liquid: crate::caves::Fill::Lava,
+            extra: Vec::new(),
         };
         let l = |block, size, count, min_y, max_y| OreSpec { block, size, count, min_y, max_y, dist: OreDist::Linear };
         Self {
@@ -911,6 +940,7 @@ impl Default for DeepConfig {
             lava_lake_chance: 6.0,
             lava_lake_max_y: -104,
             lava_lake_radius: 6,
+            stone_mix: Vec::new(),
         }
     }
 }

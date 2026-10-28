@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::types::{biome, BandBiome, GenConfig, OreDist, YRange, SPAWNABLE};
+use crate::types::{biome, BandBiome, CarverConfig, GenConfig, OreDist, YRange, SPAWNABLE};
 
 /// One problem: where (`terrain.sea_level`, `ores[3].max_y`) and what.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +78,10 @@ const MAX_TALL_Y: i32 = 512;
 const MAX_ATTEMPTS: i32 = 10_000;
 /// The rows of the deep band (8 sections): the carvers of the deep generator work on a column this tall.
 pub const DEEP_ROWS: i32 = 128;
+/// The most extra carvers (WG-F6) one carver config holds.
+pub const MAX_EXTRA_CARVERS: usize = 8;
+/// The most stone mix entries (WG-F6) of the deep band.
+pub const MAX_STONE_MIX: usize = 8;
 
 impl Validator<'_> {
     fn err(&mut self, path: &str, message: String) {
@@ -299,6 +303,35 @@ impl Validator<'_> {
         self.int("carvers.ravines.y_off", r.y_off, 1, MAX_TALL_Y);
         self.int("carvers.ravines.y_min", r.y_min, 0, MAX_TALL_Y - 1);
         self.positive("carvers.ravines.height_ratio", r.height_ratio);
+        self.cave_builder("carvers", k, MAX_TALL_Y);
+    }
+
+    /// The cave builder's keys of one carver config (WG-F6): the width factors, and the extra carvers. `rows` is the height of the carvers' block array.
+    fn cave_builder(&mut self, p: &str, k: &CarverConfig, rows: i32) {
+        self.float(&format!("{p}.caves.size"), k.caves.size, 0.25, 3.0);
+        self.float(&format!("{p}.ravines.size"), k.ravines.size, 0.25, 3.0);
+        if k.extra.len() > MAX_EXTRA_CARVERS {
+            self.err(&format!("{p}.extra"), format!("at most {MAX_EXTRA_CARVERS} extra carvers (got {})", k.extra.len()));
+        }
+        for (i, e) in k.extra.iter().enumerate() {
+            let q = format!("{p}.extra[{i}]");
+            let (f_lo, f_hi) = e.kind.frequency_range();
+            let (s_lo, s_hi) = e.kind.size_range();
+            self.float(&format!("{q}.frequency"), e.frequency, f_lo, f_hi);
+            self.float(&format!("{q}.size"), e.size, s_lo, s_hi);
+            self.int(&format!("{q}.min_y"), e.min_y, 1, rows - 2);
+            self.int(&format!("{q}.max_y"), e.max_y, 1, rows - 2);
+            if e.min_y > e.max_y {
+                self.err(&q, format!("min_y ({}) must not be above max_y ({})", e.min_y, e.max_y));
+            }
+            self.int(&format!("{q}.fill_level"), e.fill_level, 0, rows - 1);
+            if e.biomes.len() > 64 {
+                self.err(&format!("{q}.biomes"), "at most 64 biomes".into());
+            }
+            for (j, &b) in e.biomes.iter().enumerate() {
+                self.biome_id(&format!("{q}.biomes[{j}]"), b);
+            }
+        }
     }
 
     fn decorators(&mut self, c: &GenConfig) {
@@ -507,6 +540,21 @@ impl Validator<'_> {
         }
         self.int("deep.lava_lake_max_y", d.lava_lake_max_y, -DEEP_ROWS + 8, -1);
         self.int("deep.lava_lake_radius", d.lava_lake_radius, 2, 12);
+        self.cave_builder("deep.carvers", k, DEEP_ROWS);
+        if d.stone_mix.len() > MAX_STONE_MIX {
+            self.err("deep.stone_mix", format!("at most {MAX_STONE_MIX} entries (got {})", d.stone_mix.len()));
+        }
+        for (i, m) in d.stone_mix.iter().enumerate() {
+            let p = format!("deep.stone_mix[{i}]");
+            self.block(&format!("{p}.block"), m.block);
+            self.float(&format!("{p}.fraction"), m.fraction, 0.0, 1.0);
+            self.float(&format!("{p}.scale"), m.scale, 8.0, 128.0);
+            self.int(&format!("{p}.min_y"), m.min_y, -DEEP_ROWS, -1);
+            self.int(&format!("{p}.max_y"), m.max_y, -DEEP_ROWS, -1);
+            if m.min_y > m.max_y {
+                self.err(&p, format!("min_y ({}) must not be above max_y ({})", m.min_y, m.max_y));
+            }
+        }
     }
 
     /// The shaping toolkit and the surface rules of one custom biome (WG-F2).

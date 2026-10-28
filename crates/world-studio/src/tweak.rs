@@ -64,7 +64,7 @@ impl Page {
                 Mode::Caves,
                 Change::None,
                 Change3d::Carvers,
-                "Shown in the 3D view, switched to the caves x-ray. Remakes the caves, ravines and decoration; the terrain is kept. The seed map does not show caves.",
+                "Shown in the 3D view, switched to the caves x-ray (air pockets and the walls around them): a preset or an extra carver shows at once. Remakes the caves, ravines, extra carvers and decoration; the terrain is kept. The seed map does not show caves.",
             ),
             Page::Ores => w(
                 Show::View3d,
@@ -92,7 +92,7 @@ impl Page {
                 Mode::Surface,
                 Change::None,
                 Change3d::Deep,
-                "Shown in the 3D view with \"Deep layer\" ticked: the view then reaches down to y -128; lower \"Cut above y\" below 0 to look into it. Remakes the deep layer only; the seed map does not show it.",
+                "Shown in the 3D view with \"Deep layer\" ticked: the view then reaches down to y -128; lower \"Cut above y\" below 0 to look into it, or switch to the caves x-ray to see the deep caves, caverns and shafts. Remakes the deep layer only; the seed map does not show it.",
             ),
             Page::Vertical => w(
                 Show::Side,
