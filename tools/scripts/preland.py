@@ -361,11 +361,11 @@ def run_local(p, crates, profiles, tag):
     {"clippy": (ok, detail, log), "tests": (ok, detail, log)}; a step with nothing to do is absent, and the tests are absent
     after a failed clippy."""
     out = {}
+    if crates is not None and not crates:
+        return out
     env = testpar.cargo_env()
     testpar.heavy_slot()  # one of the machine-wide full-run slots; the testpar child below must not take a second one
     LOCAL_TARGET.mkdir(parents=True, exist_ok=True)
-    if crates is not None and not crates:
-        return out
     if p["rust"]:
         log = REPORTS / f"preland-{tag}-local-clippy.log"
         rc = run_low([testpar.cargo_exe(env), *local_clippy_args(crates)], log, env)
