@@ -2,10 +2,10 @@
 
   python -I tools/scripts/wgbench.py                  PC, release, the default run (radius 10, 4 seeds, 5 runs)
   python -I tools/scripts/wgbench.py -- --radius 6 --runs 3 --seeds 12345,1 [--no-structures] [--large] [--quick]
-  python -I tools/scripts/wgbench.py --vm aws|oracle [--force-disk]  the same on a VM through `remote.py test` (which only runs tests:
+  python -I tools/scripts/wgbench.py --vm azure|oracle [--force-disk]  the same on a VM through `remote.py test` (which only runs tests:
                                                       tests/worldgen_bench.rs wraps the example), then the summary is
                                                       fetched from the test's log; arguments after `--` must be one
-                                                      word on a VM (`--vm oracle -- --quick`), or none for the default run
+                                                      word on a VM (`--vm azure -- --quick`), or none for the default run
 
 Both print the same summary format; compare the hash column (identical on every machine) before the times.
 """

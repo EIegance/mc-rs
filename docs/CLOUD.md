@@ -119,7 +119,7 @@ VM evidence (Oracle VM, code commit 900b417):
 
 ## remote.py: the PC hands its heavy jobs to the VMs (D218)
 
-`tools/scripts/remote.py` drives the Linux VMs over ssh. **AWS was shut down on 2026-10-28 (credits): `--vm oracle` is the only VM and the default.** The old default, the EC2
+`tools/scripts/remote.py` drives the Linux VMs over ssh. **AWS was shut down on 2026-10-28 (credits). The default VM is `azure` (see "Azure build VM" below); `--vm oracle` is the second.** The old default, the EC2
 m7g.4xlarge in us-east-2 (key `~/.ssh/mcrs-aws.pem`, all goldens), is gone: its goldens were copied AWS -> Oracle, and the
 AWS-only ones are backed up to `D:/mc-golden-backup/aws`. `--vm aws` is still a name `remote.py` accepts, but it no longer
 answers. Oracle (x86_64, 20 vCPU / 48 GB, key `~/.ssh/oracle_build.key`) runs all jobs and the mutation runs. `--vm gcp` (the old 48 vCPU VM) stays in `VMS` only until its
@@ -175,6 +175,23 @@ How `aws` was made a full replacement (repeat these steps for a new VM):
 3. Goldens: the VM-to-VM rsync from a VM that has them (`rsync -a --exclude region.tmp -e "ssh -i <tmp key>" ./ aws:mc-rs/oracle/golden/`,
    11 GB in 5 min, temporary key removed afterwards). From the PC the sources are `oracle/golden` plus `D:\mc-golden-backup\{pc,gcp,oracle}`
    (`backup_goldens.py`); their union has the same 632 names as the GCP set, except the 51 goldens captured after the backups.
+
+## Azure build VM (2026-10-28): the default heavy VM
+
+| | |
+|---|---|
+| Machine | Standard D16as_v6, Ubuntu 24.04, x86_64 (AMD EPYC), 16 vCPU, 62 GB RAM, 495 GB disk |
+| Login | `ssh -i ~/.ssh/mcrs-build_key.pem azureuser@20.3.145.205` (user `azureuser`, not `ubuntu`); `remote.py` name `azure` |
+| Cost | $0.726/h while allocated. **Deallocate it from the Azure portal when idle** - a shutdown inside the OS (`shutdown`, `poweroff`) still bills compute |
+| Role | `remote.py` default (`DEFAULT_VM`), first of `AUTO_VMS`, in `GOLDENS_VMS`: preland, the land check, `land.py --full`'s verify, tests, clippy, captures. The screenshot pass of `land.py --full` stays on the PC (GPU) |
+| Not for | `remote.py perf` / `perf_serve.py` / `soak_serve.py` instruction counts: the VM exposes no PMU (`perf stat -e instructions` finds no event), so those stay on `--vm oracle` |
+| IP | the public IP changes if the VM is deallocated without a static address: update `host` in `tools/scripts/remote.py` (and `golden_diff.py`) |
+
+Set-up, as done (the AWS recipe above with `azureuser`; ~15 min plus the golden copy):
+1. `sudo apt-get install build-essential cmake pkg-config libssl-dev git python3 unzip xvfb mesa-utils libgl1-mesa-dri mesa-vulkan-drivers vulkan-tools libasound2-dev libudev-dev libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev linux-tools-common linux-tools-generic zstd rsync curl jq` (a fresh Azure image has no `cc`; `linux-tools-azure` is not needed).
+2. `git init ~/mc-rs; mkdir ~/mcwt; git config --global user.name/user.email; git config --global --add safe.directory '*'`, then from the PC `remote.py sync HEAD --vm azure` (a 24 MB bundle) and `git checkout -f --detach <sha>` in `~/mc-rs`.
+3. `tools/scripts/cloud_setup.sh -j 8` in `~/mc-rs`: Rust (stable, clippy), sccache 0.18.0, Zulu 8 + 17, the reference jars (about 2 min).
+4. Goldens: the PC's `oracle/golden` streamed with `tar -C oracle/golden --exclude=region.tmp -cf - . | ssh -i ~/.ssh/mcrs-build_key.pem azureuser@20.3.145.205 'tar -C ~/mc-rs/oracle/golden -xf -'` (the .gz kept as they are; about 90 MB/s). The PC set is the x86 one; Oracle also has suites the PC lacks (see `remote.py status` for the counts).
 
 ## GCP VM results (2026-10-15)
 
