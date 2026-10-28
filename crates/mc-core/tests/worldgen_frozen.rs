@@ -126,6 +126,42 @@ fn deep_rows() -> Vec<(&'static str, i64, String)> {
     out
 }
 
+/// The cave builder rows (WG-F6): `cavebuilder-<cave preset>` (the raw chunks of the area, caves and ravines and the extra carvers included, no
+/// population: the carvers are what the preset changes) for the surface carvers, and `deep-cavebuilder` (every extra carver kind, a fill and a
+/// stone mix in the deep band).
+fn cave_builder_rows() -> Vec<(&'static str, i64, String)> {
+    use mc_worldgen_config::{apply_cave_preset, CarverConfig, DeepConfig, ExtraCarver, ExtraKind, Fill, GenConfig, StoneMix};
+    let mut out = Vec::new();
+    for (row, id) in [("cavebuilder-swiss-cheese", "swiss-cheese"), ("cavebuilder-big-caverns", "big-caverns"), ("cavebuilder-long-tunnels", "long-tunnels"), ("cavebuilder-flooded", "flooded"), ("cavebuilder-shafts", "shafts")] {
+        let cfg = GenConfig { carvers: apply_cave_preset(&CarverConfig::default(), id, false).unwrap(), ..GenConfig::default() };
+        for seed in SEEDS {
+            let mut g = mc_core::overworld::OverworldGenerator::with_config(seed, Arc::new(cfg.clone()));
+            let mut h = mc_core::deep_gen::FNV_BASIS;
+            for cx in AREA {
+                for cz in AREA {
+                    for b in g.generate(cx, cz).blocks {
+                        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                }
+            }
+            out.push((row, seed, format!("{h:016x}")));
+        }
+    }
+    let mut d = DeepConfig::default();
+    d.carvers.extra = vec![
+        ExtraCarver::new(ExtraKind::Caverns, true),
+        ExtraCarver::new(ExtraKind::NoiseCaves, true),
+        ExtraCarver { fill: Fill::Water, fill_level: 40, ..ExtraCarver::new(ExtraKind::Shafts, true) },
+    ];
+    d.carvers.liquid = Fill::Water;
+    d.carvers.caves.size = 1.3;
+    d.stone_mix = vec![StoneMix::new(13, 0.25, 24.0, -120, -20), StoneMix::new(3, 0.15, 40.0, -100, -10)];
+    for seed in SEEDS {
+        out.push(("deep-cavebuilder", seed, deep_hash(seed, &d, -128)));
+    }
+    out
+}
+
 /// Every (preset, seed) hash of this engine, presets in registry order, then the deep rows.
 fn current_hashes() -> Vec<(&'static str, i64, String)> {
     big(|| {
@@ -136,8 +172,20 @@ fn current_hashes() -> Vec<(&'static str, i64, String)> {
             }
         }
         out.extend(deep_rows());
+        out.extend(cave_builder_rows());
         out
     })
+}
+
+/// The cave builder rows are deterministic and distinct.
+#[test]
+fn cave_builder_rows_are_deterministic_and_distinct() {
+    let a = cave_builder_rows();
+    assert_eq!(a, cave_builder_rows());
+    let mut hashes: Vec<&String> = a.iter().map(|r| &r.2).collect();
+    hashes.sort();
+    hashes.dedup();
+    assert_eq!(hashes.len(), a.len());
 }
 
 /// The deep generator is a pure function: the same inputs give the same hash again, and the rows differ by seed, bottom and config.

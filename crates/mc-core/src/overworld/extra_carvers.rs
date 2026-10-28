@@ -202,17 +202,50 @@ fn carve_blob(rule: &Rule, sink: &mut Sink, shape: u64, (cx, cy, cz): (f64, f64,
     let z1 = (floor_d(cz + rz * EDGE).wrapping_sub(sink.base_z)).min(15);
     let y0 = floor_d(cy - ry * EDGE).max(1);
     let y1 = floor_d(cy + ry * EDGE).min(sink.col_h - 2);
+    if x0 > x1 || z0 > z1 || y0 > y1 {
+        return;
+    }
+    // the wall noise: smooth value noise on a lattice of 6 blocks, its nodes hashed once for the box, interpolated per cell
+    const SCALE: f64 = 6.0;
+    let axis = |from: i32, to: i32, world: &dyn Fn(i32) -> i32| -> (i32, Vec<(usize, f64)>) {
+        let first = floor_d(world(from) as f64 / SCALE);
+        let v = (from..=to)
+            .map(|c| {
+                let f = world(c) as f64 / SCALE;
+                let i = floor_d(f);
+                ((i - first) as usize, smooth(f - i as f64))
+            })
+            .collect();
+        (first, v)
+    };
+    let (bx, bz) = (sink.base_x, sink.base_z);
+    let (fx, ax) = axis(x0, x1, &|x| x.wrapping_add(bx));
+    let (fz, az) = axis(z0, z1, &|z| z.wrapping_add(bz));
+    let (fy, ay) = axis(y0, y1, &|y| y);
+    let (nx, nz, ny) = (ax.last().map_or(0, |p| p.0) + 2, az.last().map_or(0, |p| p.0) + 2, ay.last().map_or(0, |p| p.0) + 2);
+    let mut nodes = vec![0f64; nx * ny * nz];
+    for i in 0..nx {
+        for j in 0..ny {
+            for k in 0..nz {
+                nodes[(i * nz + k) * ny + j] = unit(hash(shape, SALT_SHAPE, fx + i as i32, fy + j as i32, fz + k as i32));
+            }
+        }
+    }
+    let node = |i: usize, j: usize, k: usize| nodes[(i * nz + k) * ny + j];
+    let l = |a: f64, b: f64, t: f64| a + (b - a) * t;
     for x in x0..=x1 {
-        let dx = ((x.wrapping_add(sink.base_x)) as f64 + 0.5 - cx) / rx;
+        let dx = ((x.wrapping_add(bx)) as f64 + 0.5 - cx) / rx;
         if dx * dx >= 1.3 {
             continue;
         }
+        let (ix, sx) = ax[(x - x0) as usize];
         for z in z0..=z1 {
-            let dz = ((z.wrapping_add(sink.base_z)) as f64 + 0.5 - cz) / rz;
+            let dz = ((z.wrapping_add(bz)) as f64 + 0.5 - cz) / rz;
             let dxz = dx * dx + dz * dz;
             if dxz >= 1.3 {
                 continue;
             }
+            let (iz, sz) = az[(z - z0) as usize];
             for row in y0..=y1 {
                 let mut dy = (row as f64 + 0.5 - cy) / ry;
                 if dy < 0.0 {
@@ -223,7 +256,12 @@ fn carve_blob(rule: &Rule, sink: &mut Sink, shape: u64, (cx, cy, cz): (f64, f64,
                     continue;
                 }
                 // (the wall: noise moves the threshold between 0.7 and 1.3 of the ellipsoid)
-                let n = value3(shape, (x.wrapping_add(sink.base_x)) as f64, row as f64, (z.wrapping_add(sink.base_z)) as f64, 6.0);
+                let (iy, sy) = ay[(row - y0) as usize];
+                let c00 = l(node(ix, iy, iz), node(ix + 1, iy, iz), sx);
+                let c10 = l(node(ix, iy + 1, iz), node(ix + 1, iy + 1, iz), sx);
+                let c01 = l(node(ix, iy, iz + 1), node(ix + 1, iy, iz + 1), sx);
+                let c11 = l(node(ix, iy + 1, iz + 1), node(ix + 1, iy + 1, iz + 1), sx);
+                let n = l(l(c00, c10, sy), l(c01, c11, sy), sz);
                 if d2 < 1.0 + 0.6 * (n - 0.5) {
                     sink.carve(rule, x, z, row);
                 }
