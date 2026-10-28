@@ -36,7 +36,7 @@ Stamp: when the run passes on a clean, committed checkout it writes <reports>/pr
 dirty tree, a dry run or --no-remote). land.py skips its check when the merged tree has a stamp.
 
 Usage:
-  python -I tools/scripts/preland.py [--vm auto|aws|oracle] [--base main] [--quick] [--dry-run] [--no-remote] [--keep]
+  python -I tools/scripts/preland.py [--vm auto|azure|oracle|aws] [--base main] [--quick] [--dry-run] [--no-remote] [--keep]
                                       [--crate NAME ...] [--profiles checked,release] [--local|--remote] [--deps]
   --vm           auto (default): each remote job goes to the VM with room (remote.py choose_vm); a VM name pins every job
   --quick        release profile only (a faster, weaker test pass; the land runs both)
@@ -392,7 +392,7 @@ def run_local(p, crates, profiles, tag):
     gold = missing_goldens(text) if rc != 0 else []
     if gold:
         detail += (f" [{len(gold)} golden file(s) are missing on this PC ({', '.join(gold[:3])}{', ...' if len(gold) > 3 else ''}); "
-                   "the Oracle VM holds them: rerun with `--vm oracle`]")
+                   "the VMs hold them: rerun with `--vm azure`]")
     out["tests"] = (rc == 0, detail, log)
     return out
 

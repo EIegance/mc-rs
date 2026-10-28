@@ -3,21 +3,22 @@
 land.py - land finished agent branches on main with ONE command and ONE final line.
 
     python -I tools/scripts/land.py [BRANCH ...] [--full [--full-both]] [--local|--remote] [--no-push] [--no-screens]
-                                    [--no-verify] [--vm aws|oracle] [--dry-run]
+                                    [--no-verify] [--vm azure|oracle|aws] [--dry-run]
 
 Two modes (docs/ref/WORKFLOW.md, "Landing"):
   default  the FAST land: merge, then the check on the merged main, push. No full verify, no screenshot gate. The check is
            skipped ("check OK (stamp)") when the merged tree already has a preland-ok stamp (a branch based on the current main,
            preland-ed clean and committed by its agent: the merged tree is the branch's tree). Otherwise it is
-           `preland.py --quick --local --deps --base origin/main --keep` on the PC (PC mode: one clippy pass, the shipped feature
-           set, and the release tests of the touched crates and their dependents, at below-normal priority in target/preland);
-           --remote runs the old VM check (`preland.py --quick --base origin/main --keep`, two full clippy passes).
+           `preland.py --quick --base origin/main --keep` on the VM (--vm, default azure: two full clippy passes and the tests of
+           the touched crates there, so the PC stays free); when no VM answers, --local or MCR_LOCAL=1: `preland.py --quick --local
+           --deps --base origin/main --keep` on the PC (PC mode: one clippy pass, the shipped feature set, and the release tests
+           of the touched crates and their dependents, at below-normal priority in target/preland).
   --full   the FULL gate: verify with the shipped build only (release profile + perf-layer + export; one clippy pass) and ONE
            screenshot pass with the shipped feature set (perf-layer). --full-both (implies --full) restores both profiles, both
            clippy passes and both screenshot passes (plain, then perf-layer). Run it before every user build (`land.py --full`
            with no branch, then package_personal.py) and for parity / renderer core changes (docs/ref/PARITY.md). The verify
-           runs on this PC (verify.py, below-normal priority) when --local, MCR_LOCAL=1 or no VM answers; --remote (or a
-           reachable VM, without the others) runs it on the VM as before.
+           runs on the VM (the screenshot pass stays on the PC: it needs the GPU); on this PC (verify.py, below-normal priority)
+           only with --local, MCR_LOCAL=1 or when no VM answers; --remote forces the VM.
 
 Steps (stops at the first failure; the full output of every step goes to <worktree.WT>/reports/land-<timestamp>.log):
   1 preconditions  main checkout, on `main`, tracked files clean, every BRANCH exists and has commits not on main
@@ -50,7 +51,7 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    the diff to origin/main (to the pre-land HEAD without one) touches crates/client/, crates/mc-core/ or
                    tools/screens/; failed scenes are re-rendered once on their own (those that then pass are "flaky")
   7 push           git push origin main                                         (skipped by --no-push)
-  clean-merged     remote.py clean_merged_agents on each VM of remote.AUTO_VMS (oracle): removes the snapshots / targets of agents whose
+  clean-merged     remote.py clean_merged_agents on each VM of remote.AUTO_VMS (azure, oracle): removes the snapshots / targets of agents whose
                    branch is merged into main or gone. Runs at the START of every land (after the preconditions, before
                    the merges, so verify has the disk) and at the END (also when a step fails, e.g. verify; after
                    clean-worktrees, so landed agents have lost their worktree). An agent id with a local worktree is
@@ -402,8 +403,8 @@ def vm_available(vm):
 
 
 def gate_remote(c):
-    """True when the --full verify runs on the VM: --remote; else not with --local or MCR_LOCAL=1; else when the VM answers.
-    The answer is asked once per land."""
+    """True when the check / the --full verify runs on the VM: --remote; else not with --local or MCR_LOCAL=1; else when the VM
+    answers. The answer is asked once per land."""
     if c.gate_vm is None:
         if c.args.remote:
             c.gate_vm = True
@@ -411,7 +412,7 @@ def gate_remote(c):
             c.gate_vm = False
         else:
             c.gate_vm = bool(vm_available(c.args.vm))
-        c.say(f"[land] --full verify runs {'on ' + c.args.vm if c.gate_vm else 'on this PC (below-normal priority)'}")
+        c.say(f"[land] the check / verify runs {'on ' + c.args.vm if c.gate_vm else 'on this PC (below-normal priority)'}")
     return c.gate_vm
 
 
@@ -534,13 +535,13 @@ def check_tree(c):
 def step_check(c):
     """The fast land's check: skipped when the merged tree has a preland-ok stamp (preland.py wrote it for exactly this tree);
     else preland.py on the merged main against origin/main (the union of the merged branches): PC mode with the dependents of
-    the touched crates, or the VM mode with --remote."""
+    the touched crates when no VM is used (--local, MCR_LOCAL=1, no VM answers), else the VM mode (`--vm`, default azure)."""
     tree = check_tree(c)
     if preland.has_stamp(tree, c.report_dir):
         c.say(f"[land] preland-ok stamp for tree {tree}: the check is skipped")
         c.verify_note = "check OK (stamp)"
         return
-    mode = [] if c.args.remote else ["--local", "--deps"]
+    mode = ["--vm", c.args.vm] if gate_remote(c) else ["--local", "--deps"]
     rc, out = c.run([sys.executable, "-I", SCRIPTS / "preland.py", "--quick", *mode, "--base", "origin/main", "--keep"])
     ll = last_line(out)
     if rc != 0 or not ll.startswith("PRELAND OK"):
@@ -613,7 +614,7 @@ STEPS = [
     ("promote-vm", step_promote_vm, lambda c: True),
     ("clean-worktrees", step_clean_worktrees, lambda c: bool(c.merged)),
     ("vm-disk", step_vm_disk, lambda c: c.args.full and not c.args.no_verify and gate_remote(c)),
-    ("vm-target", step_vm_target, lambda c: not c.args.full and not c.args.no_verify and c.args.remote),
+    ("vm-target", step_vm_target, lambda c: not c.args.full and not c.args.no_verify and gate_remote(c)),
     ("check", step_check, lambda c: not c.args.full and not c.args.no_verify),
     ("verify", step_verify, lambda c: c.args.full and not c.args.no_verify),
     ("screens", step_screens, lambda c: c.args.full and not c.args.no_screens),
@@ -637,12 +638,12 @@ def parse_args(argv):
     ap.add_argument("--allow-ahead", action="store_true", help="land on top of unpushed merges already on main (normally refused)")
     ap.add_argument("--full", action="store_true", help="the full gate: verify (release + perf-layer + export) + one screenshot pass")
     ap.add_argument("--full-both", action="store_true", help="--full with both profiles, both clippy passes and both screenshot passes")
-    ap.add_argument("--local", action="store_true", help="--full: run the verify on this PC even when a VM answers")
-    ap.add_argument("--remote", action="store_true", help="run the check (fast land) and the --full verify on the VM, as before")
+    ap.add_argument("--local", action="store_true", help="run the check / the --full verify on this PC even when a VM answers")
+    ap.add_argument("--remote", action="store_true", help="run the check (fast land) and the --full verify on the VM even when MCR_LOCAL=1 or none answers (then it fails)")
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-screens", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
-    ap.add_argument("--vm", choices=["aws", "oracle"], default="oracle")
+    ap.add_argument("--vm", choices=["azure", "oracle", "aws"], default="azure")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     a.branches = list(dict.fromkeys(a.branches))

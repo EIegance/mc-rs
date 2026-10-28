@@ -4,8 +4,8 @@ remote.py - run the heavy headless jobs (verify, testpar, oracle captures, mutat
 the PC stays free (docs/CLOUD.md, D218). The repo lives at ~/mc-rs on each VM (cloned from a git bundle; no GitHub
 there); Mojang files (jars, goldens) are fetched / captured ON the VM and never copied off it.
 
-  remote.py sync [REV] [--vm aws|oracle|gcp]            bundle new commits -> VM, fetch them (refs/pc/*)
-  remote.py verify [REV] [--vm oracle] [--no-clippy] [--perf-layer] [--export]
+  remote.py sync [REV] [--vm azure|oracle|aws|gcp]            bundle new commits -> VM, fetch them (refs/pc/*)
+  remote.py verify [REV] [--vm azure] [--no-clippy] [--perf-layer] [--export]
                                                     sync + verify.py on a VM snapshot (the flags are verify.py's:
                                                     the performance layer pass, the vanilla-export check); fetches
                                                     the report back; prints "VERIFY OK <rev>" / "VERIFY FAILED <rev>" last
@@ -17,11 +17,11 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     at A (before) and B (after), N interleaved A B rounds of crowd + busy,
                                                     one perf record per side (tick-thread hotspots); no --rev = the current
                                                     work alone. Prints the medians table; the JSON comes back to reports/
-  remote.py sccache [--vm oracle] [--zero]               the VM's shared compile cache (sccache): hits, misses, size. test / clippy take
+  remote.py sccache [--vm azure] [--zero]               the VM's shared compile cache (sccache): hits, misses, size. test / clippy take
                                                     --no-sccache (cold timing; MCR_NO_SCCACHE=1 for the job)
   remote.py clippy [--vm auto] [--dry-run]          verify's two clippy passes (default + perf layer) on the current
                                                     work, own target dirs; for agents (never run `verify` from a worktree)
-  remote.py capture SUITE... [--vm oracle] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
+  remote.py capture SUITE... [--vm azure] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
                                                     ~/mc-rs/oracle/golden; from a worktree they land in the overlay
                                                     ~/mcwt/s-<name>/oracle/golden-overlay until land.py promotes them
   remote.py mutate FILE --test T... [-n N] [--vm]   sync + mutate.py on the VM; fetches the report dir back
@@ -49,7 +49,7 @@ first. A capture's disk estimate adds the overlay copy of each suite's shared go
 `clean` and the guard never delete a snapshot whose overlay still holds files; land.py promotes them (promote_overlays).
 
 `--vm auto` (test and clippy; their default): the VM with room (choose_vm). A checkout keeps the VM that already holds its
-target dir; a job that reads no golden file goes to Oracle first; otherwise the most free space among the VMs that hold the
+target dir; a job that reads no golden file goes to a VM without the goldens first (none today); otherwise the most free space among the VMs that hold the
 goldens (GOLDENS_VMS) and pass the guard. A NEW agent target dir needs its NEW_TARGET_GB booking plus
 NEW_TARGET_HEADROOM_GB free after the other bookings; the booking shrinks as the dir fills (du in the probe) and a
 dir that never appears lapses after RESERVE_TTL_S. Decisions run under cache_lock, so concurrent jobs queue.
@@ -77,8 +77,9 @@ VMS = {
     "gcp": {"user": "mc-rs-gcp", "host": "34.125.74.146", "key": "~/.ssh/gcp_build"},
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key"},
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
+    "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
 }
-DEFAULT_VM = "oracle"  # the heavy-job VM when --vm is not given (AWS shut down 2026-10-28, credits; was "aws"). GCP is being retired; its entry stays until its access ends
+DEFAULT_VM = "azure"  # the heavy-job VM when --vm is not given (Azure D16as_v6 since 2026-10-28; was "oracle", before that "aws"). GCP is being retired; its entry stays until its access ends
 REPO = "mc-rs"  # ~/mc-rs on the VM
 REMOTE_WT = "mcwt"  # ~/mcwt: snapshots, targets, reports, jobs (what worktree.py derives from ROOT.parent)
 REPORTS = worktree.WT / "reports"
@@ -93,11 +94,11 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("oracle",)  # the candidates of `--vm auto` (AWS shut down 2026-10-28; add a VM back here when one exists)
+AUTO_VMS = ("azure", "oracle")  # the candidates of `--vm auto` (AWS shut down 2026-10-28; Azure added the same day)
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
-GOLDENS_VMS = ("oracle",)  # goldens copied AWS -> Oracle on 2026-10-28
+GOLDENS_VMS = ("azure", "oracle")  # goldens copied AWS -> Oracle on 2026-10-28; PC + Oracle (Linux-captured) -> Azure the same day (docs/CLOUD.md)
 NEW_TARGET_GB = {"test": 32, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-10-26: a test target
 # (target-s-Minecraft_Rewrite) 31.2 GiB; a clippy target 0.7 GiB + clippy-perf 5.1 GiB
 NEW_TARGET_HEADROOM_GB = 5  # a new target dir starts when its booking and this much more are free after the other bookings
@@ -680,9 +681,9 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     there, or its own booking is on that VM)}, or to None when the VM does not answer. A VM is out when the job needs the
     goldens and is not in GOLDENS_VMS, when it has less free than the job needs, or when a NEW `kind` target dir would not
     fit (new_target_need). Among the rest: the VM already holding this checkout's target (one target, not two); then, for a
-    job that reads no golden file, Oracle (AWS keeps the room for the golden jobs); then the most free space. `force`
+    job that reads no golden file, a VM that lacks the goldens (the golden VMs keep the room for the golden jobs); then the most free space. `force`
     (--force-disk) skips the free-space floors, not the goldens.
-    >>> both = {"candidates": ("aws", "oracle"), "goldens_vms": ("aws",)}  # two VMs named here (the production lists hold Oracle alone)
+    >>> both = {"candidates": ("aws", "oracle"), "goldens_vms": ("aws",)}  # two VMs named here (the production lists hold azure and oracle, both with the goldens)
     >>> pr = {"aws": {"free": 100 * GB, "goldens": 544, "target": False}, "oracle": {"free": 150 * GB, "goldens": 20, "target": False}}
     >>> [choose_vm(pr, 10, False, **both)[0], choose_vm(pr, 10, True, **both)[0]]
     ['oracle', 'aws']
@@ -694,7 +695,9 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     'aws'
     >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": False}, "oracle": None}, 10, True, **both)[0] is None
     True
-    >>> choose_vm({"oracle": {"free": 60 * GB, "goldens": 544, "target": False}}, 10, True)[0]  # the Oracle-only defaults
+    >>> choose_vm({"azure": {"free": 400 * GB, "goldens": 640, "target": False}, "oracle": {"free": 60 * GB, "goldens": 544, "target": False}}, 10, False)[0]  # the production defaults
+    'azure'
+    >>> choose_vm({"azure": None, "oracle": {"free": 60 * GB, "goldens": 544, "target": False}}, 10, True)[0]  # Azure down: Oracle
     'oracle'
     """
     candidates = AUTO_VMS if candidates is None else candidates  # read when called: tests name their own lists
@@ -721,8 +724,10 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     held = [v for v in ok if probes[v]["target"]]
     if held:
         return held[0], "holds this checkout's target dir", notes
-    if not needs_goldens and "oracle" in ok:
-        return "oracle", "a job that reads no golden file goes to Oracle first", notes
+    if not needs_goldens:
+        plain = [v for v in ok if v not in goldens_vms]
+        if plain:
+            return plain[0], "a job that reads no golden file goes to a VM without the goldens first", notes
     return max(ok, key=lambda v: probes[v]["free"]), "most free space", notes
 
 
@@ -1029,7 +1034,7 @@ def job_env(a):
 
 def cmd_test(a):
     if not a.args:
-        raise SystemExit("usage: remote.py test [--vm auto|aws|oracle] [--no-goldens] [--dry-run] -- <testpar args>")
+        raise SystemExit("usage: remote.py test [--vm auto|azure|oracle|aws] [--no-goldens] [--dry-run] -- <testpar args>")
     name = snapname_for_cwd()
     vm = resolve_vm(a.vm, name, "test", disk_estimate_gb("test"), not a.no_goldens, a.force_disk, a.dry_run)
     if a.dry_run:
@@ -1275,7 +1280,7 @@ def main(argv):
     p.set_defaults(f=cmd_clippy)
     p = sub.add_parser("sccache"); vm_arg(p); p.add_argument("--zero", action="store_true", help="reset the hit counters first")
     p.set_defaults(f=cmd_sccache)
-    p = sub.add_parser("perf"); vm_arg(p); force_arg(p)
+    p = sub.add_parser("perf"); vm_arg(p, "oracle"); force_arg(p)  # Azure has no PMU (perf stat finds no instructions event)
     p.add_argument("--rev", action="append", default=[], help="a commit: give two for an A (before) / B (after) bench")
     p.add_argument("--rounds", type=int, default=3, help="interleaved rounds per side")
     p.add_argument("--phases", nargs="+", default=None, help="probe phases (perf_probe's names; default crowd busy)")
