@@ -256,6 +256,15 @@ class Parsing(unittest.TestCase):
         log = "[testpar] ok  1.0s a\nFAIL  2.0s  release  mc-server/x::y\n  [FAIL] other\nnoise\n"
         self.assertEqual(pl.failed_lines(log), ["FAIL  2.0s  release  mc-server/x::y", "[FAIL] other"])
         self.assertEqual(pl.failed_lines("all fine\n"), [])
+        hdr = "=== FAILED release mc-core/oracle_bonus::a (x.log)\nFAILED\nfailures:\n=== FAILED checked client/y::b (z.log)\n"
+        self.assertEqual(pl.failed_lines(hdr), ["release mc-core/oracle_bonus::a", "checked client/y::b"])
+
+    def test_missing_goldens_names_the_files_once(self):
+        log = ("panicked at lib.rs:186:9:\ncannot read golden file U:\\x y\\oracle\\golden\\worldbonus7.golden (The system cannot find "
+               "the file specified. (os error 2)). Generate it\ncannot read golden file /a/oracle/golden/b.golden (No such file)\n"
+               "cannot read golden file U:\\x y\\oracle\\golden\\worldbonus7.golden (again)\n")
+        self.assertEqual(pl.missing_goldens(log), ["worldbonus7.golden", "b.golden"])
+        self.assertEqual(pl.missing_goldens("all fine"), [])
 
 
 class Git(unittest.TestCase):

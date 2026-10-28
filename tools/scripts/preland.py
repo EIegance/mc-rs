@@ -285,9 +285,21 @@ def test_jobs(p, root):
 
 
 def failed_lines(text, limit=8):
-    """The `FAIL ...` lines of a testpar log (names of the failed tests), for the reasons."""
+    """The failed tests of a testpar log, for the reasons: the `=== FAILED <profile> <name>` headers when there are any, else
+    the `FAIL ...` lines."""
+    named = [m.group(1) for m in re.finditer(r"^=== FAILED (\S+ \S+)", text, re.M)]
     out = [ln.strip() for ln in text.splitlines() if re.match(r"\s*(FAIL|\[FAIL\])", ln)]
-    return out[:limit]
+    return (named or out)[:limit]
+
+
+def missing_goldens(text):
+    """The golden files tests of a log could not read (the PC may lack goldens that only the Oracle VM holds), by file name."""
+    names = []
+    for m in re.finditer(r"cannot read golden file (.+?) \(", text):
+        n = re.split(r"[\\/]", m.group(1))[-1]
+        if n not in names:
+            names.append(n)
+    return names
 
 
 # ---------------------------------------------------------------- PC mode
@@ -374,8 +386,14 @@ def run_local(p, crates, profiles, tag):
             return out
     log = REPORTS / f"preland-{tag}-local-tests.log"
     rc = run_low(local_test_cmd(p, crates, profiles), log, {**os.environ, "MCR_NO_HEAVY_LOCK": "1"})
-    names = failed_lines(read_text(log))
-    out["tests"] = (rc == 0, "ok" if rc == 0 else (f"{len(names)}+ failed: " + "; ".join(names[:3]) if names else f"exit {rc}"), log)
+    text = read_text(log)
+    names = failed_lines(text)
+    detail = "ok" if rc == 0 else (f"{len(names)}+ failed: " + "; ".join(names[:3]) if names else f"exit {rc}")
+    gold = missing_goldens(text) if rc != 0 else []
+    if gold:
+        detail += (f" [{len(gold)} golden file(s) are missing on this PC ({', '.join(gold[:3])}{', ...' if len(gold) > 3 else ''}); "
+                   "the Oracle VM holds them: rerun with `--vm oracle`]")
+    out["tests"] = (rc == 0, detail, log)
     return out
 
 

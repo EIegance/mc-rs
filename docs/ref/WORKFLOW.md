@@ -51,6 +51,9 @@ other big docs whole.
   `preland.py --local` (default when no VM answers, or env `MCR_LOCAL=1`) runs at below-normal priority in the persistent
   `target/preland`: ONE clippy pass (perf-layer + client/vulkan, `--all-targets`) and the release tests, touched crates only
   (`--deps` adds dependents). A pass on a clean committed tree writes `U:/mcwt/reports/preland-ok/<tree hash>.txt`.
+  Caveat: the PC's `oracle/golden` lacks goldens the Oracle VM holds (bonus chest, nbtfuzz, ~15 mc-server `oracle_*`
+  suites as of 2026-10-28): tests of mc-core / mc-server then fail with "N golden file(s) are missing on this PC";
+  use `preland.py --vm oracle` / `land.py --remote` for those crates until the PC set is complete.
 - `python -I tools/scripts/land.py <branch> [<branch> ...]`: merge, regenerate NOT_PORTED, then the check: skipped when
   the merged tree has a stamp (one branch based on the current main: `check OK (stamp)`), else `preland.py --quick --local
   --deps` on the merged main (touched crates + dependents), push. One line: `LANDED <sha>: ..., check OK, screens
