@@ -40,6 +40,7 @@ pub use entities::{section_class, EntityColumn, SectionEntry};
 mod chunk_cache;
 mod band_load;
 mod band_biomes;
+pub mod biome_mobs;
 mod band_light;
 pub use band_load::{BandLoad, BandLoadConfig, BandStatus, DeepFill};
 mod chunk_lookup;

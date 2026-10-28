@@ -332,6 +332,7 @@ impl World {
                 Entity::PathMob(mut m) => {
                     self.initialize_kind(&mut m);
                     let id = self.add_entity_id(Entity::PathMob(m));
+                    self.apply_biome_mobs_opt(id);
                     self.pending_animate(id);
                     true
                 }
@@ -340,6 +341,7 @@ impl World {
                     let g = b.living.random.next_gaussian();
                     b.living.follow_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount: g * 0.05, operation: 1, id: (0, 0) });
                     let id = self.add_entity_id(Entity::Bat(b));
+                    self.apply_biome_mobs_opt(id);
                     self.pending_animate(id);
                     true
                 }
@@ -363,6 +365,7 @@ impl World {
                 let Some(mut read) = read else { panic!("a spawner entry that does not read back is not ported") };
                 keep_constructed(&mut read, &e);
                 let id = self.add_entity_id(read);
+                self.apply_biome_mobs_opt(id);
                 self.pending_animate(id);
                 true
             }

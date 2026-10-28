@@ -397,7 +397,7 @@ fn upgrade_world_command(dir: &std::path::Path, preset: &str, range: Option<&str
     };
     println!("{}", upg::warning(bounds));
     println!("Making the backup of {} ...", dir.display());
-    let opts = upg::UpgradeOptions { bounds, preset: preset.to_string(), owner: false };
+    let opts = upg::UpgradeOptions { bounds, preset: preset.to_string(), owner: false, deep_biome: true };
     match upg::upgrade_world(dir, &opts) {
         Ok(report) => {
             println!("{}", report.summary());

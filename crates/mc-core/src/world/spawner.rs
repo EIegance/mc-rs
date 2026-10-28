@@ -243,17 +243,25 @@ impl World {
                     continue;
                 }
                 let (x, y, z) = self.random_pos_in_chunk(pos.0, pos.1);
-                self.spawn_attempt(category, (x, y, z), split, over_surface, over_underground, (sx, sy, sz));
+                self.spawn_attempts(category, (x, y, z), split, over_surface, over_underground, (sx, sy, sz));
                 // WG-D3: an extended world adds one attempt per loaded band that has content (the vanilla draws above stay as they are)
                 if self.bounds.has_bands() {
                     for (lo, len) in self.band_spawn_ranges(pos.0, pos.1) {
                         let y = lo + self.random.next_int_bounded(len - 1);
                         let x = pos.0 * 16 + self.random.next_int_bounded(16);
                         let z = pos.1 * 16 + self.random.next_int_bounded(16);
-                        self.spawn_attempt(category, (x, y, z), split, over_surface, over_underground, (sx, sy, sz));
+                        self.spawn_attempts(category, (x, y, z), split, over_surface, over_underground, (sx, sy, sz));
                     }
                 }
             }
+        }
+    }
+
+    /// [`World::spawn_attempt`] as often as the biome's `spawn_weight` says (WG-G2; monsters only): once when the config has no biome mob modifiers.
+    fn spawn_attempts(&mut self, category: Category, spot: (i32, i32, i32), split: bool, over_surface: bool, over_underground: bool, sp: (i32, i32, i32)) {
+        let times = if category == Category::Monster && self.has_biome_mobs() { self.biome_spawn_attempts(spot.0, spot.1, spot.2) } else { 1 };
+        for _ in 0..times {
+            self.spawn_attempt(category, spot, split, over_surface, over_underground, sp);
         }
     }
 
@@ -418,6 +426,22 @@ impl World {
     /// it can, added, then `initialize` (the follow-range bonus from its own Random; a sheep's colour from
     /// `World.random`). A mob that cannot spawn is dropped, its constructor's id and Random seed spent.
     fn natural_spawn_one(&mut self, name: &str, x: f64, y: f64, z: f64, data: &mut Option<SpawnData>) -> bool {
+        // (WG-G2) with no biome mob modifiers in the config this is the plain call
+        if !self.has_biome_mobs() {
+            return self.natural_spawn_one_vanilla(name, x, y, z, data);
+        }
+        let first = self.entity_order.len();
+        let spawned = self.natural_spawn_one_vanilla(name, x, y, z, data);
+        if spawned {
+            // (the mob and what it brought along, a spider's skeleton rider)
+            for id in self.entity_order[first..].to_vec() {
+                self.apply_biome_mobs(id);
+            }
+        }
+        spawned
+    }
+
+    fn natural_spawn_one_vanilla(&mut self, name: &str, x: f64, y: f64, z: f64, data: &mut Option<SpawnData>) -> bool {
         let kind = match name {
             "Pig" => Some(MobKind::Pig),
             "Cow" => Some(MobKind::Cow),

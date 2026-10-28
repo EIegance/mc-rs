@@ -40,11 +40,14 @@ pub struct UpgradeOptions {
     /// The caller IS the process that has the world open (the `/worldgen upgrade` console command, after it saved everything and before
     /// it stops): the `session.lock` check is skipped.
     pub owner: bool,
+    /// WG-G2: the config new chunks use gets the Deep biome (`GenConfig::ensure_deep_biome`: `below 0 -> the_deep`, unless the preset has a rule
+    /// under y 0) and is published right after version 0, like a preset. Off (the default, what the tests use) = the config is exactly the preset's.
+    pub deep_biome: bool,
 }
 
 impl Default for UpgradeOptions {
     fn default() -> Self {
-        Self { bounds: WorldBounds::TALL, preset: "vanilla".into(), owner: false }
+        Self { bounds: WorldBounds::TALL, preset: "vanilla".into(), owner: false, deep_biome: false }
     }
 }
 
@@ -281,7 +284,8 @@ pub fn upgrade_world(world: &Path, opts: &UpgradeOptions) -> Result<UpgradeRepor
     let ty = check(world, opts.bounds, opts.owner)?;
     let preset = if opts.preset.is_empty() { "vanilla" } else { opts.preset.as_str() };
     // (an unknown preset is refused before anything is written)
-    let target = crate::worldgen_ext::initial_config(preset, ty)?;
+    let mut target = crate::worldgen_ext::initial_config(preset, ty)?;
+    let deep_added = opts.deep_biome && opts.bounds.min_y < 0 && target.gen.ensure_deep_biome();
     let base = crate::worldgen_ext::initial_config("vanilla", ty)?;
 
     let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -300,7 +304,7 @@ pub fn upgrade_world(world: &Path, opts: &UpgradeOptions) -> Result<UpgradeRepor
         } else {
             WorldBounds::upgrade(world, opts.bounds).map_err(|e| e.to_string())?;
         }
-        if preset != "vanilla" {
+        if preset != "vanilla" || deep_added {
             store.publish(&target).map_err(|e| e.to_string())?;
         }
         let version = store.active_number();

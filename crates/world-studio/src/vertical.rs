@@ -161,6 +161,8 @@ pub fn example(which: &str, id: i64) -> Option<(Value, Value)> {
     let (mut b, r) = match which {
         "deep_caverns" => (BandBiome::deep_caverns(), BandRule::deep_caverns()),
         "frozen_peaks" => (BandBiome::frozen_peaks(), BandRule::frozen_peaks()),
+        // (WG-G2) the default of a deep world
+        "the_deep" => (BandBiome::the_deep(id as i32), BandRule::the_deep()),
         _ => return None,
     };
     b.id = id as i32;
@@ -443,7 +445,7 @@ pub fn rules(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 if ui.add_enabled(!names.is_empty(), egui::Button::new("Add rule")).on_disabled_hover_text("Define a band biome first").clicked() {
                     ops.push(add_rule(cx.cur, &names[0]));
                 }
-                for (which, label) in [("deep_caverns", "Add Deep Caverns (under y 0)"), ("frozen_peaks", "Add Frozen Peaks (y 200 and up)")] {
+                for (which, label) in [("the_deep", "Add The Deep (under y 0)"), ("deep_caverns", "Add Deep Caverns (under y 0)"), ("frozen_peaks", "Add Frozen Peaks (y 200 and up)")] {
                     let have = names.iter().any(|n| n == which);
                     if ui.add_enabled(!have, egui::Button::new(label)).on_hover_text("The example band biome with its rule").on_disabled_hover_text("Already in the list").clicked() {
                         ops.extend(add_example(cx.cur, which, cx.reg_ids));
@@ -507,6 +509,88 @@ fn shape_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mu
         // (WG-F2) the shaping toolkit and the surface rules
         crate::shaping_ui::rows(ui, cx, sel, p, biome, ops);
     }
+}
+
+/// WG-G2: switches the `mobs` block of band biome `idx` on (every multiplier 1: nothing changes until a number is) or off (the key leaves the
+/// biome: vanilla mobs). `deep` puts the Deep's numbers in instead.
+pub fn set_mobs(cur: &Value, idx: usize, on: bool, deep: bool) -> Option<Op> {
+    let mut b = arr(cur, "band_biomes").get(idx)?.clone();
+    let o = b.as_object_mut()?;
+    if on {
+        let m = if deep { mc_worldgen_config::BiomeMobs::the_deep() } else { mc_worldgen_config::BiomeMobs::default() };
+        o.insert("mobs".into(), to_json!(m));
+    } else {
+        o.remove("mobs");
+    }
+    Some(Op::Set(format!("band_biomes[{idx}]"), b))
+}
+
+/// One row of the Mobs grid: the tooltip, the control, the unit and the reset button (to `default`, the value that changes nothing).
+fn mob_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, path: &str, kind: Kind, default: f64, ops: &mut Vec<Op>) {
+    let Some(cur) = get(cx.cur, path) else { return };
+    let bad: Vec<&Issue> = cx.issues.iter().filter(|p| p.path == path).collect();
+    let shown = if default == 0.0 { "0 (none)".to_string() } else { format!("{default} (unchanged)") };
+    let full = crate::schema::loose_tip(label, tip, kind, Some(shown.clone()));
+    ui.label(label).on_hover_text(&full);
+    ui.vertical(|ui| {
+        ui.add_enabled_ui(!cx.read_only, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(v) = control(ui, path, kind, cur, !bad.is_empty()) {
+                    ops.push(Op::Set(path.to_string(), v));
+                }
+                crate::ui_pages::unit_text(ui, label, kind);
+            });
+        })
+        .response
+        .on_hover_text(&full);
+        show_issues(ui, &bad);
+    });
+    let changed = cur.as_f64().is_some_and(|v| (v - default).abs() > 1e-9);
+    if crate::ui_pages::reset_button(ui, changed && !cx.read_only, Some(shown)) {
+        ops.push(Op::Set(path.to_string(), json!(default)));
+    }
+    ui.end_row();
+}
+
+/// WG-G2: the Mobs section of a biome editor (band and surface biome pages): multipliers for the mobs that spawn into the biome, and elites.
+fn mobs_section(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut Vec<Op>) {
+    use mc_worldgen_config::mobs::{DAMAGE_RANGE, FOLLOW_RANGE, HEALTH_RANGE, SPAWN_WEIGHT_RANGE, SPEED_RANGE};
+    egui::CollapsingHeader::new(RichText::new("Mobs").strong()).id_salt(("band-mobs", sel)).default_open(crate::decoration_ui::hook_open()).show(ui, |ui| {
+        let on = biome.get("mobs").is_some_and(Value::is_object);
+        ui.weak("Mobs that spawn into this biome (natural spawning and spawners) get these multipliers, stacked on top of everything else, Dynamic Mob Difficulty included. Off = vanilla mobs.");
+        ui.horizontal(|ui| {
+            let mut now = on;
+            if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut now, "Own mob numbers")).changed() {
+                ops.extend(set_mobs(cx.cur, sel, now, false));
+            }
+            if ui.add_enabled(!cx.read_only, egui::Button::new("Use the Deep's numbers").small()).on_hover_text("Health 1.5x, damage 1.3x, speed 1.1x, follow range 1.5x, one in ten an elite (2.5x / 1.8x / 1.2x)").clicked() {
+                ops.extend(set_mobs(cx.cur, sel, true, true));
+            }
+        });
+        if !on {
+            return;
+        }
+        let dec = |(lo, hi): (f64, f64)| Kind::Dec { lo, hi, step: 0.05 };
+        let mp = format!("{p}.mobs");
+        egui::Grid::new(("band-mobs-grid", sel)).num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
+            mob_row(ui, cx, "Health multiplier", "Times the maximum health of the mobs (they spawn at full health).", &format!("{mp}.health"), dec(HEALTH_RANGE), 1.0, ops);
+            mob_row(ui, cx, "Damage multiplier", "Times the melee attack damage (mobs that only shoot or explode ignore it).", &format!("{mp}.damage"), dec(DAMAGE_RANGE), 1.0, ops);
+            mob_row(ui, cx, "Speed multiplier", "Times the movement speed.", &format!("{mp}.speed"), dec(SPEED_RANGE), 1.0, ops);
+            mob_row(ui, cx, "Follow range multiplier", "Times the distance at which the mobs notice and hunt a target.", &format!("{mp}.follow_range"), dec(FOLLOW_RANGE), 1.0, ops);
+            mob_row(ui, cx, "Knockback resistance (added)", "Added to the mobs' knockback resistance: 0 adds none, 1 makes them immune to knockback. An amount, not a multiplier, because most mobs have none.", &format!("{mp}.knockback_resistance"), dec((0.0, 1.0)), 0.0, ops);
+            mob_row(ui, cx, "Monster spawn weight", "Scales the monster spawn attempts in this biome: 1 as usual, 0.5 half of them, 2 twice as many, 0 none.", &format!("{mp}.spawn_weight"), dec(SPAWN_WEIGHT_RANGE), 1.0, ops);
+            mob_row(ui, cx, "Elite chance", "The chance (0 to 1) that a mob that spawns here is an elite, which has the numbers below instead of the ones above. 0 = no elites.", &format!("{mp}.elite_chance"), dec((0.0, 1.0)), 0.0, ops);
+        });
+        ui.label(RichText::new("Elites").strong());
+        egui::Grid::new(("band-mobs-elite-grid", sel)).num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
+            let ep = format!("{mp}.elite");
+            mob_row(ui, cx, "Elite health multiplier", "Times the maximum health of an elite (instead of the multiplier above).", &format!("{ep}.health"), dec(HEALTH_RANGE), 1.0, ops);
+            mob_row(ui, cx, "Elite damage multiplier", "Times the melee attack damage of an elite.", &format!("{ep}.damage"), dec(DAMAGE_RANGE), 1.0, ops);
+            mob_row(ui, cx, "Elite speed multiplier", "Times the movement speed of an elite.", &format!("{ep}.speed"), dec(SPEED_RANGE), 1.0, ops);
+            mob_row(ui, cx, "Elite follow range multiplier", "Times the follow range of an elite.", &format!("{ep}.follow_range"), dec(FOLLOW_RANGE), 1.0, ops);
+            mob_row(ui, cx, "Elite knockback resistance (added)", "Knockback resistance added to an elite, 0 to 1.", &format!("{ep}.knockback_resistance"), dec((0.0, 1.0)), 0.0, ops);
+        });
+    });
 }
 
 pub(crate) fn field_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, path: &str, kind: Kind, ops: &mut Vec<Op>) {
@@ -630,6 +714,7 @@ pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             });
         });
         crate::decoration_ui::sections(ui, cx, sel, ops);
+        mobs_section(ui, cx, sel, &p, &list[sel], ops);
         egui::CollapsingHeader::new(RichText::new("Spawns").strong()).id_salt(("band-spawns", sel)).default_open(crate::decoration_ui::hook_open()).show(ui, |ui| {
             ui.weak("Mob, weight and group size, per list. An empty list spawns nothing of that kind in the band.");
             for (list_name, label) in SPAWN_LISTS {
@@ -766,6 +851,42 @@ mod tests {
         // the whole config still round-trips through the pack text
         let text = e.cfg().pretty_json();
         assert_eq!(WorldgenConfig::load(&text).unwrap().gen.bands, e.cfg().gen.bands);
+    }
+
+    /// WG-G2: the Deep is an example, and the Mobs section's block is switched on, edited and off through whole-biome edits.
+    #[test]
+    fn the_deep_is_an_example_and_the_mobs_block_switches_on_and_off() {
+        use mc_worldgen_config::BiomeMobs;
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        apply(&mut e, |d| add_example(d, "the_deep", &[]).into_iter().collect(), 0.0);
+        assert_eq!(e.cfg().gen.bands, vec![BandRule::the_deep()]);
+        assert_eq!(e.cfg().gen.band_biomes[0].id, 40);
+        assert_eq!(e.cfg().gen.band_biomes[0].mobs, Some(BiomeMobs::the_deep()));
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert!(add_example(e.doc(), "the_deep", &[]).is_none(), "not twice");
+        // off: the key leaves the document
+        apply(&mut e, |d| set_mobs(d, 0, false, false).into_iter().collect(), 5.0);
+        assert!(e.cfg().gen.band_biomes[0].mobs.is_none() && get(e.doc(), "band_biomes[0].mobs").is_none());
+        // on: every multiplier 1 (nothing changes until one does), then a number
+        apply(&mut e, |d| set_mobs(d, 0, true, false).into_iter().collect(), 10.0);
+        assert_eq!(e.cfg().gen.band_biomes[0].mobs, Some(BiomeMobs::default()));
+        e.set("band_biomes[0].mobs.health", json!(2.0), 15.0).unwrap();
+        e.set("band_biomes[0].mobs.elite.speed", json!(1.5), 20.0).unwrap();
+        let m = e.cfg().gen.band_biomes[0].mobs.unwrap();
+        assert_eq!((m.health, m.elite.speed), (2.0, 1.5));
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        // a value outside its range shows up on its own path
+        e.set("band_biomes[0].mobs.elite_chance", json!(3.0), 25.0).unwrap();
+        assert!(e.issues().iter().any(|i| i.path == "band_biomes[0].mobs.elite_chance"), "{:?}", e.issues());
+        // the Deep's numbers on a biome that has none
+        apply(&mut e, |d| set_mobs(d, 0, true, true).into_iter().collect(), 30.0);
+        assert_eq!(e.cfg().gen.band_biomes[0].mobs, Some(BiomeMobs::the_deep()));
+        assert!(e.issues().is_empty());
+        // the units the rows print
+        assert_eq!(crate::schema::unit_for("Health multiplier", Kind::Float { lo: 0.1, hi: 20.0, open_lo: false }), "x (times)");
+        assert_eq!(crate::schema::unit_for("Knockback resistance (added)", Kind::Float { lo: 0.0, hi: 1.0, open_lo: false }), "0 to 1");
+        assert_eq!(crate::schema::unit_for("Monster spawn weight", Kind::Float { lo: 0.0, hi: 8.0, open_lo: false }), "x attempts");
+        assert_eq!(crate::schema::unit_for("Elite chance", Kind::Float { lo: 0.0, hi: 1.0, open_lo: false }), "0 to 1");
     }
 
     #[test]

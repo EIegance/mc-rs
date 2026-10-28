@@ -82,8 +82,12 @@ impl WorldGenSetup {
 
     /// [`WorldGenSetup::create`] with the world's vertical bounds (a world opts in to the deep / high bands at creation; vanilla bounds write no file).
     pub fn create_with_bounds(world_dir: &Path, preset_id: &str, generator_type: WorldGeneratorType, bounds: WorldBounds) -> Result<Self, String> {
-        let first = initial_config(preset_id, generator_type)?;
+        let mut first = initial_config(preset_id, generator_type)?;
         bounds.validate()?;
+        // WG-G2: a new deep world gets the Deep biome (`below 0 -> the_deep`) unless its preset already has a rule under y 0
+        if bounds.min_y < 0 {
+            first.gen.ensure_deep_biome();
+        }
         std::fs::create_dir_all(world_dir).map_err(|e| format!("{}: {e}", world_dir.display()))?;
         let store = WorldGenStore::create(world_dir, &first).map_err(|e| e.to_string())?;
         if !bounds.is_vanilla() {

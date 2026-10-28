@@ -127,6 +127,24 @@ impl GenConfig {
         }
     }
 
+    /// WG-G2: the default Deep of a world with a deep band. When `deep.enabled` and no band rule reaches below y 0, adds the band biome `the_deep` (the
+    /// next free id from 40 up; an existing biome of that name is kept as it is) and the rule `below 0 -> the_deep`. Configs that already have a rule under
+    /// y 0 are not touched. Returns whether anything was added.
+    pub fn ensure_deep_biome(&mut self) -> bool {
+        if !self.deep.enabled || self.bands.iter().any(BandRule::covers_below_zero) {
+            return false;
+        }
+        if self.band_biome_named(BandBiome::THE_DEEP).is_none() {
+            let Some(id) = (crate::biome_registry::FIRST_CUSTOM_BIOME as i32..=crate::biome_registry::LAST_CUSTOM_BIOME as i32).find(|i| self.band_biomes.iter().all(|b| b.id != *i)) else {
+                return false;
+            };
+            self.band_biomes.push(BandBiome::the_deep(id));
+        }
+        // (no existing rule reaches under 0, so the place in the list does not matter)
+        self.bands.push(BandRule::the_deep());
+        true
+    }
+
     /// The band biome with this id (WG-E1).
     pub fn band_biome(&self, id: i32) -> Option<&BandBiome> {
         self.band_biomes.iter().find(|b| b.id == id)
@@ -1010,6 +1028,16 @@ impl BandRule {
         self.parents.is_empty() || self.parents.contains(&column_biome)
     }
 
+    /// The default rule of a deep world (WG-G2): everything under y 0 is the Deep.
+    pub fn the_deep() -> Self {
+        Self { biome: BandBiome::THE_DEEP.into(), below: Some(0), above: None, where_surface_above: None, parents: Vec::new() }
+    }
+
+    /// Whether the rule can put its biome into cells under y 0 (a rule with only `above` at 0 or more cannot).
+    pub fn covers_below_zero(&self) -> bool {
+        self.above.is_none_or(|a| a < 0) && self.below.is_none_or(|b| b > -128)
+    }
+
     /// The rule of the example "Deep Caverns": everything under y 0.
     pub fn deep_caverns() -> Self {
         Self { biome: "deep_caverns".into(), below: Some(0), above: None, where_surface_above: None, parents: Vec::new() }
@@ -1038,9 +1066,9 @@ impl SpawnEntry {
 }
 
 /// The mob names a band biome's spawn list may use (the natural spawner makes these without a panic).
-pub const SPAWNABLE: [&str; 18] = [
+pub const SPAWNABLE: [&str; 19] = [
     "Pig", "Cow", "MushroomCow", "Wolf", "EntityHorse", "Sheep", "Chicken", "Squid", "Bat", "Zombie", "Skeleton", "Creeper", "Spider", "CaveSpider",
-    "Witch", "Ocelot", "Slime", "Enderman",
+    "Witch", "Ocelot", "Slime", "Enderman", "Silverfish",
 ];
 
 /// The four spawn lists of a biome (`Biome.getSpawnEntries(category)`).
@@ -1123,6 +1151,9 @@ pub struct BandBiome {
     /// WG-F4: the structures that may start in the biome. Absent / all false = none (a custom biome never had any).
     #[serde(default, skip_serializing_if = "crate::decoration::BiomeStructures::is_default")]
     pub structures: crate::decoration::BiomeStructures,
+    /// WG-G2: the mob modifiers of the biome (stronger health / damage / speed ..., elites, spawn weight). Absent = vanilla mobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobs: Option<crate::mobs::BiomeMobs>,
 }
 
 impl BandBiome {
@@ -1194,6 +1225,49 @@ impl BandBiome {
             surface_rules: Vec::new(),
             decoration: None,
             structures: Default::default(),
+            mobs: None,
+        }
+    }
+
+    /// The Deep (WG-G2, id 42 unless the config's ids say otherwise): the band biome of the default rule `below 0 -> the_deep` of a deep world. Pitch dark, no
+    /// weather, nothing grows, only hostile mobs (the dangerous ones weighted), and the mobs are stronger ([`crate::mobs::BiomeMobs::the_deep`]).
+    pub const THE_DEEP: &'static str = "the_deep";
+
+    pub fn the_deep(id: i32) -> Self {
+        Self {
+            name: Self::THE_DEEP.into(),
+            id,
+            title: "The Deep".into(),
+            kind: BiomeKind::ExtremeHills,
+            temperature: 0.8,
+            rainfall: 0.0,
+            snowy: false,
+            rainy: false,
+            top_block: 1,
+            filler_block: 1,
+            colors: BiomeColors { grass: 0x3A4A30, foliage: 0x2E4026, water: 0x1C3550, sky: 0x04040A, fog: Some(0x050508) },
+            decorator: Self::no_decoration(id, BiomeKind::ExtremeHills),
+            spawns: BandSpawns {
+                monsters: vec![
+                    SpawnEntry::new("Zombie", 14, 4, 4),
+                    SpawnEntry::new("Skeleton", 14, 4, 4),
+                    SpawnEntry::new("Spider", 10, 4, 4),
+                    SpawnEntry::new("CaveSpider", 10, 4, 4),
+                    SpawnEntry::new("Creeper", 10, 4, 4),
+                    SpawnEntry::new("Enderman", 4, 1, 4),
+                    SpawnEntry::new("Silverfish", 2, 4, 4),
+                ],
+                creatures: Vec::new(),
+                ambient: Vec::new(),
+                water: Vec::new(),
+            },
+            base_height: None,
+            height_variation: None,
+            shaping: None,
+            surface_rules: Vec::new(),
+            decoration: None,
+            structures: Default::default(),
+            mobs: Some(crate::mobs::BiomeMobs::the_deep()),
         }
     }
 
@@ -1230,6 +1304,7 @@ impl BandBiome {
             surface_rules: Vec::new(),
             decoration: None,
             structures: Default::default(),
+            mobs: None,
         }
     }
 }

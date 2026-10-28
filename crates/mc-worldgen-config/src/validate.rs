@@ -137,6 +137,22 @@ impl Validator<'_> {
         }
     }
 
+    /// WG-G2: the `mobs` block of a biome.
+    fn biome_mobs(&mut self, p: &str, m: &crate::mobs::BiomeMobs) {
+        use crate::mobs::{DAMAGE_RANGE, FOLLOW_RANGE, HEALTH_RANGE, SPAWN_WEIGHT_RANGE, SPEED_RANGE};
+        let scale = |v: &mut Self, q: &str, s: &crate::mobs::MobScale| {
+            v.float(&format!("{q}.health"), s.health, HEALTH_RANGE.0, HEALTH_RANGE.1);
+            v.float(&format!("{q}.damage"), s.damage, DAMAGE_RANGE.0, DAMAGE_RANGE.1);
+            v.float(&format!("{q}.speed"), s.speed, SPEED_RANGE.0, SPEED_RANGE.1);
+            v.float(&format!("{q}.follow_range"), s.follow_range, FOLLOW_RANGE.0, FOLLOW_RANGE.1);
+            v.float(&format!("{q}.knockback_resistance"), s.knockback_resistance, 0.0, 1.0);
+        };
+        scale(self, p, &m.scale());
+        scale(self, &format!("{p}.elite"), &m.elite);
+        self.float(&format!("{p}.spawn_weight"), m.spawn_weight, SPAWN_WEIGHT_RANGE.0, SPAWN_WEIGHT_RANGE.1);
+        self.float(&format!("{p}.elite_chance"), m.elite_chance, 0.0, 1.0);
+    }
+
     /// Finite and strictly positive.
     fn positive(&mut self, path: &str, v: f64) {
         if !v.is_finite() {
@@ -744,6 +760,9 @@ impl Validator<'_> {
             }
             self.shaping(c, &p, b);
             self.decoration_ext(&p, b);
+            if let Some(m) = &b.mobs {
+                self.biome_mobs(&format!("{p}.mobs"), m);
+            }
             for (n, v) in [("grass", b.colors.grass), ("foliage", b.colors.foliage), ("water", b.colors.water), ("sky", b.colors.sky), ("fog", b.colors.fog.unwrap_or(0))] {
                 if v > 0xFF_FFFF {
                     self.err(&format!("{p}.colors.{n}"), format!("must be a colour 0..=16777215 (0xRRGGBB, got {v})"));
