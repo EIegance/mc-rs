@@ -133,7 +133,7 @@ pub fn add_tree(cur: &Value, idx: usize) -> Option<Op> {
             return None;
         }
         let used: Vec<&str> = trees.iter().filter_map(|t| t.get("tree").and_then(Value::as_str)).collect();
-        let Some(next) = TreeKind::ALL.into_iter().find(|k| !used.contains(&k.id())) else { return None };
+        let next = TreeKind::ALL.into_iter().find(|k| !used.contains(&k.id()))?;
         trees.push(json!({"tree": next.id(), "weight": 1}));
         d.insert("trees".into(), Value::Array(trees));
         Some(())
