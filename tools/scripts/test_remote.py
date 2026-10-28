@@ -287,6 +287,19 @@ class JobEnv(unittest.TestCase):
         self.assertIn('name + "-lint"', src)
 
 
+class VmFetch(unittest.TestCase):
+    """The VM-side bundle fetch runs under the repo's flock: parallel syncs share the branch refs. No VM touched."""
+
+    def test_fetch_is_serialised_by_the_flock(self):
+        spec = "+refs/heads/main:refs/pc/branch-main +refs/pc/abc-1-000001:refs/pc/abc-1-000001"
+        with mock.patch.object(remote, "ssh", return_value=(0, b"", b"")) as ssh:
+            remote.fetch_on_vm("aws", "mcrs-aws-x.bundle", spec)
+        cmd = ssh.call_args.args[1]
+        self.assertIn(f"flock ~/mc-rs/.git/{remote.FETCH_LOCK} git fetch -q /tmp/mcrs-aws-x.bundle {spec}", cmd)
+        self.assertTrue(cmd.endswith("&& rm -f /tmp/mcrs-aws-x.bundle"))
+        self.assertLess(cmd.index("flock"), cmd.index("git fetch"))
+
+
 class VmAuto(unittest.TestCase):
     """--vm auto (choose_vm), the new-target guard, the probe cache and the bookings: mocked df / ssh output, no VM touched."""
 

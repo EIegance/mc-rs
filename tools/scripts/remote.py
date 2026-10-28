@@ -186,6 +186,16 @@ def snapshot_commit():
     return git("commit-tree", tree, "-p", "HEAD", "-m", "remote.py snapshot of uncommitted work", env=env)
 
 
+FETCH_LOCK = "mcrs-fetch.lock"
+
+
+def fetch_on_vm(vm, bundle_name, spec):
+    """Fetches the bundle into the VM repo under its flock: parallel syncs (preland's clippy, tests, tests-plain) map
+    their branch refs to the same refs/pc/branch-<name> on the VM, and git refuses the second update of a locked ref
+    ("cannot lock ref"). Commit refs are per process and need no lock; the lock only serialises the fetches."""
+    ssh(vm, f"cd ~/{REPO} && flock ~/{REPO}/.git/{FETCH_LOCK} git fetch -q /tmp/{bundle_name} {spec} && rm -f /tmp/{bundle_name}")
+
+
 def sync(vm, commits):
     """Makes sure every commit in `commits` (shas) exists in the VM repo: an incremental bundle against the commits the
     VM already has. Each gets a ref refs/pc/<sha> there so gc keeps it."""
@@ -232,7 +242,7 @@ def sync(vm, commits):
     heads = {ln.split()[1] for ln in git("bundle", "list-heads", str(bundle)).splitlines() if len(ln.split()) > 1}
     refs = [r for r in refs if r in heads]
     spec = " ".join(f"+{r}:{r if r.startswith('refs/pc/') else 'refs/pc/branch-' + r[len('refs/heads/'):].replace('/', '-')}" for r in refs)
-    ssh(vm, f"cd ~/{REPO} && git fetch -q /tmp/{bundle.name} {spec} && rm -f /tmp/{bundle.name}")
+    fetch_on_vm(vm, bundle.name, spec)
     bundle.unlink(missing_ok=True)
     for c in need:
         git("update-ref", "-d", f"refs/pc/{c[:12]}-{tag}", check=False)
