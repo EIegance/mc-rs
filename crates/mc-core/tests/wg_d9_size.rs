@@ -2,6 +2,7 @@
 //! same world with the vanilla bounds, with players walking through it (the bands wake and sleep). Budgets from the plan:
 //! * an untouched extended world: <= +3 % region bytes against vanilla bounds, and an untouched deep band costs 0 bytes (never stored);
 //! * a mined deep section: 1-3 KB compressed (the blob of the band over the sections it stores; measured ~0.5 KB, so the plan figure is a ceiling).
+//!
 //! A world with tall mountains costs what its high band holds (stored like any section), measured and bounded here.
 //!
 //! `cargo test -p mc-core --release --test wg_d9_size -- --nocapture` prints the numbers.
@@ -217,7 +218,7 @@ fn a_mined_deep_section_costs_one_to_three_kilobytes() {
         let per = deep as f64 / sections.max(1) as f64;
         println!("size gate, mined sections: {dug} pockets in {sections} stored deep sections, {deep} B of deep blobs = {per:.0} B per stored section ({} chunks held)", e.chunks);
         assert_eq!(sections, dug, "exactly the mined sections are stored");
-        assert!(per <= 3072.0 && per >= 100.0, "plan budget: a mined deep section costs 1-3 KB compressed (got {per:.0} B)");
+        assert!((100.0..=3072.0).contains(&per), "plan budget: a mined deep section costs 1-3 KB compressed (got {per:.0} B)");
         cleanup(e);
     });
 }
