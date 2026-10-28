@@ -327,7 +327,13 @@ impl World {
                 if let Some(sky) = s.sky_light.as_mut() {
                     sky.fill(0);
                 }
-                if s.non_air_block_count() == 4096 && (0..4096).all(|i| block::opacity(s.get_block(i & 15, i >> 8, i >> 4 & 15)) >= 15) {
+                // (WG-D9, found by the fuzzer: an emitter in a solid section (glowstone, a lit furnace) still lights its own cell; the shortcut is for stone only)
+                if s.non_air_block_count() == 4096
+                    && (0..4096).all(|i| {
+                        let id = s.get_block(i & 15, i >> 8, i >> 4 & 15);
+                        block::opacity(id) >= 15 && block::light(id) == 0
+                    })
+                {
                     // a solid section holds no light (the deep band's stone)
                     continue;
                 }
@@ -402,6 +408,21 @@ impl World {
             }
             for dy in [-1, 1] {
                 let ny = if dy < 0 { y0 - 1 } else { y0 + 16 };
+                if dy > 0 && ny >= bounds.max_y && has_sky {
+                    // WG-D9 (found by the fuzzer): the sky above the world's top row is open (`bl_get` says 15), so a translucent block in the top row
+                    // (water, leaves) takes 15 less its opacity from it; a band load that skipped this left such cells darker than a block change makes them
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            let (x, y, z) = (ox + lx, y0 + 15, oz + lz);
+                            let Some(id) = self.bl_block(x, y, z) else { continue };
+                            let from = 15 - effective_opacity(id);
+                            if from > 0 && from > i32::from(self.bl_get(LightType::Sky, x, y, z)) && self.bl_set(LightType::Sky, x, y, z, from as u8) {
+                                seeds_sky.push((x, y, z, from as u8));
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // neighbour sections of the same band are part of step 1 already
                 if (band_lo..band_hi).contains(&ny) || ny < bounds.min_y || ny >= bounds.max_y {
                     continue;

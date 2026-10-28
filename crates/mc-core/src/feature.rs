@@ -91,6 +91,11 @@ impl VeinFeature {
                         let dxy = dx2 + sy;
                         if dxy < 1.0 {
                             let by = min_y + ky as i32;
+                            // (WG-D9: a vein never reaches below y 0, as in vanilla, where the world has no such rows; in a world with a deep band it would
+                            // read it, generate it and store a section of it for every vein of the surface, ~5 % on the size of the world)
+                            if by < 0 {
+                                continue;
+                            }
                             for (kz, &sz) in sq_z[..nz].iter().enumerate() {
                                 if dxy + sz < 1.0 {
                                     let bz = min_z + kz as i32;
@@ -119,7 +124,7 @@ impl VeinFeature {
                 while by <= max.1 {
                     let dy = (by as f64 + 0.5 - cy) / half_h;
                     let dxy = dx2 + dy * dy;
-                    if dxy < 1.0 {
+                    if dxy < 1.0 && by >= 0 {
                         let mut bz = min.2;
                         while bz <= max.2 {
                             let dz = (bz as f64 + 0.5 - cz) / half_w;
@@ -176,7 +181,7 @@ impl VeinFeature {
                     while by <= max_y {
                         let dy = (by as f64 + 0.5 - cy) / half_h;
                         let dxy = dx2 + dy * dy;
-                        if dxy < 1.0 {
+                        if dxy < 1.0 && by >= 0 {
                             let mut bz = min_z;
                             while bz <= max_z {
                                 let dz = (bz as f64 + 0.5 - cz) / half_w;
