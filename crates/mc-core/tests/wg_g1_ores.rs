@@ -246,11 +246,10 @@ fn overworld_exposure_multipliers_and_curve_hold_statistically() {
     big(|| {
         // one dense ore in a vanilla world: everything else (caves, population) is the same stream
         let coal = |curve: Option<Vec<OreCurvePoint>>, exposure: Option<OreExposure>| {
-            let c = with_ores(|o| {
+            with_ores(|o| {
                 o.clear();
                 o.push(OreSpec { curve, exposure, ..OreSpec::plain(16, 6, 15.0, 8, 100, OreDist::Linear) });
-            });
-            c
+            })
         };
         let mut base = make(SEED, coal(None, None), 6);
         let b = census(&mut base, 16, 4);
