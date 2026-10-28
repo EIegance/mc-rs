@@ -98,7 +98,7 @@ AUTO_VMS = ("azure", "oracle")  # the candidates of `--vm auto` (AWS shut down 2
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
-GOLDENS_VMS = ("azure", "oracle")  # goldens copied AWS -> Oracle on 2026-10-28; PC -> Azure the same day
+GOLDENS_VMS = ("azure", "oracle")  # goldens copied AWS -> Oracle on 2026-10-28; PC + Oracle (Linux-captured) -> Azure the same day (docs/CLOUD.md)
 NEW_TARGET_GB = {"test": 32, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-10-26: a test target
 # (target-s-Minecraft_Rewrite) 31.2 GiB; a clippy target 0.7 GiB + clippy-perf 5.1 GiB
 NEW_TARGET_HEADROOM_GB = 5  # a new target dir starts when its booking and this much more are free after the other bookings
