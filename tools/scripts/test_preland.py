@@ -367,5 +367,187 @@ class RemoteSplit(unittest.TestCase):
         self.assertEqual(args[3:], ["test", "--vm", "auto", "--no-goldens", "--dry-run", "--", "--profile", "release", "-p", "x"])
 
 
+
+class PcMode(unittest.TestCase):
+    """PC mode (--local): mode choice, the one clippy pass over the touched crates, the below-normal priority, the tests of the
+    touched crates only (--deps adds the dependents)."""
+
+    def test_mode_resolution_order(self):
+        never = lambda: self.fail("the probe must not run")  # noqa: E731
+        r = pl.resolve_local
+        self.assertEqual(r(True, False, "auto", {}, never), (True, "--local"))
+        self.assertEqual(r(True, True, "auto", {}, never), (False, "--remote"))
+        self.assertEqual(r(False, False, "oracle", {"MCR_LOCAL": "1"}, never), (False, "--vm oracle"))  # an explicit VM offloads
+        self.assertEqual(r(False, False, "auto", {"MCR_LOCAL": "1"}, never), (True, "MCR_LOCAL=1"))
+        self.assertEqual(r(False, False, "auto", {}, lambda: False), (True, "no VM answers"))
+        self.assertEqual(r(False, False, "auto", {}, lambda: True)[0], False)
+        self.assertEqual(r(False, False, "auto", {"MCR_LOCAL": "0"}, lambda: True)[0], False)
+
+    def test_vm_reachable_survives_a_dead_vm(self):
+        import remote
+        with unittest.mock.patch.object(remote, "ssh", side_effect=SystemExit("boom")):
+            self.assertFalse(pl.vm_reachable(["oracle"]))
+        with unittest.mock.patch.object(remote, "ssh", return_value=(255, b"", b"")) as ssh:
+            self.assertFalse(pl.vm_reachable(["oracle"]))
+            self.assertEqual(ssh.call_args.kwargs["retries"], 1)
+        with unittest.mock.patch.object(remote, "ssh", return_value=(0, b"", b"")):
+            self.assertTrue(pl.vm_reachable(["oracle"]))
+        self.assertFalse(pl.vm_reachable([]))
+
+    def test_clippy_is_one_pass_over_the_touched_crates_with_the_shipped_features(self):
+        a = pl.local_clippy_args(["client", "mc-core"])
+        self.assertEqual(a[:5], ["clippy", "-p", "client", "-p", "mc-core"])
+        self.assertIn("--all-targets", a)
+        self.assertEqual(a[a.index("--target-dir") + 1], str(pl.LOCAL_TARGET))
+        self.assertEqual(a[-3:], ["--", "-D", "warnings"])
+        feats = [a[i + 1] for i, x in enumerate(a) if x == "--features"]
+        self.assertEqual(feats, ["client/perf-layer", "client/vulkan"])  # mc-server is not selected: cargo would refuse its flag
+        m = pl.local_clippy_args(["mc-server"])
+        self.assertEqual([m[i + 1] for i, x in enumerate(m) if x == "--features"], ["mc-server/perf-layer"])
+        self.assertEqual([x for x in pl.local_clippy_args(["launcher"]) if x == "--features"], [])
+        w = pl.local_clippy_args(None)
+        self.assertIn("--workspace", w)
+        self.assertEqual([w[i + 1] for i, x in enumerate(w) if x == "--features"], list(verify.PERF_FEATURES))
+        self.assertEqual(pl.LOCAL_TARGET.parts[-2:], ("target", "preland"))
+
+    def test_touched_only_unless_deps(self):
+        with tempfile.TemporaryDirectory() as root:
+            sample_workspace(root)
+            ws = pl.load_workspace(root)
+            p = pl.plan(["crates/net/src/lib.rs"], root, ws, root)
+            self.assertEqual(pl.local_crates(p, False), ["net"])
+            self.assertEqual(pl.local_crates(p, True), ["client", "net", "server"])
+            self.assertIsNone(pl.local_crates(pl.plan(["Cargo.toml"], root, ws, root), False))  # whole workspace stays whole
+
+    def test_test_command_targets_the_persistent_dir_at_low_priority(self):
+        p = {"test_crates": ["core"], "touched": ["core"]}
+        cmd = pl.local_test_cmd(p, ["core"], ["release"])
+        self.assertEqual(cmd[cmd.index("--target-dir") + 1], str(pl.LOCAL_TARGET))
+        self.assertIn("--nice", cmd)
+        self.assertEqual(cmd[cmd.index("--profile") + 1], "release")
+        self.assertEqual(cmd[-2:], ["-p", "core"])
+
+    def test_run_low_starts_the_child_below_normal(self):
+        with tempfile.TemporaryDirectory() as td, unittest.mock.patch.object(pl.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 3)
+            self.assertEqual(pl.run_low(["x"], Path(td, "l.log")), 3)
+            kw = run.call_args.kwargs
+            if os.name == "nt":
+                self.assertEqual(kw["creationflags"], subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+            else:
+                self.assertIn("preexec_fn", kw)
+
+    def test_run_local_runs_clippy_then_tests_and_stops_after_a_clippy_failure(self):
+        calls = []
+        fail_clippy = [False]
+
+        def run_low(cmd, log, env=None):
+            calls.append((Path(log).name, env))
+            return 1 if "clippy" in Path(log).name and fail_clippy[0] else 0
+        with tempfile.TemporaryDirectory() as td, unittest.mock.patch.object(pl, "REPORTS", Path(td)), \
+                unittest.mock.patch.object(pl, "LOCAL_TARGET", Path(td, "target", "preland")), \
+                unittest.mock.patch.object(pl.testpar, "heavy_slot"), unittest.mock.patch.object(pl, "run_low", run_low):
+            p = {"rust": True, "test_crates": ["core"], "touched": ["core"]}
+            out = pl.run_local(p, ["core"], ["release"], "t")
+            self.assertEqual(sorted(out), ["clippy", "tests"])
+            self.assertTrue(out["clippy"][0] and out["tests"][0])
+            self.assertEqual(calls[1][1]["MCR_NO_HEAVY_LOCK"], "1")  # the parent holds the heavy slot
+            calls.clear()
+            fail_clippy[0] = True
+            out = pl.run_local(p, ["core"], ["release"], "t")
+            self.assertEqual(list(out), ["clippy"])
+            self.assertFalse(out["clippy"][0])
+            self.assertEqual(len(calls), 1)
+            calls.clear()
+            self.assertEqual(pl.run_local({"rust": False, "test_crates": [], "touched": []}, [], ["release"], "t"), {})
+            self.assertEqual(calls, [])  # nothing touched: nothing runs
+
+
+class Stamps(unittest.TestCase):
+    def repo(self, d):
+        def g(*a):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=d, check=True, capture_output=True,
+                                  text=True).stdout.strip()
+        g("init", "-q", "-b", "main")
+        write(d, "a.txt", "1\n")
+        g("add", "-A")
+        g("commit", "-q", "-m", "base")
+        return g
+
+    def test_clean_committed_tree_gets_a_stamp_named_by_its_tree_hash(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as reports:
+            g = self.repo(d)
+            tree = g("rev-parse", "HEAD^{tree}")
+            self.assertEqual(pl.tree_hash(d), tree)
+            self.assertFalse(pl.has_stamp(tree, reports))
+            f = pl.write_stamp(d, "mode local", reports)
+            self.assertEqual(f, Path(reports, "preland-ok", f"{tree}.txt"))
+            self.assertIn(f"tree {tree}", f.read_text(encoding="utf-8"))
+            self.assertTrue(pl.has_stamp(tree, reports))
+            self.assertFalse(pl.has_stamp(None, reports))
+            # a commit that leaves the tree alone keeps the stamp valid; a changed tree does not
+            g("commit", "-q", "--allow-empty", "-m", "empty")
+            self.assertTrue(pl.has_stamp(pl.tree_hash(d), reports))
+            write(d, "a.txt", "2\n")
+            g("commit", "-q", "-am", "edit")
+            self.assertFalse(pl.has_stamp(pl.tree_hash(d), reports))
+
+    def test_dirty_checkout_gets_no_stamp(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as reports:
+            self.repo(d)
+            write(d, "a.txt", "dirty\n")
+            self.assertIsNone(pl.tree_hash(d))
+            self.assertIsNone(pl.write_stamp(d, "x", reports))
+            write(d, "a.txt", "1\n")
+            write(d, "new.txt", "untracked\n")
+            self.assertIsNone(pl.write_stamp(d, "x", reports))
+            self.assertFalse(Path(reports, "preland-ok").exists())
+
+    def test_not_a_repo_has_no_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(pl.tree_hash(d))
+
+
+class VerifyReleaseOnly(unittest.TestCase):
+    """verify.py --release-only (land.py --full's default): release profile only, and with --perf-layer no default clippy."""
+
+    def run_verify(self, argv):
+        seen = {"testpar": [], "clippy": []}
+        patches = [unittest.mock.patch.object(verify.testpar, "main", lambda a: (seen["testpar"].append(a), 0)[1]),
+                   unittest.mock.patch.object(verify.testpar, "lower_priority"),
+                   unittest.mock.patch.object(verify.worktree, "prepare", lambda *a: Path("snap")),
+                   unittest.mock.patch.object(verify.worktree, "rev_parse", lambda r: "abcdef0123456789"),
+                   unittest.mock.patch.object(verify, "np_check", lambda d: True),
+                   unittest.mock.patch.object(verify, "export_check", lambda d, t: True),
+                   unittest.mock.patch.object(verify, "run_clippy", lambda d, a, t, label: (seen["clippy"].append(label), True)[1]),
+                   unittest.mock.patch.object(Path, "write_text"), unittest.mock.patch.object(Path, "mkdir")]
+        for pt in patches:
+            pt.start()
+            self.addCleanup(pt.stop)
+        self.assertEqual(verify.main(argv), 0)
+        return seen
+
+    def test_default_keeps_both_profiles_and_both_clippy_passes(self):
+        seen = self.run_verify(["HEAD", "--perf-layer"])
+        self.assertNotIn("--profile", seen["testpar"][0])
+        self.assertEqual(seen["clippy"], ["clippy", "clippy perf-layer"])
+
+    def test_release_only_drops_the_checked_profile_and_the_default_clippy(self):
+        seen = self.run_verify(["HEAD", "--perf-layer", "--export", "--release-only"])
+        first = seen["testpar"][0]
+        self.assertEqual(first[first.index("--profile") + 1], "release")
+        self.assertEqual(first.count("--profile"), 1)
+        self.assertNotIn("--release-only", first)
+        self.assertEqual(seen["clippy"], ["clippy perf-layer"])
+
+    def test_release_only_without_perf_layer_still_lints_the_default_pass(self):
+        seen = self.run_verify(["HEAD", "--release-only"])
+        self.assertEqual(seen["clippy"], ["clippy"])
+
+    def test_remote_verify_passes_the_flag_on(self):
+        text = Path(pl.SCRIPTS, "remote.py").read_text(encoding="utf-8")
+        self.assertIn('"--release-only"', text)
+
+
 if __name__ == "__main__":
     unittest.main()

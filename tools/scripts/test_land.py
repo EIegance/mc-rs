@@ -4,6 +4,7 @@ screens) are stubbed, so nothing here touches the real repo, a VM or the GPU.
 
 Run: python -I tools/scripts/test_land.py
 """
+import os
 import re
 import subprocess
 import sys
@@ -43,6 +44,11 @@ class Repo(unittest.TestCase):
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "base")
         git(self.root, "push", "-q", "origin", "main")
+        # the VM answers unless a test says otherwise (the real probe would ssh); MCR_LOCAL must not leak in from the shell
+        for patcher in (mock.patch.object(land, "vm_available", lambda vm: True), mock.patch.dict("os.environ", clear=False)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop("MCR_LOCAL", None)
         self.calls = []
         self.regen_text = "base\n"  # what the stubbed np_triage writes
         self.regen_calls = 0
@@ -155,8 +161,14 @@ class LandTests(Repo):
         self.branch("worktree-agent-fast", {"f.txt": "f\n"})
         line, rc = self.land("worktree-agent-fast")
         self.assertEqual(rc, 0, line)
-        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "vm-target", "check"])
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "check"])  # the PC check: no VM target to cap
         self.assertRegex(line, r"^LANDED [0-9a-f]{7,}: 1 branch\(es\), check OK, screens skipped, pushed$")
+
+    def test_remote_fast_land_caps_the_vm_target_first(self):
+        self.branch("worktree-agent-rem", {"f.txt": "f\n"})
+        line, rc = self.land("worktree-agent-rem", "--remote")
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "vm-target", "check"])
 
     def test_fast_check_failure_stops_before_push(self):
         def bad(c):
@@ -174,10 +186,71 @@ class LandTests(Repo):
         c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "x\nPRELAND OK 3 crates"))[1]
         land.step_check(c)
         self.assertEqual(c.verify_note, "check OK")
-        self.assertTrue(seen[0][2].endswith("preland.py") and seen[0][3:] == ["--quick", "--base", "origin/main", "--keep"], seen)
+        self.assertTrue(seen[-1][2].endswith("preland.py") and seen[-1][3:] == ["--quick", "--local", "--deps", "--base", "origin/main", "--keep"], seen)
         c.run = lambda cmd, **k: (1, "PRELAND FAILED: tests")
         with self.assertRaises(land.Fail):
             land.step_check(c)
+
+    def test_check_with_remote_is_the_old_vm_check(self):
+        seen = []
+        c = land.Ctx(land.parse_args(["--remote"]), self.root, self.reports)
+        self.addCleanup(c.close)
+        c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "PRELAND OK 3 crates"))[1]
+        land.step_check(c)
+        self.assertEqual(seen[-1][3:], ["--quick", "--base", "origin/main", "--keep"])
+
+    def stamp(self, tree):
+        f = self.reports / "preland-ok" / f"{tree}.txt"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("tree\n", encoding="utf-8")
+
+    def real_check(self):
+        """Hooks that run the real step_check with preland.py stubbed (it records 'preland' in self.calls)."""
+        def check(c):
+            real = c.run
+
+            def run(cmd, env=None, cwd=None, check=None):
+                if cmd[0] == "git":
+                    return real(cmd, env, cwd, check)
+                self.calls.append("preland")
+                return 0, "PRELAND OK"
+            c.run = run
+            land.step_check(c)
+        return {**self.hooks, "check": check}
+
+    def test_stamp_for_the_merged_tree_skips_the_check(self):
+        self.branch("worktree-agent-st", {"s.txt": "s\n", "docs/decisions/pending/worktree-agent-st.md": "# stamped one\n"})
+        self.stamp(git(self.root, "rev-parse", "worktree-agent-st^{tree}"))  # what preland would write on the branch
+        line, rc = self.land("worktree-agent-st", hooks=self.real_check())
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees"])  # preland never ran
+        self.assertRegex(line, r"^LANDED [0-9a-f]{7,}: 1 branch\(es\), check OK \(stamp\), screens skipped, pushed$")
+
+    def test_no_stamp_or_a_moved_main_runs_the_check(self):
+        self.branch("worktree-agent-ns", {"n.txt": "n\n"})
+        self.stamp("0" * 40)  # a stamp of some other tree
+        line, rc = self.land("worktree-agent-ns", hooks=self.real_check())
+        self.assertEqual(rc, 0, line)
+        self.assertIn("preland", self.calls)
+        # main moved after the branch was stamped: the merged tree is a new one, so the stamp of the branch tree does not match
+        self.branch("worktree-agent-mv", {"m.txt": "m\n"})
+        self.stamp(git(self.root, "rev-parse", "worktree-agent-mv^{tree}"))
+        self.write("other.txt", "o\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "main moves on")
+        self.calls.clear()
+        line, rc = self.land("worktree-agent-mv", "--allow-ahead", hooks=self.real_check())
+        self.assertEqual(rc, 0, line)
+        self.assertIn("preland", self.calls)
+
+    def test_several_branches_never_use_a_stamp(self):
+        self.branch("w1", {"1.txt": "1\n"})
+        self.branch("w2", {"2.txt": "2\n"})
+        self.stamp(git(self.root, "rev-parse", "w1^{tree}"))
+        self.stamp(git(self.root, "rev-parse", "w2^{tree}"))
+        line, rc = self.land("w1", "w2", hooks=self.real_check())
+        self.assertEqual(rc, 0, line)
+        self.assertIn("preland", self.calls)
 
     def test_conflict_aborts_and_names_files(self):
         self.branch("c1", {"a.txt": "one\n"})
@@ -243,8 +316,7 @@ class LandTests(Repo):
         head = git(self.root, "rev-parse", "HEAD")
         line, rc = self.land("d", "--dry-run", "--no-push")
         self.assertEqual(rc, 0, line)
-        self.assertTrue(line.startswith("LAND DRY-RUN: 1 branch(es); would run: merge d, promote-vm, clean-worktrees, "
-                                        "vm-target, check"), line)
+        self.assertTrue(line.startswith("LAND DRY-RUN: 1 branch(es); would run: merge d, promote-vm, clean-worktrees, check"), line)
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
         self.assertEqual(self.calls, [])
 
@@ -371,6 +443,7 @@ class StepTests(Repo):
         git(self.root, "commit", "-q", "-m", "touch")
 
     def test_full_gate_always_renders(self):
+        import importlib
         c = land.Ctx(land.parse_args(["--full"]), self.root, self.reports)
         self.addCleanup(c.close)
         seen = []
@@ -378,9 +451,18 @@ class StepTests(Repo):
         try:
             land.step_screens(c)
         finally:
-            import importlib
             importlib.reload(land)
-        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen, ["screens (perf-layer)"])  # the shipped feature set only
+        c = land.Ctx(land.parse_args(["--full-both"]), self.root, self.reports)
+        self.addCleanup(c.close)
+        seen.clear()
+        land.screens_pass = lambda c, label, features: (seen.append(label), 7)[1]
+        try:
+            land.step_screens(c)
+        finally:
+            importlib.reload(land)
+        self.assertEqual(seen, ["screens", "screens (perf-layer)"])
+        self.assertTrue(c.args.full)  # --full-both implies --full
         self.assertEqual(c.screens_note, "screens OK 7/7")
 
     def test_screens_not_needed_for_unrelated_diff(self):
@@ -391,9 +473,18 @@ class StepTests(Repo):
         self.assertEqual(seen, [])
         self.assertEqual(c.screens_note, "screens not needed")
 
-    def test_screens_two_passes_with_env(self):
+    def test_screens_one_pass_with_the_shipped_features(self):
         self.touch("crates/client/src/x.rs")
-        c = self.ctx()
+        c = self.ctx("--full")
+        seen = self.fake_run(c, lambda *a: (0, "noise\nSCREENS OK 140/140"))
+        land.step_screens(c)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][1], {"MC_NO_FOCUS": "1", "MCR_CLIENT_FEATURES": "perf-layer"})
+        self.assertEqual(c.screens_note, "screens OK 140/140")
+
+    def test_screens_full_both_two_passes_with_env(self):
+        self.touch("crates/client/src/x.rs")
+        c = self.ctx("--full-both")
         seen = self.fake_run(c, lambda *a: (0, "noise\nSCREENS OK 140/140"))
         land.step_screens(c)
         self.assertEqual(len(seen), 2)
@@ -403,7 +494,7 @@ class StepTests(Repo):
 
     def test_screens_flaky_rerun_passes(self):
         self.touch("tools/screens/scenes/y.txt")
-        c = self.ctx()
+        c = self.ctx("--full-both")
 
         def script(cmd, env, n):
             if n == 1:
@@ -433,6 +524,39 @@ class StepTests(Repo):
         with self.assertRaises(land.Fail) as e:
             land.step_screens(c)
         self.assertIn("build failed", e.exception.reason)
+
+    def test_verify_runs_on_the_pc_without_a_vm_and_release_only(self):
+        for argv, remote_ans, local_flag in ((["--full"], False, True), (["--full", "--local"], True, True),
+                                             (["--full"], True, False), (["--full", "--remote"], False, False)):
+            c = self.ctx(*argv)
+            seen = []
+            c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "VERIFY OK abcd1234 in 5s"))[1]
+            with mock.patch.object(land, "vm_available", lambda vm, a=remote_ans: a):
+                land.step_verify(c)
+            on_vm = not local_flag
+            self.assertEqual(c.gate_vm, on_vm, argv)
+            self.assertTrue(seen[0][2].endswith("remote.py" if on_vm else "verify.py"), seen)
+            self.assertEqual(seen[0][-3:], ["--perf-layer", "--export", "--release-only"])
+        c = self.ctx("--full-both", "--local")
+        seen = []
+        c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "VERIFY OK abcd1234 in 5s"))[1]
+        land.step_verify(c)
+        self.assertEqual(seen[0][-2:], ["--perf-layer", "--export"])  # both profiles, both clippy passes
+
+    def test_mcr_local_keeps_the_gate_on_the_pc(self):
+        c = self.ctx("--full")
+        with mock.patch.dict(os.environ, {"MCR_LOCAL": "1"}):
+            self.assertFalse(land.gate_remote(c))
+
+    def test_local_gate_skips_the_vm_disk_and_target_cleanup(self):
+        self.branch("worktree-agent-lg", {"g.txt": "g\n"})
+        cleaned = []
+        hooks = {**self.hooks, "clean-verify-targets": lambda c: cleaned.append(1)}
+        with mock.patch.object(land, "vm_available", lambda vm: False):
+            line, rc = self.land("worktree-agent-lg", "--full", "--no-push", hooks=hooks)
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "verify", "screens"])
+        self.assertEqual(cleaned, [])
 
     def test_verify_last_line(self):
         c = self.ctx()

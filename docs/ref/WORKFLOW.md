@@ -7,8 +7,8 @@ primer is `.claude/agents/builder.md` (features) or `.claude/agents/porter.md` (
 
 | Lane | When | Agent | Checks before the land | Land |
 |---|---|---|---|---|
-| **Feature** (default) | an extension, QoL, graphics or perf option, a fix inside an extension | `builder` (Sonnet; Haiku for S items with a clear spec) | the feature's own tests, `preland.py --quick` | `land.py <branch>` (fast, ~15-25 min) |
-| **Build gate** | before every build for the user, or about once a day when lands piled up | coordinator | - | `land.py --full` (no branch, ~70 min), then `package_personal.py` |
+| **Feature** (default) | an extension, QoL, graphics or perf option, a fix inside an extension | `builder` (Sonnet; Haiku for S items with a clear spec) | the feature's own tests, `preland.py --local --quick` | `land.py <branch>` (fast; stamp = check skipped) |
+| **Build gate** | before every build for the user, or about once a day when lands piled up | coordinator | - | `land.py --full` (no branch), then `package_personal.py` |
 | **Parity** | the game differs from the original 1.6.4 with every extension off | `porter` / `architect` | oracle test identical, `preland.py` | `land.py --full <branch>`; see `docs/ref/PARITY.md` |
 
 Why: phase 1 checked every change against the original game (goldens, mutation runs, two 414-scene screenshot passes,
@@ -41,17 +41,24 @@ other big docs whole.
 
 ### Done checklist (features; reject a report that misses one)
 1. Tests of the feature's behaviour pass (the lines in the report).
-2. `PRELAND OK` from `preland.py --quick`.
+2. `PRELAND OK` from `preland.py --local --quick` (the agent's own tests and the touched crates only).
 3. One conventional commit in the worktree.
 4. Visual feature: a screenshot path; perf option: A/B numbers (GPU ms).
 5. Decisions the agent made are in `docs/decisions/pending/<slug>.md` and in the report.
 
 ## Landing
-- `python -I tools/scripts/land.py <branch> [<branch> ...]`: merge, regenerate NOT_PORTED, `preland.py --quick` on the
-  merged main against origin/main (clippy + release tests of everything the branches touched and its dependents),
-  push. One line: `LANDED <sha>: ..., check OK, screens skipped, pushed` or `LAND FAILED at <step>: ...`.
-- `land.py --full [<branch>]`: the whole verify (both profiles, perf layer, vanilla export) and the screenshot gate. For
-  the build gate and parity fixes.
+- PC mode (2026-10-28): the PC is the build machine, the Oracle VM an optional second (`--remote`, `preland.py --vm oracle`).
+  `preland.py --local` (default when no VM answers, or env `MCR_LOCAL=1`) runs at below-normal priority in the persistent
+  `target/preland`: ONE clippy pass (perf-layer + client/vulkan, `--all-targets`) and the release tests, touched crates only
+  (`--deps` adds dependents). A pass on a clean committed tree writes `U:/mcwt/reports/preland-ok/<tree hash>.txt`.
+- `python -I tools/scripts/land.py <branch> [<branch> ...]`: merge, regenerate NOT_PORTED, then the check: skipped when
+  the merged tree has a stamp (one branch based on the current main: `check OK (stamp)`), else `preland.py --quick --local
+  --deps` on the merged main (touched crates + dependents), push. One line: `LANDED <sha>: ..., check OK, screens
+  skipped, pushed` or `LAND FAILED at <step>: ...`. `--remote` = the old VM check (two full clippy passes).
+- `land.py --full [<branch>]`: verify with the shipped build (release profile, perf layer, vanilla export, perf-layer
+  clippy) and ONE screenshot pass (perf-layer); on the PC at below-normal priority when `--local`, `MCR_LOCAL=1` or no VM
+  answers. `--full-both` restores both profiles, both clippy passes and both screenshot passes. For the build gate and
+  parity fixes.
 - One land at a time (the pid lock in `U:/mcwt/reports/land.lock`). With 3+ ready branches that add settings (they
   collide on key lists), one Haiku integration branch merges them and runs preland; land that one branch.
 - A build gate that fails: find the culprit from the failing test / scene (git log of the files), fix it in the lane it
