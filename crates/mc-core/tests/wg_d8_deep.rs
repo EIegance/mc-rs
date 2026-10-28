@@ -254,9 +254,9 @@ fn extreme_deep_numbers_make_chunks_without_a_panic() {
         }),
         Box::new(|d| {
             d.ores = vec![
-                OreSpec { block: 56, size: 64, count: 1000.0, min_y: -128, max_y: 0, dist: OreDist::Linear },
-                OreSpec { block: 1, size: 1, count: 5.0, min_y: 0, max_y: 128, dist: OreDist::Triangular },
-                OreSpec { block: 21, size: 5, count: 5.0, min_y: -128, max_y: -127, dist: OreDist::Linear },
+                OreSpec { block: 56, size: 64, count: 1000.0, min_y: -128, max_y: 0, dist: OreDist::Linear, curve: None, exposure: None },
+                OreSpec { block: 1, size: 1, count: 5.0, min_y: 0, max_y: 128, dist: OreDist::Triangular, curve: None, exposure: None },
+                OreSpec { block: 21, size: 5, count: 5.0, min_y: -128, max_y: -127, dist: OreDist::Linear, curve: None, exposure: None },
             ]
         }),
     ];

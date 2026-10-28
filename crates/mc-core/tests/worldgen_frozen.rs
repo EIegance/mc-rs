@@ -114,7 +114,7 @@ fn deep_rows() -> Vec<(&'static str, i64, String)> {
         lava_lake_chance: 2.0,
         lava_lake_max_y: -60,
         lava_lake_radius: 10,
-        ores: vec![OreSpec { block: 56, size: 20, count: 30.0, min_y: -100, max_y: -20, dist: OreDist::Linear }, OreSpec { block: 21, size: 10, count: 6.0, min_y: -64, max_y: 40, dist: OreDist::Triangular }],
+        ores: vec![OreSpec { block: 56, size: 20, count: 30.0, min_y: -100, max_y: -20, dist: OreDist::Linear, curve: None, exposure: None }, OreSpec { block: 21, size: 10, count: 6.0, min_y: -64, max_y: 40, dist: OreDist::Triangular, curve: None, exposure: None }],
         ..DeepConfig::default()
     };
     let mut out = Vec::new();
