@@ -153,8 +153,11 @@ fn surface_of(blocks: &[u8], x: usize, z: usize) -> i32 {
 }
 
 /// A square of chunks `[c0, c1)` x `[c0, c1)` of a config: (chunk, blocks) with whether a custom biome lies within `reach` noise cells of it.
+/// (chunk x, chunk z, a custom biome in reach, blocks, column biomes)
+type AreaChunk = (i32, i32, bool, Vec<u8>, Vec<i32>);
+
 struct Area {
-    chunks: Vec<(i32, i32, bool, Vec<u8>, Vec<i32>)>,
+    chunks: Vec<AreaChunk>,
 }
 
 fn area(cfg: &GenConfig, c0: i32, c1: i32, reach: i32) -> Area {
