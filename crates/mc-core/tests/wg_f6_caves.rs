@@ -69,9 +69,7 @@ fn width_factors_of_one_change_nothing_and_a_factor_widens_the_caves() {
 
 #[test]
 fn water_instead_of_lava_floods_the_low_caves() {
-    let mut k = CarverConfig::default();
-    k.liquid = Fill::Water;
-    k.lava_level = 40;
+    let k = CarverConfig { liquid: Fill::Water, lava_level: 40, ..CarverConfig::default() };
     let (mut lava, mut water) = (0, 0);
     let mut plain_lava = 0;
     for (cx, cz) in [(2, -3), (0, 0), (-4, 1), (5, 5)] {
@@ -266,8 +264,7 @@ fn deep_gen(d: DeepConfig) -> DeepGenerator {
 #[test]
 fn the_deep_default_has_no_stone_mix_and_the_stone_mix_makes_blotches() {
     let plain = deep_gen(DeepConfig::default());
-    let mut mixed_cfg = DeepConfig::default();
-    mixed_cfg.stone_mix = vec![StoneMix::new(13, 0.25, 24.0, -120, -20)];
+    let mixed_cfg = DeepConfig { stone_mix: vec![StoneMix::new(13, 0.25, 24.0, -120, -20)], ..DeepConfig::default() };
     let mixed = deep_gen(mixed_cfg);
     let (mut gravel, mut stone, mut gravel_plain) = (0usize, 0usize, 0usize);
     for cx in -2..2 {
@@ -298,8 +295,7 @@ fn the_deep_default_has_no_stone_mix_and_the_stone_mix_makes_blotches() {
 
 #[test]
 fn the_stone_mix_agrees_over_chunk_borders_and_leaves_the_floor_and_the_ceiling() {
-    let mut d = DeepConfig::default();
-    d.stone_mix = vec![StoneMix::new(3, 0.4, 32.0, -128, -1)];
+    let d = DeepConfig { stone_mix: vec![StoneMix::new(3, 0.4, 32.0, -128, -1)], ..DeepConfig::default() };
     let g = deep_gen(d);
     let a = g.column(0, 0);
     let (mut same, mut total) = (0, 0);
@@ -365,7 +361,7 @@ fn a_deep_band_with_a_cave_builder_config_never_touches_the_bedrock_floor_or_cei
         for x in 0..16 {
             for z in 0..16 {
                 assert_eq!(col[(x * 16 + z) * ROWS], 7, "floor");
-                assert_eq!(col[(x * 16 + z) * ROWS + ROWS - 1] == 7 || g.ceiling_reach(cx * 16 + x as i32, cz * 16 + z as i32) == 0, true, "ceiling stays where the bedrock underside put it");
+                assert!(col[(x * 16 + z) * ROWS + ROWS - 1] == 7 || g.ceiling_reach(cx * 16 + x as i32, cz * 16 + z as i32) == 0, "ceiling stays where the bedrock underside put it");
             }
         }
     }

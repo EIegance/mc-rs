@@ -75,12 +75,10 @@ fn main() {
     println!("{} chunks (radius {radius}), seed {SEED}, {runs} runs, copy of a chunk {:.4} ms", bases.len(), copy_ms / n);
     println!("surface carvers: ms per chunk (carve_chunk without the copy)");
     let mut rows: Vec<(String, CarverConfig)> = CAVE_PRESETS.iter().map(|p| (p.id.to_string(), apply_cave_preset(&CarverConfig::default(), p.id, false).unwrap())).collect();
-    let mut heavy = CarverConfig::default();
-    heavy.extra = heavy_extras(false);
+    let heavy = CarverConfig { extra: heavy_extras(false), ..CarverConfig::default() };
     let each = heavy_extras(false);
     for (name, e) in ["big caverns", "round holes", "noise caves", "shafts"].iter().zip(each.iter()) {
-        let mut k = CarverConfig::default();
-        k.extra = vec![e.clone()];
+        let k = CarverConfig { extra: vec![e.clone()], ..CarverConfig::default() };
         rows.push((format!("only {name}"), k));
     }
     rows.push(("heavy (4 extras)".into(), heavy));

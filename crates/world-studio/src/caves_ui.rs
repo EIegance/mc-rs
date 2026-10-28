@@ -405,8 +405,8 @@ mod tests {
     #[test]
     fn the_stone_mix_is_added_edited_and_removed() {
         let mut e = editor();
-        apply(&mut e, |d| add_mix_edit(d));
-        apply(&mut e, |d| add_mix_edit(d));
+        apply(&mut e, add_mix_edit);
+        apply(&mut e, add_mix_edit);
         assert!(e.issues().is_empty(), "{:?}", e.issues());
         e.set("deep.stone_mix[1].block", json!(3), 1.0).unwrap();
         e.set("deep.stone_mix[1].fraction", json!(0.4), 2.0).unwrap();
