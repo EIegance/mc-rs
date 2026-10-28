@@ -79,7 +79,7 @@ fn early_out_grid_equals_the_full_grid() {
 
 #[test]
 fn early_out_blocks_equal_the_full_blocks() {
-    for (seed, cfg) in [(21i64, hills_config(512, 4.0)), (22, Arc::new(mc_worldgen_config::preset("tall-mountains").unwrap().gen))] {
+    for (seed, cfg) in [(21i64, hills_config(512, 4.0)), (22, Arc::new(mc_worldgen_config::preset("tall-mountains-classic").unwrap().gen))] {
         let mut g = tall_generator(seed, cfg.clone());
         let h = g.column_height();
         assert_eq!(h, 512);
@@ -145,7 +145,7 @@ fn low_terrain_of_a_tall_config_is_the_vanilla_chunk() {
 
 #[test]
 fn tall_peaks_rise_above_255_and_snow_lies_on_them() {
-    let cfg = Arc::new(mc_worldgen_config::preset("tall-mountains").unwrap().gen);
+    let cfg = Arc::new(mc_worldgen_config::preset("tall-mountains-classic").unwrap().gen);
     let snow = cfg.surface.snow_line;
     let mut g = tall_generator(43, cfg);
     let h = g.column_height();
@@ -185,7 +185,7 @@ fn tall_peaks_rise_above_255_and_snow_lies_on_them() {
 /// The carvers of a tall config reach into the peaks (carved cells above y 200), and no snow layer is left floating over a carved block.
 #[test]
 fn caves_and_ravines_reach_up_into_tall_peaks() {
-    let cfg = Arc::new(mc_worldgen_config::preset("tall-mountains").unwrap().gen);
+    let cfg = Arc::new(mc_worldgen_config::preset("tall-mountains-classic").unwrap().gen);
     let mut g = tall_generator(43, cfg);
     let h = g.column_height();
     let (mut high_carved, mut floating) = (0usize, 0usize);
@@ -231,7 +231,7 @@ fn a_tall_raw_chunk_becomes_a_chunk_with_bands_heights_and_light() {
         assert_eq!(chunk_bytes(&Chunk::from_blocks(&raw.blocks, cx, cz, true)), chunk_bytes(&Chunk::from_tall_blocks(&raw.blocks, cx, cz, true)));
     }
 
-    let mut g = tall_generator(43, Arc::new(mc_worldgen_config::preset("tall-mountains").unwrap().gen));
+    let mut g = tall_generator(43, Arc::new(mc_worldgen_config::preset("tall-mountains-classic").unwrap().gen));
     let h = g.column_height();
     let mut checked = 0;
     for cx in -8..8 {

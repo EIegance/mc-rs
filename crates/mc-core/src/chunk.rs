@@ -390,6 +390,9 @@ pub struct Chunk {
     /// Not vanilla (extension `worldgen`, WG-D2): the deep (y < 0) and high (y >= 256) bands of a world with taller / deeper bounds. `None`
     /// in a world with the vanilla bounds: every path is then the vanilla one. See `chunk_bands.rs` and [`Chunk::write_nbt`] (format v2).
     pub ext: Option<Box<ExtBands>>,
+    /// Not vanilla (extension `worldgen`, WG-E1): the 3D biome cells, where a band biome replaces the column biome (saved as `MCRS.Biomes3D`).
+    /// `None` = every cell is the column biome (always, without band rules).
+    pub biome3d: Option<Box<crate::band_cells::BiomeCells>>,
 }
 
 pub use mc_worldgen_config::GenStamp;
@@ -512,6 +515,7 @@ impl Chunk {
             gen_stamp: None,
             gen_blended: false,
             ext: None,
+            biome3d: None,
         }
     }
 
@@ -624,6 +628,13 @@ impl Chunk {
     /// The chunk is in a world with bounds `b`: it gets bands (empty, 250 bytes) when `b` is not vanilla; an existing ones are widened to
     /// cover `b` and never narrowed (a v2 chunk keeps what it stored). Vanilla bounds change nothing.
     pub fn adopt_bounds(&mut self, b: WorldBounds) {
+        // (WG-E1: the cells were evaluated for the deepest world; a world keeps the ones inside its bounds)
+        if let Some(cells) = self.biome3d.as_mut() {
+            cells.retain_bounds(b.min_y, b.max_y);
+            if cells.is_empty() {
+                self.biome3d = None;
+            }
+        }
         if b.is_vanilla() {
             return;
         }
@@ -886,6 +897,9 @@ impl Chunk {
         nbt.put_key(crate::nbt_key!("Biomes"), Nbt::ByteArray(self.biomes.clone()));
         if let Some(stamp) = &self.gen_stamp {
             nbt.put(GEN_STAMP_KEY, Nbt::Compound(gen_stamp_nbt(stamp, self.gen_blended)));
+        }
+        if let Some(cells) = &self.biome3d {
+            nbt.put(crate::band_cells::CELLS_KEY, Nbt::List(cells.to_nbt()));
         }
         // No entities yet (loading refuses chunks that have them). Block entities in the map's order.
         nbt.put_key(crate::nbt_key!("Entities"), Nbt::List(NbtList::new()));
@@ -1652,6 +1666,9 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
     c.inhabited_time = get_long(nbt, "InhabitedTime")?;
     c.gen_stamp = gen_stamp_from_nbt(nbt);
     c.gen_blended = c.gen_stamp.is_some() && nbt.get_compound(GEN_STAMP_KEY).is_some_and(|g| g.get_int("Blended").is_some_and(|b| b != 0));
+    if let Some(Nbt::List(l)) = nbt.get(crate::band_cells::CELLS_KEY) {
+        c.biome3d = crate::band_cells::BiomeCells::from_nbt(l).map(Box::new);
+    }
     let list = take_list(nbt, "Sections")?;
     let mut sections: [Option<Box<Section>>; 16] = Default::default();
     for e in list.elements {

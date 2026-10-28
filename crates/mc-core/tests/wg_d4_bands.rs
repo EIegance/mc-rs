@@ -421,7 +421,7 @@ fn a_generated_tall_world_unloads_and_reloads_its_high_band_unchanged() {
     use std::sync::Arc;
     const SEED: i64 = 43;
     big(|| {
-        let cfg = Arc::new(mc_worldgen_config::preset("tall-mountains").unwrap().gen);
+        let cfg = Arc::new(mc_worldgen_config::preset("tall-mountains-classic").unwrap().gen);
         let mut g = OverworldGenerator::with_config(SEED, cfg.clone());
         g.set_top(512);
         let h = g.column_height();

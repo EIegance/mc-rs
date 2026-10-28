@@ -107,6 +107,7 @@ impl WorldgenConfig {
         let Value::Object(mut map) = self.gen_value() else { unreachable!("GenConfig is a struct") };
         strip_default_additions(&mut map);
         strip_default_deep(&mut map);
+        strip_empty_bands(&mut map);
         map.insert("format".into(), Value::from(FORMAT_VERSION));
         canonical::canonical(&Value::Object(map))
     }
@@ -216,6 +217,15 @@ fn strip_default_deep(map: &mut Map<String, Value>) {
     let default = serde_json::to_value(crate::types::DeepConfig::default()).expect("DeepConfig serialises");
     if map.get("deep") == Some(&default) {
         map.remove("deep");
+    }
+}
+
+/// The vertical biomes (WG-E1) are left out of the hash while there are none: every config made before them keeps its hash.
+fn strip_empty_bands(map: &mut Map<String, Value>) {
+    for key in ["bands", "band_biomes"] {
+        if map.get(key).and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            map.remove(key);
+        }
     }
 }
 

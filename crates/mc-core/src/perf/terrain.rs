@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn tall_worker_chunks_equal_the_inline_generator() {
         let cfg = crate::perf::PerfConfig { enabled: true, workers: 2, jitter: Some(3) };
-        let gen = std::sync::Arc::new(mc_worldgen_config::preset("tall-mountains").unwrap().gen);
+        let gen = std::sync::Arc::new(mc_worldgen_config::preset("tall-mountains-classic").unwrap().gen);
         let mut pre = TerrainPrefetch::new(43, gen.clone(), None, true, 512, cfg);
         let keys: Vec<(i32, i32)> = (-9..-6).flat_map(|x| (4..7).map(move |z| (x, z))).collect();
         for &(x, z) in &keys {

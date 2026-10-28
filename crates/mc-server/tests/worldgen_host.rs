@@ -237,7 +237,7 @@ fn a_tall_world_with_the_tall_mountains_preset_generates_peaks_and_keeps_them() 
         .stack_size(256 << 20)
         .spawn(|| {
             let tmp = Temp::new("tall-peaks");
-            let cfg = |dir: &Path, bounds| HostConfig { seed: 43, worldgen_bounds: bounds, ..config(dir, Some("tall-mountains")) };
+            let cfg = |dir: &Path, bounds| HostConfig { seed: 43, worldgen_bounds: bounds, ..config(dir, Some("tall-mountains-classic")) };
             // the chunk (-8, 5) of seed 43 has a peak above 300 (`mc-core/tests/wg_d7_tall.rs`)
             let (cx, cz) = (-8, 5);
             let (heights, blocks) = {

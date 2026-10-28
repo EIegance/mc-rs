@@ -95,7 +95,7 @@ impl World {
         if self.get_precipitation_height(x, z) > y {
             return false;
         }
-        let b = self.get_biome(x, z);
+        let b = self.biome_at(x, y, z);
         if b.is_snowy() { false } else { b.is_rainy() }
     }
 

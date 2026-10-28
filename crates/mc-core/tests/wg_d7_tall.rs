@@ -22,7 +22,7 @@ fn big<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
 }
 
 fn tall_config() -> Arc<mc_worldgen_config::GenConfig> {
-    Arc::new(mc_worldgen_config::preset("tall-mountains").unwrap().gen)
+    Arc::new(mc_worldgen_config::preset("tall-mountains-classic").unwrap().gen)
 }
 
 fn world_with(cfg: Arc<mc_worldgen_config::GenConfig>, bounds: WorldBounds, structures: bool) -> World {

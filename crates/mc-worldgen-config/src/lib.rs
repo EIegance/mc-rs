@@ -28,6 +28,6 @@ pub use bounds::WorldBounds;
 pub use frontier::Frontier;
 pub use store::{ConfigLoader, GenStamp, StoreError, VersionInfo, WorldGenStore, ENGINE_VERSION};
 pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
-pub use presets::{preset, preset_ids, PresetInfo, PRESETS};
+pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
 pub use types::*;
 pub use validate::{is_generatable_block, placing_reads_neighbours, validate, validate_with, Context, Issue};

@@ -222,7 +222,7 @@ impl World {
                 if self.is_raining() && self.can_snow_fall(x, y, z) {
                     self.set_block_with_metadata(x, y, z, 78, 0, 3);
                 }
-                if self.is_raining() && self.get_biome(x, z).is_rainy() {
+                if self.is_raining() && self.biome_at(x, y, z).is_rainy() {
                     let b = self.get_block(x, y - 1, z);
                     // Block.randomPrecipitationTick: only the cauldron does something (fills up)
                     if b == 118 {
