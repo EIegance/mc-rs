@@ -21,6 +21,7 @@ mod mesh;
 mod map_ui;
 mod model;
 mod open;
+mod pack_ui;
 mod profile;
 mod schema;
 mod decoration_ui;
@@ -165,6 +166,11 @@ struct App {
     upgrade: UpgradeUi,
     /// WG-QUICK: the opened world's config versions (read from its `worldgen/` folder) and the version "Activate previous" goes back to.
     wg: WorldWg,
+    /// WG-F5: the export / import pack windows, and the author name typed last.
+    pack: pack_ui::PackUi,
+    pack_author: String,
+    /// MC_STUDIO_EXPORT_TO=<.mcwg>: once the map is drawn, export the open config (with the map as preview) there and close (a test of the export).
+    export_to: Option<PathBuf>,
 }
 
 /// The versions of an opened world folder (WG-QUICK).
@@ -218,16 +224,17 @@ enum PreviewTab {
 
 /// The custom biome ids the source world's (or server's) `worldgen/biome_ids.json` has given out; none for a pack or a preset.
 fn registry_ids(source: &Source) -> Vec<i32> {
+    registry_of(source).map(|r| r.custom_ids().into_iter().collect()).unwrap_or_default()
+}
+
+/// The biome registry (`worldgen/biome_ids.json`) of the source world or server; `None` for a pack, a preset or a world without the folder.
+fn registry_of(source: &Source) -> Option<mc_worldgen_config::BiomeRegistry> {
     let dirs: Vec<PathBuf> = match source {
         Source::World(w) => vec![w.folder.join("worldgen")],
         Source::Live(l) => vec![l.folder.join("worldgen"), l.folder.join(&l.name).join("worldgen"), l.folder.join("world").join("worldgen")],
         _ => Vec::new(),
     };
-    dirs.iter()
-        .find_map(|d| std::fs::read_to_string(d.join("biome_ids.json")).ok())
-        .and_then(|t| mc_worldgen_config::BiomeRegistry::from_json(&t).ok())
-        .map(|r| r.custom_ids().into_iter().collect())
-        .unwrap_or_default()
+    dirs.iter().find_map(|d| std::fs::read_to_string(d.join("biome_ids.json")).ok()).and_then(|t| mc_worldgen_config::BiomeRegistry::from_json(&t).ok())
 }
 
 fn vanilla_for(base: BaseKind) -> (BaseKind, Value) {
@@ -273,6 +280,9 @@ impl App {
             live_hook: None,
             upgrade: UpgradeUi::Idle,
             wg: WorldWg::default(),
+            pack: pack_ui::PackUi::Idle,
+            pack_author: String::new(),
+            export_to: None,
         };
         app.map.start_from_env();
         app.view3d.start_from_env();
@@ -400,6 +410,14 @@ impl App {
         }
         if let Some(p) = var("MC_STUDIO_PACK") {
             self.load_pack(PathBuf::from(p));
+        }
+        // WG-F5 (screenshots): MC_STUDIO_IMPORT_PACK=<.mcwg> opens the import window on the pack; MC_STUDIO_EXPORT_PACK=1 opens the export one
+        if let Some(p) = var("MC_STUDIO_IMPORT_PACK") {
+            self.pack.start_import(ctx, std::path::Path::new(&p), registry_of(&self.source), self.editor.cfg());
+        }
+        self.export_to = var("MC_STUDIO_EXPORT_TO").map(PathBuf::from);
+        if var("MC_STUDIO_EXPORT_PACK").is_some() {
+            self.pack.start_export(self.editor.cfg(), &self.pack_author);
         }
         // live mode: `--server <folder or admin.json>` (the Server Manager's button) or MC_STUDIO_SERVER
         let args: Vec<String> = std::env::args().collect();
@@ -953,6 +971,12 @@ impl App {
             if ui.add(egui::TextEdit::singleline(&mut name).desired_width(200.0)).changed() {
                 self.editor.set_name(&name, now);
             }
+            if ui.button("Export pack ...").on_hover_text("Write this config and its custom biomes into a .mcwg pack to share").clicked() {
+                self.pack.start_export(self.editor.cfg(), &self.pack_author);
+            }
+            if ui.button("Import pack ...").on_hover_text("Read a .mcwg pack: a summary first, then it loads into the editor (undoable); for a world, Apply to this world follows").clicked() {
+                self.import_pack(&ui.ctx().clone());
+            }
             ui.label(RichText::new(format!("base {}", self.editor.cfg().base.name())).weak());
             ui.label(RichText::new(if self.editor.dirty() { "  * modified" } else { "" }).color(ui.visuals().warn_fg_color));
             ui.label(RichText::new(format!("  from {}", self.source_text())).weak());
@@ -1277,8 +1301,61 @@ impl App {
         }
     }
 
+    /// WG-F5: "Import pack ...": pick a `.mcwg`, read it against the opened world's biome ids and show the summary.
+    fn import_pack(&mut self, ctx: &egui::Context) {
+        let dialog = rfd::FileDialog::new().set_title("Import a world gen pack").add_filter("World gen pack", &[mc_worldgen_config::pack::EXTENSION]);
+        if let Some(path) = dialog.pick_file() {
+            self.pack.start_import(ctx, &path, registry_of(&self.source), self.editor.cfg());
+        }
+    }
+
+    /// MC_STUDIO_EXPORT_TO: the export without the window, once the map has its picture.
+    fn auto_export(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.export_to.clone() else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let time = ctx.input(|i| i.time);
+        if time < 2.0 || !(self.map.settled() || time > 40.0) {
+            return;
+        }
+        self.export_to = None;
+        let cfg = self.editor.cfg().clone();
+        let meta = mc_worldgen_config::pack::PackMeta { name: cfg.name.clone(), author: "World Studio".into(), description: "Exported by the Studio's test hook.".into() };
+        let preview = self.map.snapshot_rgba().and_then(|(w, h, rgba)| pack_ui::encode_preview(w, h, &rgba, pack_ui::PREVIEW_SIDE));
+        let result = mc_worldgen_config::pack::write_pack_file(&path, &cfg, &meta, &format!("World Studio {VERSION}"), preview.as_deref());
+        println!("export: {} preview {} bytes: {:?}", path.display(), preview.as_ref().map_or(0, Vec::len), result);
+        self.allow_close = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn pack_dialog(&mut self, ctx: &egui::Context) {
+        self.auto_export(ctx);
+        if !self.pack.is_open() {
+            return;
+        }
+        let outcome = self.pack.show(ctx, self.editor.cfg(), self.editor.issues().is_empty(), &self.map);
+        match outcome {
+            pack_ui::Outcome::None => {}
+            pack_ui::Outcome::Message(ok, text) => self.message = Some((ok, text)),
+            pack_ui::Outcome::Load(cfg, text) => {
+                // one undoable step on the open document (the source stays: a world is still applied through "Apply to this world")
+                let cfg = *cfg;
+                if self.vanilla.0 != cfg.base {
+                    self.vanilla = vanilla_for(cfg.base);
+                }
+                if !self.read_only() && self.editor.replace_config(cfg, ctx.input(|i| i.time)) {
+                    self.message = Some((true, text));
+                } else if self.read_only() {
+                    self.message = Some((false, "The game has this world open: read-only. Nothing was loaded.".into()));
+                } else {
+                    self.message = Some((true, "The pack is the same as the open config.".into()));
+                }
+            }
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.upgrade_dialog(ctx);
+        self.pack_dialog(ctx);
         let Some(action) = self.confirm.clone() else { return };
         let mut done = None;
         egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -1342,6 +1419,9 @@ mod tests {
             live_hook: None,
             upgrade: UpgradeUi::Idle,
             wg: WorldWg::default(),
+            pack: pack_ui::PackUi::Idle,
+            pack_author: String::new(),
+            export_to: None,
         };
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(app.editor.dirty());
@@ -1487,6 +1567,9 @@ mod tests {
             live_hook: None,
             upgrade: UpgradeUi::Idle,
             wg: WorldWg::default(),
+            pack: pack_ui::PackUi::Idle,
+            pack_author: String::new(),
+            export_to: None,
         };
         assert!(app.read_only());
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);

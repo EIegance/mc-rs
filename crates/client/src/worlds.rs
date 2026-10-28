@@ -587,6 +587,8 @@ pub struct CreateWorldScreen {
     generator: usize,
     /// The extension `worldgen`: the index of the chosen preset in `mc_core::worldgen_ext::PRESETS` (the button is there only with the extension on).
     worldgen_preset: usize,
+    /// WG-F5: the `.mcwg` packs in the game folder's `worldgen-packs/`, offered after the built-in presets (index `PRESETS.len() + n`).
+    worldgen_packs: Vec<mc_core::worldgen_ext::PackPreset>,
     /// `generatorOptions` (the superflat preset; kept by Re-Create, reset when the type changes), shared with the Customize screen.
     generator_options: crate::flat_screens::SharedOptions,
 }
@@ -632,7 +634,24 @@ impl CreateWorldScreen {
             world_name: ctx.lang.translate("selectWorld.newWorld"),
             generator: 0,
             worldgen_preset: 0,
+            // (only looked up with the extension on: with it off the folder is not even read)
+            worldgen_packs: if crate::ext_options::current().world_gen { mc_core::worldgen_ext::pack_presets(&ctx.game_dir) } else { Vec::new() },
             generator_options: Default::default(),
+        }
+    }
+
+    /// The id and the button title of the chosen world gen preset: a built-in one, then the packs.
+    fn worldgen_choice(&self) -> (String, String) {
+        let presets = &mc_core::worldgen_ext::PRESETS;
+        match self.worldgen_preset.checked_sub(presets.len()).and_then(|n| self.worldgen_packs.get(n)) {
+            Some(pack) => {
+                let title: String = pack.title.chars().take(16).collect();
+                (pack.id.clone(), if pack.title.chars().count() > 16 { format!("{title}...") } else { title })
+            }
+            None => {
+                let p = &presets[self.worldgen_preset.min(presets.len() - 1)];
+                (p.id.to_string(), p.title.to_string())
+            }
         }
     }
 
@@ -692,7 +711,7 @@ impl CreateWorldScreen {
         self.base.button(5).message = format!("{} {}", t("selectWorld.mapType"), t(&format!("generator.{gen}")));
         self.base.button(6).message =
             format!("{} {}", t("selectWorld.allowCommands"), on_off(self.allow_commands && !self.hardcore));
-        self.base.button(9).message = format!("World Gen: {}", mc_core::worldgen_ext::PRESETS[self.worldgen_preset].title);
+        self.base.button(9).message = format!("World Gen: {}", self.worldgen_choice().1);
     }
 
     fn set_more_options(&mut self, ctx: &Ctx, open: bool) {
@@ -737,7 +756,7 @@ impl CreateWorldScreen {
                     bonus_chest: self.bonus_chest && !self.hardcore,
                     generator: self.generator as i32,
                     generator_options: self.generator_options.borrow().clone(),
-                    worldgen_preset: self.worldgen_offered().then(|| mc_core::worldgen_ext::PRESETS[self.worldgen_preset].id.to_string()),
+                    worldgen_preset: self.worldgen_offered().then(|| self.worldgen_choice().0),
                 }));
             }
             3 => {
@@ -801,7 +820,7 @@ impl CreateWorldScreen {
                 self.update_labels(ctx);
             }
             9 => {
-                self.worldgen_preset = (self.worldgen_preset + 1) % mc_core::worldgen_ext::PRESETS.len();
+                self.worldgen_preset = (self.worldgen_preset + 1) % (mc_core::worldgen_ext::PRESETS.len() + self.worldgen_packs.len());
                 self.update_labels(ctx);
             }
             8 => {

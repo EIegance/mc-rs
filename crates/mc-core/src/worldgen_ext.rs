@@ -29,12 +29,39 @@ pub struct WorldGenSetup {
     pub bounds: WorldBounds,
 }
 
+/// A preset id that names a `.mcwg` pack file (WG-F5): `pack:<path>`.
+pub const PACK_PRESET_PREFIX: &str = "pack:";
+
+/// The folder of the game directory whose `.mcwg` packs the Create World screen offers next to the built-in presets (WG-F5).
+pub const PACK_FOLDER: &str = "worldgen-packs";
+
+/// A pack found in [`PACK_FOLDER`], as a preset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackPreset {
+    /// `pack:<path>`: what `initial_config` and the new-world flow take as the preset id.
+    pub id: String,
+    pub title: String,
+    pub description: String,
+}
+
+/// The valid packs in `<game_dir>/worldgen-packs/`, by file name (at most 32). A file that is not a good pack is left out.
+pub fn pack_presets(game_dir: &Path) -> Vec<PackPreset> {
+    mc_worldgen_config::pack::list_packs(&game_dir.join(PACK_FOLDER), 32)
+        .into_iter()
+        .map(|p| PackPreset { id: format!("{PACK_PRESET_PREFIX}{}", p.path.display()), title: p.name, description: p.description })
+        .collect()
+}
+
 /// The config a new world starts with for a preset id and the level type. `vanilla` means "the level type's own vanilla config"
 /// (so Large Biomes + vanilla is still large biomes); any other preset is used as it is, with its own layer stack.
 pub fn initial_config(preset_id: &str, generator_type: WorldGeneratorType) -> Result<WorldgenConfig, String> {
     if preset_id == "vanilla" {
         let base = BaseKind::from(generator_type);
         return Ok(WorldgenConfig::new("vanilla", base, GenConfig::vanilla(base)));
+    }
+    // WG-F5: a pack file as the preset (`pack:<path of a .mcwg>`); a new world has no custom biome ids yet, so the pack keeps its own
+    if let Some(path) = preset_id.strip_prefix(PACK_PRESET_PREFIX) {
+        return mc_worldgen_config::pack::config_from_pack_file(Path::new(path)).map_err(|e| format!("world gen pack {path}: {e}"));
     }
     mc_worldgen_config::preset(preset_id).ok_or_else(|| format!("world gen preset \"{preset_id}\" is not known (use one of: {})", mc_worldgen_config::preset_ids().collect::<Vec<_>>().join(", ")))
 }
