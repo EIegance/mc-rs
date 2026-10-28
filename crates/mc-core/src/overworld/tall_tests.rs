@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// Only extreme hills (rough terrain everywhere), a tall grid with stretched peaks.
 fn hills_config(max_height: i32, scale: f64) -> Arc<GenConfig> {
     let mut g = GenConfig::vanilla(BaseKind::VanillaDefault);
-    g.layers.biome_table = vec![(biome::EXTREME_HILLS, 1)];
+    g.layers.biome_table = vec![(biome::EXTREME_HILLS, 1.0)];
     g.terrain.max_height = max_height;
     g.terrain.height_scale = scale;
     Arc::new(g)

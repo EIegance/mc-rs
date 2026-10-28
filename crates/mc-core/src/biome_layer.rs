@@ -32,6 +32,7 @@ pub mod biome {
 }
 
 use biome::*;
+use mc_worldgen_config::decimal::{Chance, PickTable};
 
 pub use crate::gen_config::LayerConfig;
 
@@ -53,18 +54,18 @@ fn step(s: i64) -> i64 {
 }
 
 enum Kind {
-    /// Land where `nextInt(chance) == 0`.
-    Island(i32),
+    /// Land where `nextInt(chance) == 0` (a fractional chance: `nextInt(FIXED) < FIXED / chance`).
+    Island(Chance),
     FuzzyZoom(Box<Layer>),
     AddIsland(Box<Layer>),
     NormalZoom(Box<Layer>),
-    AddSnowyBiomes(Box<Layer>, i32),
-    AddMushroomIsland(Box<Layer>, i32),
+    AddSnowyBiomes(Box<Layer>, Chance),
+    AddMushroomIsland(Box<Layer>, Chance),
     RiverInit(Box<Layer>),
     River(Box<Layer>),
     Smooth(Box<Layer>),
     BiomeInit(Box<Layer>, BiomeTable),
-    RegionHills(Box<Layer>, i32),
+    RegionHills(Box<Layer>, Chance),
     Shore(Box<Layer>),
     HumidLakes(Box<Layer>),
     OceanRiverMixer(Box<Layer>, Box<Layer>),
@@ -84,9 +85,10 @@ pub struct Layer {
 }
 
 /// `BiomeInit`'s pick table: the weighted list expanded to one entry per weight unit (so `table[nextInt(len)]`, as
-/// the original's uniform pick when every weight is 1), and what the snowy regions keep / turn the rest into.
+/// the original's uniform pick when every weight is 1; fractional weights pick by cumulative weight, see `PickTable`), and what the
+/// snowy regions keep / turn the rest into.
 struct BiomeTable {
-    table: Vec<i32>,
+    table: PickTable,
     cold_keep: i32,
     cold_fallback: i32,
 }
@@ -126,17 +128,17 @@ impl Layer {
     /// The unseeded `OceanRiverMixerLayer` stack built by `Layer.init`.
     fn mixer(cfg: &LayerConfig) -> Layer {
         let islands = || -> Box<Layer> {
-            let l = Self::boxed(1, Kind::Island(cfg.island_chance));
+            let l = Self::boxed(1, Kind::Island(Chance::new(cfg.island_chance)));
             let l = Self::boxed(2000, Kind::FuzzyZoom(l));
             let l = Self::boxed(1, Kind::AddIsland(l));
             let l = Self::boxed(2001, Kind::NormalZoom(l));
             let l = Self::boxed(2, Kind::AddIsland(l));
-            let l = Self::boxed(2, Kind::AddSnowyBiomes(l, cfg.snowy_chance));
+            let l = Self::boxed(2, Kind::AddSnowyBiomes(l, Chance::new(cfg.snowy_chance)));
             let l = Self::boxed(2002, Kind::NormalZoom(l));
             let l = Self::boxed(3, Kind::AddIsland(l));
             let l = Self::boxed(2003, Kind::NormalZoom(l));
             let l = Self::boxed(4, Kind::AddIsland(l));
-            Self::boxed(5, Kind::AddMushroomIsland(l, cfg.mushroom_chance))
+            Self::boxed(5, Kind::AddMushroomIsland(l, Chance::new(cfg.mushroom_chance)))
         };
         let zoom_count = cfg.zoom_count;
 
@@ -147,10 +149,10 @@ impl Layer {
         let river = Self::boxed(1000, Kind::Smooth(river));
 
         let mut biomes = zoom(1000, islands(), 0);
-        let table = BiomeTable { table: cfg.expanded_table(), cold_keep: cfg.cold_keep, cold_fallback: cfg.cold_fallback };
+        let table = BiomeTable { table: cfg.pick_table(), cold_keep: cfg.cold_keep, cold_fallback: cfg.cold_fallback };
         biomes = Self::boxed(200, Kind::BiomeInit(biomes, table));
         biomes = zoom(1000, biomes, cfg.biome_zooms);
-        let mut hills = Self::boxed(1000, Kind::RegionHills(biomes, cfg.hills_chance));
+        let mut hills = Self::boxed(1000, Kind::RegionHills(biomes, Chance::new(cfg.hills_chance)));
         for i in 0..zoom_count {
             hills = Self::boxed(1000 + i as i64, Kind::NormalZoom(hills));
             if i == 0 {
@@ -215,6 +217,11 @@ impl Rng {
         }
         self.chunk_seed = step(self.chunk_seed).wrapping_add(self.local_world_seed);
         r
+    }
+
+    /// A "1 in N" chance (`nextInt(N) == 0`, or the fixed-point draw of a fractional N).
+    fn hit(&mut self, chance: Chance) -> bool {
+        chance.hit(|b| self.next_int(b))
     }
 
     fn pick2(&mut self, a: i32, b: i32) -> i32 {
@@ -286,7 +293,7 @@ impl Layer {
                 for j in 0..sz {
                     for i in 0..sx {
                         rng.set_chunk_seed(x.wrapping_add(i) as i64, z.wrapping_add(j) as i64);
-                        out[(i + j * sx) as usize] = if rng.next_int(*chance) == 0 { 1 } else { 0 };
+                        out[(i + j * sx) as usize] = if rng.hit(*chance) { 1 } else { 0 };
                     }
                 }
                 if x > -sx && x <= 0 && z > -sz && z <= 0 {
@@ -349,7 +356,7 @@ impl Layer {
                         rng.set_chunk_seed(i.wrapping_add(x) as i64, j.wrapping_add(z) as i64);
                         out[(i + j * sx) as usize] = if e == 0 {
                             0
-                        } else if rng.next_int(*chance) == 0 {
+                        } else if rng.hit(*chance) {
                             ICE_PLAINS
                         } else {
                             1
@@ -370,7 +377,7 @@ impl Layer {
                         rng.set_chunk_seed(i.wrapping_add(x) as i64, j.wrapping_add(z) as i64);
                         // && short-circuits: next_int(100) only runs when all five are ocean.
                         out[(i + j * sx) as usize] =
-                            if e == 0 && a == 0 && b == 0 && c == 0 && d == 0 && rng.next_int(*chance) == 0 {
+                            if e == 0 && a == 0 && b == 0 && c == 0 && d == 0 && rng.hit(*chance) {
                                 MUSHROOM_ISLAND
                             } else {
                                 e
@@ -444,9 +451,9 @@ impl Layer {
                         } else if v == MUSHROOM_ISLAND {
                             v
                         } else if v == 1 {
-                            bt.table[rng.next_int(bt.table.len() as i32) as usize]
+                            bt.table.pick(|b| rng.next_int(b))
                         } else {
-                            let b = bt.table[rng.next_int(bt.table.len() as i32) as usize];
+                            let b = bt.table.pick(|b| rng.next_int(b));
                             if b == bt.cold_keep {
                                 b
                             } else {
@@ -464,7 +471,7 @@ impl Layer {
                         rng.set_chunk_seed(i.wrapping_add(x) as i64, j.wrapping_add(z) as i64);
                         let c = parent[(i + 1 + (j + 1) * pw) as usize];
                         let o = &mut out[(i + j * sx) as usize];
-                        if rng.next_int(*chance) == 0 {
+                        if rng.hit(*chance) {
                             let hill = match c {
                                 DESERT => DESERT_HILLS,
                                 FOREST => FOREST_HILLS,

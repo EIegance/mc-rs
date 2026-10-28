@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(m.layers_gen, 2);
         // an edit of something the map does not show changes no epoch
         let mut ores = zoomed.clone();
-        ores.ores[0].count += 1;
+        ores.ores[0].count += 1.0;
         m.feed(&input(&ores, "h3", true, None), 2.0, &ctx);
         m.feed(&input(&ores, "h3", true, None), 2.2, &ctx);
         assert_eq!(m.layers_gen, 2);

@@ -48,7 +48,7 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
         "more-mountains" => make(default, &|g| {
             for (b, w) in g.layers.biome_table.iter_mut() {
                 if *b == biome::EXTREME_HILLS {
-                    *w = 4;
+                    *w = 4.0;
                 }
             }
         }),
@@ -58,7 +58,7 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
                 o.max_y = 12;
             }
         }),
-        "wild-caves" => make(default, &|g| g.carvers.caves.rarity = 3),
+        "wild-caves" => make(default, &|g| g.carvers.caves.rarity = 3.0),
         // the first Tall Mountains (WG-D7): a plain snow line instead of the vertical biomes; kept for its pinned output
         "tall-mountains-classic" => make(default, &|g| {
             tall_mountains(g);
@@ -78,7 +78,7 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
 fn tall_mountains(g: &mut GenConfig) {
     for (b, w) in g.layers.biome_table.iter_mut() {
         if *b == biome::EXTREME_HILLS {
-            *w = 4;
+            *w = 4.0;
         }
     }
     g.terrain.max_height = 512;

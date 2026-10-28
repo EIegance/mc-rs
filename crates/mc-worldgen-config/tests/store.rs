@@ -87,7 +87,7 @@ fn a_damaged_folder_is_an_error_not_vanilla() {
     let file = root.join("versions").join(format!("0000-{}.json", rare().content_hash()));
     let text = std::fs::read_to_string(&file).unwrap();
     let mut edited = rare();
-    edited.gen.carvers.caves.rarity += 1;
+    edited.gen.carvers.caves.rarity += 1.0;
     std::fs::write(&file, edited.pretty_json()).unwrap();
     let err = WorldGenStore::open(dir.path()).unwrap_err();
     assert!(err.0.contains("hashes"), "{err}");

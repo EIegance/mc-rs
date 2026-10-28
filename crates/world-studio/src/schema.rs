@@ -13,6 +13,8 @@ use serde_json::Value;
 pub enum Kind {
     /// Whole number, inclusive bounds; `i32::MIN` / `i32::MAX` = no bound.
     Int { lo: i32, hi: i32 },
+    /// A decimal count, chance or weight (WG-DEC), inclusive bounds; `step` is the drag speed (and the size of a keyboard step).
+    Dec { lo: f64, hi: f64, step: f64 },
     /// Number, inclusive upper bound; the lower bound is exclusive when `open_lo`; infinities = no bound.
     Float { lo: f64, hi: f64, open_lo: bool },
     Bool,
@@ -59,6 +61,10 @@ const fn pos(pat: &'static str, label: &'static str, tip: &'static str) -> Spec 
 const fn fin(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
     Spec { pat, label, kind: Kind::Float { lo: f64::NEG_INFINITY, hi: f64::INFINITY, open_lo: false }, tip, cross: false }
 }
+/// A decimal number (a count, a chance or a weight) between `lo` and `hi`; `step` is the drag speed.
+const fn dec(pat: &'static str, label: &'static str, lo: f64, hi: f64, step: f64, tip: &'static str) -> Spec {
+    Spec { pat, label, kind: Kind::Dec { lo, hi, step }, tip, cross: false }
+}
 const fn boolean(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
     Spec { pat, label, kind: Kind::Bool, tip, cross: false }
 }
@@ -103,23 +109,23 @@ pub static SPECS: &[Spec] = &[
     Spec {
         pat: "layers.biome_table[][1]",
         label: "Weight",
-        kind: Kind::Int { lo: 0, hi: 100_000 },
-        tip: "How often this biome is picked compared with the others: a pick draws a number below the sum of all weights. 1 for every entry is vanilla; 0 never picks it. The sum must stay at or below 100000 and above 0.",
+        kind: Kind::Dec { lo: 0.0, hi: 100_000.0, step: 0.05 },
+        tip: "How often this biome is picked compared with the others: a pick draws a number below the sum of all weights. 1 for every entry is vanilla; 0 never picks it; decimals are allowed (0.5 = half as likely as a biome with 1). A nonzero weight is at least 0.0001. The sum must stay at or below 100000 and above 0.",
         cross: true,
     },
     int("layers.biome_zooms", "Zooms after the biome pick", 0, 8, "How often the picked biome map is enlarged before the hills step. Vanilla 2."),
     int("layers.zoom_count", "Biome size (zooms)", 0, 10, "How often the biome map is enlarged: every step doubles the size of a biome region. Vanilla 4, large biomes 6."),
     int("layers.river_zoom_extra", "River zooms (extra)", 0, 8, "The river layer is enlarged this many times more than the biomes: higher = wider apart and smoother rivers. Vanilla 2."),
-    int("layers.island_chance", "Land island chance (1 in)", 1, CHANCE, "The first layer makes land where a roll of 1 in this many hits: lower = more land. Vanilla 10."),
-    int("layers.snowy_chance", "Snowy region chance (1 in)", 1, CHANCE, "A cold region starts where a roll of 1 in this many hits: lower = more snow. Vanilla 5."),
-    int("layers.mushroom_chance", "Mushroom island chance (1 in)", 1, CHANCE, "A mushroom island starts in open ocean where a roll of 1 in this many hits. Vanilla 100."),
-    int("layers.hills_chance", "Hills chance (1 in)", 1, CHANCE, "A biome turns into its hills variant where a roll of 1 in this many hits. Vanilla 3."),
+    dec("layers.island_chance", "Land island chance (1 in)", 1.0, CHANCE as f64, 0.1, "The first layer makes land where a roll of 1 in this many hits: lower = more land. Vanilla 10. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("layers.snowy_chance", "Snowy region chance (1 in)", 1.0, CHANCE as f64, 0.1, "A cold region starts where a roll of 1 in this many hits: lower = more snow. Vanilla 5. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("layers.mushroom_chance", "Mushroom island chance (1 in)", 1.0, CHANCE as f64, 0.1, "A mushroom island starts in open ocean where a roll of 1 in this many hits. Vanilla 100. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("layers.hills_chance", "Hills chance (1 in)", 1.0, CHANCE as f64, 0.1, "A biome turns into its hills variant where a roll of 1 in this many hits. Vanilla 3. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     biome("layers.cold_keep", "Cold regions keep", "The one biome picked inside a snowy region that stays as it is. Vanilla Taiga."),
     biome("layers.cold_fallback", "Cold regions turn into", "Every other pick inside a snowy region becomes this biome. Vanilla Ice Plains."),
     // -- ores
     block("ores[].block", "Block", "The ore block id. Veins replace stone."),
     int("ores[].size", "Vein size", 1, 128, "Up to this many blocks per vein."),
-    int("ores[].count", "Veins per chunk", 0, ATTEMPTS, "How many veins are tried in every chunk."),
+    dec("ores[].count", "Veins per chunk", 0.0, ATTEMPTS as f64, 0.05, "How many veins are tried in every chunk. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     int_x("ores[].min_y", "Lowest y", 0, Y, "Linear: the lowest layer. Triangular: the centre of the triangle."),
     int_x("ores[].max_y", "Highest y", 0, Y, "Linear: the first layer above the range (so 128 = layers 0 to 127). Triangular: the spread around the centre (1 or more)."),
     Spec {
@@ -135,31 +141,31 @@ pub static SPECS: &[Spec] = &[
     int("carvers.max_y", "Highest carved y", 1, YT - 1, "Carving stops at this layer (or the top of the terrain, whichever is lower). Vanilla 120; tall mountains need more."),
     boolean("carvers.caves.enabled", "Caves", "Off = no caves."),
     int("carvers.caves.count_max", "Caves per start (max)", 1, 1000, "Caves per start: a random number below a random number below a random number below this. Vanilla 40."),
-    int("carvers.caves.rarity", "Rarity (1 start in)", 1, 100_000, "Only one start in this many has caves: lower = more caves. Vanilla 15."),
+    dec("carvers.caves.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "Only one start in this many has caves: lower = more caves. Vanilla 15. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("carvers.caves.y_span", "Start height span", 1, YT, "A cave starts at a random height below a random number below this plus the offset. Vanilla 120."),
     int("carvers.caves.y_off", "Start height offset", 1, YT, "See the start height span. Vanilla 8."),
-    int("carvers.caves.room_chance", "Round room (1 cave in)", 1, 100_000, "One cave in this many starts with a round room. Vanilla 4."),
+    dec("carvers.caves.room_chance", "Round room (1 cave in)", 1.0, 100_000.0, 0.1, "One cave in this many starts with a round room. Vanilla 4. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("carvers.caves.extra_tunnels", "Tunnels out of a room (max)", 1, 100, "A room adds up to this many tunnels. Vanilla 4."),
     boolean("carvers.ravines.enabled", "Ravines", "Off = no ravines."),
-    int("carvers.ravines.rarity", "Rarity (1 start in)", 1, 100_000, "One start in this many has a ravine: lower = more ravines. Vanilla 50."),
+    dec("carvers.ravines.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "One start in this many has a ravine: lower = more ravines. Vanilla 50. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("carvers.ravines.y_span", "Start height span", 1, YT, "A ravine starts at a random height below a random number below this plus the offset, plus the minimum. Vanilla 40."),
     int("carvers.ravines.y_off", "Start height offset", 1, YT, "See the start height span. Vanilla 8."),
     int("carvers.ravines.y_min", "Lowest start y", 0, YT - 1, "Added to the start height. Vanilla 20."),
     pos("carvers.ravines.height_ratio", "Height over width", "How tall the ravine's cross-section is compared with its width. Vanilla 3."),
     // -- features
-    int("features.water_lake_chance", "Water lake (1 chunk in)", 1, CHANCE, "A water lake is tried in one chunk in this many (not in deserts). Vanilla 4."),
+    dec("features.water_lake_chance", "Water lake (1 chunk in)", 1.0, CHANCE as f64, 0.1, "A water lake is tried in one chunk in this many (not in deserts). Vanilla 4. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("features.water_lake_y", "Water lake height", 1, Y, "A water lake lies below a random layer under this. Vanilla 128."),
-    int("features.lava_lake_chance", "Lava lake (1 chunk in)", 1, CHANCE, "A lava lake is tried in one chunk in this many. Vanilla 8."),
+    dec("features.lava_lake_chance", "Lava lake (1 chunk in)", 1.0, CHANCE as f64, 0.1, "A lava lake is tried in one chunk in this many. Vanilla 8. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("features.lava_lake_span", "Lava lake height span", 1, Y, "A lava lake lies at a random height below a random number below this plus the offset. Vanilla 120."),
     int("features.lava_lake_off", "Lava lake height offset", 1, Y, "See the lava lake height span. Vanilla 8."),
     int("features.lava_lake_surface", "Lava lake surface level", 0, Y - 1, "A lava lake above this layer only gets through with the chance below. Vanilla 63."),
-    int("features.lava_lake_surface_chance", "Surface lava lake (1 in)", 1, CHANCE, "The chance of a lava lake above the surface level. Vanilla 10."),
-    int("features.dungeon_attempts", "Dungeon attempts per chunk", 0, 1000, "How many dungeons are tried in every chunk (each one needs a fitting room in the rock). Vanilla 8."),
+    dec("features.lava_lake_surface_chance", "Surface lava lake (1 in)", 1.0, CHANCE as f64, 0.1, "The chance of a lava lake above the surface level. Vanilla 10. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("features.dungeon_attempts", "Dungeon attempts per chunk", 0.0, 1000.0, 0.05, "How many dungeons are tried in every chunk (each one needs a fitting room in the rock). Vanilla 8. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     int("features.dungeon_y", "Dungeon height", 1, Y, "A dungeon is tried below a random layer under this. Vanilla 128."),
-    int("features.water_spring.count", "Water springs per chunk", 0, ATTEMPTS, "Attempts per chunk. Vanilla 50."),
+    dec("features.water_spring.count", "Water springs per chunk", 0.0, ATTEMPTS as f64, 0.05, "Attempts per chunk. Vanilla 50. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     int("features.water_spring.span", "Water spring height span", 1, Y, "Height: a random number below a random number below this plus the offset. Vanilla 120."),
     int("features.water_spring.off", "Water spring height offset", 1, Y, "See the water spring height span. Vanilla 8."),
-    int("features.lava_spring.count", "Lava springs per chunk", 0, ATTEMPTS, "Attempts per chunk. Vanilla 20."),
+    dec("features.lava_spring.count", "Lava springs per chunk", 0.0, ATTEMPTS as f64, 0.05, "Attempts per chunk. Vanilla 20. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     int("features.lava_spring.span", "Lava spring height span", 1, Y, "Height: three nested random numbers, the first below this. Vanilla 112."),
     int("features.lava_spring.off", "Lava spring height offset", 1, Y, "See the lava spring height span. Vanilla 8."),
     int("features.lava_spring.off2", "Lava spring height offset 2", 1, Y, "See the lava spring height span. Vanilla 8."),
@@ -168,12 +174,12 @@ pub static SPECS: &[Spec] = &[
     int_x("decoration.clay_size", "Clay patch size", 3, 128, "Blocks per clay patch. Vanilla 4. While a biome places clay patches (attempts above 0) the size is 9 at most: a bigger patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
     block("decoration.gravel_block", "Gravel patch block", "The block of the gravel loop. Vanilla 12 (sand: the original's bug, kept)."),
     int_x("decoration.gravel_size", "Gravel patch size", 3, 128, "Blocks per gravel patch. Vanilla 7. While a biome places gravel patches (attempts above 0) the size is 9 at most (7 for a block that looks at its neighbours when placed: torch, rail, fluid, chest): a bigger patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
-    int("decoration.extra_tree_chance", "Extra tree (1 chunk in)", 1, CHANCE, "One more tree in one chunk in this many. Vanilla 10."),
-    int("decoration.second_flower_chance", "Second flower kind (1 in)", 1, CHANCE, "After each flower, a second kind with a chance of 1 in this. Vanilla 4."),
-    int("decoration.extra_sugarcane_attempts", "Sugar cane attempts (every biome)", 0, ATTEMPTS, "The attempts of the sugar cane loop every biome has. Vanilla 10."),
-    int("decoration.pumpkin_chance", "Pumpkin patch (1 chunk in)", 1, CHANCE, "Vanilla 32."),
-    int("decoration.brown_mushroom_chance", "Brown mushroom (1 in)", 1, CHANCE, "Per attempt and once per chunk. Vanilla 4."),
-    int("decoration.red_mushroom_chance", "Red mushroom (1 in)", 1, CHANCE, "Per attempt and once per chunk. Vanilla 8."),
+    dec("decoration.extra_tree_chance", "Extra tree (1 chunk in)", 1.0, CHANCE as f64, 0.1, "One more tree in one chunk in this many. Vanilla 10. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("decoration.second_flower_chance", "Second flower kind (1 in)", 1.0, CHANCE as f64, 0.1, "After each flower, a second kind with a chance of 1 in this. Vanilla 4. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("decoration.extra_sugarcane_attempts", "Sugar cane attempts (every biome)", 0.0, ATTEMPTS as f64, 0.05, "The attempts of the sugar cane loop every biome has. Vanilla 10. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decoration.pumpkin_chance", "Pumpkin patch (1 chunk in)", 1.0, CHANCE as f64, 0.1, "Vanilla 32. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("decoration.brown_mushroom_chance", "Brown mushroom (1 in)", 1.0, CHANCE as f64, 0.1, "Per attempt and once per chunk. Vanilla 4. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("decoration.red_mushroom_chance", "Red mushroom (1 in)", 1.0, CHANCE as f64, 0.1, "Per attempt and once per chunk. Vanilla 8. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     // -- decoration: height ranges
     int_x("decoration.flower_y.min", "Flowers: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
     int_x("decoration.flower_y.max", "Flowers: highest y", 0, Y, "The first layer above the range."),
@@ -200,29 +206,29 @@ pub static SPECS: &[Spec] = &[
         tip: "The class of the biome decides which trees and plants it grows and what else it decorates.",
         cross: false,
     },
-    int("decorators[].lily_pad_attempts", "Lily pads", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
-    int("decorators[].tree_attempts", "Trees", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none (vanilla -999 in biomes without trees)."),
-    int("decorators[].flower_attempts", "Flowers", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
-    int("decorators[].grass_attempts", "Grass", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
-    int("decorators[].dead_bush_attempts", "Dead bushes", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
-    int("decorators[].mushroom_attempts", "Mushrooms", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
-    int("decorators[].sugarcane_attempts", "Sugar cane", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
-    int("decorators[].cactus_attempts", "Cactus", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
-    int("decorators[].gravel_patch_attempts", "Gravel patches", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
-    int("decorators[].sand_patch_attempts", "Sand patches", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
-    int("decorators[].clay_patch_attempts", "Clay patches", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
-    int("decorators[].huge_mushroom_attempts", "Huge mushrooms", NONE, ATTEMPTS, "Attempts per chunk; a negative number means none."),
+    dec("decorators[].lily_pad_attempts", "Lily pads", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].tree_attempts", "Trees", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none (vanilla -999 in biomes without trees). Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].flower_attempts", "Flowers", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].grass_attempts", "Grass", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].dead_bush_attempts", "Dead bushes", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].mushroom_attempts", "Mushrooms", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].sugarcane_attempts", "Sugar cane", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].cactus_attempts", "Cactus", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].gravel_patch_attempts", "Gravel patches", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].sand_patch_attempts", "Sand patches", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].clay_patch_attempts", "Clay patches", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
+    dec("decorators[].huge_mushroom_attempts", "Huge mushrooms", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     boolean("decorators[].place_lakes", "Lakes allowed", "Whether lakes are placed in this biome."),
     // -- biome extras
-    int("biome_extras.desert_well_chance", "Desert well (1 chunk in)", 1, CHANCE, "Vanilla 1000."),
-    int("biome_extras.emerald_base", "Emeralds in hills: base", 0, ATTEMPTS, "Extreme hills: emerald attempts per chunk = base + a random number below the extra. Vanilla 3."),
+    dec("biome_extras.desert_well_chance", "Desert well (1 chunk in)", 1.0, CHANCE as f64, 0.1, "Vanilla 1000. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("biome_extras.emerald_base", "Emeralds in hills: base", 0.0, ATTEMPTS as f64, 0.05, "Extreme hills: emerald attempts per chunk = base + a random number below the extra. Vanilla 3. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     int("biome_extras.emerald_extra", "Emeralds in hills: extra", 1, ATTEMPTS, "See the base. Vanilla 6."),
     int("biome_extras.emerald_y_span", "Emerald height span", 1, Y, "Emeralds lie at a random layer below this plus the minimum. Vanilla 28."),
     int("biome_extras.emerald_y_min", "Emerald lowest y", 0, Y - 1, "Vanilla 4."),
-    int("biome_extras.silverfish_count", "Silverfish veins in hills", 0, ATTEMPTS, "Extreme hills: veins of monster eggs per chunk. Vanilla 7."),
+    dec("biome_extras.silverfish_count", "Silverfish veins in hills", 0.0, ATTEMPTS as f64, 0.05, "Extreme hills: veins of monster eggs per chunk. Vanilla 7. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     int("biome_extras.silverfish_size", "Silverfish vein size", 1, 128, "Vanilla 8."),
     int("biome_extras.silverfish_max_y", "Silverfish highest y", 1, Y, "Vanilla 64."),
-    int("biome_extras.jungle_vines", "Jungle vine attempts", 0, ATTEMPTS, "Vanilla 50."),
+    dec("biome_extras.jungle_vines", "Jungle vine attempts", 0.0, ATTEMPTS as f64, 0.05, "Vanilla 50. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     // -- structures
     boolean("structures.mineshaft", "Mineshafts", "Off = no new mineshafts."),
     flt("structures.mineshaft_chance", "Mineshaft chance per chunk", 0.0, 1.0, "A number between 0 and 1. Vanilla 0.01."),
@@ -292,20 +298,20 @@ pub static SPECS: &[Spec] = &[
     int("deep.carvers.max_y", "Highest carved row", 1, 127, "Carving stops at this row (counted up from y -128; 118 is y -10)."),
     boolean("deep.carvers.caves.enabled", "Caves", "Off = no deep caves."),
     int("deep.carvers.caves.count_max", "Caves per start (max)", 1, 1000, "Caves per start: a random number below a random number below a random number below this."),
-    int("deep.carvers.caves.rarity", "Rarity (1 start in)", 1, 100_000, "Only one start in this many has caves: lower = more caves."),
+    dec("deep.carvers.caves.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "Only one start in this many has caves: lower = more caves. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("deep.carvers.caves.y_span", "Start height span", 1, 128, "A cave starts at a random row below a random number below this plus the offset."),
     int("deep.carvers.caves.y_off", "Start height offset", 1, 128, "See the start height span."),
-    int("deep.carvers.caves.room_chance", "Round room (1 cave in)", 1, 100_000, "One cave in this many starts with a round room."),
+    dec("deep.carvers.caves.room_chance", "Round room (1 cave in)", 1.0, 100_000.0, 0.1, "One cave in this many starts with a round room. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("deep.carvers.caves.extra_tunnels", "Tunnels out of a room (max)", 1, 100, "A room adds up to this many tunnels."),
     boolean("deep.carvers.ravines.enabled", "Ravines", "Off = no deep ravines."),
-    int("deep.carvers.ravines.rarity", "Rarity (1 start in)", 1, 100_000, "One start in this many has a ravine: lower = more ravines."),
+    dec("deep.carvers.ravines.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "One start in this many has a ravine: lower = more ravines. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("deep.carvers.ravines.y_span", "Start height span", 1, 128, "A ravine starts at a random row below a random number below this plus the offset, plus the minimum."),
     int("deep.carvers.ravines.y_off", "Start height offset", 1, 128, "See the start height span."),
     int("deep.carvers.ravines.y_min", "Lowest start row", 0, 127, "Added to the start height."),
     pos("deep.carvers.ravines.height_ratio", "Height over width", "How tall the ravine's cross-section is compared with its width."),
     block("deep.ores[].block", "Block", "The ore block id. Veins replace stone."),
     int("deep.ores[].size", "Vein size", 1, 64, "Up to this many blocks per vein."),
-    int("deep.ores[].count", "Veins per chunk", 0, 1000, "How many veins are tried in every chunk."),
+    dec("deep.ores[].count", "Veins per chunk", 0.0, 1000.0, 0.05, "How many veins are tried in every chunk. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     int_x("deep.ores[].min_y", "Lowest y", -128, 0, "Linear: the lowest layer (y -128 to -1). Triangular: the centre of the triangle."),
     int_x("deep.ores[].max_y", "Highest y", -128, 128, "Linear: the first layer above the range (at most 0). Triangular: the spread around the centre (1 or more)."),
     Spec {
@@ -315,7 +321,7 @@ pub static SPECS: &[Spec] = &[
         tip: "Linear: every layer in the range is equally likely. Triangular: most veins at the centre, fewer towards the edges.",
         cross: false,
     },
-    int("deep.lava_lake_chance", "Lava lake (1 chunk in)", 0, CHANCE, "A lava pool in one chunk in this many, near the bottom. 0 = none."),
+    dec("deep.lava_lake_chance", "Lava lake (1 chunk in)", 0.0, CHANCE as f64, 0.1, "A lava pool in one chunk in this many, near the bottom. 0 = none. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("deep.lava_lake_max_y", "Lava lake: highest surface y", -120, -1, "The surface of a lava lake lies at or below this y."),
     int("deep.lava_lake_radius", "Lava lake: largest radius", 2, 12, "The widest a lava lake gets, in blocks."),
     // -- surface
@@ -645,6 +651,7 @@ pub fn range_text(kind: Kind) -> String {
         Kind::Int { lo, hi } if lo == NONE => format!("up to {hi}"),
         Kind::Int { lo, hi } if hi == MAX => format!("{lo} or more"),
         Kind::Int { lo, hi } => format!("{lo} to {hi}"),
+        Kind::Dec { lo, hi, .. } => range_text(Kind::Float { lo, hi, open_lo: false }),
         Kind::Float { lo, hi, open_lo } => {
             let (lo_f, hi_f) = (lo.is_finite(), hi.is_finite());
             match (lo_f, hi_f) {
@@ -743,7 +750,11 @@ mod tests {
         let doc = vanilla_doc();
         for i in instances(&doc) {
             let v = crate::model::get(&doc, &i.path).unwrap();
-            match (i.spec.unwrap().kind, v) {
+            let kind = match i.spec.unwrap().kind {
+                Kind::Dec { lo, hi, .. } => Kind::Float { lo, hi, open_lo: false },
+                k => k,
+            };
+            match (kind, v) {
                 (Kind::Int { lo, hi }, v) => {
                     let n = v.as_i64().unwrap_or_else(|| panic!("{} is not whole: {v}", i.path));
                     assert!(n >= lo as i64 && n <= hi as i64, "{} = {n} outside {lo}..{hi}", i.path);
@@ -772,7 +783,12 @@ mod tests {
             let spec = i.spec.unwrap();
             let accepted = |v: Value| with(&doc, &i.path, v).is_some_and(|c| !touches(&validate(&c), &i.path, false));
             let refused = |v: Value| with(&doc, &i.path, v).is_none_or(|c| touches(&validate(&c), &i.path, spec.cross));
-            match spec.kind {
+            let kind = match spec.kind {
+                Kind::Dec { lo, hi, .. } => Kind::Float { lo, hi, open_lo: false },
+                k => k,
+            };
+            let dec = matches!(spec.kind, Kind::Dec { .. });
+            match kind {
                 Kind::Int { lo, hi } => {
                     if lo != i32::MIN {
                         assert!(refused(json!(lo as i64 - 1)), "{}: {} should be refused", i.path, lo as i64 - 1);
@@ -795,7 +811,7 @@ mod tests {
                     }
                     if hi.is_finite() {
                         assert!(refused(json!(hi + 1.0)), "{}: {} should be refused", i.path, hi + 1.0);
-                        assert!(accepted(json!(hi)), "{}: {hi} should be accepted", i.path);
+                        assert!((dec && spec.cross) || accepted(json!(hi)), "{}: {hi} should be accepted", i.path);
                         probed += 1;
                     }
                     if lo.is_infinite() && hi.is_infinite() {
@@ -813,7 +829,7 @@ mod tests {
                     assert!(accepted(json!(1)) && accepted(json!(159)) && accepted(json!(170)) && accepted(json!(173)), "{}", i.path);
                     probed += 1;
                 }
-                Kind::Bool | Kind::Choice(_) | Kind::ReadOnly => {}
+                Kind::Bool | Kind::Choice(_) | Kind::ReadOnly | Kind::Dec { .. } => {}
             }
         }
         assert!(probed > 200, "only {probed} bounds probed");

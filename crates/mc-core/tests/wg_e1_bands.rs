@@ -325,8 +325,8 @@ fn decoration_in_a_band_follows_the_bands_own_counts() {
             b.filler_block = 3;
             b.kind = mc_worldgen_config::BiomeKind::Forest;
             b.decorator.kind = mc_worldgen_config::BiomeKind::Forest;
-            b.decorator.tree_attempts = trees;
-            b.decorator.grass_attempts = grass;
+            b.decorator.tree_attempts = trees as f64;
+            b.decorator.grass_attempts = grass as f64;
             let mut w = world_with(Arc::new(cfg), WorldBounds { min_y: 0, max_y: 512 });
             for cx in pcx - 2..=pcx + 2 {
                 for cz in pcz - 2..=pcz + 2 {

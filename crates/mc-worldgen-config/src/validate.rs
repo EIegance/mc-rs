@@ -95,6 +95,28 @@ impl Validator<'_> {
         }
     }
 
+    /// A "1 in N" chance (decimals allowed: 2.5 = 40 %): finite, `1 ..= hi`.
+    fn chance_to(&mut self, path: &str, v: f64, hi: f64) {
+        if !v.is_finite() {
+            self.err(path, "must be a finite number".into());
+        } else if !(1.0..=hi).contains(&v) {
+            self.err(path, format!("must be between 1 and {hi} (got {v}); a decimal is a chance of 1 in that many"));
+        }
+    }
+
+    fn chance(&mut self, path: &str, v: f64) {
+        self.chance_to(path, v, 1_000_000.0);
+    }
+
+    /// A count per chunk (decimals allowed: 2.5 = 2, plus one more half of the time): finite, `lo ..= hi`.
+    fn count(&mut self, path: &str, v: f64, lo: f64, hi: f64) {
+        if !v.is_finite() {
+            self.err(path, "must be a finite number".into());
+        } else if v < lo || v > hi {
+            self.err(path, format!("must be between {lo} and {hi} (got {v}); a decimal is the integer part plus a chance of one more"));
+        }
+    }
+
     fn at_least(&mut self, path: &str, v: i32, lo: i32) {
         if v < lo {
             self.err(path, format!("must be at least {lo} (got {v})"));
@@ -221,22 +243,24 @@ impl Validator<'_> {
             self.err("layers.biome_table", "must list at least one biome".into());
         }
         let mut seen = BTreeSet::new();
-        let mut total: i64 = 0;
+        let mut total = 0.0f64;
         for (i, &(id, w)) in l.biome_table.iter().enumerate() {
             self.biome_id(&format!("layers.biome_table[{i}][0]"), id);
             if !seen.insert(id) {
                 self.err(&format!("layers.biome_table[{i}][0]"), format!("biome {id} is listed twice (add the weights instead)"));
             }
-            if w < 0 {
-                self.err(&format!("layers.biome_table[{i}][1]"), format!("weight must not be negative (got {w})"));
+            if !w.is_finite() || w < 0.0 {
+                self.err(&format!("layers.biome_table[{i}][1]"), format!("weight must be a number of 0 or more (got {w})"));
+            } else if w != 0.0 && w < crate::decimal::MIN_WEIGHT {
+                self.err(&format!("layers.biome_table[{i}][1]"), format!("weight must be 0 or at least {} (got {w})", crate::decimal::MIN_WEIGHT));
             } else {
-                total += w as i64;
+                total += w;
             }
         }
-        if !l.biome_table.is_empty() && total == 0 {
+        if !l.biome_table.is_empty() && total == 0.0 {
             self.err("layers.biome_table", "all weights are 0: at least one biome needs a weight above 0".into());
         }
-        if total > 100_000 {
+        if total > 100_000.0 {
             self.err("layers.biome_table", format!("the weights add up to {total}; keep the sum at or below 100000"));
         }
         self.biome_id("layers.cold_keep", l.cold_keep);
@@ -250,7 +274,7 @@ impl Validator<'_> {
             ("mushroom_chance", l.mushroom_chance),
             ("hills_chance", l.hills_chance),
         ] {
-            self.int(&format!("layers.{p}"), v, 1, 1_000_000);
+            self.chance(&format!("layers.{p}"), v);
         }
     }
 
@@ -261,14 +285,14 @@ impl Validator<'_> {
         self.int("carvers.max_y", k.max_y, 1, MAX_TALL_Y - 1);
         let ca = &k.caves;
         self.int("carvers.caves.count_max", ca.count_max, 1, 1000);
-        self.int("carvers.caves.rarity", ca.rarity, 1, 100_000);
+        self.chance_to("carvers.caves.rarity", ca.rarity, 100_000.0);
         self.int("carvers.caves.y_span", ca.y_span, 1, MAX_TALL_Y);
         // `nextInt(nextInt(y_span) + y_off)` can see 0 + y_off.
         self.int("carvers.caves.y_off", ca.y_off, 1, MAX_TALL_Y);
-        self.int("carvers.caves.room_chance", ca.room_chance, 1, 100_000);
+        self.chance_to("carvers.caves.room_chance", ca.room_chance, 100_000.0);
         self.int("carvers.caves.extra_tunnels", ca.extra_tunnels, 1, 100);
         let r = &k.ravines;
-        self.int("carvers.ravines.rarity", r.rarity, 1, 100_000);
+        self.chance_to("carvers.ravines.rarity", r.rarity, 100_000.0);
         self.int("carvers.ravines.y_span", r.y_span, 1, MAX_TALL_Y);
         self.int("carvers.ravines.y_off", r.y_off, 1, MAX_TALL_Y);
         self.int("carvers.ravines.y_min", r.y_min, 0, MAX_TALL_Y - 1);
@@ -298,7 +322,9 @@ impl Validator<'_> {
                 ("huge_mushroom_attempts", d.huge_mushroom_attempts),
             ] {
                 // Negative counts mean "none" in vanilla (-999 for biomes without trees).
-                if v > MAX_ATTEMPTS {
+                if !v.is_finite() {
+                    self.err(&format!("{p}.{n}"), "must be a finite number".into());
+                } else if v > MAX_ATTEMPTS as f64 {
                     self.err(&format!("{p}.{n}"), format!("must be at most {MAX_ATTEMPTS} (got {v})"));
                 }
             }
@@ -319,11 +345,11 @@ impl Validator<'_> {
     /// A sand / clay / gravel patch bigger than [`MAX_SAFE_PATCH`] can reach a chunk that is not loaded yet during population; loading
     /// it populates it and the generator stops with "Already decorating!!" (the original's quirk, the server panics). Only a patch
     /// some decorator actually places counts (`attempts` of that biome above 0).
-    fn patch_reach(&mut self, path: &str, key: &str, size: i32, max: i32, c: &GenConfig, attempts: impl Fn(&crate::types::BiomeDecorator) -> i32) {
+    fn patch_reach(&mut self, path: &str, key: &str, size: i32, max: i32, c: &GenConfig, attempts: impl Fn(&crate::types::BiomeDecorator) -> f64) {
         if size <= max {
             return;
         }
-        if let Some((i, d)) = c.decorators.iter().enumerate().find(|(_, d)| attempts(d) > 0) {
+        if let Some((i, d)) = c.decorators.iter().enumerate().find(|(_, d)| attempts(d) > 0.0) {
             self.err(
                 path,
                 format!(
@@ -351,9 +377,9 @@ impl Validator<'_> {
             ("brown_mushroom_chance", d.brown_mushroom_chance),
             ("red_mushroom_chance", d.red_mushroom_chance),
         ] {
-            self.int(&format!("decoration.{p}"), v, 1, 1_000_000);
+            self.chance(&format!("decoration.{p}"), v);
         }
-        self.int("decoration.extra_sugarcane_attempts", d.extra_sugarcane_attempts, 0, MAX_ATTEMPTS);
+        self.count("decoration.extra_sugarcane_attempts", d.extra_sugarcane_attempts, 0.0, MAX_ATTEMPTS as f64);
         for (p, r) in [
             ("flower_y", d.flower_y),
             ("grass_y", d.grass_y),
@@ -373,7 +399,7 @@ impl Validator<'_> {
             let p = format!("ores[{i}]");
             self.block(&format!("{p}.block"), o.block);
             self.int(&format!("{p}.size"), o.size, 1, 128);
-            self.int(&format!("{p}.count"), o.count, 0, MAX_ATTEMPTS);
+            self.count(&format!("{p}.count"), o.count, 0.0, MAX_ATTEMPTS as f64);
             match o.dist {
                 OreDist::Linear => {
                     if o.min_y > o.max_y {
@@ -403,13 +429,13 @@ impl Validator<'_> {
         self.int("deep.carvers.max_y", k.max_y, 1, DEEP_ROWS - 1);
         let ca = &k.caves;
         self.int("deep.carvers.caves.count_max", ca.count_max, 1, 1000);
-        self.int("deep.carvers.caves.rarity", ca.rarity, 1, 100_000);
+        self.chance_to("deep.carvers.caves.rarity", ca.rarity, 100_000.0);
         self.int("deep.carvers.caves.y_span", ca.y_span, 1, DEEP_ROWS);
         self.int("deep.carvers.caves.y_off", ca.y_off, 1, DEEP_ROWS);
-        self.int("deep.carvers.caves.room_chance", ca.room_chance, 1, 100_000);
+        self.chance_to("deep.carvers.caves.room_chance", ca.room_chance, 100_000.0);
         self.int("deep.carvers.caves.extra_tunnels", ca.extra_tunnels, 1, 100);
         let r = &k.ravines;
-        self.int("deep.carvers.ravines.rarity", r.rarity, 1, 100_000);
+        self.chance_to("deep.carvers.ravines.rarity", r.rarity, 100_000.0);
         self.int("deep.carvers.ravines.y_span", r.y_span, 1, DEEP_ROWS);
         self.int("deep.carvers.ravines.y_off", r.y_off, 1, DEEP_ROWS);
         self.int("deep.carvers.ravines.y_min", r.y_min, 0, DEEP_ROWS - 1);
@@ -419,7 +445,7 @@ impl Validator<'_> {
             self.block(&format!("{p}.block"), o.block);
             // (a vein reaches at most size * 3 / 16 + 1 blocks from where it starts, which must stay inside the neighbouring chunks)
             self.int(&format!("{p}.size"), o.size, 1, 64);
-            self.int(&format!("{p}.count"), o.count, 0, 1000);
+            self.count(&format!("{p}.count"), o.count, 0.0, 1000.0);
             match o.dist {
                 OreDist::Linear => {
                     if o.min_y >= o.max_y || o.min_y < -DEEP_ROWS || o.max_y > 0 {
@@ -432,7 +458,9 @@ impl Validator<'_> {
                 }
             }
         }
-        self.int("deep.lava_lake_chance", d.lava_lake_chance, 0, 1_000_000);
+        if d.lava_lake_chance != 0.0 {
+            self.chance("deep.lava_lake_chance", d.lava_lake_chance);
+        }
         self.int("deep.lava_lake_max_y", d.lava_lake_max_y, -DEEP_ROWS + 8, -1);
         self.int("deep.lava_lake_radius", d.lava_lake_radius, 2, 12);
     }
@@ -492,7 +520,9 @@ impl Validator<'_> {
                 ("clay_patch_attempts", d.clay_patch_attempts),
                 ("huge_mushroom_attempts", d.huge_mushroom_attempts),
             ] {
-                if v > MAX_ATTEMPTS {
+                if !v.is_finite() {
+                    self.err(&format!("{p}.decorator.{n}"), "must be a finite number".into());
+                } else if v > MAX_ATTEMPTS as f64 {
                     self.err(&format!("{p}.decorator.{n}"), format!("must be at most {MAX_ATTEMPTS} (got {v})"));
                 }
             }
@@ -543,30 +573,30 @@ impl Validator<'_> {
 
     fn extras_features_structures(&mut self, c: &GenConfig) {
         let e = &c.biome_extras;
-        self.int("biome_extras.desert_well_chance", e.desert_well_chance, 1, 1_000_000);
-        self.int("biome_extras.emerald_base", e.emerald_base, 0, MAX_ATTEMPTS);
+        self.chance("biome_extras.desert_well_chance", e.desert_well_chance);
+        self.count("biome_extras.emerald_base", e.emerald_base, 0.0, MAX_ATTEMPTS as f64);
         self.int("biome_extras.emerald_extra", e.emerald_extra, 1, MAX_ATTEMPTS);
         self.int("biome_extras.emerald_y_span", e.emerald_y_span, 1, MAX_Y);
         self.int("biome_extras.emerald_y_min", e.emerald_y_min, 0, MAX_Y - 1);
-        self.int("biome_extras.silverfish_count", e.silverfish_count, 0, MAX_ATTEMPTS);
+        self.count("biome_extras.silverfish_count", e.silverfish_count, 0.0, MAX_ATTEMPTS as f64);
         self.int("biome_extras.silverfish_size", e.silverfish_size, 1, 128);
         self.int("biome_extras.silverfish_max_y", e.silverfish_max_y, 1, MAX_Y);
-        self.int("biome_extras.jungle_vines", e.jungle_vines, 0, MAX_ATTEMPTS);
+        self.count("biome_extras.jungle_vines", e.jungle_vines, 0.0, MAX_ATTEMPTS as f64);
 
         let f = &c.features;
-        self.int("features.water_lake_chance", f.water_lake_chance, 1, 1_000_000);
+        self.chance("features.water_lake_chance", f.water_lake_chance);
         self.int("features.water_lake_y", f.water_lake_y, 1, MAX_Y);
-        self.int("features.lava_lake_chance", f.lava_lake_chance, 1, 1_000_000);
+        self.chance("features.lava_lake_chance", f.lava_lake_chance);
         self.int("features.lava_lake_span", f.lava_lake_span, 1, MAX_Y);
         self.int("features.lava_lake_off", f.lava_lake_off, 1, MAX_Y);
         self.int("features.lava_lake_surface", f.lava_lake_surface, 0, MAX_Y - 1);
-        self.int("features.lava_lake_surface_chance", f.lava_lake_surface_chance, 1, 1_000_000);
-        self.int("features.dungeon_attempts", f.dungeon_attempts, 0, 1000);
+        self.chance("features.lava_lake_surface_chance", f.lava_lake_surface_chance);
+        self.count("features.dungeon_attempts", f.dungeon_attempts, 0.0, 1000.0);
         self.int("features.dungeon_y", f.dungeon_y, 1, MAX_Y);
-        self.int("features.water_spring.count", f.water_spring.count, 0, MAX_ATTEMPTS);
+        self.count("features.water_spring.count", f.water_spring.count, 0.0, MAX_ATTEMPTS as f64);
         self.int("features.water_spring.span", f.water_spring.span, 1, MAX_Y);
         self.int("features.water_spring.off", f.water_spring.off, 1, MAX_Y);
-        self.int("features.lava_spring.count", f.lava_spring.count, 0, MAX_ATTEMPTS);
+        self.count("features.lava_spring.count", f.lava_spring.count, 0.0, MAX_ATTEMPTS as f64);
         self.int("features.lava_spring.span", f.lava_spring.span, 1, MAX_Y);
         self.int("features.lava_spring.off", f.lava_spring.off, 1, MAX_Y);
         self.int("features.lava_spring.off2", f.lava_spring.off2, 1, MAX_Y);

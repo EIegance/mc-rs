@@ -15,6 +15,7 @@ pub mod admin;
 pub mod biome_registry;
 pub mod bounds;
 pub mod canonical;
+pub mod decimal;
 pub mod document;
 pub mod frontier;
 pub mod presets;

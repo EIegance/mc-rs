@@ -197,7 +197,7 @@ fn a_config_can_turn_the_deep_layer_off_or_change_it() {
     let mut off = world_with(DeepConfig { enabled: false, ..DeepConfig::default() }, true);
     assert_eq!(off.get_block(5, -50, 5), 0);
     assert_eq!(off.get_block(5, -128, 5), 0);
-    let mut calm = world_with(DeepConfig { ores: Vec::new(), lava_lake_chance: 0, ..DeepConfig::default() }, true);
+    let mut calm = world_with(DeepConfig { ores: Vec::new(), lava_lake_chance: 0.0, ..DeepConfig::default() }, true);
     let mut normal = world();
     assert_ne!(deep_blocks(&mut calm, 0, 0), deep_blocks(&mut normal, 0, 0));
     // the vanilla-bounds world has no deep band at all
@@ -233,18 +233,18 @@ fn extreme_deep_numbers_make_chunks_without_a_panic() {
         }),
         Box::new(|d| {
             d.carvers.ravines.y_min = 127;
-            d.carvers.ravines.rarity = 1;
-            d.carvers.caves.rarity = 1;
+            d.carvers.ravines.rarity = 1.0;
+            d.carvers.caves.rarity = 1.0;
             d.carvers.caves.count_max = 1000;
         }),
         Box::new(|d| d.lava_lake_radius = 2),
         Box::new(|d| {
-            d.lava_lake_chance = 1;
+            d.lava_lake_chance = 1.0;
             d.lava_lake_radius = 12;
             d.lava_lake_max_y = -1;
         }),
         Box::new(|d| {
-            d.lava_lake_chance = 1;
+            d.lava_lake_chance = 1.0;
             d.lava_lake_max_y = -120;
         }),
         Box::new(|d| d.floor_thickness = 16),
@@ -254,9 +254,9 @@ fn extreme_deep_numbers_make_chunks_without_a_panic() {
         }),
         Box::new(|d| {
             d.ores = vec![
-                OreSpec { block: 56, size: 64, count: 1000, min_y: -128, max_y: 0, dist: OreDist::Linear },
-                OreSpec { block: 1, size: 1, count: 5, min_y: 0, max_y: 128, dist: OreDist::Triangular },
-                OreSpec { block: 21, size: 5, count: 5, min_y: -128, max_y: -127, dist: OreDist::Linear },
+                OreSpec { block: 56, size: 64, count: 1000.0, min_y: -128, max_y: 0, dist: OreDist::Linear },
+                OreSpec { block: 1, size: 1, count: 5.0, min_y: 0, max_y: 128, dist: OreDist::Triangular },
+                OreSpec { block: 21, size: 5, count: 5.0, min_y: -128, max_y: -127, dist: OreDist::Linear },
             ]
         }),
     ];

@@ -537,7 +537,7 @@ fn a_start_belongs_to_one_config_so_neighbouring_new_chunks_agree() {
     big(|| {
         // new config with MORE caves than the old one: the old tunnels continue near the seam, the new ones start beyond their band
         let f = fixture_with(carver_variant("many-caves", |c| {
-            c.caves.rarity = 3;
+            c.caves.rarity = 3.0;
             c.caves.count_max = 60;
         }));
         let mut g = f.generator(Some(f.context(|_, _| true)));
@@ -710,7 +710,7 @@ fn tall_ground(blocks: &[u8], h: usize, x: usize, z: usize) -> i32 {
 fn a_tall_config_blends_with_vanilla_height_chunks() {
     big(|| {
         let mut tall = GenConfig::vanilla(BaseKind::VanillaDefault);
-        tall.layers.biome_table = vec![(3, 1)]; // extreme hills only: rough terrain everywhere there is land
+        tall.layers.biome_table = vec![(3, 1.0)]; // extreme hills only: rough terrain everywhere there is land
         tall.terrain.max_height = 512;
         tall.terrain.height_scale = 7.0;
         let cfg = WorldgenConfig::new("tall", BaseKind::VanillaDefault, tall.clone());

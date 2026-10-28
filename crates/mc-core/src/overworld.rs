@@ -791,7 +791,7 @@ impl Carver {
         let a = r.next_int_bounded(c.count_max) + 1;
         let b = r.next_int_bounded(a) + 1;
         let mut count = r.next_int_bounded(b);
-        if r.next_int_bounded(c.rarity) != 0 {
+        if !crate::gen_draw::one_in(r, c.rarity) {
             count = 0;
         }
         for _ in 0..count {
@@ -800,7 +800,7 @@ impl Carver {
             let y = self.random.next_int_bounded(inner) as f64;
             let z = start_z.wrapping_mul(16).wrapping_add(self.random.next_int_bounded(16)) as f64;
             let mut tunnels = 1;
-            if self.random.next_int_bounded(c.room_chance) == 0 {
+            if crate::gen_draw::one_in(&self.random, c.room_chance) {
                 // carveRoom(random.nextLong(), ...): the seed is drawn before the room's width.
                 let seed = self.random.next_long();
                 let width = 1.0f32 + self.random.next_float() * 6.0f32;
@@ -952,7 +952,7 @@ impl Carver {
     /// `RavineWorldCarver.place(world, startChunkX, startChunkZ, chunkX, chunkZ, blocks)`.
     fn ravine_start(&mut self, start_x: i32, start_z: i32, chunk_x: i32, chunk_z: i32, blocks: &mut [u8], s: SurfaceAt) {
         let rv = self.ravines;
-        if self.random.next_int_bounded(rv.rarity) == 0 {
+        if crate::gen_draw::one_in(&self.random, rv.rarity) {
             let x = start_x.wrapping_mul(16).wrapping_add(self.random.next_int_bounded(16)) as f64;
             let inner = self.random.next_int_bounded(rv.y_span) + rv.y_off;
             let y = (self.random.next_int_bounded(inner) + rv.y_min) as f64;

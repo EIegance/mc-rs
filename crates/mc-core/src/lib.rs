@@ -17,6 +17,7 @@ pub mod entity;
 pub mod entity_nbt;
 pub mod decorator_table;
 pub mod gen_config;
+pub mod gen_draw;
 pub mod worldgen_ext;
 pub mod worldgen_upgrade;
 pub mod blend;
