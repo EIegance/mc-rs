@@ -59,6 +59,17 @@ Server manager:  mc-server-manager.exe - runs servers from profiles kept in the 
                  mc_serve.exe from the same folder): live console, server.properties editor, players, worlds with zip
                  backups, files, extensions; "Import server folder" copies an existing 1.6.4 server in. docs/HOSTING.md.
 
+World Studio:    mc-world-studio.exe - edit world generation (biome rarity and size, ores, caves, decoration...) with a live
+                 2D seed map and 3D preview. Your own worlds (singleplayer): turn on Options > Extensions > Gameplay >
+                 World Generation; close the world; Singleplayer > Edit > "Enable custom world gen..." (makes a backup zip);
+                 open the world folder (game\\saves\\<world>) in World Studio, change things, "Apply to this world", play.
+                 New chunks use the new settings and blend into the land you already explored.
+                 A server: in the server manager, World Gen page, switch World Generation on; stop the server; in World
+                 Studio "Open world ..." the server's world folder (servers\\<profile>\\world), "Enable custom world gen",
+                 change things, "Apply to this world"; start the server. While it runs, the World Gen page's "World Studio"
+                 button opens the studio connected to it: Publish + Activate change new chunks live ("Activate previous" =
+                 undo). Steps: docs\\extensions\\worldgen\\QUICKSTART.md in the source tree.
+
 Flight recorder: if something odd happens (a freeze, a block that is not where it should be, a wrong colour, a crash), hold F3 and
                  press R while it is still on screen (or within half a minute). The chat says "Saved flight recorder: <file>"; the
                  file and a screenshot of that frame are in game\flight-recorder\ (also written by itself when the game crashes).
@@ -81,14 +92,14 @@ def main(argv):
         sys.path.insert(0, str(ROOT / "tools" / "scripts"))
         import testpar
         env = testpar.cargo_env()
-        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager",
+        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager", "-p", "world-studio",
                         "--features", "mc-server/perf-layer,client/perf-layer,client/vulkan"],
                        cwd=ROOT, env=env, check=True)
     rev = subprocess.run(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     out = ROOT / "dist" / buildver.zip_name("personal", version, rev)
     out.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe"):
+        for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe", "mc-world-studio.exe"):
             # a newer copy from a side target dir wins (built there while the release exe was running / locked)
             alt = ROOT / "target" / "pkg" / "release" / exe
             src = alt if alt.is_file() and alt.stat().st_mtime > (REL / exe).stat().st_mtime else REL / exe
