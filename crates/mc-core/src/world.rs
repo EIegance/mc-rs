@@ -680,6 +680,12 @@ pub struct World {
     /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
     /// False (the default) is vanilla: no hook runs, nothing is queued, no extra packet is sent.
     pub server_relight: bool,
+    /// WG-D5b (a world with bands, not a vanilla property): the server wants to know which band sections had their light written, so it can
+    /// send them again to the players that have them (`proto2_net`). False (the default; the client, the tools) records nothing.
+    pub band_light_track: bool,
+    /// The band sections (cx, cz, signed sy) whose light changed since the server last took them, in the order they were first marked.
+    band_light_dirty: Vec<(i32, i32, i32)>,
+    band_light_seen: std::collections::HashSet<(i32, i32, i32)>,
     /// The extension `modern-trapdoors` (not a vanilla property): trapdoors place on floors and ceilings (the top face gives a bottom-half
     /// trapdoor, the bottom face a top-half one, the hinge toward the player) and need no supporting block. False (the default) is vanilla.
     pub modern_trapdoors: bool,
@@ -1085,6 +1091,9 @@ impl World {
             mob_caps: MobCaps::VANILLA,
             dmd: None,
             server_relight: false,
+            band_light_track: false,
+            band_light_dirty: Vec::new(),
+            band_light_seen: Default::default(),
             modern_trapdoors: false,
             relight_ext: Default::default(),
             spawn_monsters: false,

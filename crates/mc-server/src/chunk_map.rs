@@ -533,6 +533,7 @@ impl Net {
             }
         }
         self.chunk_map.dirty.clear();
+        self.proto2_send_band_light(world);
         if world.server_relight {
             self.resend_light(world);
         }

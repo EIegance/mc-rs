@@ -120,14 +120,44 @@ impl World {
         }
         let Some(s) = c.section_at_light_mut(y) else { return false };
         let (lx, lz) = (x & 15, z & 15);
-        match t {
-            LightType::Sky => s.set_sky_light(lx, y & 15, lz, i32::from(v)),
-            LightType::Block => s.set_block_light(lx, y & 15, lz, i32::from(v)),
+        let changed = match t {
+            LightType::Sky => {
+                let was = s.get_sky_light(lx, y & 15, lz);
+                s.set_sky_light(lx, y & 15, lz, i32::from(v));
+                was != i32::from(v)
+            }
+            LightType::Block => {
+                let was = s.get_block_light(lx, y & 15, lz);
+                s.set_block_light(lx, y & 15, lz, i32::from(v));
+                was != i32::from(v)
+            }
+        };
+        if changed && self.band_light_track && !(0..256).contains(&y) {
+            let key = (x >> 4, z >> 4, y >> 4);
+            if self.band_light_seen.insert(key) {
+                self.band_light_dirty.push(key);
+            }
         }
         if self.track_dirty {
             self.light_dirty.push((x, y, z));
         }
         true
+    }
+
+    /// WG-D5b: takes up to `max` of the band sections whose light was written since (cx, cz, signed section index), oldest first; the rest stay.
+    pub fn take_band_light_dirty(&mut self, max: usize) -> Vec<(i32, i32, i32)> {
+        let n = max.min(self.band_light_dirty.len());
+        let out: Vec<_> = self.band_light_dirty.drain(..n).collect();
+        for k in &out {
+            self.band_light_seen.remove(k);
+        }
+        out
+    }
+
+    /// WG-D5b: forgets the recorded band light writes (nobody is listening).
+    pub fn clear_band_light_dirty(&mut self) {
+        self.band_light_dirty.clear();
+        self.band_light_seen.clear();
     }
 
     /// The column's height at a block column, if its chunk is loaded.
@@ -259,7 +289,7 @@ impl World {
     }
 
     /// The height of column (x, z) changed from `old` to `new` (a band write): the cells between changed their sky access.
-    pub(super) fn band_height_changed(&mut self, x: i32, z: i32, old: i32, new: i32) {
+    pub fn band_height_changed(&mut self, x: i32, z: i32, old: i32, new: i32) {
         if !self.has_sky_light || old == new {
             return;
         }

@@ -308,3 +308,84 @@ fn leaving_and_teleporting_with_sections_in_flight_does_not_break_the_window() {
         .join()
         .unwrap();
 }
+
+/// Every cell of the box: the client's block light and sky light against the server's.
+fn light_diffs(g: &mut Game, y0: i32, y1: i32) -> Vec<(i32, i32, i32, char, i32, i32)> {
+    use mc_core::world::LightType;
+    let mut out = Vec::new();
+    for y in y0..y1 {
+        for x in 0..16 {
+            for z in 0..16 {
+                for (name, t) in [('B', LightType::Block), ('S', LightType::Sky)] {
+                    let s = g.server.host.server.world.get_light(t, x, y, z);
+                    let c = g.world.get_light(t, x, y, z);
+                    if s != c {
+                        out.push((x, y, z, name, s, c));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// WG-D5b: the light of band rows reaches the client. A torch in a deep cave (its air spills light into the empty section above), a torch
+/// placed and taken away afterwards, and a roof over the high band's sky: the client's light is the server's, cell by cell.
+#[test]
+fn the_light_of_band_sections_is_the_servers() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            use mc_core::world::LightType;
+            let tmp = tempfile::tempdir().unwrap();
+            let mut g = Game::open(tmp.path(), Some(WorldBounds::TALL), false);
+            {
+                // a torch on the deep floor (-52): its light fills the room and goes up into the empty sections above
+                let w = &mut g.server.host.server.world;
+                assert!(w.set_block_with_metadata(8, -51, 8, 50, 5, 3));
+                assert_eq!(w.get_light(LightType::Block, 8, -51, 8), 14);
+                assert_eq!(w.get_light(LightType::Block, 8, -40, 8), 3, "the server lights the empty section above");
+            }
+            g.tp(-50);
+            g.run(10);
+            assert_eq!(g.world.get_light(LightType::Block, 8, -51, 8), 14, "the torch's own cell");
+            assert_eq!(g.world.get_light(LightType::Block, 9, -51, 8), 13);
+            assert_eq!(g.world.get_light(LightType::Block, 8, -40, 8), 3, "the empty section above the torch's");
+            let d = light_diffs(&mut g, -64, -32);
+            assert!(d.is_empty(), "deep band light differs from the server's in {} cells, first {:?}", d.len(), &d[..d.len().min(8)]);
+            // a torch placed later
+            {
+                let w = &mut g.server.host.server.world;
+                assert!(w.set_block_with_metadata(3, -51, 3, 50, 5, 3));
+            }
+            g.run(5);
+            assert_eq!(g.client_block(3, -51, 3), 50);
+            let d = light_diffs(&mut g, -64, -32);
+            assert!(d.is_empty(), "after a placed torch: {} cells differ, first {:?}", d.len(), &d[..d.len().min(8)]);
+            // ... and taken away
+            {
+                let w = &mut g.server.host.server.world;
+                assert!(w.set_block_with_metadata(8, -51, 8, 0, 0, 3));
+            }
+            g.run(5);
+            let d = light_diffs(&mut g, -64, -32);
+            assert!(d.is_empty(), "after a removed torch: {} cells differ, first {:?}", d.len(), &d[..d.len().min(8)]);
+            // the high band: sky light under a roof placed over open sky
+            g.tp(300);
+            {
+                let w = &mut g.server.host.server.world;
+                for x in 6..11 {
+                    for z in 6..11 {
+                        assert!(w.set_block_with_metadata(x, 310, z, 1, 0, 3));
+                    }
+                }
+            }
+            g.run(5);
+            let d = light_diffs(&mut g, 296, 330);
+            assert!(d.is_empty(), "high band: {} cells differ, first {:?}", d.len(), &d[..d.len().min(8)]);
+            g.finish();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
