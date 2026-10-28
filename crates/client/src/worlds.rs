@@ -944,6 +944,8 @@ impl EditWorldScreen {
             }
             // (WG-UPG: the one-way upgrade of an old world to the deep & tall range)
             2 => Action::Open(Box::new(crate::upgrade_world_screen::UpgradeWorldScreen::new(saves_dir(ctx).join(&self.folder)))),
+            // (WG-QUICK: custom world gen at the world's own height, backup first)
+            3 => Action::Open(Box::new(crate::upgrade_world_screen::UpgradeWorldScreen::with_mode(saves_dir(ctx).join(&self.folder), crate::upgrade_world_screen::Mode::Enable))),
             _ => Action::None,
         }
     }
@@ -963,6 +965,11 @@ impl Screen for EditWorldScreen {
         if crate::ext_options::current().world_gen {
             let dir = saves_dir(ctx).join(&self.folder);
             let bounds = mc_core::worldgen_ext::WorldBounds::TALL;
+            if mc_core::worldgen_upgrade::check_enable(&dir, true).is_ok() {
+                let mut b = Button::new(3, width / 2 - 100, height / 4 + 48 + 12, "Enable custom world gen...");
+                b.active = mc_core::worldgen_upgrade::check_enable(&dir, false).is_ok();
+                self.base.buttons.push(b);
+            }
             if mc_core::worldgen_upgrade::check(&dir, bounds, true).is_ok() {
                 let mut b = Button::new(2, width / 2 - 100, height / 4 + 72 + 12, "Upgrade to deep & tall world...");
                 b.active = mc_core::worldgen_upgrade::check(&dir, bounds, false).is_ok();

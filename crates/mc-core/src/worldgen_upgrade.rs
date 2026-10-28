@@ -261,6 +261,20 @@ fn backup_and_verify_inner(world: &Path, zip_path: &Path) -> Result<(usize, u64)
     Ok((files.len(), total))
 }
 
+/// The backup `<parent>/<world>-<tag>-<yyyymmdd-hhmmss>[-n].zip` of a world folder (verified byte for byte): its path, file count and bytes.
+fn make_backup(world: &Path, tag: &str, secs: u64) -> Result<(PathBuf, usize, u64), String> {
+    let folder = world.file_name().map(|n| n.to_string_lossy().to_string()).ok_or("the world folder has no name")?;
+    let parent = world.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut zip_path = parent.join(format!("{folder}-{tag}-{}.zip", stamp(secs)));
+    let mut n = 1;
+    while zip_path.exists() {
+        n += 1;
+        zip_path = parent.join(format!("{folder}-{tag}-{}-{n}.zip", stamp(secs)));
+    }
+    let (files, bytes) = backup_and_verify(world, &zip_path)?;
+    Ok((zip_path, files, bytes))
+}
+
 /// Upgrade the world folder `world` (see the module comment). Nothing is changed when a check fails; a failure after the backup removes
 /// the `worldgen/` folder again.
 pub fn upgrade_world(world: &Path, opts: &UpgradeOptions) -> Result<UpgradeReport, String> {
@@ -270,16 +284,8 @@ pub fn upgrade_world(world: &Path, opts: &UpgradeOptions) -> Result<UpgradeRepor
     let target = crate::worldgen_ext::initial_config(preset, ty)?;
     let base = crate::worldgen_ext::initial_config("vanilla", ty)?;
 
-    let folder = world.file_name().map(|n| n.to_string_lossy().to_string()).ok_or("the world folder has no name")?;
-    let parent = world.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let mut zip_path = parent.join(format!("{folder}-before-deep-{}.zip", stamp(secs)));
-    let mut n = 1;
-    while zip_path.exists() {
-        n += 1;
-        zip_path = parent.join(format!("{folder}-before-deep-{}-{n}.zip", stamp(secs)));
-    }
-    let (files, backup_bytes) = backup_and_verify(world, &zip_path)?;
+    let (zip_path, files, backup_bytes) = make_backup(world, "before-deep", secs)?;
 
     let created = !WorldGenStore::exists(world);
     let result = (|| -> Result<u32, String> {
@@ -319,6 +325,154 @@ pub fn upgrade_world(world: &Path, opts: &UpgradeOptions) -> Result<UpgradeRepor
             Err(format!("{e} (the backup {} is kept)", zip_path.display()))
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// WG-QUICK: custom world gen on an existing world at VANILLA height, and publishing a config to it while it is closed.
+
+/// The marker `worldgen/enabled.txt` of [`enable_worldgen`]. Unlike [`MARKER`] it does not stop a later deep & tall [`upgrade_world`].
+pub const ENABLE_MARKER: &str = "enabled.txt";
+
+/// What [`enable_worldgen`] did.
+#[derive(Clone, Debug)]
+pub struct EnableReport {
+    pub backup: PathBuf,
+    pub backup_bytes: u64,
+    pub files: usize,
+}
+
+/// The text every UI shows before it asks for the go-ahead of [`enable_worldgen`].
+pub fn enable_warning() -> String {
+    "Enable custom world gen for this world? A backup of the whole world folder is made first (a .zip next to the world; keep it if you may want \
+     the old world back). The world keeps its height and every chunk that exists; only chunks that are made later can use another world gen config. \
+     Edit the config in the World Studio and apply it to this world there."
+        .to_string()
+}
+
+/// Why the world cannot get `worldgen/` right now, or the world's generator type. `owner`: skip the `session.lock` check. Reads only.
+pub fn check_enable(world: &Path, owner: bool) -> Result<WorldGeneratorType, String> {
+    let ty = check_world(world, owner)?;
+    if WorldGenStore::exists(world) {
+        return Err("this world has custom world gen already".into());
+    }
+    Ok(ty)
+}
+
+/// The checks every operation on a closed world shares: a loadable layered overworld, nobody has it open.
+fn check_world(world: &Path, owner: bool) -> Result<WorldGeneratorType, String> {
+    let read = |name: &str| std::fs::read(world.join(name)).ok();
+    let (dat, old) = (read("level.dat"), read("level.dat_old"));
+    if dat.is_none() && old.is_none() {
+        return Err(format!("{}: not a world (no level.dat)", world.display()));
+    }
+    let data = match load_level(dat.as_deref(), old.as_deref()) {
+        LevelLoad::Loaded { data, .. } => data,
+        _ => return Err(format!("{}: level.dat cannot be read", world.display())),
+    };
+    if data.version != 19133 {
+        return Err(format!("{}: level.dat has version {} (the Anvil format is 19133): open the world once in the game first", world.display(), data.version));
+    }
+    let ty = layered_type(data.generator_key())?;
+    if !owner {
+        if let Some(why) = world_in_use(world, SystemTime::now()) {
+            return Err(format!("the world is open elsewhere ({why}): close it first"));
+        }
+    }
+    Ok(ty)
+}
+
+/// Give an existing world a `worldgen/` folder at its own (vanilla) height: a verified backup, then version 0 = the world's own vanilla config
+/// with no frontier (every existing chunk is vanilla terrain, so new chunks made by version 0 continue it exactly), the biome registry, and the
+/// marker. The bounds stay 0..256. Nothing is changed when a check or the backup fails; a failure after the backup removes the folder again.
+pub fn enable_worldgen(world: &Path, owner: bool) -> Result<EnableReport, String> {
+    let ty = check_enable(world, owner)?;
+    let base = crate::worldgen_ext::initial_config("vanilla", ty)?;
+    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (zip_path, files, backup_bytes) = make_backup(world, "before-worldgen", secs)?;
+    let result = (|| -> Result<(), String> {
+        WorldGenStore::create_for_existing_world(world, &base).map_err(|e| e.to_string())?;
+        let marker = format!(
+            "enabled={secs}\nfrom=vanilla\nbackup={}\nmin_y=0\nmax_y=256\nengine={}\n",
+            zip_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            mc_worldgen_config::ENGINE_VERSION
+        );
+        std::fs::write(WorldGenStore::folder(world).join(ENABLE_MARKER), marker).map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(()) => Ok(EnableReport { backup: zip_path, backup_bytes, files }),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(WorldGenStore::folder(world));
+            Err(format!("{e} (the backup {} is kept)", zip_path.display()))
+        }
+    }
+}
+
+/// Whether `world` can take [`apply_config`] now (it has `worldgen/`, nobody has it open); `Err` is the reason.
+pub fn check_apply(world: &Path, owner: bool) -> Result<(), String> {
+    check_world(world, owner)?;
+    if !WorldGenStore::exists(world) {
+        return Err("this world has no custom world gen yet: enable it first".into());
+    }
+    Ok(())
+}
+
+/// What [`apply_config`] / [`activate_version`] did.
+#[derive(Clone, Debug)]
+pub struct ApplyReport {
+    /// The active version afterwards, and the one that was active before.
+    pub version: u32,
+    pub previous: u32,
+    /// The active version did not change (the identical config was active already).
+    pub unchanged: bool,
+    /// The versions the world has: (number, content hash).
+    pub versions: Vec<(u32, String)>,
+}
+
+impl ApplyReport {
+    pub fn summary(&self) -> String {
+        if self.unchanged {
+            format!("Version {} is active already: nothing changed.", self.version)
+        } else {
+            format!(
+                "Version {} is active now (before: {}). Chunks made from now on use it and blend into the existing ones; \"Activate previous\" undoes it.",
+                self.version, self.previous
+            )
+        }
+    }
+}
+
+fn report(store: &WorldGenStore, previous: u32) -> ApplyReport {
+    ApplyReport {
+        version: store.active_number(),
+        previous,
+        unchanged: store.active_number() == previous,
+        versions: store.versions().iter().map(|v| (v.number, v.hash.clone())).collect(),
+    }
+}
+
+/// Publish `cfg` to a CLOSED world as a new immutable version (the identical one when it exists) and activate it: the same store path as the
+/// server's publish / activate, so the frontier of the chunks that exist is snapshot and chunks made later blend against them.
+pub fn apply_config(world: &Path, cfg: &crate::worldgen_ext::WorldgenConfig, owner: bool) -> Result<ApplyReport, String> {
+    check_apply(world, owner)?;
+    let mut store = WorldGenStore::open(world).map_err(|e| e.to_string())?.ok_or("the worldgen folder vanished")?;
+    let previous = store.active_number();
+    store.publish(cfg).map_err(|e| e.to_string())?;
+    Ok(report(&store, previous))
+}
+
+/// Make stored version `number` of a CLOSED world the active one again ("Activate previous" is the undo of [`apply_config`]).
+pub fn activate_version(world: &Path, number: u32, owner: bool) -> Result<ApplyReport, String> {
+    check_apply(world, owner)?;
+    let mut store = WorldGenStore::open(world).map_err(|e| e.to_string())?.ok_or("the worldgen folder vanished")?;
+    let previous = store.active_number();
+    store.activate(number).map_err(|e| e.to_string())?;
+    Ok(report(&store, previous))
+}
+
+/// The active version number and the versions (number, hash) of a world's `worldgen/` folder; `None` when it has none or it cannot be read.
+pub fn versions_of(world: &Path) -> Option<(u32, Vec<(u32, String)>)> {
+    let store = WorldGenStore::open(world).ok()??;
+    Some((store.active_number(), store.versions().iter().map(|v| (v.number, v.hash.clone())).collect()))
 }
 
 #[cfg(test)]
