@@ -101,6 +101,13 @@ impl Page {
                 Change3d::Everything,
                 "Shown in the side view (a vertical cut coloured by biome, the bands as layers) and, with \"Biome colours\" on, in the 3D view. A rule edit redoes the cut from the kept terrain at once; a change to what the surface reads (top block, temperature) remakes it.",
             ),
+            Page::Surface => w(
+                Show::Map,
+                Mode::Surface,
+                Change::All,
+                Change3d::Everything,
+                "Shown in the seed map (the new biomes in their grass colour, the rarity table counts them) and the 3D view. A placement, a weight or a terrain shape remakes everything, so the map and the view redo their whole picture; colours and titles only repaint.",
+            ),
             Page::Structures => w(
                 Show::View3d,
                 Mode::Surface,

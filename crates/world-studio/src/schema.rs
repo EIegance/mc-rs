@@ -354,10 +354,13 @@ pub enum Page {
     Deep,
     /// The band rules and band biomes (WG-E3).
     Vertical,
+    /// Custom biomes the land layer places (WG-F1).
+    Surface,
 }
 
 impl Page {
-    pub const ALL: [Page; 10] = [Page::Biomes, Page::Ores, Page::Caves, Page::Lakes, Page::Decoration, Page::Structures, Page::Terrain, Page::SeaLevel, Page::Deep, Page::Vertical];
+    pub const ALL: [Page; 11] =
+        [Page::Biomes, Page::Ores, Page::Caves, Page::Lakes, Page::Decoration, Page::Structures, Page::Terrain, Page::SeaLevel, Page::Deep, Page::Vertical, Page::Surface];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -371,6 +374,7 @@ impl Page {
             Page::SeaLevel => "Sea level",
             Page::Deep => "Below bedrock",
             Page::Vertical => "Vertical biomes",
+            Page::Surface => "Surface biomes",
         }
     }
 
@@ -385,6 +389,7 @@ impl Page {
             Page::Terrain => "The noise that shapes the land, and the surface layers on top of it.",
             Page::SeaLevel => "Where the water stands, and the beach band around it.",
             Page::Vertical => "Biomes that depend on height: rules that give a layer of the world (under y 0, the peaks above y 200 ...) its own biome with its own colours, climate, blocks, decoration and mobs.",
+            Page::Surface => "New biomes for the land: a biome of your own (terrain shape, climate, colours, blocks, decoration, mobs) and where the world puts it: a weighted row of the biome pick, a rare variant like the mushroom island, or a sub-biome like the hills.",
             Page::Deep => "The layer under the bedrock of a world that reaches below y 0 (down to -128): its bedrock, caves, ores and lava. Untouched parts of it are never saved; they are made again from the seed.",
         }
     }
@@ -453,6 +458,7 @@ impl Page {
                 Section::Fields("Lava lakes", &["deep.lava_lake_*"]),
             ],
             Page::Vertical => &[Section::Bands, Section::BandBiomes],
+            Page::Surface => &[Section::SurfaceBiomes, Section::Placement],
         }
     }
 }
@@ -474,6 +480,10 @@ pub enum Section {
     Bands,
     /// The band biome definitions (`band_biomes`, WG-E3).
     BandBiomes,
+    /// The same definitions as the surface page edits them (WG-F1): the E3 editor with the terrain shape and a button for a new surface biome.
+    SurfaceBiomes,
+    /// Where the layer stack places custom biomes (`layers.placements`, `layers.rare_variants`, `layers.sub_biomes`, WG-F1).
+    Placement,
 }
 
 impl Section {
@@ -486,6 +496,8 @@ impl Section {
             Section::Decorators => "Counts per biome",
             Section::Bands => "Rules",
             Section::BandBiomes => "Band biomes",
+            Section::SurfaceBiomes => "Biomes",
+            Section::Placement => "Placement",
         }
     }
 
@@ -499,6 +511,9 @@ impl Section {
             Section::Decorators => pattern.starts_with("decorators["),
             Section::Bands => pattern.starts_with("bands["),
             Section::BandBiomes => pattern.starts_with("band_biomes["),
+            // (the biomes themselves belong to the vertical page's section, the first that covers them)
+            Section::SurfaceBiomes => false,
+            Section::Placement => pattern.starts_with("layers.placements[") || pattern.starts_with("layers.rare_variants[") || pattern.starts_with("layers.sub_biomes["),
         }
     }
 }
@@ -754,7 +769,7 @@ mod tests {
             assert!(!page.intro().is_empty());
             for (n, sec) in page.sections().iter().enumerate() {
                 // (the vertical biome lists are empty in vanilla: their rows come from the entries the user adds)
-                if matches!(sec, Section::Bands | Section::BandBiomes) {
+                if matches!(sec, Section::Bands | Section::BandBiomes | Section::SurfaceBiomes | Section::Placement) {
                     continue;
                 }
                 assert!(insts.iter().any(|i| sec.covers(&i.pattern)), "{} section {n} ({}) is empty", page.title(), sec.title());

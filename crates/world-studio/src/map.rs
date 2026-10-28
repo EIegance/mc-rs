@@ -39,6 +39,38 @@ pub fn biome_name(id: u8) -> &'static str {
     Biome::by_id(id as i32).map(|b| b.name).unwrap_or("?")
 }
 
+/// A custom surface biome (WG-F1) as the map shows it: its id, its map colour (its grass colour, as the band biomes of WG-E3) and its title.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Custom {
+    pub id: u8,
+    pub color: [u8; 3],
+    pub title: String,
+}
+
+/// The custom biomes of a config as the map draws them.
+pub fn palette_of(gen: &GenConfig) -> Vec<Custom> {
+    gen.band_biomes
+        .iter()
+        .filter(|b| (0..=254).contains(&b.id))
+        .map(|b| Custom { id: b.id as u8, color: [(b.colors.grass >> 16) as u8, (b.colors.grass >> 8) as u8, b.colors.grass as u8], title: b.title.clone() })
+        .collect()
+}
+
+/// [`biome_color`] with the custom biomes of `pal`.
+pub fn palette_color(pal: &[Custom], id: u8) -> [u8; 3] {
+    pal.iter().find(|c| c.id == id).map_or_else(|| biome_color(id), |c| c.color)
+}
+
+/// [`biome_name`] with the custom biomes of `pal`.
+pub fn palette_name(pal: &[Custom], id: u8) -> String {
+    pal.iter().find(|c| c.id == id).map_or_else(|| biome_name(id).to_string(), |c| c.title.clone())
+}
+
+/// What the terrain stage reads of the custom biomes: their heights (the key of the map's height pass).
+fn shape_key(gen: &GenConfig) -> String {
+    gen.band_biomes.iter().map(|b| format!("{}:{:?}:{:?};", b.id, b.base_height, b.height_variation)).collect()
+}
+
 /// Highest y of the terrain stage's 128-high column array.
 pub const MAX_Y: usize = 127;
 
@@ -254,6 +286,8 @@ pub struct MapEngine {
     seed: i64,
     layers_key: String,
     terrain_key: String,
+    /// The custom biomes' colours and titles (WG-F1): changing one only redraws.
+    palette: Vec<Custom>,
     epoch: u64,
     next_spec_id: u64,
     chunks: HashMap<(i32, i32), ChunkData>,
@@ -293,6 +327,7 @@ impl MapEngine {
             seed: 0,
             layers_key: String::new(),
             terrain_key: String::new(),
+            palette: Vec::new(),
             epoch: 0,
             next_spec_id: 1,
             chunks: HashMap::new(),
@@ -319,8 +354,13 @@ impl MapEngine {
     /// Gives the engine the seed and config. Bumps the epoch (cancelling the stale work) only when something the map shows
     /// changed; see the module docs for what that is.
     pub fn set_inputs(&mut self, seed: i64, gen: &GenConfig) -> Change {
+        let palette = palette_of(gen);
+        if palette != self.palette {
+            self.palette = palette;
+            self.revision += 1;
+        }
         let layers_key = serde_json::to_string(&gen.layers).unwrap_or_default();
-        let terrain_key = serde_json::to_string(&gen.terrain).unwrap_or_default();
+        let terrain_key = serde_json::to_string(&gen.terrain).unwrap_or_default() + &shape_key(gen);
         let change = if self.spec.is_none() || seed != self.seed || layers_key != self.layers_key {
             Change::All
         } else if terrain_key != self.terrain_key {
@@ -358,6 +398,16 @@ impl MapEngine {
         self.timing = Timing::default();
         self.revision += 1;
         change
+    }
+
+    /// The map colour of a biome id of the config last given (custom biomes included).
+    pub fn color(&self, id: u8) -> [u8; 3] {
+        palette_color(&self.palette, id)
+    }
+
+    /// The name of a biome id of the config last given.
+    pub fn name(&self, id: u8) -> String {
+        palette_name(&self.palette, id)
     }
 
     pub fn has_spec(&self) -> bool {
@@ -637,7 +687,7 @@ pub fn render(engine: &MapEngine, view: &View, w: usize, h: usize) -> Vec<u8> {
             let (bx, bz) = view.block_at(px as f64 + 0.5, py as f64 + 0.5, w, h);
             let rgb = match lookup.sample(bx, bz) {
                 Some(Sample { biome: Some(b), ground, surface }) => {
-                    let mut c = biome_color(b).map(|v| v as f32);
+                    let mut c = engine.color(b).map(|v| v as f32);
                     if let (Some(g), Some(s)) = (ground, surface) {
                         let hg = |dx: i32, dz: i32| lookup.sample(bx + dx, bz + dz).and_then(|s| s.ground).unwrap_or(g) as f32;
                         let slope = hg(-stride, -stride) - hg(stride, stride) + 0.5 * (hg(-stride, 0) - hg(stride, 0) + hg(0, -stride) - hg(0, stride));
@@ -736,7 +786,7 @@ pub fn simulate_rarity(spec: &Spec, centre_x: i32, centre_z: i32, side_blocks: i
     std::thread::scope(|s| {
         for _ in 0..threads.max(1) {
             s.spawn(|| {
-                let mut src = BiomeSource::with_config(spec.seed, &spec.gen.layers);
+                let mut src = BiomeSource::with_gen_config(spec.seed, &spec.gen);
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     if i >= strips || cancel.load(Ordering::Relaxed) {
@@ -755,33 +805,34 @@ pub fn simulate_rarity(spec: &Spec, centre_x: i32, centre_z: i32, side_blocks: i
     }
     let mut parts = results.into_inner().unwrap();
     parts.sort_by_key(|p| p.0);
-    let mut grid: Vec<u8> = Vec::with_capacity(side * side);
+    let mut grid: Vec<u16> = Vec::with_capacity(side * side);
     for (_, p) in parts {
-        grid.extend(p.into_iter().map(|b| b as u8));
+        grid.extend(p.into_iter().map(|b| b as u16));
     }
     Some(analyse_grid(&mut grid, side, side_blocks))
 }
 
-/// Share and regions of a `side` x `side` grid of biome ids (ids below 128; the grid is used as scratch).
-pub fn analyse_grid(grid: &mut [u8], side: usize, side_blocks: i32) -> Rarity {
-    let mut cells = [0u64; 128];
-    let mut regions = [0u64; 128];
+/// Share and regions of a `side` x `side` grid of biome ids (ids below 256, custom ones included; the grid is used as scratch).
+pub fn analyse_grid(grid: &mut [u16], side: usize, side_blocks: i32) -> Rarity {
+    const SEEN: u16 = 0x8000;
+    let mut cells = [0u64; 256];
+    let mut regions = [0u64; 256];
     let mut stack: Vec<u32> = Vec::new();
     for start in 0..grid.len() {
         let id = grid[start];
-        if id & 0x80 != 0 {
+        if id & SEEN != 0 {
             continue;
         }
-        regions[id as usize] += 1;
-        grid[start] |= 0x80;
+        regions[id as usize & 0xFF] += 1;
+        grid[start] |= SEEN;
         stack.push(start as u32);
         while let Some(c) = stack.pop() {
             let c = c as usize;
-            cells[id as usize] += 1;
+            cells[id as usize & 0xFF] += 1;
             let (x, z) = (c % side, c / side);
             let mut visit = |n: usize| {
                 if grid[n] == id {
-                    grid[n] |= 0x80;
+                    grid[n] |= SEEN;
                     stack.push(n as u32);
                 }
             };
@@ -801,7 +852,7 @@ pub fn analyse_grid(grid: &mut [u8], side: usize, side_blocks: i32) -> Rarity {
     }
     let total: u64 = cells.iter().sum();
     let area = total as f64 * 16.0;
-    let mut rows: Vec<RarityRow> = (0..128u8)
+    let mut rows: Vec<RarityRow> = (0..=255u8)
         .filter(|&b| cells[b as usize] > 0)
         .map(|b| {
             let (c, r) = (cells[b as usize], regions[b as usize]);
@@ -1091,7 +1142,7 @@ mod tests {
     fn rarity_counts_regions_and_shares() {
         // 4x4: left half biome 1, right half biome 2, one island of 1 in the right half
         #[rustfmt::skip]
-        let mut g: Vec<u8> = vec![
+        let mut g: Vec<u16> = vec![
             1, 1, 2, 2,
             1, 1, 2, 1,
             1, 1, 2, 2,
@@ -1156,6 +1207,112 @@ mod tests {
         for _ in 0..300 {
             drop(MapEngine::new(4));
         }
+    }
+
+    /// A config with custom surface biomes (WG-F1): one picked beside the vanilla rows, one rare variant, one sub-biome rule.
+    fn custom_config() -> GenConfig {
+        use mc_worldgen_config::{BandBiome, BiomePlacement, Climate, RareVariant, SubBiomeRule};
+        let mut c = GenConfig::default();
+        let mut crystal = BandBiome::frozen_peaks();
+        crystal.name = "crystal_forest".into();
+        crystal.title = "Crystal Forest".into();
+        crystal.id = 40;
+        crystal.decorator.biome = 40;
+        crystal.base_height = Some(0.5);
+        crystal.height_variation = Some(0.9);
+        crystal.colors.grass = 0x33CC99;
+        let mut isle = crystal.clone();
+        isle.name = "isle".into();
+        isle.title = "Isle".into();
+        isle.id = 41;
+        isle.decorator.biome = 41;
+        isle.colors.grass = 0xFF8800;
+        let mut meadow = crystal.clone();
+        meadow.name = "meadow".into();
+        meadow.title = "Meadow".into();
+        meadow.id = 42;
+        meadow.decorator.biome = 42;
+        meadow.colors.grass = 0x88FF00;
+        c.band_biomes = vec![crystal, isle, meadow];
+        c.layers.placements = vec![BiomePlacement { biome: 40, climate: Climate::Any, weight: 6.0 }];
+        c.layers.rare_variants = vec![RareVariant { biome: 41, odds: 8.0, parents: vec![0], neighbours: vec![], min_size: 1, shore: None }];
+        c.layers.sub_biomes = vec![SubBiomeRule { parent: 1, biome: 42, odds: 2.0 }];
+        c
+    }
+
+    /// Writes the custom config as a pack for the screenshots (`MC_F1_PACK_OUT=<file> cargo test ... -- --ignored write_the_f1_pack`).
+    #[test]
+    #[ignore]
+    fn write_the_f1_pack() {
+        let out = std::env::var("MC_F1_PACK_OUT").expect("MC_F1_PACK_OUT");
+        let mut c = mc_worldgen_config::WorldgenConfig::vanilla();
+        c.name = "Surface biomes".into();
+        c.gen = custom_config();
+        crate::model::save_pack(std::path::Path::new(&out), &c).unwrap();
+    }
+
+    /// WG-F1: the 2D map of a config with custom biomes shows exactly what the server's `World::get_biome` answers, names and colours included.
+    #[test]
+    fn the_map_of_a_custom_config_is_the_servers_biome_at() {
+        use mc_core::world::{ChunkSource, World};
+        let cfg = custom_config();
+        assert!(cfg.band_biomes.len() == 3 && mc_worldgen_config::validate(&cfg).is_empty(), "{:?}", mc_worldgen_config::validate(&cfg));
+        let seed = 31337;
+        let mut e = MapEngine::new(2);
+        e.set_inputs(seed, &cfg);
+        let rect = ChunkRect { x0: -30, z0: -30, x1: 29, z1: 29 };
+        e.want(rect);
+        wait_idle(&mut e);
+        let cfg2 = cfg.clone();
+        let server = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                let mut w = World::new(true);
+                w.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, false, Arc::new(cfg2))));
+                w.seed_unpinned(seed);
+                // the server's answer for a column of every chunk of a coarse grid, from the chunk it generates
+                let mut out = Vec::new();
+                for cx in (-30..30).step_by(5) {
+                    for cz in (-30..30).step_by(5) {
+                        w.load_chunk(cx, cz);
+                        for (dx, dz) in [(0, 0), (7, 3), (15, 15)] {
+                            let (bx, bz) = (cx * 16 + dx, cz * 16 + dz);
+                            let b = w.get_biome(bx, bz);
+                            out.push((bx, bz, b.id, b.name.to_string()));
+                        }
+                    }
+                }
+                out
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for (bx, bz, id, name) in server {
+            let s = e.sample(bx, bz).expect("a sampled column");
+            assert_eq!(s.biome, Some(id as u8), "map and server disagree at {bx},{bz}");
+            if id >= 40 {
+                seen.insert(id);
+                assert_eq!(e.name(id as u8), name, "the title the server's biome has");
+            }
+        }
+        assert!(seen.contains(&40), "the weighted biome is on the map: {seen:?}");
+        // the legend colours of the custom biomes are their grass colours; vanilla ones are unchanged
+        assert_eq!(e.color(40), [0x33, 0xCC, 0x99]);
+        assert_eq!(e.color(41), [0xFF, 0x88, 0x00]);
+        assert_eq!(e.color(3), biome_color(3));
+        assert_eq!(e.name(3), "Extreme Hills");
+        // a colour or a title edit only repaints; a placement or a terrain shape edit remakes
+        let mut c = cfg.clone();
+        c.band_biomes[0].colors.grass = 0x112233;
+        let r0 = e.revision;
+        assert_eq!(e.set_inputs(seed, &c), Change::None);
+        assert!(e.revision > r0, "the palette changed: the picture is redrawn");
+        assert_eq!(e.color(40), [0x11, 0x22, 0x33]);
+        c.band_biomes[0].base_height = Some(1.2);
+        assert_eq!(e.set_inputs(seed, &c), Change::Heights);
+        c.layers.placements[0].weight = 3.0;
+        assert_eq!(e.set_inputs(seed, &c), Change::All);
     }
 
     /// Time to the first full 64 x 64 chunk map (prints; asserts a loose bound only).

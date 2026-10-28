@@ -83,6 +83,11 @@ impl Cx<'_> {
 
 /// How many values of a page differ from vanilla, and how many problems the page's rows show.
 pub fn page_stats(page: Page, cx: &Cx) -> (usize, usize) {
+    if page == Page::Surface {
+        // (WG-F1: the entries of the three placement lists, and the problems on them or on the biomes)
+        let problems = cx.issues.iter().filter(|i| i.path.starts_with("layers.placements") || i.path.starts_with("layers.rare_variants") || i.path.starts_with("layers.sub_biomes")).count();
+        return (crate::surface::changed_count(cx.cur), problems);
+    }
     if page == Page::Vertical {
         // (no generated rows: the entries of the two lists, and the problems on them)
         let problems = cx.issues.iter().filter(|i| i.path.starts_with("bands") || i.path.starts_with("band_biomes")).count();
@@ -103,6 +108,9 @@ pub fn page_stats(page: Page, cx: &Cx) -> (usize, usize) {
 
 /// The problems of the document that belong to a page (by the first spec they name), for the problem list's "go to".
 pub fn page_of_issue(path: &str) -> Option<Page> {
+    if path.starts_with("layers.placements") || path.starts_with("layers.rare_variants") || path.starts_with("layers.sub_biomes") {
+        return Some(Page::Surface);
+    }
     if path.starts_with("bands") || path.starts_with("band_biomes") {
         return Some(Page::Vertical);
     }
@@ -340,6 +348,11 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
             Section::Decorators => decorators(ui, cx, &insts, ops),
             Section::Bands => crate::vertical::rules(ui, cx, ops),
             Section::BandBiomes => crate::vertical::biomes(ui, cx, ops),
+            Section::SurfaceBiomes => {
+                crate::surface::new_biome_button(ui, cx, ops);
+                crate::vertical::biomes(ui, cx, ops);
+            }
+            Section::Placement => crate::surface::placements(ui, cx, ops),
         }
         ui.add_space(4.0);
     }
@@ -356,7 +369,17 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
             Section::DeepOres => Some("deep.ores"),
             Section::Decorators => Some("decorators"),
             Section::Bands => Some("bands"),
-            Section::BandBiomes => Some("band_biomes"),
+            Section::BandBiomes | Section::SurfaceBiomes => Some("band_biomes"),
+            Section::Placement => {
+                for root in ["layers.placements", "layers.rare_variants", "layers.sub_biomes"] {
+                    if let Some(v) = get(cx.vanilla, root) {
+                        if get(cx.cur, root) != Some(v) {
+                            out.push((root.to_string(), v.clone()));
+                        }
+                    }
+                }
+                continue;
+            }
             Section::Fields(..) => None,
         };
         if let Some(root) = list {

@@ -38,7 +38,7 @@ pub fn validate(cfg: &GenConfig) -> Vec<Issue> {
 }
 
 pub fn validate_with(cfg: &GenConfig, ctx: &Context) -> Vec<Issue> {
-    let mut v = Validator { ctx, issues: Vec::new() };
+    let mut v = Validator { ctx, issues: Vec::new(), defined: cfg.band_biomes.iter().map(|b| b.id).collect() };
     v.run(cfg);
     v.issues
 }
@@ -46,6 +46,8 @@ pub fn validate_with(cfg: &GenConfig, ctx: &Context) -> Vec<Issue> {
 struct Validator<'a> {
     ctx: &'a Context,
     issues: Vec<Issue>,
+    /// The ids the config's own `band_biomes` define (a surface biome may be named by the layers, WG-F1).
+    defined: BTreeSet<i32>,
 }
 
 /// The block ids world generation can place: `1..=159` and `170..=173` (hay bale, carpet, hardened clay, coal block). Any other
@@ -154,7 +156,7 @@ impl Validator<'_> {
     }
 
     fn biome_id(&mut self, path: &str, id: i32) {
-        if !self.ctx.knows(id) {
+        if !self.ctx.knows(id) && !self.defined.contains(&id) {
             self.err(path, format!("unknown biome id {id} (vanilla ids are 0..={}, custom ones come from the world's biome registry)", biome::LAST_VANILLA));
         }
     }
@@ -336,7 +338,7 @@ impl Validator<'_> {
             }
         }
         for &(id, _) in &c.layers.biome_table {
-            if !seen.contains(&id) && self.ctx.knows(id) {
+            if !seen.contains(&id) && self.ctx.knows(id) && !self.defined.contains(&id) {
                 self.err("decorators", format!("biome {id} is in layers.biome_table but has no decorator entry"));
             }
         }
@@ -497,6 +499,16 @@ impl Validator<'_> {
             self.float(&format!("{p}.rainfall"), b.rainfall as f64, 0.0, 1.0);
             self.block(&format!("{p}.top_block"), b.top_block);
             self.block(&format!("{p}.filler_block"), b.filler_block);
+            // surface biomes (WG-F1): the weighted height blend divides by `base_height + height_weight_offset`
+            if let Some(h) = b.base_height {
+                self.float(&format!("{p}.base_height"), h as f64, -1.9, 3.0);
+                if (h as f64) + c.terrain.height_weight_offset as f64 <= 0.05 {
+                    self.err(&format!("{p}.base_height"), format!("{h} + terrain.height_weight_offset must stay above 0.05 (the terrain blend divides by it)"));
+                }
+            }
+            if let Some(v) = b.height_variation {
+                self.float(&format!("{p}.height_variation"), v as f64, 0.0, 4.0);
+            }
             for (n, v) in [("grass", b.colors.grass), ("foliage", b.colors.foliage), ("water", b.colors.water), ("sky", b.colors.sky)] {
                 if v > 0xFF_FFFF {
                     self.err(&format!("{p}.colors.{n}"), format!("must be a colour 0..=16777215 (0xRRGGBB, got {v})"));
@@ -558,16 +570,89 @@ impl Validator<'_> {
             }
             for (j, &id) in r.parents.iter().enumerate() {
                 // (a parent is a column biome: a vanilla one or one the layer stack can make)
-                if !(0..=biome::LAST_VANILLA).contains(&id) {
-                    self.err(&format!("{p}.parents[{j}]"), format!("unknown column biome {id} (parents are vanilla ids 0..={})", biome::LAST_VANILLA));
+                if !(0..=biome::LAST_VANILLA).contains(&id) && !ids.contains(&id) {
+                    self.err(&format!("{p}.parents[{j}]"), format!("unknown column biome {id} (parents are vanilla ids 0..={} or surface biomes of this config)", biome::LAST_VANILLA));
                 }
             }
         }
-        // a band biome only exists as a band: the layer stack must not pick one as a column biome
-        for (i, &(id, _)) in c.layers.biome_table.iter().enumerate() {
-            if ids.contains(&id) {
-                self.err(&format!("layers.biome_table[{i}][0]"), format!("{id} is a band biome; the layer stack picks column biomes"));
+        self.placements(c, &ids);
+    }
+
+    /// Where the layer stack puts the config's surface biomes (WG-F1): weighted rows of `BiomeInit`, rare variants and sub-biome rules. Every
+    /// biome they name is defined in `band_biomes`; parents and neighbours are vanilla ids or defined ones.
+    fn placements(&mut self, c: &GenConfig, ids: &BTreeSet<i32>) {
+        const MAX_PLACEMENTS: usize = 32;
+        const MAX_VARIANTS: usize = 16;
+        const MAX_SUBS: usize = 32;
+        let l = &c.layers;
+        let known = |id: i32| (0..=biome::LAST_VANILLA).contains(&id) || ids.contains(&id);
+        for (list, len, max) in [("placements", l.placements.len(), MAX_PLACEMENTS), ("rare_variants", l.rare_variants.len(), MAX_VARIANTS), ("sub_biomes", l.sub_biomes.len(), MAX_SUBS)] {
+            if len > max {
+                self.err(&format!("layers.{list}"), format!("at most {max} entries (got {len})"));
             }
+        }
+        let table_ids: BTreeSet<i32> = l.biome_table.iter().map(|&(id, _)| id).collect();
+        let mut placed = BTreeSet::new();
+        for (i, p) in l.placements.iter().enumerate() {
+            let path = format!("layers.placements[{i}]");
+            if !ids.contains(&p.biome) {
+                self.err(&format!("{path}.biome"), format!("{} is not a biome defined in band_biomes", p.biome));
+            } else if table_ids.contains(&p.biome) {
+                self.err(&format!("{path}.biome"), format!("biome {} is already a row of layers.biome_table", p.biome));
+            } else if !placed.insert(p.biome) {
+                self.err(&format!("{path}.biome"), format!("biome {} is placed twice (one row per biome; pick \"any\" to join both groups)", p.biome));
+            }
+            if !p.weight.is_finite() || p.weight < 0.0 {
+                self.err(&format!("{path}.weight"), format!("weight must be a number of 0 or more (got {})", p.weight));
+            } else if p.weight != 0.0 && p.weight < crate::decimal::MIN_WEIGHT {
+                self.err(&format!("{path}.weight"), format!("weight must be 0 or at least {} (got {})", crate::decimal::MIN_WEIGHT, p.weight));
+            }
+        }
+        for cold in [false, true] {
+            let total: f64 = l.group_table(cold).iter().map(|&(_, w)| if w.is_finite() { w } else { 0.0 }).sum();
+            if total > 100_000.0 {
+                self.err("layers.placements", format!("the weights of the {} group add up to {total}; keep the sum at or below 100000", if cold { "cold" } else { "temperate" }));
+            }
+        }
+        for (i, v) in l.rare_variants.iter().enumerate() {
+            let path = format!("layers.rare_variants[{i}]");
+            if !ids.contains(&v.biome) {
+                self.err(&format!("{path}.biome"), format!("{} is not a biome defined in band_biomes", v.biome));
+            }
+            self.chance(&format!("{path}.odds"), v.odds);
+            if v.parents.is_empty() {
+                self.err(&format!("{path}.parents"), "needs at least one parent biome (0 = ocean, as the mushroom island has)".into());
+            }
+            for (j, &id) in v.parents.iter().enumerate() {
+                if !known(id) {
+                    self.err(&format!("{path}.parents[{j}]"), format!("unknown biome id {id}"));
+                } else if id == v.biome {
+                    self.err(&format!("{path}.parents[{j}]"), "a variant cannot be its own parent".into());
+                }
+            }
+            for (j, &id) in v.neighbours.iter().enumerate() {
+                if !known(id) {
+                    self.err(&format!("{path}.neighbours[{j}]"), format!("unknown biome id {id}"));
+                }
+            }
+            self.int(&format!("{path}.min_size"), v.min_size, 0, 4);
+            if let Some(shore) = v.shore {
+                if !known(shore) {
+                    self.err(&format!("{path}.shore"), format!("unknown biome id {shore}"));
+                }
+            }
+        }
+        for (i, r) in l.sub_biomes.iter().enumerate() {
+            let path = format!("layers.sub_biomes[{i}]");
+            if !known(r.parent) {
+                self.err(&format!("{path}.parent"), format!("unknown biome id {}", r.parent));
+            }
+            if !ids.contains(&r.biome) {
+                self.err(&format!("{path}.biome"), format!("{} is not a biome defined in band_biomes", r.biome));
+            } else if r.biome == r.parent {
+                self.err(&format!("{path}.biome"), "a sub-biome must differ from its parent".into());
+            }
+            self.chance(&format!("{path}.odds"), r.odds);
         }
     }
 

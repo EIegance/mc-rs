@@ -3,7 +3,7 @@
 //! `BiomeCache` only memoizes `getBiomes(chunk origin, 16, 16)`; layer results are independent of the queried window
 //! (see D22), so lookups compute the same values directly. Cache expiry (wall-clock based) never changes a value.
 
-use crate::biome::Biome;
+use crate::biome::{Biome, CustomBiomes};
 use crate::biome_layer::{Layer, WorldGeneratorType};
 use mc_jvm::JavaRandom;
 
@@ -14,6 +14,8 @@ pub struct BiomeSource {
     biomes: Option<Layer>,
     /// `FixedBiomeSource(biome, temperature, downfall)`: the one biome everywhere (superflat worlds).
     fixed: Option<(i32, f32, f32)>,
+    /// The custom surface biomes of the config the layers were built from (WG-F1); empty for vanilla.
+    custom: CustomBiomes,
 }
 
 /// `BiomeSource.biomesForSpawnPoint`, in insertion order.
@@ -30,14 +32,33 @@ impl BiomeSource {
     /// The layer stack with the numbers of a config (`LayerConfig::vanilla(type)` is [`BiomeSource::new`]).
     pub fn with_config(seed: i64, layers: &crate::gen_config::LayerConfig) -> Self {
         let (noise_biomes, biomes) = Layer::init_config(seed, layers);
-        Self { noise_biomes: Some(noise_biomes), biomes: Some(biomes), fixed: None }
+        Self { noise_biomes: Some(noise_biomes), biomes: Some(biomes), fixed: None, custom: CustomBiomes::default() }
+    }
+
+    /// [`Self::with_config`] for a whole config: the layers can also name the config's custom surface biomes (WG-F1), which `get_biome` and the
+    /// climate readers then resolve.
+    pub fn with_gen_config(seed: i64, cfg: &crate::gen_config::GenConfig) -> Self {
+        let mut s = Self::with_config(seed, &cfg.layers);
+        s.custom = CustomBiomes::from_config(cfg);
+        s
+    }
+
+    /// `Biome.BY_ID[id]` for an id this source's layers made (a custom surface biome when the id is one).
+    #[inline]
+    pub fn biome(&self, id: i32) -> &'static Biome {
+        self.custom.get(id)
+    }
+
+    /// The custom surface biomes of this source.
+    pub fn custom_biomes(&self) -> &CustomBiomes {
+        &self.custom
     }
 
     /// `new FixedBiomeSource(Biome.BY_ID[biome], temperature, downfall)` (a biome id without a `Biome` is the original's
     /// NullPointerException / ArrayIndexOutOfBoundsException, when the first chunk is made).
     pub fn fixed(biome: i32, temperature: f32, downfall: f32) -> Self {
         assert!(Biome::by_id(biome).is_some(), "NullPointerException: no biome with id {biome} (a superflat world's biome)");
-        Self { noise_biomes: None, biomes: None, fixed: Some((biome, temperature, downfall)) }
+        Self { noise_biomes: None, biomes: None, fixed: Some((biome, temperature, downfall)), custom: CustomBiomes::default() }
     }
 
     /// Whether this is a `FixedBiomeSource`.
@@ -52,7 +73,7 @@ impl BiomeSource {
             return Biome::get(id);
         }
         let ids = self.biomes.as_mut().expect("layers").get_area(x & !15, z & !15, 16, 16);
-        Biome::get(ids[((x & 15) | (z & 15) << 4) as usize])
+        self.custom.get(ids[((x & 15) | (z & 15) << 4) as usize])
     }
 
     /// `getDownfalls`: `scaledDownfall / 65536`, capped at 1.
@@ -61,7 +82,8 @@ impl BiomeSource {
         if let Some((_, _, downfall)) = self.fixed {
             return vec![downfall; (sx as usize).wrapping_mul(sz as usize)];
         }
-        self.biomes.as_mut().expect("layers").get_area(x, z, sx, sz).iter().map(|&i| (Biome::get(i).scaled_downfall() as f32 / 65536.0f32).min_java(1.0)).collect()
+        let custom = &self.custom;
+        self.biomes.as_mut().expect("layers").get_area(x, z, sx, sz).iter().map(|&i| (custom.get(i).scaled_downfall() as f32 / 65536.0f32).min_java(1.0)).collect()
     }
 
     /// `getTemperatures`: `scaledTemperature / 65536`, capped at 1.
@@ -70,12 +92,13 @@ impl BiomeSource {
         if let Some((_, temperature, _)) = self.fixed {
             return vec![temperature; (sx as usize).wrapping_mul(sz as usize)];
         }
+        let custom = &self.custom;
         self.biomes
             .as_mut()
             .expect("layers")
             .get_area(x, z, sx, sz)
             .iter()
-            .map(|&i| (Biome::get(i).scaled_temperature() as f32 / 65536.0f32).min_java(1.0))
+            .map(|&i| (custom.get(i).scaled_temperature() as f32 / 65536.0f32).min_java(1.0))
             .collect()
     }
 

@@ -65,10 +65,16 @@ enum Kind {
     River(Box<Layer>),
     Smooth(Box<Layer>),
     BiomeInit(Box<Layer>, BiomeTable),
+    /// A custom rare variant like the mushroom island (WG-F1); only built for configs that have `rare_variants`.
+    RareVariant(Box<Layer>, VariantRule),
     RegionHills(Box<Layer>, Chance),
-    Shore(Box<Layer>),
+    /// A custom sub-biome rule like the hills (WG-F1); only built for configs that have `sub_biomes`.
+    SubBiome(Box<Layer>, SubRule),
+    /// `ShoreLayer`; the pairs are the custom variants with a shore biome of their own (WG-F1, empty for vanilla).
+    Shore(Box<Layer>, Vec<(i32, i32)>),
     HumidLakes(Box<Layer>),
-    OceanRiverMixer(Box<Layer>, Box<Layer>),
+    /// `OceanRiverMixerLayer`; the ids are the ocean-parent variants (and their shores) the rivers must not overwrite (WG-F1, empty for vanilla).
+    OceanRiverMixer(Box<Layer>, Box<Layer>, Vec<i32>),
     VoronoiZoom(Box<Layer>),
 }
 
@@ -89,8 +95,28 @@ pub struct Layer {
 /// snowy regions keep / turn the rest into.
 struct BiomeTable {
     table: PickTable,
+    /// The table of the snowy regions (the same as `table` unless custom biomes are placed in one group only, WG-F1).
+    cold_table: PickTable,
     cold_keep: i32,
+    /// Placed biomes the snowy regions keep besides `cold_keep` (WG-F1).
+    cold_kept: Vec<i32>,
     cold_fallback: i32,
+}
+
+/// A rare variant ready to draw (WG-F1, see `mc_worldgen_config::RareVariant`).
+struct VariantRule {
+    biome: i32,
+    chance: Chance,
+    parents: Vec<i32>,
+    neighbours: Vec<i32>,
+    radius: i32,
+}
+
+/// A sub-biome rule ready to draw (WG-F1, see `mc_worldgen_config::SubBiomeRule`).
+struct SubRule {
+    parent: i32,
+    biome: i32,
+    chance: Chance,
 }
 
 impl Layer {
@@ -149,24 +175,48 @@ impl Layer {
         let river = Self::boxed(1000, Kind::Smooth(river));
 
         let mut biomes = zoom(1000, islands(), 0);
-        let table = BiomeTable { table: cfg.pick_table(), cold_keep: cfg.cold_keep, cold_fallback: cfg.cold_fallback };
+        let table = BiomeTable {
+            table: PickTable::new(&cfg.group_table(false)),
+            cold_table: PickTable::new(&cfg.group_table(true)),
+            cold_keep: cfg.cold_keep,
+            cold_kept: cfg.cold_kept(),
+            cold_fallback: cfg.cold_fallback,
+        };
         biomes = Self::boxed(200, Kind::BiomeInit(biomes, table));
+        // (WG-F1) the rare variants, on the grid of BiomeInit (where the mushroom islands of the island layers would be)
+        for (i, v) in cfg.rare_variants.iter().enumerate() {
+            let rule = VariantRule { biome: v.biome, chance: Chance::new(v.odds), parents: v.parents.clone(), neighbours: v.neighbours.clone(), radius: v.min_size.max(0) };
+            biomes = Self::boxed(9000 + i as i64, Kind::RareVariant(biomes, rule));
+        }
         biomes = zoom(1000, biomes, cfg.biome_zooms);
         let mut hills = Self::boxed(1000, Kind::RegionHills(biomes, Chance::new(cfg.hills_chance)));
+        // (WG-F1) the custom sub-biomes, right after the vanilla hills
+        for (i, r) in cfg.sub_biomes.iter().enumerate() {
+            let rule = SubRule { parent: r.parent, biome: r.biome, chance: Chance::new(r.odds) };
+            hills = Self::boxed(9500 + i as i64, Kind::SubBiome(hills, rule));
+        }
+        let shores: Vec<(i32, i32)> = cfg.rare_variants.iter().filter_map(|v| v.shore.map(|sh| (v.biome, sh))).collect();
         for i in 0..zoom_count {
             hills = Self::boxed(1000 + i as i64, Kind::NormalZoom(hills));
             if i == 0 {
                 hills = Self::boxed(3, Kind::AddIsland(hills));
             }
             if i == 1 {
-                hills = Self::boxed(1000, Kind::Shore(hills));
+                hills = Self::boxed(1000, Kind::Shore(hills, shores.clone()));
             }
             if i == 1 {
                 hills = Self::boxed(1000, Kind::HumidLakes(hills));
             }
         }
         let smooth = Self::boxed(1000, Kind::Smooth(hills));
-        Layer::new(100, Kind::OceanRiverMixer(smooth, river))
+        // an ocean-parent variant (an island in the open sea) exists only on the biome branch: the river branch sees ocean there and would overwrite it
+        let keep: Vec<i32> = cfg
+            .rare_variants
+            .iter()
+            .filter(|v| v.parents.contains(&OCEAN))
+            .flat_map(|v| std::iter::once(v.biome).chain(v.shore))
+            .collect();
+        Layer::new(100, Kind::OceanRiverMixer(smooth, river, keep))
     }
 
     /// `setLocalWorldSeed`: parents first (the mixer seeds both inputs), then this layer.
@@ -174,7 +224,7 @@ impl Layer {
         self.rng.local_world_seed = world_seed;
         match &mut self.kind {
             Kind::Island(_) => {}
-            Kind::OceanRiverMixer(a, b) => {
+            Kind::OceanRiverMixer(a, b, _) => {
                 a.set_local_world_seed(world_seed);
                 b.set_local_world_seed(world_seed);
             }
@@ -187,8 +237,10 @@ impl Layer {
             | Kind::River(p)
             | Kind::Smooth(p)
             | Kind::BiomeInit(p, _)
+            | Kind::RareVariant(p, _)
             | Kind::RegionHills(p, _)
-            | Kind::Shore(p)
+            | Kind::SubBiome(p, _)
+            | Kind::Shore(p, _)
             | Kind::HumidLakes(p)
             | Kind::VoronoiZoom(p) => p.set_local_world_seed(world_seed),
         }
@@ -453,13 +505,58 @@ impl Layer {
                         } else if v == 1 {
                             bt.table.pick(|b| rng.next_int(b))
                         } else {
-                            let b = bt.table.pick(|b| rng.next_int(b));
-                            if b == bt.cold_keep {
+                            let b = bt.cold_table.pick(|b| rng.next_int(b));
+                            if b == bt.cold_keep || bt.cold_kept.contains(&b) {
                                 b
                             } else {
                                 bt.cold_fallback
                             }
                         };
+                    }
+                }
+            }
+            Kind::RareVariant(p, rule) => {
+                let r = rule.radius;
+                let pw = sx + 2 * r;
+                let parent = p.get_area(x.wrapping_sub(r), z.wrapping_sub(r), pw, sz + 2 * r);
+                for j in 0..sz {
+                    for i in 0..sx {
+                        let c = parent[(i + r + (j + r) * pw) as usize];
+                        let mut v = c;
+                        if rule.parents.contains(&c) {
+                            rng.set_chunk_seed(i.wrapping_add(x) as i64, j.wrapping_add(z) as i64);
+                            let roomy = (0..=2 * r).all(|dj| (0..=2 * r).all(|di| {
+                                let n = parent[(i + di + (j + dj) * pw) as usize];
+                                n == c || rule.neighbours.contains(&n)
+                            }));
+                            if roomy && rng.hit(rule.chance) {
+                                v = rule.biome;
+                            }
+                        }
+                        out[(i + j * sx) as usize] = v;
+                    }
+                }
+            }
+            Kind::SubBiome(p, rule) => {
+                let pw = sx + 2;
+                let parent = p.get_area(x.wrapping_sub(1), z.wrapping_sub(1), sx + 2, sz + 2);
+                for j in 0..sz {
+                    for i in 0..sx {
+                        let c = parent[(i + 1 + (j + 1) * pw) as usize];
+                        let mut v = c;
+                        if c == rule.parent {
+                            rng.set_chunk_seed(i.wrapping_add(x) as i64, j.wrapping_add(z) as i64);
+                            if rng.hit(rule.chance) {
+                                let n = parent[(i + 1 + j * pw) as usize];
+                                let e = parent[(i + 2 + (j + 1) * pw) as usize];
+                                let w = parent[(i + (j + 1) * pw) as usize];
+                                let so = parent[(i + 1 + (j + 2) * pw) as usize];
+                                if n == c && e == c && w == c && so == c {
+                                    v = rule.biome;
+                                }
+                            }
+                        }
+                        out[(i + j * sx) as usize] = v;
                     }
                 }
             }
@@ -496,7 +593,7 @@ impl Layer {
                     }
                 }
             }
-            Kind::Shore(p) => {
+            Kind::Shore(p, shores) => {
                 let pw = sx + 2;
                 let parent = p.get_area(x.wrapping_sub(1), z.wrapping_sub(1), sx + 2, sz + 2);
                 for j in 0..sz {
@@ -512,6 +609,13 @@ impl Layer {
                                 c
                             } else {
                                 MUSHROOM_ISLAND_SHORE
+                            }
+                        } else if let Some(&(_, shore)) = shores.iter().find(|(v, _)| *v == c) {
+                            // (WG-F1) a custom variant with a shore biome of its own
+                            if n != OCEAN && e != OCEAN && w != OCEAN && s != OCEAN {
+                                c
+                            } else {
+                                shore
                             }
                         } else if c != OCEAN && c != RIVER && c != SWAMPLAND && c != EXTREME_HILLS {
                             if n != OCEAN && e != OCEAN && w != OCEAN && s != OCEAN {
@@ -545,11 +649,11 @@ impl Layer {
                     }
                 }
             }
-            Kind::OceanRiverMixer(biomes, rivers) => {
+            Kind::OceanRiverMixer(biomes, rivers, keep) => {
                 let b = biomes.get_area(x, z, sx, sz);
                 let r = rivers.get_area(x, z, sx, sz);
                 for k in 0..n {
-                    out[k] = if b[k] == OCEAN {
+                    out[k] = if b[k] == OCEAN || (!keep.is_empty() && keep.contains(&b[k])) {
                         b[k]
                     } else if r[k] >= 0 {
                         if b[k] == ICE_PLAINS {
@@ -675,6 +779,9 @@ fn voronoi_area(r: &mut Rng, p: &mut Layer, x: i32, z: i32, sx: i32, sz: i32) ->
     }
     out
 }
+
+#[cfg(test)]
+mod f1_tests;
 
 /// `NormalZoomLayer.zoom(seed, layer, magnification)`.
 fn zoom(seed: i64, mut layer: Box<Layer>, times: i32) -> Box<Layer> {

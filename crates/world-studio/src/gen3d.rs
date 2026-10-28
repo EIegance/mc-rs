@@ -88,7 +88,11 @@ pub fn load_order(full: ChunkRect) -> Vec<(i32, i32)> {
 /// What the terrain and surface stages read of the band biomes (WG-E1): the class, temperature (sea-level ice) and surface blocks.
 /// Colours, titles, spawns and decoration counts are not part of it.
 pub fn band_surface_key(gen: &GenConfig) -> String {
-    gen.band_biomes.iter().map(|b| format!("{}:{}:{:?}:{}:{}:{}", b.name, b.id, b.kind, b.temperature.to_bits(), b.top_block, b.filler_block)).collect::<Vec<_>>().join(";")
+    gen.band_biomes
+        .iter()
+        .map(|b| format!("{}:{}:{:?}:{}:{}:{}:{:?}:{:?}", b.name, b.id, b.kind, b.temperature.to_bits(), b.top_block, b.filler_block, b.base_height.map(f32::to_bits), b.height_variation.map(f32::to_bits)))
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// What a change of the inputs invalidated.
@@ -494,7 +498,7 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                                     let base = base_of(job, &mut gen, cx, cz);
                                     let mut blocks = base.blocks.clone();
                                     let ids: Vec<i32> = base.biomes.iter().map(|&b| b as i32).collect();
-                                    carve_chunk(job.req.seed, &job.req.gen.carvers, cx, cz, &mut blocks, &ids, &mut |_, _| {});
+                                    carve_chunk(job.req.seed, &job.req.gen.carvers, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
                                     let r = Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after, bands: base.bands.clone() });
                                     job.cache.lock().unwrap().insert((cx, cz), r.clone());
                                     r

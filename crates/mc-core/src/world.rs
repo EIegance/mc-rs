@@ -1353,7 +1353,7 @@ impl World {
                 id = b.id;
                 self.loaded_mut(cx, cz).biomes[col] = (id & 0xFF) as u8;
             }
-            return Biome::by_id(id).unwrap_or_else(|| Biome::get(1));
+            return self.biome_for_id(id);
         }
         if self.empty_for_missing {
             // `ClientChunkCache.hasChunk` is always true and `getChunk` answers the shared `EmptyChunk(world, 0, 0)`: its `getBiomeAt` asks the
@@ -1364,7 +1364,7 @@ impl World {
                 id = self.biome_from_source(x & 15, z & 15).id;
                 self.empty_biomes[col] = (id & 0xFF) as u8;
             }
-            return Biome::by_id(id).unwrap_or_else(|| Biome::get(1));
+            return self.biome_for_id(id);
         }
         self.biome_from_source(x, z)
     }

@@ -106,7 +106,8 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
     }
     drop(stage);
     biome_decorate(world, rnd, &cfg, biome, x, z);
-    spawn_animals(world, biome, x + 8, z + 8, 16, 16, rnd);
+    let creatures = creature_entries_in(&cfg, biome);
+    spawn_animals(world, creatures, x + 8, z + 8, 16, 16, rnd);
     snow_and_ice(world, cx, cz);
     world.fall_immediately = false;
 }
@@ -190,6 +191,22 @@ pub(crate) fn creature_entries(biome: i32) -> Vec<(&'static str, i32, i32, i32)>
     v
 }
 
+/// [`creature_entries`] for any column biome id of a config: a custom surface biome (WG-F1) brings its own animal list.
+fn creature_entries_in(cfg: &GenConfig, biome: i32) -> Vec<(&'static str, i32, i32, i32)> {
+    if (0..=22).contains(&biome) {
+        return creature_entries(biome);
+    }
+    match cfg.band_biome(biome) {
+        Some(def) => def
+            .spawns
+            .creatures
+            .iter()
+            .filter_map(|e| mc_worldgen_config::SPAWNABLE.iter().find(|n| **n == e.name).map(|n| (*n, e.weight, e.min, e.max)))
+            .collect(),
+        None => creature_entries(1),
+    }
+}
+
 /// `NaturalSpawner.isValidSpawnPos(CREATURE, world, x, y, z)`: a solid top below (not bedrock), and room for the mob.
 pub(crate) fn creature_can_spawn(world: &mut World, x: i32, y: i32, z: i32) -> bool {
     if !world.has_solid_top(x, y - 1, z) {
@@ -233,9 +250,8 @@ pub(crate) fn sheep_color(world: &World) -> i32 {
 /// tests z against the x range: both are 16). A placed animal gets its yaw from the population Random, then
 /// `initialize`: only sheep draw `World.random` (their colour); the rest use the entity's own unseeded Random.
 #[allow(clippy::too_many_arguments)]
-fn spawn_animals(world: &mut World, biome: i32, x0: i32, z0: i32, range_x: i32, range_z: i32, random: &JavaRandom) {
+fn spawn_animals(world: &mut World, entries: Vec<(&'static str, i32, i32, i32)>, x0: i32, z0: i32, range_x: i32, range_z: i32, random: &JavaRandom) {
     let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Animals);
-    let entries = creature_entries(biome);
     if entries.is_empty() {
         return;
     }

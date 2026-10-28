@@ -139,7 +139,12 @@ impl GenConfig {
 
     /// The decorator of a biome id.
     pub fn decorator(&self, biome: i32) -> &BiomeDecorator {
-        self.decorators.iter().find(|d| d.biome == biome).unwrap_or_else(|| panic!("no decorator for biome {biome}"))
+        self.decorators
+            .iter()
+            .find(|d| d.biome == biome)
+            // (WG-F1) a custom surface biome carries its own decorator
+            .or_else(|| self.band_biome(biome).map(|b| &b.decorator))
+            .unwrap_or_else(|| panic!("no decorator for biome {biome}"))
     }
 }
 
@@ -309,6 +314,89 @@ pub struct LayerConfig {
     /// `RegionHills`: a hill where `nextInt(hills_chance) == 0` (3).
     #[serde(with = "crate::decimal::num")]
     pub hills_chance: f64,
+    /// Custom surface biomes picked next to the table's biomes in `BiomeInit` (WG-F1). Empty (vanilla) = the table alone; left out of the config
+    /// hash while empty.
+    #[serde(default)]
+    pub placements: Vec<BiomePlacement>,
+    /// Rare variants like the mushroom island (WG-F1): a biome that replaces a cell of a parent biome with odds, inside a big enough region.
+    #[serde(default)]
+    pub rare_variants: Vec<RareVariant>,
+    /// Sub-biome rules like the hills (WG-F1): a parent biome's cell becomes the sub-biome with odds when its four neighbours are the parent too.
+    #[serde(default)]
+    pub sub_biomes: Vec<SubBiomeRule>,
+}
+
+/// Which of `BiomeInit`'s two groups a placed biome joins: the temperate regions (every land cell of the island layers), the snowy regions
+/// (cells `AddSnowyBiomes` marked: only a taiga pick and the placed cold biomes survive there, the rest becomes `cold_fallback`), or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Climate {
+    Temperate,
+    Cold,
+    Any,
+}
+
+impl Climate {
+    pub const ALL: [Climate; 3] = [Climate::Temperate, Climate::Cold, Climate::Any];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Climate::Temperate => "temperate",
+            Climate::Cold => "cold",
+            Climate::Any => "any",
+        }
+    }
+
+    pub fn in_temperate(self) -> bool {
+        matches!(self, Climate::Temperate | Climate::Any)
+    }
+
+    pub fn in_cold(self) -> bool {
+        matches!(self, Climate::Cold | Climate::Any)
+    }
+}
+
+/// A custom biome in `BiomeInit`'s weighted pick (WG-F1): `biome` (the id of a `band_biomes` entry) is one more row of the table of the group(s) in
+/// `climate`, with `weight` against the table's weights (a vanilla biome has 1).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BiomePlacement {
+    pub biome: i32,
+    pub climate: Climate,
+    #[serde(with = "crate::decimal::num")]
+    pub weight: f64,
+}
+
+/// A rare variant like the mushroom island (WG-F1), judged on the `BiomeInit` grid (one cell = 256 blocks, a quarter of the way up the zooms).
+/// A cell whose biome is one of `parents` becomes `biome` with chance 1 in `odds`, if every cell within `min_size` cells (a square) round it is
+/// the parent itself or one of `neighbours`. The mushroom island is: parents `[0]` (ocean), odds 100, min size 1.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RareVariant {
+    /// The variant's id (a `band_biomes` entry).
+    pub biome: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub odds: f64,
+    pub parents: Vec<i32>,
+    /// Biomes besides the parent that may surround the pick (empty = only the parent).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub neighbours: Vec<i32>,
+    /// The square round the cell that must be parent / neighbour: 0 = no constraint, 1 = the 3x3 cells (768 blocks), 2 = 5x5 ...
+    pub min_size: i32,
+    /// Where the variant borders the ocean this biome replaces the beach (the mushroom island's shore). Absent = the vanilla beach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shore: Option<i32>,
+}
+
+/// A sub-biome rule like the hills (WG-F1), judged on the grid of `RegionHills` (one cell = 64 blocks): a cell of `parent` whose four
+/// neighbours are `parent` too becomes `biome` with chance 1 in `odds`. The first rule that hits wins; the vanilla hills run first.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SubBiomeRule {
+    pub parent: i32,
+    pub biome: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub odds: f64,
 }
 
 impl LayerConfig {
@@ -331,7 +419,27 @@ impl LayerConfig {
             snowy_chance: 5.0,
             mushroom_chance: 100.0,
             hills_chance: 3.0,
+            placements: Vec::new(),
+            rare_variants: Vec::new(),
+            sub_biomes: Vec::new(),
         }
+    }
+
+    /// Whether the config places any custom biome (any of the three lists).
+    pub fn has_custom_placement(&self) -> bool {
+        !(self.placements.is_empty() && self.rare_variants.is_empty() && self.sub_biomes.is_empty())
+    }
+
+    /// `BiomeInit`'s table for one group: the table's rows, then the placements of that group (WG-F1). Without placements it is `biome_table`.
+    pub fn group_table(&self, cold: bool) -> Vec<(i32, f64)> {
+        let mut t = self.biome_table.clone();
+        t.extend(self.placements.iter().filter(|p| if cold { p.climate.in_cold() } else { p.climate.in_temperate() }).map(|p| (p.biome, p.weight)));
+        t
+    }
+
+    /// The placed biomes the snowy regions keep (besides `cold_keep`).
+    pub fn cold_kept(&self) -> Vec<i32> {
+        self.placements.iter().filter(|p| p.climate.in_cold()).map(|p| p.biome).collect()
     }
 
     /// The table with every biome repeated by its (whole) weight: `expanded[nextInt(len)]` is the weighted pick.
@@ -905,9 +1013,28 @@ pub struct BandBiome {
     /// 0 (the draws of the attempt are unchanged); `biome` must be the band biome's id.
     pub decorator: BiomeDecorator,
     pub spawns: BandSpawns,
+    /// Surface biomes (WG-F1): the terrain height around the sea level this biome has as a column biome (`Biome.baseHeight`: ocean -1.0, plains 0.1,
+    /// hills 0.3). Absent = the plains' 0.1. Only read where the layer stack places the biome; a pure band biome shapes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_height: Option<f32>,
+    /// `Biome.heightVariation` (plains 0.3, extreme hills 1.5); absent = 0.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_variation: Option<f32>,
 }
 
 impl BandBiome {
+    /// The plains' terrain numbers a biome without its own has.
+    pub const DEFAULT_BASE_HEIGHT: f32 = 0.1;
+    pub const DEFAULT_HEIGHT_VARIATION: f32 = 0.3;
+
+    pub fn base_height_or_default(&self) -> f32 {
+        self.base_height.unwrap_or(Self::DEFAULT_BASE_HEIGHT)
+    }
+
+    pub fn height_variation_or_default(&self) -> f32 {
+        self.height_variation.unwrap_or(Self::DEFAULT_HEIGHT_VARIATION)
+    }
+
     fn no_decoration(id: i32, kind: BiomeKind) -> BiomeDecorator {
         BiomeDecorator {
             biome: id,
@@ -958,6 +1085,8 @@ impl BandBiome {
                 ambient: vec![SpawnEntry::new("Bat", 10, 8, 8)],
                 water: Vec::new(),
             },
+            base_height: None,
+            height_variation: None,
         }
     }
 
@@ -988,6 +1117,8 @@ impl BandBiome {
                 ambient: vec![SpawnEntry::new("Bat", 10, 8, 8)],
                 water: Vec::new(),
             },
+            base_height: None,
+            height_variation: None,
         }
     }
 }

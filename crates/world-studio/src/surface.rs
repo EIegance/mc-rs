@@ -1,0 +1,486 @@
+//! The Surface biomes page (WG-F1): custom biomes the land layer places (the same list as the vertical page's band biomes, edited with the same
+//! editor plus their terrain shape) and the three placement lists of `layers`: weighted rows of the biome pick (per climate group), rare
+//! variants like the mushroom island, and sub-biome rules like the hills. Every list is written back whole with one `Op::Set`, so an empty
+//! (absent-looking) list needs no special path and every change is one undo step. The functions that build the edits are pure (the tests run
+//! them through the real `Editor` and the validator); the drawing only calls them.
+
+use eframe::egui::{self, RichText, Ui};
+use serde_json::{json, Value};
+
+use crate::model::get;
+use crate::schema::{biome_name, Kind, BIOME_NAMES};
+use crate::ui_pages::{control, Cx, Op};
+use crate::vertical::{arr, collapsing_open, issues_under, next_band_id, new_band_biome, show_issues, unique_name};
+
+/// The odds of a chance row (1 in N, decimals allowed).
+const CHANCE: Kind = Kind::Dec { lo: 1.0, hi: 1_000_000.0, step: 0.5 };
+const WEIGHT: Kind = Kind::Dec { lo: 0.0, hi: 100_000.0, step: 0.05 };
+
+const CLIMATES: &[(&str, &str)] = &[("temperate", "Temperate regions"), ("cold", "Snowy regions"), ("any", "Both")];
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// reading the document
+
+/// The custom biomes of the document as (id, title).
+pub fn custom_biomes(cur: &Value) -> Vec<(i64, String)> {
+    arr(cur, "band_biomes")
+        .iter()
+        .filter_map(|b| Some((b.get("id")?.as_i64()?, b.get("title").and_then(Value::as_str).or_else(|| b.get("name").and_then(Value::as_str))?.to_string())))
+        .collect()
+}
+
+/// A biome id by name: a custom biome's title, else the vanilla name.
+pub fn label(cur: &Value, id: i64) -> String {
+    custom_biomes(cur).into_iter().find(|(i, _)| *i == id).map_or_else(|| biome_name(id), |(_, t)| t)
+}
+
+/// Every biome that can be named as a parent, neighbour or shore: the vanilla 23, then the custom ones.
+fn all_biomes(cur: &Value) -> Vec<(i64, String)> {
+    BIOME_NAMES.iter().enumerate().map(|(i, n)| (i as i64, (*n).to_string())).chain(custom_biomes(cur)).collect()
+}
+
+/// How many placement entries (rows, variants, sub-biome rules) name the custom biome `id`.
+pub fn entries_using(cur: &Value, id: i64) -> usize {
+    let n = |list: &str, key: &str| arr(cur, list).iter().filter(|e| e.get(key).and_then(Value::as_i64) == Some(id)).count();
+    n("layers.placements", "biome") + n("layers.rare_variants", "biome") + n("layers.sub_biomes", "biome")
+}
+
+/// How many entries the document has in the three lists (the page badge).
+pub fn changed_count(cur: &Value) -> usize {
+    arr(cur, "layers.placements").len() + arr(cur, "layers.rare_variants").len() + arr(cur, "layers.sub_biomes").len()
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// building edits
+
+fn with_item(cur: &Value, path: &str, item: Value) -> Value {
+    let mut v = arr(cur, path).to_vec();
+    v.push(item);
+    Value::Array(v)
+}
+
+/// A new surface biome: a plains-like biome with its terrain numbers set (height 0.1, variation 0.3) and the next free id, plus one weighted row
+/// (temperate regions, weight 1) that places it. One undo step.
+pub fn add_surface_biome(cur: &Value, reg: &[i32]) -> Option<(Op, String)> {
+    let name = unique_name(cur, "surface_biome");
+    let id = next_band_id(cur, reg)?;
+    let mut biome = new_band_biome(id, &name);
+    biome["base_height"] = json!(0.1);
+    biome["height_variation"] = json!(0.3);
+    let row = json!({"biome": id, "climate": "temperate", "weight": 1});
+    Some((Op::Many(vec![("band_biomes".into(), with_item(cur, "band_biomes", biome)), ("layers.placements".into(), with_item(cur, "layers.placements", row))], format!("surface-new:{id}")), name))
+}
+
+/// A weighted row for the custom biome `id`.
+pub fn add_placement(cur: &Value, id: i64) -> Op {
+    Op::Set("layers.placements".into(), with_item(cur, "layers.placements", json!({"biome": id, "climate": "temperate", "weight": 1})))
+}
+
+/// A rare variant of `id` in open ocean, one in a hundred cells, like the mushroom island.
+pub fn add_variant(cur: &Value, id: i64) -> Op {
+    Op::Set("layers.rare_variants".into(), with_item(cur, "layers.rare_variants", json!({"biome": id, "odds": 100, "parents": [0], "min_size": 1})))
+}
+
+/// A sub-biome rule: plains become `id` one time in three (hills inside a plains region).
+pub fn add_sub(cur: &Value, id: i64) -> Op {
+    Op::Set("layers.sub_biomes".into(), with_item(cur, "layers.sub_biomes", json!({"parent": 1, "biome": id, "odds": 3})))
+}
+
+/// Entry `i` of the list removed.
+pub fn remove_entry(cur: &Value, list: &str, i: usize) -> Op {
+    let mut v = arr(cur, list).to_vec();
+    if i < v.len() {
+        v.remove(i);
+    }
+    Op::Set(list.to_string(), Value::Array(v))
+}
+
+/// An id list of an entry with `id` added or taken out.
+pub fn toggle_id(cur: &Value, path: &str, id: i64) -> Op {
+    let mut v: Vec<Value> = get(cur, path).and_then(Value::as_array).cloned().unwrap_or_default();
+    if let Some(p) = v.iter().position(|x| x.as_i64() == Some(id)) {
+        v.remove(p);
+    } else {
+        v.push(json!(id));
+    }
+    Op::Set(path.to_string(), Value::Array(v))
+}
+
+/// The optional shore biome of a variant: set, or taken away (the key then leaves the entry).
+pub fn set_shore(cur: &Value, i: usize, shore: Option<i64>) -> Option<Op> {
+    let mut e = arr(cur, "layers.rare_variants").get(i)?.clone();
+    let o = e.as_object_mut()?;
+    match shore {
+        Some(s) => o.insert("shore".into(), json!(s)),
+        None => o.remove("shore"),
+    };
+    Some(Op::Set(format!("layers.rare_variants[{i}]"), e))
+}
+
+/// Switches the terrain shape of band biome `idx` on (the plains' numbers) or off (the keys leave the biome: it is flat plains-like again).
+pub fn set_shape(cur: &Value, idx: usize, on: bool) -> Option<Op> {
+    let mut b = arr(cur, "band_biomes").get(idx)?.clone();
+    let o = b.as_object_mut()?;
+    if on {
+        o.entry("base_height").or_insert(json!(0.1));
+        o.entry("height_variation").or_insert(json!(0.3));
+    } else {
+        o.remove("base_height");
+        o.remove("height_variation");
+    }
+    Some(Op::Set(format!("band_biomes[{idx}]"), b))
+}
+
+/// Removes custom biome `id` from the three placement lists (used when the biome is removed).
+pub fn without_biome(cur: &Value, id: i64) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    for (list, key) in [("layers.placements", "biome"), ("layers.rare_variants", "biome"), ("layers.sub_biomes", "biome")] {
+        let items = arr(cur, list);
+        let named = |e: &Value, k: &str| e.get(k).and_then(Value::as_i64) == Some(id);
+        let keep: Vec<Value> = items
+            .iter()
+            .filter(|e| !named(e, key) && !(list == "layers.sub_biomes" && named(e, "parent")) && !(list == "layers.rare_variants" && e.get("parents").and_then(Value::as_array).is_some_and(|p| p.iter().any(|x| x.as_i64() == Some(id)) && p.len() == 1)))
+            .cloned()
+            .collect();
+        if keep.len() != items.len() {
+            out.push((list.to_string(), Value::Array(keep)));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// drawing
+
+fn biome_combo(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, now: i64, options: &[(i64, String)], allow_none: bool) -> Option<Option<i64>> {
+    let mut out = None;
+    let shown = options.iter().find(|(i, _)| *i == now).map_or_else(|| if allow_none && now < 0 { "none".to_string() } else { biome_name(now) }, |(_, n)| n.clone());
+    egui::ComboBox::from_id_salt(salt).width(150.0).selected_text(shown).show_ui(ui, |ui| {
+        if allow_none && ui.selectable_label(now < 0, "none (the vanilla beach)").clicked() {
+            out = Some(None);
+        }
+        for (i, n) in options {
+            if ui.selectable_label(*i == now, n).clicked() && *i != now {
+                out = Some(Some(*i));
+            }
+        }
+    });
+    out
+}
+
+/// A multi-select of biomes as a drop-down of check boxes; the closed box lists the picks.
+fn id_list(ui: &mut Ui, cx: &Cx, salt: impl std::hash::Hash + std::fmt::Debug, path: &str, ops: &mut Vec<Op>) {
+    let ids: Vec<i64> = get(cx.cur, path).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+    let shown = if ids.is_empty() { "none".to_string() } else { ids.iter().map(|&i| label(cx.cur, i)).collect::<Vec<_>>().join(", ") };
+    let shown = if shown.len() > 28 { format!("{}...", shown.chars().take(26).collect::<String>()) } else { shown };
+    egui::ComboBox::from_id_salt(salt).width(190.0).selected_text(shown).show_ui(ui, |ui| {
+        for (i, n) in all_biomes(cx.cur) {
+            let mut on = ids.contains(&i);
+            if ui.checkbox(&mut on, n).changed() {
+                ops.push(toggle_id(cx.cur, path, i));
+            }
+        }
+    });
+}
+
+fn num(ui: &mut Ui, cx: &Cx, path: &str, kind: Kind, tip: &str, ops: &mut Vec<Op>) {
+    let Some(cur) = get(cx.cur, path) else { return };
+    let bad = cx.issues.iter().any(|p| p.path == path);
+    ui.add_enabled_ui(!cx.read_only, |ui| {
+        if let Some(v) = control(ui, path, kind, cur, bad) {
+            ops.push(Op::Set(path.to_string(), v));
+        }
+    })
+    .response
+    .on_hover_text(tip);
+}
+
+/// The three placement lists.
+pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
+    let custom = custom_biomes(cx.cur);
+    collapsing_open(ui, "Weighted pick (next to the vanilla biomes)", "sec-surface-weights", |ui| {
+        ui.weak("One more row of the biome pick, with a weight against the vanilla rows (each has weight 1). Temperate regions are all land the island layers make; snowy regions keep a taiga pick and the biomes placed there, everything else becomes ice plains.");
+        let list = arr(cx.cur, "layers.placements");
+        egui::Grid::new("surface-weights").num_columns(5).spacing([10.0, 6.0]).show(ui, |ui| {
+            for (i, e) in list.iter().enumerate() {
+                let p = format!("layers.placements[{i}]");
+                let id = e.get("biome").and_then(Value::as_i64).unwrap_or(-1);
+                ui.add_enabled_ui(!cx.read_only, |ui| {
+                    if let Some(Some(n)) = biome_combo(ui, ("sw-biome", i), id, &custom, false) {
+                        ops.push(Op::Set(format!("{p}.biome"), json!(n)));
+                    }
+                });
+                let now = e.get("climate").and_then(Value::as_str).unwrap_or("temperate");
+                ui.add_enabled_ui(!cx.read_only, |ui| {
+                    if let Some(v) = control(ui, &format!("sw-climate-{i}"), Kind::Choice(CLIMATES), &json!(now), false) {
+                        ops.push(Op::Set(format!("{p}.climate"), v));
+                    }
+                });
+                num(ui, cx, &format!("{p}.weight"), WEIGHT, "Weight against the vanilla rows (1 each). 0 = never picked.", ops);
+                if ui.add_enabled(!cx.read_only, egui::Button::new("Remove").small()).clicked() {
+                    ops.push(remove_entry(cx.cur, "layers.placements", i));
+                }
+                ui.end_row();
+                show_issues(ui, &issues_under(cx, &p));
+            }
+        });
+        if ui.add_enabled(!cx.read_only && !custom.is_empty(), egui::Button::new("Add a row")).on_hover_text("Needs a custom biome").clicked() {
+            if let Some((id, _)) = custom.iter().find(|(id, _)| !list.iter().any(|e| e.get("biome").and_then(Value::as_i64) == Some(*id))).or(custom.first()) {
+                ops.push(add_placement(cx.cur, *id));
+            }
+        }
+    });
+    collapsing_open(ui, "Rare variants (like the mushroom island)", "sec-surface-variants", |ui| {
+        ui.weak("In each 256-block cell of a parent biome, one in 'odds' becomes the variant, if the square of cells round it (min size) is parent or an allowed neighbour. Ocean as the parent makes islands in open sea.");
+        let list = arr(cx.cur, "layers.rare_variants");
+        for (i, e) in list.iter().enumerate() {
+            let p = format!("layers.rare_variants[{i}]");
+            ui.group(|ui| {
+                egui::Grid::new(("variant", i)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Variant");
+                    ui.horizontal(|ui| {
+                        let id = e.get("biome").and_then(Value::as_i64).unwrap_or(-1);
+                        ui.add_enabled_ui(!cx.read_only, |ui| {
+                            if let Some(Some(n)) = biome_combo(ui, ("sv-biome", i), id, &custom, false) {
+                                ops.push(Op::Set(format!("{p}.biome"), json!(n)));
+                            }
+                        });
+                        if ui.add_enabled(!cx.read_only, egui::Button::new("Remove").small()).clicked() {
+                            ops.push(remove_entry(cx.cur, "layers.rare_variants", i));
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Odds (1 in)");
+                    num(ui, cx, &format!("{p}.odds"), CHANCE, "One cell in this many becomes the variant (the mushroom island: 100). Decimals are allowed.", ops);
+                    ui.end_row();
+                    ui.label("Parent biomes");
+                    id_list(ui, cx, ("sv-parents", i), &format!("{p}.parents"), ops);
+                    ui.end_row();
+                    ui.label("Also allowed round it");
+                    id_list(ui, cx, ("sv-neigh", i), &format!("{p}.neighbours"), ops);
+                    ui.end_row();
+                    ui.label("Min size (cells round it)");
+                    num(ui, cx, &format!("{p}.min_size"), Kind::Int { lo: 0, hi: 4 }, "0 = no constraint; 1 = the 3x3 cells round the pick (768 blocks) must be parent or an allowed neighbour; 2 = 5x5 ...", ops);
+                    ui.end_row();
+                    ui.label("Shore");
+                    let shore = e.get("shore").and_then(Value::as_i64).unwrap_or(-1);
+                    ui.add_enabled_ui(!cx.read_only, |ui| {
+                        if let Some(pick) = biome_combo(ui, ("sv-shore", i), shore, &all_biomes(cx.cur), true) {
+                            ops.extend(set_shore(cx.cur, i, pick));
+                        }
+                    });
+                    ui.end_row();
+                });
+                show_issues(ui, &issues_under(cx, &p));
+            });
+        }
+        if ui.add_enabled(!cx.read_only && !custom.is_empty(), egui::Button::new("Add a rare variant")).on_hover_text("Needs a custom biome").clicked() {
+            if let Some((id, _)) = custom.first() {
+                ops.push(add_variant(cx.cur, *id));
+            }
+        }
+    });
+    collapsing_open(ui, "Sub-biomes (like the hills)", "sec-surface-subs", |ui| {
+        ui.weak("A cell of the parent biome whose four neighbours are the parent too becomes the sub-biome, one time in 'odds' (64-block cells; the vanilla hills run first).");
+        let list = arr(cx.cur, "layers.sub_biomes");
+        egui::Grid::new("surface-subs").num_columns(5).spacing([10.0, 6.0]).show(ui, |ui| {
+            for (i, e) in list.iter().enumerate() {
+                let p = format!("layers.sub_biomes[{i}]");
+                let parent = e.get("parent").and_then(Value::as_i64).unwrap_or(-1);
+                ui.add_enabled_ui(!cx.read_only, |ui| {
+                    if let Some(Some(n)) = biome_combo(ui, ("ss-parent", i), parent, &all_biomes(cx.cur), false) {
+                        ops.push(Op::Set(format!("{p}.parent"), json!(n)));
+                    }
+                });
+                ui.label("becomes");
+                let id = e.get("biome").and_then(Value::as_i64).unwrap_or(-1);
+                ui.add_enabled_ui(!cx.read_only, |ui| {
+                    if let Some(Some(n)) = biome_combo(ui, ("ss-biome", i), id, &custom, false) {
+                        ops.push(Op::Set(format!("{p}.biome"), json!(n)));
+                    }
+                });
+                num(ui, cx, &format!("{p}.odds"), CHANCE, "One eligible cell in this many becomes the sub-biome (the vanilla hills: 3).", ops);
+                if ui.add_enabled(!cx.read_only, egui::Button::new("Remove").small()).clicked() {
+                    ops.push(remove_entry(cx.cur, "layers.sub_biomes", i));
+                }
+                ui.end_row();
+                show_issues(ui, &issues_under(cx, &p));
+            }
+        });
+        if ui.add_enabled(!cx.read_only && !custom.is_empty(), egui::Button::new("Add a sub-biome rule")).on_hover_text("Needs a custom biome").clicked() {
+            if let Some((id, _)) = custom.first() {
+                ops.push(add_sub(cx.cur, *id));
+            }
+        }
+    });
+}
+
+/// The "New surface biome" button above the biome editor.
+pub fn new_biome_button(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!cx.read_only, egui::Button::new(RichText::new("New surface biome").strong()))
+            .on_hover_text("A plains-like biome with the next free id from 40 up, its own terrain shape, and one weighted row that places it in the temperate regions")
+            .clicked()
+        {
+            if let Some((op, _)) = add_surface_biome(cx.cur, cx.reg_ids) {
+                ops.push(op);
+            }
+        }
+        ui.weak("Edit it below; the placement rows are further down.");
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Editor;
+    use mc_worldgen_config::WorldgenConfig;
+
+    fn editor() -> Editor {
+        Editor::new(WorldgenConfig::vanilla())
+    }
+
+    fn apply(e: &mut Editor, op: impl FnOnce(&Value) -> Op, now: f64) {
+        match op(e.doc()) {
+            Op::Set(p, v) => {
+                e.set(&p, v, now).unwrap();
+            }
+            Op::Many(m, k) => {
+                e.set_many(&m, &k, now).unwrap();
+            }
+            Op::Focus(_) => {}
+        }
+    }
+
+    #[test]
+    fn a_new_surface_biome_is_valid_placed_and_shaped() {
+        let mut e = editor();
+        let (op, name) = add_surface_biome(e.doc(), &[]).unwrap();
+        assert_eq!(name, "surface_biome");
+        apply(&mut e, |_| op, 0.0);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        let c = &e.cfg().gen;
+        assert_eq!((c.band_biomes[0].id, c.band_biomes[0].base_height, c.band_biomes[0].height_variation), (40, Some(0.1), Some(0.3)));
+        assert_eq!(c.layers.placements.len(), 1);
+        assert_eq!(c.layers.placements[0].biome, 40);
+        assert_eq!(c.layers.placements[0].weight, 1.0);
+        // the next one takes the next id (and the world's registry is respected)
+        let (op, name) = add_surface_biome(e.doc(), &[41]).unwrap();
+        assert_eq!(name, "surface_biome_2");
+        apply(&mut e, |_| op, 5.0);
+        assert_eq!(e.cfg().gen.band_biomes[1].id, 42);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        // one undo step each
+        assert!(e.undo() && e.cfg().gen.band_biomes.len() == 1 && e.cfg().gen.layers.placements.len() == 1);
+    }
+
+    #[test]
+    fn the_three_lists_are_added_edited_and_removed() {
+        let mut e = editor();
+        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| op, 0.0);
+        apply(&mut e, |d| add_variant(d, 40), 10.0);
+        apply(&mut e, |d| add_sub(d, 40), 20.0);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert_eq!(changed_count(e.doc()), 3);
+        assert_eq!(entries_using(e.doc(), 40), 3);
+        // edit a number, a climate, the parents and the shore through their paths
+        e.set("layers.placements[0].weight", json!(2.5), 30.0).unwrap();
+        e.set("layers.placements[0].climate", json!("any"), 40.0).unwrap();
+        apply(&mut e, |d| toggle_id(d, "layers.rare_variants[0].parents", 3), 50.0);
+        apply(&mut e, |d| set_shore(d, 0, Some(16)).unwrap(), 60.0);
+        e.set("layers.sub_biomes[0].parent", json!(4), 70.0).unwrap();
+        let l = &e.cfg().gen.layers;
+        assert_eq!((l.placements[0].weight, l.placements[0].climate), (2.5, mc_worldgen_config::Climate::Any));
+        assert_eq!((l.rare_variants[0].parents.clone(), l.rare_variants[0].shore), (vec![0, 3], Some(16)));
+        assert_eq!(l.sub_biomes[0].parent, 4);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        // taking the shore away removes the key; toggling a parent twice is a no-op
+        apply(&mut e, |d| set_shore(d, 0, None).unwrap(), 80.0);
+        assert_eq!(e.cfg().gen.layers.rare_variants[0].shore, None);
+        apply(&mut e, |d| toggle_id(d, "layers.rare_variants[0].parents", 3), 90.0);
+        assert_eq!(e.cfg().gen.layers.rare_variants[0].parents, [0]);
+        // a problem is reported at the entry
+        e.set("layers.rare_variants[0].odds", json!(0.2), 100.0).unwrap();
+        assert!(e.issues().iter().any(|i| i.path == "layers.rare_variants[0].odds"));
+        // removing an entry
+        apply(&mut e, |d| remove_entry(d, "layers.sub_biomes", 0), 110.0);
+        assert!(e.cfg().gen.layers.sub_biomes.is_empty());
+    }
+
+    #[test]
+    fn the_terrain_shape_switches_on_and_off() {
+        let mut e = editor();
+        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| op, 0.0);
+        apply(&mut e, |d| set_shape(d, 0, false).unwrap(), 5.0);
+        assert_eq!(e.cfg().gen.band_biomes[0].base_height, None);
+        assert!(!e.doc()["band_biomes"][0].as_object().unwrap().contains_key("base_height"));
+        apply(&mut e, |d| set_shape(d, 0, true).unwrap(), 10.0);
+        e.set("band_biomes[0].base_height", json!(1.5), 15.0).unwrap();
+        assert_eq!(e.cfg().gen.band_biomes[0].base_height, Some(1.5));
+        // switching on again keeps the numbers that are there
+        apply(&mut e, |d| set_shape(d, 0, true).unwrap(), 20.0);
+        assert_eq!(e.cfg().gen.band_biomes[0].base_height, Some(1.5));
+    }
+
+    /// The page draws, with nothing, with every kind of entry, and with broken ones, and draws changes nothing by itself.
+    #[test]
+    fn the_page_draws_empty_filled_and_broken() {
+        let ctx = egui::Context::default();
+        let vanilla = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
+        let mut e = editor();
+        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| op, 0.0);
+        apply(&mut e, |d| add_variant(d, 40), 10.0);
+        apply(&mut e, |d| add_sub(d, 40), 20.0);
+        let filled = e.doc().clone();
+        let mut broken = e.cfg().clone();
+        broken.gen.layers.rare_variants[0].odds = 0.0;
+        broken.gen.layers.placements[0].biome = 99;
+        broken.gen.band_biomes[0].base_height = Some(-9.0);
+        let broken_issues = broken.validate();
+        assert!(broken_issues.len() >= 3, "{broken_issues:?}");
+        let broken_doc = crate::model::gen_value(&broken.gen);
+        let docs = [(vanilla.clone(), Vec::new(), false), (filled, Vec::new(), false), (broken_doc, broken_issues, false), (vanilla.clone(), Vec::new(), true)];
+        for (n, (doc, issues, read_only)) in docs.iter().enumerate() {
+            let cx = Cx { cur: doc, vanilla: &vanilla, issues, read_only: *read_only, focus_ore: None, reg_ids: &[] };
+            for _ in 0..2 {
+                let mut ops = Vec::new();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    crate::ui_pages::show_page(ui, crate::schema::Page::Surface, &cx, &mut ops);
+                });
+                out.textures_delta.clear();
+                assert!(ops.is_empty(), "{n}: {ops:?}");
+            }
+        }
+        // the page badge and the go-to of its problems
+        let issues = mc_worldgen_config::validate(&mc_worldgen_config::GenConfig::default());
+        let cx = Cx { cur: &vanilla, vanilla: &vanilla, issues: &issues, read_only: false, focus_ore: None, reg_ids: &[] };
+        assert_eq!(crate::ui_pages::page_stats(crate::schema::Page::Surface, &cx), (0, 0));
+        assert_eq!(crate::ui_pages::page_of_issue("layers.rare_variants[0].odds"), Some(crate::schema::Page::Surface));
+        assert_eq!(crate::ui_pages::page_of_issue("layers.sub_biomes"), Some(crate::schema::Page::Surface));
+        assert_eq!(crate::ui_pages::page_of_issue("layers.hills_chance"), Some(crate::schema::Page::Biomes));
+    }
+
+    #[test]
+    fn removing_a_biome_takes_its_entries_along() {
+        let mut e = editor();
+        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| op, 0.0);
+        apply(&mut e, |d| add_variant(d, 40), 10.0);
+        apply(&mut e, |d| add_sub(d, 40), 20.0);
+        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| op, 30.0);
+        // 41 is a sub-biome parent of nothing; 40's three entries go with it
+        let mut edits = without_biome(e.doc(), 40);
+        edits.push(("band_biomes".into(), json!([e.doc()["band_biomes"][1].clone()])));
+        e.set_many(&edits, "remove", 40.0).unwrap();
+        let c = &e.cfg().gen;
+        assert_eq!(c.band_biomes.len(), 1);
+        assert_eq!(c.layers.placements.iter().map(|p| p.biome).collect::<Vec<_>>(), [41]);
+        assert!(c.layers.rare_variants.is_empty() && c.layers.sub_biomes.is_empty());
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+    }
+}

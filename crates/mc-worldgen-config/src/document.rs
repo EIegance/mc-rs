@@ -227,6 +227,14 @@ fn strip_empty_bands(map: &mut Map<String, Value>) {
             map.remove(key);
         }
     }
+    // the placement lists of the layer stack (WG-F1) the same way
+    if let Some(Value::Object(layers)) = map.get_mut("layers") {
+        for key in ["placements", "rare_variants", "sub_biomes"] {
+            if layers.get(key).and_then(Value::as_array).is_some_and(Vec::is_empty) {
+                layers.remove(key);
+            }
+        }
+    }
 }
 
 /// Upgrade the object to [`FORMAT_VERSION`]; `format` is required.
