@@ -456,6 +456,19 @@ fn veins_linear(world: &mut World, rnd: &JavaRandom, x: i32, z: i32, count: f64,
     }
 }
 
+/// Vertical biomes (WG-E1): whether a decoration attempt at (x, y, z) runs. Where the cell is a band biome, only if the band's own count for the
+/// feature is above 0; the attempt's coordinates are drawn either way, so the stream of a chunk does not depend on the bands. Without band rules
+/// (every vanilla config) always true.
+fn band_allows(world: &World, cfg: &GenConfig, x: i32, y: i32, z: i32, count: impl Fn(&BiomeDecorator) -> f64) -> bool {
+    if cfg.bands.is_empty() {
+        return true;
+    }
+    match world.band_id_at(x, y, z).and_then(|id| cfg.band_biome(i32::from(id))) {
+        Some(b) => count(&b.decorator) > 0.0,
+        None => true,
+    }
+}
+
 /// `FeatureDecorator.decorate()`, in vanilla's order.
 #[allow(clippy::too_many_arguments)]
 fn decorate(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &BiomeDecorator, x: i32, z: i32) {
@@ -496,6 +509,9 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
         if on_blend_cliff(world, px, pz) {
             continue;
         }
+        if !band_allows(world, cfg, px, py, pz, |d| d.sand_patch_attempts) {
+            continue;
+        }
         sand_patch.place(world, rnd, px, py, pz);
     }
     for _ in 0..crate::gen_draw::count(rnd, d.clay_patch_attempts) {
@@ -503,6 +519,9 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
         let pz = z + rnd.next_int_bounded(16) + 8;
         let py = world.get_surface_height(px, pz);
         if on_blend_cliff(world, px, pz) {
+            continue;
+        }
+        if !band_allows(world, cfg, px, py, pz, |d| d.clay_patch_attempts) {
             continue;
         }
         ClayPatchFeature { size: r.clay_size }.place(world, rnd, px, py, pz);
@@ -514,6 +533,9 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
         let pz = z + rnd.next_int_bounded(16) + 8;
         let py = world.get_surface_height(px, pz);
         if on_blend_cliff(world, px, pz) {
+            continue;
+        }
+        if !band_allows(world, cfg, px, py, pz, |d| d.gravel_patch_attempts) {
             continue;
         }
         gravel_patch.place(world, rnd, px, py, pz);
@@ -529,37 +551,60 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
         if on_blend_cliff(world, tx, tz) {
             continue;
         }
-        place_tree(world, rnd, d.biome, d.kind, tx, tz);
+        if cfg.bands.is_empty() {
+            place_tree(world, rnd, d.biome, d.kind, tx, tz);
+        } else {
+            // (WG-E1) a tree whose ground lies in a band biome: the band's class, and none where the band grows no trees
+            let ty = world.get_height(tx, tz);
+            match world.band_id_at(tx, ty, tz).and_then(|id| cfg.band_biome(i32::from(id))) {
+                Some(b) if b.decorator.tree_attempts > 0.0 => place_tree(world, rnd, b.id, b.decorator.kind, tx, tz),
+                Some(_) => {}
+                None => place_tree(world, rnd, d.biome, d.kind, tx, tz),
+            }
+        }
     }
     stage.switch(crate::gen_timing::Stage::Plants);
     for _ in 0..crate::gen_draw::count(rnd, d.huge_mushroom_attempts) {
         let mx = x + rnd.next_int_bounded(16) + 8;
         let mz = z + rnd.next_int_bounded(16) + 8;
         let my = world.get_height(mx, mz);
+        if !band_allows(world, cfg, mx, my, mz, |d| d.huge_mushroom_attempts) {
+            continue;
+        }
         HugeMushroomFeature.place(world, rnd, mx, my, mz);
     }
     for _ in 0..crate::gen_draw::count(rnd, d.flower_attempts) {
         let fx = x + rnd.next_int_bounded(16) + 8;
         let fy = y_in(rnd, r.flower_y);
         let fz = z + rnd.next_int_bounded(16) + 8;
-        PlantFeature { block: 37 }.place(world, rnd, fx, fy, fz);
+        if band_allows(world, cfg, fx, fy, fz, |d| d.flower_attempts) {
+            PlantFeature { block: 37 }.place(world, rnd, fx, fy, fz);
+        }
         if crate::gen_draw::one_in(rnd, r.second_flower_chance) {
             let fx = x + rnd.next_int_bounded(16) + 8;
             let fy = y_in(rnd, r.flower_y);
             let fz = z + rnd.next_int_bounded(16) + 8;
-            PlantFeature { block: 38 }.place(world, rnd, fx, fy, fz);
+            if band_allows(world, cfg, fx, fy, fz, |d| d.flower_attempts) {
+                PlantFeature { block: 38 }.place(world, rnd, fx, fy, fz);
+            }
         }
     }
     for _ in 0..crate::gen_draw::count(rnd, d.grass_attempts) {
         let gx = x + rnd.next_int_bounded(16) + 8;
         let gy = y_in(rnd, r.grass_y);
         let gz = z + rnd.next_int_bounded(16) + 8;
+        if !band_allows(world, cfg, gx, gy, gz, |d| d.grass_attempts) {
+            continue;
+        }
         pick_plant(d.kind, rnd).place(world, rnd, gx, gy, gz);
     }
     for _ in 0..crate::gen_draw::count(rnd, d.dead_bush_attempts) {
         let bx = x + rnd.next_int_bounded(16) + 8;
         let by = y_in(rnd, r.dead_bush_y);
         let bz = z + rnd.next_int_bounded(16) + 8;
+        if !band_allows(world, cfg, bx, by, bz, |d| d.dead_bush_attempts) {
+            continue;
+        }
         DeadBushFeature { block: 32 }.place(world, rnd, bx, by, bz);
     }
     for _ in 0..crate::gen_draw::count(rnd, d.lily_pad_attempts) {
@@ -570,6 +615,9 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
         while ly > 0 && world.get_block(lx, ly - 1, lz) == 0 {
             ly -= 1;
         }
+        if !band_allows(world, cfg, lx, ly, lz, |d| d.lily_pad_attempts) {
+            continue;
+        }
         LilyPadFeature.place(world, rnd, lx, ly, lz);
     }
     for _ in 0..crate::gen_draw::count(rnd, d.mushroom_attempts) {
@@ -577,49 +625,68 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
             let mx = x + rnd.next_int_bounded(16) + 8;
             let mz = z + rnd.next_int_bounded(16) + 8;
             let my = world.get_height(mx, mz);
-            PlantFeature { block: 39 }.place(world, rnd, mx, my, mz);
+            if band_allows(world, cfg, mx, my, mz, |d| d.mushroom_attempts) {
+                PlantFeature { block: 39 }.place(world, rnd, mx, my, mz);
+            }
         }
         if crate::gen_draw::one_in(rnd, r.red_mushroom_chance) {
             let mx = x + rnd.next_int_bounded(16) + 8;
             let mz = z + rnd.next_int_bounded(16) + 8;
             let my = y_in(rnd, r.mushroom_y);
-            PlantFeature { block: 40 }.place(world, rnd, mx, my, mz);
+            if band_allows(world, cfg, mx, my, mz, |d| d.mushroom_attempts) {
+                PlantFeature { block: 40 }.place(world, rnd, mx, my, mz);
+            }
         }
     }
     if crate::gen_draw::one_in(rnd, r.brown_mushroom_chance) {
         let mx = x + rnd.next_int_bounded(16) + 8;
         let my = y_in(rnd, r.mushroom_y);
         let mz = z + rnd.next_int_bounded(16) + 8;
-        PlantFeature { block: 39 }.place(world, rnd, mx, my, mz);
+        if band_allows(world, cfg, mx, my, mz, |d| d.mushroom_attempts) {
+            PlantFeature { block: 39 }.place(world, rnd, mx, my, mz);
+        }
     }
     if crate::gen_draw::one_in(rnd, r.red_mushroom_chance) {
         let mx = x + rnd.next_int_bounded(16) + 8;
         let my = y_in(rnd, r.mushroom_y);
         let mz = z + rnd.next_int_bounded(16) + 8;
-        PlantFeature { block: 40 }.place(world, rnd, mx, my, mz);
+        if band_allows(world, cfg, mx, my, mz, |d| d.mushroom_attempts) {
+            PlantFeature { block: 40 }.place(world, rnd, mx, my, mz);
+        }
     }
     for _ in 0..crate::gen_draw::count(rnd, d.sugarcane_attempts) {
         let sx = x + rnd.next_int_bounded(16) + 8;
         let sz = z + rnd.next_int_bounded(16) + 8;
         let sy = y_in(rnd, r.sugarcane_y);
+        if !band_allows(world, cfg, sx, sy, sz, |d| d.sugarcane_attempts) {
+            continue;
+        }
         SugarcaneFeature.place(world, rnd, sx, sy, sz);
     }
     for _ in 0..crate::gen_draw::count(rnd, r.extra_sugarcane_attempts) {
         let sx = x + rnd.next_int_bounded(16) + 8;
         let sy = y_in(rnd, r.sugarcane_y);
         let sz = z + rnd.next_int_bounded(16) + 8;
+        if !band_allows(world, cfg, sx, sy, sz, |d| d.sugarcane_attempts) {
+            continue;
+        }
         SugarcaneFeature.place(world, rnd, sx, sy, sz);
     }
     if crate::gen_draw::one_in(rnd, r.pumpkin_chance) {
         let px = x + rnd.next_int_bounded(16) + 8;
         let py = y_in(rnd, r.pumpkin_y);
         let pz = z + rnd.next_int_bounded(16) + 8;
-        PumpkinPatchFeature.place(world, rnd, px, py, pz);
+        if band_allows(world, cfg, px, py, pz, |d| d.flower_attempts) {
+            PumpkinPatchFeature.place(world, rnd, px, py, pz);
+        }
     }
     for _ in 0..crate::gen_draw::count(rnd, d.cactus_attempts) {
         let cx = x + rnd.next_int_bounded(16) + 8;
         let cy = y_in(rnd, r.cactus_y);
         let cz = z + rnd.next_int_bounded(16) + 8;
+        if !band_allows(world, cfg, cx, cy, cz, |d| d.cactus_attempts) {
+            continue;
+        }
         CactusFeature.place(world, rnd, cx, cy, cz);
     }
     stage.switch(crate::gen_timing::Stage::Springs);

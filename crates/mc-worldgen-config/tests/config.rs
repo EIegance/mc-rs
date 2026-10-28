@@ -83,7 +83,7 @@ fn tall_terrain_numbers_keep_old_hashes_and_validate() {
     assert_eq!((v.gen.terrain.max_height, v.gen.terrain.height_scale, v.gen.surface.snow_line), (128, 1.0, 0));
     assert!(!v.hash_input().contains("max_height") && v.canonical_json().contains("\"max_height\":128"));
 
-    let tall = preset("tall-mountains").unwrap();
+    let tall = preset("tall-mountains-classic").unwrap();
     assert_eq!(tall.gen.terrain.max_height, 512);
     assert!(tall.gen.terrain.height_scale > 1.0 && tall.gen.surface.snow_line > 256);
     assert_ne!(tall.content_hash(), v.content_hash());
@@ -165,8 +165,8 @@ fn name_and_base_do_not_change_the_hash() {
 #[test]
 fn canonical_json_is_sorted_and_floats_are_short() {
     let text = WorldgenConfig::vanilla().canonical_json();
-    // Top-level keys come out in byte order (the document starts with `base`, ends with `terrain`).
-    assert!(text.starts_with("{\"base\":\"vanilla-default\",\"biome_extras\":{"), "{}", &text[..60]);
+    // Top-level keys come out in byte order (the document starts with `base` and the empty band lists of WG-E1, ends with `terrain`).
+    assert!(text.starts_with("{\"band_biomes\":[],\"bands\":[],\"base\":\"vanilla-default\",\"biome_extras\":{"), "{}", &text[..80]);
     assert!(text.contains("},\"terrain\":{") && text.ends_with('}'));
     let (i_carvers, i_decor, i_ores) = (text.find("\"carvers\":").unwrap(), text.find("\"decorators\":").unwrap(), text.find("\"ores\":").unwrap());
     assert!(i_carvers < i_decor && i_decor < i_ores);

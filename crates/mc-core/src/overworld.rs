@@ -74,6 +74,9 @@ pub struct OverworldGenerator {
     /// The top of the world this generator makes chunks for (exclusive y; 256 = vanilla bounds). Together with
     /// `terrain.max_height` it decides how tall a raw chunk is ([`OverworldGenerator::column_height`]).
     top: i32,
+    /// Vertical biomes (WG-E1): the 3D biome cells of the chunk [`generate_base`](Self::generate_base) made last (`None` without band rules,
+    /// and when no cell is in a band). The surface stage reads them; [`generate`](Self::generate) hands them to the raw chunk.
+    last_cells: Option<crate::band_cells::BiomeCells>,
 }
 
 /// The shape of one column of the density grid (see `height_map`).
@@ -101,6 +104,8 @@ pub struct RawChunk {
     /// population, so a chunk generated in the middle of a population leaves its stream different; a cache of raw chunks
     /// (`ChunkSource::raw_cache`) puts this state back so a cache hit behaves like generating. `None`: leave the stream alone.
     pub random_after: Option<(i64, f64, bool)>,
+    /// Vertical biomes (WG-E1): the 3D biome cells where a band biome replaces the column biome (`None` for a vanilla chunk).
+    pub bands: Option<Box<crate::band_cells::BiomeCells>>,
 }
 
 impl OverworldGenerator {
@@ -142,6 +147,7 @@ impl OverworldGenerator {
             biome_weights,
             blend: None,
             top: 256,
+            last_cells: None,
         }
     }
 
@@ -177,6 +183,11 @@ impl OverworldGenerator {
         self.blend.as_ref().is_some_and(|b| b.last_blended)
     }
 
+    /// The 3D biome cells of the chunk [`generate_base`](Self::generate_base) made last (WG-E1), taken out of the generator.
+    pub fn take_band_cells(&mut self) -> Option<Box<crate::band_cells::BiomeCells>> {
+        self.last_cells.take().map(Box::new)
+    }
+
     /// `getChunk(chunkX, chunkZ)` up to the block array and biome ids (lighting/height map are chunk concerns).
     pub fn generate(&mut self, chunk_x: i32, chunk_z: i32) -> RawChunk {
         let mut blocks = vec![0u8; 256 * self.column_height()];
@@ -185,7 +196,7 @@ impl OverworldGenerator {
         for (o, b) in ids.iter_mut().zip(biomes.iter()) {
             *o = *b as u8;
         }
-        RawChunk { blocks, biomes: ids, random_after: Some(self.random.state()) }
+        RawChunk { blocks, biomes: ids, random_after: Some(self.random.state()), bands: self.last_cells.take().map(Box::new) }
     }
 
     /// `getChunk` with a callback after each stage (0 terrain, 1 surface, 2 caves, 3 ravines), for tests.
@@ -230,6 +241,16 @@ impl OverworldGenerator {
         if let Some(p) = &plan {
             p.dither_biomes(self.seed, chunk_x, chunk_z, &mut biomes);
         }
+        // vertical biomes (WG-E1): judged by the terrain before the surface rules, which read them
+        self.last_cells = if self.config.bands.is_empty() {
+            None
+        } else {
+            let mut columns = [0u8; 256];
+            for (o, b) in columns.iter_mut().zip(biomes.iter()) {
+                *o = *b as u8;
+            }
+            crate::band_cells::evaluate(&self.config, &columns, &crate::band_cells::surface_heights(blocks), self.top.max(blocks.len() as i32 / 256))
+        };
         self.build_surfaces_ext(chunk_x, chunk_z, blocks, &biomes, plan.as_ref().map(|p| p.surface_blend()));
         after(1, blocks);
         biomes
@@ -513,6 +534,8 @@ impl OverworldGenerator {
         let scale = sf.noise_scale;
         let height = (blocks.len() / 256) as i32;
         let snow_line = sf.snow_line;
+        let cells = self.last_cells.as_ref();
+        let config = &*self.config;
         let depth_buffer = self.surface.get_region(
             None,
             chunk_x.wrapping_mul(16),
@@ -563,15 +586,23 @@ impl OverworldGenerator {
                         run = -1;
                     } else if current == block::STONE {
                         if run == -1 {
+                            // (WG-E1) the band biome of the cell here, if any, brings its own surface blocks and climate
+                            let band = cells.and_then(|c| c.get(b, y, a)).and_then(|id| config.band_biome(id as i32));
+                            let (surface_block, subsurface_block, temperature) =
+                                band.map_or((biome.surface_block, biome.subsurface_block, temperature), |bb| (bb.top_block as u8, bb.filler_block as u8, bb.temperature));
+                            if cells.is_some() {
+                                top = surface_block;
+                                filler = subsurface_block;
+                            }
                             if depth <= 0 {
                                 top = block::AIR;
                                 filler = block::STONE;
                             } else if y >= sea - sf.shore_below && y <= sea + sf.shore_above {
-                                top = biome.surface_block;
-                                filler = biome.subsurface_block;
+                                top = surface_block;
+                                filler = subsurface_block;
                             }
                             if hint != 0 && depth > 0 {
-                                (top, filler) = blend_gen::hint_blocks(hint, biome.subsurface_block);
+                                (top, filler) = blend_gen::hint_blocks(hint, subsurface_block);
                             }
                             // (blend zone) the coast between land and sea made of two configs is sand, not a cliff of grass
                             if beach && depth > 0 && (y - sea).abs() <= 2 {

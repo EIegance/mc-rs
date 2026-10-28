@@ -127,7 +127,15 @@ impl Keys {
     pub fn of(seed: i64, gen: &GenConfig) -> Self {
         let j = |v: Result<String, serde_json::Error>| v.unwrap_or_default();
         Self {
-            base: format!("{seed}|{}|{}|{}", j(serde_json::to_string(&gen.terrain)), j(serde_json::to_string(&gen.surface)), j(serde_json::to_string(&gen.layers))),
+            // (the vertical biomes, WG-E1, decide surface blocks)
+            base: format!(
+                "{seed}|{}|{}|{}|{}|{}",
+                j(serde_json::to_string(&gen.terrain)),
+                j(serde_json::to_string(&gen.surface)),
+                j(serde_json::to_string(&gen.layers)),
+                j(serde_json::to_string(&gen.bands)),
+                j(serde_json::to_string(&gen.band_biomes))
+            ),
             carve: j(serde_json::to_string(&gen.carvers)),
             pop: format!(
                 "{}|{}|{}|{}|{}|{}",
@@ -391,7 +399,7 @@ pub fn far_chunk(gen: &mut OverworldGenerator, cx: i32, cz: i32) -> RawChunk {
     for (o, b) in biomes.iter_mut().zip(ids.iter()) {
         *o = *b as u8;
     }
-    RawChunk { blocks, biomes, random_after: Some(gen.random.state()) }
+    RawChunk { blocks, biomes, random_after: Some(gen.random.state()), bands: gen.take_band_cells() }
 }
 
 /// The chunk before the carvers, from the cache or made (and kept).
@@ -479,7 +487,7 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                                     let mut blocks = base.blocks.clone();
                                     let ids: Vec<i32> = base.biomes.iter().map(|&b| b as i32).collect();
                                     carve_chunk(job.req.seed, &job.req.gen.carvers, cx, cz, &mut blocks, &ids, &mut |_, _| {});
-                                    let r = Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after });
+                                    let r = Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after, bands: base.bands.clone() });
                                     job.cache.lock().unwrap().insert((cx, cz), r.clone());
                                     r
                                 }
@@ -869,7 +877,7 @@ mod tests {
     /// world with a high band makes, and the viewer's column grows to hold them.
     #[test]
     fn a_tall_config_previews_its_peaks_like_a_tall_world() {
-        let gen = mc_worldgen_config::preset("tall-mountains").unwrap().gen;
+        let gen = mc_worldgen_config::preset("tall-mountains-classic").unwrap().gen;
         let seed = 43;
         // (the chunk (-8, 5) is the first of this seed's area with a peak above 300)
         let r = req(seed, &gen, -10, 4, 4);

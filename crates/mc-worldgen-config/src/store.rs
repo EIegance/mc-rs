@@ -227,6 +227,25 @@ impl WorldGenStore {
         Ok(id)
     }
 
+    /// Record the band biomes of a config in the registry (WG-E1; saved when it changed).
+    fn register_band_biomes(&mut self, gen: &crate::types::GenConfig) -> Result<()> {
+        if gen.band_biomes.is_empty() {
+            return Ok(());
+        }
+        let before = self.registry.clone();
+        for b in &gen.band_biomes {
+            self.registry.ensure(&b.name, b.id as u8).map_err(StoreError)?;
+        }
+        if self.registry != before {
+            let path = self.root.join("biome_ids.json");
+            if let Err(e) = write_atomic(&path, &self.registry.to_json()) {
+                self.registry = before;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
     fn context(&self) -> Context {
         Context { custom_biomes: self.registry.custom_ids() }
     }
@@ -263,6 +282,9 @@ impl WorldGenStore {
         if !issues.is_empty() {
             return Err(ConfigError::Invalid(issues).into());
         }
+        // the band biomes (WG-E1) take their ids in this world's registry for good: a config that clashes with an id the world gave another
+        // name is refused before anything is written
+        self.register_band_biomes(&cfg.gen)?;
         let hash = cfg.content_hash();
         if let Some(v) = self.versions.iter().find(|v| v.hash == hash) {
             return Ok(v.number);

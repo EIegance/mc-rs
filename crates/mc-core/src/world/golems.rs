@@ -199,7 +199,7 @@ impl World {
             let x = floor_d(c.base.x + ((i % 2 * 2 - 1) as f32 * 0.25f32) as f64);
             let y = floor_d(c.base.y);
             let z = floor_d(c.base.z + ((i / 2 % 2 * 2 - 1) as f32 * 0.25f32) as f64);
-            if self.get_block(x, y, z) == 0 && self.get_biome(x, z).temperature < 0.8f32 && crate::block_logic::can_be_placed(self, 78, x, y, z) {
+            if self.get_block(x, y, z) == 0 && self.biome_at(x, y, z).temperature < 0.8f32 && crate::block_logic::can_be_placed(self, 78, x, y, z) {
                 self.set_block_with_metadata(x, y, z, 78, 0, 3);
             }
         }
