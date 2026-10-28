@@ -63,13 +63,13 @@ pub struct Plot {
 }
 
 impl Plot {
-    pub fn to_screen(&self, x: f64, y: f64) -> Pos2 {
+    pub fn screen_of(&self, x: f64, y: f64) -> Pos2 {
         let tx = (x - self.ax.x0) / (self.ax.x1 - self.ax.x0);
         let ty = (y - self.ax.y0) / (self.ax.y1 - self.ax.y0);
         Pos2::new(self.rect.left() + tx as f32 * self.rect.width(), self.rect.bottom() - ty as f32 * self.rect.height())
     }
 
-    pub fn from_screen(&self, p: Pos2) -> (f64, f64) {
+    pub fn world_of(&self, p: Pos2) -> (f64, f64) {
         let tx = ((p.x - self.rect.left()) / self.rect.width()) as f64;
         let ty = ((self.rect.bottom() - p.y) / self.rect.height()) as f64;
         (self.ax.x0 + tx * (self.ax.x1 - self.ax.x0), self.ax.y0 + ty * (self.ax.y1 - self.ax.y0))
@@ -80,7 +80,7 @@ impl Plot {
 pub fn hit_point(plot: &Plot, pts: &[(f64, f64)], pos: Pos2, radius: f32) -> Option<usize> {
     pts.iter()
         .enumerate()
-        .map(|(i, p)| (i, plot.to_screen(p.0, p.1).distance(pos)))
+        .map(|(i, p)| (i, plot.screen_of(p.0, p.1).distance(pos)))
         .filter(|(_, d)| *d <= radius)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
@@ -210,13 +210,13 @@ pub fn graph(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
         out
     };
     for x in ticks(plot.ax.x0, plot.ax.x1) {
-        let p = plot.to_screen(x, plot.ax.y0);
+        let p = plot.screen_of(x, plot.ax.y0);
         let zero = x.abs() < 1e-9;
         painter.line_segment([p, Pos2::new(p.x, plot.rect.top())], Stroke::new(if zero { 1.5 } else { 1.0 }, grid));
         painter.text(Pos2::new(p.x, plot.rect.bottom() + 2.0), egui::Align2::CENTER_TOP, trim(x), font.clone(), text);
     }
     for y in ticks(plot.ax.y0, plot.ax.y1) {
-        let p = plot.to_screen(plot.ax.x0, y);
+        let p = plot.screen_of(plot.ax.x0, y);
         let zero = y.abs() < 1e-9;
         painter.line_segment([p, Pos2::new(plot.rect.right(), p.y)], Stroke::new(if zero { 1.5 } else { 1.0 }, grid));
         painter.text(Pos2::new(plot.rect.left() - 3.0, p.y), egui::Align2::RIGHT_CENTER, trim(y), font.clone(), text);
@@ -231,7 +231,7 @@ pub fn graph(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
         path.push((plot.ax.x1, last.1));
         for w in path.windows(2) {
             let bad = !noise && too_steep(w[0], w[1]);
-            painter.line_segment([plot.to_screen(w[0].0, w[0].1), plot.to_screen(w[1].0, w[1].1)], Stroke::new(2.0, if bad { Color32::from_rgb(230, 80, 70) } else { line }));
+            painter.line_segment([plot.screen_of(w[0].0, w[0].1), plot.screen_of(w[1].0, w[1].1)], Stroke::new(2.0, if bad { Color32::from_rgb(230, 80, 70) } else { line }));
         }
     }
     // the pointer: pick, drag, add, remove
@@ -247,7 +247,7 @@ pub fn graph(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
         }
         if let (Some(i), true) = (st.index, resp.dragged_by(egui::PointerButton::Primary)) {
             if let Some(p) = resp.interact_pointer_pos() {
-                let want = plot.from_screen(p);
+                let want = plot.world_of(p);
                 let (at, off) = drag_target(&pts, i, want, noise);
                 ops.extend(move_point(cx.cur, sel, i, at, off));
             }
@@ -260,7 +260,7 @@ pub fn graph(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
                 match hit_point(&plot, &pts, p, PICK) {
                     Some(i) => ops.extend(remove_point(cx.cur, sel, i)),
                     None if plot.rect.contains(p) => {
-                        let want = plot.from_screen(p);
+                        let want = plot.world_of(p);
                         ops.extend(insert_point(cx.cur, sel, want.0, want.1));
                     }
                     None => {}
@@ -276,13 +276,13 @@ pub fn graph(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
     ui.data_mut(|d| d.insert_temp(id, st));
     let active = st.index.or(near);
     for (i, p) in pts.iter().enumerate() {
-        let c = plot.to_screen(p.0, p.1);
+        let c = plot.screen_of(p.0, p.1);
         let on = active == Some(i);
         painter.circle(c, if on { 6.0 } else { 4.5 }, if on { line } else { dot }, Stroke::new(1.5, bg));
     }
     if let Some(i) = active {
         let p = pts[i];
-        let c = plot.to_screen(p.0, p.1);
+        let c = plot.screen_of(p.0, p.1);
         let label = format!("{} {}, {} blocks", if noise { "noise" } else { "y" }, trim(p.0), trim(p.1));
         let pos = Pos2::new(c.x.clamp(resp.rect.left() + 70.0, resp.rect.right() - 70.0), (c.y - 12.0).max(resp.rect.top() + 8.0));
         painter.text(pos, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), dot);
@@ -355,14 +355,14 @@ mod tests {
     #[test]
     fn the_plot_maps_both_ways_and_picks_the_nearest_point() {
         let plot = Plot { rect: Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(200.0, 100.0)), ax: Axes { x0: -1.0, x1: 1.0, y0: -50.0, y1: 50.0 } };
-        let c = plot.to_screen(0.0, 0.0);
+        let c = plot.screen_of(0.0, 0.0);
         assert!((c.x - 110.0).abs() < 1e-3 && (c.y - 70.0).abs() < 1e-3);
-        let (x, y) = plot.from_screen(plot.to_screen(0.4, 12.5));
+        let (x, y) = plot.world_of(plot.screen_of(0.4, 12.5));
         assert!((x - 0.4).abs() < 1e-5 && (y - 12.5).abs() < 1e-5);
         let pts = [(-1.0, -10.0), (0.0, 0.0), (0.1, 5.0)];
-        let near = plot.to_screen(0.02, 1.0);
+        let near = plot.screen_of(0.02, 1.0);
         assert_eq!(hit_point(&plot, &pts, near, 12.0), Some(1), "the nearer of two close points");
-        assert_eq!(hit_point(&plot, &pts, plot.to_screen(0.6, 40.0), 12.0), None);
+        assert_eq!(hit_point(&plot, &pts, plot.screen_of(0.6, 40.0), 12.0), None);
     }
 
     #[test]
