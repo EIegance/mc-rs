@@ -6,6 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "0BSD"
 
 [profile.release]
 # Never let the optimizer change float semantics (Rust never fuses or reassociates by default; keep it that way).
