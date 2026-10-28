@@ -21,7 +21,7 @@ fn biome(id: i32, name: &str, base: f32, var: f32, top: i32, filler: i32) -> Ban
     b.rainy = true;
     b.top_block = top;
     b.filler_block = filler;
-    b.colors = BiomeColors { grass: 0x33CC99, foliage: 0x22AA77, water: 0x3F76E4, sky: 0x78A7FF };
+    b.colors = BiomeColors::new(0x33CC99, 0x22AA77, 0x3F76E4, 0x78A7FF);
     b.decorator.biome = id;
     b.decorator.kind = BiomeKind::Forest;
     b.base_height = Some(base);

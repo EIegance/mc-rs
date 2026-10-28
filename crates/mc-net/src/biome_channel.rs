@@ -6,7 +6,7 @@
 //! band biomes sends nothing at all (not one byte), and a vanilla client or server never sees the channel.
 //!
 //! * server -> client `Defs`: `[VERSION][1][count]` then per biome `[id u8][name][title][temperature f32][rainfall f32][flags u8]
-//!   [grass u32][foliage u32][water u32][sky u32]` (strings: `u8` length + UTF-8, at most [`MAX_TEXT`] bytes; flags bit 0 snowy,
+//!   [grass u32][foliage u32][water u32][sky u32][fog u32]` (strings: `u8` length + UTF-8, at most [`MAX_TEXT`] bytes; flags bit 0 snowy,
 //!   bit 1 rainy; colours `0xRRGGBB`). Sent once per world before any `Cells`; it replaces the client's list.
 //! * server -> client `Cells`: `[VERSION][2][chunk_x i32][chunk_z i32][count u8]` then per section `[section index i8][64 cell ids]`
 //!   (`255` = "the column's biome"): only for a column that has cells, so a column without them costs nothing.
@@ -17,7 +17,7 @@
 /// The channel's name (at most 20 characters, the limit of packet 250's channel string).
 pub const CHANNEL: &str = "MCRS|Biomes";
 /// The payload format.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// A payload over this is refused before it is looked at.
 pub const MAX_PAYLOAD: usize = 16 * 1024;
 /// The longest name / title in bytes.
@@ -51,6 +51,8 @@ pub struct BandDef {
     pub foliage: u32,
     pub water: u32,
     pub sky: u32,
+    /// The fog's base colour (WG-F4; the sky's when the config has none).
+    pub fog: u32,
 }
 
 /// A decoded payload.
@@ -80,7 +82,7 @@ pub fn encode_defs(defs: &[BandDef]) -> Vec<u8> {
         out.extend_from_slice(&d.temperature.to_be_bytes());
         out.extend_from_slice(&d.rainfall.to_be_bytes());
         out.push(u8::from(d.snowy) | u8::from(d.rainy) << 1);
-        for c in [d.grass, d.foliage, d.water, d.sky] {
+        for c in [d.grass, d.foliage, d.water, d.sky, d.fog] {
             out.extend_from_slice(&c.to_be_bytes());
         }
     }
@@ -149,11 +151,11 @@ pub fn decode(data: &[u8]) -> Option<Message> {
                 let title = r.text()?;
                 let (temperature, rainfall) = (r.f32()?, r.f32()?);
                 let flags = r.u8()?;
-                let (grass, foliage, water, sky) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
-                if [grass, foliage, water, sky].iter().any(|&c| c > 0xFF_FFFF) || flags > 3 {
+                let (grass, foliage, water, sky, fog) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+                if [grass, foliage, water, sky, fog].iter().any(|&c| c > 0xFF_FFFF) || flags > 3 {
                     return None;
                 }
-                defs.push(BandDef { id, name, title, temperature, rainfall, snowy: flags & 1 != 0, rainy: flags & 2 != 0, grass, foliage, water, sky });
+                defs.push(BandDef { id, name, title, temperature, rainfall, snowy: flags & 1 != 0, rainy: flags & 2 != 0, grass, foliage, water, sky, fog });
             }
             r.0.is_empty().then_some(Message::Defs(defs))
         }
@@ -192,6 +194,7 @@ mod tests {
             foliage: 0x60A17B,
             water: 0x3938C9,
             sky: 0xC8D8F0,
+            fog: 0xB0C8E8,
         }
     }
 

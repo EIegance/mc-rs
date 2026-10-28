@@ -396,6 +396,48 @@ impl Validator<'_> {
         }
     }
 
+    /// WG-F4: the tree mix and the feature rules of a custom biome.
+    fn decoration_ext(&mut self, p: &str, b: &BandBiome) {
+        use crate::decoration::{FeatureKind, MAX_FEATURE_RULES, MAX_RULE_COUNT, MAX_TREE_MIX};
+        let Some(d) = &b.decoration else { return };
+        if d.trees.len() > MAX_TREE_MIX {
+            self.err(&format!("{p}.decoration.trees"), format!("at most {MAX_TREE_MIX} trees (got {})", d.trees.len()));
+        }
+        let mut seen = BTreeSet::new();
+        for (i, t) in d.trees.iter().enumerate() {
+            let q = format!("{p}.decoration.trees[{i}]");
+            if !seen.insert(t.tree.id()) {
+                self.err(&format!("{q}.tree"), format!("\"{}\" is in the mix twice (merge the weights)", t.tree.id()));
+            }
+            self.int(&format!("{q}.weight"), t.weight.min(i32::MAX as u32) as i32, 1, 1000);
+        }
+        if d.features.len() > MAX_FEATURE_RULES {
+            self.err(&format!("{p}.decoration.features"), format!("at most {MAX_FEATURE_RULES} rules (got {})", d.features.len()));
+        }
+        for (i, r) in d.features.iter().enumerate() {
+            let q = format!("{p}.decoration.features[{i}]");
+            self.count(&format!("{q}.count"), r.count, 0.0, MAX_RULE_COUNT);
+            if let Some(y) = r.y {
+                self.y_range(&format!("{q}.y"), y);
+            }
+            if r.block.is_some() && !r.feature.takes_block() {
+                self.err(&format!("{q}.block"), format!("only an ore rule has a block ({} does not)", r.feature.id()));
+            }
+            if r.size.is_some() && !r.feature.takes_size() {
+                self.err(&format!("{q}.size"), format!("only ores and patches have a size ({} does not)", r.feature.id()));
+            }
+            if let Some(blk) = r.block {
+                self.block(&format!("{q}.block"), blk);
+            }
+            if let Some(sz) = r.size {
+                match r.feature {
+                    FeatureKind::Ore => self.int(&format!("{q}.size"), sz, 1, 64),
+                    _ => self.int(&format!("{q}.size"), sz, 1, MAX_SAFE_PATCH),
+                }
+            }
+        }
+    }
+
     fn ores(&mut self, c: &GenConfig) {
         for (i, o) in c.ores.iter().enumerate() {
             let p = format!("ores[{i}]");
@@ -619,7 +661,8 @@ impl Validator<'_> {
                 self.float(&format!("{p}.height_variation"), v as f64, 0.0, 4.0);
             }
             self.shaping(c, &p, b);
-            for (n, v) in [("grass", b.colors.grass), ("foliage", b.colors.foliage), ("water", b.colors.water), ("sky", b.colors.sky)] {
+            self.decoration_ext(&p, b);
+            for (n, v) in [("grass", b.colors.grass), ("foliage", b.colors.foliage), ("water", b.colors.water), ("sky", b.colors.sky), ("fog", b.colors.fog.unwrap_or(0))] {
                 if v > 0xFF_FFFF {
                     self.err(&format!("{p}.colors.{n}"), format!("must be a colour 0..=16777215 (0xRRGGBB, got {v})"));
                 }

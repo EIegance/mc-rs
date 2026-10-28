@@ -850,11 +850,72 @@ pub struct StructOptions {
     /// Strongholds: `distance` (the ring's scale) and `count` (the length of `positions`).
     pub stronghold_distance: f64,
     pub stronghold_count: usize,
+    /// WG-F4: the custom biomes (ids) that may start each structure. Empty = vanilla: only the vanilla biomes.
+    pub custom: CustomStarts,
+}
+
+/// WG-F4: which custom biomes allow which structures (`BandBiome::structures`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CustomStarts {
+    /// (biome id, desert-style village).
+    pub villages: Vec<(i32, bool)>,
+    pub desert_temples: Vec<i32>,
+    pub jungle_temples: Vec<i32>,
+    pub witch_huts: Vec<i32>,
+    pub strongholds: Vec<i32>,
+}
+
+impl CustomStarts {
+    pub fn from_config(cfg: &crate::gen_config::GenConfig) -> Self {
+        let mut c = Self::default();
+        for b in &cfg.band_biomes {
+            let s = &b.structures;
+            if s.villages {
+                c.villages.push((b.id, b.kind == crate::gen_config::BiomeKind::Desert));
+            }
+            if s.desert_temple {
+                c.desert_temples.push(b.id);
+            }
+            if s.jungle_temple {
+                c.jungle_temples.push(b.id);
+            }
+            if s.witch_hut {
+                c.witch_huts.push(b.id);
+            }
+            if s.strongholds {
+                c.strongholds.push(b.id);
+            }
+        }
+        c
+    }
+
+    fn temple_here(&self, id: i32) -> bool {
+        self.desert_temples.contains(&id) || self.jungle_temples.contains(&id) || self.witch_huts.contains(&id)
+    }
+
+    /// The vanilla biome whose temple a custom biome gets at the start chunk (sx, sz): the kinds the biome allows, taken in turn by a hash of
+    /// the chunk (no Random draw, so a biome with one kind is the same every time).
+    fn temple_stand_in(&self, id: i32, sx: i32, sz: i32) -> i32 {
+        let mut kinds = Vec::with_capacity(3);
+        if self.desert_temples.contains(&id) {
+            kinds.push(2);
+        }
+        if self.jungle_temples.contains(&id) {
+            kinds.push(21);
+        }
+        if self.witch_huts.contains(&id) {
+            kinds.push(6);
+        }
+        match kinds.len() {
+            0 => id,
+            n => kinds[(sx.wrapping_mul(7919) ^ sz.wrapping_mul(104729)).unsigned_abs() as usize % n],
+        }
+    }
 }
 
 impl Default for StructOptions {
     fn default() -> Self {
-        StructOptions { distance: 32, min_gap: 8, chance: 0.01, village_size: 0, stronghold_distance: 32.0, stronghold_count: 3 }
+        StructOptions { distance: 32, min_gap: 8, chance: 0.01, village_size: 0, stronghold_distance: 32.0, stronghold_count: 3, custom: CustomStarts::default() }
     }
 }
 
@@ -914,6 +975,11 @@ impl StructureFeature {
             }
             StartKind::Fortress => {}
         }
+    }
+
+    /// WG-F4: the structures the config's custom biomes allow (none for a config without them).
+    pub fn apply_custom_biomes(&mut self, cfg: &crate::gen_config::GenConfig) {
+        self.opts.custom = CustomStarts::from_config(cfg);
     }
 
     /// `getName()`: the name of the feature's saved data (`data/<name>.dat`).
@@ -1096,14 +1162,14 @@ impl StructureFeature {
             // area there is plains or desert
             StartKind::Village => {
                 let (a, b) = grid_chunk(ctx, sx, sz, self.opts.distance, self.opts.min_gap, 10387312);
-                sx == a && sz == b && ctx.biome_source.is_biome_within(sx * 16 + 8, sz * 16 + 8, 0, &[1, 2])
+                sx == a && sz == b && ctx.biome_source.is_biome_within(sx * 16 + 8, sz * 16 + 8, 0, &village_biomes(&self.opts.custom))
             }
             // TempleStructure: the same grid (other salt), in desert, desert hills, jungle, jungle hills, swampland
             StartKind::Temple => {
                 let (a, b) = grid_chunk(ctx, sx, sz, self.opts.distance, self.opts.min_gap, 14357617);
                 if sx == a && sz == b {
                     let id = ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id;
-                    [2, 17, 21, 22, 6].contains(&id)
+                    [2, 17, 21, 22, 6].contains(&id) || self.opts.custom.temple_here(id)
                 } else {
                     false
                 }
@@ -1115,6 +1181,7 @@ impl StructureFeature {
                         &mut self.stronghold_spread,
                         self.opts.stronghold_count,
                         self.opts.stronghold_distance,
+                        &self.opts.custom.strongholds,
                     ));
                 }
                 self.stronghold_positions.as_ref().unwrap().iter().any(|&(x, z)| x == sx && z == sz)
@@ -1130,9 +1197,10 @@ impl StructureFeature {
             // world.getBiome(x, z) of the chunk being generated: the biome source's
             StartKind::Temple => {
                 let biome = ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id;
+                let biome = self.opts.custom.temple_stand_in(biome, sx, sz);
                 temple::create_start(&self.random, sx, sz, biome)
             }
-            StartKind::Village => village::create_start(&self.random, sx, sz, ctx.biome_source, self.opts.village_size),
+            StartKind::Village => village::create_start(&self.random, sx, sz, ctx.biome_source, self.opts.village_size, &self.opts.custom.villages),
             StartKind::Fortress => fortress::create_start(&self.random, sx, sz),
         }
     }
@@ -1189,6 +1257,13 @@ fn grid_chunk(ctx: &mut StartContext, x: i32, z: i32, distance: i32, min_distanc
     (a, b)
 }
 
+/// Plains, desert and the custom biomes that allow villages (WG-F4).
+fn village_biomes(custom: &CustomStarts) -> Vec<i32> {
+    let mut v = vec![1, 2];
+    v.extend(custom.villages.iter().map(|c| c.0));
+    v
+}
+
 /// `Math.round(double)` (JDK 8: `floor(a + 0.5)`, with 0.49999999999999994 rounding to 0).
 fn java_round(a: f64) -> i64 {
     if a == 0.49999999999999994 { 0 } else { (a + 0.5).floor() as i64 }
@@ -1197,8 +1272,9 @@ fn java_round(a: f64) -> i64 {
 /// `StrongholdStructure.isFeatureChunk`'s position search: 3 strongholds on a ring at 32 chunks (scaled by 1.25 plus
 /// a random part), moved to a valid biome within 112 blocks by `findBiome`. Vanilla quirk kept: the ring grows when
 /// the stronghold index equals `spread` (never, with 3 strongholds and spread 3).
-fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32, count: usize, distance: f64) -> Vec<(i32, i32)> {
-    const VALID: [i32; 12] = [2, 4, 3, 6, 5, 12, 13, 17, 18, 20, 21, 22];
+fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32, count: usize, distance: f64, custom: &[i32]) -> Vec<(i32, i32)> {
+    let mut valid = vec![2, 4, 3, 6, 5, 12, 13, 17, 18, 20, 21, 22];
+    valid.extend_from_slice(custom);
     let random = JavaRandom::new(ctx.seed);
     let mut angle = random.next_double() * std::f64::consts::PI * 2.0;
     let mut ring = 1;
@@ -1207,7 +1283,7 @@ fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32, count: usize, 
         let d = (1.25 * ring as f64 + random.next_double()) * (distance * ring as f64);
         let mut x = java_round(mc_jvm::java_math::cos(angle) * d) as i32;
         let mut z = java_round(mc_jvm::java_math::sin(angle) * d) as i32;
-        if let Some((bx, bz)) = ctx.biome_source.find_biome((x << 4) + 8, (z << 4) + 8, 112, &VALID, &random) {
+        if let Some((bx, bz)) = ctx.biome_source.find_biome((x << 4) + 8, (z << 4) + 8, 112, &valid, &random) {
             x = bx >> 4;
             z = bz >> 4;
         }
@@ -1220,3 +1296,6 @@ fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32, count: usize, 
     }
     out
 }
+
+#[cfg(test)]
+mod f4_tests;

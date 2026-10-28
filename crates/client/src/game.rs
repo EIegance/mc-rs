@@ -956,7 +956,15 @@ impl Game {
         }
         let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
         let target = if self.world.as_ref().is_some_and(|w| w.dimension == 0) {
-            self.chunk_at(x >> 4, z >> 4).and_then(|c| mc_core::client_bands::of_cell(c, x & 15, y, z & 15)).map(|b| crate::sky::BandSky::rgb_of(b.sky))
+            // the band cell at the camera, else (WG-F4) the column's biome if it is a custom one with a definition
+            self.chunk_at(x >> 4, z >> 4)
+                .and_then(|c| {
+                    mc_core::client_bands::of_cell(c, x & 15, y, z & 15).or_else(|| {
+                        let id = c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied()?;
+                        if id > 22 { mc_core::client_bands::get(id) } else { None }
+                    })
+                })
+                .map(|b| (crate::sky::BandSky::rgb_of(b.sky), crate::sky::BandSky::rgb_of(b.fog)))
         } else {
             None
         };

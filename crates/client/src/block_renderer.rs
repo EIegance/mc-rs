@@ -4173,7 +4173,7 @@ mod slab_shading_tests {
         assert!(cache.entry(-3, 0, 0).is_none() && cache.entry(0, 18, 0).is_none() && cache.entry(0, 0, 18).is_none());
     }
     fn band(id: u8, grass: u32, foliage: u32, water: u32) -> (u8, mc_core::client_bands::ClientBand) {
-        (id, mc_core::client_bands::ClientBand { biome: Biome::custom_raw(i32::from(id), "Test Band", 0.0, 0.3, 1, 1, true, true), grass, foliage, water, sky: 0 })
+        (id, mc_core::client_bands::ClientBand { biome: Biome::custom_raw(i32::from(id), "Test Band", 0.0, 0.3, 1, 1, true, true), grass, foliage, water, sky: 0, fog: 0 })
     }
 
     /// WG-E2: a grass block, leaves and water in a band biome cell take the band's colours at their own y; the same column below the band keeps
@@ -4234,6 +4234,32 @@ mod slab_shading_tests {
         r.biome_blend = 1;
         assert!(!r.band_tint_here(8, 200, 8));
         assert_eq!((r.color_tint(2, 8, 200, 8), r.color_tint(18, 8, 200, 8)), (0x336699, 0x996633));
+        mc_core::client_bands::set(Vec::new());
+    }
+
+    /// WG-F4: a custom surface biome (its id is the column's biome byte, no cells) tints grass, leaves and water with the colours of its definition
+    /// in the mesh; the vanilla columns next to it blend with it as usual, and a column of an id nobody defined stays plains.
+    #[test]
+    fn a_custom_column_biome_tints_the_mesh_with_its_definition() {
+        let _lock = mc_core::client_bands::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        mc_core::client_bands::set(vec![band(201, 0x112233, 0x445566, 0x778899)]);
+        let (a, c) = (atlas(), Colormaps { grass: vec![0x336699; 65536], foliage: vec![0x996633; 65536] });
+        let mut w = Cells::default();
+        for x in -4..22 {
+            for z in -4..22 {
+                w.biomes.insert((x, z), 201);
+            }
+        }
+        let mut r = renderer(&w, &a, &c, false);
+        r.biome_blend = 1;
+        assert_eq!((r.color_tint(2, 8, 70, 8), r.color_tint(18, 8, 70, 8), r.color_tint(9, 8, 70, 8)), (0x112233, 0x445566, 0x778899));
+        // the radius-5 blend and the tint cache see the same colours
+        r.biome_blend = 5;
+        assert_eq!(r.color_tint(2, 8, 70, 8), 0x112233);
+        // no definition: plains (the colormap), as vanilla reads an unregistered id
+        mc_core::client_bands::set(Vec::new());
+        r.biome_blend = 1;
+        assert_eq!(r.color_tint(2, 8, 70, 8), 0x336699);
         mc_core::client_bands::set(Vec::new());
     }
 

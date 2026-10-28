@@ -24,7 +24,7 @@ fn config() -> GenConfig {
     b.snowy = false;
     b.top_block = 2;
     b.filler_block = 3;
-    b.colors = BiomeColors { grass: 0x66AA66, foliage: 0x449944, water: 0x3F76E4, sky: 0x78A7FF };
+    b.colors = BiomeColors::new(0x66AA66, 0x449944, 0x3F76E4, 0x78A7FF);
     b.decorator.biome = CUSTOM;
     b.decorator.kind = BiomeKind::ExtremeHills;
     b.base_height = Some(1.0);

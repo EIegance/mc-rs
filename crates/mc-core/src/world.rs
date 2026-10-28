@@ -2954,7 +2954,11 @@ impl ChunkSource {
                 crate::structure::StartKind::Temple,
             ]
             .into_iter()
-            .map(|k| Some(crate::structure::StructureFeature::from_config(k, &config.structures)))
+            .map(|k| {
+                let mut f = crate::structure::StructureFeature::from_config(k, &config.structures);
+                f.apply_custom_biomes(&config);
+                Some(f)
+            })
             .collect(),
             config,
             gen_stamp: None,
@@ -3018,6 +3022,7 @@ impl ChunkSource {
         }
         for f in self.structures.iter_mut().flatten() {
             f.apply_config(&config.structures);
+            f.apply_custom_biomes(&config);
         }
         self.config = config;
         self.gen_stamp = stamp;
