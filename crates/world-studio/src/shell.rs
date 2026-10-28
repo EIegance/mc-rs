@@ -196,6 +196,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 /// The window state that is only about looks.
+#[derive(Default)]
 pub struct Shell {
     pub query: String,
     pub focus_search: bool,
@@ -210,12 +211,6 @@ pub struct Shell {
     pub show_history: bool,
     /// A placeholder page is open.
     pub coming: Option<usize>,
-}
-
-impl Default for Shell {
-    fn default() -> Self {
-        Self { query: String::new(), focus_search: false, changed_only: false, flash: None, dock_w: None, dock_big: false, show_stats: false, show_help: false, show_history: false, coming: None }
-    }
 }
 
 pub const SEARCH_ID: &str = "studio-search";
