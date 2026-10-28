@@ -2,7 +2,7 @@
 """perf_serve.py - call-graph profile of the dedicated server under a bot soak (docs/SERVER_PERF.md, re-profile 2026-10-21).
 
     python -I tools/scripts/perf_serve.py run --bin DIR --out DIR [--bots 12] [--minutes 6] [--warmup 60] [--profile-seconds 180]
-    python -I tools/scripts/perf_serve.py vm  [--vm aws] [--bots 12] [--minutes 6] ...    # build with frame pointers + run on the VM
+    python -I tools/scripts/perf_serve.py vm  [--vm oracle] [--bots 12] [--minutes 6] ...    # build with frame pointers + run on the VM
 
 `run` (Linux, `sudo -n perf`): starts `mc_serve` (the soak_serve.py setup: `mc_bot --portal --churn` bots that join, walk, build,
 fight, chat, die, travel through portals), waits --warmup seconds, then `perf record -F 999 -g -p <server pid>` for
@@ -161,7 +161,7 @@ def main(argv):
             p.add_argument("--bin", required=True)
             p.add_argument("--out", required=True)
         else:
-            p.add_argument("--vm", default="aws")
+            p.add_argument("--vm", default="oracle")
     a = ap.parse_args(argv)
     return cmd_run(a) if a.cmd == "run" else cmd_vm(a)
 

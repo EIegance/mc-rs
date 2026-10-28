@@ -1,5 +1,5 @@
 """Which tags the decompiled writers write (nbt_audit: writeNbt / writeCustomNbt of the class chain) that no output of the nbtfuzz golden
-holds, per entity key / block entity id: the tags the fuzz never exercised. Runs where the golden is (the AWS VM):
+holds, per entity key / block entity id: the tags the fuzz never exercised. Runs where the golden is (the Oracle VM):
 
 python3 tools/scripts/nbtfuzz_coverage.py --dump <golden>  > dump.txt      (on the VM)
 python -I tools/scripts/nbtfuzz_coverage.py dump.txt                      (where the decompiled sources are)

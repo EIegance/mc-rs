@@ -119,11 +119,11 @@ VM evidence (Oracle VM, code commit 900b417):
 
 ## remote.py: the PC hands its heavy jobs to the VMs (D218)
 
-`tools/scripts/remote.py` drives the Linux VMs over ssh. **`--vm aws` is the default** (since 2026-10-20: EC2 m7g.4xlarge in
-us-east-2, x86_64, 16 vCPU / 61 GB, 290 GB gp3, Ubuntu 24.04, key `~/.ssh/mcrs-aws.pem`, all goldens); `--vm oracle` (x86_64,
-20 vCPU / 48 GB, key `~/.ssh/oracle_build.key`) takes the mutation runs. `--vm gcp` (the old 48 vCPU VM) stays in `VMS` only until its
-access ends; no brief points at it any more. The AWS instance can be stopped by the user and may then get a new public IP: update
-`host` in `remote.py`'s `VMS` (and in `golden_diff.py`'s copy) and nothing else. The repo is `~/mc-rs` on each; it has no GitHub
+`tools/scripts/remote.py` drives the Linux VMs over ssh. **AWS was shut down on 2026-10-28 (credits): `--vm oracle` is the only VM and the default.** The old default, the EC2
+m7g.4xlarge in us-east-2 (key `~/.ssh/mcrs-aws.pem`, all goldens), is gone: its goldens were copied AWS -> Oracle, and the
+AWS-only ones are backed up to `D:/mc-golden-backup/aws`. `--vm aws` is still a name `remote.py` accepts, but it no longer
+answers. Oracle (x86_64, 20 vCPU / 48 GB, key `~/.ssh/oracle_build.key`) runs all jobs and the mutation runs. `--vm gcp` (the old 48 vCPU VM) stays in `VMS` only until its
+access ends; no brief points at it any more. The repo is `~/mc-rs` on each; it has no GitHub
 access, so new commits travel as an incremental `git bundle` (scp, `git fetch` into `refs/pc/*`). Goldens, jars and
 decompiled sources are fetched or captured on the VM and never copied off it. Only reports come back.
 

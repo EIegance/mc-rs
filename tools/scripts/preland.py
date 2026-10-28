@@ -13,7 +13,7 @@ loaded VM, a fixed port that clashed. It runs, on the work in this checkout (com
            file (a changed crates/client/testdata/x.txt pulls in the launcher test that include_str!s it). A root Cargo.toml,
            rust-toolchain or .cargo change selects the whole workspace; a Cargo.lock change selects the crates whose resolved
            dependency graph changed (lock_selection; the whole workspace when the lock cannot be compared). The crates whose
-           sources mention a golden (reads_goldens) run on a VM that holds the goldens (`remote.py test`, --vm auto: AWS);
+           sources mention a golden (reads_goldens) run on a VM that holds the goldens (`remote.py test`, --vm auto: Oracle);
            the others run with --no-goldens, so they can go to the other VM (--vm auto: Oracle first). A whole-workspace run
            needs the goldens;
   python   the tools/scripts/test_*.py of every changed script (or of a module it imports / a file it reads), locally;

@@ -5,7 +5,7 @@
   python -I tools/scripts/wgbench.py --vm aws|oracle [--force-disk]  the same on a VM through `remote.py test` (which only runs tests:
                                                       tests/worldgen_bench.rs wraps the example), then the summary is
                                                       fetched from the test's log; arguments after `--` must be one
-                                                      word on a VM (`--vm aws -- --quick`), or none for the default run
+                                                      word on a VM (`--vm oracle -- --quick`), or none for the default run
 
 Both print the same summary format; compare the hash column (identical on every machine) before the times.
 """
