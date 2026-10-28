@@ -1020,6 +1020,12 @@ pub struct BandBiome {
     /// `Biome.heightVariation` (plains 0.3, extreme hills 1.5); absent = 0.3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_variation: Option<f32>,
+    /// The shaping toolkit (WG-F2): extra density terms, a wide blend radius. Absent = the terrain WG-F1 makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shaping: Option<crate::shaping::BiomeShaping>,
+    /// Surface rules (WG-F2), in order; the first that holds for a column picks its top and filler blocks. Empty = the biome's own blocks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surface_rules: Vec<crate::shaping::SurfaceRule>,
 }
 
 impl BandBiome {
@@ -1087,6 +1093,8 @@ impl BandBiome {
             },
             base_height: None,
             height_variation: None,
+            shaping: None,
+            surface_rules: Vec::new(),
         }
     }
 
@@ -1119,6 +1127,8 @@ impl BandBiome {
             },
             base_height: None,
             height_variation: None,
+            shaping: None,
+            surface_rules: Vec::new(),
         }
     }
 }

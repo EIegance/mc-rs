@@ -47,6 +47,7 @@ const NOISE_BOUND: f64 = 1.6;
 const REFERENCE_ROWS: f64 = 17.0;
 
 mod blend_gen;
+mod shaping;
 #[cfg(test)]
 mod tall_tests;
 pub use blend_gen::BlendLink;
@@ -77,6 +78,10 @@ pub struct OverworldGenerator {
     /// Vertical biomes (WG-E1): the 3D biome cells of the chunk [`generate_base`](Self::generate_base) made last (`None` without band rules,
     /// and when no cell is in a band). The surface stage reads them; [`generate`](Self::generate) hands them to the raw chunk.
     last_cells: Option<crate::band_cells::BiomeCells>,
+    /// The shaping toolkit of the config's custom biomes (WG-F2): extra density terms and the wide blend kernel. `None` = the vanilla code.
+    shaping: Option<shaping::Shaping>,
+    /// The surface rules of the config's custom biomes (WG-F2). `None` = the biomes' own top / filler blocks.
+    rules: Option<shaping::RuleSet>,
 }
 
 /// The shape of one column of the density grid (see `height_map`).
@@ -88,6 +93,12 @@ struct Column {
     v: f64,
     /// How much the part above the sea level is stretched (1 = not).
     stretch: f64,
+    /// The column carries terms of a shaped biome (WG-F2); the next three are only read then.
+    shaped: bool,
+    /// Overhang: the positive part of the terrain noise is multiplied by this.
+    noise_mul: f64,
+    /// Terraces: the terrain noise is multiplied by this (1 = untouched).
+    damp: f64,
 }
 
 /// Grid rows for a column of `height` blocks (17 for the vanilla 128).
@@ -132,6 +143,8 @@ impl OverworldGenerator {
             }
         }
         let biome_source = BiomeSource::with_gen_config(seed, &config);
+        let shaping = shaping::Shaping::new(&config, seed, &biome_source, &biome_weights);
+        let rules = shaping::RuleSet::new(&config, seed);
         Self {
             seed,
             config,
@@ -148,6 +161,8 @@ impl OverworldGenerator {
             blend: None,
             top: 256,
             last_cells: None,
+            shaping,
+            rules,
         }
     }
 
@@ -272,13 +287,15 @@ impl OverworldGenerator {
     pub(crate) fn density_grid_rows(&mut self, chunk_x: i32, chunk_z: i32, rows: i32, early_out: bool) -> (Vec<f64>, usize) {
         let cells = 4i32;
         let (sx, sz) = (cells + 1, cells + 1);
+        // (a wide blend kernel needs more biome cells round the 5 x 5 columns than the vanilla 2)
+        let margin = self.shaping.as_ref().map_or(2, |s| s.margin);
         let noise_biomes = self.biome_source.get_noise_biomes(
-            chunk_x.wrapping_mul(4).wrapping_sub(2),
-            chunk_z.wrapping_mul(4).wrapping_sub(2),
-            sx + 5,
-            sz + 5,
+            chunk_x.wrapping_mul(4).wrapping_sub(margin),
+            chunk_z.wrapping_mul(4).wrapping_sub(margin),
+            sx + 2 * margin + 1,
+            sz + 2 * margin + 1,
         );
-        self.height_map(&noise_biomes, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, rows, sz, early_out)
+        self.height_map(&noise_biomes, margin, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, rows, sz, early_out)
     }
 
     /// The trilinear interpolation of a density grid into stone / water (below the column's sea level, `sea[x | z << 4]`) / air.
@@ -363,7 +380,7 @@ impl OverworldGenerator {
     /// noise is only evaluated up to the first row from which every column of the chunk is certainly air (see [`air_rows`]), and the
     /// answer says how many cell layers that is (the rows above are `-inf`). Without `early_out` it is `sy - 1`.
     #[allow(clippy::too_many_arguments)]
-    fn height_map(&self, biomes: &[i32], x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32, early_out: bool) -> (Vec<f64>, usize) {
+    fn height_map(&self, biomes: &[i32], margin: i32, x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32, early_out: bool) -> (Vec<f64>, usize) {
         let t = &self.config.terrain;
         let horizontal = t.horizontal_scale;
         let vertical = t.vertical_scale;
@@ -372,23 +389,35 @@ impl OverworldGenerator {
         // the shape of every column (they do not depend on the row)
         let pivot = t.sea_level as f64 / 8.0;
         let mut cols: Vec<Column> = Vec::with_capacity((sx * sz) as usize);
+        // (WG-F2) the shares each shaped biome has in a column, and the tables the wide kernel's shortcuts read
+        let mut shares: Vec<shaping::Shares> = Vec::new();
+        let sat = self.shaping.as_ref().and_then(|sh| sh.sat(biomes, sx + 2 * margin + 1, sz + 2 * margin + 1));
         let mut i2 = 0usize;
         for i in 0..sx {
             for j in 0..sz {
                 let mut variation = 0f32;
                 let mut height = 0f32;
                 let mut total = 0f32;
-                let center = self.biome_source.biome(biomes[(i + 2 + (j + 2) * (sx + 5)) as usize]);
-                for di in -2..=2 {
-                    for dj in -2..=2 {
-                        let b = self.biome_source.biome(biomes[(i + di + 2 + (j + dj + 2) * (sx + 5)) as usize]);
-                        let mut w = self.biome_weights[(di + 2 + (dj + 2) * 5) as usize] / (b.base_height + t.height_weight_offset);
-                        if b.base_height > center.base_height {
-                            w /= 2.0f32;
+                if let Some(sh) = &self.shaping {
+                    let mut sw: shaping::Shares = Default::default();
+                    (variation, height, total) = sh.blend(biomes, sx + 2 * margin + 1, i, j, &self.biome_weights, t.height_weight_offset, sat.as_ref(), &mut sw);
+                    for w in sw.iter_mut() {
+                        *w /= total;
+                    }
+                    shares.push(sw);
+                } else {
+                    let center = self.biome_source.biome(biomes[(i + 2 + (j + 2) * (sx + 5)) as usize]);
+                    for di in -2..=2 {
+                        for dj in -2..=2 {
+                            let b = self.biome_source.biome(biomes[(i + di + 2 + (j + dj + 2) * (sx + 5)) as usize]);
+                            let mut w = self.biome_weights[(di + 2 + (dj + 2) * 5) as usize] / (b.base_height + t.height_weight_offset);
+                            if b.base_height > center.base_height {
+                                w /= 2.0f32;
+                            }
+                            variation += b.height_variation * w;
+                            height += b.base_height * w;
+                            total += w;
                         }
-                        variation += b.height_variation * w;
-                        height += b.base_height * w;
-                        total += w;
                     }
                 }
                 variation /= total;
@@ -426,10 +455,15 @@ impl OverworldGenerator {
                 } else {
                     1.0
                 };
-                cols.push(Column { center_y, v, stretch });
+                cols.push(Column { center_y, v, stretch, shaped: false, noise_mul: 1.0, damp: 1.0 });
             }
         }
-        let rows_eval = if early_out { self.air_rows(&cols, pivot, sy) } else { sy };
+        // (WG-F2) the terms of the shaped biomes move the columns they have a share in
+        if let Some(sh) = &self.shaping {
+            sh.apply_terms(&mut cols, &shares, x, z, sx, sz);
+        }
+        let warp = self.shaping.as_ref().is_some_and(|sh| sh.has_y_curve());
+        let rows_eval = if early_out && !warp { self.air_rows(&cols, pivot, sy) } else { sy };
         let vertical = if t.height_scale != 1.0 { vertical / t.height_scale } else { vertical };
         let main = self.main.get_region(
             None,
@@ -450,11 +484,17 @@ impl OverworldGenerator {
         let mut col = 0usize;
         for i in 0..sx {
             for j in 0..sz {
-                let Column { center_y, v, stretch } = cols[col];
+                let Column { center_y, v, stretch, shaped, noise_mul, damp } = cols[col];
+                let col_shares = if warp { shares.get(col) } else { None };
                 col += 1;
                 let base = ((i * sz + j) * sy) as usize;
                 for k in 0..rows_eval {
                     let kf = k as f64;
+                    // (a y curve shifts the world up before the column function is read)
+                    let kf = match (col_shares, &self.shaping) {
+                        (Some(cs), Some(sh)) => kf - sh.warp_rows(cs, kf * 8.0),
+                        _ => kf,
+                    };
                     let ky = if stretch != 1.0 && kf > pivot { pivot + (kf - pivot) / stretch } else { kf };
                     let mut falloff = (ky - center_y) * t.falloff * 128.0 / 128.0 / v;
                     if falloff < 0.0 {
@@ -463,13 +503,19 @@ impl OverworldGenerator {
                     let lo = min[i3] / t.limit_div;
                     let hi = max[i3] / t.limit_div;
                     let mix = (main[i3] / t.main_div + 1.0) / 2.0;
-                    let mixed = if mix < 0.0 {
+                    let mut mixed = if mix < 0.0 {
                         lo
                     } else if mix > 1.0 {
                         hi
                     } else {
                         lo + (hi - lo) * mix
                     };
+                    if shaped {
+                        mixed *= damp;
+                        if mixed > 0.0 {
+                            mixed *= noise_mul;
+                        }
+                    }
                     let mut value = mixed - falloff;
                     if k > sy - t.top_blend {
                         let top = ((k - (sy - t.top_blend)) as f32 / (t.top_blend - 1) as f32) as f64;
@@ -502,7 +548,7 @@ impl OverworldGenerator {
             if !(c.v > 0.0 && c.v.is_finite() && c.center_y.is_finite()) {
                 return sy;
             }
-            let air_from = c.center_y + bound * c.v / t.falloff;
+            let air_from = c.center_y + bound * c.noise_mul * c.v / t.falloff;
             let row = if air_from <= pivot { air_from } else { pivot + (air_from - pivot) * c.stretch };
             if !row.is_finite() || row >= sy as f64 {
                 return sy;
@@ -536,6 +582,8 @@ impl OverworldGenerator {
         let snow_line = sf.snow_line;
         let cells = self.last_cells.as_ref();
         let config = &*self.config;
+        // (WG-F2) the surface rules of the custom biomes in this chunk
+        let chunk_rules = self.rules.as_ref().and_then(|r| r.chunk(chunk_x, chunk_z, blocks, biomes));
         let depth_buffer = self.surface.get_region(
             None,
             chunk_x.wrapping_mul(16),
@@ -588,11 +636,17 @@ impl OverworldGenerator {
                         if run == -1 {
                             // (WG-E1) the band biome of the cell here, if any, brings its own surface blocks and climate
                             let band = cells.and_then(|c| c.get(b, y, a)).and_then(|id| config.band_biome(id as i32));
-                            let (surface_block, subsurface_block, temperature) =
+                            let (mut surface_block, mut subsurface_block, temperature) =
                                 band.map_or((biome.surface_block, biome.subsurface_block, temperature), |bb| (bb.top_block as u8, bb.filler_block as u8, bb.temperature));
                             if cells.is_some() {
                                 top = surface_block;
                                 filler = subsurface_block;
+                            }
+                            // (WG-F2) the first surface rule of the biome that holds picks the blocks
+                            if let Some((rule_top, rule_filler)) = chunk_rules.as_ref().and_then(|r| r.pick(column, y, sea)) {
+                                (surface_block, subsurface_block) = (rule_top, rule_filler);
+                                top = rule_top;
+                                filler = rule_filler;
                             }
                             if depth <= 0 {
                                 top = block::AIR;
