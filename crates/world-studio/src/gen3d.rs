@@ -494,7 +494,7 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                                     let base = base_of(job, &mut gen, cx, cz);
                                     let mut blocks = base.blocks.clone();
                                     let ids: Vec<i32> = base.biomes.iter().map(|&b| b as i32).collect();
-                                    carve_chunk(job.req.seed, &job.req.gen.carvers, cx, cz, &mut blocks, &ids, &mut |_, _| {});
+                                    carve_chunk(job.req.seed, &job.req.gen.carvers, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
                                     let r = Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after, bands: base.bands.clone() });
                                     job.cache.lock().unwrap().insert((cx, cz), r.clone());
                                     r

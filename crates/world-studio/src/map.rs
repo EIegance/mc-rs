@@ -39,6 +39,38 @@ pub fn biome_name(id: u8) -> &'static str {
     Biome::by_id(id as i32).map(|b| b.name).unwrap_or("?")
 }
 
+/// A custom surface biome (WG-F1) as the map shows it: its id, its map colour (its grass colour, as the band biomes of WG-E3) and its title.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Custom {
+    pub id: u8,
+    pub color: [u8; 3],
+    pub title: String,
+}
+
+/// The custom biomes of a config as the map draws them.
+pub fn palette_of(gen: &GenConfig) -> Vec<Custom> {
+    gen.band_biomes
+        .iter()
+        .filter(|b| (0..=254).contains(&b.id))
+        .map(|b| Custom { id: b.id as u8, color: [(b.colors.grass >> 16) as u8, (b.colors.grass >> 8) as u8, b.colors.grass as u8], title: b.title.clone() })
+        .collect()
+}
+
+/// [`biome_color`] with the custom biomes of `pal`.
+pub fn palette_color(pal: &[Custom], id: u8) -> [u8; 3] {
+    pal.iter().find(|c| c.id == id).map_or_else(|| biome_color(id), |c| c.color)
+}
+
+/// [`biome_name`] with the custom biomes of `pal`.
+pub fn palette_name(pal: &[Custom], id: u8) -> String {
+    pal.iter().find(|c| c.id == id).map_or_else(|| biome_name(id).to_string(), |c| c.title.clone())
+}
+
+/// What the terrain stage reads of the custom biomes: their heights (the key of the map's height pass).
+fn shape_key(gen: &GenConfig) -> String {
+    gen.band_biomes.iter().map(|b| format!("{}:{:?}:{:?};", b.id, b.base_height, b.height_variation)).collect()
+}
+
 /// Highest y of the terrain stage's 128-high column array.
 pub const MAX_Y: usize = 127;
 
@@ -254,6 +286,8 @@ pub struct MapEngine {
     seed: i64,
     layers_key: String,
     terrain_key: String,
+    /// The custom biomes' colours and titles (WG-F1): changing one only redraws.
+    palette: Vec<Custom>,
     epoch: u64,
     next_spec_id: u64,
     chunks: HashMap<(i32, i32), ChunkData>,
@@ -293,6 +327,7 @@ impl MapEngine {
             seed: 0,
             layers_key: String::new(),
             terrain_key: String::new(),
+            palette: Vec::new(),
             epoch: 0,
             next_spec_id: 1,
             chunks: HashMap::new(),
@@ -319,8 +354,13 @@ impl MapEngine {
     /// Gives the engine the seed and config. Bumps the epoch (cancelling the stale work) only when something the map shows
     /// changed; see the module docs for what that is.
     pub fn set_inputs(&mut self, seed: i64, gen: &GenConfig) -> Change {
+        let palette = palette_of(gen);
+        if palette != self.palette {
+            self.palette = palette;
+            self.revision += 1;
+        }
         let layers_key = serde_json::to_string(&gen.layers).unwrap_or_default();
-        let terrain_key = serde_json::to_string(&gen.terrain).unwrap_or_default();
+        let terrain_key = serde_json::to_string(&gen.terrain).unwrap_or_default() + &shape_key(gen);
         let change = if self.spec.is_none() || seed != self.seed || layers_key != self.layers_key {
             Change::All
         } else if terrain_key != self.terrain_key {
@@ -358,6 +398,16 @@ impl MapEngine {
         self.timing = Timing::default();
         self.revision += 1;
         change
+    }
+
+    /// The map colour of a biome id of the config last given (custom biomes included).
+    pub fn color(&self, id: u8) -> [u8; 3] {
+        palette_color(&self.palette, id)
+    }
+
+    /// The name of a biome id of the config last given.
+    pub fn name(&self, id: u8) -> String {
+        palette_name(&self.palette, id)
     }
 
     pub fn has_spec(&self) -> bool {
@@ -637,7 +687,7 @@ pub fn render(engine: &MapEngine, view: &View, w: usize, h: usize) -> Vec<u8> {
             let (bx, bz) = view.block_at(px as f64 + 0.5, py as f64 + 0.5, w, h);
             let rgb = match lookup.sample(bx, bz) {
                 Some(Sample { biome: Some(b), ground, surface }) => {
-                    let mut c = biome_color(b).map(|v| v as f32);
+                    let mut c = engine.color(b).map(|v| v as f32);
                     if let (Some(g), Some(s)) = (ground, surface) {
                         let hg = |dx: i32, dz: i32| lookup.sample(bx + dx, bz + dz).and_then(|s| s.ground).unwrap_or(g) as f32;
                         let slope = hg(-stride, -stride) - hg(stride, stride) + 0.5 * (hg(-stride, 0) - hg(stride, 0) + hg(0, -stride) - hg(0, stride));
@@ -736,7 +786,7 @@ pub fn simulate_rarity(spec: &Spec, centre_x: i32, centre_z: i32, side_blocks: i
     std::thread::scope(|s| {
         for _ in 0..threads.max(1) {
             s.spawn(|| {
-                let mut src = BiomeSource::with_config(spec.seed, &spec.gen.layers);
+                let mut src = BiomeSource::with_gen_config(spec.seed, &spec.gen);
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     if i >= strips || cancel.load(Ordering::Relaxed) {
@@ -755,33 +805,34 @@ pub fn simulate_rarity(spec: &Spec, centre_x: i32, centre_z: i32, side_blocks: i
     }
     let mut parts = results.into_inner().unwrap();
     parts.sort_by_key(|p| p.0);
-    let mut grid: Vec<u8> = Vec::with_capacity(side * side);
+    let mut grid: Vec<u16> = Vec::with_capacity(side * side);
     for (_, p) in parts {
-        grid.extend(p.into_iter().map(|b| b as u8));
+        grid.extend(p.into_iter().map(|b| b as u16));
     }
     Some(analyse_grid(&mut grid, side, side_blocks))
 }
 
-/// Share and regions of a `side` x `side` grid of biome ids (ids below 128; the grid is used as scratch).
-pub fn analyse_grid(grid: &mut [u8], side: usize, side_blocks: i32) -> Rarity {
-    let mut cells = [0u64; 128];
-    let mut regions = [0u64; 128];
+/// Share and regions of a `side` x `side` grid of biome ids (ids below 256, custom ones included; the grid is used as scratch).
+pub fn analyse_grid(grid: &mut [u16], side: usize, side_blocks: i32) -> Rarity {
+    const SEEN: u16 = 0x8000;
+    let mut cells = [0u64; 256];
+    let mut regions = [0u64; 256];
     let mut stack: Vec<u32> = Vec::new();
     for start in 0..grid.len() {
         let id = grid[start];
-        if id & 0x80 != 0 {
+        if id & SEEN != 0 {
             continue;
         }
-        regions[id as usize] += 1;
-        grid[start] |= 0x80;
+        regions[id as usize & 0xFF] += 1;
+        grid[start] |= SEEN;
         stack.push(start as u32);
         while let Some(c) = stack.pop() {
             let c = c as usize;
-            cells[id as usize] += 1;
+            cells[id as usize & 0xFF] += 1;
             let (x, z) = (c % side, c / side);
             let mut visit = |n: usize| {
                 if grid[n] == id {
-                    grid[n] |= 0x80;
+                    grid[n] |= SEEN;
                     stack.push(n as u32);
                 }
             };
@@ -801,7 +852,7 @@ pub fn analyse_grid(grid: &mut [u8], side: usize, side_blocks: i32) -> Rarity {
     }
     let total: u64 = cells.iter().sum();
     let area = total as f64 * 16.0;
-    let mut rows: Vec<RarityRow> = (0..128u8)
+    let mut rows: Vec<RarityRow> = (0..=255u8)
         .filter(|&b| cells[b as usize] > 0)
         .map(|b| {
             let (c, r) = (cells[b as usize], regions[b as usize]);
@@ -1091,7 +1142,7 @@ mod tests {
     fn rarity_counts_regions_and_shares() {
         // 4x4: left half biome 1, right half biome 2, one island of 1 in the right half
         #[rustfmt::skip]
-        let mut g: Vec<u8> = vec![
+        let mut g: Vec<u16> = vec![
             1, 1, 2, 2,
             1, 1, 2, 1,
             1, 1, 2, 2,

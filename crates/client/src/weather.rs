@@ -161,7 +161,7 @@ pub fn render_snow_and_rain(ctx: &mut Ctx, lightmap: &LightMapTexture, w: &Weath
             let var24 = (fx / len) * 0.5f32;
             let Some(c) = (w.chunk)(var21 >> 4, var20 >> 4) else { continue };
             let id = c.biomes.get(((var20 & 15) << 4 | (var21 & 15)) as usize).copied().unwrap_or(1);
-            let mut biome = mc_core::biome::Biome::by_id(id as i32).unwrap_or(mc_core::biome::Biome::get(1));
+            let mut biome = mc_core::client_bands::biome_of(id);
             if c.biome3d.is_some() {
                 // (WG-E2: a column with band biome cells: rain or snow by the biome at the height the stream is judged at, the higher of the
                 // precipitation height and the camera's y)

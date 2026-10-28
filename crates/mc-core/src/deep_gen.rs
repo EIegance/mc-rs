@@ -173,7 +173,7 @@ impl DeepGenerator {
             return;
         }
         let biomes = [0i32; 256];
-        crate::overworld::carve_chunk(self.seed ^ SALT_CARVE, k, cx, cz, a, &biomes, &mut |_, _| {});
+        crate::overworld::carve_chunk(self.seed ^ SALT_CARVE, k, cx, cz, a, &biomes, &crate::biome::CustomBiomes::default(), &mut |_, _| {});
     }
 
     fn lava_lakes(&self, cx: i32, cz: i32, a: &mut [u8]) {

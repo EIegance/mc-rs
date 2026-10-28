@@ -73,16 +73,44 @@ impl Biome {
     /// process (a handful of small records; the lookups of a world return the same reference). Its terrain numbers are the plains' (a band biome
     /// shapes nothing, it is only ever read for climate, surface blocks and weather).
     pub fn custom(def: &mc_worldgen_config::BandBiome) -> &'static Biome {
-        Self::custom_raw(def.id, &def.title, def.temperature, def.rainfall, def.top_block, def.filler_block, def.snowy, def.rainy)
+        Self::custom_shaped(
+            def.id,
+            &def.title,
+            def.temperature,
+            def.rainfall,
+            def.top_block,
+            def.filler_block,
+            def.snowy,
+            def.rainy,
+            def.base_height_or_default(),
+            def.height_variation_or_default(),
+        )
     }
 
     /// [`Self::custom`] from the plain numbers (the client builds its band biomes from the `MCRS|Biomes` definitions, which carry no blocks).
     #[allow(clippy::too_many_arguments)]
     pub fn custom_raw(id: i32, title: &str, temperature: f32, rainfall: f32, top_block: i32, filler_block: i32, snowy: bool, rainy: bool) -> &'static Biome {
+        Self::custom_shaped(id, title, temperature, rainfall, top_block, filler_block, snowy, rainy, 0.1, 0.3)
+    }
+
+    /// [`Self::custom`] with the terrain numbers of a surface biome (WG-F1): the plains' 0.1 / 0.3 for a band biome.
+    #[allow(clippy::too_many_arguments)]
+    pub fn custom_shaped(
+        id: i32,
+        title: &str,
+        temperature: f32,
+        rainfall: f32,
+        top_block: i32,
+        filler_block: i32,
+        snowy: bool,
+        rainy: bool,
+        base_height: f32,
+        height_variation: f32,
+    ) -> &'static Biome {
         use std::sync::{Mutex, OnceLock};
-        type Key = (i32, String, u32, u32, i32, i32, bool, bool);
+        type Key = (i32, String, u32, u32, i32, i32, bool, bool, u32, u32);
         static MADE: OnceLock<Mutex<Vec<(Key, &'static Biome)>>> = OnceLock::new();
-        let key: Key = (id, title.to_string(), temperature.to_bits(), rainfall.to_bits(), top_block, filler_block, snowy, rainy);
+        let key: Key = (id, title.to_string(), temperature.to_bits(), rainfall.to_bits(), top_block, filler_block, snowy, rainy, base_height.to_bits(), height_variation.to_bits());
         let mut made = MADE.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, b)) = made.iter().find(|(k, _)| *k == key) {
             return b;
@@ -91,8 +119,8 @@ impl Biome {
         let biome: &'static Biome = Box::leak(Box::new(Biome {
             id,
             name,
-            base_height: 0.1,
-            height_variation: 0.3,
+            base_height,
+            height_variation,
             temperature,
             downfall: rainfall,
             surface_block: top_block as u8,
@@ -102,6 +130,41 @@ impl Biome {
         }));
         made.push((key, biome));
         biome
+    }
+}
+
+/// The custom biomes (surface biomes, WG-F1) of one generator config, resolved once: `get(id)` is `Biome::get` for the 23 vanilla ids and the config's
+/// definition for a custom id. A config without custom biomes holds an empty list, so every lookup is the static table's.
+#[derive(Clone, Debug, Default)]
+pub struct CustomBiomes {
+    list: Vec<&'static Biome>,
+}
+
+impl CustomBiomes {
+    pub fn new(defs: &[mc_worldgen_config::BandBiome]) -> Self {
+        Self { list: defs.iter().map(Biome::custom).collect() }
+    }
+
+    pub fn from_config(cfg: &mc_worldgen_config::GenConfig) -> Self {
+        Self::new(&cfg.band_biomes)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// The custom biome with this id, if the config defines it.
+    pub fn custom(&self, id: i32) -> Option<&'static Biome> {
+        self.list.iter().copied().find(|b| b.id == id)
+    }
+
+    /// `Biome.BY_ID[id]` for an id of this config's layer stack (`Biome::get` for the vanilla ids; plains for an id nothing defines).
+    #[inline]
+    pub fn get(&self, id: i32) -> &'static Biome {
+        match BIOMES.get(id as usize) {
+            Some(b) if id >= 0 => b,
+            _ => self.custom(id).unwrap_or(&BIOMES[1]),
+        }
     }
 }
 

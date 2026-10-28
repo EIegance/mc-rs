@@ -321,10 +321,10 @@ impl BlockView for ChunkMapView<'_> {
 
     fn biome(&self, x: i32, z: i32) -> &'static Biome {
         if let Some(id) = self.slice.as_ref().and_then(|s| s.biome_id(x, z)) {
-            return Biome::by_id(id as i32).unwrap_or(Biome::get(1));
+            return mc_core::client_bands::biome_of(id);
         }
         let id = self.chunk(x, z).map_or(1, |c| c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied().unwrap_or(1));
-        Biome::by_id(id as i32).unwrap_or(Biome::get(1))
+        mc_core::client_bands::biome_of(id)
     }
 }
 
@@ -1340,6 +1340,17 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
 
     /// The colour a biome gives the kind of tint (0 grass, 1 foliage, 2 water): `Biome.getGrassColor()`, `getFoliageColor()`, and the swamp's water.
     fn biome_tint(&self, kind: usize, b: &'static Biome) -> i32 {
+        // WG-F1: a custom surface biome (an id past the vanilla 22) tints with the colours its definition carries, as a band biome does
+        if b.id > 22 {
+            if let Some(band) = u8::try_from(b.id).ok().and_then(mc_core::client_bands::get) {
+                let c = match kind {
+                    TintCache::GRASS => band.grass,
+                    TintCache::FOLIAGE => band.foliage,
+                    _ => band.water,
+                };
+                return (c & 0xFFFFFF) as i32;
+            }
+        }
         match kind {
             TintCache::GRASS => self.colors.grass_color(b),
             TintCache::FOLIAGE => self.colors.foliage_color(b),
@@ -1496,14 +1507,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     // (GFXFIX-2: tall grass takes the radius of the grass it stands in)
                     self.tint_average_cached(TintCache::GRASS, x, z)
                 } else {
-                    self.colors.grass_color(self.world.biome(x, z))
+                    self.biome_tint(TintCache::GRASS, self.world.biome(x, z))
                 }
             }
             106 => {
                 if self.biome_blend != crate::biome_blend::VANILLA {
                     self.tint_average_cached(TintCache::FOLIAGE, x, z)
                 } else {
-                    self.colors.foliage_color(self.world.biome(x, z))
+                    self.biome_tint(TintCache::FOLIAGE, self.world.biome(x, z))
                 }
             }
             111 => 2129968,

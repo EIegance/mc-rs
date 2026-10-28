@@ -45,6 +45,12 @@ pub fn get(id: u8) -> Option<ClientBand> {
     guard.as_ref()?.iter().find(|(i, _)| *i == id).map(|(_, b)| *b)
 }
 
+/// `Biome.BY_ID[id]` for the biome byte of a client chunk column: the vanilla table, else a custom surface biome (WG-F1) the server defined, else
+/// plains (an unregistered id, as in vanilla).
+pub fn biome_of(id: u8) -> &'static Biome {
+    Biome::by_id(i32::from(id)).or_else(|| get(id).map(|b| b.biome)).unwrap_or_else(|| Biome::get(1))
+}
+
 /// How many definitions are known.
 pub fn count() -> usize {
     BANDS.read().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |l| l.len())

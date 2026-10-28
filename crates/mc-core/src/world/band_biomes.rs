@@ -5,6 +5,19 @@ use super::*;
 use crate::biome::Biome;
 
 impl World {
+    /// The biome a column byte stands for (`Biome.BY_ID[id]`): the vanilla table, else a custom surface biome (WG-F1) of the generator's config on a
+    /// server or the definition the server sent on a client; plains for an id nothing defines (as for any unregistered id).
+    pub fn biome_for_id(&self, id: i32) -> &'static Biome {
+        if let Some(b) = Biome::by_id(id) {
+            return b;
+        }
+        let custom = match self.source.as_ref() {
+            Some(s) => s.generator.biome_source.custom_biomes().custom(id),
+            None => u8::try_from(id).ok().and_then(crate::client_bands::get).map(|b| b.biome),
+        };
+        custom.unwrap_or_else(|| Biome::get(1))
+    }
+
     /// The band biome id of the 4x4x4 cell holding (x, y, z): `None` when the chunk is not loaded, holds no cells, or the cell is the column's biome.
     #[inline]
     pub fn band_id_at(&self, x: i32, y: i32, z: i32) -> Option<u8> {

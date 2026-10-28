@@ -17,7 +17,7 @@
 // `!(x < a)` is kept as written: unlike `x >= a` it is true for NaN, as in the original.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use crate::biome::{block, Biome};
+use crate::biome::block;
 use crate::biome_layer::WorldGeneratorType;
 use crate::biome_source::BiomeSource;
 use crate::gen_config::{CarverConfig, CaveConfig, GenConfig, RavineConfig};
@@ -131,7 +131,7 @@ impl OverworldGenerator {
                     config.terrain.kernel_base / sqrt_f((i * i + j * j) as f32 + config.terrain.kernel_eps);
             }
         }
-        let biome_source = BiomeSource::with_config(seed, &config.layers);
+        let biome_source = BiomeSource::with_gen_config(seed, &config);
         Self {
             seed,
             config,
@@ -211,8 +211,8 @@ impl OverworldGenerator {
         let cfg = self.config.clone();
         // chunk blending: caves and ravines of the old config continue into this chunk (only with an old chunk in carver reach)
         match self.carve_plan(chunk_x, chunk_z) {
-            None => carve_chunk(self.seed, &cfg.carvers, chunk_x, chunk_z, blocks, &biomes, after),
-            Some(plan) => carve_chunk_mixed(self.seed, &cfg.carvers, &plan, chunk_x, chunk_z, blocks, &biomes, after),
+            None => carve_chunk(self.seed, &cfg.carvers, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
+            Some(plan) => carve_chunk_mixed(self.seed, &cfg.carvers, &plan, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
         }
         biomes
     }
@@ -378,10 +378,10 @@ impl OverworldGenerator {
                 let mut variation = 0f32;
                 let mut height = 0f32;
                 let mut total = 0f32;
-                let center = Biome::get(biomes[(i + 2 + (j + 2) * (sx + 5)) as usize]);
+                let center = self.biome_source.biome(biomes[(i + 2 + (j + 2) * (sx + 5)) as usize]);
                 for di in -2..=2 {
                     for dj in -2..=2 {
-                        let b = Biome::get(biomes[(i + di + 2 + (j + dj + 2) * (sx + 5)) as usize]);
+                        let b = self.biome_source.biome(biomes[(i + di + 2 + (j + dj + 2) * (sx + 5)) as usize]);
                         let mut w = self.biome_weights[(di + 2 + (dj + 2) * 5) as usize] / (b.base_height + t.height_weight_offset);
                         if b.base_height > center.base_height {
                             w /= 2.0f32;
@@ -559,7 +559,7 @@ impl OverworldGenerator {
                     Some(bl) => (bl.rules(column).unwrap_or(sf), bl.top_hint[column]),
                     None => (sf, 0),
                 };
-                let biome = Biome::get(biomes[column]);
+                let biome = self.biome_source.biome(biomes[column]);
                 let temperature = biome.temperature;
                 let depth =
                     (depth_buffer[(a + b * 16) as usize] / sf.depth_div + sf.depth_base + self.random.next_double() * sf.depth_rand)
@@ -645,11 +645,12 @@ pub fn carve_chunk(
     chunk_z: i32,
     blocks: &mut [u8],
     biomes: &[i32],
+    custom: &crate::biome::CustomBiomes,
     after: &mut dyn FnMut(usize, &[u8]),
 ) {
     // World.getBiome(x, z) inside the chunk being generated: never loaded yet, so the biome source - the same
     // ids as `biomes` (index x | z << 4).
-    let surface_at = |x: i32, z: i32| Biome::get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
+    let surface_at = |x: i32, z: i32| custom.get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
     let mut caves = Carver::new(seed, carvers);
     if carvers.caves.enabled {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Caves);
@@ -677,10 +678,11 @@ fn carve_chunk_mixed(
     chunk_z: i32,
     blocks: &mut [u8],
     biomes: &[i32],
+    custom: &crate::biome::CustomBiomes,
     after: &mut dyn FnMut(usize, &[u8]),
 ) {
     type StartFn = fn(&mut Carver, i32, i32, i32, i32, &mut [u8], SurfaceAt);
-    let surface_at = |x: i32, z: i32| Biome::get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
+    let surface_at = |x: i32, z: i32| custom.get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
     let band = |old: &CarverConfig| old.range.max(carvers.range).min(plan.max_band);
     // one carver per config: the new one, and the old ones by stamp
     let mut new_c = Carver::new(seed, carvers);

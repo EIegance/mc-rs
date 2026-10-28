@@ -3714,7 +3714,7 @@ impl Game {
         let (x, z) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
         // World.getBiome: the chunk's biome byte (255: not decided yet -> the biome source; here: plains)
         let id = self.chunk_at(x >> 4, z >> 4).map_or(1, |c| c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied().unwrap_or(1));
-        env.temperature = mc_core::biome::Biome::by_id(id as i32).unwrap_or(mc_core::biome::Biome::get(1)).temperature;
+        env.temperature = mc_core::client_bands::biome_of(id).temperature;
         env
     }
 
@@ -4379,7 +4379,7 @@ impl Game {
             let b = c.bounds();
             let y = fy.clamp(b.min_y, b.max_y - 1);
             let has_sky = self.has_sky_light();
-            let mut biome = mc_core::biome::Biome::get(c.biomes[(lz << 4 | lx) as usize] as i32).name;
+            let mut biome = mc_core::client_bands::biome_of(c.biomes[(lz << 4 | lx) as usize]).name;
             // (WG-E2: the band biome of the cell the feet are in, if the server defined one)
             if let Some(band) = mc_core::client_bands::of_cell(c, lx, y, lz) {
                 biome = band.biome.name;

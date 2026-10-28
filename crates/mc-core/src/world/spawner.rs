@@ -69,6 +69,17 @@ impl Category {
 }
 
 /// `Biome.getSpawnEntries(category)` for the ported categories: name, weight, min and max group size.
+/// A custom biome definition's spawn list for a category (the names are validated against `SPAWNABLE`; the static spelling is the list's).
+fn def_spawn_entries(def: &mc_worldgen_config::BandBiome, category: Category) -> Vec<(&'static str, i32, i32, i32)> {
+    let list = match category {
+        Category::Monster => &def.spawns.monsters,
+        Category::Creature => &def.spawns.creatures,
+        Category::Ambient => &def.spawns.ambient,
+        Category::WaterCreature => &def.spawns.water,
+    };
+    list.iter().filter_map(|e| mc_worldgen_config::SPAWNABLE.iter().find(|n| **n == e.name).map(|n| (*n, e.weight, e.min, e.max))).collect()
+}
+
 fn spawn_entries(category: Category, biome: i32) -> Vec<(&'static str, i32, i32, i32)> {
     match category {
         Category::Monster => super::monsters::monster_entries(biome),
@@ -356,14 +367,16 @@ impl World {
     fn band_spawn_entries(&self, category: Category, x: i32, y: i32, z: i32) -> Option<Vec<(&'static str, i32, i32, i32)>> {
         let id = self.band_id_at(x, y, z)?;
         let def = self.source.as_ref()?.config.band_biome(i32::from(id))?;
-        let list = match category {
-            Category::Monster => &def.spawns.monsters,
-            Category::Creature => &def.spawns.creatures,
-            Category::Ambient => &def.spawns.ambient,
-            Category::WaterCreature => &def.spawns.water,
-        };
-        // (the names are validated against `SPAWNABLE`; the static spelling is the list's)
-        Some(list.iter().filter_map(|e| mc_worldgen_config::SPAWNABLE.iter().find(|n| **n == e.name).map(|n| (*n, e.weight, e.min, e.max))).collect())
+        Some(def_spawn_entries(def, category))
+    }
+
+    /// The spawn list of a custom surface biome (WG-F1) for a column biome id the vanilla tables do not know; `None` for a vanilla id.
+    fn surface_spawn_entries(&self, category: Category, biome: i32) -> Option<Vec<(&'static str, i32, i32, i32)>> {
+        if (0..=22).contains(&biome) {
+            return None;
+        }
+        let def = self.source.as_ref()?.config.band_biome(biome)?;
+        Some(def_spawn_entries(def, category))
     }
 
     /// `ServerWorld.pickSpawnEntry(category, x, y, z)`: the biome's entries, one picked with `World.random`
@@ -384,6 +397,9 @@ impl World {
         } else if let Some(band) = self.band_spawn_entries(category, x, y, z) {
             // (WG-E1) the cell here is a band biome: its own lists
             band
+        } else if let Some(surface) = self.surface_spawn_entries(category, biome) {
+            // (WG-F1) the column biome is a custom surface biome: its own lists
+            surface
         } else {
             spawn_entries(category, biome)
         };
@@ -610,6 +626,34 @@ mod band_tests {
         assert!(!peaks.iter().any(|e| e.0 == "CaveSpider" || e.0 == "Slime"));
         assert!(w.band_spawn_entries(Category::Monster, 1, 60, 1).is_none());
         assert!(w.band_spawn_entries(Category::Monster, 20, -20, 1).is_none(), "another chunk (not loaded)");
+    }
+
+    /// WG-F1: a custom surface biome as the column biome spawns from its own lists.
+    #[test]
+    fn a_custom_column_biome_spawns_from_its_own_lists() {
+        let mut cfg = mc_worldgen_config::GenConfig::default();
+        let mut b = mc_worldgen_config::BandBiome::frozen_peaks();
+        b.name = "crystal_forest".into();
+        b.id = 44;
+        b.decorator.biome = 44;
+        b.spawns.creatures = vec![mc_worldgen_config::SpawnEntry::new("Pig", 10, 1, 2)];
+        b.spawns.monsters = vec![mc_worldgen_config::SpawnEntry::new("Creeper", 10, 1, 1)];
+        cfg.band_biomes.push(b);
+        let mut w = World::new(true);
+        w.source = Some(Box::new(ChunkSource::with_config(7, WorldGeneratorType::Default, false, std::sync::Arc::new(cfg))));
+        w.seed_unpinned(7);
+        let mut c = Chunk::empty(0, 0);
+        c.biomes[1 << 4 | 1] = 44;
+        w.chunks.insert((0, 0), c);
+        assert_eq!(w.get_biome(1, 1).id, 44);
+        for _ in 0..50 {
+            assert_eq!(w.pick_spawn_entry(Category::Creature, 1, 70, 1), Some(("Pig", 10, 1, 2)));
+            assert_eq!(w.pick_spawn_entry(Category::Monster, 1, 70, 1), Some(("Creeper", 10, 1, 1)));
+        }
+        // a vanilla column of the same world keeps the vanilla lists (plains: the default four and a horse)
+        w.chunks.get_mut(&(0, 0)).unwrap().biomes[2 << 4 | 2] = 1;
+        let names: std::collections::BTreeSet<_> = (0..300).filter_map(|_| w.pick_spawn_entry(Category::Creature, 2, 70, 2)).map(|e| e.0).collect();
+        assert!(names.contains("Sheep") && names.contains("EntityHorse"), "{names:?}");
     }
 
     #[test]

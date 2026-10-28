@@ -403,7 +403,7 @@ impl MapView {
             let (bx, bz) = self.view.block_at((pos.x - rect.min.x) as f64, (pos.y - rect.min.y) as f64, w, h);
             let text = match self.engine.sample(bx, bz) {
                 Some(s) => {
-                    let mut t = format!("{}\nx {bx}  z {bz}", s.biome.map(map::biome_name).unwrap_or("..."));
+                    let mut t = format!("{}\nx {bx}  z {bz}", s.biome.map(|b| self.engine.name(b)).unwrap_or_else(|| "...".to_string()));
                     match (s.ground, s.surface) {
                         (Some(g), Some(sf)) if sf > g => t += &format!("\nterrain y {g}, water to y {sf}"),
                         (Some(g), _) => t += &format!("\nheight y {g}"),
@@ -446,10 +446,10 @@ impl MapView {
         }
         egui::Grid::new("map-legend").num_columns(cols * 3).spacing([8.0, 2.0]).show(ui, |ui| {
             for (n, (id, share)) in self.legend.iter().enumerate() {
-                let c = map::biome_color(*id);
+                let c = self.engine.color(*id);
                 let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                 ui.painter().rect_filled(r, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
-                ui.label(map::biome_name(*id));
+                ui.label(self.engine.name(*id));
                 ui.label(RichText::new(format!("{:.1} %", share * 100.0)).monospace());
                 if (n + 1) % cols == 0 {
                     ui.end_row();
@@ -511,11 +511,11 @@ impl MapView {
                 }
                 ui.end_row();
                 for row in &r.rows {
-                    let c = map::biome_color(row.biome);
+                    let c = self.engine.color(row.biome);
                     ui.horizontal(|ui| {
                         let (rc, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                         ui.painter().rect_filled(rc, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
-                        ui.label(map::biome_name(row.biome));
+                        ui.label(self.engine.name(row.biome));
                     });
                     ui.label(format!("{:.2} %", row.share * 100.0));
                     ui.label(row.regions.to_string());

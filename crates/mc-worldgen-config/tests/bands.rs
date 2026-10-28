@@ -109,8 +109,8 @@ fn validation_names_the_offending_key() {
     assert_eq!(bad(&|g| g.band_biomes[1].decorator.biome = 7), ["band_biomes[1].decorator.biome"]);
     assert_eq!(bad(&|g| g.band_biomes[0].spawns.monsters[0].name = "Ghast".into()), ["band_biomes[0].spawns.monsters[0].name"]);
     assert_eq!(bad(&|g| g.band_biomes[0].spawns.monsters[0].weight = 0), ["band_biomes[0].spawns.monsters[0].weight"]);
-    // the layer stack picks column biomes only
-    assert_eq!(bad(&|g| g.layers.biome_table.push((41, 1.0))), ["layers.biome_table[7][0]"]);
+    // (WG-F1) a defined biome may be a row of the table: it is then a surface biome
+    assert!(bad(&|g| g.layers.biome_table.push((41, 1.0))).is_empty());
 }
 
 #[test]
