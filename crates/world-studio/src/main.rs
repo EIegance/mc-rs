@@ -25,6 +25,7 @@ mod open;
 mod pack_ui;
 mod profile;
 mod schema;
+mod shell;
 mod decoration_ui;
 mod shaping_ui;
 mod side;
@@ -53,19 +54,21 @@ use serde_json::Value;
 use model::{gen_value, Editor};
 use open::WorldSummary;
 use schema::Page;
+use shell::{Dest, Shell};
 use ui_pages::{Cx, Op};
 
 const VERSION: &str = env!("MC_VERSION");
 
 /// The window's size: 1280 x 780, or MC_STUDIO_SIZE=<width>x<height> (screenshots of the 3D view want a bigger picture).
 fn window_size() -> [f32; 2] {
-    std::env::var("MC_STUDIO_SIZE")
-        .ok()
-        .and_then(|v| {
-            let (w, h) = v.split_once('x')?;
-            Some([w.trim().parse::<f32>().ok()?.clamp(960.0, 3840.0), h.trim().parse::<f32>().ok()?.clamp(560.0, 2160.0)])
-        })
-        .unwrap_or([1280.0, 780.0])
+    parse_size(std::env::var("MC_STUDIO_SIZE").ok().as_deref()).unwrap_or([1280.0, 780.0])
+}
+
+/// `1600x900` (also `1600 X 900` or `1600,900`) as a size; clamped to what the layout can hold.
+fn parse_size(text: Option<&str>) -> Option<[f32; 2]> {
+    let text = text?;
+    let (w, h) = text.split_once(['x', 'X', ','])?;
+    Some([w.trim().parse::<f32>().ok()?.clamp(960.0, 3840.0), h.trim().parse::<f32>().ok()?.clamp(560.0, 2160.0)])
 }
 
 fn main() -> eframe::Result {
@@ -77,8 +80,23 @@ fn main() -> eframe::Result {
     let viewport = viewport.with_icon(egui::IconData { rgba: WINDOW_ICON_RGBA.to_vec(), width: 256, height: 256 });
     // (a test window: MC_NO_FOCUS=1, as bgproc.py sets it, opens the window without taking the focus)
     let viewport = if std::env::var_os("MC_NO_FOCUS").is_some() { viewport.with_active(false) } else { viewport };
-    let options = eframe::NativeOptions { viewport, persist_window: std::env::var_os("MC_STUDIO_SHOT").is_none(), depth_buffer: 24, ..Default::default() };
-    eframe::run_native("mc-world-studio", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
+    // (a remembered window position and size from the last run would win over the size asked for: MC_STUDIO_SIZE and the screenshots start fresh)
+    let fresh = std::env::var_os("MC_STUDIO_SHOT").is_some() || std::env::var_os("MC_STUDIO_SIZE").is_some();
+    let options = eframe::NativeOptions { viewport, persist_window: !fresh, depth_buffer: 24, ..Default::default() };
+    eframe::run_native(
+        "mc-world-studio",
+        options,
+        Box::new(|cc| {
+            let mut app = App::new(&cc.egui_ctx);
+            // (a screenshot starts from the defaults, not from what the last session left)
+            if std::env::var_os("MC_STUDIO_SHOT").is_none() {
+                if let Some(text) = cc.storage.and_then(|s| s.get_string(UI_STATE_KEY)) {
+                    app.restore_ui(&text);
+                }
+            }
+            Ok(Box::new(app))
+        }),
+    )
 }
 
 /// The window icon: the build's own art when the build had the icon directory (build-support/icon.rs), 256x256 RGBA8.
@@ -172,6 +190,8 @@ struct App {
     pack_author: String,
     /// MC_STUDIO_EXPORT_TO=<.mcwg>: once the map is drawn, export the open config (with the map as preview) there and close (a test of the export).
     export_to: Option<PathBuf>,
+    /// ST-1: sidebar, search, dock size, history and help windows.
+    shell: Shell,
 }
 
 /// The versions of an opened world folder (WG-QUICK).
@@ -284,8 +304,11 @@ impl App {
             pack: pack_ui::PackUi::Idle,
             pack_author: String::new(),
             export_to: None,
+            shell: Shell::default(),
         };
         app.map.start_from_env();
+        // (MC_STUDIO_WIDE asked for a wide map: the preview starts big)
+        app.shell.dock_big = app.map.wide();
         app.view3d.start_from_env();
         app.side.start_from_env();
         app.builder.start_from_env();
@@ -435,10 +458,19 @@ impl App {
         }
         self.live_hook = var("MC_STUDIO_LIVE").map(|v| v.eq_ignore_ascii_case("activate"));
         if let Some(name) = var("MC_STUDIO_PAGE") {
-            if let Some(p) = Page::ALL.into_iter().find(|p| p.title().eq_ignore_ascii_case(&name)) {
+            if let Some(p) = shell::page_by_name(&name) {
                 self.page = p;
             }
         }
+        // ST-1 (screenshots): the search text, the changed-only filter, the help and history windows, the big preview
+        if let Some(q) = var("MC_STUDIO_SEARCH") {
+            self.shell.query = q;
+        }
+        self.shell.changed_only = var("MC_STUDIO_CHANGED_ONLY").is_some();
+        self.shell.show_help = var("MC_STUDIO_HELP").is_some();
+        self.shell.show_history = var("MC_STUDIO_HISTORY").is_some();
+        self.shell.dock_big = var("MC_STUDIO_BIG").is_some();
+        self.shell.show_stats = var("MC_STUDIO_STATS").is_some();
         if var("MC_STUDIO_LIGHT").is_some() {
             self.dark = false;
         }
@@ -707,24 +739,121 @@ impl App {
         }
     }
 
+    /// Opens a sidebar entry: a page, or a placeholder. The search is over.
+    fn goto(&mut self, dest: Dest) {
+        self.shell.query.clear();
+        match dest {
+            Dest::Page(p) => {
+                self.page = p;
+                self.shell.coming = None;
+            }
+            Dest::Coming(i) => self.shell.coming = Some(i),
+        }
+    }
+
+    fn next_tab(&mut self) {
+        self.tab = match self.tab {
+            PreviewTab::Map => PreviewTab::View3d,
+            PreviewTab::View3d => PreviewTab::Side,
+            PreviewTab::Side => PreviewTab::Builder,
+            PreviewTab::Builder => PreviewTab::Map,
+        };
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut, Modifiers};
         let typing = ctx.egui_wants_keyboard_input();
-        let (save, redo, redo_y, undo) = ctx.input_mut(|i| {
+        let cmd = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
+        let (save_as, save, redo, redo_y, undo) = ctx.input_mut(|i| {
             (
-                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)),
-                !typing && i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)),
-                !typing && i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y)),
-                !typing && i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)),
+                i.consume_shortcut(&cmd(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)),
+                i.consume_shortcut(&cmd(Modifiers::COMMAND, Key::S)),
+                !typing && i.consume_shortcut(&cmd(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)),
+                !typing && i.consume_shortcut(&cmd(Modifiers::COMMAND, Key::Y)),
+                !typing && i.consume_shortcut(&cmd(Modifiers::COMMAND, Key::Z)),
             )
         });
-        if save {
+        if save_as {
+            if self.editor.issues().is_empty() {
+                self.save_as();
+            }
+        } else if save {
             self.save();
         }
         if (redo || redo_y) && !self.read_only() {
             self.editor.redo();
         } else if undo && !self.read_only() {
             self.editor.undo();
+        }
+        // ST-1: search, filter, windows, groups, dock
+        let (find, changed, history, export, big, help, esc, tab) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&cmd(Modifiers::COMMAND, Key::F)),
+                i.consume_shortcut(&cmd(Modifiers::COMMAND, Key::D)),
+                i.consume_shortcut(&cmd(Modifiers::COMMAND, Key::H)),
+                i.consume_shortcut(&cmd(Modifiers::COMMAND, Key::E)),
+                i.consume_shortcut(&cmd(Modifiers::COMMAND, Key::P)),
+                i.consume_key(Modifiers::NONE, Key::F1),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+                !typing && i.consume_key(Modifiers::NONE, Key::Tab),
+            )
+        });
+        if find {
+            self.shell.focus_search = true;
+        }
+        if changed {
+            self.shell.changed_only = !self.shell.changed_only;
+        }
+        if history {
+            self.shell.show_history = !self.shell.show_history;
+        }
+        if export {
+            self.pack.start_export(self.editor.cfg(), &self.pack_author);
+        }
+        if big {
+            self.shell.dock_big = !self.shell.dock_big;
+        }
+        if help {
+            self.shell.show_help = !self.shell.show_help;
+        }
+        if esc {
+            if self.shell.show_help {
+                self.shell.show_help = false;
+            } else if self.shell.show_history {
+                self.shell.show_history = false;
+            } else if !self.shell.query.is_empty() {
+                self.shell.query.clear();
+            }
+        }
+        if tab {
+            self.next_tab();
+        }
+        for (n, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9].into_iter().enumerate() {
+            if ctx.input_mut(|i| i.consume_shortcut(&cmd(Modifiers::COMMAND, key))) {
+                if let Some(first) = shell::GROUPS.get(n).and_then(|g| g.entries.first()) {
+                    self.goto(*first);
+                }
+            }
+        }
+        // the 3D view's keys (only while it is showing and no box has the keyboard)
+        if !typing && self.tab == PreviewTab::View3d {
+            let (m1, m2, m3, cam, reset) = ctx.input_mut(|i| {
+                let k = |i: &mut egui::InputState, key| i.consume_key(Modifiers::NONE, key);
+                (k(i, Key::Num1), k(i, Key::Num2), k(i, Key::Num3), k(i, Key::C), k(i, Key::R))
+            });
+            if m1 {
+                self.view3d.set_mode(mesh::Mode::Surface);
+            } else if m2 {
+                self.view3d.set_mode(mesh::Mode::Caves);
+            } else if m3 {
+                self.view3d.set_mode(mesh::Mode::Ores);
+            }
+            if cam {
+                self.view3d.next_camera();
+            }
+            if reset {
+                self.view3d.reset_camera();
+            }
         }
     }
 
@@ -763,7 +892,50 @@ impl App {
     }
 }
 
+/// The key the UI state is stored under (eframe's persistence).
+const UI_STATE_KEY: &str = "studio-ui-state";
+
+impl App {
+    /// The look and layout choices that outlive the session: dark / light, the preview's size, the 3D look, the filters.
+    fn ui_state(&self) -> String {
+        let mut parts = vec![
+            format!("dark={}", u8::from(self.dark)),
+            format!("follow={}", u8::from(self.follow_page)),
+            format!("stats={}", u8::from(self.shell.show_stats)),
+            format!("changed_only={}", u8::from(self.shell.changed_only)),
+            format!("big={}", u8::from(self.shell.dock_big)),
+        ];
+        if let Some(w) = self.shell.dock_w {
+            parts.push(format!("dock={w:.0}"));
+        }
+        parts.push(format!("look={}", shell::look_spec(&self.view3d.look)));
+        parts.join(";")
+    }
+
+    /// Reads [`Self::ui_state`] back (unknown or broken parts are skipped).
+    fn restore_ui(&mut self, text: &str) {
+        for part in text.split(';') {
+            let Some((k, v)) = part.split_once('=') else { continue };
+            let on = v == "1";
+            match k {
+                "dark" => self.dark = on,
+                "follow" => self.follow_page = on,
+                "stats" => self.shell.show_stats = on,
+                "changed_only" => self.shell.changed_only = on,
+                "big" => self.shell.dock_big = on,
+                "dock" => self.shell.dock_w = v.parse().ok(),
+                "look" => shell::apply_look_spec(&mut self.view3d.look, v),
+                _ => {}
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(UI_STATE_KEY, self.ui_state());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
@@ -785,6 +957,7 @@ impl eframe::App for App {
         self.follow_page_change();
         let ore_focus = self.ore_focus_block();
         self.publish_profiles(ctx);
+        self.shell.publish_flags(ctx);
 
         let p = theme::palette(self.dark);
         if self.applied_dark != Some(p.dark) {
@@ -792,8 +965,13 @@ impl eframe::App for App {
             self.applied_dark = Some(p.dark);
         }
 
-        egui::Panel::top("header").exact_size(52.0).frame(egui::Frame::NONE).show(ui, |ui| {
-            theme::header(ui, &self.tex, p, &format!("World Studio - {VERSION}"));
+        let mut action = None;
+        egui::Panel::top("header").exact_size(34.0).frame(egui::Frame::NONE).show(ui, |ui| {
+            self.header(ui, p);
+        });
+        let bar = if p.dark { Color32::from_gray(34) } else { Color32::from_gray(214) };
+        egui::Panel::top("menu").exact_size(26.0).frame(egui::Frame::NONE.fill(bar).inner_margin(egui::Margin::symmetric(8, 1))).show(ui, |ui| {
+            action = self.menu_bar(ui);
         });
         egui::Panel::bottom("status").exact_size(24.0).frame(egui::Frame::NONE).show(ui, |ui| {
             theme::status_bar(ui, &self.tex, p);
@@ -801,7 +979,6 @@ impl eframe::App for App {
         });
 
         let mut ops = Vec::new();
-        let mut action = None;
         egui::CentralPanel::no_frame().show(ui, |ui| {
             theme::backdrop(ui, &self.tex, p);
             let full = ui.max_rect();
@@ -809,13 +986,17 @@ impl eframe::App for App {
             ui.painter().extend(theme::panel_shapes(p, panel, None));
             let inner = panel.shrink(theme::MARGIN);
 
-            let top = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 62.0));
-            let mut tb = ui.new_child(egui::UiBuilder::new().max_rect(top));
-            action = self.toolbar(&mut tb);
+            // an opened world: its seed, versions and buttons in a strip above the columns
+            let strip_h = if matches!(self.source, Source::World(_)) { 46.0 } else { 0.0 };
+            if strip_h > 0.0 {
+                let top = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), strip_h));
+                let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(top));
+                self.world_strip(&mut sui);
+            }
 
-            let body = egui::Rect::from_min_max(egui::pos2(inner.min.x, top.max.y + 6.0), inner.max);
-            let left_w = 188.0;
-            let right_w = if matches!(self.tab, PreviewTab::Side | PreviewTab::Builder) { (body.width() * 0.5).clamp(300.0, 800.0) } else if self.map.wide() || self.tab == PreviewTab::View3d { (body.width() * 0.6).clamp(300.0, 900.0) } else { (body.width() * 0.32).clamp(240.0, 460.0) };
+            let body = egui::Rect::from_min_max(egui::pos2(inner.min.x, inner.min.y + strip_h + if strip_h > 0.0 { 4.0 } else { 0.0 }), inner.max);
+            let left_w = 190.0;
+            let right_w = self.shell.dock_width(body.width(), left_w);
             let left = egui::Rect::from_min_size(body.min, egui::vec2(left_w, body.height()));
             let right = egui::Rect::from_min_max(egui::pos2(body.max.x - right_w, body.min.y), body.max);
             let mid = egui::Rect::from_min_max(egui::pos2(left.max.x + 14.0, body.min.y), egui::pos2(right.min.x - 14.0, body.max.y));
@@ -823,9 +1004,14 @@ impl eframe::App for App {
             let read_only = self.read_only();
             let cx = Cx { cur: self.editor.doc(), vanilla: &self.vanilla.1, issues: self.editor.issues(), read_only, focus_ore: self.focus_ore, reg_ids: &self.reg_ids };
 
+            let current = match self.shell.coming {
+                Some(i) => Dest::Coming(i),
+                None => Dest::Page(self.page),
+            };
+            let mut picked = None;
             let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(left));
-            if let Some(page) = Self::page_list(&mut lui, self.page, &cx) {
-                self.page = page;
+            if let Some(d) = self.shell.sidebar(&mut lui, current, &cx) {
+                picked = Some(d);
             }
 
             // live mode: the server panel on top of the pages
@@ -841,17 +1027,42 @@ impl eframe::App for App {
                 ui.painter().line_segment([egui::pos2(mid.min.x, panel_rect.max.y + 5.0), egui::pos2(mid.max.x, panel_rect.max.y + 5.0)], egui::Stroke::new(1.0, rule));
             }
             let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(pages));
-            if let Some(page) = Self::middle(&mut mui, self.page, &cx, &mut ops) {
+            if !self.shell.query.trim().is_empty() {
+                // the search results take the place of the page
+                let hit = egui::ScrollArea::vertical().id_salt("search-results").auto_shrink([false, false]).show(&mut mui, |ui| self.shell.results(ui, cx.cur)).inner;
+                if let Some(h) = hit {
+                    self.page = h.page;
+                    self.shell.coming = None;
+                    self.shell.query.clear();
+                    self.shell.flash = Some((h.pattern.to_string(), now + 2.5));
+                }
+            } else if let Some(i) = self.shell.coming {
+                egui::ScrollArea::vertical().id_salt("coming").auto_shrink([false, false]).show(&mut mui, |ui| Shell::coming_page(ui, i));
+            } else if let Some(page) = Self::middle(&mut mui, self.page, &cx, &mut ops) {
                 self.page = page;
             }
 
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right));
-            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.tab, &mut self.follow_page, ore_focus, &self.source, &self.editor, &mut rui, &cx);
+            rui.set_clip_rect(right.expand2(egui::vec2(0.0, 4.0)));
+            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.tab, &mut self.follow_page, &mut self.shell.dock_big, ore_focus, &self.source, &self.editor, &mut rui, &cx);
 
-            // thin rules between the columns
+            // thin rules between the columns; the right one is the splitter that sizes the preview dock
             let rule = if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) };
-            for x in [left.max.x + 7.0, right.min.x - 7.0] {
-                ui.painter().line_segment([egui::pos2(x, body.min.y), egui::pos2(x, body.max.y)], egui::Stroke::new(1.0, rule));
+            let split = egui::Rect::from_min_max(egui::pos2(right.min.x - 12.0, body.min.y), egui::pos2(right.min.x - 2.0, body.max.y));
+            let sr = ui.interact(split, egui::Id::new("dock-splitter"), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text("Drag to resize the preview");
+            let grabbed = sr.hovered() || sr.dragged();
+            if sr.dragged() {
+                self.shell.dock_big = false;
+                self.shell.dock_w = Some(right_w - sr.drag_delta().x);
+            }
+            if sr.double_clicked() {
+                self.shell.dock_w = None;
+            }
+            ui.painter().line_segment([egui::pos2(left.max.x + 7.0, body.min.y), egui::pos2(left.max.x + 7.0, body.max.y)], egui::Stroke::new(1.0, rule));
+            let accent = if grabbed { theme::palette(p.dark).heading } else { rule };
+            ui.painter().line_segment([egui::pos2(right.min.x - 7.0, body.min.y), egui::pos2(right.min.x - 7.0, body.max.y)], egui::Stroke::new(if grabbed { 3.0 } else { 1.0 }, accent));
+            if let Some(d) = picked {
+                self.goto(d);
             }
         });
 
@@ -860,7 +1071,24 @@ impl eframe::App for App {
             self.request(ctx, a);
         }
         self.dialogs(ctx);
+        shell::help_window(ctx, &mut self.shell.show_help);
+        if self.shell.show_history {
+            let ro = self.read_only();
+            shell::history_window(ctx, &mut self.editor, ro, &mut self.shell.show_history);
+        }
         self.screenshot(ctx);
+    }
+
+    /// MC_STUDIO_HOVER=x,y: the pointer is put there once and rests (a screenshot with a tooltip showing).
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        static SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if SENT.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if let Some((x, y)) = std::env::var("MC_STUDIO_HOVER").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?)))) {
+            raw_input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            SENT.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 
@@ -884,9 +1112,14 @@ impl App {
             } else {
                 ui.label(small(format!("{n} problem{}", if n == 1 { "" } else { "s" }), Color32::from_rgb(255, 130, 130)));
             }
+            let fly = self.fly_status.text();
+            if !fly.is_empty() {
+                ui.label(small("|".into(), Color32::from_gray(110)));
+                ui.label(small(fly.to_string(), if self.fly_status.is_error() { Color32::from_rgb(255, 130, 130) } else { grey }));
+            }
             if let Some((ok, text)) = &self.message {
                 ui.label(small("|".into(), Color32::from_gray(110)));
-                ui.label(small(text.clone(), if *ok { grey } else { Color32::from_rgb(255, 130, 130) }));
+                ui.add(egui::Label::new(small(text.clone(), if *ok { grey } else { Color32::from_rgb(255, 130, 130) })).truncate());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(12.0);
@@ -899,94 +1132,243 @@ impl App {
                     }
                 }
                 ui.label(small("Look:".into(), Color32::from_gray(150)));
+                // the preview's statistics (they used to sit under the 3D viewport)
+                ui.label(small("|".into(), Color32::from_gray(110)));
+                let on = self.shell.show_stats;
+                let text = RichText::new("Stats").small().color(if on { Color32::WHITE } else { Color32::from_gray(150) });
+                let text = if on { text.underline() } else { text };
+                if ui.add(egui::Label::new(text).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show the preview statistics here: chunks, faces, draw calls, timings").clicked() {
+                    self.shell.show_stats = !on;
+                }
+                if on {
+                    let stats = match self.tab {
+                        PreviewTab::View3d => self.view3d.stats_text(),
+                        _ => format!("seed {}", self.map.seed()),
+                    };
+                    ui.label(small(stats, grey));
+                }
             });
         });
     }
 
-    /// File actions, undo / redo, and the document line (name, base, hash). Returns an action that needs the "discard?" check.
-    fn toolbar(&mut self, ui: &mut egui::Ui) -> Option<Action> {
-        let mut action = None;
+    /// The slim header: the app name on the stone, the document (name, modified mark, where it came from), the problems badge and the
+    /// one action that matters for the source (Apply for a world, Publish for a server, Save for a pack).
+    fn header(&mut self, ui: &mut egui::Ui, p: theme::Palette) {
+        theme::header(ui, &self.tex, p, "");
+        let rect = ui.max_rect();
         let now = ui.input(|i| i.time);
-        ui.horizontal(|ui| {
-            if ui.button("Open world ...").on_hover_text("Open a world folder: its worldgen config, or the vanilla config of its generator type").clicked() {
-                action = Some(Action::OpenWorld);
-            }
-            if ui.button("Open pack ...").on_hover_text("Open a config pack (JSON)").clicked() {
-                action = Some(Action::OpenPack);
-            }
-            if self.live.is_some() {
-                if ui.button("Disconnect").on_hover_text("Close the connection to the server; the document stays open").clicked() {
-                    self.live = None;
-                    self.message = Some((true, "Disconnected.".to_string()));
+        let valid = self.editor.issues().is_empty();
+        let right_w = 400.0;
+        let mid = egui::Rect::from_min_max(egui::pos2(rect.min.x + 430.0, rect.min.y + 4.0), egui::pos2((rect.max.x - right_w - 10.0).max(rect.min.x + 480.0), rect.max.y - 5.0));
+        let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(mid).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let mut name = self.editor.cfg().name.clone();
+        if lui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0)).on_hover_text("The name of this config (it is saved in the pack and shown in the title)").changed() {
+            self.editor.set_name(&name, now);
+        }
+        if self.editor.dirty() {
+            lui.label(RichText::new("*").strong().color(lui.visuals().warn_fg_color)).on_hover_text("Modified: not saved yet");
+        }
+        lui.add(egui::Label::new(RichText::new(format!("{}  from {}", self.editor.cfg().base.name(), self.source_text())).weak().small()).truncate());
+
+        let rr = egui::Rect::from_min_max(egui::pos2(rect.max.x - right_w, rect.min.y + 4.0), egui::pos2(rect.max.x - 10.0, rect.max.y - 5.0));
+        let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(rr).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        // the action for the source
+        match &self.source {
+            Source::World(_) => {
+                let can = self.can_apply();
+                let b = rui.add_enabled(can, egui::Button::new("Apply to this world"));
+                let b = if can {
+                    b.on_hover_text("Store this config as a new version of the world and make it the active one (blends into existing chunks)")
+                } else if !valid {
+                    b.on_disabled_hover_text("Fix the problems first")
+                } else {
+                    b.on_disabled_hover_text("Not possible now: the world is open in the game, or it has no worldgen folder yet (World > Enable custom world gen)")
+                };
+                if b.clicked() {
+                    self.apply_to_world();
                 }
-            } else if ui.button("Connect to server ...").on_hover_text("Connect to a running server with the worldgen extension on (its folder holds worldgen/admin.json): publish and activate configs live").clicked() {
-                action = Some(Action::PickServer);
             }
-            egui::ComboBox::from_id_salt("preset").selected_text("New from preset").width(150.0).show_ui(ui, |ui| {
-                for info in PRESETS {
-                    if ui.selectable_label(false, info.title).on_hover_text(info.description).clicked() {
-                        action = Some(Action::NewPreset(info.id.to_string()));
+            Source::Live(_) => {
+                let can = valid && self.live.is_some();
+                if rui.add_enabled(can, egui::Button::new("Publish")).on_hover_text("Send this config to the connected server as a new version (the server panel below has Publish and activate)").on_disabled_hover_text("Connect to a server and fix the problems first").clicked() {
+                    let cfg = Box::new(self.editor.cfg().clone());
+                    if let Some(live) = self.live.as_mut() {
+                        live.send(live::Cmd::Publish { cfg, activate: false });
+                    }
+                }
+            }
+            _ => {
+                let can = valid && (self.editor.dirty() || !matches!(self.source, Source::Pack(_)));
+                if rui.add_enabled(can, egui::Button::new("Save pack")).on_hover_text("Write the canonical config JSON (Ctrl+S)").on_disabled_hover_text("Nothing to save, or fix the problems first").clicked() {
+                    self.save();
+                }
+            }
+        }
+        // the problems badge: the first problem's page
+        let issues = self.editor.issues();
+        if issues.is_empty() {
+            rui.label(RichText::new("No problems").small().color(Color32::from_rgb(130, 210, 90)));
+        } else {
+            let text = format!("{} problem{}", issues.len(), if issues.len() == 1 { "" } else { "s" });
+            let target = ui_pages::page_of_issue(&issues[0].path);
+            let first = issues[0].to_string();
+            if rui.add(egui::Button::new(RichText::new(text).color(Color32::from_rgb(255, 130, 130)))).on_hover_text(format!("{first}\nClick to open the page of the first problem")).clicked() {
+                if let Some(t) = target {
+                    self.goto(Dest::Page(t));
+                }
+            }
+        }
+    }
+
+    /// Whether "Apply to this world" can run now.
+    fn can_apply(&self) -> bool {
+        let Source::World(w) = &self.source else { return false };
+        self.wg.versions.is_some() && self.editor.issues().is_empty() && matches!(self.upgrade, UpgradeUi::Idle) && mc_core::worldgen_upgrade::check_apply(&w.folder, false).is_ok()
+    }
+
+    /// The menu bar: File / Edit / View / World / Help. Returns an action that needs the "discard?" check.
+    fn menu_bar(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+        let mut action = None;
+        let valid = self.editor.issues().is_empty();
+        let read_only = self.read_only();
+        let sc = |label: &str, keys: &str| egui::Button::new(label).shortcut_text(keys);
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                ui.menu_button("New from preset", |ui| {
+                    for info in PRESETS {
+                        if ui.button(info.title).on_hover_text(info.description).clicked() {
+                            action = Some(Action::NewPreset(info.id.to_string()));
+                            ui.close();
+                        }
+                    }
+                });
+                if ui.button("Open world ...").on_hover_text("Open a world folder: its worldgen config, or the vanilla config of its generator type").clicked() {
+                    action = Some(Action::OpenWorld);
+                    ui.close();
+                }
+                if ui.button("Open pack ...").on_hover_text("Open a config pack (JSON)").clicked() {
+                    action = Some(Action::OpenPack);
+                    ui.close();
+                }
+                ui.separator();
+                let can_save = valid && (self.editor.dirty() || !matches!(self.source, Source::Pack(_)));
+                if ui.add_enabled(can_save, sc("Save pack", "Ctrl+S")).clicked() {
+                    self.save();
+                    ui.close();
+                }
+                if ui.add_enabled(valid, sc("Save as ...", "Ctrl+Shift+S")).clicked() {
+                    self.save_as();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.add(sc("Export pack ...", "Ctrl+E")).on_hover_text("Write this config and its custom biomes into a .mcwg pack to share").clicked() {
+                    self.pack.start_export(self.editor.cfg(), &self.pack_author);
+                    ui.close();
+                }
+                if ui.button("Import pack ...").on_hover_text("Read a .mcwg pack: a summary first, then it loads into the editor (undoable)").clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.import_pack(&ctx);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    action = Some(Action::Close);
+                    ui.close();
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                if ui.add_enabled(self.editor.can_undo() && !read_only, sc("Undo", "Ctrl+Z")).clicked() {
+                    self.editor.undo();
+                }
+                if ui.add_enabled(self.editor.can_redo() && !read_only, sc("Redo", "Ctrl+Y")).clicked() {
+                    self.editor.redo();
+                }
+                if ui.add(sc("Undo history ...", "Ctrl+H")).on_hover_text("The list of edits: click one to go back to it").clicked() {
+                    self.shell.show_history = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.add(sc("Find a field ...", "Ctrl+F")).clicked() {
+                    self.shell.focus_search = true;
+                    ui.close();
+                }
+                ui.checkbox(&mut self.shell.changed_only, "Changed rows only").on_hover_text("Hide the rows that equal vanilla (Ctrl+D)");
+            });
+            ui.menu_button("View", |ui| {
+                if ui.radio(self.dark, "Dark").clicked() {
+                    self.dark = true;
+                }
+                if ui.radio(!self.dark, "Light").clicked() {
+                    self.dark = false;
+                }
+                ui.separator();
+                ui.checkbox(&mut self.follow_page, "Follow the page").on_hover_text("Opening a page switches the preview to the view that shows its edits (the seed map for biomes, the caves x-ray for caves, the ore view for ores ...)");
+                ui.checkbox(&mut self.shell.dock_big, "Big preview (Ctrl+P)");
+                ui.checkbox(&mut self.shell.show_stats, "Preview statistics in the status bar");
+                ui.menu_button("3D look", |ui| self.view3d.look_menu(ui));
+                ui.separator();
+                for (tab, label) in [(PreviewTab::Map, "Seed map"), (PreviewTab::View3d, "3D view"), (PreviewTab::Side, "Side view"), (PreviewTab::Builder, "Biome builder")] {
+                    if ui.radio(self.tab == tab, label).clicked() {
+                        self.tab = tab;
                     }
                 }
             });
-            ui.separator();
-            if ui.add_enabled(self.editor.can_undo() && !self.read_only(), egui::Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
-                self.editor.undo();
-            }
-            if ui.add_enabled(self.editor.can_redo() && !self.read_only(), egui::Button::new("Redo")).on_hover_text("Ctrl+Y or Ctrl+Shift+Z").clicked() {
-                self.editor.redo();
-            }
-            ui.separator();
-            let valid = self.editor.issues().is_empty();
-            let save = ui.add_enabled(valid && (self.editor.dirty() || !matches!(self.source, Source::Pack(_))), egui::Button::new("Save pack"));
-            let save = if valid { save.on_hover_text("Write the canonical config JSON (Ctrl+S)") } else { save.on_disabled_hover_text("Fix the problems first: a pack with problems would not load") };
-            if save.clicked() {
-                self.save();
-            }
-            if ui.add_enabled(valid, egui::Button::new("Save as ...")).clicked() {
-                self.save_as();
-            }
-            ui.separator();
-            if self.fly.is_some() {
-                if ui.button("Stop fly-through").on_hover_text("Close the game and stop the throw-away server").clicked() {
-                    if let Some(s) = &self.fly {
-                        s.stop();
+            ui.menu_button("World", |ui| {
+                if self.live.is_some() {
+                    if ui.button("Disconnect").on_hover_text("Close the connection to the server; the document stays open").clicked() {
+                        self.live = None;
+                        self.message = Some((true, "Disconnected.".to_string()));
+                        ui.close();
+                    }
+                } else if ui.button("Connect to server ...").on_hover_text("Connect to a running server with the worldgen extension on (its folder holds worldgen/admin.json): publish and activate configs live").clicked() {
+                    action = Some(Action::PickServer);
+                    ui.close();
+                }
+                ui.separator();
+                if self.fly.is_some() {
+                    if ui.button("Stop fly-through").on_hover_text("Close the game and stop the throw-away server").clicked() {
+                        if let Some(s) = &self.fly {
+                            s.stop();
+                        }
+                        ui.close();
+                    }
+                } else {
+                    let fly = ui.add_enabled(valid, egui::Button::new("Fly through"));
+                    let fly = if valid {
+                        fly.on_hover_text("Start a throw-away world with this draft at the spot picked on the map, and join it in creative mode in the game")
+                    } else {
+                        fly.on_disabled_hover_text("Fix the problems first: the server would refuse this config")
+                    };
+                    if fly.clicked() {
+                        self.start_fly();
+                        ui.close();
                     }
                 }
-            } else {
-                let fly = ui.add_enabled(valid, egui::Button::new("Fly through"));
-                let fly = if valid {
-                    fly.on_hover_text("Start a throw-away world with this draft at the spot picked on the map, and join it in creative mode in the game")
-                } else {
-                    fly.on_disabled_hover_text("Fix the problems first: the server would refuse this config")
-                };
-                if fly.clicked() {
-                    self.start_fly();
+                ui.checkbox(&mut self.fly_keep, "Keep the fly-through world").on_hover_text("Keep the throw-away world's folder when the fly-through ends (its path is shown)");
+                ui.separator();
+                let can = self.can_apply();
+                if ui.add_enabled(can, egui::Button::new("Apply to this world")).on_hover_text("Only for an opened world folder").clicked() {
+                    self.apply_to_world();
+                    ui.close();
                 }
-            }
-            ui.checkbox(&mut self.fly_keep, "Keep world").on_hover_text("Keep the throw-away world's folder when the fly-through ends (its path is shown)");
+                if ui.add_enabled(self.wg.undo_target().is_some() && !read_only && matches!(self.source, Source::World(_)), egui::Button::new("Activate previous version")).clicked() {
+                    self.activate_previous();
+                    ui.close();
+                }
+            });
+            ui.menu_button("Help", |ui| {
+                if ui.add(sc("Keyboard shortcuts", "F1")).clicked() {
+                    self.shell.show_help = true;
+                    ui.close();
+                }
+                ui.label(RichText::new(format!("World Studio - {VERSION}")).weak());
+            });
         });
-        ui.horizontal(|ui| {
-            ui.label("Name");
-            let mut name = self.editor.cfg().name.clone();
-            if ui.add(egui::TextEdit::singleline(&mut name).desired_width(200.0)).changed() {
-                self.editor.set_name(&name, now);
-            }
-            if ui.button("Export pack ...").on_hover_text("Write this config and its custom biomes into a .mcwg pack to share").clicked() {
-                self.pack.start_export(self.editor.cfg(), &self.pack_author);
-            }
-            if ui.button("Import pack ...").on_hover_text("Read a .mcwg pack: a summary first, then it loads into the editor (undoable); for a world, Apply to this world follows").clicked() {
-                self.import_pack(&ui.ctx().clone());
-            }
-            ui.label(RichText::new(format!("base {}", self.editor.cfg().base.name())).weak());
-            ui.label(RichText::new(if self.editor.dirty() { "  * modified" } else { "" }).color(ui.visuals().warn_fg_color));
-            ui.label(RichText::new(format!("  from {}", self.source_text())).weak());
-            let text = self.fly_status.text();
-            if !text.is_empty() {
-                let color = if self.fly_status.is_error() { ui.visuals().error_fg_color } else { ui.visuals().text_color() };
-                ui.label(RichText::new(format!("  {text}")).color(color)).on_hover_text(text);
-            }
-        });
+        action
+    }
+
+    /// The strip over the columns of an opened world: seed, generator, the enable / apply / upgrade buttons, the version line.
+    fn world_strip(&mut self, ui: &mut egui::Ui) {
         let mut want_upgrade = false;
         let mut want_enable = false;
         let mut want_apply = false;
@@ -996,7 +1378,7 @@ impl App {
         let dirty = self.editor.dirty();
         let busy = !matches!(self.upgrade, UpgradeUi::Idle);
         if let Source::World(w) = &mut self.source {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.weak(format!("Seed {}   generator {}", w.seed, w.generator));
                 // (WG-UPG: only for a world that can be upgraded: layered, not upgraded yet, nobody has it open)
                 // (WG-QUICK: custom world gen at the world's own height, then the apply button and the version line)
@@ -1053,43 +1435,6 @@ impl App {
         if want_previous {
             self.activate_previous();
         }
-        action
-    }
-
-    /// The page list. Returns the page picked.
-    fn page_list(ui: &mut egui::Ui, current: Page, cx: &Cx) -> Option<Page> {
-        let mut picked = None;
-        let accent = theme::palette(ui.visuals().dark_mode).heading;
-        theme::heading(ui, "Pages");
-        for page in Page::ALL {
-            let (changed, problems) = ui_pages::page_stats(page, cx);
-            let mut text = RichText::new(page.title());
-            // (the selected row keeps the selection's own text colour: green on green does not read)
-            if page != current {
-                if problems > 0 {
-                    text = text.color(ui.visuals().error_fg_color);
-                } else if changed > 0 {
-                    text = text.color(accent);
-                }
-            }
-            ui.horizontal(|ui| {
-                if ui.selectable_label(page == current, text).clicked() {
-                    picked = Some(page);
-                }
-                let mut parts = Vec::new();
-                if changed > 0 {
-                    parts.push(format!("{changed} changed"));
-                }
-                if problems > 0 {
-                    parts.push(format!("{problems} problem{}", if problems == 1 { "" } else { "s" }));
-                }
-                let badge = parts.join(", ");
-                if !badge.is_empty() {
-                    ui.weak(RichText::new(badge).small());
-                }
-            });
-        }
-        picked
     }
 
     /// The problem list and the current page. Returns a page to jump to.
@@ -1126,10 +1471,10 @@ impl App {
 
     /// The preview pane: the 2D seed map (WG-B2) or the 3D view (WG-B3), and a summary of the changes.
     #[allow(clippy::too_many_arguments)]
-    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, tab: &mut PreviewTab, follow: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
+    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
         // the heading and the tabs stay put; the tab's content scrolls under them
         theme::heading(ui, "Preview");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(tab, PreviewTab::Map, "Seed map");
             ui.selectable_value(tab, PreviewTab::View3d, "3D view").on_hover_text("The real terrain and decoration of the seed around the spot picked on the map");
             ui.selectable_value(tab, PreviewTab::Side, "Side view").on_hover_text("A vertical cut through the terrain coloured by biome: the vertical biomes (bands) show as layers");
@@ -1138,6 +1483,9 @@ impl App {
                 *tab = PreviewTab::View3d;
             }
             ui.checkbox(follow, "Follow the page").on_hover_text("Opening a page switches the preview to the view that shows its edits (the seed map for biomes, the caves x-ray for caves, the ore view for ores ...)");
+            if ui.small_button(if *big { "Restore" } else { "Maximize" }).on_hover_text("Make the preview big or normal again (Ctrl+P). Drag the line between the page and the preview to size it by hand; double-click the line to reset").clicked() {
+                *big = !*big;
+            }
         });
         // the stage-aware regeneration made visible: what is being remade and how far it is
         let progress = match *tab {
@@ -1146,7 +1494,7 @@ impl App {
             PreviewTab::Side => side.progress(),
             PreviewTab::Builder => builder.progress(),
         };
-        ui.horizontal(|ui| match progress {
+        ui.horizontal_wrapped(|ui| match progress {
             Some((text, done, total)) if total > 0 => {
                 ui.add(egui::Spinner::new().size(14.0));
                 ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_width(190.0).text(format!("{text} {done}/{total}")));
@@ -1423,6 +1771,7 @@ mod tests {
             pack: pack_ui::PackUi::Idle,
             pack_author: String::new(),
             export_to: None,
+            shell: Shell::default(),
         };
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(app.editor.dirty());
@@ -1571,6 +1920,7 @@ mod tests {
             pack: pack_ui::PackUi::Idle,
             pack_author: String::new(),
             export_to: None,
+            shell: Shell::default(),
         };
         assert!(app.read_only());
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);

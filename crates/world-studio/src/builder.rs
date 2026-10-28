@@ -276,7 +276,7 @@ mod tests {
         let biomes = vec![(1i64, "Plains".to_string())];
         let mut b = BuilderView::new();
         for valid in [true, false] {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::ui_pages::test_frame(&ctx, |ui| {
                 b.show(ui, &BuilderInput { gen: &cfg.gen, hash: "h", valid, cfg: &cfg, map_seed: 5, biomes: &biomes, custom: &[] }, None);
             });
         }

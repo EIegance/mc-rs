@@ -389,11 +389,11 @@ impl Page {
             Page::Caves => "Caves and ravines",
             Page::Lakes => "Lakes and dungeons",
             Page::Decoration => "Decoration",
-            Page::Structures => "Structures",
+            Page::Structures => "Structure spacing",
             Page::Terrain => "Terrain",
             Page::SeaLevel => "Sea level",
             Page::Deep => "Below bedrock",
-            Page::Vertical => "Vertical biomes",
+            Page::Vertical => "Vertical bands",
             Page::Surface => "Surface biomes",
         }
     }
@@ -711,6 +711,96 @@ pub fn show_value(spec: Option<&Spec>, v: &Value) -> String {
     }
 }
 
+/// The unit a value is measured in: shown after the control and in the row's tooltip. Never empty (a plain count says what it counts,
+/// a dimensionless number says "number"). Worked out from the kind and the label so a new spec gets one without a second table.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn unit_of(spec: &Spec) -> &'static str {
+    unit_for(spec.label, spec.kind)
+}
+
+/// [`unit_of`] for a control that has no spec (the list editors name their rows themselves).
+pub fn unit_for(label: &str, kind: Kind) -> &'static str {
+    match kind {
+        Kind::Bool => return "on / off",
+        Kind::Choice(_) => return "choice",
+        Kind::Biome => return "biome",
+        Kind::Block => return "block id",
+        Kind::ReadOnly => return "name",
+        _ => {}
+    }
+    let l = label.to_ascii_lowercase();
+    let words: Vec<&str> = l.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let has = |w: &str| words.contains(&w);
+    if l.ends_with(" in)") {
+        "1 in N"
+    } else if has("zooms") {
+        "zooms"
+    } else if has("chunks") && !l.contains("per chunk") {
+        "chunks"
+    } else if l.contains("per chunk") || has("attempts") {
+        "per chunk"
+    } else if has("y") || has("height") || has("level") {
+        "y (layer)"
+    } else if has("thickness") || has("layers") {
+        "layers"
+    } else if has("size") || has("radius") {
+        "blocks"
+    } else if has("weight") {
+        "weight"
+    } else if has("factor") || has("scale") || has("divisor") || has("ratio") {
+        "factor"
+    } else if has("temperature") {
+        "temperature"
+    } else if matches!(kind, Kind::Int { .. }) {
+        "whole number"
+    } else {
+        "number"
+    }
+}
+
+/// Whether the unit says something worth printing after the control (a bare "number" does not).
+pub fn unit_is_shown(unit: &str) -> bool {
+    !matches!(unit, "number" | "whole number" | "on / off" | "choice" | "biome" | "block id" | "name")
+}
+
+/// What an edit of the value does to the preview: the first sentence of its page's wiring text ("Shown in the seed map ... and the 3D view").
+pub fn effect_of(pattern: &str) -> &'static str {
+    let Some((page, _)) = locate(pattern) else { return "" };
+    let text = page.wiring().text;
+    match text.find(". ") {
+        Some(i) => &text[..=i],
+        None => text,
+    }
+}
+
+/// The tooltip of a whole row: what the value does, then vanilla value, range, unit and what the preview redoes.
+pub fn row_tip(spec: &Spec, vanilla: Option<&Value>) -> String {
+    let mut t = loose_tip(spec.label, spec.tip, spec.kind, vanilla.map(|v| show_value(Some(spec), v)));
+    let effect = effect_of(spec.pat);
+    if !effect.is_empty() {
+        t.push_str("\nPreview: ");
+        t.push_str(effect);
+    }
+    t
+}
+
+/// The tooltip of a control without a spec: the text, then the vanilla value (when known), the range and the unit.
+pub fn loose_tip(label: &str, tip: &str, kind: Kind, vanilla: Option<String>) -> String {
+    let mut t = tip.to_string();
+    let mut facts = Vec::new();
+    if let Some(v) = vanilla {
+        facts.push(format!("Vanilla: {v}"));
+    }
+    let range = range_text(kind);
+    if !range.is_empty() {
+        facts.push(format!("Range: {range}"));
+    }
+    facts.push(format!("Unit: {}", unit_for(label, kind)));
+    t.push_str("\n\n");
+    t.push_str(&facts.join("   "));
+    t
+}
+
 /// The range of a control as text for the row.
 pub fn range_text(kind: Kind) -> String {
     match kind {
@@ -788,6 +878,27 @@ mod tests {
         for s in SPECS {
             assert!(patterns.contains(s.pat), "spec {} has no value in a GenConfig", s.pat);
         }
+    }
+
+    /// ST-1: no field without a tooltip and a unit, and the tooltip of a row says the vanilla value, range, unit.
+    #[test]
+    fn every_field_has_a_tooltip_and_a_unit() {
+        let doc = vanilla_doc();
+        for s in SPECS {
+            assert!(s.tip.trim().len() >= 8, "{} has no real tooltip", s.pat);
+            assert!(!unit_of(s).is_empty(), "{} has no unit", s.pat);
+            let vanilla = crate::model::get(&doc, &s.pat.replace("[]", "[0]"));
+            let tip = row_tip(s, vanilla);
+            assert!(tip.starts_with(s.tip) && tip.contains("Unit: "), "{}: {tip}", s.pat);
+        }
+        let by = |pat: &str| unit_of(spec_for(pat).unwrap());
+        assert_eq!(by("terrain.sea_level"), "y (layer)");
+        assert_eq!(by("ores[].size"), "blocks");
+        assert_eq!(by("layers.hills_chance"), "1 in N");
+        assert_eq!(by("carvers.range"), "chunks");
+        assert_eq!(by("ores[].count"), "per chunk");
+        assert_eq!(by("carvers.caves.enabled"), "on / off");
+        assert!(row_tip(spec_for("terrain.sea_level").unwrap(), Some(&serde_json::json!(63))).contains("Vanilla: 63"));
     }
 
     #[test]

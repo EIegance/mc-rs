@@ -6,7 +6,7 @@ use mc_worldgen_config::Issue;
 use serde_json::{json, Value};
 
 use crate::model::get;
-use crate::schema::{self, biome_name, block_name, instances, range_text, show_value, Inst, Kind, Page, Section, Spec};
+use crate::schema::{self, biome_name, block_name, instances, show_value, Inst, Kind, Page, Section, Spec};
 use crate::theme;
 
 /// An edit asked for by a control.
@@ -178,9 +178,50 @@ fn num_text(v: f64) -> String {
     }
 }
 
-/// One control. Returns the new value when the user changed it.
+/// A test frame: runs the closure in one egui pass and drops the texture changes it made (the checked profile panics on a
+/// `TexturesDelta` that is dropped while it still holds changes; a test has no renderer to hand them to).
+#[cfg(test)]
+pub(crate) fn test_frame(ctx: &egui::Context, add: impl FnMut(&mut Ui)) {
+    let mut out = ctx.run_ui(egui::RawInput::default(), add);
+    out.textures_delta.clear();
+}
+
+/// What the shell tells the pages each frame (through the egui context, so the pages' signatures stay as they are): the "changed only"
+/// filter and the row a search hit asks to flash.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct UiFlags {
+    pub changed_only: bool,
+    /// The spec pattern of the row to flash and the time (egui seconds) the flash ends.
+    pub flash: Option<(String, f64)>,
+}
+
+pub fn publish_flags(ctx: &egui::Context, flags: UiFlags) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("studio-ui-flags"), flags));
+}
+
+pub fn flags(ctx: &egui::Context) -> UiFlags {
+    ctx.data(|d| d.get_temp::<UiFlags>(egui::Id::new("studio-ui-flags"))).unwrap_or_default()
+}
+
+/// Whether a slider suits the range: a small bounded one.
+fn slider_range(kind: Kind) -> Option<(f64, f64)> {
+    match kind {
+        Kind::Int { lo, hi } if lo != i32::MIN && hi != i32::MAX && (hi as i64 - lo as i64) <= 300 => Some((lo as f64, hi as f64)),
+        Kind::Float { lo, hi, open_lo: false } if lo.is_finite() && hi.is_finite() && hi - lo <= 8.0 => Some((lo, hi)),
+        Kind::Dec { lo, hi, .. } if lo.is_finite() && hi.is_finite() && hi - lo <= 100.0 => Some((lo, hi)),
+        _ => None,
+    }
+}
+
+/// One control as a plain editing box. Returns the new value when the user changed it.
 pub(crate) fn control(ui: &mut Ui, id: &str, kind: Kind, cur: &Value, error: bool) -> Option<Value> {
+    control_ex(ui, id, kind, cur, error, false)
+}
+
+/// [`control`]; with `slider` a small bounded number gets a slider (with its editing box) instead of a bare box.
+pub(crate) fn control_ex(ui: &mut Ui, id: &str, kind: Kind, cur: &Value, error: bool, slider: bool) -> Option<Value> {
     let mut out = None;
+    let range = if slider { slider_range(kind) } else { None };
     ui.scope(|ui| {
         if error {
             let stroke = egui::Stroke::new(1.5, ui.visuals().error_fg_color);
@@ -188,23 +229,36 @@ pub(crate) fn control(ui: &mut Ui, id: &str, kind: Kind, cur: &Value, error: boo
             w.inactive.bg_stroke = stroke;
             w.hovered.bg_stroke = stroke;
         }
+        ui.spacing_mut().slider_width = 110.0;
         match kind {
             Kind::Int { lo, hi } => {
                 let mut n = cur.as_i64().unwrap_or(0).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-                if ui.add(egui::DragValue::new(&mut n).speed(int_speed(lo, hi))).changed() {
+                let changed = match range {
+                    Some(_) => ui.add(egui::Slider::new(&mut n, lo..=hi).clamping(egui::SliderClamping::Never)).changed(),
+                    None => ui.add(egui::DragValue::new(&mut n).speed(int_speed(lo, hi))).changed(),
+                };
+                if changed {
                     out = Some(json!(n));
                 }
             }
-            Kind::Dec { step, .. } => {
+            Kind::Dec { lo, hi, step } => {
                 let mut n = cur.as_f64().unwrap_or(0.0);
-                if ui.add(egui::DragValue::new(&mut n).speed(step).max_decimals(4)).changed() && n.is_finite() {
+                let changed = match range {
+                    Some(_) => ui.add(egui::Slider::new(&mut n, lo..=hi).clamping(egui::SliderClamping::Never).max_decimals(4)).changed(),
+                    None => ui.add(egui::DragValue::new(&mut n).speed(step).max_decimals(4)).changed(),
+                };
+                if changed && n.is_finite() {
                     out = Some(dec_json(n));
                 }
             }
             Kind::Float { lo, hi, .. } => {
                 let mut n = cur.as_f64().unwrap_or(0.0);
                 let speed = float_speed(lo, hi, n);
-                if ui.add(egui::DragValue::new(&mut n).speed(speed).max_decimals(6)).changed() && n.is_finite() {
+                let changed = match range {
+                    Some(_) => ui.add(egui::Slider::new(&mut n, lo..=hi).clamping(egui::SliderClamping::Never).max_decimals(6)).changed(),
+                    None => ui.add(egui::DragValue::new(&mut n).speed(speed).max_decimals(6)).changed(),
+                };
+                if changed && n.is_finite() {
                     out = Some(json!(round6(n)));
                 }
             }
@@ -261,53 +315,96 @@ fn read_only_text(cur: &Value, spec: &Spec) -> String {
     }
 }
 
-/// One row of a value grid: label, control, reset, info (vanilla value, range, problems).
+/// The unit text after a control (nothing for a bare number).
+pub(crate) fn unit_text(ui: &mut Ui, label: &str, kind: Kind) {
+    let unit = schema::unit_for(label, kind);
+    if schema::unit_is_shown(unit) {
+        ui.weak(RichText::new(unit).small());
+    }
+}
+
+/// The reset-to-vanilla icon button (`can`: the value differs and can be reset). Returns whether it was clicked.
+pub(crate) fn reset_button(ui: &mut Ui, can: bool, vanilla: Option<String>) -> bool {
+    let text = RichText::new("\u{21BA}").size(14.0);
+    let b = ui.add_enabled(can, egui::Button::new(text).small().frame(false));
+    let b = match vanilla {
+        Some(v) if can => b.on_hover_text(format!("Reset to the vanilla value ({v})")),
+        Some(v) => b.on_disabled_hover_text(format!("Already the vanilla value ({v})")),
+        None => b.on_disabled_hover_text("No vanilla value to go back to"),
+    };
+    can && b.clicked()
+}
+
+/// One row of a value grid, the same everywhere: a dot when changed + label | control (slider for a small range) + unit | reset |
+/// problems. The tooltip of the whole row says what the value does, the vanilla value, range, unit and what the preview redoes.
 fn row(ui: &mut Ui, cx: &Cx, inst: &Inst, ops: &mut Vec<Op>, all_biomes: bool) {
     let Some(spec) = inst.spec else { return };
     let Some(cur) = get(cx.cur, &inst.path) else { return };
     let vanilla = cx.vanilla_value(&inst.path);
     let changed = cx.changed(&inst.path);
     let problems = cx.problems(&inst.path, spec);
+    let fl = flags(ui.ctx());
+    if fl.changed_only && !changed && problems.is_empty() {
+        return;
+    }
+    let flashing = fl.flash.as_ref().is_some_and(|(pat, until)| *pat == inst.pattern && ui.input(|i| i.time) < *until);
+    let tip = schema::row_tip(spec, vanilla);
 
     let mut label = RichText::new(inst.label());
     if changed {
         label = label.strong().color(accent(ui));
     }
-    ui.label(label).on_hover_text(spec.tip);
+    if flashing {
+        label = label.background_color(accent(ui).gamma_multiply(0.35));
+    }
+    let label_resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // (a dot in front of a changed row; an unchanged row keeps the room so the labels line up)
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+            if changed {
+                ui.painter().circle_filled(dot.center(), 3.0, accent(ui));
+            }
+            ui.label(label)
+        })
+        .response;
+    if flashing {
+        label_resp.scroll_to_me(Some(egui::Align::Center));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    let label_resp = label_resp.on_hover_text(&tip);
+    // (MC_STUDIO_TIP=<spec pattern>: that row's tooltip is shown without the pointer, for a screenshot)
+    static FORCE_TIP: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    if FORCE_TIP.get_or_init(|| std::env::var("MC_STUDIO_TIP").ok()).as_deref() == Some(inst.pattern.as_str()) {
+        label_resp.show_tooltip_text(&tip);
+    }
 
     if matches!(spec.kind, Kind::ReadOnly) {
-        ui.label(read_only_text(cur, spec));
+        ui.label(read_only_text(cur, spec)).on_hover_text(&tip);
     } else {
         ui.add_enabled_ui(!cx.read_only, |ui| {
-            if let Some(v) = control(ui, &inst.path, spec.kind, cur, !problems.is_empty()) {
-                let all = if all_biomes { all_biomes_edit(cx.cur, &inst.path, &v) } else { None };
-                ops.push(all.unwrap_or_else(|| Op::Set(inst.path.clone(), v)));
-            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if let Some(v) = control_ex(ui, &inst.path, spec.kind, cur, !problems.is_empty(), true) {
+                    let all = if all_biomes { all_biomes_edit(cx.cur, &inst.path, &v) } else { None };
+                    ops.push(all.unwrap_or_else(|| Op::Set(inst.path.clone(), v)));
+                }
+                unit_text(ui, spec.label, spec.kind);
+            });
         })
         .response
-        .on_hover_text(spec.tip);
+        .on_hover_text(&tip);
     }
 
     let can_reset = changed && vanilla.is_some() && !cx.read_only && !matches!(spec.kind, Kind::ReadOnly);
-    let reset = ui.add_enabled(can_reset, egui::Button::new("Reset").small());
-    if let Some(v) = vanilla {
-        let reset = reset.on_hover_text(format!("Back to the vanilla value ({})", show_value(Some(spec), v)));
-        if reset.clicked() {
+    if reset_button(ui, can_reset, vanilla.map(|v| show_value(Some(spec), v))) {
+        if let Some(v) = vanilla {
             ops.push(Op::Set(inst.path.clone(), v.clone()));
         }
     }
 
     ui.vertical(|ui| {
-        ui.set_max_width(260.0);
-        let mut info = match vanilla {
-            Some(v) => format!("vanilla {}", show_value(Some(spec), v)),
-            None => "no vanilla value".to_string(),
-        };
-        let range = range_text(spec.kind);
-        if !range.is_empty() {
-            info.push_str(&format!("   ({range})"));
-        }
-        ui.weak(info);
+        ui.set_max_width(300.0);
         for p in problems {
             ui.colored_label(ui.visuals().error_fg_color, &p.message);
         }
@@ -344,12 +441,20 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
         }
     });
     let insts = instances(cx.cur);
+    let fl = flags(ui.ctx());
+    if fl.changed_only {
+        ui.colored_label(accent(ui), "Changed only: rows that differ from vanilla (or have a problem). Turn it off in the sidebar or with Ctrl+D.");
+    }
     for (n, section) in page.sections().iter().enumerate() {
         match section {
             Section::Fields(title, _) => {
+                let rows: Vec<&Inst> = insts.iter().filter(|i| section.covers(&i.pattern)).collect();
+                if fl.changed_only && !rows.iter().any(|i| cx.changed(&i.path) || i.spec.is_some_and(|s| !cx.problems(&i.path, s).is_empty())) {
+                    continue;
+                }
                 collapsing_open(ui, title, &format!("sec-{}-{n}", page.title()), |ui| {
                     grid(ui, ("grid", page.title(), n), |ui| {
-                        for i in insts.iter().filter(|i| section.covers(&i.pattern)) {
+                        for i in rows {
                             row(ui, cx, i, ops, false);
                         }
                     });
@@ -542,6 +647,9 @@ fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>, which: OreList)
         let mut removed = None;
         for i in 0..list.len() {
             let any_changed = insts.iter().filter(|n| n.pattern.starts_with(&prefix) && n.idx.first() == Some(&i)).any(|n| cx.changed(&n.path));
+            if flags(ui.ctx()).changed_only && !any_changed {
+                continue;
+            }
             let mut title = RichText::new(ore_title(cx, which, i));
             if any_changed {
                 title = title.strong().color(accent(ui));

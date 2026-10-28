@@ -448,7 +448,7 @@ mod tests {
         for (doc, read_only) in [(noise_doc, false), (y_doc.clone(), false), (y_doc, true), (none_doc, false)] {
             let cx = Cx { cur: &doc, vanilla: &vanilla, issues: &[], read_only, focus_ore: None, reg_ids: &[] };
             let mut ops = Vec::new();
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| graph(ui, &cx, 0, &mut ops));
+            crate::ui_pages::test_frame(&ctx, |ui| graph(ui, &cx, 0, &mut ops));
             assert!(ops.is_empty(), "{ops:?}");
         }
     }

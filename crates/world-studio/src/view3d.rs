@@ -380,6 +380,43 @@ impl View3d {
         self.mode
     }
 
+    /// ST-1 shortcut `C`: the next camera mode (orbit, fly, isometric).
+    pub fn next_camera(&mut self) {
+        let next = match self.cam.mode {
+            CamMode::Orbit => CamMode::Fly,
+            CamMode::Fly => CamMode::Iso,
+            CamMode::Iso => CamMode::Orbit,
+        };
+        self.cam.set_mode(next);
+    }
+
+    /// ST-1 shortcut `R`: frame the whole area again.
+    pub fn reset_camera(&mut self) {
+        self.reframe(self.cam.mode);
+    }
+
+    /// The preview statistics for the app's status bar (ST-1: they no longer sit under the viewport).
+    pub fn stats_text(&self) -> String {
+        let (drawn, tris) = {
+            let g = self.renderer.shared.lock().unwrap();
+            (g.drawn, g.triangles)
+        };
+        let mut s = format!("{n}x{n} chunks, {} faces, {drawn} draw calls, {}k triangles", self.status_faces, tris / 1000, n = self.n);
+        if let Some(r) = self.gen.raw_ms {
+            s += &format!(" | terrain+caves {r} ms");
+        }
+        if let Some(f) = self.gen.full_ms {
+            s += &format!(", decorated {f} ms");
+        }
+        if let Some(m) = self.mesh_ms {
+            s += &format!(", mesh {m} ms");
+        }
+        if let Some(t) = self.first_view {
+            s += &format!(", first view {} ms", t.as_millis());
+        }
+        s
+    }
+
     /// What is being remade, for the "regenerating" line: (text, done, total). `None` when the view is up to date.
     pub fn progress(&self) -> Option<(String, usize, usize)> {
         if self.blend_on && self.blend.running {
@@ -685,7 +722,7 @@ impl View3d {
         self.schedule_mesh(&ctx);
         self.drain_mesh();
 
-        self.controls(ui);
+        egui::CollapsingHeader::new("View options").default_open(true).show(ui, |ui| self.controls(ui));
         self.viewport(ui, &ctx);
         self.status(ui);
         let busy = self.gen.running || self.blend.running || self.mesher.as_ref().is_some_and(|m| m.busy) || self.data_rev != self.meshed_rev || self.renderer.pending() > 0;
@@ -786,36 +823,32 @@ impl View3d {
                 }
             }
         });
-        self.look_controls(ui);
     }
 
-    /// The look row (ST-2): the switches of `ViewLook`.
-    fn look_controls(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Look");
-            let l = &mut self.look;
-            egui::ComboBox::from_id_salt("look_aa")
-                .selected_text(match l.aa {
-                    Aa::Off => "No AA",
-                    Aa::Fxaa => "FXAA",
-                    Aa::Taa => "TAA",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut l.aa, Aa::Off, "No AA");
-                    ui.selectable_value(&mut l.aa, Aa::Fxaa, "FXAA").on_hover_text("One cheap pass over the picture");
-                    ui.selectable_value(&mut l.aa, Aa::Taa, "TAA").on_hover_text("Smoother when the camera is still, a few frames to settle");
-                });
-            ui.checkbox(&mut l.mips, "Smooth textures").on_hover_text("Mip maps and anisotropic filtering: no shimmer on far terrain");
-            ui.checkbox(&mut l.fog, "Haze").on_hover_text("Distance haze toward the sky colour");
-            ui.checkbox(&mut l.sky, "Sky");
-            ui.checkbox(&mut l.sun, "Sun tint").on_hover_text("Warm light on sunny faces, cool on shaded ones");
-            ui.checkbox(&mut l.grade, "Colour grade").on_hover_text("Mild contrast, saturation and vignette");
-            let mut outline = l.outline != Outline::Off;
-            if ui.checkbox(&mut outline, "Outline").on_hover_text("Dark lines along the edges of shapes (isometric view)").changed() {
-                l.outline = if outline { Outline::Iso } else { Outline::Off };
-            }
-            ui.checkbox(&mut l.ore_ghost, "Ghost ore view").on_hover_text("The ore view draws the dimmed world as one clear layer with the ores on top");
-        });
+    /// The look switches of `ViewLook` (ST-2), as the View menu shows them (ST-1: they left the 3D toolbar).
+    pub fn look_menu(&mut self, ui: &mut egui::Ui) {
+        let l = &mut self.look;
+        egui::ComboBox::from_id_salt("look_aa")
+            .selected_text(match l.aa {
+                Aa::Off => "No anti-aliasing",
+                Aa::Fxaa => "FXAA",
+                Aa::Taa => "TAA",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut l.aa, Aa::Off, "No anti-aliasing");
+                ui.selectable_value(&mut l.aa, Aa::Fxaa, "FXAA").on_hover_text("One cheap pass over the picture");
+                ui.selectable_value(&mut l.aa, Aa::Taa, "TAA").on_hover_text("Smoother when the camera is still, a few frames to settle");
+            });
+        ui.checkbox(&mut l.mips, "Smooth textures").on_hover_text("Mip maps and anisotropic filtering: no shimmer on far terrain");
+        ui.checkbox(&mut l.fog, "Haze").on_hover_text("Distance haze toward the sky colour");
+        ui.checkbox(&mut l.sky, "Sky").on_hover_text("A gradient sky instead of a flat colour");
+        ui.checkbox(&mut l.sun, "Sun tint").on_hover_text("Warm light on sunny faces, cool on shaded ones");
+        ui.checkbox(&mut l.grade, "Colour grade").on_hover_text("Mild contrast, saturation and vignette");
+        let mut outline = l.outline != Outline::Off;
+        if ui.checkbox(&mut outline, "Outline").on_hover_text("Dark lines along the edges of shapes (isometric view)").changed() {
+            l.outline = if outline { Outline::Iso } else { Outline::Off };
+        }
+        ui.checkbox(&mut l.ore_ghost, "Ghost ore view").on_hover_text("The ore view draws the dimmed world as one clear layer with the ores on top");
     }
 
     /// The blend preview's row: the switch, the seam highlight, the jump to the edge of the explored land.
@@ -861,7 +894,7 @@ impl View3d {
     fn viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let width = ui.available_width().floor().max(160.0);
         // as tall as the window leaves room for, with two status lines under it
-        let room = ctx.content_rect().bottom() - ui.cursor().min.y - 110.0;
+        let room = ctx.content_rect().bottom() - ui.cursor().min.y - 56.0;
         let height = room.clamp(240.0, width * 0.85);
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click_and_drag());
         // input
@@ -984,37 +1017,10 @@ impl View3d {
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
-        let (drawn, tris) = {
-            let g = self.renderer.shared.lock().unwrap();
-            (g.drawn, g.triangles)
-        };
-        ui.weak(format!(
-            "{n}x{n} chunks around x {}, z {}: {} faces, {} draw calls, {}k triangles",
-            self.centre.0,
-            self.centre.1,
-            self.status_faces,
-            drawn,
-            tris / 1000,
-            n = self.n
-        ));
+        // (ST-1: the counts and timings moved to the status bar, see `stats_text`)
+        ui.weak(format!("Around x {}, z {}", self.centre.0, self.centre.1));
         if self.blend_on {
             self.blend_status(ui);
-        }
-        let mut s = String::new();
-        if let Some(r) = self.gen.raw_ms {
-            s += &format!("terrain+caves {r} ms");
-        }
-        if let Some(f) = self.gen.full_ms {
-            s += &format!(", decorated {f} ms");
-        }
-        if let Some(m) = self.mesh_ms {
-            s += &format!(", mesh {m} ms");
-        }
-        if let Some(t) = self.first_view {
-            s += &format!(", first view {} ms", t.as_millis());
-        }
-        if !s.is_empty() {
-            ui.weak(s);
         }
         if self.n > MAX_FULL {
             ui.weak(format!("Chunks outside the central {MAX_FULL} x {MAX_FULL} are terrain only."));

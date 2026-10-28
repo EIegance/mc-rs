@@ -204,17 +204,19 @@ fn opt_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, parent: &str, key: &str
     let path = format!("{parent}.{key}");
     let cur = get(cx.cur, &path);
     let bad = cx.issues.iter().any(|p| p.path == path);
-    ui.label(label).on_hover_text(tip);
+    let full = crate::schema::loose_tip(label, tip, kind, None);
+    ui.label(label).on_hover_text(&full);
     ui.horizontal(|ui| {
         ui.add_enabled_ui(!cx.read_only, |ui| {
             let mut on = cur.is_some();
-            if ui.checkbox(&mut on, "").on_hover_text(tip).changed() {
+            if ui.checkbox(&mut on, "").on_hover_text(&full).changed() {
                 ops.extend(set_key(cx.cur, parent, key, on.then(|| default.clone())));
             }
             if let Some(v) = cur {
                 if let Some(n) = control(ui, &path, kind, v, bad) {
                     ops.push(Op::Set(path.clone(), n));
                 }
+                crate::ui_pages::unit_text(ui, label, kind);
             }
         });
     });

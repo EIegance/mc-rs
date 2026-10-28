@@ -512,15 +512,19 @@ fn shape_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mu
 pub(crate) fn field_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, path: &str, kind: Kind, ops: &mut Vec<Op>) {
     let Some(cur) = get(cx.cur, path) else { return };
     let bad: Vec<&Issue> = cx.issues.iter().filter(|p| p.path == path).collect();
-    ui.label(label).on_hover_text(tip);
+    let full = crate::schema::loose_tip(label, tip, kind, None);
+    ui.label(label).on_hover_text(&full);
     ui.vertical(|ui| {
         ui.add_enabled_ui(!cx.read_only, |ui| {
-            if let Some(v) = control(ui, path, kind, cur, !bad.is_empty()) {
-                ops.push(Op::Set(path.to_string(), v));
-            }
+            ui.horizontal(|ui| {
+                if let Some(v) = control(ui, path, kind, cur, !bad.is_empty()) {
+                    ops.push(Op::Set(path.to_string(), v));
+                }
+                crate::ui_pages::unit_text(ui, label, kind);
+            });
         })
         .response
-        .on_hover_text(tip);
+        .on_hover_text(&full);
         show_issues(ui, &bad);
     });
     ui.end_row();

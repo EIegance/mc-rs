@@ -159,14 +159,18 @@ pub fn preset_bar(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
 fn field(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, path: &str, label: &str, tip: &str, kind: Kind, hint: String) {
     let Some(cur) = get(cx.cur, path) else { return };
     let problems: Vec<&Issue> = cx.issues.iter().filter(|i| i.path == path).collect();
-    ui.label(label).on_hover_text(tip);
+    let full = crate::schema::loose_tip(label, tip, kind, None);
+    ui.label(label).on_hover_text(&full);
     ui.add_enabled_ui(!cx.read_only, |ui| {
-        if let Some(v) = control(ui, path, kind, cur, !problems.is_empty()) {
-            ops.push(Op::Set(path.to_string(), v));
-        }
+        ui.horizontal(|ui| {
+            if let Some(v) = control(ui, path, kind, cur, !problems.is_empty()) {
+                ops.push(Op::Set(path.to_string(), v));
+            }
+            crate::ui_pages::unit_text(ui, label, kind);
+        });
     })
     .response
-    .on_hover_text(tip);
+    .on_hover_text(&full);
     ui.vertical(|ui| {
         ui.set_max_width(300.0);
         if !hint.is_empty() {
