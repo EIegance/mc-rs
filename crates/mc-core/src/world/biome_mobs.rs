@@ -5,6 +5,7 @@
 //! so a reload keeps them. A world whose config has no biome with a `mobs` block never gets here (`has_biome_mobs` is false).
 
 use super::dmd::set_modifier;
+use crate::math_helper::floor_d;
 use super::*;
 use crate::entity::{attribute_value, Entity, LivingBase};
 use mc_worldgen_config::{BiomeMobs, MobScale};
@@ -202,8 +203,8 @@ mod tests {
         w.apply_biome_mobs(id);
         close(living(&w, id).max_health as f64, hp * 2.5);
         close(living(&w, id).attack_damage_value().unwrap(), dmg * 1.8);
-        // a mob without a melee attack (a creeper) gets no damage modifier, and the rest
-        let c = mob(&mut w, MobKind::Creeper, DEEP_Y as f64);
+        // a mob without an attack damage attribute (a pig) gets no damage modifier, and the rest
+        let c = mob(&mut w, MobKind::Pig, DEEP_Y as f64);
         w.apply_biome_mobs(c);
         assert!(living(&w, c).attack_mods.is_empty());
         assert!(living(&w, c).health_mods.iter().any(|m| m.id == HEALTH_UUID));

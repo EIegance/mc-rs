@@ -425,7 +425,7 @@ impl World {
     /// One mob of the natural spawner: constructed, `setPositionAndAngles` with a `World.random` yaw, `canSpawn`; if
     /// it can, added, then `initialize` (the follow-range bonus from its own Random; a sheep's colour from
     /// `World.random`). A mob that cannot spawn is dropped, its constructor's id and Random seed spent.
-    fn natural_spawn_one(&mut self, name: &str, x: f64, y: f64, z: f64, data: &mut Option<SpawnData>) -> bool {
+    pub(super) fn natural_spawn_one(&mut self, name: &str, x: f64, y: f64, z: f64, data: &mut Option<SpawnData>) -> bool {
         // (WG-G2) with no biome mob modifiers in the config this is the plain call
         if !self.has_biome_mobs() {
             return self.natural_spawn_one_vanilla(name, x, y, z, data);
