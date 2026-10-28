@@ -184,6 +184,8 @@ pub struct Game {
     view_bounds: mc_core::worldgen_ext::WorldBounds,
     /// The saved sky state of a viewed world (a live world carries its own).
     sky: crate::sky::SkyEnv,
+    /// WG-E2: the sky of the band biome the camera is in, faded (see `update_band_sky`); None in every world without band biomes.
+    band_sky: Option<crate::sky::BandSky>,
     /// `GameRenderer.lightmapTexture` and its pixels (`updateLightMap` each frame).
     lightmap: render_gl::LightMapTexture,
     /// `WorldRenderer`'s sky lists (sky planes, stars) and cloud drawing.
@@ -549,6 +551,7 @@ impl Game {
             view_chunks: w.chunks,
             view_bounds,
             sky: w.sky,
+            band_sky: None,
             lightmap: render_gl::LightMapTexture::new(),
             sky_renderer: crate::sky_render::SkyRenderer::new(),
             fog: [0.0; 3],
@@ -945,8 +948,24 @@ impl Game {
         crate::sound::with(|e| e.trace_tick += 1);
     }
 
+    /// WG-E2: one tick of the camera biome's sky fade (`BandSky::step`): the target is the sky colour of the band biome holding the camera, if
+    /// the server defined it. Nothing happens in a world without band biomes (no definitions).
+    fn update_band_sky(&mut self) {
+        if self.band_sky.is_none() && mc_core::client_bands::count() == 0 {
+            return;
+        }
+        let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+        let target = if self.world.as_ref().is_some_and(|w| w.dimension == 0) {
+            self.chunk_at(x >> 4, z >> 4).and_then(|c| mc_core::client_bands::of_cell(c, x & 15, y, z & 15)).map(|b| crate::sky::BandSky::rgb_of(b.sky))
+        } else {
+            None
+        };
+        self.band_sky = crate::sky::BandSky::step(self.band_sky, target);
+    }
+
     fn tick_inner(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
         self.sync_span();
+        self.update_band_sky();
         if self.age % PRUNE_TICKS == 0 {
             self.prune_render_window();
         }
@@ -3688,6 +3707,7 @@ impl Game {
                 dimension: w.dimension,
                 flat: w.generator_flat,
                 temperature: 0.8,
+                band: self.band_sky,
             },
             None => self.sky,
         };
@@ -4359,7 +4379,11 @@ impl Game {
             let b = c.bounds();
             let y = fy.clamp(b.min_y, b.max_y - 1);
             let has_sky = self.has_sky_light();
-            let biome = mc_core::biome::Biome::get(c.biomes[(lz << 4 | lx) as usize] as i32).name;
+            let mut biome = mc_core::biome::Biome::get(c.biomes[(lz << 4 | lx) as usize] as i32).name;
+            // (WG-E2: the band biome of the cell the feet are in, if the server defined one)
+            if let Some(band) = mc_core::client_bands::of_cell(c, lx, y, lz) {
+                biome = band.biome.name;
+            }
             let lc = format!(
                 "lc: {} b: {} bl: {} sl: {} rl: {}",
                 c.highest_section_offset() + 15,

@@ -44,6 +44,7 @@ pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
 pub mod ext_net;
+pub mod biome_net;
 pub mod proto2_net;
 pub mod tickstat;
 pub mod worldgen_admin;
@@ -179,6 +180,8 @@ pub struct ServerPlayer {
     pub skin_uploads: u8,
     /// `MCRS|Proto2` (WG-D5): the protocol v2 negotiation and the band sections this client has (see `proto2_net`).
     pub v2: proto2_net::V2Link,
+    /// `MCRS|Biomes` (WG-E2): the band biome definitions this client has (see `biome_net`).
+    pub biomes: biome_net::BiomeLink,
     /// `ServerPlayerEntity.lastActionTime` (`getTimeMillis()` at the last packet that counts as an action; 0: none yet).
     pub last_action_ms: i64,
 }
@@ -243,6 +246,7 @@ impl ServerPlayer {
             skin: None,
             skin_uploads: 0,
             v2: Default::default(),
+            biomes: Default::default(),
             last_action_ms: 0,
         }
     }
@@ -1003,6 +1007,8 @@ impl Net {
             let ids: Vec<i32> = self.players[idx].removed_entities.drain(..n).collect();
             self.send(idx, tick, &RemoveEntities { ids: Some(ids) });
         }
+        // WG-E2: a world with band biomes: the client gets the definitions before its chunks and the cells right after each chunk packet
+        self.biomes_tick(world, idx);
         if !self.players[idx].pending_chunks.is_empty() {
             let mut list: Vec<(i32, i32)> = Vec::new();
             let mut entities: Vec<(i32, i32, i32)> = Vec::new();
@@ -1035,6 +1041,7 @@ impl Net {
                         self.light_full_chunk_sent(world, key, to);
                     }
                 }
+                self.biomes_send_cells(world, idx, &list);
                 // entityMap.addPlayer(player, chunk): the tracked entities in each chunk are shown to the player
                 for &(cx, cz) in &list {
                     self.entity_map_add_player(world, p.base.network_id, cx, cz);

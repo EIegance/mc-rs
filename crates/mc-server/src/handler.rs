@@ -623,6 +623,7 @@ impl Net {
                     self.ench_register(idx, p.data.as_deref());
                     self.ext_register(idx, p.data.as_deref());
                     self.proto2_register(idx, p.data.as_deref());
+                    self.biomes_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
                 }
                 if ch == mc_net::ench_channel::CHANNEL {

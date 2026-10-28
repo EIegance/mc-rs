@@ -159,6 +159,8 @@ pub enum Event {
     ChunkUnloaded(i32, i32),
     /// WG-D6: the band sections of a column came or went (protocol v2): the render chunks above and below the core band are marked, not the core band's.
     BandsLoaded(i32, i32),
+    /// `MCRS|Biomes` (WG-E2): the column's 3D biome cells arrived; its meshes read them for the tints.
+    BiomesLoaded(i32, i32),
     /// `handleGameEvent` 4: `openScreen(new CreditsScreen())` (the way out of the End; its end answers with `ClientStatus 1`).
     Credits,
     /// The entity the player is riding changed (`attach`): the id, or -1.
@@ -543,6 +545,7 @@ impl Remote {
             if !self.proto2_off {
                 channels.push(mc_net::proto2::CHANNEL);
             }
+            channels.push(mc_net::biome_channel::CHANNEL);
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
         }
@@ -574,6 +577,40 @@ impl Remote {
                 self.note(format!("{}: bounds {}..{}", mc_net::proto2::CHANNEL, b.min_y, b.max_y));
             }
             _ => self.note(format!("{}: refused", mc_net::proto2::CHANNEL)),
+        }
+    }
+
+    /// `MCRS|Biomes` of the server (WG-E2): the band biome definitions of the world (they replace the list) or the 3D biome cells of a column
+    /// (stored in the chunk, which must be there: the server sends them right after the chunk packet). Anything malformed is ignored, and the
+    /// client then reads the column biome everywhere.
+    fn biomes_message(&mut self, data: Option<&[u8]>, world: &mut World, ev: &mut Vec<Event>) {
+        use mc_net::biome_channel::Message;
+        match data.and_then(mc_net::biome_channel::decode) {
+            Some(Message::Defs(defs)) => {
+                let n = defs.len();
+                mc_core::client_bands::set(
+                    defs.into_iter()
+                        .map(|d| {
+                            let biome = mc_core::biome::Biome::custom_raw(i32::from(d.id), &d.title, d.temperature, d.rainfall, 1, 1, d.snowy, d.rainy);
+                            (d.id, mc_core::client_bands::ClientBand { biome, grass: d.grass, foliage: d.foliage, water: d.water, sky: d.sky })
+                        })
+                        .collect(),
+                );
+                self.note(format!("{}: {n} band biome definitions", mc_net::biome_channel::CHANNEL));
+            }
+            Some(Message::Cells { chunk_x, chunk_z, sections }) => {
+                if let Some(chunk) = world.chunk_mut(chunk_x, chunk_z) {
+                    let mut cells = mc_core::band_cells::BiomeCells::new();
+                    for (sy, palette) in sections {
+                        cells.insert_section(sy, palette);
+                    }
+                    // (not cut to the chunk's bounds: they may still be the vanilla ones, the tall world's are echoed after the first chunks; the
+                    // server only sends cells inside its world, and `adopt_bounds` cuts them again if the bounds shrink)
+                    chunk.biome3d = (!cells.is_empty()).then(|| Box::new(cells));
+                    ev.push(Event::BiomesLoaded(chunk_x, chunk_z));
+                }
+            }
+            None => self.note(format!("{}: refused", mc_net::biome_channel::CHANNEL)),
         }
     }
 
@@ -1137,6 +1174,9 @@ impl Remote {
                 if p.channel.to_string() == mc_net::proto2::CHANNEL {
                     self.proto2_message(p.data.as_deref(), world);
                 }
+                if p.channel.to_string() == mc_net::biome_channel::CHANNEL {
+                    self.biomes_message(p.data.as_deref(), world, ev);
+                }
                 if p.channel.to_string() == "MC|TrList" {
                     let data = p.data.unwrap_or_default();
                     match parse_offers(&mut mc_net::In::new(&data)) {
@@ -1416,6 +1456,7 @@ mod predict_tests;
 mod tests {
     use super::*;
 
+    mod biome_tests;
     mod proto2_tests;
 
     /// Packet 54 of a note block: the action for the game, and the note's particle for an instrument other than the harp - not for the harp
@@ -2825,6 +2866,7 @@ mod tests {
                     match e {
                         Event::ChunkLoaded(x, z) | Event::ChunkUnloaded(x, z) => self.mesh.notify_chunk(x, z),
                         Event::BandsLoaded(x, z) => self.mesh.notify_bands(x, z),
+                        Event::BiomesLoaded(x, z) => self.mesh.notify_chunk(x, z),
                         Event::Respawn { dimension, difficulty, .. } => {
                             if dimension != self.dimension {
                                 self.dimension = dimension;

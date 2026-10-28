@@ -73,26 +73,32 @@ impl Biome {
     /// process (a handful of small records; the lookups of a world return the same reference). Its terrain numbers are the plains' (a band biome
     /// shapes nothing, it is only ever read for climate, surface blocks and weather).
     pub fn custom(def: &mc_worldgen_config::BandBiome) -> &'static Biome {
+        Self::custom_raw(def.id, &def.title, def.temperature, def.rainfall, def.top_block, def.filler_block, def.snowy, def.rainy)
+    }
+
+    /// [`Self::custom`] from the plain numbers (the client builds its band biomes from the `MCRS|Biomes` definitions, which carry no blocks).
+    #[allow(clippy::too_many_arguments)]
+    pub fn custom_raw(id: i32, title: &str, temperature: f32, rainfall: f32, top_block: i32, filler_block: i32, snowy: bool, rainy: bool) -> &'static Biome {
         use std::sync::{Mutex, OnceLock};
         type Key = (i32, String, u32, u32, i32, i32, bool, bool);
         static MADE: OnceLock<Mutex<Vec<(Key, &'static Biome)>>> = OnceLock::new();
-        let key: Key = (def.id, def.name.clone(), def.temperature.to_bits(), def.rainfall.to_bits(), def.top_block, def.filler_block, def.snowy, def.rainy);
+        let key: Key = (id, title.to_string(), temperature.to_bits(), rainfall.to_bits(), top_block, filler_block, snowy, rainy);
         let mut made = MADE.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, b)) = made.iter().find(|(k, _)| *k == key) {
             return b;
         }
-        let name: &'static str = Box::leak(def.title.clone().into_boxed_str());
+        let name: &'static str = Box::leak(title.to_string().into_boxed_str());
         let biome: &'static Biome = Box::leak(Box::new(Biome {
-            id: def.id,
+            id,
             name,
             base_height: 0.1,
             height_variation: 0.3,
-            temperature: def.temperature,
-            downfall: def.rainfall,
-            surface_block: def.top_block as u8,
-            subsurface_block: def.filler_block as u8,
-            snowy: def.snowy,
-            rainy: def.rainy,
+            temperature,
+            downfall: rainfall,
+            surface_block: top_block as u8,
+            subsurface_block: filler_block as u8,
+            snowy,
+            rainy,
         }));
         made.push((key, biome));
         biome
