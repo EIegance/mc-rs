@@ -436,6 +436,7 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "lewton",
+ "mc-content",
  "mc-core",
  "mc-golden",
  "mc-jvm",
@@ -2883,6 +2884,7 @@ name = "server-manager"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "mc-content",
  "mc-settings",
  "png",
  "rfd",
@@ -4116,6 +4118,7 @@ name = "world-studio"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "mc-content",
  "mc-core",
  "mc-jvm",
  "mc-worldgen-config",

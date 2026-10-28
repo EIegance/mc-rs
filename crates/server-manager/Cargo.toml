@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 # the registry rows of the extension keys (no dependencies of its own)
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
+# content packs (.mcsp): the Content tab; the pack code of the game (serde and zip only)
+mc-content = { version = "0.1.0", path = "../mc-content" }
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "persistence"] }
 png = "0.18.1"
 rfd = "0.17.2"

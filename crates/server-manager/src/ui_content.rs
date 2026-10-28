@@ -1,0 +1,209 @@
+//! The Content tab (ST-3): the content packs of the profile's world (`<server>/<level-name>/content/`), as lists you can order: add from the
+//! library (`<manager folder>/packs/`, and the old `worldgen-packs/`), add a file, switch a pack off, remove one (with what that means first), put
+//! the previous state back. The format and the rules are `mc-content`. A running server reads the folder when it starts; the World Studio's
+//! "Publish" is the way to change a running server.
+
+use crate::view::ProfileView;
+use eframe::egui::{self, RichText};
+use mc_content::library::{self, LibraryEntry};
+use mc_content::world;
+use std::path::{Path, PathBuf};
+
+#[derive(Default)]
+pub struct State {
+    /// The world folder the lists were read for.
+    loaded_for: Option<PathBuf>,
+    stale: bool,
+    packs: Vec<Used>,
+    warnings: Vec<String>,
+    backups: usize,
+    lib: Vec<LibraryEntry>,
+    lib_pick: usize,
+    message: Option<(bool, String)>,
+    confirm: Option<String>,
+}
+
+struct Used {
+    file: String,
+    name: String,
+    version: String,
+    summary: String,
+    enabled: bool,
+    active: bool,
+    pending_restart: bool,
+    removal: Vec<String>,
+}
+
+impl State {
+    /// Read the world's packs and the library again.
+    pub fn reload(&mut self, world_dir: &Path, app_dir: &Path) {
+        self.packs.clear();
+        self.warnings.clear();
+        match world::open(world_dir) {
+            Ok(Some(c)) => {
+                self.packs = c
+                    .packs
+                    .iter()
+                    .map(|p| Used {
+                        file: p.file.clone(),
+                        name: p.pack.manifest.name.clone(),
+                        version: p.pack.manifest.version.clone(),
+                        summary: p.pack.summary().describe(),
+                        enabled: p.enabled,
+                        active: p.active(),
+                        pending_restart: p.pending_restart,
+                        removal: c.removal_notes(&p.file),
+                    })
+                    .collect();
+                self.warnings = c.warnings.clone();
+            }
+            Ok(None) => {}
+            Err(e) => self.warnings.push(e),
+        }
+        self.backups = world::backup_names(world_dir).len();
+        self.lib = library::list(app_dir, 200).entries;
+        self.lib_pick = self.lib_pick.min(self.lib.len().saturating_sub(1));
+        self.loaded_for = Some(world_dir.to_path_buf());
+        self.stale = false;
+    }
+}
+
+fn say(state: &mut State, r: Result<String, String>) {
+    state.message = Some(match r {
+        Ok(t) => (true, t),
+        Err(e) => (false, e),
+    });
+    state.stale = true;
+}
+
+pub fn content_tab(ui: &mut egui::Ui, view: &mut ProfileView, app_dir: &Path, running: bool) {
+    let world_dir = view.dir.join(view.level_name());
+    if view.content.stale || view.content.loaded_for.as_deref() != Some(world_dir.as_path()) {
+        view.content.reload(&world_dir, app_dir);
+    }
+    let enabled_setting = view.props.get("content-packs").is_none_or(|v| !v.eq_ignore_ascii_case("false"));
+    let state = &mut view.content;
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.label(RichText::new("Content packs").strong());
+        ui.label("Packs add world generation settings (and later entities, structures and loot) to this server's world. Players who join get the packs automatically.");
+        ui.weak(format!("World folder: {}", world::folder(&world_dir).display()));
+        if !enabled_setting {
+            ui.colored_label(ui.visuals().warn_fg_color, "content-packs is false in server.properties: the server ignores this folder. Turn it on in Extensions.");
+        }
+        if running {
+            ui.colored_label(ui.visuals().warn_fg_color, "The server is running: it reads the packs when it starts. Use the World Studio's Publish to change a running server.");
+        }
+        ui.add_space(6.0);
+
+        ui.strong("Packs in this world (applied in order, a later pack wins on the same id)");
+        if state.packs.is_empty() {
+            ui.weak("None.");
+        }
+        let n = state.packs.len();
+        let mut action: Option<Result<String, String>> = None;
+        let mut confirm = state.confirm.clone();
+        egui::Grid::new("content-rows").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+            for (i, p) in state.packs.iter().enumerate() {
+                let label = RichText::new(format!("{} {}", p.name, p.version));
+                ui.label(if p.active { label.strong() } else { label.weak() });
+                let mut note = p.summary.clone();
+                if !p.enabled {
+                    note.push_str("  (off)");
+                } else if !p.active {
+                    note.push_str("  (needs another pack)");
+                }
+                if p.pending_restart {
+                    note.push_str("  (shows after a restart)");
+                }
+                ui.weak(note);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(i > 0, egui::Button::new("Up").small()).clicked() {
+                        action = Some(world::move_pack(&world_dir, &p.file, -1).map(|()| format!("Moved {}.", p.file)));
+                    }
+                    if ui.add_enabled(i + 1 < n, egui::Button::new("Down").small()).clicked() {
+                        action = Some(world::move_pack(&world_dir, &p.file, 1).map(|()| format!("Moved {}.", p.file)));
+                    }
+                    if ui.small_button(if p.enabled { "Off" } else { "On" }).on_hover_text("Keep the file but do not use it").clicked() {
+                        action = Some(world::set_enabled(&world_dir, &p.file, !p.enabled).map(|()| format!("{} is {}.", p.file, if p.enabled { "off" } else { "on" })));
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        confirm = Some(p.file.clone());
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        if let Some(file) = confirm.clone() {
+            match state.packs.iter().find(|p| p.file == file) {
+                Some(p) => {
+                    ui.group(|ui| {
+                        ui.strong(format!("Remove {}?", p.name));
+                        for line in &p.removal {
+                            ui.label(line);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Remove it (backup first)").clicked() {
+                                action = Some(world::remove_pack(&world_dir, &file).map(|_| format!("Removed {file}; a backup was made.")));
+                                confirm = None;
+                            }
+                            if ui.button("Keep it").clicked() {
+                                confirm = None;
+                            }
+                        });
+                    });
+                }
+                None => confirm = None,
+            }
+        }
+        state.confirm = confirm;
+
+        ui.add_space(8.0);
+        ui.strong("Add");
+        if state.lib.is_empty() {
+            ui.weak("The library is empty: put .mcsp files in the packs folder next to this program (old .mcwg files in worldgen-packs are listed too).");
+        } else {
+            ui.horizontal(|ui| {
+                let current = state.lib.get(state.lib_pick).map_or(String::new(), |l| format!("{} {}", l.name, l.version));
+                egui::ComboBox::from_id_salt("content-lib").width(260.0).selected_text(current).show_ui(ui, |ui| {
+                    for (i, l) in state.lib.iter().enumerate() {
+                        ui.selectable_value(&mut state.lib_pick, i, format!("{} {}  ({})", l.name, l.version, l.summary.describe()));
+                    }
+                });
+                if ui.button("Add from library").clicked() {
+                    if let Some(l) = state.lib.get(state.lib_pick) {
+                        action = Some(std::fs::read(&l.path).map_err(|e| e.to_string()).and_then(|b| world::add_pack(&world_dir, &b)).map(|r| format!("{} {} ({}).", if r.replaced { "Updated" } else { "Added" }, r.name, r.summary.describe())));
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Add a pack file ...").clicked() {
+                if let Some(path) = rfd::FileDialog::new().set_title("Pick a content pack").add_filter("Content pack", &["mcsp", "mcwg"]).pick_file() {
+                    action = Some(std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| world::add_pack(&world_dir, &b)).map(|r| format!("{} {} ({}).", if r.replaced { "Updated" } else { "Added" }, r.name, r.summary.describe())));
+                }
+            }
+            let tip = format!("Put the content folder back as it was before the last change ({} backup{} kept)", state.backups, if state.backups == 1 { "" } else { "s" });
+            if ui.add_enabled(state.backups > 0, egui::Button::new("Restore previous")).on_hover_text(tip).clicked() {
+                action = Some(world::restore_latest(&world_dir).map(|b| format!("Restored the backup {b}.")));
+            }
+        });
+        if let Some(r) = action {
+            say(state, r);
+        }
+        if let Some((ok, text)) = &state.message {
+            let color = if *ok { crate_ok(ui) } else { ui.visuals().error_fg_color };
+            ui.colored_label(color, text);
+        }
+        for w in &state.warnings {
+            ui.colored_label(ui.visuals().warn_fg_color, w);
+        }
+    });
+}
+
+fn crate_ok(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(130, 210, 90)
+    } else {
+        egui::Color32::from_rgb(40, 130, 40)
+    }
+}

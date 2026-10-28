@@ -33,6 +33,8 @@ pub struct ProfileView {
     pub ext_pages: Vec<ExtPage>,
     /// The file name of the Extensions page shown; empty: the switches page.
     pub ext_selected: String,
+    /// The Content tab (ST-3).
+    pub content: crate::ui_content::State,
 }
 
 #[derive(Default)]
@@ -66,6 +68,7 @@ impl ProfileView {
             new_value: String::new(),
             ext_pages: Vec::new(),
             ext_selected: String::new(),
+            content: Default::default(),
             dir,
         };
         v.reload_props();

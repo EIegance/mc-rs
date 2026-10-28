@@ -30,6 +30,7 @@ render-vk = { version = "0.1.0", path = "../render-vk", optional = true }
 mc-jvm = { version = "0.1.0", path = "../mc-jvm" }
 mc-core = { version = "0.1.0", path = "../mc-core" }
 mc-net = { version = "0.1.0", path = "../mc-net" }
+mc-content = { version = "0.1.0", path = "../mc-content" }
 aes = "0.8"
 rsa = "0.9"
 rand = "0.8"

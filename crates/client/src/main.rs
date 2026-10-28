@@ -148,6 +148,7 @@ mod pack_meta;
 mod resource_pack_screen;
 mod resource_packs;
 mod resources;
+mod content_screen;
 mod net_client;
 mod scene_entities;
 mod screen;
@@ -3178,6 +3179,7 @@ impl App {
                     generator: 0,
                     generator_options: String::new(),
                     worldgen_preset: None,
+                    content_packs: Vec::new(),
                 }))
             }
             o if o.starts_with("play:") => {
@@ -4684,6 +4686,7 @@ fn main() {
     let height = arg("--height").and_then(|s| s.parse().ok()).unwrap_or(480);
     let game_dir = arg("--gameDir").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let game_dir_for_scene = game_dir.clone();
+    net_client::set_content_cache_dir(&game_dir);
     let event_loop = EventLoop::new().unwrap_or_else(|e| fatal(&e.to_string()));
     // the screenshot oracle and scene runs always render every frame
     let oracle = arg("--screenshot").is_some() || arg("--scene").is_some();

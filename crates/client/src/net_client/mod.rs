@@ -49,6 +49,17 @@ pub struct Settings {
     pub skin: Option<Vec<u8>>,
 }
 
+static CONTENT_CACHE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Where received content packs are cached by hash (`<game dir>/cache/content`); set once at start-up. Unset (tests), a folder in the temp dir.
+pub fn set_content_cache_dir(game_dir: &std::path::Path) {
+    let _ = CONTENT_CACHE.set(mc_content::wire::cache_dir(game_dir));
+}
+
+fn content_cache_dir() -> std::path::PathBuf {
+    CONTENT_CACHE.get().cloned().unwrap_or_else(|| std::env::temp_dir().join("mc-rs-content-cache"))
+}
+
 /// How a connection ended, as `DisconnectedScreen` shows it.
 #[derive(Clone, Debug)]
 pub enum Failure {
@@ -302,6 +313,10 @@ pub struct Remote {
     /// that layout (ENCH-6), so the acknowledgement is on by default; a test can clear it to be a vanilla-like client at an extended
     /// table (lapis from the inventory, the level cost as the green number).
     pub ench_ack: bool,
+    /// `MCRS|Content` (ST-3): this join's download of the server's content packs (None until the server offered any).
+    content: Option<mc_content::wire::ClientSession>,
+    /// The content packs of the server this client holds (name, pack), in the server's order; empty until the whole offer is in.
+    pub content_packs: Vec<(String, mc_content::ContentPack)>,
     /// `MCRS|Ext` (extension `modern-trapdoors`): the server announced the switch, so this client's world predicts the modern placement.
     /// False for a vanilla server, a Rust one without the switch and a client that never registers (it then predicts vanilla). The
     /// world is set from it on every login and dimension change (`game::remote`).
@@ -400,6 +415,8 @@ impl Remote {
             #[cfg(test)]
             vanilla: false,
             ench_ack: true,
+            content: None,
+            content_packs: Vec::new(),
             modern_trapdoors: false,
             proto2: None,
             proto2_off: false,
@@ -546,6 +563,7 @@ impl Remote {
                 channels.push(mc_net::proto2::CHANNEL);
             }
             channels.push(mc_net::biome_channel::CHANNEL);
+            channels.push(mc_content::wire::CHANNEL);
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
         }
@@ -577,6 +595,54 @@ impl Remote {
                 self.note(format!("{}: bounds {}..{}", mc_net::proto2::CHANNEL, b.min_y, b.max_y));
             }
             _ => self.note(format!("{}: refused", mc_net::proto2::CHANNEL)),
+        }
+    }
+
+    /// `MCRS|Content` of the server (ST-3): its offer of content packs (answered with the ones the cache lacks), then their chunks. Each pack is checked
+    /// against its hash and read before it is cached; anything malformed is ignored (the world then plays without the pack data).
+    fn content_message(&mut self, data: Option<&[u8]>) {
+        use mc_content::wire::{self, Message};
+        let Some(msg) = data.and_then(|d| wire::decode(d).ok()) else {
+            self.note(format!("{}: refused", wire::CHANNEL));
+            return;
+        };
+        let send = |this: &mut Self, payloads: Vec<Vec<u8>>| {
+            for p in payloads {
+                this.conn.send(&CustomPayload { channel: JString::from(wire::CHANNEL), size: p.len() as i32, data: Some(p) });
+            }
+        };
+        match msg {
+            Message::Offer(items) => {
+                let mut session = wire::ClientSession::new(content_cache_dir());
+                let n = items.len();
+                match session.on_offer(items) {
+                    Ok(replies) => {
+                        self.note(format!("{}: the server offers {n} pack{} ({} in the cache)", wire::CHANNEL, if n == 1 { "" } else { "s" }, session.from_cache));
+                        if session.is_complete() {
+                            self.content_packs = session.packs();
+                        }
+                        self.content = Some(session);
+                        send(self, replies);
+                    }
+                    Err(e) => self.note(format!("{}: the offer was refused: {e}", wire::CHANNEL)),
+                }
+            }
+            Message::Chunk { index, offset, data } => {
+                let Some(mut session) = self.content.take() else { return };
+                match session.on_chunk(index, offset, &data) {
+                    Ok(ready) => {
+                        if let Some(r) = ready {
+                            self.content_packs = session.packs();
+                            self.note(format!("{}: {} pack{} received", wire::CHANNEL, self.content_packs.len(), if self.content_packs.len() == 1 { "" } else { "s" }));
+                            send(self, vec![r]);
+                        }
+                        self.content = Some(session);
+                    }
+                    Err(e) => self.note(format!("{}: dropped the download: {e}", wire::CHANNEL)),
+                }
+            }
+            // (the server never sends these)
+            Message::Need(_) | Message::Ready => {}
         }
     }
 
@@ -1176,6 +1242,9 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_net::biome_channel::CHANNEL {
                     self.biomes_message(p.data.as_deref(), world, ev);
+                }
+                if p.channel.to_string() == mc_content::wire::CHANNEL {
+                    self.content_message(p.data.as_deref());
                 }
                 if p.channel.to_string() == "MC|TrList" {
                     let data = p.data.unwrap_or_default();

@@ -151,15 +151,25 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         other => return Err(format!("The world type {other} is not known.")),
     };
     let flat = s.generator == 1;
+    // the extension `content-packs`: the packs picked on Create World go into the new world's content folder first; a pack's world gen part makes
+    // the world's own generator config (like the World Generation setting) and becomes its first active one
+    let mut content = None;
+    if !s.content_packs.is_empty() && !flat {
+        notes.extend(crate::content_screen::install_picked(&saves.join(&s.folder), &s.content_packs));
+        content = mc_content::world::open_and_sync(&saves.join(&s.folder)).ok().flatten();
+    }
+    let content_worldgen = content.as_ref().is_some_and(|c| c.worldgen_source().is_some());
     // the extension `worldgen`: the world's own folder, made before the first chunk (one that is already there is used as it is)
-    let worldgen = match s.worldgen_preset.as_deref().filter(|_| !flat) {
+    let preset = s.worldgen_preset.clone().or_else(|| content_worldgen.then(|| "vanilla".to_string()));
+    let worldgen = match preset.as_deref().filter(|_| !flat) {
         None => None,
         Some(preset) => {
             let dir = saves.join(&s.folder);
-            let setup = match mc_core::worldgen_ext::WorldGenSetup::open(&dir)? {
+            let mut setup = match mc_core::worldgen_ext::WorldGenSetup::open(&dir)? {
                 Some(setup) => setup,
                 None => mc_core::worldgen_ext::WorldGenSetup::create(&dir, preset, gen_type)?,
             };
+            mc_server::host::apply_content_worldgen(Some(&mut setup), content.as_mut());
             Some(setup)
         }
     };
@@ -490,6 +500,7 @@ mod tests {
             generator: 0,
             generator_options: String::new(),
             worldgen_preset: None,
+            content_packs: Vec::new(),
         };
         create(&dir, &settings, &tx).map(|_| ()).expect("create");
         let mut regions: HashMap<(i32, i32), RegionFile<MemFile>> = HashMap::new();
@@ -527,6 +538,7 @@ mod tests {
             generator: 0,
             generator_options: String::new(),
             worldgen_preset: None,
+            content_packs: Vec::new(),
         };
         let rx = start_create_only(dir.clone(), settings);
         let result = loop {

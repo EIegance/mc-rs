@@ -119,7 +119,7 @@ fn load_content(dir: &std::path::Path) -> Option<mc_content::WorldContent> {
 
 /// The extension `content-packs`: the world gen part of the world's packs becomes a new active version of the world's config once (the lock
 /// remembers which pack it took over, so a config published by hand later is not undone at the next start).
-fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::WorldGenSetup>, content: Option<&mut mc_content::WorldContent>) {
+pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::WorldGenSetup>, content: Option<&mut mc_content::WorldContent>) {
     let (Some(w), Some(c)) = (worldgen, content) else { return };
     let Some(src) = c.worldgen_pending() else { return };
     let (file, sha, pack) = (src.file.clone(), src.sha256.clone(), src.pack.clone());

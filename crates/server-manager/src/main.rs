@@ -16,6 +16,7 @@ mod layout;
 mod lists;
 mod profiles;
 mod props;
+mod ui_content;
 mod ui_ext;
 mod ui_misc;
 mod ui_props;
@@ -60,16 +61,18 @@ enum Tab {
     Properties,
     Players,
     Worlds,
+    Content,
     Files,
     Extensions,
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 6] = [
+    const ALL: [(Tab, &'static str); 7] = [
         (Tab::Console, "Console"),
         (Tab::Properties, "Properties"),
         (Tab::Players, "Players"),
         (Tab::Worlds, "Worlds"),
+        (Tab::Content, "Content"),
         (Tab::Files, "Files"),
         (Tab::Extensions, "Extensions"),
     ];
@@ -743,6 +746,11 @@ impl eframe::App for App {
                 Tab::Worlds => {
                     if let Some(v) = self.view.as_mut() {
                         actions = ui_misc::worlds_tab(ui, v, running, busy);
+                    }
+                }
+                Tab::Content => {
+                    if let Some(v) = self.view.as_mut() {
+                        ui_content::content_tab(ui, v, &self.layout.app_dir, running);
                     }
                 }
                 Tab::Files => {
