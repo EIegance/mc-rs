@@ -82,6 +82,8 @@ pub struct OverworldGenerator {
     shaping: Option<shaping::Shaping>,
     /// The surface rules of the config's custom biomes (WG-F2). `None` = the biomes' own top / filler blocks.
     rules: Option<shaping::RuleSet>,
+    /// Noise-biome windows of a config with a wide blend kernel (WG-F2), made once for 4 x 4 chunks: `(x, z, ids)` of the cell origin.
+    noise_tiles: Vec<(i32, i32, Vec<i32>)>,
 }
 
 /// The shape of one column of the density grid (see `height_map`).
@@ -163,6 +165,7 @@ impl OverworldGenerator {
             last_cells: None,
             shaping,
             rules,
+            noise_tiles: Vec::new(),
         }
     }
 
@@ -289,13 +292,41 @@ impl OverworldGenerator {
         let (sx, sz) = (cells + 1, cells + 1);
         // (a wide blend kernel needs more biome cells round the 5 x 5 columns than the vanilla 2)
         let margin = self.shaping.as_ref().map_or(2, |s| s.margin);
-        let noise_biomes = self.biome_source.get_noise_biomes(
-            chunk_x.wrapping_mul(4).wrapping_sub(margin),
-            chunk_z.wrapping_mul(4).wrapping_sub(margin),
-            sx + 2 * margin + 1,
-            sz + 2 * margin + 1,
-        );
+        let noise_biomes = if margin > 2 {
+            self.wide_noise_biomes(chunk_x, chunk_z, margin, sx + 2 * margin + 1, sz + 2 * margin + 1)
+        } else {
+            self.biome_source.get_noise_biomes(chunk_x.wrapping_mul(4).wrapping_sub(2), chunk_z.wrapping_mul(4).wrapping_sub(2), sx + 5, sz + 5)
+        };
         self.height_map(&noise_biomes, margin, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, rows, sz, early_out)
+    }
+
+    /// The noise-biome cells `(chunk * 4 - margin) .. + w` of a chunk for a wide blend kernel (WG-F2). The layers give the same ids whatever window
+    /// they are asked for, so the window is cut from a tile of 4 x 4 chunks that is made once (a 37 x 37 window per chunk would cost a third of
+    /// a chunk's terrain time).
+    fn wide_noise_biomes(&mut self, chunk_x: i32, chunk_z: i32, margin: i32, w: i32, h: i32) -> Vec<i32> {
+        const TILE: i32 = 4;
+        let side = TILE * 4 + 2 * margin + 2;
+        let tile_x = chunk_x.div_euclid(TILE).wrapping_mul(TILE * 4).wrapping_sub(margin);
+        let tile_z = chunk_z.div_euclid(TILE).wrapping_mul(TILE * 4).wrapping_sub(margin);
+        let at = match self.noise_tiles.iter().position(|t| t.0 == tile_x && t.1 == tile_z) {
+            Some(i) => i,
+            None => {
+                let ids = self.biome_source.get_noise_biomes(tile_x, tile_z, side, side);
+                if self.noise_tiles.len() >= 6 {
+                    self.noise_tiles.remove(0);
+                }
+                self.noise_tiles.push((tile_x, tile_z, ids));
+                self.noise_tiles.len() - 1
+            }
+        };
+        let ids = &self.noise_tiles[at].2;
+        let (ox, oz) = (chunk_x.wrapping_mul(4).wrapping_sub(margin).wrapping_sub(tile_x), chunk_z.wrapping_mul(4).wrapping_sub(margin).wrapping_sub(tile_z));
+        let mut out = Vec::with_capacity((w * h) as usize);
+        for j in 0..h {
+            let from = (ox + (oz + j) * side) as usize;
+            out.extend_from_slice(&ids[from..from + w as usize]);
+        }
+        out
     }
 
     /// The trilinear interpolation of a density grid into stone / water (below the column's sea level, `sea[x | z << 4]`) / air.
@@ -583,7 +614,7 @@ impl OverworldGenerator {
         let cells = self.last_cells.as_ref();
         let config = &*self.config;
         // (WG-F2) the surface rules of the custom biomes in this chunk
-        let chunk_rules = self.rules.as_ref().and_then(|r| r.chunk(chunk_x, chunk_z, blocks, biomes));
+        let chunk_rules = self.rules.as_ref().and_then(|r| r.chunk(chunk_x, chunk_z, blocks, biomes)).map(Box::new);
         let depth_buffer = self.surface.get_region(
             None,
             chunk_x.wrapping_mul(16),

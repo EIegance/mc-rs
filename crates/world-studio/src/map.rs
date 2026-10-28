@@ -66,9 +66,9 @@ pub fn palette_name(pal: &[Custom], id: u8) -> String {
     pal.iter().find(|c| c.id == id).map_or_else(|| biome_name(id).to_string(), |c| c.title.clone())
 }
 
-/// What the terrain stage reads of the custom biomes: their heights (the key of the map's height pass).
+/// What the terrain stage reads of the custom biomes: their heights, shaping and surface rules (the key of the map's height pass).
 fn shape_key(gen: &GenConfig) -> String {
-    gen.band_biomes.iter().map(|b| format!("{}:{:?}:{:?};", b.id, b.base_height, b.height_variation)).collect()
+    gen.band_biomes.iter().map(|b| format!("{}:{:?}:{:?}:{:?}:{:?};", b.id, b.base_height, b.height_variation, b.shaping, b.surface_rules)).collect()
 }
 
 /// Highest y of the terrain stage's 128-high column array.
@@ -1249,6 +1249,79 @@ mod tests {
         c.name = "Surface biomes".into();
         c.gen = custom_config();
         crate::model::save_pack(std::path::Path::new(&out), &c).unwrap();
+    }
+
+    /// WG-F2: a terraced, cliffy highland biome with a wide blend radius, placed among the vanilla biomes (the screenshots of the shaping toolkit).
+    fn shaped_config() -> GenConfig {
+        use mc_worldgen_config::*;
+        let mut c = GenConfig::default();
+        c.terrain.max_height = 256;
+        let mut b = BandBiome::frozen_peaks();
+        b.name = "terraced_highlands".into();
+        b.title = "Terraced Highlands".into();
+        b.id = 40;
+        b.decorator.biome = 40;
+        b.kind = BiomeKind::ExtremeHills;
+        b.snowy = false;
+        b.temperature = 0.4;
+        b.top_block = 2;
+        b.filler_block = 3;
+        b.colors.grass = 0x6FA85C;
+        b.base_height = Some(0.9);
+        b.height_variation = Some(0.7);
+        b.shaping = Some(BiomeShaping {
+            ridged: Some(NoiseTerm::new(170.0, 70.0, 3)),
+            terraces: Some(Terraces { step: 10.0, smoothness: 0.0 }),
+            cliffs: Some(Cliffs { scale: 110.0, height: 30.0, threshold: 0.55, sharpness: 1.0 }),
+            peak_height: Some(190),
+            blend_radius: Some(64),
+            ..Default::default()
+        });
+        let mut high = SurfaceRule::new(1, 1);
+        high.min_y = Some(120);
+        let mut steep = SurfaceRule::new(13, 3);
+        steep.min_slope = Some(1.6);
+        b.surface_rules = vec![high, steep];
+        c.band_biomes = vec![b];
+        c.layers.placements = vec![BiomePlacement { biome: 40, climate: Climate::Any, weight: 2.5 }];
+        c
+    }
+
+    /// Writes the shaped config as a pack and prints a spot where its biome meets plains (`MC_F2_PACK_OUT=<file> cargo test ... -- --ignored write_the_f2_pack --nocapture`).
+    #[test]
+    #[ignore]
+    fn write_the_f2_pack() {
+        let out = std::env::var("MC_F2_PACK_OUT").expect("MC_F2_PACK_OUT");
+        let mut c = mc_worldgen_config::WorldgenConfig::vanilla();
+        c.name = "Terraced highlands".into();
+        c.gen = shaped_config();
+        assert!(c.validate().is_empty(), "{:?}", c.validate());
+        crate::model::save_pack(std::path::Path::new(&out), &c).unwrap();
+        let want: Option<i64> = std::env::var("MC_F2_SEED").ok().and_then(|v| v.parse().ok());
+        let cfg = c.gen.clone();
+        let (seed, spot) = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                for seed in want.map_or(1..200, |s| s..s + 1) {
+                    let mut src = mc_core::biome_source::BiomeSource::with_gen_config(seed, &cfg);
+                    let (w, h, x0, z0) = (400, 400, -200, -200);
+                    let ids = src.get_noise_biomes(x0, z0, w, h);
+                    let land = |i: i32| ![0, 7, 10, 11, 14, 15, 16, 24, 40].contains(&i);
+                    for z in (30..h - 30).step_by(3) {
+                        for x in 40..w - 40 {
+                            let rows = (-4..=4).step_by(4).all(|dz| (x - 16..x).all(|i| land(ids[(i + (z + dz) * w) as usize])) && (x..x + 16).all(|i| ids[(i + (z + dz) * w) as usize] == 40));
+                            if rows {
+                                return (seed, Some(((x0 + x) * 4, (z0 + z) * 4)));
+                            }
+                        }
+                    }
+                }
+                (0, None)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        println!("F2_SPOT seed {seed} {spot:?}");
     }
 
     /// WG-F1: the 2D map of a config with custom biomes shows exactly what the server's `World::get_biome` answers, names and colours included.

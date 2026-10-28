@@ -504,10 +504,12 @@ fn shape_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mu
     if on {
         field_row(ui, cx, "Base height", "Height of the ground relative to the sea level, in the units of the terrain blend: ocean -1.0, river -0.5, plains 0.1, hills 0.3, jungle hills 1.8. About 8 blocks per 0.1.", &format!("{p}.base_height"), Kind::Float { lo: -1.9, hi: 3.0, open_lo: false }, ops);
         field_row(ui, cx, "Height variation", "How rough the ground is: desert 0.2, plains 0.3, extreme hills 1.5.", &format!("{p}.height_variation"), Kind::Float { lo: 0.0, hi: 4.0, open_lo: false }, ops);
+        // (WG-F2) the shaping toolkit and the surface rules
+        crate::shaping_ui::rows(ui, cx, sel, p, biome, ops);
     }
 }
 
-fn field_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, path: &str, kind: Kind, ops: &mut Vec<Op>) {
+pub(crate) fn field_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, path: &str, kind: Kind, ops: &mut Vec<Op>) {
     let Some(cur) = get(cx.cur, path) else { return };
     let bad: Vec<&Issue> = cx.issues.iter().filter(|p| p.path == path).collect();
     ui.label(label).on_hover_text(tip);

@@ -20,6 +20,7 @@ mod map_ui;
 mod model;
 mod open;
 mod schema;
+mod shaping_ui;
 mod side;
 mod side_ui;
 mod surface;

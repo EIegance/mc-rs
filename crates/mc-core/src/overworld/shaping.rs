@@ -271,8 +271,8 @@ impl Shaping {
         let rc = self.rad[cid] as i32;
         let cbase = self.base[cid];
         let (mut variation, mut height, mut total) = (0f32, 0f32, 0f32);
-        for dx in -m..=m {
-            for dz in -m..=m {
+        for dz in -m..=m {
+            for dx in -m..=m {
                 let id = at(cx + dx, cz + dz);
                 let rp = rc.max(self.rad[id] as i32);
                 if dx.abs() > rp || dz.abs() > rp {
@@ -532,6 +532,7 @@ impl RuleSet {
 
 impl ChunkRules<'_> {
     /// The top and filler block of the first rule of the column's biome that holds for a surface block at `y` (sea level `sea`).
+    #[inline(never)]
     pub(super) fn pick(&self, column: usize, y: i32, sea: i32) -> Option<(u8, u8)> {
         let s = self.slot[column];
         if s == NONE {

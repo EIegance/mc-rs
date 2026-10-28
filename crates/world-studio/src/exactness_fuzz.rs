@@ -17,7 +17,10 @@ use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::overworld::{OverworldGenerator, RawChunk};
 use mc_core::world::{ChunkSource, World};
 use mc_worldgen_config::types::biome;
-use mc_worldgen_config::{BaseKind, GenConfig, OreDist, WorldgenConfig, YRange};
+use mc_worldgen_config::{
+    BandBiome, BaseKind, BiomePlacement, BiomeShaping, Climate, Cliffs, CurveInput, CurvePoint, GenConfig, HeightCurve, NoiseTerm, OreDist, RuleNoise, SurfaceRule,
+    Terraces, WorldgenConfig, YRange,
+};
 
 use crate::gen3d::{load_order, Gen3d, Msg3, Request};
 use crate::map::{columns_of, ChunkRect, Columns, MapEngine};
@@ -399,6 +402,89 @@ fn random_config(r: &mut Rng) -> GenConfig {
     c
 }
 
+/// WG-F2: puts a custom surface biome with a random shaping toolkit (every part drawn over the validator's whole range) and random surface rules
+/// into the config, placed with a weight that makes it most of the land. The config is left alone when the draw is not valid together with it.
+fn add_shaped_biome(c: &mut GenConfig, r: &mut Rng) -> bool {
+    // (blocks the rules may name: stone, grass, dirt, sand, gravel, sandstone, clay, ice, snow, netherrack)
+    const BLOCKS: [i32; 10] = [1, 2, 3, 12, 13, 24, 82, 79, 80, 87];
+    let mut b = BandBiome::frozen_peaks();
+    b.name = "fuzz_shaped".into();
+    b.id = 40;
+    b.decorator.biome = 40;
+    b.base_height = Some(r.f64(-1.9, 3.0) as f32);
+    b.height_variation = Some(r.f64(0.0, 4.0) as f32);
+    let term = |r: &mut Rng| NoiseTerm::new(r.log(16.0, 4096.0) as f32, r.f64(-512.0, 512.0) as f32, r.i32(1, 6));
+    let mut s = BiomeShaping::default();
+    if r.chance(0.5) {
+        s.ridged = Some(term(r));
+    }
+    if r.chance(0.5) {
+        s.billow = Some(term(r));
+    }
+    if r.chance(0.5) {
+        let noise = r.chance(0.5);
+        let n = r.i32(1, 6);
+        let mut at = if noise { -1.0 } else { r.f64(-100.0, 100.0) };
+        let mut offset = r.f64(-100.0, 100.0);
+        let mut points = Vec::new();
+        for _ in 0..n {
+            points.push(CurvePoint { at: at as f32, offset: offset as f32 });
+            // (noise points rise through -1..1; a y curve rises by at most 0.9 blocks per block)
+            let dx = if noise { 2.0 / (n as f64 + 1.0) } else { r.f64(1.0, 80.0) };
+            at += dx;
+            offset = if noise { r.f64(-300.0, 300.0) } else { offset + dx * r.f64(-3.0, 0.9) };
+        }
+        s.height_curve = Some(HeightCurve { input: if noise { CurveInput::Noise } else { CurveInput::Y }, scale: r.log(16.0, 4096.0) as f32, octaves: r.i32(1, 6), points });
+    }
+    if r.chance(0.5) {
+        s.terraces = Some(Terraces { step: r.log(2.0, 64.0) as f32, smoothness: r.f64(0.0, 1.0) as f32 });
+    }
+    if r.chance(0.5) {
+        s.cliffs = Some(Cliffs { scale: r.log(16.0, 4096.0) as f32, height: r.f64(-256.0, 256.0) as f32, threshold: r.f64(0.0, 1.0) as f32, sharpness: r.f64(0.0, 1.0) as f32 });
+    }
+    if r.chance(0.5) {
+        s.overhang = Some(r.f64(0.0, 2.0) as f32);
+    }
+    let (lo, hi) = (c.terrain.sea_level + 8, c.terrain.max_height.max(128));
+    if lo <= hi && r.chance(0.4) {
+        s.peak_height = Some(r.i32(lo, hi));
+    }
+    if r.chance(0.6) {
+        s.blend_radius = Some(r.i32(0, 64));
+    }
+    b.shaping = r.chance(0.9).then_some(s);
+    for _ in 0..r.i32(0, 3) {
+        let mut rule = SurfaceRule::new(BLOCKS[r.i32(0, 9) as usize], BLOCKS[r.i32(0, 9) as usize]);
+        if r.chance(0.5) {
+            let a = r.i32(-100, 300);
+            rule.min_y = Some(a);
+            rule.max_y = r.chance(0.5).then(|| a + r.i32(0, 100));
+        }
+        if r.chance(0.4) {
+            let a = r.f64(0.0, 8.0);
+            rule.min_slope = Some(a as f32);
+            rule.max_slope = r.chance(0.5).then(|| (a + r.f64(0.0, 8.0)) as f32);
+        }
+        if r.chance(0.3) {
+            let a = r.i32(0, 40);
+            rule.min_depth = Some(a);
+            rule.max_depth = r.chance(0.5).then(|| a + r.i32(0, 40));
+        }
+        if r.chance(0.4) {
+            rule.noise = Some(RuleNoise { scale: r.log(4.0, 4096.0) as f32, octaves: r.i32(1, 6), threshold: r.f64(-1.0, 1.0) as f32, above: r.chance(0.5) });
+        }
+        b.surface_rules.push(rule);
+    }
+    let mut t = c.clone();
+    t.band_biomes.push(b);
+    t.layers.placements.push(BiomePlacement { biome: 40, climate: Climate::Any, weight: 400.0 });
+    let ok = validity(&t).is_empty();
+    if ok {
+        *c = t;
+    }
+    ok
+}
+
 /// The config's problems, if any (the fuzz only runs valid configs).
 fn validity(cfg: &GenConfig) -> Vec<String> {
     WorldgenConfig::new("wg-b7", BaseKind::VanillaDefault, cfg.clone()).validate().iter().map(|i| i.to_string()).collect()
@@ -542,6 +628,8 @@ struct Tally {
     compared: usize,
     refused: usize,
     mismatches: usize,
+    /// Cases that carried a shaped custom biome (WG-F2).
+    shaped: usize,
 }
 
 /// One case: returns the problems found (empty = the pipeline equals the server).
@@ -665,10 +753,13 @@ fn random_configs_match_the_server() {
     // replays one case of the stream (the earlier configs are drawn and skipped, so the case is the same one)
     let only = env_u64("WG_FUZZ_CASE").map(|n| n as usize);
     let mut r = Rng(stream);
+    // (the shaped biomes of WG-F2 come from their own stream, so the configs of the stream above are the ones they always were)
+    let mut r2 = Rng(stream ^ 0xF2F2_F2F2_F2F2);
     let mut tally = Tally::default();
     let t0 = Instant::now();
     for case in 0..cases {
-        let cfg = random_config(&mut r);
+        let mut cfg = random_config(&mut r);
+        let shaped = case % 3 == 1 && add_shaped_biome(&mut cfg, &mut r2);
         let seed = r.next_u64() as i64;
         let cx0 = r.i32(-512, 512);
         let cz0 = r.i32(-512, 512);
@@ -678,6 +769,7 @@ fn random_configs_match_the_server() {
             continue;
         }
         tally.cases += 1;
+        tally.shaped += shaped as usize;
         let problems = check_case(seed, &cfg, cx0, cz0, &mut tally);
         if !problems.is_empty() {
             tally.mismatches += problems.len();
@@ -690,9 +782,10 @@ fn random_configs_match_the_server() {
     }
     let secs = t0.elapsed().as_secs_f64();
     eprintln!(
-        "WG-B7 exactness fuzz: {} cases, {} chunk comparisons (map, raw, populated), {} refused by the generator (population check skipped), {} mismatches, {secs:.1} s (stream {stream:#x})",
-        tally.cases, tally.compared, tally.refused, tally.mismatches
+        "WG-B7 exactness fuzz: {} cases, {} chunk comparisons (map, raw, populated), {} refused by the generator (population check skipped), {} mismatches, {} cases with a shaped biome (WG-F2), {secs:.1} s (stream {stream:#x})",
+        tally.cases, tally.compared, tally.refused, tally.mismatches, tally.shaped
     );
+    assert!(tally.shaped * 8 >= tally.cases.saturating_sub(2) / 3, "the shaped-biome cases are being skipped");
     assert_eq!(tally.mismatches, 0, "the World Studio pipeline differs from the server generator (see the MISMATCH lines above)");
 }
 
