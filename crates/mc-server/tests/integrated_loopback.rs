@@ -146,7 +146,7 @@ fn through_the_pipe(records: &[Record], tmp: &Path, login: i32) -> Vec<Line> {
         last_played: 0,
         size_on_disk: 0,
     };
-    let host = Host { server, worldgen: None, level, dir: tmp.join("world"), files: tmp.to_path_buf() };
+    let host = Host { server, worldgen: None, content: None, content_enabled: false, level, dir: tmp.join("world"), files: tmp.to_path_buf() };
     let pipe = MemoryPipe::new();
     let mut s = IntegratedServer::from_host(host, pipe.clone(), "probe");
     let pkts = client_packets(records);
@@ -244,6 +244,7 @@ fn host_config(dir: &Path) -> HostConfig {
         mob_difficulty: None,
         worldgen: None,
         worldgen_bounds: None,
+        content_packs: false,
         max_players: 8,
         spawn_protection: 16,
         allow_flight: true,

@@ -44,6 +44,12 @@ enum Request {
     /// The config as JSON text.
     Publish(String),
     Activate(u32),
+    /// ST-3: the world's content packs.
+    ContentInfo,
+    /// ST-3: a pack's bytes to store in the world's `content/` folder.
+    ContentPublish(Vec<u8>),
+    /// ST-3: remove a pack file from the world.
+    ContentRemove(String),
 }
 
 type Answer = Result<(Value, Vec<u8>), AdminError>;
@@ -234,6 +240,26 @@ impl AdminServer {
     }
 
     fn run(&mut self, host: &mut Host, request: Request) -> Answer {
+        match request {
+            Request::ContentInfo => return Ok((content_info(host), Vec::new())),
+            Request::ContentPublish(bytes) => {
+                let r = host.publish_content(&bytes).map_err(|e| AdminError::new("content", e))?;
+                self.shared.push_event("content", json!({"file": r.report.file, "name": r.report.name, "replaced": r.report.replaced}));
+                let body = json!({
+                    "file": r.report.file, "id": r.report.id, "name": r.report.name, "sha256": r.report.sha256, "replaced": r.report.replaced,
+                    "summary": r.report.summary.describe(), "worldgen_applied": r.worldgen_applied, "restart_needed": r.restart_needed,
+                    "warnings": r.report.warnings, "notes": r.notes,
+                    "backup": r.report.backup.map(|b| b.display().to_string()),
+                });
+                return Ok((body, Vec::new()));
+            }
+            Request::ContentRemove(file) => {
+                let notes = host.remove_content(&file).map_err(|e| AdminError::new("content", e))?;
+                self.shared.push_event("content", json!({"removed": file}));
+                return Ok((json!({"removed": file, "notes": notes}), Vec::new()));
+            }
+            _ => {}
+        }
         if host.worldgen.is_none() {
             return Err(AdminError::new("no_worldgen", "this world has no worldgen folder (the extension is off, or the world predates it)"));
         }
@@ -271,6 +297,7 @@ impl AdminServer {
                 self.shared.push_event("publish", json!({"version": number, "hash": hash, "created": created, "name": cfg.name}));
                 Ok((serde_json::to_value(PublishResult { number, hash, created }).expect("plain data"), Vec::new()))
             }
+            Request::ContentInfo | Request::ContentPublish(_) | Request::ContentRemove(_) => unreachable!("answered above"),
             Request::Activate(n) => {
                 let old = host.worldgen.as_ref().expect("checked").store.active_number();
                 host.activate_worldgen(n).map_err(|e| AdminError::new("no_such_version", e))?;
@@ -327,6 +354,30 @@ impl Drop for AdminServer {
             let _ = std::fs::remove_file(&self.file);
         }
     }
+}
+
+/// The `content_info` answer: the world's packs as the lock lists them.
+fn content_info(host: &Host) -> Value {
+    if !host.content_enabled {
+        return json!({"enabled": false, "packs": [], "warnings": []});
+    }
+    let c = match mc_content::world::open(&host.dir) {
+        Ok(c) => c,
+        Err(e) => return json!({"enabled": true, "packs": [], "warnings": [e]}),
+    };
+    let Some(c) = c else { return json!({"enabled": true, "packs": [], "warnings": []}) };
+    let packs: Vec<Value> = c
+        .packs
+        .iter()
+        .map(|p| {
+            json!({
+                "file": p.file, "id": p.pack.manifest.id, "name": p.pack.manifest.name, "version": p.pack.manifest.version, "author": p.pack.manifest.author,
+                "enabled": p.enabled, "active": p.active(), "pending_restart": p.pending_restart, "sha256": p.sha256, "summary": p.pack.summary().describe(),
+                "size": p.bytes.len(),
+            })
+        })
+        .collect();
+    json!({"enabled": true, "packs": packs, "warnings": c.warnings, "bytes": c.active_bytes()})
 }
 
 /// The overworld's loaded chunks by the config hash that made them ("" = no stamp).
@@ -486,6 +537,12 @@ fn dispatch(request: &Value, shared: &Shared, tx: &Sender<Job>) -> Answer {
             let area: Area = serde_json::from_value(request.get("area").cloned().unwrap_or(Value::Null)).map_err(|e| bad(&format!("\"area\" must be {{x0,z0,x1,z1}}: {e}")))?;
             Request::Chunks(area)
         }
+        "content_info" => Request::ContentInfo,
+        "content_publish" => {
+            let text = request.get("data").and_then(Value::as_str).ok_or_else(|| bad("\"data\" must be the pack as base64 text"))?;
+            Request::ContentPublish(mc_content::b64::decode(text).map_err(|e| bad(&format!("\"data\": {e}")))?)
+        }
+        "content_remove" => Request::ContentRemove(request.get("file").and_then(Value::as_str).ok_or_else(|| bad("\"file\" must be a pack file name"))?.to_string()),
         "publish" => {
             let config = request.get("config").ok_or_else(|| bad("\"config\" is missing"))?;
             Request::Publish(config.to_string())

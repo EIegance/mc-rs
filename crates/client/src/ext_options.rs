@@ -35,7 +35,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 31] = [
+pub const KEYS: [&str; 32] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -56,6 +56,7 @@ pub const KEYS: [&str; 31] = [
     "enchanting_hints",
     "mob_difficulty",
     "world_gen",
+    "content_packs",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -116,6 +117,9 @@ pub struct ExtOptions {
     /// The single-player server gives a NEW world its own world generation settings (`worldgen`, WG-A4; default off): a `worldgen/` folder in
     /// the world, the preset chosen on Create World. Off: vanilla, nothing written. A world made without it keeps generating as before.
     pub world_gen: bool,
+    /// The single-player server loads the world's `content/` packs and offers them to joining Rust clients (`content-packs`, ST-3; default on).
+    /// Without packs it does nothing.
+    pub content_packs: bool,
     /// The enchanting rework's extra texts (costs and lapis in the table's tooltips, the anvil's quotes, refusals and result lines, repair debt on
     /// items) are shown; off, the screens show only what vanilla shows (`enchanting_hints`, user 2026-10-23; default off). Applies live.
     pub enchanting_hints: bool,
@@ -169,6 +173,7 @@ impl Default for ExtOptions {
             modern_trapdoors: true,
             mob_difficulty: false,
             world_gen: false,
+            content_packs: true,
             enchanting_hints: false,
             flight_recorder: true,
             flight_seconds: 30,
@@ -224,6 +229,7 @@ impl ExtOptions {
             "modern_trapdoors" => on_off(self.modern_trapdoors),
             "mob_difficulty" => on_off(self.mob_difficulty),
             "world_gen" => on_off(self.world_gen),
+            "content_packs" => on_off(self.content_packs),
             "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
@@ -273,6 +279,7 @@ impl ExtOptions {
             "modern_trapdoors" => parse_bool(value).map(|v| self.modern_trapdoors = v).is_some(),
             "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
+            "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
@@ -668,6 +675,7 @@ mod tests {
             modern_trapdoors: false,
             mob_difficulty: true,
             world_gen: true,
+            content_packs: false,
             enchanting_hints: true,
             flight_recorder: false,
             flight_seconds: 60,
@@ -951,6 +959,8 @@ taau_sharpness=30");
             want.survival_pick_block = true;
             // (the file below says `modern_trapdoors=on`, the sample has it off)
             want.modern_trapdoors = true;
+            // (nor does `content_packs`)
+            want.content_packs = true;
             want
         });
     }

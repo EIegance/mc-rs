@@ -23,6 +23,9 @@ pub struct Coming {
     pub blurb: &'static str,
 }
 
+/// The sidebar entry that is the Pack page (ST-3): not a placeholder any more.
+pub const PACK_ENTRY: usize = 5;
+
 pub const COMING: [Coming; 6] = [
     Coming { title: "Entities", slice: "ST-5", blurb: "Variants of the existing mobs: a texture, a size, attributes, drops and sounds, based on a vanilla mob and kept in a pack." },
     Coming { title: "Spawns", slice: "ST-5", blurb: "Where and how often each mob (and each variant) spawns, per biome, with the biome mob modifiers." },
@@ -293,6 +296,12 @@ impl Shell {
                             }
                             Dest::Coming(i) => {
                                 let c = &COMING[*i];
+                                if *i == PACK_ENTRY {
+                                    if ui.selectable_label(selected, c.title).on_hover_text(c.blurb).clicked() {
+                                        picked = Some(*dest);
+                                    }
+                                    continue;
+                                }
                                 ui.horizontal(|ui| {
                                     let text = RichText::new(c.title).color(ui.visuals().weak_text_color());
                                     if ui.selectable_label(selected, text).on_hover_text(format!("Coming ({}): {}", c.slice, c.blurb)).clicked() {

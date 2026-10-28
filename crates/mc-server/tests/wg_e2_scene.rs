@@ -60,6 +60,7 @@ fn build_the_scene() {
                 generate_structures: false,
                 worldgen: Some("tall-mountains".into()),
                 worldgen_bounds: Some(WorldBounds::TALL),
+                content_packs: false,
                 ..HostConfig::integrated(dir.join("world"), "wge2", 1, 0, dir.clone())
             };
             let mut host = Host::open(cfg, |_, _| {}).expect("opens");

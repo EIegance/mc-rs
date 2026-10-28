@@ -102,6 +102,7 @@ fn host_config(
         mob_difficulty,
         worldgen: ext.world_gen.then(|| "vanilla".to_string()),
         worldgen_bounds: None,
+        content_packs: ext.content_packs,
         ..HostConfig::integrated(dir, name, level.game_type, ctx.options.difficulty, ctx.game_dir.clone())
     }
 }

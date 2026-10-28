@@ -557,6 +557,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("world_gen", Gameplay, "World Generation", "off", NextWorld)
         .integrated("worldgen")
         .hint("New worlds keep their own world generation settings in a worldgen folder; Create World offers presets."),
+    tog("content_packs", Gameplay, "Content Packs", "on", NextWorld)
+        .integrated("content-packs")
+        .hint("Worlds load the packs in their content folder and servers send them to joining players."),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes."),

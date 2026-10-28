@@ -40,6 +40,7 @@ mod view3d;
 mod voxel;
 #[cfg(test)]
 mod exactness_fuzz;
+mod content_ui;
 
 // The launcher's look, shared as one file (a binary crate cannot be a dependency).
 #[path = "../../launcher/src/theme.rs"]
@@ -190,6 +191,8 @@ struct App {
     /// WG-F5: the export / import pack windows, and the author name typed last.
     pack: pack_ui::PackUi,
     pack_author: String,
+    /// ST-3: the Pack page.
+    pack_page: content_ui::PackPage,
     /// MC_STUDIO_EXPORT_TO=<.mcwg>: once the map is drawn, export the open config (with the map as preview) there and close (a test of the export).
     export_to: Option<PathBuf>,
     /// ST-1: sidebar, search, dock size, history and help windows.
@@ -305,6 +308,7 @@ impl App {
             wg: WorldWg::default(),
             pack: pack_ui::PackUi::Idle,
             pack_author: String::new(),
+            pack_page: content_ui::PackPage::default(),
             export_to: None,
             shell: Shell::default(),
         };
@@ -594,6 +598,86 @@ impl App {
                 self.message = Some((true, report.summary()));
             }
             Err(e) => self.message = Some((false, format!("Not applied: {e}"))),
+        }
+    }
+
+    /// ST-3: one click on the Pack page.
+    fn run_pack_action(&mut self, action: content_ui::PackAction) {
+        use content_ui::PackAction as A;
+        let world = match &self.source {
+            Source::World(w) => Some(w.folder.clone()),
+            _ => None,
+        };
+        let build = |this: &Self| -> Result<mc_content::ContentPack, String> {
+            let preview = this.map.snapshot_rgba().and_then(|(w, h, rgba)| pack_ui::encode_preview(w, h, &rgba, pack_ui::PREVIEW_SIDE));
+            content_ui::build_pack(&this.pack_page, this.editor.cfg(), preview)
+        };
+        let pick_pack = || rfd::FileDialog::new().set_title("Pick a content pack").add_filter("Content pack", &["mcsp", "mcwg"]).pick_file();
+        let result: Result<String, String> = match action {
+            A::Export => build(self).and_then(|pack| {
+                let stem = mc_content::pack::slugify(&pack.manifest.name);
+                match rfd::FileDialog::new().set_title("Export the pack").add_filter("Content pack", &[mc_content::EXTENSION]).set_file_name(format!("{stem}.{}", mc_content::EXTENSION)).save_file() {
+                    Some(path) => mc_content::pack::write_file(&path, &pack).map(|()| format!("Exported {} ({}).", path.display(), pack.summary().describe())).map_err(|e| e.to_string()),
+                    None => Ok("Export cancelled.".to_string()),
+                }
+            }),
+            A::Apply => match (&world, build(self)) {
+                (Some(w), Ok(pack)) => pack.to_bytes().map_err(|e| e.to_string()).and_then(|b| content_ui::apply_pack_to_world(w, &b)),
+                (_, Err(e)) => Err(e),
+                (None, _) => Err("Open a world folder first.".into()),
+            },
+            A::AddFile => match (&world, pick_pack()) {
+                (Some(w), Some(path)) => std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| content_ui::apply_pack_to_world(w, &b)),
+                (None, _) => Err("Open a world folder first.".into()),
+                _ => Ok("Nothing picked.".into()),
+            },
+            A::Remove(file) => match &world {
+                Some(w) => mc_content::world::remove_pack(w, &file).map(|_| format!("Removed {file}; a backup was made. The world keeps what it built.")),
+                None => Err("Open a world folder first.".into()),
+            },
+            A::Move(file, delta) => match &world {
+                Some(w) => mc_content::world::move_pack(w, &file, delta).map(|()| format!("Moved {file}.")),
+                None => Err("Open a world folder first.".into()),
+            },
+            A::Toggle(file, on) => match &world {
+                Some(w) => mc_content::world::set_enabled(w, &file, on).map(|()| format!("{file} is {}.", if on { "on" } else { "off" })),
+                None => Err("Open a world folder first.".into()),
+            },
+            A::Restore => match &world {
+                Some(w) => mc_content::world::restore_latest(w).map(|b| format!("Restored the backup {b}.")),
+                None => Err("Open a world folder first.".into()),
+            },
+            A::Publish => build(self).and_then(|pack| pack.to_bytes().map_err(|e| e.to_string())).and_then(|bytes| match self.live.as_mut() {
+                Some(l) => {
+                    l.send(live::Cmd::PublishContent(bytes));
+                    Ok("Publishing the pack to the server ...".to_string())
+                }
+                None => Err("Not connected to a server.".into()),
+            }),
+            A::PublishFile => match (self.live.as_mut(), pick_pack()) {
+                (Some(l), Some(path)) => std::fs::read(&path).map_err(|e| e.to_string()).map(|b| {
+                    l.send(live::Cmd::PublishContent(b));
+                    "Publishing the pack to the server ...".to_string()
+                }),
+                (None, _) => Err("Not connected to a server.".into()),
+                _ => Ok("Nothing picked.".into()),
+            },
+            A::RemoveLive(file) => match self.live.as_mut() {
+                Some(l) => {
+                    l.send(live::Cmd::RemoveContent(file));
+                    Ok("Removing the pack from the server ...".to_string())
+                }
+                None => Err("Not connected to a server.".into()),
+            },
+        };
+        self.message = Some(match result {
+            Ok(t) => (true, t),
+            Err(e) => (false, e),
+        });
+        self.pack_page.refresh(world.as_deref());
+        if let Some(w) = &world {
+            self.wg = WorldWg::read(w);
+            self.refresh_summary(w);
         }
     }
 
@@ -981,6 +1065,7 @@ impl eframe::App for App {
         });
 
         let mut ops = Vec::new();
+        let mut pack_actions: Vec<content_ui::PackAction> = Vec::new();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             theme::backdrop(ui, &self.tex, p);
             let full = ui.max_rect();
@@ -1039,7 +1124,24 @@ impl eframe::App for App {
                     self.shell.flash = Some((h.pattern.to_string(), now + 2.5));
                 }
             } else if let Some(i) = self.shell.coming {
-                egui::ScrollArea::vertical().id_salt("coming").auto_shrink([false, false]).show(&mut mui, |ui| Shell::coming_page(ui, i));
+                if i == shell::PACK_ENTRY {
+                    let env = content_ui::Env {
+                        cfg_name: &self.editor.cfg().name,
+                        cfg_hash: self.editor.hash(),
+                        valid: self.editor.issues().is_empty(),
+                        world: match &self.source {
+                            Source::World(w) => Some(w.folder.as_path()),
+                            _ => None,
+                        },
+                        read_only,
+                        live: self.live.as_ref(),
+                    };
+                    if let Some(a) = egui::ScrollArea::vertical().id_salt("pack-page").auto_shrink([false, false]).show(&mut mui, |ui| self.pack_page.show(ui, &env)).inner {
+                        pack_actions.push(a);
+                    }
+                } else {
+                    egui::ScrollArea::vertical().id_salt("coming").auto_shrink([false, false]).show(&mut mui, |ui| Shell::coming_page(ui, i));
+                }
             } else if let Some(page) = Self::middle(&mut mui, self.page, &cx, &mut ops) {
                 self.page = page;
             }
@@ -1069,6 +1171,9 @@ impl eframe::App for App {
         });
 
         self.apply(ops, now);
+        for a in pack_actions {
+            self.run_pack_action(a);
+        }
         if let Some(a) = action {
             self.request(ctx, a);
         }
@@ -1772,6 +1877,7 @@ mod tests {
             wg: WorldWg::default(),
             pack: pack_ui::PackUi::Idle,
             pack_author: String::new(),
+            pack_page: content_ui::PackPage::default(),
             export_to: None,
             shell: Shell::default(),
         };
@@ -1921,6 +2027,7 @@ mod tests {
             wg: WorldWg::default(),
             pack: pack_ui::PackUi::Idle,
             pack_author: String::new(),
+            pack_page: content_ui::PackPage::default(),
             export_to: None,
             shell: Shell::default(),
         };

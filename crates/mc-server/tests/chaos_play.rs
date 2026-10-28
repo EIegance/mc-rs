@@ -128,6 +128,7 @@ impl Run {
             mob_difficulty: None,
             worldgen: None,
             worldgen_bounds: None,
+            content_packs: false,
             max_players: 20,
             spawn_protection: 0,
             allow_flight: false,

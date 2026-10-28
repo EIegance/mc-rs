@@ -69,6 +69,9 @@ pub struct HostConfig {
     /// The extension `worldgen`, WG-D2: the vertical bounds of a NEW world's `worldgen/` folder (`None`: vanilla 0..256). A world that exists keeps
     /// the bounds in its folder. Ignored while `worldgen` is `None`.
     pub worldgen_bounds: Option<mc_worldgen_config::WorldBounds>,
+    /// The extension `content-packs` (ST-3, default on): the world's `content/` folder is read at the start (its world gen part feeds the
+    /// worldgen folder) and its packs are offered to joining Rust clients. Off, or a world without the folder: nothing is read, nothing is sent.
+    pub content_packs: bool,
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
@@ -82,11 +85,67 @@ pub struct HostConfig {
     pub files: PathBuf,
 }
 
+/// What [`Host::publish_content`] did.
+#[derive(Clone, Debug)]
+pub struct ContentPublish {
+    pub report: mc_content::world::AddReport,
+    /// The hash of the world gen config that became the active one, when the pack's world gen part was applied.
+    pub worldgen_applied: Option<String>,
+    /// The pack changes something a client draws: it shows after the client rejoins (or the server restarts).
+    pub restart_needed: bool,
+    pub notes: Vec<String>,
+}
+
+/// The extension `content-packs`: open and sync the world's `content/` folder; the problems go to the log. `None` when the world has no folder (or
+/// it is unusable: the world then plays without packs).
+fn load_content(dir: &std::path::Path) -> Option<mc_content::WorldContent> {
+    match mc_content::world::open_and_sync(dir) {
+        Ok(Some(mut c)) => {
+            c.clear_pending_restart();
+            let _ = c.save();
+            eprintln!("(content) {} pack{} in {}", c.packs.len(), if c.packs.len() == 1 { "" } else { "s" }, mc_content::world::folder(dir).display());
+            for w in &c.warnings {
+                eprintln!("(content) {w}");
+            }
+            Some(c)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            eprintln!("(content) the world's content folder is not used: {e}");
+            None
+        }
+    }
+}
+
+/// The extension `content-packs`: the world gen part of the world's packs becomes a new active version of the world's config once (the lock
+/// remembers which pack it took over, so a config published by hand later is not undone at the next start).
+pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::WorldGenSetup>, content: Option<&mut mc_content::WorldContent>) {
+    let (Some(w), Some(c)) = (worldgen, content) else { return };
+    let Some(src) = c.worldgen_pending() else { return };
+    let (file, sha, pack) = (src.file.clone(), src.sha256.clone(), src.pack.clone());
+    match mc_content::world::plan_worldgen(&pack, w.store.registry()) {
+        Ok(Some(plan)) => match w.publish(&plan.config) {
+            Ok(()) => {
+                eprintln!("(content) {file}: its world gen is now the active config (hash {})", plan.config.content_hash());
+                c.mark_worldgen_applied(Some(&sha));
+                let _ = c.save();
+            }
+            Err(e) => eprintln!("(content) {file}: its world gen was not applied: {e}"),
+        },
+        Ok(None) => {}
+        Err(e) => eprintln!("(content) {file}: its world gen does not fit this world and was not applied: {e}"),
+    }
+}
+
 /// An open world: the [`Server`] (which owns the three worlds), the level's `level.dat` data and where it lives.
 pub struct Host {
     pub server: Server,
     /// The extension `worldgen`: the overworld's open `worldgen/` folder (None: off, or a world without one).
     pub worldgen: Option<mc_core::worldgen_ext::WorldGenSetup>,
+    /// The extension `content-packs` (ST-3): the world's open `content/` folder (None: off, or a world without one).
+    pub content: Option<mc_content::WorldContent>,
+    /// `content-packs` was on when the world opened (a live publish needs it).
+    pub content_enabled: bool,
     pub level: NewLevel,
     pub dir: PathBuf,
     pub files: PathBuf,
@@ -113,6 +172,66 @@ impl Host {
         setup.publish(cfg)?;
         setup.apply(&mut self.server.world);
         Ok(())
+    }
+
+    /// The extension `content-packs`, admin socket: put a pack (`.mcsp` / `.mcwg` bytes) into the world's `content/` folder (backup first), apply the
+    /// parts that are live (the world gen part becomes the active config for new chunks) and offer the new set to the clients that join from now on.
+    /// What a client draws shows after it rejoins / the server restarts (`pending_restart` in `lock.json`).
+    pub fn publish_content(&mut self, bytes: &[u8]) -> Result<ContentPublish, String> {
+        if !self.content_enabled {
+            return Err("content packs are off on this server (content-packs=false)".into());
+        }
+        let report = mc_content::world::add_pack(&self.dir, bytes)?;
+        let mut c = mc_content::world::open(&self.dir)?.ok_or("the content folder vanished")?;
+        let mut notes = Vec::new();
+        let mut worldgen_applied = None;
+        if let Some(src) = c.worldgen_pending() {
+            let (sha, pack) = (src.sha256.clone(), src.pack.clone());
+            match self.worldgen.as_ref().map(|w| mc_content::world::plan_worldgen(&pack, w.store.registry())) {
+                None => notes.push("the pack has a world gen part, but this world has no worldgen folder (turn on World Generation and upgrade the world)".to_string()),
+                Some(Err(e)) => return Err(format!("the pack's world gen part does not fit this world: {e}")),
+                Some(Ok(None)) => {}
+                Some(Ok(Some(plan))) => {
+                    self.publish_worldgen(&plan.config)?;
+                    worldgen_applied = Some(plan.config.content_hash());
+                    c.mark_worldgen_applied(Some(&sha));
+                }
+            }
+        }
+        c.save()?;
+        let restart = report.pending_restart;
+        self.offer_content(&c);
+        notes.extend(c.warnings.iter().cloned());
+        self.content = Some(c);
+        Ok(ContentPublish { report, worldgen_applied, restart_needed: restart, notes })
+    }
+
+    /// The extension `content-packs`, admin socket: remove a pack file from the world (backup first). Joining clients are offered what is left.
+    pub fn remove_content(&mut self, file: &str) -> Result<Vec<String>, String> {
+        if !self.content_enabled {
+            return Err("content packs are off on this server (content-packs=false)".into());
+        }
+        let notes = mc_content::world::open(&self.dir)?.map(|c| c.removal_notes(file)).unwrap_or_default();
+        mc_content::world::remove_pack(&self.dir, file)?;
+        let c = mc_content::world::open_and_sync(&self.dir)?;
+        if let Some(c) = &c {
+            self.offer_content(c);
+        } else {
+            self.server.net().set_content_offer(None);
+        }
+        self.content = c;
+        Ok(notes)
+    }
+
+    fn offer_content(&mut self, c: &mc_content::WorldContent) {
+        let offer = match mc_content::wire::ServerOffer::from_content(c) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("(content) not offered to clients: {e}");
+                None
+            }
+        };
+        self.server.net().set_content_offer(offer);
     }
 
     /// The extension `worldgen`, admin socket: store `cfg` as a version without activating it. The number of the identical one when it exists.
@@ -150,6 +269,10 @@ impl Host {
         eprintln!("(clock seed {t})");
         let mut player_data = None;
         let mut worldgen = None;
+        // (the extension `content-packs`: the world's `content/` folder, when it has one; nothing at all otherwise)
+        let mut content = if cfg.content_packs { load_content(&dir) } else { None };
+        // (a pack's world gen part switches the world's custom generator on for this world, like the World Generation setting)
+        let content_worldgen = content.as_ref().is_some_and(|c| c.worldgen_source().is_some());
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
             LevelLoad::Loaded { data, .. } => {
                 // (`MinecraftServer.convertWorld`: a level.dat whose `version` is not 19133 - an Alpha or McRegion world, or a file with
@@ -176,8 +299,9 @@ impl Host {
                     // (the extension `worldgen`: the world's own folder, when it has one; a damaged one refuses the world)
                     // (WG-QUICK: a single-player world that HAS the folder always plays with it - the player enabled custom world gen for this world on
                     // purpose, and generating its new chunks as vanilla would put a seam in it; the setting only decides for worlds without one)
-                    if cfg.worldgen.is_some() || (integrated && mc_worldgen_config::WorldGenStore::exists(&dir)) {
+                    if cfg.worldgen.is_some() || content_worldgen || (integrated && mc_worldgen_config::WorldGenStore::exists(&dir)) {
                         worldgen = mc_core::worldgen_ext::WorldGenSetup::open(&dir)?;
+                        apply_content_worldgen(worldgen.as_mut(), content.as_mut());
                         if worldgen.is_none() && !integrated {
                             eprintln!("(note) this world predates the worldgen extension and stays vanilla; /worldgen upgrade (or the Server Manager's World Gen page) makes it a deep & tall world, with a backup first");
                         }
@@ -236,7 +360,8 @@ impl Host {
                 } else {
                     let ty = generator_type(type_key);
                     // (the extension `worldgen`: a new world gets the folder; one that is already there is used as it is)
-                    if let Some(preset) = &cfg.worldgen {
+                    let new_world_preset = cfg.worldgen.clone().or_else(|| content_worldgen.then(|| "vanilla".to_string()));
+                    if let Some(preset) = &new_world_preset {
                         worldgen = match mc_core::worldgen_ext::WorldGenSetup::open(&dir)? {
                             Some(w) => Some(w),
                             None => Some(mc_core::worldgen_ext::WorldGenSetup::create_with_bounds(
@@ -247,6 +372,8 @@ impl Host {
                             )?),
                         };
                     }
+                    // (a new world with packs: the pack's world gen becomes the world's first active config, before the spawn area is made)
+                    apply_content_worldgen(worldgen.as_mut(), content.as_mut());
                     match &worldgen {
                         None => mc_core::server::start_with(cfg.seed, ty, cfg.generate_structures),
                         Some(w) => mc_core::server::start_with_bounds(cfg.seed, ty, cfg.generate_structures, false, w.config.clone(), Some(w.stamp.clone()), w.bounds),
@@ -324,6 +451,13 @@ impl Host {
             server.net().dmd_file = Some(cfg.files.join(crate::dmd_config_file::FILE_NAME));
         }
         server.net().nether_allowed = cfg.allow_nether;
+        // (the extension `content-packs`: what joining Rust clients are offered)
+        if let Some(c) = &content {
+            match mc_content::wire::ServerOffer::from_content(c) {
+                Ok(offer) => server.net().set_content_offer(offer),
+                Err(e) => eprintln!("(content) not offered to clients: {e}"),
+            }
+        }
         if cfg.worldgen.is_some() && !integrated {
             server.net().worldgen_dir = Some(dir.clone());
         }
@@ -344,7 +478,7 @@ impl Host {
         if !integrated || dat.is_none() && old.is_none() {
             write_world(&mut server, &dir, &level, true);
         }
-        Ok(Host { server, worldgen, level, dir, files: cfg.files })
+        Ok(Host { server, worldgen, content, content_enabled: cfg.content_packs, level, dir, files: cfg.files })
     }
 
     /// One pass of `MinecraftServer.run`'s loop body: `io` (the sockets: `Listener::poll`) runs before and after
@@ -819,6 +953,7 @@ mod tests {
             mob_difficulty: None,
             worldgen: None,
             worldgen_bounds: None,
+            content_packs: false,
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,

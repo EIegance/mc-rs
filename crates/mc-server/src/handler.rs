@@ -624,10 +624,14 @@ impl Net {
                     self.ext_register(idx, p.data.as_deref());
                     self.proto2_register(idx, p.data.as_deref());
                     self.biomes_register(idx, p.data.as_deref());
+                    self.content_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
                 }
                 if ch == mc_net::ench_channel::CHANNEL {
                     return self.ench_message(idx, p.data.as_deref());
+                }
+                if ch == mc_content::wire::CHANNEL {
+                    return self.content_message(idx, p.data.as_deref());
                 }
                 if ch == mc_net::proto2::CHANNEL {
                     return self.proto2_message(idx, p.data.as_deref());

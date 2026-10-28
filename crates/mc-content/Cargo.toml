@@ -1,0 +1,16 @@
+[package]
+name = "mc-content"
+description = "Content packs (.mcsp): the pack format (a deterministic zip of typed sections), per-world lock and ids, the world's content folder, the library, and the MCRS|Content sync. No game dependencies (shared by the server, the client, the World Studio and the Server Manager)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+mc-worldgen-config = { path = "../mc-worldgen-config" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
+zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+png = "0.18.1"

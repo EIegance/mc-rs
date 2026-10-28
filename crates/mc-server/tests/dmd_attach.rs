@@ -46,6 +46,7 @@ fn setup(tag: &str, cfg: Option<DmdConfig>) -> Fix {
         mob_difficulty: cfg.clone().map(Arc::new),
         worldgen: None,
         worldgen_bounds: None,
+        content_packs: false,
         ..HostConfig::integrated(tmp.0.join("world"), "dmdattach", 0, 2, tmp.0.clone())
     };
     let mut host = Host::open(hc, |_, _| {}).expect("the world opens");

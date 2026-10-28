@@ -45,6 +45,7 @@ pub mod skin_share;
 pub mod ench_net;
 pub mod ext_net;
 pub mod biome_net;
+pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;
 pub mod worldgen_admin;
@@ -182,6 +183,9 @@ pub struct ServerPlayer {
     pub v2: proto2_net::V2Link,
     /// `MCRS|Biomes` (WG-E2): the band biome definitions this client has (see `biome_net`).
     pub biomes: biome_net::BiomeLink,
+    /// `MCRS|Content` (ST-3): the content packs this client was offered (see `content_net`).
+    pub content: content_net::ContentLink,
+    pub(crate) content_offer: Option<std::sync::Arc<mc_content::wire::ServerOffer>>,
     /// `ServerPlayerEntity.lastActionTime` (`getTimeMillis()` at the last packet that counts as an action; 0: none yet).
     pub last_action_ms: i64,
 }
@@ -247,6 +251,8 @@ impl ServerPlayer {
             skin_uploads: 0,
             v2: Default::default(),
             biomes: Default::default(),
+            content: Default::default(),
+            content_offer: None,
             last_action_ms: 0,
         }
     }
@@ -362,6 +368,8 @@ pub struct Net {
     pub dmd_file: Option<std::path::PathBuf>,
     /// The world folder, when the `worldgen` extension is on (WG-UPG: `/worldgen upgrade` works on it); `None` = off. Set by the host.
     pub worldgen_dir: Option<std::path::PathBuf>,
+    /// What joining Rust clients are offered over `MCRS|Content` (ST-3): the active packs of the world; `None` = nothing (no packs, or the extension is off).
+    pub content_offer: Option<std::sync::Arc<mc_content::wire::ServerOffer>>,
     /// `/worldgen upgrade confirm <preset>` asked for: the host saves, backs up, upgrades the world folder and stops the server.
     pub worldgen_upgrade_request: Option<String>,
     /// The achievements each player has earned on this server (`achievement_ext`), loaded on the player's first earn.
@@ -505,6 +513,7 @@ impl Net {
             dmd_config: None,
             dmd_file: None,
             worldgen_dir: None,
+            content_offer: None,
             worldgen_upgrade_request: None,
             achievement_records: std::collections::HashMap::new(),
             registry: None,
@@ -1009,6 +1018,7 @@ impl Net {
         }
         // WG-E2: a world with band biomes: the client gets the definitions before its chunks and the cells right after each chunk packet
         self.biomes_tick(world, idx);
+        self.content_tick(idx);
         if !self.players[idx].pending_chunks.is_empty() {
             let mut list: Vec<(i32, i32)> = Vec::new();
             let mut entities: Vec<(i32, i32, i32)> = Vec::new();

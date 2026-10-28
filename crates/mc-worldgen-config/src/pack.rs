@@ -245,7 +245,7 @@ pub fn safe_entry_name(name: &str) -> bool {
     !trimmed.is_empty() && trimmed.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-fn check_png(png: &[u8]) -> Result<(), PackError> {
+pub fn check_png(png: &[u8]) -> Result<(), PackError> {
     const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     if png.len() < 33 || png[..8] != SIG || &png[12..16] != b"IHDR" {
         return Err(PackError::Preview("not a PNG file".into()));
@@ -320,28 +320,45 @@ pub fn read_pack_with(bytes: &[u8], first: u32, steps: &[MigrationStep]) -> Resu
     drop(read);
 
     let manifest = parse_manifest(&manifest_bytes)?;
-    let config_text = String::from_utf8(config_bytes).map_err(|_| PackError::Config(ConfigError::Json("not UTF-8 text".into())))?;
-    let value: Value = serde_json::from_str(&config_text).map_err(|e| PackError::Config(ConfigError::Json(e.to_string())))?;
-    let written = value.get("format").and_then(Value::as_u64);
-    if written != Some(manifest.config_format as u64) {
-        return Err(PackError::Manifest(format!("config_format is {} but {CONFIG} says format {}", manifest.config_format, written.map_or("nothing".to_string(), |f| f.to_string()))));
+    let (config, biomes, migrated, more) = load_parts(&config_bytes, &biomes_bytes, manifest.config_format, &manifest.config_hash, first, steps)?;
+    warnings.extend(more);
+    if let Some(png) = &preview {
+        check_png(png)?;
     }
-    let migrated = (manifest.config_format) < FORMAT_VERSION;
+    Ok(Pack { manifest, config, biomes, preview, warnings, migrated })
+}
+
+/// The world gen part of a pack (the config text, `biomes.json`, the `config_format` and `config_hash` its manifest names): migrated, validated and
+/// checked against each other. Shared with the content packs (`.mcsp`, `mc-content`), whose `worldgen/` entries are the same two files.
+/// Returns the config, the biomes, whether the config was upgraded and the warnings.
+pub fn load_parts(
+    config_bytes: &[u8],
+    biomes_bytes: &[u8],
+    config_format: u32,
+    config_hash: &str,
+    first: u32,
+    steps: &[MigrationStep],
+) -> Result<(WorldgenConfig, Vec<PackBiome>, bool, Vec<String>), PackError> {
+    let mut warnings = Vec::new();
+    let config_text = std::str::from_utf8(config_bytes).map_err(|_| PackError::Config(ConfigError::Json("not UTF-8 text".into())))?;
+    let value: Value = serde_json::from_str(config_text).map_err(|e| PackError::Config(ConfigError::Json(e.to_string())))?;
+    let written = value.get("format").and_then(Value::as_u64);
+    if written != Some(config_format as u64) {
+        return Err(PackError::Manifest(format!("config_format is {} but {CONFIG} says format {}", config_format, written.map_or("nothing".to_string(), |f| f.to_string()))));
+    }
+    let migrated = config_format < FORMAT_VERSION;
     let config = WorldgenConfig::from_value_with_migrations(value, first, steps)?;
     let issues = config.validate();
     if !issues.is_empty() {
         return Err(ConfigError::Invalid(issues).into());
     }
     if migrated {
-        warnings.push(format!("the config was written in format {} and was upgraded to format {FORMAT_VERSION}", manifest.config_format));
-    } else if config.content_hash_full() != manifest.config_hash {
+        warnings.push(format!("the config was written in format {config_format} and was upgraded to format {FORMAT_VERSION}"));
+    } else if config.content_hash_full() != config_hash {
         warnings.push(format!("{CONFIG} does not match the hash in {MANIFEST}: the pack was changed after it was exported"));
     }
-    let biomes = parse_biomes(&biomes_bytes, &config.gen)?;
-    if let Some(png) = &preview {
-        check_png(png)?;
-    }
-    Ok(Pack { manifest, config, biomes, preview, warnings, migrated })
+    let biomes = parse_biomes(biomes_bytes, &config.gen)?;
+    Ok((config, biomes, migrated, warnings))
 }
 
 /// Read a pack file (the size is checked before the file is read).

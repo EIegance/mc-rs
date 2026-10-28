@@ -147,6 +147,9 @@ pub struct CreateSettings {
     /// The extension `worldgen` (WG-A4): the preset id of the world's own generator config (`mc_core::worldgen_ext::PRESETS`), or `None`
     /// (the extension is off, or the world is superflat): vanilla, no `worldgen/` folder.
     pub worldgen_preset: Option<String>,
+    /// The extension `content-packs` (ST-3): library packs picked on Create World, copied into the new world's `content/packs/` before its first
+    /// chunk. Empty: none (the usual case).
+    pub content_packs: Vec<std::path::PathBuf>,
 }
 
 /// What `minecraft.startGame(folder, name, settings)` was asked to do.
@@ -589,6 +592,8 @@ pub struct CreateWorldScreen {
     worldgen_preset: usize,
     /// WG-F5: the `.mcwg` packs in the game folder's `worldgen-packs/`, offered after the built-in presets (index `PRESETS.len() + n`).
     worldgen_packs: Vec<mc_core::worldgen_ext::PackPreset>,
+    /// ST-3: the library packs picked on the Content Packs screen.
+    content_packs: crate::content_screen::SharedPacks,
     /// `generatorOptions` (the superflat preset; kept by Re-Create, reset when the type changes), shared with the Customize screen.
     generator_options: crate::flat_screens::SharedOptions,
 }
@@ -636,6 +641,7 @@ impl CreateWorldScreen {
             worldgen_preset: 0,
             // (only looked up with the extension on: with it off the folder is not even read)
             worldgen_packs: if crate::ext_options::current().world_gen { mc_core::worldgen_ext::pack_presets(&ctx.game_dir) } else { Vec::new() },
+            content_packs: Default::default(),
             generator_options: Default::default(),
         }
     }
@@ -712,6 +718,8 @@ impl CreateWorldScreen {
         self.base.button(6).message =
             format!("{} {}", t("selectWorld.allowCommands"), on_off(self.allow_commands && !self.hardcore));
         self.base.button(9).message = format!("World Gen: {}", self.worldgen_choice().1);
+        let n = self.content_packs.borrow().len();
+        self.base.button(10).message = if n == 0 { "Content Packs...".to_string() } else { format!("Content Packs: {n}") };
     }
 
     fn set_more_options(&mut self, ctx: &Ctx, open: bool) {
@@ -722,6 +730,7 @@ impl CreateWorldScreen {
         }
         self.base.button(8).visible = open && self.generator == 1;
         self.base.button(9).visible = open && self.worldgen_offered();
+        self.base.button(10).visible = !open && crate::ext_options::current().content_packs;
         self.base.button(3).message = ctx.lang.translate(if open { "gui.done" } else { "selectWorld.moreWorldOptions" });
     }
 
@@ -757,6 +766,7 @@ impl CreateWorldScreen {
                     generator: self.generator as i32,
                     generator_options: self.generator_options.borrow().clone(),
                     worldgen_preset: self.worldgen_offered().then(|| self.worldgen_choice().0),
+                    content_packs: if crate::ext_options::current().content_packs && self.generator != 1 { self.content_packs.borrow().clone() } else { Vec::new() },
                 }));
             }
             3 => {
@@ -823,6 +833,9 @@ impl CreateWorldScreen {
                 self.worldgen_preset = (self.worldgen_preset + 1) % (mc_core::worldgen_ext::PRESETS.len() + self.worldgen_packs.len());
                 self.update_labels(ctx);
             }
+            10 => {
+                return Action::Open(Box::new(crate::content_screen::ContentPacksScreen::new(ctx, crate::content_screen::Target::Pending(self.content_packs.clone()))));
+            }
             8 => {
                 return Action::Open(Box::new(crate::flat_screens::CustomizeFlatWorldScreen::new(self.generator_options.clone())));
             }
@@ -858,7 +871,10 @@ impl Screen for CreateWorldScreen {
         // (the extension `worldgen`: the preset of the world's own generator config; shown in More World Options with the extension on)
         let mut b9 = Button::sized(9, w2 + 5, 120, 150, 20, "World Gen");
         b9.visible = false;
-        self.base.buttons.extend([b4, b7, b5, b6, b8, b9]);
+        // (the extension `content-packs`: the packs of the new world; on the first page, between the game mode and More World Options)
+        let mut b10 = Button::sized(10, w2 - 75, 163, 150, 20, "Content Packs...");
+        b10.visible = false;
+        self.base.buttons.extend([b4, b7, b5, b6, b8, b9, b10]);
         self.name_field = TextField::new(w2 - 100, 60, 200, 20);
         self.name_field.set_focused(true);
         self.name_field.set_text(&ctx.font, &self.world_name.clone());
@@ -965,6 +981,8 @@ impl EditWorldScreen {
             2 => Action::Open(Box::new(crate::upgrade_world_screen::UpgradeWorldScreen::new(saves_dir(ctx).join(&self.folder)))),
             // (WG-QUICK: custom world gen at the world's own height, backup first)
             3 => Action::Open(Box::new(crate::upgrade_world_screen::UpgradeWorldScreen::with_mode(saves_dir(ctx).join(&self.folder), crate::upgrade_world_screen::Mode::Enable))),
+            // (ST-3: the world's content packs, changed at once with a backup)
+            4 => Action::Open(Box::new(crate::content_screen::ContentPacksScreen::new(ctx, crate::content_screen::Target::World(saves_dir(ctx).join(&self.folder))))),
             _ => Action::None,
         }
     }
@@ -980,6 +998,13 @@ impl Screen for EditWorldScreen {
         let t = |k: &str| ctx.lang.translate(k);
         self.base.buttons.push(Button::new(0, width / 2 - 100, height / 4 + 96 + 12, &t("selectWorld.renameButton")));
         self.base.buttons.push(Button::new(1, width / 2 - 100, height / 4 + 120 + 12, &t("gui.cancel")));
+        // (ST-3: the extension `content-packs`)
+        if crate::ext_options::current().content_packs {
+            let dir = saves_dir(ctx).join(&self.folder);
+            let mut b = Button::new(4, width / 2 - 100, height / 4 + 24 + 12, "Content packs...");
+            b.active = mc_core::worldgen_upgrade::world_in_use(&dir, std::time::SystemTime::now()).is_none();
+            self.base.buttons.push(b);
+        }
         // (WG-UPG: only with the world gen extension on, and for a world that can be upgraded; inactive while the world is open elsewhere)
         if crate::ext_options::current().world_gen {
             let dir = saves_dir(ctx).join(&self.folder);

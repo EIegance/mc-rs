@@ -37,6 +37,7 @@ fn config(dir: &Path, worldgen: Option<&str>) -> HostConfig {
         generate_structures: false,
         worldgen: worldgen.map(String::from),
         worldgen_bounds: None,
+        content_packs: false,
         clock_seed: Some(7),
         ..HostConfig::integrated(dir.join("world"), "wgupg", 0, 0, dir.to_path_buf())
     }

@@ -40,6 +40,7 @@ fn config(dir: &Path) -> HostConfig {
         generate_structures: false,
         worldgen: None,
         worldgen_bounds: None,
+        content_packs: false,
         clock_seed: Some(7),
         ..HostConfig::integrated(dir.join("world"), "wgquick", 0, 0, dir.to_path_buf())
     }

@@ -10,7 +10,7 @@ use std::time::Duration;
 use eframe::egui::{self, RichText};
 use mc_worldgen_config::admin::{AdminClient, AdminError, AdminInfo, WorldInfo};
 use mc_worldgen_config::WorldgenConfig;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// How often an idle connection asks the server for news.
 const POLL: Duration = Duration::from_secs(2);
@@ -23,6 +23,10 @@ pub enum Cmd {
     Activate(u32),
     /// Read a stored version (to open it in the editor).
     Fetch(u32),
+    /// ST-3: store a content pack (`.mcsp` bytes) in the server's world.
+    PublishContent(Vec<u8>),
+    /// ST-3: remove a pack file from the server's world.
+    RemoveContent(String),
     Stop,
 }
 
@@ -36,6 +40,8 @@ pub enum Msg {
     /// A command was refused (the connection is fine).
     Failed(String),
     Fetched(u32, Box<WorldgenConfig>),
+    /// ST-3: the server's `content_info` answer.
+    Content(Value),
     /// The connection is gone.
     Lost(String),
 }
@@ -64,6 +70,8 @@ pub struct Live {
     pub log: VecDeque<String>,
     /// (ok, text) of the last command's result.
     pub note: Option<(bool, String)>,
+    /// ST-3: the server's content packs (its `content_info` answer); `None` from a server that does not know the command.
+    pub content: Option<Value>,
     /// Commands sent and not answered yet.
     pub pending: u32,
 }
@@ -102,7 +110,7 @@ impl Live {
             .name("studio-live".into())
             .spawn(move || run(&thread_file, &worker_rx, &worker_tx, &ctx))
             .map_err(|e| e.to_string())?;
-        Ok(Live { tx, rx, folder: picked.to_path_buf(), status: Status::Connecting, info: None, log: VecDeque::new(), note: None, pending: 0 })
+        Ok(Live { tx, rx, folder: picked.to_path_buf(), status: Status::Connecting, info: None, log: VecDeque::new(), note: None, content: None, pending: 0 })
     }
 
     pub fn send(&mut self, cmd: Cmd) {
@@ -135,6 +143,7 @@ impl Live {
                     out.push(Out::Connected(info, active));
                 }
                 Ok(Msg::Info(info)) => self.info = Some(*info),
+                Ok(Msg::Content(v)) => self.content = Some(v),
                 Ok(Msg::Events(events)) => {
                     for e in &events {
                         self.log_line(event_text(e));
@@ -324,6 +333,14 @@ fn run(file: &Path, commands: &Receiver<Cmd>, out: &Sender<Msg>, ctx: &egui::Con
                 Err(e) => failed = Some(fail(e)),
             }
         }
+        if failed.is_none() {
+            // (a server that does not know the command is fine: the page then shows no packs)
+            match client.call("content_info", Value::Null) {
+                Ok(reply) => send(Msg::Content(reply.json)),
+                Err(e) if e.code == "io" => failed = Some(fail(e)),
+                Err(_) => {}
+            }
+        }
         if let Some(why) = failed {
             return send(Msg::Lost(why));
         }
@@ -347,6 +364,29 @@ fn command(client: &mut AdminClient, cmd: Cmd) -> Result<Msg, AdminError> {
             Ok(Msg::Done(format!("Version {n} is active: new chunks use it now.")))
         }
         Cmd::Fetch(n) => Ok(Msg::Fetched(n, Box::new(client.version(n)?))),
+        Cmd::PublishContent(bytes) => {
+            let text = mc_content::b64::encode(&bytes);
+            if text.len() + 1024 > mc_worldgen_config::admin::MAX_LINE {
+                return Ok(Msg::Failed(format!("the pack is {} bytes: too big to publish live (about 12 MiB at most); put it in the server's world content folder instead", bytes.len())));
+            }
+            let r = client.call("content_publish", json!({"data": text}))?.json;
+            let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let mut msg = format!("{} {} ({}).", if r.get("replaced").and_then(Value::as_bool) == Some(true) { "Updated" } else { "Published" }, s("name"), s("summary"));
+            if let Some(h) = r.get("worldgen_applied").and_then(Value::as_str) {
+                msg.push_str(&format!(" Its world gen (config {h}) is the active one: new chunks use it."));
+            }
+            if r.get("restart_needed").and_then(Value::as_bool) == Some(true) {
+                msg.push_str(" What clients draw shows after the server restarts.");
+            }
+            if let Some(n) = r.get("notes").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str) {
+                msg.push_str(&format!(" Note: {n}"));
+            }
+            Ok(Msg::Done(msg))
+        }
+        Cmd::RemoveContent(file) => {
+            client.call("content_remove", json!({"file": file}))?;
+            Ok(Msg::Done(format!("Removed {file} from the server's world (a backup was made).")))
+        }
         Cmd::Stop => unreachable!("handled by the loop"),
     }
 }

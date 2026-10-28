@@ -19,6 +19,7 @@ modern_trapdoors=off
 enchanting_hints=on
 mob_difficulty=on
 world_gen=on
+content_packs=off
 flight_recorder=off
 flight_seconds=60
 flight_key=M
