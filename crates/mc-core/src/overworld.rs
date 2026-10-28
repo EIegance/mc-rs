@@ -78,10 +78,11 @@ pub struct OverworldGenerator {
     /// Vertical biomes (WG-E1): the 3D biome cells of the chunk [`generate_base`](Self::generate_base) made last (`None` without band rules,
     /// and when no cell is in a band). The surface stage reads them; [`generate`](Self::generate) hands them to the raw chunk.
     last_cells: Option<crate::band_cells::BiomeCells>,
-    /// The shaping toolkit of the config's custom biomes (WG-F2): extra density terms and the wide blend kernel. `None` = the vanilla code.
-    shaping: Option<shaping::Shaping>,
+    /// The shaping toolkit of the config's custom biomes (WG-F2): extra density terms and the wide blend kernel. `None` = the vanilla code. Boxed: its tables are ~4 KB and sat in every
+    /// `ChunkSource` / `World` copy on the stack (the spawn-area stack depth of a 2 MB test thread).
+    shaping: Option<Box<shaping::Shaping>>,
     /// The surface rules of the config's custom biomes (WG-F2). `None` = the biomes' own top / filler blocks.
-    rules: Option<shaping::RuleSet>,
+    rules: Option<Box<shaping::RuleSet>>,
     /// Noise-biome windows of a config with a wide blend kernel (WG-F2), made once for 4 x 4 chunks: `(x, z, ids)` of the cell origin.
     noise_tiles: Vec<(i32, i32, Vec<i32>)>,
 }
@@ -145,8 +146,8 @@ impl OverworldGenerator {
             }
         }
         let biome_source = BiomeSource::with_gen_config(seed, &config);
-        let shaping = shaping::Shaping::new(&config, seed, &biome_source, &biome_weights);
-        let rules = shaping::RuleSet::new(&config, seed);
+        let shaping = shaping::Shaping::new(&config, seed, &biome_source, &biome_weights).map(Box::new);
+        let rules = shaping::RuleSet::new(&config, seed).map(Box::new);
         Self {
             seed,
             config,

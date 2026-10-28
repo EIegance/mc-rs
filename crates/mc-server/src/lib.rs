@@ -1277,7 +1277,10 @@ impl Net {
 
 /// The server: a world whose hook slot holds the [`Net`].
 pub struct Server {
-    pub world: World,
+    /// Boxed: a `World` is ~31 KB, and every by-value holder of a server (`Host`, `IntegratedServer`, a `Result` of either, a test's tuple)
+    /// copied it into its stack frame. A test thread has a 2 MB stack and the spawn-area population of a new world recurses deeply (liquid
+    /// cascades, ~1.1 MB), so those frames put `net_client` tests over the limit.
+    pub world: Box<World>,
 }
 
 impl Server {
@@ -1285,7 +1288,7 @@ impl Server {
         world.log_changes = true;
         world.populate_entities = true;
         world.hooks = Some(Box::new(Net::new(view_distance, max_players, spawn_protection)));
-        Self { world }
+        Self { world: Box::new(world) }
     }
 
     /// The entities a loaded world already holds (the chunks of the spawn area were read before the server existed) are shown to the
