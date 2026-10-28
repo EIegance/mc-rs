@@ -434,7 +434,8 @@ impl World {
         let spawned = self.natural_spawn_one_vanilla(name, x, y, z, data);
         if spawned {
             // (the mob and what it brought along, a spider's skeleton rider)
-            for id in self.entity_order[first..].to_vec() {
+            let ids: Vec<u64> = self.entity_order.iter().skip(first).copied().collect();
+            for id in ids {
                 self.apply_biome_mobs(id);
             }
         }

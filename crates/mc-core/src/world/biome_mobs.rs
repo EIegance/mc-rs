@@ -230,7 +230,7 @@ mod tests {
                 assert_eq!((got.amount, got.operation), (want.amount, want.operation));
             }
         }
-        close(l.kb_resist as f64, 0.4);
+        close(l.kb_resist, 0.4);
         close(l.speed_attribute(), before.speed_attribute());
     }
 

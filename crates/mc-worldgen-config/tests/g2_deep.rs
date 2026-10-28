@@ -32,9 +32,7 @@ fn the_default_rule_is_added_only_when_no_rule_covers_y_below_zero() {
     assert_eq!(g, before);
 
     // a rule that only reaches high up does not count: the Deep is added, with a free id
-    let mut g = GenConfig::default();
-    g.band_biomes = vec![BandBiome::frozen_peaks()];
-    g.bands = vec![BandRule::frozen_peaks()];
+    let mut g = GenConfig { band_biomes: vec![BandBiome::frozen_peaks()], bands: vec![BandRule::frozen_peaks()], ..GenConfig::default() };
     assert!(g.ensure_deep_biome());
     assert_eq!(g.bands.len(), 2);
     assert_eq!(g.band_biome_named("the_deep").unwrap().id, 40, "40 is free here (frozen peaks is 41)");
@@ -45,9 +43,8 @@ fn the_default_rule_is_added_only_when_no_rule_covers_y_below_zero() {
     let before = g.clone();
     assert!(!g.ensure_deep_biome());
     assert_eq!(g, before);
-    let mut g = GenConfig::default();
-    g.band_biomes = vec![BandBiome::deep_caverns()];
-    g.bands = vec![BandRule { biome: "deep_caverns".into(), below: Some(-60), above: None, where_surface_above: None, parents: Vec::new() }];
+    let rule = BandRule { biome: "deep_caverns".into(), below: Some(-60), above: None, where_surface_above: None, parents: Vec::new() };
+    let mut g = GenConfig { band_biomes: vec![BandBiome::deep_caverns()], bands: vec![rule], ..GenConfig::default() };
     assert!(!g.ensure_deep_biome(), "a rule under -60 reaches below 0");
     assert_eq!(g.bands.len(), 1);
 
