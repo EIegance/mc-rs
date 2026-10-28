@@ -75,5 +75,10 @@ mutation checks.
 
 ## Licence
 
-No licence has been chosen yet and there is no LICENSE file. Until one is added, the code is not licensed for reuse,
-modification or redistribution by anyone else.
+The code in this repository is released under the Zero-Clause BSD licence ([LICENSE](LICENSE)): anyone may use, copy,
+modify and distribute it for any purpose, with or without fee, and no attribution is required. Credit is appreciated
+but not needed.
+
+The licence covers this project's own code only. Minecraft is a trademark of Mojang / Microsoft; this project is not
+affiliated with them, and their game files (client jar, textures, sounds) are not included and are not covered - you
+need your own copy (see above).
