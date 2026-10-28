@@ -135,6 +135,9 @@ pub struct DedicatedSettings {
     pub worldgen_preset: String,
     /// `worldgen-height`: the vertical bounds of a new world, `vanilla` (0..256) or `tall` (-128..512); read only when the file has it.
     pub worldgen_height: String,
+    /// The extension `content-packs` (ST-3; not a vanilla property): the world's `content/` folder is read at the start and its packs are
+    /// offered to joining Rust clients. Default TRUE (it does nothing without packs); read (and written back) only when the file has it.
+    pub content_packs: bool,
     pub max_players: i32,
     pub white_list: bool,
     /// None when the command line named the world.
@@ -221,6 +224,7 @@ impl DedicatedSettings {
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
         let worldgen_preset = if p.contains("worldgen-preset") { p.get_string("worldgen-preset", "vanilla") } else { "vanilla".to_string() };
         let worldgen_height = if p.contains("worldgen-height") { p.get_string("worldgen-height", "vanilla") } else { "vanilla".to_string() };
+        let content_packs = if p.contains("content-packs") { p.get_bool("content-packs", true) } else { true };
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -273,6 +277,7 @@ impl DedicatedSettings {
             worldgen,
             worldgen_preset,
             worldgen_height,
+            content_packs,
             max_players,
             white_list,
             level_name,

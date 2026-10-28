@@ -28,6 +28,7 @@ fn config(dir: &Path, worldgen: Option<&str>) -> HostConfig {
         generate_structures: false,
         worldgen: worldgen.map(String::from),
         worldgen_bounds: None,
+        content_packs: false,
         ..HostConfig::integrated(dir.join("world"), "wghost", 0, 0, dir.to_path_buf())
     }
 }

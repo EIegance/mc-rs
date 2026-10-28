@@ -20,6 +20,7 @@ fn build_the_scene() {
                 generate_structures: false,
                 worldgen: Some("vanilla".into()),
                 worldgen_bounds: Some(WorldBounds::TALL),
+                content_packs: false,
                 ..HostConfig::integrated(dir.join("world"), "wgd5b", 1, 0, dir.clone())
             };
             let mut host = Host::open(cfg, |_, _| {}).expect("opens");
@@ -69,6 +70,7 @@ fn inspect_the_scene() {
                 generate_structures: false,
                 worldgen: Some("vanilla".into()),
                 worldgen_bounds: Some(WorldBounds::TALL),
+                content_packs: false,
                 ..HostConfig::integrated(dir.join("world"), "wgd5b", 1, 0, dir.clone())
             };
             let mut host = Host::open(cfg, |_, _| {}).expect("opens");

@@ -1656,6 +1656,7 @@ name = "mc-server"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "mc-content",
  "mc-core",
  "mc-golden",
  "mc-jvm",

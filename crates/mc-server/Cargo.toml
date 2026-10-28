@@ -12,6 +12,7 @@ mc-core = { path = "../mc-core" }
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
 mc-net = { path = "../mc-net" }
 mc-worldgen-config = { path = "../mc-worldgen-config" }
+mc-content = { path = "../mc-content" }
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 aes = "0.8"
 rsa = "0.9"

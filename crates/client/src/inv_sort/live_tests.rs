@@ -32,6 +32,7 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         mob_difficulty: None,
         worldgen: None,
         worldgen_bounds: None,
+        content_packs: false,
         server_relight: false,
         modern_trapdoors: false,
         announce_achievements: false,
