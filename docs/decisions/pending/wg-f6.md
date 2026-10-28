@@ -15,7 +15,7 @@ Code: `mc-worldgen-config/src/caves.rs` (types, presets), `validate.rs` (`cave_b
 4. **Cells**: only stone, dirt, grass are carved; a cell under water is left alone unless it is filled with water. A fill (air / water / lava) applies below `fill_level`. Extras run after the vanilla carvers.
 5. **Flooded vanilla caves**: with `liquid = water` the vanilla "water in the box stops the carving" check ignores water below the lava level, or the first ellipsoid would block the rest of the tunnel.
 6. **Per-biome list**: surface carvers only (column biome); the deep band has no column biome, so its list is ignored (the Studio hides it there). Ids follow pack imports (`remap_biome_ids`).
-7. **Blending (C3)**: starts (caverns, shafts) belong to one config by the old rule (old config within its band); noise caves are the new config's, so a noise tunnel can end at an old chunk's border (accepted).
+7. **Blending (C3)**: starts (caverns, shafts) belong to one config by the old rule (old config within its band); noise caves are the new config's, so a noise tunnel can end at an old chunk's border (accepted). User 2026-10-28: caves and the deep layer need no blending with old chunks (PLAN.md section 12).
 8. **Presets** (8: vanilla, sparse, swiss cheese, big caverns, long tunnels, flooded, vertical shafts, solid): a preset replaces caves, ravines, liquid, lava level and extras with its own numbers (reach kept), for
    the surface or the deep numbers; the dropdown shows "Custom" once any number differs. No new "Create World" presets.
 9. **Stone mix**: noise blotches (sampled every 4 blocks, interpolated) turn stone into any placeable block in a y range, after the carvers and before lakes / ores. `fraction` is approximate (logistic

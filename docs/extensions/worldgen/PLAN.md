@@ -459,3 +459,5 @@ heavy one) -> E -> F. F1/F4 can start right after B if the user wants new biomes
   biome layer stack runs at ~0.018 ms/chunk) and the 3D population view.
 - **Vanilla compatibility (rule, 2026-10-26):** none required - our client and server only (CLAUDE.md rule 3).
 - The other questions (3-5, 7-11, 13-16) take the recommendations above unless the user says otherwise.
+- **Cave and deep-layer blending (user, 2026-10-28):** caves and the below-bedrock layer do not need to blend with old chunks;
+  only terrain/surface blending matters. A cave or noise tunnel that stops at an already-explored chunk's border is fine.
