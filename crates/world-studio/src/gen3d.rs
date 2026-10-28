@@ -762,6 +762,19 @@ mod tests {
         c.ores[g].min_y = 60;
         c.ores[g].max_y = 128;
         cases.push(("ores: diamonds x5, gravel above 60", c));
+        // WG-G1: a curve and air-exposure multipliers on the surface ores
+        let mut c = base.clone();
+        let i = ore(&c, 56);
+        c.ores[i].count = 4.0;
+        c.ores[i].curve = Some(vec![
+            mc_worldgen_config::OreCurvePoint { y: 0, weight: 0.2 },
+            mc_worldgen_config::OreCurvePoint { y: 11, weight: 2.0 },
+            mc_worldgen_config::OreCurvePoint { y: 15, weight: 0.0 },
+        ]);
+        c.ores[i].exposure = Some(mc_worldgen_config::OreExposure { exposed: 3.0, hidden: 0.5, liquids_count: true });
+        let k = ore(&c, 16);
+        c.ores[k].exposure = Some(mc_worldgen_config::OreExposure { exposed: 0.5, hidden: 1.5, liquids_count: false });
+        cases.push(("ores: G1 curve and exposure", c));
         let mut c = base.clone();
         let forest = c.decorators.iter().position(|d| d.biome == 4).unwrap();
         c.decorators[forest].tree_attempts += 2.0;
@@ -1066,6 +1079,37 @@ mod tests {
         for (x, y, z) in [(0, -128, 0), (3, -100, 9), (15, -60, 15), (7, -5, 2), (8, -1, 8), (4, 0, 4), (9, 63, 9)] {
             assert_eq!(c.ids[c.at(x, (y + 128) as usize, z)] as i32, world.get_block(16 + x as i32, y, 32 + z as i32), "block {x},{y},{z}");
         }
+        // WG-G1: the balanced deep ores (exposure multipliers) and a curve are the server world's too, all 128 rows of a chunk
+        let mut gen2 = gen.clone();
+        gen2.deep.ores = mc_worldgen_config::DeepConfig::balanced_ores();
+        let diamond = gen2.deep.ores.iter().position(|o| o.block == 56).unwrap();
+        gen2.deep.ores[diamond].curve = Some(vec![
+            mc_worldgen_config::OreCurvePoint { y: -128, weight: 0.0 },
+            mc_worldgen_config::OreCurvePoint { y: -90, weight: 3.0 },
+            mc_worldgen_config::OreCurvePoint { y: -40, weight: 0.0 },
+        ]);
+        let deep2 = Request { gen: Arc::new(gen2.clone()), ..deep.clone() };
+        let (b2, _, _) = run_to_end(&mut g, &deep2);
+        let mut world2 = World::new(true);
+        world2.source = Some(Box::new(ChunkSource::with_config(777, WorldGeneratorType::Default, true, Arc::new(gen2.clone()))));
+        world2.seed_unpinned(777);
+        world2.set_bounds(mc_worldgen_config::WorldBounds { min_y: -128, max_y: 256 });
+        world2.enable_deep_generation();
+        for (cx, cz) in load_order(deep2.full_rect()) {
+            world2.load_chunk(cx, cz);
+        }
+        let c2 = &b2[&(1, 2)];
+        let mut ores_seen = 0;
+        for x in 0..16usize {
+            for z in 0..16usize {
+                for y in -128..0i32 {
+                    let want = world2.get_block(16 + x as i32, y, 32 + z as i32);
+                    assert_eq!(c2.ids[c2.at(x, (y + 128) as usize, z)] as i32, want, "G1 block {x},{y},{z}");
+                    ores_seen += i32::from(want == 56);
+                }
+            }
+        }
+        assert!(ores_seen > 0, "the chunk holds deep diamonds");
         // switching it off again is a change of the deep key only
         let (back, _, _) = run_to_end(&mut g, &plain);
         assert_eq!(back[&(1, 2)].height(), a[&(1, 2)].height());

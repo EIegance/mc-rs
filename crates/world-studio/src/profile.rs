@@ -202,6 +202,11 @@ fn data_id() -> egui::Id {
     egui::Id::new("profile-published")
 }
 
+/// The document of the frame as the app published it (`None` before the first frame, or in a test without an app).
+pub fn published(ctx: &egui::Context) -> Option<Published> {
+    ctx.data(|d| d.get_temp::<Published>(data_id()))
+}
+
 pub fn publish(ctx: &egui::Context, p: Option<Published>) {
     ctx.data_mut(|d| {
         match p {
