@@ -17,7 +17,7 @@ pub fn encode(data: &[u8]) -> String {
 
 pub fn decode(text: &str) -> Result<Vec<u8>, String> {
     let bytes = text.trim().as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("base64 text must be a multiple of 4 characters".into());
     }
     let val = |c: u8| -> Result<u32, String> {

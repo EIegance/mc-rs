@@ -167,7 +167,7 @@ fn ids_in_lock_json_are_stable_across_reloads_and_never_reused() {
     world::move_pack(w, "10-alpha.mcsp", 5).unwrap();
     let c6 = world::open(w).unwrap().unwrap();
     let order: Vec<_> = c6.lock.packs.iter().map(|p| (p.file.as_str(), p.enabled)).collect();
-    assert_eq!(order.last().unwrap().1, false);
+    assert!(!order.last().unwrap().1);
     assert!(order.last().unwrap().0.ends_with("alpha.mcsp") && order[0].0.starts_with("10-"), "{order:?}");
     assert_eq!(c6.id_of("entity", "alpha", "one"), Some(1));
     world::restore_latest(w).unwrap();
