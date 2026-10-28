@@ -467,8 +467,8 @@ class VmAuto(unittest.TestCase):
 
 
 class OracleOnly(unittest.TestCase):
-    """The configuration since AWS was shut down (2026-10-28): Oracle is the only VM, the default, the --vm auto candidate
-    and the golden VM. Probes are mocked: no VM touched."""
+    """The configuration since AWS was shut down (2026-10-28): Azure (default) and Oracle are the --vm auto candidates and
+    both hold the goldens. Probes are mocked: no VM touched."""
 
     def setUp(self):
         td = tempfile.TemporaryDirectory()
@@ -477,23 +477,24 @@ class OracleOnly(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def test_defaults_name_oracle(self):
-        self.assertEqual(remote.DEFAULT_VM, "oracle")
-        self.assertEqual(remote.AUTO_VMS, ("oracle",))
-        self.assertEqual(remote.GOLDENS_VMS, ("oracle",))
+    def test_defaults_name_azure(self):
+        self.assertEqual(remote.DEFAULT_VM, "azure")
+        self.assertEqual(remote.AUTO_VMS, ("azure", "oracle"))
+        self.assertEqual(remote.GOLDENS_VMS, ("azure", "oracle"))
+        self.assertEqual(remote.VMS["azure"]["user"], "azureuser")
         self.assertIn("aws", remote.VMS)  # still an explicit --vm name
 
-    def test_auto_probes_only_oracle_and_takes_it(self):
+    def test_auto_probes_both_and_takes_the_one_with_room(self):
         seen = []
 
         def probe(vm, now):
             seen.append(vm)
-            return {"free": 60 * GB, "total": 0, "goldens": 544, "dirs": {}}
+            return {"free": 400 * GB if vm == "azure" else 60 * GB, "total": 0, "goldens": 544, "dirs": {}}
         with mock.patch.object(remote, "probe_vm", side_effect=probe):
-            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "oracle")
-        self.assertEqual(seen, ["oracle"])
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "azure")
+        self.assertEqual(seen, ["azure", "oracle"])
 
-    def test_auto_refuses_when_oracle_has_no_room(self):
+    def test_auto_refuses_when_no_vm_has_room(self):
         with mock.patch.object(remote, "probe_vm", return_value={"free": 5 * GB, "total": 0, "goldens": 544, "dirs": {}}):
             with self.assertRaises(SystemExit) as cm:
                 remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True)

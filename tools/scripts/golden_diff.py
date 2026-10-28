@@ -3,7 +3,7 @@
 golden_diff.py - compare one suite's golden capture between two machines record by record (D220).
 
   golden_diff.py SUITE A B [--max N] [--per-op N] [--ops OP,...] [--limit LINES]
-      A, B: `local` (the PC's oracle/golden), `gcp`, `oracle`, `aws` (the VMs' ~/mc-rs/oracle/golden), `gcp:/abs/dir`
+      A, B: `local` (the PC's oracle/golden), `azure`, `oracle`, `aws`, `gcp` (the VMs' ~/mc-rs/oracle/golden), `gcp:/abs/dir`
             (a capture elsewhere on a VM), or a local directory path.
       SUITE: a golden name (`worldfurnace`, `worldfurnace.golden`, `worldsoak.golden.gz`).
 
@@ -43,6 +43,7 @@ VMS = {
     "gcp": {"user": "mc-rs-gcp", "host": "34.125.74.146", "key": "~/.ssh/gcp_build"},
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key"},
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
+    "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},
 }
 
 

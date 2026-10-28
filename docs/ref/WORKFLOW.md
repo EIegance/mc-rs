@@ -24,8 +24,8 @@ regression gate runs once per user build instead of once per item.
 - **architect (Opus):** design specs of big features (e.g. sorting, mob difficulty), reviews of subtle diffs, perf
   investigations. Costs ~3 Sonnets: runs instead of other agents, not on top.
 - Every agent works in its own worktree (`isolation: "worktree"`). Two writers never own the same files.
-- Usage: the `/pace` skill; every headless job runs on a VM through `tools/scripts/remote.py` (AWS default; Oracle for
-  jobs without goldens). The PC is for editing, `cargo check`, GPU screenshots and benches.
+- Usage: the `/pace` skill; every headless job runs on a VM through `tools/scripts/remote.py` (Azure default since 2026-10-28; Oracle
+  second; perf/PMU work on Oracle). The PC is for editing, `cargo check`, GPU screenshots and benches.
 
 ## Feature specs
 - Big features (several slices): an `architect` design doc in `docs/extensions/<feature>-design.md` first; the user's
@@ -47,20 +47,21 @@ other big docs whole.
 5. Decisions the agent made are in `docs/decisions/pending/<slug>.md` and in the report.
 
 ## Landing
-- PC mode (2026-10-28): the PC is the build machine, the Oracle VM an optional second (`--remote`, `preland.py --vm oracle`).
-  `preland.py --local` (default when no VM answers, or env `MCR_LOCAL=1`) runs at below-normal priority in the persistent
+- VM mode (2026-10-28, default): CPU-heavy work (preland, the land check, the `--full` verify) runs on the Azure build VM
+  (`--vm azure`, Oracle second); the PC keeps the GPU jobs. PC mode is the fallback: `preland.py --local` (default when no VM
+  answers, or env `MCR_LOCAL=1`) runs at below-normal priority in the persistent
   `target/preland`: ONE clippy pass (perf-layer + client/vulkan, `--all-targets`) and the release tests, touched crates only
   (`--deps` adds dependents). A pass on a clean committed tree writes `U:/mcwt/reports/preland-ok/<tree hash>.txt`.
   Caveat: the PC's `oracle/golden` lacks goldens the Oracle VM holds (bonus chest, nbtfuzz, ~15 mc-server `oracle_*`
-  suites as of 2026-10-28): tests of mc-core / mc-server then fail with "N golden file(s) are missing on this PC";
-  use `preland.py --vm oracle` / `land.py --remote` for those crates until the PC set is complete.
+  suites as of 2026-10-28): in PC mode tests of mc-core / mc-server then fail with "N golden file(s) are missing on this PC";
+  use the VM mode (Azure holds the PC's set, Oracle the full one) for those crates.
 - `python -I tools/scripts/land.py <branch> [<branch> ...]`: merge, regenerate NOT_PORTED, then the check: skipped when
-  the merged tree has a stamp (one branch based on the current main: `check OK (stamp)`), else `preland.py --quick --local
-  --deps` on the merged main (touched crates + dependents), push. One line: `LANDED <sha>: ..., check OK, screens
-  skipped, pushed` or `LAND FAILED at <step>: ...`. `--remote` = the old VM check (two full clippy passes).
+  the merged tree has a stamp (one branch based on the current main: `check OK (stamp)`), else `preland.py --quick --vm azure`
+  on the merged main (the VM; PC mode `--local --deps` when no VM answers, `--local` or `MCR_LOCAL=1`), push. One line: `LANDED <sha>: ..., check OK, screens
+  skipped, pushed` or `LAND FAILED at <step>: ...`. The VM check runs two full clippy passes; `--remote` forces it even when `MCR_LOCAL=1`.
 - `land.py --full [<branch>]`: verify with the shipped build (release profile, perf layer, vanilla export, perf-layer
-  clippy) and ONE screenshot pass (perf-layer); on the PC at below-normal priority when `--local`, `MCR_LOCAL=1` or no VM
-  answers. `--full-both` restores both profiles, both clippy passes and both screenshot passes. For the build gate and
+  clippy) and ONE screenshot pass (perf-layer, always on the PC: it needs the GPU); the verify runs on the VM, or on the PC at
+  below-normal priority when `--local`, `MCR_LOCAL=1` or no VM answers. `--full-both` restores both profiles, both clippy passes and both screenshot passes. For the build gate and
   parity fixes.
 - One land at a time (the pid lock in `U:/mcwt/reports/land.lock`). With 3+ ready branches that add settings (they
   collide on key lists), one Haiku integration branch merges them and runs preland; land that one branch.

@@ -161,8 +161,15 @@ class LandTests(Repo):
         self.branch("worktree-agent-fast", {"f.txt": "f\n"})
         line, rc = self.land("worktree-agent-fast")
         self.assertEqual(rc, 0, line)
-        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "check"])  # the PC check: no VM target to cap
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "vm-target", "check"])  # a VM answers: the check runs there
         self.assertRegex(line, r"^LANDED [0-9a-f]{7,}: 1 branch\(es\), check OK, screens skipped, pushed$")
+
+    def test_fast_land_on_the_pc_when_no_vm_answers(self):
+        self.branch("worktree-agent-pc", {"f.txt": "f\n"})
+        with mock.patch.object(land, "vm_available", lambda vm: False):
+            line, rc = self.land("worktree-agent-pc")
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "check"])  # the PC check: no VM target to cap
 
     def test_remote_fast_land_caps_the_vm_target_first(self):
         self.branch("worktree-agent-rem", {"f.txt": "f\n"})
@@ -186,6 +193,12 @@ class LandTests(Repo):
         c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "x\nPRELAND OK 3 crates"))[1]
         land.step_check(c)
         self.assertEqual(c.verify_note, "check OK")
+        self.assertTrue(seen[-1][2].endswith("preland.py") and seen[-1][3:] == ["--quick", "--vm", "azure", "--base", "origin/main", "--keep"], seen)
+        c = land.Ctx(land.parse_args([]), self.root, self.reports)  # no VM answers: PC mode
+        self.addCleanup(c.close)
+        c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "x\nPRELAND OK 3 crates"))[1]
+        with mock.patch.object(land, "vm_available", lambda vm: False):
+            land.step_check(c)
         self.assertTrue(seen[-1][2].endswith("preland.py") and seen[-1][3:] == ["--quick", "--local", "--deps", "--base", "origin/main", "--keep"], seen)
         c.run = lambda cmd, **k: (1, "PRELAND FAILED: tests")
         with self.assertRaises(land.Fail):
@@ -197,7 +210,7 @@ class LandTests(Repo):
         self.addCleanup(c.close)
         c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "PRELAND OK 3 crates"))[1]
         land.step_check(c)
-        self.assertEqual(seen[-1][3:], ["--quick", "--base", "origin/main", "--keep"])
+        self.assertEqual(seen[-1][3:], ["--quick", "--vm", "azure", "--base", "origin/main", "--keep"])
 
     def stamp(self, tree):
         f = self.reports / "preland-ok" / f"{tree}.txt"
@@ -223,7 +236,7 @@ class LandTests(Repo):
         self.stamp(git(self.root, "rev-parse", "worktree-agent-st^{tree}"))  # what preland would write on the branch
         line, rc = self.land("worktree-agent-st", hooks=self.real_check())
         self.assertEqual(rc, 0, line)
-        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees"])  # preland never ran
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "vm-target"])  # preland never ran
         self.assertRegex(line, r"^LANDED [0-9a-f]{7,}: 1 branch\(es\), check OK \(stamp\), screens skipped, pushed$")
 
     def test_no_stamp_or_a_moved_main_runs_the_check(self):
@@ -316,7 +329,7 @@ class LandTests(Repo):
         head = git(self.root, "rev-parse", "HEAD")
         line, rc = self.land("d", "--dry-run", "--no-push")
         self.assertEqual(rc, 0, line)
-        self.assertTrue(line.startswith("LAND DRY-RUN: 1 branch(es); would run: merge d, promote-vm, clean-worktrees, check"), line)
+        self.assertTrue(line.startswith("LAND DRY-RUN: 1 branch(es); would run: merge d, promote-vm, clean-worktrees, vm-target, check"), line)
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
         self.assertEqual(self.calls, [])
 
@@ -778,7 +791,7 @@ class VmTargetTests(Repo):
         c = self.ctx()
         with mock.patch.object(remote, "ssh", fake):
             land.step_vm_target(c)
-        self.assertEqual([vm for vm, _ in fake.sent], ["oracle", "oracle"])
+        self.assertEqual([vm for vm, _ in fake.sent], ["azure", "azure"])
         self.assertIn("NAME=target-s-main", fake.sent[0][1])  # the main checkout's target (snapname_for: s-<dir name>)
         self.assertIn("NAMES=target-s-main", fake.sent[1][1])
         self.assertIn("in_use()", fake.sent[1][1])  # a running process's target is kept
