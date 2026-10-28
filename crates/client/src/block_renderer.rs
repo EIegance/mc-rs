@@ -62,6 +62,15 @@ pub trait BlockView {
     /// `getLightColor(x, y, z, blockLight)`: `skyLight << 20 | max(blockLight, light) << 4`.
     fn light_color(&self, x: i32, y: i32, z: i32, block_light: i32) -> i32;
     fn biome(&self, x: i32, z: i32) -> &'static Biome;
+    /// WG-E2: the band biome id of the 3D cell holding (x, y, z) (`Chunk::biome3d`); None where the chunk has no cell there (every view of a
+    /// world without band biomes).
+    fn band_cell(&self, _x: i32, _y: i32, _z: i32) -> Option<u8> {
+        None
+    }
+    /// WG-E2: whether any of the 3 x 3 chunks round chunk (cx, cz) has cells in section `sy` (the tints of that section read them).
+    fn band_cells_near(&self, _cx: i32, _sy: i32, _cz: i32) -> bool {
+        false
+    }
     /// `WorldRegion.getRawBrightness(x, y, z)` (the neighbour rule of slabs, farmland and the old stairs included).
     fn raw_brightness(&self, x: i32, y: i32, z: i32) -> i32;
 }
@@ -298,6 +307,18 @@ impl BlockView for ChunkMapView<'_> {
         var5 << 20 | var6 << 4
     }
 
+    fn band_cell(&self, x: i32, y: i32, z: i32) -> Option<u8> {
+        self.chunk(x, z)?.biome3d.as_ref()?.get(x & 15, y, z & 15)
+    }
+
+    fn band_cells_near(&self, cx: i32, sy: i32, cz: i32) -> bool {
+        (-1..=1).any(|dz| {
+            (-1..=1).any(|dx| {
+                self.chunk(cx.wrapping_add(dx).wrapping_mul(16), cz.wrapping_add(dz).wrapping_mul(16)).is_some_and(|c| c.biome3d.as_ref().is_some_and(|b| b.has_section(sy)))
+            })
+        })
+    }
+
     fn biome(&self, x: i32, z: i32) -> &'static Biome {
         if let Some(id) = self.slice.as_ref().and_then(|s| s.biome_id(x, z)) {
             return Biome::by_id(id as i32).unwrap_or(Biome::get(1));
@@ -338,6 +359,8 @@ pub struct BlockRenderer<'a, V: BlockView> {
     light_cache: Option<LightCache>,
     /// SOD-3: the biome averages of the columns of the section being compiled, each worked out once (see [`TintCache`]).
     tint_cache: Option<TintCache>,
+    /// WG-E2: whether the section (chunk x, section y, chunk z) of the last tinted block has band biome cells in or round it (the key and the answer).
+    band_memo: std::cell::Cell<(i32, i32, i32, bool)>,
     /// SOD-4: the corner heights of the fluids and the fluid light of the cells of the section being compiled, each worked out once (see [`FluidCache`]).
     fluid_cache: Option<FluidCache>,
     /// EXT-CTM: the connected textures the atlas holds (`Atlas::ctm`); `Off` for the original's atlas.
@@ -774,6 +797,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             biome_blend: biome_blend_now(),
             light_cache: None,
             tint_cache: None,
+            band_memo: std::cell::Cell::new((i32::MIN, 0, 0, false)),
             fluid_cache: None,
             ctm: atlas.ctm,
             forced_sprite: None,
@@ -1404,8 +1428,55 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         self.tint_value(kind, x, z)
     }
 
+    /// WG-E2: the tint a band biome gives a block at its own y, or the column biome's where the cell holds none. `kind` as [`Self::biome_tint`].
+    fn biome_tint_at(&self, kind: usize, x: i32, y: i32, z: i32) -> i32 {
+        if let Some(band) = self.world.band_cell(x, y, z).and_then(mc_core::client_bands::get) {
+            let c = match kind {
+                TintCache::GRASS => band.grass,
+                TintCache::FOLIAGE => band.foliage,
+                _ => band.water,
+            };
+            return (c & 0xFFFFFF) as i32;
+        }
+        self.biome_tint(kind, self.world.biome(x, z))
+    }
+
+    /// WG-E2: whether the block at (x, y, z) is tinted from 3D biome cells: some chunk of the 3 x 3 round its chunk has cells in its section.
+    /// Everywhere else (every section of a world without band biomes) the column path runs, untouched.
+    fn band_tint_here(&self, x: i32, y: i32, z: i32) -> bool {
+        let (cx, sy, cz) = (x >> 4, y >> 4, z >> 4);
+        let (mx, my, mz, v) = self.band_memo.get();
+        if (mx, my, mz) == (cx, sy, cz) {
+            return v;
+        }
+        let v = self.world.band_cells_near(cx, sy, cz);
+        self.band_memo.set((cx, sy, cz, v));
+        v
+    }
+
+    /// WG-E2: `getColorTint` of a grass, foliage or water block in a section with band biome cells: the average of the (2r+1)^2 columns round it
+    /// read at the block's own y (r is the blend radius; the plants that take their own column in vanilla take r = 0 while the radius is 3 x 3).
+    fn band_tint(&self, kind: usize, own_column: bool, x: i32, y: i32, z: i32) -> i32 {
+        let r = if own_column && self.biome_blend == crate::biome_blend::VANILLA { 0 } else { self.biome_blend };
+        crate::biome_blend::average(r, x, z, |cx, cz| self.biome_tint_at(kind, cx, y, cz))
+    }
+
     /// `Block.getColorTint(world, x, y, z)`.
     fn color_tint(&self, id: i32, x: i32, y: i32, z: i32) -> i32 {
+        // (WG-E2: the biome-tinted blocks of a section with band biome cells)
+        let band = match id {
+            2 => Some((TintCache::GRASS, false)),
+            18 if matches!(self.world.get_metadata(x, y, z) & 3, 0 | 3) => Some((TintCache::FOLIAGE, false)),
+            31 if self.world.get_metadata(x, y, z) != 0 => Some((TintCache::GRASS, true)),
+            106 => Some((TintCache::FOLIAGE, true)),
+            8 | 9 => Some((TintCache::WATER, false)),
+            _ => None,
+        };
+        if let Some((kind, own_column)) = band {
+            if self.band_tint_here(x, y, z) {
+                return self.band_tint(kind, own_column, x, y, z);
+            }
+        }
         match id {
             2 => self.tint_average_cached(TintCache::GRASS, x, z),
             18 => {
@@ -3814,6 +3885,8 @@ mod slab_shading_tests {
         light: HashMap<(i32, i32, i32), (i32, i32)>,
         /// Biome id by column; plains elsewhere.
         biomes: HashMap<(i32, i32), i32>,
+        /// WG-E2: the band biome id of the 4x4x4 cell holding a block, by the cell's (x >> 2, y >> 2, z >> 2).
+        bands: HashMap<(i32, i32, i32), u8>,
     }
 
     impl BlockView for Cells {
@@ -3832,6 +3905,12 @@ mod slab_shading_tests {
         }
         fn biome(&self, x: i32, z: i32) -> &'static Biome {
             Biome::get(self.biomes.get(&(x, z)).copied().unwrap_or(1))
+        }
+        fn band_cell(&self, x: i32, y: i32, z: i32) -> Option<u8> {
+            self.bands.get(&(x >> 2, y >> 2, z >> 2)).copied()
+        }
+        fn band_cells_near(&self, cx: i32, sy: i32, cz: i32) -> bool {
+            self.bands.keys().any(|&(x, y, z)| ((x >> 2) - cx).abs() <= 1 && (y >> 2) == sy && ((z >> 2) - cz).abs() <= 1)
         }
         fn raw_brightness(&self, x: i32, y: i32, z: i32) -> i32 {
             let (sky, blk) = self.light.get(&(x, y, z)).copied().unwrap_or((0, 0));
@@ -4082,6 +4161,71 @@ mod slab_shading_tests {
         assert!(cache.entry(-2, -2, -2).is_some() && cache.entry(17, 17, 17).is_some());
         assert!(cache.entry(-3, 0, 0).is_none() && cache.entry(0, 18, 0).is_none() && cache.entry(0, 0, 18).is_none());
     }
+    fn band(id: u8, grass: u32, foliage: u32, water: u32) -> (u8, mc_core::client_bands::ClientBand) {
+        (id, mc_core::client_bands::ClientBand { biome: Biome::custom_raw(i32::from(id), "Test Band", 0.0, 0.3, 1, 1, true, true), grass, foliage, water, sky: 0 })
+    }
+
+    /// WG-E2: a grass block, leaves and water in a band biome cell take the band's colours at their own y; the same column below the band keeps
+    /// the column biome's; a section no cell reaches takes the untouched vanilla path (its colour is the column's).
+    #[test]
+    fn band_biome_cells_tint_grass_foliage_and_water_at_the_blocks_y() {
+        let _lock = mc_core::client_bands::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        mc_core::client_bands::set(vec![band(201, 0x112233, 0x445566, 0x778899)]);
+        let (a, c) = (atlas(), Colormaps { grass: vec![0x336699; 65536], foliage: vec![0x996633; 65536] });
+        let mut w = Cells::default();
+        // the cells of y 192..208 over x, z 0..64 are the band; the section above and below hold none
+        for cx in -2..20 {
+            for cz in -2..20 {
+                for cy in 48..52 {
+                    w.bands.insert((cx, cy, cz), 201);
+                }
+            }
+        }
+        let mut r = renderer(&w, &a, &c, false);
+        r.biome_blend = 1;
+        let (grass, foliage, water) = ((0x112233), (0x445566), (0x778899));
+        assert_eq!(r.color_tint(2, 8, 200, 8), grass, "grass in the band");
+        assert_eq!(r.color_tint(18, 8, 200, 8), foliage, "oak leaves in the band");
+        assert_eq!(r.color_tint(9, 8, 200, 8), water, "water in the band");
+        // below the band: the plains' colour from the colormap, as before
+        assert_eq!(r.color_tint(2, 8, 100, 8), 0x336699);
+        assert_eq!(r.color_tint(18, 8, 100, 8), 0x996633);
+        assert_eq!(r.color_tint(9, 8, 100, 8), 0xFFFFFF);
+        // an undefined id reads as the column biome
+        mc_core::client_bands::set(Vec::new());
+        assert_eq!(r.color_tint(2, 8, 200, 8), 0x336699, "no definition: the column biome");
+        // tall grass takes its own column in vanilla's 3 x 3 mode; at the band's lower edge a grass block averages bands and column cells
+        mc_core::client_bands::set(vec![band(201, 0x112233, 0x445566, 0x778899)]);
+        w.blocks.insert((8, 200, 8), (31, 1));
+        let mut r = renderer(&w, &a, &c, false);
+        r.biome_blend = 1;
+        assert_eq!(r.color_tint(31, 8, 200, 8), grass);
+        let mut edge = Cells::default();
+        edge.bands.insert((2, 50, 2), 201);
+        let mut r = renderer(&edge, &a, &c, false);
+        r.biome_blend = 1;
+        // the cell (x 8..12, z 8..12) is the band: a block at (8, 8) averages the 4 columns of its 3 x 3 that are in it and 5 that are not
+        let avg = r.color_tint(2, 8, 200, 8);
+        let (band_c, col_c) = (0x112233i32, 0x336699i32);
+        let want = |s: u32| ((((band_c >> s) & 0xFF) * 4 + ((col_c >> s) & 0xFF) * 5) / 9) & 0xFF;
+        assert_eq!(avg, want(16) << 16 | want(8) << 8 | want(0));
+        mc_core::client_bands::set(Vec::new());
+    }
+
+    /// WG-E2: with no band cells at all the renderer answers exactly as before (the column path), and the section check is off.
+    #[test]
+    fn a_view_without_band_cells_tints_by_the_column() {
+        let _lock = mc_core::client_bands::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        mc_core::client_bands::set(vec![band(201, 0x112233, 0x445566, 0x778899)]);
+        let (a, c) = (atlas(), Colormaps { grass: vec![0x336699; 65536], foliage: vec![0x996633; 65536] });
+        let w = Cells::default();
+        let mut r = renderer(&w, &a, &c, false);
+        r.biome_blend = 1;
+        assert!(!r.band_tint_here(8, 200, 8));
+        assert_eq!((r.color_tint(2, 8, 200, 8), r.color_tint(18, 8, 200, 8)), (0x336699, 0x996633));
+        mc_core::client_bands::set(Vec::new());
+    }
+
     /// SOD-3: the biome tint cache answers every column as the direct 3 x 3 average does, in and outside its window, in any order and more than once,
     /// over worlds whose biome changes every column and colormaps of random colours.
     #[test]

@@ -11,6 +11,8 @@ use mc_core::math_helper;
 /// dimension id, the generator (flat worlds have no fog and the horizon at 0) and the camera biome's temperature.
 #[derive(Clone, Copy, Debug)]
 pub struct SkyEnv {
+    /// WG-E2 (not vanilla): the sky of the band biome the camera is in, faded in and out (None outside a world with band biomes: vanilla's sky).
+    pub band: Option<BandSky>,
     pub day_time: i64,
     pub rain: f32,
     pub thunder: f32,
@@ -21,9 +23,46 @@ pub struct SkyEnv {
     pub temperature: f32,
 }
 
+/// The sky colour of the band biome at the camera (`rgb`, 0..1) and how far this frame is towards it (0 = vanilla's sky, 1 = the band's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BandSky {
+    pub rgb: [f32; 3],
+    pub weight: f32,
+}
+
+impl BandSky {
+    /// `0xRRGGBB` as 0..1 channels.
+    pub fn rgb_of(c: u32) -> [f32; 3] {
+        [(c >> 16 & 0xFF) as f32 / 255.0, (c >> 8 & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0]
+    }
+
+    /// The colour `base` moved `weight` of the way to the band's.
+    fn mix(&self, base: [f32; 3]) -> [f32; 3] {
+        let w = self.weight.clamp(0.0, 1.0);
+        [base[0] + (self.rgb[0] - base[0]) * w, base[1] + (self.rgb[1] - base[1]) * w, base[2] + (self.rgb[2] - base[2]) * w]
+    }
+
+    /// One tick towards `target` (the band at the camera, if any): the colour follows at a tenth a tick, the weight rises or falls by 1/20, so a
+    /// walk across a band's edge fades in a second. None once it has faded out.
+    pub fn step(cur: Option<Self>, target: Option<[f32; 3]>) -> Option<Self> {
+        match (cur, target) {
+            (Some(c), Some(t)) => {
+                let rgb = [c.rgb[0] + (t[0] - c.rgb[0]) * 0.1, c.rgb[1] + (t[1] - c.rgb[1]) * 0.1, c.rgb[2] + (t[2] - c.rgb[2]) * 0.1];
+                Some(Self { rgb, weight: (c.weight + 0.05).min(1.0) })
+            }
+            (None, Some(t)) => Some(Self { rgb: t, weight: 0.05 }),
+            (Some(c), None) => {
+                let weight = c.weight - 0.05;
+                (weight > 0.0).then_some(Self { weight, ..c })
+            }
+            (None, None) => None,
+        }
+    }
+}
+
 impl Default for SkyEnv {
     fn default() -> Self {
-        Self { day_time: 6000, rain: 0.0, thunder: 0.0, lightning_cooldown: 0, ambient_darkness: 0, dimension: 0, flat: false, temperature: 0.8 }
+        Self { band: None, day_time: 6000, rain: 0.0, thunder: 0.0, lightning_cooldown: 0, ambient_darkness: 0, dimension: 0, flat: false, temperature: 0.8 }
     }
 }
 
@@ -142,9 +181,12 @@ impl SkyEnv {
             var4 = 1.0;
         }
         let c = biome_sky_color(self.temperature, self.dimension);
-        let var10 = (c >> 16 & 0xFF) as f32 / 255.0;
-        let var11 = (c >> 8 & 0xFF) as f32 / 255.0;
-        let var12 = (c & 0xFF) as f32 / 255.0;
+        let mut var10 = (c >> 16 & 0xFF) as f32 / 255.0;
+        let mut var11 = (c >> 8 & 0xFF) as f32 / 255.0;
+        let mut var12 = (c & 0xFF) as f32 / 255.0;
+        if let Some(band) = self.band.filter(|_| self.dimension == 0) {
+            [var10, var11, var12] = band.mix([var10, var11, var12]);
+        }
         let mut r = var10 * var4;
         let mut g = var11 * var4;
         let mut b = var12 * var4;
@@ -200,6 +242,10 @@ impl SkyEnv {
             var3 = 1.0;
         }
         let (mut r, mut g, mut b) = (0.7529412f32, 0.84705883f32, 1.0f32);
+        if let Some(band) = self.band {
+            // (WG-E2: the fog of a camera in a band biome is the band's sky colour, before the time of day dims it)
+            [r, g, b] = band.mix([r, g, b]);
+        }
         r *= var3 * 0.94 + 0.06;
         g *= var3 * 0.94 + 0.06;
         b *= var3 * 0.91 + 0.09;
@@ -383,6 +429,35 @@ mod tests {
             assert_eq!(biome_sky_color(t, 0) & 0xFFFFFF, c, "temperature {t}");
         }
         assert_eq!(hsb_to_rgb(0.0, 0.0, 1.0) & 0xFFFFFF, 0xFFFFFF);
+    }
+
+    /// WG-E2: no band = vanilla's sky and fog bit for bit; a band moves them towards its colour by its weight; the fade takes a second each way.
+    #[test]
+    fn a_band_sky_fades_in_and_out_and_leaves_vanilla_alone() {
+        let vanilla = SkyEnv { day_time: 6000, ..Default::default() };
+        let rgb = BandSky::rgb_of(0x0A0A14);
+        let full = SkyEnv { band: Some(BandSky { rgb, weight: 1.0 }), ..vanilla };
+        let half = SkyEnv { band: Some(BandSky { rgb, weight: 0.5 }), ..vanilla };
+        let gone = SkyEnv { band: Some(BandSky { rgb, weight: 0.0 }), ..vanilla };
+        assert_eq!(gone.sky_color(0.0), vanilla.sky_color(0.0));
+        assert_eq!(gone.fog_color(0.0), vanilla.fog_color(0.0));
+        assert!(full.sky_color(0.0)[0] < 0.1 && full.fog_color(0.0)[2] < 0.1, "a deep cavern is dark");
+        let (v, h, f) = (vanilla.sky_color(0.0)[2], half.sky_color(0.0)[2], full.sky_color(0.0)[2]);
+        assert!(f < h && h < v);
+        // the Nether never reads it
+        assert_eq!(SkyEnv { dimension: -1, ..full }.fog_color(0.0), SkyEnv { dimension: -1, ..vanilla }.fog_color(0.0));
+        // the fade: 20 ticks in, 20 ticks out
+        let mut s = None;
+        for _ in 0..25 {
+            s = BandSky::step(s, Some(rgb));
+        }
+        assert_eq!(s.map(|b| b.weight), Some(1.0));
+        for _ in 0..19 {
+            s = BandSky::step(s, None);
+        }
+        assert!(s.is_some_and(|b| b.weight > 0.0 && b.weight < 0.1));
+        assert_eq!(BandSky::step(BandSky::step(s, None), None), None);
+        assert_eq!(BandSky::step(None, None), None);
     }
 
     #[test]

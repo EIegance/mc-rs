@@ -351,6 +351,7 @@ fn load(dir: &Path, tx: &mpsc::Sender<Progress>, scene: &crate::worlds::SceneSpe
             dimension: std::env::var("MC_SCENE_DIMENSION").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(d.dimension),
             flat: gen_name.eq_ignore_ascii_case("flat"),
             temperature: 0.8,
+            band: None,
         },
     })
 }

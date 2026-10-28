@@ -157,6 +157,8 @@ fn snapshot(c: &Chunk, lo: i32, hi: i32) -> Chunk {
     }
     t.height_map = c.height_map.clone();
     t.biomes = c.biomes.clone();
+    // (WG-E2: the 3D biome cells the tints read)
+    t.biome3d = c.biome3d.clone();
     t
 }
 
@@ -205,7 +207,7 @@ impl MeshInput {
                 match (self.cols[((dz + 1) * 3 + dx + 1) as usize].as_deref().map(|s| &s.0), live.get(&pos)) {
                     (None, None) => {}
                     (Some(t), Some(c)) => {
-                        if t.height_map != c.height_map || t.biomes != c.biomes {
+                        if t.height_map != c.height_map || t.biomes != c.biomes || t.biome3d != c.biome3d {
                             return false;
                         }
                         if !(self.lo..=self.hi).all(|s| same_section(t.section_at(s.wrapping_mul(16)), c.section_at(s.wrapping_mul(16)))) {

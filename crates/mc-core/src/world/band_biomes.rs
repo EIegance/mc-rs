@@ -17,7 +17,11 @@ impl World {
     /// The band biome of the cell holding (x, y, z), if the world's generator config defines one for the id its chunk stores.
     pub fn band_biome_at(&self, x: i32, y: i32, z: i32) -> Option<&'static Biome> {
         let id = self.band_id_at(x, y, z)?;
-        self.source.as_ref()?.config.band_biome(i32::from(id)).map(Biome::custom)
+        match self.source.as_ref() {
+            Some(s) => s.config.band_biome(i32::from(id)).map(Biome::custom),
+            // a client has no generator: the definitions the server sent (WG-E2)
+            None => crate::client_bands::get(id).map(|b| b.biome),
+        }
     }
 
     /// `getBiome(x, y, z)`: the biome of the 3D cell holding the block, which is the column's biome (`get_biome`) unless a band rule put a band

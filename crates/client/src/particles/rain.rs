@@ -44,7 +44,7 @@ impl ParticleManager {
             }
             let h = world.get_precipitation_height(x, z);
             let id = world.get_block(x, h - 1, z);
-            let biome = world.get_biome(x, z);
+            let biome = world.biome_at(x, h, z);
             if h <= cy + range && h >= cy - range && biome.is_rainy() && biome.temperature >= 0.2f32 {
                 let fx = random.next_float();
                 let fz = random.next_float();

@@ -61,6 +61,21 @@ impl BiomeCells {
         self.sections.entry(sy).or_insert_with(|| Box::new([NO_CELL; 64]))[i] = id;
     }
 
+    /// Replace the palette of section `sy` (a client takes the server's `MCRS|Biomes` cells); a palette of only `NO_CELL` removes the section.
+    pub fn insert_section(&mut self, sy: i32, cells: [u8; 64]) {
+        if cells.iter().all(|&c| c == NO_CELL) {
+            self.sections.remove(&sy);
+        } else {
+            self.sections.insert(sy, Box::new(cells));
+        }
+    }
+
+    /// Whether section `sy` holds any cell.
+    #[inline]
+    pub fn has_section(&self, sy: i32) -> bool {
+        self.sections.contains_key(&sy)
+    }
+
     /// No cell names a band biome.
     pub fn is_empty(&self) -> bool {
         self.sections.is_empty()
