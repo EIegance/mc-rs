@@ -30,6 +30,8 @@ pub struct Camera {
     pub iso_half: f32,
     /// Isometric: quarter turns.
     pub iso_turns: i32,
+    /// The side of the framed area in blocks (the clip planes, the fog and the box fit use it).
+    pub width: f32,
 }
 
 pub const ISO_PITCH: f32 = -30.0 * std::f32::consts::PI / 180.0;
@@ -48,6 +50,7 @@ impl Camera {
             eye: c,
             iso_half: width * 0.55 + 30.0,
             iso_turns: 0,
+            width,
         };
         cam.eye = cam.orbit_eye();
         cam.set_mode(mode);
@@ -75,6 +78,47 @@ impl Camera {
             self.iso_half += bias as f32 * 0.3;
             self.eye = self.orbit_eye();
         }
+    }
+
+    /// E6: frames the meshed area's real vertical range `y0..y1` (rows): the target goes to the middle of it, the orbit distance fits the
+    /// bounding sphere and the isometric zoom the projected box. Replaces the fixed `lift` / `drop_for_deep` guesses once the meshes exist.
+    /// The fly camera keeps where it is.
+    pub fn fit_box(&mut self, y0: f32, y1: f32, iso_scale: f32) {
+        if self.mode == CamMode::Fly {
+            return;
+        }
+        let (w, h) = (self.width, (y1 - y0).max(8.0));
+        self.target[1] = y0 + h * 0.5;
+        let r = 0.5 * (2.0 * w * w + h * h).sqrt();
+        self.dist = r * 1.45 + 20.0;
+        self.iso_half = 0.5 * (h * 0.866 + w * std::f32::consts::SQRT_2 * 0.5) * 1.15 * iso_scale;
+        self.eye = self.orbit_eye();
+    }
+
+    /// The distance from the eye to the point looked at (the framed area's middle for the fly camera).
+    fn eye_dist(&self) -> f32 {
+        let (e, _, _) = self.view();
+        let d = sub(e, self.target);
+        dot(d, d).sqrt()
+    }
+
+    /// E4: the perspective clip planes. The near plane grows with the distance (0.3 gave about 0.08 block of depth resolution at 650 blocks
+    /// with 24 bits and 0.2 at 1000: snow layers, rails and shorelines flickered), the far plane is fitted to the area behind the target.
+    pub fn clip_planes(&self) -> (f32, f32) {
+        let d = self.eye_dist();
+        let near = if self.mode == CamMode::Fly { (d / 200.0).clamp(0.3, 1.0) } else { (d / 200.0).clamp(0.3, 8.0) };
+        let far = (d + self.width * 1.2).clamp(100.0, 6000.0);
+        (near, far)
+    }
+
+    /// Distance fog `(start, end)` from the eye in blocks; none for the orthographic view.
+    pub fn fog_range(&self) -> Option<(f32, f32)> {
+        if self.mode == CamMode::Iso {
+            return None;
+        }
+        let d = self.eye_dist();
+        let ext = self.width * 0.7;
+        Some((d, d + ext * 2.2))
     }
 
     pub fn fwd(yaw: f32, pitch: f32) -> [f32; 3] {
@@ -127,7 +171,10 @@ impl Camera {
                 let h = self.iso_half.max(4.0);
                 ortho(-h * aspect, h * aspect, -h, h, 200.0, 4000.0)
             }
-            _ => perspective(60.0f32.to_radians(), aspect, 0.3, 6000.0),
+            _ => {
+                let (near, far) = self.clip_planes();
+                perspective(60.0f32.to_radians(), aspect, near, far)
+            }
         };
         mul(&proj, &view)
     }
@@ -270,6 +317,16 @@ pub fn project(m: &Mat4, p: [f32; 3]) -> [f32; 4] {
     let mut o = [0.0; 4];
     for (r, v) in o.iter_mut().enumerate() {
         *v = m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
+    }
+    o
+}
+
+/// The projection shifted by a sub-pixel jitter `(jx, jy)` in NDC units (TAA): `clip.xy += j * clip.w`.
+pub fn jittered(m: &Mat4, jx: f32, jy: f32) -> Mat4 {
+    let mut o = *m;
+    for c in 0..4 {
+        o[c * 4] += jx * m[c * 4 + 3];
+        o[c * 4 + 1] += jy * m[c * 4 + 3];
     }
     o
 }

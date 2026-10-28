@@ -223,9 +223,184 @@ pub fn water_for(biome: u8) -> [u8; 3] {
     if biome == 6 { [0xe0, 0xff, 0xae] } else { [255, 255, 255] }
 }
 
+// ------------------------------------------------------------------ the mip chains of the texture array (E2)
+
+/// Levels of a tile's chain: 16, 8, 4, 2 and 1 texels.
+pub const MIP_LEVELS: usize = 5;
+/// The alpha a texel needs to pass the shader's cut-out test (`discard` below 0.5).
+const ALPHA_CUT: f32 = 127.5;
+const MAX_ALPHA_SCALE: f32 = 8.0;
+
+/// The mip chain of ONE tile (16 x 16 RGBA8): level `k` is `(16 >> k)` square. Built from the tile's own texels only, so a filter never
+/// averages a neighbour tile in (the atlas is a texture array, one layer per tile, and the chains are made per tile). Colours are weighted
+/// by alpha (a hole's hidden colour does not darken the edge) and each level's alpha is scaled so as much of its area passes the cut-out
+/// test as the full-size tile has (leaves and grass neither vanish nor close up with distance). The colour under a transparent texel of the
+/// base level is filled in from its opaque neighbours, so linear filtering next to a hole does not mix in black.
+pub fn tile_chain(px: &[u8]) -> Vec<Vec<u8>> {
+    assert_eq!(px.len(), TILE * TILE * 4);
+    let n0 = TILE * TILE;
+    let coverage = (0..n0).filter(|&i| px[i * 4 + 3] as f32 >= ALPHA_CUT).count() as f32 / n0 as f32;
+    // level 0: the tile, with the colours under holes filled in
+    let mut base = px.to_vec();
+    let mut filled: Vec<bool> = (0..n0).map(|i| px[i * 4 + 3] >= 128).collect();
+    for _ in 0..3 {
+        let snapshot = base.clone();
+        let was = filled.clone();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                if was[y * TILE + x] {
+                    continue;
+                }
+                let (mut sum, mut cnt) = ([0u32; 3], 0u32);
+                for (dx, dy) in [(-1i32, -1i32), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                    let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                    if nx < 0 || ny < 0 || nx >= TILE as i32 || ny >= TILE as i32 {
+                        continue;
+                    }
+                    let j = ny as usize * TILE + nx as usize;
+                    if was[j] {
+                        for c in 0..3 {
+                            sum[c] += snapshot[j * 4 + c] as u32;
+                        }
+                        cnt += 1;
+                    }
+                }
+                if cnt > 0 {
+                    for c in 0..3 {
+                        base[(y * TILE + x) * 4 + c] = (sum[c] / cnt) as u8;
+                    }
+                    filled[y * TILE + x] = true;
+                }
+            }
+        }
+    }
+    let mut out = vec![base];
+    // the next levels from the unscaled level above (the alpha scaling must not compound)
+    let mut cur: Vec<[f32; 4]> = px.chunks(4).map(|p| [p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32]).collect();
+    let mut w = TILE;
+    for _ in 1..MIP_LEVELS {
+        let nw = (w / 2).max(1);
+        let mut next = Vec::with_capacity(nw * nw);
+        for y in 0..nw {
+            for x in 0..nw {
+                let (mut a, mut pr, mut pg, mut pb, mut r, mut g, mut b) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let t = cur[(y * 2 + dy).min(w - 1) * w + (x * 2 + dx).min(w - 1)];
+                    a += t[3];
+                    pr += t[0] * t[3];
+                    pg += t[1] * t[3];
+                    pb += t[2] * t[3];
+                    r += t[0];
+                    g += t[1];
+                    b += t[2];
+                }
+                next.push(if a > 0.0 { [pr / a, pg / a, pb / a, a / 4.0] } else { [r / 4.0, g / 4.0, b / 4.0, 0.0] });
+            }
+        }
+        let scale = if coverage > 0.0 && coverage < 1.0 { coverage_scale(&next, coverage) } else { 1.0 };
+        out.push(next.iter().flat_map(|t| [t[0].round() as u8, t[1].round() as u8, t[2].round() as u8, (t[3] * scale).round().min(255.0) as u8]).collect());
+        cur = next;
+        w = nw;
+    }
+    out
+}
+
+/// The smallest factor (1 to 8) that makes at least `target` of the texels pass the cut-out test; 8 when none does.
+fn coverage_scale(level: &[[f32; 4]], target: f32) -> f32 {
+    let cov = |s: f32| level.iter().filter(|t| (t[3] * s).round().min(255.0) >= ALPHA_CUT).count() as f32 / level.len() as f32;
+    if cov(1.0) >= target {
+        return 1.0;
+    }
+    if cov(MAX_ALPHA_SCALE) < target {
+        return MAX_ALPHA_SCALE;
+    }
+    let (mut lo, mut hi) = (1.0f32, MAX_ALPHA_SCALE);
+    for _ in 0..16 {
+        let mid = (lo + hi) / 2.0;
+        if cov(mid) >= target {
+            hi = mid
+        } else {
+            lo = mid
+        }
+    }
+    hi
+}
+
+/// All levels of the texture array: `levels[k]` holds the `GRID * GRID` layers one after the other, each `(16 >> k)` square RGBA8. Layer
+/// `t` is the atlas tile `t` (row `t / 16`, column `t % 16`).
+pub fn build_mips(atlas_rgba: &[u8]) -> Vec<Vec<u8>> {
+    let layers = GRID * GRID;
+    let mut levels: Vec<Vec<u8>> = (0..MIP_LEVELS).map(|k| Vec::with_capacity(layers * (TILE >> k).max(1).pow(2) * 4)).collect();
+    let mut px = vec![0u8; TILE * TILE * 4];
+    for t in 0..layers {
+        let (tx, ty) = ((t % GRID) * TILE, (t / GRID) * TILE);
+        for y in 0..TILE {
+            let src = ((ty + y) * ATLAS + tx) * 4;
+            px[y * TILE * 4..(y + 1) * TILE * 4].copy_from_slice(&atlas_rgba[src..src + TILE * 4]);
+        }
+        for (k, l) in tile_chain(&px).into_iter().enumerate() {
+            levels[k].extend_from_slice(&l);
+        }
+    }
+    levels
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mips_never_mix_two_tiles() {
+        // a red tile next to a blue one: every level of each layer stays its own colour
+        let mut atlas = vec![0u8; ATLAS * ATLAS * 4];
+        let solid = |c: [u8; 4]| -> [u8; TILE * TILE * 4] { std::array::from_fn(|i| c[i % 4]) };
+        put_tile(&mut atlas, 5, &solid([255, 0, 0, 255]));
+        put_tile(&mut atlas, 6, &solid([0, 0, 255, 255]));
+        let before = build_mips(&atlas);
+        for k in 0..MIP_LEVELS {
+            let s = (TILE >> k).max(1);
+            let layer = |t: usize| &before[k][t * s * s * 4..(t + 1) * s * s * 4];
+            assert!(layer(5).chunks(4).all(|p| p == [255, 0, 0, 255]), "level {k} of the red tile");
+            assert!(layer(6).chunks(4).all(|p| p == [0, 0, 255, 255]), "level {k} of the blue tile");
+        }
+        // changing one tile changes no other layer at any level
+        let mut changed = atlas.clone();
+        put_tile(&mut changed, 5, &solid([0, 255, 0, 255]));
+        let after = build_mips(&changed);
+        for k in 0..MIP_LEVELS {
+            let n = (TILE >> k).max(1).pow(2) * 4;
+            for t in 0..GRID * GRID {
+                let same = before[k][t * n..(t + 1) * n] == after[k][t * n..(t + 1) * n];
+                assert_eq!(same, t != 5, "level {k} layer {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cutout_tile_keeps_its_coverage_down_the_chain() {
+        // a checkerboard of opaque and transparent texels: the small levels keep about half passing, and the hole colour is filled in
+        let px: [u8; TILE * TILE * 4] = std::array::from_fn(|i| {
+            let t = i / 4;
+            let on = (t % TILE + t / TILE) % 2 == 0;
+            match i % 4 {
+                3 => {
+                    if on {
+                        255
+                    } else {
+                        0
+                    }
+                }
+                _ => 100,
+            }
+        });
+        let chain = tile_chain(&px);
+        assert_eq!(chain.len(), MIP_LEVELS);
+        for (k, l) in chain.iter().enumerate() {
+            assert_eq!(l.len(), (TILE >> k).max(1).pow(2) * 4);
+        }
+        assert!(chain[1].chunks(4).all(|p| p[3] >= 128), "the level would vanish without the coverage scale");
+        assert!(chain[0].chunks(4).all(|p| p[0] == 100), "the colour under a hole is filled in, not black");
+    }
 
     #[test]
     fn without_a_jar_every_tile_is_a_flat_colour_and_nothing_is_transparent() {
