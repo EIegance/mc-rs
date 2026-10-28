@@ -449,7 +449,7 @@ mod tests {
         assert!(coal.exposed + coal.hidden > 50 && coal.solid > 100_000, "{coal:?}");
         let diamonds = range_row(&s, 56, 17, 255);
         assert_eq!(diamonds.exposed + diamonds.hidden, 0, "no diamonds above y 16");
-        assert!(s.layers.get(&-1).is_none(), "no deep layers when the deep band is off");
+        assert!(!s.layers.contains_key(&-1), "no deep layers when the deep band is off");
         // a cancelled run returns at once with what it has
         let cancel = AtomicBool::new(true);
         let t = std::thread::Builder::new()
