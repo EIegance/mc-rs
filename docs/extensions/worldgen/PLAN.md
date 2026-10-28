@@ -461,3 +461,31 @@ heavy one) -> E -> F. F1/F4 can start right after B if the user wants new biomes
 - The other questions (3-5, 7-11, 13-16) take the recommendations above unless the user says otherwise.
 - **Cave and deep-layer blending (user, 2026-10-28):** caves and the below-bedrock layer do not need to blend with old chunks;
   only terrain/surface blending matters. A cave or noise tunnel that stops at an already-explored chunk's border is fine.
+
+## 13. Ore balance by height and air exposure, the Deep biome (user, 2026-10-28)
+
+User goal: the normal world (0..256) stays best for strip mining diamonds (traditional y 11). The below-bedrock region
+(-128..0) is about exploring dangerous caves - custom caves, stronger mobs (later imported mobs) - for *slightly* better
+diamond rates, but only on blocks exposed to air, so strip mining down there does not pay. Below 0 is its own biome (one
+biome for now; more deep biomes later).
+
+**WG-G1 - ore curves + air exposure (M).** Per `OreSpec` (surface and `DeepConfig::ores`), all optional, absent = today:
+- `curve`: piecewise-linear points (y -> relative density) inside `min_y..max_y`; vein heights are drawn from it
+  (inverse CDF, the chunk's random), so the rate can be shaped across Y (e.g. a peak at y 11, a tail, a second band).
+- `exposure { exposed, hidden }`: multipliers per ore block: a block with air (cave, ravine, cavern, lake air) on any of
+  its 6 sides counts as exposed. Ores are placed in population, after carving, so exposure is known. Implementation: veins
+  are attempted `count * max(exposed, hidden)` times, and each block is kept with probability `multiplier / max`; the
+  expected rates are exactly the multipliers, deterministic with the chunk's random. Liquids count as exposed? (option,
+  default no: water/lava-filled caves don't count).
+- World Studio: the ore editor gets a rate-vs-Y chart with draggable points (the F3 curve widget) and an **ore stats**
+  tool: over N chunks of the seed, ore blocks per y, exposed vs hidden, and two numbers per layer the user balances by:
+  diamonds per 1000 blocks strip-mined and per 1000 cave-wall blocks seen.
+- Recommended deep defaults (tunable): deep diamonds exposed 1.5x the y-11 density, hidden 0.25x; surface ores vanilla.
+  Vanilla config byte-identical.
+
+**WG-G2 - the Deep biome + biome mob modifiers (M).** A deep world gets a default band rule `below 0 -> the_deep` (a
+band biome: own spawn list, darker fog/sky, no surface decoration; editable like any band biome, more deep biomes later).
+Per biome (band or column), optional `mobs { health, damage, speed, follow_range, knockback_resistance, spawn_weight,
+elite_chance, elite { same multipliers } }`, applied at spawn through attribute modifiers with fixed UUIDs (the DMD 2.2
+mechanism) and stacking with DMD (multiplicatively; recorded in wg-g2.md). Imported/new mobs come with the mod system.
+
