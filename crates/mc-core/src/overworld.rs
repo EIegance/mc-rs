@@ -638,6 +638,7 @@ impl OverworldGenerator {
 
 /// The last two stages of `getChunk` (2 caves, 3 ravines) on a chunk that went through [`OverworldGenerator::generate_base`].
 /// `biomes` are the ids of that call (index `x | z << 4`).
+#[allow(clippy::too_many_arguments)]
 pub fn carve_chunk(
     seed: i64,
     carvers: &CarverConfig,
