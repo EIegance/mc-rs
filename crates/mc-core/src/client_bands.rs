@@ -25,7 +25,9 @@ pub struct ClientBand {
 #[doc(hidden)]
 pub static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-static BANDS: RwLock<Option<Arc<Vec<(u8, ClientBand)>>>> = RwLock::new(None);
+type BandList = Arc<Vec<(u8, ClientBand)>>;
+
+static BANDS: RwLock<Option<BandList>> = RwLock::new(None);
 
 /// Replace the list (a join). An empty list clears it.
 pub fn set(list: Vec<(u8, ClientBand)>) {
