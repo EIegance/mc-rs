@@ -297,6 +297,43 @@ mod tests {
     }
 
     #[test]
+    fn the_extended_counters_come_by_packet_the_timers_restart_and_all_of_it_survives_a_file() {
+        use mc_core::bp_ext::stats as bs;
+        let d = temp("bp4");
+        let mut s = stats(&d);
+        s.increment_remote(bs::PICKED_UP + 264, 3, 0);
+        s.increment_remote(bs::PICKED_UP + 264, 2, 0);
+        s.increment_remote(bs::OPEN_CHEST, 1, 0);
+        s.increment_remote(bs::KILLED + 50, 1, 0);
+        // the client's own timers: a packet cannot set a local counter, the body's ticks do
+        s.increment_remote(bs::SNEAK_TIME, 5, 0);
+        assert_eq!(s.store.stats().get(bs::SNEAK_TIME), 0);
+        s.increment_local(bs::SNEAK_TIME, 5, 0);
+        s.increment_local(bs::TIME_SINCE_DEATH, 100, 0);
+        // the server restarts the time since the last death; a counter that is not a timer ignores the restart
+        s.increment_remote(bs::TIME_SINCE_DEATH, bs::RESET, 0);
+        s.increment_remote(bs::SNEAK_TIME, bs::RESET, 0);
+        s.increment_remote(bs::OPEN_CHEST, bs::RESET, 0);
+        s.increment_local(bs::TIME_SINCE_DEATH, 7, 0);
+        // an id of the range that is no counter
+        s.increment_remote(bs::KILLED + 49, 1, 0);
+        let get = |s: &ClientStats, k: i32| s.store.stats().get(k);
+        assert_eq!((get(&s, bs::PICKED_UP + 264), get(&s, bs::OPEN_CHEST), get(&s, bs::KILLED + 50)), (5, 1, 1));
+        assert_eq!((get(&s, bs::SNEAK_TIME), get(&s, bs::TIME_SINCE_DEATH), get(&s, bs::KILLED + 49)), (5, 7, 0));
+        // saved and read again by a new run
+        s.store.save();
+        let again = stats(&d);
+        assert_eq!((get(&again, bs::PICKED_UP + 264), get(&again, bs::OPEN_CHEST), get(&again, bs::KILLED + 50), get(&again, bs::TIME_SINCE_DEATH)), (5, 1, 1, 7));
+        // with the feature never on, the record has no key of the range
+        let e = stats(&temp("bp4-off"));
+        let mut e = e;
+        e.increment_remote(stats::MOBS_KILLED, 2, 0);
+        e.increment_local(stats::JUMPS, 1, 0);
+        assert!(e.store.stats().all().keys().all(|k| !(bs::BASE..bs::END).contains(k)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn an_achievement_needs_its_parent_and_shows_the_toast_once() {
         let d = temp("ach");
         let mut s = stats(&d);

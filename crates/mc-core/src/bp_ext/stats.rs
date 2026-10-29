@@ -262,6 +262,31 @@ mod tests {
     }
 
     #[test]
+    fn the_new_ids_are_known_to_the_stats_file_and_survive_it() {
+        use crate::stats::{self, Deserialized, UuidMap};
+        use std::collections::HashMap;
+        let uuids = UuidMap::parse("");
+        let mut m = HashMap::new();
+        m.insert(stats::CM_WALKED, 12_345);
+        m.insert(PICKED_UP + 264, 7);
+        m.insert(DROPPED + 276, 1);
+        m.insert(KILLED + 50, 3);
+        m.insert(KILLED_BY + 51, 2);
+        m.insert(OPEN_CHEST, 40);
+        m.insert(SNEAK_TIME, 600);
+        m.insert(MINED_ANY + 59, 9);
+        assert!(m.keys().all(|k| stats::is_known(*k)), "known to the file's reader");
+        assert!(stats::is_local(SNEAK_TIME) && !stats::is_local(OPEN_CHEST));
+        let text = stats::serialize(Some("Steve"), "local", &m, &uuids);
+        let joined: String = text.split("\r\n").collect();
+        assert_eq!(stats::deserialize(&joined, &uuids), Deserialized::Stats(m), "every key comes back with its value");
+        // a file of a game with the feature off has no key of the range, and an id that is no counter of it is dropped by the reader
+        let vanilla: HashMap<i32, i32> = [(stats::CM_WALKED, 5), (stats::MOBS_KILLED, 1)].into_iter().collect();
+        assert!(vanilla.keys().all(|k| !(BASE..END).contains(k)));
+        assert!(!stats::is_known(KILLED + 49) && !stats::is_known(END));
+    }
+
+    #[test]
     fn every_mob_kind_has_a_type_the_kill_counters_know() {
         use MobKind::*;
         for k in [Chicken, Pig, Cow, Sheep, Zombie, ZombiePigman, Skeleton, Creeper, Spider, CaveSpider, Silverfish, Witch, Ocelot, Squid, Slime, MagmaCube, Ghast, Blaze, EnderDragon, Enderman, MushroomCow, Wolf, Horse, Villager, IronGolem, SnowGolem, Wither] {

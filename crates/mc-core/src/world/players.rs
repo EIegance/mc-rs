@@ -471,7 +471,14 @@ impl World {
         let creative = p.abilities.creative_mode;
         let Some(Entity::Item(it)) = self.entity_map.get_mut(&id) else { return };
         let count = it.stack.size;
-        if it.pickup_delay != 0 || !p.inventory.add_item(&mut it.stack, creative) {
+        if it.pickup_delay != 0 {
+            return;
+        }
+        if !p.inventory.add_item(&mut it.stack, creative) {
+            // (`addItem` answers false when its last round added nothing, also after an earlier round filled a stack: the items that did go in
+            // are in the inventory all the same, and count as picked up)
+            let (taken_id, taken) = (it.stack.id, count - it.stack.size.max(0));
+            self.bp_item_stat(p.base.id, crate::bp_ext::stats::PICKED_UP, taken_id, taken);
             return;
         }
         // the pickup achievements: mineWood, killCow, diamonds, blazeRod (after the item went in)
