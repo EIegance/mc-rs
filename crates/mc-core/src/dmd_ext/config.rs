@@ -39,6 +39,7 @@ const T: &str = "Tracking";
 const P: &str = "Parkour";
 const L: &str = "Creeper";
 const A: &str = "Skeleton aim";
+const AS: &str = "Skeleton arrow speed";
 const B: &str = "Skeleton burst";
 const X: &str = L;
 
@@ -411,6 +412,33 @@ pub const KEYS: &[KeyDoc] = &[
         &["The player level at which half of aim.inaccuracy-reduction is reached.", "Experience levels, 1 to 10000."],
     ),
     kd(
+        AS,
+        "arrow-speed.enabled",
+        "true",
+        &["Skeletons shoot faster arrows against higher-level players, which also hit harder.", "true or false."],
+    ),
+    kd(
+        AS,
+        "arrow-speed.max",
+        "0.5",
+        &[
+            "The arrow speed bonus the curve approaches but never reaches, as a fraction (0.5 = +50 %).",
+            "A skeleton's arrow leaves at 1.6 * (1 + bonus), bonus = max * x / (x + half-level), x = player level - start-level (0 when negative). The hit damage is ceil(speed * damage). 0 to 4.",
+        ],
+    ),
+    kd(
+        AS,
+        "arrow-speed.half-level",
+        "40",
+        &["Levels above arrow-speed.start-level at which half of arrow-speed.max is reached; larger = slower growth.", "Experience levels, 1 to 10000."],
+    ),
+    kd(
+        AS,
+        "arrow-speed.start-level",
+        "10",
+        &["The level below which skeleton arrows keep their vanilla speed.", "Experience levels, 0 to 10000."],
+    ),
+    kd(
         B,
         "burst.enabled",
         "true",
@@ -506,6 +534,10 @@ pub struct DmdConfig {
     pub aim_max_lead: f64,
     pub aim_inaccuracy_reduction: f64,
     pub aim_inaccuracy_half_level: i32,
+    pub arrow_speed_enabled: bool,
+    pub arrow_speed_max: f64,
+    pub arrow_speed_half_level: i32,
+    pub arrow_speed_start_level: i32,
     pub burst_enabled: bool,
     pub burst_unlock_level: i32,
     pub burst_shots: i32,
@@ -568,6 +600,10 @@ impl Default for DmdConfig {
             aim_max_lead: 4.0,
             aim_inaccuracy_reduction: 0.8,
             aim_inaccuracy_half_level: 30,
+            arrow_speed_enabled: true,
+            arrow_speed_max: 0.5,
+            arrow_speed_half_level: 40,
+            arrow_speed_start_level: 10,
             burst_enabled: true,
             burst_unlock_level: 45,
             burst_shots: 3,
@@ -731,6 +767,10 @@ impl DmdConfig {
             "aim.max-lead" => self.aim_max_lead = dist(v)?,
             "aim.inaccuracy-reduction" => self.aim_inaccuracy_reduction = frac(v)?,
             "aim.inaccuracy-half-level" => self.aim_inaccuracy_half_level = half(v)?,
+            "arrow-speed.enabled" => self.arrow_speed_enabled = parse_bool(v)?,
+            "arrow-speed.max" => self.arrow_speed_max = parse_float(v, 0.0, 4.0)?,
+            "arrow-speed.half-level" => self.arrow_speed_half_level = half(v)?,
+            "arrow-speed.start-level" => self.arrow_speed_start_level = lv(v)?,
             "burst.enabled" => self.burst_enabled = parse_bool(v)?,
             "burst.unlock-level" => self.burst_unlock_level = lv(v)?,
             "burst.shots" => self.burst_shots = parse_int(v, 1, 10)?,
@@ -801,6 +841,10 @@ impl DmdConfig {
             ("aim.max-lead", fl(self.aim_max_lead)),
             ("aim.inaccuracy-reduction", fl(self.aim_inaccuracy_reduction)),
             ("aim.inaccuracy-half-level", self.aim_inaccuracy_half_level.to_string()),
+            ("arrow-speed.enabled", flag(self.arrow_speed_enabled)),
+            ("arrow-speed.max", fl(self.arrow_speed_max)),
+            ("arrow-speed.half-level", self.arrow_speed_half_level.to_string()),
+            ("arrow-speed.start-level", self.arrow_speed_start_level.to_string()),
             ("burst.enabled", flag(self.burst_enabled)),
             ("burst.unlock-level", self.burst_unlock_level.to_string()),
             ("burst.shots", self.burst_shots.to_string()),
@@ -836,12 +880,12 @@ impl DmdConfig {
         if self.lunge_min_distance >= self.lunge_max_distance {
             bad("lunge.min-distance", format!("{:?} must be below lunge.max-distance ({:?})", self.lunge_min_distance, self.lunge_max_distance));
         }
-        for (key, x, hi) in [("speed.max", self.speed_max, 4.0), ("damage.max", self.damage_max, 4.0), ("detection.max-blocks", self.detection_max_blocks, 32.0)] {
+        for (key, x, hi) in [("speed.max", self.speed_max, 4.0), ("damage.max", self.damage_max, 4.0), ("detection.max-blocks", self.detection_max_blocks, 32.0), ("arrow-speed.max", self.arrow_speed_max, 4.0)] {
             if !x.is_finite() || !(0.0..=hi).contains(&x) {
                 bad(key, format!("{x:?} is outside 0.0..={hi:?}"));
             }
         }
-        for (key, h) in [("speed.half-level", self.speed_half_level), ("damage.half-level", self.damage_half_level), ("detection.half-level", self.detection_half_level)] {
+        for (key, h) in [("speed.half-level", self.speed_half_level), ("damage.half-level", self.damage_half_level), ("detection.half-level", self.detection_half_level), ("arrow-speed.half-level", self.arrow_speed_half_level)] {
             if h < 1 {
                 bad(key, format!("{h} must be at least 1 (the curve divides by it)"));
             }
@@ -927,6 +971,11 @@ impl DmdConfig {
     }
 
     /// The detection range grows from its unlock level.
+    pub fn arrow_speed_curve(&self) -> Curve {
+        Curve { start: self.arrow_speed_start_level, half: self.arrow_speed_half_level, max: self.arrow_speed_max }
+    }
+
+    /// The share of the arrow spread the improved aim removes.
     pub fn aim_inaccuracy_curve(&self) -> Curve {
         Curve { start: 0, half: self.aim_inaccuracy_half_level, max: self.aim_inaccuracy_reduction }
     }
@@ -998,7 +1047,7 @@ mod tests {
     fn keys_table_matches_the_entries_and_the_defaults() {
         let d = DmdConfig::default();
         let entries = d.entries();
-        assert_eq!(KEYS.len(), 57);
+        assert_eq!(KEYS.len(), 61);
         assert_eq!(entries.len(), KEYS.len());
         for (doc, (k, v)) in KEYS.iter().zip(&entries) {
             assert_eq!(doc.key, k);
@@ -1050,7 +1099,7 @@ mod tests {
         let text = DmdConfig::default().to_text();
         let keys: Vec<&str> = text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|l| l.split('=').next().unwrap()).collect();
         assert_eq!(keys, KEYS.iter().map(|d| d.key).collect::<Vec<_>>());
-        for s in ["General", "Speed", "Damage", "Detection", "Tracking", "Parkour", "Creeper", "Skeleton aim", "Skeleton burst"] {
+        for s in ["General", "Speed", "Damage", "Detection", "Tracking", "Parkour", "Creeper", "Skeleton aim", "Skeleton arrow speed", "Skeleton burst"] {
             assert!(text.contains(&format!("\n# ---- {s} ----\n")), "{s}");
         }
     }

@@ -109,6 +109,7 @@ impl World {
         if fuse <= 0 {
             t.base.removed = true;
             let (x, y, z, id) = (t.base.x, t.base.y, t.base.z, t.base.id);
+            self.explosion_drop_all_next = self.backports.is(mc_backports::Feature::ExplosionDrops);
             self.explode(Some(id), x, y, z, 4.0);
         }
     }
@@ -180,6 +181,7 @@ impl World {
     /// `Explosion`'s own unseeded Random (a fireball's explosion).
     #[allow(clippy::too_many_arguments)]
     pub fn explode_full(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool) {
+        let drop_all = std::mem::take(&mut self.explosion_drop_all_next);
         // A blast sets off the TNT minecarts and end crystals it reaches from inside its entity loop, each in turn inside the last: a
         // hundred carts in one pit nest a hundred explosions. The frames of the port are big (entities are moved about by value), a
         // thread's stack (2 MB in a test, 1 MB for a Windows main thread) is not, so every few levels (a level takes about 21 KB: 94 of them 2 MB) the blast goes on on a fresh stack.
@@ -204,7 +206,7 @@ impl World {
                     .name("explosion".into())
                     .stack_size(STACK_BYTES)
                     // SAFETY: as above
-                    .spawn_scoped(s, move || unsafe { (*ptr.get()).explode_full_body(source, x, y, z, power, destructive, create_fire) })
+                    .spawn_scoped(s, move || unsafe { (*ptr.get()).explode_full_body(source, x, y, z, power, destructive, create_fire, drop_all) })
                     .expect("a thread for the nested explosion")
                     .join();
                 if let Err(panic) = joined {
@@ -212,15 +214,15 @@ impl World {
                 }
             });
         } else {
-            self.explode_full_body(source, x, y, z, power, destructive, create_fire);
+            self.explode_full_body(source, x, y, z, power, destructive, create_fire, drop_all);
         }
         self.explosion_depth -= 1;
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn explode_full_body(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool) {
+    fn explode_full_body(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool, drop_all: bool) {
         let (mut blocks, hurt) = self.explosion_damage_entities(source, x, y, z, power);
-        self.explosion_damage_blocks(&blocks, power, destructive, (x, y, z));
+        self.explosion_damage_blocks(&blocks, power, destructive, (x, y, z), drop_all);
         if create_fire {
             for p in &blocks {
                 if self.get_block(p.x, p.y, p.z) == 0 {
@@ -520,7 +522,7 @@ impl World {
 
     /// `Explosion.damageBlocks(false)`: the sound's two `nextFloat`; then each position in order: a block drops (TNT
     /// does not) with chance `1 / power`, is removed (flags 3), and `onExploded` (TNT primes).
-    fn explosion_damage_blocks(&mut self, blocks: &[BlockPos], power: f32, destructive: bool, at: (f64, f64, f64)) {
+    fn explosion_damage_blocks(&mut self, blocks: &[BlockPos], power: f32, destructive: bool, at: (f64, f64, f64), drop_all: bool) {
         // playSound(x, y, z, "random.explode", 4.0F, (1 + (nextFloat - nextFloat) * 0.2) * 0.7)
         let pitch = (1.0f32 + (self.random.next_float() - self.random.next_float()) * 0.2f32) * 0.7f32;
         self.entity_notify(EntityEvent::Sound { name: "random.explode", x: at.0, y: at.1, z: at.2, volume: 4.0f32, pitch, except: None });
@@ -532,7 +534,7 @@ impl World {
             if id > 0 {
                 if id != 46 {
                     let meta = self.get_block_metadata(p.x, p.y, p.z);
-                    self.drop_items_luck(p.x, p.y, p.z, id, meta, 1.0f32 / power);
+                    self.drop_items_luck(p.x, p.y, p.z, id, meta, crate::bp_ext::explosion::drop_chance(drop_all, power));
                 }
                 self.set_block_with_metadata(p.x, p.y, p.z, 0, 0, 3);
                 if id == 46 {

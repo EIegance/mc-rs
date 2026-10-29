@@ -493,3 +493,16 @@ section 8.
 12. Switch off in a world that already has the blocks: they stay and keep working; the switch only stops new ones.
 13. Pet death messages: tamed horses too, when they are named (named tamed wolves, cats and horses).
 14. Buttons and levers on signs: tops only.
+
+## User playtest of v0.6.22 (2026-10-29)
+
+v0.6.22 had BP-0/BP-1 only; the switches of later slices showed in the launcher with no feature behind them yet.
+Works: witch + ender chest sounds, hoe speeds, axe on ladders. Notes that bind the later slices:
+- **Boats:** must move smoothly and quickly like modern and must NOT break on collision; **keep the 1.6.4 seating
+  position** (the player sits oddly at the back today - fix to 1.6.4's seat). **No ice gliding** (user does not want it).
+- **Fishing:** add the modern water-particle trail that runs to the bobber before a bite; Luck of the Sea and Lure
+  books/enchantments must be obtainable (enchanting table + creative inventory). Hooked-entity bobber rendering must stay
+  glued to the entity (incl. mobs bobbing in water); primed TNT can be hooked and pulled (both moved into BP-5).
+- **New blocks:** stained glass and the stonecutter must be craftable AND in the creative inventory; the daylight
+  sensor inverts on right-click.
+- Panes, floor/fence buttons and levers, re-dye wool: in BP-2 (landed after v0.6.22).
