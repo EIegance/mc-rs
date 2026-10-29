@@ -455,4 +455,383 @@ mod tests {
         let share = air as f64 / (16.0 * 256.0 * 128.0);
         assert!((0.003..0.08).contains(&share), "noise caves carve {share}");
     }
+
+    // ------------------------------------------------------------------------------------------------------------------------ WG-CAVES2
+
+    use crate::gen_config::{CaveFace, CaveRule, NoiseLayer, RiftShape};
+
+    const NEW_KINDS: [ExtraKind; 7] = [ExtraKind::Cheese, ExtraKind::Noodles, ExtraKind::Sheets, ExtraKind::Tubes, ExtraKind::Rifts, ExtraKind::Geode, ExtraKind::Recipe];
+
+    fn idx3(x: usize, z: usize, row: usize) -> usize {
+        (x * 16 + z) * 128 + row
+    }
+
+    #[test]
+    fn the_new_kinds_change_blocks_only_inside_their_rows() {
+        let mut list = Vec::new();
+        for kind in NEW_KINDS {
+            let mut e = ExtraCarver::new(kind, false);
+            e.min_y = 20;
+            e.max_y = 44;
+            match kind {
+                ExtraKind::Rifts => e.frequency = 1.0,
+                ExtraKind::Geode => e.frequency = 0.5,
+                _ => {}
+            }
+            if kind == ExtraKind::Rifts {
+                for v in RiftShape::ALL {
+                    list.push(ExtraCarver { variant: v, ..e.clone() });
+                }
+            } else {
+                list.push(e);
+            }
+        }
+        for e in list {
+            let name = format!("{:?}/{:?}", e.kind, e.variant);
+            let k = cfg(e);
+            let mut changed = 0usize;
+            for cx in -2..2 {
+                for cz in -2..2 {
+                    let a = run(&k, (cx, cz), 128);
+                    for (i, &b) in a.iter().enumerate() {
+                        if b != block::STONE {
+                            let row = i % 128;
+                            assert!((20..=44).contains(&row), "{name} changed row {row}");
+                            changed += 1;
+                        }
+                    }
+                    assert_eq!(a, run(&k, (cx, cz), 128), "{name} is deterministic");
+                }
+            }
+            assert!(changed > 200, "{name} changed only {changed} blocks");
+        }
+    }
+
+    #[test]
+    fn the_built_in_kinds_carve_a_sensible_share_of_their_rows() {
+        for kind in [ExtraKind::Cheese, ExtraKind::Noodles, ExtraKind::Sheets, ExtraKind::Tubes, ExtraKind::Recipe] {
+            let e = ExtraCarver::new(kind, false);
+            let (lo, hi) = (e.min_y as usize, e.max_y as usize);
+            let k = cfg(e);
+            let (mut air, mut total) = (0usize, 0usize);
+            for cx in -2..2 {
+                for cz in -2..2 {
+                    let a = run(&k, (cx, cz), 128);
+                    for col in 0..256 {
+                        air += a[col * 128 + lo..=col * 128 + hi].iter().filter(|&&b| b == block::AIR).count();
+                        total += hi - lo + 1;
+                    }
+                }
+            }
+            let share = air as f64 / total as f64;
+            eprintln!("{kind:?}: {:.1} % of rows {lo}..={hi} hollow", share * 100.0);
+            assert!((0.002..0.5).contains(&share), "{kind:?} carves {share}");
+        }
+    }
+
+    #[test]
+    fn sheets_are_wide_and_low() {
+        let k = cfg(ExtraCarver::new(ExtraKind::Sheets, false));
+        // the average vertical run of hollow cells in a column against the average horizontal run along x
+        let (mut vsum, mut vruns, mut hsum, mut hruns) = (0usize, 0usize, 0usize, 0usize);
+        for cx in -1..1 {
+            for cz in -1..1 {
+                let a = run(&k, (cx, cz), 128);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        let mut run_v = 0;
+                        for row in 0..128 {
+                            if a[idx3(x, z, row)] == block::AIR {
+                                run_v += 1;
+                            } else if run_v > 0 {
+                                vsum += run_v;
+                                vruns += 1;
+                                run_v = 0;
+                            }
+                        }
+                    }
+                }
+                for row in 8..56 {
+                    for z in 0..16 {
+                        let mut run_h = 0;
+                        for x in 0..16 {
+                            if a[idx3(x, z, row)] == block::AIR {
+                                run_h += 1;
+                            } else if run_h > 0 {
+                                hsum += run_h;
+                                hruns += 1;
+                                run_h = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(vruns > 20 && hruns > 20, "{vruns} {hruns}");
+        let (v, h) = (vsum as f64 / vruns as f64, hsum as f64 / hruns as f64);
+        eprintln!("sheets: vertical runs {v:.1}, horizontal runs {h:.1}");
+        assert!(v < h, "low (vertical {v}) and wide (horizontal {h})");
+        assert!(v < 10.0, "low: {v}");
+    }
+
+    /// The cells a field carver hollows in an all-stone chunk are exactly the ones its layers say (the field at the grid points, interpolated).
+    #[test]
+    fn a_field_carver_hollows_exactly_the_cells_its_layers_say() {
+        let single = ExtraCarver { recipe: vec![NoiseLayer::blobs(14.0, 0.58)], ..ExtraCarver::new(ExtraKind::Recipe, false) };
+        let mut list = vec![ExtraCarver::new(ExtraKind::Cheese, false), ExtraCarver::new(ExtraKind::Noodles, false), ExtraCarver::new(ExtraKind::Sheets, false), ExtraCarver::new(ExtraKind::Recipe, false), single];
+        let mut warped = ExtraCarver::new(ExtraKind::Recipe, false);
+        warped.recipe[0].warp = 8.0;
+        warped.recipe[0].fade_in = Some(crate::gen_config::YFade { from: 6, to: 30 });
+        list.push(warped);
+        for e in list {
+            let layers = e.compiled_layers();
+            let (lo, hi) = (e.min_y.max(1), e.max_y.min(126));
+            let k = cfg(e.clone());
+            for chunk in [(0, 0), (-3, 2)] {
+                let a = run(&k, chunk, 128);
+                let base = (chunk.0 * 16, chunk.1 * 16);
+                let mut hollow_cells = 0;
+                for x in 0..16 {
+                    for z in 0..16 {
+                        for row in 0..128 {
+                            let want = row >= lo && row <= hi && fields::reference::hollow(12345, 0, &layers, base, lo & !3, x, z, row);
+                            let got = a[idx3(x as usize, z as usize, row as usize)] == block::AIR;
+                            assert_eq!(got, want, "{:?} chunk {chunk:?} cell {x},{row},{z}", e.kind);
+                            hollow_cells += usize::from(got);
+                        }
+                    }
+                }
+                assert!(hollow_cells > 0 || e.kind == ExtraKind::Sheets, "{:?} {chunk:?} hollowed nothing", e.kind);
+            }
+        }
+    }
+
+    #[test]
+    fn a_recipe_of_a_built_in_kinds_layers_is_that_kind() {
+        for kind in [ExtraKind::Cheese, ExtraKind::Noodles, ExtraKind::Sheets] {
+            let built = ExtraCarver::new(kind, false);
+            let recipe = ExtraCarver { kind: ExtraKind::Recipe, recipe: built.compiled_layers(), ..built.clone() };
+            let (ka, kb) = (cfg(built), cfg(recipe));
+            for chunk in [(0, 0), (1, -2)] {
+                assert_eq!(run(&ka, chunk, 128), run(&kb, chunk, 128), "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tubes_and_rifts_agree_over_chunk_borders() {
+        for (name, e) in [
+            ("tubes", ExtraCarver::new(ExtraKind::Tubes, false)),
+            ("wide rift", ExtraCarver { variant: RiftShape::Wide, frequency: 1.0, size: 3.0, ..ExtraCarver::new(ExtraKind::Rifts, false) }),
+            ("narrow rift", ExtraCarver { frequency: 1.0, size: 3.0, ..ExtraCarver::new(ExtraKind::Rifts, false) }),
+        ] {
+            let k = cfg(e);
+            let (mut both, mut one) = (0, 0);
+            for cx in -2..2 {
+                let (a, b) = (run(&k, (cx, 0), 128), run(&k, (cx + 1, 0), 128));
+                for z in 0..16 {
+                    for row in 1..127 {
+                        match (a[idx3(15, z, row)] == block::AIR, b[idx3(0, z, row)] == block::AIR) {
+                            (true, true) => both += 1,
+                            (true, false) | (false, true) => one += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            eprintln!("{name}: border cells hollow on both sides {both}, on one {one}");
+            assert!(both > 50 && both > one * 2, "{name} continues over the border: {both} vs {one}");
+        }
+    }
+
+    #[test]
+    fn a_crystal_room_has_a_hollow_a_shell_and_a_lining() {
+        let e = ExtraCarver { frequency: 0.6, crystal_chance: 1.0, ..ExtraCarver::new(ExtraKind::Geode, false) };
+        let k = cfg(e);
+        let (mut shell, mut lining, mut hollow) = (0, 0, 0);
+        for cx in -2..2 {
+            for cz in -2..2 {
+                for &b in &run(&k, (cx, cz), 128) {
+                    match b {
+                        49 => shell += 1,
+                        89 => lining += 1,
+                        block::AIR => hollow += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        eprintln!("geodes: shell {shell}, lining {lining}, hollow {hollow}");
+        assert!(shell > 500 && lining > 100 && hollow > 1000);
+    }
+
+    #[test]
+    fn a_fluid_zone_floods_only_air_below_its_level_inside_its_rows() {
+        let mut base = stone_chunk(128);
+        for col in 0..256 {
+            for row in 1..64 {
+                base[col * 128 + row] = block::AIR;
+            }
+        }
+        let e = ExtraCarver { frequency: 0.5, min_y: 10, max_y: 50, fill_level: 30, ..ExtraCarver::new(ExtraKind::FluidZone, false) };
+        let k = cfg(e);
+        let (mut wet, mut dry) = (0, 0);
+        for cx in -1..2 {
+            let mut b = base.clone();
+            carve_extras(12345, &k, (cx, 0), &mut b, None, &|_, _| block::GRASS);
+            for (i, (&after, &before)) in b.iter().zip(base.iter()).enumerate() {
+                let row = i % 128;
+                if after != before {
+                    assert_eq!((before, after), (block::AIR, block::WATER));
+                    assert!((10..30).contains(&row), "flooded row {row}");
+                    wet += 1;
+                } else if before == block::AIR && (10..30).contains(&row) {
+                    dry += 1;
+                }
+            }
+        }
+        eprintln!("fluid zone: {wet} flooded, {dry} dry");
+        assert!(wet > 1000 && dry > 1000, "zones, not everything: {wet} / {dry}");
+    }
+
+    fn with_rules(kind: ExtraKind, rules: Vec<CaveRule>) -> (CarverConfig, CarverConfig) {
+        let e = ExtraCarver { frequency: 0.3, ..ExtraCarver::new(kind, false) };
+        let plain = cfg(e.clone());
+        (cfg(ExtraCarver { rules, ..e }), plain)
+    }
+
+    #[test]
+    fn floor_rules_replace_the_floor_blocks_only() {
+        let (ruled, plain) = with_rules(ExtraKind::Cheese, vec![CaveRule::new(13, CaveFace::Floor, 1.0, 1, 126)]);
+        let (a, b) = (run(&ruled, (0, 0), 128), run(&plain, (0, 0), 128));
+        let mut gravel = 0;
+        for x in 0..16 {
+            for z in 0..16 {
+                for row in 1..127 {
+                    let i = idx3(x, z, row);
+                    if a[i] != b[i] {
+                        assert_eq!((b[i], a[i]), (block::STONE, 13));
+                        assert_eq!(b[i + 1], block::AIR, "a floor has cave air over it");
+                        gravel += 1;
+                    }
+                    // every floor was replaced (chance 1)
+                    if b[i] == block::STONE && b[i + 1] == block::AIR {
+                        assert_eq!(a[i], 13, "floor at {x},{row},{z}");
+                    }
+                }
+            }
+        }
+        assert!(gravel > 100, "{gravel} floor blocks");
+    }
+
+    #[test]
+    fn ceiling_wall_and_inside_rules_each_touch_their_own_face() {
+        // ceilings: blocks with cave air under them; walls: with cave air beside them; cobwebs inside, under a ceiling
+        let (ruled, plain) = with_rules(ExtraKind::Cheese, vec![CaveRule::new(48, CaveFace::Ceiling, 1.0, 1, 126), CaveRule::new(4, CaveFace::Wall, 1.0, 1, 126)]);
+        let (a, b) = (run(&ruled, (0, 0), 128), run(&plain, (0, 0), 128));
+        let (mut ceilings, mut walls) = (0, 0);
+        for x in 0..16usize {
+            for z in 0..16usize {
+                for row in 1..127usize {
+                    let i = idx3(x, z, row);
+                    if a[i] == b[i] {
+                        continue;
+                    }
+                    let air_below = b[i - 1] == block::AIR;
+                    let air_side = [(x as i32 - 1, z as i32), (x as i32 + 1, z as i32), (x as i32, z as i32 - 1), (x as i32, z as i32 + 1)]
+                        .iter()
+                        .any(|&(sx, sz)| (0..16).contains(&sx) && (0..16).contains(&sz) && b[idx3(sx as usize, sz as usize, row)] == block::AIR);
+                    match a[i] {
+                        48 => {
+                            assert!(air_below, "a ceiling has air under it");
+                            ceilings += 1;
+                        }
+                        4 => {
+                            assert!(air_side, "a wall has air beside it");
+                            assert!(!air_below, "(a block with air under it is a ceiling, which the first rule took)");
+                            walls += 1;
+                        }
+                        other => panic!("unexpected block {other}"),
+                    }
+                }
+            }
+        }
+        assert!(ceilings > 50 && walls > 50, "{ceilings} ceilings, {walls} walls");
+        // the inside rule: a cobweb in the air under the ceiling
+        let mut cobweb = CaveRule::new(30, CaveFace::Ceiling, 1.0, 1, 126);
+        cobweb.inside = true;
+        let (ruled, plain) = with_rules(ExtraKind::Cheese, vec![cobweb]);
+        let (a, b) = (run(&ruled, (0, 0), 128), run(&plain, (0, 0), 128));
+        let mut webs = 0;
+        for i in 1..a.len() - 1 {
+            if a[i] != b[i] {
+                assert_eq!((b[i], a[i]), (block::AIR, 30));
+                assert_ne!(b[i + 1], block::AIR, "something solid over a cobweb");
+                webs += 1;
+            }
+        }
+        assert!(webs > 50, "{webs} cobwebs");
+    }
+
+    #[test]
+    fn rules_obey_their_row_range_chance_and_patch_noise() {
+        let mut ranged = CaveRule::new(13, CaveFace::Floor, 1.0, 30, 34);
+        ranged.threshold = 0.0;
+        let (ruled, plain) = with_rules(ExtraKind::Cheese, vec![ranged]);
+        let (a, b) = (run(&ruled, (0, 0), 128), run(&plain, (0, 0), 128));
+        let changed: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).map(|i| i % 128).collect();
+        assert!(!changed.is_empty() && changed.iter().all(|r| (30..=34).contains(r)), "{changed:?}");
+        // a chance of one half places about half of the floors
+        let (half, _) = with_rules(ExtraKind::Cheese, vec![CaveRule::new(13, CaveFace::Floor, 0.5, 1, 126)]);
+        let (full, _) = with_rules(ExtraKind::Cheese, vec![CaveRule::new(13, CaveFace::Floor, 1.0, 1, 126)]);
+        let n = |k: &CarverConfig| run(k, (0, 0), 128).iter().filter(|&&x| x == 13).count();
+        let (nh, nf) = (n(&half), n(&full));
+        assert!(nh as f64 > nf as f64 * 0.35 && (nh as f64) < nf as f64 * 0.65, "{nh} of {nf}");
+        // patches: a threshold keeps the rule to patches
+        let mut patchy = CaveRule::new(13, CaveFace::Floor, 1.0, 1, 126);
+        patchy.threshold = 0.6;
+        patchy.scale = 6.0;
+        let (patch, _) = with_rules(ExtraKind::Cheese, vec![patchy]);
+        let np = n(&patch);
+        assert!(np > 0 && (np as f64) < nf as f64 * 0.6, "{np} of {nf}");
+    }
+
+    #[test]
+    fn a_carver_that_names_a_band_biome_tags_the_cells_it_hollows() {
+        let mut e = ExtraCarver::new(ExtraKind::Cheese, false);
+        e.band_biome = Some(41);
+        let mut b = stone_chunk(128);
+        let t = carve_extras(12345, &cfg(e.clone()), (0, 0), &mut b, None, &|_, _| block::GRASS).expect("tags");
+        assert!(t.count() > 20, "{} cells", t.count());
+        // every tagged cell holds at least 4 blocks of the carver's air, and an untagged one holds fewer than 4 or other carvers' air
+        for cy in 0..32 {
+            for cz in 0..4 {
+                for cx in 0..4 {
+                    let mut air = 0;
+                    for dy in 0..4 {
+                        for dz in 0..4 {
+                            for dx in 0..4 {
+                                air += usize::from(b[idx3(cx * 4 + dx, cz * 4 + dz, cy * 4 + dy)] == block::AIR);
+                            }
+                        }
+                    }
+                    let tag = t.get(cx as i32 * 4, cy as i32 * 4, cz as i32 * 4);
+                    assert_eq!(tag.is_some(), air >= 4, "cell {cx},{cy},{cz}: {air} air blocks");
+                    assert!(tag.is_none() || tag == Some(41));
+                }
+            }
+        }
+        // the tags go into a chunk's biome cells (surface: row = world y; deep: from y -128)
+        let mut cells = BiomeCells::new();
+        t.apply(&mut cells);
+        assert_eq!(cells.cell_count(), t.count());
+        let mut deep = BiomeCells::new();
+        t.clone().at_y0(-128).apply(&mut deep);
+        assert_eq!(deep.cell_count(), t.count());
+        assert!(deep.sections().all(|(sy, _)| sy < 0));
+        // a carver without a band biome tags nothing
+        e.band_biome = None;
+        let mut b = stone_chunk(128);
+        assert!(carve_extras(12345, &cfg(e), (0, 0), &mut b, None, &|_, _| block::GRASS).is_none());
+    }
 }

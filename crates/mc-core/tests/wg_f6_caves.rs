@@ -213,6 +213,10 @@ fn nothing_breaks_bedrock_ore_or_the_ocean_floor_and_a_listed_cavern_leaves_wate
 fn every_preset_generates_without_panics_and_validates() {
     for p in CAVE_PRESETS {
         for deep in [false, true] {
+            if p.deep_only && !deep {
+                assert!(apply_cave_preset(&CarverConfig::default(), p.id, false).is_none());
+                continue;
+            }
             let base = if deep { DeepConfig::default().carvers } else { CarverConfig::default() };
             let k = apply_cave_preset(&base, p.id, deep).unwrap();
             let mut cfg = GenConfig::default();

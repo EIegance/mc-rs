@@ -148,10 +148,15 @@ fn a_text_file_with_the_new_keys_loads_and_unknown_kinds_are_refused() {
 fn every_preset_validates_on_both_sides() {
     for p in CAVE_PRESETS {
         let mut c = WorldgenConfig::vanilla();
-        c.gen.carvers = apply_cave_preset(&c.gen.carvers, p.id, false).unwrap();
+        if !p.deep_only {
+            c.gen.carvers = apply_cave_preset(&c.gen.carvers, p.id, false).unwrap();
+        }
         c.gen.deep.carvers = apply_cave_preset(&c.gen.deep.carvers, p.id, true).unwrap();
         assert!(c.validate().is_empty(), "{}: {:?}", p.id, c.validate());
         assert_eq!(c.content_hash() == VANILLA_HASH, p.id == "vanilla", "{}", p.id);
+        if p.deep_only {
+            assert!(apply_cave_preset(&CarverConfig::default(), p.id, false).is_none());
+        }
     }
 }
 

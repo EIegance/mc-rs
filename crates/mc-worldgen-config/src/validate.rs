@@ -347,6 +347,74 @@ impl Validator<'_> {
             for (j, &b) in e.biomes.iter().enumerate() {
                 self.biome_id(&format!("{q}.biomes[{j}]"), b);
             }
+            self.cave_kinds(&q, e, rows);
+        }
+    }
+
+    /// The WG-CAVES2 keys of one extra carver: the options of the new kinds, the recipe layers, the surface rules and the band biome.
+    fn cave_kinds(&mut self, q: &str, e: &crate::caves::ExtraCarver, rows: i32) {
+        use crate::caves::ExtraKind;
+        self.float(&format!("{q}.pillars"), e.pillars, 0.0, 1.0);
+        if e.scale != 0.0 {
+            self.float(&format!("{q}.scale"), e.scale, 8.0, 512.0);
+        }
+        if e.spacing != 0.0 {
+            self.float(&format!("{q}.spacing"), e.spacing, 4.0, 64.0);
+        }
+        match e.kind {
+            ExtraKind::Geode => {
+                self.block(&format!("{q}.shell_block"), e.shell_block);
+                self.float(&format!("{q}.shell_thickness"), e.shell_thickness, 1.0, 4.0);
+            }
+            ExtraKind::Recipe if e.recipe.is_empty() => self.err(&format!("{q}.recipe"), "a recipe needs at least one layer".into()),
+            ExtraKind::FluidZone if e.fill == crate::caves::Fill::Air => self.err(&format!("{q}.fill"), "a fluid zone needs water or lava".into()),
+            _ => {}
+        }
+        if e.crystal_block != 0 {
+            self.block(&format!("{q}.crystal_block"), e.crystal_block);
+        }
+        self.float(&format!("{q}.crystal_chance"), e.crystal_chance, 0.0, 1.0);
+        if e.recipe.len() > crate::cave_kinds::MAX_CAVE_LAYERS {
+            self.err(&format!("{q}.recipe"), format!("at most {} layers (got {})", crate::cave_kinds::MAX_CAVE_LAYERS, e.recipe.len()));
+        }
+        for (j, l) in e.recipe.iter().enumerate() {
+            let r = format!("{q}.recipe[{j}]");
+            for (a, v) in l.scale.iter().enumerate() {
+                self.float(&format!("{r}.scale[{a}]"), *v, 2.0, 512.0);
+            }
+            self.int(&format!("{r}.octaves"), l.octaves, 1, 4);
+            self.float(&format!("{r}.threshold"), l.threshold, -1.0, 2.0);
+            self.float(&format!("{r}.gain"), l.gain, 0.01, 64.0);
+            self.float(&format!("{r}.warp"), l.warp, 0.0, 64.0);
+            for (name, f) in [("fade_in", l.fade_in), ("fade_out", l.fade_out)] {
+                if let Some(f) = f {
+                    self.int(&format!("{r}.{name}.from"), f.from, -64, rows + 64);
+                    self.int(&format!("{r}.{name}.to"), f.to, -64, rows + 64);
+                    if f.from >= f.to {
+                        self.err(&format!("{r}.{name}"), format!("from ({}) must be below to ({})", f.from, f.to));
+                    }
+                }
+            }
+        }
+        if e.rules.len() > crate::cave_kinds::MAX_CAVE_RULES {
+            self.err(&format!("{q}.rules"), format!("at most {} surface rules (got {})", crate::cave_kinds::MAX_CAVE_RULES, e.rules.len()));
+        }
+        for (j, r) in e.rules.iter().enumerate() {
+            let p = format!("{q}.rules[{j}]");
+            self.block(&format!("{p}.block"), r.block);
+            self.float(&format!("{p}.chance"), r.chance, 0.0, 1.0);
+            self.int(&format!("{p}.min_y"), r.min_y, 0, rows - 1);
+            self.int(&format!("{p}.max_y"), r.max_y, 0, rows - 1);
+            if r.min_y > r.max_y {
+                self.err(&p, format!("min_y ({}) must not be above max_y ({})", r.min_y, r.max_y));
+            }
+            self.float(&format!("{p}.threshold"), r.threshold, 0.0, 1.0);
+            self.float(&format!("{p}.scale"), r.scale, 2.0, 64.0);
+        }
+        if let Some(b) = e.band_biome {
+            if !self.defined.contains(&b) {
+                self.err(&format!("{q}.band_biome"), format!("{b} is not a biome defined in band_biomes"));
+            }
         }
     }
 

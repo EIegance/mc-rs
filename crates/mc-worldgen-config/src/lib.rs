@@ -17,6 +17,7 @@ pub mod admin;
 pub mod biome_registry;
 pub mod bounds;
 pub mod canonical;
+pub mod cave_kinds;
 pub mod caves;
 pub mod decimal;
 pub mod decoration;
@@ -41,6 +42,7 @@ pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FOR
 pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
 pub use decoration::*;
 pub use shaping::*;
+pub use cave_kinds::*;
 pub use caves::*;
 pub use mobs::{BiomeMobs, MobScale};
 pub use ores::*;
