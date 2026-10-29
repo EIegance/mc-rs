@@ -349,6 +349,9 @@ pub fn parse_rule(path: &str, text: &str) -> Result<Rule, String> {
     }
     if let Some(v) = get("faces") {
         rule.faces = faces_mask(v)?;
+    } else if matches!(method, Method::Horizontal | Method::Vertical | Method::HorizontalVertical | Method::VerticalHorizontal) {
+        // the side methods (a bookshelf's books) only make sense on the sides: the top and bottom keep their own texture
+        rule.faces = 4 | 8 | 16 | 32;
     }
     let connect_default_tile = rule.blocks.is_empty();
     rule.connect = match get("connect").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
@@ -779,6 +782,16 @@ mod tests {
     fn rule(method: &str, extra: &str) -> Rule {
         let tiles = if method == "random" { "0-3" } else { "0-46" };
         parse_rule("optifine/ctm/t/t.properties", &format!("method={method}\ntiles={tiles}\nmatchBlocks=20\n{extra}")).unwrap()
+    }
+
+    #[test]
+    fn side_methods_without_faces_leave_the_top_and_bottom_alone() {
+        // a bookshelf rule with no `faces=` must not put books on the top (user 2026-10-28)
+        for m in ["horizontal", "bookshelf", "vertical", "h+v", "v+h"] {
+            assert_eq!(rule(m, "").faces, 4 | 8 | 16 | 32, "{m}");
+        }
+        assert_eq!(rule("horizontal", "faces=all").faces, 63, "an explicit faces= still wins");
+        assert_eq!(rule("ctm", "").faces, 63, "other methods keep every face");
     }
 
     /// A face on the north side of the block at the origin: the texture's left is +x, its top +y (so `(a, b)` is `(x + a, y + b)`).
