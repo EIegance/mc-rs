@@ -84,8 +84,8 @@ Counts: 163 game-path sites, 16 open, 147 D (kept).
 | `crates/mc-core/src/scoreboard.rs:726` | an unknown criterion in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:733` | a score of an unknown objective in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:764` | a team member that is no string is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world.rs:2244` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
-| `crates/mc-core/src/world.rs:2508` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
+| `crates/mc-core/src/world.rs:2245` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
+| `crates/mc-core/src/world.rs:2509` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
 | `crates/mc-core/src/world/beds.rs:247` | sleeping outside the overworld is not ported | trySleep is reached only from BedBlock.use with a spawn point (overworld) | np7-dimension-portals |
 | `crates/mc-core/src/world/block_entities.rs:112` | a command that removes its own command block is not ported ({other:?}) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/boats.rs:101` | a boat meeting {other:?} is not ported | HazardOps come from check_block_collisions and move_tail_collide only | np4-item-vehicle-rider-arms |
@@ -129,8 +129,8 @@ Counts: 163 game-path sites, 16 open, 147 D (kept).
 | `crates/mc-core/src/world/mining.rs:1450` | a command block over {other:?} is not ported | same | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:1788` | placing item {block} is not ported | every block and item below 256 is in PLACEABLE_ITEMS | np4-item-vehicle-rider-arms |
 | `crates/mc-core/src/world/mob_spawner.rs:229` | a spawner of {kind_name} is not ported | `MobSpawner.setType` has 5 callers: DungeonFeature (Skeleton / Zombie / Spider), FortressPieces (Blaze), MineshaftPieces (CaveSpider), StrongholdPieces (Silverfish) and the default Pig; no item, command or packet sets it | np9-open-sites |
-| `crates/mc-core/src/world/mob_spawner.rs:350` | a spawner entry whose entity rides a mount is not ported | SpawnPotentials / SpawnData exist only in a crafted block entity tag (no generator writes them) | np9-open-sites |
-| `crates/mc-core/src/world/mob_spawner.rs:363` | a spawner entry that does not read back is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/world/mob_spawner.rs:352` | a spawner entry whose entity rides a mount is not ported | SpawnPotentials / SpawnData exist only in a crafted block entity tag (no generator writes them) | np9-open-sites |
+| `crates/mc-core/src/world/mob_spawner.rs:365` | a spawner entry that does not read back is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/mobs.rs:1534` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
 | `crates/mc-core/src/world/mobs.rs:1629` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
 | `crates/mc-core/src/world/mobs.rs:1632` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
@@ -170,7 +170,7 @@ Counts: 163 game-path sites, 16 open, 147 D (kept).
 | `crates/mc-core/src/world/sb.rs:94` | the attacking player of that damage source is out of the entity map (scoreboard teams are not ported for it) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/sb.rs:102` | the killer {id} is out of the entity map (scoreboard kill counts are not ported for it) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/silverfish.rs:55` | a silverfish made in an unloaded chunk is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/spawner.rs:445` | natural spawning of {other} entities is not ported | names come from monster_entries, creature_entries and the ambient / water lists | np2-closed-sets |
+| `crates/mc-core/src/world/spawner.rs:470` | natural spawning of {other} entities is not ported | names come from monster_entries, creature_entries and the ambient / water lists | np2-closed-sets |
 | `crates/mc-core/src/world/trade.rs:303` | a trader that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/vehicles.rs:123` | riding {:?} is not ported | `Entity.mountEntity` callers: players on a cart / boat / pig / horse, `MinecartEntity.push` (a living pushee), the spider jockey, the chicken jockey; any other vehicle needs a crafted Riding tag | np9-open-sites |
 | `crates/mc-core/src/world/vehicles.rs:187` | dismounting from a vehicle that is not in the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
