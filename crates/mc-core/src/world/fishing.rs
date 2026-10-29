@@ -577,17 +577,25 @@ impl World {
     /// `FishingBobberEntity.retrieve()`: pulls a hooked entity towards the thrower (3), or, when a fish was biting
     /// (`fishTravelTimer > 0`), adds a raw fish flying to the thrower and an experience orb (1 to 6) at the thrower, with
     /// the fish-caught statistic (1); 2 when the bobber sits in the ground. The bobber is removed.
-    fn bobber_retrieve(&mut self, b: &mut BobberEntity, p: &mut PlayerEntity) -> i32 {
+    pub(super) fn bobber_retrieve(&mut self, b: &mut BobberEntity, p: &mut PlayerEntity) -> i32 {
         let mut wear = 0;
         if let Some(h) = b.hooked_entity {
             let (dx, dy, dz) = (p.base.x - b.base.x, p.base.y - b.base.y, p.base.z - b.base.z);
             let d = sqrt_d(dx * dx + dy * dy + dz * dz) as f64;
-            let k = 0.1;
+            let backports = self.backports;
             let target = if h == p.base.id { Some(&mut p.base) } else { self.entity_map.get_mut(&h).map(|e| e.base_mut()) };
             if let Some(e) = target {
-                e.velocity_x += dx * k;
-                e.velocity_y += dy * k + sqrt_d(d) as f64 * 0.08;
-                e.velocity_z += dz * k;
+                // bp_rod_pull (bp_ext::rod): modern's pull; 1.6.4's d * 0.1 with the lift when off
+                let (px, py, pz) = crate::bp_ext::rod::pull(backports, dx, dy, dz, sqrt_d(d) as f64 * 0.08);
+                e.velocity_x += px;
+                e.velocity_y += py;
+                e.velocity_z += pz;
+            }
+            if backports.is(mc_backports::Feature::RodPull) {
+                // a hooked player's client moves itself: it needs the velocity (packet 28 to it and its trackers)
+                if let Some(Entity::Player(hp)) = self.entity_map.get_mut(&h) {
+                    hp.base.damaged = true;
+                }
             }
             wear = 3;
         } else if b.fish_travel_timer > 0 {

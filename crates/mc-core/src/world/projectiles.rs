@@ -1126,6 +1126,18 @@ impl World {
         let vz = crate::math_helper::cos(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi);
         let vy = -crate::math_helper::sin(pitch / 180.0f32 * pi);
         a.dispense(vx as f64, vy as f64, vz as f64, speed * 1.5f32, 1.0f32);
+        // bp_arrow_momentum (bp_ext::arrow): after the spread, the shooter's own movement (nothing with the switch off)
+        if self.backports.is(mc_backports::Feature::ArrowMomentum) {
+            let (mx, my, mz) = crate::bp_ext::arrow::momentum(
+                self.backports,
+                (shooter.base.prev_x, shooter.base.prev_y, shooter.base.prev_z),
+                (shooter.base.x, shooter.base.y, shooter.base.z),
+                shooter.base.on_ground,
+            );
+            a.base.velocity_x += mx;
+            a.base.velocity_y += my;
+            a.base.velocity_z += mz;
+        }
         a
     }
 
