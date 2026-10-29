@@ -99,10 +99,6 @@ fn unique_name(items: &[Item], wanted: &str) -> String {
 }
 
 impl StructuresPage {
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
     /// The entries to add to the pack: `structures/<name>.json` and `.schematic` of every structure. `Err`: the first structure that is not valid.
     pub fn pack_entries(&self) -> Result<BTreeMap<String, Vec<u8>>, String> {
         let mut out = BTreeMap::new();
