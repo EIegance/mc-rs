@@ -199,6 +199,7 @@ fn main() {
         enderman_griefing: s.enderman_griefing,
         snow_golem_damage: s.snow_golem_damage,
         announce_achievements: s.announce_achievements,
+        stats_survival_only: s.stats_survival_only,
         enchanting_rework,
         mob_difficulty,
         worldgen: s.worldgen.then(|| s.worldgen_preset.clone()),
@@ -234,6 +235,7 @@ fn main() {
         net.command_blocks = s.enable_command_block;
         net.share_skins = s.share_skins;
         net.announce_achievements = s.announce_achievements;
+        net.stats_survival_only = s.stats_survival_only;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
         net.enforce_whitelist = s.white_list;
         net.properties = Some(props);
