@@ -139,6 +139,25 @@ pub fn custom_structures_of(content: Option<&mc_content::WorldContent>) -> Optio
     Some(std::sync::Arc::new(cs))
 }
 
+/// The extension `content-packs` (ST-5): the entity variants and spawn rules of the world's active packs; `None` when there are none. Problems (a
+/// variant that cannot be used, a rule for a variant nobody defines) go to the log and leave that one out.
+pub fn variants_of(content: Option<&mc_content::WorldContent>) -> Option<std::sync::Arc<mc_core::variants::VariantTable>> {
+    let c = content?;
+    let w = mc_content::entities::from_content(c);
+    if w.variants.is_empty() && w.problems.is_empty() {
+        return None;
+    }
+    let (table, problems) = mc_core::variants::VariantTable::build(&w);
+    for p in &problems {
+        eprintln!("(content) entity {p}");
+    }
+    if table.is_empty() {
+        return None;
+    }
+    eprintln!("(content) {} entity variant{}, {} spawn rule{}", table.len(), if table.len() == 1 { "" } else { "s" }, table.rules().len(), if table.rules().len() == 1 { "" } else { "s" });
+    Some(std::sync::Arc::new(table))
+}
+
 /// The extension `content-packs`: the world gen part of the world's packs becomes a new active version of the world's config once (the lock
 /// remembers which pack it took over, so a config published by hand later is not undone at the next start).
 pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::WorldGenSetup>, content: Option<&mut mc_content::WorldContent>) {
@@ -237,6 +256,7 @@ impl Host {
         self.content = Some(c);
         // (ST-4: structure odds and new structures are live for chunks that are not generated yet)
         self.apply_custom_structures();
+        self.apply_variants();
         Ok(ContentPublish { report, worldgen_applied, restart_needed: restart, notes })
     }
 
@@ -255,6 +275,7 @@ impl Host {
         }
         self.content = c;
         self.apply_custom_structures();
+        self.apply_variants();
         Ok(notes)
     }
 
@@ -263,6 +284,13 @@ impl Host {
     pub fn apply_custom_structures(&mut self) {
         let custom = if self.content_enabled { custom_structures_of(self.content.as_ref()) } else { None };
         self.server.world.set_custom_structures(custom);
+    }
+
+    /// ST-5: give the three worlds the entity variants and spawn rules of the packs now in `self.content` (none when the extension is off). Mobs
+    /// already in the world keep what they have; the rules and numbers apply to what spawns, loads or dies from now on.
+    pub fn apply_variants(&mut self) {
+        let table = if self.content_enabled { variants_of(self.content.as_ref()) } else { None };
+        self.server.set_variants(table);
     }
 
     fn offer_content(&mut self, c: &mc_content::WorldContent) {
@@ -315,6 +343,8 @@ impl Host {
         let mut content = if cfg.content_packs { load_content(&dir) } else { None };
         // (ST-4: the structures of the packs; set on the chunk source before the spawn area and the saved structure data are read)
         let custom = custom_structures_of(content.as_ref());
+        // (ST-5: the entity variants; set on the overworld before its spawn area loads, so the saved mobs of a variant come back as variants)
+        let variants = variants_of(content.as_ref());
         // (a pack's world gen part switches the world's custom generator on for this world, like the World Generation setting)
         let content_worldgen = content.as_ref().is_some_and(|c| c.worldgen_source().is_some());
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
@@ -396,6 +426,7 @@ impl Host {
                 world.weather.raining = data.raining;
                 world.weather.thunder_time = data.thunder_time;
                 world.weather.thundering = data.thundering;
+                world.set_variants(variants.clone());
                 mc_core::server::prepare_spawn_area(&mut world, data.spawn);
                 // (`MinecraftServer.loadWorld`: a dedicated server sets every world's default game mode from `gamemode`;
                 // `World.<init>`: `data.setName(name)`)
@@ -498,6 +529,7 @@ impl Host {
         server.set_simulation_distance(cfg.simulation_distance);
         server.set_monster_spawn_block_light_limit(cfg.monster_spawn_block_light_limit);
         server.set_mob_caps(cfg.mob_caps);
+        server.set_variants(variants);
         server.set_server_relight(cfg.server_relight);
         server.set_modern_trapdoors(cfg.modern_trapdoors);
         server.set_enderman_griefing(cfg.enderman_griefing);

@@ -3062,6 +3062,8 @@ pub struct LivingBase {
     pub kb_mods: Held<ModList>,
     pub custom_name: mc_jvm::JString,
     pub custom_name_visible: bool,
+    /// The content-pack entity variant this mob is (ST-5): the tag stays on a mob whose pack is gone (then inert, see `variants`).
+    pub variant: Option<std::sync::Arc<crate::variants::VariantTag>>,
     /// `MobEntity.leashed` and `leashHolder` (an entity id, its network id for the packets, and what `writeCustomNbt` saves of
     /// it), the `Leash` tag a loaded mob still has to resolve (`leashNbt`), and `PathFinderMobEntity.leechedNavigation`.
     pub leashed: bool,
@@ -3240,6 +3242,7 @@ impl Clone for LivingBase {
             kb_mods: self.kb_mods.clone(),
             custom_name: self.custom_name.clone(),
             custom_name_visible: self.custom_name_visible.clone(),
+            variant: self.variant.clone(),
             leashed: self.leashed.clone(),
             leash_holder: self.leash_holder.clone(),
             leash_holder_nid: self.leash_holder_nid.clone(),
@@ -3406,6 +3409,7 @@ impl LivingBase {
             kb_mods: _,
             custom_name: _,
             custom_name_visible: _,
+            variant: _,
             leashed: _,
             leash_holder: _,
             leash_holder_nid: _,
@@ -3552,6 +3556,7 @@ impl LivingBase {
         self.kb_base.clone_from(&source.kb_base);
         self.custom_name.clone_from(&source.custom_name);
         self.custom_name_visible.clone_from(&source.custom_name_visible);
+        self.variant.clone_from(&source.variant);
         self.leashed.clone_from(&source.leashed);
         self.leash_holder.clone_from(&source.leash_holder);
         self.leash_holder_nid.clone_from(&source.leash_holder_nid);
@@ -3869,6 +3874,7 @@ impl LivingBase {
             pickup_loot: false,
             custom_name: mc_jvm::JString::new(),
             custom_name_visible: false,
+            variant: None,
             leashed: false,
             leash_holder: None,
             leash_holder_nid: -1,

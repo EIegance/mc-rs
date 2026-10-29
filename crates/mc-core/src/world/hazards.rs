@@ -127,6 +127,9 @@ pub(super) fn intern_name(name: &str) -> &'static str {
 pub(super) fn path_mob_name(m: &crate::entity::PathMob) -> &'static str {
     if !m.living.custom_name.is_empty() {
         intern_name(&m.living.custom_name.to_string())
+    } else if let Some(v) = World::variant_name(&m.living) {
+        // (ST-5) an entity variant of a content pack
+        v
     } else {
         mob_name(m.kind)
     }
@@ -155,7 +158,7 @@ impl World {
         match self.entity_or_ghost(id) {
             // MobEntity.getName: the custom name when there is one
             Some(Entity::PathMob(c)) if !c.living.custom_name.is_empty() => intern_name(&c.living.custom_name.to_string()),
-            Some(Entity::PathMob(c)) => mob_name(c.kind),
+            Some(Entity::PathMob(c)) => World::variant_name(&c.living).unwrap_or_else(|| mob_name(c.kind)),
             Some(Entity::Bat(b)) if !b.living.custom_name.is_empty() => intern_name(&b.living.custom_name.to_string()),
             Some(Entity::Bat(_)) => "Bat",
             Some(Entity::Player(pl)) => intern_name(&self.player_display_name(&pl.name)),

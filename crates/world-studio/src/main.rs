@@ -28,6 +28,7 @@ mod pack_ui;
 mod profile;
 mod schema;
 mod shell;
+mod entities_ui;
 mod structures_ui;
 mod decoration_ui;
 mod shaping_ui;
@@ -196,6 +197,8 @@ struct App {
     pack_page: content_ui::PackPage,
     /// ST-4: the Structures page (schematics, their placement) and its preview tab.
     structs: structures_ui::StructuresPage,
+    /// ST-5: the entity variants, their spawn rules and textures (the Entities, Spawns and Textures pages).
+    ents: entities_ui::EntityContent,
     /// MC_STUDIO_EXPORT_TO=<.mcwg>: once the map is drawn, export the open config (with the map as preview) there and close (a test of the export).
     export_to: Option<PathBuf>,
     /// ST-1: sidebar, search, dock size, history and help windows.
@@ -315,6 +318,7 @@ impl App {
             pack_author: String::new(),
             pack_page: content_ui::PackPage::default(),
             structs: structures_ui::StructuresPage::default(),
+            ents: entities_ui::EntityContent::default(),
             export_to: None,
             shell: Shell::default(),
         };
@@ -607,6 +611,20 @@ impl App {
         }
     }
 
+    /// ST-5: the biomes the Spawns page offers: the vanilla ones, then the config's custom ones (surface and band biomes).
+    fn spawn_biomes(cfg: &mc_worldgen_config::WorldgenConfig) -> Vec<(i32, String)> {
+        let mut v: Vec<(i32, String)> = mc_content::structures::StructureDef::vanilla_biomes().iter().map(|(id, n)| (*id, (*n).to_string())).collect();
+        for b in &cfg.gen.band_biomes {
+            v.push((b.id, if b.title.is_empty() { b.name.clone() } else { b.title.clone() }));
+        }
+        v
+    }
+
+    /// ST-5: the names of the config's biomes that have a `mobs` block.
+    fn modified_biomes(cfg: &mc_worldgen_config::WorldgenConfig) -> Vec<String> {
+        cfg.gen.band_biomes.iter().filter(|b| b.mobs.is_some()).map(|b| if b.title.is_empty() { b.name.clone() } else { b.title.clone() }).collect()
+    }
+
     /// ST-3: one click on the Pack page.
     fn run_pack_action(&mut self, action: content_ui::PackAction) {
         use content_ui::PackAction as A;
@@ -616,7 +634,8 @@ impl App {
         };
         let build = |this: &Self| -> Result<mc_content::ContentPack, String> {
             let preview = this.map.snapshot_rgba().and_then(|(w, h, rgba)| pack_ui::encode_preview(w, h, &rgba, pack_ui::PREVIEW_SIDE));
-            let structures = this.structs.pack_entries()?;
+            let mut structures = this.structs.pack_entries()?;
+            structures.extend(this.ents.pack_entries()?);
             content_ui::build_pack(&this.pack_page, this.editor.cfg(), preview, structures)
         };
         let pick_pack = || rfd::FileDialog::new().set_title("Pick a content pack").add_filter("Content pack", &["mcsp", "mcwg"]).pick_file();
@@ -1156,6 +1175,24 @@ impl eframe::App for App {
                     if let Some(a) = egui::ScrollArea::vertical().id_salt("pack-page").auto_shrink([false, false]).show(&mut mui, |ui| self.pack_page.show(ui, &env)).inner {
                         pack_actions.push(a);
                     }
+                } else if matches!(i, shell::ENTITIES_ENTRY | shell::SPAWNS_ENTRY | shell::TEXTURES_ENTRY) {
+                    let biomes = Self::spawn_biomes(self.editor.cfg());
+                    let modified = Self::modified_biomes(self.editor.cfg());
+                    let env = entities_ui::Env {
+                        read_only,
+                        world: match &self.source {
+                            Source::World(w) => Some(w.folder.as_path()),
+                            _ => None,
+                        },
+                        biomes: &biomes,
+                        modified_biomes: &modified,
+                    };
+                    let ents = &mut self.ents;
+                    egui::ScrollArea::vertical().id_salt("entities-page").auto_shrink([false, false]).show(&mut mui, |ui| match i {
+                        shell::ENTITIES_ENTRY => ents.show_entities(ui, &env),
+                        shell::SPAWNS_ENTRY => ents.show_spawns(ui, &env),
+                        _ => ents.show_textures(ui, &env),
+                    });
                 } else if i == shell::STRUCTURES_ENTRY {
                     let world = match &self.source {
                         Source::World(w) => Some((w.folder.as_path(), w.seed, w.generator.as_str())),
@@ -1918,6 +1955,7 @@ mod tests {
             pack_author: String::new(),
             pack_page: content_ui::PackPage::default(),
             structs: structures_ui::StructuresPage::default(),
+            ents: entities_ui::EntityContent::default(),
             export_to: None,
             shell: Shell::default(),
         };
@@ -2069,6 +2107,7 @@ mod tests {
             pack_author: String::new(),
             pack_page: content_ui::PackPage::default(),
             structs: structures_ui::StructuresPage::default(),
+            ents: entities_ui::EntityContent::default(),
             export_to: None,
             shell: Shell::default(),
         };

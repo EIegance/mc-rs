@@ -139,3 +139,60 @@ fn a_world_with_a_structure_pack_makes_its_starts_and_keeps_them_over_a_restart(
     let off = Host::open(cfg(&tmp.0, false), |_, _| {}).unwrap();
     assert_eq!(count(&off), 0);
 }
+
+/// ST-5: a world whose pack holds an entity variant summons it, saves it with its tag, and a restart without the pack loads the plain base mob (the
+/// tag kept, inert); with the pack back it is the variant again.
+#[test]
+fn a_summoned_variant_is_saved_and_comes_back_as_the_base_mob_without_its_pack() {
+    use mc_content::entities::{self as ce, EntityDef, SpawnRule, SpawnsFile};
+    use mc_core::entity::Entity;
+    let mut def = EntityDef { name: "Cave Zombie".into(), base: "zombie".into(), scale: 1.5, ..EntityDef::default() };
+    def.attributes.health = 2.0;
+    let mut extra = ce::pack_entries("cave_zombie", &def, None).unwrap();
+    let rules = SpawnsFile { rules: vec![SpawnRule { mob: "cave_zombie".into(), weight: 100, ..SpawnRule::default() }], ..SpawnsFile::default() };
+    extra.insert(mc_content::pack::SPAWNS.into(), rules.to_json().into_bytes());
+    let bytes = ContentPack::build(&Meta { name: "Deep Mobs".into(), ..Meta::default() }, "test", None, extra).unwrap().to_bytes().unwrap();
+    let tmp = Temp::new("variants");
+    let world = tmp.0.join("world");
+    let report = mc_content::world::add_pack(&world, &bytes).unwrap();
+    let variants_in = |h: &Host| -> Vec<(Option<&'static str>, bool, f32)> {
+        h.server
+            .world
+            .entity_map
+            .values()
+            .filter_map(|e| match e {
+                Entity::PathMob(m) if m.living.variant.is_some() => Some((mc_core::world::World::variant_name(&m.living), m.living.variant.as_ref().is_some_and(|t| t.active), m.living.max_health)),
+                _ => None,
+            })
+            .collect()
+    };
+    {
+        let mut host = open(&tmp.0, true);
+        assert!(host.server.world.variants.is_some(), "the world has the variant");
+        let (sx, sy, sz) = host.server.world.spawn_point;
+        host.server.world.summon_variant("deep_mobs:cave_zombie", sx as f64 + 0.5, sy as f64 + 1.0, sz as f64 + 0.5).expect("summoned");
+        assert_eq!(variants_in(&host), vec![(Some("Cave Zombie"), true, 40.0)]);
+        host.save(true);
+    }
+    // a restart with the pack: the same variant, with its numbers
+    {
+        let host = open(&tmp.0, true);
+        assert_eq!(variants_in(&host), vec![(Some("Cave Zombie"), true, 40.0)]);
+    }
+    // the pack removed: the plain zombie, the tag inert
+    mc_content::world::remove_pack(&world, &report.file).unwrap();
+    {
+        let mut host = open(&tmp.0, true);
+        assert!(host.server.world.variants.is_none());
+        assert_eq!(variants_in(&host), vec![(None, false, 20.0)]);
+        host.save(true);
+    }
+    // the pack added back: the variant again (the tag was kept)
+    mc_content::world::add_pack(&world, &bytes).unwrap();
+    let host = open(&tmp.0, true);
+    assert_eq!(variants_in(&host), vec![(Some("Cave Zombie"), true, 40.0)]);
+    // the setting off: the variant table is not built
+    drop(host);
+    let off = open(&tmp.0, false);
+    assert!(off.server.world.variants.is_none());
+}

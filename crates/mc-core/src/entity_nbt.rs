@@ -322,6 +322,10 @@ fn write_living(n: &mut NbtCompound, l: &LivingBase, kind: Option<MobKind>) {
     n.put("DropChances", Nbt::List(dc));
     n.put("CustomName", Nbt::String(l.custom_name.clone()));
     put_bool(n, "CustomNameVisible", l.custom_name_visible);
+    // (ST-5) the content pack's entity variant of the mob; the tag of a variant whose pack is gone is kept, inert
+    if let Some(t) = &l.variant {
+        n.put(crate::world::variants::NBT_KEY, Nbt::String(js(&t.key)));
+    }
     put_bool(n, "Leashed", l.leashed);
     if l.leash_holder.is_some() {
         let mut c = NbtCompound::new();
@@ -1117,6 +1121,11 @@ impl World {
                 let flags = get_byte(n, "BatFlags").ok()?;
                 b.roosting = flags & 1 != 0;
                 b.extra_flags = flags & !1;
+                if n.contains(crate::world::variants::NBT_KEY) {
+                    let key = get_string(n, crate::world::variants::NBT_KEY).ok()?.to_string();
+                    let crate::entity::BatEntity { base, living, .. } = &mut b;
+                    self.attach_variant(base, living, None, &key);
+                }
                 (Entity::Bat(b), py)
             }
             "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "Ozelot" | "CaveSpider" | "Silverfish" | "Witch" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" | "Enderman" | "WitherBoss" => {
@@ -1329,6 +1338,11 @@ impl World {
                         }
                     }
                     _ => {}
+                }
+                if n.contains(crate::world::variants::NBT_KEY) {
+                    let key = get_string(n, crate::world::variants::NBT_KEY).ok()?.to_string();
+                    let crate::entity::PathMob { base, living, targets, .. } = &mut m;
+                    self.attach_variant(base, living, Some(&mut **targets), &key);
                 }
                 (Entity::PathMob(m), py)
             }

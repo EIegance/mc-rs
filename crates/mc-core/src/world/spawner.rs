@@ -28,6 +28,17 @@ enum Category {
 }
 
 impl Category {
+    /// The spawn list of the content packs' rules this category is.
+    fn spawn_list(self) -> mc_content::entities::SpawnList {
+        use mc_content::entities::SpawnList;
+        match self {
+            Category::Monster => SpawnList::Monster,
+            Category::Creature => SpawnList::Creature,
+            Category::Ambient => SpawnList::Ambient,
+            Category::WaterCreature => SpawnList::Water,
+        }
+    }
+
     const ALL: [Category; 4] = [Category::Monster, Category::Creature, Category::Ambient, Category::WaterCreature];
 
     /// `MobCategory.getMaxNumberOfCreature()`: vanilla's 70 / 10 / 15 / 5, or the extension's `mob-cap-*` ([`MobCaps`]).
@@ -309,8 +320,9 @@ impl World {
                 let name = entry.expect("picked").0;
                 if self.natural_spawn_one(name, fx as f64, fy as f64, fz as f64, &mut data) {
                     spawned += 1;
-                    // getLimitPerChunk: 4, a wolf's 8, a horse's 6
+                    // getLimitPerChunk: 4, a wolf's 8, a horse's 6 (ST-5: a variant's rule says its own group size)
                     let limit = match name {
+                        n if n.contains(':') => entry.expect("picked").3,
                         "Wolf" => 8,
                         "EntityHorse" => 6,
                         // GhastEntity.getLimitPerChunk
@@ -411,6 +423,12 @@ impl World {
         } else {
             spawn_entries(category, biome)
         };
+        // (ST-5) the content packs' variants join the list; a world without variants never gets here
+        let mut entries = entries;
+        if self.variants.is_some() {
+            let more = self.variant_spawn_entries(category.spawn_list(), x, y, z, biome);
+            entries.extend(more);
+        }
         if entries.is_empty() {
             return None;
         }
@@ -426,12 +444,16 @@ impl World {
     /// it can, added, then `initialize` (the follow-range bonus from its own Random; a sheep's colour from
     /// `World.random`). A mob that cannot spawn is dropped, its constructor's id and Random seed spent.
     pub(super) fn natural_spawn_one(&mut self, name: &str, x: f64, y: f64, z: f64, data: &mut Option<SpawnData>) -> bool {
+        // (ST-5) a variant of a content pack: the base mob with the variant on it
+        if name.contains(':') {
+            return self.natural_spawn_variant(name, x, y, z, data);
+        }
         // (WG-G2) with no biome mob modifiers in the config this is the plain call
         if !self.has_biome_mobs() {
-            return self.natural_spawn_one_vanilla(name, x, y, z, data);
+            return self.natural_spawn_one_vanilla(name, x, y, z, data, None);
         }
         let first = self.entity_order.len();
-        let spawned = self.natural_spawn_one_vanilla(name, x, y, z, data);
+        let spawned = self.natural_spawn_one_vanilla(name, x, y, z, data, None);
         if spawned {
             // (the mob and what it brought along, a spider's skeleton rider)
             let ids: Vec<u64> = self.entity_order.iter().skip(first).copied().collect();
@@ -442,7 +464,7 @@ impl World {
         spawned
     }
 
-    fn natural_spawn_one_vanilla(&mut self, name: &str, x: f64, y: f64, z: f64, data: &mut Option<SpawnData>) -> bool {
+    pub(super) fn natural_spawn_one_vanilla(&mut self, name: &str, x: f64, y: f64, z: f64, data: &mut Option<SpawnData>, variant: Option<&crate::variants::Variant>) -> bool {
         let kind = match name {
             "Pig" => Some(MobKind::Pig),
             "Cow" => Some(MobKind::Cow),
@@ -480,6 +502,10 @@ impl World {
             Entity::PathMob(m) => Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0),
             Entity::Bat(b) => Self::set_position_and_angles(&mut b.base, &mut b.living, x, y, z, yaw, 0.0),
             _ => unreachable!(),
+        }
+        // (ST-5) the variant's size and sounds are on before the spot is checked: a big one needs room
+        if let Some(v) = variant {
+            super::variants::prepare_entity(&mut e, v);
         }
         if !self.mob_can_spawn(&mut e) {
             // the constructor took a network id and an entity Random seed

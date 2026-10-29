@@ -150,6 +150,7 @@ mod pack_meta;
 mod resource_pack_screen;
 mod resource_packs;
 mod resources;
+mod content_entities;
 mod content_screen;
 mod net_client;
 mod scene_entities;
@@ -475,6 +476,20 @@ impl Ctx {
         if let Some(img) = self.remote_skins.image(path) {
             // a skin another Rust player shared: the 64x32 sheet as received
             let t = Texture::upload(img);
+            t.bind();
+            self.textures.insert(path.to_string(), t);
+            return;
+        }
+        if path.starts_with("content:") {
+            // ST-5: the texture of an entity variant, from the pack the server sent (the key holds a hash of the picture, so it is never stale)
+            let img = content_entities::texture_png(path).and_then(|png| Image::decode_png(&png).ok());
+            let t = match img {
+                Some(img) => Texture::upload(&img),
+                None => {
+                    eprintln!("Failed to load the entity texture {path}");
+                    Texture::upload(&missing_image())
+                }
+            };
             t.bind();
             self.textures.insert(path.to_string(), t);
             return;

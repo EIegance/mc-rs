@@ -207,6 +207,10 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
     if let Some(v) = byte(d, 11) {
         put("cnamevisible", (v == 1).to_string());
     }
+    // ST-5: the key of the content pack's entity variant the mob is
+    if let Some(SyncedValue::Str(k)) = d.get(&crate::content_entities::VARIANT_DATA) {
+        put("variant", k.to_string());
+    }
     let age = int(d, 12).unwrap_or(0);
     match kind {
         "pig" => {

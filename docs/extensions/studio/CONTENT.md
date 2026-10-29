@@ -91,3 +91,40 @@ A pack publish applies to chunks that are not generated yet.
 World Studio: the **Structures** page (sidebar, Content) imports `.schematic` files, edits these fields with tooltips, shows a turntable of the
 piece, and the preview dock's **Structures** tab shows it placed by the server's own code: a village with the house forced in (plains or desert)
 or the structure at the middle of the area. *Export a region of the world* saves a box of an opened world as a `.schematic`.
+
+## Entity variants, spawns and textures (ST-5)
+
+A **variant** is a vanilla 1.6.4 mob with your texture, size, attributes, AI preset, drops and sounds (no new models until the mod system). It is
+called `pack_id:name` in the world. `entities/<name>.json` is the variant, `textures/entity/<texture>.png` its sheet, `spawns.json` the rules that
+make variants spawn. Removing a pack is safe: a mob saved as a variant loads as the plain base mob (its numbers are taken off; the tag stays, so
+adding the pack back brings the variant back).
+
+`entities/<name>.json` (every key optional except `name`; unknown keys are ignored; `format` 1):
+
+| Key | Meaning |
+|---|---|
+| `name` | the name in death messages and tooltips ("Cave Zombie was slain by ...") |
+| `base` | the vanilla mob: `pig cow sheep chicken mooshroom wolf ocelot horse squid bat zombie zombie_pigman skeleton creeper spider cave_spider silverfish witch slime magma_cube ghast blaze enderman villager iron_golem snow_golem` |
+| `texture` | file name (no extension) of `textures/entity/<texture>.png`; empty = the base mob's own. The sheet has the base mob's shape (zombie 64x64, pig 64x32 ...) at 1x, 2x or 4x, at most 256x256 |
+| `scale` | 0.5 to 2: render size and hitbox (slimes keep their own sizes) |
+| `attributes` | `health`, `damage`, `speed`, `follow_range`: multipliers on the total (operation 2, stacks with Dynamic Mob Difficulty and the biome `mobs` modifiers); `health_value` > 0: exact maximum health instead; `knockback_resistance`: added amount 0 to 1 |
+| `ai` | `default`, `passive` (never picks a target), `neutral` (fights back only) |
+| `daylight` | `default`, `burns`, `safe` |
+| `drops`, `replace_drops` | `{item, damage, min, max, chance}` (item ids of 1.6.4), in addition to the base mob's drops or instead |
+| `xp` | -1 = the base mob's, else the experience points |
+| `sounds` | `idle`, `hurt`, `death`: `""` the base mob's, `none`, or one of the 1.6.4 sounds the Studio lists |
+
+`spawns.json`: `{"format":1,"rules":[...]}`; a rule has `mob` (`name` of this pack or `pack_id:name`), `list` (`monster`, `creature`, `ambient`, `water`;
+absent = the base mob's own), `weight` (10), `group` (4: the most of this kind one spawn group makes), `biomes` (ids; the column's biome, or the band biome
+where the spot is in one; empty = all), `light_min` / `light_max` (block light at the spot), `y_min` / `y_max`, `time` (`any`, `day`, `night`),
+`dimension` (0, -1, 1), `enabled`. A rule adds the variant to the vanilla list of that biome; the biome's own mobs stay, the base mob's own spawn
+rules (light, floor) still apply, and a biome's `mobs` modifiers (WG-G2) multiply on top of the variant's. The mob caps count a variant in its list's cap.
+Villagers and golems cannot spawn naturally (only `/summon`).
+
+`/summon pack:name [x y z]` (operators, level 2) makes one. The variant key is saved in the mob's NBT (`McsVariant`); the server tells our clients in synced
+data slot 30, and the client draws the base model with the variant's texture (a texture of the synced pack, in the OpenGL and the Vulkan renderer) and scale.
+
+World Studio: the **Entities** page makes a variant from a base mob (texture import with a size check against the base's sheet, size, attributes with
+the resulting numbers, AI, daylight, drops, sounds); the **Spawns** page is one table of rules (each row: mob, list, weight, group, light, height, time,
+dimension, biomes) with a by-biome summary; the **Textures** page lists the pack's sheets (import, replace, remove, save). There is no model turntable
+in the Studio (the model code is the client's): the texture sheet is shown magnified.

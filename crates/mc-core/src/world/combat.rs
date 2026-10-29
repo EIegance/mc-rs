@@ -538,7 +538,7 @@ impl World {
                 let mut p = pl.clone();
                 // (the attacker is `this`: its name for the damage record even when the entity map no longer holds the object - a soak
                 // crashed with "an attacker of that kind is not ported: None" for a mob that left the map during its own tick)
-                let attacker_name = if l.custom_name.is_empty() { super::hazards::mob_name(kind) } else { super::hazards::intern_name(&l.custom_name.to_string()) };
+                let attacker_name = if l.custom_name.is_empty() { World::variant_name(l).unwrap_or_else(|| super::hazards::mob_name(kind)) } else { super::hazards::intern_name(&l.custom_name.to_string()) };
                 self.acting_names.push((e.id, attacker_name));
                 let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Mob { id: e.id, x: e.x, z: e.z }, amount);
                 self.acting_names.pop();

@@ -857,7 +857,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             if at.is_none() && matches!(kind, Kind::Blaze | Kind::MagmaCube { .. }) {
                 render_gl::set_lightmap_coords(240.0, 240.0);
             }
-            set_mob_name(&m.living, &m.base, crate::name_target::kind_name(m.kind), v.target);
+            set_mob_name(&m.living, &m.base, mc_core::world::World::variant_name(&m.living).unwrap_or_else(|| crate::name_target::kind_name(m.kind)), v.target);
             // EndermanRenderer.render: an angry enderman shakes (its renderer's own Random, two draws: x then z)
             let d = if matches!(kind, Kind::Enderman { angry: true, .. }) { enderman_shake(d) } else { d };
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
@@ -2144,6 +2144,13 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
             }
             _ => {}
         }
+        // (ST-5: an entity variant's scale, about the mob's feet)
+        if l.variant.as_ref().is_some_and(|t| t.active) {
+            let s = crate::content_entities::render_scale(l.variant.as_ref());
+            if s != 1.0 {
+                gl::Scalef(s, s, s);
+            }
+        }
         gl::Translatef(0.0, -24.0 * SCALE - 0.0078125, 0.0);
     }
     let mut speed = l.last_walk_animation_speed + (l.walk_animation_speed - l.last_walk_animation_speed) * t;
@@ -2218,10 +2225,16 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         gl::Color4f(bright, bright, bright, 1.0);
     }
     // renderModel
-    match (k, ctx.look) {
-        (Kind::Player, Some(look)) => ctx.bind(look.skin),
-        (Kind::Horse(h), _) => bind_horse(ctx, &h),
-        _ => ctx.bind(k.texture()),
+    // (ST-5: an entity variant of a content pack with a texture of its own)
+    let variant_texture = l.variant.as_ref().filter(|t| t.active).and_then(|t| crate::content_entities::texture_key(&t.key));
+    if let Some(key) = variant_texture {
+        ctx.bind(&key);
+    } else {
+        match (k, ctx.look) {
+            (Kind::Player, Some(look)) => ctx.bind(look.skin),
+            (Kind::Horse(h), _) => bind_horse(ctx, &h),
+            _ => ctx.bind(k.texture()),
+        }
     }
     let skin = skin_pass(&k);
     if skin == SkinPass::Blended {
