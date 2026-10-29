@@ -68,6 +68,7 @@ fn highest(cfg: GenConfig) -> i32 {
 
 #[test]
 fn measure() {
+    let mut out = String::new();
     for (name, cfg) in [
         ("vanilla biomes, max_height 512", config(0.1, 0.3, None, 512)),
         ("base 3.0 var 4.0", config(3.0, 4.0, None, 512)),
@@ -80,6 +81,8 @@ fn measure() {
         ("peak 320 (384)", config(0.6, 0.6, Some(320), 384)),
         ("peak 480 (512)", config(0.6, 0.6, Some(480), 512)),
     ] {
-        eprintln!("MEASURE {name}: highest {}", highest(cfg));
+        out.push_str(&format!("MEASURE {name}: highest {}
+", highest(cfg)));
     }
+    panic!("{out}");
 }
