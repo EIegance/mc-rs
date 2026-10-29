@@ -94,6 +94,21 @@ impl PreparedStructure {
     }
 }
 
+/// [`CustomStructures::build`] from `(key, definition, schematic file bytes)`: the files are read here; one that does not read is left out and reported.
+pub fn build_from_files<'a>(entries: impl IntoIterator<Item = (&'a str, &'a StructureDef, &'a [u8])>) -> (CustomStructures, Vec<String>) {
+    let mut read = Vec::new();
+    let mut problems = Vec::new();
+    for (key, def, bytes) in entries {
+        match Schematic::read(bytes) {
+            Ok(s) => read.push((key, def, s)),
+            Err(e) => problems.push(format!("{key}: {e}")),
+        }
+    }
+    let (cs, more) = CustomStructures::build(read.iter().map(|(k, d, s)| (*k, *d, s)));
+    problems.extend(more);
+    (cs, problems)
+}
+
 /// The preview's test bed (the World Studio): force a village at one chunk with a given piece, or one standalone structure at one chunk, and
 /// nothing else of the custom kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

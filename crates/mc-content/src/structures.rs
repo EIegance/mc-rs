@@ -357,6 +357,21 @@ pub fn read_pack(pack: &ContentPack) -> (Vec<StructureEntry>, Vec<String>) {
     (out, problems)
 }
 
+/// The structures of a world's active packs in order, each with its key `pack_id:name` (a later pack's structure of the same key comes later and
+/// replaces the earlier one when they are built), and the problems found.
+pub fn from_content(c: &crate::world::WorldContent) -> (Vec<(String, StructureEntry)>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut problems = Vec::new();
+    for lp in c.active() {
+        let (list, more) = read_pack(&lp.pack);
+        problems.extend(more.into_iter().map(|m| format!("{}: {m}", lp.file)));
+        for e in list {
+            out.push((format!("{}:{}", lp.pack.manifest.id, e.name), e));
+        }
+    }
+    (out, problems)
+}
+
 /// The pack entries of one structure (`structures/<name>.json` and `.schematic`), to hand to `ContentPack::build` as extra entries.
 pub fn pack_entries(name: &str, def: &StructureDef, schematic: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     if !valid_item_name(name) {

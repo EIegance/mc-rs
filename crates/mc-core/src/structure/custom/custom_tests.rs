@@ -210,11 +210,11 @@ fn terrain_fit_and_air_and_loot_table() {
     let (w, h, l) = ps.dims(0);
     let b = StructureBox::new(20, 100, 20, 20 + w - 1, 100 + h - 1, 20 + l - 1);
     world.set_block_with_metadata(22, 101, 22, 1, 0, 2); // inside the hut
-    world.set_block_with_metadata(22, 105, 22, 1, 0, 2); // above the hut
+    world.set_block_with_metadata(22, 104, 22, 1, 0, 2); // above the hut
     let clip = StructureBox::columns(0, 0, 47, 47);
     place(&mut world, &ps, 0, false, &b, false, &clip);
     assert_eq!(world.get_block(22, 101, 22), 0, "air in the schematic clears");
-    assert_eq!(world.get_block(22, 105, 22), 0, "what is above the structure is removed");
+    assert_eq!(world.get_block(22, 104, 22), 0, "what is above the structure is removed");
     assert_eq!(world.get_block(22, 90, 22), 4, "the foundation reaches down through the air to the ground");
     // keep: the stone inside and above stays
     def.air = Air::Keep;
@@ -222,10 +222,10 @@ fn terrain_fit_and_air_and_loot_table() {
     def.fit.foundation = false;
     let keep = PreparedStructure::new("p:hut", &def, &hut()).unwrap();
     world.set_block_with_metadata(22, 101, 22, 1, 0, 2);
-    world.set_block_with_metadata(22, 105, 22, 1, 0, 2);
+    world.set_block_with_metadata(22, 104, 22, 1, 0, 2);
     place(&mut world, &keep, 0, false, &b, false, &clip);
     assert_eq!(world.get_block(22, 101, 22), 1, "keep: the terrain inside stays");
-    assert_eq!(world.get_block(22, 105, 22), 1, "no clearing above");
+    assert_eq!(world.get_block(22, 104, 22), 1, "no clearing above");
     // a loot table: the chest is placed empty
     def.loot_table = "p:loot".into();
     let loot = PreparedStructure::new("p:hut", &def, &hut()).unwrap();
