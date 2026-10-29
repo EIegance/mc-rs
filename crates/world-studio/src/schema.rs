@@ -402,7 +402,7 @@ impl Page {
         match self {
             Page::Biomes => "How big the biomes are, how often each one is picked, rivers and special regions.",
             Page::Ores => "Every ore: the block, how many veins per chunk, how big and at which heights.",
-            Page::Caves => "Caves and ravines: how often, how big, at which heights, where the lava starts. Start from a preset, then add large caverns, noise caves or vertical shafts of your own.",
+            Page::Caves => "Caves and ravines: how often, how big, at which heights, where the lava starts. Start from a preset, then add large caverns, noise caves, vertical shafts, cheese caverns, noodle tunnels, layered sheets, tube networks, rifts, crystal rooms, fluid zones or a recipe of your own, with surface rules on their floors, ceilings and walls.",
             Page::Lakes => "Water and lava lakes, dungeons and springs.",
             Page::Decoration => "Trees, flowers, grass and patches: the numbers every biome shares, their heights, and the counts per biome.",
             Page::Structures => "Villages, temples, strongholds and mineshafts.",
@@ -410,7 +410,7 @@ impl Page {
             Page::SeaLevel => "Where the water stands, and the beach band around it.",
             Page::Vertical => "Biomes that depend on height: rules that give a layer of the world (under y 0, the peaks above y 200 ...) its own biome with its own colours, climate, blocks, decoration and mobs.",
             Page::Surface => "New biomes for the land: a biome of your own (terrain shape, climate, colours, blocks, decoration, mobs) and where the world puts it: a weighted row of the biome pick, a rare variant like the mushroom island, or a sub-biome like the hills.",
-            Page::Deep => "The layer under the bedrock of a world that reaches below y 0 (down to -128): its bedrock, caves and extra carvers, stone mix, ores and lava. Untouched parts of it are never saved; they are made again from the seed.",
+            Page::Deep => "The layer under the bedrock of a world that reaches below y 0 (down to -128): its bedrock, caves and extra carvers (deep presets: cheese + noodles, crystal halls, lava lakes), stone mix, ores and lava. Untouched parts of it are never saved; they are made again from the seed.",
         }
     }
 
