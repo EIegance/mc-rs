@@ -244,11 +244,11 @@ mod tests {
     #[test]
     fn the_ranges_do_not_overlap_the_vanilla_ids() {
         // vanilla's highest id is the items-broken base plus an item id
-        assert!(BASE > crate::stats::ITEMS_BROKEN_BASE + 32000);
+        const { assert!(BASE > crate::stats::ITEMS_BROKEN_BASE + 32000) };
         assert!(!is_valid(crate::stats::CM_WALKED) && !is_valid(crate::stats::ITEMS_USED_BASE + 276));
-        assert!(is_valid(PICKED_UP + 276) && is_valid(DROPPED + 4) && is_valid(KILLED + 50) && is_valid(KILLED_BY + 0));
+        assert!(is_valid(PICKED_UP + 276) && is_valid(DROPPED + 4) && is_valid(KILLED + 50) && is_valid(KILLED_BY));
         assert!(is_valid(MINED_ANY + 59), "wheat is a block with no vanilla mined counter");
-        assert!(!is_valid(KILLED + 49) && !is_valid(CUSTOM_BASE + 32) && !is_valid(END) && !is_valid(MINED_ANY + 0));
+        assert!(!is_valid(KILLED + 49) && !is_valid(CUSTOM_BASE + 32) && !is_valid(END) && !is_valid(MINED_ANY));
     }
 
     #[test]
