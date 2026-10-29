@@ -210,10 +210,16 @@ fn an_item_lying_at_the_players_feet_is_picked_up_and_counted() {
         server.world_edit_at(t, |w| {
             let mut it = mc_core::entity::ItemEntity::new(8.5, 70.0, 8.5, ItemStack::new(264, 3, 0));
             it.pickup_delay = 0;
+            // (a new item hops about at random: this one lies still)
+            it.base.velocity_x = 0.0;
+            it.base.velocity_y = 0.0;
+            it.base.velocity_z = 0.0;
+            it.velocity_set = true;
             w.add_entity(Entity::Item(it));
         });
-        for _ in 0..10 {
-            server.tick();
+        // (a server player is updated by the movement packets it receives, and picks up in that update)
+        for _ in 0..3 {
+            send(&mut server, idx, vec![10, 1]);
         }
         let eid = server.net().players[idx].eid;
         let has = match server.world.entity_map.get(&eid) {
