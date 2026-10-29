@@ -526,6 +526,7 @@ pub fn set_mobs(cur: &Value, idx: usize, on: bool, deep: bool) -> Option<Op> {
 }
 
 /// One row of the Mobs grid: the tooltip, the control, the unit and the reset button (to `default`, the value that changes nothing).
+#[allow(clippy::too_many_arguments)]
 fn mob_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, path: &str, kind: Kind, default: f64, ops: &mut Vec<Op>) {
     let Some(cur) = get(cx.cur, path) else { return };
     let bad: Vec<&Issue> = cx.issues.iter().filter(|p| p.path == path).collect();
