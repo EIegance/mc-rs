@@ -46,7 +46,6 @@ pub static PAGES: &[Page] = &[
     page(BackportBuilding, "Backport Building", Some(Backports), "Backport Building..."),
     page(BackportGameplay, "Backport Gameplay", Some(Backports), "Backport Gameplay..."),
     page(NewBlocks, "New Blocks", Some(Backports), "New Blocks..."),
-    page(Multiplayer, "Multiplayer", None, "Multiplayer..."),
     page(Advanced, "Advanced", None, "Advanced..."),
     page(FlightRecorder, "Flight Recorder", Some(Advanced), "Flight Recorder..."),
     Page { id: Server, title: "Server", parent: None, nav: "Server...", dedicated_only: true },
@@ -689,7 +688,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_ITEM_PATH"])
         .hint("Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them."),
     // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
-    tog("update_from_servers", Multiplayer, "Update From Servers", "on", Live)
+    tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
         .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks."),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
         .shown(Shown::FileOnly)

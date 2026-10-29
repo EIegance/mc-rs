@@ -82,8 +82,6 @@ pub enum PageId {
     WorldGen,
     /// The dedicated server's mob rules (Server Manager only; the Server page holds twelve already): the endermen's block griefing, the snow golems' damage.
     MobRules,
-    /// The game's multiplayer options (SRV-UPDATE: updating from servers; the Advanced page holds only Vulkan rows).
-    Multiplayer,
     /// The dedicated server's client update service (Server Manager only; the Server page holds twelve already).
     ClientUpdates,
 }
