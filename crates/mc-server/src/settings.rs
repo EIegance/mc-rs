@@ -516,7 +516,7 @@ worldgen-preset=rare-diamonds
         // vanilla endermen; the registry's default for the snowballs (1), never written to a file that lacks them
         let (grief, golem, file) = read(b"");
         assert!(grief && golem == 1 && !file.contains("enderman-griefing") && !file.contains("snow-golem-damage"), "{file}");
-        assert_eq!(read(b"enderman-griefing=false\n").0, false);
+        assert!(!read(b"enderman-griefing=false\n").0);
         assert_eq!(read(b"snow-golem-damage=0\n").1, 0);
         assert_eq!(read(b"snow-golem-damage=99\n").1, 20, "clamped to 0..=20");
     }
