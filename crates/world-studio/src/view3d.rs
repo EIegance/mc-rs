@@ -46,6 +46,15 @@ pub struct Input<'a> {
     pub real: Option<RealWorld>,
 }
 
+/// ST-4: the custom structures the structures tab shows placed: the set, the structure forced in (key), and whether it is a village house
+/// (a village is forced at the middle of the area with the house forced in) or a standalone structure (forced at the middle chunk).
+#[derive(Clone)]
+pub struct CustomSpec {
+    pub set: Arc<mc_core::structure::custom::CustomStructures>,
+    pub key: Option<String>,
+    pub village: bool,
+}
+
 /// The builder's forced biome (WG-F3): the biome at the middle of the area, in a disc of `radius` blocks (a huge radius = the whole area is the biome),
 /// the seed's own biomes around it. Made by the generator's own test-bed hook (`LayerConfig::test_bed`), never part of a document.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -126,6 +135,8 @@ pub struct View3d {
     ycut_world: Option<i32>,
     /// WG-F3: the builder's forced biome; `None` for the plain 3D view.
     force: Option<Force>,
+    /// ST-4: the custom structures shown placed at the middle of the area (the structures tab); `None` for the plain 3D view.
+    custom: Option<CustomSpec>,
     /// Smallest and largest area side the slider offers (the builder keeps its areas small).
     n_min: i32,
     n_max: i32,
@@ -193,6 +204,7 @@ impl View3d {
             deep: false,
             ycut_world: None,
             force: None,
+            custom: None,
             n_min: MIN_N,
             n_max: MAX_N,
             iso_scale: 1.0,
@@ -214,6 +226,25 @@ impl View3d {
     /// The builder's forced biome (WG-F3); changing it remakes the area through the debounce like any other edit.
     pub fn set_force(&mut self, f: Option<Force>) {
         self.force = f;
+    }
+
+    /// ST-4: show the custom structures placed at the middle of the area (changing them remakes the decoration stage through the debounce).
+    pub fn set_custom(&mut self, c: Option<CustomSpec>) {
+        self.custom = c;
+    }
+
+    /// The custom structures of the request: the set with the test bed at the middle chunk of the area.
+    fn custom_for_request(&self) -> Option<Arc<mc_core::structure::custom::CustomStructures>> {
+        use mc_core::structure::custom::TestBed;
+        let spec = self.custom.as_ref()?;
+        let (bx, bz) = self.bed_centre();
+        let at = (bx >> 4, bz >> 4);
+        let bed = if spec.village {
+            TestBed { village_chunk: Some(at), force_piece: spec.key.clone(), standalone_at: None }
+        } else {
+            TestBed { village_chunk: None, force_piece: None, standalone_at: spec.key.clone().map(|k| (k, at)) }
+        };
+        Some(Arc::new(spec.set.with_test_bed(bed)))
     }
 
     /// The area side (chunks), the slider's largest value, and the point the area is centred on (blocks).
@@ -520,6 +551,9 @@ impl View3d {
         }
         let (cx0, cz0) = self.area_origin();
         let mut token = format!("{}|{}|{}|{}|{}|{}|{:?}", input.hash, input.seed, cx0, cz0, self.n, self.deep, self.force);
+        if let Some(c) = &self.custom {
+            token.push_str(&format!("|{}|{:?}|{}", c.set.fingerprint(), c.key, c.village));
+        }
         if self.blend_on {
             token = format!("blend|{token}|{:?}", self.real);
         }
@@ -553,7 +587,7 @@ impl View3d {
                     self.cam_top = top;
                     self.reframe(self.cam.mode);
                 }
-                let req = Request { seed: input.seed, gen, cx0, cz0, n: self.n, deep: self.deep };
+                let req = Request { seed: input.seed, gen, cx0, cz0, n: self.n, deep: self.deep, custom: self.custom_for_request() };
                 let _change: Change3d = self.gen.update(&req);
             }
             self.request_started = Some(Instant::now());

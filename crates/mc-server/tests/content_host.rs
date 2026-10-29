@@ -123,7 +123,7 @@ fn a_world_with_a_structure_pack_makes_its_starts_and_keeps_them_over_a_restart(
     let tmp = Temp::new("structs");
     let world = tmp.0.join("world");
     mc_content::world::add_pack(&world, &bytes).unwrap();
-    let count = |h: &Host| h.server.world.structure_starts().iter().filter(|s| s.0 == StartKind::Custom).count();
+    let count = |h: &Host| h.server.world.source.as_ref().unwrap().structure_starts().iter().filter(|s| s.0 == StartKind::Custom).count();
     let first;
     {
         let mut host = Host::open(cfg(&tmp.0, true), |_, _| {}).unwrap();

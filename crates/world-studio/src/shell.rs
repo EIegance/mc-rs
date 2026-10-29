@@ -26,6 +26,9 @@ pub struct Coming {
 /// The sidebar entry that is the Pack page (ST-3): not a placeholder any more.
 pub const PACK_ENTRY: usize = 5;
 
+/// The sidebar entry that is the Structures page (ST-4).
+pub const STRUCTURES_ENTRY: usize = 2;
+
 pub const COMING: [Coming; 6] = [
     Coming { title: "Entities", slice: "ST-5", blurb: "Variants of the existing mobs: a texture, a size, attributes, drops and sounds, based on a vanilla mob and kept in a pack." },
     Coming { title: "Spawns", slice: "ST-5", blurb: "Where and how often each mob (and each variant) spawns, per biome, with the biome mob modifiers." },
@@ -296,7 +299,7 @@ impl Shell {
                             }
                             Dest::Coming(i) => {
                                 let c = &COMING[*i];
-                                if *i == PACK_ENTRY {
+                                if *i == PACK_ENTRY || *i == STRUCTURES_ENTRY {
                                     if ui.selectable_label(selected, c.title).on_hover_text(c.blurb).clicked() {
                                         picked = Some(*dest);
                                     }

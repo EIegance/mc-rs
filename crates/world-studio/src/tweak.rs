@@ -238,7 +238,7 @@ mod tests {
     fn population_and_cave_edits_keep_the_caches() {
         use crate::gen3d::Gen3d;
         let base = GenConfig::default();
-        let req = |gen: &GenConfig| Request { seed: 3, gen: Arc::new(gen.clone()), cx0: 0, cz0: 0, n: 4, deep: true };
+        let req = |gen: &GenConfig| Request { seed: 3, gen: Arc::new(gen.clone()), cx0: 0, cz0: 0, n: 4, deep: true, custom: None };
         let mut g = Gen3d::new(1);
         assert_eq!(g.update(&req(&base)), Change3d::Everything);
         // one value per page is enough here: the test above covers every value's key

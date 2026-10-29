@@ -53,6 +53,8 @@ pub struct Request {
     /// Show the deep band (WG-D8): every chunk gets the 128 rows below the bedrock layer under its own (`ChunkBlocks::with_deep`), made by the
     /// deep generator, which is what the server's world holds there until a block is changed.
     pub deep: bool,
+    /// ST-4: the custom structures (with the Studio's test bed) the area is made with; `None` = the document's world as it is.
+    pub custom: Option<Arc<mc_core::structure::custom::CustomStructures>>,
 }
 
 impl Request {
@@ -308,6 +310,10 @@ impl Gen3d {
     /// the change invalidated. The raw generation of this `raw_gen` is what the chunks of the messages carry.
     pub fn update(&mut self, req: &Request) -> Change3d {
         let mut keys = Keys::of(req.seed, &req.gen);
+        if let Some(c) = &req.custom {
+            // (structures are placed by the population stage: a change of them remakes that stage only)
+            keys.pop.push_str(&c.fingerprint());
+        }
         if !req.deep {
             // (no deep band shown: its numbers change nothing on screen)
             keys.deep.clear();
@@ -549,6 +555,7 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
     let mut world = World::new(true);
     let mut src = ChunkSource::with_config(job.req.seed, WorldGeneratorType::Default, true, job.req.gen.clone());
     src.raw_cache = Some(Arc::new(raws));
+    src.set_custom_structures(job.req.custom.clone());
     world.source = Some(Box::new(src));
     world.seed_unpinned(job.req.seed);
     let top = preview_top(&job.req.gen);
@@ -653,7 +660,7 @@ mod tests {
     }
 
     fn req(seed: i64, gen: &GenConfig, cx0: i32, cz0: i32, n: i32) -> Request {
-        Request { seed, gen: Arc::new(gen.clone()), cx0, cz0, n, deep: false }
+        Request { seed, gen: Arc::new(gen.clone()), cx0, cz0, n, deep: false, custom: None }
     }
 
     /// Raw chunks are exactly the generator's: the array `OverworldGenerator::generate` makes, which is what the server's
@@ -709,6 +716,48 @@ mod tests {
         // and the population did something: some chunk has a block the raw stage never makes (a log, leaves or an ore)
         let decorated = chunks.values().any(|c| c.kind == Kind::Full && c.ids.iter().any(|&b| b == 17 || b == 18 || b == 16));
         assert!(decorated, "population left no trees or ores in 16 chunks");
+    }
+
+    /// ST-4: a standalone structure forced into the preview is exactly what the server path builds for the same seed, config and structures.
+    #[test]
+    fn custom_structures_in_the_preview_are_the_servers() {
+        use mc_content::structures::{Air, Kind as StKind, StructureDef};
+        use mc_core::schematic::Schematic;
+        use mc_core::structure::custom::{CustomStructures, TestBed};
+        let mut gen = GenConfig::default();
+        gen.layers.test_bed = Some(mc_worldgen_config::ForceBiome { biome: 1, cx: 40, cz: 40, radius: 1 << 24 });
+        let def = StructureDef { kind: StKind::Standalone, air: Air::Keep, ..StructureDef::default() };
+        let mut s = Schematic::new(5, 3, 5);
+        for z in 0..5 {
+            for x in 0..5 {
+                s.set(x, 0, z, 98, 0);
+                s.set(x, 1, z, 98, 0);
+            }
+        }
+        let (cs, problems) = CustomStructures::build([("t:stone", &def, &s)]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let cs = Arc::new(cs.with_test_bed(TestBed { village_chunk: None, force_piece: None, standalone_at: Some(("t:stone".into(), (2, 2))) }));
+        let r = Request { custom: Some(cs.clone()), ..req(321, &gen, 0, 0, 4) };
+        let mut g = Gen3d::new(3);
+        let (chunks, _, _) = run_to_end(&mut g, &r);
+        let mut world = World::new(true);
+        let mut src = ChunkSource::with_config(321, WorldGeneratorType::Default, true, Arc::new(gen.clone()));
+        src.set_custom_structures(Some(cs));
+        world.source = Some(Box::new(src));
+        world.seed_unpinned(321);
+        for (cx, cz) in load_order(r.full_rect()) {
+            world.load_chunk(cx, cz);
+        }
+        let mut bricks = 0;
+        for c in chunks.values().filter(|c| c.kind == Kind::Full) {
+            let want = ChunkBlocks::from_chunk(world.chunk(c.cx, c.cz).unwrap(), Kind::Full);
+            assert!(c.ids == want.ids && c.meta == want.meta, "chunk {},{} differs from the server path", c.cx, c.cz);
+            bricks += c.ids.iter().filter(|&&b| b == 98).count();
+        }
+        assert!(bricks >= 40, "the structure's 5 x 5 x 2 blocks are in the preview: {bricks}");
+        // without it there are none
+        let (plain, _, _) = run_to_end(&mut Gen3d::new(3), &Request { custom: None, ..r.clone() });
+        assert_eq!(plain.values().map(|c| c.ids.iter().filter(|&&b| b == 98).count()).sum::<usize>(), 0);
     }
 
     /// The plain server path for a config: the area loaded in the preview's order, no cache.
