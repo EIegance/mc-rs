@@ -255,6 +255,10 @@ impl World {
     pub fn player_interact_entity(&mut self, p: &mut PlayerEntity, target: u64) {
         match self.entity_map.get(&target) {
             Some(Entity::Minecart(_)) => {
+                // (`bp_cart_stacking`: a minecart in hand puts a new cart on the rail under this one)
+                if self.minecart_stack_place(p, target) {
+                    return;
+                }
                 self.minecart_interact(p, target);
                 return;
             }

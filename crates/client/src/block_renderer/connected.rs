@@ -269,4 +269,34 @@ mod tests {
         let tile = |k: u8| ctm::variant_name("glass", k);
         assert_eq!(m, [(tile(ctm::RIGHT), 4), (tile(ctm::LEFT), 4)].into_iter().collect(), "{m:?}");
     }
+
+    /// The x and z extent of the vertices of a lone pane (id 102) drawn with the backports `b`, and how many vertices it has.
+    fn lone_pane_extent(b: mc_backports::Backports) -> ((f32, f32), (f32, f32), usize) {
+        let (a, c) = (atlas(CtmLevel::GlassPanes), colors());
+        let w = row_of(102, 1);
+        let mut r = BlockRenderer::new(&w, &a, &c, true, 0);
+        r.tess.begin();
+        mc_core::bp_ext::render::scoped(b, || assert!(r.tesselate_in_world(102, 0, 0, 0)));
+        let data = r.tess.take().data;
+        let (mut x, mut z) = ((f32::MAX, f32::MIN), (f32::MAX, f32::MIN));
+        for v in data.chunks(8) {
+            let (vx, vz) = (f32::from_bits(v[0]), f32::from_bits(v[2]));
+            x = (x.0.min(vx), x.1.max(vx));
+            z = (z.0.min(vz), z.1.max(vz));
+        }
+        (x, z, data.len() / 8)
+    }
+
+    #[test]
+    fn a_lone_pane_is_a_post_only_with_the_backport() {
+        let on = mc_backports::Backports::none().with(mc_backports::Feature::PanePost, true);
+        let (x, z, n) = lone_pane_extent(on);
+        assert_eq!((x, z), ((0.4375, 0.5625), (0.4375, 0.5625)), "a 2 x 2 pixel post");
+        assert_eq!(n, 24, "four sides, a top and a bottom");
+        // off (or another switch): the cross of 1.6.4 reaches the block's edges
+        for b in [mc_backports::Backports::none(), mc_backports::Backports::none().with(mc_backports::Feature::FloorButtons, true)] {
+            let (x, z, _) = lone_pane_extent(b);
+            assert_eq!((x, z), ((0.0, 1.0), (0.0, 1.0)));
+        }
+    }
 }

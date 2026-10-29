@@ -1,0 +1,54 @@
+//! The backports the mesher and the client's crafting prediction read where no [`World`](crate::world::World) is at hand (BP-2): a process-wide set,
+//! like the mushroom subtype switch. A client sets it from the `MCRS|Ext` v2 announcement of its server (the integrated one too) and clears it when it joins a server
+//! over the network; the server side never touches it. A world's own `backports` stays what its game logic
+//! reads; this only mirrors it for the pane post model, the floor button shapes and the re-dye recipe the client predicts.
+
+use mc_backports::{Backports, Feature};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static BITS: AtomicU32 = AtomicU32::new(0);
+
+thread_local! {
+    /// A test's own set for its thread (the tests of one process run in parallel and must not see each other's).
+    static SCOPED: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Sets the process-wide set the mesher reads.
+pub fn set(b: Backports) {
+    BITS.store(b.bits(), Ordering::Relaxed);
+}
+
+/// The set in force for this thread: its scoped set, else the process-wide one.
+pub fn current() -> Backports {
+    Backports::from_bits(SCOPED.with(Cell::get).unwrap_or_else(|| BITS.load(Ordering::Relaxed)))
+}
+
+/// Whether the backport is in force (see [`current`]).
+pub fn is(f: Feature) -> bool {
+    current().is(f)
+}
+
+/// Runs `f` with `b` as this thread's set (tests of the model code; nothing else sees it).
+pub fn scoped<R>(b: Backports, f: impl FnOnce() -> R) -> R {
+    let old = SCOPED.with(|s| s.replace(Some(b.bits())));
+    let r = f();
+    SCOPED.with(|s| s.set(old));
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scoped_set_wins_on_its_thread_only_and_nests() {
+        scoped(Backports::none().with(Feature::PanePost, true), || {
+            assert!(is(Feature::PanePost) && !is(Feature::FloorButtons));
+            scoped(Backports::none(), || assert!(!is(Feature::PanePost)));
+            assert!(is(Feature::PanePost));
+            std::thread::spawn(|| assert!(SCOPED.with(Cell::get).is_none())).join().unwrap();
+        });
+        assert!(SCOPED.with(Cell::get).is_none());
+    }
+}

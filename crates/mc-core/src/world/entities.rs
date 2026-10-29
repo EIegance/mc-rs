@@ -1989,6 +1989,8 @@ impl World {
         let w = connects(self, x - 1, z);
         let e = connects(self, x + 1, z);
         let mut last: Option<[f64; 6]> = None;
+        // (`bp_pane_post`: a pane or bar with nothing beside it is a 2 x 2 pixel post, as in the modern game)
+        let post = !n && !s && !w && !e && self.backports.is(mc_backports::Feature::PanePost);
         let mut add = |x0: f32, z0: f32, x1: f32, z1: f32| {
             last = Some([x0 as f64, 0.0, z0 as f64, x1 as f64, 1.0, z1 as f64]);
             let c = Aabb::new(x as f64 + x0 as f64, y as f64, z as f64 + z0 as f64, x as f64 + x1 as f64, y as f64 + 1.0, z as f64 + z1 as f64);
@@ -1996,7 +1998,9 @@ impl World {
                 out.push(c);
             }
         };
-        if (!w || !e) && (w || e || n || s) {
+        if post {
+            add(0.4375, 0.4375, 0.5625, 0.5625);
+        } else if (!w || !e) && (w || e || n || s) {
             if w && !e {
                 add(0.0, 0.4375, 0.5, 0.5625);
             } else if !w && e {
@@ -2005,7 +2009,8 @@ impl World {
         } else {
             add(0.0, 0.4375, 1.0, 0.5625);
         }
-        if (!n || !s) && (w || e || n || s) {
+        if post {
+        } else if (!n || !s) && (w || e || n || s) {
             if n && !s {
                 add(0.4375, 0.0, 0.5625, 0.5);
             } else if !n && s {

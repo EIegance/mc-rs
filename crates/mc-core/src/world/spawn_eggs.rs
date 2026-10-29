@@ -28,6 +28,10 @@ impl World {
         if self.is_multiplayer {
             return true;
         }
+        // (`bp_egg_spawner`: the mob of a spawner changes, nothing spawns)
+        if let Some(done) = self.egg_on_spawner(p, stack, x, y, z) {
+            return done;
+        }
         let clicked = self.get_block(x, y, z);
         let f = face as usize;
         let (nx, ny, nz) = (x + DX[f], y + DY[f], z + DZ[f]);

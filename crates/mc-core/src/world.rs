@@ -3240,3 +3240,6 @@ mod wg_perf1_tests {
 #[cfg(test)]
 #[path = "world/bp_tests.rs"]
 mod bp_tests;
+#[cfg(test)]
+#[path = "world/bp2_tests.rs"]
+mod bp2_tests;

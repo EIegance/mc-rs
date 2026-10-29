@@ -191,6 +191,11 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 let var10 = self.pane_connects_to(id, self.world.get_block(x, y, z + 1));
                 let var11 = self.pane_connects_to(id, self.world.get_block(x - 1, y, z));
                 let var12 = self.pane_connects_to(id, self.world.get_block(x + 1, y, z));
+                // (`bp_pane_post`: nothing beside it, a 2 x 2 pixel post)
+                let post = !var9 && !var10 && !var11 && !var12 && mc_core::bp_ext::render::is(mc_backports::Feature::PanePost);
+                if post {
+                    return Some([0.4375, 0.0, 0.4375, 0.5625, 1.0, 0.5625]);
+                }
                 if (!var11 || !var12) && (var11 || var12 || var9 || var10) {
                     if var11 && !var12 {
                         var5 = 0.0;
@@ -789,6 +794,46 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         let var57 = self.pane_connects_to(id, self.world.get_block(x + 1, y, z));
         let var58 = self.should_render_face(id, x, y + 1, z, 1);
         let var59 = self.should_render_face(id, x, y - 1, z, 0);
+        // `bp_pane_post`: a pane or bar with nothing beside it is a post (7/16 .. 9/16), its sides full height; the top and bottom from the pane's top strip
+        if !var54 && !var55 && !var56 && !var57 && mc_core::bp_ext::render::is(mc_backports::Feature::PanePost) {
+            let (su0, su1) = (var64.get_u(7.0) as f64, var64.get_u(9.0) as f64);
+            let (sv0, sv1) = (var64.v_min() as f64, var64.v_max() as f64);
+            let (tv0, tv1) = (var65.get_v(7.0) as f64, var65.get_v(9.0) as f64);
+            let (x0, x1, z0, z1) = (var46, var48, var50, var52);
+            let (top, bottom) = (yd + 1.0, yd);
+            // south (+z), north (-z), east (+x), west (-x); each quad faces out
+            self.tess.vertex_uv(x0, top, z1, su0, sv0);
+            self.tess.vertex_uv(x0, bottom, z1, su0, sv1);
+            self.tess.vertex_uv(x1, bottom, z1, su1, sv1);
+            self.tess.vertex_uv(x1, top, z1, su1, sv0);
+            self.tess.vertex_uv(x1, top, z0, su0, sv0);
+            self.tess.vertex_uv(x1, bottom, z0, su0, sv1);
+            self.tess.vertex_uv(x0, bottom, z0, su1, sv1);
+            self.tess.vertex_uv(x0, top, z0, su1, sv0);
+            self.tess.vertex_uv(x1, top, z1, su0, sv0);
+            self.tess.vertex_uv(x1, bottom, z1, su0, sv1);
+            self.tess.vertex_uv(x1, bottom, z0, su1, sv1);
+            self.tess.vertex_uv(x1, top, z0, su1, sv0);
+            self.tess.vertex_uv(x0, top, z0, su0, sv0);
+            self.tess.vertex_uv(x0, bottom, z0, su0, sv1);
+            self.tess.vertex_uv(x0, bottom, z1, su1, sv1);
+            self.tess.vertex_uv(x0, top, z1, su1, sv0);
+            if var58 {
+                let y = top + 0.005;
+                self.tess.vertex_uv(x1, y, z1, var26, tv1);
+                self.tess.vertex_uv(x1, y, z0, var26, tv0);
+                self.tess.vertex_uv(x0, y, z0, var24, tv0);
+                self.tess.vertex_uv(x0, y, z1, var24, tv1);
+            }
+            if var59 {
+                let y = bottom - 0.005;
+                self.tess.vertex_uv(x0, y, z1, var24, tv1);
+                self.tess.vertex_uv(x0, y, z0, var24, tv0);
+                self.tess.vertex_uv(x1, y, z0, var26, tv0);
+                self.tess.vertex_uv(x1, y, z1, var26, tv1);
+            }
+            return true;
+        }
         // The wall quads' texture coordinates `(u at the left, at the middle, at the right, v at the top, at the bottom)` of the tile the quad
         // is drawn with: the pane texture, or (EXT-CTM, `connected_textures=glass+panes`) the tile whose border is dropped where the
         // neighbouring pane in the quad's plane is the same block. `a`: the tile for a quad whose left edge is on the west (x plane) or north

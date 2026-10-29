@@ -99,7 +99,11 @@ impl World {
                     2 => f(1.0 - t, lo, 0.5 - w, 1.0, hi, 0.5 + w),
                     3 => f(0.5 - w, lo, 0.0, 0.5 + w, hi, t),
                     4 => f(0.5 - w, lo, 1.0 - t, 0.5 + w, hi, 1.0),
-                    _ => kept,
+                    // (`bp_floor_buttons`: flat on the floor or the ceiling)
+                    _ => match self.backports.is(mc_backports::Feature::FloorButtons).then(|| crate::bp_ext::building::button_shape(meta)).flatten() {
+                        Some(s) => f(s[0], s[1], s[2], s[3], s[4], s[5]),
+                        None => kept,
+                    },
                 }
             }
             // TrapdoorBlock.updateShape(metadata): flat at the bottom or top (bit 8); open (bit 4), flat on a wall

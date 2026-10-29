@@ -163,7 +163,9 @@ impl World {
                     return 15;
                 }
                 let f = m & 7;
-                let on = matches!((f, dir), (5, 1) | (4, 2) | (3, 3) | (2, 4) | (1, 5));
+                let on = matches!((f, dir), (5, 1) | (4, 2) | (3, 3) | (2, 4) | (1, 5))
+                    // (`bp_floor_buttons`: the lever's floor 6 and ceiling 7, 0)
+                    || (self.backports.is(mc_backports::Feature::FloorButtons) && matches!((f, dir), (6, 1) | (7, 0) | (0, 0)));
                 if on { 15 } else { 0 }
             }
             // PressurePlateBlock (stone, wooden): getRedstoneOutput(metadata) = metadata == 1 ? 15 : 0; the direct
@@ -1407,7 +1409,7 @@ impl World {
             || self.is_solid_block(x + 1, y, z)
             || self.is_solid_block(x, y, z - 1)
             || self.is_solid_block(x, y, z + 1)
-            || self.has_solid_top(x, y - 1, z)
+            || self.floor_mount_ok(x, y, z)
             || self.is_solid_block(x, y + 1, z);
         if !any {
             self.drop_and_remove(x, y, z);
@@ -1427,10 +1429,10 @@ impl World {
         if !self.is_solid_block(x, y, z + 1) && f == 4 {
             lost = true;
         }
-        if !self.has_solid_top(x, y - 1, z) && f == 5 {
+        if !self.floor_mount_ok(x, y, z) && f == 5 {
             lost = true;
         }
-        if !self.has_solid_top(x, y - 1, z) && f == 6 {
+        if !self.floor_mount_ok(x, y, z) && f == 6 {
             lost = true;
         }
         if !self.is_solid_block(x, y + 1, z) && f == 0 {
