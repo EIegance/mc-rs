@@ -40,4 +40,6 @@ python -I tools/scripts/backport_assets.py --find 1.21.7 witch   # look up a pat
 `vendor-private/backports/` is a resource root below the resource packs (a pack can override a backport texture by its name). Sprites are added
 to the atlas only while their setting is on, which keeps the vanilla atlas identical with backports off. A file that is absent uses its
 manifest fallback. The launcher's Backports page shows "Backport assets: N of M found" (`mc_backports::assets::status`). The resource root, the
-fallbacks and the sound mapping are wired by the slices that use each file (BP-1 onwards).
+fallbacks and the sound mapping are wired by the slices that use each file. BP-1 wired the sounds: `client/src/backport.rs` finds the folder
+(`MC_BACKPORTS`, the jar's `vendor-private/backports`, the game directory, the working directory) and the sound engine reads `<root>/sound/**.ogg` as a
+second pool (`backports/sound/...` in a voice's file name); a `bp.*` name without a file plays its manifest `sound:` fallback.

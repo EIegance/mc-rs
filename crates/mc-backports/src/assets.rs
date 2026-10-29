@@ -117,6 +117,40 @@ pub fn entries_for(setting: &str) -> impl Iterator<Item = &'static Entry> + '_ {
     manifest().iter().filter(move |e| e.setting == setting)
 }
 
+/// The 1.6.4 sound name of a manifest sound file: `sound/bp/enderchest/open.ogg` is `bp.enderchest.open`, `sound/mob/witch/idle1.ogg` is
+/// `mob.witch.idle` (the sound engine's naming: the folder path with dots, the trailing digits of the variant dropped).
+pub fn sound_name(dest: &str) -> Option<String> {
+    let rest = dest.strip_prefix("sound/")?.strip_suffix(".ogg")?;
+    Some(rest.trim_end_matches(|c: char| c.is_ascii_digit()).replace('/', "."))
+}
+
+/// The 1.6.4 sound to play instead when the backport sound `name` has no file (`bp.enderchest.open` plays `random.chestopen` on a PC without the
+/// assets); `None` for a name that has no fallback (a witch stays silent, as in 1.6.4).
+pub fn sound_fallback(name: &str) -> Option<&'static str> {
+    static MAP: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        manifest()
+            .iter()
+            .filter_map(|e| match (&e.fallback, sound_name(&e.dest)) {
+                (Fallback::Sound(key), Some(n)) => Some((n, key.clone())),
+                _ => None,
+            })
+            .collect()
+    });
+    map.get(name).map(String::as_str)
+}
+
+/// The sound names of the manifest's files for one setting (`bp_witch_sounds`: `mob.witch.idle`, `.hurt`, `.death`), without repeats.
+pub fn sound_names_for(setting: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in entries_for(setting).filter_map(|e| sound_name(&e.dest)) {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
 /// What is in `vendor-private/backports/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -183,6 +217,17 @@ pub fn extracted(root: &Path) -> Vec<Extracted> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backport_sound_has_a_name_and_a_vanilla_fallback() {
+        assert_eq!(sound_name("sound/bp/enderchest/open.ogg").as_deref(), Some("bp.enderchest.open"));
+        assert_eq!(sound_name("sound/mob/witch/idle1.ogg").as_deref(), Some("mob.witch.idle"));
+        assert_eq!(sound_name("textures/blocks/x.png"), None);
+        assert_eq!(sound_fallback("bp.enderchest.open"), Some("random.chestopen"));
+        assert_eq!(sound_fallback("bp.enderchest.close"), Some("random.chestclosed"));
+        assert_eq!(sound_fallback("mob.witch.idle"), None, "a witch without its files stays silent");
+        assert_eq!(sound_names_for("bp_witch_sounds"), ["mob.witch.idle", "mob.witch.hurt", "mob.witch.death"]);
+    }
 
     #[test]
     fn the_committed_manifest_parses_and_every_row_is_sane() {

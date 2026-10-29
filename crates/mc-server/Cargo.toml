@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 mc-jvm = { path = "../mc-jvm" }
+mc-backports = { path = "../mc-backports" }
 mc-core = { path = "../mc-core" }
 # the parameter files' comments (the schema the Server Manager shows); data only, no dependencies of its own
 mc-settings = { version = "0.1.0", path = "../mc-settings" }

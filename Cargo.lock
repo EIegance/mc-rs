@@ -436,6 +436,7 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "lewton",
+ "mc-backports",
  "mc-content",
  "mc-core",
  "mc-golden",
@@ -1631,6 +1632,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "libz-sys",
+ "mc-backports",
  "mc-content",
  "mc-golden",
  "mc-jvm",
@@ -1669,6 +1671,7 @@ name = "mc-server"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "mc-backports",
  "mc-content",
  "mc-core",
  "mc-golden",
