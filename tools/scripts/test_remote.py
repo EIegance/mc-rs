@@ -287,6 +287,54 @@ class JobEnv(unittest.TestCase):
         self.assertIn('name + "-lint"', src)
 
 
+class JobIds(unittest.TestCase):
+    """Two jobs started in the same second must not share a job dir (the second would overwrite the first's job.sh while
+    bash reads it). No VM touched: ssh is mocked."""
+    BODY = 'python3 -I tools/scripts/testpar.py --root "$PWD" -p server-manager --no-doc'
+
+    def _start_twice(self):
+        with mock.patch("time.strftime", return_value="1028-235118"), \
+                mock.patch.object(remote, "ssh", return_value=(0, b"", b"")) as ssh:
+            ids = [remote.start_job("azure", "test", "s-x", "f" * 40, self.BODY) for _ in range(2)]
+        return ids, ssh
+
+    def test_same_second_gives_distinct_ids(self):
+        (a, b), _ = self._start_twice()
+        self.assertNotEqual(a, b)
+        for job in (a, b):
+            self.assertRegex(job, r"^test-1028-235118-[0-9a-f]{6}$")
+
+    def test_wrapper_makes_its_own_job_dir_without_mkdir_p(self):
+        # a plain mkdir of the job dir fails on an id in use (the start then fails) instead of replacing its script
+        (a, b), ssh = self._start_twice()
+        for job, call in zip((a, b), ssh.call_args_list):
+            wrapper = call.args[1]
+            self.assertTrue(wrapper.startswith(f"mkdir -p $HOME/mcwt/jobs && mkdir $HOME/mcwt/jobs/{job} && "
+                                               f"cat > $HOME/mcwt/jobs/{job}/job.sh"), wrapper)
+            # every step chained with && so a failed mkdir makes the ssh call fail (a `;` would report success)
+            self.assertTrue(wrapper.endswith("&) && echo started"), wrapper)
+
+    def test_an_id_already_in_use_fails_the_start(self):
+        failed = mock.Mock(returncode=1, stdout=b"", stderr=b"mkdir: cannot create directory: File exists\n")
+        with mock.patch.object(remote, "overlay_mode", return_value="0"), \
+                mock.patch.object(remote.subprocess, "run", return_value=failed), self.assertRaises(SystemExit):
+            remote.start_job("azure", "test", "s-x", "f" * 40, self.BODY)
+
+    def test_generated_job_script_is_valid_bash(self):
+        import os
+        import subprocess
+        bash = next((b for b in ("C:/Program Files/Git/bin/bash.exe", "/usr/bin/bash") if os.path.exists(b)), None)
+        if not bash:
+            self.skipTest("no bash")
+        _, ssh = self._start_twice()
+        script = ssh.call_args.kwargs["stdin"]
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "job.sh"
+            path.write_bytes(script)
+            p = subprocess.run([bash, "-n", path.as_posix()], capture_output=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr.decode(errors="replace"))
+
+
 class VmFetch(unittest.TestCase):
     """The VM-side bundle fetch runs under the repo's flock: parallel syncs share the branch refs. No VM touched."""
 
