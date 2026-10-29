@@ -1249,6 +1249,7 @@ fn render_spawner(ctx: &mut Ctx, v: &View, spawner: &mc_core::block_entity::MobS
             falling: &falling,
             perspective: 0,
             thrower: &|_| None,
+            hooked: &|_| None,
         };
         crate::entity_render::render_entity_with(ctx, entity, &ev, Some((0.0, 0.0, 0.0)));
         unsafe { gl::PopMatrix() };

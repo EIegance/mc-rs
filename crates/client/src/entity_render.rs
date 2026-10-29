@@ -73,6 +73,8 @@ pub struct View<'a> {
     pub perspective: i32,
     /// The player with that entity id as the thrower of a fishing bobber (`FishingBobberEntity.thrower`).
     pub thrower: &'a dyn Fn(u64) -> Option<BobberThrower>,
+    /// `bp_rod_pull`: the entity with that id as the thing a bobber is hooked to: where its hook point (80 % of its height) is at this frame's partial tick.
+    pub hooked: &'a dyn Fn(u64) -> Option<(f64, f64, f64)>,
 }
 
 /// What `FishingBobberRenderer.render` reads of the bobber's thrower.
@@ -3418,6 +3420,13 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
 /// known, the line from the rod's tip (the first person hand) or the model's hand to the bobber, 16 segments of a parabola.
 fn render_bobber(ctx: &mut Ctx, b: &mc_core::entity::BobberEntity, d: (f64, f64, f64), v: &View) {
     use mc_core::math_helper::sqrt_f;
+    // bp_rod_pull: a hooked bobber is drawn at the hooked entity's interpolated place (the same partial tick as the entity), not at the position
+    // packets' (every 3 ticks, so it lags a moving mob and jitters on one bobbing in water)
+    let glued = b.hooked_entity.and_then(|h| (v.hooked)(h));
+    let d = match glued {
+        Some(p) => (p.0 - v.cam.0, p.1 - v.cam.1, p.2 - v.cam.2),
+        None => d,
+    };
     ctx.bind("textures/particle/particles.png");
     unsafe {
         gl::PushMatrix();
@@ -3485,9 +3494,10 @@ fn render_bobber(ctx: &mut Ctx, b: &mc_core::entity::BobberEntity, d: (f64, f64,
         var27 = lerp_d(t.last.2, t.pos.2, td) - var32 * 0.35 + var34 * 0.85;
     }
     let (px, py, pz) = (b.base.prev_x, b.base.prev_y, b.base.prev_z);
-    let var46 = lerp_d(px, b.base.x, td);
-    let var33 = lerp_d(py, b.base.y, td) + 0.25;
-    let var35 = lerp_d(pz, b.base.z, td);
+    let (var46, var33, var35) = match glued {
+        Some(p) => (p.0, p.1 + 0.25, p.2),
+        None => (lerp_d(px, b.base.x, td), lerp_d(py, b.base.y, td) + 0.25, lerp_d(pz, b.base.z, td)),
+    };
     let var37 = (var23 - var46) as f32 as f64;
     let var39 = (var25 - var33) as f32 as f64;
     let var41 = (var27 - var35) as f32 as f64;

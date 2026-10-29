@@ -234,7 +234,8 @@ impl World {
                 Some((shape, _)) => shape,
                 None => {
                     let e = &self.entity_map[&id];
-                    if !e.has_collision() {
+                    // bp_rod_pull: a primed TNT can be hooked (modern: every entity a projectile can hit; 1.6.4's has no collision box to hit)
+                    if !e.has_collision() && !(self.backports.is(mc_backports::Feature::RodPull) && matches!(e, Entity::PrimedTnt(_))) {
                         continue;
                     }
                     if id == t.thrower && t.in_air_ticks < 5 {
@@ -262,7 +263,9 @@ impl World {
             // - must reach this very object, not the map's copy of this tick's start: the copy is replaced by the current state for
             // the call and taken back.)
             self.entity_map.insert(t.base.id, Entity::Bobber(t.clone()));
-            let hooked = self.thrown_damage_entity(hid, Some(t.thrower), None, false);
+            // (bp_rod_pull: a primed TNT is hooked whatever `takeDamage` says; it takes no damage from the hook)
+            let tnt = self.backports.is(mc_backports::Feature::RodPull) && matches!(self.entity_map.get(&hid), Some(Entity::PrimedTnt(_)));
+            let hooked = tnt || self.thrown_damage_entity(hid, Some(t.thrower), None, false);
             if let Some(Entity::Bobber(b)) = self.entity_map.get(&t.base.id) {
                 *t = b.clone();
             }
@@ -593,8 +596,11 @@ impl World {
             }
             if backports.is(mc_backports::Feature::RodPull) {
                 // a hooked player's client moves itself: it needs the velocity (packet 28 to it and its trackers)
-                if let Some(Entity::Player(hp)) = self.entity_map.get_mut(&h) {
-                    hp.base.damaged = true;
+                match self.entity_map.get_mut(&h) {
+                    Some(Entity::Player(hp)) => hp.base.damaged = true,
+                    // a TNT's velocity goes to the clients now, not at its next tracker interval
+                    Some(Entity::PrimedTnt(t)) => t.base.velocity_dirty = true,
+                    _ => {}
                 }
             }
             wear = 3;

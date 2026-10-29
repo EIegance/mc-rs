@@ -32,3 +32,12 @@ Spec: `docs/extensions/backports/PLAN.md` items 17-20 and the user answers 6, 8,
   chosen smaller-growing than speed/damage (half 30) because the arrow already carries `damage.arrows` (+25 % at 30), and damage is ceil(speed * damage), so
   both multiply: at level 100 about 1.35 x 1.38 = 1.9x the vanilla arrow damage. A factor of 1.0 is skipped, not multiplied (vanilla bit for bit). The improved aim
   (`aim.*`) gets the real speed in `DmdAim.speed` and solves its flight for it. No test (user: not needed).
+
+## Rod playtest fixes (user 2026-10-29), behind `bp_rod_pull`
+- **Hooked bobber glued to its mob**: 1.6.4 has the server move the bobber to 80 % of the hooked entity's height each tick and the client only sees the tracker's
+  position packets (every 3 ticks, eased over 3 steps), so it trails a moving mob and jitters on one bobbing in water. New channel `MCRS|Hook`
+  (`mc_net::hook_channel`, `[1][bobber nid][hooked nid or -1]`) sent to a bobber's trackers when its hook changes and to a player who starts tracking a hooked
+  bobber; nothing is sent with the switch off. The client sets `hooked_entity` on its bobber and `render_bobber` (and the line's end) use the hooked entity's
+  position interpolated with the frame's partial tick plus 0.8 of its height. No `MCRS|Ext` bit: the message exists only when the server's switch is on.
+- **Primed TNT can be hooked**: the bobber's hit test skipped entities without a collision box (TNT has none); with the switch on a TNT is hooked
+  unconditionally (no damage call) and reeling pulls it with the same modern formula; its velocity is marked for the tracker at once.
