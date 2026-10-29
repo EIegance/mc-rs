@@ -263,10 +263,10 @@ fn the_backports_rows_are_launcher_only_on_by_default_and_need_the_master_switch
     assert!(top_pages().any(|p| p.id == PageId::Backports));
     // a launcher row of the game's (Everywhere) kind keeps its button
     assert!(setting("sky").unwrap().has_button() && setting("sky").unwrap().has_launcher_button());
-    // the server keys of the Backports rows are `bp-<name>`, and the master is `backports`
+    // the server keys of the Backports rows are `bp-<name>`, and the master is `bp-master` (a server key never equals a client key)
     for s in &rows {
         match s.side {
-            Side::Integrated { server_key } if s.key == "backports" => assert_eq!(server_key, "backports"),
+            Side::Integrated { server_key } if s.key == "backports" => assert_eq!(server_key, "bp-master"),
             Side::Integrated { server_key } => assert_eq!(server_key, s.key.replace('_', "-"), "{}", s.key),
             Side::Client => assert!(["bp_witch_sounds", "bp_modern_f3"].contains(&s.key), "{} is client-only", s.key),
             Side::Dedicated => panic!("{}", s.key),

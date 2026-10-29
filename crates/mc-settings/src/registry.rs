@@ -586,7 +586,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("With the rework on, the table and the anvil spell out what it changes."),
     // ---- Backports (launcher only; every feature is its own switch, all on by default; the master switch turns them all off) ----
     tog("backports", Backports, "Backports", "on", NextWorld)
-        .integrated("backports")
+        .integrated("bp-master")
         .shown(Shown::Launcher)
         .hint("Modern Minecraft features in 1.6.4; off turns every backport below off, on lets each switch decide."),
     // ---- Backports > Fixes ----

@@ -10,7 +10,7 @@ pages, `assets.tsv` + `backport_assets.py`, packaging, `docs/extensions/backport
 - **`bp_modern_f3`** is a launcher-only row on Backport Gameplay for now. The plan wants it in game too (Quality of Life, Live); BP-3 flips it
   to `Shown::Everywhere` on QualityOfLife with the feature, so the game shows no button that does nothing.
 - **Server keys**: 28 rows are `.integrated("bp-<name>")` (the dedicated server's `server.properties`; the Server Manager lists them, its row
-  count test is 50 now) and `backports` is the master; only `bp_witch_sounds` and `bp_modern_f3` are client-only. All default on; nothing reads
+  count test is 50 now) and the master `backports` is `bp-master` there (a server key must differ from every client key); only `bp_witch_sounds` and `bp_modern_f3` are client-only. All default on; nothing reads
   them yet (BP-1 onwards), so the game is vanilla until a slice wires a feature.
 - **Client keys**: launcher-only rows have no typed view in the client (like the orbit camera keys); they stay in `rust-extensions.txt` as
   registry keys and the features read them through the store.
