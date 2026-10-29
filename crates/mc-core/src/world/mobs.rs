@@ -702,7 +702,14 @@ impl World {
         // `source.getAttacker() instanceof PlayerEntity`: `EnchantmentHelper.getLootingModifier(player)`
         let looting = attacker.filter(|a| a.player).map_or(0, |a| a.looting);
         if !l.baby && self.game_rules.get_bool("doMobLoot") {
-            self.living_drops(e, l, l.player_hit_timer > 0, looting);
+            // (ST-5) a variant's own drops, instead of the base mob's or after them
+            let variant = if self.variants.is_some() { self.variant_of(l) } else { None };
+            if !variant.as_ref().is_some_and(|v| v.replace_drops) {
+                self.living_drops(e, l, l.player_hit_timer > 0, looting);
+            }
+            if let Some(v) = &variant {
+                self.variant_drops(e, l, v);
+            }
             self.living_drop_equipment(e, l, l.player_hit_timer > 0, looting);
             if l.player_hit_timer > 0 {
                 let r = l.random.next_int_bounded(200) - looting;
@@ -1795,7 +1802,13 @@ impl World {
         }
         // (a client's horse: `setEating` and `updateAnger` are `!isMultiplayer`, the draws are not)
         let horse_before = if self.remote_mob_move { c.living.horse.clone() } else { None };
+        let idle = match c.living.variant.as_ref().filter(|t| t.active).map(|t| t.idle) {
+            Some(crate::variants::SoundChoice::Named(n)) => Some(n),
+            _ => None,
+        };
         let (name, volume) = match c.kind {
+            // (ST-5) a variant's own idle sound
+            _ if idle.is_some() => (idle.unwrap_or("none"), 1.0f32),
             MobKind::Pig => ("mob.pig.say", 1.0f32),
             MobKind::Cow | MobKind::MushroomCow => ("mob.cow.say", 0.4f32),
             MobKind::Wolf => (Self::wolf_ambient_sound(&c.tame, &c.living), 0.4f32),
@@ -3495,6 +3508,8 @@ impl World {
             scale = 0.5f32 + (-24000 - new) as f32 / -24000.0f32 * 0.5f32;
         }
         let old = e.width;
+        // (ST-5) a variant's scale stays on a growing animal
+        let scale = scale * l.variant.as_ref().filter(|t| t.active).map_or(1.0f32, |t| t.scale);
         e.set_size(w * scale, h * scale);
         if e.width > old && !e.first_tick {
             let d = (old - e.width) as f64;
@@ -4045,6 +4060,12 @@ impl World {
 
     /// [`World::zombie_mob_tick_head`]; `full_bright`: `getBrightness(1.0F)` is 1 (a blaze's override).
     pub(super) fn zombie_mob_tick_head_ex(&mut self, e: &mut EntityBase, l: &mut LivingBase, burns: bool, full_bright: bool) {
+        // (ST-5) a variant can burn in daylight or not, whatever its base mob does
+        let burns = match l.variant.as_ref().filter(|t| t.active).map(|t| t.daylight) {
+            Some(mc_content::entities::Daylight::Burns) => true,
+            Some(mc_content::entities::Daylight::Safe) => false,
+            _ => burns,
+        };
         if burns && !l.baby && self.ambient_darkness < 4 {
             let b = self.entity_brightness(e);
             if b > 0.5f32

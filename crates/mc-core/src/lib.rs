@@ -68,5 +68,6 @@ pub mod stats_store;
 pub mod structure;
 pub mod tree;
 pub mod view_order;
+pub mod variants;
 pub mod village;
 pub mod world;

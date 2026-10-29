@@ -77,6 +77,7 @@ pub mod client_mobs;
 mod potions;
 mod brewing;
 mod mobs;
+pub mod variants;
 pub mod ai;
 pub use explosion::{stairs_ray_shape, RayHit};
 pub use vec3_pool::Vec3Pool;
@@ -675,6 +676,8 @@ pub struct World {
     pub monster_spawn_block_light_limit: i32,
     /// The extension mob caps (see [`MobCaps`]); [`MobCaps::VANILLA`] is vanilla.
     pub mob_caps: MobCaps,
+    /// ST-5: the entity variants and spawn rules of the world's content packs (`None` = vanilla: no code path of it runs).
+    pub variants: Option<std::sync::Arc<crate::variants::VariantTable>>,
     /// The extension `mob-difficulty` (DMD-1; not a vanilla property): the Dynamic Mob Difficulty runtime. `None` (the default) is vanilla:
     /// no field is read, no Random is drawn, no packet changes. Inert in DMD-1 (nothing reads it yet).
     pub dmd: Option<Box<crate::dmd_ext::DmdWorld>>,
@@ -1097,6 +1100,7 @@ impl World {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             monster_spawn_block_light_limit: VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
             mob_caps: MobCaps::VANILLA,
+            variants: None,
             dmd: None,
             server_relight: false,
             band_light_track: false,

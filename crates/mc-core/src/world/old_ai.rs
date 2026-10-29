@@ -85,6 +85,10 @@ impl World {
 
     /// `PathFinderMobEntity.findTarget()` of a spider or an enderman.
     fn old_find_target(&mut self, e: &EntityBase, l: &mut LivingBase, kind: MobKind, ender: &mut EnderState, pigman: &crate::entity::PigmanState, detect: bool) -> Option<u64> {
+        // (ST-5) a passive or neutral variant never looks for a target of its own
+        if l.variant.as_ref().is_some_and(|t| t.active && (t.ai == mc_content::entities::Ai::Passive || (t.ai == mc_content::entities::Ai::Neutral && kind != MobKind::ZombiePigman))) {
+            return None;
+        }
         match kind {
             // ZombiePigmanEntity.findTarget: nothing until it is angry, then MonsterEntity.findTarget
             MobKind::ZombiePigman => {
