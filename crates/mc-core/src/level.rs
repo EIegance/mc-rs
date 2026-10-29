@@ -275,7 +275,8 @@ pub struct NewLevel {
 }
 
 /// `GameRules` defaults (a `TreeMap`: written in key order).
-const GAME_RULES: [(&str, &str); 9] = [
+const GAME_RULES: [(&str, &str); 10] = [
+    ("announceSleep", "true"),
     ("commandBlockOutput", "true"),
     ("doDaylightCycle", "true"),
     ("doFireTick", "true"),

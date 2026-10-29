@@ -15,10 +15,12 @@ impl Default for GameRules {
 }
 
 impl GameRules {
-    /// `new GameRules()`: the nine rules of 1.6.4 with their defaults.
+    /// `new GameRules()`: the nine rules of 1.6.4 with their defaults, and `announceSleep` (ours, default on: a world
+    /// saved without it reads this default).
     pub fn new() -> Self {
         let mut r = Self { values: BTreeMap::new() };
         for (k, v) in [
+            ("announceSleep", "true"),
             ("doFireTick", "true"),
             ("mobGriefing", "true"),
             ("keepInventory", "false"),
