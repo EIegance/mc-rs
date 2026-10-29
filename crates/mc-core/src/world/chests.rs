@@ -379,7 +379,9 @@ impl World {
             let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
             // (`World.playSound` of a client is silent: the pitch is drawn, the sound is the server's packet)
             if !self.is_multiplayer {
-                self.entity_notify(EntityEvent::Sound { name: "random.chestopen", x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
+                // (`bp_ender_chest_sound`: the ender chest's own sound key, the client plays its file or `random.chestopen`; the same draws)
+                let name = if self.backports.is(mc_backports::Feature::EnderChestSound) { "bp.enderchest.open" } else { "random.chestopen" };
+                self.entity_notify(EntityEvent::Sound { name, x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
             }
         }
         if viewers == 0 && progress > 0.0f32 || viewers > 0 && progress < 1.0f32 {
@@ -398,7 +400,8 @@ impl World {
                 let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
                 // (`World.playSound` of a client is silent: the pitch is drawn, the sound is the server's packet)
                 if !self.is_multiplayer {
-                    self.entity_notify(EntityEvent::Sound { name: "random.chestclosed", x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
+                    let name = if self.backports.is(mc_backports::Feature::EnderChestSound) { "bp.enderchest.close" } else { "random.chestclosed" };
+                    self.entity_notify(EntityEvent::Sound { name, x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
                 }
             }
             let c = self.ender_entity(x, y, z).unwrap();

@@ -218,6 +218,8 @@ impl World {
             let tb = self.entity_map[&t].base().clone();
             let var11 = tb.x - e.x;
             let var13 = tb.shape.min_y + (tb.height / 2.0f32) as f64 - (e.y + (e.height / 2.0f32) as f64);
+            // (`bp_ghast_aim`: the shot starts 0.5 over the middle of the ghast, so the fix aims 0.5 lower; off, the number is vanilla's)
+            let var13 = crate::bp_ext::ghast::fireball_dy(self.backports, var13);
             let var15 = tb.z - e.z;
             let yaw = -(mc_jvm::strict_trig::atan2(var11, var15) as f32) * 180.0f32 / std::f32::consts::PI;
             l.body_yaw = yaw;

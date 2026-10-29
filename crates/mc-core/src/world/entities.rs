@@ -685,6 +685,9 @@ impl World {
         self.entities_ticked = true;
         self.removed_network_ids.clear();
         self.lightning_strikes.clear();
+        if !self.pet_deaths.is_empty() {
+            self.tell_pet_owners();
+        }
         if self.players.is_empty() {
             let idle = self.idle_timeout;
             self.idle_timeout += 1;

@@ -629,6 +629,9 @@ impl World {
                     w.living_sound(e, name, v, pitch);
                 }
             }
+            if w.backports.is(mc_backports::Feature::PetDeath) {
+                w.note_pet_death(e, l, attacker, flags, drown);
+            }
             w.living_die(e, l, attacker, flags.arrow);
         } else if fresh {
             let horse_name = if l.horse.is_some() { Some(Self::horse_hurt_sound(l)) } else { None };
@@ -639,6 +642,47 @@ impl World {
             }
         }
         true
+    }
+
+    /// `bp_pet_death`: a named wolf, ocelot or horse died of this blow; remembers the message for its owner ([`World::tell_pet_owners`] sends it, when
+    /// it finds the pet tamed).
+    fn note_pet_death(&mut self, e: &EntityBase, l: &LivingBase, attacker: Option<Attacker>, flags: crate::entity::DamageFlags, drown: bool) {
+        if !(l.is_wolf || l.is_ocelot || l.horse.is_some()) || !crate::bp_ext::pets::announces(&l.custom_name.to_string()) {
+            return;
+        }
+        // (an attacker that is no living entity - a shooterless arrow - names nothing)
+        let named = attacker.filter(|a| a.living).and_then(|a| self.pet_attacker_name(a.id).map(|n| (a.player, n)));
+        let (key, uses_attacker) = crate::bp_ext::pets::message_key(flags, drown, named.map(|n| n.0));
+        let attacker = named.filter(|_| uses_attacker).map(|n| n.1);
+        self.pet_deaths.push(crate::bp_ext::pets::PetDeathNote { id: e.id, key, attacker });
+    }
+
+    /// The display name of a killer for a pet's death message: a mob, a bat or a player; nothing for anything else (no panic).
+    fn pet_attacker_name(&self, id: u64) -> Option<&'static str> {
+        // (a mob acting right now is out of the map: `attacker_name` knows it by its name; so does a killer that has left)
+        if self.acting_names.iter().any(|(i, _)| *i == id) || self.removed_names.contains_key(&id) {
+            return Some(self.attacker_name(id));
+        }
+        match self.entity_or_ghost(id)? {
+            Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_) => Some(self.attacker_name(id)),
+            _ => None,
+        }
+    }
+
+    /// `bp_pet_death`: tells the owners (online players) of the named tamed pets that died since the last call: [`EntityEvent::PetDeath`].
+    pub(super) fn tell_pet_owners(&mut self) {
+        for note in std::mem::take(&mut self.pet_deaths) {
+            let Some(Entity::PathMob(m)) = self.entity_map.get(&note.id) else { continue };
+            let (tamed, owner) = match (m.kind, &m.living.horse) {
+                (_, Some(h)) => (h.flags & 2 != 0, h.owner.clone()),
+                (MobKind::Wolf | MobKind::Ocelot, None) => (m.tame.tamed, m.tame.owner.clone()),
+                _ => (false, String::new()),
+            };
+            let name = hazards::path_mob_name(m);
+            if tamed && !owner.is_empty() {
+                self.entity_notify(EntityEvent::PetDeath { owner: hazards::intern_name(&owner), key: note.key, name, attacker: note.attacker });
+            }
+        }
     }
 
     /// `getSoundPitch()` (not a baby), times the kind's factor.

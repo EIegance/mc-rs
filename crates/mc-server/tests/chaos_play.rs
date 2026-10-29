@@ -123,6 +123,7 @@ impl Run {
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             modern_trapdoors: false,
+            backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             snow_golem_damage: 0,
             announce_achievements: false,

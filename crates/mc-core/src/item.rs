@@ -13,8 +13,18 @@ use mc_jvm::JavaRandom;
 /// `Item.ENCHANTED_BOOK`.
 pub const ENCHANTED_BOOK: i32 = 403;
 
+/// The huge mushroom items while `bp_mushroom_silk` is on: the vanilla entries with subtypes (`has_custom_data`), so stacks of damage 14 (cap)
+/// and 15 (stem) stay apart and place and draw as what they are.
+static MUSHROOM_SUBTYPE_ITEMS: [ItemProps; 2] = [
+    ItemProps { id: 99, max_stack_size: 64, max_damage: 0, has_custom_data: true },
+    ItemProps { id: 100, max_stack_size: 64, max_damage: 0, has_custom_data: true },
+];
+
 /// `Item.BY_ID[id]` (None for unregistered ids: null in the original).
 pub fn by_id(id: i32) -> Option<&'static ItemProps> {
+    if (id == 99 || id == 100) && crate::bp_ext::mushroom::subtypes() {
+        return Some(&MUSHROOM_SUBTYPE_ITEMS[(id - 99) as usize]);
+    }
     ITEMS.binary_search_by_key(&id, |p| p.id).ok().map(|i| &ITEMS[i])
 }
 

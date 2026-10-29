@@ -148,6 +148,8 @@ impl Mix {
 pub fn category_of(name: &str) -> Category {
     const RULES: &[(&str, Category)] = &[
         // (the pigman, the horses of the undead and the skeletons are caught before their families)
+        // (BP-1: the ender chest's own sounds are the chest's, `random.chest*`, in the Blocks category)
+        ("bp.enderchest.", Category::Blocks),
         ("music.", Category::Music),
         ("note.", Category::Jukebox),
         ("records.", Category::Jukebox),

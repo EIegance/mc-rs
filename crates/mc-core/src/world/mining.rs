@@ -78,7 +78,7 @@ impl World {
         // inventory.getMiningSpeed(block): the held item's (1 for an empty hand); efficiency (32) adds level * level + 1 to
         // a speed above 1 (`!canMineBlock && !(speed > 1)` can not hold inside that test: always the plain addition)
         let held = p.inventory.items.get(p.selected_slot as usize).and_then(|s| s.as_ref());
-        let mut speed = held.map_or(1.0f32, |h| crate::tool_table::tool_for(h.id, b.id).0);
+        let mut speed = held.map_or(1.0f32, |h| self.tool_for(h.id, b.id).0);
         if speed > 1.0f32 {
             let eff = super::monsters::ench_level(held, 32);
             if eff > 0 && held.is_some() {
@@ -105,6 +105,19 @@ impl World {
         }
     }
 
+    /// `tool_table::tool_for` with the backports' tool speeds (`bp_hoe_speed`, `bp_axe_ladder`, [`crate::bp_ext::tools`]); 1.6.4's table when
+    /// none applies. The server and the client's dig prediction both read it, so they agree on how long a block takes.
+    pub fn tool_for(&self, item: i32, block: i32) -> (f32, bool) {
+        let base = crate::tool_table::tool_for(item, block);
+        if self.backports.is_empty() {
+            return base;
+        }
+        match crate::bp_ext::tools::tool_speed(self.backports, item, block) {
+            Some(speed) => (speed, base.1),
+            None => base,
+        }
+    }
+
     /// `PlayerEntity.canMineBlock(block)` (`PlayerInventory.canMineBlock`): the material needs no tool, or the held item
     /// can mine it.
     pub fn player_can_mine_with(held: Option<&crate::item::ItemStack>, id: i32) -> bool {
@@ -125,7 +138,7 @@ impl World {
                 return true;
             }
             if let Some(h) = p.inventory.items.get(p.selected_slot as usize).and_then(|s| s.as_ref()) {
-                let (speed, harvest) = crate::tool_table::tool_for(h.id, id);
+                let (speed, harvest) = self.tool_for(h.id, id);
                 if harvest || speed > 1.0f32 {
                     return true;
                 }
@@ -143,6 +156,8 @@ impl World {
         let (used, damage) = match id {
             256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => (true, if hardness != 0.0f32 { 1 } else { 0 }),
             267 | 268 | 272 | 276 | 283 => (true, if hardness != 0.0f32 { 2 } else { 0 }),
+            // `bp_hoe_speed`: the hoe is a digger as in modern Minecraft, one damage per block that does not break at once
+            290..=294 if crate::bp_ext::tools::hoe_wears(self.backports, id) => (true, if hardness != 0.0f32 { 1 } else { 0 }),
             359 => {
                 if matches!(block, 18 | 30 | 31 | 106 | 132) {
                     (true, 1)
@@ -566,7 +581,7 @@ impl World {
 
     /// `Block.getSilkTouchDrop(metadata)` as (item, count, damage): the block with its metadata when its item has
     /// custom data; the overrides of logs (`AxisBlock`), infested blocks, leaves, panes, quartz, redstone ore and slabs.
-    fn silk_touch_drop(&self, id: i32, meta: i32) -> (i32, i32, i32) {
+    pub(super) fn silk_touch_drop(&self, id: i32, meta: i32) -> (i32, i32, i32) {
         match props(id).class {
             "LogBlock" | "HayBlock" => (id, 1, meta & 3),
             "InfestedBlock" => (
@@ -580,6 +595,8 @@ impl World {
             ),
             "LeavesBlock" => (id, 1, meta & 3),
             "PaneBlock" => (id, 1, meta),
+            // `bp_mushroom_silk`: the cap (14) or the stem (15) block; off, the plain item of 1.6.4 (the default arm: damage 0)
+            "MushroomBlock" if self.backports.is(mc_backports::Feature::MushroomSilk) => (id, 1, crate::bp_ext::mushroom::silk_damage(meta)),
             "QuartzBlock" if meta == 3 || meta == 4 => (id, 1, 2),
             "RedstoneOreBlock" => (73, 1, 0),
             "StoneSlabBlock" => (44, 2, meta & 7),
@@ -1835,7 +1852,11 @@ impl World {
             return false;
         }
         // getBlockMetadata(damage) (item_block_meta), then getPlacementMetadata
-        let meta = item_block_meta(block, stack.metadata);
+        let meta = match block {
+            // (`bp_mushroom_silk`: the cap and stem items place their own look; off, 0 as in 1.6.4)
+            99 | 100 => crate::bp_ext::mushroom::placed_meta(self.backports, stack.metadata),
+            _ => item_block_meta(block, stack.metadata),
+        };
         let mut meta = self.placement_metadata(block, x, y, z, face, face_y, meta);
         if block == 96 && self.modern_trapdoors && face < 2 {
             meta = Self::modern_trapdoor_meta(face, p.base.yaw);

@@ -200,6 +200,8 @@ pub struct MixerOutput {
     root: PathBuf,
     /// The resource packs over the assets folder, the topmost first (`reload`).
     packs: Vec<PathBuf>,
+    /// `vendor-private/backports` (BP-1): the files a name starting with [`crate::sound::BACKPORT_DIR`] is read from.
+    backport_root: Option<PathBuf>,
     cache: HashMap<PathBuf, Arc<Decoded>>,
 }
 
@@ -217,6 +219,17 @@ pub fn read_sound(root: &Path, packs: &[PathBuf], rel: &str) -> Result<Vec<u8>, 
 }
 
 impl MixerOutput {
+    /// A sound file of the voice: the backports' folder for a `backports/...` name, else [`read_sound`].
+    fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
+        match rel.strip_prefix(crate::sound::BACKPORT_DIR) {
+            Some(path) => match &self.backport_root {
+                Some(root) => std::fs::read(root.join(path)).map_err(|e| e.to_string()),
+                None => Err("no backports folder".to_string()),
+            },
+            None => read_sound(&self.root, &self.packs, rel),
+        }
+    }
+
     /// Opens the default output device; the stream lives on its own thread (it is not `Send`).
     pub fn open(root: &Path) -> Result<Self, String> {
         let (tx, rx) = std::sync::mpsc::channel::<Result<Arc<Mixer>, String>>();
@@ -260,7 +273,7 @@ impl MixerOutput {
             })
             .map_err(|e| e.to_string())?;
         let mixer = rx.recv().map_err(|e| e.to_string())??;
-        Ok(Self { mixer, root: root.to_path_buf(), packs: Vec::new(), cache: HashMap::new() })
+        Ok(Self { mixer, root: root.to_path_buf(), packs: Vec::new(), backport_root: None, cache: HashMap::new() })
     }
 }
 
@@ -289,6 +302,9 @@ impl Output for MixerOutput {
     fn cache_bytes(&self) -> usize {
         self.cache.values().map(|d| d.data.len() * 2).sum()
     }
+    fn set_backport_root(&mut self, root: PathBuf) {
+        self.backport_root = Some(root);
+    }
     fn reload(&mut self, packs: Vec<PathBuf>) {
         {
             let mut s = self.mixer.state.lock().unwrap();
@@ -304,7 +320,7 @@ impl Output for MixerOutput {
             Kind::Sfx => {
                 let data = match self.cache.get(&path) {
                     Some(d) => d.clone(),
-                    None => match read_sound(&self.root, &self.packs, &v.file).and_then(|b| decode_ogg(&b)) {
+                    None => match self.read(&v.file).and_then(|b| decode_ogg(&b)) {
                         Ok(d) => {
                             let d = Arc::new(d);
                             self.cache.insert(path, d.clone());
@@ -495,7 +511,7 @@ mod tests {
 
     /// A mixer behind the `Output` trait without a device, at 48 kHz.
     fn output() -> MixerOutput {
-        MixerOutput { mixer: Mixer::new(48000), root: PathBuf::new(), packs: Vec::new(), cache: HashMap::new() }
+        MixerOutput { mixer: Mixer::new(48000), root: PathBuf::new(), packs: Vec::new(), backport_root: None, cache: HashMap::new() }
     }
 
     fn sine(amplitude: i16) -> Arc<Decoded> {
