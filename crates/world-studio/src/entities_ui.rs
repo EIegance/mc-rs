@@ -12,6 +12,7 @@ use eframe::egui::{self, Color32};
 use mc_content::entities::{self as ce, Ai, Base, Daylight, DropDef, EntityDef, SpawnList, SpawnRule, SpawnsFile, TimeOfDay};
 
 /// A PNG decoded and checked: normalised to RGBA8 (8 bit) and at most 256 x 256.
+#[derive(Debug)]
 pub struct Sheet {
     pub png: Vec<u8>,
     pub size: (u32, u32),
@@ -796,12 +797,10 @@ mod tests {
         let env = Env { read_only: false, world: None, biomes: &[(1, "Plains".into())], modified_biomes: &[] };
         // draw each page headless once, with content
         for page in 0..3 {
-            let _ = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| match page {
-                    0 => c.show_entities(ui, &env),
-                    1 => c.show_spawns(ui, &env),
-                    _ => c.show_textures(ui, &env),
-                });
+            crate::ui_pages::test_frame(&ctx, |ui| match page {
+                0 => c.show_entities(ui, &env),
+                1 => c.show_spawns(ui, &env),
+                _ => c.show_textures(ui, &env),
             });
         }
         assert!(by_biome(&env, &c.rules, &[("cave_zombie".into(), "Cave Zombie".into())])[0].contains("Plains: Cave Zombie (weight 10)"));
@@ -816,12 +815,10 @@ mod tests {
         let ctx = egui::Context::default();
         let env = Env { read_only: true, world: None, biomes: &[], modified_biomes: &["Deep".into()] };
         for page in 0..3 {
-            let _ = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| match page {
-                    0 => c.show_entities(ui, &env),
-                    1 => c.show_spawns(ui, &env),
-                    _ => c.show_textures(ui, &env),
-                });
+            crate::ui_pages::test_frame(&ctx, |ui| match page {
+                0 => c.show_entities(ui, &env),
+                1 => c.show_spawns(ui, &env),
+                _ => c.show_textures(ui, &env),
             });
         }
     }

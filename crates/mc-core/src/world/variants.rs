@@ -6,7 +6,7 @@
 
 use super::dmd::set_modifier;
 use super::*;
-use crate::entity::{attribute_value, BatEntity, Entity, EntityBase, LivingBase, MobKind, PathMob, TargetGoal, TargetSelector};
+use crate::entity::{attribute_value, BatEntity, Entity, EntityBase, LivingBase, PathMob, TargetGoal, TargetSelector};
 use crate::variants::{SoundChoice, Variant, VariantTable, VariantTag};
 use mc_content::entities::{Ai, Attributes, SpawnList};
 use std::sync::Arc;
@@ -273,6 +273,7 @@ mod tests {
     use super::*;
     use crate::biome_layer::WorldGeneratorType;
     use crate::chunk::Chunk;
+    use crate::entity::MobKind;
     use mc_content::entities::{EntityDef, EntityEntry, ResolvedRule, SpawnRule, WorldEntities};
 
     fn table(f: impl FnOnce(&mut EntityDef)) -> Arc<VariantTable> {
