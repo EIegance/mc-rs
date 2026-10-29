@@ -108,10 +108,10 @@ fn pet(w: &mut World, kind: MobKind, name: &str, owner: &str, tamed: bool) -> u6
 }
 
 /// Hits the pet with `amount` (a killing blow) the way the world does: the entity out of the map, then back.
-fn hit(w: &mut World, id: u64, flags: DamageFlags, attacker: Option<mobs::Attacker>) {
+fn hit(w: &mut World, id: u64, flags: DamageFlags, attacker: Option<mobs::Attacker>, amount: f32) {
     let Some(Entity::PathMob(mut m)) = w.entity_map.remove(&id) else { panic!("no pet") };
     m.living.damage_flags = flags;
-    World::living_take_damage_from(w, &mut m.base, &mut m.living, 50.0, flags.out_of_world, false, None, attacker);
+    World::living_take_damage_from(w, &mut m.base, &mut m.living, amount, flags.out_of_world, false, None, attacker);
     w.entity_map.insert(id, Entity::PathMob(m));
     w.tell_pet_owners();
 }
@@ -137,14 +137,14 @@ fn a_named_tamed_pet_that_dies_tells_its_owner() {
         w.log_changes = true;
         w.acting_names.push((9000, "Zombie"));
         let id = pet(&mut w, kind, "Rex", "Alice", true);
-        hit(&mut w, id, DamageFlags::default(), zombie_attack());
+        hit(&mut w, id, DamageFlags::default(), zombie_attack(), 50.0);
         assert_eq!(told(&w), [("Alice", "death.attack.mob", "Rex", Some("Zombie"))], "{label}: slain by a zombie");
     }
     // a fire: no attacker in the message
     let mut w = world(Backports::all());
     w.log_changes = true;
     let id = pet(&mut w, MobKind::Wolf, "Rex", "Alice", true);
-    hit(&mut w, id, DamageFlags::FIRE, None);
+    hit(&mut w, id, DamageFlags::FIRE, None, 50.0);
     assert_eq!(told(&w), [("Alice", "death.attack.onFire", "Rex", None)]);
 }
 
@@ -161,7 +161,7 @@ fn an_unnamed_or_untamed_pet_or_the_switch_off_says_nothing() {
         w.log_changes = true;
         w.acting_names.push((9000, "Zombie"));
         let id = pet(&mut w, MobKind::Wolf, name, owner, tamed);
-        hit(&mut w, id, DamageFlags::default(), zombie_attack());
+        hit(&mut w, id, DamageFlags::default(), zombie_attack(), 50.0);
         assert!(told(&w).is_empty(), "{name:?} {tamed} {owner:?}");
         assert!(w.pet_deaths.is_empty(), "nothing is left waiting");
     }
@@ -172,6 +172,6 @@ fn an_unnamed_or_untamed_pet_or_the_switch_off_says_nothing() {
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
         m.living.health = 20.0;
     }
-    hit(&mut w, id, DamageFlags::default(), None);
+    hit(&mut w, id, DamageFlags::default(), None, 1.0);
     assert!(told(&w).is_empty());
 }
