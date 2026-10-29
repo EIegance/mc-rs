@@ -57,13 +57,19 @@ ROOT = Path(__file__).resolve().parents[2]
 RESERVE_MB = 3000  # free physical memory kept before starting another test
 # hard wall-clock limit per test process, seconds (a test that runs past it is killed with its process tree)
 TEST_TIMEOUT_S = {"release": 600, "checked": 1200}
-# the long soaks by name (substring of "package/binary::test"): ~560 s checked, ~520 s release, when run alone
-LONG_TEST_TIMEOUT_S = [("soak", 2400)]  # (spawnprot: 8 s since its per-tick scans were indexed, T9; it was 168 s before)
+# the long tests by name (substring of "package/binary::test"): the soaks ~560 s checked, ~520 s release, when run alone;
+# the client's mesh_bench tests (level_slice, light_cache, fluid_cache ...) 250-500 s alone, past 600 s under load
+LONG_TEST_TIMEOUT_S = [("soak", 2400), ("mesh_bench::", 1500)]  # (spawnprot: 8 s since its per-tick scans were indexed, T9)
 
 
 def timeout_for(name, profile, override=None):
     """Seconds one test may run, None for no limit. An explicit --test-timeout (0 = none) wins over everything;
-    otherwise the first LONG_TEST_TIMEOUT_S entry that the name contains, otherwise the profile's default."""
+    otherwise the first LONG_TEST_TIMEOUT_S entry that the name contains, otherwise the profile's default.
+    >>> timeout_for("mc-client/mc-client::mesh_bench::fluid_cache_meshes_are_identical", "release")
+    1500
+    >>> timeout_for("mc-core/lib::t", "release")
+    600
+    """
     if override is not None:
         return override or None
     for sub, secs in LONG_TEST_TIMEOUT_S:

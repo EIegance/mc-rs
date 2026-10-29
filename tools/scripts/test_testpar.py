@@ -31,6 +31,7 @@ class ByBinary(unittest.TestCase):
         self.assertEqual(testpar.narrow_targets(self.NAMES, ["oracle_attack", "common"]), ["common_sense", "oracle_attack"])
         self.assertEqual(testpar.narrow_targets(self.NAMES, ["no_such"]), [])
 
+    @unittest.skipIf(os.name == "nt", "runs cargo metadata: the workspace check is for the Linux VM, never cargo on the PC")
     def test_the_real_workspace_lists_its_test_targets(self):
         names = testpar.test_target_names(testpar.ROOT, testpar.cargo_env())
         self.assertIn("oracle_breed", names)
@@ -60,6 +61,11 @@ class Limits(unittest.TestCase):
     def test_soaks_get_the_long_limit(self):
         self.assertEqual(testpar.timeout_for("mc-server/oracle_soak::soak_matches_oracle", "checked"), 2400)
         self.assertEqual(testpar.timeout_for("mc-server/oracle_edgesoak::x", "release"), 2400)
+
+    def test_mesh_bench_tests_get_the_long_limit(self):
+        for t in ("level_slice_meshes_are_identical", "light_cache_meshes_are_identical", "fluid_cache_meshes_are_identical"):
+            self.assertEqual(testpar.timeout_for(f"mc-client/mc-client::mesh_bench::{t}", "release"), 1500)
+        self.assertEqual(testpar.timeout_for("mc-client/mc-client::other::t", "release"), 600)
 
     def test_override(self):
         self.assertEqual(testpar.timeout_for("mc-server/oracle_soak::x", "checked", 30), 30)
