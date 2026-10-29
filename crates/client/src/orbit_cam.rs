@@ -338,7 +338,7 @@ mod tests {
             let mut last = 0.0;
             for _ in 0..((6.0 / dt) as usize + 2) {
                 s.step(10.0, dt, 0.2, -100.0, 100.0);
-                assert!(s.x <= 10.0 + 1e-4 && s.x >= last - 1e-4, "dt {dt}: {} after {last}", s.x);
+                assert!((last - 1e-4..=10.0 + 1e-4).contains(&s.x), "dt {dt}: {} after {last}", s.x);
                 last = s.x;
             }
             assert!(s.settled(10.0) || (s.x - 10.0).abs() < 0.01, "dt {dt}: {}", s.x);
@@ -373,7 +373,7 @@ mod tests {
         let mut last = o.dist.x;
         for _ in 0..240 {
             o.step(1.0 / 60.0, &P);
-            assert!(o.dist.x <= 16.0 && o.dist.x >= last - 1e-4, "{} after {last}", o.dist.x);
+            assert!((last - 1e-4..=16.0).contains(&o.dist.x), "{} after {last}", o.dist.x);
             last = o.dist.x;
         }
         assert!((o.dist.x - 16.0).abs() < 0.05);
@@ -411,8 +411,8 @@ mod tests {
         }
         run(&mut o, 2.0, 60.0);
         let (y, p) = o.pan();
-        assert!(y < -PAN_YAW + 1.0 && y >= -PAN_YAW, "{y}");
-        assert!(p < -PAN_UP + 1.0 && p >= -PAN_UP, "{p}");
+        assert!((-PAN_YAW..-PAN_YAW + 1.0).contains(&y), "{y}");
+        assert!((-PAN_UP..-PAN_UP + 1.0).contains(&p), "{p}");
         // the speed near a stop is lower than in the middle for the same mouse speed
         let mut mid = Orbit::start(0.0, 0.0, &P);
         let mut edge = Orbit::start(0.0, 0.0, &P);
@@ -434,7 +434,7 @@ mod tests {
         for _ in 0..400 {
             o.mouse(7.0, 3.0, true);
             o.step(1.0 / 60.0, &P);
-            assert!(o.pitch.x <= PITCH_RANGE.1 && o.pitch.x >= PITCH_RANGE.0, "{}", o.pitch.x);
+            assert!((PITCH_RANGE.0..=PITCH_RANGE.1).contains(&o.pitch.x), "{}", o.pitch.x);
         }
         run(&mut o, 2.0, 60.0);
         assert!(o.pitch.x > PITCH_RANGE.1 - 3.0 && o.pitch.x <= PITCH_RANGE.1, "{}", o.pitch.x);
@@ -445,7 +445,7 @@ mod tests {
             o.step(1.0 / 60.0, &P);
         }
         run(&mut o, 2.0, 60.0);
-        assert!(o.pitch.x < PITCH_RANGE.0 + 3.0 && o.pitch.x >= PITCH_RANGE.0, "{}", o.pitch.x);
+        assert!((PITCH_RANGE.0..PITCH_RANGE.0 + 3.0).contains(&o.pitch.x), "{}", o.pitch.x);
         // the mouse without the middle button does not orbit
         let yaw = o.yaw_target;
         o.mouse(30.0, 30.0, false);
@@ -502,7 +502,7 @@ mod tests {
         let mut d = 2.0;
         for _ in 0..600 {
             let next = settle_distance(d, 8.0, f32::INFINITY, 0.016);
-            assert!(next >= d && next <= 8.0);
+            assert!((d..=8.0).contains(&next));
             d = next;
         }
         assert!((d - 8.0).abs() < 0.01);
