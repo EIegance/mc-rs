@@ -164,12 +164,12 @@ fn below_the_aim_unlock_the_shot_is_vanilla() {
         let vanilla = first_arrows("off", None, 0, dist, 4);
         for level in [10, 30, 44] {
             // aim unlocked at 45 (default 30 would change level 30 and 44 on purpose), everything else default
-            let cfg = DmdConfig { aim_unlock_level: 45, ..DmdConfig::default() };
+            let cfg = DmdConfig { aim_unlock_level: 45, arrow_speed_enabled: false, ..DmdConfig::default() };
             let on = first_arrows("on", Some(cfg), level, dist, 4);
             assert_eq!(on, vanilla, "level {level} at {dist} blocks: the arrows leave the bow as in vanilla");
         }
         // aim switched off: even a high level shoots the vanilla arrow
-        let cfg = DmdConfig { aim_enabled: false, burst_enabled: false, ..DmdConfig::default() };
+        let cfg = DmdConfig { aim_enabled: false, burst_enabled: false, arrow_speed_enabled: false, ..DmdConfig::default() };
         let on = first_arrows("noaim", Some(cfg), 90, dist, 4);
         assert_eq!(on, vanilla, "aim.enabled=false at {dist} blocks");
     }
