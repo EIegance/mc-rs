@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::entity::{EntityBase, LivingBase, Loot};
 use crate::loot::{Context, LootHandle, LootRegistry};
 
 impl World {
