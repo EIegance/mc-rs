@@ -1,0 +1,14 @@
+[package]
+name = "mc-backports"
+description = "Data for the modern-feature backports (BP-0): the feature list with its setting keys and client flag bits, the fixed block / item / enchantment ids, the per-world id stamp, and the asset manifest. No game logic (read by the game, the server, the launcher and the tools)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+
+[dev-dependencies]
+mc-settings = { path = "../mc-settings" }
+tempfile = "3.27.0"

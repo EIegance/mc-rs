@@ -64,6 +64,16 @@ pub enum PageId {
     /// Quality of Life > Sorting: how a chest is laid out and how fast the clicks go (EXT-SORT).
     InventorySorting,
     Gameplay,
+    /// Backports (launcher only, BP-0, `docs/extensions/backports/PLAN.md`): the master switch and four sub-pages. Modern features in 1.6.4, all on by default.
+    Backports,
+    /// Backports > Fixes (titled "Backport Fixes": Video > Fixes is another page).
+    BackportFixes,
+    /// Backports > Building.
+    BackportBuilding,
+    /// Backports > Gameplay (titled "Backport Gameplay").
+    BackportGameplay,
+    /// Backports > New Blocks.
+    NewBlocks,
     Advanced,
     FlightRecorder,
     /// The dedicated server's own keys (Server Manager only).
@@ -181,6 +191,9 @@ pub enum Side {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     Everywhere,
+    /// In the file and in the launcher's Extensions page, but on no screen of the game (the Backports switches, BP-0): [`Setting::has_button`] is
+    /// false, [`Setting::has_launcher_button`] true, so the game's pages skip it and a page of such rows has no button in the game's hub.
+    Launcher,
     /// In the file only, on no screen (`client_relight`).
     FileOnly,
     /// The button of this other key edits this one too: it takes the key of the running renderer (Render Distance, Graph Culling).
@@ -267,6 +280,11 @@ impl Setting {
         self.shown == Shown::Everywhere
     }
 
+    /// Whether the launcher's Extensions page lists a button for it: the rows of the game and the launcher-only ones.
+    pub fn has_launcher_button(&self) -> bool {
+        matches!(self.shown, Shown::Everywhere | Shown::Launcher)
+    }
+
     const fn new(key: &'static str, page: PageId, label: &'static str, control: Control, default: DefaultValue, apply: Apply) -> Setting {
         Setting { key, page, label, control, default, apply, renderer: Renderer::Both, side: Side::Client, needs: None, hint: "", env_aliases: &[], shown: Shown::Everywhere }
     }
@@ -277,6 +295,10 @@ impl Setting {
 
     const fn absent(self) -> Setting {
         Setting { default: DefaultValue::Absent, ..self }
+    }
+
+    const fn apply(self, apply: Apply) -> Setting {
+        Setting { apply, ..self }
     }
 
     const fn vk(self) -> Setting {
@@ -331,6 +353,11 @@ pub fn top_pages() -> impl Iterator<Item = &'static Page> {
 /// The buttons of a page, in order (the keys another button edits too and the file-only keys are not among them).
 pub fn page_settings(id: PageId) -> impl Iterator<Item = &'static Setting> {
     SETTINGS.iter().filter(move |s| s.page == id && s.has_button())
+}
+
+/// The rows of a page in the launcher's Extensions page, in order: [`page_settings`] plus the launcher-only rows ([`Shown::Launcher`]).
+pub fn launcher_page_settings(id: PageId) -> impl Iterator<Item = &'static Setting> {
+    SETTINGS.iter().filter(move |s| s.page == id && s.has_launcher_button())
 }
 
 /// The keys a dedicated server's `server.properties` knows as extensions: the dedicated-only settings and the integrated ones' server keys.

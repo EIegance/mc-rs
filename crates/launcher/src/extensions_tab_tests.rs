@@ -37,7 +37,7 @@ fn the_page_list_is_the_registry_tree_with_the_sub_pages_after_their_parent() {
 fn every_page_shows_its_rows_in_the_order_of_the_games_screen() {
     for (id, _) in page_list(&vulkan_build()) {
         let shown: Vec<&str> = page_rows(id, &vulkan_build()).iter().map(|s| s.label).collect();
-        let game: Vec<&str> = mc_settings::page_settings(id).map(|s| s.label).collect();
+        let game: Vec<&str> = mc_settings::launcher_page_settings(id).map(|s| s.label).collect();
         assert_eq!(shown, game, "{id:?}");
         assert!(shown.len() <= mc_settings::MAX_CONTROLS, "{id:?}");
     }
@@ -148,7 +148,7 @@ fn every_page_draws() {
         for (id, _) in page_list(&build) {
             tab.select(id);
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                tab.show(ui, theme::palette(false), &mut store, Build::Rust, None);
+                tab.show(ui, theme::palette(false), &mut store, Build::Rust, None, Some(dir.path()));
             });
             out.textures_delta.clear();
         }

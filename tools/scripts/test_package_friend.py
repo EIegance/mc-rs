@@ -31,6 +31,14 @@ class ForbiddenEntries(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(len(pf.forbidden_entries([name])), 1, name)
 
+    def test_the_backport_assets_never_reach_a_friend_package(self):
+        # vendor-private/backports/ holds Mojang's textures and sounds (BP-0): only package_personal.py ships them
+        for name in ["mc164-rust/vendor-private/backports/extracted.json", "vendor-private/backports/textures/blocks/bp_glass_red.png",
+                     "mc164-rust/vendor-private/backports/sound/mob/witch/idle1.ogg", "mc164-rust/vendor-private/mc-jars/1.21.7/1.21.7.jar",
+                     "mc164-rust/textures/blocks/bp_glass_red.png", "mc164-rust/sound/bp/enderchest/open.ogg"]:
+            with self.subTest(name=name):
+                self.assertEqual(len(pf.forbidden_entries([name])), 1, name)
+
     def test_backslashes_and_case_do_not_hide_anything(self):
         self.assertEqual(len(pf.forbidden_entries(["mc164-rust\\Vendor-Private\\x.txt"])), 1)
         self.assertEqual(len(pf.forbidden_entries(["mc164-rust\\ASSETS\\x.txt"])), 1)
