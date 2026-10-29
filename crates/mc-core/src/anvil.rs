@@ -269,6 +269,19 @@ pub fn update_result(st: &mut AnvilState, in0: &Option<ItemStack>, in1: &Option<
 /// costing 40 levels or more (`!creative`); everything else, the order of every branch included, is the same code. `cap == true`
 /// is vanilla's `updateResult` exactly.
 pub fn update_result_cap(st: &mut AnvilState, in0: &Option<ItemStack>, in1: &Option<ItemStack>, creative: bool, cap: bool) -> (Option<ItemStack>, bool) {
+    update_result_with(st, in0, in1, creative, cap, can_enchant)
+}
+
+/// [`update_result_cap`] with the enchantment applicability given (the rework's hoes: `ench_ext::hoes::can_enchant`; vanilla passes
+/// [`can_enchant`]).
+pub(crate) fn update_result_with(
+    st: &mut AnvilState,
+    in0: &Option<ItemStack>,
+    in1: &Option<ItemStack>,
+    creative: bool,
+    cap: bool,
+    applicable: fn(i32, &ItemStack) -> bool,
+) -> (Option<ItemStack>, bool) {
     st.repair_cost = 0;
     let mut var2 = 0;
     let mut var4 = 0;
@@ -324,7 +337,7 @@ pub fn update_result_cap(st: &mut AnvilState, in0: &Option<ItemStack>, in1: &Opt
                     var14.max(var33)
                 };
                 let var15 = var36 - var33;
-                let mut var16 = can_enchant(var28, var1);
+                let mut var16 = applicable(var28, var1);
                 if creative || var1.id == ENCHANTED_BOOK {
                     var16 = true;
                 }
