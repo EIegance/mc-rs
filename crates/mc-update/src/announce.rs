@@ -94,10 +94,10 @@ mod tests {
         let good = sample().ping_suffix();
         assert!(Announce::from_parts(&[]).is_none());
         assert!(Announce::from_parts(&parts(&good.replace(MARK, "MCRSU2"))).is_none(), "another format");
-        assert!(Announce::from_parts(&parts(&good.replace("\03\0", "\0x\0"))).is_none(), "compat not a number");
-        assert!(Announce::from_parts(&parts(&format!("\0{MARK}\03\00.7.1\0{}\0{}", MAX_BUNDLE_BYTES + 1, hex(&[1; 32])))).is_none(), "too big");
-        assert!(Announce::from_parts(&parts(&format!("\0{MARK}\03\00.7.1\00\0{}", hex(&[1; 32])))).is_none(), "empty");
-        assert!(Announce::from_parts(&parts(&format!("\0{MARK}\03\00.7.1\05\0abc"))).is_none(), "short hash");
-        assert!(Announce::from_parts(&parts(&format!("\0{MARK}\03\0\u{a7}4evil\05\0{}", hex(&[1; 32])))).is_none(), "a version with a colour code");
+        assert!(Announce::from_parts(&parts(&good.replace("\u{0}3\u{0}", "\u{0}x\u{0}"))).is_none(), "compat not a number");
+        assert!(Announce::from_parts(&parts(&format!("\u{0}{MARK}\u{0}3\u{0}0.7.1\u{0}{}\0{}", MAX_BUNDLE_BYTES + 1, hex(&[1; 32])))).is_none(), "too big");
+        assert!(Announce::from_parts(&parts(&format!("\u{0}{MARK}\u{0}3\u{0}0.7.1\u{0}0\0{}", hex(&[1; 32])))).is_none(), "empty");
+        assert!(Announce::from_parts(&parts(&format!("\u{0}{MARK}\u{0}3\u{0}0.7.1\u{0}5\0abc"))).is_none(), "short hash");
+        assert!(Announce::from_parts(&parts(&format!("\u{0}{MARK}\u{0}3\u{0}\u{a7}4evil\u{0}5\u{0}{}", hex(&[1; 32])))).is_none(), "a version with a colour code");
     }
 }

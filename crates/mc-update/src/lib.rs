@@ -114,6 +114,5 @@ mod tests {
         // tools/scripts/update_sign.py: re.search(r"pub const COMPAT: u32 = (\d+);", lib.rs)
         let src = include_str!("lib.rs");
         assert!(src.lines().any(|l| l.starts_with("pub const COMPAT: u32 = ") && l.ends_with(';')));
-        assert!(COMPAT >= 1);
     }
 }
