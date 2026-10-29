@@ -159,6 +159,7 @@ fn an_existing_server_world_with_world_gen_on_and_a_biome_pack_generates_new_chu
         assert_eq!(host.server.world.chunk(1250, 1250).unwrap().gen_stamp.clone().map(|s| s.config), Some(extreme_hills_x4().content_hash()));
         host.server.world.load_chunk(ex, 0);
         assert!(host.server.world.chunk(ex, 0).unwrap().gen_blended, "blended at the border with the old land");
+        host.server.world.load_chunk(0, 0);
         assert!(host.server.world.chunk(0, 0).unwrap().gen_stamp.is_none(), "an old chunk stays as it was");
         host.shutdown();
         drop(host);
