@@ -60,7 +60,7 @@ fn every_page_exists_and_the_tree_is_reachable_from_the_hub() {
         assert!(at.parent.is_none(), "{:?} is not reachable from the hub", p.id);
         assert!(top_pages().any(|t| t.id == at.id));
         // every page has something on it
-        assert!(page_settings(p.id).next().is_some() || children(p.id).next().is_some(), "{:?} is empty", p.id);
+        assert!(launcher_page_settings(p.id).next().is_some() || children(p.id).next().is_some(), "{:?} is empty", p.id);
         // a dedicated-only page holds exactly the dedicated server's keys, and no other page holds one
         for s in SETTINGS.iter().filter(|s| s.page == p.id) {
             assert_eq!(p.dedicated_only, s.side == Side::Dedicated, "{} on {:?}", s.key, p.id);
@@ -71,7 +71,7 @@ fn every_page_exists_and_the_tree_is_reachable_from_the_hub() {
 #[test]
 fn a_page_has_at_most_twelve_controls_and_navs() {
     for p in PAGES {
-        let n = page_settings(p.id).count() + children(p.id).count();
+        let n = launcher_page_settings(p.id).count() + children(p.id).count();
         assert!(n <= MAX_CONTROLS, "{:?} has {n} controls and navs (at most {MAX_CONTROLS})", p.id);
     }
 }
@@ -80,7 +80,7 @@ fn a_page_has_at_most_twelve_controls_and_navs() {
 fn labels_are_unique_on_a_page_and_not_empty() {
     for p in PAGES {
         let mut seen = HashSet::new();
-        for s in page_settings(p.id) {
+        for s in launcher_page_settings(p.id) {
             assert!(!s.label.is_empty(), "{}", s.key);
             assert!(seen.insert(s.label), "label {:?} twice on {:?}", s.label, p.id);
         }
@@ -100,7 +100,7 @@ fn labels_are_unique_on_a_page_and_not_empty() {
 
 #[test]
 fn labels_fit_a_button_with_every_value() {
-    for s in SETTINGS.iter().filter(|s| s.has_button()) {
+    for s in SETTINGS.iter().filter(|s| s.has_launcher_button()) {
         let texts = s.value_texts();
         if texts.is_empty() {
             assert!(width(s.label) <= BUTTON_TEXT_WIDTH, "{} ({})", s.label, s.key);
@@ -198,7 +198,12 @@ fn dependencies_and_server_keys_are_consistent() {
     for s in SETTINGS {
         if let Some(need) = s.needs {
             let n = setting(need).unwrap_or_else(|| panic!("{} needs {need}, which is not a key", s.key));
-            assert!(matches!(n.control, Control::Toggle) && n.page == s.page, "{} needs {need}", s.key);
+            // (on the same page, or on a page above it: the Backports switches need the master switch of the Backports page)
+            let mut above = Some(s.page);
+            while above.is_some_and(|a| a != n.page) {
+                above = page(above.unwrap()).parent;
+            }
+            assert!(matches!(n.control, Control::Toggle) && above.is_some(), "{} needs {need}", s.key);
         }
     }
     let servers = server_keys();
@@ -221,5 +226,50 @@ fn the_flight_letters_are_the_ones_f3_does_not_use() {
     let Control::Choice(list) = setting("flight_key").unwrap().control else { panic!() };
     for (v, _) in list {
         assert!(v.len() == 1 && !"STFAHBPCD".contains(v), "{v}");
+    }
+}
+
+/// The Backports switches (BP-0): launcher only, on by default, every one behind the master switch, on pages the game's hub does not show.
+#[test]
+fn the_backports_rows_are_launcher_only_on_by_default_and_need_the_master_switch() {
+    let backport_pages = [PageId::Backports, PageId::BackportFixes, PageId::BackportBuilding, PageId::BackportGameplay, PageId::NewBlocks];
+    let rows: Vec<&Setting> = SETTINGS.iter().filter(|s| s.shown == Shown::Launcher).collect();
+    assert!(rows.len() >= 30, "{} launcher rows", rows.len());
+    for s in &rows {
+        assert!(backport_pages.contains(&s.page), "{} is launcher-only but not on a Backports page", s.key);
+        assert!(!s.has_button() && s.has_launcher_button(), "{}", s.key);
+        assert!(matches!(s.control, Control::Toggle) && s.default == DefaultValue::Fixed("on"), "{} is a switch that is on by default", s.key);
+        assert!(s.key == "backports" || s.key.starts_with("bp_"), "{}", s.key);
+        assert_eq!(s.needs, (s.key != "backports").then_some("backports"), "{}", s.key);
+        assert!(s.env_aliases.is_empty(), "{}", s.key);
+    }
+    // every row of a Backports page is such a row, and no other page holds one
+    for s in SETTINGS.iter().filter(|s| backport_pages.contains(&s.page)) {
+        assert_eq!(s.shown, Shown::Launcher, "{}", s.key);
+    }
+    // the game's lists skip them: no button on any page, the launcher's lists have them all
+    for p in PAGES {
+        assert!(page_settings(p.id).all(|s| s.shown == Shown::Everywhere));
+        assert!(launcher_page_settings(p.id).filter(|s| s.shown == Shown::Launcher).all(|s| backport_pages.contains(&p.id)));
+    }
+    for id in backport_pages {
+        assert_eq!(page_settings(id).count(), 0, "{id:?} has a button in the game");
+        assert!(launcher_page_settings(id).count() > 0 || children(id).count() > 0, "{id:?}");
+    }
+    assert_eq!(rows.iter().filter(|s| launcher_page_settings(s.page).any(|t| t.key == s.key)).count(), rows.len());
+    // the master switch is on the Backports page and its four sub-pages hang off it
+    assert_eq!(setting("backports").unwrap().page, PageId::Backports);
+    assert_eq!(children(PageId::Backports).map(|c| c.title).collect::<Vec<_>>(), ["Backport Fixes", "Backport Building", "Backport Gameplay", "New Blocks"]);
+    assert!(top_pages().any(|p| p.id == PageId::Backports));
+    // a launcher row of the game's (Everywhere) kind keeps its button
+    assert!(setting("sky").unwrap().has_button() && setting("sky").unwrap().has_launcher_button());
+    // the server keys of the Backports rows are `bp-<name>`, and the master is `backports`
+    for s in &rows {
+        match s.side {
+            Side::Integrated { server_key } if s.key == "backports" => assert_eq!(server_key, "backports"),
+            Side::Integrated { server_key } => assert_eq!(server_key, s.key.replace('_', "-"), "{}", s.key),
+            Side::Client => assert!(["bp_witch_sounds", "bp_modern_f3"].contains(&s.key), "{} is client-only", s.key),
+            Side::Dedicated => panic!("{}", s.key),
+        }
     }
 }

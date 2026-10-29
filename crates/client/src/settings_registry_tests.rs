@@ -3,7 +3,7 @@
 
 use crate::ext_options::{self as ext, ExtOptions};
 use crate::gfx_options::{self as gfx, GfxOptions};
-use mc_settings::{setting, Control, End, Setting, Side, SETTINGS};
+use mc_settings::{setting, Control, End, Setting, Shown, Side, SETTINGS};
 
 /// The notches of the Max FPS slider before Unlimited: Game Setting, 10 to 260 in tens, Unlimited (the index of Unlimited).
 const FPS_NOTCHES: i32 = 27;
@@ -11,6 +11,12 @@ const FPS_NOTCHES: i32 = 27;
 /// The keys the registry does not take from the code: the Option Hints switch is new in the registry (SET-3 reads it); the inventory sorting
 /// keys have no typed view either (`inv_sort/mod.rs` reads them from the store).
 const REGISTRY_ONLY: &[&str] = &["option_hints", "orbit_cam", "orbit_min_distance", "orbit_max_distance", "orbit_fov", "inv_sort", "inv_sort_chest", "inv_sort_inventory", "inv_sort_speed", "inv_sort_buttons", "inv_sort_middle", "inv_sort_editor"];
+
+/// Whether the code has no typed view of the row: the keys above, and the launcher-only rows (the Backports switches, which the features read
+/// from the store when they are wired, BP-1 onwards).
+fn registry_only(s: &Setting) -> bool {
+    REGISTRY_ONLY.contains(&s.key) || s.shown == Shown::Launcher
+}
 
 fn code_keys() -> Vec<String> {
     let mut keys = gfx::file_order();
@@ -36,14 +42,14 @@ fn every_key_of_the_code_is_in_the_registry_once() {
     }
     // ... and the registry invents no client key
     for s in SETTINGS.iter().filter(|s| s.side != Side::Dedicated) {
-        assert!(seen.contains(s.key) || REGISTRY_ONLY.contains(&s.key), "{} is in the registry but in no key list of the code", s.key);
+        assert!(seen.contains(s.key) || registry_only(s), "{} is in the registry but in no key list of the code", s.key);
     }
 }
 
 #[test]
 fn the_registry_keeps_the_games_defaults() {
     let (g, e) = (GfxOptions::default(), ExtOptions::default());
-    for s in SETTINGS.iter().filter(|s| s.side != Side::Dedicated && !REGISTRY_ONLY.contains(&s.key)) {
+    for s in SETTINGS.iter().filter(|s| s.side != Side::Dedicated && !registry_only(s)) {
         let in_code = if ext::KEYS.contains(&s.key) { e.get(s.key) } else { gfx::entry(&g, s.key) };
         let want = s.default_value(false, cfg!(feature = "perf-layer")).map(str::to_string);
         assert_eq!(in_code, want, "default of {}", s.key);

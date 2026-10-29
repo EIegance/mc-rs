@@ -1,0 +1,99 @@
+# Backport assets: one row per file the backports need (docs/extensions/backports/ASSETS.md). Tab-separated, 7 columns:
+#   dest      path under vendor-private/backports/ (1.6.4's layout); the game and package_personal.py read it from there
+#   source    jar = a path inside the client jar of the Mojang version; index = a sound of that version's asset index
+#             (minecraft/sounds/...); bedrock = a file of Mojang's bedrock-samples repository at the tag in `version`
+#   version   a Mojang version id (1.12.2, 1.21.7) or, for bedrock, the bedrock-samples tag
+#   path      the file inside the source
+#   sha1      sha1 of the source file (lower-case hex), or - until `backport_assets.py --pin` fills it in; a mismatch is refused
+#   fallback  what the game uses when the file is absent: tint:<colour>:<vanilla sprite>, sprite:<vanilla sprite>, sound:<1.6.4 key>, none
+#   setting   the registry key (crates/mc-settings) that needs the file
+# The files are Mojang's: they are fetched by the tool into vendor-private/ (never committed) and only personal packages ship them.
+# stained glass and panes (BP-11): the 1.12.2 textures, 16 colours (light grey is `silver`)
+textures/blocks/bp_glass_white.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_white.png	a0589a96e8a89129cd350d662f38fad9819072ea	tint:white:glass	bp_stained_glass
+textures/blocks/bp_glass_orange.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_orange.png	66258761628be2d3f72db63982b561df2ac777cf	tint:orange:glass	bp_stained_glass
+textures/blocks/bp_glass_magenta.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_magenta.png	d541b27bb473bd17ca275ccf9eb0a8f9f033f8d3	tint:magenta:glass	bp_stained_glass
+textures/blocks/bp_glass_light_blue.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_light_blue.png	256537b0a2eb7ee7f1c8b30bed27b8a8b6c04c1a	tint:light_blue:glass	bp_stained_glass
+textures/blocks/bp_glass_yellow.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_yellow.png	dd933ba883ce953efbd214bd491a0108013f4b52	tint:yellow:glass	bp_stained_glass
+textures/blocks/bp_glass_lime.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_lime.png	453487f14844a637c45d775565c4f037a7a2b651	tint:lime:glass	bp_stained_glass
+textures/blocks/bp_glass_pink.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pink.png	47865a883ec7eba17f9528805d90eb31acbf7cf6	tint:pink:glass	bp_stained_glass
+textures/blocks/bp_glass_gray.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_gray.png	564c393e9a23460d04255e39bc03223da804c3e8	tint:gray:glass	bp_stained_glass
+textures/blocks/bp_glass_silver.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_silver.png	d43f483d71a0f0743e6861ce0c4ff6148fb7ed22	tint:silver:glass	bp_stained_glass
+textures/blocks/bp_glass_cyan.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_cyan.png	d390d46bc84512a6b6fa4299794ef2ae04562f53	tint:cyan:glass	bp_stained_glass
+textures/blocks/bp_glass_purple.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_purple.png	dfb0bf07a2d3d5195a8549d79a60092883cd7fe8	tint:purple:glass	bp_stained_glass
+textures/blocks/bp_glass_blue.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_blue.png	ea6f731bc948bd257742b8c5316e2b05a91a5a5e	tint:blue:glass	bp_stained_glass
+textures/blocks/bp_glass_brown.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_brown.png	1364dcf9951997368a66dfd81506479b0cd22232	tint:brown:glass	bp_stained_glass
+textures/blocks/bp_glass_green.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_green.png	8a24d929118587cb60a077241539ac39d7616538	tint:green:glass	bp_stained_glass
+textures/blocks/bp_glass_red.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_red.png	7134d1ebf0fe272aac0f601ddc344af5a6721403	tint:red:glass	bp_stained_glass
+textures/blocks/bp_glass_black.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_black.png	777c9f07ef845ca1d2359befd19a1ccb6c1d562b	tint:black:glass	bp_stained_glass
+textures/blocks/bp_glass_pane_top_white.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_white.png	e55fd0ab7b736b00422eb0b999a10407ca210b6a	tint:white:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_orange.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_orange.png	84acc570dd4389baac30e64897aea4a4f658e423	tint:orange:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_magenta.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_magenta.png	bed0a6569bd7fb92647fcf566335a572749c1783	tint:magenta:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_light_blue.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_light_blue.png	38c8706aa76165554c200a01e2b12bbd8661b3ce	tint:light_blue:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_yellow.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_yellow.png	544a375ea7433bb8a2fc7139896ca2f35dcddf4f	tint:yellow:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_lime.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_lime.png	9ed8b804450c4bac312f2ee72aeb102eb5e62d89	tint:lime:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_pink.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_pink.png	5d448eac52fee4c27ac4a726e5f868fe87f36a71	tint:pink:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_gray.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_gray.png	ea64b56cb37d4c6f283f91b1d43e7d09d8bf9827	tint:gray:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_silver.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_silver.png	bde1458ec28fa44230166797c30e8fa9343ae6f8	tint:silver:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_cyan.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_cyan.png	695e09644274ac96ec08c13694b1fff0991d61fd	tint:cyan:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_purple.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_purple.png	458bf1dda627b64076b6b71c06ecd7e7ecb1d6a9	tint:purple:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_blue.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_blue.png	100508aa354e404f308eb93509d2322046c0ca0c	tint:blue:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_brown.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_brown.png	670013c96652ea081deffaaea7cdc29ce5411f9e	tint:brown:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_green.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_green.png	c2c23864b2405147f5e2974cb4508aee6c82bb49	tint:green:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_red.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_red.png	4d1e9dce9f24fb8c3d402910cdbce84aaf007afc	tint:red:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_black.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_black.png	b0536d74823834110c06bad1f7333aa5824ec590	tint:black:glass_pane_top	bp_stained_glass
+# modern sponge (BP-6)
+textures/blocks/bp_sponge_wet.png	jar	1.12.2	assets/minecraft/textures/blocks/sponge_wet.png	b68abce016256287fd8d60088e572d205a08b82a	sprite:sponge	bp_sponge
+sound/bp/sponge/absorb1.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb1.ogg	225b26ba6d8842e364ace9d8b0c64831c18c16e7	none	bp_sponge
+sound/bp/sponge/absorb2.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb2.ogg	b7d69f7b5bb8c1b16592f831a7eb21b8ca35bcab	none	bp_sponge
+sound/bp/sponge/absorb3.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb3.ogg	b75918507a7a30d84baa72b6279dfd30139d956c	none	bp_sponge
+# observers (BP-13)
+textures/blocks/bp_observer_front.png	jar	1.12.2	assets/minecraft/textures/blocks/observer_front.png	bb8d916944d84d878e5fb1880ec8e3cdf5e792d3	sprite:dispenser_front	bp_observer
+textures/blocks/bp_observer_back.png	jar	1.12.2	assets/minecraft/textures/blocks/observer_back.png	bd0aca21936889faa6c59cf4a625356fc6234355	sprite:furnace_top	bp_observer
+textures/blocks/bp_observer_back_lit.png	jar	1.12.2	assets/minecraft/textures/blocks/observer_back_lit.png	a3b00d1dda83bb89e9bccfad6b9c4238cb80cd1a	sprite:furnace_top	bp_observer
+textures/blocks/bp_observer_side.png	jar	1.12.2	assets/minecraft/textures/blocks/observer_side.png	b37f86eef6556f250da4044789d589ec61e46cda	sprite:stone	bp_observer
+textures/blocks/bp_observer_top.png	jar	1.12.2	assets/minecraft/textures/blocks/observer_top.png	5bd534fafad034a5f1f04ed1ee8097f09729b267	sprite:furnace_top	bp_observer
+# inverted daylight detector (BP-10)
+textures/blocks/bp_daylight_detector_inverted_top.png	jar	1.12.2	assets/minecraft/textures/blocks/daylight_detector_inverted_top.png	c603bf7f8aa5a946bfd148198ef92b5530080744	tint:gray:daylight_detector_top	bp_inverted_detector
+# wither rose (BP-12)
+textures/blocks/bp_wither_rose.png	jar	1.21.7	assets/minecraft/textures/block/wither_rose.png	75708fef65108c44d5d98b9f259b1e9210bf799d	sprite:flower	bp_wither_rose
+# stonecutter (BP-14): the classic full-block textures come from Mojang's bedrock-samples, the menu from 1.21.7
+textures/blocks/bp_stonecutter_top.png	bedrock	v1.26.60.5	resource_pack/textures/blocks/stonecutter_top.png	4013c9f9c6eee7cd2956768ea9a9dc93214316a2	sprite:furnace_top	bp_stonecutter
+textures/blocks/bp_stonecutter_side.png	bedrock	v1.26.60.5	resource_pack/textures/blocks/stonecutter_side.png	f74c74a4921a8cd3418ab3155c5691db240684fa	sprite:stone	bp_stonecutter
+textures/blocks/bp_stonecutter_other_side.png	bedrock	v1.26.60.5	resource_pack/textures/blocks/stonecutter_other_side.png	6b6e580a7d4dfbe74b57766cc19c427725caec72	sprite:stone	bp_stonecutter
+textures/blocks/bp_stonecutter_bottom.png	bedrock	v1.26.60.5	resource_pack/textures/blocks/stonecutter_bottom.png	ba0022b5320737c91c78fd22a5f724213d8e9f22	sprite:stone	bp_stonecutter
+textures/gui/bp_stonecutter.png	jar	1.21.7	assets/minecraft/textures/gui/container/stonecutter.png	1ef625a4abc351c9418e46c3d3baa7f7fa35b023	none	bp_stonecutter
+textures/gui/bp_stonecutter_recipe.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/stonecutter/recipe.png	932097ce4e6deb1ee2f3dabdd84e91aab201417b	none	bp_stonecutter
+textures/gui/bp_stonecutter_recipe_highlighted.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/stonecutter/recipe_highlighted.png	a74366eaab2c9d04290f4b4f842fc452b30254b8	none	bp_stonecutter
+textures/gui/bp_stonecutter_recipe_selected.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/stonecutter/recipe_selected.png	3c1b008d32882bacfd60e4c05fb0cc8e61218c51	none	bp_stonecutter
+textures/gui/bp_stonecutter_scroller.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/stonecutter/scroller.png	c55cca75611e80bc58a75611d8372aa5722cca57	none	bp_stonecutter
+textures/gui/bp_stonecutter_scroller_disabled.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/stonecutter/scroller_disabled.png	439d2fafc206be076294ee9f5789aa66c7fe515d	none	bp_stonecutter
+sound/bp/stonecutter/cut1.ogg	index	1.21.7	minecraft/sounds/ui/stonecutter/cut1.ogg	0cce5dacf1a8f44502b8e22cff699e6903deb13c	sound:random.click	bp_stonecutter
+sound/bp/stonecutter/cut2.ogg	index	1.21.7	minecraft/sounds/ui/stonecutter/cut2.ogg	daeb5ce102282ed1b537b15ffb98ac25bd5602da	sound:random.click	bp_stonecutter
+# ender chest sounds (BP-1)
+sound/bp/enderchest/open.ogg	index	1.21.7	minecraft/sounds/block/enderchest/open.ogg	5f767c63a81e6579862c377a137e977d18768fc0	sound:random.chestopen	bp_ender_chest_sound
+sound/bp/enderchest/close.ogg	index	1.21.7	minecraft/sounds/block/enderchest/close.ogg	a76ef9378fc732b6df8902a9e1f1bc2ec6ce7fd0	sound:random.chestclosed	bp_ender_chest_sound
+# witch sounds (BP-1): 1.6.4 keys mob.witch.idle / hurt / death have no files of their own
+sound/mob/witch/idle1.ogg	index	1.21.7	minecraft/sounds/entity/witch/ambient1.ogg	312745ed858214dfc2215346cd9a3012c90018b5	none	bp_witch_sounds
+sound/mob/witch/idle2.ogg	index	1.21.7	minecraft/sounds/entity/witch/ambient2.ogg	46444368ff9406554c1110381c97fb0e378da08d	none	bp_witch_sounds
+sound/mob/witch/idle3.ogg	index	1.21.7	minecraft/sounds/entity/witch/ambient3.ogg	a442af18ceda67f72569a6cae4189557d9ce1c32	none	bp_witch_sounds
+sound/mob/witch/idle4.ogg	index	1.21.7	minecraft/sounds/entity/witch/ambient4.ogg	3ba11d50f64611ffcf47ebd2c36658db136c22b9	none	bp_witch_sounds
+sound/mob/witch/idle5.ogg	index	1.21.7	minecraft/sounds/entity/witch/ambient5.ogg	487c27a5cd45da871d968c1525143a0c6666b5d6	none	bp_witch_sounds
+sound/mob/witch/hurt1.ogg	index	1.21.7	minecraft/sounds/entity/witch/hurt1.ogg	e650acca8d23cc14b08b7c287c99e6f1490f9b6c	none	bp_witch_sounds
+sound/mob/witch/hurt2.ogg	index	1.21.7	minecraft/sounds/entity/witch/hurt2.ogg	c5c6ab39ac52459ec0738696b244baf231387d2c	none	bp_witch_sounds
+sound/mob/witch/hurt3.ogg	index	1.21.7	minecraft/sounds/entity/witch/hurt3.ogg	71d54c16492583678134b4d6e2c7f960f72df97a	none	bp_witch_sounds
+sound/mob/witch/death1.ogg	index	1.21.7	minecraft/sounds/entity/witch/death1.ogg	651b016a545d9abcd5593e80c95b9a757a02041d	none	bp_witch_sounds
+sound/mob/witch/death2.ogg	index	1.21.7	minecraft/sounds/entity/witch/death2.ogg	1cd7a5c2740f295ee14c60b1a16036440a4e4beb	none	bp_witch_sounds
+sound/mob/witch/death3.ogg	index	1.21.7	minecraft/sounds/entity/witch/death3.ogg	8808491b110a6e15d0599d5108978f46a7140099	none	bp_witch_sounds
+# modern fishing (BP-7)
+sound/bp/bobber/castfast.ogg	index	1.21.7	minecraft/sounds/entity/bobber/castfast.ogg	101a748961ca243023a09cf65b686f397f3d11d9	sound:random.bow	bp_fishing
+sound/bp/bobber/retrieve1.ogg	index	1.21.7	minecraft/sounds/entity/bobber/retrieve1.ogg	990232db6a8b7edfb8e7fd0e167b79c2eef9c37d	sound:random.bow	bp_fishing
+sound/bp/bobber/retrieve2.ogg	index	1.21.7	minecraft/sounds/entity/bobber/retrieve2.ogg	d07f7fc78faef5c32fd7dd1dc908f7dc98240259	sound:random.bow	bp_fishing
+sound/bp/bobber/retrieve3.ogg	index	1.21.7	minecraft/sounds/entity/bobber/retrieve3.ogg	629db7d90d2a8555adafa8fc057303eb92f7081b	sound:random.bow	bp_fishing
+# modern leads (BP-8): the old knot texture stays, so no lead_knot.png
+sound/bp/lead/break.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/break.ogg	098fce2f950a3780970359869e709131e88ccf84	none	bp_leads
+sound/bp/lead/tied1.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/leash1.ogg	d3471594990759e65b92d9d325c839cf1599598f	none	bp_leads
+sound/bp/lead/untied1.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/unleash1.ogg	8021a5503ec3e492aac6fc5da859091cf905d4cd	none	bp_leads
+sound/bp/lead/tied2.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/leash2.ogg	3cf0610c73617c572dc079fd3d42759fae11546f	none	bp_leads
+sound/bp/lead/untied2.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/unleash2.ogg	3e1c63a265eb5d14c4b76e342455370cd4b428a3	none	bp_leads
+sound/bp/lead/tied3.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/leash3.ogg	1d0f4d6fcd3329385e035f810e66da970cd35ef3	none	bp_leads
+sound/bp/lead/untied3.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/unleash3.ogg	40791b42d490bbf7aba949dbccdc29cf2389922b	none	bp_leads

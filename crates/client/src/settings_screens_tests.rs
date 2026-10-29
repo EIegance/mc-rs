@@ -82,7 +82,7 @@ fn the_grid_is_vanillas_two_columns() {
 #[test]
 fn the_snapshot_has_a_word_the_registry_accepts_for_every_button() {
     let v = snapshot_of(&gfx_options::GfxOptions::default(), &ext_options::ExtOptions::default(), false);
-    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && !matches!(s.control, Control::FogCurve | Control::Editor(_))) {
+    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && s.shown != mc_settings::Shown::Launcher && !matches!(s.control, Control::FogCurve | Control::Editor(_))) {
         match (v.get(s.key), s.default) {
             (None, mc_settings::DefaultValue::Absent) => {}
             (None, _) => panic!("{} has no word in the snapshot", s.key),
@@ -93,7 +93,7 @@ fn the_snapshot_has_a_word_the_registry_accepts_for_every_button() {
     assert!(SETTINGS.iter().find(|s| s.key == "fog_curve").unwrap().accepts(v.get("fog_curve").unwrap()));
     // the game's defaults are the registry's (SET-1 pins it for the typed options; here for the words the screens read)
     let env = Env { vulkan_built: true, vulkan_running: false, perf_layer_build: cfg!(feature = "perf-layer") };
-    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && s.key != "option_hints") {
+    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && s.shown != mc_settings::Shown::Launcher && s.key != "option_hints") {
         assert_eq!(v.get(s.key), s.default_value(env.vulkan_running, env.perf_layer_build), "default of {}", s.key);
     }
 }

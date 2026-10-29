@@ -40,6 +40,12 @@ pub static PAGES: &[Page] = &[
     page(Hud, "HUD", Some(QualityOfLife), "HUD..."),
     page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
+    // (the Backports pages have rows only for the launcher: the game's hub skips them, `Shown::Launcher`)
+    page(Backports, "Backports", None, "Backports..."),
+    page(BackportFixes, "Backport Fixes", Some(Backports), "Backport Fixes..."),
+    page(BackportBuilding, "Backport Building", Some(Backports), "Backport Building..."),
+    page(BackportGameplay, "Backport Gameplay", Some(Backports), "Backport Gameplay..."),
+    page(NewBlocks, "New Blocks", Some(Backports), "New Blocks..."),
     page(Advanced, "Advanced", None, "Advanced..."),
     page(FlightRecorder, "Flight Recorder", Some(Advanced), "Flight Recorder..."),
     Page { id: Server, title: "Server", parent: None, nav: "Server...", dedicated_only: true },
@@ -57,6 +63,12 @@ const fn choice(key: &'static str, page: PageId, label: &'static str, list: &'st
 #[allow(clippy::too_many_arguments)]
 const fn slider(key: &'static str, page: PageId, label: &'static str, min: i32, max: i32, step: i32, unit: &'static str, default: &'static str, apply: Apply) -> Setting {
     Setting::new(key, page, label, Control::Slider { min, max, step, unit, low: None, high: None, file_div: 1 }, Fixed(default), apply)
+}
+
+/// A Backports switch (BP-0): on by default (the core's own defaults are off, `mc_backports::Backports::default()`), launcher only, usable only with
+/// the master switch on, applied with the next world. The caller adds `.integrated(..)` when the server acts on it.
+const fn bp(key: &'static str, page: PageId, label: &'static str, hint: &'static str) -> Setting {
+    tog(key, page, label, "on", NextWorld).needs("backports").shown(Shown::Launcher).hint(hint)
 }
 
 /// A 0 to 100 per cent slider at 100.
@@ -572,6 +584,75 @@ pub static SETTINGS: &[Setting] = &[
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes."),
+    // ---- Backports (launcher only; every feature is its own switch, all on by default; the master switch turns them all off) ----
+    tog("backports", Backports, "Backports", "on", NextWorld)
+        .integrated("backports")
+        .shown(Shown::Launcher)
+        .hint("Modern Minecraft features in 1.6.4; off turns every backport below off, on lets each switch decide."),
+    // ---- Backports > Fixes ----
+    bp("bp_ghast_aim", BackportFixes, "Ghast Aim Fix", "Ghast fireballs fly at the middle of the target instead of half a block above it.")
+        .integrated("bp-ghast-aim"),
+    bp("bp_mushroom_silk", BackportFixes, "Silk Mushrooms", "Silk touch on a giant mushroom block gives a cap or stem block that places with its skin on every side.")
+        .integrated("bp-mushroom-silk"),
+    bp("bp_ender_chest_sound", BackportFixes, "Ender Chest Sounds", "Ender chests have their own opening and closing sounds.")
+        .integrated("bp-ender-chest-sound"),
+    bp("bp_witch_sounds", BackportFixes, "Witch Sounds", "Witches make their idle, hurt and death sounds; 1.6.4 has no sound files for them.")
+        .apply(Live),
+    bp("bp_hoe_speed", BackportFixes, "Hoe Speeds", "Hoes mine leaves, hay and sponges fast, by tier, and wear out doing it.")
+        .integrated("bp-hoe-speed"),
+    bp("bp_axe_ladder", BackportFixes, "Axe on Ladders", "Axes break ladders at their tool speed.")
+        .integrated("bp-axe-ladder"),
+    bp("bp_pet_death", BackportFixes, "Pet Death Messages", "A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does.")
+        .integrated("bp-pet-death"),
+    // ---- Backports > Building ----
+    bp("bp_floor_buttons", BackportBuilding, "Floor Buttons", "Buttons can be placed on the top and underside of blocks.")
+        .integrated("bp-floor-buttons"),
+    bp("bp_post_mounts", BackportBuilding, "Buttons on Posts", "Floor buttons and levers can sit on top of fences, cobblestone walls and standing signs.")
+        .integrated("bp-post-mounts"),
+    bp("bp_pane_post", BackportBuilding, "Pane Posts", "A glass pane or iron bar with nothing beside it is a thin post instead of a full cross.")
+        .integrated("bp-pane-post"),
+    bp("bp_cart_stacking", BackportBuilding, "Minecart Stacking", "Clicking a minecart on a rail with a minecart in hand places a second one on that rail.")
+        .integrated("bp-cart-stacking"),
+    bp("bp_egg_spawner", BackportBuilding, "Spawner Eggs", "A spawn egg used on a monster spawner changes the mob it spawns and is used up.")
+        .integrated("bp-egg-spawner"),
+    bp("bp_dye_wool", BackportBuilding, "Re-dye Wool", "Crafting any coloured wool or carpet with a dye gives it that colour.")
+        .integrated("bp-dye-wool"),
+    bp("bp_pick_nbt", BackportBuilding, "Pick Block Data", "Ctrl and pick block in creative keeps a block's contents and settings in the item.")
+        .integrated("bp-pick-nbt"),
+    bp("bp_sponge", BackportBuilding, "Modern Sponges", "Sponges soak up water around them and turn wet; a furnace or the Nether dries them.")
+        .integrated("bp-sponge"),
+    // ---- Backports > Gameplay ----
+    bp("bp_modern_f3", BackportGameplay, "Modern Debug Screen", "The F3 screen is laid out as in modern Minecraft.")
+        .apply(Live),
+    bp("bp_more_stats", BackportGameplay, "More Statistics", "Counts items picked up and dropped, mobs killed, and the modern general statistics.")
+        .integrated("bp-more-stats"),
+    bp("bp_tempt", BackportGameplay, "Animals Follow Food", "Animals follow a wider range of foods, as in modern Minecraft.")
+        .integrated("bp-tempt"),
+    bp("bp_arrow_momentum", BackportGameplay, "Arrow Momentum", "An arrow keeps the shooter's own movement, so shooting while running hits harder.")
+        .integrated("bp-arrow-momentum"),
+    bp("bp_rod_pull", BackportGameplay, "Rod Pulls Players", "Reeling in a fishing rod pulls a hooked player towards you as well as animals.")
+        .integrated("bp-rod-pull"),
+    bp("bp_explosion_drops", BackportGameplay, "Explosions Drop All", "TNT, TNT minecarts and creepers drop every block they destroy.")
+        .integrated("bp-explosion-drops"),
+    bp("bp_fishing", BackportGameplay, "Modern Fishing", "Fishing works as in modern Minecraft: bite times, junk, treasure and experience.")
+        .integrated("bp-fishing"),
+    bp("bp_fishing_enchants", BackportGameplay, "Fishing Enchants", "Fishing rods can have Luck of the Sea and Lure.")
+        .integrated("bp-fishing-enchants"),
+    bp("bp_leads", BackportGameplay, "Modern Leads", "Leads stretch, break and cut as in modern Minecraft, and can hold a boat.")
+        .integrated("bp-leads"),
+    bp("bp_boats", BackportGameplay, "Modern Boats", "Boats steer with the movement keys, glide on ice and do not break on a bump; one rider, player or animal.")
+        .integrated("bp-boats"),
+    // ---- Backports > New Blocks ----
+    bp("bp_inverted_detector", NewBlocks, "Inverted Detectors", "Right-clicking a daylight detector inverts it: it is strongest at night.")
+        .integrated("bp-inverted-detector"),
+    bp("bp_stained_glass", NewBlocks, "Stained Glass", "Stained glass and panes in 16 colours, with the old textures; they tint a beacon's beam.")
+        .integrated("bp-stained-glass"),
+    bp("bp_wither_rose", NewBlocks, "Wither Roses", "Mobs killed by a wither leave a wither rose, which poisons with wither on touch.")
+        .integrated("bp-wither-rose"),
+    bp("bp_observer", NewBlocks, "Observers", "Observers send a short redstone pulse when the block they face changes.")
+        .integrated("bp-observer"),
+    bp("bp_stonecutter", NewBlocks, "Stonecutter", "A stonecutter block cuts stone blocks into stairs, slabs and walls with one click.")
+        .integrated("bp-stonecutter"),
     // ---- Advanced ----
     choice("terrain_path", Advanced, "Terrain", PATHS, "native", Live)
         .vk()

@@ -1,0 +1,235 @@
+//! The backport features, their setting keys and their client flag bits.
+
+/// One backport. The order is the plan's (`docs/extensions/backports/PLAN.md` section 5); the numbers of [`Feature::flag_bit`] never change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Feature {
+    GhastAim,
+    MushroomSilk,
+    EnderChestSound,
+    WitchSounds,
+    HoeSpeed,
+    AxeLadder,
+    PetDeath,
+    FloorButtons,
+    PostMounts,
+    PanePost,
+    CartStacking,
+    EggSpawner,
+    DyeWool,
+    PickNbt,
+    ModernF3,
+    MoreStats,
+    Tempt,
+    ArrowMomentum,
+    RodPull,
+    ExplosionDrops,
+    Sponge,
+    Fishing,
+    FishingEnchants,
+    Leads,
+    Boats,
+    InvertedDetector,
+    StainedGlass,
+    WitherRose,
+    Observer,
+    Stonecutter,
+}
+
+/// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
+/// post mounts, cart stacking, pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms and each new block); a client
+/// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
+const TABLE: [(Feature, &str, Option<u8>); 30] = [
+    (Feature::GhastAim, "bp_ghast_aim", None),
+    (Feature::MushroomSilk, "bp_mushroom_silk", Some(0)),
+    (Feature::EnderChestSound, "bp_ender_chest_sound", None),
+    (Feature::WitchSounds, "bp_witch_sounds", None),
+    (Feature::HoeSpeed, "bp_hoe_speed", Some(1)),
+    (Feature::AxeLadder, "bp_axe_ladder", Some(2)),
+    (Feature::PetDeath, "bp_pet_death", None),
+    (Feature::FloorButtons, "bp_floor_buttons", Some(3)),
+    (Feature::PostMounts, "bp_post_mounts", Some(4)),
+    (Feature::PanePost, "bp_pane_post", Some(5)),
+    (Feature::CartStacking, "bp_cart_stacking", Some(6)),
+    (Feature::EggSpawner, "bp_egg_spawner", None),
+    (Feature::DyeWool, "bp_dye_wool", None),
+    (Feature::PickNbt, "bp_pick_nbt", Some(7)),
+    (Feature::ModernF3, "bp_modern_f3", None),
+    (Feature::MoreStats, "bp_more_stats", Some(8)),
+    (Feature::Tempt, "bp_tempt", None),
+    (Feature::ArrowMomentum, "bp_arrow_momentum", None),
+    (Feature::RodPull, "bp_rod_pull", None),
+    (Feature::ExplosionDrops, "bp_explosion_drops", None),
+    (Feature::Sponge, "bp_sponge", Some(9)),
+    (Feature::Fishing, "bp_fishing", Some(10)),
+    (Feature::FishingEnchants, "bp_fishing_enchants", None),
+    (Feature::Leads, "bp_leads", Some(11)),
+    (Feature::Boats, "bp_boats", Some(12)),
+    (Feature::InvertedDetector, "bp_inverted_detector", Some(13)),
+    (Feature::StainedGlass, "bp_stained_glass", Some(14)),
+    (Feature::WitherRose, "bp_wither_rose", Some(15)),
+    (Feature::Observer, "bp_observer", Some(16)),
+    (Feature::Stonecutter, "bp_stonecutter", Some(17)),
+];
+
+/// The master switch's setting key (`backports`): off turns every feature off.
+pub const MASTER_KEY: &str = "backports";
+
+/// The version of the `MCRS|Ext` message that carries the flags: `[2][u32 flags]` (the wire change itself comes with the first feature that needs it).
+pub const EXT_VERSION: u8 = 2;
+
+impl Feature {
+    /// Every feature, in the table's order.
+    pub const ALL: [Feature; 30] = {
+        let mut all = [Feature::GhastAim; 30];
+        let mut i = 0;
+        while i < 30 {
+            all[i] = TABLE[i].0;
+            i += 1;
+        }
+        all
+    };
+
+    /// The index in [`Feature::ALL`].
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The registry key of the feature's switch (`bp_ghast_aim`).
+    pub const fn key(self) -> &'static str {
+        TABLE[self as usize].1
+    }
+
+    /// The bit in the `MCRS|Ext` flags, for the features a client predicts or draws.
+    pub const fn flag_bit(self) -> Option<u8> {
+        TABLE[self as usize].2
+    }
+
+    /// The feature of a setting key.
+    pub fn from_key(key: &str) -> Option<Feature> {
+        TABLE.iter().find(|t| t.1 == key).map(|t| t.0)
+    }
+}
+
+/// The set of backports in force. **`Backports::default()` is none**: the faithful core, the oracle tests and every world of a server that did
+/// not switch them on see vanilla 1.6.4. The settings are all on by default, so a game started by the launcher has [`Backports::all`] unless
+/// the player switched some off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Backports(u32);
+
+impl Backports {
+    pub const fn none() -> Backports {
+        Backports(0)
+    }
+
+    pub const fn all() -> Backports {
+        Backports((1u32 << Feature::ALL.len()) - 1)
+    }
+
+    pub const fn is(self, f: Feature) -> bool {
+        self.0 & (1 << f.index()) != 0
+    }
+
+    pub const fn with(self, f: Feature, on: bool) -> Backports {
+        if on {
+            Backports(self.0 | (1 << f.index()))
+        } else {
+            Backports(self.0 & !(1 << f.index()))
+        }
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The set the settings give: `get(key)` is the switch's value (`None`: the key is not set, so its default, on). The master switch off gives none.
+    pub fn from_settings(get: &dyn Fn(&str) -> Option<bool>) -> Backports {
+        if !get(MASTER_KEY).unwrap_or(true) {
+            return Backports::none();
+        }
+        Feature::ALL.iter().fold(Backports::none(), |b, f| b.with(*f, get(f.key()).unwrap_or(true)))
+    }
+
+    /// The `MCRS|Ext` v2 flags a server announces for this set.
+    pub fn flags(self) -> u32 {
+        Feature::ALL.iter().filter(|f| self.is(**f)).filter_map(|f| f.flag_bit()).fold(0, |m, b| m | (1 << b))
+    }
+
+    /// The features a client sees announced: only the ones with a flag bit that is set.
+    pub fn from_flags(flags: u32) -> Backports {
+        Feature::ALL.iter().fold(Backports::none(), |b, f| b.with(*f, f.flag_bit().is_some_and(|bit| flags & (1 << bit) != 0)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn the_table_is_in_enum_order_with_unique_keys_and_bits() {
+        assert_eq!(Feature::ALL.len(), TABLE.len());
+        let mut keys = HashSet::new();
+        let mut bits = HashSet::new();
+        for (i, f) in Feature::ALL.iter().enumerate() {
+            assert_eq!(f.index(), i);
+            assert_eq!(TABLE[i].0, *f);
+            assert!(f.key().starts_with("bp_") && keys.insert(f.key()), "{}", f.key());
+            assert_eq!(Feature::from_key(f.key()), Some(*f));
+            if let Some(b) = f.flag_bit() {
+                assert!(b < 32 && bits.insert(b), "{f:?} bit {b}");
+            }
+        }
+        assert_eq!(Feature::from_key("backports"), None);
+        // the bits are frozen: they are a wire format
+        assert_eq!(Feature::MushroomSilk.flag_bit(), Some(0));
+        assert_eq!(Feature::Stonecutter.flag_bit(), Some(17));
+    }
+
+    #[test]
+    fn every_feature_is_a_setting_that_is_on_by_default_and_the_master_exists() {
+        let master = mc_settings::setting(MASTER_KEY).expect("the master switch");
+        assert_eq!(master.default_values(), ["on"]);
+        for f in Feature::ALL {
+            let s = mc_settings::setting(f.key()).unwrap_or_else(|| panic!("{} is not in the registry", f.key()));
+            assert_eq!(s.default_values(), ["on"], "{}", f.key());
+            assert_eq!(s.needs, Some(MASTER_KEY), "{}", f.key());
+            assert_eq!(s.shown, mc_settings::Shown::Launcher, "{}", f.key());
+        }
+        // ... and every bp_ row of the registry is a feature
+        let rows = mc_settings::SETTINGS.iter().filter(|s| s.key.starts_with("bp_")).count();
+        assert_eq!(rows, Feature::ALL.len());
+    }
+
+    #[test]
+    fn the_core_default_is_all_off_and_the_settings_default_is_all_on() {
+        // parity: nothing is on unless a setting turns it on
+        assert_eq!(Backports::default(), Backports::none());
+        assert!(Backports::default().is_empty() && Backports::default().flags() == 0);
+        for f in Feature::ALL {
+            assert!(!Backports::default().is(f), "{f:?}");
+            assert!(Backports::all().is(f), "{f:?}");
+        }
+        // no key set: every key at its default, on
+        assert_eq!(Backports::from_settings(&|_| None), Backports::all());
+        // the master switch off wins over every row
+        assert_eq!(Backports::from_settings(&|k| (k == MASTER_KEY).then_some(false)), Backports::none());
+        let b = Backports::from_settings(&|k| (k == "bp_boats").then_some(false));
+        assert!(!b.is(Feature::Boats) && b.is(Feature::Leads) && b != Backports::all());
+    }
+
+    #[test]
+    fn flags_round_trip_for_the_features_that_have_a_bit() {
+        let all = Backports::all().flags();
+        assert_eq!(all.count_ones() as usize, Feature::ALL.iter().filter(|f| f.flag_bit().is_some()).count());
+        let seen = Backports::from_flags(all);
+        for f in Feature::ALL {
+            assert_eq!(seen.is(f), f.flag_bit().is_some(), "{f:?}");
+        }
+        assert_eq!(Backports::none().flags(), 0);
+        assert_eq!(Backports::from_flags(0), Backports::none());
+        let one = Backports::none().with(Feature::PanePost, true).with(Feature::GhastAim, true);
+        assert_eq!(one.flags(), 1 << 5, "a feature with no bit adds none");
+        assert_eq!(Backports::from_flags(one.flags()), Backports::none().with(Feature::PanePost, true));
+        assert_eq!(EXT_VERSION, 2);
+    }
+}
