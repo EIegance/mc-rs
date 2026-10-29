@@ -14,6 +14,7 @@ uncapped_fps=on
 simulation_distance=12
 server_view_distance=5
 announce_achievements=off
+stats_survival_only=off
 enchanting_rework=on
 modern_trapdoors=off
 enchanting_hints=on
