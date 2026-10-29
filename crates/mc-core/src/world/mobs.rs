@@ -3411,8 +3411,9 @@ impl World {
                         if let Some(scales) = self.dmd_burst_step(st, in_range) {
                             let power = (sqrt_d(d) / *attack_range).max(0.1f32).min(1.0f32);
                             let arrow_bonus = Some(st.arrow_bonus).filter(|b| *b != 0.0);
+                            let arrow_speed = st.arrow_speed;
                             let aim = ax.dmd.as_ref().and_then(|st| self.dmd_aim_info(st));
-                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, Some(scales), aim, st.arrow_speed);
+                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, Some(scales), aim, arrow_speed);
                         }
                     }
                     *ticks_until_next_attack -= 1;
