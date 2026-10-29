@@ -2945,7 +2945,7 @@ mod tests {
                                 self.dimension = dimension;
                                 self.mesh = crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(3));
                                 let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension, difficulty, max_players: 8, generator: String::new() };
-                                self.world = Box::new(crate::game::remote::client_world_announced(&info, self.remote.modern_trapdoors));
+                                *self.world = crate::game::remote::client_world_announced(&info, self.remote.modern_trapdoors);
                             }
                             self.respawns.push(dimension);
                         }
