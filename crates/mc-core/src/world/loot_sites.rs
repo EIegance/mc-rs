@@ -81,3 +81,7 @@ impl World {
         true
     }
 }
+
+#[cfg(test)]
+#[path = "loot_sites_tests.rs"]
+mod tests;

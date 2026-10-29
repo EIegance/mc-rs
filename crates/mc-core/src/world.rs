@@ -79,8 +79,6 @@ mod brewing;
 mod mobs;
 pub mod variants;
 mod loot_sites;
-#[cfg(test)]
-mod loot_sites_tests;
 pub mod ai;
 pub use explosion::{stairs_ray_shape, RayHit};
 pub use vec3_pool::Vec3Pool;

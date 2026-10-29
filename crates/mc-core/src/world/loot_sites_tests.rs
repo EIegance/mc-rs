@@ -1,5 +1,5 @@
 //! ST-6: every mob's vanilla drop table drops what the 1.6.4 code drops, with the mob's Random in the same state afterwards.
-use super::*;
+use crate::world::*;
 use crate::biome_layer::WorldGeneratorType;
 use crate::chunk::Chunk;
 use crate::entity::{Entity, Loot, MobKind};
