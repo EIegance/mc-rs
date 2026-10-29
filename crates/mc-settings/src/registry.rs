@@ -520,6 +520,9 @@ pub static SETTINGS: &[Setting] = &[
         .needs("hud_fade")
         .env(&["MC_GFX_HUD_FADE_TIME"])
         .hint("Seconds the fade takes from fully shown to gone."),
+    // TAB-PING (the page of Quality of Life is full: 12 rows): the player list's ping in ms beside the bars; the store reads it
+    tog("tab_ping_number", Hud, "Ping in Tab List", "on", Live)
+        .hint("The player list shows each player's ping in ms beside the bars; off shows the bars only."),
     // ---- Quality of Life > Light Overlay ----
     tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY"])
