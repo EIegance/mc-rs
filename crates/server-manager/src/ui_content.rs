@@ -16,6 +16,8 @@ pub struct State {
     stale: bool,
     packs: Vec<Used>,
     warnings: Vec<String>,
+    /// A pack's world gen part that the world has not taken over yet (it is taken over when the server starts).
+    worldgen_note: Option<String>,
     backups: usize,
     lib: Vec<LibraryEntry>,
     lib_pick: usize,
@@ -39,6 +41,7 @@ impl State {
     pub fn reload(&mut self, world_dir: &Path, app_dir: &Path) {
         self.packs.clear();
         self.warnings.clear();
+        self.worldgen_note = None;
         match world::open(world_dir) {
             Ok(Some(c)) => {
                 self.packs = c
@@ -56,6 +59,7 @@ impl State {
                     })
                     .collect();
                 self.warnings = c.warnings.clone();
+                self.worldgen_note = c.worldgen_pending().map(|p| worldgen_note(&p.pack.manifest.name, world_dir.join("worldgen").is_dir()));
             }
             Ok(None) => {}
             Err(e) => self.warnings.push(e),
@@ -65,6 +69,15 @@ impl State {
         self.lib_pick = self.lib_pick.min(self.lib.len().saturating_sub(1));
         self.loaded_for = Some(world_dir.to_path_buf());
         self.stale = false;
+    }
+}
+
+/// What the Content tab says about a world gen part that waits for the next server start.
+fn worldgen_note(pack: &str, has_folder: bool) -> String {
+    if has_folder {
+        format!("{pack}: its world gen settings become the world's active world gen the next time the server starts (restart a running server). Chunks that exist keep their terrain; new chunks use the pack and blend into the old ones.")
+    } else {
+        format!("{pack}: at the next server start (restart a running server) the server makes a backup of the world (a .zip next to the world folder), turns custom world gen on for it at its own height - no deep & tall upgrade needed - and applies this pack. Chunks that exist keep their terrain; new chunks use the pack and blend into the old ones.")
     }
 }
 
@@ -193,6 +206,10 @@ pub fn content_tab(ui: &mut egui::Ui, view: &mut ProfileView, app_dir: &Path, ru
         if let Some((ok, text)) = &state.message {
             let color = if *ok { crate_ok(ui) } else { ui.visuals().error_fg_color };
             ui.colored_label(color, text);
+        }
+        if let Some(note) = &state.worldgen_note {
+            ui.add_space(4.0);
+            ui.label(note);
         }
         for w in &state.warnings {
             ui.colored_label(ui.visuals().warn_fg_color, w);

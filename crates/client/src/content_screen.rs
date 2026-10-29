@@ -101,7 +101,13 @@ impl ContentPacksScreen {
             }
             Target::World(dir) => {
                 self.message = match std::fs::read(&entry.path).map_err(|e| e.to_string()).and_then(|b| world::add_pack(dir, &b)) {
-                    Ok(r) => format!("{} {} ({}). Backup kept.", if r.replaced { "Updated" } else { "Added" }, r.name, r.summary.describe()),
+                    Ok(r) => {
+                        let mut text = format!("{} {} ({}). Backup kept.", if r.replaced { "Updated" } else { "Added" }, r.name, r.summary.describe());
+                        if r.summary.worldgen && !dir.join("worldgen").is_dir() {
+                            text.push_str(" Its world gen turns on when you open the world (a backup of the world is made first).");
+                        }
+                        text
+                    }
                     Err(e) => format!("Not added: {e}"),
                 };
             }
