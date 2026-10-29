@@ -78,7 +78,7 @@ backport assets): the signing script refuses any other name, and the game refuse
 
 | key | where | default |
 |---|---|---|
-| `update_from_servers` | client, Quality of Life | on |
+| `update_from_servers` | client, Advanced | on |
 | `serve-client-updates` | `server.properties` (Server page of the manager) | true |
 
 ## Server operator

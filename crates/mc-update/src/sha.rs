@@ -32,7 +32,7 @@ impl Sha256 {
 
     fn block(h: &mut [u32; 8], chunk: &[u8]) {
         let mut w = [0u32; 64];
-        for (i, b) in chunk.chunks_exact(4).enumerate() {
+        for (i, b) in chunk.as_chunks::<4>().0.iter().enumerate() {
             w[i] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
         }
         for i in 16..64 {
@@ -162,9 +162,9 @@ pub fn sha512(parts: &[&[u8]]) -> [u8; 64] {
     }
     msg.extend_from_slice(&bits.to_be_bytes());
     let mut h = H0;
-    for chunk in msg.chunks_exact(128) {
+    for chunk in msg.as_chunks::<128>().0 {
         let mut w = [0u64; 80];
-        for (i, b) in chunk.chunks_exact(8).enumerate() {
+        for (i, b) in chunk.as_chunks::<8>().0.iter().enumerate() {
             w[i] = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
         }
         for t in 16..80 {

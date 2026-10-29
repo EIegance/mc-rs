@@ -462,9 +462,6 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Turns on sorting of the inventory and of chests with the sort key (R, set in Controls); off, nothing changes."),
     tog("option_hints", QualityOfLife, "Option Hints", "off", Live)
         .hint("Shows a one-sentence hint on hover for every extension option."),
-    // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
-    tog("update_from_servers", QualityOfLife, "Update From Servers", "on", Live)
-        .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks."),
     // ---- Quality of Life > Zoom ----
     tog("zoom_key", Zoom, "Zoom Key", "on", Live)
         .env(&["MC_GFX_ZOOM_KEY"])
@@ -689,6 +686,9 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_ITEM_PATH"])
         .hint("Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them."),
+    // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
+    tog("update_from_servers", Advanced, "Update From Servers", "on", Live)
+        .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks."),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
         .shown(Shown::FileOnly)
         .env(&["MC_GFX_CLIENT_RELIGHT"])
