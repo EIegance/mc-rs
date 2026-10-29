@@ -12,7 +12,6 @@ use crate::item::ItemStack;
 use crate::math_helper::{floor_d, sqrt_d};
 use mc_backports::Feature;
 
-const FISHING_ROD: i32 = 346;
 const RAW_FISH: i32 = 349;
 const PI: f32 = std::f32::consts::PI;
 

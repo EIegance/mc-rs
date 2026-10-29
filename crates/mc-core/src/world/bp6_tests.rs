@@ -5,7 +5,7 @@ use super::*;
 use crate::block_entity::FurnaceBlockEntity;
 use crate::bp_ext::{fishing as fx, sponge};
 use crate::chunk::Chunk;
-use crate::entity::{BobberEntity, Entity, PlayerEntity};
+use crate::entity::{BobberEntity, Entity};
 use crate::item::ItemStack;
 use mc_backports::{Backports, Feature};
 use mc_jvm::JavaRandom;
@@ -60,9 +60,9 @@ fn a_sponge_in_a_big_pool_takes_64_cells_within_6_steps_and_turns_wet() {
     assert_eq!(before - after, 64, "64 water cells went");
     assert_eq!((w.get_block(0, 62, 0), w.get_block_metadata(0, 62, 0)), (19, 1), "the sponge is wet now");
     // every cell that went lies within 6 steps of the sponge; the cell 7 steps away is still water
-    for x in -8..=8 {
-        for y in 60..64 {
-            for z in -8..=8 {
+    for x in -8..=8i32 {
+        for y in 60..64i32 {
+            for z in -8..=8i32 {
                 let d = x.abs() + (y - 62i32).abs() + z.abs();
                 if d > 6 {
                     assert!(matches!(w.get_block(x, y, z), 8 | 9), "({x},{y},{z}) is {d} steps away and stays");
