@@ -45,28 +45,33 @@ mod tests {
         Some(ItemStack::new(id, 1, meta))
     }
 
+    /// `dye_wool` as (id, size, damage).
+    fn dw(b: Backports, grid: &[Option<ItemStack>]) -> Option<(i32, i32, i32)> {
+        dye_wool(b, grid).map(|s| (s.id, s.size, s.metadata))
+    }
+
     #[test]
     fn a_dye_recolours_any_wool_or_carpet() {
         let on = Backports::all();
         // red wool (14) + lime dye (351:10, colour 5) = lime wool
-        assert_eq!(dye_wool(on, &[st(35, 14), st(351, 10)]), Some(ItemStack::new(35, 1, 5)));
+        assert_eq!(dw(on, &[st(35, 14), st(351, 10)]), Some((35, 1, 5)));
         // ink sac gives black, bone meal white; slot order and empty slots do not matter
-        assert_eq!(dye_wool(on, &[None, st(351, 0), None, st(35, 3)]), Some(ItemStack::new(35, 1, 15)));
-        assert_eq!(dye_wool(on, &[st(351, 15), st(35, 3)]), Some(ItemStack::new(35, 1, 0)));
+        assert_eq!(dw(on, &[None, st(351, 0), None, st(35, 3)]), Some((35, 1, 15)));
+        assert_eq!(dw(on, &[st(351, 15), st(35, 3)]), Some((35, 1, 0)));
         // a carpet keeps being a carpet
-        assert_eq!(dye_wool(on, &[st(171, 4), st(351, 1)]), Some(ItemStack::new(171, 1, 14)));
+        assert_eq!(dw(on, &[st(171, 4), st(351, 1)]), Some((171, 1, 14)));
     }
 
     #[test]
     fn nothing_else_gives_a_result() {
         let on = Backports::all();
-        assert_eq!(dye_wool(on, &[st(35, 14)]), None, "no dye");
-        assert_eq!(dye_wool(on, &[st(351, 1)]), None, "no cloth");
-        assert_eq!(dye_wool(on, &[st(35, 14), st(351, 10), st(351, 4)]), None, "two dyes");
-        assert_eq!(dye_wool(on, &[st(35, 14), st(35, 1), st(351, 4)]), None, "two cloths");
-        assert_eq!(dye_wool(on, &[st(35, 14), st(351, 10), st(1, 0)]), None, "something else");
-        assert_eq!(dye_wool(on, &[st(35, 14), st(351, 1)]), None, "already that colour (red dye is 351:1, colour 14)");
-        assert_eq!(dye_wool(Backports::none(), &[st(35, 14), st(351, 10)]), None, "the switch is off");
-        assert_eq!(dye_wool(Backports::none().with(Feature::Sponge, true), &[st(35, 14), st(351, 10)]), None, "another switch");
+        assert_eq!(dw(on, &[st(35, 14)]), None, "no dye");
+        assert_eq!(dw(on, &[st(351, 1)]), None, "no cloth");
+        assert_eq!(dw(on, &[st(35, 14), st(351, 10), st(351, 4)]), None, "two dyes");
+        assert_eq!(dw(on, &[st(35, 14), st(35, 1), st(351, 4)]), None, "two cloths");
+        assert_eq!(dw(on, &[st(35, 14), st(351, 10), st(1, 0)]), None, "something else");
+        assert_eq!(dw(on, &[st(35, 14), st(351, 1)]), None, "already that colour (red dye is 351:1, colour 14)");
+        assert_eq!(dw(Backports::none(), &[st(35, 14), st(351, 10)]), None, "the switch is off");
+        assert_eq!(dw(Backports::none().with(Feature::Sponge, true), &[st(35, 14), st(351, 10)]), None, "another switch");
     }
 }
