@@ -99,6 +99,8 @@ fn host_config(
         announce_achievements: ext.announce_achievements,
         modern_trapdoors: ext.modern_trapdoors,
         backports: crate::backport::current(),
+        enderman_griefing: true,
+        snow_golem_damage: 0,
         enchanting_rework,
         mob_difficulty,
         worldgen: ext.world_gen.then(|| "vanilla".to_string()),

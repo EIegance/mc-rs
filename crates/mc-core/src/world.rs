@@ -335,6 +335,9 @@ pub enum EntityEvent {
     Status { entity: i32, status: i8 },
     /// `ServerPlayerEntity.incrementStat` of a statistic that is not local (the player's entity id).
     Stat { player: u64, stat: i32, amount: i32 },
+    /// `announceSleep` (gamerule, ours): after `trySleep` succeeded, `sleeping` of the `total` players of the overworld are
+    /// asleep (`player`: the sleeper's entity id). The server puts the chat lines in every player's log.
+    SleepAnnounce { player: u64, sleeping: i32, total: i32 },
     /// `PlayerManager.sendSystemMessage(text)`: a player's death message (`death.attack.<source>` with its name).
     DeathMessage { key: &'static str, player: u64, attacker: Option<&'static str>, item: Option<&'static str> },
     /// `bp_pet_death` (a backport, not 1.6.4): a named tamed pet's death message to its owner (a player's name, any case), the pet's name first.
@@ -699,6 +702,12 @@ pub struct World {
     /// The extension `modern-trapdoors` (not a vanilla property): trapdoors place on floors and ceilings (the top face gives a bottom-half
     /// trapdoor, the bottom face a top-half one, the hinge toward the player) and need no supporting block. False (the default) is vanilla.
     pub modern_trapdoors: bool,
+    /// The extension `enderman-griefing` (not a vanilla property): endermen pick up and put down blocks only while this and `mob_griefing`
+    /// are on. True (the default) is vanilla.
+    pub enderman_griefing: bool,
+    /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits (blazes take
+    /// at least 3). 0 (the default) is vanilla; a player's snowball never gets it.
+    pub snow_golem_damage: i32,
     /// The corrector's suspect queue (`server-relight`); empty and untouched while the option is off.
     pub(crate) relight_ext: relight_ext::RelightExt,
     /// `World.spawnMonsters` (the port's default is off: monsters' natural spawning is not ported) and the gamerule
@@ -1114,6 +1123,8 @@ impl World {
             band_light_dirty: Vec::new(),
             band_light_seen: Default::default(),
             modern_trapdoors: false,
+            enderman_griefing: true,
+            snow_golem_damage: 0,
             relight_ext: Default::default(),
             spawn_monsters: false,
             do_mob_spawning: true,

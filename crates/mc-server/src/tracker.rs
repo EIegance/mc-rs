@@ -869,6 +869,14 @@ impl Net {
                 self.teleport_net(idx, px, py, pz, yaw, pitch);
                 self.send_sleep(world, idx, pkt);
             }
+            EntityEvent::SleepAnnounce { player, sleeping, total } => {
+                // announceSleep (ours): the sleeper's name, then the count of the sleepers and the rule of the skip, to everyone
+                let name = self.players[self.player_index(player)].name.clone();
+                self.broadcast_message(&crate::commands::Tx::lit(format!("{name} is sleeping in a bed.")));
+                self.broadcast_message(&crate::commands::Tx::lit(format!(
+                    "{sleeping}/{total} players are sleeping. To skip to dawn, all players need to sleep in beds at the same time."
+                )));
+            }
             EntityEvent::CritAnimation { player, target, action } => {
                 // EntityMap.sendPacketToAll(player, ...): the player's trackers and the player
                 let pkt = EntityAnimation { id: target, action };

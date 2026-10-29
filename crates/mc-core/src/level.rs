@@ -274,7 +274,7 @@ pub struct NewLevel {
     pub size_on_disk: i64,
 }
 
-/// `GameRules` defaults (a `TreeMap`: written in key order).
+/// `GameRules` defaults (a `TreeMap`: written in key order). `announceSleep` (ours) is not written until set: see `game_rules.rs`.
 const GAME_RULES: [(&str, &str); 9] = [
     ("commandBlockOutput", "true"),
     ("doDaylightCycle", "true"),
@@ -428,6 +428,15 @@ mod resave {
         let fresh = NewLevel::from_loaded(&LevelData::default(), "x", 0).to_nbt();
         let keys = |c: &NbtCompound| c.iter().map(|(k, _)| k.to_string_lossy()).collect::<Vec<_>>();
         assert_eq!(keys(out), keys(fresh.get_compound("Data").unwrap()));
+    }
+
+    #[test]
+    fn a_new_world_writes_the_vanilla_rules_and_no_announce_sleep() {
+        let data = LevelData::from_nbt(&old_world()).unwrap();
+        let level = NewLevel::from_loaded(&data, "world", 0);
+        let rules = format!("{:?}", level.to_nbt().get_compound("Data").unwrap().get("GameRules"));
+        assert!(!rules.contains("announceSleep"), "{rules}");
+        assert!(rules.contains("doDaylightCycle"), "{rules}");
     }
 
     #[test]

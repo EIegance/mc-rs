@@ -53,6 +53,7 @@ pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions,
     m.insert("option_hints".to_string(), if option_hints { "on" } else { "off" }.to_string());
     m.extend(crate::inv_sort::words());
     m.extend(crate::orbit_cam::words());
+    m.insert("tab_ping_number".to_string(), if crate::settings_store::tab_ping_number() { "on" } else { "off" }.to_string());
     Values(m)
 }
 

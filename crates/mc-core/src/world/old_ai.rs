@@ -594,7 +594,8 @@ impl World {
             l.speed_dirty = true;
         }
         s.last_target = m.walk_target;
-        if self.mob_griefing {
+        // (the extension `enderman-griefing` off: no block is taken or put down, and no draw is made for it, as with mobGriefing off)
+        if self.mob_griefing && self.enderman_griefing {
             if s.carried_block == 0 {
                 if l.random.next_int_bounded(20) == 0 {
                     let x = floor_d(e.x - 2.0 + l.random.next_double() * 4.0);
