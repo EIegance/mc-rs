@@ -24,10 +24,8 @@ pub const DEFAULT_KEY: i32 = 47;
 /// The registry keys of the extension: they have no typed view, the store holds their words.
 pub const KEYS: [&str; 4] = ["orbit_cam", "orbit_min_distance", "orbit_max_distance", "orbit_fov"];
 
-/// The yaw (to the side of the facing) and the pitch (down) of the view when it starts: an isometric-like angle.
-pub const START_YAW: f32 = 45.0;
-pub const START_PITCH: f32 = 35.0;
-/// The distance the view settles on when it starts (limited to the settings' range) and the one it glides out from.
+/// The view starts along the player's own look (the same yaw and pitch as the F5 back view, no offset): the camera zooms straight out
+/// from where you look. The distance the view settles on when it starts (limited to the settings' range) and the one it glides out from.
 pub const START_DISTANCE: f32 = 8.0;
 const ENTRY_DISTANCE: f32 = 1.5;
 /// The limits of the pitch of the orbit, in degrees (positive looks down), and the width of the band where it slows down.
@@ -52,7 +50,7 @@ const CLIP_RELEASE: f32 = 10.0;
 
 /// The ranges of the sliders (the registry's rows say the same; a test keeps them equal).
 pub const MIN_DISTANCE_RANGE: (i32, i32) = (2, 8);
-pub const MAX_DISTANCE_RANGE: (i32, i32) = (8, 24);
+pub const MAX_DISTANCE_RANGE: (i32, i32) = (8, 32);
 pub const FOV_RANGE: (i32, i32) = (50, 100);
 
 /// The settings as the frame reads them.
@@ -67,7 +65,7 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { enabled: true, min_distance: 4.0, max_distance: 16.0, fov: 1.0 }
+        Params { enabled: true, min_distance: 4.0, max_distance: 24.0, fov: 1.0 }
     }
 }
 
@@ -210,14 +208,16 @@ pub struct Orbit {
 
 impl Orbit {
     /// The view starting from the player's own: the yaw and the pitch it looks along, a short distance out.
+    /// The pitch is limited to [`PITCH_RANGE`] like the orbit's (looking further up than that starts at its stop).
     pub fn start(facing_yaw: f32, facing_pitch: f32, p: &Params) -> Orbit {
         let dist_target = START_DISTANCE.clamp(p.min_distance, p.max_distance);
+        let pitch = facing_pitch.clamp(PITCH_RANGE.0, PITCH_RANGE.1);
         Orbit {
             base_yaw: facing_yaw,
             yaw: Spring::new(0.0),
-            yaw_target: START_YAW,
-            pitch: Spring::new(facing_pitch.clamp(PITCH_RANGE.0, PITCH_RANGE.1)),
-            pitch_raw: START_PITCH,
+            yaw_target: 0.0,
+            pitch: Spring::new(pitch),
+            pitch_raw: pitch,
             dist: Spring::new(ENTRY_DISTANCE.min(dist_target)),
             dist_target,
             pan_yaw: Spring::new(0.0),
@@ -430,7 +430,7 @@ mod tests {
     fn the_orbit_pitch_is_clamped_and_the_yaw_is_free() {
         let mut o = Orbit::start(90.0, 20.0, &P);
         run(&mut o, 3.0, 60.0);
-        assert!((o.pitch.x - START_PITCH).abs() < 0.1 && (o.angles().0 - (90.0 + START_YAW)).abs() < 0.1, "{:?}", o.angles());
+        assert!((o.pitch.x - 20.0).abs() < 0.1 && (o.angles().0 - 90.0).abs() < 0.1, "{:?}", o.angles());
         for _ in 0..400 {
             o.mouse(7.0, 3.0, true);
             o.step(1.0 / 60.0, &P);
@@ -522,14 +522,18 @@ mod tests {
     }
 
     #[test]
-    fn the_view_starts_at_the_facing_and_glides_to_the_isometric_angle() {
+    fn the_view_starts_straight_back_along_the_facing_and_glides_out() {
         let o = Orbit::start(30.0, 10.0, &P);
         assert_eq!(o.angles(), (30.0, 10.0));
         assert_eq!(o.dist.x, ENTRY_DISTANCE);
         let mut o = o;
         run(&mut o, 3.0, 60.0);
+        // the same yaw and pitch as the player's look: no offset, no tilt, only the distance grows
         let (y, p) = o.angles();
-        assert!((y - 75.0).abs() < 0.1 && (p - 35.0).abs() < 0.1 && (o.dist.x - 8.0).abs() < 0.05);
+        assert!((y - 30.0).abs() < 0.1 && (p - 10.0).abs() < 0.1 && (o.dist.x - 8.0).abs() < 0.05, "{y} {p} {}", o.dist.x);
+        assert_eq!(o.view_angles(), (30.0, 10.0));
+        // a look further up than the orbit's pitch limit starts at the limit
+        assert_eq!(Orbit::start(0.0, -30.0, &P).angles().1, PITCH_RANGE.0);
         // a setting that makes the start distance out of range limits it
         let far = Params { min_distance: 8.0, max_distance: 9.0, ..P };
         assert_eq!(Orbit::start(0.0, 0.0, &far).dist_target, 8.0);
@@ -553,7 +557,10 @@ mod tests {
         assert_eq!((p.enabled, p.min_distance, p.max_distance, p.fov), (false, 8.0, 9.0, 0.6));
         let junk = |_: &str| Some("banana".to_string());
         let p = Params::from_words(&junk);
-        assert_eq!((p.min_distance, p.max_distance, p.fov), (4.0, 16.0, 1.0));
+        assert_eq!((p.min_distance, p.max_distance, p.fov), (4.0, 24.0, 1.0));
+        // the far end of the range is 32 blocks
+        let far = |k: &str| (k == "orbit_max_distance").then(|| "40".to_string());
+        assert_eq!(Params::from_words(&far).max_distance, 32.0);
     }
 
     #[test]

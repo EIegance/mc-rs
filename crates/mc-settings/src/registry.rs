@@ -474,7 +474,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The orbit key (V, set in Controls) swings the view out to look at yourself from every side; off disables it."),
     slider("orbit_min_distance", Zoom, "Orbit Min Dist", 2, 8, 1, "", "4", Live)
         .hint("The closest the orbit camera comes to you, in blocks, when the wheel zooms in."),
-    slider("orbit_max_distance", Zoom, "Orbit Max Dist", 8, 24, 1, "", "16", Live)
+    slider("orbit_max_distance", Zoom, "Orbit Max Dist", 8, 32, 1, "", "24", Live)
         .hint("The farthest the orbit camera goes from you, in blocks, when the wheel zooms out."),
     slider("orbit_fov", Zoom, "Orbit FOV", 50, 100, 1, "%", "100", Live)
         .hint("How much of the normal field of view the orbit camera keeps; less looks flatter, more like an isometric view."),
