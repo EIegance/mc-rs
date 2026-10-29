@@ -126,6 +126,7 @@ mod multiplayer;
 mod server_ping;
 mod options;
 mod orbit_cam;
+mod backport;
 mod options_screens;
 mod particles;
 mod pick_block;

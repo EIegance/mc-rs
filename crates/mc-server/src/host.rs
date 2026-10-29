@@ -55,6 +55,9 @@ pub struct HostConfig {
     pub server_relight: bool,
     /// The extension `modern-trapdoors`: trapdoors place on floors and ceilings and need no support. Default false (vanilla); applied to the three dimensions.
     pub modern_trapdoors: bool,
+    /// The backports in force (`mc_backports`, BP-1; the registry's `bp_*` rows). None (the default here) is vanilla; applied to the three
+    /// dimensions and announced to the clients (`MCRS|Ext` v2).
+    pub backports: mc_backports::Backports,
     /// The extension `enderman-griefing`: endermen pick up and put down blocks. True (the default, vanilla); applied to the three dimensions.
     pub enderman_griefing: bool,
     /// The extension `snow-golem-damage`: the damage a snow golem's snowball does to a mob it hits (0 vanilla, 1 the registry's default for a
@@ -532,6 +535,7 @@ impl Host {
         server.set_variants(variants);
         server.set_server_relight(cfg.server_relight);
         server.set_modern_trapdoors(cfg.modern_trapdoors);
+        server.set_backports(cfg.backports);
         server.set_enderman_griefing(cfg.enderman_griefing);
         server.set_snow_golem_damage(cfg.snow_golem_damage);
         server.net().net_mode = true;
@@ -1043,6 +1047,7 @@ mod tests {
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             modern_trapdoors: false,
+            backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             snow_golem_damage: 0,
             announce_achievements: false,

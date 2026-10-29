@@ -94,6 +94,10 @@ pub fn gui(stack: &ItemStack) -> Option<&'static ItemGui> {
 }
 
 pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
+    // (`bp_mushroom_silk`: the cap (14) and stem (15) items of a huge mushroom draw as their placed block, skin on every side)
+    if matches!(id, 99 | 100) && matches!(meta, 14 | 15) && mc_core::bp_ext::mushroom::subtypes() {
+        return Some(&crate::backport::MUSHROOM_GUI[((id - 99) * 2 + (meta - 14)) as usize]);
+    }
     let idx = block_index();
     idx.get(&(id, meta)).or_else(|| idx.get(&(id, 0))).map(|&i| &BLOCKS[i])
 }

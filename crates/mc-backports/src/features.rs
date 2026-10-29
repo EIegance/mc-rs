@@ -74,6 +74,9 @@ const TABLE: [(Feature, &str, Option<u8>); 30] = [
 /// The master switch's setting key (`backports`): off turns every feature off.
 pub const MASTER_KEY: &str = "backports";
 
+/// The master switch's key in `server.properties`.
+pub const MASTER_SERVER_KEY: &str = "bp-master";
+
 /// The version of the `MCRS|Ext` message that carries the flags: `[2][u32 flags]` (the wire change itself comes with the first feature that needs it).
 pub const EXT_VERSION: u8 = 2;
 
@@ -102,6 +105,11 @@ impl Feature {
     /// The bit in the `MCRS|Ext` flags, for the features a client predicts or draws.
     pub const fn flag_bit(self) -> Option<u8> {
         TABLE[self as usize].2
+    }
+
+    /// The key of the feature's switch in a dedicated server's `server.properties` (`bp-ghast-aim`: the registry's `.integrated(..)` key).
+    pub fn server_key(self) -> String {
+        self.key().replace('_', "-")
     }
 
     /// The feature of a setting key.
@@ -149,6 +157,15 @@ impl Backports {
         Feature::ALL.iter().fold(Backports::none(), |b, f| b.with(*f, get(f.key()).unwrap_or(true)))
     }
 
+    /// The set a dedicated server's `server.properties` gives: `get(key)` is the value of a `bp-*` key (`None`: absent, so on, as in the game's own
+    /// settings). The master `bp-master` off gives none.
+    pub fn from_server_props(get: &dyn Fn(&str) -> Option<bool>) -> Backports {
+        if !get(MASTER_SERVER_KEY).unwrap_or(true) {
+            return Backports::none();
+        }
+        Feature::ALL.iter().fold(Backports::none(), |b, f| b.with(*f, get(&f.server_key()).unwrap_or(true)))
+    }
+
     /// The `MCRS|Ext` v2 flags a server announces for this set.
     pub fn flags(self) -> u32 {
         Feature::ALL.iter().filter(|f| self.is(**f)).filter_map(|f| f.flag_bit()).fold(0, |m, b| m | (1 << b))
@@ -183,6 +200,25 @@ mod tests {
         // the bits are frozen: they are a wire format
         assert_eq!(Feature::MushroomSilk.flag_bit(), Some(0));
         assert_eq!(Feature::Stonecutter.flag_bit(), Some(17));
+    }
+
+    #[test]
+    fn the_server_keys_are_the_registry_ones() {
+        let master = mc_settings::setting(MASTER_KEY).unwrap();
+        assert_eq!(master.side, mc_settings::Side::Integrated { server_key: MASTER_SERVER_KEY });
+        for f in Feature::ALL {
+            let s = mc_settings::setting(f.key()).unwrap();
+            match s.side {
+                mc_settings::Side::Integrated { server_key } => assert_eq!(server_key, f.server_key()),
+                mc_settings::Side::Client => {} // witch sounds, modern F3: the client alone
+                other => panic!("{}: {other:?}", f.key()),
+            }
+        }
+        // a missing key is on; the master switch off turns everything off; one key off turns one feature off
+        assert_eq!(Backports::from_server_props(&|_| None), Backports::all());
+        assert_eq!(Backports::from_server_props(&|k| (k == "bp-master").then_some(false)), Backports::none());
+        let b = Backports::from_server_props(&|k| (k == "bp-ghast-aim").then_some(false));
+        assert!(!b.is(Feature::GhastAim) && b.is(Feature::MushroomSilk));
     }
 
     #[test]

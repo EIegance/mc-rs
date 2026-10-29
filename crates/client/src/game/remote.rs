@@ -428,6 +428,8 @@ pub fn client_world(info: &LoginInfo) -> World {
     w.is_multiplayer = true;
     // the extension `modern-trapdoors`: predicted only when the server announces it (`MCRS|Ext`, `Remote::ext_message`); vanilla until then
     w.modern_trapdoors = false;
+    // the backports (BP-1): predicted only when the server announces them (`MCRS|Ext` v2); vanilla until then
+    w.backports = mc_backports::Backports::none();
     // the static `Item.random` (the pitch of flint and steel's sound): unseeded in vanilla
     w.item_random = Some(mc_jvm::JavaRandom::new(crate::clock_seed()));
     // the renderer follows the changes the packets make: a world made at a dimension change needs it as much as the first (without
@@ -439,9 +441,10 @@ pub fn client_world(info: &LoginInfo) -> World {
 
 /// The world a dimension change makes: [`client_world`] with the `modern-trapdoors` switch the server announced at the login
 /// (`Remote::modern_trapdoors`) set again. The new world starts vanilla and the server does not announce the switch again on a respawn.
-pub fn client_world_announced(info: &LoginInfo, modern_trapdoors: bool) -> World {
+pub fn client_world_announced(info: &LoginInfo, modern_trapdoors: bool, backports: mc_backports::Backports) -> World {
     let mut w = client_world(info);
     w.modern_trapdoors = modern_trapdoors;
+    w.backports = backports;
     w
 }
 
@@ -2027,7 +2030,7 @@ impl Game {
                     let mut info = r.info.clone();
                     info.difficulty = difficulty;
                     // (the server announced `modern-trapdoors` at the login; the new world predicts it too)
-                    self.world = Some(Box::new(client_world_announced(&info, r.net.modern_trapdoors)));
+                    self.world = Some(Box::new(client_world_announced(&info, r.net.modern_trapdoors, r.net.backports)));
                     if let (Some(b), Some(w)) = (r.net.shared_block_bounds(), self.world.as_mut()) {
                         w.share_block_bounds(b);
                     }

@@ -6,6 +6,10 @@
 //! Same convention as `MCRS|Ench`: a Rust client announces the channel in its `REGISTER` message; the server answers once per
 //! REGISTER with `[VERSION][flags]`. A server with the switch off sends nothing at all. A payload of an unknown VERSION or of
 //! another length is ignored by the client, which then predicts vanilla.
+//!
+//! VERSION 2 (the backports, BP-1) is `[2][flags][u32 backport flags, big endian]`: the same first byte, then one bit per backport the client
+//! predicts or draws (`mc_backports::Feature::flag_bit`). A server sends it only when a backport with a bit is on; with none on it still sends
+//! VERSION 1 (or nothing), byte for byte as before.
 
 /// The channel's name (at most 20 characters, the limit of packet 250's channel string).
 pub const CHANNEL: &str = "MCRS|Ext";
@@ -13,6 +17,8 @@ pub const CHANNEL: &str = "MCRS|Ext";
 pub const VERSION: u8 = 1;
 /// Bit 0: the server runs `modern-trapdoors`.
 pub const FLAG_MODERN_TRAPDOORS: u8 = 1;
+/// The payload format of the announcement that carries the backports' bits.
+pub const VERSION_2: u8 = 2;
 /// A `REGISTER` over this is refused before it is looked at (the same limit as the other channels).
 pub const MAX_PAYLOAD: usize = 16 * 1024;
 
@@ -26,10 +32,33 @@ pub fn encode(flags: u8) -> Vec<u8> {
     vec![VERSION, flags]
 }
 
-/// The flags of a payload; `None` for a payload of another length or VERSION.
+/// The VERSION 2 announcement: `[2][flags][backport flags]`.
+pub fn encode_v2(flags: u8, backports: u32) -> Vec<u8> {
+    let b = backports.to_be_bytes();
+    vec![VERSION_2, flags, b[0], b[1], b[2], b[3]]
+}
+
+/// The announcement a server with these switches sends, or `None` when it has nothing to say (no `modern-trapdoors`, no backport bit).
+pub fn announcement(flags: u8, backports: u32) -> Option<Vec<u8>> {
+    if backports != 0 {
+        Some(encode_v2(flags, backports))
+    } else if flags != 0 {
+        Some(encode(flags))
+    } else {
+        None
+    }
+}
+
+/// The flags of a payload (VERSION 1 or 2); `None` for a payload of another length or VERSION.
 pub fn decode(data: &[u8]) -> Option<u8> {
+    decode_all(data).map(|(flags, _)| flags)
+}
+
+/// The flags and the backport flags of a payload; a VERSION 1 payload has no backports (0).
+pub fn decode_all(data: &[u8]) -> Option<(u8, u32)> {
     match data {
-        [VERSION, flags] => Some(*flags),
+        [VERSION, flags] => Some((*flags, 0)),
+        [VERSION_2, flags, a, b, c, d] => Some((*flags, u32::from_be_bytes([*a, *b, *c, *d]))),
         _ => None,
     }
 }
@@ -48,10 +77,24 @@ mod tests {
         assert_eq!(decode(&encode(FLAG_MODERN_TRAPDOORS)), Some(FLAG_MODERN_TRAPDOORS));
         assert!(modern_trapdoors(decode(&encode(FLAG_MODERN_TRAPDOORS)).unwrap()));
         assert!(!modern_trapdoors(decode(&encode(0)).unwrap()));
-        assert_eq!(decode(&[VERSION + 1, FLAG_MODERN_TRAPDOORS]), None, "an unknown VERSION is ignored");
+        assert_eq!(decode(&[VERSION_2 + 1, FLAG_MODERN_TRAPDOORS]), None, "an unknown VERSION is ignored");
         assert_eq!(decode(&[VERSION]), None);
         assert_eq!(decode(&[VERSION, 1, 0]), None);
         assert_eq!(decode(&[]), None);
+    }
+
+    #[test]
+    fn the_backport_bits_travel_in_version_2_and_nothing_changes_without_them() {
+        let bytes = encode_v2(FLAG_MODERN_TRAPDOORS, 0x0003_0001);
+        assert_eq!(bytes, [2, 1, 0, 3, 0, 1]);
+        assert_eq!(decode_all(&bytes), Some((FLAG_MODERN_TRAPDOORS, 0x0003_0001)));
+        assert_eq!(decode(&bytes), Some(FLAG_MODERN_TRAPDOORS));
+        assert_eq!(decode_all(&encode(1)), Some((1, 0)));
+        assert_eq!(decode_all(&[2, 1, 0, 3]), None);
+        // a server with no backport on sends today's bytes (or nothing)
+        assert_eq!(announcement(1, 0), Some(vec![1, 1]));
+        assert_eq!(announcement(0, 0), None);
+        assert_eq!(announcement(0, 8), Some(vec![2, 0, 0, 0, 0, 8]));
     }
 
     #[test]
