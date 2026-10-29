@@ -250,7 +250,7 @@ fn the_backports_rows_are_launcher_only_on_by_default_and_need_the_master_switch
     // the game's lists skip them: no button on any page, the launcher's lists have them all
     for p in PAGES {
         assert!(page_settings(p.id).all(|s| s.shown == Shown::Everywhere));
-        assert!(launcher_page_settings(p.id).filter(|s| s.shown == Shown::Launcher).all(|s| backport_pages.contains(&p.id)));
+        assert!(backport_pages.contains(&p.id) || launcher_page_settings(p.id).all(|s| s.shown == Shown::Everywhere));
     }
     for id in backport_pages {
         assert_eq!(page_settings(id).count(), 0, "{id:?} has a button in the game");
