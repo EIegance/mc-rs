@@ -97,7 +97,7 @@ again every 30 s, no restart. The Server Manager copies nothing by hand.
 ## Players (SRV-UPDATE-2)
 
 - The prompt has one primary button, **Update and rejoin**, and **Always update automatically** (an option button: the game has no checkbox
-  widget; the choice is saved when they press Update). The persisted setting is `update_auto` (Gameplay page, default off). With it on, a join
+  widget; the choice is saved when they press Update). The persisted setting is `update_auto` (in `rust-extensions.txt` only: the Gameplay page is full; default off). With it on, a join
   that needs an update starts the download at once on the progress screen (Cancel works; the signature is checked as always).
 - After the swap the game restarts and rejoins by itself (the test `the_updater_restarts_the_client_and_rejoins_the_server` runs the real
   updater with a stand-in client process).
