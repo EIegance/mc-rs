@@ -694,7 +694,8 @@ pub static SETTINGS: &[Setting] = &[
     // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
     tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
         .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks."),
-    tog("update_auto", Gameplay, "Update Automatically", "off", Live)
+    // (the Gameplay page is full at 12 rows; the prompt and the launcher both offer this switch where it is needed)
+    tog("update_auto", Advanced, "Update Automatically", "off", Live)
         .hint("A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel."),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
         .shown(Shown::FileOnly)
