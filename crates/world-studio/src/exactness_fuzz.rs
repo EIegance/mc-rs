@@ -619,8 +619,8 @@ fn first_diff_column(got: &[u8], want: &[u8]) -> String {
 /// The server's answer for a chunk: terrain, caves and biomes (`generate`), and the terrain stage's column tops.
 struct RawRef {
     raw: RawChunk,
-    ground: [u8; 256],
-    surface: [u8; 256],
+    ground: [u16; 256],
+    surface: [u16; 256],
 }
 
 /// The server's populated chunks of the area (its own load path, the preview's order, no cache).
@@ -643,8 +643,8 @@ fn server_populated(seed: i64, cfg: &Arc<GenConfig>, rect: ChunkRect) -> HashMap
 /// The map's samples of the area through the real `MapEngine` (worker pool, the same inputs as the app gives it).
 struct MapSample {
     biomes: [u8; 256],
-    ground: [u8; 256],
-    surface: [u8; 256],
+    ground: [u16; 256],
+    surface: [u16; 256],
 }
 
 fn map_samples(seed: i64, cfg: &GenConfig, rect: ChunkRect) -> Result<HashMap<(i32, i32), MapSample>, String> {

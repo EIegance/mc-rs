@@ -628,6 +628,35 @@ fn blocks_hash(c: &ChunkBlocks) -> u64 {
     h.finish()
 }
 
+/// WG-TALL-320: a mountain biome (id 40, peaks at y 320) forced over the whole area, in a world whose terrain reaches `max_height`: the test
+/// config the map, the side view and the 3D view are checked against the server with.
+#[cfg(test)]
+pub(crate) fn mountain_320(max_height: i32) -> GenConfig {
+    use mc_worldgen_config::{BandBiome, BiomeColors, BiomeKind, BiomeShaping, ForceBiome};
+    let mut c = GenConfig::default();
+    c.terrain.max_height = max_height;
+    let mut b = BandBiome::frozen_peaks();
+    b.name = "mountain_320".into();
+    b.id = 40;
+    b.title = "Mountain 320".into();
+    b.kind = BiomeKind::ExtremeHills;
+    b.temperature = 0.4;
+    b.rainfall = 0.5;
+    b.snowy = false;
+    b.rainy = true;
+    b.top_block = 2;
+    b.filler_block = 3;
+    b.colors = BiomeColors::new(0x66AA66, 0x449944, 0x3F76E4, 0x78A7FF);
+    b.decorator.biome = 40;
+    b.decorator.kind = BiomeKind::ExtremeHills;
+    b.base_height = Some(0.6);
+    b.height_variation = Some(0.6);
+    b.shaping = Some(BiomeShaping { peak_height: Some(320), ..Default::default() });
+    c.band_biomes.push(b);
+    c.layers.test_bed = Some(ForceBiome { biome: 40, cx: 0, cz: 0, radius: 1 << 24 });
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -955,6 +984,36 @@ mod tests {
             region.set(c.clone());
         }
         assert!(region.height() >= 320, "{}", region.height());
+    }
+
+    /// WG-TALL-320: a custom biome with peaks at y 320 previews blocks up to y 320 and above, and the preview is the server's: the raw
+    /// chunks are the generator's, the finished ones what a tall world loads, and both have the same highest block.
+    #[test]
+    fn a_320_mountain_previews_like_the_server() {
+        let gen = mountain_320(384);
+        assert!(mc_worldgen_config::validate(&gen).is_empty(), "{:?}", mc_worldgen_config::validate(&gen));
+        let seed = 77;
+        let r = req(seed, &gen, 0, 0, 6);
+        let mut g = Gen3d::new(3);
+        let (chunks, _, _) = run_to_end(&mut g, &r);
+        let mut world = World::new(true);
+        world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, Arc::new(gen.clone()))));
+        world.set_bounds(mc_worldgen_config::WorldBounds { min_y: 0, max_y: 512 });
+        world.seed_unpinned(seed);
+        for (cx, cz) in load_order(r.full_rect()) {
+            world.load_chunk(cx, cz);
+        }
+        let top_of = |c: &ChunkBlocks| (0..c.height()).rev().find(|&y| (0..16).any(|x| (0..16).any(|z| !matches!(c.id(x, y, z), 0 | 8 | 9)))).unwrap_or(0);
+        let (mut studio, mut server) = (0, 0);
+        for c in chunks.values().filter(|c| c.kind == Kind::Full) {
+            let want = ChunkBlocks::from_chunk(world.chunk(c.cx, c.cz).unwrap(), Kind::Full);
+            assert!(c.ids == want.ids, "full chunk {},{} differs from the server", c.cx, c.cz);
+            studio = studio.max(top_of(c));
+            server = server.max(top_of(&want));
+        }
+        assert_eq!(studio, server);
+        assert!(studio >= 320, "the highest block of the preview is y {studio}");
+        assert!(studio < 384, "the terrain stays under the height limit (y {studio})");
     }
 
     /// A job superseded by a newer epoch stops at its next chunk instead of making the whole area.

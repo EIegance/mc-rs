@@ -223,6 +223,52 @@ fn opt_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, parent: &str, key: &str
     ui.end_row();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------
+// the height limit a peak needs (WG-TALL-320)
+
+/// `(peak, have, need)` of band biome `sel` when its peak height cannot stand under the config's `terrain.max_height` (the grid fades out over
+/// its top `terrain.top_blend` cells), else `None`. `need` can be above 512 (no world is that tall).
+pub fn peak_need(cur: &Value, sel: usize) -> Option<(i64, i64, i64)> {
+    let peak = get(cur, &format!("band_biomes[{sel}].shaping.peak_height"))?.as_i64()?;
+    let have = get(cur, "terrain.max_height").and_then(Value::as_i64).unwrap_or(128);
+    let blend = get(cur, "terrain.top_blend").and_then(Value::as_i64).unwrap_or(4);
+    let need = mc_worldgen_config::height::height_for_peak(peak.clamp(0, 4096) as i32, blend.clamp(0, 32) as i32) as i64;
+    (need > have).then_some((peak, have, need))
+}
+
+/// The one-click fix: the height limit that lets the peak stand (`None` when no world is that tall).
+pub fn raise_height_limit(cur: &Value, sel: usize) -> Option<Op> {
+    let (_, _, need) = peak_need(cur, sel)?;
+    (need <= mc_worldgen_config::height::MAX_TERRAIN_HEIGHT as i64).then(|| Op::Set("terrain.max_height".into(), json!(need)))
+}
+
+/// The warning under the peak field when the height limit is too low, with the button that raises the limit.
+fn height_fix_row(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
+    let Some((peak, have, need)) = peak_need(cx.cur, sel) else { return };
+    ui.label("   Height limit").on_hover_text("The config's terrain height limit (Terrain page).");
+    ui.vertical(|ui| {
+        let warn = ui.visuals().warn_fg_color;
+        match raise_height_limit(cx.cur, sel) {
+            Some(op) => {
+                ui.colored_label(warn, format!("Needs a terrain height limit of at least {need} for y {peak} (it is {have})."));
+                if ui.add_enabled(!cx.read_only, egui::Button::new(format!("Raise the height limit to {need}"))).on_hover_text("Sets Terrain > Terrain height limit. A world above y 256 must be a tall world (the Upgrade button of an opened world).").clicked() {
+                    ops.push(op);
+                }
+            }
+            None => {
+                let top = mc_worldgen_config::height::ground_limit(mc_worldgen_config::height::MAX_TERRAIN_HEIGHT, blend_cells(cx.cur));
+                ui.colored_label(warn, format!("No world is tall enough for y {peak}: the highest ground that fits is y {top}."));
+            }
+        }
+    });
+    ui.end_row();
+}
+
+/// The config's `terrain.top_blend` (cells of 8 blocks the grid fades out over).
+fn blend_cells(cur: &Value) -> i32 {
+    get(cur, "terrain.top_blend").and_then(Value::as_i64).unwrap_or(4).clamp(0, 32) as i32
+}
+
 /// A chart row: the height profile of the biome with `term` (WG-F3), made by the real generator.
 fn profile_row(ui: &mut Ui, label: &str, tip: &str, biome: &Value, term: Term) {
     let Some(id) = biome.get("id").and_then(Value::as_i64) else { return };
@@ -231,6 +277,8 @@ fn profile_row(ui: &mut Ui, label: &str, tip: &str, biome: &Value, term: Term) {
     ui.end_row();
 }
 
+const PEAK_TIP: &str = "The y the biome's crests reach (the biome is lifted and its relief grown until they do; the highest crest of a big area can be some blocks above it). Needs a terrain height limit above it: the ground fades out over the top 32 blocks of the limit.";
+const PEAK_Y_TIP: &str = "From the sea level + 8 up to the terrain height limit (Terrain page, 'Terrain height limit', up to 512). Ground stands up to 32 blocks under that limit: y 320 needs a limit of 352, y 480 is the highest that fits the tallest world (-128..512). The game needs a tall world for anything above y 256.";
 const PROFILE_TIP: &str = "The ground this biome makes along a 512 block line, made by the world generator itself with the biome over the whole stretch (no neighbours). Grey: the biome without any term; green: with this term alone.";
 
 /// The rows of the shaping toolkit of band biome `sel` (`p` = `band_biomes[sel]`, `biome` its object).
@@ -292,9 +340,10 @@ pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut 
         if has("overhang") {
             field_row(ui, cx, "   Amount", "0 = vanilla, 2 = very strong (0 to 2).", &format!("{sp}.overhang"), Kind::Float { lo: 0.0, hi: 2.0, open_lo: false }, ops);
         }
-        switch_row(ui, cx, "Peak height", "The y the biome's crests reach (the biome is lifted and its relief grown until they do). At most the config's terrain.max_height.", has("peak_height"), |on| set_term(cx.cur, sel, "peak_height", on), ops);
+        switch_row(ui, cx, "Peak height", PEAK_TIP, has("peak_height"), |on| set_term(cx.cur, sel, "peak_height", on), ops);
         if has("peak_height") {
-            field_row(ui, cx, "   Peak y", "From the sea level + 8 up to terrain.max_height.", &format!("{sp}.peak_height"), Kind::Int { lo: 0, hi: 2048 }, ops);
+            field_row(ui, cx, "   Peak y", PEAK_Y_TIP, &format!("{sp}.peak_height"), Kind::Int { lo: 0, hi: 2048 }, ops);
+            height_fix_row(ui, cx, sel, ops);
             profile_row(ui, "   Profile", PROFILE_TIP, biome, Term::Only("peak_height"));
         }
         switch_row(
@@ -502,6 +551,31 @@ mod tests {
         e.set("band_biomes[0].shaping.ridged.octaves", json!(5), 9.0).unwrap();
         let r = e.cfg().gen.band_biomes[0].shaping.as_ref().unwrap().ridged.unwrap();
         assert_eq!((r.amplitude, r.octaves), (-80.5, 5));
+        valid(&e);
+    }
+
+    /// WG-TALL-320: a peak at y 320 in a default-height config asks for a limit of 352, and the one-click fix makes the config valid.
+    #[test]
+    fn a_peak_above_the_height_limit_offers_the_fix() {
+        let mut e = editor();
+        apply(&mut e, |d| set_shaping(d, 0, true), 1.0);
+        apply(&mut e, |d| set_term(d, 0, "peak_height", true), 2.0);
+        assert_eq!(peak_need(e.doc(), 0), None, "the default peak (120) fits the vanilla column");
+        e.set("band_biomes[0].shaping.peak_height", json!(320), 3.0).unwrap();
+        assert!(e.issues().iter().any(|i| i.path == "band_biomes[0].shaping.peak_height" && i.message.contains("352")), "{:?}", e.issues());
+        assert_eq!(peak_need(e.doc(), 0), Some((320, 128, 352)));
+        apply(&mut e, |d| raise_height_limit(d, 0), 4.0);
+        valid(&e);
+        assert_eq!(e.cfg().gen.terrain.max_height, 352);
+        assert_eq!(peak_need(e.doc(), 0), None);
+        // a peak no world holds has no fix
+        e.set("terrain.max_height", json!(512), 5.0).unwrap();
+        e.set("band_biomes[0].shaping.peak_height", json!(500), 6.0).unwrap();
+        assert_eq!(peak_need(e.doc(), 0).map(|n| n.2), Some(544));
+        assert!(raise_height_limit(e.doc(), 0).is_none());
+        // 480 is the highest that fits the tallest world
+        e.set("band_biomes[0].shaping.peak_height", json!(480), 7.0).unwrap();
+        assert_eq!(peak_need(e.doc(), 0), None);
         valid(&e);
     }
 

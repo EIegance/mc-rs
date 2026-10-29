@@ -289,7 +289,7 @@ pub static SPECS: &[Spec] = &[
         "Terrain height limit",
         128,
         YT,
-        "How high the terrain can reach, in a multiple of 16. Vanilla 128. Above 256 only a world with a high band (tall world) uses it; a vanilla-bounds world stops at 256.",
+        "How high the terrain can reach, in a multiple of 16, up to 512. Vanilla 128. The ground fades out over the top 32 blocks (Top fade cells x 8), so ground at y 320 needs a limit of at least 352. Above 256 only a world with a high band (tall world) uses it; a vanilla-bounds world stops at 256.",
     ),
     flt(
         "terrain.height_scale",

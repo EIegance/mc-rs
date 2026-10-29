@@ -504,8 +504,8 @@ fn shape_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mu
     });
     ui.end_row();
     if on {
-        field_row(ui, cx, "Base height", "Height of the ground relative to the sea level, in the units of the terrain blend: ocean -1.0, river -0.5, plains 0.1, hills 0.3, jungle hills 1.8. About 8 blocks per 0.1.", &format!("{p}.base_height"), Kind::Float { lo: -1.9, hi: 3.0, open_lo: false }, ops);
-        field_row(ui, cx, "Height variation", "How rough the ground is: desert 0.2, plains 0.3, extreme hills 1.5.", &format!("{p}.height_variation"), Kind::Float { lo: 0.0, hi: 4.0, open_lo: false }, ops);
+        field_row(ui, cx, "Base height", "Height of the ground relative to the sea level, in the units of the terrain blend: ocean -1.0, river -0.5, plains 0.1, hills 0.3, jungle hills 1.8. About 8 blocks per 0.1. Up to 3.0: with a variation of 4.0 the peaks reach about y 360 (needs a terrain height limit of 512).", &format!("{p}.base_height"), Kind::Float { lo: -1.9, hi: 3.0, open_lo: false }, ops);
+        field_row(ui, cx, "Height variation", "How rough the ground is: desert 0.2, plains 0.3, extreme hills 1.5. Up to 4.0. Taller peaks need a terrain height limit above 128 (Terrain page); the Peak height term of the shaping toolkit sets a wanted height directly.", &format!("{p}.height_variation"), Kind::Float { lo: 0.0, hi: 4.0, open_lo: false }, ops);
         // (WG-F2) the shaping toolkit and the surface rules
         crate::shaping_ui::rows(ui, cx, sel, p, biome, ops);
     }
