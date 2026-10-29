@@ -123,7 +123,7 @@ mod tests {
         // ceiling: 7 along x, 0 along z, hanging from the top of the block
         assert_eq!(button_shape(7), Some([0.3125, 0.875, 0.375, 0.6875, 1.0, 0.625]));
         assert_eq!(button_shape(0), Some([0.375, 0.875, 0.3125, 0.625, 1.0, 0.6875]));
-        assert_eq!(button_shape(0 | 8).unwrap()[1], 0.9375);
+        assert_eq!(button_shape(8).unwrap()[1], 0.9375);
         // the wall buttons (1..4) keep their own boxes
         for m in 1..=4 {
             assert_eq!(button_shape(m), None);
