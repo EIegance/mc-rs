@@ -31,6 +31,7 @@ class ByBinary(unittest.TestCase):
         self.assertEqual(testpar.narrow_targets(self.NAMES, ["oracle_attack", "common"]), ["common_sense", "oracle_attack"])
         self.assertEqual(testpar.narrow_targets(self.NAMES, ["no_such"]), [])
 
+    @unittest.skipIf(os.name == "nt", "runs cargo metadata: the workspace check is for the Linux VM, never cargo on the PC")
     def test_the_real_workspace_lists_its_test_targets(self):
         names = testpar.test_target_names(testpar.ROOT, testpar.cargo_env())
         self.assertIn("oracle_breed", names)
