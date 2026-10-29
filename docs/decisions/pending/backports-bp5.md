@@ -28,7 +28,7 @@ Spec: `docs/extensions/backports/PLAN.md` items 17-20 and the user answers 6, 8,
   movement, which `bp_arrow_momentum` adds (see above). No test for the TNT case (user: not needed).
 - **(b) Skeleton arrow speed**: a new DMD section `arrow-speed.*` in `mob-difficulty.properties` (`DmdConfig`, default on, a skeleton only; bursts and the
   normal shot alike). Launch speed = `1.6 * (1 + bonus)`, `bonus = max * x / (x + half)`, `x = level - start` (the shared curve of design section 3).
-  Defaults `start 10, max 0.5, half 40`: 1.0x up to level 10, +12.5 % at level 20 (x 10)... +21 % at 40, +29 % at 60, +35 % at 100, never above +50 %. The max and half are
+  Defaults `start 10, max 0.5, half 40`: 1.0x up to level 10, +10 % at 20, +17 % at 30, +21 % at 40, +28 % at 60, +35 % at 100, never above +50 %. The max and half are
   chosen smaller-growing than speed/damage (half 30) because the arrow already carries `damage.arrows` (+25 % at 30), and damage is ceil(speed * damage), so
   both multiply: at level 100 about 1.35 x 1.38 = 1.9x the vanilla arrow damage. A factor of 1.0 is skipped, not multiplied (vanilla bit for bit). The improved aim
   (`aim.*`) gets the real speed in `DmdAim.speed` and solves its flight for it. No test (user: not needed).

@@ -165,7 +165,7 @@ the shot is vanilla's, bit for bit.
 A skeleton's arrow leaves the bow at 1.6 blocks per tick. With this on it leaves at `1.6 * (1 + bonus)`, `bonus = max * x / (x + half-level)`,
 `x = level - start-level` (the same curve as speed and damage). The hit damage is 1.6.4's `ceil(speed * damage)` of the speed at the moment
 of the hit, so a faster arrow flies flatter and hits harder, on top of `damage.arrows`. The improved aim (above) solves its flight for the
-speed the arrow really gets. At the defaults: +0 % up to level 10, +12.5 % at 30, +21 % at 40, +29 % at 60, +35 % at 100 (never above +50 %).
+speed the arrow really gets. At the defaults: +0 % up to level 10, +10 % at 20, +17 % at 30, +21 % at 40, +28 % at 60, +35 % at 100 (never above +50 %).
 
 | Key | Default | Range | What it does |
 |---|---|---|---|
