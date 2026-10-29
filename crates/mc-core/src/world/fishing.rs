@@ -627,6 +627,8 @@ impl World {
                 Some(Entity::Player(hp)) => hp.base.damaged = true,
                 // a TNT's velocity goes to the clients now, not at its next tracker interval
                 Some(Entity::PrimedTnt(t)) => t.base.velocity_dirty = true,
+                // (a dropped item a modern hook caught: the same)
+                Some(Entity::Item(i)) if b.modern.is_some() => i.base.velocity_dirty = true,
                 _ => {}
             }
         }

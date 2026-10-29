@@ -3270,3 +3270,6 @@ mod bp4_tests;
 #[cfg(test)]
 #[path = "world/bp5_tests.rs"]
 mod bp5_tests;
+#[cfg(test)]
+#[path = "world/bp6_tests.rs"]
+mod bp6_tests;

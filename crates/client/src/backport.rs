@@ -227,4 +227,63 @@ mod tests {
         // (the jar's own vendor folder comes before the game directory's)
         assert_eq!(find_root(&jar, &game), Some(t.path().join("vendor-private/backports")));
     }
+
+    #[test]
+    fn the_creative_inventory_lists_the_wet_sponge_and_the_fishing_books_only_with_their_switches_on() {
+        use mc_core::bp_ext::render;
+        let tools = crate::item_gui_table::TABS[7].items;
+        let building = crate::item_gui_table::TABS[0].items;
+        // off: the lists of 1.6.4
+        render::scoped(Backports::none(), || {
+            assert_eq!(with_extras(7, tools).len(), tools.len());
+            assert_eq!(with_extras(0, building).len(), building.len());
+            assert!(extra_gui(19, 1, None).is_none());
+        });
+        render::scoped(Backports::all(), || {
+            let b = with_extras(0, building);
+            let at = b.iter().position(|e| *e == (19, 0, None)).unwrap();
+            assert_eq!(b[at + 1], (19, 1, None), "the wet sponge follows the sponge");
+            assert_eq!(b.len(), building.len() + 1);
+            let t = with_extras(7, tools);
+            assert_eq!(&t[t.len() - 2..], &[(403, 0, Some((61, 3))), (403, 0, Some((62, 3)))]);
+            // the search tab has every level
+            let all = with_extras(5, &crate::item_gui_table::SEARCH);
+            assert_eq!(all.iter().filter(|e| e.0 == 403 && matches!(e.2, Some((61 | 62, _)))).count(), 6);
+            // every one of them has an entry that names it
+            for e in b.iter().chain(t.iter()).chain(all.iter()) {
+                assert!(crate::item_render::gui(&crate::item_render::stack_of(e)).is_some(), "{e:?}");
+            }
+            let wet = crate::item_render::stack_of(&(19, 1, None));
+            let lang = crate::lang::Lang::load(b"");
+            assert_eq!(crate::item_render::hover_name(&wet, &lang), "Wet Sponge");
+            // (this language has no numerals, so the level shows as its key)
+            let book = crate::item_render::stack_of(&(403, 0, Some((61, 3))));
+            assert_eq!(crate::item_render::tooltip(&book, false, &lang)[1], "Luck of the Sea enchantment.level.3");
+            let book = crate::item_render::stack_of(&(403, 0, Some((62, 1))));
+            assert_eq!(crate::item_render::tooltip(&book, false, &lang)[1], "Lure enchantment.level.1");
+        });
+        // only the sponge's switch
+        render::scoped(Backports::none().with(Feature::Sponge, true), || {
+            assert_eq!(with_extras(7, tools).len(), tools.len());
+            assert_eq!(with_extras(0, building).len(), building.len() + 1);
+        });
+    }
+
+    #[test]
+    fn a_rod_tooltip_names_the_enchantments_and_the_wet_sponge_has_a_3d_block_only_with_its_sprite() {
+        use mc_core::bp_ext::render;
+        let lang = crate::lang::Lang::load(b"");
+        let mut rod = mc_core::item::ItemStack::new(346, 1, 0);
+        mc_core::enchant::add_enchantment(&mut rod, 62, 3);
+        let lines = crate::item_render::tooltip(&rod, false, &lang);
+        assert!(lines.iter().any(|l| l.starts_with("Lure")), "{lines:?}");
+        render::scoped(Backports::all(), || {
+            // no atlas sprite for it in a test: the 3D block falls back to the sponge's
+            assert!(extra_block_gui(19, 1).is_none());
+            assert_eq!(crate::item_render::block_gui(19, 1).map(|g| g.sprites[0]), Some(Some("sponge")));
+        });
+        assert_eq!(lang_default("enchantment.fishingSpeed"), Some("Lure"));
+        assert_eq!(lang.translate("tile.sponge.wet.name"), "Wet Sponge");
+        assert_eq!(lang.translate("tile.unknown.name"), "tile.unknown.name");
+    }
 }

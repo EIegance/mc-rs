@@ -871,7 +871,7 @@ impl World {
     }
 
     /// `FurnaceBlockEntity.canCook`.
-    fn furnace_can_cook(f: &crate::block_entity::FurnaceBlockEntity) -> bool {
+    pub(super) fn furnace_can_cook(f: &crate::block_entity::FurnaceBlockEntity) -> bool {
         let Some(input) = &f.inventory[0] else { return false };
         let Some(result) = Self::smelting_result_for(input) else { return false };
         match &f.inventory[2] {
@@ -889,7 +889,7 @@ impl World {
     }
 
     /// `FurnaceBlockEntity.finishCooking`.
-    fn furnace_finish_cooking(f: &mut crate::block_entity::FurnaceBlockEntity) {
+    pub(super) fn furnace_finish_cooking(f: &mut crate::block_entity::FurnaceBlockEntity) {
         if Self::furnace_can_cook(f) {
             let input_stack = f.inventory[0].as_ref().expect("input");
             let result = Self::smelting_result_for(input_stack).expect("recipe");
