@@ -15,6 +15,8 @@ pub enum Category {
     Weapon,
     Digger,
     Bow,
+    /// Luck of the Sea and Lure (`bp_fishing_enchants`).
+    FishingRod,
 }
 
 /// What `EnchantmentCategory.canEnchant(item)` sees of an item: its class.
@@ -24,6 +26,8 @@ pub enum ItemClass {
     Sword,
     Tool,
     Bow,
+    /// A fishing rod, while `bp_fishing_enchants` is on.
+    Rod,
     Other,
 }
 
@@ -40,6 +44,8 @@ pub fn item_class(id: i32) -> (ItemClass, i32) {
         // shovels, pickaxes, axes
         269 | 273 | 256 | 284 | 277 | 270 | 274 | 257 | 285 | 278 | 271 | 275 | 258 | 286 | 279 => (ItemClass::Tool, tool_tier(id)),
         261 => (ItemClass::Bow, 1),
+        // (`bp_fishing_enchants`: modern's rod can be enchanted at a table, enchantability 1)
+        crate::bp_ext::fishing::FISHING_ROD if crate::bp_ext::fishing::enchants_active() => (ItemClass::Rod, crate::bp_ext::fishing::ROD_ENCHANTABILITY),
         340 => (ItemClass::Other, 1),
         _ => (ItemClass::Other, 0),
     }
@@ -70,6 +76,7 @@ impl Category {
             ItemClass::Sword => self == Category::Weapon,
             ItemClass::Tool => self == Category::Digger,
             ItemClass::Bow => self == Category::Bow,
+            ItemClass::Rod => self == Category::FishingRod,
             ItemClass::Other => false,
         }
     }
@@ -85,12 +92,14 @@ pub fn category(id: i32) -> Category {
         16..=21 => Category::Weapon,
         32..=35 => Category::Digger,
         48..=51 => Category::Bow,
+        // (`bp_fishing_enchants`: Luck of the Sea, Lure)
+        61 | 62 => Category::FishingRod,
         _ => panic!("enchantment {id} is not ported"),
     }
 }
 
 fn props(id: i32) -> &'static crate::item_table::EnchantmentProps {
-    crate::item::enchantments_all().iter().find(|e| e.id == id).expect("an enchantment")
+    crate::item::enchantments_all().iter().find(|e| e.id == id).or_else(|| crate::bp_ext::fishing::props_of(id)).expect("an enchantment")
 }
 
 /// `getType()`: the weight.
@@ -124,6 +133,7 @@ pub fn min_xp(id: i32, level: i32) -> i32 {
         48 => 1 + (level - 1) * 10,
         49 => 12 + (level - 1) * 20,
         50 | 51 => 20,
+        61 | 62 => crate::bp_ext::fishing::min_xp(level),
         _ => panic!("enchantment {id} is not ported"),
     }
 }
@@ -135,7 +145,7 @@ pub fn max_xp(id: i32, level: i32) -> i32 {
         0..=4 => min_xp(id, level) + [20, 12, 10, 12, 15][id as usize],
         5 => min_xp(id, level) + 30,
         6 => min_xp(id, level) + 40,
-        7 | 19 | 20 | 21 | 32 | 33 | 34 | 35 => base + 50,
+        7 | 19 | 20 | 21 | 32 | 33 | 34 | 35 | 61 | 62 => base + 50,
         16..=18 => min_xp(id, level) + 20,
         48 => min_xp(id, level) + 15,
         49 => min_xp(id, level) + 25,

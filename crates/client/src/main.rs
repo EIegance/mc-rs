@@ -4463,7 +4463,9 @@ impl ApplicationHandler for App {
         let mut res = resources::Resources::open(&self.jar).unwrap_or_else(|e| fatal(&e));
         // (`new BuiltInResourcePack(assetsDir)`: the language files and the rest of the launcher's assets are the default pack's too)
         res.set_assets_dir(sound::find_assets(&self.jar, &self.game_dir));
-        let local = self.setup.install(&mut res).unwrap_or_else(|e| fatal(&e));
+        // (BP-6: the backports' folder, for the sprites they add to the block atlas)
+        backport::set_root(backport::find_root(&self.jar, &self.game_dir));
+        let local =self.setup.install(&mut res).unwrap_or_else(|e| fatal(&e));
         let _ = std::fs::create_dir_all(&self.game_dir);
         let options = options::GameOptions::new(&self.game_dir);
         // `new ResourcePacks(dir, defaultPack, serializers, options)` then `reloadResources()`: the pack `options.skin` names is

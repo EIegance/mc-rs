@@ -1867,6 +1867,8 @@ impl World {
         let meta = match block {
             // (`bp_mushroom_silk`: the cap and stem items place their own look; off, 0 as in 1.6.4)
             99 | 100 => crate::bp_ext::mushroom::placed_meta(self.backports, stack.metadata),
+            // (`bp_sponge`: the wet sponge item places a wet sponge)
+            19 if self.backports.is(mc_backports::Feature::Sponge) => stack.metadata & 1,
             _ => item_block_meta(block, stack.metadata),
         };
         let mut meta = self.placement_metadata(block, x, y, z, face, face_y, meta);

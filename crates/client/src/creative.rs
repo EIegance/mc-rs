@@ -75,14 +75,20 @@ fn top_row(tab: i32) -> bool {
 /// first tab with its category), as the tab lists show it.
 fn tab_of(stack: &ItemStack) -> Option<i32> {
     let ench = item_render::book_enchantment(stack);
-    TABS.iter().find(|t| t.items.iter().any(|e| e.0 == stack.id && (stack.id != mc_core::item::ENCHANTED_BOOK || e.2 == ench))).map(|t| t.id)
+    TABS.iter().find(|t| t.id != SEARCH_TAB && tab_entries(t.id).iter().any(|e| e.0 == stack.id && (stack.id != mc_core::item::ENCHANTED_BOOK || e.2 == ench))).map(|t| t.id)
+}
+
+/// The entries of a tab (`TABS`, `SEARCH` for the search tab) with what the backports add to the creative inventory.
+fn tab_entries(tab: i32) -> Vec<crate::item_gui_table::Entry> {
+    let base: &[crate::item_gui_table::Entry] = if tab == SEARCH_TAB { &SEARCH } else { TABS[tab as usize].items };
+    crate::backport::with_extras(tab, base)
 }
 
 /// `search()`'s list: every item of the search tab, in creative order, that has a tooltip line containing `text` (any case). The sorting
 /// editor's item picker lists the same items.
 pub fn search_items(text: &str, advanced: bool, lang: &crate::lang::Lang) -> Vec<ItemStack> {
     let text = text.to_lowercase();
-    SEARCH.iter().map(item_render::stack_of).filter(|s| item_render::tooltip(s, advanced, lang).iter().any(|l| l.to_lowercase().contains(&text))).collect()
+    tab_entries(SEARCH_TAB).iter().map(item_render::stack_of).filter(|s| item_render::tooltip(s, advanced, lang).iter().any(|l| l.to_lowercase().contains(&text))).collect()
 }
 
 pub struct CreativeScreen {
@@ -174,7 +180,7 @@ impl CreativeScreen {
         let old = selected_tab();
         SELECTED_TAB.with(|t| t.set(tab));
         self.st.dragged_slots.clear();
-        self.items = TABS[tab as usize].items.iter().map(item_render::stack_of).collect();
+        self.items = tab_entries(tab).iter().map(item_render::stack_of).collect();
         if tab == INVENTORY_TAB {
             if self.saved_slots.is_none() {
                 self.saved_slots = Some(self.slots.clone());

@@ -40,6 +40,9 @@ pub enum Kind {
     Portal { initial_size: f32, initial: (f64, f64, f64) },
     RainSplash,
     WaterSplash,
+    /// `bp_fishing` (modern `WakeParticle`, the `fishing` particle): the drops of the fish swimming to the bobber. No gravity, no ground check; the
+    /// size grows and the splash frames cycle with its age.
+    Wake,
     Redstone { initial_size: f32 },
     Smoke { initial_size: f32 },
     SnowShovel { initial_size: f32 },
@@ -511,6 +514,18 @@ pub fn water_splash(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64)
     p
 }
 
+/// `WakeParticle(world, x, y, z, vx, vy, vz)` (`bp_fishing`): the rain splash's construction with no gravity and the velocity the server sent.
+pub fn wake(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+    let mut p = rain_splash(rnd, x, y, z);
+    p.kind = Kind::Wake;
+    p.gravity = 0.0;
+    p.lifetime = (8.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
+    p.velocity_x = vx;
+    p.velocity_y = vy;
+    p.velocity_z = vz;
+    p
+}
+
 /// `RedstoneParticle(world, x, y, z, scale, r, g, b)`.
 pub fn redstone(rnd: Rnd, x: f64, y: f64, z: f64, scale: f32, r: f32, g: f32, b: f32) -> Particle {
     let mut p = Particle::new_moving(Kind::Redstone { initial_size: 0.0 }, x, y, z, 0.0, 0.0, 0.0, rnd);
@@ -878,6 +893,27 @@ fn tick_with(p: &mut Particle, world: &mut World, rnd: Rnd, spawns: &mut Vec<Spa
             p.age += 1;
         }
         Kind::RainSplash | Kind::WaterSplash => rain_tick(p, world, rnd),
+        // `WakeParticle.tick`: `i = 60 - lifetime`; removed when `lifetime-- <= 0`, else it moves, slows by 0.98, grows (`setSize(i * 0.001)`) and shows frame `i % 4`
+        Kind::Wake => {
+            p.last_x = p.x;
+            p.last_y = p.y;
+            p.last_z = p.z;
+            let i = 60 - p.lifetime;
+            let was = p.lifetime;
+            p.lifetime -= 1;
+            if was <= 0 {
+                p.removed = true;
+            } else {
+                let (vx, vy, vz) = (p.velocity_x, p.velocity_y, p.velocity_z);
+                p.set_position(p.x + vx, p.y + vy, p.z + vz);
+                p.velocity_x *= f(0.98);
+                p.velocity_y *= f(0.98);
+                p.velocity_z *= f(0.98);
+                let s = i as f32 * 0.001;
+                p.set_size(s, s);
+                p.set_texture_coordinates(19 + i.rem_euclid(4));
+            }
+        }
         Kind::Redstone { .. } => {
             p.last_x = p.x;
             p.last_y = p.y;
@@ -1197,6 +1233,7 @@ pub fn instance(p: &Particle, atlas: &crate::atlas::Atlas, tick: f32, cam: (f64,
         | Kind::Explosion
         | Kind::RainSplash
         | Kind::WaterSplash
+        | Kind::Wake
         | Kind::DepthSuspend
         | Kind::Suspended
         | Kind::WaterBubble

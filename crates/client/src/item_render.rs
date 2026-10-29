@@ -86,6 +86,12 @@ pub fn gui(stack: &ItemStack) -> Option<&'static ItemGui> {
     if stack.id == 373 {
         return Some(crate::potion_gui::of(stack));
     }
+    // (the backports' own items: the wet sponge and the books of Luck of the Sea and Lure)
+    if stack.id == 19 || stack.id == mc_core::item::ENCHANTED_BOOK {
+        if let Some(g) = crate::backport::extra_gui(stack.id, stack.metadata, book_enchantment(stack)) {
+            return Some(g);
+        }
+    }
     let idx = item_index();
     idx.get(&(stack.id, stack.metadata, book_enchantment(stack)))
         .or_else(|| idx.get(&(stack.id, stack.metadata, None)))
@@ -97,6 +103,11 @@ pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     // (`bp_mushroom_silk`: the cap (14) and stem (15) items of a huge mushroom draw as their placed block, skin on every side)
     if matches!(id, 99 | 100) && matches!(meta, 14 | 15) && mc_core::bp_ext::mushroom::subtypes() {
         return Some(&crate::backport::MUSHROOM_GUI[((id - 99) * 2 + (meta - 14)) as usize]);
+    }
+    if id == 19 {
+        if let Some(g) = crate::backport::extra_block_gui(id, meta) {
+            return Some(g);
+        }
     }
     let idx = block_index();
     idx.get(&(id, meta)).or_else(|| idx.get(&(id, 0))).map(|&i| &BLOCKS[i])
@@ -298,6 +309,9 @@ pub fn rarity(stack: &ItemStack) -> i32 {
 
 /// The translation key of an enchantment id (`Enchantment.getTranslationKey`), read from the table's enchanted book of that enchantment.
 fn enchantment_key(id: i32) -> Option<String> {
+    if let Some(k) = crate::backport::enchantment_key(id) {
+        return Some(k.to_string());
+    }
     let book = ITEMS.iter().find(|g| g.id == mc_core::item::ENCHANTED_BOOK && g.ench.is_some_and(|(e, _)| e == id))?;
     let line = book.tooltip.get(1)?;
     let start = line.find('\u{e000}')? + '\u{e000}'.len_utf8();

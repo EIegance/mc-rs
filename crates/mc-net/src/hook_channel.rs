@@ -29,9 +29,47 @@ pub fn decode(d: &[u8]) -> Option<(i32, i32)> {
     Some((int(1), int(5)))
 }
 
+/// `MCRS|Bite` (BP-6, `bp_fishing`): whether the fish at a modern bobber bites, so a client pulls the bobber down as the server does.
+/// server -> client `[VERSION][bobber network id i32][biting u8]`, big endian; sent to the players tracking the bobber when the state changes and to a
+/// player who starts tracking a biting bobber. A client ignores a message it cannot decode.
+pub const BITE_CHANNEL: &str = "MCRS|Bite";
+/// The payload's length.
+pub const BITE_LEN: usize = 1 + 4 + 1;
+
+pub fn encode_bite(bobber: i32, biting: bool) -> Vec<u8> {
+    let mut v = Vec::with_capacity(BITE_LEN);
+    v.push(VERSION);
+    v.extend_from_slice(&bobber.to_be_bytes());
+    v.push(u8::from(biting));
+    v
+}
+
+/// `(bobber, biting)` of a payload; `None` for another length or VERSION.
+pub fn decode_bite(d: &[u8]) -> Option<(i32, bool)> {
+    if d.len() != BITE_LEN || d[0] != VERSION || d[5] > 1 {
+        return None;
+    }
+    Some((i32::from_be_bytes([d[1], d[2], d[3], d[4]]), d[5] == 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bite_message_round_trips_and_refuses_the_wrong_shape() {
+        assert!(BITE_CHANNEL.len() <= 20);
+        assert_eq!(decode_bite(&encode_bite(7, true)), Some((7, true)));
+        assert_eq!(decode_bite(&encode_bite(-3, false)), Some((-3, false)));
+        assert_eq!(decode_bite(&[]), None);
+        assert_eq!(decode_bite(&encode_bite(1, true)[..5]), None);
+        let mut bad = encode_bite(1, true);
+        bad[5] = 2;
+        assert_eq!(decode_bite(&bad), None);
+        bad[5] = 1;
+        bad[0] = 9;
+        assert_eq!(decode_bite(&bad), None);
+    }
 
     #[test]
     fn round_trips_and_refuses_the_wrong_shape() {

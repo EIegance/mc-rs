@@ -163,7 +163,7 @@ impl World {
         if self.log_changes {
             self.entity_events.push(ev);
             self.flush_entity_events();
-        } else if self.log_sounds && matches!(ev, EntityEvent::Sound { .. } | EntityEvent::WorldEvent { .. } | EntityEvent::GlobalEvent { .. }) {
+        } else if self.log_sounds && matches!(ev, EntityEvent::Sound { .. } | EntityEvent::WorldEvent { .. } | EntityEvent::GlobalEvent { .. } | EntityEvent::Particle { .. }) {
             self.heard.push(ev);
         }
     }

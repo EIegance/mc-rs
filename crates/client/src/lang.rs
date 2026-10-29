@@ -57,7 +57,7 @@ impl Lang {
 
     /// `I18n.translate(key)`.
     pub fn translate(&self, key: &str) -> String {
-        self.map.get(key).cloned().unwrap_or_else(|| key.to_string())
+        self.map.get(key).cloned().or_else(|| crate::backport::lang_default(key).map(str::to_string)).unwrap_or_else(|| key.to_string())
     }
 
     /// `I18n.translate(key, args)`: `String.format` with `%s`, `%d` and `%n$s` (as the .lang files use them).

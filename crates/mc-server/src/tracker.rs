@@ -587,6 +587,8 @@ pub struct Tracked {
     tracked_attrs: Vec<(&'static str, f64)>,
     /// A fishing bobber: the network id of the entity it hooks that the trackers were last told (`MCRS|Hook`, `bp_rod_pull`); -1 none.
     hook_nid: i32,
+    /// A fishing bobber: whether the trackers were last told that its fish bites (`MCRS|Bite`, `bp_fishing`).
+    bite_sent: bool,
 }
 
 /// `EntityMap`.
@@ -621,6 +623,12 @@ fn dv(v: f64) -> i32 {
     (c * 8000.0) as i32
 }
 
+/// `MCRS|Bite`: the fish at the bobber `nid` bites (`bp_fishing`).
+fn bite_packet(nid: i32, biting: bool) -> CustomPayload {
+    let data = mc_net::hook_channel::encode_bite(nid, biting);
+    CustomPayload { channel: js(mc_net::hook_channel::BITE_CHANNEL), size: data.len() as i32, data: Some(data) }
+}
+
 /// `MCRS|Hook`: the bobber `nid` hooks the entity `hooked` (-1: none).
 fn hook_packet(nid: i32, hooked: i32) -> CustomPayload {
     let data = mc_net::hook_channel::encode(nid, hooked);
@@ -628,9 +636,14 @@ fn hook_packet(nid: i32, hooked: i32) -> CustomPayload {
 }
 
 impl Net {
+    /// Whether the fish at the modern bobber `eid` bites now (`bp_fishing`; false for a 1.6.4 bobber).
+    fn bobber_biting(world: &World, eid: u64) -> bool {
+        matches!(world.entity_map.get(&eid), Some(Entity::Bobber(b)) if b.modern.as_ref().is_some_and(|m| m.biting))
+    }
+
     /// The network id of the entity the bobber `eid` hooks while `bp_rod_pull` is on (-1: none, or the switch is off: nothing is ever sent).
     fn hooked_nid(world: &World, eid: u64) -> i32 {
-        if !world.backports.is(mc_backports::Feature::RodPull) {
+        if !world.backports.is(mc_backports::Feature::RodPull) && !world.backports.is(mc_backports::Feature::Fishing) {
             return -1;
         }
         match world.entity_map.get(&eid) {
@@ -705,6 +718,26 @@ impl Net {
             };
             let (dx, dy, dz) = (x - px, y - py, z - pz);
             if dx * dx + dy * dy + dz * dz < range * range {
+                self.send(i, tick, &pkt);
+            }
+        }
+    }
+
+    /// `bp_fishing`: a particle packet (63) to the players of the world within 32 blocks (modern `ServerLevel.sendParticles`).
+    #[allow(clippy::too_many_arguments)]
+    fn send_particles_near(&mut self, world: &World, name: &str, x: f64, y: f64, z: f64, ox: f32, oy: f32, oz: f32, speed: f32, count: i32) {
+        let pkt = mc_net::packets_gen::Particle { r#type: js(name), x: x as f32, y: y as f32, z: z as f32, velocityX: ox, velocityY: oy, velocityZ: oz, velocityScale: speed, count };
+        let tick = self.ticks;
+        for i in 0..self.players.len() {
+            if !self.in_world(world, i) {
+                continue;
+            }
+            let (px, py, pz) = match world.entity_map.get(&self.players[i].eid) {
+                Some(Entity::Player(p)) => (p.base.x, p.base.y, p.base.z),
+                _ => continue,
+            };
+            let (dx, dy, dz) = (x - px, y - py, z - pz);
+            if dx * dx + dy * dy + dz * dz < 32.0 * 32.0 {
                 self.send(i, tick, &pkt);
             }
         }
@@ -841,6 +874,7 @@ impl Net {
                     self.send_world_event(world, i, mc_net::packets_gen::WorldEvent { event, data, x, y, z, global: true });
                 }
             }
+            EntityEvent::Particle { name, x, y, z, ox, oy, oz, speed, count } => self.send_particles_near(world, name, x, y, z, ox, oy, oz, speed, count),
             EntityEvent::Scoreboard => {
                 let p = world.scoreboard_packets.pop_front().expect("the packet of the scoreboard event");
                 let tick = self.ticks;
@@ -1206,6 +1240,7 @@ impl Net {
             initialized: false,
             ticks_without_vehicle: 0,
             hook_nid: -1,
+            bite_sent: false,
             vehicle: None,
             riding: false,
             moved: false,
@@ -1383,6 +1418,9 @@ impl Net {
                     let hooked = Self::hooked_nid(world, eid);
                     if hooked >= 0 {
                         self.send(pidx, tick, &hook_packet(nid, hooked));
+                    }
+                    if Self::bobber_biting(world, eid) {
+                        self.send(pidx, tick, &bite_packet(nid, true));
                     }
                 }
                 if let Entity::Player(pl) = &world.entity_map[&eid] {
@@ -1837,6 +1875,12 @@ impl Net {
             if hooked != self.tracked_mut(nid).hook_nid {
                 self.tracked_mut(nid).hook_nid = hooked;
                 self.tracker_send(nid, &hook_packet(nid, hooked));
+            }
+            // a modern bobber's fish starts or stops biting (bp_fishing): `MCRS|Bite`
+            let biting = Self::bobber_biting(world, eid);
+            if biting != self.tracked_mut(nid).bite_sent {
+                self.tracked_mut(nid).bite_sent = biting;
+                self.tracker_send(nid, &bite_packet(nid, biting));
             }
         }
         let damaged = world.entity_map[&eid].base().damaged;

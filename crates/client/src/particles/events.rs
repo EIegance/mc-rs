@@ -97,6 +97,13 @@ impl ParticleManager {
                 }
             }
             2005 => self.bone_meal(world, x, y, z, data),
+            // bp_sponge (modern `LevelEvent.PARTICLES_WATER_EVAPORATING`, only our server sends it): a wet sponge dries, eight clouds rise from the block
+            2009 => {
+                for _ in 0..8 {
+                    let (px, pz) = (x as f64 + self.wrnd.next_double(), z as f64 + self.wrnd.next_double());
+                    self.try_add(world, "cloud", px, y as f64 + 1.2, pz, 0.0, 0.0, 0.0);
+                }
+            }
             _ => {}
         }
     }

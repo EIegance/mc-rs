@@ -528,6 +528,23 @@ pub fn load_sprite(res: &mut crate::resources::Resources, dir: &str, name: &str)
     Some(LoadedSprite { width: w, frames, anim })
 }
 
+/// BP-6: a still, square sprite from a file of the backports' folder (`vendor-private/backports`); None when it is not there or not a square image.
+pub fn load_sprite_file(path: &std::path::Path) -> Option<LoadedSprite> {
+    let bytes = std::fs::read(path).ok()?;
+    let img = Image::decode_png(&bytes).ok()?;
+    if img.width == 0 || img.height != img.width {
+        return None;
+    }
+    let w = img.width as i32;
+    let mut px = Vec::with_capacity((w * w) as usize);
+    for y in 0..w {
+        for x in 0..w {
+            px.push(img.argb(x as u32, y as u32));
+        }
+    }
+    Some(LoadedSprite { width: w, frames: vec![px], anim: None })
+}
+
 /// EXT-CTM: the variant sprites (`ctm::variant_name`) of the bases `level` asks for, made of their first frames; a base the resources do not
 /// have, or that animates, gets none (the mesher then draws the base sprite).
 fn ctm_variants(sprites: &[Sprite], level: crate::ctm::CtmLevel) -> Vec<Sprite> {
@@ -590,6 +607,12 @@ impl Atlas {
             let Some(l) = load_sprite(res, dir, name) else { continue };
             let frame_order = l.anim.as_ref().filter(|a| a.explicit).map(|a| a.index.clone()).unwrap_or_default();
             sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: l.width, height: l.width, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: l.frames, frame_order, anim: l.anim, flip_h: false });
+        }
+        // BP-6: the backports' sprites whose setting is on and whose file is there (the vanilla atlas is untouched otherwise)
+        if dir == "blocks" {
+            for (name, l) in crate::backport::block_sprites() {
+                sprites.push(Sprite { name, x: 0, y: 0, width: l.width, height: l.width, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: l.frames, frame_order: Vec::new(), anim: None, flip_h: false });
+            }
         }
         let variants = ctm_variants(&sprites, ctm);
         sprites.extend(variants);

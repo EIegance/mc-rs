@@ -111,7 +111,7 @@ pub fn group_of(name: &str) -> Group {
         n if n.starts_with("tilecrack") => Group::BlockBreak,
         "explode" | "largeexplode" | "hugeexplosion" => Group::Explosion,
         "smoke" | "largesmoke" => Group::Smoke,
-        "bubble" | "splash" | "suspended" | "dripWater" | "dripLava" => Group::Water,
+        "bubble" | "splash" | "wake" | "suspended" | "dripWater" | "dripLava" => Group::Water,
         "spell" | "instantSpell" | "mobSpell" | "mobSpellAmbient" | "witchMagic" => Group::Potion,
         "crit" | "magicCrit" => Group::Crit,
         "portal" => Group::Portal,
@@ -469,6 +469,8 @@ impl ParticleManager {
             Some(kinds::footstep(r, x, y, z))
         } else if name == "splash" {
             Some(kinds::water_splash(r, x, y, z, vx, vy, vz))
+        } else if name == "wake" {
+            Some(kinds::wake(r, x, y, z, vx, vy, vz))
         } else if name == "largesmoke" {
             Some(kinds::smoke(r, x, y, z, vx, vy, vz, 2.5))
         } else if name == "cloud" {

@@ -1151,6 +1151,12 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             let n = ["leaves_oak_opaque", "leaves_spruce_opaque", "leaves_birch_opaque", "leaves_jungle_opaque"];
             return self.atlas.sprite(n[(meta & 3) as usize]);
         }
+        // `bp_sponge`: the wet sponge (19:1) has a sprite of its own when the backports' file is in the atlas; without it (or with the switch off) it is the sponge
+        if id == 19 && meta & 1 == 1 && mc_core::bp_ext::render::is(mc_backports::Feature::Sponge) {
+            if let Some(s) = self.atlas.try_sprite(crate::backport::WET_SPONGE_SPRITE) {
+                return s;
+            }
+        }
         match info(id).and_then(|b| b.sprite(face, meta)) {
             Some(n) => self.atlas.sprite(n),
             None => self.atlas.missing(),

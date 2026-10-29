@@ -84,7 +84,7 @@ impl Kind {
 }
 
 /// The vanilla tables: (id, label, kind).
-pub const VANILLA: [(&str, &str, Kind); 33] = [
+pub const VANILLA: [(&str, &str, Kind); 37] = [
     ("minecraft:chests/simple_dungeon", "Dungeon chest", Kind::Chest),
     ("minecraft:chests/desert_pyramid", "Desert temple chest", Kind::Chest),
     ("minecraft:chests/jungle_temple", "Jungle temple chest", Kind::Chest),
@@ -97,6 +97,10 @@ pub const VANILLA: [(&str, &str, Kind); 33] = [
     ("minecraft:chests/spawn_bonus_chest", "Bonus chest", Kind::Chest),
     ("minecraft:chests/nether_bridge", "Nether fortress chest", Kind::Chest),
     ("minecraft:gameplay/fishing", "Fishing", Kind::Fishing),
+    ("minecraft:gameplay/fishing_modern", "Modern fishing (bp_fishing): fish, junk or treasure", Kind::Fishing),
+    ("minecraft:gameplay/fishing/fish", "Modern fishing: the fish", Kind::Fishing),
+    ("minecraft:gameplay/fishing/junk", "Modern fishing: the junk", Kind::Fishing),
+    ("minecraft:gameplay/fishing/treasure", "Modern fishing: the treasure", Kind::Fishing),
     ("minecraft:entities/zombie", "Zombie drops", Kind::Entity),
     ("minecraft:entities/zombie_pigman", "Zombie pigman drops", Kind::Entity),
     ("minecraft:entities/skeleton", "Skeleton drops", Kind::Entity),
@@ -237,6 +241,8 @@ pub enum Cond {
     KilledByPlayer,
     /// The mob is burning (true) / not burning (false).
     OnFire(bool),
+    /// A fishing hook floats in open water (modern `fishing_hook` `in_open_water`): the treasure of a catch needs it.
+    OpenWater(bool),
     /// A mob state ([`STATES`]) between min and max (both included).
     State { state: String, min: i32, max: i32 },
     /// 1.6.4's `nextInt(bound + looting * looting_bound) <test> value`.
@@ -403,9 +409,11 @@ fn parse_cond(v: &Value, depth: usize, what: &str) -> Result<Cond, String> {
         "killed_by_player" => Cond::KilledByPlayer,
         "entity_properties" => {
             let fire = o.get("predicate").and_then(|p| p.get("flags")).and_then(|f| f.get("is_on_fire")).and_then(Value::as_bool);
-            match fire {
-                Some(b) => Cond::OnFire(b),
-                None => return Err(format!("{what}: entity_properties here only knows predicate.flags.is_on_fire")),
+            let open_water = o.get("predicate").and_then(|p| p.get("type_specific")).and_then(|f| f.get("in_open_water")).and_then(Value::as_bool);
+            match (fire, open_water) {
+                (Some(b), _) => Cond::OnFire(b),
+                (None, Some(b)) => Cond::OpenWater(b),
+                (None, None) => return Err(format!("{what}: entity_properties here only knows predicate.flags.is_on_fire and predicate.type_specific.in_open_water")),
             }
         }
         "mob_state" => {
@@ -699,6 +707,11 @@ fn cond_json(c: &Cond) -> Value {
             put("condition", json!("minecraft:entity_properties"));
             put("entity", json!("this"));
             put("predicate", json!({"flags": {"is_on_fire": b}}));
+        }
+        Cond::OpenWater(b) => {
+            put("condition", json!("minecraft:entity_properties"));
+            put("entity", json!("this"));
+            put("predicate", json!({"type_specific": {"type": "minecraft:fishing_hook", "in_open_water": b}}));
         }
         Cond::State { state, min, max } => {
             put("condition", json!("minecraft:mob_state"));

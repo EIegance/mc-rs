@@ -117,6 +117,9 @@ pub struct LootPage {
     looting: i32,
     by_player: bool,
     on_fire: bool,
+    /// Fishing: the rod's Luck of the Sea level and whether the hook floats in open water.
+    luck: i32,
+    open_water: bool,
     as_chest: bool,
     seed: i64,
     states: [i32; 6],
@@ -125,7 +128,7 @@ pub struct LootPage {
 
 impl Default for LootPage {
     fn default() -> Self {
-        LootPage { items: Vec::new(), sel: None, msg: None, new_name: String::new(), vanilla_pick: 0, rolls: 1000, looting: 0, by_player: true, on_fire: false, as_chest: true, seed: 1, states: [1, 1, 0, 0, 0, 0], result: None }
+        LootPage { items: Vec::new(), sel: None, msg: None, new_name: String::new(), vanilla_pick: 0, rolls: 1000, looting: 0, by_player: true, on_fire: false, luck: 0, open_water: true, as_chest: true, seed: 1, states: [1, 1, 0, 0, 0, 0], result: None }
     }
 }
 
@@ -191,7 +194,7 @@ impl LootPage {
         for (i, (key, _)) in STATES.iter().enumerate() {
             states.push((*key, self.states[i]));
         }
-        Context { looting: self.looting, by_player: self.by_player, on_fire: self.on_fire, states }
+        Context { looting: self.looting, by_player: self.by_player, on_fire: self.on_fire, states, luck: self.luck as f32, open_water: self.open_water }
     }
 
     fn others(&self, skip: Option<usize>) -> Vec<(String, LootTable)> {
@@ -312,6 +315,9 @@ impl LootPage {
                 ui.add(egui::DragValue::new(&mut self.looting).range(0..=3));
                 ui.checkbox(&mut self.by_player, "killed by a player").on_hover_text("Some drops need a player kill");
                 ui.checkbox(&mut self.on_fire, "burning").on_hover_text("A burning pig drops cooked meat");
+                ui.label("Luck").on_hover_text("Fishing: the rod's Luck of the Sea level. An entry's weight becomes its weight plus its quality times the luck");
+                ui.add(egui::DragValue::new(&mut self.luck).range(0..=10));
+                ui.checkbox(&mut self.open_water, "open water").on_hover_text("Fishing: the hook floats in open water, which the treasure needs");
                 ui.checkbox(&mut self.as_chest, "as chests").on_hover_text("Chest tables: the stacks go to random slots of a chest and can replace each other, as in the game. Off: every stack counts");
                 ui.label("Seed").on_hover_text("The same seed gives the same rolls");
                 ui.add(egui::DragValue::new(&mut self.seed));
@@ -393,11 +399,12 @@ fn new_cond(kind: usize) -> Cond {
         5 => Cond::RandomInt { bound: 2, looting_bound: 0, test: Cmp::Eq, value: 0 },
         6 => Cond::AnyOf(Vec::new()),
         7 => Cond::AllOf(Vec::new()),
+        9 => Cond::OpenWater(true),
         _ => Cond::Inverted(Box::new(Cond::KilledByPlayer)),
     }
 }
 
-const COND_NAMES: [&str; 9] = ["Killed by a player", "Mob is burning", "Random chance", "Random chance with Looting", "Mob state", "1.6.4 random draw", "Any of", "All of", "Not"];
+const COND_NAMES: [&str; 10] = ["Killed by a player", "Mob is burning", "Random chance", "Random chance with Looting", "Mob state", "1.6.4 random draw", "Any of", "All of", "Not", "Hook in open water"];
 
 fn new_func(kind: usize) -> Func {
     Func::new(match kind {
@@ -427,7 +434,7 @@ fn conds_ui(ui: &mut egui::Ui, salt: &str, conds: &mut Vec<Cond>, depth: usize) 
     if conds.len() < cl::MAX_CONDITIONS {
         egui::ComboBox::from_id_salt(("addcond", salt)).selected_text("Add a condition ...").show_ui(ui, |ui| {
             for (k, name) in COND_NAMES.iter().enumerate() {
-                if depth >= cl::MAX_NESTING && k >= 6 {
+                if depth >= cl::MAX_NESTING && (6..=8).contains(&k) {
                     continue;
                 }
                 if ui.selectable_label(false, *name).clicked() {
@@ -451,6 +458,14 @@ fn cond_ui(ui: &mut egui::Ui, salt: &str, c: &mut Cond, depth: usize) -> bool {
                     ui.selectable_value(b, true, "mob is burning");
                     ui.selectable_value(b, false, "mob is not burning");
                 });
+            }
+            Cond::OpenWater(b) => {
+                egui::ComboBox::from_id_salt(("water", salt)).selected_text(if *b { "hook in open water" } else { "hook not in open water" }).show_ui(ui, |ui| {
+                    ui.selectable_value(b, true, "hook in open water");
+                    ui.selectable_value(b, false, "hook not in open water");
+                })
+                .response
+                .on_hover_text("Fishing: the bobber floats in water with nothing but air above it, over a 5 by 5 area (the treasure needs it)");
             }
             Cond::RandomChance(p) => {
                 ui.label("random chance").on_hover_text("Draws one random number; holds when it is below the chance");
@@ -708,6 +723,8 @@ fn entry_ui(ui: &mut egui::Ui, salt: &str, e: &mut Entry) {
         }
         ui.label("weight").on_hover_text("Its share of the pool: an entry of weight 10 is picked twice as often as one of weight 5");
         int_drag(ui, &mut e.weight, 1, cl::MAX_WEIGHT, "The weight");
+        ui.label("quality").on_hover_text("Fishing: how luck changes the weight. Luck of the Sea level 2 turns weight 10 and quality -2 into 6, and weight 5 and quality 2 into 9");
+        int_drag(ui, &mut e.quality, -1000, 1000, "Added to the weight once per level of luck");
     });
 }
 
