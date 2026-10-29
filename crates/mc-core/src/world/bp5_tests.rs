@@ -217,8 +217,8 @@ fn a_shot_arrow_keeps_the_shooters_movement_only_with_the_switch_on() {
 /// Dirt (3) drops one dirt (3); a primed TNT at the top of a dirt plateau blows a crater: the items dropped vs the blocks lost.
 fn crater(b: Backports, source: Option<u64>, tnt: bool) -> (usize, usize) {
     let (mut w, _p) = plateau(b, 3);
-    let count = |w: &World| (0..16).flat_map(|x| (0..16).flat_map(move |z| (50..64).map(move |y| (x, y, z)))).filter(|&(x, y, z)| w.get_block(x, y, z) == 3).count();
-    let before = count(&w);
+    let count = |w: &mut World| (0..16).flat_map(|x| (0..16).flat_map(move |z| (50..64).map(move |y| (x, y, z)))).filter(|&(x, y, z)| w.get_block(x, y, z) == 3).count();
+    let before = count(&mut w);
     if tnt {
         let mut t = crate::entity::PrimedTntEntity::new(8.5, 64.5, 8.5);
         t.fuse = 0;
@@ -228,7 +228,7 @@ fn crater(b: Backports, source: Option<u64>, tnt: bool) -> (usize, usize) {
     } else {
         w.explode(source, 8.5, 64.5, 8.5, 4.0);
     }
-    let lost = before - count(&w);
+    let lost = before - count(&mut w);
     let dropped: usize = w.entity_map.values().map(|e| if let Entity::Item(i) = e { i.stack.size as usize } else { 0 }).sum();
     (lost, dropped)
 }
