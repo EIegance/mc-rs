@@ -380,7 +380,7 @@ impl Validator<'_> {
         for (j, l) in e.recipe.iter().enumerate() {
             let r = format!("{q}.recipe[{j}]");
             for (a, v) in l.scale.iter().enumerate() {
-                self.float(&format!("{r}.scale[{a}]"), *v, 2.0, 512.0);
+                self.float(&format!("{r}.scale[{a}]"), *v, 4.0, 512.0);
             }
             self.int(&format!("{r}.octaves"), l.octaves, 1, 4);
             self.float(&format!("{r}.threshold"), l.threshold, -1.0, 2.0);

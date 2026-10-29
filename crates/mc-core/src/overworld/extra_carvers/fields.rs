@@ -2,17 +2,20 @@
 //! [`NoiseLayer`]s (`ExtraCarver::compiled_layers`) combined into one field; a cell is hollow where the field is above zero. A function of the
 //! block position alone: no starts, nothing depends on the neighbouring chunks.
 //!
-//! The field is evaluated at the points of a grid four blocks apart (the chunk's 5 x 5 columns of points and the rows of the carver's range) and
-//! interpolated trilinearly in between; a 4 x 4 x 4 cell whose eight corners are all at or below zero is skipped whole (the interpolation cannot
-//! reach above its corners).
+//! Each layer's smooth noise is evaluated at the points of a grid four blocks apart (the chunk's 5 x 5 columns of points and the rows of the
+//! carver's range) and interpolated trilinearly in between; the ridge, the height ramps, the threshold, the gain and the combination are applied
+//! per block to the interpolated noise (so a thin ridge stays thin). A 4 x 4 x 4 cell whose bounds say the combined field cannot rise above zero
+//! is skipped whole.
 
 use super::noise;
 use super::{hash, Rule, Sink};
-use crate::gen_config::{Combine, ExtraCarver, NoiseLayer};
+use crate::gen_config::{Combine, ExtraCarver, NoiseLayer, MAX_CAVE_LAYERS};
 
 const SALT_FIELD: u64 = 0x4cf5_ad43_2745_937f;
 /// The interpolation weights of the four blocks of a cell (block centres).
 const W: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
+/// A cell is skipped when its field cannot get above this (a little below zero: the interpolation may round a bit past its corners).
+const SKIP_BELOW: f32 = -1.0e-4;
 
 /// A layer with the seeds of its octaves and its warp.
 struct Prep<'a> {
@@ -24,6 +27,7 @@ struct Prep<'a> {
 fn prepare<'a>(seed: u64, idx: usize, layers: &'a [NoiseLayer]) -> Vec<Prep<'a>> {
     layers
         .iter()
+        .take(MAX_CAVE_LAYERS)
         .enumerate()
         .map(|(li, l)| {
             let mut oct = [0u64; 4];
@@ -39,8 +43,9 @@ fn prepare<'a>(seed: u64, idx: usize, layers: &'a [NoiseLayer]) -> Vec<Prep<'a>>
         .collect()
 }
 
-/// One layer's field at a position (`row` is the row of the carver's block array): `(noise * fade - threshold) * gain`.
-fn layer_value(p: &Prep, x: f64, row: f64, z: f64) -> f32 {
+/// One layer's smooth noise (0..1) at a position (`row` is the row of the carver's block array): octaves of value noise, the position pushed
+/// around by the warp.
+fn raw_noise(p: &Prep, x: f64, row: f64, z: f64) -> f32 {
     let l = p.l;
     let (mut px, mut py, mut pz) = (x, row, z);
     if l.warp > 0.0 {
@@ -59,11 +64,14 @@ fn layer_value(p: &Prep, x: f64, row: f64, z: f64) -> f32 {
         amp *= 0.5;
         f *= 2.0;
     }
-    n /= norm;
-    if l.ridge {
-        n = 1.0 - (2.0 * n - 1.0).abs();
-    }
-    (n * l.fade_at(row) as f32 - l.threshold as f32) * l.gain as f32
+    n / norm
+}
+
+/// A layer's field from its noise: `(ridge(n) * fade - threshold) * gain`.
+#[inline]
+fn finish(l: &NoiseLayer, n: f32, fade: f32) -> f32 {
+    let n = if l.ridge { 1.0 - (2.0 * n - 1.0).abs() } else { n };
+    (n * fade - l.threshold as f32) * l.gain as f32
 }
 
 #[inline]
@@ -72,40 +80,66 @@ fn combine(acc: f32, f: f32, op: Combine) -> f32 {
         Combine::Add => acc + f,
         Combine::Min => acc.min(f),
         Combine::Max => acc.max(f),
-        Combine::Subtract => acc - f,
+        Combine::Subtract => acc - f.max(0.0),
     }
 }
 
-/// The combined field of the stack at a position.
-fn stack(preps: &[Prep], x: f64, row: f64, z: f64) -> f32 {
+/// The bounds of a layer's field over a cell: its noise lies in `nmin..=nmax` and its height ramp in `fmin..=fmax`.
+fn layer_bounds(l: &NoiseLayer, nmin: f32, nmax: f32, fmin: f32, fmax: f32) -> (f32, f32) {
+    let (rmin, rmax) = if l.ridge {
+        let r = |n: f32| 1.0 - (2.0 * n - 1.0).abs();
+        let (a, b) = (r(nmin), r(nmax));
+        (a.min(b), if nmin <= 0.5 && 0.5 <= nmax { 1.0 } else { a.max(b) })
+    } else {
+        (nmin, nmax)
+    };
+    let (g, t) = (l.gain as f32, l.threshold as f32);
+    ((rmin * fmin - t) * g, (rmax * fmax - t) * g)
+}
+
+/// The bounds of the combination: the stack so far `(alo, ahi)` joined with a layer's `(flo, fhi)`.
+fn combine_bounds((alo, ahi): (f32, f32), (flo, fhi): (f32, f32), op: Combine) -> (f32, f32) {
+    match op {
+        Combine::Add => (alo + flo, ahi + fhi),
+        Combine::Min => (alo.min(flo), ahi.min(fhi)),
+        Combine::Max => (alo.max(flo), ahi.max(fhi)),
+        Combine::Subtract => (alo - fhi.max(0.0), ahi - flo.max(0.0)),
+    }
+}
+
+/// Trilinear interpolation of the eight corner values (index `dx + 2 * dz + 4 * dy`) at the weights, y first, then z, then x.
+#[inline]
+fn lerp3(k: &[f32; 8], wx: f32, wz: f32, wy: f32) -> f32 {
+    let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let (a0, a1, b0, b1) = (l(k[0], k[4], wy), l(k[1], k[5], wy), l(k[2], k[6], wy), l(k[3], k[7], wy));
+    l(l(a0, b0, wz), l(a1, b1, wz), wx)
+}
+
+/// The combined field of the carver's layers at one exact position (the World Studio's slice preview, tests).
+pub fn field_at(seed: u64, idx: usize, layers: &[NoiseLayer], x: f64, row: f64, z: f64) -> f32 {
+    let preps = prepare(seed, idx, layers);
     let mut acc = 0f32;
     for (i, p) in preps.iter().enumerate() {
-        let f = layer_value(p, x, row, z);
+        let f = finish(p.l, raw_noise(p, x, row, z), p.l.fade_at(row) as f32);
         acc = if i == 0 { f } else { combine(acc, f, p.l.op) };
     }
     acc
 }
 
-/// The combined field of the carver's layers at one position (tests, and the Studio's slice preview).
-pub fn field_at(seed: u64, idx: usize, layers: &[NoiseLayer], x: f64, row: f64, z: f64) -> f32 {
-    stack(&prepare(seed, idx, layers), x, row, z)
-}
-
 /// The combined field of a carver on a flat `w` x `h` slice (the World Studio's recipe preview): the value at (i, j) is the field at the position
-/// `origin + i * du + j * dv` (x, row, z), row-major. The grid-and-interpolation of the real carve is not used: these are the exact values at the
-/// points, which the carve interpolates between (a hollow cell is a value above zero). Empty for a kind without layers.
+/// `origin + i * du + j * dv` (x, row, z), row-major. These are the exact values at the points; the carve interpolates the noise between grid
+/// points four blocks apart (a hollow cell is a value above zero). Empty for a kind without layers.
 #[allow(clippy::too_many_arguments)]
 pub fn slice(seed: u64, idx: usize, e: &ExtraCarver, origin: [f64; 3], du: [f64; 3], dv: [f64; 3], w: usize, h: usize) -> Vec<f32> {
     let layers = e.compiled_layers();
     if layers.is_empty() {
         return Vec::new();
     }
-    let preps = prepare(seed, idx, &layers);
     let mut out = Vec::with_capacity(w * h);
     for j in 0..h {
         for i in 0..w {
             let (a, b) = (i as f64, j as f64);
-            out.push(stack(&preps, origin[0] + a * du[0] + b * dv[0], origin[1] + a * du[1] + b * dv[1], origin[2] + a * du[2] + b * dv[2]));
+            out.push(field_at(seed, idx, &layers, origin[0] + a * du[0] + b * dv[0], origin[1] + a * du[1] + b * dv[1], origin[2] + a * du[2] + b * dv[2]));
         }
     }
     out
@@ -131,47 +165,65 @@ fn run_grid(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink, cell: &mut 
         return;
     }
     let layers = e.compiled_layers();
-    if layers.is_empty() {
+    let preps = prepare(seed, idx, &layers);
+    if preps.is_empty() {
         return;
     }
-    let preps = prepare(seed, idx, &layers);
+    let nl = preps.len();
     let row0 = lo & !3;
     let ny = (((hi - row0) >> 2) + 2) as usize;
-    let mut grid = vec![0f32; 25 * ny];
-    for gx in 0..5usize {
-        for gz in 0..5usize {
-            let x = sink.base_x.wrapping_add(4 * gx as i32) as f64;
-            let z = sink.base_z.wrapping_add(4 * gz as i32) as f64;
-            for gy in 0..ny {
-                grid[(gx * 5 + gz) * ny + gy] = stack(&preps, x, (row0 + 4 * gy as i32) as f64, z);
+    // the noise of every layer at the grid points, and each layer's height ramp per row
+    let mut grids: Vec<Vec<f32>> = Vec::with_capacity(nl);
+    for p in &preps {
+        let mut g = vec![0f32; 25 * ny];
+        for gx in 0..5usize {
+            for gz in 0..5usize {
+                let x = sink.base_x.wrapping_add(4 * gx as i32) as f64;
+                let z = sink.base_z.wrapping_add(4 * gz as i32) as f64;
+                for gy in 0..ny {
+                    g[(gx * 5 + gz) * ny + gy] = raw_noise(p, x, (row0 + 4 * gy as i32) as f64, z);
+                }
             }
         }
+        grids.push(g);
     }
+    let fades: Vec<Vec<f32>> = preps.iter().map(|p| (lo..=hi).map(|r| p.l.fade_at(r as f64) as f32).collect()).collect();
+    let mut corners = [[0f32; 8]; MAX_CAVE_LAYERS];
     for gx in 0..4usize {
         for gz in 0..4usize {
             for gy in 0..ny - 1 {
-                let c = |dx: usize, dz: usize, dy: usize| grid[((gx + dx) * 5 + gz + dz) * ny + gy + dy];
-                // (index = dx + 2 * dz + 4 * dy)
-                let k = [c(0, 0, 0), c(1, 0, 0), c(0, 1, 0), c(1, 1, 0), c(0, 0, 1), c(1, 0, 1), c(0, 1, 1), c(1, 1, 1)];
-                if k.iter().all(|&v| v <= 0.0) {
+                let r_first = (row0 + 4 * gy as i32).max(lo);
+                let r_last = (row0 + 4 * gy as i32 + 3).min(hi);
+                if r_first > r_last {
                     continue;
                 }
-                for (j, &wy) in W.iter().enumerate() {
-                    let row = row0 + 4 * gy as i32 + j as i32;
-                    if row < lo || row > hi {
-                        continue;
-                    }
+                // the bounds of the field over the cell
+                let mut bounds = (0f32, 0f32);
+                for (li, g) in grids.iter().enumerate() {
+                    let c = |dx: usize, dz: usize, dy: usize| g[((gx + dx) * 5 + gz + dz) * ny + gy + dy];
+                    corners[li] = [c(0, 0, 0), c(1, 0, 0), c(0, 1, 0), c(1, 1, 0), c(0, 0, 1), c(1, 0, 1), c(0, 1, 1), c(1, 1, 1)];
+                    let (nmin, nmax) = corners[li].iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+                    let (fmin, fmax) = (r_first..=r_last).fold((f32::MAX, f32::MIN), |(a, b), r| {
+                        let f = fades[li][(r - lo) as usize];
+                        (a.min(f), b.max(f))
+                    });
+                    let lb = layer_bounds(preps[li].l, nmin, nmax, fmin, fmax);
+                    bounds = if li == 0 { lb } else { combine_bounds(bounds, lb, preps[li].l.op) };
+                }
+                if bounds.1 <= SKIP_BELOW {
+                    continue;
+                }
+                for row in r_first..=r_last {
+                    let wy = W[(row - row0 - 4 * gy as i32) as usize];
                     for (kk, &wz) in W.iter().enumerate() {
-                        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
-                        // (the corner values at this height and z, along x)
-                        let a0 = l(k[0], k[4], wy);
-                        let a1 = l(k[1], k[5], wy);
-                        let b0 = l(k[2], k[6], wy);
-                        let b1 = l(k[3], k[7], wy);
-                        let p0 = l(a0, b0, wz);
-                        let p1 = l(a1, b1, wz);
                         for (i, &wx) in W.iter().enumerate() {
-                            if l(p0, p1, wx) > 0.0 {
+                            let mut acc = 0f32;
+                            for li in 0..nl {
+                                let n = lerp3(&corners[li], wx, wz, wy);
+                                let f = finish(preps[li].l, n, fades[li][(row - lo) as usize]);
+                                acc = if li == 0 { f } else { combine(acc, f, preps[li].l.op) };
+                            }
+                            if acc > 0.0 {
                                 cell(sink, 4 * gx as i32 + i as i32, 4 * gz as i32 + kk as i32, row);
                             }
                         }
@@ -184,19 +236,22 @@ fn run_grid(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink, cell: &mut 
 
 #[cfg(test)]
 pub(super) mod reference {
-    //! A slow reference of [`run_grid`](super::run_grid) for the tests: the same field at the same grid points, interpolated cell by cell.
+    //! A slow reference of [`run_grid`](super::run_grid) for the tests: the same noise at the same grid points, interpolated block by block.
     use super::*;
 
     /// Whether the cell at the chunk-local (x, z) and the row is hollow by the grid-and-interpolation rule, computed straight from the layers.
+    #[allow(clippy::too_many_arguments)]
     pub fn hollow(seed: u64, idx: usize, layers: &[NoiseLayer], base: (i32, i32), row0: i32, x: i32, z: i32, row: i32) -> bool {
         let preps = prepare(seed, idx, layers);
         let (gx, gz, gy) = (x / 4, z / 4, (row - row0) / 4);
-        let at = |dx: i32, dz: i32, dy: i32| stack(&preps, base.0.wrapping_add(4 * (gx + dx)) as f64, (row0 + 4 * (gy + dy)) as f64, base.1.wrapping_add(4 * (gz + dz)) as f64);
-        let (u, w, v) = (((x % 4) as f32 + 0.5) / 4.0, ((z % 4) as f32 + 0.5) / 4.0, (((row - row0) % 4) as f32 + 0.5) / 4.0);
-        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let c = |dx: i32, dz: i32, dy: i32| at(dx, dz, dy);
-        let (a0, a1, b0, b1) = (l(c(0, 0, 0), c(0, 0, 1), v), l(c(1, 0, 0), c(1, 0, 1), v), l(c(0, 1, 0), c(0, 1, 1), v), l(c(1, 1, 0), c(1, 1, 1), v));
-        let (p0, p1) = (l(a0, b0, w), l(a1, b1, w));
-        l(p0, p1, u) > 0.0
+        let (u, w, v) = (W[(x % 4) as usize], W[(z % 4) as usize], W[((row - row0) % 4) as usize]);
+        let mut acc = 0f32;
+        for (li, p) in preps.iter().enumerate() {
+            let at = |dx: i32, dz: i32, dy: i32| raw_noise(p, base.0.wrapping_add(4 * (gx + dx)) as f64, (row0 + 4 * (gy + dy)) as f64, base.1.wrapping_add(4 * (gz + dz)) as f64);
+            let k = [at(0, 0, 0), at(1, 0, 0), at(0, 1, 0), at(1, 1, 0), at(0, 0, 1), at(1, 0, 1), at(0, 1, 1), at(1, 1, 1)];
+            let f = finish(p.l, lerp3(&k, u, w, v), p.l.fade_at(row as f64) as f32);
+            acc = if li == 0 { f } else { combine(acc, f, p.l.op) };
+        }
+        acc > 0.0
     }
 }

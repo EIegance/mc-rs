@@ -747,8 +747,8 @@ mod tests {
         let k = cfg(ExtraCarver::new(ExtraKind::Sheets, false));
         // the average vertical run of hollow cells in a column against the average horizontal run along x
         let (mut vsum, mut vruns, mut hsum, mut hruns) = (0usize, 0usize, 0usize, 0usize);
-        for cx in -1..1 {
-            for cz in -1..1 {
+        for cx in -3..3 {
+            for cz in -3..3 {
                 let a = run(&k, (cx, cz), 128);
                 for x in 0..16 {
                     for z in 0..16 {

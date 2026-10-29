@@ -29,7 +29,7 @@ pub enum Combine {
     Min,
     /// The larger of the two: carved where either is above zero.
     Max,
-    /// The layer is taken away: pillars and walls where it is above zero.
+    /// The layer is taken away where it is above zero (its negative part does nothing): pillars and walls inside a cave.
     Subtract,
 }
 
@@ -70,7 +70,7 @@ impl YFade {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NoiseLayer {
-    /// Blocks per noise feature along x, y, z (2 to 512). A tall y scale makes columns, a short one layers.
+    /// Blocks per noise feature along x, y, z (4 to 512). A tall y scale makes columns, a short one layers.
     pub scale: [f64; 3],
     /// Octaves of detail (1 to 4); each has half the scale and half the weight of the one before.
     pub octaves: i32,
@@ -250,7 +250,7 @@ impl ExtraCarver {
                 let t = (0.9 * self.size / gap).min(0.45);
                 let sheet = NoiseLayer { scale: [wide * 0.5, gap, wide * 0.5], octaves: 1, threshold: 1.0 - t, gain: 1.0, ridge: true, warp: 0.0, op: Combine::Add, fade_in: None, fade_out: None };
                 // (a very tall, wide noise limits the sheets to patches that cover about `frequency` of the area)
-                let mask = NoiseLayer { scale: [wide * 2.2, 600.0, wide * 2.2], octaves: 1, threshold: share_threshold(share.clamp(0.02, 0.98), 1), gain: 8.0, ridge: false, warp: 0.0, op: Combine::Min, fade_in: None, fade_out: None };
+                let mask = NoiseLayer { scale: [wide * 1.2, 600.0, wide * 1.2], octaves: 1, threshold: share_threshold(share.clamp(0.02, 0.98), 1), gain: 8.0, ridge: false, warp: 0.0, op: Combine::Min, fade_in: None, fade_out: None };
                 vec![sheet, mask]
             }
             ExtraKind::FluidZone => {
