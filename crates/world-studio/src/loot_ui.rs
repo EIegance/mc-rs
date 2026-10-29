@@ -845,10 +845,10 @@ mod tests {
 
     #[test]
     fn every_vanilla_table_copies_and_exports() {
-        for i in 0..VANILLA.len() {
+        for (i, v) in VANILLA.iter().enumerate() {
             let mut p = LootPage::default();
             p.copy_vanilla(i).unwrap();
-            p.pack_entries().unwrap_or_else(|e| panic!("{}: {e}", VANILLA[i].0));
+            p.pack_entries().unwrap_or_else(|e| panic!("{}: {e}", v.0));
         }
     }
 

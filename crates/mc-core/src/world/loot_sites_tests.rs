@@ -109,7 +109,7 @@ fn a_pack_table_replaces_a_mobs_drops() {
     use mc_content::loot::{Entry, Func, FuncKind, LootTable, Num, Pool};
     let mut e = Entry::item("diamond", 1);
     e.functions.push(Func::new(FuncKind::SetCount { count: Num::Const(2.0), add: false, max_per_looting: 0 }));
-    let table = LootTable { kind: "minecraft:entity".into(), replaces: vec!["minecraft:entities/zombie".into()], drop_singly: true, pools: vec![Pool { entries: vec![e], ..Pool::default() }], ..LootTable::default() };
+    let table = LootTable { kind: "minecraft:entity".into(), replaces: vec!["minecraft:entities/zombie".into()], drop_singly: true, pools: vec![Pool { entries: vec![e], ..Pool::default() }] };
     let mut wl = WorldLoot::default();
     wl.replaces.insert("minecraft:entities/zombie".into(), "p:rich".into());
     wl.tables.insert("p:rich".into(), table);
