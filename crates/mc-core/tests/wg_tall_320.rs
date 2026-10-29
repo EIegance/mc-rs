@@ -75,7 +75,7 @@ fn measure(cfg: GenConfig, side: i32, top: i32) -> (i32, f64, f64) {
 #[test]
 fn a_peak_320_biome_reaches_320_in_a_tall_world() {
     let (best, share, _) = measure(config(0.6, 0.6, Some(320), 384), 16, 512);
-    assert!(best >= 320 && best < 384, "highest block y {best}");
+    assert!((320..384).contains(&best), "highest block y {best}");
     assert!(share > 0.02, "{share} of the columns reach 320");
 }
 
@@ -83,7 +83,7 @@ fn a_peak_320_biome_reaches_320_in_a_tall_world() {
 #[test]
 fn a_peak_480_biome_fills_a_small_area_above_320() {
     let (best, share, _) = measure(config(0.6, 0.6, Some(480), 512), 6, 512);
-    assert!(best >= 320 && best < 512, "highest block y {best}");
+    assert!((320..512).contains(&best), "highest block y {best}");
     assert!(share > 0.3, "{share} of the columns reach 320");
 }
 
