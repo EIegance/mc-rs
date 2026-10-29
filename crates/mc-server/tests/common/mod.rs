@@ -172,6 +172,7 @@ pub fn start_records_in(records: Vec<Record>, _seed: i64, started: mc_core::serv
     world.spawn_animals = false;
     // (the golden's server has no gamerule announceSleep, ours: it is off, so a sleep sends the vanilla packets only)
     world.game_rules.set("announceSleep", "false");
+    world.game_rules.hide("announceSleep");
     // (the server.properties' view-distance: 10, or what the probe recorded as `viewdist i:N`)
     let view = records.iter().find(|r| r.op == "viewdist").map_or(10, |r| r.v(0).i());
     // (`spawn-protection`: 16 unless the probe recorded another as `sprot i:radius ..`; the second player's spawn spread depends on it)

@@ -21,4 +21,5 @@ Decisions:
   level.dat without the rule reads true (`UNWRITTEN_DEFAULTS` in game_rules.rs: the rule is in level.dat only once set, so a fresh level.dat has no key, as vanilla).
 - Counts: all `player_ids` (the overworld's players, as `updatePlayersSleepingStatus`); the sleeper counts as asleep.
 - Sent to every player through `broadcast_message` (console too), after the vanilla Sleep packets.
-- Oracle harness (`tests/common/mod.rs`) sets the rule off: the goldens are vanilla servers, which have no such rule.
+- Oracle harness (`tests/common/mod.rs`) sets the rule off and hides it (`GameRules::hide`): the goldens are vanilla servers, which
+  have no such rule, so their `/gamerule` list and tab completion must not show it. In play the list shows it (user's spec).

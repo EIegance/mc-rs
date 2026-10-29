@@ -17,6 +17,8 @@ fn unwritten_default(name: &str) -> Option<&'static str> {
 #[derive(Clone, Debug)]
 pub struct GameRules {
     values: BTreeMap<String, String>,
+    /// Rules that are read but not listed or found by [`GameRules::contains`] (see [`GameRules::hide`]).
+    hidden: BTreeSet<String>,
 }
 
 impl Default for GameRules {
@@ -28,7 +30,7 @@ impl Default for GameRules {
 impl GameRules {
     /// `new GameRules()`: the nine rules of 1.6.4 with their defaults (`announceSleep` is not among them: see the module doc).
     pub fn new() -> Self {
-        let mut r = Self { values: BTreeMap::new() };
+        let mut r = Self { values: BTreeMap::new(), hidden: BTreeSet::new() };
         for (k, v) in [
             ("doFireTick", "true"),
             ("mobGriefing", "true"),
@@ -72,13 +74,19 @@ impl GameRules {
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        self.values.contains_key(name) || unwritten_default(name).is_some()
+        !self.hidden.contains(name) && (self.values.contains_key(name) || unwritten_default(name).is_some())
+    }
+
+    /// Takes a rule out of `/gamerule`'s view (`contains`, `all`) while its value still reads: the oracle harness does this for
+    /// `announceSleep`, as the vanilla golden servers have no such rule.
+    pub fn hide(&mut self, name: &str) {
+        self.hidden.insert(name.to_string());
     }
 
     /// `getAll()`: the names in order (ours with a default included, set or not).
     pub fn all(&self) -> Vec<String> {
         let names: BTreeSet<String> = self.values.keys().cloned().chain(UNWRITTEN_DEFAULTS.iter().map(|(k, _)| k.to_string())).collect();
-        names.into_iter().collect()
+        names.into_iter().filter(|k| !self.hidden.contains(k)).collect()
     }
 
     /// The rules in order, for level.dat: only the ones in the map (see the module doc).
@@ -114,5 +122,15 @@ mod tests {
         assert!(!r.contains("noSuchRule"));
         assert!(!r.get_bool("noSuchRule"));
         assert_eq!(r.get("noSuchRule"), "");
+    }
+
+    #[test]
+    fn a_hidden_rule_is_not_listed_but_still_reads() {
+        let mut r = GameRules::new();
+        r.set("announceSleep", "false");
+        r.hide("announceSleep");
+        assert!(!r.contains("announceSleep"));
+        assert!(r.all().iter().all(|k| k != "announceSleep"));
+        assert!(!r.get_bool("announceSleep"));
     }
 }
