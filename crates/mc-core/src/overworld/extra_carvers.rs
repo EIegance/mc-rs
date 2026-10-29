@@ -1067,6 +1067,6 @@ mod tests {
                 }
             }
         }
-        eprintln!("sheet layer {a} / mask layer {b} / both {both} of {n}");
+        panic!("{layers:?} sheet layer {a} / mask layer {b} / both {both} of {n}");
     }
 }
