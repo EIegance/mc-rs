@@ -60,7 +60,7 @@ pub struct Schematic {
     pub entities: Vec<NbtCompound>,
 }
 
-fn short(c: &NbtCompound, key: &'static str) -> Result<usize, SchematicError> {
+pub(crate) fn short(c: &NbtCompound, key: &'static str) -> Result<usize, SchematicError> {
     match c.get(key) {
         Some(Nbt::Short(v)) => Ok(*v as u16 as usize),
         Some(Nbt::Int(v)) if *v >= 0 => Ok(*v as usize),
@@ -68,7 +68,7 @@ fn short(c: &NbtCompound, key: &'static str) -> Result<usize, SchematicError> {
     }
 }
 
-fn byte_array<'a>(c: &'a NbtCompound, key: &'static str) -> Option<&'a Vec<u8>> {
+pub(crate) fn byte_array<'a>(c: &'a NbtCompound, key: &'static str) -> Option<&'a Vec<u8>> {
     match c.get(key) {
         Some(Nbt::ByteArray(v)) => Some(v),
         _ => None,
@@ -111,19 +111,8 @@ impl Schematic {
 
     /// Read a `.schematic` (gzip NBT, or plain NBT).
     pub fn read(bytes: &[u8]) -> Result<Schematic, SchematicError> {
-        let raw;
-        let nbt_bytes: &[u8] = if bytes.starts_with(&[0x1f, 0x8b]) {
-            let mut out = Vec::new();
-            flate2::read::GzDecoder::new(bytes).take(MAX_INFLATED + 1).read_to_end(&mut out).map_err(|e| SchematicError::NotNbt(e.to_string()))?;
-            if out.len() as u64 > MAX_INFLATED {
-                return Err(SchematicError::Size(format!("the schematic inflates past {} MiB", MAX_INFLATED >> 20)));
-            }
-            raw = out;
-            &raw
-        } else {
-            bytes
-        };
-        let root = nbt::read(nbt_bytes).map_err(|e| SchematicError::NotNbt(format!("{e:?}")))?;
+        let raw = nbt_bytes(bytes)?;
+        let root = nbt::read(&raw).map_err(|e| SchematicError::NotNbt(format!("{e:?}")))?;
         let c = &root.compound;
         let (width, height, length) = (short(c, "Width")?, short(c, "Height")?, short(c, "Length")?);
         let volume = width.checked_mul(height).and_then(|v| v.checked_mul(length)).unwrap_or(usize::MAX);
@@ -323,6 +312,19 @@ impl Schematic {
         }
         Ok(s)
     }
+}
+
+/// The NBT bytes of a schematic file: inflated when it is gzip (at most [`MAX_INFLATED`] bytes), as they are otherwise.
+pub(crate) fn nbt_bytes(bytes: &[u8]) -> Result<Vec<u8>, SchematicError> {
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(bytes.to_vec());
+    }
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(bytes).take(MAX_INFLATED + 1).read_to_end(&mut out).map_err(|e| SchematicError::NotNbt(e.to_string()))?;
+    if out.len() as u64 > MAX_INFLATED {
+        return Err(SchematicError::Size(format!("the schematic inflates past {} MiB", MAX_INFLATED >> 20)));
+    }
+    Ok(out)
 }
 
 /// The position stored in a tile entity tag.

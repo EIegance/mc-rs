@@ -15,6 +15,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32};
 use mc_content::structures::{self as st, Air, Kind, RarityMode, Rotation, Side, StructureDef, YMode};
 use mc_core::schematic::Schematic;
+use mc_core::schematic_sponge as sponge;
 use mc_core::structure::custom::CustomStructures;
 
 use crate::camera::CamMode;
@@ -159,8 +160,8 @@ impl StructuresPage {
     /// Read a schematic file and add it (or, with blocks 1.6.4 does not have, ask).
     fn import(&mut self, path: &Path) {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        if ext == "schem" || ext == "litematic" || ext == "nbt" {
-            self.msg = Some((false, format!("A .{ext} file is not supported yet: export it from your editor as an MCEdit .schematic (WorldEdit: //schem save with the legacy format, or MCEdit / Amulet export).")));
+        if ext == "litematic" || ext == "nbt" {
+            self.msg = Some((false, format!("A .{ext} file is not supported yet: export it from your editor as an MCEdit .schematic or a Sponge .schem (WorldEdit: //schem save, or MCEdit / Amulet export).")));
             return;
         }
         let bytes = match std::fs::read(path) {
@@ -174,6 +175,11 @@ impl StructuresPage {
                 return;
             }
         };
+        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("structure").to_string();
+        if ext == "schem" {
+            self.import_sponge(path, &name, &bytes);
+            return;
+        }
         let schem = match Schematic::read(&bytes) {
             Ok(s) => s,
             Err(e) => {
@@ -181,12 +187,38 @@ impl StructuresPage {
                 return;
             }
         };
-        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("structure").to_string();
         let unknown: Vec<(u16, usize)> = schem.unknown_ids().into_iter().collect();
         if unknown.is_empty() {
             self.add(&name, schem);
         } else {
             self.pending = Some(Pending { name, schem, unknown });
+        }
+    }
+
+    /// A Sponge `.schem`, converted to 1.6.4 blocks now (the pack keeps the `.schematic`). Block states with no 1.6.4 block are air, and
+    /// the note says how many of each.
+    fn import_sponge(&mut self, path: &Path, name: &str, bytes: &[u8]) {
+        let imp = match sponge::read(bytes) {
+            Ok(i) => i,
+            Err(e) => {
+                self.msg = Some((false, format!("{}: {e}", path.display())));
+                return;
+            }
+        };
+        let total: usize = imp.unknown.values().sum();
+        let listed: Vec<String> = imp.unknown.iter().take(8).map(|(state, n)| format!("{state} x{n}")).collect();
+        let more = imp.unknown.len().saturating_sub(listed.len());
+        self.add(name, imp.schematic);
+        if total > 0 {
+            let warn = format!(
+                " Warning: {total} block{} with no 1.6.4 block made air: {}{}.",
+                if total == 1 { "" } else { "s" },
+                listed.join(", "),
+                if more > 0 { format!(" and {more} more") } else { String::new() }
+            );
+            if let Some((_, m)) = self.msg.as_mut() {
+                m.push_str(&warn);
+            }
         }
     }
 
@@ -215,8 +247,8 @@ impl StructuresPage {
         ui.label("Your own village houses and structures, made of 1.6.4 blocks, from MCEdit .schematic files. They go into the pack when the Pack page exports, applies or publishes.");
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!env.read_only, egui::Button::new("Import a schematic...")).on_hover_text("Pick an MCEdit .schematic file (WorldEdit //schematic save, MCEdit, Amulet). Block ids above 173 are refused (or turned into air if you say so)").clicked() {
-                if let Some(p) = rfd::FileDialog::new().set_title("Import a schematic").add_filter("MCEdit schematic", &["schematic", "schem"]).pick_file() {
+            if ui.add_enabled(!env.read_only, egui::Button::new("Import a schematic...")).on_hover_text("Pick an MCEdit .schematic or a Sponge .schem file (WorldEdit, MCEdit, Amulet). Block ids above 173 are refused (or turned into air if you say so); Sponge block states with no 1.6.4 block become air, with a warning").clicked() {
+                if let Some(p) = rfd::FileDialog::new().set_title("Import a schematic").add_filter("Schematic (MCEdit, Sponge)", &["schematic", "schem"]).pick_file() {
                     self.import(&p);
                 }
             }
