@@ -15,6 +15,7 @@ impl World {
             // HungerManager.add(2, 0.1F)
             p.food_level = (2 + p.food_level).min(20);
             p.saturation = (p.saturation + 2.0f32 * 0.1f32 * 2.0f32).min(p.food_level as f32);
+            self.bp_stat(p.base.id, crate::bp_ext::stats::EAT_CAKE_SLICE, 1);
             let m = self.get_block_metadata(x, y, z) + 1;
             if m >= 6 {
                 self.set_block_with_metadata(x, y, z, 0, 0, 3);
@@ -55,6 +56,7 @@ impl World {
         }
         let m = Self::flower_pot_metadata(held);
         if m > 0 {
+            self.bp_stat(p.base.id, crate::bp_ext::stats::POT_FLOWER, 1);
             self.set_block_metadata(x, y, z, m, 2);
             if !p.abilities.creative_mode {
                 let st = p.inventory.items[sel].as_mut().expect("the held stack");

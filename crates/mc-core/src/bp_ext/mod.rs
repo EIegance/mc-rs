@@ -10,4 +10,5 @@ pub mod pets;
 pub mod pick_nbt;
 pub mod recipes;
 pub mod render;
+pub mod stats;
 pub mod tools;

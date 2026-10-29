@@ -529,7 +529,7 @@ impl World {
 
     /// `LivingEntity.getLastAttacker()`: the tracker's initial attacker, else the attacking player, else the attacker
     /// (their name and entity id).
-    fn last_attacker(&self, p: &PlayerEntity) -> Option<(&'static str, u64)> {
+    pub(super) fn last_attacker(&self, p: &PlayerEntity) -> Option<(&'static str, u64)> {
         if let Some(n) = Self::initial_attacker(p) {
             return Some(n);
         }
@@ -547,6 +547,7 @@ impl World {
         let acting = source.attacker() == Some(k) && source.attacker_is_player();
         if acting || matches!(self.entity_map.get(&k), Some(Entity::Player(_))) {
             self.entity_notify(EntityEvent::Stat { player: k, stat: 2024, amount: 1 });
+            self.bp_killed(k, 0);
             // the totalKillCount and playerKillCount objectives
             self.sb_take_kill_score(k, true);
         }

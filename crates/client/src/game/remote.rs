@@ -387,6 +387,8 @@ pub(super) fn tick_riding(r: &mut RemoteGame, w: &mut World, b: &mut PlayerEntit
             "minecart" => b.local_stat(mc_core::stats::CM_MINECART, cm),
             "boat" => b.local_stat(mc_core::stats::CM_SAILED, cm),
             "pig" => b.local_stat(mc_core::stats::CM_PIG, cm),
+            // `bp_more_stats`: the horse has a distance of its own in modern Minecraft
+            "horse" if w.backports.is(mc_backports::Feature::MoreStats) => b.local_stat(mc_core::bp_ext::stats::CM_HORSE, cm),
             _ => {}
         }
     }
@@ -4639,6 +4641,16 @@ mod tests {
             b.local_stats = Some(Vec::new());
             tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0);
             assert_eq!(totals(&b).len(), 1, "{:?}", totals(&b));
+            // `bp_more_stats`: the horse has a distance of its own
+            w.backports = mc_backports::Backports::none().with(mc_backports::Feature::MoreStats, true);
+            b.local_stats = Some(Vec::new());
+            tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0);
+            r.net.entities.map.get_mut(&5).unwrap().entity.base_mut().x += 0.5;
+            b.local_stats = Some(Vec::new());
+            tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0);
+            let t = totals(&b);
+            let cm = t.get(&mc_core::bp_ext::stats::CM_HORSE).copied().unwrap_or(0);
+            assert!((49..=51).contains(&cm), "{t:?}");
         }
 
         #[test]
