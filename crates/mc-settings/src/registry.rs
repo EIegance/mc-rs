@@ -585,6 +585,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("content_packs", Gameplay, "Content Packs", "on", NextWorld)
         .integrated("content-packs")
         .hint("Worlds load the packs in their content folder and servers send them to joining players."),
+    slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)
+        .integrated("snow-golem-damage")
+        .hint("Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3."),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes."),
@@ -739,9 +742,6 @@ pub static SETTINGS: &[Setting] = &[
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
         .dedicated()
         .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla."),
-    slider("snow-golem-damage", MobRules, "Snow Golem Damage", 0, 20, 1, "", "1", Restart)
-        .dedicated()
-        .hint("Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3."),
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()

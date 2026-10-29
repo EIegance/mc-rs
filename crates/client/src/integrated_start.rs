@@ -99,7 +99,7 @@ fn host_config(
         announce_achievements: ext.announce_achievements,
         modern_trapdoors: ext.modern_trapdoors,
         enderman_griefing: true,
-        snow_golem_damage: 0,
+        snow_golem_damage: ext.snow_golem_damage as i32,
         enchanting_rework,
         mob_difficulty,
         worldgen: ext.world_gen.then(|| "vanilla".to_string()),
