@@ -111,11 +111,15 @@ pub struct ClientStats {
     pub creative: bool,
     /// A scene's pinned `Minecraft.getTime()` for the toast (`toast=` in a scene; `None` in the game).
     pub toast_clock: Option<i64>,
+    /// `stats-survival-only` (STATS-SURVIVAL): the local counts pause outside survival (the integrated server has the same setting).
+    pub survival_only: bool,
+    /// The player is in creative or adventure this tick, with `survival_only`: the local counts pause (achievements still count).
+    paused: bool,
 }
 
 impl ClientStats {
     pub fn new(cfg: StatsConfig, uuids: Arc<stats::UuidMap>) -> Self {
-        Self { store: StatsStore::new(cfg, uuids), toast: Toast::default(), creative: false, toast_clock: None }
+        Self { store: StatsStore::new(cfg, uuids), toast: Toast::default(), creative: false, toast_clock: None, survival_only: false, paused: false }
     }
 
     /// `InputClientPlayerEntity.incrementStat(stat, amount)`.
@@ -135,7 +139,7 @@ impl ClientStats {
 
     /// `LocalClientPlayerEntity.incrementStat(stat, amount)`: only a local statistic counts here.
     pub fn increment_local(&mut self, stat: i32, amount: i32, now: i64) {
-        if stats::is_known(stat) && stats::is_local(stat) {
+        if stats::is_known(stat) && stats::is_local(stat) && !self.is_paused(stat) {
             self.input_increment(stat, amount, now);
         }
     }
@@ -161,13 +165,22 @@ impl ClientStats {
 
     /// `Minecraft.stats.increment(stat, amount)` (the game / world counters of the menus: no achievement rules).
     pub fn increment(&mut self, stat: i32, amount: i32) {
+        if self.is_paused(stat) {
+            return;
+        }
         self.store.increment(stat, amount, self.creative);
     }
 
-    /// One tick of the player: its local statistics (`creative`: the game mode they were counted in), the `player.dropItem` calls of the
-    /// menus, and the hint.
-    pub fn tick_player(&mut self, creative: bool, local: impl IntoIterator<Item = (i32, i32)>, drops: i32, now: i64) {
-        self.creative = creative;
+    /// `stats-survival-only`: a count of this statistic is paused now (not an achievement, outside survival, the setting on).
+    fn is_paused(&self, stat: i32) -> bool {
+        self.survival_only && self.paused && !stats::is_achievement(stat)
+    }
+
+    /// One tick of the player: its local statistics (`game_mode`: 0 survival, 1 creative, 2 adventure; the mode they were counted in), the
+    /// `player.dropItem` calls of the menus, and the hint.
+    pub fn tick_player(&mut self, game_mode: i32, local: impl IntoIterator<Item = (i32, i32)>, drops: i32, now: i64) {
+        self.creative = game_mode == 1;
+        self.paused = game_mode != 0;
         for (stat, amount) in local {
             self.increment_local(stat, amount, now);
         }
@@ -424,8 +437,8 @@ mod tests {
         {
             let mut s = stats(&d);
             // 100 ticks of survival, then 40 in creative with a jump and a drop
-            s.tick_player(false, (0..100).map(|_| (MINUTES_PLAYED, 1)), 0, 0);
-            s.tick_player(true, (0..40).map(|_| (MINUTES_PLAYED, 1)).chain([(JUMPS, 1)]), 1, 0);
+            s.tick_player(0, (0..100).map(|_| (MINUTES_PLAYED, 1)), 0, 0);
+            s.tick_player(1, (0..40).map(|_| (MINUTES_PLAYED, 1)).chain([(JUMPS, 1)]), 1, 0);
             assert_eq!((s.store.stats().get(MINUTES_PLAYED), s.store.stats().get(JUMPS), s.store.stats().get(DROPS)), (140, 1, 1));
             // the server's statistics in creative are kept out as well
             s.creative = true;
@@ -437,6 +450,36 @@ mod tests {
         assert_eq!(sum.get(&MINUTES_PLAYED), Some(&100));
         assert_eq!(sum.get(&MOBS_KILLED), Some(&1));
         assert!(!sum.contains_key(&JUMPS) && !sum.contains_key(&DROPS), "{sum:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// STATS-SURVIVAL: with the setting on, the local counts pause in creative and adventure; an achievement still counts; survival counts.
+    #[test]
+    fn the_local_counts_pause_outside_survival_when_the_setting_is_on() {
+        let d = temp("survival_only");
+        {
+            let mut s = stats(&d);
+            s.survival_only = true;
+            s.tick_player(0, [(MINUTES_PLAYED, 1)], 0, 0);
+            s.tick_player(1, [(MINUTES_PLAYED, 1), (JUMPS, 1)], 1, 0);
+            s.tick_player(2, [(MINUTES_PLAYED, 1)], 0, 0);
+            s.increment(MOBS_KILLED, 3);
+            s.tick_player(0, [(MINUTES_PLAYED, 1)], 0, 0);
+            assert_eq!((s.store.stats().get(MINUTES_PLAYED), s.store.stats().get(JUMPS), s.store.stats().get(DROPS)), (2, 0, 0));
+            assert_eq!(s.store.stats().get(MOBS_KILLED), 0, "a menu count made in adventure is paused");
+            // an achievement is not paused (openInventory, a local achievement)
+            s.tick_player(1, std::iter::empty(), 0, 0);
+            s.increment_local(stats::ACHIEVEMENT_BASE, 1, 0);
+            assert!(s.store.stats().has_achievement(stats::ACHIEVEMENT_BASE));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+        // the setting off: vanilla, every count in creative too
+        let d = temp("survival_only_off");
+        {
+            let mut s = stats(&d);
+            s.tick_player(1, [(MINUTES_PLAYED, 4)], 0, 0);
+            assert_eq!(s.store.stats().get(MINUTES_PLAYED), 4);
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

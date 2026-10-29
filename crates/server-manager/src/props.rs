@@ -457,8 +457,8 @@ mod tests {
             mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Client && !KEYS.iter().any(|k| k.key == server_key_of(s))).collect();
         let keys: Vec<&str> = rows.iter().map(|r| r.def.key).collect();
         assert_eq!(keys, server.iter().map(|s| server_key_of(s)).collect::<Vec<_>>());
-        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1), modern-trapdoors the three world gen rows (WG-A4, WG-D2) and content-packs (ST-3) make 21; the Backports master switch and its 28 server rows (BP-0) make 50; the mob rules (ENDER-GRIEF, SNOWGOLEM-DMG) make 52
-        assert_eq!(rows.len(), 52);
+        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1), modern-trapdoors the three world gen rows (WG-A4, WG-D2) and content-packs (ST-3) make 21; the Backports master switch and its 28 server rows (BP-0) make 50; the mob rules (ENDER-GRIEF, SNOWGOLEM-DMG) make 52; `serve-client-updates` (SRV-UPDATE) makes 53; `stats-survival-only` (STATS-SURVIVAL) makes 54
+        assert_eq!(rows.len(), 54);
         for (row, s) in rows.iter().zip(&server) {
             assert_eq!(row.label, s.label, "{}", row.def.key);
             assert_eq!(row.def.help, s.hint, "{}", row.def.key);
@@ -509,7 +509,7 @@ mod tests {
         for (i, a) in keys.iter().enumerate() {
             assert!(!keys[i + 1..].contains(a), "{a}");
         }
-        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "mob-cap-monsters", "mob-cap-split-monsters", "mob-cap-monsters-surface", "mob-cap-monsters-underground", "mob-cap-animals", "mob-cap-ambient", "mob-cap-water", "server-relight", "announce-achievements", "enchanting-rework", "modern-trapdoors", "enderman-griefing", "snow-golem-damage"] {
+        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "mob-cap-monsters", "mob-cap-split-monsters", "mob-cap-monsters-surface", "mob-cap-monsters-underground", "mob-cap-animals", "mob-cap-ambient", "mob-cap-water", "server-relight", "announce-achievements", "stats-survival-only", "enchanting-rework", "modern-trapdoors", "enderman-griefing", "snow-golem-damage"] {
             assert!(find(key).is_some(), "{key}");
         }
         for a in KEYS.iter() {

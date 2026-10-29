@@ -988,8 +988,10 @@ impl Net {
                 }
             }
             EntityEvent::Stat { player, stat, amount } => {
-                // (`player.incrementStat`: the handler of the player object, wherever that object is now)
-                if let Some(conn) = self.conn_for_eid(player) {
+                // (`player.incrementStat`: the handler of the player object, wherever that object is now; `stats-survival-only` drops a count made
+                // outside survival: nothing is sent, the server keeps no count of its own)
+                let paused = crate::stats_survival::paused(self.stats_survival_only, world, player, stat, amount);
+                if let Some(conn) = self.conn_for_eid(player).filter(|_| !paused) {
                     let tick = self.ticks;
                     self.send_conn(conn, tick, &Stat { statId: stat, value: amount });
                     // (`announce-achievements`: a departed player's achievement is not announced)

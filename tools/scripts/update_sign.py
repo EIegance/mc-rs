@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""
+update_sign.py - the signing side of SRV-UPDATE (docs/extensions/server-updates.md): the ed25519 key pair of the owner and the
+signed client update bundles (`.mcu`) the packagers write next to the zips.
+
+  python -I tools/scripts/update_sign.py keygen            # once, on the owner's PC: makes the key pair, prints the public key
+  python -I tools/scripts/update_sign.py pubkey            # prints the public key of the key on this PC
+  python -I tools/scripts/update_sign.py bundle --out X.mcu --version 0.7.0 --commit abcd1234 FILE...   # signs a bundle of files
+  python -I tools/scripts/update_sign.py verify X.mcu [--pubkey HEX]  # checks a bundle the way the game does
+  python -I tools/scripts/update_sign.py selftest          # the RFC 8032 test vectors + a bundle round trip
+
+The private key (a 32-byte seed in hex) lives at %APPDATA%\\mc-rs\\update-signing.key (~/.config/mc-rs/ off Windows), NEVER in the
+repo; `keygen` refuses to overwrite it. The public key goes to crates/mc-update/update_pubkey.txt (committed, baked into every build
+by `include_str!`); `keygen` writes it there when that file is empty. A build without a public key refuses every update.
+
+A bundle is a zip: `manifest.json` (version, commit, compat, the files with size and sha256), `manifest.sig` (the 64-byte ed25519
+signature over the exact bytes of manifest.json) and `files/<name>`. It holds ONLY our own binaries (mc-client.exe, mc-launcher.exe,
+mc-world-studio.exe and the VC runtime DLLs they ship); `build_bundle` refuses any other name, so no Mojang file can get in.
+
+The ed25519 code below is the RFC 8032 section 6 reference implementation (pure Python, slow but this signs a few hundred bytes).
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PUBKEY_FILE = ROOT / "crates" / "mc-update" / "update_pubkey.txt"
+LIB_RS = ROOT / "crates" / "mc-update" / "src" / "lib.rs"
+FORMAT = 1
+# The names a bundle may hold: our binaries and the runtime DLLs they ship (checked again by the game before it extracts anything).
+ALLOWED_NAMES = re.compile(r"^(mc-client\.exe|mc-launcher\.exe|mc-world-studio\.exe|vcruntime140\.dll|vcruntime140_1\.dll|msvcp140\.dll)$")
+
+# ---- ed25519 (RFC 8032, section 6) ----
+_p = 2**255 - 19
+_q = 2**252 + 27742317777372353535851937790883648493
+
+
+def _sha512(s):
+    return hashlib.sha512(s).digest()
+
+
+def _inv(x):
+    return pow(x, _p - 2, _p)
+
+
+_d = -121665 * _inv(121666) % _p
+_sqrt_m1 = pow(2, (_p - 1) // 4, _p)
+
+
+def _add(P, Q):
+    A, B = (P[1] - P[0]) * (Q[1] - Q[0]) % _p, (P[1] + P[0]) * (Q[1] + Q[0]) % _p
+    C, D = 2 * P[3] * Q[3] * _d % _p, 2 * P[2] * Q[2] % _p
+    E, F, G, H = B - A, D - C, D + C, B + A
+    return (E * F % _p, G * H % _p, F * G % _p, E * H % _p)
+
+
+def _mul(s, P):
+    Q = (0, 1, 1, 0)
+    while s > 0:
+        if s & 1:
+            Q = _add(Q, P)
+        P = _add(P, P)
+        s >>= 1
+    return Q
+
+
+def _equal(P, Q):
+    if (P[0] * Q[2] - Q[0] * P[2]) % _p != 0:
+        return False
+    return (P[1] * Q[2] - Q[1] * P[2]) % _p == 0
+
+
+def _recover_x(y, sign):
+    if y >= _p:
+        return None
+    x2 = (y * y - 1) * _inv(_d * y * y + 1) % _p
+    if x2 == 0:
+        return None if sign else 0
+    x = pow(x2, (_p + 3) // 8, _p)
+    if (x * x - x2) % _p != 0:
+        x = x * _sqrt_m1 % _p
+    if (x * x - x2) % _p != 0:
+        return None
+    if (x & 1) != sign:
+        x = _p - x
+    return x
+
+
+_gy = 4 * _inv(5) % _p
+_gx = _recover_x(_gy, 0)
+_G = (_gx, _gy, 1, _gx * _gy % _p)
+
+
+def _compress(P):
+    zinv = _inv(P[2])
+    x, y = P[0] * zinv % _p, P[1] * zinv % _p
+    return int.to_bytes(y | ((x & 1) << 255), 32, "little")
+
+
+def _decompress(s):
+    if len(s) != 32:
+        return None
+    y = int.from_bytes(s, "little")
+    sign = y >> 255
+    y &= (1 << 255) - 1
+    x = _recover_x(y, sign)
+    if x is None:
+        return None
+    return (x, y, 1, x * y % _p)
+
+
+def _expand(seed):
+    h = _sha512(seed)
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    return a, h[32:]
+
+
+def public_key(seed):
+    a, _ = _expand(seed)
+    return _compress(_mul(a, _G))
+
+
+def sign(seed, msg):
+    a, prefix = _expand(seed)
+    A = _compress(_mul(a, _G))
+    r = int.from_bytes(_sha512(prefix + msg), "little") % _q
+    Rs = _compress(_mul(r, _G))
+    h = int.from_bytes(_sha512(Rs + A + msg), "little") % _q
+    s = (r + h * a) % _q
+    return Rs + int.to_bytes(s, 32, "little")
+
+
+def verify(public, msg, sig):
+    if len(public) != 32 or len(sig) != 64:
+        return False
+    A = _decompress(public)
+    Rs = sig[:32]
+    R = _decompress(Rs)
+    if A is None or R is None:
+        return False
+    s = int.from_bytes(sig[32:], "little")
+    if s >= _q:
+        return False
+    h = int.from_bytes(_sha512(Rs + public + msg), "little") % _q
+    return _equal(_mul(s, _G), _add(R, _mul(h, A)))
+
+
+# ---- the key ----
+def key_path():
+    if os.name == "nt":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / "mc-rs" / "update-signing.key"
+
+
+def load_seed(path=None):
+    """The private seed (32 bytes) or None when this PC has no key."""
+    p = Path(path) if path else key_path()
+    if not p.is_file():
+        return None
+    text = p.read_text(encoding="ascii").strip()
+    seed = bytes.fromhex(text)
+    if len(seed) != 32:
+        raise SystemExit(f"{p}: not a 32-byte hex seed")
+    return seed
+
+
+def keygen(path=None):
+    p = Path(path) if path else key_path()
+    if p.exists():
+        raise SystemExit(f"REFUSED: {p} exists already (a new key would make every build already out unable to take updates). "
+                         "Delete it by hand only if you really want a new key pair.")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    seed = os.urandom(32)
+    with open(p, "x", encoding="ascii") as f:
+        f.write(seed.hex() + "\n")
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+    return public_key(seed)
+
+
+# ---- the bundle ----
+def read_compat(lib_rs=LIB_RS):
+    """The compat number of this source tree: `pub const COMPAT: u32 = N;` in crates/mc-update/src/lib.rs."""
+    m = re.search(r"pub const COMPAT: u32 = (\d+);", Path(lib_rs).read_text(encoding="utf-8"))
+    if not m:
+        raise SystemExit(f"{lib_rs}: no `pub const COMPAT: u32 = N;`")
+    return int(m.group(1))
+
+
+def build_bundle(out, files, version, commit, compat, seed):
+    """Writes the signed bundle `out` of `files` ({name: Path}); returns `out`."""
+    for name in files:
+        if not ALLOWED_NAMES.match(name):
+            raise SystemExit(f"REFUSED: {name!r} may not go in an update bundle (only our binaries and the VC runtime DLLs)")
+    entries = []
+    blobs = {}
+    for name in sorted(files):
+        data = Path(files[name]).read_bytes()
+        blobs[name] = data
+        entries.append({"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    manifest = json.dumps({"format": FORMAT, "version": version, "commit": commit, "compat": compat, "files": entries},
+                          indent=1, sort_keys=True).encode("utf-8")
+    sig = sign(seed, manifest)
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".mcu.tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        z.writestr("manifest.json", manifest)
+        z.writestr("manifest.sig", sig)
+        for name, data in blobs.items():
+            z.writestr("files/" + name, data)
+    os.replace(tmp, out)
+    return out
+
+
+def verify_bundle(path, public):
+    """(manifest dict, None) when the bundle's signature and every file hash are right, else (None, why)."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            manifest = z.read("manifest.json")
+            sig = z.read("manifest.sig")
+            if not verify(public, manifest, sig):
+                return None, "the signature does not match"
+            m = json.loads(manifest)
+            for e in m["files"]:
+                if not ALLOWED_NAMES.match(e["name"]):
+                    return None, f"{e['name']!r} is not an allowed name"
+                data = z.read("files/" + e["name"])
+                if len(data) != e["size"] or hashlib.sha256(data).hexdigest() != e["sha256"]:
+                    return None, f"{e['name']} does not match its hash"
+            return m, None
+    except (KeyError, zipfile.BadZipFile, ValueError) as e:
+        return None, f"unreadable: {e}"
+
+
+def package_bundle(out_dir, version, commit8, files, label="update"):
+    """The packagers' entry: dist/update-<version>-<commit8>.mcu from `files` ({name: Path}); None (with a note) when this PC has no key."""
+    bad = [n for n in files if not ALLOWED_NAMES.match(n)]
+    if bad:
+        print(f"[{label}] no .mcu bundle: {bad} are not Windows binaries of ours (the update bundle is for the Windows builds)")
+        return None
+    seed = load_seed()
+    if seed is None:
+        print(f"[{label}] no update signing key on this PC: no .mcu bundle written. Make it once: python -I tools/scripts/update_sign.py keygen")
+        return None
+    pub = PUBKEY_FILE.read_text(encoding="ascii").strip() if PUBKEY_FILE.is_file() else ""
+    if pub != public_key(seed).hex():
+        print(f"[{label}] WARNING: {PUBKEY_FILE.relative_to(ROOT)} is not the public key of this PC's key: builds do not accept this bundle")
+    out = Path(out_dir) / f"update-{version}-{commit8}.mcu"
+    build_bundle(out, files, version, commit8, read_compat(), seed)
+    print(f"[{label}] {out} ({out.stat().st_size // (1 << 20)} MB, compat {read_compat()}) - copy it to a server's updates/ folder")
+    return out
+
+
+# ---- command line ----
+_VECTORS = [
+    ("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "",
+     "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"),
+    ("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72",
+     "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"),
+]
+
+
+def selftest():
+    import tempfile
+    for seed, pub, msg, sig in _VECTORS:
+        seed, pub, msg, sig = (bytes.fromhex(x) for x in (seed, pub, msg, sig))
+        assert public_key(seed) == pub, "public key"
+        assert sign(seed, msg) == sig, "signature"
+        assert verify(pub, msg, sig), "verify"
+        assert not verify(pub, msg + b"x", sig), "tampered message"
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "mc-client.exe"
+        f.write_bytes(b"MZ client")
+        seed = bytes(range(32))
+        out = build_bundle(Path(d) / "u.mcu", {"mc-client.exe": f}, "0.7.0", "abcd1234", 3, seed)
+        m, why = verify_bundle(out, public_key(seed))
+        assert m and m["compat"] == 3, why
+        assert verify_bundle(out, public_key(bytes(32)))[0] is None
+        try:
+            build_bundle(Path(d) / "bad.mcu", {"client.jar": f}, "0", "0", 1, seed)
+            raise AssertionError("a jar got into a bundle")
+        except SystemExit:
+            pass
+    print("selftest OK")
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("keygen")
+    sub.add_parser("pubkey")
+    sub.add_parser("selftest")
+    b = sub.add_parser("bundle")
+    b.add_argument("--out", required=True)
+    b.add_argument("--version", required=True)
+    b.add_argument("--commit", required=True)
+    b.add_argument("--compat", type=int)
+    b.add_argument("files", nargs="+")
+    v = sub.add_parser("verify")
+    v.add_argument("bundle")
+    v.add_argument("--pubkey")
+    a = ap.parse_args(argv)
+    if a.cmd == "keygen":
+        pub = keygen().hex()
+        print(f"private key: {key_path()} (keep it; never commit it)")
+        print(f"public key:  {pub}")
+        if not PUBKEY_FILE.is_file() or not PUBKEY_FILE.read_text(encoding="ascii").strip():
+            PUBKEY_FILE.write_text(pub + "\n", encoding="ascii")
+            print(f"written to {PUBKEY_FILE.relative_to(ROOT)}: commit that file, then build (builds before it refuse every update)")
+        else:
+            print(f"{PUBKEY_FILE.relative_to(ROOT)} already holds a key: replace its content with the line above if that is what you want")
+    elif a.cmd == "pubkey":
+        seed = load_seed()
+        if seed is None:
+            raise SystemExit("no key on this PC: python -I tools/scripts/update_sign.py keygen")
+        print(public_key(seed).hex())
+    elif a.cmd == "selftest":
+        selftest()
+    elif a.cmd == "bundle":
+        seed = load_seed()
+        if seed is None:
+            raise SystemExit("no key on this PC: python -I tools/scripts/update_sign.py keygen")
+        files = {Path(f).name: Path(f) for f in a.files}
+        out = build_bundle(a.out, files, a.version, a.commit, a.compat if a.compat is not None else read_compat(), seed)
+        print(out)
+    elif a.cmd == "verify":
+        pub = bytes.fromhex(a.pubkey) if a.pubkey else bytes.fromhex(PUBKEY_FILE.read_text(encoding="ascii").strip())
+        m, why = verify_bundle(a.bundle, pub)
+        if m is None:
+            raise SystemExit(f"BAD: {why}")
+        print(f"OK: v{m['version']} ({m['commit']}), compat {m['compat']}, {len(m['files'])} files")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

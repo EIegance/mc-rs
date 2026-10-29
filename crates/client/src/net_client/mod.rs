@@ -1933,6 +1933,7 @@ mod tests {
             enderman_griefing: true,
             snow_golem_damage: 0,
             announce_achievements: false,
+            stats_survival_only: false,
             enchanting_rework: None,
             mob_difficulty: None,
             worldgen: None,

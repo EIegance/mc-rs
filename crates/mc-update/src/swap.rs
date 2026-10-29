@@ -1,0 +1,358 @@
+//! Installing a staged update: the swap of the files with rollback, and the updater's main.
+//!
+//! The client stages a verified update in `<game dir>/update-staging/` ([`crate::bundle::stage`]), writes `relaunch.json` (how to start the game
+//! again) and leaves; the launcher, started with `--apply-update <staging> --then-connect host:port`, runs [`updater_main`]: it checks the staging
+//! folder again, swaps the files, starts the new client with the connect target and exits. The launcher's own start applies a staged update
+//! the same way ([`pending_at`]). On Windows a running executable cannot be overwritten but can be renamed, so each file in the way is first
+//! renamed to `<name>.old`; any failure puts every renamed file back.
+
+use crate::bundle::{self, Manifest, STAGING_DIR};
+use crate::UpdateError;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub const RELAUNCH_FILE: &str = "relaunch.json";
+/// In the install folder: the staging folder of an update that is waiting for the launcher (its path, one line).
+pub const PENDING_FILE: &str = "update-pending";
+pub const LOG_FILE: &str = "update-apply.log";
+
+/// How to start the game again after the update.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relaunch {
+    /// The client's command line without the program (a `--connect` in it is replaced by `connect`).
+    pub args: Vec<String>,
+    /// The working directory the client ran in (its relative paths mean this folder).
+    pub cwd: Option<String>,
+    /// `host:port` to join once the new client is up.
+    pub connect: Option<String>,
+}
+
+impl Relaunch {
+    /// The arguments of the new client: the old ones without `--connect`, then `--connect <target>`.
+    pub fn client_args(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut skip = false;
+        for a in &self.args {
+            if skip {
+                skip = false;
+                continue;
+            }
+            if a == "--connect" {
+                skip = true;
+                continue;
+            }
+            out.push(a.clone());
+        }
+        if let Some(c) = &self.connect {
+            out.push("--connect".into());
+            out.push(c.clone());
+        }
+        out
+    }
+}
+
+pub fn write_relaunch(staging: &Path, r: &Relaunch) -> Result<(), UpdateError> {
+    std::fs::write(staging.join(RELAUNCH_FILE), serde_json::to_vec_pretty(r).map_err(|e| UpdateError::Io(e.to_string()))?)?;
+    Ok(())
+}
+
+pub fn read_relaunch(staging: &Path) -> Option<Relaunch> {
+    serde_json::from_slice(&std::fs::read(staging.join(RELAUNCH_FILE)).ok()?).ok()
+}
+
+/// Notes that a staged update waits in `staging` (for the launcher's next start).
+pub fn write_pending(install: &Path, staging: &Path) -> Result<(), UpdateError> {
+    std::fs::write(install.join(PENDING_FILE), format!("{}\n", staging.display()))?;
+    Ok(())
+}
+
+/// The staging folder of a waiting update, if the pointer exists and the folder still has its marker.
+pub fn pending_at(install: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(install.join(PENDING_FILE)).ok()?;
+    let p = PathBuf::from(text.trim());
+    (p.file_name().and_then(|n| n.to_str()) == Some(STAGING_DIR) && p.join(bundle::STAGED_MARK).is_file()).then_some(p)
+}
+
+/// The client's executable name in the install folder.
+pub fn client_exe() -> &'static str {
+    if cfg!(windows) {
+        "mc-client.exe"
+    } else {
+        "mc-client"
+    }
+}
+
+fn old_name(target: &Path, n: u32) -> PathBuf {
+    let mut s = target.as_os_str().to_owned();
+    s.push(if n == 0 { ".old".to_string() } else { format!(".old{n}") });
+    PathBuf::from(s)
+}
+
+/// `fs::rename` that tries again for a second (a virus scanner or the exiting game may hold the file for a moment).
+fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut last = None;
+    for _ in 0..5 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Err(last.expect("the loop ran"))
+}
+
+/// One file in place: the new file is moved (or copied, across volumes) over the target's name.
+fn place(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if std::fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(src, dst)?;
+    let _ = std::fs::remove_file(src);
+    Ok(())
+}
+
+/// Replaces `names` in `install` by the files of `files_dir`. Each existing target is renamed to `<name>.old` first (a running executable can be
+/// renamed); if anything fails, everything done so far is undone and the install is as it was. `place_file` puts one file in place (the real one
+/// is [`place`]; the tests inject a failure).
+pub fn apply_files(install: &Path, files_dir: &Path, names: &[String], place_file: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>) -> Result<(), UpdateError> {
+    // (renamed old file or None, the target)
+    let mut done: Vec<(Option<PathBuf>, PathBuf)> = Vec::new();
+    let result = (|| -> std::io::Result<()> {
+        for name in names {
+            let target = install.join(name);
+            let src = files_dir.join(name);
+            let mut old = None;
+            if target.exists() {
+                // (an `.old` left by an earlier update that could not be deleted: take the next free name)
+                let mut n = 0;
+                let o = loop {
+                    let o = old_name(&target, n);
+                    if !o.exists() || std::fs::remove_file(&o).is_ok() {
+                        break o;
+                    }
+                    n += 1;
+                    if n > 20 {
+                        return Err(std::io::Error::other(format!("no free name for the old {name}")));
+                    }
+                };
+                rename_retry(&target, &o)?;
+                old = Some(o);
+            }
+            done.push((old, target.clone()));
+            place_file(&src, &target)?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            // (the old copies go; a running executable's cannot be deleted on Windows and is cleaned at the next start)
+            for (old, _) in &done {
+                if let Some(o) = old {
+                    let _ = std::fs::remove_file(o);
+                }
+            }
+            Ok(())
+        }
+        Err(e) => {
+            for (old, target) in done.iter().rev() {
+                let _ = std::fs::remove_file(target);
+                if let Some(o) = old {
+                    let _ = std::fs::rename(o, target);
+                }
+            }
+            Err(UpdateError::Io(format!("the update was not installed, the old files are back: {e}")))
+        }
+    }
+}
+
+/// Removes the `.old` files an earlier update left (best effort).
+pub fn cleanup_old(install: &Path) {
+    let Ok(rd) = std::fs::read_dir(install) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        if stem.ends_with(".old") && (stem.trim_end_matches(".old").ends_with(".exe") || stem.trim_end_matches(".old").ends_with(".dll")) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Checks the staging folder again and swaps its files into `install`; on success the staging folder and the pending pointer are removed.
+pub fn apply_staged(install: &Path, staging: &Path, pubkey: Option<&[u8; 32]>) -> Result<(Manifest, Option<Relaunch>), UpdateError> {
+    let manifest = bundle::verify_staged(staging, pubkey)?;
+    let relaunch = read_relaunch(staging);
+    let names: Vec<String> = manifest.files.iter().map(|f| f.name.clone()).collect();
+    apply_files(install, &staging.join("files"), &names, &mut place)?;
+    let _ = std::fs::remove_dir_all(staging);
+    let _ = std::fs::remove_file(install.join(PENDING_FILE));
+    Ok((manifest, relaunch))
+}
+
+fn log(install: &Path, line: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(install.join(LOG_FILE)) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// The updater's main (the launcher's `--apply-update <staging> [--then-connect host:port]`). Returns the process exit code: 0 when the update
+/// was installed (or there was nothing to do), 1 when it was not (the old files are back). Writes `update-apply.log` in the install folder.
+/// With `start_client` the new client is started (with the staged relaunch arguments and `then_connect`).
+pub fn updater_main(install: &Path, staging: &Path, then_connect: Option<&str>, pubkey: Option<&[u8; 32]>, start_client: bool) -> i32 {
+    log(install, &format!("applying {}", staging.display()));
+    match apply_staged(install, staging, pubkey) {
+        Ok((m, relaunch)) => {
+            log(install, &format!("installed v{} (compat {}): {}", m.version, m.compat, m.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")));
+            if start_client {
+                let mut r = relaunch.unwrap_or_default();
+                if let Some(c) = then_connect {
+                    r.connect = Some(c.to_string());
+                }
+                let mut cmd = std::process::Command::new(install.join(client_exe()));
+                cmd.args(r.client_args());
+                cmd.current_dir(r.cwd.as_deref().map(Path::new).filter(|p| p.is_dir()).unwrap_or(install));
+                match cmd.spawn() {
+                    Ok(_) => log(install, "started the new client"),
+                    Err(e) => {
+                        log(install, &format!("could not start the new client: {e}"));
+                        return 1;
+                    }
+                }
+            }
+            0
+        }
+        Err(e) => {
+            log(install, &format!("NOT installed: {e}"));
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bundle::testing::good_bundle;
+    use crate::ed25519;
+
+    const SEED: [u8; 32] = [31; 32];
+
+    fn staged(dir: &Path) -> (PathBuf, [u8; 32]) {
+        let b = dir.join("u.mcu");
+        good_bundle(&b, &SEED, "0.7.0", 2);
+        let pk = ed25519::public_key(&SEED);
+        let st = dir.join(STAGING_DIR);
+        bundle::stage(&b, &st, Some(&pk), 1, 2, &mut |_, _| {}).unwrap();
+        (st, pk)
+    }
+
+    fn install_with_old(dir: &Path) -> PathBuf {
+        let inst = dir.join("install");
+        std::fs::create_dir_all(&inst).unwrap();
+        std::fs::write(inst.join("mc-client.exe"), b"old client").unwrap();
+        std::fs::write(inst.join("mc-launcher.exe"), b"old launcher").unwrap();
+        std::fs::write(inst.join("play.bat"), b"unrelated").unwrap();
+        inst
+    }
+
+    #[test]
+    fn a_staged_update_replaces_the_files_and_leaves_the_rest() {
+        let d = tempfile::tempdir().unwrap();
+        let (st, pk) = staged(d.path());
+        let inst = install_with_old(d.path());
+        write_pending(&inst, &st).unwrap();
+        assert_eq!(pending_at(&inst), Some(st.clone()));
+        let (m, _) = apply_staged(&inst, &st, Some(&pk)).unwrap();
+        assert_eq!(m.version, "0.7.0");
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"MZ new client binary");
+        assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"MZ new launcher binary");
+        assert_eq!(std::fs::read(inst.join("play.bat")).unwrap(), b"unrelated");
+        assert!(!inst.join("mc-client.exe.old").exists(), "the old copy is deleted");
+        assert!(!st.exists() && !inst.join(PENDING_FILE).exists(), "staging and pointer are gone");
+        assert_eq!(pending_at(&inst), None);
+    }
+
+    #[test]
+    fn a_failure_halfway_puts_every_old_file_back() {
+        let d = tempfile::tempdir().unwrap();
+        let (st, _pk) = staged(d.path());
+        let inst = install_with_old(d.path());
+        let names = vec!["mc-client.exe".to_string(), "mc-launcher.exe".to_string(), "mc-world-studio.exe".to_string()];
+        std::fs::write(st.join("files/mc-world-studio.exe"), b"MZ studio").unwrap();
+        let mut calls = 0;
+        let r = apply_files(&inst, &st.join("files"), &names, &mut |s, t| {
+            calls += 1;
+            if calls == 2 {
+                // the second file fails after the first was placed
+                return Err(std::io::Error::other("disk full"));
+            }
+            place(s, t)
+        });
+        assert!(matches!(r, Err(UpdateError::Io(ref m)) if m.contains("old files are back")), "{r:?}");
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"old client", "the first file is the old one again");
+        assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"old launcher");
+        assert!(!inst.join("mc-world-studio.exe").exists());
+        let left: Vec<_> = std::fs::read_dir(&inst).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.iter().all(|n| !n.contains(".old")), "no .old left: {left:?}");
+    }
+
+    #[test]
+    fn a_tampered_staging_folder_installs_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (st, pk) = staged(d.path());
+        let inst = install_with_old(d.path());
+        std::fs::write(st.join("files/mc-client.exe"), b"MZ evil").unwrap();
+        assert!(apply_staged(&inst, &st, Some(&pk)).is_err());
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"old client");
+        // and a build without a key installs nothing either
+        let (st2, _) = (st, pk);
+        assert!(matches!(apply_staged(&inst, &st2, None), Err(UpdateError::NoPublicKey)));
+    }
+
+    #[test]
+    fn a_new_file_is_added_and_a_leftover_old_name_is_taken_care_of() {
+        let d = tempfile::tempdir().unwrap();
+        let (st, pk) = staged(d.path());
+        let inst = install_with_old(d.path());
+        // an `.old` from an earlier update that could not be deleted
+        std::fs::write(inst.join("mc-client.exe.old"), b"older").unwrap();
+        std::fs::remove_file(inst.join("mc-launcher.exe")).unwrap();
+        apply_staged(&inst, &st, Some(&pk)).unwrap();
+        assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"MZ new launcher binary", "a file the install lacked is added");
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"MZ new client binary");
+        std::fs::write(inst.join("mc-client.exe.old2"), b"x").unwrap();
+        std::fs::write(inst.join("readme.old"), b"keep").unwrap();
+        cleanup_old(&inst);
+        assert!(!inst.join("mc-client.exe.old2").exists());
+        assert!(inst.join("readme.old").exists(), "only executables' and DLLs' old copies are removed");
+    }
+
+    #[test]
+    fn the_relaunch_replaces_the_connect_target() {
+        let r = Relaunch {
+            args: vec!["--jar".into(), "a.jar".into(), "--connect".into(), "old:1".into(), "--username".into(), "Bob".into()],
+            cwd: Some("C:/game".into()),
+            connect: Some("play.example.com:25565".into()),
+        };
+        assert_eq!(r.client_args(), vec!["--jar", "a.jar", "--username", "Bob", "--connect", "play.example.com:25565"]);
+        let none = Relaunch { connect: None, ..r };
+        assert!(!none.client_args().contains(&"--connect".to_string()));
+        let d = tempfile::tempdir().unwrap();
+        write_relaunch(d.path(), &none).unwrap();
+        assert_eq!(read_relaunch(d.path()), Some(none));
+    }
+
+    #[test]
+    fn the_updater_installs_and_reports() {
+        let d = tempfile::tempdir().unwrap();
+        let (st, pk) = staged(d.path());
+        let inst = install_with_old(d.path());
+        assert_eq!(updater_main(&inst, &st, Some("127.0.0.1:1"), Some(&pk), false), 0);
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"MZ new client binary");
+        let log = std::fs::read_to_string(inst.join(LOG_FILE)).unwrap();
+        assert!(log.contains("installed v0.7.0"), "{log}");
+        // nothing staged any more: the second run fails and says so, the install is untouched
+        assert_eq!(updater_main(&inst, &st, None, Some(&pk), false), 1);
+        assert!(std::fs::read_to_string(inst.join(LOG_FILE)).unwrap().contains("NOT installed"));
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"MZ new client binary");
+    }
+}

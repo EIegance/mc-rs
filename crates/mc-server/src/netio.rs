@@ -57,6 +57,9 @@ pub struct Listener {
     pub motd: String,
     /// Count a login tick on every poll instead of once per server tick (a test that polls without ticking the server).
     pub count_every_poll: bool,
+    /// SRV-UPDATE (`serve-client-updates`): the client update of the `updates/` folder. None (the default) is vanilla: the ping answer is the
+    /// 1.6 one and the download request's id is a "Bad packet id".
+    pub updates: Option<std::sync::Arc<mc_update::server::UpdateServer>>,
 }
 
 fn frame(p: &dyn Packet) -> Vec<u8> {
@@ -110,7 +113,7 @@ impl Listener {
         listener.set_nonblocking(true)?;
         let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
         let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
-        Ok(Self { listener, conns: Vec::new(), key, public_der, motd: motd.to_string(), count_every_poll: false })
+        Ok(Self { listener, conns: Vec::new(), key, public_der, motd: motd.to_string(), count_every_poll: false, updates: None })
     }
 
     /// The port the listener is bound to (the one the OS gave for port 0).
@@ -256,6 +259,22 @@ impl Listener {
             // reads what it has: `PingHostPacket.read` swallows the failure)
             if id == 254 && !ping_complete(&c.rbuf[1..]) && c.last_data.elapsed() < Duration::from_millis(1500) {
                 break;
+            }
+            // SRV-UPDATE: a client that wants the server's update asks for it before any handshake; the connection goes to the download thread
+            if id == mc_update::proto::PACKET_ID && c.state == State::Login && c.name.is_none() && c.dec.is_none() {
+                if let Some(updates) = &self.updates {
+                    if c.rbuf.len() < mc_update::proto::REQUEST_LEN {
+                        break;
+                    }
+                    let request = c.rbuf[..mc_update::proto::REQUEST_LEN].to_vec();
+                    if let (Ok(clone), Ok(peer)) = (c.stream.try_clone(), c.stream.peer_addr()) {
+                        updates.spawn(clone, request, peer.ip());
+                    }
+                    // (this end is dropped: the clone keeps the socket open for the download thread)
+                    c.rbuf.clear();
+                    c.state = State::Closed;
+                    break;
+                }
             }
             if !C2S.contains(&id) {
                 Self::fail(c, &format!("java.io.IOException: Bad packet id {id}"));
@@ -461,7 +480,16 @@ impl Listener {
                     }
                     let net = server.net();
                     let (count, max) = (net.players.len(), net.max_players);
-                    let reply = ping_reply(ph.protocol == 0, &self.motd, count, max);
+                    let mut reply = ping_reply(ph.protocol == 0, &self.motd, count, max);
+                    // SRV-UPDATE: the update's announcement after the six fields (a vanilla client ignores them), when there is a bundle and it fits
+                    if ph.protocol != 0 {
+                        if let Some(a) = self.updates.as_ref().and_then(|u| u.announce()) {
+                            let extra = a.ping_suffix();
+                            if reply.encode_utf16().count() + extra.encode_utf16().count() <= 256 {
+                                reply.push_str(&extra);
+                            }
+                        }
+                    }
                     Self::send(c, &Disconnect { reason: JString::from(reply.as_str()) });
                     c.close_after_flush = true;
                 }

@@ -33,6 +33,7 @@ pub mod settings;
 pub mod console;
 pub mod interact;
 pub mod achievement_ext;
+pub mod stats_survival;
 pub mod ench_config_file;
 pub mod dmd_config_file;
 pub mod chat;
@@ -358,6 +359,8 @@ pub struct Net {
     pub share_skins: bool,
     /// `announce-achievements` (EXT-ACH, extension, default off): a first achievement is announced in chat (`achievement_ext.rs`).
     pub announce_achievements: bool,
+    /// `stats-survival-only` (STATS-SURVIVAL, extension, default off): the statistics of a player who is not in survival do not count (`stats_survival.rs`).
+    pub stats_survival_only: bool,
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// `modern-trapdoors` is on: a client that registers `MCRS|Ext` is told so (`ext_net`). Off = nothing is sent.
@@ -511,6 +514,7 @@ impl Net {
             block_source: None,
             share_skins: true,
             announce_achievements: false,
+            stats_survival_only: false,
             ench_config: None,
             modern_trapdoors: false,
             backports: mc_backports::Backports::none(),

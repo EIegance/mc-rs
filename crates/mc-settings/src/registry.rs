@@ -14,6 +14,7 @@ pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
     ("stats_per_world", "on", "the game starts with it off, the launcher passes on at every launch"),
     ("occlusion_culling", "on", "the game follows the build (on only with the performance layer), the launcher always says on"),
     ("render_distance", "12", "the game has no key (Video Settings' preset decides), the launcher writes 12"),
+    ("stats_survival_only", "on", "the user's default (STATS-SURVIVAL); the game and a server file without the key keep the vanilla counting"),
 ];
 
 const fn page(id: PageId, title: &'static str, parent: Option<PageId>, nav: &'static str) -> Page {
@@ -51,6 +52,7 @@ pub static PAGES: &[Page] = &[
     Page { id: Server, title: "Server", parent: None, nav: "Server...", dedicated_only: true },
     Page { id: WorldGen, title: "World Gen", parent: None, nav: "World Gen...", dedicated_only: true },
     Page { id: MobRules, title: "Mobs", parent: None, nav: "Mobs...", dedicated_only: true },
+    Page { id: ClientUpdates, title: "Client Updates", parent: None, nav: "Client Updates...", dedicated_only: true },
 ];
 
 const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
@@ -573,6 +575,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time."),
+    tog("stats_survival_only", Gameplay, "Stats in Survival Only", "off", NextWorld)
+        .integrated("stats-survival-only")
+        .hint("Statistics count only in survival and hardcore; creative and adventure pause them."),
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
         .integrated("enchanting-rework")
         .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties."),
@@ -686,6 +691,9 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_ITEM_PATH"])
         .hint("Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them."),
+    // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
+    tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
+        .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks."),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
         .shown(Shown::FileOnly)
         .env(&["MC_GFX_CLIENT_RELIGHT"])
@@ -739,6 +747,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do."),
+    // ---- Client Updates (dedicated server.properties only) ----
+    tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)
+        .dedicated()
+        .hint("Rust clients too old for this server can download the signed update in the updates folder before joining."),
     // ---- Mobs (dedicated server.properties only) ----
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
         .dedicated()
