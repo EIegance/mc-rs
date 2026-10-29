@@ -11,7 +11,6 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::chunk::Chunk;
@@ -124,23 +123,67 @@ pub struct Cell {
     pub terrain: Vec<u8>,
     pub blocks: Vec<u8>,
     pub biomes: [u8; 256],
-    pub ms: f64,
+    /// CPU time of the generation (see `thread_cpu`; ratios only).
+    pub cpu: f64,
     pub blended: bool,
 }
 
 /// Generations per side and zone cell in the cost measurement (the fastest one counts).
 const COST_REPS: usize = 5;
 
+/// The calling thread's CPU time, in units that only ever enter as ratios (so the unit does not matter): nanoseconds on Linux
+/// (`CLOCK_THREAD_CPUTIME_ID`), cycles on Windows (`QueryThreadCycleTime`). Wall time would make the cost ratio depend on how
+/// many other jobs share the machine (a full check runs ~16 at once); the CPU time a thread accrues while it runs does not
+/// depend on that, so the same generator gives the same cost under load. Elsewhere it falls back to wall time.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn thread_cpu() -> f64 {
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clock: i32, tp: *mut Timespec) -> i32;
+    }
+    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+    let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+    assert_eq!(unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) }, 0, "clock_gettime");
+    ts.tv_sec as f64 * 1e9 + ts.tv_nsec as f64
+}
+
+#[cfg(windows)]
+fn thread_cpu() -> f64 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn QueryThreadCycleTime(h: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+    }
+    let mut c = 0u64;
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut c) };
+    c as f64
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
+fn thread_cpu() -> f64 {
+    thread_epoch().elapsed().as_nanos() as f64
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
+fn thread_epoch() -> std::time::Instant {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(std::time::Instant::now)
+}
+
 fn gen_cell(g: &mut OverworldGenerator, cx: i32, cz: i32) -> Cell {
     let mut blocks = vec![0u8; HEIGHT * 256];
     let mut terrain = Vec::new();
-    let t = Instant::now();
+    let t = thread_cpu();
     let ids = g.generate_stages(cx, cz, &mut blocks, &mut |stage, b| {
         if stage == 1 {
             terrain = b.to_vec();
         }
     });
-    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    let cpu = thread_cpu() - t;
     let mut biomes = [0u8; 256];
     for (o, b) in biomes.iter_mut().zip(ids.iter()) {
         *o = *b as u8;
@@ -149,7 +192,7 @@ fn gen_cell(g: &mut OverworldGenerator, cx: i32, cz: i32) -> Cell {
         terrain,
         blocks,
         biomes,
-        ms,
+        cpu,
         blended: g.last_blended(),
     }
 }
@@ -674,15 +717,15 @@ pub struct CaseResult {
     pub plain: Metrics,
     pub blend: Metrics,
     pub zone_chunks: usize,
-    pub plain_ms: f64,
-    pub blend_ms: f64,
+    pub plain_cpu: f64,
+    pub blend_cpu: f64,
     pub score: f64,
 }
 
 impl CaseResult {
     pub fn cost_ratio(&self) -> f64 {
-        if self.plain_ms > 0.0 {
-            self.blend_ms / self.plain_ms
+        if self.plain_cpu > 0.0 {
+            self.blend_cpu / self.plain_cpu
         } else {
             1.0
         }
@@ -844,18 +887,18 @@ fn run_seed(
                     }
                 }
             }
-            // cost: a second (warm: noise tables and old generators built) pass over the zone chunks, blended vs plain. Each cell is
-            // generated COST_REPS times per side, the two sides interleaved (plain, blend, plain, ...), and keeps its fastest run:
-            // another job on the machine stretches single runs, the minimum of a few is the unloaded cost.
-            let (mut plain_ms, mut blend_ms) = (0.0, 0.0);
+            // cost: a second (warm: noise tables and old generators built) pass over the zone chunks, blended vs plain, in thread CPU
+            // time (`thread_cpu`, not wall time). Each cell is generated COST_REPS times per side, the two sides interleaved (plain,
+            // blend, plain, ...), and keeps its cheapest run: the minimum of a few is the cost without interference.
+            let (mut plain_cpu, mut blend_cpu) = (0.0, 0.0);
             for &(cx, cz) in &zone_list {
                 let (mut p_best, mut b_best) = (f64::MAX, f64::MAX);
                 for _ in 0..COST_REPS {
-                    p_best = p_best.min(gen_cell(&mut plain_gen, cx, cz).ms);
-                    b_best = b_best.min(gen_cell(&mut blend_gen, cx, cz).ms);
+                    p_best = p_best.min(gen_cell(&mut plain_gen, cx, cz).cpu);
+                    b_best = b_best.min(gen_cell(&mut blend_gen, cx, cz).cpu);
                 }
-                plain_ms += p_best;
-                blend_ms += b_best;
+                plain_cpu += p_best;
+                blend_cpu += b_best;
             }
             let pm = Mosaic {
                 cells: plain_cells,
@@ -882,8 +925,8 @@ fn run_seed(
                 plain,
                 blend,
                 zone_chunks: zone,
-                plain_ms,
-                blend_ms,
+                plain_cpu,
+                blend_cpu,
                 score: sc,
             });
         }
