@@ -22,6 +22,7 @@ pub mod decimal;
 pub mod decoration;
 pub mod document;
 pub mod frontier;
+pub mod height;
 pub mod mobs;
 pub mod ores;
 pub mod pack;

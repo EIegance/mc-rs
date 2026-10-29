@@ -1511,6 +1511,7 @@ impl App {
         let wg = self.wg.clone();
         let dirty = self.editor.dirty();
         let busy = !matches!(self.upgrade, UpgradeUi::Idle);
+        let want_height = self.editor.cfg().gen.terrain.max_height;
         if let Source::World(w) = &mut self.source {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(format!("Seed {}   generator {}", w.seed, w.generator));
@@ -1553,6 +1554,10 @@ impl App {
                     }
                 }
                 for n in &w.notes {
+                    ui.colored_label(ui.visuals().warn_fg_color, n);
+                }
+                // (WG-TALL-320) the config reaches higher than the world is tall
+                if let Some(n) = open::height_note(&w.folder, want_height) {
                     ui.colored_label(ui.visuals().warn_fg_color, n);
                 }
             });

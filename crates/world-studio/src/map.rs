@@ -71,8 +71,6 @@ fn shape_key(gen: &GenConfig) -> String {
     gen.band_biomes.iter().map(|b| format!("{}:{:?}:{:?}:{:?}:{:?};", b.id, b.base_height, b.height_variation, b.shaping, b.surface_rules)).collect()
 }
 
-/// Highest y of the terrain stage's 128-high column array.
-pub const MAX_Y: usize = 127;
 
 /// The generator inputs of one map: a seed and the config.
 pub struct Spec {
@@ -84,12 +82,15 @@ pub struct Spec {
 /// Per column (index `x | z << 4`): the highest stone block and the highest non-air block (the water surface over an
 /// ocean) of the terrain stage.
 pub struct Columns {
-    pub ground: [u8; 256],
-    pub surface: [u8; 256],
+    pub ground: [u16; 256],
+    pub surface: [u16; 256],
 }
 
 pub fn new_generator(spec: &Spec) -> OverworldGenerator {
-    OverworldGenerator::with_config(spec.seed, spec.gen.clone())
+    let mut g = OverworldGenerator::with_config(spec.seed, spec.gen.clone());
+    // (WG-TALL-320: a tall config's terrain stage is as tall as the config makes it, like the 3D preview's; a vanilla one stays 128 high)
+    g.set_top(crate::gen3d::preview_top(&spec.gen));
+    g
 }
 
 /// Biome ids of chunk (cx, cz), index `x | z << 4` (what `OverworldGenerator::generate` stores).
@@ -102,29 +103,31 @@ pub fn sample_biomes(gen: &mut OverworldGenerator, cx: i32, cz: i32) -> [u8; 256
     out
 }
 
-/// Terrain heights of chunk (cx, cz): `build_terrain` into `scratch` (32768 bytes), then the top of every column.
+/// Terrain heights of chunk (cx, cz): `build_terrain` into `scratch` (32768 bytes, more for a tall config), then the top of every column.
 pub fn sample_heights(gen: &mut OverworldGenerator, cx: i32, cz: i32, scratch: &mut Vec<u8>) -> Columns {
-    scratch.resize(mc_core::overworld::CHUNK_BLOCKS, 0);
+    scratch.clear();
+    scratch.resize(256 * gen.column_height(), 0);
     gen.build_terrain(cx, cz, scratch);
     columns_of(scratch)
 }
 
-/// The column tops of a block array laid out `x << 11 | z << 7 | y`.
+/// The column tops of a block array laid out `(x * 16 + z) * H + y` (`H` = its length / 256: 128 for a vanilla terrain stage).
 pub fn columns_of(blocks: &[u8]) -> Columns {
     let mut cols = Columns { ground: [0; 256], surface: [0; 256] };
+    let h = blocks.len() / 256;
     for x in 0..16usize {
         for z in 0..16usize {
-            let col = &blocks[(x << 11) | (z << 7)..][..128];
+            let col = &blocks[(x * 16 + z) * h..][..h];
             let i = x | z << 4;
-            let mut y = MAX_Y;
+            let mut y = h - 1;
             while y > 0 && col[y] == block::AIR {
                 y -= 1;
             }
-            cols.surface[i] = y as u8;
+            cols.surface[i] = y as u16;
             while y > 0 && col[y] != block::STONE {
                 y -= 1;
             }
-            cols.ground[i] = y as u8;
+            cols.ground[i] = y as u16;
         }
     }
     cols
@@ -610,8 +613,8 @@ impl Drop for MapEngine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sample {
     pub biome: Option<u8>,
-    pub ground: Option<u8>,
-    pub surface: Option<u8>,
+    pub ground: Option<u16>,
+    pub surface: Option<u16>,
 }
 
 // ---------------------------------------------------------------- picture
@@ -963,6 +966,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// WG-TALL-320: the map's heights of a config with a 320 mountain are the server generator's own terrain stage, not cut at y 127.
+    #[test]
+    fn the_map_sees_a_tall_biome_as_the_server_does() {
+        let cfg = crate::gen3d::mountain(480, 512);
+        let sp = spec(77, cfg.clone());
+        let mut map_gen = new_generator(&sp);
+        let mut scratch = Vec::new();
+        let mut best = 0u16;
+        for (cx, cz) in [(0, 0), (1, 0), (0, 1), (-3, 2), (4, 4), (-5, -5)] {
+            let cols = sample_heights(&mut map_gen, cx, cz, &mut scratch);
+            let mut server = OverworldGenerator::with_config(77, Arc::new(cfg.clone()));
+            server.set_top(512);
+            let mut stage0 = vec![0u8; 256 * server.column_height()];
+            let mut at0 = None;
+            server.generate_stages(cx, cz, &mut stage0, &mut |s, b| {
+                if s == 0 {
+                    at0 = Some(columns_of(b));
+                }
+            });
+            let at0 = at0.unwrap();
+            assert_eq!(cols.ground, at0.ground, "chunk {cx},{cz} ground");
+            assert_eq!(cols.surface, at0.surface, "chunk {cx},{cz} surface");
+            best = best.max(*cols.ground.iter().max().unwrap());
+        }
+        assert!(best >= 320, "the highest ground on the map is y {best}");
+        // a vanilla-height config keeps the 128 high stage
+        let mut vanilla = new_generator(&spec(5, GenConfig::default()));
+        let cols = sample_heights(&mut vanilla, 0, 0, &mut scratch);
+        assert_eq!(scratch.len(), mc_core::overworld::CHUNK_BLOCKS);
+        assert!(cols.surface.iter().all(|&y| y <= 127));
     }
 
     #[test]

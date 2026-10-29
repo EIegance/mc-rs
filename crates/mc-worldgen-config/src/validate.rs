@@ -664,7 +664,8 @@ impl Validator<'_> {
             if let Some(h) = sh.peak_height {
                 let top = c.terrain.max_height.max(crate::types::VANILLA_MAX_HEIGHT);
                 if h < c.terrain.sea_level + 8 || h > top {
-                    self.err(&format!("{p}.shaping.peak_height"), format!("must be between {} and {top} (the sea level + 8 and the config's terrain.max_height; got {h})", c.terrain.sea_level + 8));
+                    let hint = if h > top { format!("; ground under y {h} needs a terrain.max_height of at least {}", crate::height::height_for_peak(h, c.terrain.top_blend)) } else { String::new() };
+                    self.err(&format!("{p}.shaping.peak_height"), format!("must be between {} and {top} (the sea level + 8 and the config's terrain.max_height; got {h}){hint}", c.terrain.sea_level + 8));
                 }
             }
             if let Some(r) = sh.blend_radius {

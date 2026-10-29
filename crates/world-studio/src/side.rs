@@ -464,6 +464,32 @@ mod tests {
         assert_eq!(ids, [40u8, 41].into_iter().collect());
     }
 
+    /// WG-TALL-320: the cut through a 320 mountain holds solid blocks up to y 320 and above, column for column what the server generator makes.
+    #[test]
+    fn the_cut_shows_a_320_mountain_like_the_server() {
+        let gen = crate::gen3d::mountain(480, 512);
+        let r = req(&gen, 37, 0, 4);
+        let mut e = SideEngine::new(2);
+        let (slice, _) = run(&mut e, &r);
+        assert_eq!(slice.y_max(), 512);
+        let mut server = OverworldGenerator::with_config(r.seed, r.gen.clone());
+        server.set_top(512);
+        let mut best = 0;
+        for ci in 0..4 {
+            let raw = server.generate(ci, r.cz());
+            let h = raw.blocks.len() / 256;
+            for lx in 0..16usize {
+                let col = &raw.blocks[(lx * 16 + r.z.rem_euclid(16) as usize) * h..][..h];
+                let want = col.iter().rposition(|&b| !matches!(b, 0 | 8 | 9)).map_or(-1, |p| p as i32);
+                let xi = ci as usize * 16 + lx;
+                let got = (0..slice.y_max()).rev().find(|&y| slice.mat[slice.idx(xi, y)] == SOLID).unwrap_or(-1);
+                assert_eq!(got, want, "column {xi}");
+                best = best.max(got);
+            }
+        }
+        assert!(best >= 320, "the highest solid block of the cut is y {best}");
+    }
+
     #[test]
     fn the_cells_of_the_cut_are_the_generators_own() {
         // the same chunk through `generate()`: its band cells equal the ones the cut evaluates from the kept inputs

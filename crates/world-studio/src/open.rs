@@ -106,6 +106,20 @@ pub fn open_world(folder: &Path, now: SystemTime) -> Result<(WorldSummary, World
     Ok((WorldSummary { folder: folder.to_path_buf(), name, seed: data.seed, generator, lock, config_source, notes }, cfg))
 }
 
+/// WG-TALL-320: a note when the config's `terrain.max_height` (`want`) lets the terrain reach higher than the opened world is tall (the generator cuts the column at the
+/// world's top: a vanilla-bounds world stops at 256). `None` when the world is tall enough or the config stays within 256.
+pub fn height_note(folder: &Path, want: i32) -> Option<String> {
+    if want <= 256 {
+        return None;
+    }
+    let top = mc_worldgen_config::WorldBounds::load(folder).map_or(256, |b| b.max_y);
+    (top < want).then(|| {
+        format!(
+            "This config lets the terrain reach y {want}, but this world stops at y {top}: the terrain is cut off there. Use \"Upgrade to deep & tall world\" (the world gets the range -128 to 512), or lower the terrain height limit."
+        )
+    })
+}
+
 /// The active version of `<world>/worldgen/`: `active.txt` holds a version number or file name; without it the newest file.
 /// `None` when the world has no such folder.
 fn read_worldgen(folder: &Path) -> Option<Result<(WorldgenConfig, String), String>> {
@@ -216,6 +230,22 @@ mod tests {
         // an hour later the same file is just a leftover
         let later = SystemTime::now() + Duration::from_secs(3600);
         assert_eq!(lock_state(&w, later), Lock::Free);
+    }
+
+    /// WG-TALL-320: a config that reaches above the opened world's top gets a note; a tall world or a low config does not.
+    #[test]
+    fn a_config_taller_than_the_world_is_noted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = world(tmp.path(), "Short", None);
+        assert_eq!(height_note(&w, 128), None);
+        assert_eq!(height_note(&w, 256), None, "a vanilla-bounds world holds 256");
+        let note = height_note(&w, 352).expect("a note");
+        assert!(note.contains("352") && note.contains("y 256") && note.contains("tall world"), "{note}");
+        mc_worldgen_config::WorldBounds::TALL.save(&w).unwrap();
+        assert_eq!(height_note(&w, 352), None);
+        assert_eq!(height_note(&w, 512), None);
+        mc_worldgen_config::WorldBounds::new(0, 320).unwrap().save(&w).unwrap();
+        assert!(height_note(&w, 352).unwrap().contains("y 320"));
     }
 
     #[test]
