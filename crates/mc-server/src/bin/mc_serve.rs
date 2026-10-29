@@ -251,16 +251,26 @@ fn main() {
     // the extension `serve-client-updates` (SRV-UPDATE): the signed client update in `<files>/updates/` is announced in the server-list answer and
     // downloaded on the game port. Off, or with no bundle there, the wire is vanilla.
     if s.serve_client_updates {
-        let updates = mc_update::server::UpdateServer::new(files.join(mc_update::server::FOLDER), mc_update::COMPAT, mc_update::embedded_pubkey());
+        // (the signed bundle that came in the zip of this install is served too: installing a new build is all a host does)
+        let mut updates = mc_update::server::UpdateServer::new(files.join(mc_update::server::FOLDER), mc_update::COMPAT, mc_update::embedded_pubkey());
+        if let Some(exe_dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
+            updates = updates.with_install_dir(exe_dir.join(mc_update::server::FOLDER));
+        }
         if mc_update::embedded_pubkey().is_none() {
             eprintln!("[update] this build has no update key (a dev build): no client update is served");
         } else {
             for n in updates.refresh() {
                 eprintln!("[update] {n}");
             }
-            match updates.announce() {
-                Some(a) => eprintln!("[update] serving the client update {} (compat {}) from {}", a.describe(), a.compat, updates.dir().display()),
-                None => eprintln!("[update] no client update in {} (copy a signed .mcu there to offer it)", updates.dir().display()),
+            match updates.offer() {
+                Some(o) => eprintln!(
+                    "[update] serving the client update v{} (compat {}, {} MB) from {}",
+                    o.version,
+                    o.compat,
+                    o.size.div_ceil(1 << 20).max(1),
+                    if o.from_install { "this install" } else { "the server's updates folder" }
+                ),
+                None => eprintln!("[update] no client update found (none in this install's updates folder or in {})", updates.dir().display()),
             }
             listener.borrow_mut().updates = Some(updates);
         }

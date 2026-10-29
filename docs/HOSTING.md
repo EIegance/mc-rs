@@ -204,6 +204,21 @@ Multiplayer -> Direct Connect and types `<public IP>` (or `<public IP>:<port>` i
 `203.0.113.7:25570`. Home IPs can change; check it again before each session (or use a dynamic DNS name from your
 router). Test it yourself first: from outside your network (e.g. a phone hotspot), or ask the friend.
 
+## Updates: your players' games update themselves when they join
+
+Players on an older build of this game do not have to download anything by hand. When they join your server and it needs a newer
+version (a new block, a changed packet), the game asks "Update and rejoin" (with an "Always update automatically" switch), downloads
+the update from your server on the same address and port, checks that it is signed with the owner's key, installs it and joins again.
+The launcher does the same for the server a player joined last, before the game starts. **The first install of a build that has the
+update key is manual** (an older build cannot update itself); after that it is automatic.
+
+What you do as the host: **nothing beyond installing the new build.** Every zip made by `package_personal.py` / `package_friend.py`
+carries its signed update as `updates/client-<version>.mcu` next to `mc_serve.exe`; the server (and the Server Manager) finds it there
+by itself, and offers it to clients that are too old. The packager signs it with the key at `%APPDATA%\mc-rs\update-signing.key` and
+tells you loudly if that key is missing. The Server Manager's main page shows one line per server ("Client update: offering v0.6.23
+(from this install) - 3 players updated") with a switch (`serve-client-updates`, on by default) and **Add client update...** to
+override it with another signed `.mcu`. Details: `docs/extensions/server-updates.md`.
+
 ## Security: offline mode
 
 `mc_serve` is always offline mode (no login check). **Anyone who knows the address and port can join, under any

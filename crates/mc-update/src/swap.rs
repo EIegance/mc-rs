@@ -341,6 +341,45 @@ mod tests {
         assert_eq!(read_relaunch(d.path()), Some(none));
     }
 
+    /// The end of the whole flow with a real process: after the swap the updater starts the client again with the old command line in the old folder
+    /// and the server to rejoin (a stand-in client script records what it was started with).
+    #[cfg(unix)]
+    #[test]
+    fn the_updater_restarts_the_client_and_rejoins_the_server() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (st, pk) = staged(d.path());
+        let inst = install_with_old(d.path());
+        let game = d.path().join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        write_relaunch(
+            &st,
+            &Relaunch {
+                args: vec!["--username".into(), "Bob".into(), "--connect".into(), "old:1".into()],
+                cwd: Some(game.display().to_string()),
+                connect: Some("play.example.com:25565".into()),
+            },
+        )
+        .unwrap();
+        let client = inst.join(client_exe());
+        std::fs::write(&client, "#!/bin/sh\npwd > started.tmp\nfor a in \"$@\"; do echo \"$a\" >> started.tmp; done\nmv started.tmp started.txt\n").unwrap();
+        std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(updater_main(&inst, &st, None, Some(&pk), true), 0);
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"MZ new client binary", "the files were swapped first");
+        let started = game.join("started.txt");
+        for _ in 0..200 {
+            if started.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let text = std::fs::read_to_string(&started).expect("the client was started");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], std::fs::canonicalize(&game).unwrap().display().to_string(), "in the folder it ran in");
+        assert_eq!(&lines[1..], ["--username", "Bob", "--connect", "play.example.com:25565"], "the old command line, rejoining the server");
+        assert!(std::fs::read_to_string(inst.join(LOG_FILE)).unwrap().contains("started the new client"));
+    }
+
     #[test]
     fn the_updater_installs_and_reports() {
         let d = tempfile::tempdir().unwrap();

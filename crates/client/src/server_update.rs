@@ -14,11 +14,9 @@ use crate::screen::{render_background, Action, Base, Screen};
 use crate::server_ping;
 use crate::Ctx;
 use mc_update::announce::Announce;
-use mc_update::bundle::{self, STAGING_DIR};
-use mc_update::sha::hex;
-use mc_update::swap::{self, Relaunch};
-use mc_update::{proto, UpdateError};
-use std::path::{Path, PathBuf};
+use mc_update::swap::Relaunch;
+use mc_update::UpdateError;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,12 +31,7 @@ pub fn enabled() -> bool {
 
 /// The announcement in a server-list answer (the sanitized kick text), if it is a 1.6 answer that has one.
 pub fn announce_from_text(text: &str) -> Option<Announce> {
-    let rest = text.strip_prefix('\u{a7}')?;
-    let parts: Vec<String> = rest.split('\0').map(String::from).collect();
-    if parts.first().map(String::as_str) != Some("1") {
-        return None;
-    }
-    Announce::from_parts(parts.get(6..)?)
+    mc_update::probe::announce_from_text(text)
 }
 
 /// Asks the server at `address` ("host:port") whether it offers an update this build needs.
@@ -56,63 +49,8 @@ pub fn join_address(host: &str, port: i32) -> String {
     }
 }
 
-/// The folder the game's files are in (next to the launcher and the client executable).
-pub fn install_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."))
-}
-
-/// What the download thread works on.
-#[derive(Clone)]
-pub struct Job {
-    /// `host:port` of the game port.
-    pub address: String,
-    pub announce: Announce,
-    pub game_dir: PathBuf,
-    pub install_dir: PathBuf,
-    pub pubkey: Option<[u8; 32]>,
-    pub own_compat: u32,
-    pub relaunch: Relaunch,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Phase {
-    Downloading,
-    Checking,
-    Ready,
-    Failed(String),
-}
-
-/// Downloads, checks and stages the update; leaves it waiting for the launcher (`update-pending` in the install folder). Returns the staging folder.
-pub fn run_job(job: &Job, cancel: &AtomicBool, progress: &mut dyn FnMut(Phase, u64, u64)) -> Result<PathBuf, UpdateError> {
-    let dl_dir = job.game_dir.join("update-download");
-    std::fs::create_dir_all(&dl_dir)?;
-    let part = dl_dir.join(format!("{}.mcu.part", &hex(&job.announce.sha256)[..16]));
-    proto::download(&job.address, &job.announce.sha256, job.announce.size, &part, cancel, &mut |h, t| progress(Phase::Downloading, h, t))?;
-    progress(Phase::Checking, 0, 0);
-    let staging = job.game_dir.join(STAGING_DIR);
-    bundle::stage(&part, &staging, job.pubkey.as_ref(), job.own_compat, job.announce.compat, &mut |d, t| progress(Phase::Checking, d, t))?;
-    let _ = std::fs::remove_dir_all(&dl_dir);
-    swap::write_relaunch(&staging, &job.relaunch)?;
-    swap::write_pending(&job.install_dir, &staging)?;
-    Ok(staging)
-}
-
-/// Starts the launcher as the updater: it swaps the files and starts the new client joining `connect`.
-pub fn launch_updater(install: &Path, staging: &Path, connect: &str) -> Result<(), String> {
-    let launcher = install.join(if cfg!(windows) { "mc-launcher.exe" } else { "mc-launcher" });
-    if !launcher.is_file() {
-        return Err(format!("the update is ready, but {} was not found next to the game: start the launcher to install it", launcher.display()));
-    }
-    std::process::Command::new(&launcher)
-        .arg("--apply-update")
-        .arg(staging)
-        .arg("--then-connect")
-        .arg(connect)
-        .current_dir(install)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not start the launcher: {e}"))
-}
+// (the download, the checks, the staging and the hand-over to the updater are shared with the launcher: `mc_update::job`)
+pub use mc_update::job::{install_dir, launch_updater, run_job, Job, Phase};
 
 /// The command line the new client is started with: this one's, in this folder.
 fn current_relaunch(address: &str) -> Relaunch {
@@ -128,11 +66,42 @@ pub struct PromptScreen {
     base: Base,
     address: String,
     announce: Announce,
+    /// The "Always update automatically" switch as the player has it now; it is saved when they choose "Update and rejoin".
+    always: bool,
+}
+
+/// What joining a server that needs an update does first.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FirstStep {
+    /// Ask: the prompt screen.
+    Prompt,
+    /// `update_auto` is on: the download starts at once (its screen has Cancel; the signature is checked as always).
+    Download,
+}
+
+pub fn first_step(update_auto: bool) -> FirstStep {
+    if update_auto {
+        FirstStep::Download
+    } else {
+        FirstStep::Prompt
+    }
+}
+
+/// The screen a join that found an update goes to: the prompt, or with "Always update automatically" the download.
+pub fn screen_for_update(ctx: &Ctx, address: String, announce: Announce) -> Box<dyn Screen> {
+    match first_step(crate::settings_store::update_auto()) {
+        FirstStep::Download => Box::new(DownloadScreen::new(ctx, address, announce)),
+        FirstStep::Prompt => Box::new(PromptScreen::new(address, announce)),
+    }
 }
 
 impl PromptScreen {
     pub fn new(address: String, announce: Announce) -> Self {
-        Self { base: Base::default(), address, announce }
+        Self { base: Base::default(), address, announce, always: false }
+    }
+
+    pub fn always_label(on: bool) -> String {
+        format!("Always update automatically: {}", if on { "ON" } else { "OFF" })
     }
 
     pub fn lines(announce: &Announce) -> (String, String) {
@@ -147,8 +116,10 @@ impl Screen for PromptScreen {
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.base.set_size(width, height);
         let _ = ctx;
-        self.base.buttons.push(Button::sized(0, width / 2 - 155, height / 6 + 96, 150, 20, "Update and rejoin"));
-        self.base.buttons.push(Button::sized(1, width / 2 - 155 + 160, height / 6 + 96, 150, 20, "Cancel"));
+        // one primary button; the switch under it (the game has no checkbox widget: an option button, as the options screens use); Cancel last
+        self.base.buttons.push(Button::new(0, width / 2 - 100, height / 6 + 96, "Update and rejoin"));
+        self.base.buttons.push(Button::new(2, width / 2 - 100, height / 6 + 120, &Self::always_label(self.always)));
+        self.base.buttons.push(Button::new(1, width / 2 - 100, height / 6 + 150, "Cancel"));
     }
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
@@ -161,7 +132,18 @@ impl Screen for PromptScreen {
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
         match self.base.clicked(ctx, mouse_x, mouse_y, button).first() {
-            Some(0) => Action::Replace(Box::new(DownloadScreen::new(ctx, self.address.clone(), self.announce.clone()))),
+            Some(0) => {
+                // (saved only now: Cancel leaves the setting as it was)
+                if self.always {
+                    crate::settings_store::set_update_auto(true);
+                }
+                Action::Replace(Box::new(DownloadScreen::new(ctx, self.address.clone(), self.announce.clone())))
+            }
+            Some(2) => {
+                self.always = !self.always;
+                self.base.button(2).message = Self::always_label(self.always);
+                Action::None
+            }
             Some(_) => Action::Back,
             None => Action::None,
         }
@@ -252,7 +234,7 @@ impl Screen for DownloadScreen {
         }
         if let (Phase::Ready, Some(staging)) = (self.status().0, self.staging.lock().unwrap_or_else(|e| e.into_inner()).clone()) {
             self.handed_off = true;
-            match launch_updater(&install_dir(), &staging, &self.address) {
+            match launch_updater(&install_dir(), &staging, Some(&self.address)) {
                 Ok(()) => ctx.pending = Some(Action::Quit),
                 Err(msg) => {
                     eprintln!("[update] {msg}");
@@ -315,7 +297,9 @@ impl Screen for DownloadScreen {
 mod tests {
     use super::*;
     use mc_update::bundle::testing::good_bundle;
+    use mc_update::bundle::STAGING_DIR;
     use mc_update::ed25519;
+    use mc_update::{proto, swap};
     use mc_update::server::UpdateServer;
     use mc_update::sha::sha256;
     use std::io::Read;
@@ -357,6 +341,14 @@ mod tests {
         let (x, y) = PromptScreen::lines(&a);
         assert_eq!(x, "This server needs a newer version of the game (v0.9.0).");
         assert_eq!(y, "Download and install it now? (81 MB)");
+    }
+
+    #[test]
+    fn always_update_automatically_skips_the_prompt() {
+        assert_eq!(first_step(false), FirstStep::Prompt, "off (the default): the player is asked");
+        assert_eq!(first_step(true), FirstStep::Download, "on: the download starts at once");
+        assert_eq!(PromptScreen::always_label(false), "Always update automatically: OFF");
+        assert_eq!(PromptScreen::always_label(true), "Always update automatically: ON");
     }
 
     /// A game port that answers download requests from an `UpdateServer`.
