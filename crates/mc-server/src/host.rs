@@ -154,6 +154,16 @@ pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::World
     }
 }
 
+/// WG-QUICK at a server start: give the existing world `dir` its `worldgen/` folder (version 0 = the world's own vanilla config, no frontier) at
+/// the world's own height, a backup first. A world that cannot take it (superflat, a custom level type) stays vanilla; the reason goes to the log.
+fn enable_worldgen_for_existing_world(dir: &std::path::Path) {
+    eprintln!("(worldgen) {} has no worldgen folder yet: turning custom world gen on for it (same height, a backup of the world is made first) ...", dir.display());
+    match mc_core::worldgen_upgrade::enable_worldgen(dir, true) {
+        Ok(r) => eprintln!("(worldgen) done: {} files backed up to {}; chunks that exist keep their terrain, new chunks use the world gen config", r.files, r.backup.display()),
+        Err(e) => eprintln!("(worldgen) custom world gen could not be turned on for this world, it stays vanilla: {e}"),
+    }
+}
+
 /// An open world: the [`Server`] (which owns the three worlds), the level's `level.dat` data and where it lives.
 pub struct Host {
     pub server: Server,
@@ -205,7 +215,7 @@ impl Host {
         if let Some(src) = c.worldgen_pending() {
             let (sha, pack) = (src.sha256.clone(), src.pack.clone());
             match self.worldgen.as_ref().map(|w| mc_content::world::plan_worldgen(&pack, w.store.registry())) {
-                None => notes.push("the pack has a world gen part, but this world has no worldgen folder (turn on World Generation and upgrade the world)".to_string()),
+                None => notes.push("the pack has a world gen part, but this world has no worldgen folder (restart the server: it turns custom world gen on for this world at its start, a backup first)".to_string()),
                 Some(Err(e)) => return Err(format!("the pack's world gen part does not fit this world: {e}")),
                 Some(Ok(None)) => {}
                 Some(Ok(Some(plan))) => {
@@ -329,10 +339,16 @@ impl Host {
                     // (WG-QUICK: a single-player world that HAS the folder always plays with it - the player enabled custom world gen for this world on
                     // purpose, and generating its new chunks as vanilla would put a seam in it; the setting only decides for worlds without one)
                     if cfg.worldgen.is_some() || content_worldgen || (integrated && mc_worldgen_config::WorldGenStore::exists(&dir)) {
+                        // (an existing world without the folder whose active packs carry a world gen part gets it now, at the world's own height and
+                        // with a backup first, so the new chunks can use the pack's config; no deep & tall upgrade needed. The setting alone leaves
+                        // an old world as it is: `/worldgen upgrade` or the Studio's "Enable custom world gen" are its ways in)
+                        if content_worldgen && !mc_worldgen_config::WorldGenStore::exists(&dir) {
+                            enable_worldgen_for_existing_world(&dir);
+                        }
                         worldgen = mc_core::worldgen_ext::WorldGenSetup::open(&dir)?;
                         apply_content_worldgen(worldgen.as_mut(), content.as_mut());
                         if worldgen.is_none() && !integrated {
-                            eprintln!("(note) this world predates the worldgen extension and stays vanilla; /worldgen upgrade (or the Server Manager's World Gen page) makes it a deep & tall world, with a backup first");
+                            eprintln!("(note) this world stays vanilla: custom world gen could not be turned on for it (see above); /worldgen upgrade makes it a deep & tall world, with a backup first");
                         }
                     }
                     // (WG-D2: the world's vertical bounds, set before its chunks load)
