@@ -1,4 +1,5 @@
-//! A custom biome reaches y 320 and beyond in a tall world (WG-TALL-320): the highest solid block of a mountain biome.
+//! A custom biome reaches y 320 and beyond in a tall world (WG-TALL-320): the highest solid block of a mountain biome, what cuts it off
+//! (the config's height limit, the world's top) and what a tall biome costs.
 
 use mc_core::overworld::OverworldGenerator;
 use mc_worldgen_config::{BandBiome, BiomeColors, BiomeKind, BiomeShaping, ForceBiome, GenConfig};
@@ -35,7 +36,7 @@ fn biome(base: f32, var: f32, peak: Option<i32>) -> BandBiome {
     b
 }
 
-/// The biome forced over the whole area (the Studio's slice hook).
+/// The biome forced over the whole area (the Studio's slice hook, which the server's generator honours too).
 fn config(base: f32, var: f32, peak: Option<i32>, max_height: i32) -> GenConfig {
     let mut c = GenConfig::default();
     c.terrain.max_height = max_height;
@@ -44,13 +45,13 @@ fn config(base: f32, var: f32, peak: Option<i32>, max_height: i32) -> GenConfig 
     c
 }
 
-/// (highest solid block, share of columns at or above 320, ms per chunk) over a square of chunks.
-fn measure(cfg: GenConfig, side: i32) -> (i32, f64, f64) {
+/// (highest solid block, share of columns at or above 320, ms per chunk of terrain + surface) over a square of chunks of a world `top` high.
+fn measure(cfg: GenConfig, side: i32, top: i32) -> (i32, f64, f64) {
     big(move || {
         let issues = mc_worldgen_config::validate(&cfg);
         assert!(issues.is_empty(), "{issues:?}");
         let mut g = OverworldGenerator::with_config(SEED, Arc::new(cfg));
-        g.set_top(512);
+        g.set_top(top);
         let (mut best, mut high, mut cols) = (0, 0u64, 0u64);
         let t = Instant::now();
         for cx in 0..side {
@@ -70,24 +71,50 @@ fn measure(cfg: GenConfig, side: i32) -> (i32, f64, f64) {
     })
 }
 
+/// The Studio's field `Peak y` 320: the crests of a big area stand at 320 and above (374 measured over 16 x 16 chunks), under the limit.
 #[test]
-fn measure_it() {
-    let mut out = String::new();
-    for (name, cfg) in [
-        ("plains 0.1/0.3 max 128", config(0.1, 0.3, None, 128)),
-        ("plains 0.1/0.3 max 384", config(0.1, 0.3, None, 384)),
-        ("base 3.0 var 4.0 max 512", config(3.0, 4.0, None, 512)),
-        ("peak 320 max 384", config(0.6, 0.6, Some(320), 384)),
-        ("peak 320 max 352", config(0.6, 0.6, Some(320), 352)),
-        ("peak 340 max 384", config(0.6, 0.6, Some(340), 384)),
-        ("peak 360 max 416", config(0.6, 0.6, Some(360), 416)),
-        ("peak 400 max 512", config(0.6, 0.6, Some(400), 512)),
-        ("peak 480 max 512", config(0.6, 0.6, Some(480), 512)),
-    ] {
-        for side in [6, 16] {
-            let (best, share, ms) = measure(cfg.clone(), side);
-            out.push_str(&format!("MEASURE {name} {side}x{side}: highest {best}, columns >= 320: {:.3}, {ms:.2} ms/chunk (terrain+surface)\n", share));
-        }
-    }
-    panic!("{out}");
+fn a_peak_320_biome_reaches_320_in_a_tall_world() {
+    let (best, share, _) = measure(config(0.6, 0.6, Some(320), 384), 16, 512);
+    assert!(best >= 320 && best < 384, "highest block y {best}");
+    assert!(share > 0.02, "{share} of the columns reach 320");
+}
+
+/// A peak near the top of the tallest world: even a small area holds ground above 320, and the density fade keeps it under the top.
+#[test]
+fn a_peak_480_biome_fills_a_small_area_above_320() {
+    let (best, share, _) = measure(config(0.6, 0.6, Some(480), 512), 6, 512);
+    assert!(best >= 320 && best < 512, "highest block y {best}");
+    assert!(share > 0.3, "{share} of the columns reach 320");
+}
+
+/// Base height 3.0 and variation 4.0 (the Studio fields' maxima), no shaping: about 360 over 16 x 16 chunks.
+#[test]
+fn the_biome_fields_alone_reach_320() {
+    let (best, _, _) = measure(config(3.0, 4.0, None, 512), 16, 512);
+    assert!(best >= 320, "highest block y {best}");
+}
+
+/// What stops a biome: the config's height limit (the default 128 is the vanilla column) and the world's top (256 unless it is a tall world).
+#[test]
+fn the_height_limit_and_the_world_top_cut_the_terrain() {
+    let (low, _, _) = measure(config(3.0, 4.0, None, 128), 16, 512);
+    assert!(low < 128, "a vanilla column holds y {low}");
+    let (short, _, _) = measure(config(3.0, 4.0, None, 512), 16, 256);
+    assert!(short < 256, "a vanilla-bounds world holds y {short}");
+    let (cut, _, _) = measure(config(0.6, 0.6, Some(320), 512), 16, 320);
+    assert!(cut < 320, "a world 320 high holds y {cut}");
+    // the world's top does not change what is below it: the same chunks made for a 384 and for a 512 high world
+    let (a, _, _) = measure(config(0.6, 0.6, Some(320), 384), 8, 384);
+    let (b, _, _) = measure(config(0.6, 0.6, Some(320), 384), 8, 512);
+    assert_eq!(a, b);
+}
+
+/// The cost of the height: plains of the same config (the early-out skips the grid rows above the ground) against a 320 mountain.
+/// Run with `--nocapture` to read the numbers.
+#[test]
+fn cost_of_a_tall_biome() {
+    let (_, _, plains) = measure(config(0.1, 0.3, None, 384), 12, 512);
+    let (_, _, mountain) = measure(config(0.6, 0.6, Some(320), 384), 12, 512);
+    eprintln!("ms per chunk (terrain + surface): plains {plains:.2}, mountain with peak 320 / limit 384 {mountain:.2}");
+    assert!(mountain < plains * 8.0 + 2.0, "{mountain} vs {plains}");
 }

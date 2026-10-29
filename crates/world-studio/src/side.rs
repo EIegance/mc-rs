@@ -467,11 +467,11 @@ mod tests {
     /// WG-TALL-320: the cut through a 320 mountain holds solid blocks up to y 320 and above, column for column what the server generator makes.
     #[test]
     fn the_cut_shows_a_320_mountain_like_the_server() {
-        let gen = crate::gen3d::mountain_320(384);
+        let gen = crate::gen3d::mountain(480, 512);
         let r = req(&gen, 37, 0, 4);
         let mut e = SideEngine::new(2);
         let (slice, _) = run(&mut e, &r);
-        assert_eq!(slice.y_max(), 384);
+        assert_eq!(slice.y_max(), 512);
         let mut server = OverworldGenerator::with_config(r.seed, r.gen.clone());
         server.set_top(512);
         let mut best = 0;

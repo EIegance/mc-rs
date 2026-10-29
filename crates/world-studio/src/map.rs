@@ -971,7 +971,7 @@ mod tests {
     /// WG-TALL-320: the map's heights of a config with a 320 mountain are the server generator's own terrain stage, not cut at y 127.
     #[test]
     fn the_map_sees_a_tall_biome_as_the_server_does() {
-        let cfg = crate::gen3d::mountain_320(384);
+        let cfg = crate::gen3d::mountain(480, 512);
         let sp = spec(77, cfg.clone());
         let mut map_gen = new_generator(&sp);
         let mut scratch = Vec::new();

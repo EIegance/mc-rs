@@ -257,7 +257,7 @@ fn height_fix_row(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
             }
             None => {
                 let top = mc_worldgen_config::height::ground_limit(mc_worldgen_config::height::MAX_TERRAIN_HEIGHT, blend_cells(cx.cur));
-                ui.colored_label(warn, format!("No world is tall enough for y {peak}: the highest ground that fits is y {top}."));
+                ui.colored_label(warn, format!("No world is tall enough for y {peak}: the highest peak that fits is y {top}."));
             }
         }
     });
@@ -277,8 +277,8 @@ fn profile_row(ui: &mut Ui, label: &str, tip: &str, biome: &Value, term: Term) {
     ui.end_row();
 }
 
-const PEAK_TIP: &str = "The y the biome's crests reach (the biome is lifted and its relief grown until they do; the highest crest of a big area can be some blocks above it). Needs a terrain height limit above it: the ground fades out over the top 32 blocks of the limit.";
-const PEAK_Y_TIP: &str = "From the sea level + 8 up to the terrain height limit (Terrain page, 'Terrain height limit', up to 512). Ground stands up to 32 blocks under that limit: y 320 needs a limit of 352, y 480 is the highest that fits the tallest world (-128..512). The game needs a tall world for anything above y 256.";
+const PEAK_TIP: &str = "The y the biome's crests reach (the biome is lifted and its relief grown until they do; the highest crest of a big area is up to a fifth above it, a small preview area stays below it). Needs a terrain height limit above it: the ground thins out over the top 32 blocks of the limit.";
+const PEAK_Y_TIP: &str = "From the sea level + 8 up to the terrain height limit (Terrain page, 'Terrain height limit', up to 512). The ground thins out over the top 32 blocks of that limit: y 320 needs a limit of at least 352, y 480 is the highest that fits the tallest world (-128..512). The game needs a tall world for anything above y 256.";
 const PROFILE_TIP: &str = "The ground this biome makes along a 512 block line, made by the world generator itself with the biome over the whole stretch (no neighbours). Grey: the biome without any term; green: with this term alone.";
 
 /// The rows of the shaping toolkit of band biome `sel` (`p` = `band_biomes[sel]`, `biome` its object).

@@ -628,17 +628,18 @@ fn blocks_hash(c: &ChunkBlocks) -> u64 {
     h.finish()
 }
 
-/// WG-TALL-320: a mountain biome (id 40, peaks at y 320) forced over the whole area, in a world whose terrain reaches `max_height`: the test
-/// config the map, the side view and the 3D view are checked against the server with.
+/// WG-TALL-320: a mountain biome (id 40, crests at `peak` y) forced over the whole area, in a world whose terrain reaches `max_height`: the test
+/// config the map, the side view and the 3D view are checked against the server with. (Peak 480 in a 512 world: even a 6 x 6 chunk area holds
+/// ground above y 320; a 320 peak needs about 16 x 16 chunks for its highest crest, see `tests/wg_tall_320.rs`.)
 #[cfg(test)]
-pub(crate) fn mountain_320(max_height: i32) -> GenConfig {
+pub(crate) fn mountain(peak: i32, max_height: i32) -> GenConfig {
     use mc_worldgen_config::{BandBiome, BiomeColors, BiomeKind, BiomeShaping, ForceBiome};
     let mut c = GenConfig::default();
     c.terrain.max_height = max_height;
     let mut b = BandBiome::frozen_peaks();
-    b.name = "mountain_320".into();
+    b.name = "mountain".into();
     b.id = 40;
-    b.title = "Mountain 320".into();
+    b.title = "Mountain".into();
     b.kind = BiomeKind::ExtremeHills;
     b.temperature = 0.4;
     b.rainfall = 0.5;
@@ -651,7 +652,7 @@ pub(crate) fn mountain_320(max_height: i32) -> GenConfig {
     b.decorator.kind = BiomeKind::ExtremeHills;
     b.base_height = Some(0.6);
     b.height_variation = Some(0.6);
-    b.shaping = Some(BiomeShaping { peak_height: Some(320), ..Default::default() });
+    b.shaping = Some(BiomeShaping { peak_height: Some(peak), ..Default::default() });
     c.band_biomes.push(b);
     c.layers.test_bed = Some(ForceBiome { biome: 40, cx: 0, cz: 0, radius: 1 << 24 });
     c
@@ -990,7 +991,7 @@ mod tests {
     /// chunks are the generator's, the finished ones what a tall world loads, and both have the same highest block.
     #[test]
     fn a_320_mountain_previews_like_the_server() {
-        let gen = mountain_320(384);
+        let gen = mountain(480, 512);
         assert!(mc_worldgen_config::validate(&gen).is_empty(), "{:?}", mc_worldgen_config::validate(&gen));
         let seed = 77;
         let r = req(seed, &gen, 0, 0, 6);
@@ -1013,7 +1014,7 @@ mod tests {
         }
         assert_eq!(studio, server);
         assert!(studio >= 320, "the highest block of the preview is y {studio}");
-        assert!(studio < 384, "the terrain stays under the height limit (y {studio})");
+        assert!(studio < 512, "the terrain stays under the height limit (y {studio})");
     }
 
     /// A job superseded by a newer epoch stops at its next chunk instead of making the whole area.
