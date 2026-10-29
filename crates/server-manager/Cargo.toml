@@ -14,6 +14,8 @@ path = "src/main.rs"
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
 # content packs (.mcsp): the Content tab; the pack code of the game (serde and zip only)
 mc-content = { version = "0.1.0", path = "../mc-content" }
+# SRV-UPDATE: checks a client update bundle before "Add client update..." copies it
+mc-update = { path = "../mc-update" }
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "persistence"] }
 png = "0.18.1"
 rfd = "0.17.2"

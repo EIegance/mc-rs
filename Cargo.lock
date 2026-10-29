@@ -444,6 +444,7 @@ dependencies = [
  "mc-net",
  "mc-server",
  "mc-settings",
+ "mc-update",
  "png",
  "rand",
  "raw-window-handle",
@@ -1473,6 +1474,7 @@ dependencies = [
  "mc-core",
  "mc-jvm",
  "mc-settings",
+ "mc-update",
  "png",
  "rfd",
  "serde",
@@ -1678,6 +1680,7 @@ dependencies = [
  "mc-jvm",
  "mc-net",
  "mc-settings",
+ "mc-update",
  "mc-worldgen-config",
  "png",
  "rand",
@@ -1691,6 +1694,16 @@ dependencies = [
 [[package]]
 name = "mc-settings"
 version = "0.1.0"
+
+[[package]]
+name = "mc-update"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
 
 [[package]]
 name = "mc-worldgen-config"
@@ -2901,6 +2914,7 @@ dependencies = [
  "eframe",
  "mc-content",
  "mc-settings",
+ "mc-update",
  "png",
  "rfd",
  "serde",
