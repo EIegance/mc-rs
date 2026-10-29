@@ -102,3 +102,38 @@ fn every_mob_table_drops_what_the_1_6_4_code_drops() {
     }
     assert!(total > 2000, "{total} items dropped in all");
 }
+
+/// A pack's table replaces the 1.6.4 drops of a mob: here a zombie that always drops two diamonds, one by one, with no draw of its Random.
+#[test]
+fn a_pack_table_replaces_a_mobs_drops() {
+    use mc_content::loot::{Entry, Func, FuncKind, LootTable, Num, Pool};
+    let mut e = Entry::item("diamond", 1);
+    e.functions.push(Func::new(FuncKind::SetCount { count: Num::Const(2.0), add: false, max_per_looting: 0 }));
+    let table = LootTable { kind: "minecraft:entity".into(), replaces: vec!["minecraft:entities/zombie".into()], drop_singly: true, pools: vec![Pool { entries: vec![e], ..Pool::default() }], ..LootTable::default() };
+    let mut wl = WorldLoot::default();
+    wl.replaces.insert("minecraft:entities/zombie".into(), "p:rich".into());
+    wl.tables.insert("p:rich".into(), table);
+    let (reg, problems) = LootRegistry::build(&wl);
+    assert!(problems.is_empty(), "{problems:?}");
+    let mut w = world(false);
+    w.set_loot(Some(Arc::new(reg)));
+    let (items, state) = drops(&mut w, Loot::Zombie, 0, 99, true, 0, false);
+    assert_eq!(items, vec![(264, 1, 0), (264, 1, 0)]);
+    assert_eq!(state, mc_jvm::JavaRandom::new(99).state(), "a fixed count draws nothing");
+    // a mob the pack does not replace keeps its 1.6.4 drops
+    let mut plain = world(false);
+    let (a, _) = drops(&mut w, Loot::Creeper, 0, 5, true, 0, false);
+    let (b, _) = drops(&mut plain, Loot::Creeper, 0, 5, true, 0, false);
+    assert_eq!(a, b);
+}
+
+/// A burning pig drops cooked meat through the smelt function, a pig on its own does not.
+#[test]
+fn the_pig_table_cooks_when_burning() {
+    let mut w = world(true);
+    let (raw, _) = drops(&mut w, Loot::Pig { saddled: false }, 0, 3, false, 0, false);
+    let (cooked, _) = drops(&mut w, Loot::Pig { saddled: false }, 0, 3, false, 0, true);
+    assert!(!raw.is_empty() && raw.iter().all(|i| i.0 == 319), "{raw:?}");
+    assert_eq!(raw.len(), cooked.len());
+    assert!(cooked.iter().all(|i| i.0 == 320), "{cooked:?}");
+}

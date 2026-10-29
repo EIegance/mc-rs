@@ -438,6 +438,43 @@ mod tests {
         assert_eq!(items(265), 0, "the iron with chance 0 did not");
     }
 
+    /// ST-6: a variant that names a loot table rolls it with the mob's Random when it dies (by name, here a short one).
+    #[test]
+    fn a_variant_rolls_its_loot_table() {
+        use mc_content::loot::{Entry, Func, FuncKind, LootTable, Num, Pool, WorldLoot};
+        let mut w = world(Some(table(|d| d.loot_table = "bonus".into())));
+        let mut e = Entry::item("emerald", 1);
+        e.functions.push(Func::new(FuncKind::SetCount { count: Num::Uniform(2.0, 4.0), add: false, max_per_looting: 0 }));
+        let mut wl = WorldLoot::default();
+        wl.tables.insert("deep:bonus".into(), LootTable { pools: vec![Pool { entries: vec![e], ..Pool::default() }], ..LootTable::default() });
+        let (reg, problems) = crate::loot::LootRegistry::build(&wl);
+        assert!(problems.is_empty(), "{problems:?}");
+        w.set_loot(Some(Arc::new(reg)));
+        let id = w.summon_variant("deep:cave_zombie", 1.5, 70.0, 1.5).unwrap();
+        let v = w.variant_of(living(&w, id)).unwrap();
+        let (e, mut l) = match w.entity_map.remove(&id).unwrap() {
+            Entity::PathMob(m) => (m.base, m.living),
+            _ => panic!(),
+        };
+        w.variant_drops(&e, &mut l, &v, true, 0);
+        let sizes: Vec<i32> = w.entity_map.values().filter_map(|e| match e {
+            Entity::Item(i) if i.stack.id == 388 => Some(i.stack.size),
+            _ => None,
+        }).collect();
+        assert_eq!(sizes.len(), 1);
+        assert!((2..=4).contains(&sizes[0]), "{sizes:?}");
+        // a table nobody has drops nothing (and does not panic)
+        let mut w2 = world(Some(table(|d| d.loot_table = "nothing_here".into())));
+        let id = w2.summon_variant("deep:cave_zombie", 1.5, 70.0, 1.5).unwrap();
+        let v = w2.variant_of(living(&w2, id)).unwrap();
+        let (e, mut l) = match w2.entity_map.remove(&id).unwrap() {
+            Entity::PathMob(m) => (m.base, m.living),
+            _ => panic!(),
+        };
+        w2.variant_drops(&e, &mut l, &v, true, 0);
+        assert!(!w2.entity_map.values().any(|e| matches!(e, Entity::Item(_))));
+    }
+
     #[test]
     fn the_ai_presets_trim_the_target_goals() {
         let mut w = world(Some(table(|d| d.ai = Ai::Passive)));
