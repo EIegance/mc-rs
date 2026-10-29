@@ -47,6 +47,8 @@ pub struct Unlocks {
     pub aim: bool,
     /// The factor the arrow spread is multiplied by (1.0 = vanilla; below 1.0 once the level is past the unlock level).
     pub aim_inaccuracy_scale: f64,
+    /// The factor a skeleton's arrow launch speed is multiplied by (1.0 = vanilla's 1.6, also below `arrow-speed.start-level`).
+    pub arrow_speed: f64,
     /// The explosion power a creeper adds at this level (0 at and below the unlock level, capped by `blast.max-bonus`).
     pub blast_bonus: f64,
 }
@@ -69,6 +71,7 @@ impl Unlocks {
             burst: unlocked(cfg.burst_enabled, cfg.burst_unlock_level),
             aim: unlocked(cfg.aim_enabled, cfg.aim_unlock_level),
             aim_inaccuracy_scale: if unlocked(cfg.aim_enabled, cfg.aim_unlock_level) { 1.0 - bonus(&cfg.aim_inaccuracy_curve(), l) } else { 1.0 },
+            arrow_speed: if cfg.arrow_speed_enabled { 1.0 + bonus(&cfg.arrow_speed_curve(), l) } else { 1.0 },
             blast_bonus: if cfg.blast_enabled && l > cfg.blast_unlock_level {
                 (cfg.blast_power_per_level * (l - cfg.blast_unlock_level) as f64).min(cfg.blast_max_bonus)
             } else {

@@ -56,6 +56,8 @@ pub struct DmdMobState {
     pub applied: Option<AppliedKey>,
     /// The damage bonus its arrows get (0 = vanilla arrows): `damage.arrows` and a skeleton.
     pub arrow_bonus: f64,
+    /// The factor its arrows' launch speed is multiplied by (1.0 = vanilla): `arrow-speed.*` and a skeleton.
+    pub arrow_speed: f64,
     /// The extra detection range (blocks) of the applied target's level, for every kind (the old AI has no follow-range attribute).
     pub detection: f64,
     /// Through-wall tracking is unlocked for the applied target (design 4.2).
@@ -99,7 +101,7 @@ pub struct DmdMobState {
 impl DmdMobState {
     /// The state of a fresh mob of the kind at `mob` in [`super::MOBS`]: nothing applied.
     pub fn new(mob: u8) -> DmdMobState {
-        DmdMobState { mob, applied: None, arrow_bonus: 0.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false, lunge: false, lunge_cooldown: 0, burst: false, burst_left: 0, burst_timer: 0, blast_bonus: 0.0, aim: false, aim_scale: 1.0, aim_prev: None, aim_vel: (0.0, 0.0), parkour: false, leap: LeapState::None, parkour_check: 0 }
+        DmdMobState { mob, applied: None, arrow_bonus: 0.0, arrow_speed: 1.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false, lunge: false, lunge_cooldown: 0, burst: false, burst_left: 0, burst_timer: 0, blast_bonus: 0.0, aim: false, aim_scale: 1.0, aim_prev: None, aim_vel: (0.0, 0.0), parkour: false, leap: LeapState::None, parkour_check: 0 }
     }
 
     /// One AI tick (world tick `now`) of the improved aim: the target stands at (`x`, `z`). The velocity is an exponential average of the

@@ -3412,7 +3412,7 @@ impl World {
                             let power = (sqrt_d(d) / *attack_range).max(0.1f32).min(1.0f32);
                             let arrow_bonus = Some(st.arrow_bonus).filter(|b| *b != 0.0);
                             let aim = ax.dmd.as_ref().and_then(|st| self.dmd_aim_info(st));
-                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, Some(scales), aim);
+                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, Some(scales), aim, st.arrow_speed);
                         }
                     }
                     *ticks_until_next_attack -= 1;
@@ -3431,7 +3431,7 @@ impl World {
                         } else {
                             let arrow_bonus = ax.dmd.map(|s| s.arrow_bonus).filter(|b| *b != 0.0);
                             let aim = ax.dmd.as_ref().and_then(|st| self.dmd_aim_info(st));
-                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, None, aim);
+                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, None, aim, ax.dmd.map_or(1.0, |s| s.arrow_speed));
                         }
                         *ticks_until_next_attack = crate::math_helper::floor_f(f * (*max_cooldown - *min_cooldown) as f32 + *min_cooldown as f32);
                         if let Some(st) = ax.dmd.as_mut().filter(|st| st.burst) {

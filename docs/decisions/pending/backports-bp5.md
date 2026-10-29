@@ -19,3 +19,16 @@ Spec: `docs/extensions/backports/PLAN.md` items 17-20 and the user answers 6, 8,
   Done by a one-shot flag (`World::explosion_drop_all_next`) set by those three call sites and taken by the next `explode_full`, so a blast set off inside
   (end crystal, another source) and ghasts, withers, beds stay `1 / power`.
 - Not done: nothing seen in game (no local build allowed); the horse tempt goal could change how tamed horses idle near a player holding golden food (they follow).
+
+## Item 2 re-scoped (user 2026-10-29): velocity damage like modern, and faster skeleton arrows with the DMD level
+- **(a) What differs from modern**: nothing in the damage. `arrow_tick` computes `ceil(sqrt(vx^2+vy^2+vz^2) * damage)` from the velocity at the moment of
+  the hit (crit bonus `nextInt(dmg/2+2)` after), nothing is clamped (modern clamps the product to `i32::MAX`; the cast here saturates the same), and explosions
+  already push arrows (`Explosion.damageEntities` adds the knockback to every entity in range, arrows included), so an arrow flying through a TNT blast leaves
+  faster and hits harder as in modern. Pistons and water do not change an arrow's velocity in either version. The only missing piece was the shooter's own
+  movement, which `bp_arrow_momentum` adds (see above). No test for the TNT case (user: not needed).
+- **(b) Skeleton arrow speed**: a new DMD section `arrow-speed.*` in `mob-difficulty.properties` (`DmdConfig`, default on, a skeleton only; bursts and the
+  normal shot alike). Launch speed = `1.6 * (1 + bonus)`, `bonus = max * x / (x + half)`, `x = level - start` (the shared curve of design section 3).
+  Defaults `start 10, max 0.5, half 40`: 1.0x up to level 10, +12.5 % at level 20 (x 10)... +21 % at 40, +29 % at 60, +35 % at 100, never above +50 %. The max and half are
+  chosen smaller-growing than speed/damage (half 30) because the arrow already carries `damage.arrows` (+25 % at 30), and damage is ceil(speed * damage), so
+  both multiply: at level 100 about 1.35 x 1.38 = 1.9x the vanilla arrow damage. A factor of 1.0 is skipped, not multiplied (vanilla bit for bit). The improved aim
+  (`aim.*`) gets the real speed in `DmdAim.speed` and solves its flight for it. No test (user: not needed).
