@@ -656,7 +656,7 @@ mod tests {
     fn stairs_torches_ladders_and_doors_turn_like_the_game() {
         // stairs: east -> south -> west -> north; the upside-down bit stays
         assert_eq!([0, 2, 1, 3].map(|m| rotate_meta(53, m, 1)), [2, 1, 3, 0]);
-        assert_eq!(rotate_meta(67, 4 | 0, 1), 4 | 2);
+        assert_eq!(rotate_meta(67, 4, 1), 4 | 2);
         // torches: east -> south -> west -> north; standing stays
         assert_eq!([1, 3, 2, 4].map(|m| rotate_meta(50, m, 1)), [3, 2, 4, 1]);
         assert_eq!(rotate_meta(50, 5, 3), 5);
