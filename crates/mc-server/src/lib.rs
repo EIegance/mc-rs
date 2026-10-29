@@ -1379,6 +1379,14 @@ impl Server {
 
     /// The extension mob caps (`mob-cap-*`): sets [`World::mob_caps`] on the overworld, the Nether and the End, each value clamped to
     /// [`mc_core::world::MobCaps::RANGE`]; returns what is used. [`mc_core::world::MobCaps::VANILLA`] is vanilla.
+    /// ST-5: the entity variants and spawn rules of the world's content packs on the overworld, the Nether and the End (`None` = vanilla).
+    pub fn set_variants(&mut self, table: Option<std::sync::Arc<mc_core::variants::VariantTable>>) {
+        self.world.set_variants(table.clone());
+        for o in self.net().others.iter_mut() {
+            o.world.set_variants(table.clone());
+        }
+    }
+
     pub fn set_mob_caps(&mut self, caps: mc_core::world::MobCaps) -> mc_core::world::MobCaps {
         let c = |n: i32| n.clamp(*mc_core::world::MobCaps::RANGE.start(), *mc_core::world::MobCaps::RANGE.end());
         let caps = mc_core::world::MobCaps { monster: c(caps.monster), creature: c(caps.creature), ambient: c(caps.ambient), water: c(caps.water), monster_surface: c(caps.monster_surface), monster_underground: c(caps.monster_underground), ..caps };

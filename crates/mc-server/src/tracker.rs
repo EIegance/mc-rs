@@ -241,7 +241,24 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
             }
         }
     }
+    // (ST-5) a content pack's entity variant: its key in a data slot of its own, which only our client reads
+    if let Some(key) = variant_key(e) {
+        v.push((VARIANT_DATA, Str(mc_net::JString::from(key))));
+    }
     v
+}
+
+/// The synced data slot that carries an entity variant's key (`pack_id:name`) to our clients (vanilla's mobs use up to 22).
+pub const VARIANT_DATA: i32 = 30;
+
+/// The key of the active entity variant a mob is.
+fn variant_key(e: &Entity) -> Option<&str> {
+    let l = match e {
+        Entity::PathMob(m) => &m.living,
+        Entity::Bat(b) => &b.living,
+        _ => return None,
+    };
+    l.variant.as_ref().filter(|t| t.active).map(|t| t.key.as_str())
 }
 
 /// The values the entity state implies now (what `update` calls would have stored).
@@ -369,6 +386,9 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
             v.push((8, Int(c.data_countdown)));
         }
         _ => v.push((1, Short(air))),
+    }
+    if let Some(key) = variant_key(e) {
+        v.push((VARIANT_DATA, Str(mc_net::JString::from(key))));
     }
 }
 
