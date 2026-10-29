@@ -156,6 +156,7 @@ pub fn draw_entity(ctx: &mut Ctx, entity: &mc_core::entity::Entity, px: i32, py:
         falling: &falling,
         perspective: 0,
         thrower: &|_| None,
+        hooked: &|_| None,
     };
     crate::entity_render::begin_unlit();
     crate::entity_render::render_entity_with(ctx, &e, &view, Some((0.0, 0.0, 0.0)));

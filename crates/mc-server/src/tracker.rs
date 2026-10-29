@@ -585,6 +585,8 @@ pub struct Tracked {
     health_version: u32,
     /// The attributes changed since the last packet (name, base): `getTracked()`.
     tracked_attrs: Vec<(&'static str, f64)>,
+    /// A fishing bobber: the network id of the entity it hooks that the trackers were last told (`MCRS|Hook`, `bp_rod_pull`); -1 none.
+    hook_nid: i32,
 }
 
 /// `EntityMap`.
@@ -619,7 +621,24 @@ fn dv(v: f64) -> i32 {
     (c * 8000.0) as i32
 }
 
+/// `MCRS|Hook`: the bobber `nid` hooks the entity `hooked` (-1: none).
+fn hook_packet(nid: i32, hooked: i32) -> CustomPayload {
+    let data = mc_net::hook_channel::encode(nid, hooked);
+    CustomPayload { channel: js(mc_net::hook_channel::CHANNEL), size: data.len() as i32, data: Some(data) }
+}
+
 impl Net {
+    /// The network id of the entity the bobber `eid` hooks while `bp_rod_pull` is on (-1: none, or the switch is off: nothing is ever sent).
+    fn hooked_nid(world: &World, eid: u64) -> i32 {
+        if !world.backports.is(mc_backports::Feature::RodPull) {
+            return -1;
+        }
+        match world.entity_map.get(&eid) {
+            Some(Entity::Bobber(b)) => b.hooked_entity.and_then(|h| world.entity_map.get(&h)).map_or(-1, |e| e.base().network_id),
+            _ => -1,
+        }
+    }
+
     fn tracked_mut(&mut self, nid: i32) -> &mut Tracked {
         self.entity_map.entities.get_mut(&nid).and_then(|t| t.as_mut()).expect("a tracked entity")
     }
@@ -1186,6 +1205,7 @@ impl Net {
             z: 0.0,
             initialized: false,
             ticks_without_vehicle: 0,
+            hook_nid: -1,
             vehicle: None,
             riding: false,
             moved: false,
@@ -1357,6 +1377,13 @@ impl Net {
                 };
                 if sync_velocity && !is_living(e) {
                     self.send(pidx, tick, &velocity_packet(nid, vx, vy, vz));
+                }
+                // a bobber that hooks something (bp_rod_pull): the new tracker is told what it hooks
+                if let Entity::Bobber(_) = e {
+                    let hooked = Self::hooked_nid(world, eid);
+                    if hooked >= 0 {
+                        self.send(pidx, tick, &hook_packet(nid, hooked));
+                    }
                 }
                 if let Entity::Player(pl) = &world.entity_map[&eid] {
                     if pl.living.sleeping {
@@ -1804,6 +1831,14 @@ impl Net {
             world.entity_map.get_mut(&eid).unwrap().base_mut().velocity_dirty = false;
         }
         self.tracked_mut(nid).ticks += 1;
+        // a bobber's hook changed (bp_rod_pull): `MCRS|Hook` to its trackers
+        if let Entity::Bobber(_) = &world.entity_map[&eid] {
+            let hooked = Self::hooked_nid(world, eid);
+            if hooked != self.tracked_mut(nid).hook_nid {
+                self.tracked_mut(nid).hook_nid = hooked;
+                self.tracker_send(nid, &hook_packet(nid, hooked));
+            }
+        }
         let damaged = world.entity_map[&eid].base().damaged;
         if damaged {
             let (vx, vy, vz) = (b.velocity_x, b.velocity_y, b.velocity_z);

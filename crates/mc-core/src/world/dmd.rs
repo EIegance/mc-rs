@@ -52,6 +52,7 @@ pub fn dmd_apply(cfg: &DmdConfig, l: &mut LivingBase, st: &mut DmdMobState, leve
     if !st.burst {
         st.reset_burst();
     }
+    st.arrow_speed = if st.mob == 1 { u.map_or(1.0, |u| u.arrow_speed) } else { 1.0 };
     st.arrow_bonus = match u {
         Some(u) if st.mob == 1 && cfg.damage_arrows => u.damage,
         _ => 0.0,
@@ -241,7 +242,7 @@ impl World {
             return None;
         }
         let cfg = &*d.config;
-        Some((dmd_ext::aim::DmdAim { vel: st.aim_vel, lead: cfg.aim_lead_strength, max_lead: cfg.aim_max_lead }, st.aim_scale))
+        Some((dmd_ext::aim::DmdAim { vel: st.aim_vel, lead: cfg.aim_lead_strength, max_lead: cfg.aim_max_lead, speed: dmd_ext::aim::ARROW_SPEED * st.arrow_speed }, st.aim_scale))
     }
 
     /// After a skeleton's vanilla shot (design 4.5): a burst-unlocked target starts a burst of `burst.shots` arrows and the reload

@@ -3461,6 +3461,28 @@ impl Game {
                 None => None,
             }
         };
+        // `bp_rod_pull`: the hook point of the entity a bobber is hooked to (80 % of its height, as the server places the bobber), interpolated by the
+        // same partial tick as the entity itself is drawn with
+        let hooked = |id: u64| -> Option<(f64, f64, f64)> {
+            let at = |e: &Entity| {
+                let b = e.base();
+                let last = match e {
+                    Entity::PathMob(m) => (m.living.last_x, m.living.last_y, m.living.last_z),
+                    Entity::Bat(m) => (m.living.last_x, m.living.last_y, m.living.last_z),
+                    Entity::Player(p) => (p.living.last_x, p.living.last_y, p.living.last_z),
+                    _ => (b.prev_x, b.prev_y, b.prev_z),
+                };
+                let t = partial as f64;
+                Some((last.0 + (b.x - last.0) * t, last.1 + (b.y - last.1) * t + b.height as f64 * 0.8, last.2 + (b.z - last.2) * t))
+            };
+            if self.remote.is_none() && self.world.is_none() {
+                return self.scene_entities.iter().find(|e| e.base().id == id).and_then(at);
+            }
+            match self.remote.as_ref() {
+                Some(r) => r.net.entities.map.get(&(id as i32)).and_then(|e| at(&e.entity)),
+                None => self.world.as_ref()?.entity_map.get(&id).and_then(at),
+            }
+        };
         let map = |id: i32| self.world.as_ref().and_then(|w| w.maps.get(&id));
         // `FallingBlockRenderer`'s tesselation over the world around the entity
         let falling = |id: i32, meta: i32, x: i32, y: i32, z: i32| {
@@ -3502,6 +3524,7 @@ impl Game {
             falling: &falling,
             perspective: self.perspective,
             thrower: &thrower,
+            hooked: &hooked,
         };
         // `culler`: the planes of the camera's matrices as they stand (the CPU copy of the world camera: no read-back)
         let frustum = Frustum::current();

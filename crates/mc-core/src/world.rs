@@ -723,6 +723,9 @@ pub struct World {
     pub mob_griefing: bool,
     /// The exploder of the explosion being made is a charged wither skull (`WitherSkullEntity.getBlastResistance`).
     pub explosion_charged_skull: bool,
+    /// bp_explosion_drops: set by the three sources that drop every block (primed TNT, a TNT minecart, a creeper) just before they explode; the next
+    /// [`World::explode_full`] takes it (so a blast they set off inside, or any other source, drops as in 1.6.4).
+    pub explosion_drop_all_next: bool,
     /// `World.getVec3dPool()`, as a counter (see [`Vec3Pool`]): the original's `Vec3dPool.create` hands out a cached vector
     /// (`setComponents`: a -0.0 component stays) while the tick has used fewer vectors than the pool's largest tick so far, and a
     /// new one (the constructor turns -0.0 into 0.0) beyond that; the player velocities of an explosion packet show which.
@@ -1137,6 +1140,7 @@ impl World {
             do_mob_spawning: true,
             mob_griefing: true,
             explosion_charged_skull: false,
+            explosion_drop_all_next: false,
             vec3_pool: Vec3Pool::default(),
             path_search: None,
             mob_visibility: std::collections::HashMap::new(),
@@ -3251,3 +3255,6 @@ mod bp2_tests;
 #[cfg(test)]
 #[path = "world/bp4_tests.rs"]
 mod bp4_tests;
+#[cfg(test)]
+#[path = "world/bp5_tests.rs"]
+mod bp5_tests;
