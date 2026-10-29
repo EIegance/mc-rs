@@ -67,9 +67,9 @@ fn row_greyed(s: &Setting, vulkan: bool) -> bool {
         }
 }
 
-/// The rows of a page, in the order of the game's screen.
+/// The rows of a page, in the order of the game's screen, then the launcher-only rows (the Backports switches, `Shown::Launcher`).
 pub fn page_rows(id: PageId, build: &BuildFeatures) -> Vec<&'static Setting> {
-    mc_settings::page_settings(id).filter(|s| row_visible(s, build)).collect()
+    mc_settings::launcher_page_settings(id).filter(|s| row_visible(s, build)).collect()
 }
 
 /// Whether the page has a row to show, or a sub-page that has (a page whose rows are all hidden loses its entry).
@@ -171,7 +171,8 @@ pub fn fog_curve_error(text: &str) -> Option<String> {
 // ---- the page -------------------------------------------------------------------------------------------------------------------------
 
 impl ExtensionsTab {
-    pub fn show(&mut self, ui: &mut Ui, p: Palette, store: &mut ExtStore, selected_build: Build, rust_game_dir: Option<&std::path::Path>) {
+    /// `backport_assets`: the `vendor-private/backports` folder (the Backports page counts the files in it).
+    pub fn show(&mut self, ui: &mut Ui, p: Palette, store: &mut ExtStore, selected_build: Build, rust_game_dir: Option<&std::path::Path>, backport_assets: Option<&std::path::Path>) {
         if selected_build != Build::Rust {
             ui.colored_label(theme::warn(ui), format!("Selected build: {}. The Java builds ignore these options.", selected_build.label()));
         }
@@ -196,12 +197,12 @@ impl ExtensionsTab {
                 }
             });
             ui.separator();
-            ui.vertical(|ui| self.panel(ui, p, store, rust_game_dir));
+            ui.vertical(|ui| self.panel(ui, p, store, rust_game_dir, backport_assets));
         });
     }
 
     /// The right pane: the title, Defaults and the rows of the selected page.
-    fn panel(&mut self, ui: &mut Ui, p: Palette, store: &mut ExtStore, rust_game_dir: Option<&std::path::Path>) {
+    fn panel(&mut self, ui: &mut Ui, p: Palette, store: &mut ExtStore, rust_game_dir: Option<&std::path::Path>, backport_assets: Option<&std::path::Path>) {
         let build = store.build;
         let page = mc_settings::page(self.page);
         let rows = page_rows(self.page, &build);
@@ -212,7 +213,7 @@ impl ExtensionsTab {
         let defaults = egui::Rect::from_min_size(egui::pos2(right - 84.0, top + 6.0), egui::vec2(84.0, 22.0));
         if ui.put(defaults, egui::Button::new("Defaults")).clicked() {
             let mut keys: Vec<&str> = Vec::new();
-            for s in mc_settings::page_settings(self.page) {
+            for s in mc_settings::launcher_page_settings(self.page) {
                 keys.push(s.key);
                 keys.extend(SETTINGS.iter().filter(|t| t.shown == Shown::With(s.key)).map(|t| t.key));
             }
@@ -239,6 +240,12 @@ impl ExtensionsTab {
         }
         for (key, word) in changes {
             store.set(key, word.as_deref());
+        }
+        if self.page == PageId::Backports {
+            if let Some(root) = backport_assets {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(backport_assets_line(root)).size(11.5).weak());
+            }
         }
         if self.page == PageId::FlightRecorder {
             if let Some(dir) = rust_game_dir {
@@ -330,6 +337,11 @@ fn row(ui: &mut Ui, store: &ExtStore, s: &Setting, t: &'static Setting, enabled:
             tip(r);
         }
     }
+}
+
+/// The status line of the Backports page: how many of the manifest's modern Mojang files `vendor-private/backports` holds, and what to run if some are missing.
+pub fn backport_assets_line(root: &std::path::Path) -> String {
+    mc_backports::assets::status(root).line()
 }
 
 /// A number typed into a slider's box: its notch (the name of an end works too).

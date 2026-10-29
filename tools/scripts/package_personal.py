@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildver  # noqa: E402
+import backport_assets  # noqa: E402
 REL = ROOT / "target" / "release"
 GAME = ROOT / "vendor-private" / "1.6.4"
 SYS32 = Path("C:/Windows/System32")
@@ -77,6 +78,9 @@ Flight recorder: if something odd happens (a freeze, a block that is not where i
                  entities drawn. Send the .txt (and .png) with your description. Off: MC_FLIGHT_RECORDER=0. The launcher's
                  Extensions page has the switch, the key, the seconds and a button for the folder.
 
+Backports:       modern Minecraft features (launcher: Extensions > Backports, all on). Their textures and sounds are in
+                 vendor-private\\backports\\ (fetched from Mojang by tools\\scripts\\backport_assets.py before the build).
+
 Saves and options go to the "game" folder next to play.bat.
 """
 
@@ -115,6 +119,15 @@ def main(argv):
         for f in legacy.rglob("*"):
             if f.is_file():
                 z.write(f, "MC-RS/vendor-private/1.6.4/assets/virtual/legacy/" + f.relative_to(legacy).as_posix())
+        # the modern Mojang files of the backports (BP-0): exactly the files vendor-private/backports/extracted.json lists, each checked against its
+        # recorded sha1 (tools/scripts/backport_assets.py fetches them); nothing else in that folder is packed. Without them the backports use their
+        # vanilla fallbacks (tinted glass, the old chest sounds, silent witches).
+        bp_files, bp_warnings = backport_assets.packaged_files()
+        for w in bp_warnings:
+            print(f"[personal] backport assets: {w}")
+        for f, arc in bp_files:
+            z.write(f, "MC-RS/" + arc)
+        print(f"[personal] backport assets: {max(len(bp_files) - 1, 0)} files")
         # the launcher's settings (run/launcher.json, missing fields take their defaults): start on the Rust build
         z.writestr("MC-RS/run/launcher.json", '{"build": "Rust", "perf_layer": true}\n')
         z.writestr("MC-RS/play.bat", PLAY_BAT.replace("\n", "\r\n"))

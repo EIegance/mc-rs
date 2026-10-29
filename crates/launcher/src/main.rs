@@ -485,7 +485,10 @@ impl eframe::App for App {
                 Tab::Extensions => {
                     let dir = layout.game_dir(game::Build::Rust, game::Side::Client);
                     match self.ext.as_mut() {
-                        Some(ext) => self.ext_tab.show(ui, p, ext, self.settings.build, Some(dir.as_path())),
+                        Some(ext) => {
+                            let assets = layout.root.join("vendor-private").join("backports");
+                            self.ext_tab.show(ui, p, ext, self.settings.build, Some(dir.as_path()), Some(assets.as_path()))
+                        }
                         None => {
                             ui.label("No project folder found.");
                         }
