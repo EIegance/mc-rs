@@ -90,6 +90,11 @@ impl World {
     /// `ButtonBlock.updateNeighbors(world, x, y, z, dir)`: around the button and around the block it is on.
     fn button_update_neighbors(&mut self, id: i32, x: i32, y: i32, z: i32, dir: i32) {
         self.update_neighbors(x, y, z, id);
+        // (`bp_floor_buttons`: a ceiling button is on the block above)
+        if matches!(dir, 0 | 7) && self.backports.is(mc_backports::Feature::FloorButtons) {
+            self.update_neighbors(x, y + 1, z, id);
+            return;
+        }
         match dir {
             1 => self.update_neighbors(x - 1, y, z, id),
             2 => self.update_neighbors(x + 1, y, z, id),
@@ -126,7 +131,7 @@ impl World {
         let m = self.get_block_metadata(x, y, z);
         let f = m & 7;
         let pressed = m & 8 != 0;
-        let b = Self::button_box(m, x, y, z);
+        let b = Self::button_box(m, x, y, z, self.backports.is(mc_backports::Feature::FloorButtons));
         let arrows = self
             .entities_in_box(None, &b)
             .into_iter()
@@ -147,8 +152,11 @@ impl World {
     }
 
     /// `ButtonBlock.updateShape(metadata)` as a world box.
-    fn button_box(m: i32, x: i32, y: i32, z: i32) -> Aabb {
+    fn button_box(m: i32, x: i32, y: i32, z: i32, floor_buttons: bool) -> Aabb {
         let f = m & 7;
+        if let Some(s) = floor_buttons.then(|| crate::bp_ext::building::button_shape(m)).flatten() {
+            return Aabb::new(x as f64 + s[0] as f64, y as f64 + s[1] as f64, z as f64 + s[2] as f64, x as f64 + s[3] as f64, y as f64 + s[4] as f64, z as f64 + s[5] as f64);
+        }
         let pressed = m & 8 > 0;
         let (y0, y1, half) = (0.375f32, 0.625f32, 0.1875f32);
         let depth = if pressed { 0.0625f32 } else { 0.125f32 };
@@ -172,6 +180,21 @@ impl World {
 
     /// `ButtonBlock.neighborChanged`: a button whose block is gone drops.
     pub(super) fn button_neighbor_changed(&mut self, x: i32, y: i32, z: i32) {
+        // (`bp_floor_buttons`: a button on a floor or ceiling holds while that block does, a wall one while its own wall does)
+        if self.backports.is(mc_backports::Feature::FloorButtons) {
+            let held = match self.get_block_metadata(x, y, z) & 7 {
+                1 => self.is_solid_block(x - 1, y, z),
+                2 => self.is_solid_block(x + 1, y, z),
+                3 => self.is_solid_block(x, y, z - 1),
+                4 => self.is_solid_block(x, y, z + 1),
+                5 | 6 => self.floor_mount_ok(x, y, z),
+                _ => self.is_solid_block(x, y + 1, z),
+            };
+            if !held {
+                self.drop_and_remove(x, y, z);
+            }
+            return;
+        }
         let any = self.is_solid_block(x - 1, y, z)
             || self.is_solid_block(x + 1, y, z)
             || self.is_solid_block(x, y, z - 1)

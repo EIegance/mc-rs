@@ -389,6 +389,7 @@ impl Remote {
     pub fn new(mut conn: Connection, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
         // (a server we join over the network is vanilla until its `MCRS|Ext` says otherwise; the integrated server's setting must not linger)
         mc_core::bp_ext::mushroom::set_subtypes(false);
+        mc_core::bp_ext::render::set(mc_backports::Backports::none());
         conn.send(&Handshake { version: 78, username: JString::from(username), address: JString::from(host), port });
         conn.flush();
         Self::start(conn, Phase::WaitKey, host, port, username, settings)
@@ -591,6 +592,7 @@ impl Remote {
         self.backports = mc_backports::Backports::from_flags(backports);
         world.backports = self.backports;
         mc_core::bp_ext::mushroom::set_subtypes(self.backports.is(mc_backports::Feature::MushroomSilk));
+        mc_core::bp_ext::render::set(self.backports);
     }
 
     /// `MCRS|Proto2` of the server: the bounds of this world. A good announcement (the rules of `WorldBounds`, taller than vanilla) is echoed

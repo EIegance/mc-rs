@@ -3,7 +3,10 @@
 //! core, the oracle tests and any server that did not switch them on see vanilla 1.6.4 (every hook starts with an `is(..)` test and changes
 //! nothing, draws nothing, sends nothing when it is off).
 
+pub mod building;
 pub mod ghast;
 pub mod mushroom;
 pub mod pets;
+pub mod recipes;
+pub mod render;
 pub mod tools;

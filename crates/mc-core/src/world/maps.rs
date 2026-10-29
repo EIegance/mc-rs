@@ -742,6 +742,10 @@ impl World {
 }
 
 impl crate::crafting::MapAccess for World {
+    fn backports(&self) -> mc_backports::Backports {
+        self.backports
+    }
+
     fn saved_map_scale(&mut self, stack: &mut ItemStack) -> Option<i8> {
         // (`getSavedMapData` of a client world: the data it has, none made - `UpscaleMapRecipe.matches` then says no)
         if self.is_multiplayer {

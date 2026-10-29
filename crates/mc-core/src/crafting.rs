@@ -10,6 +10,11 @@ pub trait MapAccess {
     /// `getSavedMapData(stack, world)` of a map in the grid: the scale of the data of `map_<damage>`. The server makes a map
     /// that has no data (and changes the stack's damage); a world without it (a multiplayer client) has none.
     fn saved_map_scale(&mut self, stack: &mut ItemStack) -> Option<i8>;
+
+    /// The backports of the world (`bp_dye_wool`); a loose grid or a test's stand-in has none.
+    fn backports(&self) -> mc_backports::Backports {
+        mc_backports::Backports::none()
+    }
 }
 
 /// A crafting grid (`CraftingInventory`): `width` x `height` slots, row by row.
@@ -482,5 +487,10 @@ pub fn result_in(width: usize, height: usize, items: &mut [Option<ItemStack>], m
             return Some(ItemStack::new(id, count, meta));
         }
     }
-    None
+    // the backports' recipes come after every vanilla one (`bp_dye_wool`): a world's own set, else (the client's menu has no world) the one its server announced
+    let backports = match maps.as_deref() {
+        Some(m) => m.backports(),
+        None => crate::bp_ext::render::current(),
+    };
+    crate::bp_ext::recipes::dye_wool(backports, items)
 }

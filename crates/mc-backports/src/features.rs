@@ -36,7 +36,7 @@ pub enum Feature {
 }
 
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
-/// post mounts, cart stacking, pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms and each new block); a client
+/// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms and each new block); a client
 /// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
 const TABLE: [(Feature, &str, Option<u8>); 30] = [
     (Feature::GhastAim, "bp_ghast_aim", None),
@@ -51,7 +51,7 @@ const TABLE: [(Feature, &str, Option<u8>); 30] = [
     (Feature::PanePost, "bp_pane_post", Some(5)),
     (Feature::CartStacking, "bp_cart_stacking", Some(6)),
     (Feature::EggSpawner, "bp_egg_spawner", None),
-    (Feature::DyeWool, "bp_dye_wool", None),
+    (Feature::DyeWool, "bp_dye_wool", Some(18)),
     (Feature::PickNbt, "bp_pick_nbt", Some(7)),
     (Feature::ModernF3, "bp_modern_f3", None),
     (Feature::MoreStats, "bp_more_stats", Some(8)),
@@ -147,6 +147,16 @@ impl Backports {
 
     pub const fn is_empty(self) -> bool {
         self.0 == 0
+    }
+
+    /// The set as bits (bit `Feature::index()`), for a flag a thread other than the world's reads (the mesher's, `mc_core::bp_ext::render`).
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// The set of [`Backports::bits`].
+    pub const fn from_bits(bits: u32) -> Backports {
+        Backports(bits & ((1u32 << Feature::ALL.len()) - 1))
     }
 
     /// The set the settings give: `get(key)` is the switch's value (`None`: the key is not set, so its default, on). The master switch off gives none.
