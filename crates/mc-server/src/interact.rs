@@ -726,9 +726,13 @@ impl Net {
                 } else if held_id.is_some() {
                     // ServerPlayerInteractionManager.useBlock: in creative mode the stack's damage and size are put back after useOn
                     let creative = self.is_creative(world, idx);
+                    // `bp_pick_nbt`: a creative player's stack with block data gives it back to the block it places (command blocks: operators only)
+                    let pick_data = creative && self.backports.is(mc_backports::Feature::PickNbt);
+                    let may_op = pick_data && self.source_can_use(&crate::commands::Source::Player(self.players[idx].conn), 2, "");
                     let (used, editing) = with_player(world, eid, |w, p| {
                         let mut st = p.inventory.items[sel].take().expect("the held stack");
                         let (kept_damage, kept_size) = (st.metadata, st.size);
+                        let data_at = (pick_data && mc_core::bp_ext::pick_nbt::tag_of(&st).is_some()).then(|| mc_core::bp_ext::pick_nbt::placed_at(w, x, y, z, face));
                         // SignItem.useOn (the sign editor is opened for the player), else BlockItem.useOn
                         let (used, editing) = if st.id == 323 {
                             w.sign_item_use_on(p, &mut st, x, y, z, face)
@@ -739,6 +743,13 @@ impl Net {
                         } else {
                             (w.block_item_use_on(p, &mut st, x, y, z, face, pk.faceX, pk.faceY, pk.faceZ), None)
                         };
+                        let mut editing = editing;
+                        if let Some((px, py, pz)) = data_at.filter(|_| used) {
+                            // (a sign that came with its text needs no editor)
+                            if mc_core::bp_ext::pick_nbt::apply_placed(w, px, py, pz, &st, may_op) && st.id == 323 {
+                                editing = None;
+                            }
+                        }
                         if creative {
                             st.metadata = kept_damage;
                             st.size = kept_size;

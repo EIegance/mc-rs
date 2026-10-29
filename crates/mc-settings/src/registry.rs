@@ -524,6 +524,9 @@ pub static SETTINGS: &[Setting] = &[
     // TAB-PING (the page of Quality of Life is full: 12 rows): the player list's ping in ms beside the bars; the store reads it
     tog("tab_ping_number", Hud, "Ping in Tab List", "on", Live)
         .hint("The player list shows each player's ping in ms beside the bars; off shows the bars only."),
+    // (a Backports feature that is also in the game; client only, so it does not need the launcher-only master switch)
+    tog("bp_modern_f3", Hud, "Modern Debug Screen", "on", Live)
+        .hint("The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text."),
     // ---- Quality of Life > Light Overlay ----
     tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY"])
@@ -585,6 +588,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("content_packs", Gameplay, "Content Packs", "on", NextWorld)
         .integrated("content-packs")
         .hint("Worlds load the packs in their content folder and servers send them to joining players."),
+    slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)
+        .integrated("snow-golem-damage")
+        .hint("Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3."),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes."),
@@ -626,8 +632,6 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_sponge", BackportBuilding, "Modern Sponges", "Sponges soak up water around them and turn wet; a furnace or the Nether dries them.")
         .integrated("bp-sponge"),
     // ---- Backports > Gameplay ----
-    bp("bp_modern_f3", BackportGameplay, "Modern Debug Screen", "The F3 screen is laid out as in modern Minecraft.")
-        .apply(Live),
     bp("bp_more_stats", BackportGameplay, "More Statistics", "Counts items picked up and dropped, mobs killed, and the modern general statistics.")
         .integrated("bp-more-stats"),
     bp("bp_tempt", BackportGameplay, "Animals Follow Food", "Animals follow a wider range of foods, as in modern Minecraft.")
@@ -739,9 +743,6 @@ pub static SETTINGS: &[Setting] = &[
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
         .dedicated()
         .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla."),
-    slider("snow-golem-damage", MobRules, "Snow Golem Damage", 0, 20, 1, "", "1", Restart)
-        .dedicated()
-        .hint("Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3."),
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()

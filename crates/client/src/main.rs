@@ -127,6 +127,7 @@ mod server_ping;
 mod options;
 mod orbit_cam;
 mod backport;
+mod modern_f3;
 mod options_screens;
 mod particles;
 mod pick_block;
@@ -1033,6 +1034,18 @@ impl App {
             display.get_proc_address(&c) as *const _
         });
         Self::init_gl_state();
+        {
+            // the device's strings, for the modern F3 (`bp_modern_f3`)
+            let get = |name: u32| unsafe {
+                let p = gl::GetString(name);
+                if p.is_null() {
+                    String::new()
+                } else {
+                    std::ffi::CStr::from_ptr(p as *const _).to_string_lossy().into_owned()
+                }
+            };
+            debug_info::set_gpu(&get(gl::VENDOR), &get(gl::RENDERER), &get(gl::VERSION));
+        }
         if std::env::var_os("MC_SCENE_FBO").is_some() {
             // the oracle capture drew this scene offscreen (its window could not be that size): the same here, into a framebuffer object
             bind_offscreen_framebuffer(self.size.0 as i32, self.size.1 as i32);
@@ -1805,6 +1818,7 @@ impl App {
             } else if let Input::Button { button, pressed: true, .. } = input {
                 // in the game: left breaks, right places / uses
                 let pick_button = self.ctx.as_ref().unwrap().options.keys[12].code + 100;
+                let ctrl = self.ctx.as_ref().unwrap().ctrl;
                 if let Some(g) = self.game.as_mut() {
                     // (ORBIT-CAM: the player stands still while the orbit view is on; the middle button orbits)
                     let orbit = g.orbit_active();
@@ -1812,7 +1826,7 @@ impl App {
                         0 if !orbit => g.break_block(),
                         1 if !orbit => g.use_item(),
                         // the pick item key (the middle button): `Minecraft.doPick()`
-                        b if b == pick_button && !orbit => g.pick_block(),
+                        b if b == pick_button && !orbit => g.pick_block(ctrl),
                         _ => {}
                     }
                 }
@@ -1824,6 +1838,12 @@ impl App {
                 if (code == 31 || code == 20) && self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) {
                     self.ctx.as_mut().unwrap().reload_resources();
                 }
+                // F3 + G / H / A of the modern debug screen (`bp_modern_f3`): chunk borders, advanced tooltips, reload chunks
+                if let Some(sc) = modern_f3::Shortcut::of_key(code) {
+                    if self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) && backport::modern_f3() {
+                        self.modern_f3_shortcut(sc);
+                    }
+                }
                 match code {
                     keys::ESCAPE => {
                         self.set_grab(false);
@@ -1832,6 +1852,7 @@ impl App {
                     keys::F3 => {
                         if let Some(g) = self.game.as_mut() {
                             g.debug = !g.debug;
+                            g.f3_combo = false;
                         }
                     }
                     // the drop key (Q): one item of the held stack; with Control all of it (`player.dropItem(Screen.isControlDown())`)
@@ -2233,7 +2254,7 @@ impl App {
             }
             "pick" => {
                 if let Some(g) = self.game.as_mut() {
-                    g.pick_block();
+                    g.pick_block(false);
                 }
             }
             "inv" => self.open_inventory(event_loop),
@@ -2478,6 +2499,31 @@ impl App {
         };
         eprintln!("[flight] {text}");
         let ctx = self.ctx.as_ref().unwrap();
+        ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+    }
+
+    /// F3 + G, H or A with the modern debug screen on. The F3 press that began the combination is taken back (the screen keeps its state).
+    fn modern_f3_shortcut(&mut self, sc: modern_f3::Shortcut) {
+        use modern_f3::Shortcut;
+        let ctx = self.ctx.as_mut().unwrap();
+        let Some(g) = self.game.as_mut() else { return };
+        if !g.f3_combo {
+            g.f3_combo = true;
+            g.debug = !g.debug;
+        }
+        let on = match sc {
+            Shortcut::ChunkBorders => g.toggle_chunk_borders(),
+            Shortcut::AdvancedTooltips => {
+                ctx.options.advanced_item_tooltips = !ctx.options.advanced_item_tooltips;
+                ctx.options.save();
+                ctx.options.advanced_item_tooltips
+            }
+            Shortcut::ReloadChunks => {
+                g.reload_chunks(ctx);
+                true
+            }
+        };
+        let text = modern_f3::shortcut_message(sc, on);
         ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
     }
 

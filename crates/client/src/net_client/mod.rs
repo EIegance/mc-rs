@@ -2918,7 +2918,8 @@ mod tests {
     /// echoed (`handlePlayerMove`), and the body stands where the server put it (it sends its position every tick).
     struct MiniClient {
         remote: Remote,
-        world: World,
+        // (boxed: a World is ~31 KB; the helper's frame held three copies of it on the 2 MB test stack)
+        world: Box<World>,
         eye: (f64, f64, f64),
         dimension: i32,
         respawns: Vec<i32>,
@@ -2959,7 +2960,7 @@ mod tests {
                                 self.dimension = dimension;
                                 self.mesh = crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(3));
                                 let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension, difficulty, max_players: 8, generator: String::new() };
-                                self.world = crate::game::remote::client_world_announced(&info, self.remote.modern_trapdoors, self.remote.backports);
+                                *self.world = crate::game::remote::client_world_announced(&info, self.remote.modern_trapdoors, self.remote.backports);
                             }
                             self.respawns.push(dimension);
                         }
@@ -3047,7 +3048,7 @@ mod tests {
                 Err(f) => panic!("the login failed: {f:?}"),
             }
         };
-        let mut c = MiniClient { remote, world: crate::game::remote::client_world(&info), eye: (0.0, 0.0, 0.0), dimension: 0, respawns: vec![], teleports: 0, credits: false, creditsat: None, ticks: 0, mesh: crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(3)), body: crate::game::remote::make_remote_body("McLocal", false), health_init: false, shakes: 0, flashes: 0, order: vec![], script: Default::default() };
+        let mut c = MiniClient { remote, world: Box::new(crate::game::remote::client_world(&info)), eye: (0.0, 0.0, 0.0), dimension: 0, respawns: vec![], teleports: 0, credits: false, creditsat: None, ticks: 0, mesh: crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(3)), body: crate::game::remote::make_remote_body("McLocal", false), health_init: false, shakes: 0, flashes: 0, order: vec![], script: Default::default() };
         for _ in 0..30 {
             server.step();
             c.tick();

@@ -27,6 +27,20 @@ pub fn current() -> Backports {
     Backports::from_settings(&crate::settings_store::bool_value)
 }
 
+/// The registry keys the game shows itself (the rest of the Backports rows are launcher-only): they have no typed view, the store holds their words.
+pub const KEYS: [&str; 1] = ["bp_modern_f3"];
+
+/// Whether the F3 screen is the modern one (`bp_modern_f3`, Quality of Life, live: read when the screen is drawn). The row is client-only and
+/// sits in the game's own settings, so it is read on its own: the launcher's master switch for the other backports does not hide it.
+pub fn modern_f3() -> bool {
+    crate::settings_store::bool_value("bp_modern_f3").unwrap_or(true)
+}
+
+/// `(key, word)` of the in-game keys as the settings screens show them.
+pub fn words() -> Vec<(String, String)> {
+    vec![("bp_modern_f3".to_string(), if modern_f3() { "on" } else { "off" }.to_string())]
+}
+
 /// Whether the witches make sounds (`bp_witch_sounds`, live: read when a witch sound plays).
 pub fn witch_sounds() -> bool {
     current().is(Feature::WitchSounds)

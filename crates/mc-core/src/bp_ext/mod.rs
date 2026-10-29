@@ -7,6 +7,7 @@ pub mod building;
 pub mod ghast;
 pub mod mushroom;
 pub mod pets;
+pub mod pick_nbt;
 pub mod recipes;
 pub mod render;
 pub mod tools;

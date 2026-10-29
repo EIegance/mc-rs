@@ -18,7 +18,12 @@ Branch: worktree-agent-aa2973506dea23135. Three small extensions, one commit eac
 ## SNOWGOLEM-DMG (server)
 - The brief named the setting `snow_golem_damage`; server.properties keys are hyphenated, so the key is `snow-golem-damage`.
 - Slider 0..20 (half hearts), default 1 for a dedicated server (the file's default), 0 is vanilla.
-- The integrated (single-player) server keeps 0: the row is dedicated only, so there is no in-game switch for it.
+- The integrated (single-player) server: see SNOWGOLEM-SP below.
+
+## SNOWGOLEM-SP (client + server)
+- The row moved from MobRules (dedicated only) to Gameplay as `snow_golem_damage`, `.integrated("snow-golem-damage")`, slider 0..20, default 1, NextWorld. Same server.properties key, so a dedicated server is unchanged.
+- The integrated server reads it: `integrated_start.rs` sets `HostConfig.snow_golem_damage` from `ExtOptions.snow_golem_damage` (typed view, KEYS, sample file). Default 1 in singleplayer too.
+- MobRules keeps only Enderman Griefing.
 - Only snowballs a snow golem threw (`ThrownEntity::by_snow_golem`, set when the golem throws: a golem that dies in flight still counts). Players' and dispensed snowballs: vanilla.
 - Hits on PathMob (hostile mobs, animals, squid) take the value; a blaze takes `max(3, value)`. Bats and players take nothing extra.
 - The mob's armour applies as for any projectile: a zombie (armour 2) takes 23/25 of the value.

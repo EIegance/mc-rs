@@ -259,6 +259,14 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
     if let Some(name) = mc_core::anvil::custom_hover_name(stack) {
         lines[0] = format!("\u{a7}o{name}");
     }
+    // `display.Lore` (`ItemStack.getTooltip`: dark purple italics, after the enchantments): the "(+NBT)" line of a stack with block data
+    if let Some(lore) = stack.nbt.as_ref().and_then(|t| t.get_compound("display")).and_then(|d| d.get_list("Lore")) {
+        for e in &lore.elements {
+            if let mc_core::nbt::Nbt::String(text) = e {
+                lines.push(format!("\u{a7}5\u{a7}o{text}"));
+            }
+        }
+    }
     if advanced {
         let mut name = lines[0].clone();
         let mut close = "";

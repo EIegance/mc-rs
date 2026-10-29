@@ -44,6 +44,7 @@ pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
 pub mod ext_net;
+pub mod pick_net;
 pub mod biome_net;
 pub mod content_net;
 pub mod proto2_net;
@@ -1297,11 +1298,13 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(mut world: World, view_distance: i32, max_players: i32, spawn_protection: i32) -> Self {
+    /// Takes the world boxed or not (a boxed one is not copied onto the caller's stack: the stack of a test thread is 2 MB).
+    pub fn new(world: impl Into<Box<World>>, view_distance: i32, max_players: i32, spawn_protection: i32) -> Self {
+        let mut world: Box<World> = world.into();
         world.log_changes = true;
         world.populate_entities = true;
         world.hooks = Some(Box::new(Net::new(view_distance, max_players, spawn_protection)));
-        Self { world: Box::new(world) }
+        Self { world }
     }
 
     /// The entities a loaded world already holds (the chunks of the spawn area were read before the server existed) are shown to the
