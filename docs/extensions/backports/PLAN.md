@@ -481,7 +481,7 @@ section 8.
 
 1. Dye wool: like 1.20, crafting only - any coloured wool or carpet + a dye gives that colour; placed wool is not dyed in the world.
 2. Stonecutter: `bedrock-samples` full-block textures; recipe iron ingot over 3 stone - as recommended.
-3. Observer, wet sponge, inverted detector top: 1.12.2 textures - as recommended.
+3. Observer: 1.13 textures (user 2026-10-29); wet sponge and inverted detector top: 1.12.2.
 4. Jars: the asset tool downloads the needed version jars (1.21.7, 1.12.2) from Mojang itself (user-approved; never committed; only the listed files are copied out).
 5. Fishing: junk catches, XP orbs, Luck of the Sea and Lure - all yes.
 6. Animals following food: they "often just randomly stop following you and don't start refollowing you for a while", lose you easily - match modern's tempt behaviour exactly.

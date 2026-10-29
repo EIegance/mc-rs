@@ -13,7 +13,7 @@ python -I tools/scripts/backport_assets.py --pin       # also write new sha1 val
 python -I tools/scripts/backport_assets.py --find 1.21.7 witch   # look up a path in a version's jar or sound index
 ```
 
-- The tool **downloads the version jars itself** (1.21.7, 1.12.2), only from Mojang: `piston-meta.mojang.com/mc/game/version_manifest_v2.json`
+- The tool **downloads the version jars itself** (1.21.7, 1.13.2, 1.12.2), only from Mojang: `piston-meta.mojang.com/mc/game/version_manifest_v2.json`
   -> the version json -> `downloads.client.url` + `sha1` (checked); sounds through `assetIndex` -> `resources.download.minecraft.net/<hh>/<hash>`
   (the hash is the sha1, checked). The stonecutter's classic full-block textures come from Mojang's `bedrock-samples`, file by file from
   `raw.githubusercontent.com/Mojang/bedrock-samples/<tag>/resource_pack/textures/blocks/stonecutter_*.png` (tag in the manifest).
@@ -25,7 +25,7 @@ python -I tools/scripts/backport_assets.py --find 1.21.7 witch   # look up a pat
 - Manifest columns: `dest source version path sha1 fallback setting`; `source` is `jar` (a path inside the client jar), `index` (a sound of
   the version's asset index) or `bedrock` (a bedrock-samples file, `version` = its tag). `fallback` is what the game uses when the file is absent:
   `tint:<colour>:<sprite>`, `sprite:<name>`, `sound:<1.6.4 key>` or `none`. A sha1 mismatch is refused and nothing is written.
-- Versions used: 1.12.2 (glass and panes, wet sponge, observer, inverted detector top: the art that matches 1.6.4), 1.21.7 (wither rose, the
+- Versions used: 1.12.2 (glass and panes, wet sponge, inverted detector top: the art that matches 1.6.4), 1.13.2 (the observer, user 2026-10-29), 1.21.7 (wither rose, the
   stonecutter menu, all sounds), bedrock-samples `v1.26.60.5` (stonecutter blocks). No lead knot texture: the old knot stays (user answer 10).
 
 ## What goes into builds

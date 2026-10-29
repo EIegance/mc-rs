@@ -18,7 +18,7 @@ pages, `assets.tsv` + `backport_assets.py`, packaging, `docs/extensions/backport
   are fixed in the crate, the wire change itself comes with the first feature that needs a client flag.
 - **fishing enchants** got a switch of its own (`bp_fishing_enchants`, user answer 5) beside `bp_fishing`.
 - **Lead knot** is not in the manifest (user answer 10); lead sounds are 1.21.7's `leashknot/{break,leash1-3,unleash1-3}`.
-- **Observer back lit** keeps 1.12.2's name (`observer_back_lit`), not `back_on`.
+- **Observer** textures come from 1.13.2 (user 2026-10-29; files `block/observer_{front,back,back_on,side,top}.png`); wet sponge and the inverted detector top stay 1.12.2.
 - **Bedrock files** are fetched one by one from the pinned tag `v1.26.60.5` (the whole zip is hundreds of MB), sha1 pinned in the manifest.
 - Not done in BP-0: the client resource root and sound fallback, `MCRS|Ext` v2 on the wire, the world stamp hook (the file API exists and is
   tested; nothing stores a backport id yet), `modern_ref.py`.
