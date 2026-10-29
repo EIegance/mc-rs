@@ -414,10 +414,6 @@ pub const MOB_COL_W: i32 = 76;
 pub const SCROLLBAR_W: i32 = 6;
 
 impl Layout {
-    pub fn of(tab: Tab, screen_w: i32, screen_h: i32) -> Layout {
-        Self::of_cols(tab, 4, screen_w, screen_h)
-    }
-
     /// The layout of a tab whose table has `cols` counter columns.
     pub fn of_cols(tab: Tab, cols: usize, screen_w: i32, screen_h: i32) -> Layout {
         let (want, header_h, row_h) = match tab {
@@ -1140,7 +1136,7 @@ mod tests {
                 assert!(l.left >= 0 && l.scrollbar_x() + SCROLLBAR_W <= w, "{tab:?} {w}x{h}: {l:?}");
                 assert!(l.bottom > l.rows_top() && l.view_h() >= l.row_h);
             }
-            let l = Layout::of(Tab::Items, w, h);
+            let l = Layout::of_cols(Tab::Items, 4, w, h);
             let first = l.col_left(0, 4, ITEM_COL_W);
             assert!(first > l.left + 30 || w < 330, "room for the name at {w}: {first}");
             assert_eq!(l.col_left(3, 4, ITEM_COL_W) + ITEM_COL_W, l.left + l.width - 6);
