@@ -419,6 +419,7 @@ mod tests {
     #[test]
     fn a_ctrl_pick_makes_a_fresh_stack_in_an_empty_hotbar_slot() {
         let mut p = SandboxPlayer::new();
+        p.inv = PlayerInventory::default();
         p.net = true;
         p.creative = true;
         p.inv.items[0] = Some(ItemStack::new(54, 5, 0));

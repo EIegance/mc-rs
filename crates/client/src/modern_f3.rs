@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(facing_line(180.0, -45.0), "Facing: north (Towards negative Z) (-180.0 / -45.0)");
         assert_eq!(facing_line(270.0, 0.0), "Facing: east (Towards positive X) (-90.0 / 0.0)");
         assert_eq!(facing_line(-44.0, 0.0), "Facing: south (Towards positive Z) (-44.0 / 0.0)");
-        assert_eq!(facing_line(405.0, 0.0), "Facing: south (Towards positive Z) (45.0 / 0.0)");
+        assert_eq!(facing_line(405.0, 0.0), "Facing: west (Towards negative X) (45.0 / 0.0)", "45 degrees is the first of the west quarter, as `floor(yaw / 90 + 0.5)` has it");
         assert_eq!([0.0, 90.0, 180.0, 270.0, 360.0, -90.0].map(facing_index), [0, 1, 2, 3, 0, 3]);
     }
 
