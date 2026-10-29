@@ -110,7 +110,7 @@ fn a_structure_is_turned_so_the_entrance_faces_the_road() {
     s.set(2, 0, 1, 64, 0); // a door on the east face (x = 2)
     let ps = PreparedStructure::new("p:x", &def, &s).unwrap();
     // facing 0 = door to the north; 1 east, 2 south, 3 west
-    let on = |v: &Schematic, face: u8| -> bool {
+    let on = |v: &Variant, face: u8| -> bool {
         (0..v.length).any(|z| {
             (0..v.width).any(|x| {
                 v.get(x, 0, z).0 == 64

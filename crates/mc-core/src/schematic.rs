@@ -199,11 +199,10 @@ impl Schematic {
     /// Turn every unknown block into air; the number of blocks changed.
     pub fn clear_unknown(&mut self) -> usize {
         let mut n = 0;
-        for i in 0..self.blocks.len() {
-            let b = self.blocks[i];
-            if b != 0 && (b > 173 || crate::block::by_id(b as i32).is_none()) {
-                self.blocks[i] = 0;
-                self.data[i] = 0;
+        for (b, d) in self.blocks.iter_mut().zip(self.data.iter_mut()) {
+            if *b != 0 && (*b > 173 || crate::block::by_id(*b as i32).is_none()) {
+                *b = 0;
+                *d = 0;
                 n += 1;
             }
         }

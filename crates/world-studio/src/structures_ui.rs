@@ -626,7 +626,7 @@ pub fn capture_region(folder: &Path, seed: i64, generator: &str, a: (i32, i32, i
     let ty = crate::blend_preview::generator_type(generator)?;
     let mut world = World::new(true);
     world.source = Some(Box::new(ChunkSource::with_config(seed, ty, false, Arc::new(mc_worldgen_config::GenConfig::vanilla(ty)))));
-    world.storage = Some(mc_core::region::RegionStorage::new_server(folder));
+    world.storage = Some(mc_core::world::storage::RegionStorage::new_server(folder));
     world.seed_unpinned(seed);
     Schematic::capture(&mut world, a, b)
 }
@@ -1030,17 +1030,21 @@ mod tests {
             use mc_core::world::{ChunkSource, World};
             let mut w = World::new(true);
             w.source = Some(Box::new(ChunkSource::new(11, mc_core::biome_layer::WorldGeneratorType::Default, false)));
-            w.storage = Some(mc_core::region::RegionStorage::new_server(tmp.path()));
+            w.storage = Some(mc_core::world::storage::RegionStorage::new_server(tmp.path()));
             w.seed_unpinned(11);
             w.load_chunk(0, 0);
-            w.set_block_with_metadata(3, 100, 4, 54, 2, 2);
+            w.set_block_with_metadata(3, 100, 4, 67, 2, 2);
             w.set_block_with_metadata(4, 100, 4, 53, 1, 2);
+            w.set_block_with_metadata(5, 101, 5, 54, 2, 2);
             w.save_all_chunks().unwrap();
         }
         let s = capture_region(tmp.path(), 11, "default", (3, 100, 4), (5, 101, 5)).unwrap();
         assert_eq!((s.width, s.height, s.length), (3, 2, 2));
-        assert_eq!(s.get(0, 0, 0), (54, 2));
+        assert_eq!(s.get(0, 0, 0), (67, 2));
         assert_eq!(s.get(1, 0, 0), (53, 1));
+        assert_eq!(s.get(2, 1, 1).0, 54);
+        assert_eq!(s.tile_entities.len(), 1, "the chest is a block entity");
+        assert_eq!(mc_core::schematic::tile_pos(&s.tile_entities[0]), Some((2, 1, 1)));
         let back = Schematic::read(&s.write()).unwrap();
         assert_eq!(back.blocks, s.blocks);
         assert!(capture_region(tmp.path(), 11, "default", (0, 0, 0), (5000, 10, 5)).is_err());
