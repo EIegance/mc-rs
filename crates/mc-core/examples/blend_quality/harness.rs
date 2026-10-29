@@ -128,6 +128,9 @@ pub struct Cell {
     pub blended: bool,
 }
 
+/// Generations per side and zone cell in the cost measurement (the fastest one counts).
+const COST_REPS: usize = 5;
+
 fn gen_cell(g: &mut OverworldGenerator, cx: i32, cz: i32) -> Cell {
     let mut blocks = vec![0u8; HEIGHT * 256];
     let mut terrain = Vec::new();
@@ -841,11 +844,18 @@ fn run_seed(
                     }
                 }
             }
-            // cost: a second (warm: noise tables and old generators built) pass over the zone chunks, blended vs plain
+            // cost: a second (warm: noise tables and old generators built) pass over the zone chunks, blended vs plain. Each cell is
+            // generated COST_REPS times per side, the two sides interleaved (plain, blend, plain, ...), and keeps its fastest run:
+            // another job on the machine stretches single runs, the minimum of a few is the unloaded cost.
             let (mut plain_ms, mut blend_ms) = (0.0, 0.0);
             for &(cx, cz) in &zone_list {
-                plain_ms += gen_cell(&mut plain_gen, cx, cz).ms;
-                blend_ms += gen_cell(&mut blend_gen, cx, cz).ms;
+                let (mut p_best, mut b_best) = (f64::MAX, f64::MAX);
+                for _ in 0..COST_REPS {
+                    p_best = p_best.min(gen_cell(&mut plain_gen, cx, cz).ms);
+                    b_best = b_best.min(gen_cell(&mut blend_gen, cx, cz).ms);
+                }
+                plain_ms += p_best;
+                blend_ms += b_best;
             }
             let pm = Mosaic {
                 cells: plain_cells,

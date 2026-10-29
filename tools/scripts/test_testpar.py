@@ -61,6 +61,11 @@ class Limits(unittest.TestCase):
         self.assertEqual(testpar.timeout_for("mc-server/oracle_soak::soak_matches_oracle", "checked"), 2400)
         self.assertEqual(testpar.timeout_for("mc-server/oracle_edgesoak::x", "release"), 2400)
 
+    def test_mesh_bench_tests_get_the_long_limit(self):
+        for t in ("level_slice_meshes_are_identical", "light_cache_meshes_are_identical", "fluid_cache_meshes_are_identical"):
+            self.assertEqual(testpar.timeout_for(f"mc-client/mc-client::mesh_bench::{t}", "release"), 1500)
+        self.assertEqual(testpar.timeout_for("mc-client/mc-client::other::t", "release"), 600)
+
     def test_override(self):
         self.assertEqual(testpar.timeout_for("mc-server/oracle_soak::x", "checked", 30), 30)
         self.assertIsNone(testpar.timeout_for("mc-core/lib::t", "release", 0))  # 0 = no limit
