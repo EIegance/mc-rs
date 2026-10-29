@@ -78,7 +78,9 @@ fn hand_packet(action: u8, x: i32, y: i32, z: i32, face: u8) -> Vec<u8> {
 
 fn put_block(server: &mut Server, x: i32, y: i32, z: i32, id: i32, meta: i32) {
     let t = server.net().ticks + 1;
-    server.world_edit_at(t, |w| w.set_block_with_metadata(x, y, z, id, meta, 3));
+    server.world_edit_at(t, |w| {
+        w.set_block_with_metadata(x, y, z, id, meta, 3);
+    });
 }
 
 fn hold(server: &mut Server, idx: usize, stack: Option<ItemStack>) {
