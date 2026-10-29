@@ -10,6 +10,7 @@
 use super::config::EnchConfig;
 use super::notice;
 use super::power::{is_exceptional, power_score};
+use super::hoes;
 use super::repair::{self, Kind, Quote, RepairState};
 use crate::anvil::{self, AnvilState, EnchMap};
 use crate::item::ItemStack;
