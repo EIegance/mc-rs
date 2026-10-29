@@ -189,7 +189,7 @@ impl World {
 
     /// The variant's drops, rolled with the mob's own Random (an item is dropped with its chance, a count between min and max); no draw is made
     /// for a certain drop or a fixed count.
-    pub(super) fn variant_drops(&mut self, e: &EntityBase, l: &mut LivingBase, v: &Variant) {
+    pub(super) fn variant_drops(&mut self, e: &EntityBase, l: &mut LivingBase, v: &Variant, by_player: bool, looting: i32) {
         let mut stacks = Vec::new();
         for d in &v.drops {
             if d.chance < 1.0 && l.random.next_double() >= d.chance {
@@ -198,6 +198,13 @@ impl World {
             let n = if d.max > d.min { d.min + l.random.next_int_bounded(d.max - d.min + 1) } else { d.min };
             if n > 0 {
                 stacks.push(crate::item::ItemStack::new(d.item, n, d.damage));
+            }
+        }
+        // (ST-6) the variant's loot table, rolled with the mob's own Random after the list above
+        if !v.loot_table.is_empty() {
+            if let Some(h) = self.loot_lookup(&v.loot_table) {
+                let ctx = Self::drop_context(e, l, by_player, looting);
+                stacks.extend(h.drops(&l.random, &ctx));
             }
         }
         for s in stacks {
@@ -424,7 +431,7 @@ mod tests {
             Entity::PathMob(m) => (m.base, m.living),
             _ => panic!(),
         };
-        w.variant_drops(&e, &mut l, &v);
+        w.variant_drops(&e, &mut l, &v, false, 0);
         let items = |id: i32| w.entity_map.values().filter(|e| matches!(e, Entity::Item(i) if i.stack.id == id)).count();
         assert_eq!(items(264), 1, "a stack of diamonds dropped");
         assert!(w.entity_map.values().any(|e| matches!(e, Entity::Item(i) if i.stack.id == 264 && i.stack.size == 2)));

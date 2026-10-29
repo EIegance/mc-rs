@@ -158,6 +158,25 @@ pub fn variants_of(content: Option<&mc_content::WorldContent>) -> Option<std::sy
     Some(std::sync::Arc::new(table))
 }
 
+/// The extension `content-packs` (ST-6): the loot tables of the world's active packs; `None` when there are none. Problems (a table that does not
+/// read, an item with no item) go to the log and leave that part out.
+pub fn loot_of(content: Option<&mc_content::WorldContent>) -> Option<std::sync::Arc<mc_core::loot::LootRegistry>> {
+    let c = content?;
+    let w = mc_content::loot::from_content(c);
+    if w.is_empty() && w.problems.is_empty() {
+        return None;
+    }
+    let (reg, problems) = mc_core::loot::LootRegistry::build(&w);
+    for p in &problems {
+        eprintln!("(content) {p}");
+    }
+    if reg.is_empty() {
+        return None;
+    }
+    eprintln!("(content) {} loot table{}", reg.len(), if reg.len() == 1 { "" } else { "s" });
+    Some(std::sync::Arc::new(reg))
+}
+
 /// The extension `content-packs`: the world gen part of the world's packs becomes a new active version of the world's config once (the lock
 /// remembers which pack it took over, so a config published by hand later is not undone at the next start).
 pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::WorldGenSetup>, content: Option<&mut mc_content::WorldContent>) {
@@ -257,6 +276,7 @@ impl Host {
         // (ST-4: structure odds and new structures are live for chunks that are not generated yet)
         self.apply_custom_structures();
         self.apply_variants();
+        self.apply_loot();
         Ok(ContentPublish { report, worldgen_applied, restart_needed: restart, notes })
     }
 
@@ -276,6 +296,7 @@ impl Host {
         self.content = c;
         self.apply_custom_structures();
         self.apply_variants();
+        self.apply_loot();
         Ok(notes)
     }
 
@@ -291,6 +312,13 @@ impl Host {
     pub fn apply_variants(&mut self) {
         let table = if self.content_enabled { variants_of(self.content.as_ref()) } else { None };
         self.server.set_variants(table);
+    }
+
+    /// ST-6: give the three worlds the loot tables of the packs now in `self.content` (none when the extension is off). Live: the next chest, drop or
+    /// catch uses them; chests already filled keep their items.
+    pub fn apply_loot(&mut self) {
+        let loot = if self.content_enabled { loot_of(self.content.as_ref()) } else { None };
+        self.server.set_loot(loot);
     }
 
     fn offer_content(&mut self, c: &mc_content::WorldContent) {
@@ -345,6 +373,8 @@ impl Host {
         let custom = custom_structures_of(content.as_ref());
         // (ST-5: the entity variants; set on the overworld before its spawn area loads, so the saved mobs of a variant come back as variants)
         let variants = variants_of(content.as_ref());
+        // (ST-6: the loot tables; set before the spawn area is made, so its chests use them)
+        let loot = loot_of(content.as_ref());
         // (a pack's world gen part switches the world's custom generator on for this world, like the World Generation setting)
         let content_worldgen = content.as_ref().is_some_and(|c| c.worldgen_source().is_some());
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
@@ -427,6 +457,7 @@ impl Host {
                 world.weather.thunder_time = data.thunder_time;
                 world.weather.thundering = data.thundering;
                 world.set_variants(variants.clone());
+                world.set_loot(loot.clone());
                 mc_core::server::prepare_spawn_area(&mut world, data.spawn);
                 // (`MinecraftServer.loadWorld`: a dedicated server sets every world's default game mode from `gamemode`;
                 // `World.<init>`: `data.setName(name)`)
@@ -457,7 +488,7 @@ impl Host {
                     // (a new world with packs: the pack's world gen becomes the world's first active config, before the spawn area is made)
                     apply_content_worldgen(worldgen.as_mut(), content.as_mut());
                     match &worldgen {
-                        None if custom.is_some() => mc_core::server::start_with_custom(
+                        None if custom.is_some() || loot.is_some() => mc_core::server::start_with_content(
                             cfg.seed,
                             ty,
                             cfg.generate_structures,
@@ -466,9 +497,10 @@ impl Host {
                             None,
                             mc_worldgen_config::WorldBounds::VANILLA,
                             custom.clone(),
+                            loot.clone(),
                         ),
                         None => mc_core::server::start_with(cfg.seed, ty, cfg.generate_structures),
-                        Some(w) => mc_core::server::start_with_custom(cfg.seed, ty, cfg.generate_structures, false, w.config.clone(), Some(w.stamp.clone()), w.bounds, custom.clone()),
+                        Some(w) => mc_core::server::start_with_content(cfg.seed, ty, cfg.generate_structures, false, w.config.clone(), Some(w.stamp.clone()), w.bounds, custom.clone(), loot.clone()),
                     }
                 };
                 let mut world = started.world;
@@ -530,6 +562,7 @@ impl Host {
         server.set_monster_spawn_block_light_limit(cfg.monster_spawn_block_light_limit);
         server.set_mob_caps(cfg.mob_caps);
         server.set_variants(variants);
+        server.set_loot(loot);
         server.set_server_relight(cfg.server_relight);
         server.set_modern_trapdoors(cfg.modern_trapdoors);
         server.set_enderman_griefing(cfg.enderman_griefing);

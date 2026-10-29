@@ -293,6 +293,8 @@ pub struct EntityDef {
     pub ai: Ai,
     pub daylight: Daylight,
     pub drops: Vec<DropDef>,
+    /// A loot table (`pack_id:name`, or a vanilla table id) rolled when the variant dies, in addition to the `drops` above (ST-6). Empty = none.
+    pub loot_table: String,
     /// The drops above replace the base mob's own (false: they come in addition).
     pub replace_drops: bool,
     /// Experience points; -1 = the base mob's.
@@ -312,6 +314,7 @@ impl Default for EntityDef {
             ai: Ai::Default,
             daylight: Daylight::Default,
             drops: Vec::new(),
+            loot_table: String::new(),
             replace_drops: false,
             xp: -1,
             sounds: Sounds::default(),
@@ -381,6 +384,9 @@ impl EntityDef {
             if !(0.0..=1.0).contains(&d.chance) || d.chance.is_nan() {
                 return bad(format!("drop {}: the chance must be between 0 and 1", i + 1));
             }
+        }
+        if self.loot_table.len() > 128 || self.loot_table.chars().any(char::is_control) {
+            return bad("the loot table name must be at most 128 characters");
         }
         if !(-1..=1000).contains(&self.xp) {
             return bad("the experience must be -1 (the base mob's) or 0 to 1000");

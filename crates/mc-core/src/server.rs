@@ -167,7 +167,25 @@ pub fn start_with_custom(
     bounds: mc_worldgen_config::WorldBounds,
     custom: Option<std::sync::Arc<crate::structure::custom::CustomStructures>>,
 ) -> StartedWorld {
+    start_with_content(seed, generator_type, structures, bonus_chest, config, stamp, bounds, custom, None)
+}
+
+/// [`start_with_custom`] with the loot tables of the world's content packs (ST-6; `None` = vanilla), set before the spawn area is generated, so the
+/// chests of its structures and the bonus chest use them.
+#[allow(clippy::too_many_arguments)]
+pub fn start_with_content(
+    seed: i64,
+    generator_type: WorldGeneratorType,
+    structures: bool,
+    bonus_chest: bool,
+    config: std::sync::Arc<crate::gen_config::GenConfig>,
+    stamp: Option<crate::chunk::GenStamp>,
+    bounds: mc_worldgen_config::WorldBounds,
+    custom: Option<std::sync::Arc<crate::structure::custom::CustomStructures>>,
+    loot: Option<std::sync::Arc<crate::loot::LootRegistry>>,
+) -> StartedWorld {
     let mut world = World::new(true);
+    world.set_loot(loot);
     let mut source = ChunkSource::with_config(seed, generator_type, structures, config);
     source.gen_stamp = stamp;
     source.set_custom_structures(custom);

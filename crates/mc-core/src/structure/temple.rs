@@ -9,6 +9,7 @@
 
 use super::{nbt_bool, nbt_int, Piece, PieceBase, StartKind, StructureBox, StructureStart};
 use crate::item::{self, ItemStack, LootEntry};
+use crate::loot::{vanilla, SiteLoot};
 use crate::nbt::{Nbt, NbtCompound};
 use crate::world::World;
 use mc_jvm::JavaRandom;
@@ -47,7 +48,7 @@ const FACING_Z: [i32; 4] = [1, 0, -1, 0];
 type Loot = [(i32, i32, i32, i32, i32)];
 
 /// The pyramid's and the jungle temple's treasure (item, damage, min, max, weight).
-const TREASURE_LOOT: [(i32, i32, i32, i32, i32); 10] = [
+pub const TREASURE_LOOT: [(i32, i32, i32, i32, i32); 10] = [
     (264, 0, 1, 3, 3),
     (265, 0, 1, 5, 10),
     (266, 0, 2, 7, 15),
@@ -60,7 +61,7 @@ const TREASURE_LOOT: [(i32, i32, i32, i32, i32); 10] = [
     (419, 0, 1, 1, 1),
 ];
 /// The jungle temple's dispensers: arrows.
-const TRAP_LOOT: [(i32, i32, i32, i32, i32); 1] = [(262, 0, 2, 7, 30)];
+pub const TRAP_LOOT: [(i32, i32, i32, i32, i32); 1] = [(262, 0, 2, 7, 30)];
 
 fn entries(loot: &Loot) -> Vec<LootEntry> {
     loot.iter().map(|&(item, damage, min, max, weight)| LootEntry { item: ItemStack::new(item, 1, damage), min, max, weight }).collect()
@@ -406,9 +407,11 @@ impl TemplePiece {
         for i in 0..4 {
             if !self.placed[i] {
                 let (dx, dz) = (FACING_X[i] * 2, FACING_Z[i] * 2);
-                let loot = with_book(&TREASURE_LOOT, random);
-                let amount = 2 + random.next_int_bounded(5);
-                self.placed[i] = b.place_chest(world, clip, random, 10 + dx, -11, 10 + dz, &loot, amount);
+                let loot = SiteLoot::draw(world, vanilla::DESERT_TEMPLE, random, |r| {
+                    let loot = with_book(&TREASURE_LOOT, r);
+                    (loot, 2 + r.next_int_bounded(5))
+                });
+                self.placed[i] = b.place_chest_site(world, clip, random, 10 + dx, -11, 10 + dz, loot);
             }
         }
         true
@@ -536,7 +539,7 @@ impl TemplePiece {
         }
         b.set(world, MOSSY_COBBLESTONE, 0, 3, -3, 1, clip);
         if !self.placed[2] {
-            self.placed[2] = place_dispenser(&b, world, clip, random, 3, -2, 1, 2, &entries(&TRAP_LOOT), 2);
+            self.placed[2] = place_dispenser(&b, world, clip, random, 3, -2, 1, 2);
         }
         b.set(world, VINE, 15, 3, -2, 2, clip);
         b.set(world, TRIPWIRE_HOOK, b.post_process_meta(TRIPWIRE_HOOK, 2) | 4, 7, -3, 1, clip);
@@ -550,14 +553,16 @@ impl TemplePiece {
         b.set(world, MOSSY_COBBLESTONE, 0, 9, -3, 4, clip);
         b.set(world, REDSTONE_WIRE, 0, 9, -2, 4, clip);
         if !self.placed[3] {
-            self.placed[3] = place_dispenser(&b, world, clip, random, 9, -2, 3, 4, &entries(&TRAP_LOOT), 2);
+            self.placed[3] = place_dispenser(&b, world, clip, random, 9, -2, 3, 4);
         }
         b.set(world, VINE, 15, 8, -1, 3, clip);
         b.set(world, VINE, 15, 8, -2, 3, clip);
         if !self.placed[0] {
-            let loot = with_book(&TREASURE_LOOT, random);
-            let amount = 2 + random.next_int_bounded(5);
-            self.placed[0] = b.place_chest(world, clip, random, 8, -3, 3, &loot, amount);
+            let loot = SiteLoot::draw(world, vanilla::JUNGLE_TEMPLE, random, |r| {
+                let loot = with_book(&TREASURE_LOOT, r);
+                (loot, 2 + r.next_int_bounded(5))
+            });
+            self.placed[0] = b.place_chest_site(world, clip, random, 8, -3, 3, loot);
         }
         for (x, y, z) in [(9, -3, 2), (8, -3, 1), (4, -3, 5), (5, -2, 5), (5, -1, 5), (6, -3, 5), (7, -2, 5), (7, -1, 5), (8, -3, 5)] {
             b.set(world, MOSSY_COBBLESTONE, 0, x, y, z, clip);
@@ -582,9 +587,11 @@ impl TemplePiece {
         b.set(world, STICKY_PISTON, b.post_process_meta(STICKY_PISTON, 4), 10, -1, 8, clip);
         b.set(world, REPEATER, b.post_process_meta(REPEATER, 2), 10, -2, 10, clip);
         if !self.placed[1] {
-            let loot = with_book(&TREASURE_LOOT, random);
-            let amount = 2 + random.next_int_bounded(5);
-            self.placed[1] = b.place_chest(world, clip, random, 9, -3, 10, &loot, amount);
+            let loot = SiteLoot::draw(world, vanilla::JUNGLE_TEMPLE, random, |r| {
+                let loot = with_book(&TREASURE_LOOT, r);
+                (loot, 2 + r.next_int_bounded(5))
+            });
+            self.placed[1] = b.place_chest_site(world, clip, random, 9, -3, 10, loot);
         }
         true
     }
@@ -694,16 +701,14 @@ fn place_dispenser(
     y: i32,
     z: i32,
     facing: i32,
-    entries: &[LootEntry],
-    amount: i32,
 ) -> bool {
     let (wx, wy, wz) = (b.transform_x(x, z), b.transform_y(y), b.transform_z(x, z));
     if clip.contains(wx, wy, wz) && world.get_block(wx, wy, wz) != DISPENSER {
         world.set_block_with_metadata(wx, wy, wz, DISPENSER, b.post_process_meta(DISPENSER, facing), 2);
         if world.get_block_entity(wx, wy, wz).is_some() {
-            let mut stacks = Vec::new();
-            item::add_loot(random, entries, 9, amount, |slot, s| stacks.push((slot, s)));
-            for (slot, s) in stacks {
+            // (the jungle temple's dispensers: two arrow picks)
+            let loot = SiteLoot::draw(world, vanilla::JUNGLE_DISPENSER, random, |_| (entries(&TRAP_LOOT), 2));
+            for (slot, s) in loot.fill(random, 9) {
                 world.dispenser_set_item(wx, wy, wz, slot, s);
             }
         }

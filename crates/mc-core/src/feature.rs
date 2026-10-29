@@ -812,14 +812,15 @@ impl DungeonFeature {
                     }
                     if solid == 1 {
                         world.set_block_with_metadata(cx, cy, cz, CHEST, 0, 2);
-                        let mut entries = crate::item::dungeon_loot();
-                        entries.push(crate::item::enchanted_book_loot(random));
+                        let loot = crate::loot::SiteLoot::draw(world, crate::loot::vanilla::DUNGEON, random, |r| {
+                            let mut entries = crate::item::dungeon_loot();
+                            entries.push(crate::item::enchanted_book_loot(r));
+                            (entries, 8)
+                        });
                         if world.get_block_entity(cx, cy, cz).is_some() {
                             let size = crate::block_entity::ChestBlockEntity::SIZE;
-                            let mut stacks = Vec::new();
-                            crate::item::add_loot(random, &entries, size, 8, |slot, s| stacks.push((slot, s)));
                             // setItem calls in order (each also runs markDirty)
-                            for (slot, s) in stacks {
+                            for (slot, s) in loot.fill(random, size) {
                                 world.chest_set_item(cx, cy, cz, slot, s);
                             }
                         }
@@ -965,22 +966,23 @@ impl DesertWellFeature {
 }
 
 
+/// The rows of the bonus chest's table: (item, damage, min, max, weight).
+pub const BONUS_LOOT_ROWS: [(i32, i32, i32, i32, i32); 9] = [
+    (280, 0, 1, 3, 10),
+    (5, 0, 1, 3, 10),
+    (17, 0, 1, 3, 10),
+    (275, 0, 1, 1, 3),
+    (271, 0, 1, 1, 5),
+    (274, 0, 1, 1, 3),
+    (270, 0, 1, 1, 5),
+    (260, 0, 2, 3, 5),
+    (297, 0, 2, 3, 3),
+];
+
 /// `ServerWorld.BONUS_CHEST_LOOT_ENTRIES`: stick, planks, log, stone / wooden axe, stone / wooden pickaxe, apple, bread.
 pub fn bonus_chest_loot() -> Vec<crate::item::LootEntry> {
     use crate::item::{ItemStack, LootEntry};
-    // (item, damage, min, max, weight)
-    const TABLE: [(i32, i32, i32, i32, i32); 9] = [
-        (280, 0, 1, 3, 10),
-        (5, 0, 1, 3, 10),
-        (17, 0, 1, 3, 10),
-        (275, 0, 1, 1, 3),
-        (271, 0, 1, 1, 5),
-        (274, 0, 1, 1, 3),
-        (270, 0, 1, 1, 5),
-        (260, 0, 2, 3, 5),
-        (297, 0, 2, 3, 3),
-    ];
-    TABLE.iter().map(|&(item, damage, min, max, weight)| LootEntry { item: ItemStack::new(item, 1, damage), min, max, weight }).collect()
+    BONUS_LOOT_ROWS.iter().map(|&(item, damage, min, max, weight)| LootEntry { item: ItemStack::new(item, 1, damage), min, max, weight }).collect()
 }
 
 /// `BonusChestFeature(lootEntries, amountOfLoot)`: from `y` down through air and leaves to the ground, then four tries
@@ -1014,11 +1016,10 @@ impl BonusChestFeature {
             let cz = z + random.next_int_bounded(4) - random.next_int_bounded(4);
             if world.is_air(cx, cy, cz) && world.has_solid_top(cx, cy - 1, cz) {
                 world.set_block_with_metadata(cx, cy, cz, CHEST, 0, 2);
+                let loot = crate::loot::SiteLoot::draw(world, crate::loot::vanilla::BONUS_CHEST, random, |_| (self.loot.clone(), self.amount));
                 if world.get_block_entity(cx, cy, cz).is_some() {
                     let size = crate::block_entity::ChestBlockEntity::SIZE;
-                    let mut stacks = Vec::new();
-                    crate::item::add_loot(random, &self.loot, size, self.amount, |slot, s| stacks.push((slot, s)));
-                    for (slot, s) in stacks {
+                    for (slot, s) in loot.fill(random, size) {
                         world.chest_set_item(cx, cy, cz, slot, s);
                     }
                 }

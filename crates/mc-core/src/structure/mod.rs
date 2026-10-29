@@ -563,6 +563,23 @@ impl PieceBase {
         }
     }
 
+    /// [`place_chest`](Self::place_chest) with the loot drawn by [`crate::loot::SiteLoot::draw`] (a content pack may replace the table).
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_chest_site(&self, world: &mut World, clip: &StructureBox, random: &JavaRandom, x: i32, y: i32, z: i32, loot: crate::loot::SiteLoot) -> bool {
+        let (wx, wy, wz) = (self.transform_x(x, z), self.transform_y(y), self.transform_z(x, z));
+        if clip.contains(wx, wy, wz) && world.get_block(wx, wy, wz) != 54 {
+            world.set_block_with_metadata(wx, wy, wz, 54, 0, 2);
+            if world.get_block_entity(wx, wy, wz).is_some() {
+                for (slot, s) in loot.fill(random, crate::block_entity::ChestBlockEntity::SIZE) {
+                    world.chest_set_item(wx, wy, wz, slot, s);
+                }
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     /// `StructurePiece.readNbt(world, nbt)`: BB (if present; a piece without one has a null box, which crashes later), O and GD.
     pub fn from_nbt(c: &NbtCompound) -> Self {
         let bounds = match c.get("BB") {
