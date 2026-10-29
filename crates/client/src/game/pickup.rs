@@ -24,13 +24,17 @@ impl Game {
         self.with_body(|w, b| w.player_drop_selected_item(b, whole));
     }
 
-    /// The middle click: `Minecraft.doPick()`. The held-item gate is the caller's (`hasItemInUse` swallows the click).
-    pub fn pick_block(&mut self) {
+    /// The middle click: `Minecraft.doPick()`. The held-item gate is the caller's (`hasItemInUse` swallows the click). `ctrl`: Control is held
+    /// (`bp_pick_nbt`: in creative, on a server that announced the feature, the block's data comes with the item).
+    pub fn pick_block(&mut self, ctrl: bool) {
         if self.is_dead() || self.world.is_none() || self.body.is_none() {
             return;
         }
         let in_use = self.body.as_ref().is_some_and(|b| b.item_in_use.is_some()) || self.remote.as_ref().is_some_and(|r| r.using);
         if in_use {
+            return;
+        }
+        if self.pick_block_with_data(ctrl) {
             return;
         }
         let creative = self.player.borrow().creative;
@@ -68,9 +72,35 @@ impl Game {
         pick.apply(&mut self.player.borrow_mut(), creative, survival_bring);
     }
 
+    /// `bp_pick_nbt`: Control + the middle click on a block in creative, when the server announced the feature (`MCRS|Ext` v2) and the block has
+    /// data to keep: a fresh stack in the hotbar and the `MCRS|Pick` message that makes the server put the block entity's data on it. False when
+    /// this is not such a click (the plain pick follows).
+    fn pick_block_with_data(&mut self, ctrl: bool) -> bool {
+        let announced = self.remote.as_ref().is_some_and(|r| r.net.backports.is(mc_backports::Feature::PickNbt));
+        if !ctrl || !announced || !self.player.borrow().creative || self.crosshair_entity().is_some() {
+            return false;
+        }
+        let Some(h) = self.target else { return false };
+        let Some(w) = self.world.as_mut() else { return false };
+        let block = w.get_block(h.x, h.y, h.z);
+        let meta = w.get_block_metadata(h.x, h.y, h.z);
+        let skull = || match w.get_block_entity(h.x, h.y, h.z) {
+            Some(mc_core::block_entity::BlockEntity::Skull { skull_type, .. }) => Some(*skull_type),
+            _ => None,
+        };
+        let Some(data_item) = pick_block::data_block_pick(block) else { return false };
+        // (the item doPick gives, with its damage: a head's type, the spawner has none and takes the block's own item)
+        let pick = catch_unwind(AssertUnwindSafe(|| pick_block::block_pick(block, meta, skull))).ok().flatten().filter(|p| p.id == data_item.id).unwrap_or(data_item);
+        let mut p = self.player.borrow_mut();
+        let slot = pick.apply_with_data(&mut p);
+        let msg = mc_net::pick_channel::Pick { x: h.x, y: h.y, z: h.z, flags: mc_net::pick_channel::FLAG_DATA, slot: slot as u8 };
+        p.net_out.push(crate::player::NetOut::Payload { channel: mc_net::pick_channel::CHANNEL, data: mc_net::pick_channel::encode(&msg) });
+        true
+    }
+
     /// The entity under the crosshair (`crosshairTarget.type == ENTITY`): None when it is the block or nothing; Some(None) for an
     /// ender dragon's part (an entity whose `Entities.getId` is 0: nothing is picked from it).
-    fn crosshair_entity(&self) -> Option<Option<Entity>> {
+    pub(super) fn crosshair_entity(&self) -> Option<Option<Entity>> {
         let r = self.remote.as_ref()?;
         let id = self.pick_remote_entity()?;
         Some(r.net.entities.map.get(&id).map(|e| e.entity.clone()))

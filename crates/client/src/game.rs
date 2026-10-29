@@ -32,6 +32,7 @@ use std::sync::Arc;
 pub mod audio;
 mod hand;
 mod light_overlay;
+mod f3_modern;
 pub mod horse_jump;
 pub mod message_line;
 mod play;
@@ -244,6 +245,10 @@ pub struct Game {
     pub scene_outline: bool,
     /// The light level overlay's cells and geometry (EXT-LIGHTOV; empty while it is off).
     light_overlay: crate::light_overlay::State,
+    /// F3 + G of the modern debug screen (`bp_modern_f3`): the chunk borders are drawn.
+    pub chunk_borders: bool,
+    /// A modern F3 shortcut was used since F3 went down (the F3 press that began it does not show or hide the screen then).
+    pub f3_combo: bool,
     /// A scene's `crack=x:y:z:stage` (`WorldRenderer.updateBlockMiningProgress` made by the scene, not by mining).
     pub scene_crack: Option<((i32, i32, i32), i32)>,
     /// A scene with the HUD drawn (`hotbar=...`, D209).
@@ -588,6 +593,8 @@ impl Game {
             scene_name_tags: false,
             scene_outline: false,
             light_overlay: Default::default(),
+            chunk_borders: false,
+            f3_combo: false,
             scene_crack: None,
             scene_hud: false,
             scene_vignette_pin: false,
@@ -2678,6 +2685,10 @@ impl Game {
         }
         // the light level overlay (EXT-LIGHTOV, not vanilla; off by default: one options read)
         self.render_light_overlay(cam);
+        // the chunk borders of the modern debug screen (F3 + G; `bp_modern_f3`): nothing unless it is on
+        if self.chunk_borders && self.debug {
+            self.render_chunk_borders(cam);
+        }
         // `renderMiningProgress`: every player's crack (this player's from its own mining, the others' from packet 55), or a scene's
         let cracks: Vec<((i32, i32, i32), i32)> = match self.remote.as_ref() {
             Some(r) => r.inter.marks.visible(cam),
@@ -4361,6 +4372,10 @@ impl Game {
     /// The HUD's F3 lines (`GameGui.render`: vanilla's text, positions and colours; the chunk and entity counts are the
     /// last frame's). `render_hud` draws them when `debug` is on.
     fn render_f3(&self, ctx: &mut Ctx, width: i32) {
+        // `bp_modern_f3` (live): the modern layout; off is the text below
+        if crate::backport::modern_f3() {
+            return self.render_f3_modern(ctx, width);
+        }
         use crate::debug_info::{java_fixed, memory};
         let white = 16777215;
         let grey = 14737632;

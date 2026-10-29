@@ -257,6 +257,26 @@ impl Pick {
     }
 }
 
+impl Pick {
+    /// `bp_pick_nbt`, the creative Ctrl + pick of a block: a new stack of one goes to the selected hotbar slot when it is empty, else to the first
+    /// empty hotbar slot, else over the selected one (a plain stack of the same item is not reused: the new one will carry the block's data). The
+    /// slot is selected and the stack sent as a creative slot packet; the hotbar slot is returned for the `MCRS|Pick` message that follows.
+    pub fn apply_with_data(&self, p: &mut SandboxPlayer) -> usize {
+        let slot = if p.inv.items[p.selected].is_none() { p.selected } else { (0..9).find(|&s| p.inv.items[s].is_none()).unwrap_or(p.selected) };
+        p.inv.items[slot] = Some(ItemStack::new(self.id, 1, self.damage));
+        p.select(slot);
+        let item = p.inv.items[slot].clone();
+        p.creative_send(36 + slot as i32, item);
+        slot
+    }
+}
+
+/// The pick of a block that has data worth keeping even when `doPick` has no item for it (the spawner): the block's own item.
+pub fn data_block_pick(block: i32) -> Option<Pick> {
+    let item = mc_core::bp_ext::pick_nbt::item_of_block(block)?;
+    Some(Pick { id: item, damage: 0, custom: custom_data(item) })
+}
+
 /// The main slot (9-35) of the stack `pick` asks for that is best to bring: a stack of the same damage first, then for a tool the most
 /// durable (what it has left), else the largest stack. A tie keeps the first slot.
 fn best_main_slot(inv: &PlayerInventory, pick: &Pick) -> Option<usize> {
@@ -394,6 +414,45 @@ mod tests {
     fn the_skull_reads_its_block_entity() {
         assert_eq!(block_pick(144, 1, || Some(3)).map(|p| (p.id, p.damage)), Some((397, 3)));
         assert_eq!(block_pick(144, 1, || None).map(|p| (p.id, p.damage)), Some((397, 1)));
+    }
+
+    #[test]
+    fn a_ctrl_pick_makes_a_fresh_stack_in_an_empty_hotbar_slot() {
+        let mut p = SandboxPlayer::new();
+        p.inv = PlayerInventory::default();
+        p.net = true;
+        p.creative = true;
+        p.inv.items[0] = Some(ItemStack::new(54, 5, 0));
+        p.inv.items[1] = Some(ItemStack::new(4, 64, 0));
+        p.select(0);
+        let slot = Pick { id: 54, damage: 0, custom: false }.apply_with_data(&mut p);
+        assert_eq!(slot, 2, "the first empty slot, the plain chests stay");
+        assert_eq!(p.selected, 2);
+        assert_eq!(p.inv.items[0].as_ref().map(|s| s.size), Some(5));
+        assert_eq!(p.inv.items[2].as_ref().map(|s| (s.id, s.size)), Some((54, 1)));
+        assert!(matches!(p.net_out.last(), Some(crate::player::NetOut::Creative { slot: 38, .. })));
+        // a full hotbar: over the selected slot
+        for s in 0..9 {
+            p.inv.items[s] = Some(ItemStack::new(4, 1, 0));
+        }
+        p.select(6);
+        assert_eq!(Pick { id: 52, damage: 0, custom: false }.apply_with_data(&mut p), 6);
+        assert_eq!(p.inv.items[6].as_ref().map(|s| s.id), Some(52));
+    }
+
+    #[test]
+    fn data_blocks_name_their_item() {
+        assert_eq!(data_block_pick(52).map(|p| p.id), Some(52), "the spawner has no doPick item, but a data pick");
+        assert_eq!(data_block_pick(62).map(|p| p.id), Some(61));
+        assert_eq!(data_block_pick(63).map(|p| p.id), Some(323));
+        assert_eq!(data_block_pick(1), None);
+        assert_eq!(data_block_pick(130), None, "an ender chest keeps nothing");
+        // what doPick gives for a block is what the server accepts for its data
+        for b in mc_core::block::all() {
+            if let (Some(d), Some(p)) = (data_block_pick(b.id), block_pick(b.id, 0, || Some(0))) {
+                assert_eq!(d.id, p.id, "block {}", b.id);
+            }
+        }
     }
 
     fn inv_with(items: &[(usize, i32, i32, i32)]) -> PlayerInventory {

@@ -209,6 +209,20 @@ pub fn memory() -> Memory {
     Memory { used: 0, allocated: 0, max: 1 }
 }
 
+/// The graphics device as the renderer reported it (vendor, renderer, version), for the modern F3's right column: OpenGL's three strings, or
+/// the Vulkan device's name. Empty until a renderer has started.
+static GPU: std::sync::Mutex<(String, String, String)> = std::sync::Mutex::new((String::new(), String::new(), String::new()));
+
+/// Records the graphics device (called once when a renderer starts).
+pub fn set_gpu(vendor: &str, renderer: &str, version: &str) {
+    *GPU.lock().unwrap_or_else(|e| e.into_inner()) = (vendor.to_string(), renderer.to_string(), version.to_string());
+}
+
+/// The graphics device recorded by [`set_gpu`]: (vendor, renderer, version).
+pub fn gpu() -> (String, String, String) {
+    GPU.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// `String.format("%.Nf", v)` for a double: Java rounds the shortest decimal representation half-up (Rust's `Display`
 /// gives that shortest representation; `{:.N}` would round the binary value instead).
 pub fn java_fixed(v: f64, digits: usize) -> String {
