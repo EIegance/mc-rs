@@ -87,8 +87,6 @@ mod monsters;
 mod enchanting;
 mod old_ai;
 pub mod dmd;
-#[cfg(test)]
-mod bp_tests;
 mod dmd_parkour;
 mod combat;
 mod protection;
@@ -3233,3 +3231,8 @@ mod wg_perf1_tests {
         }
     }
 }
+
+// (declared last: np_triage reads everything after the first `#[cfg(test)]` of a file as test code)
+#[cfg(test)]
+#[path = "world/bp_tests.rs"]
+mod bp_tests;
