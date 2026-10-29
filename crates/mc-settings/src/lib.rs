@@ -80,6 +80,8 @@ pub enum PageId {
     Server,
     /// The dedicated server's world generation keys (Server Manager only; the Server page holds twelve already).
     WorldGen,
+    /// The dedicated server's mob rules (Server Manager only; the Server page holds twelve already): the endermen's block griefing, the snow golems' damage.
+    MobRules,
 }
 
 /// One page.

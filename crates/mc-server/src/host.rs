@@ -55,6 +55,11 @@ pub struct HostConfig {
     pub server_relight: bool,
     /// The extension `modern-trapdoors`: trapdoors place on floors and ceilings and need no support. Default false (vanilla); applied to the three dimensions.
     pub modern_trapdoors: bool,
+    /// The extension `enderman-griefing`: endermen pick up and put down blocks. True (the default, vanilla); applied to the three dimensions.
+    pub enderman_griefing: bool,
+    /// The extension `snow-golem-damage`: the damage a snow golem's snowball does to a mob it hits (0 vanilla, 1 the registry's default for a
+    /// dedicated server; the integrated server keeps 0). Applied to the three dimensions.
+    pub snow_golem_damage: i32,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
     /// The extension `enchanting-rework` (ENCH-1): the parameters of the enchanting / anvil / repair rework, or None (off, the default: vanilla).
@@ -495,6 +500,8 @@ impl Host {
         server.set_mob_caps(cfg.mob_caps);
         server.set_server_relight(cfg.server_relight);
         server.set_modern_trapdoors(cfg.modern_trapdoors);
+        server.set_enderman_griefing(cfg.enderman_griefing);
+        server.set_snow_golem_damage(cfg.snow_golem_damage);
         server.net().net_mode = true;
         server.track_existing_entities();
         server.net().player_dir = Some(dir.join("players"));
@@ -1004,6 +1011,8 @@ mod tests {
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             modern_trapdoors: false,
+            enderman_griefing: true,
+            snow_golem_damage: 0,
             announce_achievements: false,
             enchanting_rework: None,
             mob_difficulty: None,

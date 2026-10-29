@@ -109,6 +109,12 @@ pub struct DedicatedSettings {
     /// The extension `modern-trapdoors` (not a vanilla property): trapdoors place on floors and ceilings and need no supporting block.
     /// Default false (vanilla); read only when the file has the key, and never written back.
     pub modern_trapdoors: bool,
+    /// The extension `enderman-griefing` (not a vanilla property): whether endermen pick up and put down blocks (the `mobGriefing` rule stops it too).
+    /// Default true (vanilla); read only when the file has the key, and never written back.
+    pub enderman_griefing: bool,
+    /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits, 0..=20 (1 is half a heart;
+    /// blazes take at least 3). Default 1; 0 is vanilla. Read only when the file has the key, and never written back.
+    pub snow_golem_damage: i32,
     /// The extension `max-lod-render-distance` (SRV-RD groundwork, not a vanilla property): the farthest distance, in chunks, a future level-of-detail
     /// renderer may be offered to clients, 0..=80. 0 (the default, and when the file lacks the key) = off. Nothing uses it yet.
     pub max_lod_render_distance: i32,
@@ -214,6 +220,8 @@ impl DedicatedSettings {
         };
         let server_relight = p.contains("server-relight") && p.get_bool("server-relight", false);
         let modern_trapdoors = p.contains("modern-trapdoors") && p.get_bool("modern-trapdoors", false);
+        let enderman_griefing = if p.contains("enderman-griefing") { p.get_bool("enderman-griefing", true) } else { true };
+        let snow_golem_damage = if p.contains("snow-golem-damage") { p.get_int("snow-golem-damage", 1).clamp(0, 20) } else { 1 };
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
@@ -268,6 +276,8 @@ impl DedicatedSettings {
             mob_caps,
             server_relight,
             modern_trapdoors,
+            enderman_griefing,
+            snow_golem_damage,
             max_lod_render_distance,
             simulation_distance,
             share_skins,
@@ -494,6 +504,21 @@ worldgen-preset=rare-diamonds
             let (v, notice, _) = read(text);
             assert_eq!((v, notice), (want, want), "{text:?}");
         }
+    }
+
+    #[test]
+    fn the_mob_rules_are_read_when_the_file_has_them_and_never_added() {
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+            (s.enderman_griefing, s.snow_golem_damage, p.store_text(0))
+        };
+        // vanilla endermen; the registry's default for the snowballs (1), never written to a file that lacks them
+        let (grief, golem, file) = read(b"");
+        assert!(grief && golem == 1 && !file.contains("enderman-griefing") && !file.contains("snow-golem-damage"), "{file}");
+        assert!(!read(b"enderman-griefing=false\n").0);
+        assert_eq!(read(b"snow-golem-damage=0\n").1, 0);
+        assert_eq!(read(b"snow-golem-damage=99\n").1, 20, "clamped to 0..=20");
     }
 
     #[test]

@@ -565,6 +565,8 @@ impl World {
         let pi = std::f32::consts::PI;
         let (yaw, pitch) = (e.yaw, l.pitch);
         t.thrower = Some(thrower);
+        // (the only mob that throws snowballs is the snow golem: `snow_golem_ranged_attack`)
+        t.by_snow_golem = true;
         t.base.yaw = yaw;
         t.pitch = pitch;
         let x = e.x - (crate::math_helper::cos(yaw / 180.0f32 * pi) * 0.16f32) as f64;

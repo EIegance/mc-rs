@@ -364,6 +364,11 @@ pub fn value(key: &str) -> Option<String> {
     with(|s| s.get(key).map(str::to_string))
 }
 
+/// TAB-PING: the player list's ping numbers (`tab_ping_number`, on by default; no typed view, like `option_hints`).
+pub fn tab_ping_number() -> bool {
+    with(|s| s.effective("tab_ping_number", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(true)
+}
+
 /// Option Hints (the screens of `settings_screens.rs` read it; off by default): the registry key `option_hints` has no typed view. `MC_OPT_OPTION_HINTS` wins
 /// over the file until the key is edited in the game.
 pub fn option_hints() -> bool {

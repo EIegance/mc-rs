@@ -262,7 +262,7 @@ impl World {
             // - must reach this very object, not the map's copy of this tick's start: the copy is replaced by the current state for
             // the call and taken back.)
             self.entity_map.insert(t.base.id, Entity::Bobber(t.clone()));
-            let hooked = self.thrown_damage_entity(hid, Some(t.thrower), None);
+            let hooked = self.thrown_damage_entity(hid, Some(t.thrower), None, false);
             if let Some(Entity::Bobber(b)) = self.entity_map.get(&t.base.id) {
                 *t = b.clone();
             }

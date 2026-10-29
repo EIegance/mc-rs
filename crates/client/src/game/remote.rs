@@ -2734,6 +2734,11 @@ impl Game {
         if cell > 150 {
             cell = 150;
         }
+        // TAB-PING: the numbers need their room, so a column is 150 wide as far as the screen allows (vanilla's 300 in all: see `tab_ping`)
+        let ping_on = crate::settings_store::tab_ping_number();
+        if ping_on {
+            cell = cell.max(150.min((width - 20) / columns));
+        }
         let left = (width - columns * cell) / 2;
         let top = 10;
         // (the state `GameGui.render` is in after the chat: blending on, the alpha test off)
@@ -2760,9 +2765,15 @@ impl Game {
                     })
                     .unwrap_or_else(|| name.clone());
                 ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &display, x, y, 16777215);
+                // TAB-PING: the ping in ms, right-aligned just left of the bars (2 px from them); dropped when the name leaves no room
+                let ping_draw = ping_on.then(|| crate::tab_ping::label(*ping)).flatten().and_then(|text| {
+                    let left = x + cell - 14 - ctx.font.width(&text);
+                    (left - 4 > x + ctx.font.width(&display)).then_some((text, left))
+                });
+                let score_right = ping_draw.as_ref().map_or(x + cell - 12 - 5, |(_, left)| left - 4);
                 if let Some(obj) = list_objective {
                     let from = x + ctx.font.width(&display) + 5;
-                    let to = x + cell - 12 - 5;
+                    let to = score_right;
                     if to - from > 5 {
                         // (`getScore(name, objective)` makes a zero score for a player that has none)
                         let value = scoreboard.map_or(0, |s| s.borrow_mut().get_score(&owner, obj));
@@ -2770,6 +2781,9 @@ impl Game {
                         let w = ctx.font.width(&text);
                         ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &text, to - w, y, 16777215);
                     }
+                }
+                if let Some((text, left)) = &ping_draw {
+                    ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, text, *left, y, 16777215);
                 }
                 unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
                 ctx.bind("textures/gui/icons.png");

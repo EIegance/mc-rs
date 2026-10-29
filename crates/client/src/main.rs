@@ -135,6 +135,7 @@ mod rd_state;
 mod render_world;
 mod depth_fog;
 mod zoom;
+mod tab_ping;
 mod terrain_sink;
 mod vk_backend;
 #[cfg(feature = "vulkan")]

@@ -4208,6 +4208,8 @@ pub struct ThrownEntity {
     pub random: mc_jvm::JavaRandom,
     /// `thrower`: the entity id of the player that threw it (None when dispensed); `getThrower()`.
     pub thrower: Option<u64>,
+    /// Thrown by a snow golem (`SnowGolemEntity.doRangedAttack`): the extension `snow-golem-damage` applies to it (false: a player's, a dispensed one).
+    pub by_snow_golem: bool,
     /// `throwerName`: the thrower's name, set when it is saved (`writeCustomNbt`); empty when dispensed.
     pub thrower_name: String,
     /// A `PotionEntity`'s potion (the damage value of its `ItemStack`).
@@ -4246,6 +4248,7 @@ impl ThrownEntity {
             in_water: false,
             random: mc_jvm::JavaRandom::new(seed),
             thrower: None,
+            by_snow_golem: false,
             thrower_name: String::new(),
             potion: 0,
             potion_count: 1,

@@ -50,6 +50,7 @@ pub static PAGES: &[Page] = &[
     page(FlightRecorder, "Flight Recorder", Some(Advanced), "Flight Recorder..."),
     Page { id: Server, title: "Server", parent: None, nav: "Server...", dedicated_only: true },
     Page { id: WorldGen, title: "World Gen", parent: None, nav: "World Gen...", dedicated_only: true },
+    Page { id: MobRules, title: "Mobs", parent: None, nav: "Mobs...", dedicated_only: true },
 ];
 
 const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
@@ -520,6 +521,9 @@ pub static SETTINGS: &[Setting] = &[
         .needs("hud_fade")
         .env(&["MC_GFX_HUD_FADE_TIME"])
         .hint("Seconds the fade takes from fully shown to gone."),
+    // TAB-PING (the page of Quality of Life is full: 12 rows): the player list's ping in ms beside the bars; the store reads it
+    tog("tab_ping_number", Hud, "Ping in Tab List", "on", Live)
+        .hint("The player list shows each player's ping in ms beside the bars; off shows the bars only."),
     // ---- Quality of Life > Light Overlay ----
     tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY"])
@@ -731,6 +735,13 @@ pub static SETTINGS: &[Setting] = &[
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do."),
+    // ---- Mobs (dedicated server.properties only) ----
+    tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
+        .dedicated()
+        .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla."),
+    slider("snow-golem-damage", MobRules, "Snow Golem Damage", 0, 20, 1, "", "1", Restart)
+        .dedicated()
+        .hint("Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3."),
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()

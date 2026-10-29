@@ -1431,6 +1431,24 @@ impl Server {
         self.net().modern_trapdoors = on;
     }
 
+    /// The extension `enderman-griefing`: sets [`World::enderman_griefing`] on the overworld, the Nether and the End. True is vanilla.
+    pub fn set_enderman_griefing(&mut self, on: bool) {
+        self.world.enderman_griefing = on;
+        for o in self.net().others.iter_mut() {
+            o.world.enderman_griefing = on;
+        }
+    }
+
+    /// The extension `snow-golem-damage`: sets [`World::snow_golem_damage`] on the overworld, the Nether and the End, clamped to 0..=20.
+    /// 0 is vanilla.
+    pub fn set_snow_golem_damage(&mut self, n: i32) {
+        let n = n.clamp(0, 20);
+        self.world.snow_golem_damage = n;
+        for o in self.net().others.iter_mut() {
+            o.world.snow_golem_damage = n;
+        }
+    }
+
     /// The extension `simulation-distance` (D1): sets [`World::simulation_distance`] on the overworld, the Nether and the End, clamped
     /// to [`mc_core::world::SIMULATION_DISTANCE_RANGE`]; returns the value used. Call after the dimensions exist. 7 is vanilla.
     pub fn set_simulation_distance(&mut self, n: i32) -> i32 {
