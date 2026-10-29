@@ -29,6 +29,9 @@ pub const PACK_ENTRY: usize = 5;
 /// The sidebar entry that is the Structures page (ST-4).
 pub const STRUCTURES_ENTRY: usize = 2;
 
+/// The sidebar entry that is the Loot page (ST-6).
+pub const LOOT_ENTRY: usize = 3;
+
 /// The sidebar entries that are the Entities, Spawns and Textures pages (ST-5).
 pub const ENTITIES_ENTRY: usize = 0;
 pub const SPAWNS_ENTRY: usize = 1;
@@ -36,7 +39,7 @@ pub const TEXTURES_ENTRY: usize = 4;
 
 /// Whether the placeholder entry `i` is a real page now.
 pub fn is_page(i: usize) -> bool {
-    matches!(i, PACK_ENTRY | STRUCTURES_ENTRY | ENTITIES_ENTRY | SPAWNS_ENTRY | TEXTURES_ENTRY)
+    matches!(i, PACK_ENTRY | STRUCTURES_ENTRY | ENTITIES_ENTRY | SPAWNS_ENTRY | TEXTURES_ENTRY | LOOT_ENTRY)
 }
 
 pub const COMING: [Coming; 6] = [

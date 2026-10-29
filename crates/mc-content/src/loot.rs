@@ -953,6 +953,24 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_with_loot_reads_back_byte_for_byte() {
+        use crate::pack::Meta;
+        let t = LootTable::parse(SAMPLE.as_bytes()).unwrap();
+        let extra = pack_entries("dungeon_plus", &t).unwrap();
+        let pack = ContentPack::build(&Meta { name: "Loot Pack".into(), ..Meta::default() }, "test", None, extra).unwrap();
+        assert_eq!(pack.summary().loot, 1);
+        assert_eq!(pack.provides(), vec![("loot", "dungeon_plus".to_string())]);
+        assert!(!pack.client_facing(), "loot is server-only data: live, no restart");
+        let (list, problems) = read_pack(&pack);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(list, vec![("dungeon_plus".to_string(), t)]);
+        let again = crate::read(&pack.to_bytes().unwrap()).unwrap();
+        assert_eq!(again.to_bytes().unwrap(), pack.to_bytes().unwrap());
+        // a name that is not a file name is refused
+        assert!(pack_entries("Not Ok", &LootTable::default()).is_err());
+    }
+
+    #[test]
     fn mistakes_are_named() {
         let bad = |s: &str| LootTable::parse(s.as_bytes()).unwrap_err();
         assert!(bad(r#"{"pools":[{"entries":[{"type":"item","name":"nope"}]}]}"#).contains("not an item"));

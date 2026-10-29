@@ -29,6 +29,7 @@ mod profile;
 mod schema;
 mod shell;
 mod entities_ui;
+mod loot_ui;
 mod structures_ui;
 mod decoration_ui;
 mod shaping_ui;
@@ -199,6 +200,8 @@ struct App {
     structs: structures_ui::StructuresPage,
     /// ST-5: the entity variants, their spawn rules and textures (the Entities, Spawns and Textures pages).
     ents: entities_ui::EntityContent,
+    /// ST-6: the loot tables of the pack (the Loot page).
+    loot: loot_ui::LootPage,
     /// MC_STUDIO_EXPORT_TO=<.mcwg>: once the map is drawn, export the open config (with the map as preview) there and close (a test of the export).
     export_to: Option<PathBuf>,
     /// ST-1: sidebar, search, dock size, history and help windows.
@@ -319,6 +322,7 @@ impl App {
             pack_page: content_ui::PackPage::default(),
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
+            loot: loot_ui::LootPage::default(),
             export_to: None,
             shell: Shell::default(),
         };
@@ -636,6 +640,7 @@ impl App {
             let preview = this.map.snapshot_rgba().and_then(|(w, h, rgba)| pack_ui::encode_preview(w, h, &rgba, pack_ui::PREVIEW_SIDE));
             let mut structures = this.structs.pack_entries()?;
             structures.extend(this.ents.pack_entries()?);
+            structures.extend(this.loot.pack_entries()?);
             content_ui::build_pack(&this.pack_page, this.editor.cfg(), preview, structures)
         };
         let pick_pack = || rfd::FileDialog::new().set_title("Pick a content pack").add_filter("Content pack", &["mcsp", "mcwg"]).pick_file();
@@ -1193,6 +1198,22 @@ impl eframe::App for App {
                         shell::SPAWNS_ENTRY => ents.show_spawns(ui, &env),
                         _ => ents.show_textures(ui, &env),
                     });
+                } else if i == shell::LOOT_ENTRY {
+                    let env = loot_ui::Env {
+                        read_only,
+                        world: match &self.source {
+                            Source::World(w) => Some(w.folder.as_path()),
+                            _ => None,
+                        },
+                        connected: self.live.is_some(),
+                        pack_id: mc_content::pack::slugify(&self.pack_page.name),
+                    };
+                    let loot = &mut self.loot;
+                    if let Some(a) = egui::ScrollArea::vertical().id_salt("loot-page").auto_shrink([false, false]).show(&mut mui, |ui| loot.show(ui, &env)).inner {
+                        match a {
+                            loot_ui::Action::Publish => pack_actions.push(content_ui::PackAction::Publish),
+                        }
+                    }
                 } else if i == shell::STRUCTURES_ENTRY {
                     let world = match &self.source {
                         Source::World(w) => Some((w.folder.as_path(), w.seed, w.generator.as_str())),
@@ -1956,6 +1977,7 @@ mod tests {
             pack_page: content_ui::PackPage::default(),
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
+            loot: loot_ui::LootPage::default(),
             export_to: None,
             shell: Shell::default(),
         };
@@ -2108,6 +2130,7 @@ mod tests {
             pack_page: content_ui::PackPage::default(),
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
+            loot: loot_ui::LootPage::default(),
             export_to: None,
             shell: Shell::default(),
         };

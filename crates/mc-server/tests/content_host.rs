@@ -196,3 +196,38 @@ fn a_summoned_variant_is_saved_and_comes_back_as_the_base_mob_without_its_pack()
     let off = open(&tmp.0, false);
     assert!(off.server.world.variants.is_none());
 }
+
+/// ST-6: loot tables are live. A table that replaces a vanilla one reaches the world at a publish (no restart), and goes away with the pack; the
+/// setting off builds none.
+#[test]
+fn a_live_publish_of_loot_applies_at_once_and_goes_with_the_pack() {
+    use mc_content::loot::{self, Entry, LootTable, Num, Pool};
+    let tmp = Temp::new("loot");
+    let world = tmp.0.join("world");
+    mc_content::world::add_pack(&world, &pack("First", None)).unwrap();
+    let mut host = open(&tmp.0, true);
+    assert!(host.server.world.loot.is_none());
+    assert!(host.server.world.loot_table("minecraft:entities/zombie").is_none(), "no pack: the 1.6.4 code");
+    let table = LootTable {
+        kind: "minecraft:entity".into(),
+        replaces: vec!["minecraft:entities/zombie".into()],
+        pools: vec![Pool { rolls: Num::Const(1.0), entries: vec![Entry::item("diamond", 1)], ..Pool::default() }],
+        ..LootTable::default()
+    };
+    let extra = loot::pack_entries("rich_zombies", &table).unwrap();
+    let bytes = ContentPack::build(&Meta { name: "Rich".into(), ..Meta::default() }, "test", None, extra).unwrap().to_bytes().unwrap();
+    let r = host.publish_content(&bytes).unwrap();
+    assert!(!r.restart_needed, "loot is live");
+    assert!(host.server.world.loot_table("minecraft:entities/zombie").is_some());
+    assert!(host.server.world.loot_table("minecraft:entities/pig").is_none(), "only what the pack replaces");
+    assert!(host.server.world.loot_lookup("rich:rich_zombies").is_some(), "the full id: pack id and file name");
+    assert!(host.server.world.loot_lookup("rich_zombies").is_some(), "a short name that only one table has");
+    let file = r.report.file.clone();
+    host.remove_content(&file).unwrap();
+    assert!(host.server.world.loot_table("minecraft:entities/zombie").is_none());
+    // a restart with the pack, and with the setting off
+    mc_content::world::add_pack(&world, &bytes).unwrap();
+    drop(host);
+    assert!(open(&tmp.0, true).server.world.loot_table("minecraft:entities/zombie").is_some());
+    assert!(open(&tmp.0, false).server.world.loot_table("minecraft:entities/zombie").is_none());
+}
