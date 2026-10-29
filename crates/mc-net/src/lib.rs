@@ -15,6 +15,7 @@ pub mod biome_channel;
 pub mod cfb8;
 pub mod ench_channel;
 pub mod ext_channel;
+pub mod hook_channel;
 pub mod packets;
 pub mod packets_gen;
 pub mod pick_channel;

@@ -2252,16 +2252,27 @@ impl World {
                 (9, Goal::LookAtPlayer { range: 8.0, target: None, look_time: 0 }),
                 (9, look_around()),
             ],
-            MobKind::Horse => vec![
-                (0, Goal::Swim),
-                (1, Goal::EscapeDanger { speed: 1.2, target: (0.0, 0.0, 0.0) }),
-                (1, Goal::HorseBond { target: (0.0, 0.0, 0.0) }),
-                (2, Goal::AnimalBreed { speed: 1.0, mate: None, timer: 0 }),
+            MobKind::Horse => {
+                let mut v = vec![
+                    (0, Goal::Swim),
+                    (1, Goal::EscapeDanger { speed: 1.2, target: (0.0, 0.0, 0.0) }),
+                    (1, Goal::HorseBond { target: (0.0, 0.0, 0.0) }),
+                    (2, Goal::AnimalBreed { speed: 1.0, mate: None, timer: 0 }),
+                ];
+                if self.backports.is(mc_backports::Feature::Tempt) {
+                    // bp_tempt: modern's horses follow a golden carrot or apple (bp_ext::tempt)
+                    for item in crate::bp_ext::tempt::HORSE_ITEMS {
+                        v.push((crate::bp_ext::tempt::HORSE_PRIORITY, Goal::Tempt { delay: 0, speed: crate::bp_ext::tempt::HORSE_SPEED, item, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false, scared: false, look: (0.0, 0.0) }));
+                    }
+                }
+                v.extend([
                 (4, Goal::FollowParent { speed: 1.0, parent: None, delay: 0 }),
                 (6, wander(0.7)),
                 (7, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
                 (8, look_around()),
-            ],
+                ]);
+                v
+            }
             // the spider uses the old AI: no goals
             MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::EnderDragon => Vec::new(),
             MobKind::Witch => vec![
@@ -2578,6 +2589,7 @@ impl World {
                         let (x, y, z, id) = (c.base.x, c.base.y, c.base.z, c.base.id);
                         // Dynamic Mob Difficulty: a high-level target's creeper blows a little harder (vanilla's power when off)
                         let power = crate::world::dmd::blast_power(radius, c.dmd.map_or(0.0, |s| s.blast_bonus));
+                        self.explosion_drop_all_next = self.backports.is(mc_backports::Feature::ExplosionDrops);
                         self.explode_ext(Some(id), x, y, z, power, griefing);
                         c.base.removed = true;
                     }
@@ -3402,8 +3414,9 @@ impl World {
                         if let Some(scales) = self.dmd_burst_step(st, in_range) {
                             let power = (sqrt_d(d) / *attack_range).max(0.1f32).min(1.0f32);
                             let arrow_bonus = Some(st.arrow_bonus).filter(|b| *b != 0.0);
+                            let arrow_speed = st.arrow_speed;
                             let aim = ax.dmd.as_ref().and_then(|st| self.dmd_aim_info(st));
-                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, Some(scales), aim);
+                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, Some(scales), aim, arrow_speed);
                         }
                     }
                     *ticks_until_next_attack -= 1;
@@ -3422,7 +3435,7 @@ impl World {
                         } else {
                             let arrow_bonus = ax.dmd.map(|s| s.arrow_bonus).filter(|b| *b != 0.0);
                             let aim = ax.dmd.as_ref().and_then(|st| self.dmd_aim_info(st));
-                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, None, aim);
+                            self.skeleton_ranged_attack(e, l, t, power, arrow_bonus, None, aim, ax.dmd.map_or(1.0, |s| s.arrow_speed));
                         }
                         *ticks_until_next_attack = crate::math_helper::floor_f(f * (*max_cooldown - *min_cooldown) as f32 + *min_cooldown as f32);
                         if let Some(st) = ax.dmd.as_mut().filter(|st| st.burst) {
@@ -3511,6 +3524,26 @@ impl World {
     /// `TemptGoal.canStart`: after the delay, the nearest player within 10 holding the item.
     fn tempt_can_start(&mut self, e: &EntityBase, goal: &mut Goal) -> bool {
         let Goal::Tempt { delay, item, player, .. } = goal else { unreachable!() };
+        if self.backports.is(mc_backports::Feature::Tempt) {
+            // bp_tempt (bp_ext::tempt): no pause after the goal ended, and the nearest player *holding* the food, not the nearest player
+            *delay = 0;
+            let b = self.backports;
+            let mut best = f64::MAX;
+            *player = None;
+            for &id in &self.player_ids {
+                let Some(Entity::Player(p)) = self.entity_map.get(&id) else { continue };
+                if p.base.removed || p.living.health <= 0.0 || !p.equipment(0).is_some_and(|s| crate::bp_ext::tempt::accepts(b, *item, s.id)) {
+                    continue;
+                }
+                let (dx, dy, dz) = (p.base.x - e.x, p.base.y - e.y, p.base.z - e.z);
+                let d = dx * dx + dy * dy + dz * dz;
+                if d < 100.0 && d < best {
+                    best = d;
+                    *player = Some(id);
+                }
+            }
+            return player.is_some();
+        }
         if *delay > 0 {
             *delay -= 1;
             return false;

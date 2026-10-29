@@ -160,6 +160,20 @@ the shot is vanilla's, bit for bit.
 | `aim.inaccuracy-reduction` | `0.8` | 0 to 1 | The share of the arrow spread the curve approaches (`reduction = max * level / (level + half-level)`: 40 % at level 30, 62 % at 100). |
 | `aim.inaccuracy-half-level` | `30` | 1 to 10000 | The player level at which half of `aim.inaccuracy-reduction` is reached. |
 
+### Skeleton arrow speed (`arrow-speed.*`)
+
+A skeleton's arrow leaves the bow at 1.6 blocks per tick. With this on it leaves at `1.6 * (1 + bonus)`, `bonus = max * x / (x + half-level)`,
+`x = level - start-level` (the same curve as speed and damage). The hit damage is 1.6.4's `ceil(speed * damage)` of the speed at the moment
+of the hit, so a faster arrow flies flatter and hits harder, on top of `damage.arrows`. The improved aim (above) solves its flight for the
+speed the arrow really gets. At the defaults: +0 % up to level 10, +10 % at 20, +17 % at 30, +21 % at 40, +28 % at 60, +35 % at 100 (never above +50 %).
+
+| Key | Default | Range | What it does |
+|---|---|---|---|
+| `arrow-speed.enabled` | `true` | `true` / `false` | Skeletons shoot faster arrows against higher-level players, which also hit harder. |
+| `arrow-speed.max` | `0.5` | 0 to 4 | The arrow speed bonus the curve approaches but never reaches (0.5 = +50 %). |
+| `arrow-speed.half-level` | `40` | 1 to 10000 | Levels above `arrow-speed.start-level` at which half of the maximum is reached. |
+| `arrow-speed.start-level` | `10` | 0 to 10000 | The level below which skeleton arrows keep their vanilla speed. |
+
 ### Skeleton burst (`burst.*`)
 
 | Key | Default | Range | What it does |

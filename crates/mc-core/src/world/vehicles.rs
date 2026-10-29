@@ -1004,6 +1004,7 @@ impl World {
             }
             _ => false,
         };
+        self.explosion_drop_all_next = self.backports.is(mc_backports::Feature::ExplosionDrops);
         self.explode(Some(m.base.id), m.base.x, m.base.y, m.base.z, power);
         if synced {
             if let Some(Entity::Minecart(c)) = self.entity_map.get(&m.base.id) {

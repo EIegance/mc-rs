@@ -1126,6 +1126,18 @@ impl World {
         let vz = crate::math_helper::cos(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi);
         let vy = -crate::math_helper::sin(pitch / 180.0f32 * pi);
         a.dispense(vx as f64, vy as f64, vz as f64, speed * 1.5f32, 1.0f32);
+        // bp_arrow_momentum (bp_ext::arrow): after the spread, the shooter's own movement (nothing with the switch off)
+        if self.backports.is(mc_backports::Feature::ArrowMomentum) {
+            let (mx, my, mz) = crate::bp_ext::arrow::momentum(
+                self.backports,
+                (shooter.base.prev_x, shooter.base.prev_y, shooter.base.prev_z),
+                (shooter.base.x, shooter.base.y, shooter.base.z),
+                shooter.base.on_ground,
+            );
+            a.base.velocity_x += mx;
+            a.base.velocity_y += my;
+            a.base.velocity_z += mz;
+        }
         a
     }
 
@@ -1179,7 +1191,7 @@ impl World {
     /// punch enchantment on the bow; no flame, not a wither skeleton: not burning), the bow sound with the pitch from
     /// the skeleton's Random, the arrow added.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn skeleton_ranged_attack(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64, range: f32, dmd_arrow_bonus: Option<f64>, dmd_burst: Option<(f64, f64)>, dmd_aim: Option<(crate::dmd_ext::aim::DmdAim, f64)>) {
+    pub(super) fn skeleton_ranged_attack(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64, range: f32, dmd_arrow_bonus: Option<f64>, dmd_burst: Option<(f64, f64)>, dmd_aim: Option<(crate::dmd_ext::aim::DmdAim, f64)>, dmd_speed: f64) {
         let eye = l.eye_height(e);
         let mut divergence = (14 - self.difficulty * 4) as f32;
         // Dynamic Mob Difficulty: a follow-up arrow of a burst is less accurate; a scale of 1.0 is skipped, not multiplied
@@ -1190,7 +1202,9 @@ impl World {
         if let Some((_, scale)) = dmd_aim.filter(|a| a.1 != 1.0) {
             divergence = (divergence as f64 * scale) as f32;
         }
-        let mut a = self.new_aimed_arrow(e, eye, target, 1.6f32, divergence, dmd_aim.as_ref().map(|a| &a.0));
+        // Dynamic Mob Difficulty: the launch speed grows with the target's level (`arrow-speed.*`); a factor of 1.0 is skipped, not multiplied
+        let launch = if dmd_speed != 1.0 { (1.6f32 as f64 * dmd_speed) as f32 } else { 1.6f32 };
+        let mut a = self.new_aimed_arrow(e, eye, target, launch, divergence, dmd_aim.as_ref().map(|a| &a.0));
         // EnchantmentHelper.getLevel of power, punch (no arrow field for it yet) and flame on the stack in the hand (a tag with
         // no enchantments, a custom name, changes nothing)
         let held = l.equipment[0].as_ref();

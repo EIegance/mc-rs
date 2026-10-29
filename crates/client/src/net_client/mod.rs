@@ -595,6 +595,15 @@ impl Remote {
         mc_core::bp_ext::render::set(self.backports);
     }
 
+    /// `MCRS|Hook` of the server (`bp_rod_pull`): the entity a bobber is hooked to, which the renderer glues the bobber to. A bobber or message that is
+    /// not known is ignored.
+    fn hook_message(&mut self, data: Option<&[u8]>) {
+        let Some((bobber, hooked)) = data.and_then(mc_net::hook_channel::decode) else { return };
+        if let Some(mc_core::entity::Entity::Bobber(b)) = self.entities.map.get_mut(&bobber).map(|r| &mut r.entity) {
+            b.hooked_entity = (hooked >= 0).then_some(hooked as u64);
+        }
+    }
+
     /// `MCRS|Proto2` of the server: the bounds of this world. A good announcement (the rules of `WorldBounds`, taller than vanilla) is echoed
     /// and the world takes the bounds; the v2 packets and the band sections follow. Anything else is refused and the connection stays v1.
     fn proto2_message(&mut self, data: Option<&[u8]>, world: &mut World) {
@@ -1253,6 +1262,9 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_net::proto2::CHANNEL {
                     self.proto2_message(p.data.as_deref(), world);
+                }
+                if p.channel.to_string() == mc_net::hook_channel::CHANNEL {
+                    self.hook_message(p.data.as_deref());
                 }
                 if p.channel.to_string() == mc_net::biome_channel::CHANNEL {
                     self.biomes_message(p.data.as_deref(), world, ev);

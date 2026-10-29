@@ -25,6 +25,8 @@ pub struct DmdAim {
     pub lead: f64,
     /// `aim.max-lead`, blocks.
     pub max_lead: f64,
+    /// The launch speed of the arrow: 1.6 times the target's `arrow-speed` factor (the flight is solved for the speed it really gets).
+    pub speed: f64,
 }
 
 /// Where to aim: the predicted horizontal position and the tangent of the launch pitch (up positive).
@@ -95,7 +97,7 @@ pub fn solve(aim: &DmdAim, from: (f64, f64), y0: f64, target: (f64, f64), aim_y:
     if moving && aim.lead > 0.0 && aim.max_lead > 0.0 {
         for _ in 0..LEAD_ROUNDS {
             let d = ((px - from.0).powi(2) + (pz - from.1).powi(2)).sqrt();
-            let (_, t) = solve_pitch(ARROW_SPEED, (d - 1.0).max(0.0), dy)?;
+            let (_, t) = solve_pitch(aim.speed, (d - 1.0).max(0.0), dy)?;
             let (mut lx, mut lz) = (aim.vel.0 * t * aim.lead, aim.vel.1 * t * aim.lead);
             let len = (lx * lx + lz * lz).sqrt();
             if len > aim.max_lead {
@@ -110,7 +112,7 @@ pub fn solve(aim: &DmdAim, from: (f64, f64), y0: f64, target: (f64, f64), aim_y:
     if d < 1.0e-7 {
         return None;
     }
-    let (pitch, _) = solve_pitch(ARROW_SPEED, (d - 1.0).max(0.0), dy)?;
+    let (pitch, _) = solve_pitch(aim.speed, (d - 1.0).max(0.0), dy)?;
     Some(Shot { x: px, z: pz, tan_pitch: pitch.tan() })
 }
 
@@ -160,7 +162,7 @@ mod tests {
 
     #[test]
     fn a_standing_target_is_aimed_at_where_it_stands() {
-        let aim = DmdAim { vel: (0.0, 0.0), lead: 1.0, max_lead: 4.0 };
+        let aim = DmdAim { vel: (0.0, 0.0), lead: 1.0, max_lead: 4.0, speed: ARROW_SPEED };
         let s = solve(&aim, (0.0, 0.0), 1.5, (12.0, 3.0), 0.6).unwrap();
         assert_eq!((s.x, s.z), (12.0, 3.0));
         // and the arrow is there, at the aimed height, when it has flown the distance
@@ -173,7 +175,7 @@ mod tests {
     #[test]
     fn a_walking_target_is_led_by_its_walk_during_the_flight() {
         let v = 0.2159; // a walking player, blocks per tick, across the line of fire
-        let aim = DmdAim { vel: (0.0, v), lead: 1.0, max_lead: 6.0 };
+        let aim = DmdAim { vel: (0.0, v), lead: 1.0, max_lead: 6.0, speed: ARROW_SPEED };
         let s = solve(&aim, (0.0, 0.0), 1.62, (15.0, 0.0), 0.6).unwrap();
         // ~10 ticks of walking
         assert!(s.z > 1.8 && s.z < 2.8, "led {}", s.z);
@@ -191,7 +193,7 @@ mod tests {
 
     #[test]
     fn the_lead_is_clamped_scaled_and_off_for_a_target_that_stands() {
-        let at = |vel: (f64, f64), lead: f64, max_lead: f64| solve(&DmdAim { vel, lead, max_lead }, (0.0, 0.0), 1.62, (15.0, 0.0), 0.6).unwrap();
+        let at = |vel: (f64, f64), lead: f64, max_lead: f64| solve(&DmdAim { vel, lead, max_lead, speed: ARROW_SPEED }, (0.0, 0.0), 1.62, (15.0, 0.0), 0.6).unwrap();
         // clamped to 1 block
         assert!((at((0.0, 0.2), 1.0, 1.0).z - 1.0).abs() < 1.0e-9);
         // half the strength, half the lead
@@ -208,7 +210,7 @@ mod tests {
 
     #[test]
     fn nothing_to_solve_on_the_shooter_or_beyond_the_arrows_reach() {
-        let aim = DmdAim { vel: (0.1, 0.0), lead: 1.0, max_lead: 4.0 };
+        let aim = DmdAim { vel: (0.1, 0.0), lead: 1.0, max_lead: 4.0, speed: ARROW_SPEED };
         assert!(solve(&aim, (5.0, 5.0), 1.5, (5.0, 5.0), 0.6).is_none());
         assert!(solve(&aim, (0.0, 0.0), 1.5, (400.0, 0.0), 0.6).is_none());
         // right next to it: no flight to speak of, the vanilla shot
