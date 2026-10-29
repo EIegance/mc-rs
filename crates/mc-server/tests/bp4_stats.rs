@@ -212,9 +212,15 @@ fn an_item_lying_at_the_players_feet_is_picked_up_and_counted() {
             it.pickup_delay = 0;
             w.add_entity(Entity::Item(it));
         });
-        for _ in 0..3 {
+        for _ in 0..10 {
             server.tick();
         }
+        let eid = server.net().players[idx].eid;
+        let has = match server.world.entity_map.get(&eid) {
+            Some(Entity::Player(p)) => p.inventory.items.iter().flatten().any(|s| s.id == 264),
+            _ => false,
+        };
+        assert!(has, "the diamonds went into the inventory ({:?})", stats(&mut server, idx));
         assert_eq!(new_stats(&mut server, idx), if want { vec![(bs::PICKED_UP + 264, 3)] } else { vec![] }, "{b:?}");
     }
 }

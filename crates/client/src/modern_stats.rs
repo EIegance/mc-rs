@@ -197,15 +197,13 @@ pub struct ItemRow {
     pub values: Vec<Option<i32>>,
 }
 
-/// The item that stands for a block that has no item of its own (a bed is mined as block 26 and held as item 355), for its icon and name.
-pub fn block_icon(block: i32) -> Option<i32> {
-    if mc_core::item::by_id(block).is_some() {
-        return Some(block);
-    }
+/// The item that stands for a block that is not held as itself (a bed is mined as block 26 and held as item 355), for its icon and name; the
+/// crops stand for what they give. The item's own counts (picked up, crafted ...) are the block's row, not the Items tab's.
+fn block_alias(block: i32) -> Option<i32> {
     Some(match block {
         26 => 355,
         55 => 331,
-        59 => 295,
+        59 => 296,
         62 => 61,
         63 | 68 => 323,
         64 => 324,
@@ -229,6 +227,11 @@ pub fn block_icon(block: i32) -> Option<i32> {
     })
 }
 
+/// The item whose icon and name a Blocks row shows: its alias, else the block's own item.
+pub fn block_icon(block: i32) -> Option<i32> {
+    block_alias(block).or_else(|| mc_core::item::by_id(block).map(|_| block))
+}
+
 /// The items and blocks with a count above zero in any column. Plain: vanilla's Blocks list (the mined list) and Items list (the used list)
 /// in one table, by id. Extended: the Blocks tab lists every block (below 256 that exists), the Items tab every item that is no block's.
 pub fn item_rows(stats: &PlayerStats, name_of: &dyn Fn(i32) -> String, tab: Tab, extended: bool) -> Vec<ItemRow> {
@@ -247,7 +250,7 @@ pub fn item_rows(stats: &PlayerStats, name_of: &dyn Fn(i32) -> String, tab: Tab,
         return (1..256).filter(|&b| mc_core::block::by_id(b).is_some()).filter_map(|b| build(b, block_icon(b)?, Some(b))).collect();
     }
     // (an item that stands for a block: its counts are the Blocks tab's)
-    let standing: Vec<i32> = (1..256).filter(|&b| mc_core::item::by_id(b).is_none()).filter_map(block_icon).collect();
+    let standing: Vec<i32> = (1..256).filter_map(block_alias).collect();
     (256..bs::KIND).filter(|&i| mc_core::item::by_id(i).is_some() && !standing.contains(&i)).filter_map(|i| build(i, i, None)).collect()
 }
 
