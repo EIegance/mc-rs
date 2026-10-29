@@ -249,7 +249,8 @@ impl DedicatedSettings {
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
         let serve_client_updates = if p.contains("serve-client-updates") { p.get_bool("serve-client-updates", true) } else { true };
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
-        let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", false) } else { false };
+        // (the dedicated default is on, `mc_settings::SERVER_DIFFERENCES`; a file that lacks the key is never given it)
+        let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
@@ -622,6 +623,14 @@ worldgen-preset=rare-diamonds
         for k in ["online-mode=false", "server-port=25565", "level-name=world", "difficulty=3", "max-players=20", "view-distance=10", "white-list=false", "max-build-height=256", "spawn-protection=16", "op-permission-level=4"] {
             assert!(text.contains(k), "{k} in\n{text}");
         }
+    }
+
+    #[test]
+    fn stats_survival_only_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.stats_survival_only && !file.contains("stats-survival-only"), "{file}");
+        assert!(!read_text(b"stats-survival-only=false\n").0.stats_survival_only);
+        assert!(read_text(b"stats-survival-only=true\n").0.stats_survival_only);
     }
 
     #[test]

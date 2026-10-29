@@ -101,7 +101,7 @@ pub fn extension_rows() -> Vec<ExtensionRow> {
                 mc_settings::Control::Choice(list) => Kind::Choice(list),
                 other => panic!("{key}: a server row is a toggle, a slider or a choice, not {other:?}"),
             };
-            let default = s.default_value(false, true).unwrap_or_else(|| panic!("{key}: a server row has a default"));
+            let default = server_default(s);
             let default = match kind {
                 Kind::Bool => {
                     if default == "on" || default == "true" {
@@ -115,6 +115,13 @@ pub fn extension_rows() -> Vec<ExtensionRow> {
             Some(ExtensionRow { def: KeyDef { key, kind, default, help: s.hint }, label: s.label })
         })
         .collect()
+}
+
+/// The default a dedicated server row shows and writes for a new profile, in the registry's words: the registry's own, or the server's
+/// (`mc_settings::SERVER_DIFFERENCES`).
+pub fn server_default(s: &mc_settings::Setting) -> &'static str {
+    let registry = s.default_value(false, true).unwrap_or_else(|| panic!("{}: a server row has a default", s.key));
+    mc_settings::SERVER_DIFFERENCES.iter().find(|d| d.0 == s.key).map_or(registry, |d| d.1)
 }
 
 /// A key of the table or an extension row, by its file key.
@@ -464,7 +471,7 @@ mod tests {
             assert_eq!(row.def.help, s.hint, "{}", row.def.key);
             // the tooltip of every row: the registry's one-sentence hint, never empty (the manager shows it always, no Option Hints switch)
             assert!(!row.def.help.trim().is_empty(), "{} has no hint for its tooltip", row.def.key);
-            let registry_default = s.default_value(false, true).unwrap();
+            let registry_default = server_default(s);
             let want = match s.control {
                 mc_settings::Control::Toggle => {
                     if registry_default == "on" || registry_default == "true" {
@@ -495,6 +502,9 @@ mod tests {
         assert_eq!(default("worldgen"), "false");
         assert_eq!(default("worldgen-preset"), "vanilla");
         assert_eq!(default("worldgen-height"), "vanilla");
+        // the server's own default (SERVER_DIFFERENCES): a new profile says true; the registry row stays off for the game
+        assert_eq!(default("stats-survival-only"), "true");
+        assert_eq!(mc_settings::setting("stats_survival_only").unwrap().default_value(false, true), Some("off"));
         assert_eq!(find("share-skins").unwrap().kind, Kind::Bool);
         assert_eq!(find("simulation-distance").unwrap().kind, Kind::Int(1, 15));
         // every server key the registry names is a row here or a vanilla key
