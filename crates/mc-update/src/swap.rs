@@ -89,6 +89,19 @@ fn old_name(target: &Path, n: u32) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// `fs::rename` that tries again for a second (a virus scanner or the exiting game may hold the file for a moment).
+fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut last = None;
+    for _ in 0..5 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Err(last.expect("the loop ran"))
+}
+
 /// One file in place: the new file is moved (or copied, across volumes) over the target's name.
 fn place(src: &Path, dst: &Path) -> std::io::Result<()> {
     if std::fs::rename(src, dst).is_ok() {
@@ -123,7 +136,7 @@ pub fn apply_files(install: &Path, files_dir: &Path, names: &[String], place_fil
                         return Err(std::io::Error::other(format!("no free name for the old {name}")));
                     }
                 };
-                std::fs::rename(&target, &o)?;
+                rename_retry(&target, &o)?;
                 old = Some(o);
             }
             done.push((old, target.clone()));

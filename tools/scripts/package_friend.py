@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildver  # noqa: E402
+import update_sign  # noqa: E402
 EXE = ".exe" if os.name == "nt" else ""
 # (published name, cargo binary name)
 BINARIES = (("mc-launcher" + EXE, "mc-launcher"), ("mc-client" + EXE, "mc-client"), ("mc_serve" + EXE, "mc_serve"),
@@ -186,6 +187,8 @@ def main(argv=None):
         for info in z.infolist():
             print(f"  {info.file_size:>12,}  {info.filename}")
     print(f"[package] OK {out} ({out.stat().st_size:,} bytes; v{version})")
+    # the signed client update (SRV-UPDATE): the client and the launcher only; a server operator copies it to the server's updates/ folder
+    update_sign.package_bundle(a.out, version, short, {k: v for k, v in binaries.items() if k in ("mc-client" + EXE, "mc-launcher" + EXE)}, label="package")
     if a.no_bump:
         print(f"[package] --no-bump: VERSION and docs/BUILDS.md unchanged (v{version})")
     else:

@@ -462,6 +462,9 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Turns on sorting of the inventory and of chests with the sort key (R, set in Controls); off, nothing changes."),
     tog("option_hints", QualityOfLife, "Option Hints", "off", Live)
         .hint("Shows a one-sentence hint on hover for every extension option."),
+    // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
+    tog("update_from_servers", QualityOfLife, "Update From Servers", "on", Live)
+        .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks."),
     // ---- Quality of Life > Zoom ----
     tog("zoom_key", Zoom, "Zoom Key", "on", Live)
         .env(&["MC_GFX_ZOOM_KEY"])
@@ -739,6 +742,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do."),
+    tog("serve-client-updates", Server, "Serve Client Updates", "true", Restart)
+        .dedicated()
+        .hint("Rust clients that are too old for this server can download the signed update from the updates folder before they join; nothing is sent when the folder is empty."),
     // ---- Mobs (dedicated server.properties only) ----
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
         .dedicated()

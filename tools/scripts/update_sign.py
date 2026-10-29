@@ -246,6 +246,10 @@ def verify_bundle(path, public):
 
 def package_bundle(out_dir, version, commit8, files, label="update"):
     """The packagers' entry: dist/update-<version>-<commit8>.mcu from `files` ({name: Path}); None (with a note) when this PC has no key."""
+    bad = [n for n in files if not ALLOWED_NAMES.match(n)]
+    if bad:
+        print(f"[{label}] no .mcu bundle: {bad} are not Windows binaries of ours (the update bundle is for the Windows builds)")
+        return None
     seed = load_seed()
     if seed is None:
         print(f"[{label}] no update signing key on this PC: no .mcu bundle written. Make it once: python -I tools/scripts/update_sign.py keygen")

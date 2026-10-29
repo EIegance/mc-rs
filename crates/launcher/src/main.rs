@@ -22,6 +22,7 @@ mod rustreport;
 mod shots;
 mod tabs;
 mod theme;
+mod update_cli;
 mod version;
 mod worlds;
 
@@ -30,6 +31,10 @@ use game::{Build, Layout, Running, Settings};
 use profiles::ProfileStore;
 
 fn main() -> eframe::Result {
+    // SRV-UPDATE: `--apply-update` (the updater a client starts) and an update waiting from before; no window for either
+    if let Some(code) = update_cli::startup() {
+        std::process::exit(code);
+    }
     shots::mark_start();
     let shots = std::env::var_os("MC_LAUNCHER_SHOTS").is_some();
     let viewport = egui::ViewportBuilder::default()

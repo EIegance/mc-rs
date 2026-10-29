@@ -7,6 +7,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod client_update;
 mod console;
 mod ext_pages;
 mod launch;

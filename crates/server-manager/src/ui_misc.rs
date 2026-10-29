@@ -259,9 +259,26 @@ pub fn files_tab(ui: &mut egui::Ui, view: &mut ProfileView) -> Vec<Action> {
         if ui.button("Refresh").clicked() {
             view.reload_files();
         }
+        // SRV-UPDATE: a signed client update (.mcu) for the server to offer to clients that are too old for it
+        if ui
+            .button("Add client update...")
+            .on_hover_text("Copies a signed client update (.mcu, made by the packaging script) into this server's updates folder. Rust clients that are too old for the server are offered it when they join.")
+            .clicked()
+        {
+            if let Some(path) = rfd::FileDialog::new().set_title("Pick a client update").add_filter("Client update", &["mcu"]).pick_file() {
+                view.files.update_note = Some(crate::client_update::add_client_update(&view.dir, &path, mc_update::embedded_pubkey().as_ref()));
+                view.reload_files();
+            }
+        }
         let shown = if view.files.rel.as_os_str().is_empty() { "/".to_string() } else { format!("/{}", view.files.rel.display()) };
         ui.monospace(shown);
     });
+    if let Some(note) = &view.files.update_note {
+        match note {
+            Ok(m) => ui.label(m),
+            Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
+        };
+    }
     ui.separator();
     ui.columns(2, |cols| {
         egui::ScrollArea::vertical().id_salt("files-list").auto_shrink([false, false]).show(&mut cols[0], |ui| {

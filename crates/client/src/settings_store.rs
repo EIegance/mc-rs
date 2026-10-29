@@ -369,6 +369,11 @@ pub fn tab_ping_number() -> bool {
     with(|s| s.effective("tab_ping_number", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(true)
 }
 
+/// SRV-UPDATE: joining a server that needs a newer build offers its update (`update_from_servers`, on by default; no typed view, like `option_hints`).
+pub fn update_from_servers() -> bool {
+    with(|s| s.effective("update_from_servers", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(true)
+}
+
 /// Option Hints (the screens of `settings_screens.rs` read it; off by default): the registry key `option_hints` has no typed view. `MC_OPT_OPTION_HINTS` wins
 /// over the file until the key is edited in the game.
 pub fn option_hints() -> bool {

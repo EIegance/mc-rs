@@ -377,6 +377,20 @@ mod tests {
         assert!(matches!(open_verified(&b, Some(&key(&SEED))), Err(UpdateError::BadFile(_))));
     }
 
+    /// `testdata/python-made.mcu` was written by `tools/scripts/update_sign.py` (seed = bytes 0..32): the signing script's output is what the game reads.
+    #[test]
+    fn a_bundle_made_by_update_sign_py_verifies_and_stages() {
+        let seed: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let pk = key(&seed);
+        let b = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/python-made.mcu");
+        let v = open_verified(&b, Some(&pk)).unwrap();
+        assert_eq!((v.manifest.version.as_str(), v.manifest.compat, v.manifest.files.len()), ("0.7.0", 4, 2));
+        assert!(matches!(open_verified(&b, Some(&key(&OTHER))), Err(UpdateError::BadSignature)));
+        let d = tempfile::tempdir().unwrap();
+        stage(&b, &staging(d.path()), Some(&pk), 1, 4, &mut |_, _| {}).unwrap();
+        assert_eq!(std::fs::read(staging(d.path()).join("files/mc-launcher.exe")).unwrap(), b"MZ python-made launcher");
+    }
+
     #[test]
     fn compat_is_checked_on_staging() {
         let d = tempfile::tempdir().unwrap();
