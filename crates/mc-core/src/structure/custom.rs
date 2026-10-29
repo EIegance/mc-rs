@@ -18,9 +18,50 @@ use mc_jvm::JavaRandom;
 
 use super::village::{Kind, VillagePiece};
 use super::{Piece, StartKind, StructureBox, StructureStart};
-use crate::nbt::{Nbt, NbtCompound, NbtList};
+use crate::nbt::{Nbt, NbtList};
 use crate::schematic::{self, Schematic};
 use crate::world::World;
+
+/// A block entity of a schematic, kept as NBT bytes (so a prepared structure can be shared between threads).
+#[derive(Debug)]
+pub struct Tile {
+    pub x: usize,
+    pub y: usize,
+    pub z: usize,
+    nbt: Vec<u8>,
+}
+
+/// A schematic turned to one facing, in a form that is `Send + Sync`.
+#[derive(Debug)]
+pub struct Variant {
+    pub width: usize,
+    pub height: usize,
+    pub length: usize,
+    blocks: Vec<u16>,
+    data: Vec<u8>,
+    tiles: Vec<Tile>,
+}
+
+impl Variant {
+    fn from_schematic(s: &Schematic) -> Variant {
+        let tiles = s
+            .tile_entities
+            .iter()
+            .filter_map(|t| {
+                let (x, y, z) = schematic::tile_pos(t)?;
+                let nbt = crate::nbt::write_ref(&mc_jvm::JString::new(), t).ok()?;
+                Some(Tile { x, y, z, nbt })
+            })
+            .collect();
+        Variant { width: s.width, height: s.height, length: s.length, blocks: s.blocks.clone(), data: s.data.clone(), tiles }
+    }
+
+    /// (block id, metadata) at a cell.
+    pub fn get(&self, x: usize, y: usize, z: usize) -> (u16, u8) {
+        let i = (y * self.length + z) * self.width + x;
+        (self.blocks[i], self.data[i])
+    }
+}
 
 /// A structure ready to place: the definition and the schematic turned to every facing.
 #[derive(Debug)]
@@ -31,9 +72,9 @@ pub struct PreparedStructure {
     /// A number made from the key: seeds the grid of standalone structures.
     pub salt: i32,
     /// Indexed by quarter turns clockwise from the canonical orientation (entrance to the north).
-    variants: Vec<Schematic>,
+    variants: Vec<Variant>,
     /// The same mirrored along x (only when the definition allows mirroring).
-    mirrored: Vec<Schematic>,
+    mirrored: Vec<Variant>,
     pub fingerprint: u64,
 }
 
@@ -54,10 +95,10 @@ impl PreparedStructure {
             return Err(format!("the schematic uses blocks this game does not have (ids {})", unknown.keys().map(|k| k.to_string()).collect::<Vec<_>>().join(", ")));
         }
         let canonical = schem.rotated(def.entrance.turns_to_north());
-        let variants: Vec<Schematic> = (0..4).map(|q| canonical.rotated(q)).collect();
+        let variants: Vec<Variant> = (0..4).map(|q| Variant::from_schematic(&canonical.rotated(q))).collect();
         let mirrored = if def.kind == DefKind::Standalone && def.standalone.mirror {
             let m = canonical.mirrored_x();
-            (0..4).map(|q| m.rotated(q)).collect()
+            (0..4).map(|q| Variant::from_schematic(&m.rotated(q))).collect()
         } else {
             Vec::new()
         };
@@ -70,7 +111,7 @@ impl PreparedStructure {
     }
 
     /// The schematic at a facing (and mirrored or not).
-    pub fn variant(&self, rot: u8, mirror: bool) -> &Schematic {
+    pub fn variant(&self, rot: u8, mirror: bool) -> &Variant {
         if mirror && !self.mirrored.is_empty() {
             &self.mirrored[(rot & 3) as usize]
         } else {
@@ -316,11 +357,10 @@ pub fn place(world: &mut World, ps: &PreparedStructure, rot: u8, mirror: bool, b
         }
     }
     // the block entities (chests and so on) of the cells in the clip box
-    for t in &v.tile_entities {
-        let Some((x, y, z)) = schematic::tile_pos(t) else { continue };
-        let (wx, wy, wz) = (ox + x as i32, oy + y as i32, oz + z as i32);
+    for t in &v.tiles {
+        let (wx, wy, wz) = (ox + t.x as i32, oy + t.y as i32, oz + t.z as i32);
         if clip.contains(wx, wy, wz) {
-            place_tile(world, t, wx, wy, wz, !ps.def.loot_table.is_empty());
+            place_tile(world, &t.nbt, wx, wy, wz, !ps.def.loot_table.is_empty());
         }
     }
     let fit = &ps.def.fit;
@@ -355,12 +395,13 @@ pub fn place(world: &mut World, ps: &PreparedStructure, rot: u8, mirror: bool, b
 }
 
 /// A block entity of the schematic at a world position: the tag with its position moved; a chest of a structure with a loot table starts empty.
-fn place_tile(world: &mut World, t: &NbtCompound, wx: i32, wy: i32, wz: i32, empty_chests: bool) {
+fn place_tile(world: &mut World, bytes: &[u8], wx: i32, wy: i32, wz: i32, empty_chests: bool) {
     let id = world.get_block(wx, wy, wz);
     if !crate::block::by_id(id).is_some_and(|b| b.has_block_entity) {
         return;
     }
-    let mut t = t.clone();
+    let Ok(root) = crate::nbt::read(bytes) else { return };
+    let mut t = root.compound;
     t.put("x", Nbt::Int(wx));
     t.put("y", Nbt::Int(wy));
     t.put("z", Nbt::Int(wz));

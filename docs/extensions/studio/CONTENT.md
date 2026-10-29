@@ -60,3 +60,34 @@ A zip, deterministic (sorted entries, fixed time stamps), read with limits (pack
 
 `lock.json` gives every named thing a pack defines a whole number per world and kind (`entity`, `structure`, `loot`), counting up from 1 and
 never reused: a pack that is removed and added back, or updated, gets its numbers again.
+
+## Structures (ST-4)
+
+`structures/<name>.schematic` is an MCEdit schematic exactly as imported (gzip NBT: `Width` / `Height` / `Length`, `Blocks`, `AddBlocks`, `Data`,
+`TileEntities`; 1.6.4 block ids 0 to 173 only) and `structures/<name>.json` says where and how it is placed. Both files together are a
+**structure**, called `pack_id:name` in the world. Entities in a schematic are not placed; chests, signs, spawners and the other block entities
+are (a chest keeps the items of the file, or starts empty when the JSON names a `loot_table`, which ST-6 fills).
+
+The JSON (every key optional; unknown keys are ignored; `format` 1):
+
+| Key | Meaning |
+|---|---|
+| `kind` | `village` (a house of the village generator) or `standalone` |
+| `entrance` | `north` (default), `east`, `south`, `west`: the face of the schematic with the front door. North is the low z index. A village road meets this face; a standalone structure turns around it |
+| `air` | `clear` (default: air blocks remove what is there) or `keep` (air leaves the terrain) |
+| `fit` | `foundation` (true), `foundation_block` (4), `clear_above` (true), `sink` (layers below the ground, 0) |
+| `village` | `weight` (10), `max_min` / `max_max` (1 / 3: the most per village, a random number in the range), `replaces` (a vanilla piece: `small_house`, `church`, `library`, `farmer_house`, `butcher_shop`, `double_farm`, `farm`, `smithy`, `large_house`; empty = an extra house), `villagers` (1), `profession`, `desert_swap` (true) |
+| `standalone` | `rarity` (`grid`: `spacing` 24 / `separation` 6 chunks like temples, at most one per region, times `chance`; or `chance`: that chance per chunk), `biomes` (ids; empty = any), `y_mode` (`surface`, `sea_level`, `underground` with `y_min` / `y_max`), `rotation` (`random` / `fixed`), `mirror` |
+| `loot_table` | empty = chests keep the schematic's items |
+
+A village house is placed like the vanilla pieces: it takes part in the weighted pick of `generateNextBuildingPiece` with its weight and a random
+maximum drawn after the vanilla ones, faces the road (the entrance towards it), settles on the average ground height of its footprint and gets
+its foundation and a cleared top. A world without custom village houses draws exactly what vanilla draws. Standalone structures are one extra
+structure feature (`data/McsCustom.dat`); the first structure in pack order whose grid / chance / biome fits a chunk starts there.
+
+Removing a pack: structures already built stay (vanilla blocks); saved starts of a structure that is gone place nothing any more.
+A pack publish applies to chunks that are not generated yet.
+
+World Studio: the **Structures** page (sidebar, Content) imports `.schematic` files, edits these fields with tooltips, shows a turntable of the
+piece, and the preview dock's **Structures** tab shows it placed by the server's own code: a village with the house forced in (plains or desert)
+or the structure at the middle of the area. *Export a region of the world* saves a box of an opened world as a `.schematic`.

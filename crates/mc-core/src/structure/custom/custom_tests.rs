@@ -2,6 +2,7 @@ use super::*;
 use crate::biome_layer::WorldGeneratorType;
 use crate::world::ChunkSource;
 use mc_content::structures::Side;
+use crate::nbt::NbtCompound;
 use mc_jvm::JavaRandom;
 
 /// A 5 x 4 x 6 hut: a cobblestone floor, walls of planks, an oak stair, a chest with diamonds, a door in the middle of the north wall (z = 0).
