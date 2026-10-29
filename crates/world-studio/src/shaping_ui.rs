@@ -560,7 +560,8 @@ mod tests {
         let mut e = editor();
         apply(&mut e, |d| set_shaping(d, 0, true), 1.0);
         apply(&mut e, |d| set_term(d, 0, "peak_height", true), 2.0);
-        assert_eq!(peak_need(e.doc(), 0), None, "the default peak (120) fits the vanilla column");
+        // (the default peak 120 stands in the top 32 blocks of a vanilla column: the grid fades it out)
+        assert_eq!(peak_need(e.doc(), 0), Some((120, 128, 160)));
         e.set("band_biomes[0].shaping.peak_height", json!(320), 3.0).unwrap();
         assert!(e.issues().iter().any(|i| i.path == "band_biomes[0].shaping.peak_height" && i.message.contains("352")), "{:?}", e.issues());
         assert_eq!(peak_need(e.doc(), 0), Some((320, 128, 352)));
