@@ -61,7 +61,7 @@ pub struct HostConfig {
     /// The extension `enderman-griefing`: endermen pick up and put down blocks. True (the default, vanilla); applied to the three dimensions.
     pub enderman_griefing: bool,
     /// The extension `snow-golem-damage`: the damage a snow golem's snowball does to a mob it hits (0 vanilla, 1 the registry's default for a
-    /// dedicated server; the integrated server keeps 0). Applied to the three dimensions.
+    /// dedicated server; the single-player server takes its Gameplay setting). Applied to the three dimensions.
     pub snow_golem_damage: i32,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
@@ -364,7 +364,8 @@ impl Host {
                 eprintln!("Loading {} (seed {})", dir.display(), data.seed);
                 // (`new WorldData(nbt)`: "default" read with generatorVersion 0 is the 1.1 generator)
                 let name = data.generator_key().to_string();
-                let mut world = World::new(true);
+                // (boxed: a World is ~31 KB, and this frame held a copy of each World by value on the 2 MB test stack)
+                let mut world = Box::new(World::new(true));
                 world.seed_unpinned(t);
                 let options = data.generator_options.as_ref().map(|o| o.to_string_lossy()).unwrap_or_default();
                 if name == "flat" {
@@ -474,7 +475,7 @@ impl Host {
                         Some(w) => mc_core::server::start_with_custom(cfg.seed, ty, cfg.generate_structures, false, w.config.clone(), Some(w.stamp.clone()), w.bounds, custom.clone()),
                     }
                 };
-                let mut world = started.world;
+                let mut world = Box::new(started.world);
                 if let Some(w) = &worldgen {
                     // (WG-D2: the spawn area's chunks are widened; a no-op for vanilla bounds)
                     world.set_bounds(w.bounds);

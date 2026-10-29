@@ -24,6 +24,8 @@ pub const ENTITY_DISTANCE_RANGE: (u32, u32) = (25, 400);
 pub const BACKGROUND_FPS_MAX: u32 = 60;
 /// The single-player server's simulation distance in chunks, and vanilla's.
 pub const SIMULATION_DISTANCE_RANGE: (u32, u32) = (1, 15);
+/// The single-player server's snow golem snowball damage in half hearts, 0 (vanilla) to 20 (`snow-golem-damage`, default 1).
+pub const SNOW_GOLEM_DAMAGE_RANGE: (u32, u32) = (0, 20);
 pub const VANILLA_SIMULATION_DISTANCE: u32 = 7;
 /// The single-player server's view distance in chunks, and vanilla's.
 pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 15);
@@ -35,7 +37,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 32] = [
+pub const KEYS: [&str; 33] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -57,6 +59,7 @@ pub const KEYS: [&str; 32] = [
     "mob_difficulty",
     "world_gen",
     "content_packs",
+    "snow_golem_damage",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -120,6 +123,9 @@ pub struct ExtOptions {
     /// The single-player server loads the world's `content/` packs and offers them to joining Rust clients (`content-packs`, ST-3; default on).
     /// Without packs it does nothing.
     pub content_packs: bool,
+    /// The single-player server's snow golem snowball damage to a mob, 0 to 20 in half hearts (`snow-golem-damage`, SNOWGOLEM-SP; 1 is the
+    /// registry's default, 0 is vanilla). Applies to the next world.
+    pub snow_golem_damage: u32,
     /// The enchanting rework's extra texts (costs and lapis in the table's tooltips, the anvil's quotes, refusals and result lines, repair debt on
     /// items) are shown; off, the screens show only what vanilla shows (`enchanting_hints`, user 2026-10-23; default off). Applies live.
     pub enchanting_hints: bool,
@@ -174,6 +180,7 @@ impl Default for ExtOptions {
             mob_difficulty: false,
             world_gen: false,
             content_packs: true,
+            snow_golem_damage: 1,
             enchanting_hints: false,
             flight_recorder: true,
             flight_seconds: 30,
@@ -230,6 +237,7 @@ impl ExtOptions {
             "mob_difficulty" => on_off(self.mob_difficulty),
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
+            "snow_golem_damage" => self.snow_golem_damage.to_string(),
             "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
@@ -280,6 +288,7 @@ impl ExtOptions {
             "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
+            "snow_golem_damage" => parse_number(value, SNOW_GOLEM_DAMAGE_RANGE).map(|v| self.snow_golem_damage = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
@@ -676,6 +685,7 @@ mod tests {
             mob_difficulty: true,
             world_gen: true,
             content_packs: false,
+            snow_golem_damage: 5,
             enchanting_hints: true,
             flight_recorder: false,
             flight_seconds: 60,
@@ -961,8 +971,19 @@ taau_sharpness=30");
             want.modern_trapdoors = true;
             // (nor does `content_packs`)
             want.content_packs = true;
+            // (nor does `snow_golem_damage`: the launcher has no flag for it and the file above does not list it)
+            want.snow_golem_damage = 1;
             want
         });
+    }
+
+    /// SNOWGOLEM-SP: the single-player server takes the Gameplay setting, 1 by default (the registry's default, as the dedicated server's).
+    #[test]
+    fn the_integrated_server_reads_snow_golem_damage_one_by_default() {
+        assert_eq!(ExtOptions::default().snow_golem_damage, 1);
+        let row = mc_settings::setting("snow_golem_damage").expect("the snow_golem_damage row");
+        assert_eq!((row.page, row.side), (mc_settings::PageId::Gameplay, mc_settings::Side::Integrated { server_key: "snow-golem-damage" }));
+        assert!(matches!(row.control, mc_settings::Control::Slider { min: 0, max: 20, .. }));
     }
 
     #[test]
