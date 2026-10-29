@@ -28,7 +28,7 @@
   "fast_chunk_fill": true,
   "share_skin": false,
   "stats_per_world": false,
-  "modern_stats_screen": true,
+  "modern_stats_screen": false,
   "graphics": {
     "renderer": "vulkan",
     "particle_culling": false,

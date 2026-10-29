@@ -30,6 +30,15 @@ impl Default for Interaction {
 pub use mc_core::stats::{broken_stat, mined_stat, used_stat};
 
 impl Net {
+    /// `bp_more_stats`: `player.incrementStat(stat, amount)` of a counter of `mc_core::bp_ext::stats`, as packet 200 for the player at `idx`.
+    /// Nothing with the backport off.
+    pub(crate) fn bp_stat(&mut self, world: &World, idx: usize, stat: i32, amount: i32) {
+        if amount != 0 && world.more_stats() {
+            let tick = self.ticks;
+            self.send(idx, tick, &Stat { statId: stat, value: amount });
+        }
+    }
+
     fn player_pos(world: &World, eid: u64) -> (f64, f64, f64) {
         match &world.entity_map[&eid] {
             Entity::Player(p) => (p.base.x, p.base.y, p.base.z),
@@ -340,6 +349,9 @@ impl Net {
         if removed && can {
             // afterMinedByPlayer: the mined-block stat (sent first, or after the drops for the snow layer), fatigue, drops
             let stat_after_drops = with_player(world, eid, |w, p| w.player_after_mined(p, x, y, z, id, meta));
+            if let Some(stat) = mc_core::bp_ext::stats::of(mc_core::bp_ext::stats::MINED_ANY, id) {
+                self.bp_stat(world, idx, stat, 1);
+            }
             if !stat_after_drops {
                 if let Some(stat) = mined_stat(id) {
                     self.send(idx, tick, &Stat { statId: stat, value: 1 });
@@ -684,6 +696,7 @@ impl Net {
                 use mc_core::world::mining::BlockUse;
                 // (not sneaking, or nothing in hand: the block's use() comes first)
                 let nid = self.players[idx].network_id;
+                let note_block = world.get_block(x, y, z) == 25;
                 let used = if sneaking && held_id.is_some() {
                     BlockUse::Nothing
                 } else if world.block_use_needs_player(x, y, z) {
@@ -693,6 +706,9 @@ impl Net {
                 };
                 // (the sounds and events of the use go out as they happen, before the block updates below)
                 self.drain_entity_events(world);
+                if note_block && used == BlockUse::Used {
+                    self.bp_stat(world, idx, mc_core::bp_ext::stats::TUNE_NOTEBLOCK, 1);
+                }
                 if used == BlockUse::OpenCraftingTable {
                     self.open_crafting_table(world, idx, (x, y, z));
                 } else if let BlockUse::OpenChest(inv) = used {
@@ -758,6 +774,9 @@ impl Net {
                         (used.then_some(sel), editing)
                     });
                     self.drain_entity_events(world);
+                    if used.is_some() && held_id.is_some_and(|i| (2256..=2267).contains(&i)) {
+                        self.bp_stat(world, idx, mc_core::bp_ext::stats::PLAY_RECORD, 1);
+                    }
                     // ServerPlayerEntity.openSignEditor: OpenSignEditorPacket(0, x, y, z) (before the item-used statistic)
                     if let Some((ex, ey, ez)) = editing {
                         self.send(idx, tick, &mc_net::packets_gen::OpenSignEditor { action: 0, x: ex, y: ey, z: ez });

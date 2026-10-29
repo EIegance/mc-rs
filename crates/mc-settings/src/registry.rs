@@ -447,9 +447,9 @@ pub static SETTINGS: &[Setting] = &[
         .hint("No Downloading terrain screen when you change dimension; off is vanilla's screen."),
     tog("survival_pick_block", QualityOfLife, "Survival Pick Block", "on", Live)
         .hint("The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick."),
-    tog("modern_stats_screen", QualityOfLife, "Modern Stats Screen", "off", Live)
+    tog("modern_stats_screen", QualityOfLife, "Modern Stats Screen", "on", Live)
         .env(&["MC_MODERN_STATS_SCREEN"])
-        .hint("The Statistics button opens a modern-style screen with tabs and sortable columns."),
+        .hint("The Statistics button opens a modern-style screen with tabs and sortable columns; off is vanilla's."),
     tog("stats_per_world", QualityOfLife, "Stats per World", "off", NextWorld)
         .env(&["MC_STATS_PER_WORLD"])
         .hint("Each world and server keeps its own achievements and statistics; off is vanilla's one record per user."),

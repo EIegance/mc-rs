@@ -62,6 +62,7 @@ pub mod potion;
 pub mod region;
 pub mod relight;
 pub mod schematic;
+pub mod schematic_sponge;
 pub mod scoreboard;
 pub mod server;
 pub mod stats;

@@ -13,5 +13,6 @@ pub mod pick_nbt;
 pub mod recipes;
 pub mod render;
 pub mod rod;
+pub mod stats;
 pub mod tempt;
 pub mod tools;
