@@ -190,24 +190,21 @@ fn a_pack_with_a_world_gen_part_turns_world_gen_on_for_an_existing_world_but_the
     });
 }
 
-/// World Generation on and no pack: the existing world gets the folder at its own height (vanilla version 0, nothing changes for its chunks);
-/// a pack added later (the Content tab) is taken over at the next start.
+/// World Generation on and no pack: an old world stays as it is (the documented WG-A4 rule; `/worldgen upgrade` is its way in); a pack added later
+/// (the Content tab) is taken over at the next start, which also gives the world its folder.
 #[test]
-fn world_gen_on_without_a_pack_enables_the_folder_and_a_later_pack_applies_at_the_next_start() {
+fn world_gen_on_without_a_pack_leaves_the_old_world_and_a_later_pack_applies_at_the_next_start() {
     big(|| {
         let tmp = Temp::new("later");
         let world = tmp.0.join("world");
         old_world(&tmp.0);
         let mut host = Host::open(config(&tmp.0, true, true), |_, _| {}).unwrap();
-        let v0 = host.worldgen.as_ref().expect("the folder").stamp.config.clone();
-        assert_eq!(WorldGenStore::open(&world).unwrap().unwrap().versions().len(), 1);
+        assert!(host.worldgen.is_none() && !world.join("worldgen").exists());
         host.shutdown();
         drop(host);
         mc_content::world::add_pack(&world, &studio_pack(&extreme_hills_x4())).unwrap();
         let host = Host::open(config(&tmp.0, true, true), |_, _| {}).unwrap();
-        let now = host.worldgen.as_ref().unwrap().stamp.config.clone();
-        assert_ne!(now, v0);
-        assert_eq!(now, extreme_hills_x4().content_hash());
+        assert_eq!(host.worldgen.as_ref().map(|w| w.stamp.config.clone()), Some(extreme_hills_x4().content_hash()));
     });
 }
 
@@ -226,5 +223,23 @@ fn a_superflat_world_stays_vanilla_with_a_pack() {
         assert!(host.worldgen.is_none());
         host.shutdown();
         assert!(!world.join("worldgen").exists() && zips(&tmp.0) == 0);
+    });
+}
+
+/// Single-player (Edit World > Content Packs, or the Studio's Apply on a world without the folder): the integrated server takes the pack's world
+/// gen over at the world's next open, the same way, with the setting off.
+#[test]
+fn an_existing_singleplayer_world_takes_a_pack_s_world_gen_over_when_it_opens() {
+    big(|| {
+        let tmp = Temp::new("sp");
+        let world = tmp.0.join("world");
+        old_world(&tmp.0);
+        mc_content::world::add_pack(&world, &studio_pack(&extreme_hills_x4())).unwrap();
+        let mut host = Host::open_integrated(config(&tmp.0, false, true), |_, _| {}).expect("the world opens");
+        assert_eq!(host.worldgen.as_ref().map(|w| w.stamp.config.clone()), Some(extreme_hills_x4().content_hash()));
+        assert_eq!(zips(&tmp.0), 1, "a backup was made first");
+        host.server.world.load_chunk(1250, 1250);
+        assert_eq!(host.server.world.chunk(1250, 1250).unwrap().gen_stamp.clone().map(|s| s.config), Some(extreme_hills_x4().content_hash()));
+        host.shutdown();
     });
 }
