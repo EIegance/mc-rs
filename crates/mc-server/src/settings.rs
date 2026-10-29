@@ -129,6 +129,9 @@ pub struct DedicatedSettings {
     /// The extension `announce-achievements` (EXT-ACH; not a vanilla property): a player's first achievement is announced in chat to
     /// everyone. Default false (vanilla: no line); read (and written back) only when the file has it.
     pub announce_achievements: bool,
+    /// The extension `stats-survival-only` (STATS-SURVIVAL; not a vanilla property): no statistic counts while a player is in creative or
+    /// adventure (achievements still count). Default false (vanilla); read only when the file has it.
+    pub stats_survival_only: bool,
     /// The extension `enchanting-rework` (ENCH-1; not a vanilla property): the enchanting / anvil / repair rework, parameters in
     /// `enchanting-rework.properties` next to `server.properties`. Default false (vanilla); read (and written back) only when the file has it.
     pub enchanting_rework: bool,
@@ -241,6 +244,7 @@ impl DedicatedSettings {
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
+        let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", false) } else { false };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
@@ -297,6 +301,7 @@ impl DedicatedSettings {
             simulation_distance,
             share_skins,
             announce_achievements,
+            stats_survival_only,
             enchanting_rework,
             mob_difficulty,
             worldgen,
@@ -365,6 +370,9 @@ impl DedicatedSettings {
         }
         if self.announce_achievements {
             v.push("announce-achievements=true: an extension: a player's first achievement is announced in chat to everyone (vanilla: no line)".to_string());
+        }
+        if self.stats_survival_only {
+            v.push("stats-survival-only=true: an extension: statistics pause in creative and adventure (vanilla: they always count)".to_string());
         }
         if self.enchanting_rework {
             v.push("enchanting-rework=true: an extension: the enchanting table, anvil and repair rules are reworked (parameters in enchanting-rework.properties; vanilla 1.6.4 has none of it)".to_string());

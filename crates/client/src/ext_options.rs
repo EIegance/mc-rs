@@ -53,6 +53,7 @@ pub const KEYS: [&str; 33] = [
     "simulation_distance",
     "server_view_distance",
     "announce_achievements",
+    "stats_survival_only",
     "enchanting_rework",
     "modern_trapdoors",
     "enchanting_hints",
@@ -109,6 +110,7 @@ pub struct ExtOptions {
     pub server_view_distance: u32,
     /// The single-player server announces a player's first achievement in chat (`announce-achievements`, EXT-ACH; default off).
     pub announce_achievements: bool,
+    pub stats_survival_only: bool,
     /// The single-player server runs the enchanting / anvil / repair rework (`enchanting-rework`, ENCH-1; default off). Its parameters are
     /// `<game dir>/enchanting-rework.properties`.
     pub enchanting_rework: bool,
@@ -176,6 +178,7 @@ impl Default for ExtOptions {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
+            stats_survival_only: false,
             enchanting_rework: false,
             modern_trapdoors: true,
             mob_difficulty: false,
@@ -233,6 +236,7 @@ impl ExtOptions {
             "simulation_distance" => self.simulation_distance.to_string(),
             "server_view_distance" => self.server_view_distance.to_string(),
             "announce_achievements" => on_off(self.announce_achievements),
+            "stats_survival_only" => on_off(self.stats_survival_only),
             "enchanting_rework" => on_off(self.enchanting_rework),
             "modern_trapdoors" => on_off(self.modern_trapdoors),
             "mob_difficulty" => on_off(self.mob_difficulty),
@@ -284,6 +288,7 @@ impl ExtOptions {
             "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
+            "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
             "modern_trapdoors" => parse_bool(value).map(|v| self.modern_trapdoors = v).is_some(),
             "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
@@ -681,6 +686,7 @@ mod tests {
             simulation_distance: 12,
             server_view_distance: 5,
             announce_achievements: false,
+            stats_survival_only: false,
             enchanting_rework: true,
             modern_trapdoors: false,
             mob_difficulty: true,

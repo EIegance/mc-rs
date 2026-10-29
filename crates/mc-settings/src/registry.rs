@@ -14,6 +14,7 @@ pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
     ("stats_per_world", "on", "the game starts with it off, the launcher passes on at every launch"),
     ("occlusion_culling", "on", "the game follows the build (on only with the performance layer), the launcher always says on"),
     ("render_distance", "12", "the game has no key (Video Settings' preset decides), the launcher writes 12"),
+    ("stats_survival_only", "on", "the user's default (STATS-SURVIVAL); the game and a server file without the key keep the vanilla counting"),
 ];
 
 const fn page(id: PageId, title: &'static str, parent: Option<PageId>, nav: &'static str) -> Page {
@@ -573,6 +574,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time."),
+    tog("stats_survival_only", Gameplay, "Stats in Survival Only", "off", NextWorld)
+        .integrated("stats-survival-only")
+        .hint("Statistics count only in survival and hardcore: creative and adventure pause them. Achievements still count."),
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
         .integrated("enchanting-rework")
         .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties."),
