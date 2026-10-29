@@ -1047,4 +1047,26 @@ mod tests {
         let mut b = stone_chunk(128);
         assert!(carve_extras(12345, &cfg(e), (0, 0), &mut b, None, &|_, _| block::GRASS).is_none());
     }
+
+    #[test]
+    fn debug_sheet_layers() {
+        let e = ExtraCarver::new(ExtraKind::Sheets, false);
+        let layers = e.compiled_layers();
+        eprintln!("{layers:?}");
+        let (mut a, mut b, mut both, mut n) = (0, 0, 0, 0);
+        for x in (0..400).step_by(4) {
+            for z in (0..400).step_by(4) {
+                for row in (8..56).step_by(2) {
+                    let f1 = field_at(12345, 0, &layers[..1], x as f64, row as f64, z as f64);
+                    let f2 = field_at(12345, 0, &layers[1..], x as f64, row as f64, z as f64) ;
+                    let f = field_at(12345, 0, &layers, x as f64, row as f64, z as f64);
+                    n += 1;
+                    a += usize::from(f1 > 0.0);
+                    b += usize::from(f2 > 0.0);
+                    both += usize::from(f > 0.0);
+                }
+            }
+        }
+        eprintln!("sheet layer {a} / mask layer {b} / both {both} of {n}");
+    }
 }

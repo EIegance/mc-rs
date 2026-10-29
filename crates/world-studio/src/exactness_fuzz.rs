@@ -405,13 +405,13 @@ fn random_config(r: &mut Rng) -> GenConfig {
 /// WG-F6: the cave builder's fields drawn over their validator ranges: the width factors, the liquid, 1-3 extra carvers (any kind, any fill,
 /// sometimes a biome list) on the surface and in the deep band, and a stone mix. Left alone when the draw is not valid together with the config.
 fn add_cave_builder(c: &mut GenConfig, r: &mut Rng) -> bool {
-    use mc_worldgen_config::{ExtraCarver, ExtraKind, Fill, StoneMix};
+    use mc_worldgen_config::{CaveFace, CaveRule, Combine, ExtraCarver, ExtraKind, Fill, NoiseLayer, RiftShape, StoneMix, YFade};
     let fills = [Fill::Air, Fill::Water, Fill::Lava];
     let before = c.clone();
     let extras = |r: &mut Rng, rows: i32, deep: bool| -> Vec<ExtraCarver> {
         (0..r.i32(1, 3))
             .map(|_| {
-                let kind = ExtraKind::ALL[r.i32(0, 2) as usize];
+                let kind = ExtraKind::ALL[r.i32(0, ExtraKind::ALL.len() as i32 - 1) as usize];
                 let (fl, fh) = kind.frequency_range();
                 let (sl, sh) = kind.size_range();
                 let (a, b) = (r.i32(1, rows - 2), r.i32(1, rows - 2));
@@ -430,6 +430,54 @@ fn add_cave_builder(c: &mut GenConfig, r: &mut Rng) -> bool {
                     e.biomes.sort_unstable();
                     e.biomes.dedup();
                 }
+                // WG-CAVES2: the options of the new kinds, recipes and surface rules over their validator ranges
+                let two = |v: f64| (v * 100.0).round() / 100.0;
+                if kind == ExtraKind::FluidZone && e.fill == Fill::Air {
+                    e.fill = Fill::Water;
+                }
+                e.pillars = two(r.f64(0.0, 1.0));
+                e.scale = if r.chance(0.5) { 0.0 } else { two(r.f64(8.0, 512.0)) };
+                e.spacing = if r.chance(0.5) { 0.0 } else { two(r.f64(4.0, 64.0)) };
+                e.variant = RiftShape::ALL[r.i32(0, 2) as usize];
+                if kind == ExtraKind::Geode {
+                    e.shell_block = placeable_block(r);
+                    e.shell_thickness = two(r.f64(1.0, 4.0));
+                }
+                if r.chance(0.5) {
+                    e.crystal_block = placeable_block(r);
+                    e.crystal_chance = two(r.f64(0.0, 1.0));
+                }
+                if kind == ExtraKind::Recipe {
+                    e.recipe = (0..r.i32(1, 4))
+                        .map(|_| {
+                            let ramp = |r: &mut Rng| {
+                                let a = r.i32(0, rows - 20);
+                                YFade { from: a, to: a + r.i32(1, 20) }
+                            };
+                            NoiseLayer {
+                                scale: [two(r.f64(4.0, 200.0)), two(r.f64(4.0, 200.0)), two(r.f64(4.0, 200.0))],
+                                octaves: r.i32(1, 4),
+                                threshold: two(r.f64(-0.2, 1.2)),
+                                gain: two(r.f64(0.1, 10.0)),
+                                ridge: r.chance(0.4),
+                                warp: two(r.f64(0.0, 30.0)),
+                                op: Combine::ALL[r.i32(0, 3) as usize],
+                                fade_in: r.chance(0.3).then(|| ramp(r)),
+                                fade_out: r.chance(0.3).then(|| ramp(r)),
+                            }
+                        })
+                        .collect();
+                }
+                e.rules = (0..r.i32(0, 3))
+                    .map(|_| {
+                        let (a, b) = (r.i32(0, rows - 1), r.i32(0, rows - 1));
+                        let mut rule = CaveRule::new(placeable_block(r), CaveFace::ALL[r.i32(0, 3) as usize], two(r.f64(0.0, 1.0)), a.min(b), a.max(b));
+                        rule.threshold = if r.chance(0.5) { 0.0 } else { two(r.f64(0.0, 1.0)) };
+                        rule.scale = two(r.f64(2.0, 64.0));
+                        rule.inside = r.chance(0.2);
+                        rule
+                    })
+                    .collect();
                 e
             })
             .collect()

@@ -248,7 +248,7 @@ impl ExtraCarver {
                 let wide = if self.scale > 0.0 { self.scale } else { 56.0 };
                 let gap = if self.spacing > 0.0 { self.spacing } else { 14.0 };
                 let t = (0.9 * self.size / gap).min(0.45);
-                let sheet = NoiseLayer { scale: [wide * 0.5, gap, wide * 0.5], octaves: 1, threshold: 1.0 - t, gain: 1.0, ridge: true, warp: 0.0, op: Combine::Add, fade_in: None, fade_out: None };
+                let sheet = NoiseLayer { scale: [wide * 2.0, gap, wide * 2.0], octaves: 1, threshold: 1.0 - t, gain: 1.0, ridge: true, warp: 0.0, op: Combine::Add, fade_in: None, fade_out: None };
                 // (a very tall, wide noise limits the sheets to patches that cover about `frequency` of the area)
                 let mask = NoiseLayer { scale: [wide * 1.2, 600.0, wide * 1.2], octaves: 1, threshold: share_threshold(share.clamp(0.02, 0.98), 1), gain: 8.0, ridge: false, warp: 0.0, op: Combine::Min, fade_in: None, fade_out: None };
                 vec![sheet, mask]
