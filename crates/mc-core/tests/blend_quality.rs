@@ -25,7 +25,8 @@ fn run_big_stack(o: Options) -> Vec<CaseResult> {
 fn extreme_configs_stay_within_thresholds() {
     let results = run_big_stack(small());
     assert_eq!(results.len(), 6);
-    // (a test shares the machine with other tests: a looser cost limit than the CLI's 2.0)
+    // (a test shares the machine with other tests: a looser cost limit than the CLI's 2.0; the cost is the fastest of several
+    // interleaved runs per cell, see `harness::COST_REPS`)
     let t = Thresholds { cost_ratio: 3.0, ..THRESHOLDS };
     let bad: Vec<String> = results.iter().flat_map(|r| violations(r, &t)).collect();
     assert!(bad.is_empty(), "{}", bad.join("\n"));
