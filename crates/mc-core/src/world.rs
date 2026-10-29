@@ -971,6 +971,13 @@ pub fn block_has_solid_top(id: i32, meta: i32) -> bool {
 }
 
 impl World {
+    /// ST-4: the custom structures of the world's content packs (see [`ChunkSource::set_custom_structures`]); a world without a chunk source ignores it.
+    pub fn set_custom_structures(&mut self, cs: Option<std::sync::Arc<crate::structure::custom::CustomStructures>>) {
+        if let Some(s) = self.source.as_mut() {
+            s.set_custom_structures(cs);
+        }
+    }
+
     /// For live play (not the oracle): vanilla's unseeded Randoms - the static `Item.random` (seeded once at class
     /// load) and each dispenser's `new Random()` - seeded from `seed` (a time value, as `new Random()` uses
     /// `seedUniquifier ^ nanoTime`); the oracle pins them instead and never calls this.
@@ -2973,6 +2980,27 @@ impl ChunkSource {
             terrain: None,
             #[cfg(feature = "perf-layer")]
             prefetch_last: None,
+        }
+    }
+
+    /// ST-4: the custom structures of the world's content packs (`None` = vanilla). The village feature uses the village pieces among them; the
+    /// standalone ones get a feature of their own (made here, so call this before the saved structure data is loaded). Nothing changes for the
+    /// Nether and the End.
+    pub fn set_custom_structures(&mut self, cs: Option<std::sync::Arc<crate::structure::custom::CustomStructures>>) {
+        use crate::structure::StartKind;
+        if self.nether.is_some() || self.end.is_some() {
+            return;
+        }
+        for f in self.structures.iter_mut().flatten() {
+            if matches!(f.kind, StartKind::Village | StartKind::Custom) {
+                f.set_custom_structures(cs.clone());
+            }
+        }
+        let have = self.structures.iter().flatten().any(|f| f.kind == StartKind::Custom);
+        if !have && self.place_structures && cs.as_ref().is_some_and(|c| c.has_standalone()) {
+            let mut f = crate::structure::StructureFeature::new(StartKind::Custom);
+            f.set_custom_structures(cs);
+            self.structures.push(Some(f));
         }
     }
 

@@ -28,6 +28,7 @@ mod pack_ui;
 mod profile;
 mod schema;
 mod shell;
+mod structures_ui;
 mod decoration_ui;
 mod shaping_ui;
 mod side;
@@ -193,6 +194,8 @@ struct App {
     pack_author: String,
     /// ST-3: the Pack page.
     pack_page: content_ui::PackPage,
+    /// ST-4: the Structures page (schematics, their placement) and its preview tab.
+    structs: structures_ui::StructuresPage,
     /// MC_STUDIO_EXPORT_TO=<.mcwg>: once the map is drawn, export the open config (with the map as preview) there and close (a test of the export).
     export_to: Option<PathBuf>,
     /// ST-1: sidebar, search, dock size, history and help windows.
@@ -246,6 +249,8 @@ enum PreviewTab {
     Side,
     /// The biome builder: the test bed and the isometric slice (WG-F3).
     Builder,
+    /// ST-4: a village with the selected house forced in, or the selected structure, placed by the server's own code.
+    Structures,
 }
 
 /// The custom biome ids the source world's (or server's) `worldgen/biome_ids.json` has given out; none for a pack or a preset.
@@ -309,6 +314,7 @@ impl App {
             pack: pack_ui::PackUi::Idle,
             pack_author: String::new(),
             pack_page: content_ui::PackPage::default(),
+            structs: structures_ui::StructuresPage::default(),
             export_to: None,
             shell: Shell::default(),
         };
@@ -610,7 +616,8 @@ impl App {
         };
         let build = |this: &Self| -> Result<mc_content::ContentPack, String> {
             let preview = this.map.snapshot_rgba().and_then(|(w, h, rgba)| pack_ui::encode_preview(w, h, &rgba, pack_ui::PREVIEW_SIDE));
-            content_ui::build_pack(&this.pack_page, this.editor.cfg(), preview)
+            let structures = this.structs.pack_entries()?;
+            content_ui::build_pack(&this.pack_page, this.editor.cfg(), preview, structures)
         };
         let pick_pack = || rfd::FileDialog::new().set_title("Pick a content pack").add_filter("Content pack", &["mcsp", "mcwg"]).pick_file();
         let result: Result<String, String> = match action {
@@ -832,8 +839,16 @@ impl App {
             Dest::Page(p) => {
                 self.page = p;
                 self.shell.coming = None;
+                if self.tab == PreviewTab::Structures && self.follow_page {
+                    self.tab = PreviewTab::Map;
+                }
             }
-            Dest::Coming(i) => self.shell.coming = Some(i),
+            Dest::Coming(i) => {
+                self.shell.coming = Some(i);
+                if i == shell::STRUCTURES_ENTRY && self.follow_page {
+                    self.tab = PreviewTab::Structures;
+                }
+            }
         }
     }
 
@@ -842,7 +857,8 @@ impl App {
             PreviewTab::Map => PreviewTab::View3d,
             PreviewTab::View3d => PreviewTab::Side,
             PreviewTab::Side => PreviewTab::Builder,
-            PreviewTab::Builder => PreviewTab::Map,
+            PreviewTab::Builder => PreviewTab::Structures,
+            PreviewTab::Structures => PreviewTab::Map,
         };
     }
 
@@ -950,6 +966,7 @@ impl App {
             PreviewTab::Side => self.side.settled(),
             PreviewTab::Map => self.map.settled(),
             PreviewTab::Builder => self.builder.settled(),
+            PreviewTab::Structures => self.structs.bed.settled(),
         }) && self.live.as_ref().is_none_or(|l| l.settled());
         let Some((path, asked)) = self.shot.as_mut() else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -1139,6 +1156,16 @@ impl eframe::App for App {
                     if let Some(a) = egui::ScrollArea::vertical().id_salt("pack-page").auto_shrink([false, false]).show(&mut mui, |ui| self.pack_page.show(ui, &env)).inner {
                         pack_actions.push(a);
                     }
+                } else if i == shell::STRUCTURES_ENTRY {
+                    let world = match &self.source {
+                        Source::World(w) => Some((w.folder.as_path(), w.seed, w.generator.as_str())),
+                        _ => None,
+                    };
+                    let env = structures_ui::Env { world, read_only };
+                    let want = egui::ScrollArea::vertical().id_salt("structures-page").auto_shrink([false, false]).show(&mut mui, |ui| self.structs.show(ui, &env)).inner;
+                    if want {
+                        self.tab = PreviewTab::Structures;
+                    }
                 } else {
                     egui::ScrollArea::vertical().id_salt("coming").auto_shrink([false, false]).show(&mut mui, |ui| Shell::coming_page(ui, i));
                 }
@@ -1148,7 +1175,7 @@ impl eframe::App for App {
 
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right));
             rui.set_clip_rect(right.expand2(egui::vec2(0.0, 4.0)));
-            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.tab, &mut self.follow_page, &mut self.shell.dock_big, ore_focus, &self.source, &self.editor, &mut rui, &cx);
+            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.tab, &mut self.follow_page, &mut self.shell.dock_big, ore_focus, &self.source, &self.editor, &mut rui, &cx);
 
             // thin rules between the columns; the right one is the splitter that sizes the preview dock
             let rule = if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) };
@@ -1414,7 +1441,7 @@ impl App {
                 ui.checkbox(&mut self.shell.show_stats, "Preview statistics in the status bar");
                 ui.menu_button("3D look", |ui| self.view3d.look_menu(ui));
                 ui.separator();
-                for (tab, label) in [(PreviewTab::Map, "Seed map"), (PreviewTab::View3d, "3D view"), (PreviewTab::Side, "Side view"), (PreviewTab::Builder, "Biome builder")] {
+                for (tab, label) in [(PreviewTab::Map, "Seed map"), (PreviewTab::View3d, "3D view"), (PreviewTab::Side, "Side view"), (PreviewTab::Builder, "Biome builder"), (PreviewTab::Structures, "Structures")] {
                     if ui.radio(self.tab == tab, label).clicked() {
                         self.tab = tab;
                     }
@@ -1578,13 +1605,14 @@ impl App {
 
     /// The preview pane: the 2D seed map (WG-B2) or the 3D view (WG-B3), and a summary of the changes.
     #[allow(clippy::too_many_arguments)]
-    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
+    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, structs: &mut structures_ui::StructuresPage, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
         // the heading and the tabs stay put; the tab's content scrolls under them
         theme::heading(ui, "Preview");
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(tab, PreviewTab::Map, "Seed map");
             ui.selectable_value(tab, PreviewTab::View3d, "3D view").on_hover_text("The real terrain and decoration of the seed around the spot picked on the map");
             ui.selectable_value(tab, PreviewTab::Side, "Side view").on_hover_text("A vertical cut through the terrain coloured by biome: the vertical biomes (bands) show as layers");
+            ui.selectable_value(tab, PreviewTab::Structures, "Structures").on_hover_text("The selected structure of the Structures page placed in the world: a village with the house forced in, or the structure at the middle of the area");
             ui.selectable_value(tab, PreviewTab::Builder, "Biome builder").on_hover_text("Test bed: your biome forced at the middle of a small area with the seed's own biomes around it. Isometric slice: the biome alone, cut away. Both follow every edit");
             if *tab == PreviewTab::Map && map.picked().is_some() && ui.small_button("Show the picked spot in 3D").clicked() {
                 *tab = PreviewTab::View3d;
@@ -1600,6 +1628,7 @@ impl App {
             PreviewTab::View3d => v3.progress(),
             PreviewTab::Side => side.progress(),
             PreviewTab::Builder => builder.progress(),
+            PreviewTab::Structures => structs.bed.progress(),
         };
         ui.horizontal_wrapped(|ui| match progress {
             Some((text, done, total)) if total > 0 => {
@@ -1635,6 +1664,11 @@ impl App {
                     let custom = surface::custom_biomes(cx.cur);
                     let first_surface = vertical::arr(cx.cur, "band_biomes").iter().find(|b| b.get("base_height").is_some()).and_then(|b| b.get("id")?.as_i64());
                     builder.show(ui, &builder::BuilderInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed(), biomes: &all, custom: &custom }, first_surface);
+                }
+                PreviewTab::Structures => {
+                    map.follow(&input, ui.ctx());
+                    let spec = structs.spec();
+                    structs.bed.show(ui, spec, &structures_ui::BedInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed() });
                 }
                 PreviewTab::View3d => {
                     map.follow(&input, ui.ctx());
@@ -1878,6 +1912,7 @@ mod tests {
             pack: pack_ui::PackUi::Idle,
             pack_author: String::new(),
             pack_page: content_ui::PackPage::default(),
+            structs: structures_ui::StructuresPage::default(),
             export_to: None,
             shell: Shell::default(),
         };
@@ -2028,6 +2063,7 @@ mod tests {
             pack: pack_ui::PackUi::Idle,
             pack_author: String::new(),
             pack_page: content_ui::PackPage::default(),
+            structs: structures_ui::StructuresPage::default(),
             export_to: None,
             shell: Shell::default(),
         };

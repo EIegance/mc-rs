@@ -117,6 +117,23 @@ fn load_content(dir: &std::path::Path) -> Option<mc_content::WorldContent> {
     }
 }
 
+/// The extension `content-packs` (ST-4): the custom structures (village houses, standalone structures) of the world's active packs; `None` when
+/// there are none. Problems (a schematic that does not read, a block this game does not have) go to the log and leave that structure out.
+pub fn custom_structures_of(content: Option<&mc_content::WorldContent>) -> Option<std::sync::Arc<mc_core::structure::custom::CustomStructures>> {
+    let c = content?;
+    let (entries, mut problems) = mc_content::structures::from_content(c);
+    let (cs, more) = mc_core::structure::custom::build_from_files(entries.iter().map(|(k, e)| (k.as_str(), &e.def, e.schematic.as_slice())));
+    problems.extend(more);
+    for p in &problems {
+        eprintln!("(content) structure {p}");
+    }
+    if cs.is_empty() {
+        return None;
+    }
+    eprintln!("(content) {} custom structure{}", cs.items.len(), if cs.items.len() == 1 { "" } else { "s" });
+    Some(std::sync::Arc::new(cs))
+}
+
 /// The extension `content-packs`: the world gen part of the world's packs becomes a new active version of the world's config once (the lock
 /// remembers which pack it took over, so a config published by hand later is not undone at the next start).
 pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::WorldGenSetup>, content: Option<&mut mc_content::WorldContent>) {
@@ -203,6 +220,8 @@ impl Host {
         self.offer_content(&c);
         notes.extend(c.warnings.iter().cloned());
         self.content = Some(c);
+        // (ST-4: structure odds and new structures are live for chunks that are not generated yet)
+        self.apply_custom_structures();
         Ok(ContentPublish { report, worldgen_applied, restart_needed: restart, notes })
     }
 
@@ -220,7 +239,15 @@ impl Host {
             self.server.net().set_content_offer(None);
         }
         self.content = c;
+        self.apply_custom_structures();
         Ok(notes)
+    }
+
+    /// ST-4: give the overworld the custom structures of the packs now in `self.content` (none when the extension is off). Chunks already generated
+    /// keep what they have; saved starts of removed structures place nothing any more.
+    pub fn apply_custom_structures(&mut self) {
+        let custom = if self.content_enabled { custom_structures_of(self.content.as_ref()) } else { None };
+        self.server.world.set_custom_structures(custom);
     }
 
     fn offer_content(&mut self, c: &mc_content::WorldContent) {
@@ -271,6 +298,8 @@ impl Host {
         let mut worldgen = None;
         // (the extension `content-packs`: the world's `content/` folder, when it has one; nothing at all otherwise)
         let mut content = if cfg.content_packs { load_content(&dir) } else { None };
+        // (ST-4: the structures of the packs; set on the chunk source before the spawn area and the saved structure data are read)
+        let custom = custom_structures_of(content.as_ref());
         // (a pack's world gen part switches the world's custom generator on for this world, like the World Generation setting)
         let content_worldgen = content.as_ref().is_some_and(|c| c.worldgen_source().is_some());
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
@@ -321,6 +350,7 @@ impl Host {
                     );
                     source.gen_stamp = worldgen.as_ref().map(|w| w.stamp.clone());
                     source.set_blend(worldgen.as_ref().and_then(|w| w.blend.clone()));
+                    source.set_custom_structures(custom.clone());
                     world.source = Some(Box::new(source));
                 }
                 world.storage = Some(RegionStorage::new_server(&dir));
@@ -375,8 +405,18 @@ impl Host {
                     // (a new world with packs: the pack's world gen becomes the world's first active config, before the spawn area is made)
                     apply_content_worldgen(worldgen.as_mut(), content.as_mut());
                     match &worldgen {
+                        None if custom.is_some() => mc_core::server::start_with_custom(
+                            cfg.seed,
+                            ty,
+                            cfg.generate_structures,
+                            false,
+                            mc_core::gen_config::for_world(ty),
+                            None,
+                            mc_worldgen_config::WorldBounds::VANILLA,
+                            custom.clone(),
+                        ),
                         None => mc_core::server::start_with(cfg.seed, ty, cfg.generate_structures),
-                        Some(w) => mc_core::server::start_with_bounds(cfg.seed, ty, cfg.generate_structures, false, w.config.clone(), Some(w.stamp.clone()), w.bounds),
+                        Some(w) => mc_core::server::start_with_custom(cfg.seed, ty, cfg.generate_structures, false, w.config.clone(), Some(w.stamp.clone()), w.bounds, custom.clone()),
                     }
                 };
                 let mut world = started.world;

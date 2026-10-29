@@ -1620,6 +1620,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "libz-sys",
+ "mc-content",
  "mc-golden",
  "mc-jvm",
  "mc-worldgen-config",

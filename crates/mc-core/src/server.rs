@@ -151,9 +151,26 @@ pub fn start_with_bounds(
     stamp: Option<crate::chunk::GenStamp>,
     bounds: mc_worldgen_config::WorldBounds,
 ) -> StartedWorld {
+    start_with_custom(seed, generator_type, structures, bonus_chest, config, stamp, bounds, None)
+}
+
+/// [`start_with_bounds`] with the custom structures of the world's content packs (ST-4; `None` = vanilla): they are set before the spawn area is
+/// generated, so villages and structures in it have them too.
+#[allow(clippy::too_many_arguments)]
+pub fn start_with_custom(
+    seed: i64,
+    generator_type: WorldGeneratorType,
+    structures: bool,
+    bonus_chest: bool,
+    config: std::sync::Arc<crate::gen_config::GenConfig>,
+    stamp: Option<crate::chunk::GenStamp>,
+    bounds: mc_worldgen_config::WorldBounds,
+    custom: Option<std::sync::Arc<crate::structure::custom::CustomStructures>>,
+) -> StartedWorld {
     let mut world = World::new(true);
     let mut source = ChunkSource::with_config(seed, generator_type, structures, config);
     source.gen_stamp = stamp;
+    source.set_custom_structures(custom);
     world.source = Some(Box::new(source));
     world.set_bounds(bounds);
     if bounds.min_y < 0 {

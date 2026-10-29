@@ -384,8 +384,8 @@ pub fn apply_pack_to_world(folder: &Path, bytes: &[u8]) -> Result<String, String
 }
 
 /// The bytes of the page's pack: the draft's world gen (when included), the preview picture (when given) and the texts.
-pub fn build_pack(page: &PackPage, cfg: &mc_worldgen_config::WorldgenConfig, preview: Option<Vec<u8>>) -> Result<mc_content::ContentPack, String> {
-    let mut extra = std::collections::BTreeMap::new();
+pub fn build_pack(page: &PackPage, cfg: &mc_worldgen_config::WorldgenConfig, preview: Option<Vec<u8>>, structures: std::collections::BTreeMap<String, Vec<u8>>) -> Result<mc_content::ContentPack, String> {
+    let mut extra = structures;
     if let (true, Some(png)) = (page.include_preview, preview) {
         extra.insert(mc_content::pack::PREVIEW.to_string(), png);
     }
@@ -416,7 +416,7 @@ mod tests {
         let mut page = PackPage::default();
         let cfg = mc_worldgen_config::preset("rare-diamonds").unwrap();
         page.name = cfg.name.clone();
-        let pack = build_pack(&page, &cfg, None).unwrap();
+        let pack = build_pack(&page, &cfg, None, Default::default()).unwrap();
         let text = apply_pack_to_world(&world, &pack.to_bytes().unwrap()).unwrap();
         assert!(text.starts_with("Added") && text.contains("Version 1 is active"), "{text}");
         let store = mc_worldgen_config::WorldGenStore::open(&world).unwrap().unwrap();

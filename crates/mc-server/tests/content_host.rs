@@ -99,3 +99,43 @@ fn a_live_publish_stores_the_pack_applies_the_world_gen_and_offers_it() {
     assert_eq!(host.server.net().content_offer.as_ref().map(|o| o.items.len()), Some(1));
     assert!(host.remove_content("../x").is_err());
 }
+
+/// ST-4: a world whose pack holds a standalone structure makes starts of it (the spawn area of a new world has some), saves them, and a restart
+/// reads them back bound to the structure; with the setting off the world has none.
+#[test]
+fn a_world_with_a_structure_pack_makes_its_starts_and_keeps_them_over_a_restart() {
+    use mc_content::structures::{self, Kind, StructureDef};
+    use mc_core::schematic::Schematic;
+    use mc_core::structure::StartKind;
+    let mut def = StructureDef { kind: Kind::Standalone, ..StructureDef::default() };
+    def.standalone.spacing = 3;
+    def.standalone.separation = 1;
+    def.air = structures::Air::Keep;
+    let mut s = Schematic::new(3, 3, 3);
+    for z in 0..3 {
+        for x in 0..3 {
+            s.set(x, 0, z, 98, 0);
+        }
+    }
+    let extra = structures::pack_entries("shrine", &def, &s.write()).unwrap();
+    let bytes = ContentPack::build(&Meta { name: "Shrines".into(), ..Meta::default() }, "test", None, extra).unwrap().to_bytes().unwrap();
+    let cfg = |dir: &Path, on: bool| HostConfig { generate_structures: true, ..config(dir, on) };
+    let tmp = Temp::new("structs");
+    let world = tmp.0.join("world");
+    mc_content::world::add_pack(&world, &bytes).unwrap();
+    let count = |h: &Host| h.server.world.source.as_ref().unwrap().structure_starts().iter().filter(|s| s.0 == StartKind::Custom).count();
+    let first;
+    {
+        let mut host = Host::open(cfg(&tmp.0, true), |_, _| {}).unwrap();
+        first = count(&host);
+        assert!(first > 5, "the spawn area holds many regions of 3 chunks: {first}");
+        host.save(true);
+    }
+    assert!(world.join("data").join("McsCustom.dat").exists(), "the starts are saved");
+    let again = Host::open(cfg(&tmp.0, true), |_, _| {}).unwrap();
+    assert!(count(&again) >= first, "a restart reads them back");
+    drop(again);
+    // setting off: the pack is ignored, the saved starts are not read either (the feature does not exist)
+    let off = Host::open(cfg(&tmp.0, false), |_, _| {}).unwrap();
+    assert_eq!(count(&off), 0);
+}

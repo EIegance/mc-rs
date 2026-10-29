@@ -5,6 +5,7 @@
 // Conditions kept in the original's form (`!(nextFloat() > threshold)`, NaN-safe as in Java).
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub mod custom;
 pub mod fortress;
 pub mod mineshaft;
 pub mod stronghold;
@@ -673,6 +674,8 @@ pub enum StartKind {
     Stronghold,
     Temple,
     Fortress,
+    /// ST-4: the standalone structures of the world's content packs (one feature for all of them).
+    Custom,
 }
 
 impl StartKind {
@@ -684,6 +687,7 @@ impl StartKind {
             StartKind::Stronghold => "Stronghold",
             StartKind::Temple => "Temple",
             StartKind::Fortress => "Fortress",
+            StartKind::Custom => "McsCustom",
         }
     }
 
@@ -694,6 +698,7 @@ impl StartKind {
             "Stronghold" => StartKind::Stronghold,
             "Temple" => StartKind::Temple,
             "Fortress" => StartKind::Fortress,
+            "McsCustom" => StartKind::Custom,
             _ => return None,
         })
     }
@@ -833,6 +838,10 @@ pub struct StructureFeature {
     /// Extension `worldgen` (WG-C3): the blend context of the world. A new start is not made where a foreign (old) chunk is within
     /// reach of its pieces, so the seam never cuts a structure. `None` = vanilla.
     blend: Option<std::sync::Arc<crate::blend::BlendContext>>,
+    /// ST-4: the custom structures of the world's content packs (villages and the standalone feature); `None` = vanilla.
+    custom_structs: Option<std::sync::Arc<custom::CustomStructures>>,
+    /// ST-4: the standalone structure the start being made is for.
+    pending_custom: Option<std::sync::Arc<custom::PreparedStructure>>,
 }
 
 /// The constructor options of the structure features (`VillageStructure(Map)`, `MineshaftStructure(Map)`,
@@ -933,6 +942,25 @@ impl StructureFeature {
             opts: StructOptions::default(),
             enabled: true,
             blend: None,
+            custom_structs: None,
+            pending_custom: None,
+        }
+    }
+
+    /// ST-4: the world's custom structures (`None` = vanilla). The pieces of the starts already made are bound to them again.
+    pub fn set_custom_structures(&mut self, cs: Option<std::sync::Arc<custom::CustomStructures>>) {
+        self.custom_structs = cs;
+        self.rebind_custom();
+    }
+
+    fn rebind_custom(&mut self) {
+        let cs = self.custom_structs.clone();
+        for s in &mut self.starts {
+            for p in &mut s.pieces {
+                if let Piece::Village(v) = p {
+                    v.bind(cs.as_deref());
+                }
+            }
         }
     }
 
@@ -973,7 +1001,7 @@ impl StructureFeature {
                 f.opts.distance = c.temple_distance;
                 f.opts.min_gap = c.temple_gap;
             }
-            StartKind::Fortress => {}
+            StartKind::Fortress | StartKind::Custom => {}
         }
     }
 
@@ -1020,6 +1048,7 @@ impl StructureFeature {
             self.starts.push(start);
             self.map.insert(key, self.starts.len() - 1);
         }
+        self.rebind_custom();
     }
 
     /// Forgets the loaded starts and the saved data, as if the file had never been read (the `structures` map is cleared, not
@@ -1161,6 +1190,10 @@ impl StructureFeature {
             // VillageStructure: one per 32x32-chunk region at a chunk chosen with the world's Random, if the 1x1
             // area there is plains or desert
             StartKind::Village => {
+                // ST-4: the Studio's test bed forces one village at one chunk
+                if let Some(at) = self.custom_structs.as_ref().and_then(|c| c.test_bed.as_ref()).and_then(|b| b.village_chunk) {
+                    return sx == at.0 && sz == at.1 && ctx.biome_source.is_biome_within(sx * 16 + 8, sz * 16 + 8, 0, &village_biomes(&self.opts.custom));
+                }
                 let (a, b) = grid_chunk(ctx, sx, sz, self.opts.distance, self.opts.min_gap, 10387312);
                 sx == a && sz == b && ctx.biome_source.is_biome_within(sx * 16 + 8, sz * 16 + 8, 0, &village_biomes(&self.opts.custom))
             }
@@ -1187,7 +1220,21 @@ impl StructureFeature {
                 self.stronghold_positions.as_ref().unwrap().iter().any(|&(x, z)| x == sx && z == sz)
             }
             StartKind::Fortress => fortress::is_feature_chunk(&self.random, ctx.seed, sx, sz),
+            StartKind::Custom => {
+                self.pending_custom = self.standalone_here(sx, sz, ctx);
+                self.pending_custom.is_some()
+            }
         }
+    }
+
+    /// ST-4: the standalone structure that has its start at chunk (sx, sz), if any (the first in pack order).
+    fn standalone_here(&self, sx: i32, sz: i32, ctx: &mut StartContext) -> Option<std::sync::Arc<custom::PreparedStructure>> {
+        let cs = self.custom_structs.clone()?;
+        if let Some(bed) = &cs.test_bed {
+            let (key, at) = bed.standalone_at.as_ref()?;
+            return if (sx, sz) == *at { cs.get(key).cloned() } else { None };
+        }
+        cs.items.iter().find(|p| !p.is_village() && custom::is_start_chunk(p, sx, sz, ctx)).cloned()
     }
 
     fn create_start(&mut self, sx: i32, sz: i32, ctx: &mut StartContext) -> StructureStart {
@@ -1200,8 +1247,12 @@ impl StructureFeature {
                 let biome = self.opts.custom.temple_stand_in(biome, sx, sz);
                 temple::create_start(&self.random, sx, sz, biome)
             }
-            StartKind::Village => village::create_start(&self.random, sx, sz, ctx.biome_source, self.opts.village_size, &self.opts.custom.villages),
+            StartKind::Village => village::create_start(&self.random, sx, sz, ctx.biome_source, self.opts.village_size, &self.opts.custom.villages, self.custom_structs.as_deref()),
             StartKind::Fortress => fortress::create_start(&self.random, sx, sz),
+            StartKind::Custom => {
+                let ps = self.pending_custom.take().expect("a custom start is made for a structure that was found");
+                custom::create_start(&self.random, sx, sz, &ps)
+            }
         }
     }
 
