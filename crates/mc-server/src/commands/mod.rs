@@ -13,6 +13,7 @@ pub mod player;
 mod scoreboard;
 mod selector;
 mod spread;
+mod summon;
 pub mod text;
 
 use crate::Net;
@@ -150,6 +151,8 @@ const EXTENSION_COMMANDS: &[CmdDef] = &[
     CmdDef { name: "mobdifficulty", aliases: &[], level: 3, usage: "commands.mobdifficulty.usage" },
     // WG-UPG (the worldgen extension): upgrade an existing world to the deep & tall range; answers that it is off when the extension is
     CmdDef { name: "worldgen", aliases: &[], level: 4, usage: "commands.worldgen.usage" },
+    // ST-5 (content packs): a mob of an entity variant of the world's packs
+    CmdDef { name: "summon", aliases: &[], level: 2, usage: "commands.summon.usage" },
 ];
 
 /// `CommandRegistry.commandsByName` (a `HashMap`: its iteration order is the tab-completion order of command names).
@@ -500,6 +503,7 @@ impl Net {
             "setworldspawn" => self.cmd_setworldspawn(world, src, args),
             "mobdifficulty" => self.cmd_mobdifficulty(world, src, args),
             "worldgen" => self.cmd_worldgen(world, src, args),
+            "summon" => self.cmd_summon(world, src, args),
             "gamerule" => self.cmd_gamerule(world, src, args),
             "clear" => self.cmd_clear(world, src, args),
             "testfor" => self.cmd_testfor(world, src, args),
