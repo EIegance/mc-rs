@@ -196,6 +196,7 @@ fn main() {
         server_relight: s.server_relight,
         modern_trapdoors: s.modern_trapdoors,
         enderman_griefing: s.enderman_griefing,
+        snow_golem_damage: s.snow_golem_damage,
         announce_achievements: s.announce_achievements,
         enchanting_rework,
         mob_difficulty,

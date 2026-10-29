@@ -693,6 +693,9 @@ pub struct World {
     /// The extension `enderman-griefing` (not a vanilla property): endermen pick up and put down blocks only while this and `mob_griefing`
     /// are on. True (the default) is vanilla.
     pub enderman_griefing: bool,
+    /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits (blazes take
+    /// at least 3). 0 (the default) is vanilla; a player's snowball never gets it.
+    pub snow_golem_damage: i32,
     /// The corrector's suspect queue (`server-relight`); empty and untouched while the option is off.
     pub(crate) relight_ext: relight_ext::RelightExt,
     /// `World.spawnMonsters` (the port's default is off: monsters' natural spawning is not ported) and the gamerule
@@ -1107,6 +1110,7 @@ impl World {
             band_light_seen: Default::default(),
             modern_trapdoors: false,
             enderman_griefing: true,
+            snow_golem_damage: 0,
             relight_ext: Default::default(),
             spawn_monsters: false,
             do_mob_spawning: true,

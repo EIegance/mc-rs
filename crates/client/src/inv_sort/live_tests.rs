@@ -36,6 +36,7 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         server_relight: false,
         modern_trapdoors: false,
         enderman_griefing: true,
+        snow_golem_damage: 0,
         announce_achievements: false,
         enchanting_rework: None,
         max_players: 8,

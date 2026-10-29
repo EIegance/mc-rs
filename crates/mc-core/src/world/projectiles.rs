@@ -177,7 +177,7 @@ impl World {
                 // onCollision: the entity takes the throwable's damage (nothing happens to falling blocks or TNT); a
                 // PotionEntity's onCollision does not damage it
                 if !matches!(t.kind, ThrownKind::Potion | ThrownKind::XpBottle) {
-                    self.thrown_damage_entity(hid, thrower, Some(t.kind));
+                    self.thrown_damage_entity(hid, thrower, Some(t.kind), t.by_snow_golem);
                 }
             }
             match t.kind {
@@ -307,7 +307,7 @@ impl World {
     /// with the thrower as the attacker (none when dispensed: no knockback, a random swing). A boat takes it as
     /// `BoatEntity.takeDamage` (a swing, 0 damage; a creative thrower breaks it). Other kinds panic.
     /// The result is `takeDamage`'s (a fishing bobber hooks the entity when it is true; `kind` None).
-    pub(super) fn thrown_damage_entity(&mut self, hid: u64, thrower: Option<u64>, kind: Option<ThrownKind>) -> bool {
+    pub(super) fn thrown_damage_entity(&mut self, hid: u64, thrower: Option<u64>, kind: Option<ThrownKind>, by_snow_golem: bool) -> bool {
         // `EnderDragonPart.takeDamage(DamageSource.thrown(..), 0)` -> `EnderDragonEntity.takeDamage(part, source, amount)`: always
         // true; only a thrower that is a player (the source's attacker) goes on to hurt the dragon (a dispensed one has none)
         if let Some((did, part)) = super::dragon::dragon_part_of(hid) {
@@ -328,6 +328,8 @@ impl World {
             let _ = kind;
             return self.dragon_part_take_damage(did, part, source, 0.0f32);
         }
+        // the extension `snow-golem-damage`: a snowball a snow golem threw does the setting's damage to a mob (0 is vanilla; players never)
+        let golem_damage = if by_snow_golem && kind == Some(ThrownKind::Snowball) { self.snow_golem_damage as f32 } else { 0.0f32 };
         // (a player stays in the map while it is hurt: the hurt copy replaces it)
         let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_)));
         let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return false };
@@ -356,10 +358,10 @@ impl World {
                         m.fast_movement_cooldown = 60;
                         m.in_love = 0;
                     }
-                    result = Self::living_take_damage_from(self, &mut m.base, &mut m.living, 0.0, false, false, None, attacker);
+                    result = Self::living_take_damage_from(self, &mut m.base, &mut m.living, golem_damage, false, false, None, attacker);
                 } else {
                     // SnowballEntity.onCollision: 3 damage to a blaze, else 0 (no thrower when dispensed: no attacker)
-                    let amount = if kind == Some(ThrownKind::Snowball) && m.kind == MobKind::Blaze { 3.0f32 } else { 0.0f32 };
+                    let amount = if kind == Some(ThrownKind::Snowball) && m.kind == MobKind::Blaze { 3.0f32.max(golem_damage) } else { golem_damage };
                     result = self.pathmob_take_damage_src(m, attacker, amount, false);
                 }
             }
