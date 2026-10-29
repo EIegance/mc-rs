@@ -80,7 +80,7 @@ impl UpgradeWorldScreen {
 /// The change itself, on the worker thread: the lines the result shows.
 fn run(dir: &std::path::Path, mode: Mode) -> Result<Vec<String>, String> {
     match mode {
-        Mode::Tall => upg::upgrade_world(dir, &upg::UpgradeOptions::default()).map(|report| {
+        Mode::Tall => upg::upgrade_world(dir, &upg::UpgradeOptions { deep_biome: true, ..Default::default() }).map(|report| {
             vec![
                 "The world is a deep & tall world now.".to_string(),
                 format!("It reaches y {} to {}. Existing chunks keep their blocks.", report.bounds.min_y, report.bounds.max_y),

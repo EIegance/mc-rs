@@ -1723,7 +1723,7 @@ impl App {
                         let (dir, repaint) = (folder, ctx.clone());
                         std::thread::spawn(move || {
                             let result = match op {
-                                WorldOp::Tall => mc_core::worldgen_upgrade::upgrade_world(&dir, &mc_core::worldgen_upgrade::UpgradeOptions::default())
+                                WorldOp::Tall => mc_core::worldgen_upgrade::upgrade_world(&dir, &mc_core::worldgen_upgrade::UpgradeOptions { deep_biome: true, ..Default::default() })
                                     .map(|report| format!("Upgraded to {}..{}. Backup: {}", report.bounds.min_y, report.bounds.max_y, report.backup.display())),
                                 WorldOp::Enable => mc_core::worldgen_upgrade::enable_worldgen(&dir, false)
                                     .map(|report| format!("Custom world gen is enabled. Edit the biome rarity, then press Apply to this world. Backup: {}", report.backup.display())),

@@ -737,6 +737,12 @@ pub fn unit_for(label: &str, kind: Kind) -> &'static str {
         "zooms"
     } else if has("chunks") && !l.contains("per chunk") {
         "chunks"
+    } else if l.contains("spawn weight") {
+        "x attempts"
+    } else if has("multiplier") {
+        "x (times)"
+    } else if has("resistance") || (has("elite") && has("chance")) {
+        "0 to 1"
     } else if l.contains("per chunk") || has("attempts") {
         "per chunk"
     } else if has("y") || has("height") || has("level") {

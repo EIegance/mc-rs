@@ -280,6 +280,36 @@ fn a_preset_asked_for_with_the_upgrade_is_activated_at_once_so_the_frontier_is_r
     });
 }
 
+/// WG-G2: an upgrade that asks for the Deep activates the vanilla config plus `below 0 -> the_deep` right after version 0 (the callers of the game do).
+#[test]
+fn an_upgrade_with_the_deep_biome_publishes_the_default_rule() {
+    big(|| {
+        let tmp = Temp::new("deep-biome");
+        let world_dir = tmp.0.join("world");
+        old_world(&tmp.0, 1);
+        let opts = upg::UpgradeOptions { deep_biome: true, ..Default::default() };
+        let report = upg::upgrade_world(&world_dir, &opts).expect("upgrades");
+        assert_eq!(report.version, 1);
+        let store = WorldGenStore::open(&world_dir).unwrap().unwrap();
+        assert_eq!((store.versions().len(), store.active_number()), (2, 1));
+        let cfg = store.active_config().unwrap();
+        assert_eq!(cfg.gen.bands, vec![mc_worldgen_config::BandRule::the_deep()]);
+        assert_eq!(cfg.gen.band_biome_named("the_deep").map(|b| b.id), Some(40));
+        assert!(store.load_frontier(1).is_some(), "the old chunks' frontier is recorded");
+        // the registry names it
+        let ids = std::fs::read_to_string(world_dir.join("worldgen").join("biome_ids.json")).unwrap();
+        assert!(ids.contains("the_deep"), "{ids}");
+        // a preset that has a rule under y 0 already is published as it is
+        let tmp2 = Temp::new("deep-biome-tall");
+        old_world(&tmp2.0, 0);
+        let opts = upg::UpgradeOptions { preset: "tall-mountains".into(), deep_biome: true, ..Default::default() };
+        upg::upgrade_world(&tmp2.0.join("world"), &opts).expect("upgrades");
+        let store = WorldGenStore::open(&tmp2.0.join("world")).unwrap().unwrap();
+        let names: Vec<_> = store.active_config().unwrap().gen.bands.iter().map(|r| r.biome.clone()).collect();
+        assert_eq!(names, ["deep_caverns", "frozen_peaks"]);
+    });
+}
+
 #[test]
 fn a_superflat_world_and_a_folder_that_is_not_a_world_are_refused() {
     let tmp = Temp::new("flat");

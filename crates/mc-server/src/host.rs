@@ -543,7 +543,7 @@ impl Host {
     fn upgrade_worldgen(&mut self, preset: &str) {
         self.save(true);
         self.wait_chunk_io();
-        let opts = mc_core::worldgen_upgrade::UpgradeOptions { preset: preset.to_string(), owner: true, ..Default::default() };
+        let opts = mc_core::worldgen_upgrade::UpgradeOptions { preset: preset.to_string(), owner: true, deep_biome: true, ..Default::default() };
         match mc_core::worldgen_upgrade::upgrade_world(&self.dir, &opts) {
             Ok(report) => {
                 eprintln!("{}", report.summary());

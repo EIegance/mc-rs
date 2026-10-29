@@ -9,7 +9,7 @@ use crate::entity::{AttrMod, Entity, EntityBase, LivingBase, ModList};
 
 /// Makes the modifier of `id` in `list` carry `amount` (a 0.0 amount is never added; an existing one is removed). Returns whether
 /// the list changed. A modifier that already has the amount stays where it is.
-fn set_modifier(list: &mut ModList, id: (i64, i64), name: &str, operation: i32, amount: f64) -> bool {
+pub(super) fn set_modifier(list: &mut ModList, id: (i64, i64), name: &str, operation: i32, amount: f64) -> bool {
     let current = list.iter().find(|m| m.id == id).map(|m| m.amount);
     let want = (amount != 0.0).then_some(amount);
     if current.map(f64::to_bits) == want.map(f64::to_bits) {
