@@ -364,7 +364,7 @@ pub fn apply_pack_to_world(folder: &Path, bytes: &[u8]) -> Result<String, String
     if let Some(src) = c.worldgen_pending() {
         let (sha, pack) = (src.sha256.clone(), src.pack.clone());
         match mc_worldgen_config::WorldGenStore::open(folder).map_err(|e| e.to_string())? {
-            None => text.push_str(" Its world gen waits: this world has no custom world gen yet (enable it first)."),
+            None => text.push_str(" Its world gen is taken over when the world is opened next (single-player, or a server start): the game makes a backup of the world and turns custom world gen on for it at its own height first."),
             Some(store) => match mc_content::world::plan_worldgen(&pack, store.registry()).map_err(|e| e.to_string())? {
                 None => {}
                 Some(plan) => {
