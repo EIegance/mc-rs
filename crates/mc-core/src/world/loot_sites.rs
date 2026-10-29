@@ -62,7 +62,7 @@ impl World {
             }
             _ => {}
         }
-        Context { looting, by_player, on_fire: e.on_fire_timer > 0, states }
+        Context { looting, by_player, on_fire: e.on_fire_timer > 0, states, ..Context::default() }
     }
 
     /// Fills the chest at (x, y, z) from a loot table with the random `random`: the stacks go to random slots (1.6.4's way). Used for chests of

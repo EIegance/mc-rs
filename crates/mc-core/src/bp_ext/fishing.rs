@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn the_enchantment_rows_and_costs_are_those_of_a_rare_level_3_enchantment() {
-        assert_eq!(EXTRA_ENCHANTMENTS.map(|e| (e.id, e.min_level, e.max_level, e.weight)), [(61, 1, 3, 2), (62, 1, 3, 2)]);
+        assert_eq!(EXTRA_ENCHANTMENTS.iter().map(|e| (e.id, e.min_level, e.max_level, e.weight)).collect::<Vec<_>>(), [(61, 1, 3, 2), (62, 1, 3, 2)]);
         assert_eq!([1, 2, 3].map(min_xp), [15, 24, 33]);
         assert_eq!([1, 2, 3].map(max_xp), [61, 71, 81]);
         scoped_enchants(false, || assert_eq!(enchantments_all().len(), 22));

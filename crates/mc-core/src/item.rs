@@ -5,7 +5,7 @@
 //! below 4096 are block items; vanilla's last item is 2267). Mod data on a stack goes in tag keys that contain `:`
 //! (`"mymod:key"`). No vanilla key does, so a vanilla export strips them by that rule alone.
 
-use crate::item_table::{EnchantmentProps, ItemProps, LootProps, DUNGEON_LOOT, ENCHANTMENTS_ALL, ITEMS};
+use crate::item_table::{EnchantmentProps, ItemProps, LootProps, DUNGEON_LOOT, ITEMS};
 use crate::math_helper;
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 use mc_jvm::JavaRandom;

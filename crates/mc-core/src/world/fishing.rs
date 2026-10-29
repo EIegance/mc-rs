@@ -118,7 +118,7 @@ impl World {
     }
 
     /// `FishingBobberEntity.remove()`: removed, and the thrower's `fishingBobber` cleared (unconditionally).
-    fn bobber_remove(&mut self, t: &mut BobberEntity) {
+    pub(super) fn bobber_remove(&mut self, t: &mut BobberEntity) {
         t.base.removed = true;
         self.bobber_clear_thrower(t.thrower);
     }
