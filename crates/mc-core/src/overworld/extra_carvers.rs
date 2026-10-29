@@ -27,7 +27,7 @@ use crate::gen_config::{CarverConfig, ExtraCarver, ExtraKind, Fill};
 use crate::math_helper::floor_d;
 use mc_jvm::JavaRandom;
 
-pub use fields::field_at;
+pub use fields::{field_at, slice as field_slice};
 
 const SALT_CAVERN: u64 = 0x243f_6a88_85a3_08d3;
 const SALT_SHAFT: u64 = 0x1319_8a2e_0370_7344;
