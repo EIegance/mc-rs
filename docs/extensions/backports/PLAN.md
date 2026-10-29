@@ -476,3 +476,20 @@ page; launcher-only unless stated) / **Risk** / **Size**. "Strip to" = the vanil
 The non-obvious choices (fixed ids 200..=231 / 2300..=2399, `Shown::Launcher`, `MCRS|Ext` v2, the asset manifest, 1.21.7 as the
 reference, all-off `mc-core` defaults) are in `docs/decisions/pending/backports-plan.md`. The user's answers to section 6 go here, in a
 section 8.
+
+## User answers (2026-10-28)
+
+1. Dye wool: like 1.20, crafting only - any coloured wool or carpet + a dye gives that colour; placed wool is not dyed in the world.
+2. Stonecutter: `bedrock-samples` full-block textures; recipe iron ingot over 3 stone - as recommended.
+3. Observer, wet sponge, inverted detector top: 1.12.2 textures - as recommended.
+4. Jars: the asset tool downloads the needed version jars (1.21.7, 1.12.2) from Mojang itself (user-approved; never committed; only the listed files are copied out).
+5. Fishing: junk catches, XP orbs, Luck of the Sea and Lure - all yes.
+6. Animals following food: they "often just randomly stop following you and don't start refollowing you for a while", lose you easily - match modern's tempt behaviour exactly.
+7. Minecarts: the problem is that a second cart can't be placed on a rail where one already stands - allow it like modern.
+8. Momentum damage: arrows only.
+9. Explosion drops: TNT, TNT minecarts and creepers only.
+10. Boats: still only ONE rider - a player OR an animal (mobs can ride boats, as in modern); the old lead knot.
+11. Spawn egg on a spawner: allowed in survival, uses up the egg.
+12. Switch off in a world that already has the blocks: they stay and keep working; the switch only stops new ones.
+13. Pet death messages: tamed horses too, when they are named (named tamed wolves, cats and horses).
+14. Buttons and levers on signs: tops only.
