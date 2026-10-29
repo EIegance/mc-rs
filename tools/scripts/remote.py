@@ -60,6 +60,7 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -281,16 +282,24 @@ def overlay_mode():
     return "0" if worktree.main_root().resolve() == ROOT.resolve() else "1"
 
 
+def job_id(kind):
+    """kind, the time to the second, and a random tag. The time alone is not unique: preland starts its clippy and test
+    jobs at the same moment, and two jobs with one id shared a job dir (2026-10-28: the second `cat > job.sh` replaced the
+    script the first bash was still reading -> "job.sh: line 11: syntax error near unexpected token `do'", exit 2)."""
+    return f"{kind}-{time.strftime('%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+
+
 def start_job(vm, kind, snapname, sha, body, env=None):
     """Starts `body` (bash) detached in snapshot ~/mcwt/<snapname> at <sha>; returns the job id. `env` (name -> value, the
-    value may use $HOME) is exported first; MCR_GOLDEN_OVERLAY (see overlay_mode) always is."""
-    job = f"{kind}-{time.strftime('%m%d-%H%M%S')}"
+    value may use $HOME) is exported first; MCR_GOLDEN_OVERLAY (see overlay_mode) always is. The job dir is made with a
+    plain mkdir: an id already in use fails the start (ssh exits non-zero) instead of overwriting that job's script."""
+    job = job_id(kind)
     exports = "".join(f'export {k}="{v}"\n' for k, v in {"MCR_GOLDEN_OVERLAY": overlay_mode(), **(env or {})}.items())
     script = (f"export SNAPNAME={shlex.quote(snapname)} SHA={sha}\n" + exports + SNAP_PREP + body +
               "\n")
     d = f"$HOME/mcwt/jobs/{job}"
-    wrapper = (f"mkdir -p {d} && cat > {d}/job.sh && cd {d} && "
-               f"(setsid nohup bash -c 'bash job.sh > log 2>&1; echo $? > done' < /dev/null > /dev/null 2>&1 &) ; echo started")
+    wrapper = (f"mkdir -p $HOME/mcwt/jobs && mkdir {d} && cat > {d}/job.sh && cd {d} && "
+               f"(setsid nohup bash -c 'bash job.sh > log 2>&1; echo $? > done' < /dev/null > /dev/null 2>&1 &) && echo started")
     ssh(vm, wrapper, stdin=script.encode())
     return job
 
