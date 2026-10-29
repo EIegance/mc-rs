@@ -333,6 +333,9 @@ pub enum EntityEvent {
     Status { entity: i32, status: i8 },
     /// `ServerPlayerEntity.incrementStat` of a statistic that is not local (the player's entity id).
     Stat { player: u64, stat: i32, amount: i32 },
+    /// `announceSleep` (gamerule, ours): after `trySleep` succeeded, `sleeping` of the `total` players of the overworld are
+    /// asleep (`player`: the sleeper's entity id). The server puts the chat lines in every player's log.
+    SleepAnnounce { player: u64, sleeping: i32, total: i32 },
     /// `PlayerManager.sendSystemMessage(text)`: a player's death message (`death.attack.<source>` with its name).
     DeathMessage { key: &'static str, player: u64, attacker: Option<&'static str>, item: Option<&'static str> },
     /// A `GameEventPacket(event, 0)` to the player itself only (`ArrowEntity`: event 6, the shooter hit a player).
