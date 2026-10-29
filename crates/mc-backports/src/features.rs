@@ -228,6 +228,11 @@ mod tests {
         for f in Feature::ALL {
             let s = mc_settings::setting(f.key()).unwrap_or_else(|| panic!("{} is not in the registry", f.key()));
             assert_eq!(s.default_values(), ["on"], "{}", f.key());
+            // (the modern debug screen is also a button in the game, where the launcher-only master switch cannot be reached: BP-3)
+            if f == Feature::ModernF3 {
+                assert_eq!((s.needs, s.shown), (None, mc_settings::Shown::Everywhere), "{}", f.key());
+                continue;
+            }
             assert_eq!(s.needs, Some(MASTER_KEY), "{}", f.key());
             assert_eq!(s.shown, mc_settings::Shown::Launcher, "{}", f.key());
         }
