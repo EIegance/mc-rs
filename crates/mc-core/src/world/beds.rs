@@ -267,6 +267,12 @@ impl World {
         Self::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, yaw, pitch);
         self.sync_player_pos(p.base.id, (px, py, pz));
         self.entity_notify(EntityEvent::Sleep { player: p.base.id, x, y, z, px, py, pz, yaw: p.base.yaw, pitch: p.living.pitch });
+        // gamerule announceSleep (ours, default on): the chat lines, with the count of the overworld's players asleep
+        if self.game_rules.get_bool("announceSleep") {
+            let total = self.player_ids.len() as i32;
+            let sleeping = self.player_ids.iter().filter(|&&id| self.player_sleeping_state(id, Some(p)).is_some_and(|s| s.0)).count() as i32;
+            self.entity_notify(EntityEvent::SleepAnnounce { player: p.base.id, sleeping, total });
+        }
         SleepStatus::Ok
     }
 
