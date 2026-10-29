@@ -6,7 +6,7 @@ use crate::handler::with_player;
 use crate::Net;
 use mc_core::entity::Entity;
 use mc_core::world::World;
-use mc_net::packets_gen::{BlockMiningProgress, EntityAnimation, Stat, WorldEvent};
+use mc_net::packets_gen::{BlockMiningProgress, EntityAnimation, WorldEvent};
 
 /// `ServerPlayerInteractionManager`'s mining state.
 #[derive(Clone, Debug)]
@@ -319,7 +319,6 @@ impl Net {
         }
         // the held item: canMineBlock decided before it wears; ItemStack.mineBlock (the broken-item stat, then the
         // used-item stat), an emptied stack leaves the hand
-        let tick = self.ticks;
         let (can, used, broken, held_id) = with_player(world, eid, |w, p| {
             let held = p.inventory.items[p.selected_slot as usize].clone();
             let can = World::player_can_mine_with(held.as_ref(), id);

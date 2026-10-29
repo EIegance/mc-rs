@@ -576,7 +576,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The chat tells everyone when a player earns an achievement for the first time."),
     tog("stats_survival_only", Gameplay, "Stats in Survival Only", "off", NextWorld)
         .integrated("stats-survival-only")
-        .hint("Statistics count only in survival and hardcore: creative and adventure pause them. Achievements still count."),
+        .hint("Statistics count only in survival and hardcore; creative and adventure pause them."),
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
         .integrated("enchanting-rework")
         .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties."),
