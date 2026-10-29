@@ -45,6 +45,7 @@ mod band_light;
 pub use band_load::{BandLoad, BandLoadConfig, BandStatus, DeepFill};
 mod chunk_lookup;
 mod players;
+mod bp_stats;
 mod client_player;
 mod walk;
 pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
@@ -3243,3 +3244,6 @@ mod bp_tests;
 #[cfg(test)]
 #[path = "world/bp2_tests.rs"]
 mod bp2_tests;
+#[cfg(test)]
+#[path = "world/bp4_tests.rs"]
+mod bp4_tests;

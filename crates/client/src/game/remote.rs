@@ -387,6 +387,8 @@ pub(super) fn tick_riding(r: &mut RemoteGame, w: &mut World, b: &mut PlayerEntit
             "minecart" => b.local_stat(mc_core::stats::CM_MINECART, cm),
             "boat" => b.local_stat(mc_core::stats::CM_SAILED, cm),
             "pig" => b.local_stat(mc_core::stats::CM_PIG, cm),
+            // `bp_more_stats`: the horse has a distance of its own in modern Minecraft
+            "horse" if w.backports.is(mc_backports::Feature::MoreStats) => b.local_stat(mc_core::bp_ext::stats::CM_HORSE, cm),
             _ => {}
         }
     }

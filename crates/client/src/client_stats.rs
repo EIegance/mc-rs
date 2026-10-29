@@ -143,6 +143,17 @@ impl ClientStats {
     /// `LocalClientPlayerEntity.incrementRemoteStat(Stats.byKey(id), amount)` (`handleStat`): an unknown id does nothing, a local
     /// statistic is not taken from the network.
     pub fn increment_remote(&mut self, stat: i32, amount: i32, now: i64) {
+        // `bp_more_stats`: the server restarts a counter the client keeps (time since the last death or rest). Only the world's record is set back,
+        // not the profile aggregate (it sums what was done, not a restartable timer).
+        if amount == mc_core::bp_ext::stats::RESET {
+            if mc_core::bp_ext::stats::is_resettable(stat) {
+                let current = self.store.stats().get(stat);
+                if current != 0 {
+                    self.store.increment(stat, current.wrapping_neg(), true);
+                }
+            }
+            return;
+        }
         if stats::is_known(stat) && !stats::is_local(stat) {
             self.input_increment(stat, amount, now);
         }

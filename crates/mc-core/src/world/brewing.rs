@@ -205,6 +205,7 @@ impl World {
                 }
                 self.set_block_metadata(x, y, z, 3, 2);
                 self.update_neighbor_comparators(x, y, z, 118);
+                self.bp_stat(p.base.id, crate::bp_ext::stats::FILL_CAULDRON, 1);
             }
             return;
         }
@@ -225,6 +226,7 @@ impl World {
                 }
                 self.set_block_metadata(x, y, z, level - 1, 2);
                 self.update_neighbor_comparators(x, y, z, 118);
+                self.bp_stat(p.base.id, crate::bp_ext::stats::USE_CAULDRON, 1);
             }
         } else if level > 0 && (298..=301).contains(&held.id) {
             // ArmorItem.removeColor (leather): the "color" of the "display" tag
@@ -235,6 +237,7 @@ impl World {
             }
             self.set_block_metadata(x, y, z, level - 1, 2);
             self.update_neighbor_comparators(x, y, z, 118);
+            self.bp_stat(p.base.id, crate::bp_ext::stats::USE_CAULDRON, 1);
         }
     }
 

@@ -231,7 +231,12 @@ impl World {
             self.bed_update_state(x, y, z, false);
         }
         match self.player_try_sleep(p, x, y, z) {
-            SleepStatus::Ok => self.bed_update_state(x, y, z, true),
+            SleepStatus::Ok => {
+                self.bed_update_state(x, y, z, true);
+                // `bp_more_stats`: slept in a bed, and the time since the last rest starts again
+                self.bp_stat(p.base.id, crate::bp_ext::stats::SLEEP_IN_BED, 1);
+                self.bp_stat(p.base.id, crate::bp_ext::stats::TIME_SINCE_REST, crate::bp_ext::stats::RESET);
+            }
             SleepStatus::NotPossibleNow => self.entity_notify(EntityEvent::Message { player: p.base.id, key: "tile.bed.noSleep" }),
             SleepStatus::NotSafe => self.entity_notify(EntityEvent::Message { player: p.base.id, key: "tile.bed.notSafe" }),
             _ => {}

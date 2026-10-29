@@ -1,7 +1,7 @@
-# EXT-STATS: the parity mode keeps vanilla's statistics screen even with the modern one switched on (env.MC_MODERN_STATS_SCREEN=1 + vanilla_menus=1): compared with the original's capture of stats_general, 0.000 %.
+# EXT-STATS: the parity mode keeps vanilla's statistics screen even with the modern one switched on (env.MC_OPT_MODERN_STATS_SCREEN=on + vanilla_menus=1): compared with the original's capture of stats_general, 0.000 %.
 golden=stats_general
 vanilla_menus=1
-env.MC_MODERN_STATS_SCREEN=1
+env.MC_OPT_MODERN_STATS_SCREEN=on
 seed=13
 x=60.5
 y=75.0

@@ -300,12 +300,12 @@ fn unknown_ids() -> &'static Mutex<HashSet<i32>> {
 
 /// `Stats.byKey(id) != null`.
 pub fn is_known(id: i32) -> bool {
-    GENERAL.iter().any(|g| g.id == id) || achievement_of(id).is_some() || created(id) || unknown_ids().lock().unwrap().contains(&id)
+    GENERAL.iter().any(|g| g.id == id) || achievement_of(id).is_some() || created(id) || crate::bp_ext::stats::is_valid(id) || unknown_ids().lock().unwrap().contains(&id)
 }
 
 /// `Stat.local` of a known statistic (an unknown one is not).
 pub fn is_local(id: i32) -> bool {
-    GENERAL.iter().find(|g| g.id == id).map(|g| g.local).or_else(|| achievement_of(id).map(|a| a.local)).unwrap_or(false)
+    GENERAL.iter().find(|g| g.id == id).map(|g| g.local).or_else(|| achievement_of(id).map(|a| a.local)).unwrap_or_else(|| crate::bp_ext::stats::is_local(id))
 }
 
 /// `Stat.isAchievement()`.

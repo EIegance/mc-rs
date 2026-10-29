@@ -85,8 +85,9 @@ pub struct ExtOptions {
     pub survival_pick_block: bool,
     /// Each world and server has its own achievements and statistics (`--stats-per-world`, `MC_STATS_PER_WORLD`).
     pub stats_per_world: bool,
-    /// The Statistics button opens the modern-style statistics screen (tabs General / Items / Mobs) instead of vanilla's (`--modern-stats-screen`,
-    /// `MC_MODERN_STATS_SCREEN`; EXT-STATS; default off). The parity mode `vanilla_menus` always shows vanilla's.
+    /// The Statistics button opens the modern-style statistics screen (tabs General / Items / Mobs, and Blocks with `bp_more_stats`) instead of
+    /// vanilla's (`--modern-stats-screen`, `MC_MODERN_STATS_SCREEN`; EXT-STATS; default on since BP-4). The parity mode `vanilla_menus` always
+    /// shows vanilla's.
     pub modern_stats_screen: bool,
     /// The skin goes to the server for the other Rust players (`--no-share-skin` turns it off).
     pub share_skin: bool,
@@ -164,7 +165,7 @@ impl Default for ExtOptions {
             instant_travel: true,
             survival_pick_block: true,
             stats_per_world: false,
-            modern_stats_screen: false,
+            modern_stats_screen: true,
             share_skin: true,
             entity_distance: 100,
             perf_layer: true,

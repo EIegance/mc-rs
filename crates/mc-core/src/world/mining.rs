@@ -312,6 +312,7 @@ impl World {
                 };
                 if let Some(n) = note {
                     self.note_play(x, y, z, n);
+                    self.bp_stat(p.base.id, crate::bp_ext::stats::PLAY_NOTEBLOCK, 1);
                 }
             }
             "RedstoneOreBlock" => self.redstone_ore_interact(x, y, z),
@@ -1915,6 +1916,7 @@ impl World {
         if stack.size == 0 {
             return None;
         }
+        self.bp_item_stat(p.base.id, crate::bp_ext::stats::DROPPED, stack.id, stack.size);
         // (`posY` is the feet of a server player, whose `yOffset` is 0; the client's body, which the sandbox drives, has 1.62:
         // `y - yOffset` is the same feet position)
         let y = p.base.y - p.base.eye_height as f64 - 0.3f32 as f64 + 1.62f32 as f64;
@@ -2274,9 +2276,15 @@ impl World {
         }
         // DamageSource.getExhaustion: 0.3F, 0 for a source that bypasses armour
         let exhaustion = if source.bypasses_armor() { 0.0f32 } else { 0.3f32 };
+        let stat_id = p.base.id;
+        let mut before_armor = damage;
         if !source.bypasses_armor() {
             if damage > 0.0f32 && Self::player_sword_blocking(p) {
+                let before = damage;
                 damage = (1.0f32 + damage) * 0.5f32;
+                before_armor = damage;
+                // `bp_more_stats`: what the sword took off
+                self.bp_stat(stat_id, crate::bp_ext::stats::DAMAGE_BLOCKED, crate::bp_ext::stats::tenths(before - damage));
             }
             // getDamageAfterArmor: (25 - armour protection) / 25, the armour worn out by the undiminished damage
             let protection = Self::armor_protection(p);
@@ -2292,9 +2300,13 @@ impl World {
         } else {
             damage = self.damage_after_protection(&p.inventory.armor, source.flags(), damage);
         }
+        // `bp_more_stats`: what the armour, its enchantments and the resistance effect took off
+        self.bp_stat(stat_id, crate::bp_ext::stats::DAMAGE_RESISTED, crate::bp_ext::stats::tenths((before_armor - damage).max(0.0)));
         let l = &mut p.living;
         let rest = (damage - l.absorption).max(0.0);
+        let absorbed = damage - rest;
         l.absorption = (l.absorption - (damage - rest)).max(0.0);
+        self.bp_stat(stat_id, crate::bp_ext::stats::DAMAGE_ABSORBED, crate::bp_ext::stats::tenths(absorbed));
         if rest != 0.0 {
             // addFatigue: not for an invulnerable player (returned above); HungerManager.addExhaustion caps at 40
             p.exhaustion = (p.exhaustion + exhaustion).min(40.0f32);
@@ -2328,6 +2340,10 @@ impl World {
         self.sb_player_died(&p.name);
         self.player_take_kill_score(p, source);
         self.entity_notify(EntityEvent::Stat { player: id, stat: 2022, amount: 1 });
+        if self.more_stats() {
+            let killer = self.last_attacker(p).map(|(_, k)| k);
+            self.bp_player_died(id, killer);
+        }
     }
 
     /// `PlayerEntity.dropItem(stack, true)`: scattered around the player by its Random, rising at 0.2.

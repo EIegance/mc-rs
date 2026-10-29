@@ -405,6 +405,9 @@ impl World {
         let (x, y, z) = (p.base.x, p.base.y, p.base.z);
         p.cape_tick(x, y, z);
         p.local_stat(crate::stats::MINUTES_PLAYED, 1);
+        if self.backports.is(mc_backports::Feature::MoreStats) {
+            p.local_tick_stats_bp();
+        }
         // `if (vehicle == null) minecartTravelStartPos = null`
         if p.base.vehicle.is_none() {
             p.minecart_travel_start = None;
@@ -482,9 +485,12 @@ impl World {
         let pitch = ((it.random.next_float() - it.random.next_float()) * 0.7f32 + 1.0f32) * 2.0f32;
         let (x, y, z, nid, eye) = (it.base.x, it.base.y, it.base.z, it.base.network_id, it.base.eye_height);
         let gone = it.stack.size <= 0;
+        // `bp_more_stats`: the items that went into the inventory (the rest of the stack stays on the ground)
+        let (picked_id, picked) = (it.stack.id, count - it.stack.size.max(0));
         if let Some(a) = achievement {
             self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + a, amount: 1 });
         }
+        self.bp_item_stat(p.base.id, crate::bp_ext::stats::PICKED_UP, picked_id, picked);
         self.entity_notify(EntityEvent::Sound { name: "random.pop", x, y: y - eye as f64, z, volume: 0.2f32, pitch, except: None });
         // sendPickup: the item is not removed yet
         self.entity_notify(EntityEvent::Pickup { item: nid, player: p.base.id, count });
@@ -532,7 +538,17 @@ impl World {
         } else if p.base.on_ground {
             let n = round(sqrt2 * 100.0f32);
             if n > 0 {
-                p.local_stat(CM_WALKED, n);
+                // `bp_more_stats` (modern): the sprinting and the crouching metres are counted apart from the walked ones
+                let stat = if !self.backports.is(mc_backports::Feature::MoreStats) {
+                    CM_WALKED
+                } else if p.base.sprinting {
+                    crate::bp_ext::stats::CM_SPRINT
+                } else if p.base.sneaking {
+                    crate::bp_ext::stats::CM_CROUCH
+                } else {
+                    CM_WALKED
+                };
+                p.local_stat(stat, n);
                 if p.base.sprinting {
                     fatigue(p, 0.099999994f32 * n as f32 * 0.01f32);
                 } else {

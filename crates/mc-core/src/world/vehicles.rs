@@ -396,8 +396,12 @@ impl World {
                 Some(Entity::Minecart(_)) => Some(0),
                 Some(Entity::Boat(_)) => Some(1),
                 Some(Entity::PathMob(m)) if m.kind == crate::entity::MobKind::Pig => Some(2),
+                Some(Entity::PathMob(m)) if m.kind == crate::entity::MobKind::Horse && self.backports.is(mc_backports::Feature::MoreStats) => Some(3),
                 _ => None,
             };
+            if cm > 0 && kind == Some(3) {
+                p.local_stat(crate::bp_ext::stats::CM_HORSE, cm);
+            }
             if cm > 0 && kind == Some(1) {
                 p.local_stat(crate::stats::CM_SAILED, cm);
             }

@@ -113,6 +113,7 @@ impl World {
         base.yaw = (self.math_random.next_double() * PI_F * 2.0) as f32;
         base.step_height = 0.5;
         let mut living = LivingBase::new(6.0, base.yaw, f1, f2, self.entity_randoms);
+        living.mob_type = 65;
         living.makes_steps = false;
         living.checks_fall = false;
         living.pushes = false;
@@ -725,6 +726,7 @@ impl World {
         if let Some(k) = killer {
             if matches!(self.entity_or_ghost(k), Some(Entity::Player(_))) || attacker.is_some_and(|a| a.player && a.id == k) {
                 self.entity_notify(EntityEvent::Stat { player: k, stat: 2023, amount: 1 });
+                self.bp_killed(k, l.mob_type);
                 // the totalKillCount objectives (`PlayerEntity.takeKillScore`)
                 self.sb_take_kill_score(k, false);
             }
@@ -1935,6 +1937,7 @@ impl World {
             MobKind::Wither => (300.0, 0.6f32 as f64, 0.9, 4.0),
         };
         let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
+        living.mob_type = crate::bp_ext::stats::mob_type_of_kind(kind);
         living.movement_speed = speed;
         let monster = matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::Wither);
         if matches!(kind, MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::ZombiePigman | MobKind::Ghast | MobKind::Blaze | MobKind::EnderDragon) {
