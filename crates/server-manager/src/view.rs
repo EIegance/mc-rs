@@ -44,6 +44,8 @@ pub struct FilesState {
     /// `(name, is_dir, size)`.
     pub entries: Vec<(String, bool, u64)>,
     pub open: Option<(PathBuf, String)>,
+    /// The result of the last "Add client update..." (SRV-UPDATE).
+    pub update_note: Option<Result<String, String>>,
 }
 
 impl ProfileView {

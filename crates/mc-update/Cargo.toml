@@ -1,0 +1,18 @@
+[package]
+name = "mc-update"
+description = "SRV-UPDATE: signed client update bundles (.mcu), the ed25519 check, the download protocol on the game port and the file swap with rollback. No game dependencies (shared by the client, the server, the launcher and the server manager)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Ed25519 signing (not constant time): for the tests of other crates that need a signed bundle. The real signing is tools/scripts/update_sign.py.
+test-signing = []
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

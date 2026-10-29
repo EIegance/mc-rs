@@ -124,6 +124,7 @@ mod section_graph;
 mod occlusion_audit;
 mod multiplayer;
 mod server_ping;
+mod server_update;
 mod options;
 mod orbit_cam;
 mod backport;
@@ -4753,6 +4754,8 @@ const MARKER_PERF_LAYER: &[u8] = if cfg!(feature = "perf-layer") { b"mc-rs-featu
 fn main() {
     std::hint::black_box((MARKER_VULKAN, MARKER_PERF_LAYER));
     eprintln!("[client] mc164 Rust port v{}", env!("MC_VERSION"));
+    // SRV-UPDATE: the `.old` files of a finished update (a running executable could not be deleted then)
+    mc_update::swap::cleanup_old(&server_update::install_dir());
     frame_log::init();
     bench::init();
     #[cfg(feature = "perf-probe")]

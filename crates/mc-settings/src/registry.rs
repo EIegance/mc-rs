@@ -51,6 +51,7 @@ pub static PAGES: &[Page] = &[
     Page { id: Server, title: "Server", parent: None, nav: "Server...", dedicated_only: true },
     Page { id: WorldGen, title: "World Gen", parent: None, nav: "World Gen...", dedicated_only: true },
     Page { id: MobRules, title: "Mobs", parent: None, nav: "Mobs...", dedicated_only: true },
+    Page { id: ClientUpdates, title: "Client Updates", parent: None, nav: "Client Updates...", dedicated_only: true },
 ];
 
 const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
@@ -686,6 +687,9 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_ITEM_PATH"])
         .hint("Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them."),
+    // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
+    tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
+        .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks."),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
         .shown(Shown::FileOnly)
         .env(&["MC_GFX_CLIENT_RELIGHT"])
@@ -739,6 +743,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do."),
+    // ---- Client Updates (dedicated server.properties only) ----
+    tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)
+        .dedicated()
+        .hint("Rust clients too old for this server can download the signed update in the updates folder before joining."),
     // ---- Mobs (dedicated server.properties only) ----
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
         .dedicated()

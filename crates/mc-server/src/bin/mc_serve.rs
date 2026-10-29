@@ -248,6 +248,23 @@ fn main() {
         std::process::exit(1);
     });
     let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind(&bind_ip, port, &motd).expect("the port is free")));
+    // the extension `serve-client-updates` (SRV-UPDATE): the signed client update in `<files>/updates/` is announced in the server-list answer and
+    // downloaded on the game port. Off, or with no bundle there, the wire is vanilla.
+    if s.serve_client_updates {
+        let updates = mc_update::server::UpdateServer::new(files.join(mc_update::server::FOLDER), mc_update::COMPAT, mc_update::embedded_pubkey());
+        if mc_update::embedded_pubkey().is_none() {
+            eprintln!("[update] this build has no update key (a dev build): no client update is served");
+        } else {
+            for n in updates.refresh() {
+                eprintln!("[update] {n}");
+            }
+            match updates.announce() {
+                Some(a) => eprintln!("[update] serving the client update {} (compat {}) from {}", a.describe(), a.compat, updates.dir().display()),
+                None => eprintln!("[update] no client update in {} (copy a signed .mcu there to offer it)", updates.dir().display()),
+            }
+            listener.borrow_mut().updates = Some(updates);
+        }
+    }
     // vanilla `DedicatedServer.init` after the world loads: the query listener (`enable-query`), then the remote console
     // (`enable-rcon`), both on the address the game listens on (`query::start`, `rcon::start`); their properties are the server's
     let mut query: Option<mc_server::query::QueryServer>;

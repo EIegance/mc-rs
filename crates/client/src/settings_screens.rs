@@ -55,6 +55,7 @@ pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions,
     m.extend(crate::orbit_cam::words());
     m.extend(crate::backport::words());
     m.insert("tab_ping_number".to_string(), if crate::settings_store::tab_ping_number() { "on" } else { "off" }.to_string());
+    m.insert("update_from_servers".to_string(), if crate::settings_store::update_from_servers() { "on" } else { "off" }.to_string());
     Values(m)
 }
 

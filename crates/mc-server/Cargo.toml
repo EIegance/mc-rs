@@ -14,6 +14,8 @@ mc-settings = { version = "0.1.0", path = "../mc-settings" }
 mc-net = { path = "../mc-net" }
 mc-worldgen-config = { path = "../mc-worldgen-config" }
 mc-content = { path = "../mc-content" }
+# SRV-UPDATE: serves the signed client update in `updates/` on the game port
+mc-update = { path = "../mc-update" }
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 aes = "0.8"
 rsa = "0.9"
@@ -29,6 +31,7 @@ winresource = "0.1"
 
 [dev-dependencies]
 mc-golden = { path = "../mc-golden" }
+mc-update = { path = "../mc-update", features = ["test-signing"] }
 
 [features]
 # The performance probe (docs/PERF.md); off by default, nothing in the port depends on it.

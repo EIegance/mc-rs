@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildver  # noqa: E402
 import backport_assets  # noqa: E402
+import update_sign  # noqa: E402
 REL = ROOT / "target" / "release"
 GAME = ROOT / "vendor-private" / "1.6.4"
 SYS32 = Path("C:/Windows/System32")
@@ -102,15 +103,19 @@ def main(argv):
     rev = subprocess.run(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     out = ROOT / "dist" / buildver.zip_name("personal", version, rev)
     out.parent.mkdir(exist_ok=True)
+    update_files = {}  # SRV-UPDATE: our own binaries and the runtime DLLs (never a Mojang file) for dist/update-<version>-<commit8>.mcu
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe", "mc-world-studio.exe"):
             # a newer copy from a side target dir wins (built there while the release exe was running / locked)
             alt = ROOT / "target" / "pkg" / "release" / exe
             src = alt if alt.is_file() and alt.stat().st_mtime > (REL / exe).stat().st_mtime else REL / exe
             z.write(src, f"MC-RS/{exe}")
+            if exe in ("mc-client.exe", "mc-launcher.exe", "mc-world-studio.exe"):
+                update_files[exe] = src
         for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
             if (SYS32 / dll).is_file():
                 z.write(SYS32 / dll, f"MC-RS/{dll}")
+                update_files[dll] = SYS32 / dll
         # what the Rust port needs: the client jar (textures, models, lang), the version JSON (the launcher's root check)
         # and the sound assets; no Java builds (no libraries / natives / reference jars / JDK)
         z.write(GAME / "client.jar", "MC-RS/vendor-private/1.6.4/client.jar")
@@ -137,6 +142,8 @@ def main(argv):
         z.writestr("MC-RS/README.txt", readme.replace("\n", "\r\n"))
         z.writestr("MC-RS/VERSION", f"version {version}\ncommit {rev}\n")
     print(f"[personal] {out} ({out.stat().st_size // (1 << 20)} MB) - personal use only, do not share")
+    # the signed client update (SRV-UPDATE): ONLY our binaries; a server operator copies it to the server's updates/ folder
+    update_sign.package_bundle(ROOT / "dist", version, rev, update_files, label="personal")
     if a.no_bump:
         print(f"[personal] --no-bump: VERSION and docs/BUILDS.md unchanged (v{version})")
     else:

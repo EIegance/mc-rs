@@ -367,6 +367,11 @@ impl Screen for MultiplayerScreen {
                     let v = format!("\u{a7}4{}", f.version);
                     let vw = ctx.font.width(&v);
                     gui::draw_string(ctx, &v, x + 200 - vw, y + 1, 8421504);
+                } else if let Some(u) = f.update.as_ref().filter(|u| u.needed_by(mc_update::COMPAT)) {
+                    // SRV-UPDATE: the server announced an update this build needs (joining asks before it downloads anything)
+                    let v = format!("\u{a7}eUpdate required ({})", u.describe());
+                    let vw = ctx.font.width(&v);
+                    gui::draw_string(ctx, &v, x + 200 - vw, y + 1, 8421504);
                 }
                 let addr = if !hide_all && !s.hide_address { s.ip.clone() } else { hidden.clone() };
                 gui::draw_string(ctx, &addr, x + 2, y + 12 + 11, 3158064);
