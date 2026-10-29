@@ -321,6 +321,9 @@ pub struct Remote {
     /// False for a vanilla server, a Rust one without the switch and a client that never registers (it then predicts vanilla). The
     /// world is set from it on every login and dimension change (`game::remote`).
     pub modern_trapdoors: bool,
+    /// `MCRS|Ext` v2 (BP-1): the backports the server announced; the world predicts only these. None for a vanilla server, an older one and
+    /// a client that never registers.
+    pub backports: mc_backports::Backports,
     /// `MCRS|Proto2` (WG-D5): the bounds of the world protocol v2 was negotiated for (the server announced them and this client echoed them),
     /// else `None`: the packets are the v1 ones. Reset by a dimension change (the new world starts vanilla).
     pub proto2: Option<mc_net::proto2::WorldBounds>,
@@ -384,6 +387,8 @@ impl Remote {
 
     /// The handshake of `ConnectScreen` (`HandshakePacket(78, username, address, port)`) over the opened socket.
     pub fn new(mut conn: Connection, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
+        // (a server we join over the network is vanilla until its `MCRS|Ext` says otherwise; the integrated server's setting must not linger)
+        mc_core::bp_ext::mushroom::set_subtypes(false);
         conn.send(&Handshake { version: 78, username: JString::from(username), address: JString::from(host), port });
         conn.flush();
         Self::start(conn, Phase::WaitKey, host, port, username, settings)
@@ -418,6 +423,7 @@ impl Remote {
             content: None,
             content_packs: Vec::new(),
             modern_trapdoors: false,
+            backports: mc_backports::Backports::none(),
             proto2: None,
             proto2_off: false,
             last_use: None,
@@ -575,12 +581,16 @@ impl Remote {
     /// `MCRS|Ext` of the server: `modern-trapdoors` on sets this client's world to predict the modern placement; any other payload (an
     /// unknown VERSION included) is refused and the prediction stays vanilla.
     fn ext_message(&mut self, data: Option<&[u8]>, world: &mut World) {
-        let Some(flags) = data.and_then(mc_net::ext_channel::decode) else {
+        let Some((flags, backports)) = data.and_then(mc_net::ext_channel::decode_all) else {
             self.note(format!("{}: refused", mc_net::ext_channel::CHANNEL));
             return;
         };
         self.modern_trapdoors = mc_net::ext_channel::modern_trapdoors(flags);
         world.modern_trapdoors = self.modern_trapdoors;
+        // (BP-1: the backports the server runs and this client predicts: tool speeds, the placement of the mushroom items; version 1 has none)
+        self.backports = mc_backports::Backports::from_flags(backports);
+        world.backports = self.backports;
+        mc_core::bp_ext::mushroom::set_subtypes(self.backports.is(mc_backports::Feature::MushroomSilk));
     }
 
     /// `MCRS|Proto2` of the server: the bounds of this world. A good announcement (the rules of `WorldBounds`, taller than vanilla) is echoed
@@ -1886,6 +1896,7 @@ mod tests {
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             modern_trapdoors: false,
+            backports: mc_backports::Backports::none(),
             announce_achievements: false,
             enchanting_rework: None,
             mob_difficulty: None,
@@ -2942,7 +2953,7 @@ mod tests {
                                 self.dimension = dimension;
                                 self.mesh = crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(3));
                                 let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension, difficulty, max_players: 8, generator: String::new() };
-                                self.world = crate::game::remote::client_world_announced(&info, self.remote.modern_trapdoors);
+                                self.world = crate::game::remote::client_world_announced(&info, self.remote.modern_trapdoors, self.remote.backports);
                             }
                             self.respawns.push(dimension);
                         }

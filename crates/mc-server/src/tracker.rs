@@ -927,6 +927,17 @@ impl Net {
                 let tick = self.ticks;
                 self.broadcast_chat(tick, &ChatMessage { message: js(&json), system: true });
             }
+            EntityEvent::PetDeath { owner, key, name, attacker } => {
+                // `bp_pet_death`: the pet's death message to its owner, if the owner is online (`TamableAnimal.die`), a player's name in any case
+                if let Some(i) = self.players.iter().position(|p| p.name.eq_ignore_ascii_case(owner)) {
+                    let json = match attacker {
+                        Some(a) => crate::chat::translatable(key, None, &[name, a]),
+                        None => crate::chat::translatable(key, None, &[name]),
+                    };
+                    let tick = self.ticks;
+                    self.send_chat(i, tick, &ChatMessage { message: js(&json), system: true });
+                }
+            }
             EntityEvent::BlockEvent { x, y, z, block, kind, data } => {
                 // PlayerManager.sendPacket(x, y, z, 64, ...): to every player within 64
                 let tick = self.ticks;

@@ -361,6 +361,8 @@ pub struct Net {
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// `modern-trapdoors` is on: a client that registers `MCRS|Ext` is told so (`ext_net`). Off = nothing is sent.
     pub modern_trapdoors: bool,
+    /// The backports in force ([`Server::set_backports`]): a client that registers `MCRS|Ext` is told the ones it predicts (`ext_net`).
+    pub backports: mc_backports::Backports,
     /// `mob-difficulty` (DMD-1, extension, default off = None): the Dynamic Mob Difficulty parameters (the commands of DMD-3 read it).
     pub dmd_config: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
     /// The parameter file `mob-difficulty.properties` (DMD-3: the exemption commands rewrite its `exempt.players` line, `reload` reads it).
@@ -510,6 +512,7 @@ impl Net {
             announce_achievements: false,
             ench_config: None,
             modern_trapdoors: false,
+            backports: mc_backports::Backports::none(),
             dmd_config: None,
             dmd_file: None,
             worldgen_dir: None,
@@ -1429,6 +1432,17 @@ impl Server {
             o.world.modern_trapdoors = on;
         }
         self.net().modern_trapdoors = on;
+    }
+
+    /// The backports (BP-1): sets [`World::backports`] on the overworld, the Nether and the End, the process-wide mushroom subtype switch, and what
+    /// the clients are told. None is vanilla.
+    pub fn set_backports(&mut self, b: mc_backports::Backports) {
+        self.world.backports = b;
+        for o in self.net().others.iter_mut() {
+            o.world.backports = b;
+        }
+        self.net().backports = b;
+        mc_core::bp_ext::mushroom::set_subtypes(b.is(mc_backports::Feature::MushroomSilk));
     }
 
     /// The extension `simulation-distance` (D1): sets [`World::simulation_distance`] on the overworld, the Nether and the End, clamped

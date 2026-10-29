@@ -87,6 +87,8 @@ mod monsters;
 mod enchanting;
 mod old_ai;
 pub mod dmd;
+#[cfg(test)]
+mod bp_tests;
 mod dmd_parkour;
 mod combat;
 mod protection;
@@ -335,6 +337,8 @@ pub enum EntityEvent {
     Stat { player: u64, stat: i32, amount: i32 },
     /// `PlayerManager.sendSystemMessage(text)`: a player's death message (`death.attack.<source>` with its name).
     DeathMessage { key: &'static str, player: u64, attacker: Option<&'static str>, item: Option<&'static str> },
+    /// `bp_pet_death` (a backport, not 1.6.4): a named tamed pet's death message to its owner (a player's name, any case), the pet's name first.
+    PetDeath { owner: &'static str, key: &'static str, name: &'static str, attacker: Option<&'static str> },
     /// A `GameEventPacket(event, 0)` to the player itself only (`ArrowEntity`: event 6, the shooter hit a player).
     GameEventTo { player: u64, event: i32 },
     /// An `EntityEventPacket` to the player itself only (the network handler's `sendPacket`).
@@ -678,6 +682,11 @@ pub struct World {
     /// The extension `mob-difficulty` (DMD-1; not a vanilla property): the Dynamic Mob Difficulty runtime. `None` (the default) is vanilla:
     /// no field is read, no Random is drawn, no packet changes. Inert in DMD-1 (nothing reads it yet).
     pub dmd: Option<Box<crate::dmd_ext::DmdWorld>>,
+    /// The backports in force (`bp_ext`, BP-1). None (the default) is vanilla 1.6.4: every hook tests it first and changes nothing. A server sets it
+    /// from its settings; a client's world takes the set its server announced (`MCRS|Ext` v2), so it predicts only what its server does.
+    pub backports: mc_backports::Backports,
+    /// `bp_pet_death`: named pets that died since the last entity tick, told to their owners then ([`crate::bp_ext::pets`]).
+    pub pet_deaths: Vec<crate::bp_ext::pets::PetDeathNote>,
     /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
     /// False (the default) is vanilla: no hook runs, nothing is queued, no extra packet is sent.
     pub server_relight: bool,
@@ -1098,6 +1107,8 @@ impl World {
             monster_spawn_block_light_limit: VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
             mob_caps: MobCaps::VANILLA,
             dmd: None,
+            backports: mc_backports::Backports::none(),
+            pet_deaths: Vec::new(),
             server_relight: false,
             band_light_track: false,
             band_light_dirty: Vec::new(),

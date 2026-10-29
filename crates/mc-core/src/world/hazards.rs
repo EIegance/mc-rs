@@ -143,7 +143,7 @@ pub(super) fn bat_name(b: &crate::entity::BatEntity) -> &'static str {
 
 impl World {
     /// `Entity.getDisplayName()` of the entity `id` (a mob or a player: a player's has its team's prefix and suffix).
-    fn attacker_name(&self, id: u64) -> &'static str {
+    pub(super) fn attacker_name(&self, id: u64) -> &'static str {
         if let Some((_, n)) = self.acting_names.iter().rev().find(|(i, _)| *i == id) {
             return n;
         }

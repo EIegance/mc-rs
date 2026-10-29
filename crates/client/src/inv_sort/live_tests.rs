@@ -35,6 +35,7 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         content_packs: false,
         server_relight: false,
         modern_trapdoors: false,
+        backports: mc_backports::Backports::none(),
         announce_achievements: false,
         enchanting_rework: None,
         max_players: 8,

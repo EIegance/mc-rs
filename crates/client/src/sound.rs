@@ -76,6 +76,9 @@ pub trait Output: Send {
     /// then read through the resource packs `packs` (the topmost first: `assets/minecraft/<file>` of each, then the assets
     /// folder), so a pack's sound replaces the default one.
     fn reload(&mut self, _packs: Vec<PathBuf>) {}
+
+    /// The folder of the backports' sound files (`vendor-private/backports`), for the names that start with [`BACKPORT_DIR`].
+    fn set_backport_root(&mut self, _root: PathBuf) {}
 }
 
 /// An output that plays nothing (no device, or a test): music counts as playing until stopped.
@@ -139,6 +142,10 @@ impl Output for NullOutput {
         self.loops_paused = paused;
     }
 }
+
+/// The start of the file name of a sound that lives in the backports' folder (BP-1): `backports/sound/bp/enderchest/open.ogg`. The assets folder never has
+/// a path like it.
+pub const BACKPORT_DIR: &str = "backports/";
 
 /// `Sounds`: names to the files that variant them.
 pub struct Sounds {
@@ -208,6 +215,9 @@ struct Delayed {
 
 pub struct SoundEngine {
     sounds: Sounds,
+    /// BP-1: the sound files of `vendor-private/backports/sound` (empty without them): `bp.enderchest.open` (the ender chest), `mob.witch.idle` / `.hurt` /
+    /// `.death` (1.6.4 has no files for them). Files are named `backports/sound/...` ([`BACKPORT_DIR`]).
+    backport: Sounds,
     records: Sounds,
     music: Sounds,
     out: Box<dyn Output>,
@@ -273,6 +283,7 @@ impl SoundEngine {
         let music_cooldown = random.next_int_bounded(12000);
         Self {
             sounds,
+            backport: Sounds::new(true, seed ^ 0x1B7C_0DE5),
             records,
             music,
             out,
@@ -296,6 +307,35 @@ impl SoundEngine {
             loop_cat: BTreeMap::new(),
             carts: BTreeMap::new(),
         }
+    }
+
+    /// BP-1: reads the backports' sound files (`<root>/sound/**.ogg`, the layout of `vendor-private/backports`) so the names they carry play. The files
+    /// are read from `root` when played; a name without a file plays its 1.6.4 fallback (`mc_backports::assets::sound_fallback`) or nothing.
+    pub fn add_backport_root(&mut self, root: &Path) {
+        let mut files = Vec::new();
+        collect_ogg(&root.join("sound"), &mut files);
+        files.sort();
+        for f in files {
+            let rel = f.strip_prefix(root.join("sound")).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+            self.backport.load(&rel, format!("{BACKPORT_DIR}sound/{rel}"));
+        }
+        self.out.set_backport_root(root.to_path_buf());
+    }
+
+    /// BP-1: the file for a name 1.6.4's own sounds do not have. A `bp.*` name (the ender chest) is a backport's: its file, else the vanilla sound it falls
+    /// back to; the witch's names play their backport files while `bp_witch_sounds` is on (`witch_on`, read only for those names).
+    fn backport_file(&mut self, id: &str, witch_on: impl FnOnce() -> bool) -> Option<String> {
+        if id.starts_with("bp.") {
+            if let Some(f) = self.backport.get_random(id) {
+                return Some(f.to_string());
+            }
+            let fallback = mc_backports::assets::sound_fallback(id)?;
+            return self.sounds.get_random(fallback).map(str::to_string);
+        }
+        if id.starts_with("mob.witch.") && witch_on() {
+            return self.backport.get_random(id).map(str::to_string);
+        }
+        None
     }
 
     /// SNDAUDIT: one `[snd]` line (see `trace_on`).
@@ -399,7 +439,14 @@ impl SoundEngine {
         if self.sound_volume == 0.0 {
             return;
         }
-        let Some(file) = self.sounds.get_random(id).map(str::to_string) else { return };
+        let file = match self.sounds.get_random(id).map(str::to_string) {
+            Some(f) => f,
+            // (BP-1: a name 1.6.4 has no file for; nothing is drawn when there is none)
+            None => match self.backport_file(id, crate::backport::witch_sounds) {
+                Some(f) => f,
+                None => return,
+            },
+        };
         if volume <= 0.0 {
             return;
         }
@@ -820,6 +867,10 @@ pub fn init(jar: &Path, game_dir: &Path, options: &crate::options::GameOptions) 
     };
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i64);
     let mut e = SoundEngine::scan(&root, out, seed);
+    // (BP-1: the Mojang files of the backports, when the folder is there)
+    if let Some(bp) = crate::backport::find_root(jar, game_dir) {
+        e.add_backport_root(&bp);
+    }
     e.print_log = std::env::var("MC_SOUND_LOG").is_ok();
     e.sound_volume = options.sound;
     e.music_volume = options.music;
@@ -845,6 +896,26 @@ pub(crate) fn install_test_engine() {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, b"x").unwrap();
     set_engine(SoundEngine::scan(&d, Box::new(NullOutput::default()), 1));
+}
+
+/// Test support: a silent engine over the legacy sound files `legacy` (`sound/<path>`) and the backports' files `backports` (`sound/<path>` below their
+/// own root).
+#[cfg(test)]
+pub(crate) fn test_engine_with_backports(legacy: &[&str], backports: &[&str]) -> SoundEngine {
+    let tmp = |files: &[&str]| {
+        let d = tempfile::tempdir().unwrap().keep();
+        for f in files {
+            let p = d.join("sound").join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        d
+    };
+    let (l, b) = (tmp(legacy), tmp(backports));
+    let mut e = SoundEngine::scan(&l, Box::new(NullOutput::default()), 1);
+    e.sound_volume = 1.0;
+    e.add_backport_root(&b);
+    e
 }
 
 /// Test support: installs a silent engine that knows the sound files `files` (`sound/<path>`, e.g. `step/grass1.ogg`), on this thread.
@@ -938,6 +1009,32 @@ mod tests {
         assert_eq!(e.music.variants("hal"), 1);
         assert_eq!(e.sounds.get_random("mob.pig.fly"), None);
         assert_eq!(e.sounds.get_random("random.click"), Some("sound/random/click.ogg"));
+    }
+
+    /// BP-1: the ender chest plays its own file when the backports have it, else the vanilla chest sound; a witch plays its files while the switch is on
+    /// and stays silent without them; nothing else changes.
+    #[test]
+    fn the_backports_sounds_are_looked_up_with_a_vanilla_fallback() {
+        let legacy = ["random/chestopen.ogg", "random/chestclosed.ogg", "mob/pig/say1.ogg"];
+        let mut e = test_engine_with_backports(&legacy, &["bp/enderchest/open.ogg", "mob/witch/idle1.ogg", "mob/witch/idle2.ogg"]);
+        let at = |e: &mut SoundEngine, id: &str| {
+            let n = e.log.len();
+            e.play(id, 0.0, 0.0, 0.0, 1.0, 1.0);
+            e.log.get(n).map(|p| p.file.clone())
+        };
+        assert_eq!(at(&mut e, "bp.enderchest.open").as_deref(), Some("backports/sound/bp/enderchest/open.ogg"), "its own file");
+        assert_eq!(at(&mut e, "bp.enderchest.close").as_deref(), Some("sound/random/chestclosed.ogg"), "no file: the vanilla chest sound");
+        assert!(at(&mut e, "mob.witch.idle").unwrap().starts_with("backports/sound/mob/witch/idle"), "the witch has a voice");
+        assert_eq!(at(&mut e, "mob.witch.hurt"), None, "a witch sound without a file is silent, as in 1.6.4");
+        assert_eq!(at(&mut e, "mob.pig.say").as_deref(), Some("sound/mob/pig/say1.ogg"), "1.6.4's own names are untouched");
+        // the witch switch off: silent even with the files
+        assert_eq!(e.backport_file("mob.witch.idle", || false), None);
+        assert!(e.backport_file("mob.witch.idle", || true).is_some());
+        // a PC without the backports' files: the fallback only, the witch silent
+        let mut bare = test_engine_with_backports(&legacy, &[]);
+        assert_eq!(at(&mut bare, "bp.enderchest.open").as_deref(), Some("sound/random/chestopen.ogg"));
+        assert_eq!(at(&mut bare, "mob.witch.idle"), None);
+        assert_eq!(at(&mut bare, "bp.nothing"), None, "an unknown backport name has no fallback");
     }
 
     #[test]

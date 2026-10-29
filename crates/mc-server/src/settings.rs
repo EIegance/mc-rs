@@ -109,6 +109,8 @@ pub struct DedicatedSettings {
     /// The extension `modern-trapdoors` (not a vanilla property): trapdoors place on floors and ceilings and need no supporting block.
     /// Default false (vanilla); read only when the file has the key, and never written back.
     pub modern_trapdoors: bool,
+    /// The backports (`bp-master` and the `bp-*` keys; BP-1, extensions, all on unless a key says false). Never added to the file.
+    pub backports: mc_backports::Backports,
     /// The extension `max-lod-render-distance` (SRV-RD groundwork, not a vanilla property): the farthest distance, in chunks, a future level-of-detail
     /// renderer may be offered to clients, 0..=80. 0 (the default, and when the file lacks the key) = off. Nothing uses it yet.
     pub max_lod_render_distance: i32,
@@ -214,6 +216,18 @@ impl DedicatedSettings {
         };
         let server_relight = p.contains("server-relight") && p.get_bool("server-relight", false);
         let modern_trapdoors = p.contains("modern-trapdoors") && p.get_bool("modern-trapdoors", false);
+        // (each key is read only when present: an absent key is on, and the file does not gain it)
+        let backports = {
+            let mut values = std::collections::HashMap::new();
+            let keys = std::iter::once(mc_backports::features::MASTER_SERVER_KEY.to_string()).chain(mc_backports::Feature::ALL.iter().map(|f| f.server_key()));
+            for key in keys {
+                if p.contains(&key) {
+                    let v = p.get_bool(&key, true);
+                    values.insert(key, v);
+                }
+            }
+            mc_backports::Backports::from_server_props(&|key| values.get(key).copied())
+        };
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
@@ -268,6 +282,7 @@ impl DedicatedSettings {
             mob_caps,
             server_relight,
             modern_trapdoors,
+            backports,
             max_lod_render_distance,
             simulation_distance,
             share_skins,

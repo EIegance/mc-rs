@@ -370,6 +370,12 @@ pub fn option_hints() -> bool {
     with(|s| s.effective("option_hints", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(false)
 }
 
+/// A boolean key as the file (or `MC_OPT_<KEY>`) says it; `None`: the key is not set (it has its default) or is no boolean. The Backports switches
+/// have no typed view, so the game reads them here.
+pub fn bool_value(key: &str) -> Option<bool> {
+    with(|s| s.effective(key, &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v))
+}
+
 /// Looks at the file's modification time (at most once a second) and applies what a launcher edit changed: the keys that differ go through the
 /// typed views as the in-game edits do (the live ones take effect at once; the ones for the next world or a restart wait as they do for an edit).
 pub fn poll() {
