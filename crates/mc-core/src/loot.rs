@@ -10,6 +10,7 @@
 //! under the test switch [`force_vanilla`], which sends them through the vanilla tables so the oracle tests prove the encoding.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use mc_content::loot::{self as cl, Cmp, Cond, Entry, EntryKind, Func, FuncKind, LootTable, Num, Pool};
@@ -34,10 +35,18 @@ impl Context {
     }
 }
 
-/// The test switch: `MC_LOOT_FORCE_TABLES=1` sends every vanilla loot site through its vanilla table (the draws must not change).
+static FORCED: AtomicBool = AtomicBool::new(false);
+
+/// The test switch: `MC_LOOT_FORCE_TABLES=1` (or [`force_vanilla_tables`]) sends every vanilla loot site through its vanilla table, so the oracle
+/// tests prove the tables roll like 1.6.4 (the draws must not change). Off in the game.
 pub fn force_vanilla() -> bool {
-    static FORCE: OnceLock<bool> = OnceLock::new();
-    *FORCE.get_or_init(|| std::env::var("MC_LOOT_FORCE_TABLES").is_ok_and(|v| v == "1"))
+    static ENV: OnceLock<bool> = OnceLock::new();
+    FORCED.load(Ordering::Relaxed) || *ENV.get_or_init(|| std::env::var("MC_LOOT_FORCE_TABLES").is_ok_and(|v| v == "1"))
+}
+
+/// Turns the test switch on or off for this process.
+pub fn force_vanilla_tables(on: bool) {
+    FORCED.store(on, Ordering::Relaxed);
 }
 
 /// The tables of a world's content packs, and which vanilla tables they replace.
@@ -498,15 +507,13 @@ mod tests {
 
     #[test]
     fn a_custom_table_rolls_by_its_weights() {
-        let t = one_pool(Num::Const(1.0), vec![Entry::item("iron_ingot", 3), Entry::item("gold_ingot", 1)]);
+        let t = one_pool(Num::Const(4000.0), vec![Entry::item("iron_ingot", 3), Entry::item("gold_ingot", 1)]);
         let (mut iron, mut gold) = (0, 0);
-        for seed in 0..4000 {
-            for s in roll_all(t.clone(), seed, &Context::default()) {
-                match s.id {
-                    265 => iron += 1,
-                    266 => gold += 1,
-                    other => panic!("item {other}"),
-                }
+        for s in roll_all(t, 12345, &Context::default()) {
+            match s.id {
+                265 => iron += 1,
+                266 => gold += 1,
+                other => panic!("item {other}"),
             }
         }
         assert_eq!(iron + gold, 4000);

@@ -239,6 +239,42 @@ fn terrain_fit_and_air_and_loot_table() {
     }
 }
 
+/// ST-6: a chest of a structure with a loot table is filled from the world's table, the same every time at the same place.
+#[test]
+fn a_structure_chest_with_a_loot_table_is_filled_from_it() {
+    use mc_content::loot::{Entry, Func, FuncKind, LootTable, Num, Pool, WorldLoot};
+    let mut def = village_def();
+    def.loot_table = "p:loot".into();
+    let ps = PreparedStructure::new("p:hut", &def, &hut()).unwrap();
+    let (w, h, l) = ps.dims(0);
+    let b = StructureBox::new(30, 100, 20, 30 + w - 1, 100 + h - 1, 20 + l - 1);
+    let clip = StructureBox::columns(0, 0, 47, 47);
+    let mut table = Entry::item("emerald", 1);
+    table.functions.push(Func::new(FuncKind::SetCount { count: Num::Const(3.0), add: false, max_per_looting: 0 }));
+    let mut wl = WorldLoot::default();
+    wl.tables.insert("p:loot".into(), LootTable { pools: vec![Pool { rolls: Num::Const(4.0), entries: vec![table], ..Pool::default() }], ..LootTable::default() });
+    let (reg, problems) = crate::loot::LootRegistry::build(&wl);
+    assert!(problems.is_empty(), "{problems:?}");
+    let reg = Arc::new(reg);
+    let contents = |reg: Option<Arc<crate::loot::LootRegistry>>| -> Vec<(i32, i32)> {
+        let mut world = world_with(5, None, true);
+        load(&mut world, 0, 0, 3);
+        world.set_loot(reg);
+        place(&mut world, &ps, 0, false, &b, false, &clip);
+        let chest = (30..30 + w).flat_map(|x| (20..20 + l).map(move |z| (x, z))).find(|&(x, z)| world.get_block(x, 101, z) == 54).expect("the chest");
+        match world.get_block_entity(chest.0, 101, chest.1) {
+            Some(crate::block_entity::BlockEntity::Chest(c)) => c.inventory.iter().flatten().map(|s| (s.id, s.size)).collect(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let filled = contents(Some(reg.clone()));
+    assert!(!filled.is_empty() && filled.len() <= 4, "{filled:?}");
+    assert!(filled.iter().all(|&(id, n)| id == 388 && n == 3), "{filled:?}");
+    assert_eq!(filled, contents(Some(reg)), "the same chest at the same place");
+    // a table nobody defines leaves the chest empty (the earlier behaviour)
+    assert!(contents(None).is_empty());
+}
+
 /// Placing chunk by chunk gives the blocks of placing at once.
 #[test]
 fn placing_chunk_by_chunk_equals_placing_at_once() {
