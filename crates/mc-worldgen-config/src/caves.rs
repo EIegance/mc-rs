@@ -135,6 +135,11 @@ impl ExtraKind {
         }
     }
 
+    /// Whether the kind changes only the rows `min_y ..= max_y` of its carver (the WG-CAVES2 kinds do; the three F6 kinds reach past them with their shapes).
+    pub fn clips_to_rows(self) -> bool {
+        !matches!(self, ExtraKind::Caverns | ExtraKind::NoiseCaves | ExtraKind::Shafts)
+    }
+
     /// Whether the kind is a noise field (cheese, noodles, sheets, recipe, fluid zone): its cells are a function of the position alone.
     pub fn is_field(self) -> bool {
         matches!(self, ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Sheets | ExtraKind::Recipe | ExtraKind::FluidZone)
