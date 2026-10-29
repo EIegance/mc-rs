@@ -6,7 +6,7 @@ use crate::handler::with_player;
 use crate::Net;
 use mc_core::entity::Entity;
 use mc_core::world::World;
-use mc_net::packets_gen::{BlockMiningProgress, EntityAnimation, Stat, WorldEvent};
+use mc_net::packets_gen::{BlockMiningProgress, EntityAnimation, WorldEvent};
 
 /// `ServerPlayerInteractionManager`'s mining state.
 #[derive(Clone, Debug)]
@@ -34,8 +34,7 @@ impl Net {
     /// Nothing with the backport off.
     pub(crate) fn bp_stat(&mut self, world: &World, idx: usize, stat: i32, amount: i32) {
         if amount != 0 && world.more_stats() {
-            let tick = self.ticks;
-            self.send(idx, tick, &Stat { statId: stat, value: amount });
+            self.send_stat(world, idx, stat, amount);
         }
     }
 
@@ -320,7 +319,6 @@ impl Net {
         }
         // the held item: canMineBlock decided before it wears; ItemStack.mineBlock (the broken-item stat, then the
         // used-item stat), an emptied stack leaves the hand
-        let tick = self.ticks;
         let (can, used, broken, held_id) = with_player(world, eid, |w, p| {
             let held = p.inventory.items[p.selected_slot as usize].clone();
             let can = World::player_can_mine_with(held.as_ref(), id);
@@ -331,12 +329,12 @@ impl Net {
         if let Some(hid) = held_id {
             if broken {
                 if let Some(stat) = broken_stat(hid) {
-                    self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                    self.send_stat(world, idx, stat, 1);
                 }
             }
             if used {
                 if let Some(stat) = used_stat(hid) {
-                    self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                    self.send_stat(world, idx, stat, 1);
                 }
             }
             with_player(world, eid, |_w, p| {
@@ -354,13 +352,13 @@ impl Net {
             }
             if !stat_after_drops {
                 if let Some(stat) = mined_stat(id) {
-                    self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                    self.send_stat(world, idx, stat, 1);
                 }
             }
             self.drain_entity_events(world);
             if stat_after_drops {
                 if let Some(stat) = mined_stat(id) {
-                    self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                    self.send_stat(world, idx, stat, 1);
                 }
             }
         }
@@ -735,7 +733,7 @@ impl Net {
                         let gone = with_player(world, eid, |_w, p| p.inventory.items[sel].as_ref().is_none_or(|s| s.size == 0));
                         if gone {
                             if let Some(stat) = broken_stat(id) {
-                                self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                                self.send_stat(world, idx, stat, 1);
                             }
                         }
                     }
@@ -786,7 +784,7 @@ impl Net {
                         let gone = with_player(world, eid, |_w, p| p.inventory.items[sel].as_ref().is_none_or(|s| s.size == 0));
                         if gone && used.is_some() {
                             if let Some(stat) = broken_stat(id) {
-                                self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                                self.send_stat(world, idx, stat, 1);
                             }
                         }
                     }
@@ -794,7 +792,7 @@ impl Net {
                     if let Some(id) = held_id {
                         if self.players[idx].teleported && used.is_some() {
                             if let Some(stat) = used_stat(id) {
-                                self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                                self.send_stat(world, idx, stat, 1);
                             }
                         }
                     }
