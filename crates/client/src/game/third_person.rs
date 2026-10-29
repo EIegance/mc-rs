@@ -174,6 +174,9 @@ pub fn pose_before(b: &mut PlayerEntity) {
 pub fn ride_tick(b: &mut PlayerEntity, counted: bool) {
     // (`PlayerEntity.tick` ends with the local minutes-played statistic)
     b.local_stat(mc_core::stats::MINUTES_PLAYED, 1);
+    if mc_core::bp_ext::render::is(mc_backports::Feature::MoreStats) {
+        b.local_tick_stats_bp();
+    }
     let ticks = b.base.ticks;
     {
         let (e, l) = (&mut b.base, &mut b.living);

@@ -85,8 +85,9 @@ pub struct ExtOptions {
     pub survival_pick_block: bool,
     /// Each world and server has its own achievements and statistics (`--stats-per-world`, `MC_STATS_PER_WORLD`).
     pub stats_per_world: bool,
-    /// The Statistics button opens the modern-style statistics screen (tabs General / Items / Mobs) instead of vanilla's (`--modern-stats-screen`,
-    /// `MC_MODERN_STATS_SCREEN`; EXT-STATS; default off). The parity mode `vanilla_menus` always shows vanilla's.
+    /// The Statistics button opens the modern-style statistics screen (tabs General / Items / Mobs, and Blocks with `bp_more_stats`) instead of
+    /// vanilla's (`--modern-stats-screen`, `MC_MODERN_STATS_SCREEN`; EXT-STATS; default on since BP-4). The parity mode `vanilla_menus` always
+    /// shows vanilla's.
     pub modern_stats_screen: bool,
     /// The skin goes to the server for the other Rust players (`--no-share-skin` turns it off).
     pub share_skin: bool,
@@ -164,7 +165,7 @@ impl Default for ExtOptions {
             instant_travel: true,
             survival_pick_block: true,
             stats_per_world: false,
-            modern_stats_screen: false,
+            modern_stats_screen: true,
             share_skin: true,
             entity_distance: 100,
             perf_layer: true,
@@ -669,7 +670,7 @@ mod tests {
             instant_travel: false,
             survival_pick_block: false,
             stats_per_world: false,
-            modern_stats_screen: true,
+            modern_stats_screen: false,
             share_skin: false,
             entity_distance: 250,
             perf_layer: false,
@@ -932,13 +933,13 @@ taau_sharpness=30");
     #[test]
     fn the_launchers_flags_and_variables_give_its_settings() {
         // what `launcher::game::client_command` passes for the sample settings (the values it always sets)
-        let args: Vec<String> = ["--ctrl-sprint", "--modern-stats-screen", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on", "--cull-leaves", "3", "--render-scale", "75", "--upscaler", "nearest"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["--ctrl-sprint", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off", "--skin-transparency", "on", "--cull-leaves", "3", "--render-scale", "75", "--upscaler", "nearest"].iter().map(|s| s.to_string()).collect();
         let env = |n: &str| {
             Some(match n {
                 "MC_BG_FPS" => "20",
                 "MC_UNCAPPED_FPS" => "1",
                 "MC_CTRL_SPRINT" => "1",
-                "MC_MODERN_STATS_SCREEN" => "1",
+                "MC_MODERN_STATS_SCREEN" => "0",
                 "MC_INSTANT_TRAVEL" => "0",
                 "MC_ENTITY_DISTANCE" => "2.5",
                 "MC_OCCLUSION_CULLING" => "0",

@@ -2548,6 +2548,16 @@ impl PlayerEntity {
         }
     }
 
+    /// `bp_more_stats`: the counters the client's body keeps per tick (time since the last death and rest, time spent sneaking).
+    pub fn local_tick_stats_bp(&mut self) {
+        use crate::bp_ext::stats as bs;
+        self.local_stat(bs::TIME_SINCE_DEATH, 1);
+        self.local_stat(bs::TIME_SINCE_REST, 1);
+        if self.base.sneaking {
+            self.local_stat(bs::SNEAK_TIME, 1);
+        }
+    }
+
     /// `PlayerEntity.getEquipment(slot)`: 0 the selected hotbar item, 1-4 the armour.
     pub fn equipment(&self, slot: usize) -> Option<&crate::item::ItemStack> {
         if slot == 0 {
@@ -3040,6 +3050,8 @@ pub struct LivingBase {
     pub fire_protection: i32,
     /// `OcelotEntity.takeDamage` stops the sitting (like a wolf's).
     pub is_ocelot: bool,
+    /// `Entities.getId` of the mob (`bp_more_stats`: the per-mob kill counters); 0 for a player and anything that is no mob.
+    pub mob_type: i32,
     /// The maximum health attribute's base when it has modifiers (a leader zombie's "Leader zombie bonus"), and those
     /// modifiers; `max_health` is the computed value.
     pub health_base: Option<f64>,
@@ -3228,6 +3240,7 @@ impl Clone for LivingBase {
             damage_flags: self.damage_flags.clone(),
             fire_protection: self.fire_protection.clone(),
             is_ocelot: self.is_ocelot.clone(),
+            mob_type: self.mob_type,
             health_base: self.health_base.clone(),
             health_mods: self.health_mods.clone(),
             reinforcements: self.reinforcements.clone(),
@@ -3395,6 +3408,7 @@ impl LivingBase {
             damage_flags: _,
             fire_protection: _,
             is_ocelot: _,
+            mob_type: _,
             health_base: _,
             health_mods: _,
             reinforcements: _,
@@ -3546,6 +3560,7 @@ impl LivingBase {
         self.damage_flags.clone_from(&source.damage_flags);
         self.fire_protection.clone_from(&source.fire_protection);
         self.is_ocelot.clone_from(&source.is_ocelot);
+        self.mob_type = source.mob_type;
         self.health_base.clone_from(&source.health_base);
         self.reinforcements.clone_from(&source.reinforcements);
         self.view_attack_target.clone_from(&source.view_attack_target);
@@ -3860,6 +3875,7 @@ impl LivingBase {
             damage_flags: DamageFlags::default(),
             fire_protection: 0,
             is_ocelot: false,
+            mob_type: 0,
             health_base: None,
             health_mods: ModList::new().into(),
             kb_resist: 0.0,
