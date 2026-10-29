@@ -51,7 +51,7 @@ pub fn client_settings(ctx: &Ctx) -> Settings {
 
 /// What the connect thread found: the socket, or (SRV-UPDATE) a server whose announced update this build needs.
 enum Opened {
-    Conn(Result<Connection, OpenError>),
+    Conn(Box<Result<Connection, OpenError>>),
     Update(mc_update::announce::Announce),
 }
 
@@ -90,10 +90,10 @@ impl ConnectScreen {
                     let _ = tx.send(Opened::Update(a));
                     return;
                 }
-                let _ = tx.send(Opened::Conn(match u16::try_from(p) {
+                let _ = tx.send(Opened::Conn(Box::new(match u16::try_from(p) {
                     Ok(port) => Remote::open(&h, port),
                     Err(_) => Err(OpenError::Other(format!("java.lang.IllegalArgumentException: port out of range:{p}"))),
-                }));
+                })));
             })
             .expect("thread");
         Self { base: Base::default(), host, port, username: ctx.local.name.clone(), settings: client_settings(ctx), state: State::Connecting(rx) }
@@ -114,18 +114,20 @@ impl Screen for ConnectScreen {
     fn tick(&mut self, ctx: &mut Ctx) {
         match std::mem::replace(&mut self.state, State::Finished) {
             State::Connecting(rx) => match rx.try_recv() {
-                Ok(Opened::Conn(Ok(conn))) => {
-                    let remote = Remote::new(conn, &self.host, self.port, &self.username, self.settings.clone());
-                    self.state = State::LoggingIn(Box::new(remote));
-                }
+                Ok(Opened::Conn(opened)) => match *opened {
+                    Ok(conn) => {
+                        let remote = Remote::new(conn, &self.host, self.port, &self.username, self.settings.clone());
+                        self.state = State::LoggingIn(Box::new(remote));
+                    }
+                    Err(e) => {
+                        let reason = open_failure(&e, &self.host);
+                        eprintln!("[net] connect failed: {reason}");
+                        self.failed(ctx, reason);
+                    }
+                },
                 Ok(Opened::Update(a)) => {
                     let address = crate::server_update::join_address(&self.host, self.port);
                     ctx.pending = Some(Action::Replace(Box::new(crate::server_update::PromptScreen::new(address, a))));
-                }
-                Ok(Opened::Conn(Err(e))) => {
-                    let reason = open_failure(&e, &self.host);
-                    eprintln!("[net] connect failed: {reason}");
-                    self.failed(ctx, reason);
                 }
                 Err(mpsc::TryRecvError::Empty) => self.state = State::Connecting(rx),
                 Err(mpsc::TryRecvError::Disconnected) => self.failed(ctx, "java.lang.Exception: the connection thread failed".into()),
