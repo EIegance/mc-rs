@@ -35,7 +35,7 @@ pub static PAGES: &[Page] = &[
     page(Particles, "Particles", Some(LowEnd), "Particles..."),
     page(Sounds, "Music & Sounds", None, "Music & Sounds..."),
     page(QualityOfLife, "Quality of Life", None, "Quality of Life..."),
-    page(Zoom, "Zoom", Some(QualityOfLife), "Zoom..."),
+    page(Zoom, "Camera", Some(QualityOfLife), "Camera..."),
     page(LightOverlay, "Light Overlay", Some(QualityOfLife), "Light Overlay..."),
     page(Hud, "HUD", Some(QualityOfLife), "HUD..."),
     page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
@@ -469,6 +469,15 @@ pub static SETTINGS: &[Setting] = &[
     choice("zoom_hide", Zoom, "Zoom Hides", ZOOM_HIDES, "nothing", Live)
         .env(&["MC_GFX_ZOOM_HIDE"])
         .hint("What the HUD leaves out while zoomed: the crosshair, everything else, or both."),
+    // ---- Quality of Life > Camera (the Zoom page, which takes the orbit camera too: Quality of Life holds twelve controls already) ----
+    tog("orbit_cam", Zoom, "Orbit Camera", "on", Live)
+        .hint("The orbit key (V, set in Controls) swings the view out to look at yourself from every side; off disables it."),
+    slider("orbit_min_distance", Zoom, "Orbit Min Dist", 2, 8, 1, "", "4", Live)
+        .hint("The closest the orbit camera comes to you, in blocks, when the wheel zooms in."),
+    slider("orbit_max_distance", Zoom, "Orbit Max Dist", 8, 24, 1, "", "16", Live)
+        .hint("The farthest the orbit camera goes from you, in blocks, when the wheel zooms out."),
+    slider("orbit_fov", Zoom, "Orbit FOV", 50, 100, 1, "%", "100", Live)
+        .hint("How much of the normal field of view the orbit camera keeps; less looks flatter, more like an isometric view."),
     // ---- Quality of Life > HUD (HUD-FADE; the FPS Counter moved here from Quality of Life, which held 12 controls already) ----
     tog("fps_overlay", Hud, "FPS Counter", "off", Live)
         .env(&["MC_GFX_FPS_OVERLAY"])

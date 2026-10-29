@@ -324,7 +324,7 @@ impl ControlsScreen {
     }
 
     /// The key bindings listed: all, or vanilla's fourteen in the parity mode (`options::vanilla_menus`; the zoom key is the fifteenth, the light overlay key the sixteenth).
-    /// The sort key (the seventeenth, EXT-SORT-3) and the deposit key (the eighteenth, EXT-SORT-9) are listed only while Inventory Sorting is on: with it off the screen is the sixteen rows it was.
+    /// The orbit camera key is the seventeenth (ORBIT-CAM). The sort key (the eighteenth, EXT-SORT-3) and the deposit key (the nineteenth, EXT-SORT-9) are listed only while Inventory Sorting is on: with it off the screen is the seventeen rows.
     fn rows(ctx: &Ctx) -> usize {
         if crate::options::vanilla_menus() {
             ctx.options.keys.len().min(14)
@@ -335,9 +335,9 @@ impl ControlsScreen {
         }
     }
 
-    /// The rows' vertical pitch: vanilla's 24, or 21 with the seventeenth key (nine rows of two from `height / 6 - 12` would put Done past 240 px).
+    /// The rows' vertical pitch: vanilla's 24, or 21 with the seventeenth key on (nine rows of two from `height / 6 - 12` would put Done past 240 px).
     fn pitch(ctx: &Ctx) -> i32 {
-        if Self::rows(ctx) > crate::inv_sort::KEY_INDEX { 21 } else { 24 }
+        if Self::rows(ctx) > 16 { 21 } else { 24 }
     }
 
     /// The rows' vertical pitch: vanilla's 24 (kept for all keys). The top of the rows is vanilla's `height / 6`; with the zoom and light overlay
@@ -354,6 +354,7 @@ impl ControlsScreen {
             crate::light_overlay::KEY_NAME => "Light Overlay".to_string(),
             crate::inv_sort::KEY_NAME => "Sort".to_string(),
             crate::inv_sort::DEPOSIT_KEY_NAME => "Deposit".to_string(),
+            crate::orbit_cam::KEY_NAME => "Orbit Camera".to_string(),
             name => ctx.lang.translate(name),
         }
     }
@@ -394,7 +395,7 @@ impl Screen for ControlsScreen {
         let n = Self::rows(ctx);
         for i in 0..n {
             let code = ctx.options.keys[i].code;
-            let clash = (0..n).any(|j| j != i && ctx.options.keys[j].code == code);
+            let clash = (0..n).any(|j| j != i && ctx.options.keys[j].code == code && !crate::orbit_cam::share_a_key(ctx.options.keys[i].name, ctx.options.keys[j].name));
             self.base.buttons[i].message = if self.selected == i as i32 {
                 "\u{a7}f> \u{a7}e??? \u{a7}f<".into()
             } else if clash {

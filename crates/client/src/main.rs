@@ -125,6 +125,7 @@ mod occlusion_audit;
 mod multiplayer;
 mod server_ping;
 mod options;
+mod orbit_cam;
 mod options_screens;
 mod particles;
 mod pick_block;
@@ -247,6 +248,8 @@ pub struct Ctx {
     pub mouse_down: bool,
     /// `Mouse.isButtonDown(1)` (holding food eats it).
     pub mouse_right: bool,
+    /// `Mouse.isButtonDown(2)`: held, the orbit camera (ORBIT-CAM) turns round the player.
+    pub mouse_middle: bool,
     /// The death screen's Respawn was pressed: the game makes a new player at the next tick.
     pub respawn: bool,
     /// `GameRenderer.lastFov` / `movementFovMultiplier`: the FOV multiplier of the camera entity's speed (0 at launch).
@@ -1786,11 +1789,13 @@ impl App {
                 // in the game: left breaks, right places / uses
                 let pick_button = self.ctx.as_ref().unwrap().options.keys[12].code + 100;
                 if let Some(g) = self.game.as_mut() {
+                    // (ORBIT-CAM: the player stands still while the orbit view is on; the middle button orbits)
+                    let orbit = g.orbit_active();
                     match button {
-                        0 => g.break_block(),
-                        1 => g.use_item(),
+                        0 if !orbit => g.break_block(),
+                        1 if !orbit => g.use_item(),
                         // the pick item key (the middle button): `Minecraft.doPick()`
-                        b if b == pick_button => g.pick_block(),
+                        b if b == pick_button && !orbit => g.pick_block(),
                         _ => {}
                     }
                 }
@@ -1815,7 +1820,7 @@ impl App {
                     // the drop key (Q): one item of the held stack; with Control all of it (`player.dropItem(Screen.isControlDown())`)
                     c if c == self.ctx.as_ref().unwrap().options.keys[8].code => {
                         let whole = self.ctx.as_ref().unwrap().ctrl;
-                        if let Some(g) = self.game.as_mut() {
+                        if let Some(g) = self.game.as_mut().filter(|g| !g.orbit_active()) {
                             g.drop_item(whole);
                         }
                     }
@@ -1827,6 +1832,12 @@ impl App {
                     }
                     // the light overlay key (F9; EXT-LIGHTOV, not vanilla: the parity mode has none)
                     c if c == self.ctx.as_ref().unwrap().options.keys[light_overlay::KEY_INDEX].code && !options::vanilla_menus() => light_overlay::toggle(),
+                    // the orbit camera key (V; ORBIT-CAM, not vanilla): this branch is the game with no screen open
+                    c if orbit_cam::key_acts(c, self.ctx.as_ref().unwrap().options.keys[orbit_cam::KEY_INDEX].code, self.stack.is_empty(), orbit_cam::params().enabled && !options::vanilla_menus()) => {
+                        if let Some(g) = self.game.as_mut() {
+                            g.toggle_orbit();
+                        }
+                    }
                     // the inventory key (E)
                     c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),
                     // the chat key (T) and the command key (/): `new ChatScreen()` / `new ChatScreen("/")`
@@ -4451,6 +4462,7 @@ impl ApplicationHandler for App {
             world_hardcore: false,
             mouse_down: false,
             mouse_right: false,
+            mouse_middle: false,
             respawn: false,
             movement_fov: std::cell::Cell::new((0.0, 0.0)),
             wake_up: false,
@@ -4517,6 +4529,11 @@ impl ApplicationHandler for App {
                 if b == 1 {
                     if let Some(ctx) = self.ctx.as_mut() {
                         ctx.mouse_right = pressed;
+                    }
+                }
+                if b == 2 {
+                    if let Some(ctx) = self.ctx.as_mut() {
+                        ctx.mouse_middle = pressed;
                     }
                 }
                 self.inputs.push(Input::Button { x: self.mouse.0, y: self.mouse.1, button: b, pressed });

@@ -1339,7 +1339,9 @@ impl Game {
         if let Some(r) = self.remote.as_mut() {
             r.inter.update_slot(&mut r.net, selected);
         }
-        let holding = playing && ctx.mouse_down && !self.is_dead();
+        // (ORBIT-CAM, not vanilla: no attacking, mining or using while the orbit view is on)
+        let orbit = self.orbit.is_some();
+        let holding = playing && !orbit && ctx.mouse_down && !self.is_dead();
         // `handleMouseDown`: the button not held resets the cooldown; while it runs nothing else happens (not even the stop of a dig)
         if !holding {
             self.attack_cooldown = 0;
@@ -1537,11 +1539,11 @@ impl Game {
         // (SNDAUDIT: the right button is read at the end of this tick, which the original reads at the start of the next one: the sounds it makes are
         // stamped `b=1`, the harness counts them in the next tick)
         crate::sound::with(|e| e.trace_bias = 1);
-        if playing && ctx.mouse_right && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) && self.remote.as_ref().is_some_and(|r| r.use_state.is_none()) {
+        if playing && !orbit && ctx.mouse_right && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) && self.remote.as_ref().is_some_and(|r| r.use_state.is_none()) {
             self.use_item();
         }
         // `Minecraft.runTick`: the button released while an item is used: `stopUsingHand`
-        if !ctx.mouse_right {
+        if !ctx.mouse_right || orbit {
             let slot = self.player.borrow().selected as i32;
             let mut released = false;
             if let Some(r) = self.remote.as_mut() {

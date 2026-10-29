@@ -52,6 +52,7 @@ pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions,
     }
     m.insert("option_hints".to_string(), if option_hints { "on" } else { "off" }.to_string());
     m.extend(crate::inv_sort::words());
+    m.extend(crate::orbit_cam::words());
     Values(m)
 }
 
@@ -75,7 +76,7 @@ pub fn apply(ctx: &mut Ctx, edits: &[(&'static Setting, Edit)], env: Env) {
             Edit::Remove => None,
             Edit::Default => s.default_value(env.vulkan_running, env.perf_layer_build).map(str::to_string),
         };
-        if s.key == "option_hints" || crate::inv_sort::KEYS.contains(&s.key) {
+        if s.key == "option_hints" || crate::inv_sort::KEYS.contains(&s.key) || crate::orbit_cam::KEYS.contains(&s.key) {
             settings_store::with(|st| st.set(s.key, word.as_deref()));
             settings_store::save_if_dirty();
         } else if ext_options::KEYS.contains(&s.key) {

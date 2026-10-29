@@ -297,7 +297,7 @@ fn the_file_lists_only_the_values_that_differ_from_the_defaults_and_keeps_unknow
     let keys: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
     // registry order (Details before Zoom), the unknown key last
     assert_eq!(keys, ["clouds=off", "zoom_amount=6", "future_key=1"], "{text}");
-    assert!(text.contains("# [Fog, Sky & Clouds]\nclouds=off\n") && text.contains("# [Zoom]\nzoom_amount=6\n"), "{text}");
+    assert!(text.contains("# [Fog, Sky & Clouds]\nclouds=off\n") && text.contains("# [Camera]\nzoom_amount=6\n"), "{text}");
     // back to the default: the line goes
     assert!(store.set("clouds", Some("on")));
     assert!(!std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap().contains("clouds"));
