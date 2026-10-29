@@ -36,9 +36,7 @@ pub fn apply_attributes(l: &mut LivingBase, a: &Attributes, heal: bool) {
     let health = if a.health_value > 0.0 && base > 0.0 { a.health_value / base } else { a.health };
     if set_modifier(&mut l.health_mods, HEALTH_UUID, HEALTH_NAME, 2, health - 1.0) {
         l.max_health = attribute_value(base, &l.health_mods) as f32;
-        if heal {
-            l.set_health(l.max_health);
-        } else if l.health > l.max_health {
+        if heal || l.health > l.max_health {
             l.set_health(l.max_health);
         }
     }
