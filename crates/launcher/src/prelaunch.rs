@@ -348,6 +348,7 @@ mod tests {
         let server = UpdateServer::new(updates, 5, Some(pk)).with_rate(0);
         let a = server.announce().unwrap();
         let addr = game_port(server);
+        std::fs::create_dir_all(d.path().join("install")).unwrap();
         let make = |an: &Announce| -> Result<Job, String> {
             Ok(Job {
                 address: addr.clone(),
@@ -390,7 +391,7 @@ mod tests {
                 relaunch: Relaunch::default(),
             })
         };
-        let mut p = PreLaunch { address: addr, step: Step::Ask { announce: a.clone(), always: false }, repaint: Arc::new(|| {}) };
+        let mut p = PreLaunch { address: addr.clone(), step: Step::Ask { announce: a.clone(), always: false }, repaint: Arc::new(|| {}) };
         p.begin_download(&a, &make);
         wait_for(|| p.pump(false, &make) == Out::Wait && matches!(p.step, Step::Failed(_)));
         assert!(!d.path().join("game").join(mc_update::bundle::STAGING_DIR).exists(), "nothing was staged");
