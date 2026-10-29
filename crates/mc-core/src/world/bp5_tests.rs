@@ -8,7 +8,7 @@ use crate::entity::{Entity, Goal, MobKind, PlayerEntity};
 use crate::item::ItemStack;
 use mc_backports::{Backports, Feature};
 
-/// A plateau of `fill` (y 0..=63) over 3 x 3 chunks, the backports `b`, animals kept, and a survival player at (8.5, 64, 8.5).
+/// A plateau of `fill` (y 0..=63) over 7 x 7 chunks, the backports `b`, animals kept, and a survival player at (8.5, 64, 8.5).
 fn plateau(b: Backports, fill: u8) -> (World, PlayerEntity) {
     let mut w = World::new(true);
     let mut blocks = vec![0u8; 16 * 16 * 256];
@@ -19,8 +19,9 @@ fn plateau(b: Backports, fill: u8) -> (World, PlayerEntity) {
             }
         }
     }
-    for cx in -1..=1 {
-        for cz in -1..=1 {
+    // (an entity ticks only with the 65 x 65 blocks around it loaded)
+    for cx in -3..=3 {
+        for cz in -3..=3 {
             w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
         }
     }
