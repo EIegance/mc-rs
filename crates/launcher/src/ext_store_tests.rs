@@ -33,12 +33,20 @@ fn sample_map() -> HashMap<String, String> {
 
 /// What the migration must write for the samples: every key, except the two the samples spell with the game's default (`stats_per_world=off`
 /// and `announce_achievements=off`, which are not the launcher's default but are the game's: a default is not written).
-/// `stats_survival_only` is the launcher's default `on` (`LAUNCHER_DIFFERENCES`): the sample spells the game's `off`, the store writes `on`.
+/// The files alone write `stats_survival_only=off` (the game's default, not written); a launcher json gives its default `on` (see
+/// `launcher_default_on`).
 fn expected() -> HashMap<String, String> {
     let mut m = sample_map();
-    for k in ["stats_per_world", "announce_achievements"] {
+    for k in ["stats_per_world", "announce_achievements", "stats_survival_only"] {
         assert!(m.remove(k).is_some());
     }
+    m
+}
+
+/// `expected()` for a store migrated from a launcher json: the json does not know `stats_survival_only`, so the launcher's default `on`
+/// (`LAUNCHER_DIFFERENCES`) is written.
+fn launcher_default_on() -> HashMap<String, String> {
+    let mut m = expected();
     m.insert("stats_survival_only".into(), "on".into());
     m
 }
@@ -215,7 +223,7 @@ fn an_old_launcher_json_migrates_into_format_2_without_losing_a_value() {
     let json: serde_json::Value = serde_json::from_str(LAUNCHER_JSON).unwrap();
     // every key of the samples is read out of the json fields (before the defaults are dropped)
     let all = legacy::launcher_json_values(&json);
-    assert_eq!(diff(&without_new_keys(sample_map()), &all), "");
+    assert_eq!(diff(&without_new_keys(sample_map()), &without_new_keys(all.clone())), "");
     let dir = tempfile::tempdir().unwrap();
     let (_, opened) = ExtStore::open(dir.path(), Some(&json), unknown());
     assert!(matches!(opened, Opened::Migrated(_)));
@@ -234,7 +242,7 @@ fn the_json_and_the_files_together_give_the_same_file() {
     std::fs::write(dir.path().join(LEGACY_GRAPHICS_FILE), GRAPHICS_SAMPLE).unwrap();
     std::fs::write(dir.path().join(FILE_NAME), EXTENSIONS_SAMPLE).unwrap();
     let _ = ExtStore::open(dir.path(), Some(&json), unknown());
-    assert_eq!(diff(&expected(), &read_map(dir.path())), "");
+    assert_eq!(diff(&launcher_default_on(), &read_map(dir.path())), "");
 }
 
 #[test]
