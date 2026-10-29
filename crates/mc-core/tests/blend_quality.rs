@@ -25,8 +25,10 @@ fn run_big_stack(o: Options) -> Vec<CaseResult> {
 fn extreme_configs_stay_within_thresholds() {
     let results = run_big_stack(small());
     assert_eq!(results.len(), 6);
-    // (a test shares the machine with other tests: a looser cost limit than the CLI's 2.0; the cost is the fastest of several
-    // interleaved runs per cell, see `harness::COST_REPS`)
+    // The cost check is a ratio of CPU time, not wall time (see `harness::thread_cpu`): a thread's CPU time counts only while it
+    // runs, so the ~16 jobs of a full check on the VM do not stretch it, and the cheapest of `COST_REPS` interleaved runs per cell is
+    // the cost. The CLI's worst was 1.72x in wall time
+    // (`THRESHOLDS`); the limit is looser than the CLI's 2.0 because the cache and the SMT siblings still move a thread's cycles under load. The quality checks below are unchanged.
     let t = Thresholds { cost_ratio: 3.0, ..THRESHOLDS };
     let bad: Vec<String> = results.iter().flat_map(|r| violations(r, &t)).collect();
     assert!(bad.is_empty(), "{}", bad.join("\n"));
