@@ -1,0 +1,236 @@
+//! The vanilla tables: 1.6.4's chest contents (`WeightedRandomChestContent`), mob drops (`dropFewItems`) and fishing, written as tables of
+//! `mc_content::loot`. They are built from the same constants the structure generators use, so a table and its generator cannot drift, and
+//! they roll with the same draws in the same order (see `crate::loot`; the proof is `tests/loot_tables_exact.rs` and the oracle tests with
+//! `MC_LOOT_FORCE_TABLES=1`). The Studio's "Copy vanilla table" starts from these.
+
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+use mc_content::loot::{Cond, Entry, EntryKind, Func, FuncKind, Kind, LootTable, Num, Pool, VANILLA};
+
+use crate::entity::Loot;
+
+/// The table ids the game rolls itself.
+pub const DUNGEON: &str = "minecraft:chests/simple_dungeon";
+pub const DESERT_TEMPLE: &str = "minecraft:chests/desert_pyramid";
+pub const JUNGLE_TEMPLE: &str = "minecraft:chests/jungle_temple";
+pub const JUNGLE_DISPENSER: &str = "minecraft:chests/jungle_temple_dispenser";
+pub const STRONGHOLD_CORRIDOR: &str = "minecraft:chests/stronghold_corridor";
+pub const STRONGHOLD_CROSSING: &str = "minecraft:chests/stronghold_crossing";
+pub const STRONGHOLD_LIBRARY: &str = "minecraft:chests/stronghold_library";
+pub const MINESHAFT: &str = "minecraft:chests/abandoned_mineshaft";
+pub const BLACKSMITH: &str = "minecraft:chests/village_blacksmith";
+pub const BONUS_CHEST: &str = "minecraft:chests/spawn_bonus_chest";
+pub const NETHER_FORTRESS: &str = "minecraft:chests/nether_bridge";
+pub const FISHING: &str = "minecraft:gameplay/fishing";
+
+type Row = (i32, i32, i32, i32, i32);
+
+fn uniform(lo: i32, hi: i32) -> Num {
+    Num::Uniform(lo as f64, hi as f64)
+}
+
+fn set_count(lo: i32, hi: i32, per_looting: i32) -> Func {
+    Func::new(FuncKind::SetCount { count: uniform(lo, hi), add: false, max_per_looting: per_looting })
+}
+
+/// 1.6.4's `if (looting > 0) count += nextInt(looting + 1)`.
+fn looting() -> Func {
+    Func::new(FuncKind::LootingEnchant { count: None, always_draw: false, limit: 0 })
+}
+
+/// `count += nextInt(1 + looting)`, drawn also at Looting 0.
+fn looting_always() -> Func {
+    Func::new(FuncKind::LootingEnchant { count: None, always_draw: true, limit: 0 })
+}
+
+fn smelt_when_burning() -> Func {
+    let mut f = Func::new(FuncKind::FurnaceSmelt);
+    f.conditions.push(Cond::OnFire(true));
+    f
+}
+
+/// `LootEntry(item, damage, min, max, weight)`: the count is always drawn (`min + nextInt(max - min + 1)`).
+fn row_entry(&(item, damage, min, max, weight): &Row) -> Entry {
+    let mut e = Entry::item_id(item, damage, weight);
+    e.functions.push(set_count(min, max, 0));
+    e
+}
+
+/// `Item.ENCHANTED_BOOK.createLoot(random, min, max, weight)`: the enchantment is drawn when the table starts, the count at each pick.
+fn book_entry(min: i32, max: i32, weight: i32) -> Entry {
+    let mut e = Entry::item_id(403, 0, weight);
+    let mut once = Func::new(FuncKind::EnchantRandomly { enchantments: Vec::new() });
+    once.once = true;
+    e.functions.push(once);
+    e.functions.push(set_count(min, max, 0));
+    e
+}
+
+fn chest(kind: Kind, rows: &[Row], book: Option<(i32, i32, i32)>, rolls: Num, draw_single: bool) -> LootTable {
+    let mut entries: Vec<Entry> = rows.iter().map(row_entry).collect();
+    if let Some((min, max, weight)) = book {
+        entries.push(book_entry(min, max, weight));
+    }
+    LootTable { kind: kind.type_name().into(), pools: vec![Pool { rolls, draw_single, entries, ..Pool::default() }], ..LootTable::default() }
+}
+
+fn dungeon_rows() -> Vec<Row> {
+    crate::item_table::DUNGEON_LOOT.iter().map(|p| (p.item, p.damage, p.min, p.max, p.weight)).collect()
+}
+
+fn item_pool(id: i32, funcs: Vec<Func>) -> Pool {
+    let mut e = Entry::item_id(id, 0, 1);
+    e.functions = funcs;
+    Pool { entries: vec![e], ..Pool::default() }
+}
+
+fn when(mut p: Pool, c: Cond) -> Pool {
+    p.conditions.push(c);
+    p
+}
+
+fn mob(pools: Vec<Pool>) -> LootTable {
+    LootTable { kind: Kind::Entity.type_name().into(), drop_singly: true, pools, ..LootTable::default() }
+}
+
+fn state(state: &str, min: i32, max: i32) -> Cond {
+    Cond::State { state: state.into(), min, max }
+}
+
+/// The vanilla table `id`, built fresh (None for an id that is not one of [`VANILLA`]).
+pub fn build(id: &str) -> Option<LootTable> {
+    use crate::structure::{fortress, mineshaft, stronghold, temple, village};
+    let ch = Kind::Chest;
+    Some(match id {
+        DUNGEON => chest(ch, &dungeon_rows(), Some((1, 1, 1)), Num::Const(8.0), false),
+        DESERT_TEMPLE | JUNGLE_TEMPLE => chest(ch, &temple::TREASURE_LOOT, Some((1, 1, 1)), uniform(2, 6), false),
+        JUNGLE_DISPENSER => chest(Kind::Dispenser, &temple::TRAP_LOOT, None, Num::Const(2.0), true),
+        STRONGHOLD_CORRIDOR => chest(ch, &stronghold::CHEST_CORRIDOR_LOOT, Some((1, 1, 1)), uniform(2, 3), false),
+        STRONGHOLD_CROSSING => chest(ch, &stronghold::ROOM_CROSSING_LOOT, Some((1, 1, 1)), uniform(1, 4), false),
+        STRONGHOLD_LIBRARY => chest(ch, &stronghold::LIBRARY_LOOT, Some((1, 5, 2)), uniform(1, 4), false),
+        MINESHAFT => chest(ch, &mineshaft::LOOT, Some((1, 1, 1)), uniform(3, 6), false),
+        BLACKSMITH => chest(ch, &village::BLACKSMITH_LOOT, None, uniform(3, 8), false),
+        BONUS_CHEST => chest(ch, &crate::feature::BONUS_LOOT_ROWS, None, Num::Const(10.0), false),
+        NETHER_FORTRESS => chest(ch, &fortress::LOOT_ROWS, None, uniform(2, 5), false),
+        FISHING => LootTable { kind: Kind::Fishing.type_name().into(), pools: vec![item_pool(349, Vec::new())], ..LootTable::default() },
+        "minecraft:entities/zombie" => mob(vec![item_pool(367, vec![set_count(0, 2, 0), looting()])]),
+        "minecraft:entities/zombie_pigman" => mob(vec![item_pool(367, vec![set_count(0, 1, 1)]), item_pool(371, vec![set_count(0, 1, 1)])]),
+        "minecraft:entities/skeleton" => mob(vec![item_pool(262, vec![set_count(0, 2, 1)]), item_pool(352, vec![set_count(0, 2, 1)])]),
+        "minecraft:entities/wither_skeleton" => mob(vec![item_pool(263, vec![set_count(-1, 1, 1)]), item_pool(352, vec![set_count(0, 2, 1)])]),
+        "minecraft:entities/creeper" => mob(vec![item_pool(289, vec![set_count(0, 2, 0), looting()])]),
+        "minecraft:entities/spider" => {
+            let eye = Cond::AnyOf(vec![
+                Cond::RandomInt { bound: 3, looting_bound: 0, test: mc_content::loot::Cmp::Eq, value: 0 },
+                Cond::RandomInt { bound: 1, looting_bound: 1, test: mc_content::loot::Cmp::Gt, value: 0 },
+            ]);
+            let mut eyes = item_pool(375, Vec::new());
+            eyes.conditions = vec![Cond::KilledByPlayer, eye];
+            mob(vec![item_pool(287, vec![set_count(0, 2, 0), looting()]), eyes])
+        }
+        "minecraft:entities/slime" => mob(vec![when(item_pool(341, vec![set_count(0, 2, 0), looting()]), state("slime_size", 1, 1))]),
+        "minecraft:entities/magma_cube" => mob(vec![when(item_pool(378, vec![set_count(-2, 1, 0), looting()]), state("magma_cube_size", 2, i32::MAX))]),
+        "minecraft:entities/ghast" => mob(vec![item_pool(370, vec![set_count(0, 1, 0), looting_always()]), item_pool(289, vec![set_count(0, 2, 0), looting_always()])]),
+        "minecraft:entities/blaze" => mob(vec![when(item_pool(369, vec![set_count(0, 1, 1)]), Cond::KilledByPlayer)]),
+        "minecraft:entities/enderman" => mob(vec![item_pool(368, vec![set_count(0, 1, 1)])]),
+        "minecraft:entities/witch" => {
+            let mut entries: Vec<Entry> = [348, 353, 331, 375, 374, 289].iter().map(|&id| Entry::item_id(id, 0, 1)).collect();
+            entries.push(Entry::item_id(280, 0, 2));
+            for e in &mut entries {
+                e.functions.push(looting());
+            }
+            mob(vec![Pool { rolls: uniform(1, 3), functions: vec![set_count(0, 2, 0)], entries, ..Pool::default() }])
+        }
+        "minecraft:entities/chicken" => {
+            let mut meat = item_pool(365, vec![smelt_when_burning()]);
+            meat.rolls = Num::Const(1.0);
+            mob(vec![item_pool(288, vec![set_count(0, 2, 0), looting_always()]), meat])
+        }
+        "minecraft:entities/pig" => mob(vec![
+            item_pool(319, vec![set_count(1, 3, 0), looting_always(), smelt_when_burning()]),
+            when(item_pool(329, Vec::new()), state("pig_saddled", 1, i32::MAX)),
+        ]),
+        "minecraft:entities/cow" => mob(vec![item_pool(334, vec![set_count(0, 2, 0), looting_always()]), item_pool(363, vec![set_count(1, 3, 0), looting_always(), smelt_when_burning()])]),
+        "minecraft:entities/sheep" => {
+            let mut wool = item_pool(35, vec![Func::new(FuncKind::SetData { data: Num::Const(0.0), state: "fleece_color".into() })]);
+            wool.conditions.push(state("sheep_sheared", i32::MIN, 0));
+            mob(vec![wool])
+        }
+        "minecraft:entities/squid" => mob(vec![item_pool(351, vec![set_count(1, 3, 1)])]),
+        "minecraft:entities/horse" => {
+            let with = |id: i32, weight: i32, lo: i32, hi: i32, funcs: Vec<Func>| {
+                let mut e = Entry::item_id(id, 0, weight);
+                e.conditions.push(state("horse_type", lo, hi));
+                e.functions = funcs;
+                e
+            };
+            let count = || vec![set_count(0, 2, 0), looting()];
+            let mut empty = Entry { kind: EntryKind::Empty, weight: 1, quality: 0, conditions: Vec::new(), functions: Vec::new() };
+            empty.conditions.push(state("horse_type", 3, 3));
+            // 1.6.4 draws `nextInt(4)` first for every horse; a zombie horse gives nothing on 0
+            let entries = vec![with(334, 4, 0, 2, count()), with(352, 4, 4, 4, count()), empty, with(367, 3, 3, 3, count())];
+            mob(vec![Pool { draw_single: true, entries, ..Pool::default() }])
+        }
+        "minecraft:entities/iron_golem" => mob(vec![item_pool(38, vec![set_count(0, 2, 0)]), item_pool(265, vec![set_count(3, 5, 0)])]),
+        "minecraft:entities/snow_golem" => mob(vec![item_pool(332, vec![set_count(0, 15, 0)])]),
+        "minecraft:entities/wither" => mob(vec![item_pool(399, Vec::new())]),
+        _ => return None,
+    })
+}
+
+/// The vanilla table `id` (shared, built once).
+pub fn default(id: &str) -> Option<Arc<LootTable>> {
+    static CACHE: OnceLock<HashMap<&'static str, Arc<LootTable>>> = OnceLock::new();
+    CACHE.get_or_init(|| VANILLA.iter().filter_map(|v| build(v.0).map(|t| (v.0, Arc::new(t)))).collect()).get(id).cloned()
+}
+
+/// The vanilla table of a mob's drops (`None`: the mob drops nothing from a table - the dragon, the silverfish, a mob with no drops).
+pub fn entity_table_id(loot: &Loot) -> Option<&'static str> {
+    Some(match loot {
+        Loot::None | Loot::EnderDragon | Loot::Silverfish => return None,
+        Loot::Chicken => "minecraft:entities/chicken",
+        Loot::Pig { .. } => "minecraft:entities/pig",
+        Loot::Cow => "minecraft:entities/cow",
+        Loot::Sheep { .. } => "minecraft:entities/sheep",
+        Loot::Zombie => "minecraft:entities/zombie",
+        Loot::Pigman => "minecraft:entities/zombie_pigman",
+        Loot::Skeleton => "minecraft:entities/skeleton",
+        Loot::Creeper => "minecraft:entities/creeper",
+        Loot::Spider => "minecraft:entities/spider",
+        Loot::Squid => "minecraft:entities/squid",
+        Loot::Slime { .. } => "minecraft:entities/slime",
+        Loot::MagmaCube { .. } => "minecraft:entities/magma_cube",
+        Loot::Enderman => "minecraft:entities/enderman",
+        Loot::Ghast => "minecraft:entities/ghast",
+        Loot::Blaze => "minecraft:entities/blaze",
+        Loot::WitherSkeleton => "minecraft:entities/wither_skeleton",
+        Loot::IronGolem => "minecraft:entities/iron_golem",
+        Loot::SnowGolem => "minecraft:entities/snow_golem",
+        Loot::Wither => "minecraft:entities/wither",
+        Loot::Witch => "minecraft:entities/witch",
+        Loot::Horse => "minecraft:entities/horse",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_vanilla_id_has_a_table_that_round_trips() {
+        for (id, _, kind) in VANILLA {
+            let t = build(id).unwrap_or_else(|| panic!("no table for {id}"));
+            assert_eq!(t.kind, kind.type_name(), "{id}");
+            t.validate().unwrap_or_else(|e| panic!("{id}: {e}"));
+            let again = LootTable::parse(t.to_json().as_bytes()).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert_eq!(t, again, "{id} through JSON");
+            for p in &t.pools {
+                for e in &p.entries {
+                    if let EntryKind::Item { id: item, .. } = &e.kind {
+                        assert!(crate::item::by_id(*item).is_some(), "{id}: item {item} is not registered");
+                    }
+                }
+            }
+        }
+    }
+}

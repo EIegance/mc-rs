@@ -752,7 +752,7 @@ impl World {
                 self.living_drops(e, l, l.player_hit_timer > 0, looting);
             }
             if let Some(v) = &variant {
-                self.variant_drops(e, l, v);
+                self.variant_drops(e, l, v, l.player_hit_timer > 0, looting);
             }
             self.living_drop_equipment(e, l, l.player_hit_timer > 0, looting);
             if l.player_hit_timer > 0 {
@@ -2853,8 +2853,16 @@ impl World {
     }
 
     /// `die` -> `dropItems(hitByPlayer, looting)` of the kind (burning: cooked meat).
-    fn living_drops(&mut self, e: &EntityBase, l: &LivingBase, by_player: bool, looting: i32) {
+    pub(super) fn living_drops(&mut self, e: &EntityBase, l: &LivingBase, by_player: bool, looting: i32) {
         let r = &l.random;
+        // (ST-6) a content pack's table for this mob's drops, instead of the 1.6.4 code below
+        if let Some(h) = crate::loot::vanilla::entity_table_id(&l.loot).and_then(|id| self.loot_table(id)) {
+            let ctx = Self::drop_context(e, l, by_player, looting);
+            for d in h.drops(r, &ctx) {
+                self.entity_drop_stack(e, d, 0.0);
+            }
+            return;
+        }
         let burning = e.on_fire_timer > 0;
         let mut drops: Vec<crate::item::ItemStack> = Vec::new();
         match l.loot {

@@ -46,6 +46,7 @@ pub mod crafting;
 pub mod recipe_table;
 pub mod tool_table;
 pub mod level;
+pub mod loot;
 pub mod math_helper;
 pub mod memstat;
 pub mod nbt;

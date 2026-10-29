@@ -73,6 +73,8 @@ pub struct Variant {
     pub base: &'static ce::Base,
     pub attrs: ce::Attributes,
     pub drops: Vec<ce::DropDef>,
+    /// A loot table (any name the world's loot registry knows) rolled in addition to `drops`; empty = none.
+    pub loot_table: String,
     pub replace_drops: bool,
     pub xp: i32,
     pub hurt: SoundChoice,
@@ -160,6 +162,7 @@ impl VariantTable {
                     base,
                     attrs: d.attributes.clone(),
                     drops: d.drops.clone(),
+                    loot_table: d.loot_table.clone(),
                     replace_drops: d.replace_drops,
                     xp: d.xp,
                     hurt: sound_choice(&sounds.hurt),

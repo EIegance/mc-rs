@@ -13,6 +13,7 @@
 use super::{nbt_bool, nbt_int, Piece, PieceBase, StartKind, StructureBox, StructureStart};
 use crate::block_entity::BlockEntity;
 use crate::item::{ItemStack, LootEntry};
+use crate::loot::{vanilla, SiteLoot};
 use crate::nbt::{Nbt, NbtCompound};
 use crate::world::World;
 use mc_jvm::JavaRandom;
@@ -177,9 +178,22 @@ impl FortressPiece {
 }
 
 /// `FortressPiece.LOOT_ENTRIES`: item, damage, min, max, weight.
+pub const LOOT_ROWS: [(i32, i32, i32, i32, i32); 11] = [
+    (264, 0, 1, 3, 5),
+    (265, 0, 1, 5, 5),
+    (266, 0, 1, 3, 15),
+    (283, 0, 1, 1, 5),
+    (315, 0, 1, 1, 5),
+    (259, 0, 1, 1, 5),
+    (372, 0, 3, 7, 5),
+    (329, 0, 1, 1, 10),
+    (418, 0, 1, 1, 8),
+    (417, 0, 1, 1, 5),
+    (419, 0, 1, 1, 3),
+];
+
 fn loot() -> Vec<LootEntry> {
-    [(264, 0, 1, 3, 5), (265, 0, 1, 5, 5), (266, 0, 1, 3, 15), (283, 0, 1, 1, 5), (315, 0, 1, 1, 5), (259, 0, 1, 1, 5), (372, 0, 3, 7, 5),
-     (329, 0, 1, 1, 10), (418, 0, 1, 1, 8), (417, 0, 1, 1, 5), (419, 0, 1, 1, 3)]
+    LOOT_ROWS
     .iter()
     .map(|&(item, damage, min, max, weight)| LootEntry { item: ItemStack::new(item, 1, damage), min, max, weight })
     .collect()
@@ -596,7 +610,8 @@ impl FortressPiece {
             let mut var6: i32 = b.transform_z(3, 3);
             if clip.contains(var5, var4, var6) {
                 self.has_chest = false;
-                b.place_chest(world, clip, random, 3, 2, 3, &loot(), 2 + random.next_int_bounded(4));
+                let loot = SiteLoot::draw(world, vanilla::NETHER_FORTRESS, random, |r| (loot(), 2 + r.next_int_bounded(4)));
+                b.place_chest_site(world, clip, random, 3, 2, 3, loot);
             }
         }
         b.fill_outline(world, clip, 0, 6, 0, 4, 6, 4, 112, 112, false);
@@ -625,7 +640,8 @@ impl FortressPiece {
             let mut var6: i32 = b.transform_z(1, 3);
             if clip.contains(var5, var4, var6) {
                 self.has_chest = false;
-                b.place_chest(world, clip, random, 1, 2, 3, &loot(), 2 + random.next_int_bounded(4));
+                let loot = SiteLoot::draw(world, vanilla::NETHER_FORTRESS, random, |r| (loot(), 2 + r.next_int_bounded(4)));
+                b.place_chest_site(world, clip, random, 1, 2, 3, loot);
             }
         }
         b.fill_outline(world, clip, 0, 6, 0, 4, 6, 4, 112, 112, false);

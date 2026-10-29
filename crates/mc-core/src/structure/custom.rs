@@ -360,7 +360,7 @@ pub fn place(world: &mut World, ps: &PreparedStructure, rot: u8, mirror: bool, b
     for t in &v.tiles {
         let (wx, wy, wz) = (ox + t.x as i32, oy + t.y as i32, oz + t.z as i32);
         if clip.contains(wx, wy, wz) {
-            place_tile(world, &t.nbt, wx, wy, wz, !ps.def.loot_table.is_empty());
+            place_tile(world, &t.nbt, wx, wy, wz, &ps.def.loot_table);
         }
     }
     let fit = &ps.def.fit;
@@ -395,7 +395,8 @@ pub fn place(world: &mut World, ps: &PreparedStructure, rot: u8, mirror: bool, b
 }
 
 /// A block entity of the schematic at a world position: the tag with its position moved; a chest of a structure with a loot table starts empty.
-fn place_tile(world: &mut World, bytes: &[u8], wx: i32, wy: i32, wz: i32, empty_chests: bool) {
+fn place_tile(world: &mut World, bytes: &[u8], wx: i32, wy: i32, wz: i32, loot_table: &str) {
+    let empty_chests = !loot_table.is_empty();
     let id = world.get_block(wx, wy, wz);
     if !crate::block::by_id(id).is_some_and(|b| b.has_block_entity) {
         return;
@@ -411,6 +412,15 @@ fn place_tile(world: &mut World, bytes: &[u8], wx: i32, wy: i32, wz: i32, empty_
     let Some((be, _, _, _)) = crate::chunk::block_entity_from_nbt(&t) else { return };
     if let Some(chunk) = world.chunk_mut(wx >> 4, wz >> 4) {
         let _ = chunk.add_block_entity(be, wx, wy, wz);
+    }
+    // (ST-6) a chest of a structure with a loot table is filled from it, with a Random of the world's seed and the chest's place, so the same
+    // world gives the same chest at the same spot
+    if empty_chests && matches!(id, 54 | 146) {
+        if let Some(h) = world.loot_lookup(loot_table) {
+            let seed = world.source.as_ref().map_or(0, |s| s.seed);
+            let random = mc_jvm::JavaRandom::new(seed ^ (wx as i64).wrapping_mul(341_873_128_712) ^ (wy as i64).wrapping_mul(132_897_987_541) ^ (wz as i64).wrapping_mul(42_317_861));
+            world.fill_chest_from_table(&h, &random, wx, wy, wz);
+        }
     }
 }
 

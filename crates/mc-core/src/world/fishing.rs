@@ -591,14 +591,21 @@ impl World {
             }
             wear = 3;
         } else if b.fish_travel_timer > 0 {
-            let mut it = ItemEntity::new(b.base.x, b.base.y, b.base.z, ItemStack::new(RAW_FISH, 1, 0));
-            let (dx, dy, dz) = (p.base.x - b.base.x, p.base.y - b.base.y, p.base.z - b.base.z);
-            let d = sqrt_d(dx * dx + dy * dy + dz * dz) as f64;
-            let k = 0.1;
-            it.base.velocity_x = dx * k;
-            it.base.velocity_y = dy * k + sqrt_d(d) as f64 * 0.08;
-            it.base.velocity_z = dz * k;
-            self.add_entity(Entity::Item(it));
+            // (ST-6) a content pack's fishing table gives the catch; 1.6.4 always lands a raw fish
+            let catch = match self.loot_table(crate::loot::vanilla::FISHING) {
+                Some(h) => h.drops(&b.random, &crate::loot::Context { by_player: true, ..Default::default() }),
+                None => vec![ItemStack::new(RAW_FISH, 1, 0)],
+            };
+            for stack in catch {
+                let mut it = ItemEntity::new(b.base.x, b.base.y, b.base.z, stack);
+                let (dx, dy, dz) = (p.base.x - b.base.x, p.base.y - b.base.y, p.base.z - b.base.z);
+                let d = sqrt_d(dx * dx + dy * dy + dz * dz) as f64;
+                let k = 0.1;
+                it.base.velocity_x = dx * k;
+                it.base.velocity_y = dy * k + sqrt_d(d) as f64 * 0.08;
+                it.base.velocity_z = dz * k;
+                self.add_entity(Entity::Item(it));
+            }
             self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 2025, amount: 1 });
             let xp = b.random.next_int_bounded(6) + 1;
             let orb = XpOrbEntity::new(p.base.x, p.base.y + 0.5, p.base.z + 0.5, xp, self.entity_randoms);

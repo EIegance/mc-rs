@@ -78,7 +78,7 @@ The JSON (every key optional; unknown keys are ignored; `format` 1):
 | `fit` | `foundation` (true), `foundation_block` (4), `clear_above` (true), `sink` (layers below the ground, 0) |
 | `village` | `weight` (10), `max_min` / `max_max` (1 / 3: the most per village, a random number in the range), `replaces` (a vanilla piece: `small_house`, `church`, `library`, `farmer_house`, `butcher_shop`, `double_farm`, `farm`, `smithy`, `large_house`; empty = an extra house), `villagers` (1), `profession`, `desert_swap` (true) |
 | `standalone` | `rarity` (`grid`: `spacing` 24 / `separation` 6 chunks like temples, at most one per region, times `chance`; or `chance`: that chance per chunk), `biomes` (ids; empty = any), `y_mode` (`surface`, `sea_level`, `underground` with `y_min` / `y_max`), `rotation` (`random` / `fixed`), `mirror` |
-| `loot_table` | empty = chests keep the schematic's items |
+| `loot_table` | empty = chests keep the schematic's items; a table name (see [LOOT.md](LOOT.md)): the chests start empty and are filled from it |
 
 A village house is placed like the vanilla pieces: it takes part in the weighted pick of `generateNextBuildingPiece` with its weight and a random
 maximum drawn after the vanilla ones, faces the road (the entrance towards it), settles on the average ground height of its footprint and gets

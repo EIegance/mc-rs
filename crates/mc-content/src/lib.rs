@@ -4,6 +4,8 @@
 //!   textures are carried and checked, their code comes with ST-4 to ST-6). A `.mcwg` is read as pack format 1.
 //! * [`entities`]: the `entities/` and `spawns.json` sections (ST-5): entity variants (a vanilla base mob with a texture, scale, attributes, AI preset,
 //!   drops and sounds) and their spawn rules.
+//! * [`loot`]: the `loot/` section (ST-6): loot tables in the style of modern Minecraft (pools, weighted entries, conditions, functions) for the items of
+//!   1.6.4, and the names they use ([`item_names`]).
 //! * [`structures`]: the `structures/` section (ST-4): the placement JSON of an imported schematic (village piece or standalone).
 //! * [`lock`]: `<world>/content/lock.json` - the packs of a world in order and the numeric ids it gave their content (never reused).
 //! * [`world`]: the world's `content/` folder - open and sync, add / remove / order / enable packs, backups and restore, the world gen part.
@@ -14,8 +16,11 @@
 
 pub mod b64;
 pub mod entities;
+pub mod item_names;
+mod item_names_table;
 pub mod library;
 pub mod lock;
+pub mod loot;
 pub mod pack;
 pub mod structures;
 pub mod wire;

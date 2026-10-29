@@ -7,6 +7,7 @@
 use super::{intersects_any, nbt_bool, nbt_int, PieceBase, Piece, StartKind, StructureBox, StructureStart};
 use crate::block_entity::BlockEntity;
 use crate::item::{self, ItemStack, LootEntry};
+use crate::loot::{vanilla, SiteLoot};
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 use crate::world::World;
 use mc_jvm::JavaRandom;
@@ -20,7 +21,7 @@ const RAIL: i32 = 66;
 const MOB_SPAWNER: i32 = 52;
 
 /// `MineshaftPieces.LOOT_ENTRIES`: item, damage, min, max, weight.
-const LOOT: [(i32, i32, i32, i32, i32); 13] = [
+pub const LOOT: [(i32, i32, i32, i32, i32); 13] = [
     (265, 0, 1, 5, 10),
     (266, 0, 1, 3, 5),
     (331, 0, 4, 9, 5),
@@ -199,14 +200,18 @@ impl MineshaftPiece {
                     b.set_with_threshold(world, clip, random, 0.05, 1, 2, z - 1, TORCH, 0);
                     b.set_with_threshold(world, clip, random, 0.05, 1, 2, z + 1, TORCH, 0);
                     if random.next_int_bounded(100) == 0 {
-                        let entries = loot_entries(random);
-                        let amount = 3 + random.next_int_bounded(4);
-                        corridor_chest(&b, world, clip, random, 2, 0, z - 1, &entries, amount);
+                        let loot = SiteLoot::draw(world, vanilla::MINESHAFT, random, |r| {
+                            let entries = loot_entries(r);
+                            (entries, 3 + r.next_int_bounded(4))
+                        });
+                        corridor_chest(&b, world, clip, random, 2, 0, z - 1, loot);
                     }
                     if random.next_int_bounded(100) == 0 {
-                        let entries = loot_entries(random);
-                        let amount = 3 + random.next_int_bounded(4);
-                        corridor_chest(&b, world, clip, random, 0, 0, z + 1, &entries, amount);
+                        let loot = SiteLoot::draw(world, vanilla::MINESHAFT, random, |r| {
+                            let entries = loot_entries(r);
+                            (entries, 3 + r.next_int_bounded(4))
+                        });
+                        corridor_chest(&b, world, clip, random, 0, 0, z + 1, loot);
                     }
                     if has_cobwebs && !*has_spider_spawner {
                         let y = b.transform_y(0);
@@ -287,14 +292,13 @@ impl MineshaftPiece {
 /// `Corridor.placeChestWithLoot`: a rail and a chest minecart (its 27-slot inventory draws the loot from the Random;
 /// the cart is added only when the world populates entities).
 #[allow(clippy::too_many_arguments)]
-fn corridor_chest(b: &PieceBase, world: &mut World, clip: &StructureBox, random: &JavaRandom, x: i32, y: i32, z: i32, entries: &[LootEntry], amount: i32) -> bool {
+fn corridor_chest(b: &PieceBase, world: &mut World, clip: &StructureBox, random: &JavaRandom, x: i32, y: i32, z: i32, loot: SiteLoot) -> bool {
     let (wx, wy, wz) = (b.transform_x(x, z), b.transform_y(y), b.transform_z(x, z));
     if clip.contains(wx, wy, wz) && world.get_block(wx, wy, wz) == 0 {
         let meta = b.post_process_meta(RAIL, if random.next_boolean() { 1 } else { 0 });
         world.set_block_with_metadata(wx, wy, wz, RAIL, meta, 2);
         // new ChestMinecartEntity(world, x + 0.5F, ...) (float sums), its loot, World.addEntity
-        let mut inventory: Vec<(i32, ItemStack)> = Vec::new();
-        item::add_loot(random, entries, 27, amount, |slot, s| inventory.push((slot, s)));
+        let inventory: Vec<(i32, ItemStack)> = loot.fill(random, 27);
         world.spawned_chest_minecarts.push((wx, wy, wz));
         if world.populate_entities {
             let (fx, fy, fz) = ((wx as f32 + 0.5f32) as f64, (wy as f32 + 0.5f32) as f64, (wz as f32 + 0.5f32) as f64);

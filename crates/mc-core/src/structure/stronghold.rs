@@ -13,6 +13,7 @@
 use super::{nbt_bool, nbt_int, nbt_string, Piece, PieceBase, StartKind, StructureBox, StructureStart};
 use crate::block_entity::BlockEntity;
 use crate::item::{self, ItemStack, LootEntry};
+use crate::loot::{vanilla, SiteLoot};
 use crate::nbt::{Nbt, NbtCompound};
 use crate::world::World;
 use mc_jvm::{JString, JavaRandom};
@@ -21,7 +22,7 @@ use mc_jvm::{JString, JavaRandom};
 type Loot = [(i32, i32, i32, i32, i32)];
 
 /// `ChestCorridor.LOOT_ENTRIES`.
-const CHEST_CORRIDOR_LOOT: [(i32, i32, i32, i32, i32); 18] = [
+pub const CHEST_CORRIDOR_LOOT: [(i32, i32, i32, i32, i32); 18] = [
     (368, 0, 1, 1, 10),
     (264, 0, 1, 3, 3),
     (265, 0, 1, 5, 10),
@@ -43,10 +44,10 @@ const CHEST_CORRIDOR_LOOT: [(i32, i32, i32, i32, i32); 18] = [
 ];
 
 /// `Library.LOOT_ENTRIES`.
-const LIBRARY_LOOT: [(i32, i32, i32, i32, i32); 4] = [(340, 0, 1, 3, 20), (339, 0, 2, 7, 20), (395, 0, 1, 1, 1), (345, 0, 1, 1, 1)];
+pub const LIBRARY_LOOT: [(i32, i32, i32, i32, i32); 4] = [(340, 0, 1, 3, 20), (339, 0, 2, 7, 20), (395, 0, 1, 1, 1), (345, 0, 1, 1, 1)];
 
 /// `RoomCrossing.LOOT_ENTRIES`.
-const ROOM_CROSSING_LOOT: [(i32, i32, i32, i32, i32); 7] =
+pub const ROOM_CROSSING_LOOT: [(i32, i32, i32, i32, i32); 7] =
     [(265, 0, 1, 5, 10), (266, 0, 1, 3, 5), (331, 0, 4, 9, 5), (263, 0, 3, 8, 10), (297, 0, 1, 3, 15), (260, 0, 1, 3, 15), (257, 0, 1, 1, 1)];
 
 /// `LootEntry.addAll(entries, book)`.
@@ -649,7 +650,8 @@ impl StrongholdPiece {
             let mut var6: i32 = b.transform_z(3, 3);
             if clip.contains(var5, var7, var6) {
                 self.has_chest = true;
-                b.place_chest(world, clip, random, 3, 2, 3, &with_book(&CHEST_CORRIDOR_LOOT, item::enchanted_book_loot(random)), 2 + random.next_int_bounded(2));
+                let loot = SiteLoot::draw(world, vanilla::STRONGHOLD_CORRIDOR, random, |r| (with_book(&CHEST_CORRIDOR_LOOT, item::enchanted_book_loot(r)), 2 + r.next_int_bounded(2)));
+                b.place_chest_site(world, clip, random, 3, 2, 3, loot);
             }
         }
         true
@@ -871,10 +873,12 @@ impl StrongholdPiece {
             b.set(world, 50, 0, var8, 8, var9 - 1, clip);
             b.set(world, 50, 0, var8, 8, var9 + 1, clip);
         }
-        b.place_chest(world, clip, random, 3, 3, 5, &with_book(&LIBRARY_LOOT, item::enchanted_book_loot_with(random, 1, 5, 2)), 1 + random.next_int_bounded(4));
+        let loot = SiteLoot::draw(world, vanilla::STRONGHOLD_LIBRARY, random, |r| (with_book(&LIBRARY_LOOT, item::enchanted_book_loot_with(r, 1, 5, 2)), 1 + r.next_int_bounded(4)));
+        b.place_chest_site(world, clip, random, 3, 3, 5, loot);
         if self.tall {
             b.set(world, 0, 0, 12, 9, 1, clip);
-            b.place_chest(world, clip, random, 12, 8, 1, &with_book(&LIBRARY_LOOT, item::enchanted_book_loot_with(random, 1, 5, 2)), 1 + random.next_int_bounded(4));
+            let loot = SiteLoot::draw(world, vanilla::STRONGHOLD_LIBRARY, random, |r| (with_book(&LIBRARY_LOOT, item::enchanted_book_loot_with(r, 1, 5, 2)), 1 + r.next_int_bounded(4)));
+            b.place_chest_site(world, clip, random, 12, 8, 1, loot);
         }
         true
     }
@@ -1007,7 +1011,8 @@ impl StrongholdPiece {
                 b.set(world, 65, b.post_process_meta(65, 4), 9, 1, 3, clip);
                 b.set(world, 65, b.post_process_meta(65, 4), 9, 2, 3, clip);
                 b.set(world, 65, b.post_process_meta(65, 4), 9, 3, 3, clip);
-                b.place_chest(world, clip, random, 3, 4, 8, &with_book(&ROOM_CROSSING_LOOT, item::enchanted_book_loot(random)), 1 + random.next_int_bounded(4));
+                let loot = SiteLoot::draw(world, vanilla::STRONGHOLD_CROSSING, random, |r| (with_book(&ROOM_CROSSING_LOOT, item::enchanted_book_loot(r)), 1 + r.next_int_bounded(4)));
+                b.place_chest_site(world, clip, random, 3, 4, 8, loot);
             }
             _ => {
             }

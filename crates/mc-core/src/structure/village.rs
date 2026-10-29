@@ -11,6 +11,7 @@ use super::custom::{self, CustomRef, CustomStructures};
 use super::{nbt_bool, nbt_int, nbt_string, Piece, PieceBase, StartKind, StructureBox, StructureStart};
 use crate::biome_source::BiomeSource;
 use crate::item::{ItemStack, LootEntry};
+use crate::loot::{vanilla, SiteLoot};
 use crate::nbt::{Nbt, NbtCompound};
 use crate::world::World;
 use mc_jvm::JavaRandom;
@@ -47,7 +48,7 @@ const FLOWING_LAVA: i32 = 10;
 /// Plains and desert (`VillageStructure.VALID_BIOMES`).
 const VALID_BIOMES: [i32; 2] = [1, 2];
 
-const BLACKSMITH_LOOT: [(i32, i32, i32, i32, i32); 17] = [
+pub const BLACKSMITH_LOOT: [(i32, i32, i32, i32, i32); 17] = [
     (264, 0, 1, 3, 3),
     (265, 0, 1, 5, 10),
     (266, 0, 1, 3, 5),
@@ -1225,12 +1226,14 @@ impl VillagePiece {
             let (y, x, z) = (base.transform_y(1), base.transform_x(5, 5), base.transform_z(5, 5));
             if clip.contains(x, y, z) {
                 self.has_chest = true;
-                let loot: Vec<LootEntry> = BLACKSMITH_LOOT
-                    .iter()
-                    .map(|&(item, damage, min, max, weight)| LootEntry { item: ItemStack::new(item, 1, damage), min, max, weight })
-                    .collect();
-                let amount = 3 + random.next_int_bounded(6);
-                base.place_chest(world, clip, random, 5, 1, 5, &loot, amount);
+                let loot = SiteLoot::draw(world, vanilla::BLACKSMITH, random, |r| {
+                    let loot: Vec<LootEntry> = BLACKSMITH_LOOT
+                        .iter()
+                        .map(|&(item, damage, min, max, weight)| LootEntry { item: ItemStack::new(item, 1, damage), min, max, weight })
+                        .collect();
+                    (loot, 3 + r.next_int_bounded(6))
+                });
+                base.place_chest_site(world, clip, random, 5, 1, 5, loot);
             }
         }
         for x in 6..=8 {

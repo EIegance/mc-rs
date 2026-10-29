@@ -677,7 +677,9 @@ fn edit_variant(ui: &mut egui::Ui, it: &mut VariantItem, textures: &mut Vec<Text
             row(ui, "Experience", "-1 is the base mob's own; 0 or more is the experience points it drops", &mut |ui| {
                 ui.add(egui::DragValue::new(&mut it.def.xp).range(-1..=1000));
             });
-            ui.weak("Loot tables with several pools come with the Loot page (ST-6).");
+            row(ui, "Loot table", "Empty: none. A name (for example my_pack:zombie_loot, or a vanilla id such as minecraft:entities/skeleton): that table is rolled when the variant dies, in addition to the drops above. Make tables on the Loot page", &mut |ui| {
+                ui.add(egui::TextEdit::singleline(&mut it.def.loot_table).hint_text("pack_id:name").desired_width(220.0).char_limit(128));
+            });
         });
         ui.collapsing("Sounds", |ui| {
             let pick = |ui: &mut egui::Ui, id: &str, label: &str, tip: &str, value: &mut String| {

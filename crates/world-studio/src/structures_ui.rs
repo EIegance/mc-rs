@@ -566,7 +566,7 @@ fn edit_item(ui: &mut egui::Ui, it: &mut Item, bio_text: &mut String, read_only:
                 ui.weak(odds_text_standalone(&it.def));
             });
         }
-        changed |= row(ui, "Loot table", "Empty: the chests keep the items of the schematic. A name (for example villages_plus:smith_chest): the chests start empty and are filled by that loot table (the Loot page comes with the next slice)", &mut |ui| {
+        changed |= row(ui, "Loot table", "Empty: the chests keep the items of the schematic. A name (for example villages_plus:smith_chest): the chests start empty and are filled by that loot table (make it on the Loot page)", &mut |ui| {
             ui.add(egui::TextEdit::singleline(&mut it.def.loot_table).desired_width(220.0).char_limit(128)).changed()
         });
     });
