@@ -521,6 +521,8 @@ mod real {
         .map_err(|e| e.to_string())?;
         let counters = renderer.device().instance().counters();
         let info = renderer.info();
+        // the device's name, for the modern F3 (`bp_modern_f3`)
+        crate::debug_info::set_gpu("", &info.device_name, "Vulkan");
         eprintln!(
             "[client] Vulkan renderer: {} ({}), {}x{} {:?}, {} frames in flight{}{}",
             info.device_name,

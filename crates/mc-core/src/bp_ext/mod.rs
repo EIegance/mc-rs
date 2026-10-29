@@ -6,4 +6,5 @@
 pub mod ghast;
 pub mod mushroom;
 pub mod pets;
+pub mod pick_nbt;
 pub mod tools;

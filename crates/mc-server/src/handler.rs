@@ -639,6 +639,9 @@ impl Net {
                 if ch == mc_net::skin_channel::CHANNEL {
                     return self.skin_upload(idx, p.data.as_deref());
                 }
+                if ch == mc_net::pick_channel::CHANNEL {
+                    return self.pick_message(world, idx, p.data.as_deref());
+                }
                 return;
             }
             3 => {

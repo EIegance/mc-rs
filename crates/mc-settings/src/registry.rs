@@ -450,6 +450,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("modern_stats_screen", QualityOfLife, "Modern Stats Screen", "off", Live)
         .env(&["MC_MODERN_STATS_SCREEN"])
         .hint("The Statistics button opens a modern-style screen with tabs and sortable columns."),
+    // (a Backports feature that is also in the game; client only, so it does not need the launcher-only master switch)
+    tog("bp_modern_f3", QualityOfLife, "Modern Debug Screen", "on", Live)
+        .hint("The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text."),
     tog("stats_per_world", QualityOfLife, "Stats per World", "off", NextWorld)
         .env(&["MC_STATS_PER_WORLD"])
         .hint("Each world and server keeps its own achievements and statistics; off is vanilla's one record per user."),
@@ -626,8 +629,6 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_sponge", BackportBuilding, "Modern Sponges", "Sponges soak up water around them and turn wet; a furnace or the Nether dries them.")
         .integrated("bp-sponge"),
     // ---- Backports > Gameplay ----
-    bp("bp_modern_f3", BackportGameplay, "Modern Debug Screen", "The F3 screen is laid out as in modern Minecraft.")
-        .apply(Live),
     bp("bp_more_stats", BackportGameplay, "More Statistics", "Counts items picked up and dropped, mobs killed, and the modern general statistics.")
         .integrated("bp-more-stats"),
     bp("bp_tempt", BackportGameplay, "Animals Follow Food", "Animals follow a wider range of foods, as in modern Minecraft.")

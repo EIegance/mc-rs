@@ -17,6 +17,7 @@ pub mod ench_channel;
 pub mod ext_channel;
 pub mod packets;
 pub mod packets_gen;
+pub mod pick_channel;
 pub mod proto2;
 mod registry;
 pub mod skin_channel;
