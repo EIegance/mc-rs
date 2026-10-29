@@ -55,7 +55,7 @@ pub enum PageId {
     Particles,
     Sounds,
     QualityOfLife,
-    /// Quality of Life > Zoom: the zoom key and what the zoom does (EXT-ZOOM, EXT-ZOOM2).
+    /// Quality of Life > Camera (shown as "Camera", was Zoom): the zoom key and what the zoom does (EXT-ZOOM, EXT-ZOOM2) and the orbit camera (ORBIT-CAM).
     Zoom,
     /// Quality of Life > Light Overlay (EXT-LIGHTOV).
     LightOverlay,

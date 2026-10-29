@@ -28,7 +28,13 @@ impl Game {
             state.set_marks(marks, center, self.age, &opts, darkness);
         }
         // (a front view of the player turns the text round)
-        let yaw = if self.perspective == 2 { self.yaw + 180.0 } else { self.yaw };
+        let yaw = if let Some(o) = self.orbit.as_ref() {
+            o.view_angles().0
+        } else if self.perspective == 2 {
+            self.yaw + 180.0
+        } else {
+            self.yaw
+        };
         let (batch, origin) = state.batch(&opts, crate::light_overlay::quadrant(yaw));
         crate::light_overlay::draw(batch, origin, cam);
         self.light_overlay = state;

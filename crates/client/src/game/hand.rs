@@ -288,6 +288,9 @@ impl Game {
         // having turned `yaw` since the tick)
         let lerp_yaw = self.last_yaw + (self.yaw - self.last_yaw) * partial;
         let lerp_pitch = self.last_pitch + (self.pitch - self.last_pitch) * partial;
+        // (ORBIT-CAM, not vanilla: the orbit's own angles, and its pan turns the view about the camera)
+        let orbit = self.orbit.as_ref();
+        let (lerp_yaw, lerp_pitch) = orbit.map_or((lerp_yaw, lerp_pitch), |o| o.angles());
         // (a scene's sleeper has the eyes 0.2 up, as `trySleep` leaves it)
         let mut var3 = if sleeping { self.body.as_ref().map_or(0.2, |b| b.base.eye_height) - 1.62 } else { 0.0 };
         if sleeping {
@@ -301,10 +304,15 @@ impl Game {
             crate::cam_matrix::rotatef(lerp_pitch, -1.0, 0.0, 0.0);
         } else if let Some(dist) = third_person {
             // options.perspective > 0: back by thirdPersonDistance (the walls cut it); 2 looks back at the player
-            let pitch = self.pitch;
+            let pitch = orbit.map_or(self.pitch, |o| o.angles().1);
             let var33 = if self.perspective == 2 { pitch + 180.0 } else { pitch };
             if self.perspective == 2 {
                 crate::cam_matrix::rotatef(180.0, 0.0, 1.0, 0.0);
+            }
+            if let Some(o) = orbit {
+                let (pan_yaw, pan_pitch) = o.pan();
+                crate::cam_matrix::rotatef(pan_pitch, 1.0, 0.0, 0.0);
+                crate::cam_matrix::rotatef(pan_yaw, 0.0, 1.0, 0.0);
             }
             crate::cam_matrix::rotatef(pitch - var33, 1.0, 0.0, 0.0);
             crate::cam_matrix::translatef(0.0, 0.0, (-dist) as f32);

@@ -42,6 +42,7 @@ mod scene_sim;
 mod stairs_aim;
 pub mod sign;
 mod sleep;
+mod orbit;
 pub mod third_person;
 
 /// `ClientPlayerInteractionManager.getReach()`: 5 blocks in creative, 4.5 in survival.
@@ -225,6 +226,12 @@ pub struct Game {
     pub hide_gui: bool,
     /// `options.perspective` (F5): 0 first person, 1 behind the player, 2 in front of it (D214).
     pub perspective: i32,
+    /// ORBIT-CAM (not vanilla): the orbit view while it is on (`game/orbit.rs`), the perspective it replaced, the dimension it started in and the
+    /// clock of its frames.
+    orbit: Option<crate::orbit_cam::Orbit>,
+    orbit_saved_perspective: i32,
+    orbit_dimension: i32,
+    orbit_clock: Option<std::time::Instant>,
     /// `Camera.x / y / z` of a third person view (the camera's offset from the eye), as the last frame's setup left it.
     camera_offset: Cell<(f64, f64, f64)>,
     /// A viewed scene's chunks as a world, for the third person camera's rays (made when first needed).
@@ -610,6 +617,10 @@ impl Game {
             sneaking: false,
             zoom: crate::zoom::ZoomState::default(),
             zoom_clock: None,
+            orbit: None,
+            orbit_saved_perspective: 0,
+            orbit_dimension: 0,
+            orbit_clock: None,
             screen_request: false,
             book_request: false,
             sign_request: None,
@@ -792,6 +803,11 @@ impl Game {
         let f = f * crate::zoom::mouse_factor(self.zoom.mouse_divisor(crate::zoom::held(ctx), &crate::gfx_options::zoom()));
         let (mx, my) = (dx as f32 * f, -dy as f32 * f);
         let inv = if ctx.options.invert_mouse { -1.0 } else { 1.0 };
+        // ORBIT-CAM (not vanilla): the mouse moves the orbit view, the player keeps its facing
+        if let Some(o) = self.orbit.as_mut() {
+            o.mouse(mx * 0.15, -my * inv * 0.15, ctx.mouse_middle);
+            return;
+        }
         third_person::update_local_player_camera(&mut self.yaw, &mut self.pitch, &mut self.last_yaw, &mut self.last_pitch, mx, my * inv);
         // (the same entity: the body's own fields, which the model of the third person views reads)
         if let Some(b) = self.body.as_mut() {
@@ -801,6 +817,11 @@ impl Game {
 
     /// Mouse wheel over the game: the selected hotbar slot (vanilla: `inventory.changeCurrentItem`).
     pub fn wheel(&mut self, ctx: &Ctx, events: &[i32]) {
+        // ORBIT-CAM (not vanilla): the wheel zooms the orbit view; the hotbar keeps its slot
+        if let Some(o) = self.orbit.as_mut() {
+            o.zoom(events, &crate::orbit_cam::params());
+            return;
+        }
         // (EXT-ZOOM2: with the zoom key held and `zoom_scroll` on the wheel sets the zoom's amount, not the slot)
         let player = &self.player;
         crate::zoom::route_wheel(&mut self.zoom, crate::zoom::held(ctx), &crate::gfx_options::zoom(), events, |events| {
@@ -1515,6 +1536,8 @@ impl Game {
 
     fn tick_world(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
         self.age += 1;
+        // ORBIT-CAM (not vanilla): a death, a dimension change or a sleep ends the orbit view at once
+        self.orbit_tick();
         self.prev = self.pos;
         // `Minecraft.tick`: `if (!paused) gui.tick()`, `gameRenderer.tick()` (the hand's equip animation): the game menu stops them,
         // the inventories and the sleep screen do not
@@ -1532,9 +1555,11 @@ impl Game {
         self.throw_drops();
         if self.remote.is_some() {
             // (a server game ticks with a screen open too: the connection and the body do not wait)
-            let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
+            // (ORBIT-CAM, not vanilla: the player stands still while the orbit view is on, so no key moves it)
+            let orbit = self.orbit.is_some();
+            let key = |i: usize| !orbit && ctx.keys_down.contains(&ctx.options.keys[i].code);
             // (the Ctrl sprint is not vanilla and off unless `--ctrl-sprint` says so: a server game sprints by the double tap of forward only)
-            let sprint = crate::ctrl_sprint::sprint_key(crate::ctrl_sprint::enabled(), ctx.keys_down.contains(&crate::ctrl_sprint::LCONTROL));
+            let sprint = !orbit && crate::ctrl_sprint::sprint_key(crate::ctrl_sprint::enabled(), ctx.keys_down.contains(&crate::ctrl_sprint::LCONTROL));
             let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint };
             // D210: the scripted checks of a server game (`MC_REMOTE_PLAY=d210:remote|place|throw`; the single-player game is a server
             // game as well, see play_d210.rs)
@@ -2304,6 +2329,10 @@ impl Game {
         // (EXT-ZOOM: the world's FOV is divided by the zoom's divisor (4 by default) while zoomed; the hand keeps its own)
         if fov_changed {
             fov = crate::zoom::fov(fov, self.zoom.divisor());
+            // (ORBIT-CAM: the orbit view's narrower field of view, 1.0 and so no change when it is off or at 100 %)
+            if let Some(m) = self.orbit_fov_multiplier() {
+                fov *= m;
+            }
         }
         fov
     }
@@ -2324,6 +2353,8 @@ impl Game {
         if trace_cam() {
             eprintln!("[cam] frame ms={} age={} partial={:.4} eye={:.5} prev={:.5} pos={:.5} off={:.5}", trace_ms(), self.age, partial, cam.1, self.prev.1, self.pos.1, self.body.as_ref().map_or(0.0, |b| b.base.eye_height_sneak_offset));
         }
+        // ORBIT-CAM (not vanilla): the frame's step of the orbit view, before the FOV and the camera read it
+        self.orbit_frame(cam);
         let fov = self.camera_fov(ctx, cam, partial, true);
         if trace_cam() {
             // the view bobbing's inputs and the FOV multiplier of this frame (P18d: what the sneak key changes besides the eye)
@@ -2415,7 +2446,7 @@ impl Game {
             crate::cam_matrix::scalef(scale, 1.0, 1.0);
             crate::cam_matrix::rotatef(-t, 0.0, 1.0, 1.0);
         }
-        let third = (self.perspective > 0 && !self.sleeping()).then(|| self.third_person_distance(cam));
+        let third = self.orbit_distance().or_else(|| (self.perspective > 0 && !self.sleeping()).then(|| self.third_person_distance(cam)));
         self.transform_camera(third, partial);
         crate::cam_matrix::end();
         if crate::taau::active() {
@@ -2565,7 +2596,8 @@ impl Game {
             crate::entity_render::begin();
             let occlusion = self.occlusion_query(ctx, cam, &frustum);
             // `Camera.setup`: `gluUnProject` of the middle of the near plane (0.05 in front of the eye, which sits 0.1 in front of the origin)
-            let (rp, ry) = (self.pitch * std::f32::consts::PI / 180.0, (self.yaw + 180.0) * std::f32::consts::PI / 180.0);
+            let (view_yaw, view_pitch) = self.view_angles();
+            let (rp, ry) = (view_pitch * std::f32::consts::PI / 180.0, (view_yaw + 180.0) * std::f32::consts::PI / 180.0);
             let unproject = (-0.05 * rp.cos() * ry.sin(), 0.05 * rp.sin(), 0.05 * rp.cos() * ry.cos());
             let time = self.world.as_ref().map_or(0, |w| w.time);
             crate::block_entity_render::render_all(
@@ -2575,8 +2607,8 @@ impl Game {
                     cam,
                     partial,
                     has_sky,
-                    yaw: self.yaw,
-                    pitch: self.pitch,
+                    yaw: view_yaw,
+                    pitch: view_pitch,
                     fancy: ctx.options.fancy_graphics,
                     time,
                     unproject,
@@ -2638,7 +2670,7 @@ impl Game {
             gl::Disable(gl::BLEND);
         }
         crate::frame_log::lap("l_water");
-        if let Some(h) = self.target.filter(|_| !self.hide_gui || self.scene_outline) {
+        if let Some(h) = self.target.filter(|_| (!self.hide_gui || self.scene_outline) && self.orbit.is_none()) {
             // `renderBlockOutline`: the box of `updateShape` + `getOutlineShape`, grown by 0.002, minus the camera
             if let Some(b) = self.selection_box_at(h.x, h.y, h.z) {
                 render_world::draw_outline(b, cam);
@@ -2716,7 +2748,7 @@ impl Game {
     /// `GameRenderer`'s particle passes: the lit layer, then the others (`renderLit`, `render`), with the camera's
     /// billboard vectors and the light of each cell (a cell whose chunk is not loaded has none).
     fn render_particles(&mut self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
-        let view = crate::particles::fx::ViewVectors::from_angles(self.yaw, self.pitch, self.perspective == 2);
+        let view = crate::particles::fx::ViewVectors::from_angles(self.view_angles().0, self.view_angles().1, self.perspective == 2);
         let dimension = self.world.as_ref().map_or(self.sky.dimension, |w| w.dimension);
         let table = crate::sky::brightness_table(dimension);
         let atlas = self.atlas.clone();
@@ -2816,7 +2848,8 @@ impl Game {
             // the look vector's x (LivingEntity.getLookVector) dotted with (+-1, 0, 0)
             let k = (std::f64::consts::PI / 180.0) as f32;
             let pi = std::f64::consts::PI as f32;
-            let look_x = math_helper::sin(-self.yaw * k - pi) * -math_helper::cos(-self.pitch * k);
+            let (view_yaw, view_pitch) = self.view_angles();
+            let look_x = math_helper::sin(-view_yaw * k - pi) * -math_helper::cos(-view_pitch * k);
             let mut var11 = (look_x as f64 * dir) as f32;
             if var11 < 0.0 {
                 var11 = 0.0;
@@ -4059,7 +4092,8 @@ impl Game {
         // (EXT-ZOOM2 `zoom_hide`: while the zoom key is held the crosshair and/or the hotbar, the status bars, the experience bar and the held
         // item's name are left out; nothing else changes, so with `nothing` every call below is the same as before)
         let zoom_hide = if self.zoom.is_held() { crate::gfx_options::zoom().hide } else { crate::zoom::Hide::Nothing };
-        let (no_crosshair, no_bars) = (zoom_hide.crosshair(), zoom_hide.hud());
+        // (ORBIT-CAM: the crosshair would point where the player looks, not where the camera does)
+        let (no_crosshair, no_bars) = (zoom_hide.crosshair() || self.orbit.is_some(), zoom_hide.hud());
         let p = self.player.borrow();
         let (selected, survival, ticks, armor) = (p.selected as i32, !p.creative, p.gui_ticks, p.armor_protection());
         let bars = self

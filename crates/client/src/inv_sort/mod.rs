@@ -31,16 +31,16 @@ pub use executor::{Obs, Sorter, Speed};
 
 use mc_core::inv_sort::Order;
 
-/// The index of the key in `GameOptions::keys` (the seventeenth binding, after the light overlay key), its name in options.txt (vanilla's
+/// The index of the key in `GameOptions::keys` (the eighteenth binding, after the orbit camera key), its name in options.txt (vanilla's
 /// loader ignores a key it does not know) and the LWJGL code of R.
-pub const KEY_INDEX: usize = 16;
+pub const KEY_INDEX: usize = 17;
 pub const KEY_NAME: &str = "key.sort";
 pub const DEFAULT_KEY: i32 = 19;
 
-/// The Deposit key (EXT-SORT-9): the eighteenth binding, `key.sortdeposit`, V by default (a free key: no vanilla binding, not W A S D, not the
+/// The Deposit key (EXT-SORT-9): the nineteenth binding, `key.sortdeposit`, V by default (a free key: no vanilla binding, not W A S D, not the
 /// Rust client's own R, C and F9). Listed in Controls and acting only while Inventory Sorting is on, with a container open. Ctrl + the key
 /// deposits everything that is not kept.
-pub const DEPOSIT_KEY_INDEX: usize = 17;
+pub const DEPOSIT_KEY_INDEX: usize = 18;
 pub const DEPOSIT_KEY_NAME: &str = "key.sortdeposit";
 pub const DEPOSIT_DEFAULT_KEY: i32 = 47;
 

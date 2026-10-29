@@ -10,6 +10,10 @@ use mc_core::entity::PlayerEntity;
 impl Game {
     /// `Minecraft.runTick`'s F5: 0 -> 1 -> 2 -> 0.
     pub fn cycle_perspective(&mut self) {
+        // (ORBIT-CAM holds the view in the third person; F5 waits)
+        if self.orbit.is_some() {
+            return;
+        }
         self.perspective += 1;
         if self.perspective > 2 {
             self.perspective = 0;
@@ -19,7 +23,17 @@ impl Game {
     /// `GameRenderer.transformCamera`'s distance: `thirdPersonDistance` (4.0 until a debug camera changes it) cut down to the nearest
     /// hit of eight rays from the corners of a 0.2 cube around the eye to the same corners moved back by the distance.
     pub(super) fn third_person_distance(&mut self, cam: (f64, f64, f64)) -> f64 {
-        let mut dist = 4.0f32 as f64;
+        let (yaw, mut pitch) = (self.yaw, self.pitch);
+        if self.perspective == 2 {
+            pitch += 180.0;
+        }
+        self.camera_clip_distance(cam, yaw, pitch, 4.0f32 as f64)
+    }
+
+    /// The rule of [`Self::third_person_distance`] for any view: `dist` cut down to the nearest hit of the eight rays of a camera that looks
+    /// along `yaw` / `pitch` (`pitch` already turned half a turn for a view from the front) and sits `dist` blocks behind `cam`. ORBIT-CAM
+    /// asks it with its own angles and distance, so its camera meets the walls exactly where the F5 camera does.
+    pub(super) fn camera_clip_distance(&mut self, cam: (f64, f64, f64), yaw: f32, pitch: f32, dist: f64) -> f64 {
         if self.world.is_none() && self.scene_rays.is_none() {
             // a viewed scene has no world: its chunks stand in for one
             let mut w = World::new(true);
@@ -29,45 +43,17 @@ impl Game {
             self.scene_rays = Some(Box::new(w));
         }
         let Some(w) = self.world.as_deref_mut().or(self.scene_rays.as_deref_mut()) else { return dist };
-        let (yaw, pitch) = (self.yaw, self.pitch);
-        let var32 = yaw;
-        let mut var33 = pitch;
-        if self.perspective == 2 {
-            var33 += 180.0;
-        }
-        let pi = std::f64::consts::PI as f32;
-        let var14 = (-math_helper::sin(var32 / 180.0 * pi) * math_helper::cos(var33 / 180.0 * pi)) as f64 * dist;
-        let var16 = (math_helper::cos(var32 / 180.0 * pi) * math_helper::cos(var33 / 180.0 * pi)) as f64 * dist;
-        let var18 = (-math_helper::sin(var33 / 180.0 * pi)) as f64 * dist;
-        let (x, y, z) = cam;
-        for i in 0..8 {
-            let mut a = ((i & 1) * 2 - 1) as f32;
-            let mut b = ((i >> 1 & 1) * 2 - 1) as f32;
-            let mut c = ((i >> 2 & 1) * 2 - 1) as f32;
-            a *= 0.1;
-            b *= 0.1;
-            c *= 0.1;
-            let from = (x + a as f64, y + b as f64, z + c as f64);
-            let to = (x - var14 + a as f64 + c as f64, y - var18 + b as f64, z - var16 + c as f64);
-            if let Some(h) = w.ray_trace(from, to) {
-                let (dx, dy, dz) = (h.point.0 - x, h.point.1 - y, h.point.2 - z);
-                let d = (dx * dx + dy * dy + dz * dz).sqrt();
-                if d < dist {
-                    dist = d;
-                }
-            }
-        }
-        dist
+        clip_distance(w, cam, yaw, pitch, dist)
     }
 
     /// `Camera.x / y / z` of a third person view (`gluUnProject` of the middle of the near plane): where the camera is, relative to the
     /// eye. Behind the player (1) or in front of it (2), `distance - 0.05` along the look vector.
     pub(super) fn third_person_offset(&self, distance: f64) -> (f64, f64, f64) {
-        let k = distance - 0.05;
-        let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
-        let look = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
-        let s = if self.perspective == 2 { 1.0 } else { -1.0 };
-        (s * k * look.0, s * k * look.1, s * k * look.2)
+        match self.orbit.as_ref() {
+            // (ORBIT-CAM: behind the orbit's own angles)
+            Some(o) => offset_along(o.angles().0, o.angles().1, false, distance),
+            None => offset_along(self.yaw, self.pitch, self.perspective == 2, distance),
+        }
     }
 
     /// `minecraft.player` for the model of the inventory screens: the body (a copy), or, in a viewed scene, the camera's own player.
@@ -83,6 +69,9 @@ impl Game {
 
     /// The yaw the billboards (sprites, name tags) face: `EntityRenderDispatcher.cameraYaw`, half a turn more in the front view.
     pub(super) fn billboard_yaw(&self) -> f32 {
+        if let Some(o) = self.orbit.as_ref() {
+            return o.view_angles().0;
+        }
         if self.perspective == 2 {
             self.yaw + 180.0
         } else {
@@ -94,6 +83,9 @@ impl Game {
     /// ones by the partial tick (the camera itself is drawn the same way, so a sprite always faces it), half a turn more in the front
     /// view. A sleeper's are fixed by its bed: not ported here (they stay the angles of the frame).
     pub(super) fn billboard_angles(&self, partial: f32) -> (f32, f32) {
+        if let Some(o) = self.orbit.as_ref() {
+            return o.view_angles();
+        }
         if self.sleeping() {
             return (self.billboard_yaw(), self.pitch);
         }
@@ -107,6 +99,45 @@ impl Game {
     pub(super) fn body_visible_of(&self, b: &PlayerEntity) -> bool {
         b.living.sleeping || self.perspective != 0
     }
+}
+
+/// The eight rays of `GameRenderer.transformCamera`: `dist` cut down to the nearest hit of rays from the corners of a 0.2 cube around `cam`
+/// to the same corners moved `dist` back along `yaw` / `pitch` (as the Java does it, with its `+ var23 + var25` on x and z).
+pub(super) fn clip_distance(w: &mut World, cam: (f64, f64, f64), yaw: f32, pitch: f32, dist: f64) -> f64 {
+    let mut dist = dist;
+    let pi = std::f64::consts::PI as f32;
+    let var14 = (-math_helper::sin(yaw / 180.0 * pi) * math_helper::cos(pitch / 180.0 * pi)) as f64 * dist;
+    let var16 = (math_helper::cos(yaw / 180.0 * pi) * math_helper::cos(pitch / 180.0 * pi)) as f64 * dist;
+    let var18 = (-math_helper::sin(pitch / 180.0 * pi)) as f64 * dist;
+    let (x, y, z) = cam;
+    for i in 0..8 {
+        let mut a = ((i & 1) * 2 - 1) as f32;
+        let mut b = ((i >> 1 & 1) * 2 - 1) as f32;
+        let mut c = ((i >> 2 & 1) * 2 - 1) as f32;
+        a *= 0.1;
+        b *= 0.1;
+        c *= 0.1;
+        let from = (x + a as f64, y + b as f64, z + c as f64);
+        let to = (x - var14 + a as f64 + c as f64, y - var18 + b as f64, z - var16 + c as f64);
+        if let Some(h) = w.ray_trace(from, to) {
+            let (dx, dy, dz) = (h.point.0 - x, h.point.1 - y, h.point.2 - z);
+            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+            if d < dist {
+                dist = d;
+            }
+        }
+    }
+    dist
+}
+
+/// Where the camera of a view along `yaw` / `pitch` is, relative to the eye: `distance - 0.05` back along the look vector (forward for a view
+/// from the front).
+fn offset_along(yaw: f32, pitch: f32, front: bool, distance: f64) -> (f64, f64, f64) {
+    let k = distance - 0.05;
+    let (yaw, pitch) = ((yaw as f64).to_radians(), (pitch as f64).to_radians());
+    let look = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+    let s = if front { 1.0 } else { -1.0 };
+    (s * k * look.0, s * k * look.1, s * k * look.2)
 }
 
 /// `Entity.updateLocalPlayerCamera(yaw, pitch)`: a frame's mouse turn. The angles move (the pitch clamped to +-90) and the previous
