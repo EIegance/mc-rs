@@ -115,9 +115,8 @@ fn the_height_limit_and_the_world_top_cut_the_terrain() {
 fn cost_of_a_tall_biome() {
     let (_, _, plains) = measure(config(0.1, 0.3, None, 384), 12, 512);
     let (_, _, mountain) = measure(config(0.6, 0.6, Some(320), 384), 12, 512);
-    eprintln!("ms per chunk (terrain + surface): plains {plains:.2}, mountain with peak 320 / limit 384 {mountain:.2}");
     let (_, _, tallest) = measure(config(0.6, 0.6, Some(480), 512), 12, 512);
     let (_, _, vanilla) = measure(config(0.1, 0.3, None, 128), 12, 512);
-    assert!(mountain < plains * 8.0 + 2.0, "{mountain} vs {plains}");
-    panic!("TIMING plains/128 {vanilla:.2} plains/384 {plains:.2} mountain 320/384 {mountain:.2} mountain 480/512 {tallest:.2}");
+    assert!(tallest < 20.0 && mountain < plains * 8.0 + 2.0, "{mountain} vs {plains}");
+    eprintln!("ms per chunk: plains/128 {vanilla:.2} plains/384 {plains:.2} mountain 320/384 {mountain:.2} mountain 480/512 {tallest:.2} (VM, idle)");
 }
