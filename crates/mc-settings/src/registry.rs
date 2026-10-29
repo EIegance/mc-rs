@@ -50,6 +50,7 @@ pub static PAGES: &[Page] = &[
     page(FlightRecorder, "Flight Recorder", Some(Advanced), "Flight Recorder..."),
     Page { id: Server, title: "Server", parent: None, nav: "Server...", dedicated_only: true },
     Page { id: WorldGen, title: "World Gen", parent: None, nav: "World Gen...", dedicated_only: true },
+    Page { id: MobRules, title: "Mobs", parent: None, nav: "Mobs...", dedicated_only: true },
 ];
 
 const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
@@ -734,6 +735,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do."),
+    // ---- Mobs (dedicated server.properties only) ----
+    tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
+        .dedicated()
+        .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla."),
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()

@@ -98,6 +98,7 @@ fn host_config(
         simulation_distance: simulation,
         announce_achievements: ext.announce_achievements,
         modern_trapdoors: ext.modern_trapdoors,
+        enderman_griefing: true,
         enchanting_rework,
         mob_difficulty,
         worldgen: ext.world_gen.then(|| "vanilla".to_string()),

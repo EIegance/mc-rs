@@ -109,6 +109,7 @@ impl World {
         w.spawn_monsters = overworld.spawn_monsters;
         w.do_mob_spawning = overworld.do_mob_spawning;
         w.mob_griefing = overworld.mob_griefing;
+        w.enderman_griefing = overworld.enderman_griefing;
         w.game_rules = overworld.game_rules.clone();
         w.calendar = overworld.calendar;
         w.spawn_point = overworld.spawn_point;
@@ -141,6 +142,7 @@ impl World {
         w.spawn_monsters = overworld.spawn_monsters;
         w.do_mob_spawning = overworld.do_mob_spawning;
         w.mob_griefing = overworld.mob_griefing;
+        w.enderman_griefing = overworld.enderman_griefing;
         w.game_rules = overworld.game_rules.clone();
         w.calendar = overworld.calendar;
         w.spawn_point = overworld.spawn_point;

@@ -195,6 +195,7 @@ fn main() {
         mob_caps: s.mob_caps,
         server_relight: s.server_relight,
         modern_trapdoors: s.modern_trapdoors,
+        enderman_griefing: s.enderman_griefing,
         announce_achievements: s.announce_achievements,
         enchanting_rework,
         mob_difficulty,

@@ -1886,6 +1886,7 @@ mod tests {
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             modern_trapdoors: false,
+            enderman_griefing: true,
             announce_achievements: false,
             enchanting_rework: None,
             mob_difficulty: None,
