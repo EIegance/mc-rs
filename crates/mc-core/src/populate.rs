@@ -72,7 +72,9 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
     stage.switch(crate::gen_timing::Stage::Structures);
     if place_structures {
         // mineshaft, village (its result suppresses lakes), stronghold, temple
-        for i in 0..4 {
+        // (ST-4: a world with standalone custom structures has a fifth feature; a vanilla one has exactly these four)
+        let features = world.source.as_ref().unwrap().structures.len();
+        for i in 0..features {
             let mut f = world.source.as_mut().unwrap().structures[i].take().expect("structure feature re-entered");
             let placed = f.place_in_chunk(world, rnd, cx, cz);
             world.source.as_mut().unwrap().structures[i] = Some(f);

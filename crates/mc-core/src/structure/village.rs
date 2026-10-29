@@ -7,7 +7,8 @@
 //! (`updateHeight`, measured on the box before it moves). Villagers are entities (not ported: recorded in
 //! `World::spawned_villagers`).
 
-use super::{nbt_bool, nbt_int, Piece, PieceBase, StartKind, StructureBox, StructureStart};
+use super::custom::{self, CustomRef, CustomStructures};
+use super::{nbt_bool, nbt_int, nbt_string, Piece, PieceBase, StartKind, StructureBox, StructureStart};
 use crate::biome_source::BiomeSource;
 use crate::item::{ItemStack, LootEntry};
 use crate::nbt::{Nbt, NbtCompound};
@@ -86,6 +87,8 @@ pub enum Kind {
     BlacksmithHouse,
     LargeHouse,
     LampPost,
+    /// ST-4: a house or structure from a content pack's schematic (`custom` of the piece says which).
+    Custom,
 }
 
 impl Kind {
@@ -104,6 +107,7 @@ impl Kind {
             "ViSR" => Kind::Road,
             "ViTRH" => Kind::LargeHouse,
             "ViW" => Kind::Well,
+            "McsC" => Kind::Custom,
             _ => return None,
         })
     }
@@ -123,6 +127,7 @@ impl Kind {
             Kind::Road => "ViSR",
             Kind::LargeHouse => "ViTRH",
             Kind::Well => "ViW",
+            Kind::Custom => "McsC",
         }
     }
 }
@@ -146,6 +151,8 @@ pub struct VillagePiece {
     pub terrace: bool,
     /// Road: `length`.
     pub length: i32,
+    /// Kind `Custom`: the structure (ST-4).
+    pub custom: Option<CustomRef>,
 }
 
 impl VillagePiece {
@@ -164,6 +171,21 @@ impl VillagePiece {
             table_position: 0,
             terrace: false,
             length: 0,
+            custom: None,
+        }
+    }
+
+    /// A piece of a custom structure (ST-4).
+    pub fn new_custom(custom: CustomRef, depth: i32, desert: bool, bounds: StructureBox, facing: i32) -> Self {
+        let mut p = Self::new(Kind::Custom, depth, desert, bounds, facing);
+        p.custom = Some(custom);
+        p
+    }
+
+    /// Give a custom piece its structure again (after a load, or when the world's packs changed); None: the piece places nothing.
+    pub fn bind(&mut self, cs: Option<&CustomStructures>) {
+        if let Some(c) = self.custom.as_mut() {
+            c.def = cs.and_then(|cs| cs.get(&c.key)).cloned();
         }
     }
 
@@ -193,6 +215,7 @@ impl VillagePiece {
             }
             Kind::SmallHouse => p.terrace = nbt_bool(c, "Terrace"),
             Kind::Road => p.length = nbt_int(c, "Length"),
+            Kind::Custom => p.custom = Some(CustomRef { key: nbt_string(c, "CKey"), rot: (nbt_int(c, "CRot") & 3) as u8, mirror: nbt_bool(c, "CMir"), def: None }),
             _ => {}
         }
         Some(p)
@@ -221,6 +244,13 @@ impl VillagePiece {
             }
             Kind::SmallHouse => c.put("Terrace", Nbt::Byte(self.terrace as i8)),
             Kind::Road => c.put("Length", Nbt::Int(self.length)),
+            Kind::Custom => {
+                if let Some(cr) = &self.custom {
+                    c.put("CKey", Nbt::String(mc_jvm::JString::from(cr.key.as_str())));
+                    c.put("CRot", Nbt::Int(cr.rot as i32));
+                    c.put("CMir", Nbt::Byte(cr.mirror as i8));
+                }
+            }
             _ => {}
         }
         c
@@ -245,6 +275,8 @@ struct Weight {
     weight: i32,
     generated: i32,
     max: i32,
+    /// ST-4: index into the custom structures of the building this slot places instead of (or, with `kind` Custom, besides) the vanilla one.
+    custom: Option<usize>,
 }
 
 impl Weight {
@@ -260,7 +292,9 @@ struct Gen<'a> {
     size: i32,
     desert: bool,
     weights: Vec<Weight>,
-    previous: Option<Kind>,
+    previous: Option<(Kind, Option<usize>)>,
+    /// ST-4: the world's custom structures.
+    customs: Option<&'a CustomStructures>,
     start_min: (i32, i32),
     pieces: Vec<VillagePiece>,
     /// Indexes into `pieces`.
@@ -272,8 +306,8 @@ struct Gen<'a> {
 
 /// `getPieceWeights(random, size)`: the nine building kinds with their weights and random maxima (zero-maximum
 /// kinds removed).
-fn piece_weights(random: &JavaRandom, size: i32) -> Vec<Weight> {
-    let w = |kind, weight, max| Weight { kind, weight, generated: 0, max };
+fn piece_weights(random: &JavaRandom, size: i32, customs: Option<&CustomStructures>) -> Vec<Weight> {
+    let w = |kind, weight, max| Weight { kind, weight, generated: 0, max, custom: None };
     let mut v = vec![
         w(Kind::SmallHouse, 4, next_int(random, 2 + size, 4 + size * 2)),
         w(Kind::PriestHouse, 20, next_int(random, size, 1 + size)),
@@ -285,6 +319,28 @@ fn piece_weights(random: &JavaRandom, size: i32) -> Vec<Weight> {
         w(Kind::BlacksmithHouse, 15, next_int(random, 0, 1 + size)),
         w(Kind::LargeHouse, 8, next_int(random, size, 3 + size * 2)),
     ];
+    // ST-4: the custom village pieces, after the vanilla draws (no custom piece: no draw, the vanilla village)
+    if let Some(cs) = customs {
+        let forced_key = cs.test_bed.as_ref().and_then(|b| b.force_piece.as_deref());
+        for (i, ps) in cs.items.iter().enumerate().filter(|(_, p)| p.is_village()) {
+            let vd = &ps.def.village;
+            let forced = forced_key == Some(ps.key.as_str());
+            let slot = custom::replaced_kind(&vd.replaces).and_then(|k| v.iter().position(|s| s.kind == k && s.custom.is_none()));
+            match slot {
+                Some(at) => {
+                    v[at].custom = Some(i);
+                    if forced {
+                        v[at].weight = 1000;
+                        v[at].max = v[at].max.max(3);
+                    }
+                }
+                None => {
+                    let max = next_int(random, vd.max_min, vd.max_max);
+                    v.push(Weight { kind: Kind::Custom, weight: if forced { 1000 } else { vd.weight }, generated: 0, max: if forced { max.max(3) } else { max }, custom: Some(i) });
+                }
+            }
+        }
+    }
     v.retain(|w| w.max != 0);
     v
 }
@@ -310,7 +366,15 @@ impl Gen<'_> {
     /// `createBuildingPiece`: the kind's `of` (bounds, intersection, the minimum height except for small houses),
     /// then its constructor's draws.
     #[allow(clippy::too_many_arguments)]
-    fn create_building(&mut self, kind: Kind, x: i32, y: i32, z: i32, facing: i32, depth: i32) -> Option<VillagePiece> {
+    fn create_building(&mut self, kind: Kind, custom: Option<usize>, x: i32, y: i32, z: i32, facing: i32, depth: i32) -> Option<VillagePiece> {
+        if let Some(ps) = custom.and_then(|i| self.customs.and_then(|c| c.items.get(i))) {
+            let (w, h, l) = ps.canonical_dims();
+            let b = StructureBox::orient(x, y, z, 0, 0, 0, w, h, l, facing);
+            if b.min_y <= 10 || self.intersects(&b) {
+                return None;
+            }
+            return Some(VillagePiece::new_custom(CustomRef::new(ps, facing as u8, false), depth, self.desert, b, facing));
+        }
         let size = match kind {
             Kind::SmallHouse => (5, 6, 5),
             Kind::PriestHouse => (5, 12, 9),
@@ -363,13 +427,13 @@ impl Gen<'_> {
                 r -= self.weights[i].weight;
                 if r < 0 {
                     let w = &self.weights[i];
-                    if !w.is_valid() || (Some(w.kind) == self.previous && self.weights.len() > 1) {
+                    if !w.is_valid() || (Some((w.kind, w.custom)) == self.previous && self.weights.len() > 1) {
                         break;
                     }
-                    let kind = w.kind;
-                    if let Some(p) = self.create_building(kind, x, y, z, facing, depth) {
+                    let (kind, custom) = (w.kind, w.custom);
+                    if let Some(p) = self.create_building(kind, custom, x, y, z, facing, depth) {
                         self.weights[i].generated += 1;
-                        self.previous = Some(kind);
+                        self.previous = Some((kind, custom));
                         if !self.weights[i].is_valid() {
                             self.weights.remove(i);
                         }
@@ -507,8 +571,8 @@ impl Gen<'_> {
 }
 
 /// `VillageStructure.Start(world, random, chunkX, chunkZ, size)` (size 0 in the overworld's own villages).
-pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome_source: &mut BiomeSource, size: i32, custom: &[(i32, bool)]) -> StructureStart {
-    let weights = piece_weights(random, size);
+pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome_source: &mut BiomeSource, size: i32, custom: &[(i32, bool)], customs: Option<&CustomStructures>) -> StructureStart {
+    let weights = piece_weights(random, size, customs);
     let (x, z) = ((cx << 4) + 2, (cz << 4) + 2);
     // VillagePieces.Start -> Well(null, 0, random, x, z): facing, bounds y 64..78 either way; desert from the null
     // start: false
@@ -525,6 +589,7 @@ pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome_source: &mut Bi
         desert,
         weights,
         previous: None,
+        customs,
         start_min: (start.base.bounds.min_x, start.base.bounds.min_z),
         pieces: vec![start],
         roads: Vec::new(),
@@ -669,7 +734,7 @@ impl Draw<'_> {
 impl VillagePiece {
     /// `updateHeight(world, bounds)`: the average surface height (at least 64) over the piece's columns inside the
     /// clip box; -1 if none.
-    fn update_height(&self, world: &mut World, clip: &StructureBox) -> i32 {
+    pub(super) fn update_height(&self, world: &mut World, clip: &StructureBox) -> i32 {
         let (mut sum, mut n) = (0, 0);
         let b = self.base.bounds;
         for z in b.min_z..=b.max_z {
@@ -742,6 +807,7 @@ impl VillagePiece {
                 }
                 true
             }
+            Kind::Custom => custom::post_process(self, world, clip),
             Kind::Start | Kind::Well => {
                 if self.hpos < 0 {
                     self.hpos = self.update_height(world, clip);

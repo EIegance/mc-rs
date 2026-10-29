@@ -2,6 +2,7 @@
 //!
 //! * [`pack`]: the `.mcsp` pack - a deterministic zip of a manifest and typed sections (world gen today; entities, spawns, loot, structures and
 //!   textures are carried and checked, their code comes with ST-4 to ST-6). A `.mcwg` is read as pack format 1.
+//! * [`structures`]: the `structures/` section (ST-4): the placement JSON of an imported schematic (village piece or standalone).
 //! * [`lock`]: `<world>/content/lock.json` - the packs of a world in order and the numeric ids it gave their content (never reused).
 //! * [`world`]: the world's `content/` folder - open and sync, add / remove / order / enable packs, backups and restore, the world gen part.
 //! * [`library`]: `<game dir>/packs/` (and the old `worldgen-packs/`).
@@ -13,6 +14,7 @@ pub mod b64;
 pub mod library;
 pub mod lock;
 pub mod pack;
+pub mod structures;
 pub mod wire;
 pub mod world;
 
