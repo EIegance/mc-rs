@@ -250,7 +250,7 @@ impl World {
     pub(super) fn natural_spawn_variant(&mut self, key: &str, x: f64, y: f64, z: f64, data: &mut Option<super::monsters::SpawnData>) -> bool {
         let Some(v) = self.variants.as_ref().and_then(|t| t.get(key)).cloned() else { return false };
         let first = self.entity_order.len();
-        let spawned = self.natural_spawn_one_vanilla(v.base.spawn_name, x, y, z, data, Some(&v));
+        let spawned = self.natural_spawn_one_vanilla(v.base.spawn_name, x, y, z, data, Some(&*v));
         if spawned {
             let ids: Vec<u64> = self.entity_order.iter().skip(first).copied().collect();
             for id in ids {
@@ -374,21 +374,23 @@ mod tests {
         let e = w.variant_spawn_entries(SpawnList::Monster, 1, 70, 1, 1);
         assert_eq!(e, vec![("deep:cave_zombie", 100, 1, 4)]);
         assert!(w.variant_spawn_entries(SpawnList::Creature, 1, 70, 1, 1).is_empty());
-        // picking from the list makes the variant, with its attributes
+    }
+
+    #[test]
+    fn the_natural_spawner_makes_the_variant_with_its_attributes() {
+        // a magma cube is the base that spawns anywhere there is room (no light or floor rule), so the test needs no lit, solid ground
+        let mut w = world(Some(table(|d| {
+            d.base = "magma_cube".into();
+            d.scale = 1.0;
+        })));
+        w.difficulty = 2;
         let mut data = None;
-        let mut made = None;
-        for _ in 0..40 {
-            if w.natural_spawn_one("deep:cave_zombie", 1.5, 70.0, 1.5, &mut data) {
-                made = w.entity_order.last().copied();
-                break;
-            }
-        }
-        // (a zombie needs darkness; the unlit test chunk is dark enough or the attempt fails harmlessly)
-        if let Some(id) = made {
-            let l = living(&w, id);
-            assert_eq!(World::variant_name(l), Some("Cave Zombie"));
-            assert!(l.max_health > 20.0);
-        }
+        assert!(w.natural_spawn_one("deep:cave_zombie", 1.5, 70.0, 1.5, &mut data), "a variant spawns in the open");
+        let id = *w.entity_order.last().expect("a mob");
+        let l = living(&w, id);
+        assert_eq!(World::variant_name(l), Some("Cave Zombie"));
+        close(l.max_health as f64, l.health_base.expect("a base") * 2.0);
+        assert_eq!(l.health, l.max_health, "spawns at its new full health");
         // a name the world does not know never spawns
         assert!(!w.natural_spawn_one("gone:thing", 1.5, 70.0, 1.5, &mut data));
     }

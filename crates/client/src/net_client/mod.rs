@@ -620,6 +620,7 @@ impl Remote {
                         self.note(format!("{}: the server offers {n} pack{} ({} in the cache)", wire::CHANNEL, if n == 1 { "" } else { "s" }, session.from_cache));
                         if session.is_complete() {
                             self.content_packs = session.packs();
+                            crate::content_entities::set_packs(&self.content_packs);
                         }
                         self.content = Some(session);
                         send(self, replies);
@@ -633,6 +634,7 @@ impl Remote {
                     Ok(ready) => {
                         if let Some(r) = ready {
                             self.content_packs = session.packs();
+                            crate::content_entities::set_packs(&self.content_packs);
                             self.note(format!("{}: {} pack{} received", wire::CHANNEL, self.content_packs.len(), if self.content_packs.len() == 1 { "" } else { "s" }));
                             send(self, vec![r]);
                         }

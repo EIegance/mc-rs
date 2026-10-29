@@ -483,6 +483,10 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
             l.custom_name_visible = s.b("cnamevisible");
         }
     }
+    // ST-5: an entity variant of a content pack (its texture and scale come from the registry)
+    if let Some(key) = s.kv.get("variant") {
+        crate::content_entities::apply(e, key);
+    }
     if let Entity::Bat(b) = e {
         b.roosting = s.b("roosting");
     }
