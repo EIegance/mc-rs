@@ -111,10 +111,6 @@ fn unique(taken: impl Fn(&str) -> bool, wanted: &str) -> String {
 }
 
 impl EntityContent {
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.textures.is_empty() && self.rules.is_empty()
-    }
-
     /// The entries to add to the pack: every variant, every texture, and `spawns.json` when there are rules. `Err`: the first thing that is wrong.
     pub fn pack_entries(&self) -> Result<BTreeMap<String, Vec<u8>>, String> {
         let mut out = BTreeMap::new();
@@ -811,7 +807,7 @@ mod tests {
     #[test]
     fn the_pages_draw_empty() {
         let mut c = EntityContent::default();
-        assert!(c.is_empty());
+        assert!(c.items.is_empty() && c.textures.is_empty() && c.rules.is_empty());
         let ctx = egui::Context::default();
         let env = Env { read_only: true, world: None, biomes: &[], modified_biomes: &["Deep".into()] };
         for page in 0..3 {
