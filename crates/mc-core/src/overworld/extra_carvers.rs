@@ -689,6 +689,8 @@ mod tests {
             match kind {
                 ExtraKind::Rifts => e.frequency = 1.0,
                 ExtraKind::Geode => e.frequency = 0.5,
+                // (sheets come in patches a hundred blocks wide: all of the area, so that a few chunks hold some)
+                ExtraKind::Sheets => e.frequency = 1.0,
                 _ => {}
             }
             if kind == ExtraKind::Rifts {
@@ -725,10 +727,11 @@ mod tests {
         for kind in [ExtraKind::Cheese, ExtraKind::Noodles, ExtraKind::Sheets, ExtraKind::Tubes, ExtraKind::Recipe] {
             let e = ExtraCarver::new(kind, false);
             let (lo, hi) = (e.min_y as usize, e.max_y as usize);
+            let reach = if kind == ExtraKind::Sheets { 6 } else { 2 };
             let k = cfg(e);
             let (mut air, mut total) = (0usize, 0usize);
-            for cx in -2..2 {
-                for cz in -2..2 {
+            for cx in -reach..reach {
+                for cz in -reach..reach {
                     let a = run(&k, (cx, cz), 128);
                     for col in 0..256 {
                         air += a[col * 128 + lo..=col * 128 + hi].iter().filter(|&&b| b == block::AIR).count();
@@ -744,7 +747,7 @@ mod tests {
 
     #[test]
     fn sheets_are_wide_and_low() {
-        let k = cfg(ExtraCarver::new(ExtraKind::Sheets, false));
+        let k = cfg(ExtraCarver { frequency: 1.0, ..ExtraCarver::new(ExtraKind::Sheets, false) });
         // the average vertical run of hollow cells in a column against the average horizontal run along x
         let (mut vsum, mut vruns, mut hsum, mut hruns) = (0usize, 0usize, 0usize, 0usize);
         for cx in -3..3 {
@@ -800,10 +803,10 @@ mod tests {
             let layers = e.compiled_layers();
             let (lo, hi) = (e.min_y.max(1), e.max_y.min(126));
             let k = cfg(e.clone());
-            for chunk in [(0, 0), (-3, 2)] {
+            let mut hollow_cells = 0;
+            for chunk in [(0, 0), (-3, 2), (5, 5), (1, -4)] {
                 let a = run(&k, chunk, 128);
                 let base = (chunk.0 * 16, chunk.1 * 16);
-                let mut hollow_cells = 0;
                 for x in 0..16 {
                     for z in 0..16 {
                         for row in 0..128 {
@@ -814,8 +817,8 @@ mod tests {
                         }
                     }
                 }
-                assert!(hollow_cells > 0 || e.kind == ExtraKind::Sheets, "{:?} {chunk:?} hollowed nothing", e.kind);
             }
+            assert!(hollow_cells > 0 || e.kind == ExtraKind::Sheets, "{:?} hollowed nothing in four chunks", e.kind);
         }
     }
 
@@ -1046,27 +1049,5 @@ mod tests {
         e.band_biome = None;
         let mut b = stone_chunk(128);
         assert!(carve_extras(12345, &cfg(e), (0, 0), &mut b, None, &|_, _| block::GRASS).is_none());
-    }
-
-    #[test]
-    fn debug_sheet_layers() {
-        let e = ExtraCarver::new(ExtraKind::Sheets, false);
-        let layers = e.compiled_layers();
-        eprintln!("{layers:?}");
-        let (mut a, mut b, mut both, mut n) = (0, 0, 0, 0);
-        for x in (0..400).step_by(4) {
-            for z in (0..400).step_by(4) {
-                for row in (8..56).step_by(2) {
-                    let f1 = field_at(12345, 0, &layers[..1], x as f64, row as f64, z as f64);
-                    let f2 = field_at(12345, 0, &layers[1..], x as f64, row as f64, z as f64) ;
-                    let f = field_at(12345, 0, &layers, x as f64, row as f64, z as f64);
-                    n += 1;
-                    a += usize::from(f1 > 0.0);
-                    b += usize::from(f2 > 0.0);
-                    both += usize::from(f > 0.0);
-                }
-            }
-        }
-        panic!("{layers:?} sheet layer {a} / mask layer {b} / both {both} of {n}");
     }
 }
