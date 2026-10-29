@@ -2809,7 +2809,7 @@ impl World {
     }
 
     /// `die` -> `dropItems(hitByPlayer, looting)` of the kind (burning: cooked meat).
-    fn living_drops(&mut self, e: &EntityBase, l: &LivingBase, by_player: bool, looting: i32) {
+    pub(super) fn living_drops(&mut self, e: &EntityBase, l: &LivingBase, by_player: bool, looting: i32) {
         let r = &l.random;
         // (ST-6) a content pack's table for this mob's drops, instead of the 1.6.4 code below
         if let Some(h) = crate::loot::vanilla::entity_table_id(&l.loot).and_then(|id| self.loot_table(id)) {
