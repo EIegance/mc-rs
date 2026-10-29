@@ -81,10 +81,30 @@ backport assets): the signing script refuses any other name, and the game refuse
 | `update_from_servers` | client, Gameplay page | on |
 | `serve-client-updates` | `server.properties` (Client Updates page of the manager) | true |
 
-## Server operator
+## Server operator (SRV-UPDATE-2: zero steps)
 
-Copy the `.mcu` to `<server dir>/updates/`, or use the Server Manager's Files tab, **Add client update...** (it checks the signature first). No
-restart; clients are offered it within half a minute.
+Installing the new build on the server PC is all there is. The packagers sign the bundle automatically (the private key in
+`%APPDATA%/mc-rs/update-signing.key`; without it they still write the zip, print a loud banner and exit with code 3) and put it INSIDE the zip as
+`updates/client-<version>.mcu` next to `mc_serve.exe`. `mc_serve` serves the newest valid signed bundle of its own install's `updates/` folder
+and of `<server dir>/updates/`: the newest by (compat, version); on a tie the one in the server folder (the host's override) wins. It looks
+again every 30 s, no restart. The Server Manager copies nothing by hand.
+
+- **Manager card** (Console tab, top): "Client update: offering v0.6.23 (from this install) - 3 players updated", the switch **Offer it**
+  (`serve-client-updates`; applies at the next server start) and **Add client update...** (the override; also on the Files tab).
+- **Counter**: every completed download is added to `<server dir>/updates/downloads.json` ({version: count}) and logged
+  (`[update] <ip> has downloaded 0.6.23 (N completed downloads of this version)`); the card reads that file.
+
+## Players (SRV-UPDATE-2)
+
+- The prompt has one primary button, **Update and rejoin**, and **Always update automatically** (an option button: the game has no checkbox
+  widget; the choice is saved when they press Update). The persisted setting is `update_auto` (in `rust-extensions.txt` only: the Gameplay page is full; default off). With it on, a join
+  that needs an update starts the download at once on the progress screen (Cancel works; the signature is checked as always).
+- After the swap the game restarts and rejoins by itself (the test `the_updater_restarts_the_client_and_rejoins_the_server` runs the real
+  updater with a stand-in client process).
+- **Launcher**: the game remembers the server joined last (`last-server.txt` in its game folder). On Play (Rust build) the launcher pings that
+  server (2.5 s at most); if it needs a newer game it asks "Update and play" / "Play without updating" (same checkbox, same `update_auto`), or
+  with the setting on downloads at once. Then the updater installs and starts the new game as Play would have (no auto-join). Needs
+  `update_from_servers` on and a build with the update key.
 
 ## Not done / next
 

@@ -10,7 +10,7 @@ const FPS_NOTCHES: i32 = 27;
 
 /// The keys the registry does not take from the code: the Option Hints switch is new in the registry (SET-3 reads it); the inventory sorting
 /// keys have no typed view either (`inv_sort/mod.rs` reads them from the store).
-const REGISTRY_ONLY: &[&str] = &["option_hints", "tab_ping_number", "bp_modern_f3", "orbit_cam", "orbit_min_distance", "orbit_max_distance", "orbit_fov", "update_from_servers", "inv_sort", "inv_sort_chest", "inv_sort_inventory", "inv_sort_speed", "inv_sort_buttons", "inv_sort_middle", "inv_sort_editor"];
+const REGISTRY_ONLY: &[&str] = &["option_hints", "tab_ping_number", "bp_modern_f3", "orbit_cam", "orbit_min_distance", "orbit_max_distance", "orbit_fov", "update_from_servers", "update_auto", "inv_sort", "inv_sort_chest", "inv_sort_inventory", "inv_sort_speed", "inv_sort_buttons", "inv_sort_middle", "inv_sort_editor"];
 
 /// Whether the code has no typed view of the row: the keys above, and the launcher-only rows (the Backports switches, which the features read
 /// from the store when they are wired, BP-1 onwards).
