@@ -1751,7 +1751,8 @@ impl World {
                 Some(table(&s))
             }
             // DaylightDetectorBlock: the constructor's bounds, which its updateShape sets again every time
-            151 | 205 => Some(table(&props.shape)),
+            // stained glass (`bp_ext::blocks`): a full cube like glass
+            151 | 205 | 201 => Some(table(&props.shape)),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             other => panic!("collision box of block {other} ({}) not ported", props.class),
         }

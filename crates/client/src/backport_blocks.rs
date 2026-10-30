@@ -376,8 +376,9 @@ mod tests {
             let mut l = base.clone();
             creative_after(Backports::none(), tab, &mut l);
             assert_eq!(l, base);
-            creative_after(Backports::none().with(Feature::InvertedDetector, true), tab, &mut l);
-            assert_eq!(l, base, "another switch");
+            let mut other = base.clone();
+            creative_after(Backports::none().with(Feature::Sponge, true), tab, &mut other);
+            assert_eq!(other, base, "another switch");
         }
         // Building Blocks: the 16 colours in order right after the glass
         let mut building = tabs[0].items.to_vec();
