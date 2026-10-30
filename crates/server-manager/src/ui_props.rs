@@ -2,13 +2,55 @@
 
 use crate::props::{self, Kind, KeyDef, PropsFile, KEYS};
 use crate::ui_misc::Action;
-use crate::view::ProfileView;
+use crate::view::{PackChoice, ProfileView};
 use eframe::egui::{self, Color32};
 
 const WARN: Color32 = Color32::from_rgb(230, 180, 60);
 
 /// Edits one key in place with the widget its kind needs. Returns true when the value changed. A key that is not in the file shows
 /// its default; the first edit adds the line.
+/// The World Gen preset (WG-F5 for servers): the built-in presets, then the packs of the server folder's `packs/` and of the manager's
+/// library. A library pack is copied into the server's `packs/` when it is chosen, so the server finds it by its file name. Returns a line
+/// for the user when that copy failed (the preset is then not changed).
+fn preset_picker(ui: &mut egui::Ui, view: &mut ProfileView, def: &KeyDef) -> Option<String> {
+    let Kind::Choice(list) = def.kind else { return None };
+    let shown = view.props.get(def.key).map(str::to_string).unwrap_or_else(|| def.default.to_string());
+    let packs = view.packs.clone();
+    let label = match (list.iter().find(|(v, _)| *v == shown), packs.iter().find(|p| p.file == shown)) {
+        (Some((v, l)), _) => format!("{l} ({v})"),
+        (None, Some(p)) => format!("{} ({})", p.title, p.file),
+        _ => shown.clone(),
+    };
+    let mut pick: Option<(String, Option<PackChoice>)> = None;
+    egui::ComboBox::from_id_salt(def.key).selected_text(label).show_ui(ui, |ui| {
+        for (v, l) in list {
+            if ui.selectable_label(*v == shown, format!("{l} ({v})")).clicked() {
+                pick = Some((v.to_string(), None));
+            }
+        }
+        if !packs.is_empty() {
+            ui.separator();
+        }
+        for p in &packs {
+            let hint = if p.copy_from.is_some() { "A pack of the manager's library: copied into the server's packs/ folder when chosen" } else { "A pack in the server's packs/ folder" };
+            if ui.selectable_label(p.file == shown, format!("{} ({})", p.title, p.file)).on_hover_text(hint).clicked() {
+                pick = Some((p.file.clone(), Some(p.clone())));
+            }
+        }
+    });
+    let (value, choice) = pick?;
+    if let Some(src) = choice.and_then(|c| c.copy_from) {
+        let folder = view.dir.join(mc_content::library::FOLDER);
+        if !folder.join(&value).is_file() {
+            if let Err(e) = std::fs::create_dir_all(&folder).and_then(|_| std::fs::copy(&src, folder.join(&value)).map(|_| ())) {
+                return Some(format!("Could not copy {value} into the server's packs/ folder: {e}"));
+            }
+        }
+    }
+    view.props.set(def.key, &value);
+    None
+}
+
 pub fn edit_value(ui: &mut egui::Ui, def: &KeyDef, file: &mut PropsFile) -> bool {
     let current = file.get(def.key).map(str::to_string);
     let shown = current.clone().unwrap_or_else(|| def.default.to_string());
@@ -160,7 +202,13 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
             // the registry's one-sentence hint is the tooltip, always on here (the game's Option Hints switch does not apply to the manager)
             ui.group(|ui| {
                 ui.horizontal(|ui| {
-                    edit_value(ui, def, &mut view.props);
+                    if def.key == "worldgen-preset" {
+                        if let Some(e) = preset_picker(ui, view, def) {
+                            ui.colored_label(Color32::RED, e);
+                        }
+                    } else {
+                        edit_value(ui, def, &mut view.props);
+                    }
                     ui.strong(row.label).on_hover_text(def.help);
                     ui.weak(def.key).on_hover_text(def.help);
                     status_note(ui, def, &view.props);

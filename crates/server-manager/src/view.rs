@@ -35,10 +35,39 @@ pub struct ProfileView {
     pub ext_selected: String,
     /// The Content tab (ST-3).
     pub content: crate::ui_content::State,
+    /// The packs the World Gen preset can name (WG-F5 for servers): the server folder's `packs/`, then the manager's library.
+    pub packs: Vec<PackChoice>,
     /// SRV-UPDATE: the server's view of its update folders (its own and this install's) and the card shown on the main page.
     pub update_srv: std::sync::Arc<mc_update::server::UpdateServer>,
     pub update_card: crate::client_update::CardInfo,
     update_card_at: f64,
+}
+
+/// A world gen pack the preset dropdown offers: its file name (what server.properties gets), its title and, for a pack of the manager's
+/// library that the server folder does not hold yet, the file to copy into the server's `packs/` when it is chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackChoice {
+    pub file: String,
+    pub title: String,
+    pub copy_from: Option<PathBuf>,
+}
+
+/// The packs with a world gen part in `<server folder>/packs/` and in the manager's library `<app folder>/packs/` (a library pack of the
+/// same file name as one the server holds is not listed twice).
+pub fn pack_choices(server_dir: &std::path::Path, app_dir: &std::path::Path) -> Vec<PackChoice> {
+    use mc_content::library;
+    let mut out: Vec<PackChoice> = library::list_folder(&library::folder(server_dir), 200)
+        .entries
+        .into_iter()
+        .filter(|e| e.summary.worldgen)
+        .map(|e| PackChoice { file: e.file_name, title: e.name, copy_from: None })
+        .collect();
+    for e in library::list_folder(&library::folder(app_dir), 200).entries {
+        if e.summary.worldgen && !out.iter().any(|p| p.file == e.file_name) {
+            out.push(PackChoice { file: e.file_name, title: e.name, copy_from: Some(e.path) });
+        }
+    }
+    out
 }
 
 #[derive(Default)]
@@ -75,6 +104,7 @@ impl ProfileView {
             ext_pages: Vec::new(),
             ext_selected: String::new(),
             content: Default::default(),
+            packs: pack_choices(&dir, &layout.app_dir),
             update_srv: crate::client_update::update_server(&dir, layout.mc_serve.as_deref().and_then(|e| e.parent())),
             update_card: Default::default(),
             update_card_at: f64::NEG_INFINITY,

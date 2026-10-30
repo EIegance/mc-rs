@@ -46,6 +46,10 @@ mapping, so the config hash survives export -> import.
   then makes it a new version through the usual path (checks, frontier, "Activate previous" undo).
 * **New world**: with the World Generation extension on, `.mcwg` files in `<game folder>/worldgen-packs/` are added after the built-in
   presets in the "World Gen:" button of More World Options (valid packs only). The world starts with the pack's config; its biome ids are the pack's own.
+* **Server** (WG-F5 for servers): `worldgen-preset` in server.properties names a pack by file name (`my-pack.mcsp` or `.mcwg`, looked up in
+  `<server folder>/packs/`) or by a path. A new world takes the pack's world gen config; an unknown name logs an error line and the world
+  uses `vanilla`. The Server Manager's World Gen dropdown lists the built-in presets and the packs (a library pack is copied into
+  the server's `packs/` when chosen). Decisions: `docs/decisions/pending/wg-f5-server.md`.
 * Test hooks: `MC_STUDIO_IMPORT_PACK=<file>`, `MC_STUDIO_EXPORT_PACK=1`, `MC_STUDIO_EXPORT_TO=<file>`.
 
 Screenshot: `img/f5_import_summary.png` (a pack of the Tall Mountains preset imported into a world that already has `frozen_peaks` at id 40

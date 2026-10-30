@@ -176,6 +176,15 @@ fn main() {
     });
     let type_key = world_type_key(&s.level_type);
     let save_name = world_name.clone();
+    // WG-F5 for servers: `worldgen-preset` may name a pack in `<server folder>/packs/` (or a path); an unknown name is logged and the default is used
+    let (new_world_preset, preset_error) = if s.worldgen {
+        mc_core::worldgen_ext::server_new_world_preset(&s.worldgen_preset, &files)
+    } else {
+        (s.worldgen_preset.clone(), None)
+    };
+    if let Some(e) = preset_error {
+        eprintln!("(worldgen) {e}");
+    }
     let cfg = HostConfig {
         clock_seed: None,
         dir: dir.clone(),
@@ -202,7 +211,7 @@ fn main() {
         stats_survival_only: s.stats_survival_only,
         enchanting_rework,
         mob_difficulty,
-        worldgen: s.worldgen.then(|| s.worldgen_preset.clone()),
+        worldgen: s.worldgen.then_some(new_world_preset),
         worldgen_bounds: (s.worldgen_height == "tall").then_some(mc_worldgen_config::WorldBounds::TALL),
         content_packs: s.content_packs,
         max_players: max,
