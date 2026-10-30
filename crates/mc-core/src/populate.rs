@@ -858,6 +858,7 @@ fn run_band_rules(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, cx: i32,
     if !cfg.band_biomes.iter().any(|b| b.decoration.as_ref().is_some_and(|e| !e.features.is_empty())) {
         return;
     }
+    eprintln!("DBG run_band_rules {cx},{cz} presence {:?}", world.band_presence(cx, cz));
     for (id, min, max) in world.band_presence(cx, cz) {
         let Some(ext) = cfg.band_biome(i32::from(id)).and_then(|b| b.decoration.as_ref()).filter(|e| !e.features.is_empty()) else { continue };
         run_rules(world, rnd, cfg, cfg.decorator(i32::from(id)), ext, cx * 16, cz * 16, Some(BandCell { id, min, max }));
