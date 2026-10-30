@@ -364,6 +364,9 @@ impl Host {
         let dir = cfg.dir.clone();
         // (the backports are known before the first chunk is read: 1.6.4's loader erases ids without a block, and the stonecutter must not be one of them)
         mc_core::bp_ext::blocks::set_keep_on_load(!cfg.backports.is_empty());
+        // (the backport blocks this world stored keep their ids on load with the switches off too: the world's stamp names them)
+        let stamped = mc_backports::stamp::Stamp::load(&dir).ok().flatten().map(|s| s.blocks.values().map(|&id| i32::from(id)).collect::<Vec<_>>());
+        mc_core::bp_ext::blocks::set_stamped_on_load(stamped.unwrap_or_default());
         let dat = std::fs::read(dir.join("level.dat")).ok();
         let old = std::fs::read(dir.join("level.dat_old")).ok();
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);

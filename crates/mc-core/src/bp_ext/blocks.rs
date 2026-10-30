@@ -347,10 +347,21 @@ pub fn set_keep_on_load(on: bool) {
     KEEP_ON_LOAD.store(on, Ordering::Relaxed);
 }
 
-/// Whether block `id` is kept when a chunk is loaded (see [`set_keep_on_load`]); every other id is the loader's own business.
+/// The backport ids (bit n = id 200 + n) the world's own stamp (`<world>/mcrs/backports.json`) lists: a world that stored a backport block keeps it on
+/// load whatever the switches say (BP-14 answer 12: a placed block keeps working with its switch off). The host sets it from the stamp before its first
+/// chunk read; 0 (no stamp: a vanilla or oracle world) keeps 1.6.4's erasing.
+static STAMPED_ON_LOAD: AtomicU32 = AtomicU32::new(0);
+
+/// Sets the stamped ids that survive a load ([`survives_load`]) from the ids a world's stamp lists (an id outside 200..=231 is ignored).
+pub fn set_stamped_on_load(ids: impl IntoIterator<Item = i32>) {
+    let mask = ids.into_iter().filter(|&id| in_range(id)).fold(0u32, |m, id| m | 1 << (id - FIRST));
+    STAMPED_ON_LOAD.store(mask, Ordering::Relaxed);
+}
+
+/// Whether block `id` is kept when a chunk is loaded (see [`set_keep_on_load`] and [`set_stamped_on_load`]); every other id is the loader's own business.
 #[inline]
 pub fn survives_load(id: i32) -> bool {
-    id != STONECUTTER || KEEP_ON_LOAD.load(Ordering::Relaxed)
+    id != STONECUTTER || KEEP_ON_LOAD.load(Ordering::Relaxed) || (STAMPED_ON_LOAD.load(Ordering::Relaxed) >> (id - FIRST)) & 1 != 0
 }
 
 /// The process-wide set the furnace reads (it has no world at hand): the server sets it with the other process flags.
