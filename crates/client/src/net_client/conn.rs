@@ -6,7 +6,7 @@
 use mc_net::{In, NetError, Out, Packet};
 use mc_server::integrated::MemoryPipe;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 /// AES/CFB8/NoPadding, the key doubling as the IV (`EncryptionUtils`).
@@ -32,6 +32,28 @@ impl Raw {
 fn trace_pkt() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("MC_TRACE_PKT").is_some())
+}
+
+/// `InetAddress.getByName`: the first address, IPv4 before IPv6 (`java.net.preferIPv6Addresses` is false). "localhost" resolves to `::1` and
+/// `127.0.0.1` on Windows, in that order, and a server that listens on IPv4 only (`mc_serve`, the original) is not on `::1`: taking the
+/// resolver's first address made "localhost:25565" a "Connection refused" while the server-list ping (which sorts) reached the server.
+pub fn ipv4_first(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    addrs.sort_by_key(|a| a.is_ipv6());
+    addrs
+}
+
+/// Connects to the first address; when that fails the others are tried (the original has only the first), and the error is the first one's.
+fn connect_first(addrs: &[SocketAddr], timeout: Duration) -> Result<TcpStream, OpenError> {
+    let mut first_err = None;
+    for a in addrs {
+        match TcpStream::connect_timeout(a, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    Err(first_err.map_or(OpenError::UnknownHost, OpenError::Failed))
 }
 
 /// The prefix of `Connection.closed` when the integrated server ended with an error (its message follows).
@@ -73,12 +95,8 @@ impl Connection {
     /// `new Socket(InetAddress.getByName(address), port)`, then non-blocking. The errors are the ones `ConnectScreen` tells apart:
     /// `UnknownHostException` and `ConnectException` (whose message the screen shows).
     pub fn open(host: &str, port: u16) -> Result<Self, OpenError> {
-        let addr = (host, port)
-            .to_socket_addrs()
-            .map_err(|_| OpenError::UnknownHost)?
-            .next()
-            .ok_or(OpenError::UnknownHost)?;
-        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(OpenError::Failed)?;
+        let addrs = ipv4_first((host, port).to_socket_addrs().map_err(|_| OpenError::UnknownHost)?.collect());
+        let stream = connect_first(&addrs, Duration::from_secs(10))?;
         stream.set_nonblocking(true).map_err(OpenError::Failed)?;
         let _ = stream.set_nodelay(true);
         Ok(Self::with(Transport::Tcp(stream)))
@@ -285,5 +303,47 @@ impl Connection {
             }
         }
         Some(Raw(raw))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+
+    /// The user's 0.6.10 report ("Connection refused" on a running server, the server only logging "lost connection" for the list ping):
+    /// the launcher joins `localhost:<port>`, the resolver lists `::1` before `127.0.0.1`, and the server listens on IPv4 only.
+    #[test]
+    fn ipv4_addresses_come_before_ipv6_ones() {
+        let v6: SocketAddr = (Ipv6Addr::LOCALHOST, 25565).into();
+        let v4: SocketAddr = (Ipv4Addr::LOCALHOST, 25565).into();
+        let v4b: SocketAddr = (Ipv4Addr::new(10, 0, 0, 2), 25565).into();
+        assert_eq!(ipv4_first(vec![v6, v4, v4b]), vec![v4, v4b, v6], "stable among the IPv4 ones");
+        assert_eq!(ipv4_first(vec![v6]), vec![v6]);
+    }
+
+    #[test]
+    fn a_dead_first_address_falls_through_to_the_next_and_the_error_is_the_first_ones() {
+        let live = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let dead_port = {
+            let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let dead: SocketAddr = (Ipv4Addr::LOCALHOST, dead_port).into();
+        let alive = live.local_addr().unwrap();
+        assert!(connect_first(&[dead, alive], Duration::from_secs(5)).is_ok());
+        match connect_first(&[dead, dead], Duration::from_secs(5)) {
+            Err(OpenError::Failed(e)) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused),
+            other => panic!("a refused connection, got {:?}", other.map(|_| ())),
+        }
+        assert!(matches!(connect_first(&[], Duration::from_secs(1)), Err(OpenError::UnknownHost)));
+    }
+
+    /// `Connection::open("localhost", port)` reaches a server that listens on IPv4 only, whatever order the resolver lists localhost in.
+    #[test]
+    fn localhost_reaches_an_ipv4_only_listener() {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert!(Connection::open("localhost", port).is_ok());
     }
 }
