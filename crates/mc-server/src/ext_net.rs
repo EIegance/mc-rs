@@ -14,7 +14,8 @@ impl Net {
         if !data.is_some_and(ch::registers) {
             return;
         }
-        let flags = if self.modern_trapdoors { ch::FLAG_MODERN_TRAPDOORS } else { 0 };
+        // the grid shift-click is always honoured (a client asks only when this bit came), so every Rust server says so
+        let flags = ch::FLAG_CRAFT_SHIFT_GRID | if self.modern_trapdoors { ch::FLAG_MODERN_TRAPDOORS } else { 0 };
         let Some(data) = ch::announcement(flags, self.backports.flags()) else { return };
         let tick = self.ticks;
         let size = data.len() as i32;

@@ -17,6 +17,9 @@ pub const CHANNEL: &str = "MCRS|Ext";
 pub const VERSION: u8 = 1;
 /// Bit 0: the server runs `modern-trapdoors`.
 pub const FLAG_MODERN_TRAPDOORS: u8 = 1;
+/// Bit 1: the server moves a shift-click of an inventory stack into a crafting table's grid when the client asks for it (window click mode 1,
+/// button 2; `craft_shift_into_grid`). A client asks only when this bit came.
+pub const FLAG_CRAFT_SHIFT_GRID: u8 = 2;
 /// The payload format of the announcement that carries the backports' bits.
 pub const VERSION_2: u8 = 2;
 /// A `REGISTER` over this is refused before it is looked at (the same limit as the other channels).
@@ -68,6 +71,11 @@ pub fn modern_trapdoors(flags: u8) -> bool {
     flags & FLAG_MODERN_TRAPDOORS != 0
 }
 
+/// Whether the flags say the server moves the grid shift-click (`FLAG_CRAFT_SHIFT_GRID`).
+pub fn craft_shift_grid(flags: u8) -> bool {
+    flags & FLAG_CRAFT_SHIFT_GRID != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +103,14 @@ mod tests {
         assert_eq!(announcement(1, 0), Some(vec![1, 1]));
         assert_eq!(announcement(0, 0), None);
         assert_eq!(announcement(0, 8), Some(vec![2, 0, 0, 0, 0, 8]));
+    }
+
+    #[test]
+    fn the_grid_shift_bit_is_its_own_flag() {
+        let f = FLAG_CRAFT_SHIFT_GRID | FLAG_MODERN_TRAPDOORS;
+        assert!(craft_shift_grid(f) && modern_trapdoors(f));
+        assert!(!craft_shift_grid(FLAG_MODERN_TRAPDOORS) && !craft_shift_grid(0));
+        assert_eq!(decode(&encode(FLAG_CRAFT_SHIFT_GRID)), Some(FLAG_CRAFT_SHIFT_GRID));
     }
 
     #[test]
