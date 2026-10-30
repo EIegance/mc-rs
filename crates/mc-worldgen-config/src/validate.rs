@@ -745,6 +745,37 @@ impl Validator<'_> {
             if let Some(r) = sh.blend_radius {
                 self.int(&format!("{p}.shaping.blend_radius"), r, 0, MAX_BLEND_RADIUS);
             }
+            if let Some(r) = &sh.interior_rise {
+                let q = format!("{p}.shaping.interior_rise");
+                self.float(&format!("{q}.start"), r.start as f64, 0.0, crate::shaping::MAX_INTERIOR as f64);
+                self.float(&format!("{q}.full"), r.full as f64, 4.0, crate::shaping::MAX_INTERIOR as f64);
+                if r.full < r.start + 4.0 {
+                    self.err(&format!("{q}.full"), format!("must be at least 4 blocks above the start ({}; got {})", r.start, r.full));
+                }
+                self.float(&format!("{q}.height"), r.height as f64, -512.0, 512.0);
+                if r.easing == crate::shaping::Easing::Custom {
+                    if r.curve.is_empty() || r.curve.len() > MAX_CURVE_POINTS {
+                        self.err(&format!("{q}.curve"), format!("a custom easing needs 1 to {MAX_CURVE_POINTS} points (got {})", r.curve.len()));
+                    }
+                } else if !r.curve.is_empty() {
+                    self.err(&format!("{q}.curve"), "only a custom easing uses a curve".to_string());
+                }
+                for (i, pt) in r.curve.iter().enumerate() {
+                    self.float(&format!("{q}.curve[{i}].at"), pt.at as f64, 0.0, 1.0);
+                    self.float(&format!("{q}.curve[{i}].offset"), pt.offset as f64, 0.0, 1.0);
+                    if i > 0 && pt.at <= r.curve[i - 1].at {
+                        self.err(&format!("{q}.curve[{i}].at"), format!("points must be in increasing order of 'at' (got {} after {})", pt.at, r.curve[i - 1].at));
+                    }
+                }
+                if let Some(s) = &r.summit {
+                    self.float(&format!("{q}.summit.scale"), s.scale as f64, 16.0, 4096.0);
+                    self.float(&format!("{q}.summit.amplitude"), s.amplitude as f64, -512.0, 512.0);
+                    self.int(&format!("{q}.summit.octaves"), s.octaves, 1, 6);
+                }
+                if let Some(s) = r.sharpness {
+                    self.float(&format!("{q}.sharpness"), s as f64, 0.0, 1.0);
+                }
+            }
         }
         if b.surface_rules.len() > MAX_SURFACE_RULES {
             self.err(&format!("{p}.surface_rules"), format!("at most {MAX_SURFACE_RULES} rules (got {})", b.surface_rules.len()));

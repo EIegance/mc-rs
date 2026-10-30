@@ -19,7 +19,7 @@ use mc_core::world::{ChunkSource, World};
 use mc_worldgen_config::types::biome;
 use mc_worldgen_config::{
     BandBiome, BaseKind, BiomePlacement, BiomeStructures, DecorationExt, FeatureKind, FeatureRule, Placement, TreeKind, TreeWeight, BiomeShaping, Climate, Cliffs, CurveInput, CurvePoint, GenConfig, HeightCurve, NoiseTerm, OreDist, RuleNoise, SurfaceRule,
-    Terraces, WorldgenConfig, YRange,
+    Terraces, WorldgenConfig, YRange, Easing, InteriorRise, SummitNoise,
 };
 
 use crate::gen3d::{load_order, Gen3d, Msg3, Request};
@@ -553,6 +553,20 @@ fn add_shaped_biome(c: &mut GenConfig, r: &mut Rng) -> bool {
     }
     if r.chance(0.6) {
         s.blend_radius = Some(r.i32(0, 64));
+    }
+    if r.chance(0.4) {
+        // (WG-INTERIOR) a rise over the validator's range: easing, a custom curve, crags, sharpness
+        let start = r.f64(0.0, 200.0) as f32;
+        let mut rise = InteriorRise::new(start, start + r.f64(4.0, 300.0) as f32, r.f64(-300.0, 300.0) as f32);
+        rise.easing = Easing::ALL[r.i32(0, 6) as usize];
+        if rise.easing == Easing::Custom {
+            rise.curve = vec![CurvePoint { at: 0.0, offset: 0.0 }, CurvePoint { at: r.f64(0.1, 0.9) as f32, offset: r.f64(0.0, 1.0) as f32 }, CurvePoint { at: 1.0, offset: 1.0 }];
+        }
+        if r.chance(0.5) {
+            rise.summit = Some(SummitNoise { ridged: r.chance(0.5), scale: r.log(16.0, 4096.0) as f32, amplitude: r.f64(-100.0, 100.0) as f32, octaves: r.i32(1, 6) });
+        }
+        rise.sharpness = r.chance(0.5).then(|| r.f64(0.0, 1.0) as f32);
+        s.interior_rise = Some(rise);
     }
     b.shaping = r.chance(0.9).then_some(s);
     for _ in 0..r.i32(0, 3) {

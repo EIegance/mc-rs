@@ -117,6 +117,111 @@ pub struct Cliffs {
     pub sharpness: f32,
 }
 
+/// The widest interior distance (blocks) a rise may name; the per-world cap of the distance field is the largest `full` of the biomes.
+pub const MAX_INTERIOR: f32 = 512.0;
+
+/// How a rise eases in between its start and full distance (WG-INTERIOR).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Easing {
+    Linear,
+    #[default]
+    Smoothstep,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    Exponential,
+    /// The rise's own `curve` (points `at` 0..1 -> `offset` 0..1).
+    Custom,
+}
+
+impl Easing {
+    pub const ALL: [Easing; 7] = [Easing::Linear, Easing::Smoothstep, Easing::EaseIn, Easing::EaseOut, Easing::EaseInOut, Easing::Exponential, Easing::Custom];
+}
+
+/// The crags of a mountain: a ridged or billow noise whose amplitude grows with the rise factor, so the summit is rougher than the flanks.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SummitNoise {
+    /// `true` = ridged crests (`(1 - |n|)^2`), `false` = billow humps (`|n|`).
+    pub ridged: bool,
+    /// Wavelength of the largest feature (blocks, 16..=4096).
+    pub scale: f32,
+    /// Blocks at full rise (-512..=512).
+    pub amplitude: f32,
+    /// Octaves (1..=6).
+    pub octaves: i32,
+}
+
+/// Interior rise (WG-INTERIOR): the further inside its biome a column lies (distance in blocks to the nearest column of another biome), the
+/// more the ground is lifted: nothing up to `start`, the full `height` from `full` on, `easing` between. Only the columns of the biome itself
+/// rise, and the rise is 0 at its edges, so a small patch stays a valley while a big one grows a mountain.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct InteriorRise {
+    /// The interior distance where the rise begins (blocks, 0..=512).
+    pub start: f32,
+    /// The interior distance of the full rise (blocks, above `start` by at least 4, at most 512).
+    pub full: f32,
+    /// How far the ground is lifted at full rise (blocks above the biome's own height, -512..=512).
+    pub height: f32,
+    #[serde(default)]
+    pub easing: Easing,
+    /// The custom easing: points `at` (0..1 of the way from `start` to `full`) -> `offset` (0..1 of the height). Used with `Easing::Custom`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curve: Vec<CurvePoint>,
+    /// Crags that grow with the rise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summit: Option<SummitNoise>,
+    /// 0..=1: keeps the flanks lower and the last stretch steeper (the rise factor to the power `1 + 3 * sharpness`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpness: Option<f32>,
+}
+
+impl InteriorRise {
+    pub fn new(start: f32, full: f32, height: f32) -> Self {
+        Self { start, full, height, easing: Easing::Smoothstep, curve: Vec::new(), summit: None, sharpness: None }
+    }
+
+    /// The eased part (0..1) of a rise at interior distance `d` (blocks), before the sharpness.
+    pub fn eased(&self, d: f64) -> f64 {
+        let span = (self.full - self.start) as f64;
+        let t = if span <= 0.0 { f64::from(d >= self.start as f64) } else { ((d - self.start as f64) / span).clamp(0.0, 1.0) };
+        match self.easing {
+            Easing::Linear => t,
+            Easing::Smoothstep => t * t * (3.0 - 2.0 * t),
+            Easing::EaseIn => t * t,
+            Easing::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
+            Easing::EaseInOut => {
+                if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+                }
+            }
+            Easing::Exponential => ((5.0 * t).exp() - 1.0) / (5f64.exp() - 1.0),
+            Easing::Custom => {
+                if t <= 0.0 {
+                    0.0
+                } else if t >= 1.0 {
+                    1.0
+                } else {
+                    HeightCurve { input: CurveInput::Noise, scale: 0.0, octaves: 0, points: self.curve.clone() }.eval(t).clamp(0.0, 1.0)
+                }
+            }
+        }
+    }
+
+    /// The rise factor (0..1) at interior distance `d`: eased, then sharpened.
+    pub fn factor(&self, d: f64) -> f64 {
+        let f = self.eased(d);
+        match self.sharpness {
+            Some(s) if s > 0.0 => f.powf(1.0 + 3.0 * s as f64),
+            _ => f,
+        }
+    }
+}
+
 /// The shaping of one custom biome. Every part is optional; an absent part leaves the terrain as the biome's height and variation make it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +249,9 @@ pub struct BiomeShaping {
     /// vanilla +-8 blocks. Absent / 0 = the vanilla kernel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blend_radius: Option<i32>,
+    /// Interior rise (WG-INTERIOR): the ground rises the deeper a column lies inside the biome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interior_rise: Option<InteriorRise>,
 }
 
 impl BiomeShaping {
@@ -156,6 +264,7 @@ impl BiomeShaping {
             || self.cliffs.is_some()
             || self.overhang.is_some_and(|o| o > 0.0)
             || self.peak_height.is_some()
+            || self.interior_rise.is_some()
     }
 }
 

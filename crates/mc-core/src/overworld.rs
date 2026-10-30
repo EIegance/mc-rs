@@ -49,6 +49,7 @@ const REFERENCE_ROWS: f64 = 17.0;
 mod blend_gen;
 mod extra_carvers;
 pub use extra_carvers::{field_at, field_slice, CellTags};
+mod interior;
 mod shaping;
 #[cfg(test)]
 mod tall_tests;
@@ -87,6 +88,8 @@ pub struct OverworldGenerator {
     rules: Option<Box<shaping::RuleSet>>,
     /// Noise-biome windows of a config with a wide blend kernel (WG-F2), made once for 4 x 4 chunks: `(x, z, ids)` of the cell origin.
     noise_tiles: Vec<(i32, i32, Vec<i32>)>,
+    /// The interior distance field (WG-INTERIOR), built when a custom biome has an `interior_rise`. `None` = never computed.
+    interior: Option<Box<interior::Interior>>,
     /// The deep generator of a config whose deep carvers give band biomes to the cells they make (WG-CAVES2): it runs the deep carvers again
     /// to name those cells in the chunk's biome cells. `None` = no deep carver names a band biome.
     deep_tags: Option<Box<crate::deep_gen::DeepGenerator>>,
@@ -153,6 +156,7 @@ impl OverworldGenerator {
         let biome_source = BiomeSource::with_gen_config(seed, &config);
         let shaping = shaping::Shaping::new(&config, seed, &biome_source, &biome_weights).map(Box::new);
         let rules = shaping::RuleSet::new(&config, seed).map(Box::new);
+        let interior = interior::Interior::new(&config).map(Box::new);
         let deep_tags = (config.deep.enabled && config.deep.carvers.extra.iter().any(|e| e.enabled && e.band_biome.is_some()))
             .then(|| Box::new(crate::deep_gen::DeepGenerator::new(seed, &config.deep, crate::deep_gen::BOTTOM)));
         Self {
@@ -174,6 +178,7 @@ impl OverworldGenerator {
             shaping,
             rules,
             noise_tiles: Vec::new(),
+            interior,
             deep_tags,
         }
     }
@@ -320,7 +325,17 @@ impl OverworldGenerator {
         } else {
             self.biome_source.get_noise_biomes(chunk_x.wrapping_mul(4).wrapping_sub(2), chunk_z.wrapping_mul(4).wrapping_sub(2), sx + 5, sz + 5)
         };
-        self.height_map(&noise_biomes, margin, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, rows, sz, early_out)
+        // (WG-INTERIOR) the interior distance of the 5 x 5 columns, if some biome rises with it
+        let dist = self.interior.as_mut().map(|it| it.columns(&mut self.biome_source, chunk_x, chunk_z));
+        self.height_map(&noise_biomes, margin, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, rows, sz, early_out, dist.as_ref().map(|d| &d[..]))
+    }
+
+    /// The interior distance (blocks) of the noise-biome cells `(cx.., cz..)` of a `w * h` window (index `x + z * w`; one cell = 4 blocks), and
+    /// the cap the field uses: `None` when no custom biome of the config has an `interior_rise` (nothing is computed then). The World Studio's
+    /// map overlay and the tests read it; the numbers are the ones the terrain uses.
+    pub fn interior_distances(&mut self, cx: i32, cz: i32, w: i32, h: i32) -> Option<(Vec<f32>, f32)> {
+        let it = self.interior.as_mut()?;
+        Some((it.region(&mut self.biome_source, cx, cz, w, h), it.cap_blocks()))
     }
 
     /// The noise-biome cells `(chunk * 4 - margin) .. + w` of a chunk for a wide blend kernel (WG-F2). The layers give the same ids whatever window
@@ -434,7 +449,7 @@ impl OverworldGenerator {
     /// noise is only evaluated up to the first row from which every column of the chunk is certainly air (see [`air_rows`]), and the
     /// answer says how many cell layers that is (the rows above are `-inf`). Without `early_out` it is `sy - 1`.
     #[allow(clippy::too_many_arguments)]
-    fn height_map(&self, biomes: &[i32], margin: i32, x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32, early_out: bool) -> (Vec<f64>, usize) {
+    fn height_map(&self, biomes: &[i32], margin: i32, x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32, early_out: bool, interior: Option<&[f32]>) -> (Vec<f64>, usize) {
         let t = &self.config.terrain;
         let horizontal = t.horizontal_scale;
         let vertical = t.vertical_scale;
@@ -514,7 +529,17 @@ impl OverworldGenerator {
         }
         // (WG-F2) the terms of the shaped biomes move the columns they have a share in
         if let Some(sh) = &self.shaping {
-            sh.apply_terms(&mut cols, &shares, x, z, sx, sz);
+            // (WG-INTERIOR) the own noise biome of each column and its interior distance (index `i * sz + j`; the 5 x 5 of a chunk)
+            let (mut own, mut dist) = (Vec::new(), Vec::new());
+            if let Some(d) = interior.filter(|d| d.len() == (sx * sz) as usize) {
+                for i in 0..sx {
+                    for j in 0..sz {
+                        own.push(biomes[(i + margin + (j + margin) * (sx + 2 * margin + 1)) as usize]);
+                    }
+                }
+                dist.extend_from_slice(d);
+            }
+            sh.apply_terms(&mut cols, &shares, x, z, sx, sz, &own, &dist);
         }
         let warp = self.shaping.as_ref().is_some_and(|sh| sh.has_y_curve());
         let rows_eval = if early_out && !warp { self.air_rows(&cols, pivot, sy) } else { sy };
