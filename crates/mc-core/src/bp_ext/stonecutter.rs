@@ -130,8 +130,8 @@ mod tests {
 
     #[test]
     fn only_the_stone_family_is_an_input_and_every_output_is_a_1_6_4_item() {
-        for (id, meta) in [(5, 0), (20, 0), (98, 3), (98, 1), (24, 1), (155, 1), (44, 0), (67, 0), (0, 0), (-1, 0)] {
-            let s = ItemStack::new(id.max(1), 1, meta);
+        for (id, meta) in [(5, 0), (20, 0), (98, 3), (98, 1), (24, 1), (155, 1), (44, 0), (67, 0), (3, 0)] {
+            let s = ItemStack::new(id, 1, meta);
             assert!(!is_input(&s), "{id}:{meta}");
         }
         assert!(is_input(&ItemStack::new(1, 1, 0)) && is_input(&ItemStack::new(48, 1, 0)));
