@@ -169,6 +169,27 @@ fn without_band_rules_or_cells_the_world_is_as_before() {
     });
 }
 
+#[test]
+fn zz_debug() {
+    big(|| {
+        let mut all = world(config(Some(oak_rule(6.0)), rule(Some(0), None)), None);
+        println!("presence {:?}", all.band_presence(0, 0));
+        let h = all.get_height(5, 5);
+        println!("id at ground {:?} {:?}", all.band_id_at(5, h, 5), h);
+        let b = blocks(&mut all, 0);
+        println!("logs {} bases {}", b.iter().filter(|x| x.3 == 17).count(), tree_bases(&b).len());
+        let mut c = config(None, rule(Some(300), None));
+        c.band_biomes[0].decoration = Some(oak_rule(6.0));
+        let mut ctl = world(c, None);
+        let b = blocks(&mut ctl, 0);
+        println!("control logs {} bases {}", b.iter().filter(|x| x.3 == 17).count(), tree_bases(&b).len());
+        let mut d = GenConfig::default();
+        assert!(d.ensure_deep_biome());
+        let mut w = world(d, Some(WorldBounds::TALL));
+        println!("deep presence {:?} id {:?} block {}", w.band_presence(0, 0), w.band_id_at(5, -50, 5), w.get_block(5, -50, 5));
+    });
+}
+
 /// The same config twice gives the same world (the rules use the chunk's Random in a fixed order).
 #[test]
 fn band_rules_are_deterministic() {
