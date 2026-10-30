@@ -251,6 +251,23 @@ pub static OBSERVER_BLOCK_GUI: BlockGui = BlockGui {
     sprites: [Some("bp_observer_top"), Some("bp_observer_top"), Some("bp_observer_side"), Some("bp_observer_front"), Some("bp_observer_side"), Some("bp_observer_side")],
 };
 
+/// `bp_observer`: the texture rotation of face `face` (0 down, 1 up, 2 north, 3 south, 4 west, 5 east) of an observer that watches
+/// `facing` (the piston's numbering). Looking down turns the side texture a quarter turn one way (1), looking up the other way (2), on the
+/// four side faces; the top and bottom faces show the front and back unturned, and the other facings are unturned everywhere. The
+/// sprite of each face is [`BlockRender::sprite`] of the observer's row (front on the watched face, back opposite, top / side otherwise).
+pub fn observer_face_rotation(facing: i32, face: i32) -> i32 {
+    match (facing, face) {
+        (0, 2..=5) => 1,
+        (1, 2..=5) => 2,
+        _ => 0,
+    }
+}
+
+/// [`observer_face_rotation`] for the six faces of an observer with `facing` (the mesher's per-face rotations).
+pub fn observer_face_rotations(facing: i32) -> [i32; 6] {
+    std::array::from_fn(|face| observer_face_rotation(facing, face as i32))
+}
+
 /// The stonecutter as an item (a cube: the top texture, like the other blocks' flat view).
 pub static STONECUTTER_GUI: ItemGui = ItemGui {
     id: 200,
@@ -685,6 +702,30 @@ mod tests {
         for (_, target) in al.iter().filter(|a| a.0.starts_with("bp_observer")) {
             assert!(crate::block_render_table::ATLAS_SPRITES.contains(&target.as_str()), "{target} is a sprite of the vanilla atlas");
         }
+    }
+
+    #[test]
+    fn the_observer_faces_give_a_sprite_and_a_rotation_for_all_six_facings() {
+        let r = render(203).expect("a row for the observer");
+        // (sprite, rotation) for the faces down, up, north, south, west, east, per facing
+        let want: [[(&str, i32); 6]; 6] = [
+            [("bp_observer_front", 0), ("bp_observer_back", 0), ("bp_observer_side", 1), ("bp_observer_side", 1), ("bp_observer_side", 1), ("bp_observer_side", 1)],
+            [("bp_observer_back", 0), ("bp_observer_front", 0), ("bp_observer_side", 2), ("bp_observer_side", 2), ("bp_observer_side", 2), ("bp_observer_side", 2)],
+            [("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_front", 0), ("bp_observer_back", 0), ("bp_observer_side", 0), ("bp_observer_side", 0)],
+            [("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_back", 0), ("bp_observer_front", 0), ("bp_observer_side", 0), ("bp_observer_side", 0)],
+            [("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_side", 0), ("bp_observer_side", 0), ("bp_observer_front", 0), ("bp_observer_back", 0)],
+            [("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_side", 0), ("bp_observer_side", 0), ("bp_observer_back", 0), ("bp_observer_front", 0)],
+        ];
+        for facing in 0..6i32 {
+            let rotations = super::observer_face_rotations(facing);
+            for face in 0..6usize {
+                let got = (r.sprite(face as i32, facing).unwrap(), super::observer_face_rotation(facing, face as i32));
+                assert_eq!(got, want[facing as usize][face], "facing {facing} face {face}");
+                assert_eq!(rotations[face], want[facing as usize][face].1, "the mesher's rotation, facing {facing} face {face}");
+            }
+        }
+        // a stray facing (6, 7) is unturned
+        assert_eq!(super::observer_face_rotations(7), [0; 6]);
     }
 
     #[test]

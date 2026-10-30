@@ -13,8 +13,10 @@
 //! - **No cost without observers**: [`World::bp_observer_chunks`] holds the loaded chunks that have an observer (filled when one is placed and when a chunk
 //!   with one is loaded; emptied by the chunk's unload). With it empty the hook is a single test; with observers around it reads only the six cells that
 //!   could hold one next to the change, and only those in an indexed chunk.
-//! - A client's world does none of it (it gets the metadata through block changes). An observer in a band above 255 is not found again after a reload
-//!   (the load scan reads the core sections only).
+//! - The index reads every section in memory: the core sections and the parsed extension bands (y < 0 and y >= 256). A band that is still a saved
+//!   blob is parsed when something uses it (a write or a read there, a player near it), and [`World::bp_index_chunk`] then indexes the chunk.
+//!   Not indexed: an observer at y 256 or y -1 that watches a core cell while its band sleeps (the core write does not parse the band).
+//! - A client's world does none of it (it gets the metadata through block changes).
 
 use super::*;
 use crate::bp_ext::blocks::OBSERVER;
@@ -29,6 +31,14 @@ impl World {
     /// index entry).
     pub(super) fn chunk_has_observer(c: &Chunk) -> bool {
         c.sections.iter().flatten().any(|s| s.blocks.contains(&(OBSERVER as u8)))
+            || c.ext.as_ref().is_some_and(|e| e.sections().any(|(_, s)| s.blocks.contains(&(OBSERVER as u8))))
+    }
+
+    /// A chunk whose band was just parsed joins the index when that band (or any loaded section) holds an observer.
+    pub(super) fn bp_index_chunk(&mut self, cx: i32, cz: i32) {
+        if !self.is_multiplayer && self.chunks.get(&(cx, cz)).is_some_and(Self::chunk_has_observer) {
+            self.bp_observer_chunks.insert((cx, cz));
+        }
     }
 
     /// The hook of every block or metadata change at `(x, y, z)`: the observers that watch the cell hear of it.
@@ -49,7 +59,7 @@ impl World {
         for (f, (dx, dy, dz)) in STEP.iter().enumerate() {
             // an observer facing `f` at `o` watches `o + step(f)`, which is this cell
             let (ox, oy, oz) = (x - dx, y - dy, z - dz);
-            if !(0..256).contains(&oy) || !self.bp_observer_chunks.contains(&(ox >> 4, oz >> 4)) {
+            if !self.bounds.contains_y(oy) || !self.bp_observer_chunks.contains(&(ox >> 4, oz >> 4)) {
                 continue;
             }
             if self.get_block(ox, oy, oz) != OBSERVER {

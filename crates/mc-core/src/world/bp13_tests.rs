@@ -282,6 +282,36 @@ fn with_the_switch_off_a_placed_observer_still_works_and_nothing_gives_a_new_one
 }
 
 #[test]
+fn an_observer_in_a_high_band_pulses_after_a_save_and_a_reload() {
+    use mc_worldgen_config::WorldBounds;
+    // a tall world: the observer at (12, 300, 12) watches east, the cell (13, 300, 12)
+    let mut w = World::new(true);
+    w.set_bounds(WorldBounds::TALL);
+    w.backports = on();
+    w.insert_chunk(Chunk::empty(0, 0));
+    // (a band sleeps without a player near it: its ticks wait, so it is woken as a player would wake it)
+    w.wake_band(0, 0, crate::chunk_bands::Band::High);
+    w.set_block_with_metadata(12, 300, 12, OBS, EAST, 3);
+    w.set_block_with_metadata(13, 300, 12, 1, 0, 3);
+    assert_eq!(pulse(&mut w, (12, 300, 12), 4), ".##.");
+    // saved and read back: the high band comes back as its stored blob, not parsed
+    let root = w.saved_chunk_root(0, 0);
+    let mut ticks = Vec::new();
+    let mut back = Chunk::load_level(root.get_compound("Level").unwrap().clone(), 0, 0, true, &mut ticks).unwrap().unwrap();
+    back.adopt_bounds(WorldBounds::TALL);
+    let mut w2 = World::new(true);
+    w2.set_bounds(WorldBounds::TALL);
+    w2.backports = on();
+    w2.insert_chunk(back);
+    w2.wake_band(0, 0, crate::chunk_bands::Band::High);
+    assert_eq!(w2.get_block(12, 300, 12), OBS, "the observer is there after the reload");
+    assert_eq!(w2.get_block_metadata(12, 300, 12) & 7, EAST);
+    // the watched cell is cleared: the observer finds the change in its band and pulses
+    w2.set_block_with_metadata(13, 300, 12, 0, 0, 3);
+    assert_eq!(pulse(&mut w2, (12, 300, 12), 4), ".##.");
+}
+
+#[test]
 fn an_observer_survives_a_save_and_a_load() {
     let (mut w, _) = plateau(on());
     w.set_block_with_metadata(12, 64, 12, OBS, EAST, 3);
