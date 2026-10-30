@@ -409,6 +409,22 @@ pub(super) fn tick_riding(r: &mut RemoteGame, w: &mut World, b: &mut PlayerEntit
     true
 }
 
+/// `bp_boats`: the driver's client moves its boat in the entity phase of the tick (`Entities::tick`, after the body's tick), so the seat the
+/// body took in `tick_riding` is the boat's place of the tick before: the rider lagged one tick (0.4 blocks at full speed) behind the boat it
+/// sits in, in the third person view and in the camera. After that phase the body is seated again on the boat's new place; its `last_*`
+/// (the seat of the tick before, set by the ride tick) and its place now are the pair the boat's own `last_*` -> place has, so one partial
+/// tick draws both. True when the body was moved. Any other vehicle (and a boat without the switch) is left alone: vanilla's one-tick lag.
+pub(super) fn reseat_on_driven_boat(r: &RemoteGame, w: &World, b: &mut PlayerEntity) -> bool {
+    let Some(e) = r.vehicle.and_then(|v| r.net.entities.map.get(&v)) else { return false };
+    let Entity::Boat(boat) = &e.entity else { return false };
+    if !(boat.bp_local && boat.bp_modern) || boat.empty || b.base.vehicle.is_none() {
+        return false;
+    }
+    let (x, y, z) = w.vehicle_rider_position(&e.entity, &b.base, true, false);
+    b.base.set_position(x, y, z);
+    true
+}
+
 /// The `ClientWorld` of a login: `new ClientWorld(handler, settings, dimension, difficulty)` with the spawn point at (8, 64, 8).
 /// What the chunk renderer (and every `addCollisions`) leaves in the shared `Block` objects of the blocks that set their bounds apart from the
 /// constructor's: `BrewingStandBlock.resetShape()` ends both `tesselateBrewingStand` and `addCollisions`, so a stand a player can click has the
@@ -1518,6 +1534,12 @@ impl Game {
         // NEXT tick's player, one tick later than at the start of a tick (MVAUDIT: the sprint echoes of the original's integrated server)
         if let Some(world) = self.world.take() {
         let (mut world, events) = self.remote_net_tick(ctx, &mut r, world);
+        // `bp_boats`: the boat the player drives has moved in that network phase, after the body sat on it: seat the body again
+        if let Some(b) = self.body.as_mut() {
+            if reseat_on_driven_boat(&r, &world, b) {
+                self.pos = (b.base.x, b.base.y, b.base.z);
+            }
+        }
         // ClientWorld.tick, after the connection: `tickChunks` - the light check near a random player and the border-light checks of
         // up to 10 ticking chunks (the players in list order: the own player first, the others by entity id)
         let mut players = vec![self.pos];
@@ -4705,6 +4727,80 @@ mod tests {
             }
             assert!(packets(&mut r, &mut peer, 19).is_empty());
             assert_eq!(r.horse_jump.size(), 0.0);
+        }
+
+        /// `bp_boats`: the player drives the boat itself (client authority) and the boat moves in the entity phase AFTER the body's tick.
+        /// Seated only in `tick_riding`, the rider drew one tick (0.4 blocks at full speed) behind the boat, so its body came out of the
+        /// back of the hull in the third person view (play-test 2026-10-30). The rider's `last -> now` and the boat's `last -> now` are one
+        /// pair after the re-seat: the same partial tick draws the rider on the boat's seat, at any speed and while turning.
+        #[test]
+        fn a_driver_is_drawn_on_the_seat_of_the_boat_at_every_partial_tick() {
+            let (mut r, _peer, mut w, mut b) = game();
+            w.backports = mc_backports::Backports::none().with(mc_backports::Feature::Boats, true);
+            assert!(r.net.entities.add_object(9, 1, (20 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+            r.vehicle = Some(9);
+            r.net.entities.attach(1, 9, 1);
+            let boat = |r: &RemoteGame| match &r.net.entities.map[&9].entity {
+                Entity::Boat(bt) => (bt.last_x, bt.last_y, bt.last_z, bt.base.x, bt.base.y, bt.base.z, bt.last_yaw, bt.base.yaw),
+                _ => unreachable!(),
+            };
+            let mut worst_lag = 0.0f64;
+            for (side, ticks) in [(0.0f32, 12), (1.0, 10)] {
+                for tick in 0..ticks {
+                    let keys = WalkKeys { forward: true, left: side > 0.0, ..WalkKeys::default() };
+                    tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0);
+                    // (full speed: the 0.4 blocks a tick of the top speed, along the heading)
+                    if let Some(RemoteEntity { entity: Entity::Boat(bt), .. }) = r.net.entities.map.get_mut(&9) {
+                        let a = bt.base.yaw as f64 * std::f64::consts::PI / 180.0;
+                        (bt.base.velocity_x, bt.base.velocity_z) = (a.cos() * 0.4, a.sin() * 0.4);
+                    }
+                    r.net.entities.tick(&mut w);
+                    // the body as the old order left it (seated before the boat moved): one tick behind
+                    let behind = (w.vehicle_rider_position(&r.net.entities.map[&9].entity, &b.base, true, false).0 - b.base.x).hypot(0.0);
+                    assert!(reseat_on_driven_boat(&r, &w, &mut b));
+                    if tick < 2 && side == 0.0 {
+                        continue;
+                    }
+                    worst_lag = worst_lag.max(behind);
+                    let (lx, ly, lz, x, y, z, lyaw, yaw) = boat(&r);
+                    assert!(((x - lx).powi(2) + (z - lz).powi(2)).sqrt() > 0.3, "the boat moved at full speed");
+                    for part in 0..=4 {
+                        let t = part as f64 / 4.0;
+                        let (bx, by, bz) = (lx + (x - lx) * t, ly + (y - ly) * t, lz + (z - lz) * t);
+                        let boat_yaw = (lyaw as f64 + (yaw as f64 - lyaw as f64) * t) * std::f64::consts::PI / 180.0;
+                        let (rx, ry, rz) = (
+                            b.living.last_x + (b.base.x - b.living.last_x) * t,
+                            b.living.last_y + (b.base.y - b.living.last_y) * t,
+                            b.living.last_z + (b.base.z - b.living.last_z) * t,
+                        );
+                        // the seat is 0.4 along the heading, -0.3 + (eye height - 0.5) above the boat's origin
+                        let (sx, sy, sz) = (bx + boat_yaw.cos() * 0.4, by + (b.base.y - y), bz + boat_yaw.sin() * 0.4);
+                        assert!(
+                            (rx - sx).abs() < 0.01 && (ry - sy).abs() < 1e-9 && (rz - sz).abs() < 0.01,
+                            "side {side} tick {tick} t {t}: rider ({rx:.4}, {ry:.4}, {rz:.4}) seat ({sx:.4}, {sy:.4}, {sz:.4})"
+                        );
+                    }
+                }
+            }
+            assert!(worst_lag > 0.3, "without the re-seat the body sat {worst_lag:.3} blocks behind the boat's place");
+        }
+
+        /// The vanilla boat (switch off) and every other vehicle are left where `tick_riding` put them.
+        #[test]
+        fn a_boat_without_the_switch_and_a_cart_keep_the_vanilla_seat() {
+            let (mut r, _peer, mut w, mut b) = game();
+            assert!(r.net.entities.add_object(9, 1, (20 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+            r.vehicle = Some(9);
+            r.net.entities.attach(1, 9, 1);
+            tick_riding(&mut r, &mut w, &mut b, &WalkKeys::default(), 0.0, 0.0);
+            r.net.entities.tick(&mut w);
+            let at = (b.base.x, b.base.y, b.base.z);
+            assert!(!reseat_on_driven_boat(&r, &w, &mut b));
+            assert_eq!(at, (b.base.x, b.base.y, b.base.z));
+            r.vehicle = Some(8);
+            assert!(!reseat_on_driven_boat(&r, &w, &mut b));
+            r.vehicle = None;
+            assert!(!reseat_on_driven_boat(&r, &w, &mut b));
         }
 
         /// A horse that turns with its rider (the rider's yaw is the horse's, body and head with it): the angle the rider's model is drawn
