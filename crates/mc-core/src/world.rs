@@ -61,9 +61,7 @@ pub mod chests;
 mod explosion;
 mod vec3_pool;
 mod ray_shapes;
-mod leash;
-#[cfg(test)]
-pub(crate) use leash::is_monster as leash_is_monster;
+pub(crate) mod leash;
 pub mod client_predict;
 mod mob_items;
 mod tools;

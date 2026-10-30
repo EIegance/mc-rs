@@ -164,7 +164,7 @@ mod tests {
         }
         // and it is the same set as the 1.6.4 rule in leash.rs (modern adds no 1.6.4 mob)
         for k in [Chicken, Pig, Cow, Sheep, MushroomCow, Wolf, Horse, IronGolem, SnowGolem, Ocelot, Squid, Villager, Zombie, Ghast, Wither] {
-            assert_eq!(accepts_lead(k), !crate::world::leash_is_monster(k) && k != Villager, "{k:?}");
+            assert_eq!(accepts_lead(k), !crate::world::leash::is_monster(k) && k != Villager, "{k:?}");
         }
     }
 
