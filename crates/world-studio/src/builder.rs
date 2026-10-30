@@ -63,6 +63,8 @@ pub struct BuilderInput<'a> {
     pub cfg: &'a WorldgenConfig,
     /// The seed map's seed: the builder follows it until the user types another.
     pub map_seed: i64,
+    /// WG-T1: the document the 3D handles edit and whether it is read-only; `None` = no handles.
+    pub gizmo_doc: Option<(&'a serde_json::Value, bool)>,
     /// Every biome that can be forced: the document's custom ones first, then the vanilla 23.
     pub biomes: &'a [(i64, String)],
     /// The custom ones' ids (the combo lists them first and starts on the first surface biome).
@@ -122,6 +124,11 @@ impl BuilderView {
 
     pub fn settled(&self) -> bool {
         self.v3.settled()
+    }
+
+    /// The edits the 3D handles made (WG-T1).
+    pub fn take_ops(&mut self) -> Vec<crate::ui_pages::Op> {
+        self.v3.take_ops()
     }
 
     pub fn progress(&self) -> Option<(String, usize, usize)> {
@@ -197,7 +204,11 @@ impl BuilderView {
         };
         ui.weak(what);
         // (the 3D view keeps its own X / Z / area / cut; the seed is the builder's)
-        let vin = view3d::Input { gen: inp.gen, hash: inp.hash, valid: inp.valid, seed, pick: None, map_centre: (0, 0), ore_focus: None, cfg: inp.cfg, real: None };
+        let gizmo = inp.gizmo_doc.map(|(doc, read_only)| {
+            let at = crate::vertical::arr(doc, "band_biomes").iter().position(|b| b.get("id").and_then(serde_json::Value::as_i64) == Some(biome));
+            view3d::GizmoIn { doc, focus: at.map_or(crate::gizmo::Focus::None, crate::gizmo::Focus::Biome), read_only }
+        });
+        let vin = view3d::Input { gen: inp.gen, hash: inp.hash, valid: inp.valid, seed, pick: None, map_centre: (0, 0), ore_focus: None, cfg: inp.cfg, real: None, gizmo };
         self.v3.show(ui, &vin, None);
         if self.v3.progress().is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(30));
@@ -277,7 +288,7 @@ mod tests {
         let mut b = BuilderView::new();
         for valid in [true, false] {
             crate::ui_pages::test_frame(&ctx, |ui| {
-                b.show(ui, &BuilderInput { gen: &cfg.gen, hash: "h", valid, cfg: &cfg, map_seed: 5, biomes: &biomes, custom: &[] }, None);
+                b.show(ui, &BuilderInput { gen: &cfg.gen, hash: "h", valid, cfg: &cfg, map_seed: 5, biomes: &biomes, custom: &[], gizmo_doc: None }, None);
             });
         }
         assert_eq!(b.biome, Some(1));

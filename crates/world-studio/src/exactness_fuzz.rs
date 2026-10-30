@@ -536,7 +536,12 @@ fn add_shaped_biome(c: &mut GenConfig, r: &mut Rng) -> bool {
             at += dx;
             offset = if noise { r.f64(-300.0, 300.0) } else { offset + dx * r.f64(-3.0, 0.9) };
         }
-        s.height_curve = Some(HeightCurve { input: if noise { CurveInput::Noise } else { CurveInput::Y }, scale: r.log(16.0, 4096.0) as f32, octaves: r.i32(1, 6), points });
+        let mut curve = HeightCurve { input: if noise { CurveInput::Noise } else { CurveInput::Y }, scale: r.log(16.0, 4096.0) as f32, octaves: r.i32(1, 6), points, smooth: r.chance(0.5) };
+        // (a smooth y curve may be steeper than its segments' slopes: keep it inside the validator's limit)
+        if curve.smooth && !noise && (0..curve.points.len().saturating_sub(1)).any(|i| curve.segment_max_slope(i) > 0.94) {
+            curve.smooth = false;
+        }
+        s.height_curve = Some(curve);
     }
     if r.chance(0.5) {
         s.terraces = Some(Terraces { step: r.log(2.0, 64.0) as f32, smoothness: r.f64(0.0, 1.0) as f32 });

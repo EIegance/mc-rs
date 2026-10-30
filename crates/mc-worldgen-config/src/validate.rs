@@ -709,7 +709,7 @@ impl Validator<'_> {
                     // (a y curve shifts the world up by `offset` at `at`: the shifted y must keep rising, or the terrain folds over itself)
                     if hc.input == CurveInput::Y && i > 0 {
                         let a = hc.points[i - 1];
-                        let slope = (pt.offset - a.offset) as f64 / ((pt.at - a.at) as f64).max(1e-6);
+                        let slope = if hc.smooth && pt.at > a.at { hc.segment_max_slope(i - 1) } else { (pt.offset - a.offset) as f64 / ((pt.at - a.at) as f64).max(1e-6) };
                         if slope > 0.95 {
                             self.err(&format!("{q}.points[{i}].offset"), format!("a y curve may rise at most 0.95 blocks per block (this segment rises {slope:.2})"));
                         }

@@ -17,6 +17,7 @@ use mc_worldgen_config::{GenConfig, WorldgenConfig};
 use crate::atlas3d::{self, Assets, Colormaps};
 use crate::blend_preview::{self, BMsg, BlendGen, BlendRequest, RealWorld};
 use crate::camera::{self, CamMode, Camera};
+use crate::gizmo;
 use crate::gen3d::{Change3d, Gen3d, Msg3, Request, MAX_FULL, MAX_N, MIN_N};
 use crate::gl3d::{Aa, FrameParams, Outline, Renderer, Upload, ViewLook};
 use crate::look::Table;
@@ -26,6 +27,8 @@ use crate::voxel::{Kind, Region};
 
 const DEBOUNCE: f64 = 0.07;
 const REMESH_EVERY: Duration = Duration::from_millis(120);
+/// While a handle is dragged the preview is made again at most this often (seconds).
+const DRAG_EVERY: f64 = 0.15;
 
 /// What the app hands the 3D view every frame.
 pub struct Input<'a> {
@@ -45,6 +48,15 @@ pub struct Input<'a> {
     pub cfg: &'a WorldgenConfig,
     /// The world the document was opened from or the server it is connected to: what the blend preview blends against.
     pub real: Option<RealWorld>,
+    /// WG-T1: the document the handles edit and what they are for; `None` = no handles on this view.
+    pub gizmo: Option<GizmoIn<'a>>,
+}
+
+/// What the handles of the 3D view need each frame (WG-T1).
+pub struct GizmoIn<'a> {
+    pub doc: &'a serde_json::Value,
+    pub focus: gizmo::Focus,
+    pub read_only: bool,
 }
 
 /// ST-4: the custom structures the structures tab shows placed: the set, the structure forced in (key), and whether it is a village house
@@ -145,6 +157,15 @@ pub struct View3d {
     iso_scale: f32,
     /// The world top (WG-D7) the camera is framed for: 256 for a vanilla-height config.
     cam_top: i32,
+    /// WG-T1: the handles are shown, the drag in progress, the edits they made this frame, what they are for.
+    handles_on: bool,
+    gz: gizmo::State,
+    gz_ops: Vec<crate::ui_pages::Op>,
+    gz_focus: gizmo::Focus,
+    gz_count: usize,
+    /// A handle is being dragged: the preview regenerates at most every [`DRAG_EVERY`] while it moves, and on release.
+    drag_active: bool,
+    last_fire: f64,
     // numbers
     seed: i64,
     first_view: Option<Duration>,
@@ -210,6 +231,13 @@ impl View3d {
             n_max: MAX_N,
             iso_scale: 1.0,
             cam_top: 256,
+            handles_on: true,
+            gz: gizmo::State::default(),
+            gz_ops: Vec::new(),
+            gz_focus: gizmo::Focus::None,
+            gz_count: 0,
+            drag_active: false,
+            last_fire: f64::MIN,
             seed: 0,
             first_view: None,
             request_started: None,
@@ -356,6 +384,10 @@ impl View3d {
     }
 
     /// Shows or hides the deep layer. The rows shift by 128, so a cut keeps its world height.
+    pub fn deep(&self) -> bool {
+        self.deep
+    }
+
     pub fn set_deep(&mut self, on: bool) {
         if self.deep == on {
             return;
@@ -568,7 +600,10 @@ impl View3d {
             _ => self.pending = Some((token.clone(), now)),
         }
         let since = self.pending.as_ref().map(|p| p.1).unwrap_or(now);
-        if first || now - since >= DEBOUNCE {
+        // (a dragged handle changes the document every frame: the debounce would never fire, so it regenerates on a clock instead)
+        let throttled = self.drag_active && now - self.last_fire >= DRAG_EVERY;
+        if first || now - since >= DEBOUNCE || throttled {
+            self.last_fire = now;
             if let (true, Some(world)) = (self.blend_on, self.real.clone()) {
                 let cfg = match &self.blend_cfg {
                     Some((h, c)) if h == input.hash => c.clone(),
@@ -759,7 +794,8 @@ impl View3d {
         self.drain_mesh();
 
         egui::CollapsingHeader::new("View options").default_open(true).show(ui, |ui| self.controls(ui));
-        self.viewport(ui, &ctx, pick);
+        self.gz_focus = input.gizmo.as_ref().map_or(gizmo::Focus::None, |g| g.focus);
+        self.viewport(ui, &ctx, pick, input.gizmo.as_ref());
         self.status(ui);
         let busy = self.gen.running || self.blend.running || self.mesher.as_ref().is_some_and(|m| m.busy) || self.data_rev != self.meshed_rev || self.renderer.pending() > 0;
         if busy {
@@ -830,6 +866,9 @@ impl View3d {
             }
             if ui.small_button("Reset").on_hover_text("Frame the whole area again").clicked() {
                 self.reframe(self.cam.mode);
+            }
+            if self.gz_focus != gizmo::Focus::None {
+                ui.checkbox(&mut self.handles_on, "Handles").on_hover_text(gizmo::legend(self.gz_focus, self.gz_count));
             }
         });
         let w = self.n * 16;
@@ -927,7 +966,29 @@ impl View3d {
         blend_preview::nearest_edge(&dir, ccx, ccz)
     }
 
-    fn viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, mut pick: Option<&mut RegionPick>) {
+    /// The edits the handles made since the last call (the app applies them to the document like the panels' own).
+    pub fn take_ops(&mut self) -> Vec<crate::ui_pages::Op> {
+        std::mem::take(&mut self.gz_ops)
+    }
+
+    /// The top surface block of the render-space column (x, z): the ground a handle stands on (leaves, logs, water and plants do not count).
+    fn column_top(&self, x: i32, z: i32) -> Option<i32> {
+        const SOFT: [u8; 13] = [0, 8, 9, 17, 18, 31, 32, 37, 38, 39, 40, 78, 106];
+        (0..self.region.height() as i32).rev().find(|&y| !SOFT.contains(&self.region.id_rel(x, y, z)))
+    }
+
+    /// Where the handles stand: the middle of the area (the forced disc of the test bed is centred there).
+    fn gizmo_env(&self, doc: &serde_json::Value) -> gizmo::Env {
+        let geti = |p: &str, d: i64| crate::model::get(doc, p).and_then(serde_json::Value::as_i64).unwrap_or(d) as i32;
+        let (sea, top) = (geti("terrain.sea_level", 63), geti("terrain.max_height", 256));
+        let (bx, bz) = self.bed_centre();
+        let (rx, rz) = (bx - self.region.cx0 * 16, bz - self.region.cz0 * 16);
+        let ground = self.column_top(rx, rz).map_or((sea + 2 + self.bias()) as f32, |y| y as f32 + 1.0);
+        let disc = self.force.filter(|f| f.radius < crate::builder::EVERYWHERE).map(|f| f.radius as f32);
+        gizmo::Env { centre: [rx as f32, ground, rz as f32], half: self.n as f32 * 8.0, bias: self.bias(), disc, sea, top }
+    }
+
+    fn viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, mut pick: Option<&mut RegionPick>, gz: Option<&GizmoIn>) {
         let width = ui.available_width().floor().max(160.0);
         // as tall as the window leaves room for, with two status lines under it
         let room = ctx.content_rect().bottom() - ui.cursor().min.y - 56.0;
@@ -945,6 +1006,31 @@ impl View3d {
             let out = region_pick::interact(ctx, &resp, p, &frame);
             grabbed = out.grabbed;
             hover = out.hover;
+        }
+        // WG-T1: the handles of the document (the biome in the test bed, the picked carver); a handle that is taken keeps the camera still
+        let mut handles = Vec::new();
+        if let (Some(g), true) = (gz, self.handles_on) {
+            let env = self.gizmo_env(g.doc);
+            handles = gizmo::handles_for(g.doc, g.focus, &env);
+            let cam_mvp = self.cam.mvp(rect.width() / rect.height().max(1.0));
+            if grabbed {
+                self.gz.drag = None;
+            } else {
+                let out = gizmo::interact(&resp, rect, &cam_mvp, &handles, g.doc, &mut self.gz, g.read_only);
+                grabbed = out.grabbed;
+                self.gz_ops.extend(out.ops);
+            }
+            if resp.hovered() && (self.gz.hover.is_some() || self.gz.drag.is_some()) {
+                ctx.set_cursor_icon(if self.gz.drag.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+            }
+        } else {
+            self.gz.drag = None;
+            self.gz.hover = None;
+        }
+        self.gz_count = handles.len();
+        self.drag_active = self.gz.drag.is_some();
+        if self.drag_active {
+            ctx.request_repaint();
         }
         if resp.dragged_by(egui::PointerButton::Primary) && !grabbed {
             let d = resp.drag_delta();
@@ -992,6 +1078,7 @@ impl View3d {
         let mvp = self.cam.mvp(aspect);
         let params = FrameParams::new(&self.cam, aspect, (self.region.cx0 * 16, self.region.cz0 * 16), self.look, self.mode == Mode::Ores, self.mode != Mode::Surface);
         painter.add(self.renderer.callback(rect, params));
+        gizmo::draw(&painter, &mvp, rect, &handles, &self.gz);
         if let Some(p) = pick.as_deref().filter(|p| p.open) {
             let region = &self.region;
             let solid = |x: i32, y: i32, z: i32| region.id_rel(x, y, z) != 0;

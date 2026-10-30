@@ -225,13 +225,14 @@ fn a_noise_height_curve_changes_terrain_only_in_its_biome() {
         scale: 200.0,
         octaves: 2,
         points: vec![CurvePoint { at: -1.0, offset: -20.0 }, CurvePoint { at: 0.0, offset: 0.0 }, CurvePoint { at: 1.0, offset: 50.0 }],
+        smooth: false,
     };
     only_where_its_biome_is(BiomeShaping { height_curve: Some(curve), ..Default::default() }, |_| {});
 }
 
 #[test]
 fn a_y_height_curve_changes_terrain_only_in_its_biome() {
-    let curve = HeightCurve { input: CurveInput::Y, scale: 0.0, octaves: 0, points: vec![CurvePoint { at: 60.0, offset: 0.0 }, CurvePoint { at: 100.0, offset: 30.0 }] };
+    let curve = HeightCurve { input: CurveInput::Y, scale: 0.0, octaves: 0, points: vec![CurvePoint { at: 60.0, offset: 0.0 }, CurvePoint { at: 100.0, offset: 30.0 }], smooth: false };
     only_where_its_biome_is(BiomeShaping { height_curve: Some(curve), ..Default::default() }, |_| {});
 }
 
@@ -343,7 +344,7 @@ fn peak_height_puts_the_crests_near_the_wanted_y() {
 
 #[test]
 fn a_y_curve_lifts_the_layer_it_names() {
-    let curve = HeightCurve { input: CurveInput::Y, scale: 0.0, octaves: 0, points: vec![CurvePoint { at: 60.0, offset: 0.0 }, CurvePoint { at: 100.0, offset: 30.0 }] };
+    let curve = HeightCurve { input: CurveInput::Y, scale: 0.0, octaves: 0, points: vec![CurvePoint { at: 60.0, offset: 0.0 }, CurvePoint { at: 100.0, offset: 30.0 }], smooth: false };
     let (plain, lifted) = (stats_of(None, false), stats_of(Some(BiomeShaping { height_curve: Some(curve), ..Default::default() }), false));
     assert!(lifted.0 > plain.0 + 4.0, "mean {} vs {}", lifted.0, plain.0);
 }
@@ -356,6 +357,7 @@ fn a_noise_curve_moves_the_land_by_its_offsets() {
         scale: 200.0,
         octaves: 2,
         points: vec![CurvePoint { at: -1.0, offset: 30.0 }, CurvePoint { at: 1.0, offset: 30.0 }],
+        smooth: false,
     };
     let mean = |sh| {
         let a = area(&checked(config(WEIGHT, sh)), -24, 24, 2);

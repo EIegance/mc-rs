@@ -18,6 +18,7 @@ fn with_shaped() -> WorldgenConfig {
             scale: 400.0,
             octaves: 2,
             points: vec![CurvePoint { at: -1.0, offset: -10.0 }, CurvePoint { at: 0.2, offset: 5.0 }, CurvePoint { at: 1.0, offset: 90.0 }],
+            smooth: false,
         }),
         terraces: Some(Terraces { step: 8.0, smoothness: 0.25 }),
         cliffs: Some(Cliffs { scale: 150.0, height: 20.0, threshold: 0.55, sharpness: 0.9 }),
@@ -137,7 +138,7 @@ fn height_curves_are_checked() {
     };
     assert!(bad(&gentle).is_empty());
     // the curve evaluates piecewise-linearly and is flat beyond its ends
-    let hc = HeightCurve { input: CurveInput::Noise, scale: 100.0, octaves: 1, points: pts };
+    let hc = HeightCurve { input: CurveInput::Noise, scale: 100.0, octaves: 1, points: pts, smooth: false };
     assert_eq!(hc.eval(-5.0), -10.0);
     assert_eq!(hc.eval(5.0), 90.0);
     assert!((hc.eval(0.2) - 5.0).abs() < 1e-6);
@@ -180,4 +181,73 @@ fn at_most_sixteen_biomes_carry_shaping() {
         c.gen.band_biomes.push(b);
     }
     assert!(c.validate().iter().any(|i| i.path.ends_with(".shaping") && i.message.contains("at most 16")), "{:?}", c.validate());
+}
+
+// ---- WG-T1: the smooth (monotone cubic) height curve
+
+fn pts_of(v: &[(f32, f32)]) -> Vec<CurvePoint> {
+    v.iter().map(|&(at, offset)| CurvePoint { at, offset }).collect()
+}
+
+#[test]
+fn a_smooth_curve_passes_through_its_points_and_never_overshoots() {
+    let p = pts_of(&[(-1.0, -10.0), (-0.5, -9.0), (0.0, 20.0), (0.3, 21.0), (1.0, 60.0)]);
+    let hc = HeightCurve { input: CurveInput::Noise, scale: 100.0, octaves: 1, points: p.clone(), smooth: true };
+    for q in &p {
+        assert!((hc.eval(q.at as f64) - q.offset as f64).abs() < 1e-9, "through ({}, {})", q.at, q.offset);
+    }
+    assert_eq!((hc.eval(-3.0), hc.eval(3.0)), (-10.0, 60.0), "flat beyond the ends");
+    // monotone input -> monotone curve, and every value stays between the end values
+    let mut prev = f64::MIN;
+    for i in 0..=2000 {
+        let x = -1.0 + i as f64 * 0.001;
+        let y = hc.eval(x);
+        assert!(y >= prev - 1e-9, "x {x}: {y} fell below {prev}");
+        assert!((-10.0 - 1e-9..=60.0 + 1e-9).contains(&y));
+        prev = y;
+    }
+    // it differs from the straight lines between the points (that is the point of it)
+    let lin = HeightCurve { smooth: false, ..hc.clone() };
+    assert!((hc.eval(-0.25) - lin.eval(-0.25)).abs() > 0.5);
+    // a turning point (valley) is flat there: no overshoot below the lowest point
+    let v = HeightCurve { points: pts_of(&[(-1.0, 30.0), (0.0, -12.0), (1.0, 30.0)]), ..hc.clone() };
+    assert!((0..=200).all(|i| v.eval(-1.0 + i as f64 * 0.01) >= -12.0 - 1e-9));
+    // one point, two points
+    assert_eq!(HeightCurve { points: pts_of(&[(0.0, 7.0)]), ..hc.clone() }.eval(0.5), 7.0);
+    let two = HeightCurve { points: pts_of(&[(0.0, 0.0), (1.0, 10.0)]), ..hc.clone() };
+    assert!((two.eval(0.5) - 5.0).abs() < 1e-9, "two points: a straight line");
+}
+
+#[test]
+fn smooth_is_off_the_document_while_false_and_round_trips_when_true() {
+    let mut c = with_shaped();
+    assert!(!c.canonical_json().contains("smooth"), "an old curve keeps its text and hash");
+    let h0 = c.content_hash();
+    c.gen.band_biomes[0].shaping.as_mut().unwrap().height_curve.as_mut().unwrap().smooth = true;
+    assert!(c.canonical_json().contains("\"smooth\":true"));
+    assert_ne!(c.content_hash(), h0);
+    let back = WorldgenConfig::load(&c.canonical_json()).unwrap();
+    assert_eq!(back, c);
+    c.gen.band_biomes[0].shaping.as_mut().unwrap().height_curve.as_mut().unwrap().smooth = false;
+    assert_eq!(c.content_hash(), h0);
+}
+
+#[test]
+fn a_smooth_y_curve_is_checked_by_its_real_steepest_slope() {
+    let steep_points = pts_of(&[(60.0, 0.0), (80.0, 0.0), (100.0, 18.0), (120.0, 18.0)]);
+    let make = |smooth: bool, points: Vec<CurvePoint>| {
+        move |b: &mut BandBiome| {
+            let hc = shaping(b).height_curve.as_mut().unwrap();
+            hc.input = CurveInput::Y;
+            hc.smooth = smooth;
+            hc.points = points.clone();
+        }
+    };
+    assert!(bad(&make(false, steep_points.clone())).is_empty(), "0.9 blocks per block is allowed as straight lines");
+    assert!(!bad(&make(true, steep_points.clone())).is_empty(), "the cubic rises faster than 0.95 in the middle");
+    assert!(bad(&make(true, pts_of(&[(60.0, 0.0), (100.0, 10.0), (140.0, 20.0)]))).is_empty());
+    // the validator's number is the true maximum of the derivative
+    let hc = HeightCurve { input: CurveInput::Y, scale: 0.0, octaves: 0, points: steep_points, smooth: true };
+    let sampled = (0..4000).map(|i| 80.0 + i as f64 * 0.005).map(|x| (hc.eval(x + 0.001) - hc.eval(x)) / 0.001).fold(f64::MIN, f64::max);
+    assert!((hc.segment_max_slope(1) - sampled).abs() < 0.01, "{} vs {sampled}", hc.segment_max_slope(1));
 }
