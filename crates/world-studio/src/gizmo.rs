@@ -850,14 +850,12 @@ mod tests {
         let mut st = State::default();
         st.hover = Some("base".into());
         st.drag = Some(Drag { id: "peak".into(), pos: [90.0, 150.0, 100.0], ..Drag::default() });
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let (r, resp) = ui.allocate_exact_size(egui::vec2(RECT_W, RECT_H), egui::Sense::click_and_drag());
-                let painter = ui.painter_at(r);
-                draw(&painter, &mvp(), r, &hs, &st);
-                let out = interact(&resp, r, &mvp(), &hs, e.doc(), &mut State::default(), false);
-                assert!(!out.grabbed && out.ops.is_empty());
-            });
+        crate::ui_pages::test_frame(&ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(RECT_W, RECT_H), egui::Sense::click_and_drag());
+            let painter = ui.painter_at(r);
+            draw(&painter, &mvp(), r, &hs, &st);
+            let out = interact(&resp, r, &mvp(), &hs, e.doc(), &mut State::default(), false);
+            assert!(!out.grabbed && out.ops.is_empty());
         });
     }
 }
