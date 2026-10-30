@@ -7,7 +7,6 @@
 //! lists are made on the GL thread.
 
 use crate::atlas::Atlas;
-use crate::block_render_table as table;
 use crate::block_renderer::{BlockRenderer, BlockView, ChunkMapView};
 use mc_core::biome::Biome;
 use mc_core::chunk::Chunk;

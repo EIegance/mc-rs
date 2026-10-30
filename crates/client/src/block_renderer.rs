@@ -16,7 +16,7 @@
 #![allow(clippy::precedence, clippy::identity_op, clippy::if_same_then_else, clippy::manual_range_patterns, clippy::needless_range_loop, clippy::manual_clamp, dead_code, clippy::too_many_arguments)]
 
 use crate::atlas::{Atlas, Sprite};
-use crate::block_render_table::{self as table, BlockRender};
+use crate::block_render_table::BlockRender;
 use crate::render_world::Colormaps;
 use mc_core::biome::Biome;
 use mc_core::block::{self, Material};

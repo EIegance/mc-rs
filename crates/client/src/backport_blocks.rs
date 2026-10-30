@@ -12,7 +12,7 @@
 
 use crate::block_render_table::{self as table, BlockRender};
 use crate::item_gui_table::{BlockGui, Entry, ItemGui};
-use mc_backports::{Backports, Feature};
+use mc_backports::Backports;
 use std::sync::OnceLock;
 
 /// A sprite index of a [`BlockRender`] at or above this names a backport sprite ([`SPRITES`]), below it the vanilla `SPRITE_NAMES`.
@@ -153,6 +153,7 @@ pub fn creative_after(b: Backports, tab: i32, list: &mut Vec<Entry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mc_backports::Feature;
 
     #[test]
     fn the_render_row_is_the_detectors_with_the_inverted_top() {
@@ -166,7 +167,7 @@ mod tests {
                 assert_eq!(i.sprite(face, meta), n.sprite(face, meta));
             }
         }
-        assert_eq!(render(206), None);
+        assert!(render(206).is_none());
         assert_eq!(render(151).map(|r| r as *const _), table::by_id(151).map(|r| r as *const _), "a vanilla id is the original's row");
         assert_eq!(sprite_name(SPRITE_BASE + 1), None);
         assert_eq!(sprite_name(5), None);
