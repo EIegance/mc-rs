@@ -225,37 +225,3 @@ fn deep_ore_grows_only_inside_the_deep() {
         assert_eq!(count(&mut plain).0, 0);
     });
 }
-
-#[test]
-fn zz_cost() {
-    big(|| {
-        let mk = |rules: bool| {
-            let mut c = GenConfig::default();
-            c.ensure_deep_biome();
-            let id = c.band_biome_named(BandBiome::THE_DEEP).unwrap().id;
-            if rules {
-                let mut o1 = FeatureRule::new(FeatureKind::Ore, 30.0);
-                o1.block = Some(129);
-                o1.size = Some(6);
-                let mut o2 = FeatureRule::new(FeatureKind::Ore, 10.0);
-                o2.block = Some(56);
-                o2.size = Some(12);
-                let lava = FeatureRule::new(FeatureKind::LavaLake, 2.0);
-                let spring = FeatureRule::new(FeatureKind::LavaSpring, 6.0);
-                c.band_biomes.iter_mut().find(|b| b.id == id).unwrap().decoration = Some(DecorationExt { trees: vec![], features: vec![o1, o2, lava, spring] });
-            }
-            c
-        };
-        let mut out = String::new();
-        for round in 0..3 {
-            for rules in [false, true] {
-                let t = std::time::Instant::now();
-                let w = world(mk(rules), Some(WorldBounds::TALL));
-                drop(w);
-                out += &format!("round {round} rules {rules}: {:.1} ms (25 chunks, 16 populated)
-", t.elapsed().as_secs_f64() * 1000.0);
-            }
-        }
-        panic!("{out}");
-    });
-}
