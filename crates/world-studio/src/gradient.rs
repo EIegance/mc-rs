@@ -209,7 +209,9 @@ mod tests {
             e.set(&p, v, 0.0).unwrap();
         }
         let rules = json!([{"top": 1, "filler": 1, "min_y": 100, "max_y": 140}, {"top": 3, "filler": 3, "max_y": 70}, {"top": 2, "filler": 3}]);
-        e.set("band_biomes[0].surface_rules", rules, 1.0).unwrap();
+        if let Some(Op::Set(p, v)) = crate::shaping_ui::set_key(e.doc(), "band_biomes[0]", "surface_rules", Some(rules)) {
+            e.set(&p, v, 1.0).unwrap();
+        }
         e
     }
 

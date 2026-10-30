@@ -644,7 +644,8 @@ mod tests {
         }
         let op = crate::shaping_ui::set_curve_input(e.doc(), 0, "y").unwrap();
         set(&mut e, op, t);
-        e.set("band_biomes[0].surface_rules", json!([{"top": 1, "filler": 1, "min_y": 100, "max_y": 120}]), t + 1.0).unwrap();
+        let op = crate::shaping_ui::set_key(e.doc(), "band_biomes[0]", "surface_rules", Some(json!([{"top": 1, "filler": 1, "min_y": 100, "max_y": 120}]))).unwrap();
+        set(&mut e, op, t + 1.0);
         assert!(e.issues().is_empty(), "{:?}", e.issues());
         e
     }
