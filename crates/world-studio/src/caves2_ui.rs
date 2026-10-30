@@ -309,7 +309,8 @@ pub fn slice_preview(ui: &mut Ui, e: &Value, id: (&str, usize), accent: Color32)
         let (lo, hi) = (carver.min_y.min(carver.max_y), carver.max_y.max(carver.min_y));
         let mid = (lo + hi) as f64 / 2.0;
         let rows = (((hi - lo) / 2 + 1).clamp(8, 64)) as usize;
-        let planes: [(&str, usize, usize, [f64; 3], [f64; 3], [f64; 3]); 2] = [
+        type Plane = (&'static str, usize, usize, [f64; 3], [f64; 3], [f64; 3]);
+        let planes: [Plane; 2] = [
             ("top", 64, 64, [0.0, mid, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 2.0]),
             ("side", 64, rows, [0.0, lo as f64, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]),
         ];
