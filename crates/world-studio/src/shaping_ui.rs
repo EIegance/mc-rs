@@ -422,6 +422,7 @@ fn rule_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut
         if rules.is_empty() {
             ui.weak("None: the biome's own top and filler blocks.");
         }
+        crate::gradient::rules_bar(ui, cx, sel, ops);
         for (i, rule) in rules.iter().enumerate() {
             let rp = format!("{p}.surface_rules[{i}]");
             ui.group(|ui| {
