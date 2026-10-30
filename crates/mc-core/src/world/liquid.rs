@@ -174,6 +174,8 @@ impl World {
             96 => self.trapdoor_neighbor_changed(x, y, z, _neighbor),
             // DaylightDetectorBlock.neighborChanged: nothing
             151 | 205 => {}
+            // stained glass and its panes (`bp_ext::blocks`): `Block`'s no-op, like glass
+            201 | 202 => {}
             // CarpetBlock.neighborChanged -> tryBreak: drops and removeBlock over air
             171 => {
                 if self.get_block(x, y - 1, z) == 0 {

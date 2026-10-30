@@ -519,7 +519,7 @@ mod tests {
         }
         assert_eq!(display_name_meta(STAINED_GLASS, 14), Some("Red Stained Glass"));
         assert_eq!(display_name_meta(STAINED_GLASS_PANE, 8), Some("Light Gray Stained Glass Pane"));
-        assert_eq!(display_name_meta(STAINED_GLASS, 17), Some("Red Stained Glass"), "the low four bits");
+        assert_eq!(display_name_meta(STAINED_GLASS, 30), Some("Red Stained Glass"), "the low four bits");
         assert_eq!(display_name_meta(INVERTED_DETECTOR, 3), display_name(INVERTED_DETECTOR));
         assert_eq!(crate::item_display_names::display_name(STAINED_GLASS, 0), "White Stained Glass");
         assert_eq!(crate::item_display_names::display_name(STAINED_GLASS_PANE, 15), "Black Stained Glass Pane");
