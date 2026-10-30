@@ -361,6 +361,8 @@ fn biome_decorate(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, biome: i
         }
         _ => {}
     }
+    // (WG-BF1) the feature rules of the band biomes whose cells lie in the area, after everything the chunk's biome drew
+    run_band_rules(world, rnd, cfg, x >> 4, z >> 4);
 }
 
 /// A tree picked by `Biome.pickTree`.
@@ -836,25 +838,86 @@ fn default_y(cfg: &GenConfig, f: FeatureKind) -> YRange {
 /// features; ores like `placeVeins` without the 8) and, for a feature that draws a height, the height; `place` and the ground height then judge
 /// it, so a rule's stream does not depend on the world around it.
 fn run_feature_rules(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &BiomeDecorator, ext: &DecorationExt, x: i32, z: i32) {
+    run_rules(world, rnd, cfg, d, ext, x, z, None);
+}
+
+/// A band biome the cells of the decorated area name, with the block rows its cells span (`min..max`, the lowest cell bottom to one over the
+/// highest cell top): the rules of the band run only in its cells.
+#[derive(Clone, Copy)]
+struct BandCell {
+    id: u8,
+    min: i32,
+    max: i32,
+}
+
+/// WG-BF1: the feature rules of every band biome with cells in the 2x2 chunks the population of chunk (cx, cz) reaches, in id order, after the
+/// chunk biome's own decoration. An attempt draws its column and height as a surface biome's rule does (a rule without `y` draws over the rows
+/// of the band's cells) and is dropped unless the cell holding it names the band biome; a rule whose `y` misses all the band's cells is skipped
+/// whole. A config whose band biomes have no rules (every config before this) or a chunk without cells returns at once: no draw.
+fn run_band_rules(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, cx: i32, cz: i32) {
+    if !cfg.band_biomes.iter().any(|b| b.decoration.as_ref().is_some_and(|e| !e.features.is_empty())) {
+        return;
+    }
+    for (id, min, max) in world.band_presence(cx, cz) {
+        let Some(ext) = cfg.band_biome(i32::from(id)).and_then(|b| b.decoration.as_ref()).filter(|e| !e.features.is_empty()) else { continue };
+        run_rules(world, rnd, cfg, cfg.decorator(i32::from(id)), ext, cx * 16, cz * 16, Some(BandCell { id, min, max }));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_rules(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &BiomeDecorator, ext: &DecorationExt, x: i32, z: i32, band: Option<BandCell>) {
     let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Plants);
     let r = &cfg.decoration;
     let mix: &[TreeWeight] = &ext.trees;
     for rule in &ext.features {
+        // (a band rule whose heights miss every cell of the band can place nothing)
+        if band.is_some_and(|b| rule.y.is_some_and(|y| y.max <= b.min || y.min >= b.max)) {
+            continue;
+        }
         for _ in 0..crate::gen_draw::count(rnd, rule.count) {
-            run_rule_attempt(world, rnd, cfg, d, mix, rule, r, x, z);
+            run_rule_attempt(world, rnd, cfg, d, mix, rule, r, x, z, band);
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_rule_attempt(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &BiomeDecorator, mix: &[TreeWeight], rule: &FeatureRule, r: &crate::gen_config::DecorationRules, x: i32, z: i32) {
+fn run_rule_attempt(
+    world: &mut World,
+    rnd: &JavaRandom,
+    cfg: &GenConfig,
+    d: &BiomeDecorator,
+    mix: &[TreeWeight],
+    rule: &FeatureRule,
+    r: &crate::gen_config::DecorationRules,
+    x: i32,
+    z: i32,
+    band: Option<BandCell>,
+) {
     use FeatureKind as F;
+    // (veins and lakes of a band biome reach down to the band's bottom when it lies in the deep band; everything else keeps the vanilla row 0)
+    let floor = band.map_or(0, |b| b.min.min(0));
     let off = if rule.feature == F::Ore { 0 } else { 8 };
     let ax = x + rnd.next_int_bounded(16) + off;
     let az = z + rnd.next_int_bounded(16) + off;
-    let ay = if rule.feature.draws_y() { y_in(rnd, rule.y.unwrap_or_else(|| default_y(cfg, rule.feature))) } else { 0 };
+    let ay = if rule.feature.draws_y() {
+        let range = rule.y.or(band.map(|b| YRange::new(b.min, b.max))).unwrap_or_else(|| default_y(cfg, rule.feature));
+        y_in(rnd, range)
+    } else {
+        0
+    };
     if !placement_ok(world, rule.place, ax, az) {
         return;
+    }
+    if let Some(b) = band {
+        // the cell that holds the attempt: at the height drawn, or where the feature starts (the ground of a tree, a mushroom or a patch)
+        let probe = match rule.feature {
+            F::Tree | F::HugeMushroom => world.get_height(ax, az),
+            F::SandPatch | F::GravelPatch | F::ClayPatch => world.get_surface_height(ax, az),
+            _ => ay,
+        };
+        if world.band_id_at(ax, probe, az) != Some(b.id) {
+            return;
+        }
     }
     match rule.feature {
         F::Tree => {
@@ -918,13 +981,13 @@ fn run_rule_attempt(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &Bi
             LilyPadFeature.place(world, rnd, ax, ly, az);
         }
         F::Ore => {
-            VeinFeature::new(rule.block.unwrap_or(16), rule.size.unwrap_or(8)).place(world, rnd, ax, ay, az);
+            VeinFeature::new(rule.block.unwrap_or(16), rule.size.unwrap_or(8)).place_from(world, rnd, ax, ay, az, floor);
         }
         F::WaterLake => {
-            LakeFeature { liquid: WATER }.place(world, rnd, ax, ay, az);
+            LakeFeature { liquid: WATER }.place_from(world, rnd, ax, ay, az, floor);
         }
         F::LavaLake => {
-            LakeFeature { liquid: LAVA }.place(world, rnd, ax, ay, az);
+            LakeFeature { liquid: LAVA }.place_from(world, rnd, ax, ay, az, floor);
         }
         F::WaterSpring => {
             LiquidFallFeature { liquid: FLOWING_WATER }.place(world, rnd, ax, ay, az);

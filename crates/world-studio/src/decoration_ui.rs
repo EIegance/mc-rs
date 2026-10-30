@@ -340,7 +340,7 @@ fn trees(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
 fn rules(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
     let p = biome_path(sel);
     egui::CollapsingHeader::new(egui::RichText::new("Feature rules").strong()).id_salt(("deco-rules", sel)).default_open(hook_open()).show(ui, |ui| {
-        ui.weak("Vanilla features tried after the biome's own decoration, in this order. A rule says how many attempts per chunk, between which heights and on what kind of ground. A decimal count is a chance (0.25 = every fourth chunk).");
+        ui.weak("Vanilla features tried after the biome's own decoration, in this order. A rule says how many attempts per chunk, between which heights and on what kind of ground. A decimal count is a chance (0.25 = every fourth chunk). In a vertical biome the rules run only inside its cells (4x4x4 blocks): an attempt that lands outside them is dropped, and a rule without a height range draws over the rows of the biome.");
         let rules = list(cx.cur, sel, "features");
         for (i, rule) in rules.iter().enumerate() {
             let rp = format!("{p}.decoration.features[{i}]");
@@ -429,7 +429,7 @@ fn y_row(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value, kin
     let draws = kind.is_none_or(FeatureKind::draws_y);
     let label = if draws { "Height range" } else { "Ground height" };
     let tip = if draws {
-        "The attempt's height is drawn between these (world y, the top one excluded). Off: the vanilla range of the feature."
+        "The attempt's height is drawn between these (world y, the top one excluded). Off: the vanilla range of the feature (in a vertical biome: the rows its cells span). Down to -128 and up to 512 for the tall and deep worlds."
     } else {
         "The feature only grows where the ground lies between these heights. Off: at any height."
     };
@@ -443,9 +443,9 @@ fn y_row(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value, kin
             }
             if cur.is_some() {
                 ui.weak("from");
-                number(ui, cx, &format!("{rp}.y.min"), Kind::Int { lo: 0, hi: 255 }, ops);
+                number(ui, cx, &format!("{rp}.y.min"), Kind::Int { lo: -128, hi: 511 }, ops);
                 ui.weak("to");
-                number(ui, cx, &format!("{rp}.y.max"), Kind::Int { lo: 1, hi: 256 }, ops);
+                number(ui, cx, &format!("{rp}.y.max"), Kind::Int { lo: -127, hi: 512 }, ops);
             }
         });
     });
