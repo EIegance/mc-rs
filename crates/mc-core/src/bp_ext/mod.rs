@@ -4,6 +4,7 @@
 //! nothing, draws nothing, sends nothing when it is off).
 
 pub mod arrow;
+pub mod boats;
 pub mod building;
 pub mod explosion;
 pub mod fishing;

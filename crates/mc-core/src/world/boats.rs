@@ -133,6 +133,11 @@ impl World {
         b.last_x = b.base.x;
         b.last_y = b.base.y;
         b.last_z = b.base.z;
+        // (`bp_boats`: the modern boat; the 1.6.4 one below is what the switch off keeps)
+        if crate::bp_ext::boats::on(self.backports) {
+            self.boat_modern_tick(b);
+            return;
+        }
         let slices = 5;
         let mut var2 = 0.0f64;
         for k in 0..slices {
@@ -237,6 +242,11 @@ impl World {
         b.base.yaw = (b.base.yaw as f64 + var14) as f32;
         b.base.yaw %= 360.0f32;
         b.pitch %= 360.0f32;
+        self.boat_pushes_and_blocks(b);
+    }
+
+    /// The end of `BoatEntity.tick()`: the boats around are pushed, snow and lily pads in the way are cleared, a rider that is gone is forgotten.
+    pub(super) fn boat_pushes_and_blocks(&mut self, b: &mut BoatEntity) {
         let g = 0.2f32 as f64;
         for id in self.entities_in_box(Some(b.base.id), &b.base.shape.grown(g, 0.0, g)) {
             if Some(id) != b.base.rider && matches!(self.entity_map.get(&id), Some(Entity::Boat(_))) {
@@ -268,8 +278,15 @@ impl World {
     /// ticks; a ridden one only when it is more than a block from where the packet puts it (then 3 ticks); the velocity is the last
     /// `lerpVelocity`.
     pub fn boat_lerp_position_and_angles(b: &mut BoatEntity, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, steps: i32) {
-        if b.empty {
+        if b.empty || (b.bp_modern && !b.bp_local) {
             b.lerp_steps = steps + 5;
+        } else if b.bp_local && b.bp_modern {
+            // (`bp_boats`: the local driver's client moves the boat; the server's place only matters when it is far away (a teleport))
+            let (dx, dy, dz) = (x - b.base.x, y - b.base.y, z - b.base.z);
+            if dx * dx + dy * dy + dz * dz <= crate::bp_ext::boats::CLIENT_KEEPS * crate::bp_ext::boats::CLIENT_KEEPS {
+                return;
+            }
+            b.lerp_steps = 3;
         } else {
             let (dx, dy, dz) = (x - b.base.x, y - b.base.y, z - b.base.z);
             let d = dx * dx + dy * dy + dz * dz;
@@ -365,7 +382,19 @@ impl World {
                 k += 1;
             }
         }
-        if b.empty {
+        // (`bp_boats`: the boat the local player drives runs the modern physics here, every other one eases to the packets like an empty boat)
+        let modern = crate::bp_ext::boats::on(self.backports);
+        b.bp_modern = modern;
+        if modern && b.bp_local && !b.empty {
+            let (ops, _) = self.boat_modern_physics(b, Some(crate::bp_ext::boats::Input::from_ride(b.bp_keys.0, b.bp_keys.1)));
+            if ops.contains(&crate::entity::HazardOp::Portal) {
+                let facing = b.base.facing;
+                b.base.on_portal_block_collision(b.last_x, b.last_z);
+                b.base.facing = facing;
+            }
+            return out;
+        }
+        if b.empty || modern {
             if b.lerp_steps > 0 {
                 let n = b.lerp_steps as f64;
                 let (nx, ny, nz) = (b.base.x + (b.lerp.0 - b.base.x) / n, b.base.y + (b.lerp.1 - b.base.y) / n, b.base.z + (b.lerp.2 - b.base.z) / n);
@@ -595,7 +624,9 @@ impl World {
     pub fn boat_interact(&mut self, p: &mut PlayerEntity, boat: u64) -> bool {
         let Some(Entity::Boat(b)) = self.entity_map.get(&boat) else { return false };
         if let Some(r) = b.base.rider {
-            if matches!(self.entity_map.get(&r), Some(Entity::Player(_))) && r != p.base.id {
+            // (`bp_boats`: one rider, a player or an animal; a boat with anybody aboard is full)
+            let full = if crate::bp_ext::boats::on(self.backports) { self.entity_map.contains_key(&r) } else { matches!(self.entity_map.get(&r), Some(Entity::Player(_))) };
+            if full && r != p.base.id {
                 return true;
             }
         }

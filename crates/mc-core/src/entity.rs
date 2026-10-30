@@ -1079,6 +1079,23 @@ pub struct BoatEntity {
     pub leash_holder_nid: i32,
     pub leash_tag: Option<LeashTag>,
     pub leash_nbt: Option<crate::nbt::NbtCompound>,
+    /// `bp_boats` (modern boats; unused with the switch off): the turning rate (`deltaRotation`, degrees a tick).
+    pub bp_delta_rotation: f32,
+    /// Where it floated this tick and the tick before (`status`, `oldStatus`), the surface it floats on, the friction of what it rests on.
+    pub bp_status: crate::bp_ext::boats::Status,
+    pub bp_old_status: crate::bp_ext::boats::Status,
+    pub bp_water_level: f64,
+    pub bp_land_friction: f32,
+    /// Server: ticks left of the driver's last `MCRS|Vehicle` move (the client drives the boat meanwhile) and the moves accepted this tick.
+    pub bp_drive: i32,
+    pub bp_moves: u8,
+    /// Client: the local player drives this boat; its keys (sideways, forward) as the input fields give them; the yaw the last tick turned it by
+    /// (what the driver's view follows).
+    pub bp_local: bool,
+    /// Client: the world runs modern boats (so a boat nobody local drives eases to the server's packets, ridden or not).
+    pub bp_modern: bool,
+    pub bp_keys: (f32, f32),
+    pub bp_turned: f32,
 }
 
 impl BoatEntity {
@@ -1113,6 +1130,17 @@ impl BoatEntity {
             leash_holder_nid: -1,
             leash_tag: None,
             leash_nbt: None,
+            bp_delta_rotation: 0.0,
+            bp_status: crate::bp_ext::boats::Status::InAir,
+            bp_old_status: crate::bp_ext::boats::Status::InAir,
+            bp_water_level: 0.0,
+            bp_land_friction: 0.0,
+            bp_drive: 0,
+            bp_moves: 0,
+            bp_local: false,
+            bp_modern: false,
+            bp_keys: (0.0, 0.0),
+            bp_turned: 0.0,
         }
     }
 

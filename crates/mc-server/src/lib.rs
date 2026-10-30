@@ -46,6 +46,7 @@ pub mod skin_share;
 pub mod ench_net;
 pub mod ext_net;
 pub mod pick_net;
+pub mod vehicle_net;
 pub mod biome_net;
 pub mod content_net;
 pub mod proto2_net;

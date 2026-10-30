@@ -776,6 +776,11 @@ impl Remote {
         for p in self.entities.tick(world) {
             ev.push(Event::Particle { name: p.name.to_string(), x: p.pos.0, y: p.pos.1, z: p.pos.2, vx: p.vel.0, vy: p.vel.1, vz: p.vel.2 });
         }
+        // (`bp_boats`: the driver's client moves the boat, the server follows)
+        if let Some(m) = self.entities.vehicle_out.take() {
+            let data = mc_net::vehicle_channel::encode(&m);
+            self.send(&CustomPayload { channel: JString::from(mc_net::vehicle_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+        }
         for s in self.entities.sounds.drain(..) {
             ev.push(Event::Sound { name: s.name.into(), x: s.pos.0, y: s.pos.1, z: s.pos.2, volume: s.volume, pitch: s.pitch });
         }
@@ -815,6 +820,8 @@ impl Remote {
                     self.entities.map.clear();
                     self.entities.own_hook = None;
                     self.entities.local_ride = None;
+                    self.entities.vehicle_out = None;
+                    self.entities.ride_turn = None;
                 }
                 // respawnPlayer: the new player goes to the end of the world's entities (P7-12: the draw order)
                 self.entities.own_joined();
