@@ -37,11 +37,12 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 35] = [
+pub const KEYS: [&str; 36] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
     "bed_chat_history",
+    "craft_shift_into_grid",
     "stats_per_world",
     "modern_stats_screen",
     "share_skin",
@@ -88,6 +89,9 @@ pub struct ExtOptions {
     /// Lines sent from the chat in bed join the sent history, so Up brings them back (`bed_chat_history`, not vanilla, default on). Off is
     /// vanilla's `SleepingChatScreen`, which forgets them. Read at each send (`bed_chat_history()`).
     pub bed_chat_history: bool,
+    /// Shift-click into the crafting grid (`craft_shift_into_grid`, QoL, default on): a shift-click of an inventory stack at a crafting table
+    /// puts it into the grid first (`mc_core::menu::CRAFT_SHIFT_BUTTON`), when the server announced it. Off is vanilla's move. Applies live.
+    pub craft_shift_into_grid: bool,
     /// Each world and server has its own achievements and statistics (`--stats-per-world`, `MC_STATS_PER_WORLD`).
     pub stats_per_world: bool,
     /// The Statistics button opens the modern-style statistics screen (tabs General / Items / Mobs, and Blocks with `bp_more_stats`) instead of
@@ -171,6 +175,7 @@ impl Default for ExtOptions {
             instant_travel: true,
             survival_pick_block: true,
             bed_chat_history: true,
+            craft_shift_into_grid: true,
             stats_per_world: false,
             modern_stats_screen: true,
             share_skin: true,
@@ -230,6 +235,7 @@ impl ExtOptions {
             "instant_travel" => on_off(self.instant_travel),
             "survival_pick_block" => on_off(self.survival_pick_block),
             "bed_chat_history" => on_off(self.bed_chat_history),
+            "craft_shift_into_grid" => on_off(self.craft_shift_into_grid),
             "stats_per_world" => on_off(self.stats_per_world),
             "modern_stats_screen" => on_off(self.modern_stats_screen),
             "share_skin" => on_off(self.share_skin),
@@ -273,6 +279,7 @@ impl ExtOptions {
             "instant_travel" => parse_bool(value).map(|v| self.instant_travel = v).is_some(),
             "survival_pick_block" => parse_bool(value).map(|v| self.survival_pick_block = v).is_some(),
             "bed_chat_history" => parse_bool(value).map(|v| self.bed_chat_history = v).is_some(),
+            "craft_shift_into_grid" => parse_bool(value).map(|v| self.craft_shift_into_grid = v).is_some(),
             "stats_per_world" => parse_bool(value).map(|v| self.stats_per_world = v).is_some(),
             "modern_stats_screen" => parse_bool(value).map(|v| self.modern_stats_screen = v).is_some(),
             "share_skin" => parse_bool(value).map(|v| self.share_skin = v).is_some(),
@@ -525,6 +532,11 @@ pub fn bed_chat_history() -> bool {
     current().bed_chat_history
 }
 
+/// Shift-click into the crafting grid (`craft_shift_into_grid`).
+pub fn craft_shift_into_grid() -> bool {
+    current().craft_shift_into_grid
+}
+
 /// The enchanting rework's extra texts are shown (`enchanting_hints`; off: the table and the anvil show only vanilla's texts).
 pub fn enchanting_hints() -> bool {
     current().enchanting_hints
@@ -687,6 +699,7 @@ mod tests {
             instant_travel: false,
             survival_pick_block: false,
             bed_chat_history: false,
+            craft_shift_into_grid: false,
             stats_per_world: false,
             modern_stats_screen: false,
             share_skin: false,
@@ -989,6 +1002,7 @@ taau_sharpness=30");
             want.survival_pick_block = true;
             // (nor does `bed_chat_history`: no launcher flag, and the file above does not list it)
             want.bed_chat_history = true;
+            want.craft_shift_into_grid = true;
             // (the file below says `modern_trapdoors=on`, the sample has it off)
             want.modern_trapdoors = true;
             // (nor does `content_packs`)

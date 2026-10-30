@@ -7,6 +7,7 @@
 use crate::crafting;
 use crate::inventory::PlayerInventory;
 use crate::item::ItemStack;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Which menu: the player's own (`PlayerMenu`), a crafting table's (`CraftingTableMenu`, at a block) or a chest's
 /// (`ChestMenu` over one or two chests: their slots are kept in `grid` while a click runs).
@@ -334,6 +335,23 @@ fn achievement(id: i32) -> Option<&'static str> {
         47 => "bookcase",
         _ => return None,
     })
+}
+
+/// The button of a shift-click that puts an inventory stack into a crafting table's grid first (`craft_shift_into_grid`): a window click in
+/// mode 1 with button 2 (a vanilla shift-click has button 0 or 1). A client sends it only when its server announced the switch (`MCRS|Ext`).
+pub const CRAFT_SHIFT_BUTTON: i32 = 2;
+
+static CRAFT_SHIFT_ANNOUNCED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the server this client plays on announced the grid shift-click (set by the client's `MCRS|Ext` handler, cleared when a
+/// connection starts). The server itself needs no such switch: it honours the button whenever a client sends it.
+pub fn set_craft_shift_announced(on: bool) {
+    CRAFT_SHIFT_ANNOUNCED.store(on, Ordering::Relaxed);
+}
+
+/// See [`set_craft_shift_announced`].
+pub fn craft_shift_announced() -> bool {
+    CRAFT_SHIFT_ANNOUNCED.load(Ordering::Relaxed)
 }
 
 /// The menu over a player's inventory.
@@ -1261,7 +1279,7 @@ impl Menu<'_> {
     }
 
     /// `PlayerMenu.quickMoveItem(player, slot)` (shift-click).
-    fn quick_move(&mut self, slot: usize) -> Option<ItemStack> {
+    fn quick_move(&mut self, slot: usize, craft: bool) -> Option<ItemStack> {
         let mut st = self.get(slot)?.clone();
         let orig = copy(&st);
         let n = self.menu.grid.len();
@@ -1430,19 +1448,25 @@ impl Menu<'_> {
                 true
             }
         } else if let MenuKind::CraftingTable(..) = self.menu.kind {
-            // CraftingTableMenu.quickMoveItem
+            // CraftingTableMenu.quickMoveItem. With `craft` (craft_shift_into_grid) an inventory stack goes into the grid first, as
+            // `moveItemStackTo(grid, 1, 10)` does it (the matching stacks, then the first empty slot); what is left goes the vanilla way.
             if slot == 0 {
                 let r = self.move_item_from_slot(slot, &mut st, 10, 46, true);
                 if r {
                     self.on_quick_moved(slot, &mut st, &orig);
                 }
                 r
-            } else if (10..37).contains(&slot) {
-                self.move_item_from_slot(slot, &mut st, 37, 46, false)
-            } else if (37..46).contains(&slot) {
-                self.move_item_from_slot(slot, &mut st, 10, 37, false)
             } else {
-                self.move_item_from_slot(slot, &mut st, 10, 46, false)
+                let in_grid = craft && (10..46).contains(&slot) && self.move_item_from_slot(slot, &mut st, 1, 10, false);
+                if in_grid && st.size == 0 {
+                    true
+                } else if (10..37).contains(&slot) {
+                    self.move_item_from_slot(slot, &mut st, 37, 46, false) || in_grid
+                } else if (37..46).contains(&slot) {
+                    self.move_item_from_slot(slot, &mut st, 10, 37, false) || in_grid
+                } else {
+                    self.move_item_from_slot(slot, &mut st, 10, 46, false) || in_grid
+                }
             }
         } else if slot == 0 {
             let r = self.move_item_from_slot(slot, &mut st, 9, 45, true);
@@ -1530,6 +1554,9 @@ impl Menu<'_> {
 
     /// `InventoryMenu.onClickSlot(id, clickData, action, player)`: what the click picked (compared with the client's).
     pub fn click(&mut self, id: i32, click_data: i32, action: i32) -> Option<ItemStack> {
+        // the grid shift-click is a shift-click (mode 1) whose grid part is `craft`; the button is then the vanilla one
+        let craft = action == 1 && click_data == CRAFT_SHIFT_BUTTON;
+        let click_data = if craft { 0 } else { click_data };
         let mut picked: Option<ItemStack> = None;
         if action == 5 {
             let before = self.menu.drag_stage;
@@ -1614,12 +1641,12 @@ impl Menu<'_> {
                 }
                 let slot = self.slot_at(id);
                 if self.can_pick_up(slot) {
-                    if let Some(moved) = self.quick_move(slot) {
+                    if let Some(moved) = self.quick_move(slot, craft) {
                         let mid = moved.id;
                         picked = Some(copy(&moved));
                         if self.get(slot).is_some_and(|s| s.id == mid) {
                             // clickSlot(id, clickData, true): again while the slot keeps the same item
-                            self.click(id, click_data, 1);
+                            self.click(id, if craft { CRAFT_SHIFT_BUTTON } else { click_data }, 1);
                         }
                     }
                 }

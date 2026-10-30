@@ -3,6 +3,7 @@ ctrl_sprint=on
 instant_travel=off
 survival_pick_block=off
 bed_chat_history=off
+craft_shift_into_grid=off
 stats_per_world=off
 modern_stats_screen=off
 share_skin=off

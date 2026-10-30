@@ -197,6 +197,11 @@ pub fn item_tooltip_lines(ctx: &Ctx, stack: &ItemStack) -> Vec<String> {
 
 /// A container screen: its slots, its click handling and its background (the subclass methods of
 /// `InventoryMenuScreen`); the base behaviour is in the provided methods.
+/// `craft_shift_into_grid` is on and the server announced the grid shift-click (`MCRS|Ext`): the only case a client asks for it.
+pub fn craft_grid_wanted() -> bool {
+    crate::ext_options::craft_shift_into_grid() && mc_core::menu::craft_shift_announced()
+}
+
 pub trait Container {
     fn st(&mut self) -> &mut ContainerState;
     fn st_ref(&self) -> &ContainerState;
@@ -232,6 +237,18 @@ pub trait Container {
     }
     /// `clickSlot(actualSlot, slot, clickData, actionType)`.
     fn click_slot(&mut self, slot: Option<usize>, id: i32, click_data: i32, action: i32);
+    /// The button of a shift-click (`craft_shift_into_grid`): in a crafting table an inventory stack asks the server for the grid first (button 2),
+    /// when the setting is on and the server announced it; anything else keeps the vanilla button.
+    fn shift_button(&self, id: i32, button: i32) -> i32 {
+        let player = self.player();
+        let p = player.borrow();
+        let table = p.open.as_ref().is_some_and(|o| matches!(o.menu.kind, mc_core::menu::MenuKind::CraftingTable(..)));
+        if p.net && table && (10..46).contains(&id) && craft_grid_wanted() {
+            mc_core::menu::CRAFT_SHIFT_BUTTON
+        } else {
+            button
+        }
+    }
     fn render_menu_background(&mut self, ctx: &mut Ctx, delta: f32, mouse_x: i32, mouse_y: i32);
     fn render_labels(&mut self, _ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32) {}
     /// `Screen.render`'s buttons (drawn before the slots; the screens with buttons of their own override this).
@@ -478,6 +495,7 @@ pub trait Container {
                         } else if id == -999 {
                             action = 4;
                         }
+                        let button = if action == 1 { self.shift_button(id, button) } else { button };
                         self.click_slot(slot, id, button, action);
                     }
                     self.st().cancel_next_mouse_release = true;
@@ -578,6 +596,7 @@ pub trait Container {
                     if shift {
                         self.st().shift_clicked_item = slot.and_then(|s| self.slot_item(s));
                     }
+                    let button = if shift { self.shift_button(id, button) } else { button };
                     self.click_slot(slot, id, button, if shift { 1 } else { 0 });
                 }
             }

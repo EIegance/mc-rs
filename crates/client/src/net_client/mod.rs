@@ -396,6 +396,8 @@ impl Remote {
     }
 
     fn start(conn: Connection, phase: Phase, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
+        // (a new connection has not been announced yet: the grid shift-click is asked for only after its `MCRS|Ext`)
+        mc_core::menu::set_craft_shift_announced(false);
         Remote {
             conn,
             phase,
@@ -588,6 +590,7 @@ impl Remote {
         };
         self.modern_trapdoors = mc_net::ext_channel::modern_trapdoors(flags);
         world.modern_trapdoors = self.modern_trapdoors;
+        mc_core::menu::set_craft_shift_announced(mc_net::ext_channel::craft_shift_grid(flags));
         // (BP-1: the backports the server runs and this client predicts: tool speeds, the placement of the mushroom items; version 1 has none)
         self.backports = mc_backports::Backports::from_flags(backports);
         world.backports = self.backports;

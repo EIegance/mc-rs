@@ -570,6 +570,8 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers."),
     tog("inv_sort_middle", InventorySorting, "Middle-Click Sort", "off", Live)
         .hint("The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied."),
+    tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
+        .hint("Shift-clicking an item at a crafting table puts it in the grid first; off is vanilla."),
     Setting::new("inv_sort_editor", InventorySorting, "Edit Layouts...", Control::Editor("inv_sort"), Fixed(""), Live)
         .absent()
         .hint("Set what each inventory slot should hold, and which slots a deposit leaves alone."),
