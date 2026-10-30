@@ -2,11 +2,12 @@
 //! sounds (`mc_content::entities`); the Spawns page is one table of rules saying where each variant joins a vanilla spawn list; the Textures page
 //! lists the PNG sheets of the pack. All three live in [`EntityContent`], which goes into the pack when the Pack page exports, applies or publishes.
 //!
-//! No turntable of the mob model: the model code is the game client's and is not linked into the Studio. The Entities page shows the texture sheet
-//! magnified instead (nearest neighbour), the pixels the game will draw on the base mob's model.
+//! The Entities page shows the base mob's model (`mc-model`, shared with the game client) with the variant's texture and size on a turntable
+//! (`model3d`); a base without a model there shows the texture sheet magnified (nearest neighbour) with a note.
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use eframe::egui::{self, Color32};
 use mc_content::entities::{self as ce, Ai, Base, Daylight, DropDef, EntityDef, SpawnList, SpawnRule, SpawnsFile, TimeOfDay};
@@ -58,13 +59,21 @@ pub struct TextureItem {
     pub stem: String,
     pub png: Vec<u8>,
     pub size: (u32, u32),
-    rgba: Vec<u8>,
+    rgba: Arc<Vec<u8>>,
+    /// Counts the sheets made, so a replaced texture is a new one for the turntable.
+    rev: u64,
     handle: Option<egui::TextureHandle>,
 }
 
 impl TextureItem {
     fn from_sheet(stem: &str, s: Sheet) -> TextureItem {
-        TextureItem { stem: stem.to_string(), png: s.png, size: s.size, rgba: s.rgba, handle: None }
+        static REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        TextureItem { stem: stem.to_string(), png: s.png, size: s.size, rgba: Arc::new(s.rgba), rev: REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed), handle: None }
+    }
+
+    /// The sheet for the turntable.
+    fn skin(&self) -> crate::model3d::Skin {
+        crate::model3d::Skin { key: format!("{}:{}", self.stem, self.rev), size: self.size, rgba: self.rgba.clone() }
     }
 
     fn handle(&mut self, ctx: &egui::Context) -> egui::TextureId {
@@ -101,6 +110,8 @@ pub struct EntityContent {
     new_name: String,
     new_base: usize,
     biome_edit: Option<usize>,
+    /// The turntable of the selected variant's model.
+    turn: crate::model3d::Turntable,
 }
 
 fn unique(taken: impl Fn(&str) -> bool, wanted: &str) -> String {
@@ -253,11 +264,11 @@ impl EntityContent {
         ui.separator();
         let mut remove = false;
         let mut to_spawns = false;
-        let EntityContent { items, textures, msg, rules, .. } = self;
+        let EntityContent { items, textures, msg, rules, turn, .. } = self;
         {
             let it = &mut items[sel];
             crate::theme::heading(ui, &it.def.name.clone());
-            edit_variant(ui, it, textures, msg, env.read_only, &mut to_spawns, &mut remove);
+            edit_variant(ui, it, textures, msg, turn, env.read_only, &mut to_spawns, &mut remove);
             if let Err(e) = it.def.validate() {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
@@ -525,7 +536,8 @@ fn by_biome(env: &Env, rules: &[SpawnRule], names: &[(String, String)]) -> Vec<S
 }
 
 /// The edit controls of one variant. `to_spawns`: the person asked for a spawn rule; `remove`: for the variant to go.
-fn edit_variant(ui: &mut egui::Ui, it: &mut VariantItem, textures: &mut Vec<TextureItem>, msg: &mut Option<(bool, String)>, read_only: bool, to_spawns: &mut bool, remove: &mut bool) {
+#[allow(clippy::too_many_arguments)]
+fn edit_variant(ui: &mut egui::Ui, it: &mut VariantItem, textures: &mut Vec<TextureItem>, msg: &mut Option<(bool, String)>, turn: &mut crate::model3d::Turntable, read_only: bool, to_spawns: &mut bool, remove: &mut bool) {
     let base = it.def.base_info();
     let row = |ui: &mut egui::Ui, label: &str, tip: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
         ui.horizontal(|ui| {
@@ -585,13 +597,29 @@ fn edit_variant(ui: &mut egui::Ui, it: &mut VariantItem, textures: &mut Vec<Text
                     ui.colored_label(Color32::from_rgb(200, 120, 20), e);
                 }
             }
+        }
+        // the model on a turntable, with the variant's texture (or the base mob's own from the user's jar) and size; slimes keep their own sizes
+        let skin = textures.iter().find(|t| t.stem == it.def.texture).map(|t| t.skin());
+        let shown_scale = if matches!(it.def.base.as_str(), "slime" | "magma_cube") { 1.0 } else { it.def.scale };
+        let modelled = base.is_some_and(|b| turn.show(ui, b, shown_scale, skin));
+        if let Some(t) = textures.iter_mut().find(|t| t.stem == it.def.texture) {
             let id = t.handle(ui.ctx());
             let (w, h) = t.size;
             let scale = (256.0 / w.max(h) as f32).max(1.0).floor();
-            ui.image((id, egui::vec2(w as f32 * scale, h as f32 * scale)));
-            ui.weak("the sheet as the game draws it on the model (no model preview in the Studio)");
+            let sheet = |ui: &mut egui::Ui| ui.image((id, egui::vec2(w as f32 * scale, h as f32 * scale)));
+            if modelled {
+                ui.collapsing("Texture sheet", |ui| {
+                    sheet(ui);
+                });
+            } else {
+                sheet(ui);
+                ui.weak("No model preview for this mob yet: the sheet as the game draws it on the model.");
+            }
         } else if let Some(b) = base {
             ui.weak(format!("Sheet shape of a {}: {} x {} (or 2x, 4x).", b.label.to_lowercase(), b.sheet.0, b.sheet.1));
+            if !modelled {
+                ui.weak("No model preview for this mob yet.");
+            }
         }
         row(ui, "Size", "The render size and the hitbox, as a multiple of the base mob's (0.5 to 2). Slimes keep their own sizes", &mut |ui| {
             ui.add(egui::Slider::new(&mut it.def.scale, ce::SCALE_MIN..=ce::SCALE_MAX).step_by(0.05));

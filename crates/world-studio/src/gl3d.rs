@@ -224,7 +224,7 @@ void main() {
 }
 "#;
 
-const FULL_VS: &str = r#"#version 330 core
+pub(crate) const FULL_VS: &str = r#"#version 330 core
 out vec2 v_uv;
 void main() {
     vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
@@ -245,7 +245,7 @@ void main() {
 "#;
 
 /// FXAA (the 5-tap edge search of FXAA 2.0 with 3.11's contrast early-out), the depth outline, the grade and the vignette.
-const POST_FS: &str = r#"#version 330 core
+pub(crate) const POST_FS: &str = r#"#version 330 core
 uniform sampler2D u_color;
 uniform sampler2D u_depth;
 uniform vec2 u_texel;
@@ -414,22 +414,22 @@ pub struct GlShared {
     pub wants_repaint: bool,
 }
 
-struct Targets {
-    w: i32,
-    h: i32,
-    color: glow::Texture,
-    depth: glow::Texture,
-    fbo: glow::Framebuffer,
+pub(crate) struct Targets {
+    pub(crate) w: i32,
+    pub(crate) h: i32,
+    pub(crate) color: glow::Texture,
+    pub(crate) depth: glow::Texture,
+    pub(crate) fbo: glow::Framebuffer,
     /// TAA: the two history buffers (ping-pong), made when first needed.
     hist: Option<[(glow::Texture, glow::Framebuffer); 2]>,
 }
 
-struct Prog {
-    p: glow::Program,
+pub(crate) struct Prog {
+    pub(crate) p: glow::Program,
 }
 
 impl Prog {
-    unsafe fn u(&self, gl: &glow::Context, name: &str) -> Option<glow::UniformLocation> {
+    pub(crate) unsafe fn u(&self, gl: &glow::Context, name: &str) -> Option<glow::UniformLocation> {
         gl.get_uniform_location(self.p, name)
     }
 }
@@ -579,7 +579,7 @@ fn bytes_of(v: &[Vertex]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
 }
 
-unsafe fn build(gl: &glow::Context, vs: &str, fs: &str, what: &str) -> Result<Prog, String> {
+pub(crate) unsafe fn build(gl: &glow::Context, vs: &str, fs: &str, what: &str) -> Result<Prog, String> {
     let compile = |kind: u32, src: &str| -> Result<glow::Shader, String> {
         let s = gl.create_shader(kind)?;
         gl.shader_source(s, src);
@@ -614,7 +614,7 @@ unsafe fn colour_texture(gl: &glow::Context, w: i32, h: i32) -> Result<glow::Tex
 }
 
 impl Targets {
-    unsafe fn create(gl: &glow::Context, w: i32, h: i32) -> Result<Self, String> {
+    pub(crate) unsafe fn create(gl: &glow::Context, w: i32, h: i32) -> Result<Self, String> {
         let color = colour_texture(gl, w, h)?;
         let depth = gl.create_texture()?;
         gl.bind_texture(glow::TEXTURE_2D, Some(depth));
@@ -659,7 +659,7 @@ impl Targets {
         }
     }
 
-    unsafe fn free(self, gl: &glow::Context) {
+    pub(crate) unsafe fn free(self, gl: &glow::Context) {
         gl.delete_framebuffer(self.fbo);
         gl.delete_texture(self.color);
         gl.delete_texture(self.depth);
