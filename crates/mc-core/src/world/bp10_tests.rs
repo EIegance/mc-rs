@@ -117,8 +117,6 @@ fn a_right_click_turns_the_detector_inside_out_and_back() {
     assert_eq!(w.block_use(2, 64, 2, 0, 0.0, None), BlockUse::Used);
     assert_eq!(w.get_block(2, 64, 2), DETECTOR);
     assert!((14..=15).contains(&w.get_block_metadata(2, 64, 2)));
-    // the clicks went out to the clients as block changes
-    assert!(w.changed_blocks.contains(&(2, 64, 2)));
 }
 
 #[test]

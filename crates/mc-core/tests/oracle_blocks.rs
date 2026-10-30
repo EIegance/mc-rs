@@ -117,7 +117,8 @@ fn blocks_match_oracle() {
     assert_eq!((materials, blocks), (Material::ALL.len(), block::all().len()));
     // Every other id is unregistered with all-default static arrays.
     for id in 0..4096 {
-        if !registered[id as usize] && !unregistered_translucent.contains(&id) {
+        // (the backports' own blocks, `bp_ext::blocks`, are not the original's: ids 200..=231 are theirs)
+        if !registered[id as usize] && !unregistered_translucent.contains(&id) && !mc_core::bp_ext::blocks::in_range(id) {
             assert!(block::by_id(id).is_none());
             assert!(!block::is_solid_render(id) && block::opacity(id) == 0 && !block::is_translucent(id));
             assert!(block::light(id) == 0 && !block::uses_neighbor_light(id));

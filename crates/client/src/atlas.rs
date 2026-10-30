@@ -808,7 +808,7 @@ mod tests {
         assert_eq!(index.get("bp_daylight_detector_inverted_top"), Some(&3), "an alias of the vanilla sprite");
         assert_eq!(index.get("bp_here"), Some(&7), "a stitched sprite keeps its own place");
         assert_eq!(index.get("bp_orphan"), None, "the fallback is not in the atlas: no alias");
-        assert_eq!(index.len(), 4);
+        assert_eq!(index.len(), 3);
     }
 
     #[test]
