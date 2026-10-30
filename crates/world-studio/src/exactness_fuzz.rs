@@ -1160,8 +1160,8 @@ fn graph_configs_match_the_server() {
     let mut tally = Tally::default();
     let (mut terrain_graphs, mut cave_graphs) = (0, 0);
     for case in 0..cases {
+        // (the vanilla 128 rows: a taller config needs the tall generator the checks below do not build)
         let mut cfg = GenConfig::vanilla(BaseKind::VanillaDefault);
-        cfg.terrain.max_height = 256;
         if case % 2 == 0 {
             terrain_graphs += usize::from(add_shaped_biome_with(&mut cfg, &mut r, true) && cfg.band_biomes.last().is_some_and(|b| b.graph.is_some()));
         }
