@@ -109,6 +109,7 @@ impl WorldgenConfig {
         strip_default_cave_builder(&mut map);
         strip_default_deep(&mut map);
         strip_empty_bands(&mut map);
+        strip_graph_ui(&mut map);
         map.insert("format".into(), Value::from(FORMAT_VERSION));
         canonical::canonical(&Value::Object(map))
     }
@@ -275,6 +276,32 @@ fn strip_default_cave_kinds(e: &mut Map<String, Value>) {
     }
     if e.get("variant").and_then(Value::as_str) == Some("narrow") {
         e.remove("variant");
+    }
+}
+
+/// The node positions of the graphs (WG-T2, `graph.ui`) are editor-only: they leave the hash, so moving a node never makes a new version.
+fn strip_graph_ui(map: &mut Map<String, Value>) {
+    fn graph(g: Option<&mut Value>) {
+        if let Some(Value::Object(g)) = g {
+            g.remove("ui");
+        }
+    }
+    fn carvers(v: Option<&mut Value>) {
+        let Some(Value::Object(k)) = v else { return };
+        if let Some(Value::Array(list)) = k.get_mut("extra") {
+            for e in list.iter_mut().filter_map(Value::as_object_mut) {
+                graph(e.get_mut("graph"));
+            }
+        }
+    }
+    if let Some(Value::Array(list)) = map.get_mut("band_biomes") {
+        for b in list.iter_mut().filter_map(Value::as_object_mut) {
+            graph(b.get_mut("graph"));
+        }
+    }
+    carvers(map.get_mut("carvers"));
+    if let Some(Value::Object(d)) = map.get_mut("deep") {
+        carvers(d.get_mut("carvers"));
     }
 }
 

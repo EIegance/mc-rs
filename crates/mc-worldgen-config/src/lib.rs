@@ -23,6 +23,7 @@ pub mod decimal;
 pub mod decoration;
 pub mod document;
 pub mod frontier;
+pub mod graph;
 pub mod height;
 pub mod mobs;
 pub mod ores;
@@ -42,6 +43,7 @@ pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FOR
 pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
 pub use decoration::*;
 pub use shaping::*;
+pub use graph::{Domain as GraphDomain, Graph, InputSpec, KindSpec, Node as GraphNode, NodeKind, ParamSpec, GRAPH_VERSION, MAX_GRAPH_NODES, MAX_NOISE_NODES};
 pub use cave_kinds::*;
 pub use caves::*;
 pub use mobs::{BiomeMobs, MobScale};

@@ -16,15 +16,16 @@ use super::Column;
 use crate::gen_config::GenConfig;
 use crate::noise::PerlinNoise;
 use mc_jvm::JavaRandom;
-use mc_worldgen_config::{BiomeShaping, CurveInput, SurfaceRule, MAX_SHAPED_BIOMES};
+use super::graph_terrain::{ColumnCtx, GraphOut, TerrainGraph};
+use mc_worldgen_config::{BiomeShaping, CurveInput, HeightCurve, SurfaceRule, MAX_SHAPED_BIOMES};
 
 /// Normalised noise = `sum / (2^octaves - 1) * NOISE_GAIN`, clamped to -1..1 (a single `ImprovedNoise` has a standard deviation of about 0.3).
 const NOISE_GAIN: f64 = 2.2;
 /// How many blocks above its centre the crests of a column with height variation 1 reach (measured: a biome of variation 0.64 peaks about 19
 /// blocks over its mean). `peak_height` raises the centre and the variation of a column until its crests are at the wanted y.
-const PEAK_REACH: f64 = 30.0;
+pub(super) const PEAK_REACH: f64 = 30.0;
 /// The share of the missing height `peak_height` fills by lifting the biome (the rest is more variation).
-const PEAK_LIFT: f64 = 0.7;
+pub(super) const PEAK_LIFT: f64 = 0.7;
 /// Cells (4 blocks) of the vanilla kernel's radius.
 pub(super) const VANILLA_RADIUS: i32 = 2;
 /// The widest kernel, in cells (64 blocks).
@@ -40,14 +41,14 @@ pub(super) struct Octaves {
 }
 
 impl Octaves {
-    fn new(seed: i64, salt: i64, wavelength: f32, octaves: i32) -> Self {
+    pub(super) fn new(seed: i64, salt: i64, wavelength: f32, octaves: i32) -> Self {
         let random = JavaRandom::new(seed ^ salt.wrapping_mul(0x1F3D_5B79_A7C3_E1D5));
         let o = octaves.clamp(1, 6) as usize;
         Self { noise: PerlinNoise::new(&random, o), freq0: 2f64.powi(o as i32 - 1) / wavelength.max(1.0) as f64, inv_norm: NOISE_GAIN / ((1u32 << o) - 1) as f64 }
     }
 
     /// `sx * sz` samples at `(x + i) * spacing` blocks, `(z + j) * spacing` blocks (index `i * sz + j`), about -1..1.
-    fn grid(&self, x: i32, z: i32, sx: i32, sz: i32, spacing: f64) -> Vec<f64> {
+    pub(super) fn grid(&self, x: i32, z: i32, sx: i32, sz: i32, spacing: f64) -> Vec<f64> {
         let s = self.freq0 * spacing;
         let mut v = self.noise.get_region_2d(None, x, z, sx, sz, s, s, 0.5);
         for e in &mut v {
@@ -57,7 +58,7 @@ impl Octaves {
     }
 }
 
-fn salt(id: i32, term: i64) -> i64 {
+pub(super) fn salt(id: i32, term: i64) -> i64 {
     (id as i64 + 1) * 1_000_003 + term * 7919
 }
 
@@ -72,6 +73,10 @@ struct ShapedBiome {
     curve: Option<Octaves>,
     cliff: Option<Octaves>,
     has_terms: bool,
+    /// The node graph that shapes this biome instead of the classic terms (WG-T2).
+    graph: Option<TerrainGraph>,
+    /// The y height curve (classic) or the graph's y warp.
+    ycurve: Option<HeightCurve>,
 }
 
 /// The kernel of a radius: a bump `P(d / (r + 1))` per axis, scaled so that all its cells weigh as much as the vanilla 25.
@@ -159,7 +164,7 @@ impl Shaping {
         let used: Vec<_> = cfg
             .band_biomes
             .iter()
-            .filter(|b| b.shaping.as_ref().is_some_and(|s| s.has_terms() || s.blend_radius.is_some_and(|r| r > 8)))
+            .filter(|b| b.graph.is_some() || b.shaping.as_ref().is_some_and(|s| s.has_terms() || s.blend_radius.is_some_and(|r| r > 8)))
             .take(MAX_SHAPED_BIOMES)
             .collect();
         if used.is_empty() {
@@ -188,15 +193,19 @@ impl Shaping {
         let total: f32 = weights.iter().sum();
         for b in used {
             let id = b.id.clamp(0, 254) as usize;
-            let sh = b.shaping.as_ref().expect("filtered");
+            let no_shaping = BiomeShaping::default();
+            let sh = b.shaping.as_ref().unwrap_or(&no_shaping);
+            let graph = b.graph.as_ref().and_then(|g| TerrainGraph::new(g, b.id, seed));
             let slot = s.biomes.len();
             s.slot_of[id] = slot as u8;
             let oct = |t: &mc_worldgen_config::NoiseTerm, term: i64| Octaves::new(seed, salt(b.id, term), t.scale, t.octaves);
             let curve = sh.height_curve.as_ref().filter(|c| c.input == CurveInput::Noise).map(|c| Octaves::new(seed, salt(b.id, 3), c.scale, c.octaves));
-            if sh.height_curve.as_ref().is_some_and(|c| c.input == CurveInput::Y) {
+            let ycurve = sh.height_curve.as_ref().filter(|c| c.input == CurveInput::Y).cloned().or_else(|| graph.as_ref().and_then(|g| g.y_curve.clone()));
+            if ycurve.is_some() {
                 s.y_curves.push(slot);
             }
-            s.any_terms |= sh.has_terms();
+            let has_terms = sh.has_terms() || graph.is_some();
+            s.any_terms |= has_terms;
             if let Some(r) = sh.blend_radius.filter(|&r| r > 8) {
                 let cells = ((r + 3) / 4).clamp(VANILLA_RADIUS + 1, MAX_RADIUS as i32);
                 s.rad[id] = cells as u8;
@@ -207,7 +216,7 @@ impl Shaping {
                 }
             }
             let summit = sh.interior_rise.as_ref().and_then(|r| r.summit.as_ref()).map(|t| Octaves::new(seed, salt(b.id, 5), t.scale, t.octaves));
-            s.biomes.push(ShapedBiome { id, summit, has_terms: sh.has_terms(), cliff: sh.cliffs.as_ref().map(|k| Octaves::new(seed, salt(b.id, 4), k.scale, 2)), ridged: sh.ridged.as_ref().map(|t| oct(t, 1)), billow: sh.billow.as_ref().map(|t| oct(t, 2)), curve, p: sh.clone() });
+            s.biomes.push(ShapedBiome { id, summit, graph, ycurve, has_terms, cliff: sh.cliffs.as_ref().map(|k| Octaves::new(seed, salt(b.id, 4), k.scale, 2)), ridged: sh.ridged.as_ref().map(|t| oct(t, 1)), billow: sh.billow.as_ref().map(|t| oct(t, 2)), curve, p: sh.clone() });
         }
         Some(s)
     }
@@ -312,7 +321,7 @@ impl Shaping {
         for &slot in &self.y_curves {
             let w = shares[slot] as f64;
             if w > 0.0 {
-                if let Some(c) = &self.biomes[slot].p.height_curve {
+                if let Some(c) = &self.biomes[slot].ycurve {
                     s += w * c.eval(y);
                 }
             }
@@ -360,6 +369,22 @@ impl Shaping {
             })
             .collect();
         let sea = self.sea;
+        // (WG-T2) the node graphs of the biomes that have a share in the chunk, run over all its columns
+        let graph_outs: Vec<Option<GraphOut>> = if self.biomes.iter().any(|b| b.graph.is_some()) {
+            let h0: Vec<f64> = cols.iter().map(|c| c.center_y * 8.0).collect();
+            let rough: Vec<f64> = cols.iter().map(|c| c.v).collect();
+            let stretch: Vec<f64> = cols.iter().map(|c| c.stretch).collect();
+            self.biomes
+                .iter()
+                .enumerate()
+                .map(|(slot, b)| {
+                    let g = b.graph.as_ref().filter(|_| active[slot])?;
+                    Some(g.run(&ColumnCtx { h0: &h0, v: &rough, stretch: &stretch, dist, own, biome: b.id, x, z, sx: sx as usize, sz: sz as usize, sea }))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         for (c, col) in cols.iter_mut().enumerate() {
             let sh = &shares[c];
             if !self.biomes.iter().enumerate().any(|(s, b)| b.has_terms && sh[s] > 0.0) {
@@ -373,6 +398,14 @@ impl Shaping {
             for (slot, b) in self.biomes.iter().enumerate() {
                 let w = sh[slot] as f64;
                 let Some(sm) = samples[slot].as_ref().filter(|_| w > 0.0) else { continue };
+                if let Some(out) = graph_outs.get(slot).and_then(Option::as_ref) {
+                    // (a node graph: its height offset is final, and a peak shortfall makes the crests rougher like the classic peak height)
+                    off[slot] = out.offset[c];
+                    if out.gap[c] > 0.0 {
+                        v_add += w * (1.0 - PEAK_LIFT) * out.gap[c] / PEAK_REACH;
+                    }
+                    continue;
+                }
                 let mut o = 0.0;
                 if let (Some(r), false) = (&b.p.interior_rise, dist.is_empty()) {
                     // (interior rise: only the columns of the biome itself, in blocks of the real ground, so a stretched tall column rises as much)
@@ -427,6 +460,12 @@ impl Shaping {
                     continue;
                 }
                 let mut o = off[slot];
+                if let Some(out) = graph_outs.get(slot).and_then(Option::as_ref) {
+                    damp += w * 0.9 * out.damp[c];
+                    centre += w * o;
+                    over += w * out.over[c];
+                    continue;
+                }
                 if let Some(t) = &b.p.terraces {
                     let hb = h0 + o;
                     let up = |h: f64| if h > sea { sea + (h - sea) * s_col } else { h };
@@ -447,7 +486,7 @@ impl Shaping {
 }
 
 /// Snaps a height to steps of `step` blocks. `smooth` 0 = flat treads and risers of 8 % of a step, 1 = the height itself.
-fn terrace(h: f64, step: f64, smooth: f64) -> f64 {
+pub(super) fn terrace(h: f64, step: f64, smooth: f64) -> f64 {
     let n = (h / step).floor();
     let frac = h / step - n;
     let w = 0.08 + 0.4 * smooth;

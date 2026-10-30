@@ -48,7 +48,8 @@ const REFERENCE_ROWS: f64 = 17.0;
 
 mod blend_gen;
 mod extra_carvers;
-pub use extra_carvers::{field_at, field_slice, CellTags};
+pub use extra_carvers::{field_at, field_slice, graph_slice, CellTags};
+mod graph_terrain;
 mod interior;
 mod shaping;
 #[cfg(test)]

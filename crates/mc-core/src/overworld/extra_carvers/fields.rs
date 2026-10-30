@@ -13,30 +13,32 @@ use crate::gen_config::{Combine, ExtraCarver, NoiseLayer, MAX_CAVE_LAYERS};
 
 const SALT_FIELD: u64 = 0x4cf5_ad43_2745_937f;
 /// The interpolation weights of the four blocks of a cell (block centres).
-const W: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
+pub(super) const W: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
 /// A cell is skipped when its field cannot get above this (a little below zero: the interpolation may round a bit past its corners).
-const SKIP_BELOW: f32 = -1.0e-4;
+pub(super) const SKIP_BELOW: f32 = -1.0e-4;
 
 /// A layer with the seeds of its octaves and its warp.
-struct Prep<'a> {
+pub(super) struct Prep<'a> {
     l: &'a NoiseLayer,
     oct: [u64; 4],
     warp: [u64; 3],
 }
 
 fn prepare<'a>(seed: u64, idx: usize, layers: &'a [NoiseLayer]) -> Vec<Prep<'a>> {
+    prepare_nodes(seed, idx, layers.iter().take(MAX_CAVE_LAYERS).enumerate().map(|(li, l)| (l, li as i32)))
+}
+
+/// [`prepare`] for noise layers that name their own seed index (the noise nodes of a cave graph).
+pub(super) fn prepare_nodes<'a>(seed: u64, idx: usize, layers: impl Iterator<Item = (&'a NoiseLayer, i32)>) -> Vec<Prep<'a>> {
     layers
-        .iter()
-        .take(MAX_CAVE_LAYERS)
-        .enumerate()
-        .map(|(li, l)| {
+        .map(|(l, li)| {
             let mut oct = [0u64; 4];
             for (o, s) in oct.iter_mut().enumerate() {
-                *s = hash(seed, SALT_FIELD, idx as i32, li as i32, o as i32);
+                *s = hash(seed, SALT_FIELD, idx as i32, li, o as i32);
             }
             let mut warp = [0u64; 3];
             for (a, s) in warp.iter_mut().enumerate() {
-                *s = hash(seed, SALT_FIELD, idx as i32, li as i32, 10 + a as i32);
+                *s = hash(seed, SALT_FIELD, idx as i32, li, 10 + a as i32);
             }
             Prep { l, oct, warp }
         })
@@ -45,7 +47,7 @@ fn prepare<'a>(seed: u64, idx: usize, layers: &'a [NoiseLayer]) -> Vec<Prep<'a>>
 
 /// One layer's smooth noise (0..1) at a position (`row` is the row of the carver's block array): octaves of value noise, the position pushed
 /// around by the warp.
-fn raw_noise(p: &Prep, x: f64, row: f64, z: f64) -> f32 {
+pub(super) fn raw_noise(p: &Prep, x: f64, row: f64, z: f64) -> f32 {
     let l = p.l;
     let (mut px, mut py, mut pz) = (x, row, z);
     if l.warp > 0.0 {
@@ -109,7 +111,7 @@ fn combine_bounds((alo, ahi): (f32, f32), (flo, fhi): (f32, f32), op: Combine) -
 
 /// Trilinear interpolation of the eight corner values (index `dx + 2 * dz + 4 * dy`) at the weights, y first, then z, then x.
 #[inline]
-fn lerp3(k: &[f32; 8], wx: f32, wz: f32, wy: f32) -> f32 {
+pub(super) fn lerp3(k: &[f32; 8], wx: f32, wz: f32, wy: f32) -> f32 {
     let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let (a0, a1, b0, b1) = (l(k[0], k[4], wy), l(k[1], k[5], wy), l(k[2], k[6], wy), l(k[3], k[7], wy));
     l(l(a0, b0, wz), l(a1, b1, wz), wx)
@@ -131,6 +133,9 @@ pub fn field_at(seed: u64, idx: usize, layers: &[NoiseLayer], x: f64, row: f64, 
 /// points four blocks apart (a hollow cell is a value above zero). Empty for a kind without layers.
 #[allow(clippy::too_many_arguments)]
 pub fn slice(seed: u64, idx: usize, e: &ExtraCarver, origin: [f64; 3], du: [f64; 3], dv: [f64; 3], w: usize, h: usize) -> Vec<f32> {
+    if let Some(g) = &e.graph {
+        return super::graph::graph_slice(seed, idx, g, None, origin, du, dv, w, h);
+    }
     let layers = e.compiled_layers();
     if layers.is_empty() {
         return Vec::new();
@@ -162,6 +167,13 @@ fn run_grid(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink, cell: &mut 
     let lo = e.min_y.max(1);
     let hi = e.max_y.min(sink.col_h - 2);
     if lo > hi {
+        return;
+    }
+    if let Some(g) = &e.graph {
+        // (WG-T2) a recipe made by a node graph
+        if let Some(prog) = super::graph::CaveGraph::new(g, None) {
+            super::graph::run_graph_grid(seed, idx, e, &prog, sink, cell, true);
+        }
         return;
     }
     let layers = e.compiled_layers();
