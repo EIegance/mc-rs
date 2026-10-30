@@ -786,7 +786,7 @@ impl Graph {
     pub fn from_shaping(sh: &BiomeShaping) -> Graph {
         let mut b = Builder::new();
         let mut sum: Option<u16> = None;
-        let mut chain = |b: &mut Builder, sum: &mut Option<u16>, term: u16| {
+        let chain = |b: &mut Builder, sum: &mut Option<u16>, term: u16| {
             *sum = Some(match *sum {
                 None => term,
                 Some(prev) => b.add(NodeKind::Add, &[], &[("a", prev), ("b", term)]),

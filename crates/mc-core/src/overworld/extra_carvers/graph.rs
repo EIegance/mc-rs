@@ -50,7 +50,6 @@ pub(super) struct CaveGraph {
 
 /// The inputs of one batch.
 pub(super) struct Lanes<'a> {
-    pub n: usize,
     pub x: &'a Reg,
     pub z: &'a Reg,
     pub row: f32,
@@ -84,6 +83,20 @@ fn range_mask(v: f64, lo: f64, hi: f64, fall: f64) -> f64 {
         smooth(1.0 - (lo - v) / fall)
     } else {
         smooth(1.0 - (v - hi) / fall)
+    }
+}
+
+#[inline]
+fn un(dst: &mut Reg, a: &Reg, f: impl Fn(f32) -> f32) {
+    for (d, &x) in dst.iter_mut().zip(a) {
+        *d = f(x);
+    }
+}
+
+#[inline]
+fn bin(dst: &mut Reg, a: &Reg, b: &Reg, f: impl Fn(f32, f32) -> f32) {
+    for ((d, &x), &y) in dst.iter_mut().zip(a).zip(b) {
+        *d = f(x, y);
     }
 }
 
@@ -169,9 +182,8 @@ impl CaveGraph {
         (a * b) as f32
     }
 
-    /// Runs the program on a batch; the field is written to `out[..n]`.
+    /// Runs the program on a batch (all 16 lanes; lanes the caller does not use hold stale values and are ignored); the field is written to `out`.
     pub(super) fn run(&self, regs: &mut [Reg], l: &Lanes, out: &mut Reg) {
-        let n = l.n;
         for (k, op) in self.ops.iter().enumerate() {
             let (done, rest) = regs.split_at_mut(k);
             let dst = &mut rest[0];
@@ -182,72 +194,29 @@ impl CaveGraph {
                 Op::Const(c) => *dst = [*c; LANES],
                 Op::Noise(i) => *dst = l.noise[*i],
                 Op::Fade(i) => *dst = [l.fade[*i]; LANES],
-                Op::Curve(a, hc) => {
-                    for j in 0..n {
-                        dst[j] = hc.eval(done[*a][j] as f64) as f32;
+                Op::Curve(a, hc) => un(dst, &done[*a], |x| hc.eval(x as f64) as f32),
+                Op::Remap(a, [il, ih, ol, oh], clamp) => un(dst, &done[*a], |x| {
+                    let span = ih - il;
+                    let mut t = if span.abs() < 1e-12 { 0.0 } else { (x as f64 - il) / span };
+                    if *clamp {
+                        t = t.clamp(0.0, 1.0);
                     }
-                }
-                Op::Remap(a, [il, ih, ol, oh], clamp) => {
-                    for j in 0..n {
-                        let span = ih - il;
-                        let mut t = if span.abs() < 1e-12 { 0.0 } else { (done[*a][j] as f64 - il) / span };
-                        if *clamp {
-                            t = t.clamp(0.0, 1.0);
-                        }
-                        dst[j] = (ol + (oh - ol) * t) as f32;
-                    }
-                }
-                Op::Abs(a) => {
-                    for j in 0..n {
-                        dst[j] = done[*a][j].abs();
-                    }
-                }
-                Op::Ridge(a) => {
-                    for j in 0..n {
-                        dst[j] = 1.0 - (2.0 * done[*a][j] - 1.0).abs();
-                    }
-                }
-                Op::Add(a, b) => {
-                    for j in 0..n {
-                        dst[j] = done[*a][j] + done[*b][j];
-                    }
-                }
-                Op::Sub(a, b) => {
-                    for j in 0..n {
-                        dst[j] = done[*a][j] - done[*b][j].max(0.0);
-                    }
-                }
-                Op::Mul(a, b) => {
-                    for j in 0..n {
-                        dst[j] = done[*a][j] * done[*b][j];
-                    }
-                }
-                Op::Min(a, b) => {
-                    for j in 0..n {
-                        dst[j] = done[*a][j].min(done[*b][j]);
-                    }
-                }
-                Op::Max(a, b) => {
-                    for j in 0..n {
-                        dst[j] = done[*a][j].max(done[*b][j]);
-                    }
-                }
+                    (ol + (oh - ol) * t) as f32
+                }),
+                Op::Abs(a) => un(dst, &done[*a], f32::abs),
+                Op::Ridge(a) => un(dst, &done[*a], |x| 1.0 - (2.0 * x - 1.0).abs()),
+                Op::Add(a, b) => bin(dst, &done[*a], &done[*b], |x, y| x + y),
+                Op::Sub(a, b) => bin(dst, &done[*a], &done[*b], |x, y| x - y.max(0.0)),
+                Op::Mul(a, b) => bin(dst, &done[*a], &done[*b], |x, y| x * y),
+                Op::Min(a, b) => bin(dst, &done[*a], &done[*b], f32::min),
+                Op::Max(a, b) => bin(dst, &done[*a], &done[*b], f32::max),
                 Op::Mix(a, b, m) => {
-                    for j in 0..n {
-                        let (x, y) = (done[*a][j], done[*b][j]);
-                        dst[j] = x + (y - x) * done[*m][j].clamp(0.0, 1.0);
+                    for (((d, &x), &y), &t) in dst.iter_mut().zip(&done[*a]).zip(&done[*b]).zip(&done[*m]) {
+                        *d = x + (y - x) * t.clamp(0.0, 1.0);
                     }
                 }
-                Op::HeightMask(a, lo, hi, fall) => {
-                    for j in 0..n {
-                        dst[j] = range_mask(done[*a][j] as f64, *lo, *hi, *fall) as f32;
-                    }
-                }
-                Op::Threshold(a, thr, soft) => {
-                    for j in 0..n {
-                        dst[j] = smooth((done[*a][j] as f64 - thr) / soft + 0.5) as f32;
-                    }
-                }
+                Op::HeightMask(a, lo, hi, fall) => un(dst, &done[*a], |x| range_mask(x as f64, *lo, *hi, *fall) as f32),
+                Op::Threshold(a, thr, soft) => un(dst, &done[*a], |x| smooth((x as f64 - thr) / soft + 0.5) as f32),
             }
         }
         *out = regs[self.out];
@@ -449,7 +418,7 @@ pub(super) fn run_graph_grid(seed: u64, idx: usize, e: &ExtraCarver, g: &CaveGra
                     for (fi, tab) in fade_tab.iter().enumerate() {
                         fade_now[fi] = tab[(row - lo) as usize];
                     }
-                    g.run(&mut regs, &Lanes { n: LANES, x: &px, z: &pz, row: row as f32, noise: &noise_lanes, fade: &fade_now }, &mut field);
+                    g.run(&mut regs, &Lanes { x: &px, z: &pz, row: row as f32, noise: &noise_lanes, fade: &fade_now }, &mut field);
                     for kk in 0..4 {
                         for i in 0..4 {
                             if field[kk * 4 + i] > 0.0 {
@@ -497,14 +466,14 @@ pub fn graph_slice(seed: u64, idx: usize, g: &Graph, target: Option<u16>, origin
         if flat {
             let fnow: Vec<f32> = fade.iter().map(|f| f[0]).collect();
             let mut field = [0f32; LANES];
-            prog.run(&mut regs, &Lanes { n, x: &px, z: &pz, row: py[0] as f32, noise: &noise, fade: &fnow }, &mut field);
+            prog.run(&mut regs, &Lanes { x: &px, z: &pz, row: py[0] as f32, noise: &noise, fade: &fnow }, &mut field);
             out.extend_from_slice(&field[..n]);
         } else {
             for l in 0..n {
                 let one: Vec<Reg> = noise.iter().map(|r| [r[l]; LANES]).collect();
                 let fnow: Vec<f32> = fade.iter().map(|f| f[l]).collect();
                 let mut field = [0f32; LANES];
-                prog.run(&mut regs, &Lanes { n: 1, x: &[px[l]; LANES], z: &[pz[l]; LANES], row: py[l] as f32, noise: &one, fade: &fnow }, &mut field);
+                prog.run(&mut regs, &Lanes { x: &[px[l]; LANES], z: &[pz[l]; LANES], row: py[l] as f32, noise: &one, fade: &fnow }, &mut field);
                 out.push(field[0]);
             }
         }

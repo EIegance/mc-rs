@@ -316,19 +316,6 @@ pub fn use_starter(cur: &Value, o: &Owner, name: &str) -> Option<Op> {
     write_graph(cur, o, Some(&g))
 }
 
-/// A cave recipe carver with no layers yet gets a graph straight away (a recipe needs layers or a graph).
-pub fn new_cave_graph(cur: &Value, o: &Owner) -> Option<Op> {
-    let obj = get(cur, &o.path)?;
-    if obj.get("graph").is_some() {
-        return None;
-    }
-    let mut obj = obj.as_object()?.clone();
-    let g = mc_worldgen_config::graph::starter_caves();
-    obj.insert("graph".into(), to_json!(g));
-    obj.insert("recipe".into(), Value::Array(Vec::new()));
-    Some(Op::Set(o.path.clone(), Value::Object(obj)))
-}
-
 // ---------------------------------------------------------------------------------------------------------------------------------
 // the eye
 
@@ -728,7 +715,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, o: &Owner) {
             if let Some((tex, lo, hi)) = st.thumbs.get(&n.id) {
                 painter.image(tex.id(), tr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 if z > 0.7 {
-                    painter.text(tr.right_bottom() - Vec2::new(2.0, 1.0), egui::Align2::RIGHT_BOTTOM, format!("{:.3}..{:.3}", lo, hi).replace(".000", ""), egui::FontId::proportional(8.0 * z), Color32::from_rgb(255, 255, 160));
+                    painter.text(tr.right_bottom() - Vec2::new(2.0, 1.0), egui::Align2::RIGHT_BOTTOM, format!("{lo:.3}..{hi:.3}").replace(".000", ""), egui::FontId::proportional(8.0 * z), Color32::from_rgb(255, 255, 160));
                 }
             } else {
                 painter.rect_filled(tr, 2.0, Color32::from_gray(60));
