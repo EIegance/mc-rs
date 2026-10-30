@@ -53,7 +53,7 @@ class Repo(unittest.TestCase):
         self.regen_text = "base\n"  # what the stubbed np_triage writes
         self.regen_calls = 0
         self.hooks = {n: self.stub(n) for n in ("promote-vm", "clean-worktrees", "vm-disk", "vm-target", "check", "verify",
-                                                 "screens", "clean-merged", "clean-verify-targets")}
+                                                 "screens", "clean-merged", "clean-verify-targets", "clean-branch-dirs")}
         self.hooks["regen-np"] = self.regen_stub
 
     def regen_stub(self, c):
@@ -63,7 +63,7 @@ class Repo(unittest.TestCase):
     def stub(self, name):
         def f(c):
             # the start / end cleanups of the VMs are not part of the sequence assertions
-            if name not in ("clean-merged", "clean-verify-targets"):
+            if name not in ("clean-merged", "clean-verify-targets", "clean-branch-dirs"):
                 self.calls.append(name)
             if name == "verify":
                 c.verify_note = "verify OK"
@@ -726,6 +726,45 @@ def two_vms(case):
     p = mock.patch.object(remote, "AUTO_VMS", ("aws", "oracle"))
     p.start()
     case.addCleanup(p.stop)
+
+
+class BranchDirsTests(Repo):
+    """clean-branch-dirs runs after the push, on the land's VM and the other VMs that answer, with the merged branches; a
+    failure is reported and never fails the land (remote.clean_branch_dirs is replaced here: no ssh)."""
+
+    def real_clean_hooks(self):
+        return {k: v for k, v in self.hooks.items() if k != "clean-branch-dirs"}
+
+    def test_runs_after_the_push_and_not_on_no_push(self):
+        import remote
+        seen = []
+        real = remote.clean_branch_dirs
+        remote.clean_branch_dirs = lambda vm, branches: (seen.append((vm, list(branches))), (0, []))[1]
+        hooks = {**self.real_clean_hooks(), "push": lambda c: seen.append("push")}
+        try:
+            self.branch("worktree-agent-abc", {"b.txt": "b\n"})
+            line, rc = self.land("worktree-agent-abc", hooks=hooks)
+            self.assertEqual(rc, 0, line)
+            self.assertEqual(seen, ["push", ("azure", ["worktree-agent-abc"]), ("oracle", ["worktree-agent-abc"])])
+            seen.clear()
+            line, rc = self.land("--no-push", hooks=hooks)
+            self.assertEqual(seen, [])  # no push, nothing merged here: no VM work
+        finally:
+            remote.clean_branch_dirs = real
+
+    def test_a_failing_vm_is_reported_not_fatal(self):
+        import remote
+        def died(vm, branches):
+            raise SystemExit("[remote] ssh failed")
+        real = remote.clean_branch_dirs
+        remote.clean_branch_dirs = died
+        try:
+            self.branch("worktree-agent-abc", {"b.txt": "b\n"})
+            line, rc = self.land("worktree-agent-abc", hooks=self.real_clean_hooks())
+            self.assertEqual(rc, 0, line)
+            self.assertTrue(line.startswith("LANDED"), line)
+        finally:
+            remote.clean_branch_dirs = real
 
 
 class HelperTests(unittest.TestCase):
