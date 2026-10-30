@@ -886,3 +886,58 @@ fn scratch_bench() {
         eprintln!("[scratch_bench] {:10} allocated anew {:9} us, kept {:9} us ({:+.2} %)", w.name, off / 1000, on / 1000, (on as f64 / off as f64 - 1.0) * 100.0);
     }
 }
+
+/// User-space instructions so far on the calling thread (`perf_event_open`; needs `kernel.perf_event_paranoid <= 2`, a PMU): the bench that does not move with the
+/// machine's load (BENCH-DET).
+#[cfg(target_os = "linux")]
+fn instructions() -> Option<u64> {
+    use std::cell::Cell;
+    extern "C" {
+        fn syscall(num: i64, ...) -> i64;
+    }
+    thread_local!(static FD: Cell<Option<i32>> = const { Cell::new(None) });
+    thread_local!(static TRIED: Cell<bool> = const { Cell::new(false) });
+    if !TRIED.with(|t| t.replace(true)) {
+        let mut attr = [0u64; 14];
+        attr[0] = 112u64 << 32;
+        attr[1] = 1; // PERF_COUNT_HW_INSTRUCTIONS
+        attr[5] = (1 << 5) | (1 << 6); // exclude_kernel, exclude_hv
+        let fd = unsafe { syscall(298, attr.as_ptr(), 0i32, -1i32, -1i32, 8u64) as i32 };
+        if fd >= 0 {
+            FD.with(|f| f.set(Some(fd)));
+        }
+    }
+    let fd = FD.with(|f| f.get())?;
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let mut f = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    let mut b = [0u8; 8];
+    f.read_exact(&mut b).ok().map(|()| u64::from_ne_bytes(b))
+}
+#[cfg(not(target_os = "linux"))]
+fn instructions() -> Option<u64> {
+    None
+}
+
+/// `MC_MESH_INSTR=1` (with a PMU): the user-space instructions (millions) and the wall time of one pass over every timed section of each bench world, one
+/// thread, the same sections in the same order, after a warm-up pass. Deterministic to a fraction of a percent: the A/B for the mesher's speed-ups.
+#[test]
+fn mesh_instr() {
+    let _g = MODES.lock().unwrap_or_else(|e| e.into_inner());
+    if std::env::var("MC_MESH_INSTR").is_err() {
+        return;
+    }
+    let Some((atlas, colors)) = resources() else {
+        eprintln!("no client jar: skipped");
+        return;
+    };
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
+    for w in bench_worlds(8, 8) {
+        let _ = pass(&w, &atlas, &colors);
+        let (i0, t0) = (instructions(), Instant::now());
+        let p = pass(&w, &atlas, &colors);
+        let (ms, i1) = (t0.elapsed().as_secs_f64() * 1e3, instructions());
+        let minsn = i0.zip(i1).map_or(f64::NAN, |(a, b)| (b - a) as f64 / 1e6);
+        eprintln!("MESHINSTR {:<10} sections {:>5} Minsn {:>9.2} ms {:>8.1} vertex bytes {}", w.name, w.keys.len(), minsn, ms, p.bytes);
+    }
+}
