@@ -249,7 +249,7 @@ impl Section {
                 for z in 0..16 {
                     let id = self.try_get_block(x, y, z)?;
                     if id > 0 {
-                        match block::by_id(id) {
+                        match block::by_id(id).filter(|_| crate::bp_ext::blocks::survives_load(id)) {
                             None => {
                                 self.blocks[(y << 8 | z << 4 | x) as usize] = 0;
                                 if let Some(add) = &mut self.add {

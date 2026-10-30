@@ -336,6 +336,23 @@ pub struct Smelt {
 /// The furnace recipes of the backport blocks. None yet.
 pub static SMELTING: [Smelt; 0] = [];
 
+/// Whether a chunk read from disk (or a chunk packet) keeps the stonecutter. 1.6.4 erases a block id without a block on loading
+/// (`Chunk.validateBlockCounters`), and id 200 is the one backport id inside the range the oracle probes feed it (`oracle_chunk`: it must stay erased
+/// there), so it survives only where the game says backports are in use: the host sets this before it reads its first chunk, the client when its server
+/// announces a set. Off (the default, every test and tool) the loader is 1.6.4's. The other backport ids (201..) are beyond those probes and always kept.
+static KEEP_ON_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets [`survives_load`]: `true` when any backport is in use in this process.
+pub fn set_keep_on_load(on: bool) {
+    KEEP_ON_LOAD.store(on, Ordering::Relaxed);
+}
+
+/// Whether block `id` is kept when a chunk is loaded (see [`set_keep_on_load`]); every other id is the loader's own business.
+#[inline]
+pub fn survives_load(id: i32) -> bool {
+    id != STONECUTTER || KEEP_ON_LOAD.load(Ordering::Relaxed)
+}
+
 /// The process-wide set the furnace reads (it has no world at hand): the server sets it with the other process flags.
 static ACTIVE: AtomicU32 = AtomicU32::new(0);
 
@@ -666,5 +683,14 @@ mod tests {
         let p = by_id(STONECUTTER).unwrap();
         assert_eq!((p.class, p.is_signal_source, p.solid_render, p.is_cube, p.mining_time, p.has_block_entity, p.shape), ("StonecutterBlock", false, true, true, 3.5, false, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
         assert!(item_props(STONECUTTER).is_some());
+    }
+
+    #[test]
+    fn the_loader_erases_the_stonecutter_id_like_1_6_4_until_the_game_says_backports_are_in_use() {
+        // (nothing in this test binary calls `set_keep_on_load`: the default is 1.6.4's loader, which the oracle probes of `oracle_chunk` rely on)
+        assert!(!survives_load(STONECUTTER), "id 200 is an unregistered id to the loader by default");
+        for id in [0, 1, 199, 201, OBSERVER, 205, 231] {
+            assert!(survives_load(id), "{id}: the other ids are the loader's own business");
+        }
     }
 }

@@ -12,3 +12,5 @@ Spec: PLAN.md item 29, answer 2 (Bedrock full-block textures, recipe iron ingot 
 - **Creative**: Decorations right after the furnace (beside the crafting table) and the search tab; there is no Functional tab in 1.6.4.
 - **Extra fix**: the explosion ray-trace default-shape list lacked the observer (203); added with 200 (a TNT next to an observer would have hit "not ported").
 - Not done: no in-window look (no local build); `bgproc` screenshot of the screen is left for the user's build.
+- **Chunk loading erases id 200 by default** (parity): `oracle_chunk` feeds the loader a raw id 200 and 1.6.4 erases it, so `bp_ext::blocks::survives_load(200)` is true only after `set_keep_on_load(true)`: the host sets it (before its first chunk read) and `Server::set_backports` / a client that is told a backport set set it, whenever any backport is on. With the master `backports` switch off entirely, a saved stonecutter is erased on load (like any unknown id); with only `bp_stonecutter` off it stays (answer 12). 201..231 are beyond the oracle probes and always kept.
+- A test that used id 200 as "an id with no block" (`place_precheck`) now uses 232.

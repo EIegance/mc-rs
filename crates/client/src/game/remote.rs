@@ -4127,7 +4127,7 @@ mod tests {
             let (mut net, mut peer) = remote();
             let (mut w, mut body) = setup(true);
             // (an id with no block: not in the placeable set, never asked)
-            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), 200, (12, 63, 12, 1));
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), 232, (12, 63, 12, 1));
             assert_eq!(flags(&rc), (true, true, false), "{got:?}");
             assert!(rc.used.is_none());
         }

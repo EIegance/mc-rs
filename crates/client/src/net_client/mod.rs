@@ -592,6 +592,7 @@ impl Remote {
         self.backports = mc_backports::Backports::from_flags(backports);
         world.backports = self.backports;
         mc_core::bp_ext::set_process_flags(self.backports);
+        mc_core::bp_ext::blocks::set_keep_on_load(!self.backports.is_empty());
         mc_core::bp_ext::render::set(self.backports);
     }
 

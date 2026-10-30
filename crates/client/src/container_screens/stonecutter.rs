@@ -84,7 +84,7 @@ pub fn cell_at(mx: i32, my: i32, start: usize, n: usize) -> Option<usize> {
 
 /// Whether a click at (`mx`, `my`) relative to the panel grabs the scroller's track (`mouseClicked`: x 119..131, y 9..63).
 pub fn on_track(mx: i32, my: i32) -> bool {
-    mx >= SCROLLER_X && mx < SCROLLER_X + SCROLLER_W && my >= 9 && my < 9 + TRACK_H
+    (SCROLLER_X..SCROLLER_X + SCROLLER_W).contains(&mx) && (9..9 + TRACK_H).contains(&my)
 }
 
 /// The screen's own state: the scroll position, the first cut shown and whether the scroller is held.
@@ -211,11 +211,11 @@ pub fn render_overlay(ctx: &mut Ctx, st: &mut ContainerState, player: &SharedPla
     st.items.z_offset = 100.0;
     let (px, py) = (mouse_x - st.x, mouse_y - st.y);
     let mut tip = None;
-    for i in s.start..(s.start + VISIBLE).min(list.len()) {
+    for (i, stack) in list.iter().enumerate().skip(s.start).take(VISIBLE) {
         let j = i - s.start;
         let (cx, cy) = (LIST_X + (j % COLUMNS) as i32 * CELL_W, LIST_Y + (j / COLUMNS) as i32 * CELL_H + 2);
-        st.items.render_gui_item_with_glint(ctx, Some(&list[i]), st.x + cx, st.y + cy);
-        st.items.render_gui_item_decoration(ctx, Some(&list[i]), st.x + cx, st.y + cy, None);
+        st.items.render_gui_item_with_glint(ctx, Some(stack), st.x + cx, st.y + cy);
+        st.items.render_gui_item_decoration(ctx, Some(stack), st.x + cx, st.y + cy, None);
         if px >= cx && py >= cy && px < cx + CELL_W && py < cy + CELL_H {
             tip = Some(i);
         }
