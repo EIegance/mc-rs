@@ -9,6 +9,7 @@
 mod atlas3d;
 mod builder;
 mod camera;
+mod caves2_ui;
 mod caves_ui;
 mod curve_ui;
 mod flythrough;

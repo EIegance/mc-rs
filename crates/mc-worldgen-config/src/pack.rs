@@ -588,6 +588,10 @@ pub fn remap_biome_ids(gen: &mut GenConfig, map: &BTreeMap<i32, i32>) {
     // the cave builder's per-biome lists (WG-F6; the deep carvers ignore theirs, but they are rewritten too)
     for e in gen.carvers.extra.iter_mut().chain(gen.deep.carvers.extra.iter_mut()) {
         e.biomes.iter_mut().for_each(m);
+        // (WG-CAVES2: the band biome a carver makes its cells)
+        if let Some(b) = &mut e.band_biome {
+            m(b);
+        }
     }
 }
 

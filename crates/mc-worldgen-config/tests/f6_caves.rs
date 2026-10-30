@@ -122,7 +122,7 @@ fn the_validator_names_the_out_of_range_values() {
     assert!(issue(&|g| g.deep.stone_mix[0].max_y = 5).contains("deep.stone_mix[0].max_y"));
     assert!(issue(&|g| g.deep.stone_mix[0].min_y = -20).contains("must not be above"));
     assert!(issue(&|g| g.deep.stone_mix = vec![StoneMix::new(13, 0.1, 32.0, -100, -50); 9]).contains("deep.stone_mix: at most 8"));
-    assert!(issue(&|g| g.carvers.extra = vec![ExtraCarver::new(ExtraKind::Caverns, false); 9]).contains("carvers.extra: at most 8"));
+    assert!(issue(&|g| g.carvers.extra = vec![ExtraCarver::new(ExtraKind::Caverns, false); 13]).contains("carvers.extra: at most 12"));
     assert_eq!(issue(&|_| {}), "");
 }
 
@@ -148,10 +148,15 @@ fn a_text_file_with_the_new_keys_loads_and_unknown_kinds_are_refused() {
 fn every_preset_validates_on_both_sides() {
     for p in CAVE_PRESETS {
         let mut c = WorldgenConfig::vanilla();
-        c.gen.carvers = apply_cave_preset(&c.gen.carvers, p.id, false).unwrap();
+        if !p.deep_only {
+            c.gen.carvers = apply_cave_preset(&c.gen.carvers, p.id, false).unwrap();
+        }
         c.gen.deep.carvers = apply_cave_preset(&c.gen.deep.carvers, p.id, true).unwrap();
         assert!(c.validate().is_empty(), "{}: {:?}", p.id, c.validate());
         assert_eq!(c.content_hash() == VANILLA_HASH, p.id == "vanilla", "{}", p.id);
+        if p.deep_only {
+            assert!(apply_cave_preset(&CarverConfig::default(), p.id, false).is_none());
+        }
     }
 }
 

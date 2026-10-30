@@ -3,6 +3,8 @@
 //! * [`ExtraCarver`]: carvers that come in addition to vanilla's caves and ravines (`CarverConfig::extra`, off while the list is empty): large
 //!   **caverns** (ellipsoid rooms with noisy walls), **noise caves** (the tunnels where two 3D noise fields are both near zero, "spaghetti") and
 //!   vertical **shafts**. Each has a frequency, a size, a height range, a fill (air, or water / lava below a level) and a biome list.
+//! * More kinds (WG-CAVES2, [`crate::cave_kinds`]): **cheese** caverns, **noodle** tunnels, layered **sheets**, **tube** networks, **rifts**, **geodes**,
+//!   a **recipe** (a stack of noise layers you write) and **fluid zones**; every carver may also carry surface rules and a band biome.
 //! * [`Fill`]: what carved cells below the fill level become. `CarverConfig::liquid` is the same choice for the vanilla caves and ravines
 //!   (lava, as in 1.6.4).
 //! * [`StoneMix`]: soft blotches of another block (gravel, dirt, obsidian ... any block the generator can place) in the stone of the deep band.
@@ -12,6 +14,7 @@
 //! Heights of the extra carvers count rows of the block array of the carvers they belong to: for the surface carvers that is the world's y; for
 //! the deep ones (`deep.carvers`) it is `y + 128`, like every other height of the deep carvers.
 
+use crate::cave_kinds::{NoiseLayer, RiftShape, CaveFace, CaveRule};
 use crate::types::{CarverConfig, CaveConfig, RavineConfig};
 use serde::{Deserialize, Serialize};
 
@@ -28,16 +31,56 @@ pub enum ExtraKind {
     NoiseCaves,
     /// Vertical, slightly leaning shafts. `frequency` = shafts per chunk, `size` = the radius in blocks.
     Shafts,
+    /// Big 3D-noise blobs with pillars left standing (WG-CAVES2). `frequency` = the share of the volume that is hollow, `size` = the blob radius,
+    /// `pillars` = how many pillars stand in them.
+    Cheese,
+    /// Thin, winding tunnels (WG-CAVES2). `frequency` = tunnels per 30 blocks, `size` = the tunnel radius.
+    Noodles,
+    /// Wide, low, horizontal sheets (WG-CAVES2). `frequency` = the share of the area they cover, `size` = the half height of a sheet, `scale` = how
+    /// wide, `spacing` = how far apart they stack.
+    Sheets,
+    /// A connected network of worm tubes with rooms at the junctions (WG-CAVES2). `frequency` = density (junctions per 40 blocks), `size` = the radius.
+    Tubes,
+    /// Rifts (WG-CAVES2): `variant` picks wide and shallow, deep and narrow, or branching. `frequency` = rifts per chunk, `size` = the half width.
+    Rifts,
+    /// Crystal rooms (WG-CAVES2): a hollow with a shell of `shell_block`, optionally lined with `crystal_block`. `frequency` = per chunk, `size` =
+    /// the outer radius.
+    Geode,
+    /// A cave type you write: `recipe` is a stack of noise layers (WG-CAVES2). `frequency` and `size` are not used.
+    Recipe,
+    /// A flooded or lava zone (WG-CAVES2): inside big noise regions the air below `fill_level` becomes the fill. It carves nothing itself.
+    /// `frequency` = the share of the area, `scale` = the width of a zone.
+    FluidZone,
 }
 
 impl ExtraKind {
-    pub const ALL: [ExtraKind; 3] = [ExtraKind::Caverns, ExtraKind::NoiseCaves, ExtraKind::Shafts];
+    pub const ALL: [ExtraKind; 11] = [
+        ExtraKind::Caverns,
+        ExtraKind::NoiseCaves,
+        ExtraKind::Shafts,
+        ExtraKind::Cheese,
+        ExtraKind::Noodles,
+        ExtraKind::Sheets,
+        ExtraKind::Tubes,
+        ExtraKind::Rifts,
+        ExtraKind::Geode,
+        ExtraKind::Recipe,
+        ExtraKind::FluidZone,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             ExtraKind::Caverns => "Large caverns",
             ExtraKind::NoiseCaves => "Noise caves",
             ExtraKind::Shafts => "Vertical shafts",
+            ExtraKind::Cheese => "Cheese caverns",
+            ExtraKind::Noodles => "Noodle tunnels",
+            ExtraKind::Sheets => "Layered sheets",
+            ExtraKind::Tubes => "Tube network",
+            ExtraKind::Rifts => "Rifts",
+            ExtraKind::Geode => "Crystal rooms",
+            ExtraKind::Recipe => "Recipe",
+            ExtraKind::FluidZone => "Fluid zones",
         }
     }
 
@@ -47,6 +90,14 @@ impl ExtraKind {
             ExtraKind::Caverns => (0.0, 8.0),
             ExtraKind::NoiseCaves => (0.25, 4.0),
             ExtraKind::Shafts => (0.0, 4.0),
+            ExtraKind::Cheese => (0.02, 0.6),
+            ExtraKind::Noodles => (0.25, 4.0),
+            ExtraKind::Sheets => (0.05, 1.0),
+            ExtraKind::Tubes => (0.25, 3.0),
+            ExtraKind::Rifts => (0.0, 2.0),
+            ExtraKind::Geode => (0.0, 2.0),
+            ExtraKind::Recipe => (0.0, 8.0),
+            ExtraKind::FluidZone => (0.02, 1.0),
         }
     }
 
@@ -56,6 +107,14 @@ impl ExtraKind {
             ExtraKind::Caverns => (3.0, 40.0),
             ExtraKind::NoiseCaves => (0.5, 8.0),
             ExtraKind::Shafts => (1.0, 10.0),
+            ExtraKind::Cheese => (4.0, 40.0),
+            ExtraKind::Noodles => (0.5, 3.0),
+            ExtraKind::Sheets => (1.0, 8.0),
+            ExtraKind::Tubes => (1.0, 6.0),
+            ExtraKind::Rifts => (1.0, 16.0),
+            ExtraKind::Geode => (4.0, 24.0),
+            ExtraKind::Recipe => (0.0, 40.0),
+            ExtraKind::FluidZone => (0.0, 40.0),
         }
     }
 
@@ -65,7 +124,25 @@ impl ExtraKind {
             ExtraKind::Caverns => "caverns",
             ExtraKind::NoiseCaves => "noise_caves",
             ExtraKind::Shafts => "shafts",
+            ExtraKind::Cheese => "cheese",
+            ExtraKind::Noodles => "noodles",
+            ExtraKind::Sheets => "sheets",
+            ExtraKind::Tubes => "tubes",
+            ExtraKind::Rifts => "rifts",
+            ExtraKind::Geode => "geode",
+            ExtraKind::Recipe => "recipe",
+            ExtraKind::FluidZone => "fluid_zone",
         }
+    }
+
+    /// Whether the kind changes only the rows `min_y ..= max_y` of its carver (the WG-CAVES2 kinds do; the three F6 kinds reach past them with their shapes).
+    pub fn clips_to_rows(self) -> bool {
+        !matches!(self, ExtraKind::Caverns | ExtraKind::NoiseCaves | ExtraKind::Shafts)
+    }
+
+    /// Whether the kind is a noise field (cheese, noodles, sheets, recipe, fluid zone): its cells are a function of the position alone.
+    pub fn is_field(self) -> bool {
+        matches!(self, ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Sheets | ExtraKind::Recipe | ExtraKind::FluidZone)
     }
 }
 
@@ -112,6 +189,37 @@ pub struct ExtraCarver {
     /// Carve only in columns of these biomes (empty = everywhere). The deep carvers ignore the list: the deep band has no column biome.
     #[serde(default)]
     pub biomes: Vec<i32>,
+    /// Cheese: how many pillars stand in the blobs (0 to 1). Left out of the hash at 0, like every WG-CAVES2 key at its default.
+    #[serde(default)]
+    pub pillars: f64,
+    /// Sheets, fluid zones: how wide the features are, in blocks (0 = the kind's usual 56; 8 to 512).
+    #[serde(default)]
+    pub scale: f64,
+    /// Sheets: the vertical distance between stacked sheets, in blocks (0 = 14; 4 to 64).
+    #[serde(default)]
+    pub spacing: f64,
+    /// Rifts: wide and shallow, deep and narrow, or branching.
+    #[serde(default)]
+    pub variant: RiftShape,
+    /// Crystal rooms: the block of the shell (1.6.4 id; 0 = none, which a crystal room does not allow) and its thickness in blocks (1 to 4).
+    #[serde(default)]
+    pub shell_block: i32,
+    #[serde(default)]
+    pub shell_thickness: f64,
+    /// Crystal rooms: a block that lines the inside of the shell (0 = none) and the chance per lining cell (0 to 1).
+    #[serde(default)]
+    pub crystal_block: i32,
+    #[serde(default)]
+    pub crystal_chance: f64,
+    /// Recipe: the layers (1 to [`crate::cave_kinds::MAX_CAVE_LAYERS`]).
+    #[serde(default)]
+    pub recipe: Vec<NoiseLayer>,
+    /// Blocks placed on the floors, ceilings and walls of what this carver made (any kind).
+    #[serde(default)]
+    pub rules: Vec<CaveRule>,
+    /// The cells this carver makes get this band biome (its id in `band_biomes`): its fog, mobs and so on. `None` = the cells keep their own.
+    #[serde(default)]
+    pub band_biome: Option<i32>,
 }
 
 impl ExtraCarver {
@@ -122,25 +230,117 @@ impl ExtraCarver {
             ExtraKind::Caverns => (0.06, if deep { 20.0 } else { 14.0 }),
             ExtraKind::NoiseCaves => (1.0, 3.0),
             ExtraKind::Shafts => (0.04, 3.5),
+            ExtraKind::Cheese => (0.16, if deep { 14.0 } else { 10.0 }),
+            ExtraKind::Noodles => (1.0, 1.1),
+            ExtraKind::Sheets => (0.4, 2.5),
+            ExtraKind::Tubes => (1.0, 2.5),
+            ExtraKind::Rifts => (0.04, 2.5),
+            ExtraKind::Geode => (0.03, 9.0),
+            ExtraKind::Recipe => (1.0, 1.0),
+            ExtraKind::FluidZone => (0.3, 1.0),
         };
         let (min_y, max_y) = match (kind, deep) {
             (ExtraKind::Shafts, false) => (6, 100),
             (ExtraKind::NoiseCaves, false) => (6, 70),
             (ExtraKind::NoiseCaves, true) => (6, 110),
+            (ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Tubes | ExtraKind::Recipe, false) => (6, 56),
+            (ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Tubes | ExtraKind::Recipe, true) => (6, 110),
+            (ExtraKind::Sheets, false) => (8, 56),
+            (ExtraKind::Sheets, true) => (8, 100),
+            (ExtraKind::Rifts, false) => (8, 60),
+            (ExtraKind::Rifts, true) => (6, 112),
+            (ExtraKind::Geode, false) => (10, 48),
+            (ExtraKind::Geode, true) => (12, 100),
+            (ExtraKind::FluidZone, false) => (4, 40),
+            (ExtraKind::FluidZone, true) => (4, 60),
             _ => (min_y, max_y),
         };
-        Self { kind, enabled: true, frequency, size, min_y, max_y, fill: if deep { Fill::Lava } else { Fill::Air }, fill_level, biomes: Vec::new() }
+        let fill_level = if kind == ExtraKind::FluidZone { if deep { 36 } else { 24 } } else { fill_level };
+        let fill = match kind {
+            ExtraKind::FluidZone => {
+                if deep {
+                    Fill::Lava
+                } else {
+                    Fill::Water
+                }
+            }
+            _ if deep => Fill::Lava,
+            _ => Fill::Air,
+        };
+        let mut e = Self {
+            kind,
+            enabled: true,
+            frequency,
+            size,
+            min_y,
+            max_y,
+            fill,
+            fill_level,
+            biomes: Vec::new(),
+            pillars: 0.0,
+            scale: 0.0,
+            spacing: 0.0,
+            variant: RiftShape::Narrow,
+            shell_block: 0,
+            shell_thickness: 0.0,
+            crystal_block: 0,
+            crystal_chance: 0.0,
+            recipe: Vec::new(),
+            rules: Vec::new(),
+            band_biome: None,
+        };
+        match kind {
+            ExtraKind::Cheese => e.pillars = 0.5,
+            ExtraKind::Geode => {
+                e.shell_block = 49;
+                e.shell_thickness = 2.0;
+                e.crystal_block = 89;
+                e.crystal_chance = 0.06;
+            }
+            ExtraKind::Recipe => {
+                // a blobby cave with a winding tunnel network added to it: a starting point to edit
+                let mut blobs = crate::cave_kinds::NoiseLayer::blobs(24.0, 0.62);
+                blobs.warp = 6.0;
+                let mut worms = crate::cave_kinds::NoiseLayer::blobs(18.0, 0.94);
+                worms.octaves = 1;
+                worms.ridge = true;
+                worms.op = crate::cave_kinds::Combine::Max;
+                e.recipe = vec![blobs, worms];
+            }
+            _ => {}
+        }
+        e
     }
 
-    /// How many chunks around the chunk a start of this carver can lie (0 for the noise caves, which have no starts).
+    /// The half width of a rift, in blocks (`size` is the half width of the deep and narrow ones; wide rifts are two and a half times as wide).
+    pub fn rift_half_width(&self) -> f64 {
+        match self.variant {
+            RiftShape::Wide => self.size * 2.5,
+            _ => self.size,
+        }
+    }
+
+    /// How many chunks around the chunk a start of this carver can lie (0 for the kinds that have no starts: they are a function of the position).
     pub fn reach_chunks(&self) -> i32 {
         match self.kind {
             ExtraKind::Caverns => ((self.size * 1.3 * 1.3 + 2.0) / 16.0).ceil() as i32,
             ExtraKind::Shafts => ((self.size * 1.4 + 0.12 * 72.0 + 2.0) / 16.0).ceil() as i32,
-            ExtraKind::NoiseCaves => 0,
+            ExtraKind::Rifts => {
+                let long = if self.variant == RiftShape::Branching { RIFT_BRANCHED_REACH } else { RIFT_REACH };
+                ((long + self.rift_half_width() * 1.3 + 3.0) / 16.0).ceil() as i32
+            }
+            ExtraKind::Geode => ((self.size * 1.3 * 1.15 + 3.0) / 16.0).ceil() as i32,
+            _ => 0,
         }
     }
 }
+
+/// The last row a surface rule may name in a deep carver (the deep column has 128 rows).
+const DEEP_LAST_ROW: i32 = 126;
+
+/// The farthest a rift's path reaches from its start (blocks), and with its branches.
+pub const RIFT_REACH: f64 = 125.0;
+pub const RIFT_BRANCHED_REACH: f64 = 180.0;
 
 /// A blotch of another block in the stone of the deep band: where a smooth 3D noise is high, the stone is `block` instead.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,17 +368,27 @@ pub struct CavePreset {
     pub id: &'static str,
     pub title: &'static str,
     pub description: &'static str,
+    /// Made for the deep band (WG-CAVES2): the surface page does not list it, and applying it there gives `None`.
+    pub deep_only: bool,
 }
 
-pub const CAVE_PRESETS: [CavePreset; 8] = [
-    CavePreset { id: "vanilla", title: "Vanilla", description: "The 1.6.4 caves and ravines, nothing added." },
-    CavePreset { id: "sparse", title: "Sparse", description: "A third of the caves and half the ravines: mostly solid ground." },
-    CavePreset { id: "swiss-cheese", title: "Swiss cheese", description: "Many round holes of 3 to 8 blocks everywhere, vanilla caves a bit rarer." },
-    CavePreset { id: "big-caverns", title: "Big caverns", description: "Huge halls of 14 to 26 blocks with lava lakes at the bottom, fewer tunnels." },
-    CavePreset { id: "long-tunnels", title: "Long tunnels", description: "Long, winding noise tunnels and wider ravines; the vanilla caves stay." },
-    CavePreset { id: "flooded", title: "Flooded", description: "Caves and ravines are full of water below a level instead of lava, with flooded halls." },
-    CavePreset { id: "shafts", title: "Vertical shafts", description: "Vanilla caves plus deep vertical shafts that join the levels." },
-    CavePreset { id: "solid", title: "Solid", description: "No caves and no ravines." },
+/// The presets a page lists: the deep page all of them, the surface page the ones that are not deep only.
+pub fn presets_for(deep: bool) -> impl Iterator<Item = &'static CavePreset> {
+    CAVE_PRESETS.iter().filter(move |p| deep || !p.deep_only)
+}
+
+pub const CAVE_PRESETS: [CavePreset; 11] = [
+    CavePreset { id: "vanilla", title: "Vanilla", description: "The 1.6.4 caves and ravines, nothing added.", deep_only: false },
+    CavePreset { id: "sparse", title: "Sparse", description: "A third of the caves and half the ravines: mostly solid ground.", deep_only: false },
+    CavePreset { id: "swiss-cheese", title: "Swiss cheese", description: "Many round holes of 3 to 8 blocks everywhere, vanilla caves a bit rarer.", deep_only: false },
+    CavePreset { id: "big-caverns", title: "Big caverns", description: "Huge halls of 14 to 26 blocks with lava lakes at the bottom, fewer tunnels.", deep_only: false },
+    CavePreset { id: "long-tunnels", title: "Long tunnels", description: "Long, winding noise tunnels and wider ravines; the vanilla caves stay.", deep_only: false },
+    CavePreset { id: "flooded", title: "Flooded", description: "Caves and ravines are full of water below a level instead of lava, with flooded halls.", deep_only: false },
+    CavePreset { id: "shafts", title: "Vertical shafts", description: "Vanilla caves plus deep vertical shafts that join the levels.", deep_only: false },
+    CavePreset { id: "solid", title: "Solid", description: "No caves and no ravines.", deep_only: false },
+    CavePreset { id: "deep-cheese-noodles", title: "Deep: cheese + noodles", description: "Big hollow cheese caverns with pillars, thin winding noodle tunnels, gravel floors; vanilla caves a bit rarer.", deep_only: true },
+    CavePreset { id: "deep-crystal-halls", title: "Deep: crystal halls", description: "Large halls with glowstone in the ceilings and obsidian crystal rooms lined with glowstone.", deep_only: true },
+    CavePreset { id: "deep-lava-lakes", title: "Deep: lava lakes", description: "Wide low sheets and big caverns flooded with lava, netherrack patches on the floors, lava zones in the old caves.", deep_only: true },
 ];
 
 /// The carver config of a preset: `base` is the config being edited (vanilla's or the deep default); the preset changes the caves, ravines,
@@ -191,6 +401,9 @@ pub fn apply_cave_preset(base: &CarverConfig, id: &str, deep: bool) -> Option<Ca
     let cave = |k: &CarverConfig| k.caves;
     let ravine = |k: &CarverConfig| k.ravines;
     let r_deep = |a: f64, b: f64| if deep { b } else { a };
+    if !deep && CAVE_PRESETS.iter().any(|p| p.id == id && p.deep_only) {
+        return None;
+    }
     match id {
         "vanilla" => {}
         "sparse" => {
@@ -240,6 +453,57 @@ pub fn apply_cave_preset(base: &CarverConfig, id: &str, deep: bool) -> Option<Ca
             k.caves.enabled = false;
             k.ravines.enabled = false;
         }
+        "deep-cheese-noodles" => {
+            k.caves = CaveConfig { rarity: cave(&k).rarity * 1.5, ..cave(&k) };
+            let mut cheese = ExtraCarver::new(ExtraKind::Cheese, true);
+            cheese.frequency = 0.18;
+            cheese.size = 13.0;
+            cheese.min_y = 8;
+            cheese.max_y = 104;
+            cheese.fill_level = 20;
+            cheese.rules.push(CaveRule::new(13, CaveFace::Floor, 0.35, 1, DEEP_LAST_ROW));
+            let mut noodles = ExtraCarver::new(ExtraKind::Noodles, true);
+            noodles.frequency = 1.3;
+            noodles.size = 1.0;
+            noodles.min_y = 6;
+            noodles.max_y = 112;
+            noodles.fill_level = 20;
+            k.extra.extend([cheese, noodles]);
+        }
+        "deep-crystal-halls" => {
+            let mut hall = ExtraCarver::new(ExtraKind::Caverns, true);
+            hall.frequency = 0.09;
+            hall.size = 18.0;
+            hall.fill_level = 20;
+            hall.rules.push(CaveRule::new(89, CaveFace::Ceiling, 0.03, 1, DEEP_LAST_ROW));
+            let mut rooms = ExtraCarver::new(ExtraKind::Geode, true);
+            rooms.frequency = 0.06;
+            rooms.size = 10.0;
+            rooms.fill = Fill::Air;
+            k.extra.extend([hall, rooms]);
+        }
+        "deep-lava-lakes" => {
+            k.caves = CaveConfig { rarity: cave(&k).rarity * 1.3, ..cave(&k) };
+            let mut sheets = ExtraCarver::new(ExtraKind::Sheets, true);
+            sheets.frequency = 0.5;
+            sheets.size = 4.0;
+            sheets.scale = 80.0;
+            sheets.min_y = 8;
+            sheets.max_y = 70;
+            sheets.fill_level = 30;
+            let mut floor = CaveRule::new(87, CaveFace::Floor, 0.5, 1, DEEP_LAST_ROW);
+            floor.threshold = 0.5;
+            floor.scale = 10.0;
+            sheets.rules.push(floor);
+            let mut halls = ExtraCarver::new(ExtraKind::Caverns, true);
+            halls.frequency = 0.1;
+            halls.size = 20.0;
+            halls.fill_level = 30;
+            let mut zones = ExtraCarver::new(ExtraKind::FluidZone, true);
+            zones.frequency = 0.35;
+            zones.fill_level = 34;
+            k.extra.extend([sheets, halls, zones]);
+        }
         _ => return None,
     }
     Some(k)
@@ -266,19 +530,23 @@ mod tests {
         let dd = crate::types::DeepConfig::default().carvers;
         assert_eq!(apply_cave_preset(&dd, "vanilla", true).unwrap(), dd);
         for p in CAVE_PRESETS {
-            assert!(apply_cave_preset(&d, p.id, false).is_some(), "{}", p.id);
+            assert_eq!(apply_cave_preset(&d, p.id, false).is_some(), !p.deep_only, "{}", p.id);
             assert!(apply_cave_preset(&dd, p.id, true).is_some(), "{}", p.id);
         }
+        assert_eq!(presets_for(false).count(), 8);
+        assert_eq!(presets_for(true).count(), 11);
         assert!(apply_cave_preset(&d, "nope", false).is_none());
     }
 
     #[test]
     fn presets_are_recognised_and_apply_is_idempotent() {
         let d = CarverConfig::default();
-        for p in CAVE_PRESETS {
-            let k = apply_cave_preset(&d, p.id, false).unwrap();
-            assert_eq!(matching_cave_preset(&k, false), Some(p.id));
-            assert_eq!(apply_cave_preset(&k, p.id, false).unwrap(), k);
+        for (deep, base) in [(false, &d), (true, &crate::types::DeepConfig::default().carvers)] {
+            for p in presets_for(deep) {
+                let k = apply_cave_preset(base, p.id, deep).unwrap();
+                assert_eq!(matching_cave_preset(&k, deep), Some(p.id));
+                assert_eq!(apply_cave_preset(&k, p.id, deep).unwrap(), k);
+            }
         }
         let mut k = apply_cave_preset(&d, "big-caverns", false).unwrap();
         k.extra[0].size += 1.0;

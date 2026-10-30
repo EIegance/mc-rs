@@ -235,6 +235,12 @@ fn strip_default_cave_builder(map: &mut Map<String, Value>) {
         if k.get("extra").and_then(Value::as_array).is_some_and(Vec::is_empty) {
             k.remove("extra");
         }
+        // (WG-CAVES2: the keys of the new kinds and options, at their defaults, are left out of every extra carver: an older file's carvers hash as before)
+        if let Some(Value::Array(list)) = k.get_mut("extra") {
+            for e in list.iter_mut().filter_map(Value::as_object_mut) {
+                strip_default_cave_kinds(e);
+            }
+        }
         for key in ["caves", "ravines"] {
             if let Some(Value::Object(o)) = k.get_mut(key) {
                 if o.get("size").and_then(Value::as_f64) == Some(1.0) {
@@ -249,6 +255,26 @@ fn strip_default_cave_builder(map: &mut Map<String, Value>) {
         if d.get("stone_mix").and_then(Value::as_array).is_some_and(Vec::is_empty) {
             d.remove("stone_mix");
         }
+    }
+}
+
+/// The WG-CAVES2 keys of one extra carver that hold their default (0, no list, no band biome, the narrow rift) are removed.
+fn strip_default_cave_kinds(e: &mut Map<String, Value>) {
+    for key in ["pillars", "scale", "spacing", "shell_block", "shell_thickness", "crystal_block", "crystal_chance"] {
+        if e.get(key).and_then(Value::as_f64) == Some(0.0) {
+            e.remove(key);
+        }
+    }
+    for key in ["recipe", "rules"] {
+        if e.get(key).and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            e.remove(key);
+        }
+    }
+    if e.get("band_biome").is_some_and(Value::is_null) {
+        e.remove("band_biome");
+    }
+    if e.get("variant").and_then(Value::as_str) == Some("narrow") {
+        e.remove("variant");
     }
 }
 

@@ -48,6 +48,7 @@ const REFERENCE_ROWS: f64 = 17.0;
 
 mod blend_gen;
 mod extra_carvers;
+pub use extra_carvers::{field_at, field_slice, CellTags};
 mod shaping;
 #[cfg(test)]
 mod tall_tests;
@@ -86,6 +87,9 @@ pub struct OverworldGenerator {
     rules: Option<Box<shaping::RuleSet>>,
     /// Noise-biome windows of a config with a wide blend kernel (WG-F2), made once for 4 x 4 chunks: `(x, z, ids)` of the cell origin.
     noise_tiles: Vec<(i32, i32, Vec<i32>)>,
+    /// The deep generator of a config whose deep carvers give band biomes to the cells they make (WG-CAVES2): it runs the deep carvers again
+    /// to name those cells in the chunk's biome cells. `None` = no deep carver names a band biome.
+    deep_tags: Option<Box<crate::deep_gen::DeepGenerator>>,
 }
 
 /// The shape of one column of the density grid (see `height_map`).
@@ -149,6 +153,8 @@ impl OverworldGenerator {
         let biome_source = BiomeSource::with_gen_config(seed, &config);
         let shaping = shaping::Shaping::new(&config, seed, &biome_source, &biome_weights).map(Box::new);
         let rules = shaping::RuleSet::new(&config, seed).map(Box::new);
+        let deep_tags = (config.deep.enabled && config.deep.carvers.extra.iter().any(|e| e.enabled && e.band_biome.is_some()))
+            .then(|| Box::new(crate::deep_gen::DeepGenerator::new(seed, &config.deep, crate::deep_gen::BOTTOM)));
         Self {
             seed,
             config,
@@ -168,6 +174,7 @@ impl OverworldGenerator {
             shaping,
             rules,
             noise_tiles: Vec::new(),
+            deep_tags,
         }
     }
 
@@ -230,11 +237,25 @@ impl OverworldGenerator {
         let biomes = self.generate_base(chunk_x, chunk_z, blocks, after);
         let cfg = self.config.clone();
         // chunk blending: caves and ravines of the old config continue into this chunk (only with an old chunk in carver reach)
-        match self.carve_plan(chunk_x, chunk_z) {
-            None => carve_chunk(self.seed, &cfg.carvers, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
+        let tags = match self.carve_plan(chunk_x, chunk_z) {
+            None => carve_chunk_tagged(self.seed, &cfg.carvers, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
             Some(plan) => carve_chunk_mixed(self.seed, &cfg.carvers, &plan, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
-        }
+        };
+        self.add_cave_tags(chunk_x, chunk_z, tags);
         biomes
+    }
+
+    /// WG-CAVES2: the band biomes the extra carvers give their cells (the surface carvers' `tags` of this chunk, and the deep carvers' when a deep
+    /// carver names one) go into the chunk's biome cells, over the cells the band rules made.
+    fn add_cave_tags(&mut self, chunk_x: i32, chunk_z: i32, surface: Option<CellTags>) {
+        let deep = self.deep_tags.as_ref().and_then(|g| g.cell_tags(chunk_x, chunk_z));
+        if surface.is_none() && deep.is_none() {
+            return;
+        }
+        let cells = self.last_cells.get_or_insert_with(crate::band_cells::BiomeCells::new);
+        for t in surface.iter().chain(deep.iter()) {
+            t.apply(cells);
+        }
     }
 
     /// The first two stages of `getChunk` (0 terrain, 1 surface): the chunk before the carvers. The preview of the world
@@ -739,9 +760,29 @@ pub fn carve_chunk(
     carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, biomes, custom, true, after);
 }
 
+/// [`carve_chunk`] that also answers the band biome cells the extra carvers made (WG-CAVES2, `ExtraCarver::band_biome`).
+#[allow(clippy::too_many_arguments)]
+pub fn carve_chunk_tagged(
+    seed: i64,
+    carvers: &CarverConfig,
+    chunk_x: i32,
+    chunk_z: i32,
+    blocks: &mut [u8],
+    biomes: &[i32],
+    custom: &crate::biome::CustomBiomes,
+    after: &mut dyn FnMut(usize, &[u8]),
+) -> Option<CellTags> {
+    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, biomes, custom, true, after)
+}
+
 /// [`carve_chunk`] for the deep band (WG-D8): a column of 128 rows without column biomes, so the extra carvers ignore their biome lists.
 pub fn carve_chunk_deep(seed: i64, carvers: &CarverConfig, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
-    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, &[0i32; 256], &crate::biome::CustomBiomes::default(), false, &mut |_, _| {});
+    let _ = carve_chunk_deep_tagged(seed, carvers, chunk_x, chunk_z, blocks);
+}
+
+/// [`carve_chunk_deep`] that also answers the band biome cells the extra carvers made (rows count from y -128: the tags are for world y -128 up).
+pub fn carve_chunk_deep_tagged(seed: i64, carvers: &CarverConfig, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) -> Option<CellTags> {
+    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, &[0i32; 256], &crate::biome::CustomBiomes::default(), false, &mut |_, _| {}).map(|t| t.at_y0(-128))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -755,7 +796,7 @@ fn carve_chunk_inner(
     custom: &crate::biome::CustomBiomes,
     column_biomes: bool,
     after: &mut dyn FnMut(usize, &[u8]),
-) {
+) -> Option<CellTags> {
     // World.getBiome(x, z) inside the chunk being generated: never loaded yet, so the biome source - the same
     // ids as `biomes` (index x | z << 4).
     let surface_at = |x: i32, z: i32| custom.get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
@@ -771,10 +812,9 @@ fn carve_chunk_inner(
         ravines.place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start);
     }
     // the cave builder's extra carvers (WG-F6; none in a vanilla config)
-    if !carvers.extra.is_empty() {
-        extra_carvers::carve_extras(seed, carvers, (chunk_x, chunk_z), blocks, column_biomes.then_some(biomes), &surface_at);
-    }
+    let tags = if carvers.extra.is_empty() { None } else { extra_carvers::carve_extras(seed, carvers, (chunk_x, chunk_z), blocks, column_biomes.then_some(biomes), &surface_at) };
     after(3, blocks);
+    tags
 }
 
 /// [`carve_chunk`] for a chunk near chunks another config made (extension `worldgen`, WG-C3). Every carver start (a chunk within the
@@ -792,7 +832,7 @@ fn carve_chunk_mixed(
     biomes: &[i32],
     custom: &crate::biome::CustomBiomes,
     after: &mut dyn FnMut(usize, &[u8]),
-) {
+) -> Option<CellTags> {
     type StartFn = fn(&mut Carver, i32, i32, i32, i32, &mut [u8], SurfaceAt);
     let surface_at = |x: i32, z: i32| custom.get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
     let band = |old: &CarverConfig| old.range.max(carvers.range).min(plan.max_band);
@@ -800,6 +840,7 @@ fn carve_chunk_mixed(
     let mut new_c = Carver::new(seed, carvers);
     let mut old_c: Vec<Option<Carver>> = plan.olds.iter().map(|c| c.as_ref().map(|c| Carver::new(seed, &c.carvers))).collect();
     let reach = plan.olds.iter().flatten().map(|c| c.carvers.range).fold(carvers.range, i32::max).min(plan.max_band);
+    let mut tags = None;
     for (stage, start) in [(2usize, Carver::cave_start as StartFn), (3, Carver::ravine_start as StartFn)] {
         let _t = crate::gen_timing::scope(if stage == 2 { crate::gen_timing::Stage::Caves } else { crate::gen_timing::Stage::Ravines });
         let enabled = |c: &CarverConfig| if stage == 2 { c.caves.enabled } else { c.ravines.enabled };
@@ -834,11 +875,12 @@ fn carve_chunk_mixed(
                     }
                 };
                 let foreign = plan.olds.iter().flatten().flat_map(|c| c.carvers.extra.iter()).filter(|e| e.enabled).map(|e| e.reach_chunks()).max().unwrap_or(0);
-                extra_carvers::carve_extras_owned(seed, carvers, (chunk_x, chunk_z), blocks, Some(biomes), &surface_at, &owner, foreign);
+                tags = extra_carvers::carve_extras_owned(seed, carvers, (chunk_x, chunk_z), blocks, Some(biomes), &surface_at, &owner, foreign);
             }
         }
         after(stage, blocks);
     }
+    tags
 }
 
 /// The two `Generator` subclasses used by `getChunk`: `CaveWorldCarver` and `RavineWorldCarver`.

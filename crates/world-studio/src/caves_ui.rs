@@ -5,7 +5,7 @@
 //! The same editor serves the surface carvers (`carvers`, rows are the world's y) and the deep ones (`deep.carvers`, rows count up from y -128).
 
 use eframe::egui::{self, RichText, Ui};
-use mc_worldgen_config::{apply_cave_preset, matching_cave_preset, CarverConfig, ExtraCarver, ExtraKind, Issue, StoneMix, CAVE_PRESETS};
+use mc_worldgen_config::{apply_cave_preset, matching_cave_preset, presets_for, CarverConfig, ExtraCarver, ExtraKind, Issue, StoneMix, CAVE_PRESETS};
 use serde_json::{json, Value};
 
 use crate::model::get;
@@ -120,7 +120,7 @@ fn accent(ui: &Ui) -> egui::Color32 {
     theme::palette(ui.visuals().dark_mode).heading
 }
 
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     let r = (v * 100.0).round() / 100.0;
     if r.fract() == 0.0 {
         format!("{r:.0}")
@@ -138,7 +138,7 @@ pub fn preset_bar(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
             ui.label("Cave preset:");
             ui.add_enabled_ui(!cx.read_only, |ui| {
                 egui::ComboBox::from_id_salt(("cave-preset", deep)).width(180.0).selected_text(shown).show_ui(ui, |ui| {
-                    for p in CAVE_PRESETS {
+                    for p in presets_for(deep) {
                         if ui.selectable_label(current == Some(p.id), p.title).on_hover_text(p.description).clicked() && current != Some(p.id) {
                             if let Some(op) = preset_edit(cx.cur, p.id, deep) {
                                 ops.push(op);
@@ -156,7 +156,7 @@ pub fn preset_bar(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
 
 /// One row of the entry grid: label, control, a hint or the problems of the value.
 #[allow(clippy::too_many_arguments)]
-fn field(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, path: &str, label: &str, tip: &str, kind: Kind, hint: String) {
+pub(crate) fn field(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, path: &str, label: &str, tip: &str, kind: Kind, hint: String) {
     let Some(cur) = get(cx.cur, path) else { return };
     let problems: Vec<&Issue> = cx.issues.iter().filter(|i| i.path == path).collect();
     let full = crate::schema::loose_tip(label, tip, kind, None);
@@ -183,12 +183,29 @@ fn field(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, path: &str, label: &str, tip: 
     ui.end_row();
 }
 
-fn int_kind(lo: i32, hi: i32) -> Kind {
+pub(crate) fn int_kind(lo: i32, hi: i32) -> Kind {
     Kind::Int { lo, hi }
 }
 
-fn float_kind(lo: f64, hi: f64) -> Kind {
+pub(crate) fn float_kind(lo: f64, hi: f64) -> Kind {
     Kind::Float { lo, hi, open_lo: false }
+}
+
+/// The labels of a kind's frequency and size rows and the unit of its frequency: (frequency label, tip, size label, tip, unit).
+fn kind_text(kind: ExtraKind) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+    match kind {
+        ExtraKind::Caverns => ("Caverns per chunk", "How many caverns start in every chunk (0.1 = one chunk in ten; a cavern reaches into the chunks around it).", "Mean radius (blocks)", "How wide a cavern is; they are flatter than wide and their walls are noisy.", "per chunk"),
+        ExtraKind::NoiseCaves => ("Tunnels per 48 blocks", "How many noise tunnels cross 48 blocks: higher = closer together and more of them.", "Tunnel radius (blocks)", "How wide a noise tunnel is.", "per 48 blocks"),
+        ExtraKind::Shafts => ("Shafts per chunk", "How many vertical shafts start in every chunk (0.05 = one chunk in twenty).", "Radius (blocks)", "How wide a shaft is.", "per chunk"),
+        ExtraKind::Cheese => ("Hollow share", "The share of the volume in its rows that is hollow (0.16 = about a sixth).", "Blob radius (blocks)", "How big the hollows are: the features of the noise are twice this wide.", "of the volume"),
+        ExtraKind::Noodles => ("Tunnels per 30 blocks", "How many noodle tunnels cross 30 blocks: higher = closer together and more winding.", "Tunnel radius (blocks)", "How wide a noodle tunnel is.", "per 30 blocks"),
+        ExtraKind::Sheets => ("Area share", "The share of the area that holds sheets (the rest of the area has none).", "Half height (blocks)", "Half the height of one sheet: a sheet is twice this high and many times wider.", "of the area"),
+        ExtraKind::Tubes => ("Junctions per 40 blocks", "How dense the network is: the junctions of the tubes lie about 40 blocks divided by this apart.", "Tube radius (blocks)", "How wide a tube is; the rooms at some junctions are twice as wide.", "per 40 blocks"),
+        ExtraKind::Rifts => ("Rifts per chunk", "How many rifts start in every chunk (0.04 = one chunk in twenty-five; a rift runs up to 120 blocks).", "Half width (blocks)", "Half the width of the slot; wide and shallow rifts are two and a half times as wide.", "per chunk"),
+        ExtraKind::Geode => ("Rooms per chunk", "How many crystal rooms start in every chunk (0.03 = one chunk in thirty).", "Outer radius (blocks)", "The radius of the room with its shell.", "per chunk"),
+        ExtraKind::Recipe => ("Not used", "A recipe's cells come from its layers.", "Not used", "A recipe's cells come from its layers.", ""),
+        ExtraKind::FluidZone => ("Area share", "The share of the area that lies in a flooded zone.", "Not used", "A fluid zone has no size of its own; see the zone width.", "of the area"),
+    }
 }
 
 /// The list of extra carvers of a page.
@@ -198,9 +215,9 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
     let title = if deep { "Extra deep carvers" } else { "Extra carvers" };
     egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("extra-sec", deep)).default_open(true).show(ui, |ui| {
         ui.weak(if deep {
-            "Carvers in addition to the deep caves and ravines. Rows count up from the bottom (y -128): row 20 is y -108. The biome list is ignored (the deep layer has no column biome)."
+            "Carvers in addition to the deep caves and ravines: caverns, noise caves, shafts, cheese caverns, noodle tunnels, layered sheets, tube networks, rifts, crystal rooms, fluid zones and recipes of your own. Rows count up from the bottom (y -128): row 20 is y -108. The biome list is ignored (the deep layer has no column biome)."
         } else {
-            "Carvers in addition to vanilla's caves and ravines. None is vanilla. Each has a how-many, a size, a height range, a fill and an optional list of biomes."
+            "Carvers in addition to vanilla's caves and ravines: caverns, noise caves, shafts, cheese caverns, noodle tunnels, layered sheets, tube networks, rifts, crystal rooms, fluid zones and recipes of your own. None is vanilla. Each has a how-many, a size, a height range, a fill and an optional list of biomes."
         });
         let Some(list) = get(cx.cur, &root).and_then(Value::as_array) else { return };
         let mut removed = None;
@@ -208,20 +225,13 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
             let kind: ExtraKind = serde_json::from_value(e.get("kind").cloned().unwrap_or(Value::Null)).unwrap_or_default();
             let f = |k: &str| e.get(k).and_then(Value::as_f64).unwrap_or(0.0);
             let on = e.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-            let mut head = RichText::new(format!(
-                "{}{}   {} {}, size {}, {}{}..{}",
-                kind.title(),
-                if on { "" } else { " (off)" },
-                num(f("frequency")),
-                match kind {
-                    ExtraKind::Caverns | ExtraKind::Shafts => "per chunk",
-                    ExtraKind::NoiseCaves => "per 48 blocks",
-                },
-                num(f("size")),
-                if deep { "rows " } else { "y " },
-                f("min_y") as i64,
-                f("max_y") as i64
-            ));
+            let (fq_label, fq_tip, sz_label, sz_tip, unit) = kind_text(kind);
+            let numbers = match kind {
+                ExtraKind::Recipe => format!("{} layers", e.get("recipe").and_then(Value::as_array).map_or(0, Vec::len)),
+                ExtraKind::FluidZone => format!("{} {unit}", num(f("frequency"))),
+                _ => format!("{} {unit}, size {}", num(f("frequency")), num(f("size"))),
+            };
+            let mut head = RichText::new(format!("{}{}   {}, {}{}..{}", kind.title(), if on { "" } else { " (off)" }, numbers, if deep { "rows " } else { "y " }, f("min_y") as i64, f("max_y") as i64));
             if on {
                 head = head.strong().color(accent(ui));
             }
@@ -230,27 +240,46 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                 let (sl, sh) = kind.size_range();
                 let y_name = if deep { "row" } else { "y" };
                 let y_hint = |v: f64| if deep { format!("= y {}", v as i64 - 128) } else { String::new() };
-                let (fq_label, fq_tip, sz_label, sz_tip) = match kind {
-                    ExtraKind::Caverns => ("Caverns per chunk", "How many caverns start in every chunk (0.1 = one chunk in ten; a cavern reaches into the chunks around it).", "Mean radius (blocks)", "How wide a cavern is; they are flatter than wide and their walls are noisy."),
-                    ExtraKind::NoiseCaves => ("Tunnels per 48 blocks", "How many noise tunnels cross 48 blocks: higher = closer together and more of them.", "Tunnel radius (blocks)", "How wide a noise tunnel is."),
-                    ExtraKind::Shafts => ("Shafts per chunk", "How many vertical shafts start in every chunk (0.05 = one chunk in twenty).", "Radius (blocks)", "How wide a shaft is."),
-                };
                 egui::Grid::new((root.as_str(), "grid", i)).num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
                     let p = |k: &str| format!("{root}[{i}].{k}");
                     field(ui, cx, ops, &p("enabled"), "On", "Off = this carver does nothing (kept in the list).", Kind::Bool, String::new());
-                    field(ui, cx, ops, &p("frequency"), fq_label, fq_tip, float_kind(fl, fh), format!("({} to {})", num(fl), num(fh)));
-                    field(ui, cx, ops, &p("size"), sz_label, sz_tip, float_kind(sl, sh), format!("({} to {})", num(sl), num(sh)));
+                    if kind != ExtraKind::Recipe {
+                        field(ui, cx, ops, &p("frequency"), fq_label, fq_tip, float_kind(fl, fh), format!("({} to {})", num(fl), num(fh)));
+                    }
+                    if !matches!(kind, ExtraKind::Recipe | ExtraKind::FluidZone) {
+                        field(ui, cx, ops, &p("size"), sz_label, sz_tip, float_kind(sl, sh), format!("({} to {})", num(sl), num(sh)));
+                    }
+                    crate::caves2_ui::kind_rows(ui, cx, ops, &root, i, kind);
                     field(ui, cx, ops, &p("min_y"), &format!("Lowest {y_name}"), "The lowest height it carves.", int_kind(1, rows - 2), y_hint(f("min_y")));
                     field(ui, cx, ops, &p("max_y"), &format!("Highest {y_name}"), "The highest height it carves.", int_kind(1, rows - 2), y_hint(f("max_y")));
-                    field(ui, cx, ops, &p("fill"), "Fills with", "What the carved cells below the fill level become; above it they are air.", Kind::Choice(FILLS), String::new());
+                    let (fill_label, fill_tip) = match kind {
+                        ExtraKind::FluidZone => ("Floods with", "What the air below the fill level inside the zones becomes."),
+                        _ => ("Fills with", "What the carved cells below the fill level become; above it they are air."),
+                    };
+                    field(ui, cx, ops, &p("fill"), fill_label, fill_tip, Kind::Choice(FILLS), String::new());
                     field(ui, cx, ops, &p("fill_level"), &format!("Fill below {y_name}"), "Carved cells below this height get the fill (lava, water) instead of air.", int_kind(0, rows - 1), y_hint(f("fill_level")));
                 });
+                if kind == ExtraKind::Recipe {
+                    crate::caves2_ui::recipe_editor(ui, cx, ops, &root, i);
+                }
+                if kind.is_field() {
+                    crate::caves2_ui::slice_preview(ui, e, (root.as_str(), i), accent(ui));
+                }
+                crate::caves2_ui::rules_editor(ui, cx, ops, &root, i);
+                crate::caves2_ui::band_picker(ui, cx, ops, &root, i);
                 if !deep {
                     biome_menu(ui, cx, ops, i, e);
                 }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this carver").small()).clicked() {
                         removed = Some(i);
+                    }
+                    if matches!(kind, ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Sheets)
+                        && ui.add_enabled(!cx.read_only, egui::Button::new("Turn into a recipe").small()).on_hover_text("Replace this carver by a recipe with the layers it is made of, to edit by hand. It carves the same cells until you change a layer.").clicked()
+                    {
+                        if let Some(op) = crate::caves2_ui::to_recipe_edit(cx.cur, &root, i) {
+                            ops.push(op);
+                        }
                     }
                 });
             });
@@ -351,7 +380,7 @@ mod tests {
         for deep in [false, true] {
             let mut e = editor();
             assert_eq!(current_preset(e.doc(), deep), Some("vanilla"));
-            for p in CAVE_PRESETS {
+            for p in presets_for(deep) {
                 let op = preset_edit(e.doc(), p.id, deep).unwrap();
                 apply(&mut e, |_| op);
                 assert!(e.issues().is_empty(), "{} (deep {deep}): {:?}", p.id, e.issues());
@@ -381,7 +410,7 @@ mod tests {
             }
             assert!(e.issues().is_empty(), "{:?}", e.issues());
             let root = carver_root(deep);
-            assert_eq!(list_len(e.doc(), &format!("{root}.extra")), 3);
+            assert_eq!(list_len(e.doc(), &format!("{root}.extra")), ExtraKind::ALL.len());
             // a value edit
             e.set(&format!("{root}.extra[1].size"), json!(5.0), 2.0).unwrap();
             assert!(e.issues().is_empty());
@@ -398,7 +427,7 @@ mod tests {
             assert!(e.issues().is_empty());
             // removal
             apply(&mut e, |d| remove_edit(d, &format!("{root}.extra"), 0));
-            assert_eq!(list_len(e.doc(), &format!("{root}.extra")), 2);
+            assert_eq!(list_len(e.doc(), &format!("{root}.extra")), ExtraKind::ALL.len() - 1);
             // the page badge counts the entries
             let cx = Cx { cur: e.doc(), vanilla: &editor().doc().clone(), issues: e.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
             let (changed, _) = crate::ui_pages::page_stats(if deep { crate::schema::Page::Deep } else { crate::schema::Page::Caves }, &cx);

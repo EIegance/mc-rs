@@ -132,6 +132,32 @@ impl DeepGenerator {
 
     /// The 128 rows of the chunk's column of blocks (index `(x * 16 + z) * 128 + (y + 128)`), rows below the world's bottom left as air.
     pub fn column(&self, cx: i32, cz: i32) -> Vec<u8> {
+        let mut a = self.base_column(cx, cz);
+        if !self.cfg.enabled {
+            return a;
+        }
+        // 4. caves and ravines (the overworld's carvers; stone only)
+        let _ = self.carve(cx, cz, &mut a);
+        // 5. the stone mix, 6. lava lakes, 7. ores
+        self.stone_mix(cx, cz, &mut a);
+        self.lava_lakes(cx, cz, &mut a);
+        self.ores(cx, cz, &mut a);
+        a
+    }
+
+    /// The band biome cells the deep carvers' extra carvers make in the chunk (WG-CAVES2, `ExtraCarver::band_biome`), for world y -128 up. `None`
+    /// when the generator is off or no enabled deep carver names a band biome. The carvers run on the base column (stone, floor, ceiling), as in
+    /// [`column`](Self::column), so the cells are the ones that column hollows.
+    pub fn cell_tags(&self, cx: i32, cz: i32) -> Option<crate::overworld::CellTags> {
+        if !self.cfg.enabled || !self.cfg.carvers.extra.iter().any(|e| e.enabled && e.band_biome.is_some()) {
+            return None;
+        }
+        let mut a = self.base_column(cx, cz);
+        self.carve(cx, cz, &mut a)
+    }
+
+    /// Stages 1 to 3 of [`column`](Self::column): stone, the floor and the underside of the bedrock layer.
+    fn base_column(&self, cx: i32, cz: i32) -> Vec<u8> {
         let mut a = vec![0u8; 16 * 16 * ROWS];
         if !self.cfg.enabled {
             return a;
@@ -164,21 +190,15 @@ impl DeepGenerator {
                 }
             }
         }
-        // 4. caves and ravines (the overworld's carvers; stone only)
-        self.carve(cx, cz, &mut a);
-        // 5. the stone mix, 6. lava lakes, 7. ores
-        self.stone_mix(cx, cz, &mut a);
-        self.lava_lakes(cx, cz, &mut a);
-        self.ores(cx, cz, &mut a);
         a
     }
 
-    fn carve(&self, cx: i32, cz: i32, a: &mut [u8]) {
+    fn carve(&self, cx: i32, cz: i32, a: &mut [u8]) -> Option<crate::overworld::CellTags> {
         let k = &self.cfg.carvers;
-        if !k.caves.enabled && !k.ravines.enabled {
-            return;
+        if !k.caves.enabled && !k.ravines.enabled && !k.extra.iter().any(|e| e.enabled) {
+            return None;
         }
-        crate::overworld::carve_chunk_deep(self.seed ^ SALT_CARVE, k, cx, cz, a);
+        crate::overworld::carve_chunk_deep_tagged(self.seed ^ SALT_CARVE, k, cx, cz, a)
     }
 
     /// Blotches of other blocks in the stone: where a smooth 3D noise (sampled every 4 blocks, interpolated) is above the threshold that makes
