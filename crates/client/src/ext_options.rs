@@ -530,6 +530,8 @@ pub fn survival_pick_block() -> bool {
 /// Sent-history lines from the bed chat are kept (`bed_chat_history`; off is vanilla's forgetting).
 pub fn bed_chat_history() -> bool {
     current().bed_chat_history
+}
+
 /// Shift-click into the crafting grid (`craft_shift_into_grid`).
 pub fn craft_shift_into_grid() -> bool {
     current().craft_shift_into_grid
