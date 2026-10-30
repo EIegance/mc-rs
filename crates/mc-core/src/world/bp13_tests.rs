@@ -46,6 +46,14 @@ fn plateau(b: Backports) -> (World, PlayerEntity) {
     (w, p)
 }
 
+/// An empty chunk (`from_blocks` cannot hold ids over 127) with an observer at the local cell.
+fn chunk_with_observer(cx: i32, cz: i32, lx: i32, y: i32, lz: i32) -> Chunk {
+    let mut c = Chunk::empty(cx, cz);
+    assert!(c.set_block(lx, y, lz, OBS, 0, true));
+    c.populate_height_map(true);
+    c
+}
+
 /// One game tick of the scheduled ticks (the clock moves first, as `tick_server` does).
 fn step(w: &mut World) {
     w.time += 1;
@@ -240,10 +248,8 @@ fn the_hook_is_free_without_observers_and_reads_nothing_outside_the_index() {
     w.set_block_with_metadata(12, 64, 12, OBS, EAST, 3);
     assert!(w.bp_observer_chunks.contains(&(0, 0)) && w.bp_observer_chunks.len() == 1);
     // a change next to an observer whose neighbours are not loaded reads nothing and loads nothing
-    let mut blocks = vec![0u8; 16 * 16 * 256];
-    blocks[15 << 11 | 8 << 7 | 70] = OBS as u8;
     let mut edge = World::new(true);
-    edge.insert_chunk(Chunk::from_blocks(&blocks, 0, 0, true));
+    edge.insert_chunk(chunk_with_observer(0, 0, 15, 70, 8));
     assert!(edge.bp_observer_chunks.contains(&(0, 0)));
     edge.observers_saw(16, 70, 8); // the observer's east neighbour, in the chunk (1, 0) that is not loaded
     edge.observers_saw(16, 300, 8);
@@ -251,16 +257,14 @@ fn the_hook_is_free_without_observers_and_reads_nothing_outside_the_index() {
     edge.observers_saw(15, 71, 8);
     assert!(!edge.chunks.contains_key(&(1, 0)), "no chunk was loaded to look");
     // a chunk read from disk that holds an observer joins the index; one without does not
-    let mut blocks = vec![0u8; 16 * 16 * 256];
-    blocks[5 << 11 | 5 << 7 | 70] = OBS as u8;
     let mut w2 = World::new(true);
-    w2.insert_chunk(Chunk::from_blocks(&blocks, 4, -2, true));
-    w2.insert_chunk(Chunk::from_blocks(&vec![0u8; 16 * 16 * 256], 5, -2, true));
+    w2.insert_chunk(chunk_with_observer(4, -2, 5, 70, 5));
+    w2.insert_chunk(Chunk::empty(5, -2));
     assert_eq!(w2.bp_observer_chunks.iter().copied().collect::<Vec<_>>(), [(4, -2)]);
     // a client's world never indexes or schedules
     let mut c = World::new(true);
     c.is_multiplayer = true;
-    c.insert_chunk(Chunk::from_blocks(&blocks, 4, -2, true));
+    c.insert_chunk(chunk_with_observer(4, -2, 5, 70, 5));
     assert!(c.bp_observer_chunks.is_empty());
 }
 
