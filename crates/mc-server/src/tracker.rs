@@ -1393,6 +1393,12 @@ impl Net {
                         self.send(pidx, tick, &AttachEntity { r#type: 1, id: nid, attachedId: l.leash_holder_nid });
                     }
                 }
+                // (`bp_leads`: so is a led boat)
+                if let Entity::Boat(bt) = &world.entity_map[&eid] {
+                    if bt.leash_holder.is_some() {
+                        self.send(pidx, tick, &AttachEntity { r#type: 1, id: nid, attachedId: bt.leash_holder_nid });
+                    }
+                }
                 // the equipment of a living entity (players: the held item and the armour; mobs: what they hold and wear)
                 let eq: Vec<(usize, NetItem)> = match &world.entity_map[&eid] {
                     Entity::Player(pl) => (0..5).filter_map(|i| pl.equipment(i).map(|s| (i, net_item(s)))).collect(),

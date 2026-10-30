@@ -600,6 +600,8 @@ impl Entities {
                     n.speed_boost = o.speed_boost;
                     n.in_water = o.in_water;
                     n.base.first_tick = o.base.first_tick;
+                    // (a lead on the boat: a packet of its own sets it)
+                    (n.leashed, n.leash_holder, n.leash_holder_nid) = (o.leashed, o.leash_holder, o.leash_holder_nid);
                 }
                 (Entity::Minecart(n), Entity::Minecart(o)) => {
                     let (x, y, z, yaw) = (o.base.x, o.base.y, o.base.z, o.base.yaw);
@@ -841,6 +843,11 @@ impl Entities {
             m.living.leashed = known;
             m.living.leash_holder = known.then_some(holder as u64);
             m.living.leash_holder_nid = if known { holder } else { -1 };
+        } else if let Entity::Boat(b) = &mut r.entity {
+            // (`bp_leads`: a led boat)
+            b.leashed = known;
+            b.leash_holder = known.then_some(holder as u64);
+            b.leash_holder_nid = if known { holder } else { -1 };
         }
     }
 
@@ -1083,6 +1090,10 @@ impl Entities {
             if let Entity::PathMob(m) = &mut r.entity {
                 if m.living.leash_holder == Some(id as u64) {
                     (m.living.leashed, m.living.leash_holder, m.living.leash_holder_nid) = (false, None, -1);
+                }
+            } else if let Entity::Boat(b) = &mut r.entity {
+                if b.leash_holder == Some(id as u64) {
+                    (b.leashed, b.leash_holder, b.leash_holder_nid) = (false, None, -1);
                 }
             }
         }

@@ -1072,6 +1072,13 @@ pub struct BoatEntity {
     pub lerp_steps: i32,
     pub lerp: (f64, f64, f64, f64, f64),
     pub lerp_velocity: (f64, f64, f64),
+    /// `bp_leads`: a lead on the boat (modern boats can be leashed). Same meaning as the fields of [`LivingBase`] of the same names; `leashed` with
+    /// no holder is a boat that waits for its `Leash` tag to be resolved. Never set while the switch is off.
+    pub leashed: bool,
+    pub leash_holder: Option<u64>,
+    pub leash_holder_nid: i32,
+    pub leash_tag: Option<LeashTag>,
+    pub leash_nbt: Option<crate::nbt::NbtCompound>,
 }
 
 impl BoatEntity {
@@ -1101,6 +1108,11 @@ impl BoatEntity {
             lerp_steps: 0,
             lerp: (0.0, 0.0, 0.0, 0.0, 0.0),
             lerp_velocity: (0.0, 0.0, 0.0),
+            leashed: false,
+            leash_holder: None,
+            leash_holder_nid: -1,
+            leash_tag: None,
+            leash_nbt: None,
         }
     }
 

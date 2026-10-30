@@ -689,8 +689,27 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                 s.clone().write_nbt_into(&mut n);
             }
         }
-        // BoatEntity.writeCustomNbt: nothing
-        Entity::Boat(_) => {}
+        // BoatEntity.writeCustomNbt: nothing; `bp_leads` boats keep the `Leash` tag of a mob (only a led boat has one)
+        Entity::Boat(b) => {
+            if b.leash_holder.is_some() {
+                let mut c = NbtCompound::new();
+                match b.leash_tag {
+                    Some(crate::entity::LeashTag::Living(most, least)) => {
+                        c.put("UUIDMost", Nbt::Long(most));
+                        c.put("UUIDLeast", Nbt::Long(least));
+                    }
+                    Some(crate::entity::LeashTag::Knot(x, y, z)) => {
+                        c.put("X", Nbt::Int(x));
+                        c.put("Y", Nbt::Int(y));
+                        c.put("Z", Nbt::Int(z));
+                    }
+                    None => {}
+                }
+                n.put("Leash", Nbt::Compound(c));
+            } else if let Some(c) = &b.leash_nbt {
+                n.put("Leash", Nbt::Compound(c.clone()));
+            }
+        }
         Entity::Hanging(h) => {
             match &h.kind {
                 crate::entity::HangingKind::LeashKnot => unreachable!("a knot is not saved"),
@@ -1411,6 +1430,11 @@ impl World {
             "Boat" => {
                 let mut b = crate::entity::BoatEntity::bare(seed);
                 let py = read_base(&mut b.base, &mut last, n)?;
+                // (`bp_leads`: a led boat's tag; the boat resolves it in its first tick, and lets it go if the switch is off)
+                if n.contains("Leash") {
+                    b.leash_nbt = Some(get_compound(n, "Leash").ok()?);
+                    b.leashed = true;
+                }
                 (Entity::Boat(b), py)
             }
             "Painting" | "ItemFrame" => {

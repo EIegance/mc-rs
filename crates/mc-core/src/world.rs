@@ -62,6 +62,8 @@ mod explosion;
 mod vec3_pool;
 mod ray_shapes;
 mod leash;
+#[cfg(test)]
+pub(crate) use leash::is_monster as leash_is_monster;
 pub mod client_predict;
 mod mob_items;
 mod tools;
@@ -3273,3 +3275,6 @@ mod bp5_tests;
 #[cfg(test)]
 #[path = "world/bp6_tests.rs"]
 mod bp6_tests;
+#[cfg(test)]
+#[path = "world/bp7_tests.rs"]
+mod bp7_tests;

@@ -8,11 +8,13 @@
 //! Not ported (panics): a leashed horse eating hay (`updateForLeashLength` ends it), a holder with no UUID.
 
 use super::*;
-use crate::entity::{Aabb, BatEntity, Entity, EntityBase, HangingEntity, HangingKind, LeashTag, LivingBase, LookClass, MobKind, PathMob, PlayerEntity};
+use crate::bp_ext::leads;
+use crate::entity::{Aabb, BatEntity, BoatEntity, Entity, EntityBase, HangingEntity, HangingKind, LeashTag, LivingBase, LookClass, MobKind, PathMob, PlayerEntity};
 use crate::item::ItemStack;
 use crate::math_helper::sqrt_f;
 
 const LEAD: i32 = 420;
+const SHEARS: i32 = 359;
 
 /// Who a mob is led by: the entity id, its network id (the packets) and the tag the mob's NBT keeps of it.
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +88,14 @@ impl World {
         l.leash_tag = Some(holder.tag);
         if sync {
             self.entity_notify(EntityEvent::Leash { entity: b.network_id, holder: Some(holder.nid) });
+            self.lead_sound("bp.lead.tied", b.x, b.y, b.z);
+        }
+    }
+
+    /// `bp_leads`: the lead's own sounds (`item.lead.tied` / `untied` / `break`, in 1.21.7's files); silent with the switch off.
+    fn lead_sound(&mut self, name: &'static str, x: f64, y: f64, z: f64) {
+        if leads::on(self.backports) {
+            self.entity_notify(EntityEvent::Sound { name, x, y, z, volume: 1.0, pitch: 1.0, except: None });
         }
     }
 
@@ -117,7 +127,21 @@ impl World {
             _ => return false,
         };
         if leashed && holder == Some(p.base.id) {
-            self.with_mob(target, |w, b, l| w.detach_leash(b, l, true, !creative));
+            self.with_mob(target, |w, b, l| {
+                w.detach_leash(b, l, true, !creative);
+                w.lead_sound("bp.lead.untied", b.x, b.y, b.z);
+            });
+            return true;
+        }
+        // `bp_leads`: shears cut a lead somebody else (or a fence) holds - not on a sheep they would shear
+        if leashed && leads::on(self.backports) && p.inventory.items[sel].as_ref().is_some_and(|s| s.id == SHEARS) && !matches!(kind, Some(MobKind::Sheep | MobKind::MushroomCow)) {
+            self.with_mob(target, |w, b, l| {
+                w.detach_leash(b, l, true, true);
+                w.lead_sound("bp.lead.untied", b.x, b.y, b.z);
+            });
+            if self.take_damage_and_break(p, sel, 1) {
+                self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + SHEARS, amount: 1 });
+            }
             return true;
         }
         let held = p.inventory.items[sel].as_ref().map(|s| (s.id, s.size));
@@ -151,14 +175,35 @@ impl World {
     /// The mobs (ids) whose box meets the 7-block cube around a point, in `getEntitiesOfType(MobEntity.class, ..)` order.
     fn mobs_within_7(&self, x: f64, y: f64, z: f64) -> Vec<u64> {
         let d = 7.0;
-        self.entities_of_class(LookClass::Mob, &Aabb::new(x - d, y - d, z - d, x + d, y + d, z + d))
+        let area = Aabb::new(x - d, y - d, z - d, x + d, y + d, z + d);
+        let mut ids = self.entities_of_class(LookClass::Mob, &area);
+        // `bp_leads`: the boats led as well (after the mobs)
+        if leads::on(self.backports) {
+            ids.extend(self.entities_in_box(None, &area).into_iter().filter(|id| matches!(self.entity_map.get(id), Some(Entity::Boat(_)))));
+        }
+        ids
     }
 
-    fn mob_led_by(&self, id: u64, holder: u64) -> bool {
+    pub(super) fn mob_led_by(&self, id: u64, holder: u64) -> bool {
         match self.entity_map.get(&id) {
             Some(Entity::PathMob(m)) => m.living.leashed && m.living.leash_holder == Some(holder),
             Some(Entity::Bat(b)) => b.living.leashed && b.living.leash_holder == Some(holder),
+            Some(Entity::Boat(b)) => b.leashed && b.leash_holder == Some(holder),
             _ => false,
+        }
+    }
+
+    /// `attachLeash(holder, true)` on whatever the id is (a mob, a bat or a boat).
+    fn attach_leash_to(&mut self, id: u64, holder: Holder) {
+        if self.with_mob(id, |w, b, l| w.attach_leash(b, l, holder, true)).is_none() {
+            self.with_boat(id, |w, b| w.boat_attach_leash(b, holder, true));
+        }
+    }
+
+    /// `detachLeash(sync, dropItem)` on whatever the id is.
+    fn detach_leash_from(&mut self, id: u64, sync: bool, drop_item: bool) {
+        if self.with_mob(id, |w, b, l| w.detach_leash(b, l, sync, drop_item)).is_none() {
+            self.with_boat(id, |w, b| w.boat_detach_leash(b, sync, drop_item));
         }
     }
 
@@ -191,7 +236,7 @@ impl World {
             if self.mob_led_by(id, p.base.id) {
                 let k = *knot.get_or_insert_with(|| self.knot_attach(x, y, z));
                 let holder = self.knot_holder(k);
-                self.with_mob(id, |w, b, l| w.attach_leash(b, l, holder, true));
+                self.attach_leash_to(id, holder);
                 any = true;
             }
         }
@@ -225,7 +270,7 @@ impl World {
             let holder = self.knot_holder(knot);
             for id in self.mobs_within_7(kx, ky, kz) {
                 if self.mob_led_by(id, p.base.id) {
-                    self.with_mob(id, |w, b, l| w.attach_leash(b, l, holder, true));
+                    self.attach_leash_to(id, holder);
                     attached = true;
                 }
             }
@@ -237,7 +282,7 @@ impl World {
             if p.abilities.creative_mode {
                 for id in self.mobs_within_7(kx, ky, kz) {
                     if self.mob_led_by(id, knot) {
-                        self.with_mob(id, |w, b, l| w.detach_leash(b, l, true, false));
+                        self.detach_leash_from(id, true, false);
                     }
                 }
             }
@@ -247,8 +292,8 @@ impl World {
 
     /// The leash holder when it is in this world (`holder.world == this.world`): a player who went to another dimension and came back has
     /// another entity id here (its network id is the same), which the mob takes over; a holder in another dimension gives None.
-    fn leash_holder_here(&self, l: &mut LivingBase) -> Option<u64> {
-        let h = l.leash_holder?;
+    fn leash_holder_here(&self, holder: &mut Option<u64>) -> Option<u64> {
+        let h = (*holder)?;
         if self.entity_map.contains_key(&h) {
             return Some(h);
         }
@@ -256,7 +301,7 @@ impl World {
             let nid = g.base.network_id;
             let back = self.entity_map.iter().find_map(|(id, e)| matches!(e, Entity::Player(p) if p.base.network_id == nid).then_some(*id));
             if let Some(id) = back {
-                l.leash_holder = Some(id);
+                *holder = Some(id);
                 return Some(id);
             }
         }
@@ -345,7 +390,7 @@ impl World {
         if !is_path_finder_mob(c.kind) {
             return;
         }
-        let holder = if c.living.leashed { self.leash_holder_here(&mut c.living) } else { None };
+        let holder = if c.living.leashed { self.leash_holder_here(&mut c.living.leash_holder) } else { None };
         let holder_elsewhere = c.living.leashed && holder.is_none();
         if let Some(h) = holder {
             // (`holder.world == this.world`)
@@ -355,8 +400,9 @@ impl World {
             c.vil.home_radius = 5.0;
             let (dx, dy, dz) = ((c.base.x - hx) as f32, (c.base.y - hy) as f32, (c.base.z - hz) as f32);
             let d = sqrt_f(dx * dx + dy * dy + dz * dz);
+            let modern = leads::on(self.backports);
             if matches!(c.kind, MobKind::Wolf | MobKind::Ocelot) && c.tame.sitting {
-                if d > 10.0f32 {
+                if d > if modern { leads::SNAP_DISTANCE as f32 } else { leads::VANILLA_BREAK } {
                     let (b, l) = (&c.base, &mut c.living);
                     self.detach_leash(b, l, true, true);
                 }
@@ -374,6 +420,30 @@ impl World {
                 if h.flag(32) {
                     h.set_flag(32, false);
                 }
+            }
+            if modern {
+                // modern's `tickLeash`: free inside the elastic range, pulled by the rope past it, broken beyond 12
+                let hb = self.entity_map.get(&h).expect("the holder of a leash").base();
+                let step = Self::lead_step(&c.base, (c.base.velocity_x, c.base.velocity_y, c.base.velocity_z), hb);
+                match step {
+                    leads::Tick::Slack => {}
+                    leads::Tick::Pull { force } => {
+                        c.base.velocity_x += force.0;
+                        c.base.velocity_y += force.1;
+                        c.base.velocity_z += force.2;
+                        // `onElasticLeashPull`: the pull ends the walk, and the yank is no fall (`checkFallDistanceAccumulation`)
+                        c.nav.path = None;
+                        if c.base.velocity_y > -0.5 || c.base.fall_distance < 1.0 {
+                            c.base.fall_distance = 1.0;
+                        }
+                    }
+                    leads::Tick::Break => {
+                        self.lead_sound("bp.lead.break", hx, hy, hz);
+                        let (b, l) = (&c.base, &mut c.living);
+                        self.detach_leash(b, l, true, true);
+                    }
+                }
+                return;
             }
             if d > 4.0f32 {
                 let safe_fall = self.mob_safe_fall(&c.living, c.mob.attack_target);
@@ -404,6 +474,193 @@ impl World {
             }
             c.nav.can_float = true;
             c.vil.home_radius = -1.0;
+        }
+    }
+}
+
+/// `bp_leads` on boats: modern boats can be leashed and towed (`AbstractBoat implements Leashable`).
+impl World {
+    /// Runs `f` on a boat of the world taken out of the map for the call.
+    fn with_boat<R>(&mut self, id: u64, f: impl FnOnce(&mut World, &mut BoatEntity) -> R) -> Option<R> {
+        match self.entity_map.remove(&id)? {
+            Entity::Boat(mut b) => {
+                let r = f(self, &mut b);
+                self.entity_map.insert(id, Entity::Boat(b));
+                Some(r)
+            }
+            other => {
+                self.entity_map.insert(id, other);
+                None
+            }
+        }
+    }
+
+    /// Where the rope is tied on an entity: over the middle of its body, at 70 % of its height (the renderer's `eye * 0.7`).
+    fn lead_point(b: &EntityBase) -> leads::V3 {
+        (b.x, b.shape.min_y + b.height as f64 * 0.7, b.z)
+    }
+
+    /// One tick of the modern rope between `b` (moving with `velocity`) and its holder `h`.
+    fn lead_step(b: &EntityBase, velocity: leads::V3, h: &EntityBase) -> leads::Tick {
+        let centre = |s: &Aabb| ((s.min_x + s.max_x) / 2.0, (s.min_y + s.max_y) / 2.0, (s.min_z + s.max_z) / 2.0);
+        leads::tick(centre(&b.shape), b.width as f64, Self::lead_point(b), velocity, centre(&h.shape), h.width as f64, Self::lead_point(h))
+    }
+
+    /// `attachLeash` for a boat.
+    fn boat_attach_leash(&mut self, b: &mut BoatEntity, holder: Holder, sync: bool) {
+        b.leashed = true;
+        b.leash_holder = Some(holder.id);
+        b.leash_holder_nid = holder.nid;
+        b.leash_tag = Some(holder.tag);
+        if sync {
+            self.entity_notify(EntityEvent::Leash { entity: b.base.network_id, holder: Some(holder.nid) });
+            self.lead_sound("bp.lead.tied", b.base.x, b.base.y, b.base.z);
+        }
+    }
+
+    /// `detachLeash(sync, dropItem)` for a boat.
+    pub(super) fn boat_detach_leash(&mut self, b: &mut BoatEntity, sync: bool, drop_item: bool) {
+        if b.leashed {
+            b.leashed = false;
+            b.leash_holder = None;
+            b.leash_holder_nid = -1;
+            b.leash_tag = None;
+            b.leash_nbt = None;
+            if drop_item {
+                let base = b.base.clone();
+                self.entity_drop_stack_id(&base, ItemStack::new(LEAD, 1, 0), 0.0);
+            }
+            if sync {
+                self.entity_notify(EntityEvent::Leash { entity: b.base.network_id, holder: None });
+            }
+        }
+    }
+
+    /// A player's click on a boat while `bp_leads` is on: the holder lets it go, shears cut a lead somebody else holds, a lead in hand ties an unled
+    /// boat to the player (as for a mob, the lead is used up; a creative player keeps it). True when it took the click; otherwise the boat is boarded.
+    pub(super) fn boat_interact_leash(&mut self, p: &mut PlayerEntity, boat: u64) -> bool {
+        if !leads::on(self.backports) {
+            return false;
+        }
+        let Some(Entity::Boat(b)) = self.entity_map.get(&boat) else { return false };
+        let (leashed, holder) = (b.leashed, b.leash_holder);
+        let creative = p.abilities.creative_mode;
+        let sel = p.selected_slot as usize;
+        let held = p.inventory.items[sel].as_ref().map(|s| (s.id, s.size));
+        if leashed && holder == Some(p.base.id) {
+            self.with_boat(boat, |w, b| {
+                w.boat_detach_leash(b, true, !creative);
+                w.lead_sound("bp.lead.untied", b.base.x, b.base.y, b.base.z);
+            });
+            return true;
+        }
+        if leashed && held.is_some_and(|(id, _)| id == SHEARS) {
+            self.with_boat(boat, |w, b| {
+                w.boat_detach_leash(b, true, true);
+                w.lead_sound("bp.lead.untied", b.base.x, b.base.y, b.base.z);
+            });
+            if self.take_damage_and_break(p, sel, 1) {
+                self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + SHEARS, amount: 1 });
+            }
+            return true;
+        }
+        let Some((LEAD, size_before)) = held else { return false };
+        if leashed {
+            return false;
+        }
+        let holder = Self::player_holder(p);
+        self.with_boat(boat, |w, b| w.boat_attach_leash(b, holder, true));
+        p.inventory.items[sel].as_mut().expect("the lead").size -= 1;
+        let st = p.inventory.items[sel].as_mut().expect("the lead");
+        if st.size <= 0 && !creative {
+            p.inventory.items[sel] = None;
+        } else if st.size < size_before && creative {
+            st.size = size_before;
+        }
+        true
+    }
+
+    /// The holder of a boat's `Leash` tag (as `read_leash_nbt` for a mob): a living holder by UUID among the living entities within 10 blocks, a
+    /// knot at the saved block (found or made).
+    fn boat_read_leash_nbt(&mut self, b: &mut BoatEntity) {
+        if let Some(tag) = b.leash_nbt.take() {
+            if tag.contains("UUIDMost") && tag.contains("UUIDLeast") {
+                let uuid = (tag.get_long("UUIDMost").unwrap_or(0), tag.get_long("UUIDLeast").unwrap_or(0));
+                let area = b.base.shape.grown(10.0, 10.0, 10.0);
+                for id in self.entities_in_box(None, &area) {
+                    let found = match self.entity_map.get(&id) {
+                        Some(Entity::Player(o)) => Some((o.base.uuid, o.base.network_id)),
+                        Some(Entity::PathMob(o)) => Some((o.base.uuid, o.base.network_id)),
+                        Some(Entity::Bat(o)) => Some((o.base.uuid, o.base.network_id)),
+                        _ => None,
+                    };
+                    if let Some((u, nid)) = found {
+                        if u == uuid {
+                            b.leash_holder = Some(id);
+                            b.leash_holder_nid = nid;
+                            b.leash_tag = Some(LeashTag::Living(uuid.0, uuid.1));
+                            break;
+                        }
+                    }
+                }
+            } else if tag.contains("X") && tag.contains("Y") && tag.contains("Z") {
+                let (x, y, z) = (tag.get_int("X").unwrap_or(0), tag.get_int("Y").unwrap_or(0), tag.get_int("Z").unwrap_or(0));
+                let k = match self.knot_get_or_create(x, y, z) {
+                    Some(k) => k,
+                    None => self.knot_attach(x, y, z),
+                };
+                let h = self.knot_holder(k);
+                b.leash_holder = Some(h.id);
+                b.leash_holder_nid = h.nid;
+                b.leash_tag = Some(h.tag);
+            } else {
+                self.boat_detach_leash(b, false, true);
+            }
+        }
+    }
+
+    /// A led boat's tick (before it moves): a holder that is gone frees it (the lead drops); the modern rope tows it - free inside the elastic range,
+    /// a pull on its velocity past it, a break beyond 12. With the switch off a boat that still carries a lead (the setting was turned off) drops it.
+    pub(super) fn boat_update_leash(&mut self, b: &mut BoatEntity) {
+        if !b.leashed && b.leash_nbt.is_none() {
+            return;
+        }
+        if !leads::on(self.backports) {
+            b.leash_nbt = None;
+            self.boat_detach_leash(b, true, true);
+            return;
+        }
+        if b.leash_nbt.is_some() {
+            self.boat_read_leash_nbt(b);
+        }
+        if b.leashed && b.leash_holder.is_none_or(|h| self.holder_gone(h)) {
+            self.boat_detach_leash(b, true, true);
+        }
+        if !b.leashed {
+            return;
+        }
+        let Some(h) = self.leash_holder_here(&mut b.leash_holder) else { return };
+        let hb = self.entity_map.get(&h).expect("the holder of a leash").base();
+        let (hx, hy, hz) = (hb.x, hb.y, hb.z);
+        let rider = b.base.rider.is_some();
+        match Self::lead_step(&b.base, (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z), hb) {
+            leads::Tick::Slack => {}
+            leads::Tick::Pull { force } => {
+                b.base.velocity_x += force.0;
+                b.base.velocity_y += force.1;
+                b.base.velocity_z += force.2;
+            }
+            leads::Tick::Break => {
+                self.lead_sound("bp.lead.break", hx, hy, hz);
+                self.boat_detach_leash(b, true, true);
+                return;
+            }
+        }
+        // A led boat that nobody steers drifts to a stop like a modern boat (water friction 0.9 a tick; 1.6.4's boat keeps 0.99 and would coast past its
+        // holder at full speed after every tug).
+        if !rider {
+            b.base.velocity_x *= leads::EMPTY_BOAT_DRAG;
+            b.base.velocity_z *= leads::EMPTY_BOAT_DRAG;
         }
     }
 }

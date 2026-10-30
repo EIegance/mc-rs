@@ -263,7 +263,10 @@ impl World {
                 return;
             }
             Some(Entity::Boat(_)) => {
-                self.boat_interact(p, target);
+                // (`bp_leads`: a lead, shears or the holder's click are the lead's before they board)
+                if !self.boat_interact_leash(p, target) {
+                    self.boat_interact(p, target);
+                }
                 return;
             }
             Some(Entity::Hanging(_)) => {
