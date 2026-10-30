@@ -21,8 +21,7 @@
   `Text1..4` (v2) or `front_text.messages` (v3), JSON components and `§` codes made plain, cut to 15 units. Spawners: `EntityId`
   or `SpawnData` id (v2) / `SpawnData.entity.id` (v3), for the 1.6.4 mobs (other mobs: no EntityId). Note blocks: a 1.6.4 "Music"
   tile with the state's `note`. Skulls: not converted (unknown blocks, counted).
-  `Offset`: NOT applied (the simpler of the two options; the box corner is the anchor, so an origin would need a placement
-  change plus a field the .schematic has no room for). Revisit only if a real schematic needs its paste origin.
+  `Offset`: NOT applied (simpler: an origin needs a placement change and a field the .schematic has no room for).
 - Not done: entities in schematics (paintings, item frames), mirrored village houses, loot tables (ST-6: chests with a
   `loot_table` start empty), flat worlds (villages there ignore custom houses), applying a published structure to chunks already generated.
 - Region export: reads the saved chunks of an opened world folder (unexplored chunks are generated from the seed); a box picked in the 3D view is
