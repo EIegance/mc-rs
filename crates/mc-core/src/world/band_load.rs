@@ -189,7 +189,10 @@ impl World {
         if e.is_ready(band) {
             return true;
         }
-        self.band_make_ready(cx, cz, band)
+        let ready = self.band_make_ready(cx, cz, band);
+        // `bp_observer`: an observer in the band that was just parsed is found by the change hook from now on
+        self.bp_index_chunk(cx, cz);
+        ready
     }
 
     /// [`World::band_ready`] for callers outside the world (the send window of protocol v2): the band is parsed, its pristine sections made and
@@ -647,6 +650,7 @@ impl World {
                 _ => self.load_scheduled_tick(&t),
             }
         }
+        self.bp_index_chunk(cx, cz);
     }
 
     /// Entities of a saved list that stand in a band of a world with bands are not made: they become dormant in their band (a band's blob is
@@ -674,6 +678,7 @@ impl World {
                 rest.push(n);
             }
         }
+        self.bp_index_chunk(cx, cz);
         rest
     }
 }
