@@ -384,4 +384,14 @@ mod tests {
         assert_eq!(crate::backport_blocks::render(202).map(|r| r.render_layer), Some(1));
         assert_eq!(crate::backport_blocks::render(20).map(|r| r.render_layer), Some(0), "glass keeps pass 0");
     }
+
+    #[test]
+    fn a_wither_rose_in_a_flower_pot_draws_its_cross_with_the_backport() {
+        // the pot (140) with an empty pot (meta 0) and with a wither rose (meta 12): the rose's cross is 16 vertices more, with the switch on
+        let none = mc_backports::Backports::none();
+        let rose_on = none.with(mc_backports::Feature::WitherRose, true);
+        let (_, _, empty) = mesh_of(&world_of(&[((0, 0, 0), 140, 0)]), 140, rose_on);
+        let (_, _, rose) = mesh_of(&world_of(&[((0, 0, 0), 140, 12)]), 140, rose_on);
+        assert_eq!(rose, empty + 16, "the cross of the rose in the pot ({empty} empty, {rose} with the rose)");
+    }
 }
