@@ -279,7 +279,7 @@ impl InteriorRise {
                 } else if t >= 1.0 {
                     1.0
                 } else {
-                    HeightCurve { input: CurveInput::Noise, scale: 0.0, octaves: 0, points: self.curve.clone() }.eval(t).clamp(0.0, 1.0)
+                    HeightCurve { input: CurveInput::Noise, scale: 0.0, octaves: 0, points: self.curve.clone(), smooth: false }.eval(t).clamp(0.0, 1.0)
                 }
             }
         }
