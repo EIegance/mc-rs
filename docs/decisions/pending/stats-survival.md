@@ -5,8 +5,9 @@ Creative and adventure pause; hardcore is survival and counts.
 
 Switch: `stats_survival_only` (Gameplay page, `NextWorld`, default **on** for the user through `LAUNCHER_DIFFERENCES`; the game's own and
 the core default are **off**, so the oracle and parity tests stay vanilla). Server key `stats-survival-only` in server.properties
-(read when present, else off; the server manager writes the registry default, so a new dedicated server file says `false` until the
-user changes it - open, see below). Integrated: the client's value is passed to the integrated server (`integrated_start.rs`).
+(read when present, else **on**: the dedicated default is `mc_settings::SERVER_DIFFERENCES`, like `enderman-griefing` and
+`snow-golem-damage`; the key is never written to a file that lacks it; the Server Manager's new profile shows `true`. The registry row,
+the client and the core `Server`/`HostConfig` defaults stay off). No startup notice line for it: on by default, it would print at every start. Integrated: the client's value is passed to the integrated server (`integrated_start.rs`).
 
 Choices made:
 - **Server chokepoint**: `EntityEvent::Stat` in `mc-server/src/tracker.rs`, the one place a count leaves the server (packet 200). Every vanilla

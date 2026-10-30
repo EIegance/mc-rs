@@ -17,6 +17,14 @@ pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
     ("stats_survival_only", "on", "the user's default (STATS-SURVIVAL); the game and a server file without the key keep the vanilla counting"),
 ];
 
+/// Where a dedicated server's default differs from the registry's: the value the server reads for a key its file lacks, and the one the Server
+/// Manager shows and writes for a new profile. The registry (the game's, the core's) keeps the vanilla-side default, so the parity and oracle
+/// tests see no change. `(setting key, the server's default, why)`. Like `enderman-griefing` and `snow-golem-damage`, the key is never written
+/// to a file that lacks it.
+pub const SERVER_DIFFERENCES: &[(&str, &str, &str)] = &[
+    ("stats_survival_only", "on", "the user's default for servers (STATS-SURVIVAL); the registry keeps the core's off for the game"),
+];
+
 const fn page(id: PageId, title: &'static str, parent: Option<PageId>, nav: &'static str) -> Page {
     Page { id, title, parent, nav, dedicated_only: false }
 }

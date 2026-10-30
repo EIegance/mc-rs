@@ -26,7 +26,7 @@ pub mod ext_files;
 pub mod file;
 mod registry;
 
-pub use registry::{LAUNCHER_DIFFERENCES, PAGES, SETTINGS};
+pub use registry::{LAUNCHER_DIFFERENCES, PAGES, SERVER_DIFFERENCES, SETTINGS};
 
 /// The most controls plus navigation buttons one page shows (6 rows of vanilla's two-column grid).
 pub const MAX_CONTROLS: usize = 12;
