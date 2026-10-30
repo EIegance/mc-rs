@@ -619,6 +619,55 @@ fn add_shaped_biome(c: &mut GenConfig, r: &mut Rng) -> bool {
     ok
 }
 
+/// WG-BF1: a band biome (id 41) with a tree mix and 1-5 feature rules over every kind (random heights, ground, blocks, sizes), in the cells of one
+/// random band rule (rows above / below, sometimes a minimum terrain surface). Left alone when the draw is not valid together with the config.
+fn add_band_features(c: &mut GenConfig, r: &mut Rng) -> bool {
+    use mc_worldgen_config::BandRule;
+    const BLOCKS: [i32; 6] = [1, 12, 13, 24, 82, 129];
+    let mut b = BandBiome::frozen_peaks();
+    b.name = "fuzz_band".into();
+    b.id = 41;
+    b.decorator.biome = 41;
+    b.decorator.tree_attempts = r.i32(0, 4) as f64;
+    let mut ext = DecorationExt::default();
+    if r.chance(0.5) {
+        ext.trees.push(TreeWeight { tree: TreeKind::ALL[r.i32(0, TreeKind::ALL.len() as i32 - 1) as usize], weight: r.i32(1, 30) as u32 });
+    }
+    for _ in 0..r.i32(1, 5) {
+        let kind = FeatureKind::ALL[r.i32(0, FeatureKind::ALL.len() as i32 - 1) as usize];
+        let mut rule = FeatureRule::new(kind, r.f64(0.0, 12.0));
+        if r.chance(0.5) {
+            let a = r.i32(0, 200);
+            rule.y = Some(YRange::new(a, a + r.i32(1, 56)));
+        }
+        rule.place = [Placement::Anywhere, Placement::Surface, Placement::Underwater][r.i32(0, 2) as usize];
+        if kind.takes_block() {
+            rule.block = Some(BLOCKS[r.i32(0, 5) as usize]);
+        }
+        if kind.takes_size() && r.chance(0.6) {
+            rule.size = Some(r.i32(1, if kind == FeatureKind::Ore { 24 } else { 9 }));
+        }
+        ext.features.push(rule);
+    }
+    b.decoration = Some(ext);
+    let above = r.i32(0, 120);
+    let band = BandRule {
+        biome: b.name.clone(),
+        below: r.chance(0.5).then(|| above + r.i32(8, 140)),
+        above: Some(above),
+        where_surface_above: r.chance(0.3).then(|| r.i32(40, 90)),
+        parents: Vec::new(),
+    };
+    let mut t = c.clone();
+    t.band_biomes.push(b);
+    t.bands.push(band);
+    let ok = validity(&t).is_empty();
+    if ok {
+        *c = t;
+    }
+    ok
+}
+
 /// The config's problems, if any (the fuzz only runs valid configs).
 fn validity(cfg: &GenConfig) -> Vec<String> {
     WorldgenConfig::new("wg-b7", BaseKind::VanillaDefault, cfg.clone()).validate().iter().map(|i| i.to_string()).collect()
@@ -766,6 +815,8 @@ struct Tally {
     shaped: usize,
     /// Cases that carried cave builder fields (WG-F6).
     caves: usize,
+    /// Cases that carried a band biome with feature rules (WG-BF1).
+    banded: usize,
 }
 
 /// One case: returns the problems found (empty = the pipeline equals the server).
@@ -917,12 +968,15 @@ fn random_configs_match_the_server() {
     let mut r2 = Rng(stream ^ 0xF2F2_F2F2_F2F2);
     // (and the cave builder of WG-F6 from a third)
     let mut r3 = Rng(stream ^ 0xF6F6_F6F6_F6F6);
+    // (and the band biomes with feature rules of WG-BF1 from a fourth)
+    let mut r4 = Rng(stream ^ 0xBF1B_F1BF_1BF1);
     let mut tally = Tally::default();
     let t0 = Instant::now();
     for case in 0..cases {
         let mut cfg = random_config(&mut r);
         let shaped = case % 3 == 1 && add_shaped_biome(&mut cfg, &mut r2);
         let caves = case % 3 != 1 && case % 2 == 0 && add_cave_builder(&mut cfg, &mut r3);
+        let banded = case % 5 == 2 && add_band_features(&mut cfg, &mut r4);
         let seed = r.next_u64() as i64;
         let cx0 = r.i32(-512, 512);
         let cz0 = r.i32(-512, 512);
@@ -934,6 +988,7 @@ fn random_configs_match_the_server() {
         tally.cases += 1;
         tally.shaped += shaped as usize;
         tally.caves += caves as usize;
+        tally.banded += banded as usize;
         let problems = check_case(seed, &cfg, cx0, cz0, &mut tally);
         if !problems.is_empty() {
             tally.mismatches += problems.len();
@@ -946,11 +1001,12 @@ fn random_configs_match_the_server() {
     }
     let secs = t0.elapsed().as_secs_f64();
     eprintln!(
-        "WG-B7 exactness fuzz: {} cases, {} chunk comparisons (map, raw, populated, deep), {} refused by the generator (population check skipped), {} mismatches, {} cases with a shaped biome (WG-F2), {} with cave builder fields (WG-F6), {secs:.1} s (stream {stream:#x})",
-        tally.cases, tally.compared, tally.refused, tally.mismatches, tally.shaped, tally.caves
+        "WG-B7 exactness fuzz: {} cases, {} chunk comparisons (map, raw, populated, deep), {} refused by the generator (population check skipped), {} mismatches, {} cases with a shaped biome (WG-F2), {} with cave builder fields (WG-F6), {} with band feature rules (WG-BF1), {secs:.1} s (stream {stream:#x})",
+        tally.cases, tally.compared, tally.refused, tally.mismatches, tally.shaped, tally.caves, tally.banded
     );
     assert!(tally.shaped * 8 >= tally.cases.saturating_sub(2) / 3, "the shaped-biome cases are being skipped");
     assert!(tally.caves * 8 >= tally.cases.saturating_sub(2) / 3, "the cave builder cases are being skipped");
+    assert!(tally.banded * 8 >= tally.cases.saturating_sub(2) / 5, "the band feature cases are being skipped");
     assert_eq!(tally.mismatches, 0, "the World Studio pipeline differs from the server generator (see the MISMATCH lines above)");
 }
 

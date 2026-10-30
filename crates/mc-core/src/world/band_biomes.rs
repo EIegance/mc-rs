@@ -27,6 +27,32 @@ impl World {
         self.chunks.get(&(x >> 4, z >> 4))?.biome3d.as_ref()?.get(x & 15, y, z & 15)
     }
 
+    /// WG-BF1: the band biomes with cells in the four chunks the population of chunk (cx, cz) draws its positions in (`cx..=cx+1`, `cz..=cz+1`), by
+    /// id, each with the block rows its cells span (`min` = the lowest cell bottom, `max` = one over the highest cell top). Empty for a chunk
+    /// without cells (every vanilla chunk) and for the other dimensions.
+    pub fn band_presence(&self, cx: i32, cz: i32) -> Vec<(u8, i32, i32)> {
+        if self.dimension != 0 {
+            return Vec::new();
+        }
+        let mut found: std::collections::BTreeMap<u8, (i32, i32)> = std::collections::BTreeMap::new();
+        for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let Some(cells) = self.chunks.get(&(cx + dx, cz + dz)).and_then(|c| c.biome3d.as_ref()) else { continue };
+            for (sy, section) in cells.sections() {
+                for (i, &id) in section.iter().enumerate() {
+                    if id == crate::band_cells::NO_CELL {
+                        continue;
+                    }
+                    // (the palette index is `cellY << 4 | cellZ << 2 | cellX`)
+                    let bottom = sy * 16 + (i as i32 >> 4) * 4;
+                    let e = found.entry(id).or_insert((bottom, bottom + 4));
+                    e.0 = e.0.min(bottom);
+                    e.1 = e.1.max(bottom + 4);
+                }
+            }
+        }
+        found.into_iter().map(|(id, (min, max))| (id, min, max)).collect()
+    }
+
     /// The band biome of the cell holding (x, y, z), if the world's generator config defines one for the id its chunk stores.
     pub fn band_biome_at(&self, x: i32, y: i32, z: i32) -> Option<&'static Biome> {
         let id = self.band_id_at(x, y, z)?;
