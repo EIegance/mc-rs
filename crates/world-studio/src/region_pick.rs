@@ -44,17 +44,6 @@ impl Face {
     pub fn is_max(self) -> bool {
         matches!(self, Face::XMax | Face::YMax | Face::ZMax)
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Face::XMin => "west (x-)",
-            Face::XMax => "east (x+)",
-            Face::YMin => "bottom (y-)",
-            Face::YMax => "top (y+)",
-            Face::ZMin => "north (z-)",
-            Face::ZMax => "south (z+)",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

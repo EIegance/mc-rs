@@ -16,7 +16,7 @@ pub const DEG: f32 = 180.0f32 / std::f32::consts::PI;
 const PI: f32 = std::f32::consts::PI;
 const HALF_PI: f32 = (std::f64::consts::PI / 2.0) as f32;
 
-pub use mc_model::{CuboidBox, Part, Quad};
+pub use mc_model::Part;
 
 thread_local! {
     /// The display lists compiled so far, by part geometry and scale (`Part::geometry_key`); never deleted, like the
@@ -329,11 +329,6 @@ pub struct Quadruped {
 const TEX64X32: (i32, i32) = (64, 32);
 
 impl Quadruped {
-    /// `QuadrupedModel(pivotPoint, reduction)`.
-    pub fn new(pivot: i32, r: f32) -> Self {
-        Self::from_parts(mc_model::defs::quadruped(pivot, r), false)
-    }
-
     /// The parts (head, body, back right, back left, front right, front left) of one of `mc_model::defs`' quadrupeds.
     fn from_parts([head, body, back_right, back_left, front_right, front_left]: [Part; 6], sheep: bool) -> Self {
         Self { head, body, back_right, back_left, front_right, front_left, baby_head_height_offset: 8.0, baby_head_offset: 4.0, sheep }
@@ -1001,6 +996,7 @@ impl Bat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mc_model::CuboidBox;
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-6
