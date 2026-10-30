@@ -138,7 +138,7 @@ def generate():
         "    /// `getSprite(face, metadata)`: the sprite's name, or None.",
         "    pub fn sprite(&self, face: i32, metadata: i32) -> Option<&'static str> {",
         "        let i = self.sprites[(metadata & 15) as usize][face.clamp(0, 5) as usize];",
-        "        if i == 0 { None } else { Some(SPRITE_NAMES[i as usize]) }",
+        "        if i == 0 { None } else if i >= crate::backport_blocks::SPRITE_BASE { crate::backport_blocks::sprite_name(i) } else { Some(SPRITE_NAMES[i as usize]) }",
         "    }",
         "}",
         "",

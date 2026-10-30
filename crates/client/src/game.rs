@@ -2191,6 +2191,10 @@ impl Game {
         if matches!(id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138 | 116 | 117 | 130 | 69 | 26) {
             return true;
         }
+        // `bp_inverted_detector`: a right-click turns a daylight detector inside out (an inverted one, 205, turns back whatever the switch says)
+        if mc_core::bp_ext::blocks::toggled(mc_core::bp_ext::render::current(), id).is_some() {
+            return true;
+        }
         matches!(
             block::by_id(id).map(|b| b.class),
             Some(

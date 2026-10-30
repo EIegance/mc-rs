@@ -712,7 +712,20 @@ impl Host {
             self.level.game_type = self.server.net().default_game_mode;
         }
         write_world(&mut self.server, &self.dir, &self.level, wait);
+        self.write_backport_stamp();
         mc_core::worldgen_upgrade::touch_session_lock(&self.dir);
+    }
+
+    /// The world stamp (`<world>/mcrs/backports.json`, `mc_backports::stamp`): the first save after a backport block was stored in the world names the ids it
+    /// uses; a world that never stored one gets no file, and a stamp that already names them is not rewritten.
+    pub fn write_backport_stamp(&mut self) {
+        let used = self.server.bp_blocks_used();
+        if used == 0 {
+            return;
+        }
+        if let Err(e) = mc_backports::stamp::Stamp::record(&self.dir, &mc_core::bp_ext::blocks::stamp_keys(used), &[]) {
+            eprintln!("The backports stamp of the world could not be written: {e}");
+        }
     }
 
     /// `MinecraftServer.shutdown()` at a `stop`: the players and the worlds are saved.

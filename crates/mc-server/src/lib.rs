@@ -1366,6 +1366,12 @@ impl Server {
         }
     }
 
+    /// The backport blocks (ids 200..=231) any dimension stored since the server started: bit n = id 200 + n ([`World::bp_blocks_used`]). The world stamp
+    /// `<world>/mcrs/backports.json` is written from it when the worlds are saved.
+    pub fn bp_blocks_used(&mut self) -> u32 {
+        self.with_net(|net, world| net.others.iter().fold(world.bp_blocks_used, |m, o| m | o.world.bp_blocks_used))
+    }
+
     /// [`Server::with_net`] with the dimension `dim` in the world slot (the overworld again afterwards).
     pub fn with_net_in<R>(&mut self, dim: i32, f: impl FnOnce(&mut Net, &mut World) -> R) -> R {
         self.with_net(|net, world| {

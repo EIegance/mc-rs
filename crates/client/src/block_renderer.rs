@@ -330,7 +330,7 @@ impl BlockView for ChunkMapView<'_> {
 
 /// The static table entry of a block id (unregistered ids render nothing).
 fn info(id: i32) -> Option<&'static BlockRender> {
-    table::by_id(id)
+    crate::backport_blocks::render(id)
 }
 
 fn material(id: i32) -> Material {
@@ -1590,7 +1590,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 let var7 = (1 + meta * 2) as f32 / 16.0;
                 [f(var7), 0.0, f(var6), f(1.0 - var6), 0.5, f(1.0 - var6)]
             }
-            151 => [0.0, 0.0, 0.0, 1.0, 0.375, 1.0],
+            151 | 205 => [0.0, 0.0, 0.0, 1.0, 0.375, 1.0],
             119 => [0.0, 0.0, 0.0, 1.0, f(0.0625), 1.0],
             54 | 146 => {
                 let same = |dx: i32, dz: i32| self.world.get_block(x + dx, y, z + dz) == id;

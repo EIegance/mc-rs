@@ -29,7 +29,15 @@ fn plateau(b: Backports) -> (World, PlayerEntity) {
     }
     for cx in -1..=1 {
         for cz in -1..=1 {
-            w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+            let mut c = Chunk::from_blocks(&blocks, cx, cz, true);
+            // (open sky above the plateau: the air sections are fully lit, so a block change relights the cell to 15 as in a real world)
+            for sy in 4..8 {
+                let mut s = Section::new(sy * 16, true);
+                s.sky_light.as_mut().unwrap().fill(0xFF);
+                c.sections[sy as usize] = Some(Box::new(s));
+            }
+            c.populate_height_map(true);
+            w.insert_chunk(c);
         }
     }
     w.backports = b;
@@ -84,8 +92,8 @@ fn the_block_survives_a_save_and_load_of_its_chunk() {
     let (mut w, _) = plateau(on());
     place(&mut w, INVERTED, 0);
     w.set_block_metadata(2, 64, 2, 7, 3);
-    let root = w.chunk(0, 0).unwrap().write_nbt(0, true, &[]);
-    let back = Chunk::load_nbt(&root, 0, 0, true, &mut Vec::new()).expect("a valid chunk").expect("a chunk");
+    let level = w.chunk(0, 0).unwrap().write_nbt(0, true, &[]);
+    let back = Chunk::load_level(level, 0, 0, true, &mut Vec::new()).expect("a valid chunk").expect("a chunk");
     assert_eq!((back.get_block(2, 64, 2), back.get_metadata(2, 64, 2)), (INVERTED, 7));
     assert!(matches!(back.block_entities.get(&crate::chunk::BlockPos { x: 2, y: 64, z: 2 }), Some(BlockEntity::DaylightDetector)));
     // the vanilla-only ids of the same chunk are as before

@@ -84,11 +84,36 @@ fn root() -> Option<PathBuf> {
 pub fn block_sprites() -> Vec<(String, crate::atlas::LoadedSprite)> {
     let mut out = Vec::new();
     WET_SPRITE_IN_ATLAS.store(false, std::sync::atomic::Ordering::Relaxed);
-    let Some(root) = root() else { return out };
-    if current().is(Feature::Sponge) {
+    let (b, root) = (current(), root());
+    let Some(root) = root else { return out };
+    if b.is(Feature::Sponge) {
         if let Some(l) = crate::atlas::load_sprite_file(&root.join("textures/blocks/bp_sponge_wet.png")) {
             out.push((WET_SPONGE_SPRITE.to_string(), l));
             WET_SPRITE_IN_ATLAS.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    out.extend(block_texture_sprites(b, &root));
+    out
+}
+
+/// The switches whose blocks draw with textures of the manifest (`textures/blocks/bp_*.png`): each file is stitched into the atlas while its switch is on.
+/// A slice that adds blocks adds its switch here (and its sprites to `backport_blocks::SPRITES`). A file that is not there is not stitched, and the sprite's
+/// name is then an alias of the manifest's vanilla fallback sprite ([`crate::backport_blocks::aliases`]): the block draws in a vanilla look, the atlas is
+/// the vanilla one (no stand-in pixels: that keeps the atlas of a machine without the Mojang files identical to the original's).
+const TEXTURE_FEATURES: [Feature; 1] = [Feature::InvertedDetector];
+
+/// The atlas sprites of the blocks of the switches that are on and whose manifest file is in `root`: `(atlas name, sprite)`.
+pub fn block_texture_sprites(b: Backports, root: &Path) -> Vec<(String, crate::atlas::LoadedSprite)> {
+    let mut out = Vec::new();
+    for f in TEXTURE_FEATURES {
+        if !b.is(f) {
+            continue;
+        }
+        for e in mc_backports::assets::entries_for(f.key()) {
+            let Some(name) = e.dest.strip_prefix("textures/blocks/").and_then(|n| n.strip_suffix(".png")) else { continue };
+            if let Some(l) = crate::atlas::load_sprite_file(&root.join(&e.dest)) {
+                out.push((name.to_string(), l));
+            }
         }
     }
     out
@@ -103,6 +128,7 @@ pub fn wet_sprite_in_atlas() -> bool {
 pub fn lang_default(key: &str) -> Option<&'static str> {
     match key {
         "tile.sponge.wet.name" => Some("Wet Sponge"),
+        _ if key.starts_with("tile.bp.") => crate::backport_blocks::lang_default(key),
         "enchantment.lootBonusFishing" => Some("Luck of the Sea"),
         "enchantment.fishingSpeed" => Some("Lure"),
         _ => None,
@@ -173,6 +199,9 @@ pub static FISHING_BOOKS: [ItemGui; 6] = [
 
 /// The GUI data of a stack the 1.6.4 table does not have: the wet sponge and the fishing books.
 pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'static ItemGui> {
+    if mc_core::bp_ext::blocks::in_range(id) {
+        return crate::backport_blocks::item_gui(id);
+    }
     if id == 19 && meta & 1 == 1 && mc_core::bp_ext::render::is(Feature::Sponge) {
         return Some(&WET_SPONGE_GUI);
     }
@@ -187,6 +216,9 @@ pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'stati
 
 /// The 3D block of the wet sponge item, when the backports' sprite is in the atlas.
 pub fn extra_block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
+    if mc_core::bp_ext::blocks::in_range(id) {
+        return crate::backport_blocks::block_gui(id);
+    }
     (id == 19 && meta & 1 == 1 && wet_sprite_in_atlas() && mc_core::bp_ext::render::is(Feature::Sponge)).then_some(&WET_SPONGE_BLOCK_GUI)
 }
 
@@ -195,6 +227,7 @@ pub fn extra_block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
 /// search every level).
 pub fn with_extras(tab: i32, base: &[crate::item_gui_table::Entry]) -> Vec<crate::item_gui_table::Entry> {
     let mut out = base.to_vec();
+    crate::backport_blocks::creative_after(mc_core::bp_ext::render::current(), tab, &mut out);
     if matches!(tab, 0 | 5) && mc_core::bp_ext::render::is(Feature::Sponge) {
         if let Some(i) = out.iter().position(|e| *e == (19, 0, None)) {
             out.insert(i + 1, (19, 1, None));
@@ -226,6 +259,38 @@ mod tests {
         std::fs::create_dir_all(game.join(mc_backports::assets::DIR)).unwrap();
         // (the jar's own vendor folder comes before the game directory's)
         assert_eq!(find_root(&jar, &game), Some(t.path().join("vendor-private/backports")));
+    }
+
+    fn png_bytes(w: u32, argb: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, w);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().unwrap();
+        let px = [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8, (argb >> 24) as u8];
+        wr.write_image_data(&px.repeat((w * w) as usize)).unwrap();
+        drop(wr);
+        out
+    }
+
+    #[test]
+    fn a_backport_block_texture_is_stitched_from_the_folder_only_with_its_switch_on_and_the_file_there() {
+        let on = Backports::none().with(Feature::InvertedDetector, true);
+        let dir = tempfile::tempdir().unwrap();
+        // no file: nothing is stitched (the name is a vanilla alias then)
+        assert!(block_texture_sprites(on, dir.path()).is_empty());
+        std::fs::create_dir_all(dir.path().join("textures/blocks")).unwrap();
+        std::fs::write(dir.path().join("textures/blocks/bp_daylight_detector_inverted_top.png"), png_bytes(16, 0xFF123456)).unwrap();
+        let s = block_texture_sprites(on, dir.path());
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].0, "bp_daylight_detector_inverted_top");
+        assert_eq!((s[0].1.width, s[0].1.frames.len(), s[0].1.frames[0][5]), (16, 1, 0xFF123456));
+        // the switch off, or another one: the atlas stays the vanilla one
+        assert!(block_texture_sprites(Backports::none(), dir.path()).is_empty());
+        assert!(block_texture_sprites(Backports::none().with(Feature::Sponge, true), dir.path()).is_empty());
+        // a file that is not a square image is left out
+        std::fs::write(dir.path().join("textures/blocks/bp_daylight_detector_inverted_top.png"), b"not a png").unwrap();
+        assert!(block_texture_sprites(on, dir.path()).is_empty());
     }
 
     #[test]

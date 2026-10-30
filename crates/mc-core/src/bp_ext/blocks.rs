@@ -137,6 +137,11 @@ pub fn in_creative(b: Backports, id: i32) -> bool {
     feature_of(id).is_some_and(|f| b.is(f))
 }
 
+/// The English name of a backport block's item (`/give`'s feedback, the anvil's rename check).
+pub fn display_name(id: i32) -> Option<&'static str> {
+    u16::try_from(id).ok().and_then(ids::block_by_id).map(|d| d.name)
+}
+
 /// The world-stamp key of a block id (`ids::BlockDef::key`).
 pub fn stamp_key(id: i32) -> Option<&'static str> {
     u16::try_from(id).ok().and_then(ids::block_by_id).map(|d| d.key)
