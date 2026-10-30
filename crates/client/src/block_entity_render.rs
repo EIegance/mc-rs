@@ -6,7 +6,7 @@
 //! layers (D169) are drawn too. Not ported, and silently absent: the moving piston.
 
 use crate::block_renderer::{BlockView, ChunkMapView};
-use crate::entity_model::{Part, DEG};
+use crate::entity_model::{Part, PartDraw, DEG};
 use crate::item_render::{lighting, RESCALE_NORMAL};
 use crate::Ctx;
 use std::cell::RefCell;

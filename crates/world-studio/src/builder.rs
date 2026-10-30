@@ -198,7 +198,7 @@ impl BuilderView {
         ui.weak(what);
         // (the 3D view keeps its own X / Z / area / cut; the seed is the builder's)
         let vin = view3d::Input { gen: inp.gen, hash: inp.hash, valid: inp.valid, seed, pick: None, map_centre: (0, 0), ore_focus: None, cfg: inp.cfg, real: None };
-        self.v3.show(ui, &vin);
+        self.v3.show(ui, &vin, None);
         if self.v3.progress().is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(30));
         }

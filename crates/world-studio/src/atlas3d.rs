@@ -81,6 +81,12 @@ fn read_entry(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<Vec<
     Some(v)
 }
 
+/// One PNG of the jar (`textures/entity/pig/pig.png`) as RGBA8: (width, height, pixels).
+pub fn jar_png(jar: &Path, name: &str) -> Option<(usize, usize, Vec<u8>)> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(jar).ok()?).ok()?;
+    decode(&read_entry(&mut z, name)?)
+}
+
 fn put_tile(rgba: &mut [u8], tile: usize, px: &[u8; TILE * TILE * 4]) {
     let (tx, ty) = ((tile % GRID) * TILE, (tile / GRID) * TILE);
     for y in 0..TILE {

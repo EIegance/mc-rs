@@ -1,0 +1,6 @@
+[package]
+name = "mc-model"
+description = "The pure data of the entity models (boxes, UV layout, part tree, the neutral-pose model of the common mobs) and the flattening of a posed model to triangles. No GL and no game code: shared by the game client (which draws the parts) and the World Studio (the entity turntable)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

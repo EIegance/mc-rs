@@ -20,6 +20,7 @@ mod live;
 mod look;
 mod map;
 mod mesh;
+mod model3d;
 mod map_ui;
 mod model;
 mod open;
@@ -27,6 +28,7 @@ mod ore_g1;
 mod ore_stats;
 mod pack_ui;
 mod profile;
+mod region_pick;
 mod schema;
 mod shell;
 mod entities_ui;
@@ -1225,6 +1227,10 @@ impl eframe::App for App {
                     if want {
                         self.tab = PreviewTab::Structures;
                     }
+                    // the region export asked to pick its box in the 3D view
+                    if self.structs.take_want_3d() {
+                        self.tab = PreviewTab::View3d;
+                    }
                 } else {
                     egui::ScrollArea::vertical().id_salt("coming").auto_shrink([false, false]).show(&mut mui, |ui| Shell::coming_page(ui, i));
                 }
@@ -1745,6 +1751,7 @@ impl App {
                     v3.show(
                         ui,
                         &view3d::Input { gen: input.gen, hash: input.hash, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block(), ore_focus, cfg: editor.cfg(), real },
+                        structs.pick_mut(),
                     );
                 }
             }

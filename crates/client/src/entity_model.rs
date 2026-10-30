@@ -16,75 +16,7 @@ pub const DEG: f32 = 180.0f32 / std::f32::consts::PI;
 const PI: f32 = std::f32::consts::PI;
 const HALF_PI: f32 = (std::f64::consts::PI / 2.0) as f32;
 
-/// One `Polygon`: four vertices (after the optional flip) with their texture coordinates and the normal
-/// `Polygon.compile` computes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Quad {
-    pub pos: [[f32; 3]; 4],
-    pub uv: [[f32; 2]; 4],
-    pub normal: [f32; 3],
-}
-
-/// `Box`: the six polygons of `addBox(x, y, z, sizeX, sizeY, sizeZ, increase)` at texture offset (u, v).
-#[derive(Clone, Debug)]
-#[allow(dead_code)] // min / max: the stuck arrows pick a point in a box
-pub struct CuboidBox {
-    pub min: [f32; 3],
-    pub max: [f32; 3],
-    pub quads: [Quad; 6],
-}
-
-impl CuboidBox {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(flipped: bool, tex_w: f32, tex_h: f32, u: i32, v: i32, min_x: f32, min_y: f32, min_z: f32, sx: i32, sy: i32, sz: i32, increase: f32) -> Self {
-        let max_x = min_x + sx as f32;
-        let max_y = min_y + sy as f32;
-        let max_z = min_z + sz as f32;
-        let mut x0 = min_x - increase;
-        let y0 = min_y - increase;
-        let z0 = min_z - increase;
-        let mut x1 = max_x + increase;
-        let y1 = max_y + increase;
-        let z1 = max_z + increase;
-        if flipped {
-            std::mem::swap(&mut x0, &mut x1);
-        }
-        // the eight vertices 0..7 (the texture coordinates come from the polygons)
-        let p = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
-        // (vertex indices, u1, v1, u2, v2) of faces 0..5
-        let faces: [([usize; 4], i32, i32, i32, i32); 6] = [
-            ([5, 1, 2, 6], u + sz + sx, v + sz, u + sz + sx + sz, v + sz + sy),
-            ([0, 4, 7, 3], u, v + sz, u + sz, v + sz + sy),
-            ([5, 4, 0, 1], u + sz, v, u + sz + sx, v + sz),
-            ([2, 3, 7, 6], u + sz + sx, v + sz, u + sz + sx + sx, v),
-            ([1, 0, 3, 2], u + sz, v + sz, u + sz + sx, v + sz + sy),
-            ([4, 5, 6, 7], u + sz + sx + sz, v + sz, u + sz + sx + sz + sx, v + sz + sy),
-        ];
-        let quads = faces.map(|(vi, u1, v1, u2, v2)| {
-            // Polygon(vertices, u1, v1, u2, v2, w, h): the four remaps
-            let mut pos = vi.map(|i| p[i]);
-            let mut uv = [
-                [u2 as f32 / tex_w, v1 as f32 / tex_h],
-                [u1 as f32 / tex_w, v1 as f32 / tex_h],
-                [u1 as f32 / tex_w, v2 as f32 / tex_h],
-                [u2 as f32 / tex_w, v2 as f32 / tex_h],
-            ];
-            if flipped {
-                pos.reverse();
-                uv.reverse();
-            }
-            // Polygon.compile: (v1 - v0 pointing from 1 to 0) and (2 -> 1), crossed, normalised
-            let d = |a: [f32; 3], b: [f32; 3]| [b[0] as f64 - a[0] as f64, b[1] as f64 - a[1] as f64, b[2] as f64 - a[2] as f64];
-            let a = d(pos[1], pos[0]);
-            let c = d(pos[1], pos[2]);
-            let n = [c[1] * a[2] - c[2] * a[1], c[2] * a[0] - c[0] * a[2], c[0] * a[1] - c[1] * a[0]];
-            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() as f32 as f64;
-            let n = if len < 1.0e-4 { [0.0, 0.0, 0.0] } else { [n[0] / len, n[1] / len, n[2] / len] };
-            Quad { pos, uv, normal: [n[0] as f32, n[1] as f32, n[2] as f32] }
-        });
-        Self { min: [min_x, min_y, min_z], max: [max_x, max_y, max_z], quads }
-    }
-}
+pub use mc_model::Part;
 
 thread_local! {
     /// The display lists compiled so far, by part geometry and scale (`Part::geometry_key`); never deleted, like the
@@ -124,77 +56,19 @@ pub(crate) fn is_dry() -> bool {
     DRY.get()
 }
 
-/// `ModelPart`.
-#[derive(Clone, Debug)]
-pub struct Part {
-    pub tex_w: f32,
-    pub tex_h: f32,
-    u: i32,
-    v: i32,
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-    pub rotation_x: f32,
-    pub rotation_y: f32,
-    pub rotation_z: f32,
-    pub flipped: bool,
-    pub visible: bool,
-    /// `ModelPart.translateX/Y/Z`: applied (unscaled) around the part and its children by `render`.
-    pub translate: [f32; 3],
-    pub boxes: Vec<CuboidBox>,
-    pub children: Vec<Part>,
-    /// `ModelPart.compile(scale)`: the display lists of the boxes, by the bits of the scale they were compiled with
-    /// (a clone shares them: the lists are never deleted, and `add_box` forgets them). Each entry is (scale bits, the sink that compiled it:
-    /// `entity_sink::kind`, the handle), so that `entity_path` can change while the game runs: both kinds of handle stay valid, and the one of
-    /// the sink in use is compiled at its first use.
-    lists: std::cell::RefCell<Vec<(u32, u32, u32)>>,
+/// What the client adds to the shared `mc_model::Part`: the display lists, the matrix calls and the draw (import it to call `render`).
+pub trait PartDraw {
+    fn call_list(&self, scale: f32);
+    fn geometry_key_into(&self, scale_bits: u32, key: &mut Vec<u32>);
+    fn draw_boxes(&self, scale: f32);
+    fn leave_current_state(&self);
+    fn render(&self, scale: f32);
+    fn render_in(&self, scale: f32);
+    fn render_force_transform(&self, scale: f32);
+    fn transform(&self, scale: f32);
 }
 
-impl Part {
-    /// `new ModelPart(model, u, v)` of a model with the texture size (w, h).
-    pub fn new(tex: (i32, i32), u: i32, v: i32) -> Self {
-        Self {
-            tex_w: tex.0 as f32,
-            tex_h: tex.1 as f32,
-            u,
-            v,
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
-            rotation_x: 0.0,
-            rotation_y: 0.0,
-            rotation_z: 0.0,
-            flipped: false,
-            visible: true,
-            translate: [0.0; 3],
-            boxes: Vec::new(),
-            children: Vec::new(),
-            lists: Default::default(),
-        }
-    }
-
-    /// `setTextureCoords(u, v)` (returns the part for chaining).
-    pub fn tex(&mut self, u: i32, v: i32) -> &mut Self {
-        self.u = u;
-        self.v = v;
-        self
-    }
-
-    /// `addBox(x, y, z, sizeX, sizeY, sizeZ, increase)`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_box(&mut self, x: f32, y: f32, z: f32, sx: i32, sy: i32, sz: i32, increase: f32) -> &mut Self {
-        self.boxes.push(CuboidBox::new(self.flipped, self.tex_w, self.tex_h, self.u, self.v, x, y, z, sx, sy, sz, increase));
-        self.lists.borrow_mut().clear();
-        self
-    }
-
-    /// `setPos(x, y, z)`.
-    pub fn set_pos(&mut self, x: f32, y: f32, z: f32) {
-        self.x = x;
-        self.y = y;
-        self.z = z;
-    }
-
+impl PartDraw for Part {
     /// `glCallList(list)` of the part's boxes, compiled on first use at this scale (`ModelPart.compile`). The list holds
     /// the same commands the immediate-mode draw issued, in the same order, so replaying it draws and leaves the
     /// current normal and texture coordinate exactly as they were (PERF.md, round 3: about 66 GL calls per box became 1).
@@ -254,7 +128,7 @@ impl Part {
     }
 
     /// The boxes' quads in immediate mode.
-    pub(crate) fn draw_boxes(&self, scale: f32) {
+    fn draw_boxes(&self, scale: f32) {
         for b in &self.boxes {
             for q in &b.quads {
                 unsafe {
@@ -284,7 +158,7 @@ impl Part {
     }
 
     /// `ModelPart.render(scale)`.
-    pub fn render(&self, scale: f32) {
+    fn render(&self, scale: f32) {
         if !self.visible {
             return;
         }
@@ -349,7 +223,7 @@ impl Part {
 
     /// `ModelPart.renderForceTransform(scale)`: always pushes, translates and rotates (Y, X, Z - not the order of
     /// `render`), no children.
-    pub fn render_force_transform(&self, scale: f32) {
+    fn render_force_transform(&self, scale: f32) {
         if !self.visible {
             return;
         }
@@ -374,7 +248,7 @@ impl Part {
     }
 
     /// `ModelPart.transform(scale)`: only the pivot and rotation (held items, helmets).
-    pub fn transform(&self, scale: f32) {
+    fn transform(&self, scale: f32) {
         if !self.visible {
             return;
         }
@@ -455,99 +329,33 @@ pub struct Quadruped {
 const TEX64X32: (i32, i32) = (64, 32);
 
 impl Quadruped {
-    /// `QuadrupedModel(pivotPoint, reduction)`.
-    pub fn new(pivot: i32, r: f32) -> Self {
-        let mut head = Part::new(TEX64X32, 0, 0);
-        head.add_box(-4.0, -4.0, -8.0, 8, 8, 8, r);
-        head.set_pos(0.0, (18 - pivot) as f32, -6.0);
-        let mut body = Part::new(TEX64X32, 28, 8);
-        body.add_box(-5.0, -10.0, -7.0, 10, 16, 8, r);
-        body.set_pos(0.0, (17 - pivot) as f32, 2.0);
-        let leg = |x: f32, z: f32| {
-            let mut l = Part::new(TEX64X32, 0, 16);
-            l.add_box(-2.0, 0.0, -2.0, 4, pivot, 4, r);
-            l.set_pos(x, (24 - pivot) as f32, z);
-            l
-        };
-        Self {
-            head,
-            body,
-            back_right: leg(-3.0, 7.0),
-            back_left: leg(3.0, 7.0),
-            front_right: leg(-3.0, -5.0),
-            front_left: leg(3.0, -5.0),
-            baby_head_height_offset: 8.0,
-            baby_head_offset: 4.0,
-            sheep: false,
-        }
+    /// The parts (head, body, back right, back left, front right, front left) of one of `mc_model::defs`' quadrupeds.
+    fn from_parts([head, body, back_right, back_left, front_right, front_left]: [Part; 6], sheep: bool) -> Self {
+        Self { head, body, back_right, back_left, front_right, front_left, baby_head_height_offset: 8.0, baby_head_offset: 4.0, sheep }
     }
 
     /// `PigModel(reduction)`.
     pub fn pig(r: f32) -> Self {
-        let mut m = Self::new(6, r);
-        m.head.tex(16, 16).add_box(-2.0, 0.0, -9.0, 4, 3, 1, r);
+        let mut m = Self::from_parts(mc_model::defs::pig(r), false);
         m.baby_head_height_offset = 4.0;
         m
     }
 
     /// `CowModel()`.
     pub fn cow() -> Self {
-        let mut m = Self::new(12, 0.0);
-        m.head = Part::new(TEX64X32, 0, 0);
-        m.head.add_box(-4.0, -4.0, -6.0, 8, 8, 6, 0.0);
-        m.head.set_pos(0.0, 4.0, -8.0);
-        m.head.tex(22, 0).add_box(-5.0, -5.0, -4.0, 1, 3, 1, 0.0);
-        m.head.tex(22, 0).add_box(4.0, -5.0, -4.0, 1, 3, 1, 0.0);
-        m.body = Part::new(TEX64X32, 18, 4);
-        m.body.add_box(-6.0, -10.0, -7.0, 12, 18, 10, 0.0);
-        m.body.set_pos(0.0, 5.0, 2.0);
-        m.body.tex(52, 0).add_box(-2.0, 2.0, -8.0, 4, 6, 1, 0.0);
-        m.back_right.x -= 1.0;
-        m.back_left.x += 1.0;
-        m.back_right.z += 0.0;
-        m.back_left.z += 0.0;
-        m.front_right.x -= 1.0;
-        m.front_left.x += 1.0;
-        m.front_right.z -= 1.0;
-        m.front_left.z -= 1.0;
+        let mut m = Self::from_parts(mc_model::defs::cow(), false);
         m.baby_head_offset += 2.0;
         m
     }
 
     /// `SheepModel()`.
     pub fn sheep() -> Self {
-        let mut m = Self::new(12, 0.0);
-        m.head = Part::new(TEX64X32, 0, 0);
-        m.head.add_box(-3.0, -4.0, -6.0, 6, 6, 8, 0.0);
-        m.head.set_pos(0.0, 6.0, -8.0);
-        m.body = Part::new(TEX64X32, 28, 8);
-        m.body.add_box(-4.0, -10.0, -7.0, 8, 16, 6, 0.0);
-        m.body.set_pos(0.0, 5.0, 2.0);
-        m.sheep = true;
-        m
+        Self::from_parts(mc_model::defs::sheep(), true)
     }
 
     /// `SheepFurModel()`.
     pub fn sheep_fur() -> Self {
-        let mut m = Self::new(12, 0.0);
-        m.head = Part::new(TEX64X32, 0, 0);
-        m.head.add_box(-3.0, -4.0, -4.0, 6, 6, 6, 0.6);
-        m.head.set_pos(0.0, 6.0, -8.0);
-        m.body = Part::new(TEX64X32, 28, 8);
-        m.body.add_box(-4.0, -10.0, -7.0, 8, 16, 6, 1.75);
-        m.body.set_pos(0.0, 5.0, 2.0);
-        let leg = |x: f32, z: f32| {
-            let mut l = Part::new(TEX64X32, 0, 16);
-            l.add_box(-2.0, 0.0, -2.0, 4, 6, 4, 0.5);
-            l.set_pos(x, 12.0, z);
-            l
-        };
-        m.back_right = leg(-3.0, 7.0);
-        m.back_left = leg(3.0, 7.0);
-        m.front_right = leg(-3.0, -5.0);
-        m.front_left = leg(3.0, -5.0);
-        m.sheep = true;
-        m
+        Self::from_parts(mc_model::defs::sheep_fur(), true)
     }
 
     /// `QuadrupedModel.setupAnimation` (and the sheep's `prepare`).
@@ -613,31 +421,7 @@ pub struct Chicken {
 
 impl Chicken {
     pub fn new() -> Self {
-        let n = 16;
-        let mut head = Part::new(TEX64X32, 0, 0);
-        head.add_box(-2.0, -6.0, -2.0, 4, 6, 3, 0.0);
-        head.set_pos(0.0, (-1 + n) as f32, -4.0);
-        let mut beak = Part::new(TEX64X32, 14, 0);
-        beak.add_box(-2.0, -4.0, -4.0, 4, 2, 2, 0.0);
-        beak.set_pos(0.0, (-1 + n) as f32, -4.0);
-        let mut waddle = Part::new(TEX64X32, 14, 4);
-        waddle.add_box(-1.0, -2.0, -3.0, 2, 2, 2, 0.0);
-        waddle.set_pos(0.0, (-1 + n) as f32, -4.0);
-        let mut body = Part::new(TEX64X32, 0, 9);
-        body.add_box(-3.0, -4.0, -3.0, 6, 8, 6, 0.0);
-        body.set_pos(0.0, n as f32, 0.0);
-        let mut right_leg = Part::new(TEX64X32, 26, 0);
-        right_leg.add_box(-1.0, 0.0, -3.0, 3, 5, 3, 0.0);
-        right_leg.set_pos(-2.0, (3 + n) as f32, 1.0);
-        let mut left_leg = Part::new(TEX64X32, 26, 0);
-        left_leg.add_box(-1.0, 0.0, -3.0, 3, 5, 3, 0.0);
-        left_leg.set_pos(1.0, (3 + n) as f32, 1.0);
-        let mut right_wing = Part::new(TEX64X32, 24, 13);
-        right_wing.add_box(0.0, 0.0, -3.0, 1, 4, 6, 0.0);
-        right_wing.set_pos(-4.0, (-3 + n) as f32, 0.0);
-        let mut left_wing = Part::new(TEX64X32, 24, 13);
-        left_wing.add_box(-1.0, 0.0, -3.0, 1, 4, 6, 0.0);
-        left_wing.set_pos(4.0, (-3 + n) as f32, 0.0);
+        let [head, body, right_leg, left_leg, right_wing, left_wing, beak, waddle] = mc_model::defs::chicken();
         Self { head, body, right_leg, left_leg, right_wing, left_wing, beak, waddle }
     }
 
@@ -714,30 +498,11 @@ pub struct Humanoid {
 impl Humanoid {
     /// `HumanoidModel(reduction, pivotPoint, textureWidth, textureHeight)`.
     pub fn base(kind: HumanoidKind, r: f32, pivot: f32, tw: i32, th: i32) -> Self {
-        let t = (tw, th);
-        let mut head = Part::new(t, 0, 0);
-        head.add_box(-4.0, -8.0, -4.0, 8, 8, 8, r);
-        head.set_pos(0.0, 0.0 + pivot, 0.0);
-        let mut hat = Part::new(t, 32, 0);
-        hat.add_box(-4.0, -8.0, -4.0, 8, 8, 8, r + 0.5);
-        hat.set_pos(0.0, 0.0 + pivot, 0.0);
-        let mut body = Part::new(t, 16, 16);
-        body.add_box(-4.0, 0.0, -2.0, 8, 12, 4, r);
-        body.set_pos(0.0, 0.0 + pivot, 0.0);
-        let mut right_arm = Part::new(t, 40, 16);
-        right_arm.add_box(-3.0, -2.0, -2.0, 4, 12, 4, r);
-        right_arm.set_pos(-5.0, 2.0 + pivot, 0.0);
-        let mut left_arm = Part::new(t, 40, 16);
-        left_arm.flipped = true;
-        left_arm.add_box(-1.0, -2.0, -2.0, 4, 12, 4, r);
-        left_arm.set_pos(5.0, 2.0 + pivot, 0.0);
-        let mut right_leg = Part::new(t, 0, 16);
-        right_leg.add_box(-2.0, 0.0, -2.0, 4, 12, 4, r);
-        right_leg.set_pos(-1.9, 12.0 + pivot, 0.0);
-        let mut left_leg = Part::new(t, 0, 16);
-        left_leg.flipped = true;
-        left_leg.add_box(-2.0, 0.0, -2.0, 4, 12, 4, r);
-        left_leg.set_pos(1.9, 12.0 + pivot, 0.0);
+        Self::from_parts(kind, mc_model::defs::humanoid(r, pivot, tw, th))
+    }
+
+    /// The parts (head, hat, body, right arm, left arm, right leg, left leg) of one of `mc_model::defs`' humanoids.
+    fn from_parts(kind: HumanoidKind, [head, hat, body, right_arm, left_arm, right_leg, left_leg]: [Part; 7]) -> Self {
         Self { kind, head, hat, body, right_arm, left_arm, right_leg, left_leg }
     }
 
@@ -758,53 +523,12 @@ impl Humanoid {
 
     /// `SkeletonModel(f)`.
     pub fn skeleton() -> Self {
-        let f = 0.0;
-        let mut m = Self::base(HumanoidKind::Skeleton, f, 0.0, 64, 32);
-        let t = (64, 32);
-        m.right_arm = Part::new(t, 40, 16);
-        m.right_arm.add_box(-1.0, -2.0, -1.0, 2, 12, 2, f);
-        m.right_arm.set_pos(-5.0, 2.0, 0.0);
-        m.left_arm = Part::new(t, 40, 16);
-        m.left_arm.flipped = true;
-        m.left_arm.add_box(-1.0, -2.0, -1.0, 2, 12, 2, f);
-        m.left_arm.set_pos(5.0, 2.0, 0.0);
-        m.right_leg = Part::new(t, 0, 16);
-        m.right_leg.add_box(-1.0, 0.0, -1.0, 2, 12, 2, f);
-        m.right_leg.set_pos(-2.0, 12.0, 0.0);
-        m.left_leg = Part::new(t, 0, 16);
-        m.left_leg.flipped = true;
-        m.left_leg.add_box(-1.0, 0.0, -1.0, 2, 12, 2, f);
-        m.left_leg.set_pos(2.0, 12.0, 0.0);
-        m
+        Self::from_parts(HumanoidKind::Skeleton, mc_model::defs::skeleton())
     }
 
     /// `EndermanModel()`.
     pub fn enderman() -> Self {
-        let var1 = -14.0f32;
-        let var2 = 0.0f32;
-        let mut m = Self::base(HumanoidKind::Enderman, 0.0, var1, 64, 32);
-        let t = (64, 32);
-        m.hat = Part::new(t, 0, 16);
-        m.hat.add_box(-4.0, -8.0, -4.0, 8, 8, 8, var2 - 0.5);
-        m.hat.set_pos(0.0, 0.0 + var1, 0.0);
-        m.body = Part::new(t, 32, 16);
-        m.body.add_box(-4.0, 0.0, -2.0, 8, 12, 4, var2);
-        m.body.set_pos(0.0, 0.0 + var1, 0.0);
-        m.right_arm = Part::new(t, 56, 0);
-        m.right_arm.add_box(-1.0, -2.0, -1.0, 2, 30, 2, var2);
-        m.right_arm.set_pos(-3.0, 2.0 + var1, 0.0);
-        m.left_arm = Part::new(t, 56, 0);
-        m.left_arm.flipped = true;
-        m.left_arm.add_box(-1.0, -2.0, -1.0, 2, 30, 2, var2);
-        m.left_arm.set_pos(5.0, 2.0 + var1, 0.0);
-        m.right_leg = Part::new(t, 56, 0);
-        m.right_leg.add_box(-1.0, 0.0, -1.0, 2, 30, 2, var2);
-        m.right_leg.set_pos(-2.0, 12.0 + var1, 0.0);
-        m.left_leg = Part::new(t, 56, 0);
-        m.left_leg.flipped = true;
-        m.left_leg.add_box(-1.0, 0.0, -1.0, 2, 30, 2, var2);
-        m.left_leg.set_pos(2.0, 12.0 + var1, 0.0);
-        m
+        Self::from_parts(HumanoidKind::Enderman, mc_model::defs::enderman())
     }
 
     /// `HumanoidModel.setupAnimation`.
@@ -1028,23 +752,8 @@ pub struct Creeper {
 
 impl Creeper {
     pub fn new(r: f32) -> Self {
-        let v = 4;
-        let mut head = Part::new(TEX64X32, 0, 0);
-        head.add_box(-4.0, -8.0, -4.0, 8, 8, 8, r);
-        head.set_pos(0.0, v as f32, 0.0);
-        let mut hat = Part::new(TEX64X32, 32, 0);
-        hat.add_box(-4.0, -8.0, -4.0, 8, 8, 8, r + 0.5);
-        hat.set_pos(0.0, v as f32, 0.0);
-        let mut body = Part::new(TEX64X32, 16, 16);
-        body.add_box(-4.0, 0.0, -2.0, 8, 12, 4, r);
-        body.set_pos(0.0, v as f32, 0.0);
-        let leg = |x: f32, z: f32| {
-            let mut l = Part::new(TEX64X32, 0, 16);
-            l.add_box(-2.0, 0.0, -2.0, 4, 6, 4, r);
-            l.set_pos(x, (12 + v) as f32, z);
-            l
-        };
-        Self { head, hat, body, right_back: leg(-2.0, 4.0), left_back: leg(2.0, 4.0), right_front: leg(-2.0, -4.0), left_front: leg(2.0, -4.0) }
+        let [head, hat, body, right_back, left_back, right_front, left_front] = mc_model::defs::creeper(r);
+        Self { head, hat, body, right_back, left_back, right_front, left_front }
     }
 
     pub fn render(&mut self, a: &Anim, scale: f32) {
@@ -1079,24 +788,7 @@ pub struct Spider {
 
 impl Spider {
     pub fn new() -> Self {
-        let r = 0.0;
-        let v = 15.0f32;
-        let mut head = Part::new(TEX64X32, 32, 4);
-        head.add_box(-4.0, -4.0, -8.0, 8, 8, 8, r);
-        head.set_pos(0.0, v, -3.0);
-        let mut neck = Part::new(TEX64X32, 0, 0);
-        neck.add_box(-3.0, -3.0, -3.0, 6, 6, 6, r);
-        neck.set_pos(0.0, v, 0.0);
-        let mut body = Part::new(TEX64X32, 0, 12);
-        body.add_box(-5.0, -4.0, -6.0, 10, 8, 12, r);
-        body.set_pos(0.0, v, 9.0);
-        let leg = |right: bool, z: f32| {
-            let mut l = Part::new(TEX64X32, 18, 0);
-            l.add_box(if right { -15.0 } else { -1.0 }, -1.0, -1.0, 16, 2, 2, r);
-            l.set_pos(if right { -4.0 } else { 4.0 }, v, z);
-            l
-        };
-        let legs = [leg(true, 2.0), leg(false, 2.0), leg(true, 1.0), leg(false, 1.0), leg(true, 0.0), leg(false, 0.0), leg(true, -1.0), leg(false, -1.0)];
+        let (head, neck, body, legs) = mc_model::defs::spider();
         Self { head, neck, body, legs }
     }
 
@@ -1161,20 +853,7 @@ pub struct Slime {
 
 impl Slime {
     pub fn new(v: i32) -> Self {
-        let mut body = Part::new(TEX64X32, 0, v);
-        body.add_box(-4.0, 16.0, -4.0, 8, 8, 8, 0.0);
-        let mut eyes = None;
-        if v > 0 {
-            body = Part::new(TEX64X32, 0, v);
-            body.add_box(-3.0, 17.0, -3.0, 6, 6, 6, 0.0);
-            let mut re = Part::new(TEX64X32, 32, 0);
-            re.add_box(-3.25, 18.0, -3.5, 2, 2, 2, 0.0);
-            let mut le = Part::new(TEX64X32, 32, 4);
-            le.add_box(1.25, 18.0, -3.5, 2, 2, 2, 0.0);
-            let mut mouth = Part::new(TEX64X32, 32, 8);
-            mouth.add_box(0.0, 21.0, -3.5, 1, 1, 1, 0.0);
-            eyes = Some((re, le, mouth));
-        }
+        let (body, eyes) = mc_model::defs::slime(v);
         Self { body, eyes }
     }
 
@@ -1317,6 +996,7 @@ impl Bat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mc_model::CuboidBox;
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-6
@@ -1443,5 +1123,94 @@ mod tests {
         p.setup(&Anim::default());
         assert!(near(p.right_arm.rotation_x, 0.0) && near(p.right_leg.z, 0.1));
         assert_eq!((p.left_arm.x, p.left_arm.y), (5.0, 2.0));
+    }
+
+    // ---- the shared model data (`mc-model`, used by the World Studio's turntable) equals what the client draws
+
+    fn pose_of(p: &Part) -> [f32; 6] {
+        [p.x, p.y, p.z, p.rotation_x, p.rotation_y, p.rotation_z]
+    }
+
+    /// The same boxes, quads (positions, texture coordinates, normals), pivot, pose, flip and children.
+    fn same_part(key: &str, i: usize, shared: &Part, client: &Part) {
+        assert_eq!(shared.boxes.len(), client.boxes.len(), "{key} part {i}: boxes");
+        for (a, b) in shared.boxes.iter().zip(&client.boxes) {
+            assert_eq!(a.quads, b.quads, "{key} part {i}: quads");
+        }
+        for (k, (a, b)) in pose_of(shared).iter().zip(pose_of(client)).enumerate() {
+            assert!((a - b).abs() < 1e-5, "{key} part {i}: pose {k}: {a} vs {b}");
+        }
+        assert_eq!((shared.flipped, shared.visible, shared.children.len()), (client.flipped, client.visible, client.children.len()), "{key} part {i}");
+        for (a, b) in shared.children.iter().zip(&client.children) {
+            same_part(key, i, a, b);
+        }
+    }
+
+    fn same_model(key: &str, client: &[&Part]) {
+        let m = mc_model::model_for_base(key).unwrap_or_else(|| panic!("{key}: no shared model"));
+        assert_eq!(m.parts.len(), client.len(), "{key}: part count");
+        for (i, (a, b)) in m.parts.iter().zip(client).enumerate() {
+            same_part(key, i, a, b);
+        }
+    }
+
+    /// Every base mob with a shared neutral-pose model is posed by the client's own `setupAnimation` code the same way (`Anim::default()`:
+    /// no walk, no turn), part for part. The spiders' legs are posed inside their `render` (GL), so those are checked against the constants.
+    #[test]
+    fn the_shared_models_equal_what_the_client_poses() {
+        use crate::animal_models::Wolf;
+        use crate::mob_models::Villager;
+        let a = Anim::default();
+        for key in ["pig", "cow", "mooshroom", "sheep"] {
+            let mut q = match key {
+                "pig" => Quadruped::pig(0.0),
+                "sheep" => Quadruped::sheep(),
+                _ => Quadruped::cow(),
+            };
+            q.setup(&a);
+            same_model(key, &[&q.head, &q.body, &q.back_right, &q.back_left, &q.front_right, &q.front_left]);
+        }
+        let mut c = Chicken::new();
+        c.setup(&a);
+        same_model("chicken", &[&c.head, &c.beak, &c.waddle, &c.body, &c.right_leg, &c.left_leg, &c.right_wing, &c.left_wing]);
+        let mut w = Wolf::new();
+        w.prepare(&a);
+        w.tail.rotation_x = a.bob;
+        same_model("wolf", &[&w.head, &w.body, &w.back_right, &w.back_left, &w.front_right, &w.front_left, &w.tail, &w.neck]);
+        for (key, mut h) in [("zombie", Humanoid::zombie()), ("zombie_pigman", Humanoid::zombie()), ("skeleton", Humanoid::skeleton()), ("enderman", Humanoid::enderman())] {
+            h.setup(&a);
+            same_model(key, &[&h.head, &h.body, &h.right_arm, &h.left_arm, &h.right_leg, &h.left_leg, &h.hat]);
+        }
+        let cr = Creeper::new(0.0);
+        same_model("creeper", &[&cr.head, &cr.body, &cr.right_back, &cr.left_back, &cr.right_front, &cr.left_front]);
+        let sp = Spider::new();
+        let mut parts: Vec<&Part> = vec![&sp.head, &sp.neck, &sp.body];
+        parts.extend(sp.legs.iter());
+        let m = mc_model::model_for_base("spider").unwrap();
+        for (i, (s, c)) in m.parts.iter().zip(&parts).enumerate() {
+            assert_eq!(s.boxes.len(), c.boxes.len());
+            for (x, y) in s.boxes.iter().zip(&c.boxes) {
+                assert_eq!(x.quads, y.quads, "spider part {i}");
+            }
+            assert_eq!((s.x, s.y, s.z), (c.x, c.y, c.z));
+        }
+        // the legs are splayed in the pose (SpiderModel.setupAnimation: +-pi/4 about z, a twist about y)
+        let var8 = (std::f64::consts::PI / 4.0) as f32;
+        assert!(near(m.parts[3].rotation_z, -var8) && near(m.parts[4].rotation_z, var8));
+        assert_eq!(mc_model::model_for_base("cave_spider").unwrap().scale, 0.7);
+        let sl = Slime::new(16);
+        let (re, le, mouth) = sl.eyes.as_ref().unwrap();
+        same_model("slime", &[&sl.body, re, le, mouth]);
+        let outer = Slime::new(0);
+        let shell = mc_model::model_for_base("slime").unwrap().shell;
+        assert_eq!(shell.len(), 1);
+        same_part("slime shell", 0, &shell[0], &outer.body);
+        let mut v = Villager::new(0.0);
+        v.setup(&a);
+        same_model("villager", &[&v.head, &v.body, &v.right_leg, &v.left_leg, &v.arms]);
+        // every key the Studio can show has a model
+        for key in mc_model::SUPPORTED {
+            assert!(mc_model::model_for_base(key).is_some(), "{key}");
+        }
     }
 }

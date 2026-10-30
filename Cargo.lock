@@ -441,6 +441,7 @@ dependencies = [
  "mc-core",
  "mc-golden",
  "mc-jvm",
+ "mc-model",
  "mc-net",
  "mc-server",
  "mc-settings",
@@ -1657,6 +1658,10 @@ version = "0.1.0"
 dependencies = [
  "mc-golden",
 ]
+
+[[package]]
+name = "mc-model"
+version = "0.1.0"
 
 [[package]]
 name = "mc-net"
@@ -4150,6 +4155,7 @@ dependencies = [
  "mc-content",
  "mc-core",
  "mc-jvm",
+ "mc-model",
  "mc-worldgen-config",
  "png",
  "rfd",
