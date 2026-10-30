@@ -98,7 +98,9 @@ VANILLA_LOOK_ENV = {"MC_OPT_ITEM_MODEL_FIX": "off", "MC_ITEM_MODEL_FIX": "0",
                     # BP-3: the modern F3 layout (the scenes with debug=1 compare 1.6.4's text)
                     "MC_OPT_BP_MODERN_F3": "off",
                     # BP-4: the modern statistics screen (the stats scenes compare 1.6.4's screen; the xui_stats_modern scenes set it on)
-                    "MC_OPT_MODERN_STATS_SCREEN": "off"}
+                    "MC_OPT_MODERN_STATS_SCREEN": "off",
+                    # the Backports master switch: new blocks grow the block atlas (stained glass, observers ...)
+                    "MC_OPT_BACKPORTS": "off"}
 
 # fixed for every capture (scenes may override): no sound, no pause when the window is not focused, no view bobbing,
 # no particles (rain splashes and smoke spawn from unseeded Randoms: not reproducible)
