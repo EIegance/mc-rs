@@ -253,7 +253,7 @@ mod tests {
         let ids: Vec<i32> = (0..w * h)
             .map(|_| {
                 s = s.wrapping_mul(1664525).wrapping_add(1013904223);
-                ((s >> 28) % 3 == 0) as i32
+                (s >> 28).is_multiple_of(3) as i32
             })
             .collect();
         let seeds: Vec<(i32, i32)> = (0..h)

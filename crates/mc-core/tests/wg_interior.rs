@@ -117,7 +117,7 @@ fn the_field_does_not_depend_on_the_order_it_is_asked_in() {
             let (x, z) = (-70 + i % 150, -70 + i / 150);
             assert_eq!(b.interior_distances(x, z, 1, 1).unwrap().0[0], win[i as usize], "cell ({x}, {z})");
         }
-        assert!(win.iter().any(|&d| d == 0.0) && win.iter().any(|&d| d > 60.0), "the window has edges and some depth");
+        assert!(win.contains(&0.0) && win.iter().any(|&d| d > 60.0), "the window has edges and some depth");
     });
 }
 
