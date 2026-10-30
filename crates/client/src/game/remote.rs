@@ -404,6 +404,7 @@ pub(super) fn tick_riding(r: &mut RemoteGame, w: &mut World, b: &mut PlayerEntit
     }
     let (sideways, forward) = ride_input(keys);
     r.net.entities.local_ride = Some((forward, yaw));
+    r.net.entities.local_ride_side = sideways;
     r.net.send_ride(yaw, pitch, b.base.on_ground, sideways, forward, keys.jump, keys.sneak);
     true
 }
@@ -1679,6 +1680,11 @@ impl Game {
         // riding (`startRiding`): the rider is where the vehicle puts it (`updateRiderPosition`: its mounted offset of -0.3 plus the
         // player's offset of 1.62 - 0.5), only the angles and the input go out
         r.net.entities.local_ride = None;
+        // `bp_boats`: the driver's view turns with the boat (within 105 degrees of its heading)
+        if let Some((turn, boat_yaw)) = r.net.entities.ride_turn.take() {
+            self.yaw = mc_core::bp_ext::boats::camera_after_turn(self.yaw, turn, boat_yaw);
+            b.base.yaw = self.yaw;
+        }
         // (the local player's place and eye height, for what looks at it)
         r.net.entities.own_pos = Some((b.base.x, b.base.y, b.base.z, 0.12));
         r.net.entities.own_box = Some(b.base.shape);

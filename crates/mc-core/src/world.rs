@@ -116,6 +116,8 @@ pub use tick::Weather;
 mod rails;
 mod vehicles;
 mod boats;
+mod boats_modern;
+pub use boats_modern::DriveMove;
 mod hanging;
 mod anvil;
 mod reinforce;
@@ -3285,6 +3287,9 @@ mod bp6_tests;
 #[cfg(test)]
 #[path = "world/bp7_tests.rs"]
 mod bp7_tests;
+#[cfg(test)]
+#[path = "world/bp8_tests.rs"]
+mod bp8_tests;
 #[cfg(test)]
 #[path = "world/bp10_tests.rs"]
 mod bp10_tests;

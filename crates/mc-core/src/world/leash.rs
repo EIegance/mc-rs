@@ -658,7 +658,8 @@ impl World {
         }
         // A led boat that nobody steers drifts to a stop like a modern boat (water friction 0.9 a tick; 1.6.4's boat keeps 0.99 and would coast past its
         // holder at full speed after every tug).
-        if !rider {
+        // (modern boats have that friction in their own physics)
+        if !rider && !crate::bp_ext::boats::on(self.backports) {
             b.base.velocity_x *= leads::EMPTY_BOAT_DRAG;
             b.base.velocity_z *= leads::EMPTY_BOAT_DRAG;
         }

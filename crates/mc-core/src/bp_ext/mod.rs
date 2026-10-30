@@ -5,6 +5,7 @@
 
 pub mod arrow;
 pub mod blocks;
+pub mod boats;
 pub mod building;
 pub mod explosion;
 pub mod fishing;
