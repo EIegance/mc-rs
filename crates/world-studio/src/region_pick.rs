@@ -452,7 +452,7 @@ pub fn interact(ctx: &egui::Context, resp: &egui::Response, pick: &mut RegionPic
         }
     }
     // ---- keys: the arrows move the face that was taken last
-    if let (Some(fc), false) = (pick.face, ctx.wants_keyboard_input()) {
+    if let (Some(fc), false) = (pick.face, ctx.egui_wants_keyboard_input()) {
         if pick.defined() && (resp.hovered() || resp.dragged() || pick.picking) {
             let d = ctx.input(|i| {
                 let step = if i.modifiers.shift { 8 } else { 1 };
@@ -469,7 +469,7 @@ pub fn interact(ctx: &egui::Context, resp: &egui::Response, pick: &mut RegionPic
             }
         }
     }
-    if pick.picking && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if pick.picking && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         pick.clear();
     }
     out

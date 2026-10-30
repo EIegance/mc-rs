@@ -339,7 +339,7 @@ impl Turntable {
     /// Returns false, drawing nothing, for a mob without a model here.
     pub fn show(&mut self, ui: &mut egui::Ui, base: &mc_content::entities::Base, scale: f32, skin: Option<Skin>) -> bool {
         let want = (base.key.to_string(), scale.to_bits());
-        if mc_model::model_for_base(base.key).is_none() {
+        if !mc_model::SUPPORTED.contains(&base.key) {
             return false;
         }
         let skin = skin.or_else(|| self.vanilla_skin(base.texture));
