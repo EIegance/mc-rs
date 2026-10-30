@@ -112,7 +112,7 @@ pub fn control(delta_rotation: &mut f32, i: Input) -> (f32, f32) {
 pub fn float(status: Status, water_level: f64, bottom: f64, height: f64, vy: f64, land_friction: f32, player: bool) -> (f32, f64) {
     let mut e = -GRAVITY;
     let mut f = 0.0;
-    let mut inv = 0.05f32;
+    let mut inv;
     match status {
         Status::InWater => {
             f = (water_level - bottom) / height;
