@@ -70,9 +70,12 @@ fn a_full_grid_falls_back_to_the_hotbar() {
     assert!(inv.items[9].is_none());
     assert!(menu.grid.iter().take(9).all(|g| size_of(g) == 64), "the grid is untouched");
 
-    // a matching stone stack that is already full is no room either
+    // a matching stone stack that is already full is no room either (the other grid slots are full too)
     let (mut inv, mut menu) = table();
     menu.grid[0] = stack(STONE, 64);
+    for g in menu.grid.iter_mut().skip(1) {
+        *g = stack(GRASS, 64);
+    }
     inv.items[9] = stack(STONE, 3);
     shift(&mut inv, &mut menu, 10, CRAFT_SHIFT_BUTTON);
     assert_eq!(size_of(&menu.grid[0]), 64);
@@ -81,8 +84,12 @@ fn a_full_grid_falls_back_to_the_hotbar() {
 
 #[test]
 fn a_part_that_fits_the_grid_goes_there_and_the_rest_to_the_hotbar() {
+    // the grid has room for two in its stone stack and nowhere else: the other slots are full of grass
     let (mut inv, mut menu) = table();
     menu.grid[0] = stack(STONE, 62);
+    for g in menu.grid.iter_mut().skip(1) {
+        *g = stack(GRASS, 64);
+    }
     inv.items[9] = stack(STONE, 5);
     shift(&mut inv, &mut menu, 10, CRAFT_SHIFT_BUTTON);
     assert_eq!(size_of(&menu.grid[0]), 64, "two fill the grid's stack");
