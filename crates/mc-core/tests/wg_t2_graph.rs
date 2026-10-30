@@ -221,7 +221,7 @@ fn free_graph() -> Graph {
         node(6, NodeKind::Mix, &[], &[("a", 5), ("b", 1), ("mask", 3)]),
         node(7, NodeKind::BiomeHeight, &[], &[]),
         node(8, NodeKind::Add, &[], &[("a", 7), ("b", 6)]),
-        node(9, NodeKind::SlopeMask, &[("lo", 0.1), ("hi", 3.0), ("softness", 0.3)], &[("in", 8)]),
+        node(9, NodeKind::SlopeMask, &[("lo", 0.05), ("hi", 1.5), ("softness", 0.3)], &[("in", 6)]),
         node(10, NodeKind::Multiply, &[], &[("a", 9), ("b", 4)]),
         node(11, NodeKind::Add, &[], &[("a", 8), ("b", 10)]),
         node(12, NodeKind::OutGround, &[("mode", 1.0)], &[("height", 11)]),
@@ -238,6 +238,31 @@ fn a_free_graph_shapes_terrain_deterministically_in_any_order() {
     let b = blocks(&cfg, at, 5, true);
     assert!(a == b, "chunk order changed the terrain");
     assert!(a != blocks(&config(None), at, 5, false), "the graph changed nothing");
+}
+
+/// A slope mask must not depend on the window the columns were made in (a chunk border is the edge of a window): two windows that overlap
+/// agree on the columns they share.
+#[test]
+fn a_slope_mask_is_the_same_whichever_window_makes_it() {
+    let cfg = checked(config(Some(biome(None, Some(free_graph())))));
+    let preview = |x0: f64, z0: f64| mc_core::overworld::terrain_graph_preview(&cfg, SEED, ID, Some(9), x0, z0, 8, 8, 16.0).expect("the graph compiles");
+    let (a, b) = (preview(0.0, 0.0), preview(64.0, 32.0));
+    let mut shared = 0;
+    let mut varied = false;
+    for j in 2..8 {
+        for i in 4..8 {
+            let (va, vb) = (a[j * 8 + i], b[(j - 2) * 8 + (i - 4)]);
+            assert_eq!(va, vb, "column ({i},{j}) of the first window");
+            shared += 1;
+            varied |= va != a[0];
+        }
+    }
+    assert_eq!(shared, 24);
+    assert!(varied, "the slope mask is flat");
+    // (the mask reads the biome height through a node that needs it: refused)
+    let mut bad = free_graph();
+    bad.nodes.iter_mut().find(|n| n.id == 9).unwrap().inputs.insert("in".into(), 8);
+    assert!(!bad.problems(GraphDomain::Terrain).is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

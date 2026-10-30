@@ -564,6 +564,24 @@ impl Graph {
         Ok(order)
     }
 
+    /// Whether the value of node `id` depends on the position alone (noise, cells, curves, math, constants), not on the biome's height, its
+    /// roughness, the interior distance or the stretched world.
+    pub fn position_only(&self, id: u16) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack = vec![id];
+        while let Some(i) = stack.pop() {
+            if !seen.insert(i) {
+                continue;
+            }
+            let Some(n) = self.node(i) else { continue };
+            if matches!(n.kind, NodeKind::BiomeHeight | NodeKind::BiomeRoughness | NodeKind::InteriorDistance | NodeKind::Rise | NodeKind::Peak) || (n.kind == NodeKind::Terrace && n.param("world") == 1.0) {
+                return false;
+            }
+            stack.extend(n.inputs.values().copied());
+        }
+        true
+    }
+
     /// The widest interior distance (blocks) the graph reads (`None` without an interior distance node the output depends on).
     pub fn interior_cap(&self) -> Option<f32> {
         let order = self.eval_order().ok()?;
@@ -663,6 +681,9 @@ impl Graph {
             }
             if n.curve.windows(2).any(|w| w[0].at > w[1].at) {
                 err(format!("{p}.curve"), "points must be sorted by 'at'".into());
+            }
+            if n.kind == NodeKind::SlopeMask && n.inputs.get("in").is_some_and(|src| !self.position_only(*src)) {
+                err(format!("{p}.in.in"), "a slope mask reads values that depend on the position alone (noise, cells, curves, math), not the biome height, roughness or interior distance".into());
             }
             if n.kind == NodeKind::OutGround && n.curve.len() > 1 {
                 // a height warp may rise at most 0.95 blocks per block (as a classic y curve), or the world folds over itself

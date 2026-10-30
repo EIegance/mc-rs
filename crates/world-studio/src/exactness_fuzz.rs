@@ -440,7 +440,7 @@ fn random_terrain_graph(r: &mut Rng) -> mc_worldgen_config::Graph {
             7 => add(&mut g, NodeKind::Terrace, &[("step", r.log(2.0, 64.0)), ("smoothness", r.f64(0.0, 1.0)), ("world", r.i32(0, 1) as f64)], &[("in", a)]),
             8 => add(&mut g, NodeKind::HeightMask, &[("lo", r.f64(-50.0, 50.0)), ("hi", r.f64(50.0, 150.0)), ("falloff", r.f64(0.0, 60.0))], &[("in", a)]),
             9 => add(&mut g, NodeKind::NoiseMask, &[("threshold", r.f64(-1.0, 1.0)), ("softness", r.f64(0.05, 1.0))], &[("in", a)]),
-            10 => add(&mut g, NodeKind::SlopeMask, &[("lo", r.f64(0.0, 2.0)), ("hi", r.f64(2.0, 10.0)), ("softness", r.f64(0.0, 2.0))], &[("in", a)]),
+            10 => add(&mut g, NodeKind::SlopeMask, &[("lo", r.f64(0.0, 2.0)), ("hi", r.f64(2.0, 10.0)), ("softness", r.f64(0.0, 2.0))], &[("in", pool[0])]),
             _ => add(&mut g, NodeKind::Remap, &[("in_lo", -1.0), ("in_hi", 1.0), ("out_lo", r.f64(-40.0, 0.0)), ("out_hi", r.f64(0.0, 80.0)), ("clamp", r.i32(0, 1) as f64)], &[("in", a)]),
         };
         pool.push(id);

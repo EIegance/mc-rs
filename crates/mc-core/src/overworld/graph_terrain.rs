@@ -46,6 +46,8 @@ pub(super) struct TerrainGraph {
     damp: Option<usize>,
     over: Option<usize>,
     absolute: bool,
+    /// Some node is a slope mask: the program runs on a grid one column wider on every side (see [`TerrainGraph::run`]).
+    has_slope: bool,
     /// The y warp (a classic y height curve) the output node holds.
     pub(super) y_curve: Option<HeightCurve>,
 }
@@ -183,11 +185,34 @@ impl TerrainGraph {
             reg_of.insert(id, ops.len());
             ops.push(op);
         }
-        Some(Self { ops, noises, height: height?, gap, damp, over, absolute, y_curve })
+        let has_slope = ops.iter().any(|o| matches!(o, Op::SlopeMask(..)));
+        Some(Self { ops, noises, height: height?, gap, damp, over, absolute, has_slope, y_curve })
     }
 
-    /// Runs the program over the columns.
+    /// Runs the program over the columns. A slope mask reads the columns next to a column, which at the border of the grid lie outside it (and
+    /// are the next chunk's), so such a program runs on a grid one column wider on every side and the answer is cropped: a column's slope is
+    /// then the same whichever chunk makes it. (A slope mask only reads position-based values, which the validator checks, so the context of the
+    /// extra columns, a copy of their neighbours', is never used.)
     pub(super) fn run(&self, c: &ColumnCtx) -> GraphOut {
+        if !self.has_slope {
+            return self.run_grid(c);
+        }
+        let (ew, eh) = (c.sx + 2, c.sz + 2);
+        let at = |k: usize| -> usize {
+            let (i, j) = ((k / eh) as i32 - 1, (k % eh) as i32 - 1);
+            (i.clamp(0, c.sx as i32 - 1) as usize) * c.sz + j.clamp(0, c.sz as i32 - 1) as usize
+        };
+        let pad = |src: &[f64]| -> Vec<f64> { (0..ew * eh).map(|k| src[at(k)]).collect() };
+        let (h0, v, stretch) = (pad(c.h0), pad(c.v), pad(c.stretch));
+        let dist: Vec<f32> = if c.dist.is_empty() { Vec::new() } else { (0..ew * eh).map(|k| c.dist[at(k)]).collect() };
+        let own: Vec<i32> = if c.own.is_empty() { Vec::new() } else { (0..ew * eh).map(|k| c.own[at(k)]).collect() };
+        let ext = ColumnCtx { h0: &h0, v: &v, stretch: &stretch, dist: &dist, own: &own, biome: c.biome, x: c.x - 1, z: c.z - 1, sx: ew, sz: eh, sea: c.sea, spacing: c.spacing };
+        let out = self.run_grid(&ext);
+        let crop = |src: &[f64]| -> Vec<f64> { (0..c.sx * c.sz).map(|k| src[((k / c.sz) + 1) * eh + (k % c.sz) + 1]).collect() };
+        GraphOut { offset: crop(&out.offset), gap: crop(&out.gap), damp: crop(&out.damp), over: crop(&out.over) }
+    }
+
+    fn run_grid(&self, c: &ColumnCtx) -> GraphOut {
         let n = c.sx * c.sz;
         let grids: Vec<Vec<f64>> = self.noises.iter().map(|o| o.grid(c.x, c.z, c.sx as i32, c.sz as i32, c.spacing)).collect();
         let mut regs = vec![0f64; self.ops.len() * n];
