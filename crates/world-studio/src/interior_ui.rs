@@ -362,7 +362,8 @@ pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, biome: &Value, ops: &mut Vec<Op>) 
     ui.label("   Summit crags").on_hover_text("A ridged or billow noise whose amplitude grows with the rise: the flanks stay smooth and the top gets crags.");
     ui.vertical(|ui| {
         let mut on = has("summit");
-        if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut on, if on { "on" } else { "off" })).changed() {
+        let label = if on { "on" } else { "off" };
+        if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut on, label)).changed() {
             ops.extend(set_part(cx.cur, sel, "summit", on.then(|| json!({"ridged": true, "scale": 64.0, "amplitude": 25.0, "octaves": 3}))));
         }
     });
@@ -388,7 +389,8 @@ pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, biome: &Value, ops: &mut Vec<Op>) 
     ui.label("   Sharpness").on_hover_text("Keeps the flanks lower and the last stretch steeper (the rise to a higher power): a peak instead of a dome.");
     ui.vertical(|ui| {
         let mut on = has("sharpness");
-        if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut on, if on { "on" } else { "off" })).changed() {
+        let label = if on { "on" } else { "off" };
+        if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut on, label)).changed() {
             ops.extend(set_part(cx.cur, sel, "sharpness", on.then(|| json!(0.5))));
         }
     });
