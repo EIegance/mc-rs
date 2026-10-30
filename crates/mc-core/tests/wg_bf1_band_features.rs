@@ -187,6 +187,7 @@ fn zz_debug() {
         assert!(d.ensure_deep_biome());
         let mut w = world(d, Some(WorldBounds::TALL));
         println!("deep presence {:?} id {:?} block {}", w.band_presence(0, 0), w.band_id_at(5, -50, 5), w.get_block(5, -50, 5));
+        panic!("debug output");
     });
 }
 
