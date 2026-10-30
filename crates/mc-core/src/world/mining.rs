@@ -673,7 +673,7 @@ const PLACEABLE_ITEMS: [i32; 163] = [
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
 pub fn is_placeable_item(id: i32) -> bool {
-    PLACEABLE_ITEMS.contains(&id)
+    PLACEABLE_ITEMS.contains(&id) || crate::bp_ext::blocks::is_block(id)
 }
 
 /// Whether `block_item_use_on` handles the item `id` at all: the block items above and the items whose own `useOn`
@@ -718,6 +718,12 @@ impl World {
                 "NoteBlock" => {
                     self.note_use(x, y, z);
                     return BlockUse::Used;
+                }
+                // `bp_inverted_detector`: a right-click turns a daylight detector inside out (and an inverted one back)
+                "DaylightDetectorBlock" => {
+                    if self.daylight_detector_use(x, y, z) {
+                        return BlockUse::Used;
+                    }
                 }
                 "RepeaterBlock" => {
                     self.repeater_use(x, y, z);

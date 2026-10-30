@@ -80,7 +80,7 @@ fn shaped_at(g: &Grid, w: usize, h: usize, items: &[Option<(i32, i32)>], ox: usi
 }
 
 /// `ShapedRecipe.matches(inventory, world)`: every offset, mirrored first.
-fn shaped(g: &Grid, w: usize, h: usize, items: &[Option<(i32, i32)>]) -> bool {
+pub(crate) fn shaped(g: &Grid, w: usize, h: usize, items: &[Option<(i32, i32)>]) -> bool {
     for ox in 0..=(3 - w) {
         for oy in 0..=(3 - h) {
             if shaped_at(g, w, h, items, ox, oy, true) || shaped_at(g, w, h, items, ox, oy, false) {
@@ -92,7 +92,7 @@ fn shaped(g: &Grid, w: usize, h: usize, items: &[Option<(i32, i32)>]) -> bool {
 }
 
 /// `ShapelessRecipe.matches`: each item (row by row) takes the first remaining ingredient it fits.
-fn shapeless(g: &Grid, items: &[(i32, i32)]) -> bool {
+pub(crate) fn shapeless(g: &Grid, items: &[(i32, i32)]) -> bool {
     let mut left: Vec<(i32, i32)> = items.to_vec();
     for y in 0..3 {
         for x in 0..3 {
@@ -492,5 +492,10 @@ pub fn result_in(width: usize, height: usize, items: &mut [Option<ItemStack>], m
         Some(m) => m.backports(),
         None => crate::bp_ext::render::current(),
     };
+    // (the backport blocks' recipes, `bp_ext::blocks::RECIPES`, then the re-dye)
+    let g = Grid { width, height, items: &*items };
+    if let Some(r) = crate::bp_ext::blocks::craft(backports, &g) {
+        return Some(r);
+    }
     crate::bp_ext::recipes::dye_wool(backports, items)
 }

@@ -179,6 +179,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         // the dragon egg, the trapped chest, the weighted plates, the daylight detector, the hopper and the dropper: no
         // `getDropItem` / `getBaseDropCount` of their own, so themselves
         7 | 84 | 95 | 107 | 116 | 122 | 146 | 147 | 148 | 151 | 154 | 158 => Drop::Item(id, 0),
+        // an inverted daylight detector (`bp_ext::blocks`) gives a normal one
+        205 => Drop::Item(151, 0),
         // the end portal frame (`getDropItem` 0: the chance roll, no item)
         120 => Drop::Item(0, 0),
         // the end portal, the command block and the liquids (`getBaseDropCount` 0); the skull (`dropItems` is empty: its

@@ -31,7 +31,11 @@ pub fn by_id(id: i32) -> Option<&'static ItemProps> {
     if id == 19 && crate::bp_ext::sponge::active() {
         return Some(&SPONGE_SUBTYPE_ITEM);
     }
-    ITEMS.binary_search_by_key(&id, |p| p.id).ok().map(|i| &ITEMS[i])
+    match ITEMS.binary_search_by_key(&id, |p| p.id) {
+        Ok(i) => Some(&ITEMS[i]),
+        // (the backports' block items, 200..=231, in `bp_ext::blocks`)
+        Err(_) => crate::bp_ext::blocks::item_props(id),
+    }
 }
 
 /// `Enchantment.ALL`.

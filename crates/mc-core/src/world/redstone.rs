@@ -222,7 +222,8 @@ impl World {
                 self.chest_entity(x, y, z).map_or(0, |c| c.viewers.clamp(0, 15))
             }
             // DaylightDetectorBlock: getSignal = the metadata, no direct signal
-            151 => {
+            // (and the inverted one of `bp_ext::blocks`, the same block with another id)
+            151 | 205 => {
                 if direct { 0 } else { self.get_block_metadata(x, y, z) }
             }
             // RedstoneBlock: getSignal 15, no direct signal
@@ -801,7 +802,7 @@ impl World {
             351 | 406 => 0.2,
             // the dried sponge (`bp_sponge`; no other recipe makes one)
             19 if crate::bp_ext::sponge::active() => crate::bp_ext::sponge::SMELT_XP,
-            _ => 0.0,
+            _ => crate::bp_ext::blocks::smelting_xp(result).unwrap_or(0.0),
         }
     }
 
@@ -867,7 +868,7 @@ impl World {
         if input.id == crate::bp_ext::sponge::SPONGE {
             return (input.metadata & crate::bp_ext::sponge::WET != 0 && crate::bp_ext::sponge::active()).then(|| ItemStack::new(19, 1, 0));
         }
-        Self::smelting_result(input.id)
+        Self::smelting_result(input.id).or_else(|| crate::bp_ext::blocks::smelting_result(input.id))
     }
 
     /// `FurnaceBlockEntity.canCook`.

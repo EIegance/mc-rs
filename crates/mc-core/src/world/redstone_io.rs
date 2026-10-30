@@ -523,7 +523,7 @@ impl World {
 
     /// `DaylightDetectorBlockEntity.tick`: every 20th world tick the output is recomputed.
     pub(super) fn daylight_tick(&mut self, x: i32, y: i32, z: i32) {
-        if self.time % 20 == 0 && self.get_block(x, y, z) == 151 {
+        if self.time % 20 == 0 && matches!(self.get_block(x, y, z), 151 | 205) {
             self.daylight_update_output_state(x, y, z);
         }
     }
@@ -531,13 +531,21 @@ impl World {
     /// `DaylightDetectorBlock.updateOutputState` (a dimension with a sky): the sky light less the ambient darkness,
     /// scaled by the cosine of the sun angle eased a fifth of the way towards noon / midnight, rounded, 0..15, stored
     /// as the metadata (flags 3) when it changes.
-    fn daylight_update_output_state(&mut self, x: i32, y: i32, z: i32) {
+    pub(super) fn daylight_update_output_state(&mut self, x: i32, y: i32, z: i32) {
         // (`if (!world.dimension.noSky)`: the Nether and the End leave the metadata as it is)
         if !self.has_sky_light {
             return;
         }
         let m = self.get_block_metadata(x, y, z);
         let light = self.get_light(LightType::Sky, x, y, z) - self.ambient_darkness;
+        // (`bp_inverted_detector`: an inverted detector, 205, gives the dark side of the sky light with no sun angle: ref 1.21.7 `updateSignalStrength`)
+        if self.get_block(x, y, z) == crate::bp_ext::blocks::INVERTED_DETECTOR {
+            let v = crate::bp_ext::blocks::inverted_output(self.get_light(LightType::Sky, x, y, z), self.ambient_darkness);
+            if m != v {
+                self.set_block_metadata(x, y, z, v, 3);
+            }
+            return;
+        }
         let mut a = self.time_of_day(1.0) * PI_F * 2.0;
         if a < PI_F {
             a += (0.0 - a) * 0.2;

@@ -4,6 +4,7 @@
 //! nothing, draws nothing, sends nothing when it is off).
 
 pub mod arrow;
+pub mod blocks;
 pub mod building;
 pub mod explosion;
 pub mod fishing;
@@ -27,4 +28,5 @@ pub fn set_process_flags(b: mc_backports::Backports) {
     mushroom::set_subtypes(b.is(mc_backports::Feature::MushroomSilk));
     sponge::set_active(b.is(mc_backports::Feature::Sponge));
     fishing::set_enchants_active(b.is(mc_backports::Feature::FishingEnchants));
+    blocks::set_active(b);
 }
