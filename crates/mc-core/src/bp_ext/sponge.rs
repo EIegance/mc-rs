@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn water_behind_a_wall_is_not_reached() {
         // a pool whose cells touch the sponge only through a solid cell
-        let pool = |x: i32, y: i32, z: i32| y == 64 && z == 0 && x >= 2 && x <= 4;
+        let pool = |x: i32, y: i32, z: i32| y == 64 && z == 0 && (2..=4).contains(&x);
         assert!(absorbed((0, 64, 0), pool).is_empty(), "x = 1 is not water, so the search ends");
     }
 
