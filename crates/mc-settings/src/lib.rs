@@ -26,7 +26,7 @@ pub mod ext_files;
 pub mod file;
 mod registry;
 
-pub use registry::{LAUNCHER_DIFFERENCES, PAGES, SETTINGS};
+pub use registry::{LAUNCHER_DIFFERENCES, PAGES, SERVER_DIFFERENCES, SETTINGS};
 
 /// The most controls plus navigation buttons one page shows (6 rows of vanilla's two-column grid).
 pub const MAX_CONTROLS: usize = 12;
@@ -82,6 +82,8 @@ pub enum PageId {
     WorldGen,
     /// The dedicated server's mob rules (Server Manager only; the Server page holds twelve already): the endermen's block griefing, the snow golems' damage.
     MobRules,
+    /// The dedicated server's client update service (Server Manager only; the Server page holds twelve already).
+    ClientUpdates,
 }
 
 /// One page.

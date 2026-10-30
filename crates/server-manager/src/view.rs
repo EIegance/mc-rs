@@ -35,6 +35,10 @@ pub struct ProfileView {
     pub ext_selected: String,
     /// The Content tab (ST-3).
     pub content: crate::ui_content::State,
+    /// SRV-UPDATE: the server's view of its update folders (its own and this install's) and the card shown on the main page.
+    pub update_srv: std::sync::Arc<mc_update::server::UpdateServer>,
+    pub update_card: crate::client_update::CardInfo,
+    update_card_at: f64,
 }
 
 #[derive(Default)]
@@ -44,6 +48,8 @@ pub struct FilesState {
     /// `(name, is_dir, size)`.
     pub entries: Vec<(String, bool, u64)>,
     pub open: Option<(PathBuf, String)>,
+    /// The result of the last "Add client update..." (SRV-UPDATE).
+    pub update_note: Option<Result<String, String>>,
 }
 
 impl ProfileView {
@@ -69,6 +75,9 @@ impl ProfileView {
             ext_pages: Vec::new(),
             ext_selected: String::new(),
             content: Default::default(),
+            update_srv: crate::client_update::update_server(&dir, layout.mc_serve.as_deref().and_then(|e| e.parent())),
+            update_card: Default::default(),
+            update_card_at: f64::NEG_INFINITY,
             dir,
         };
         v.reload_props();
@@ -76,7 +85,37 @@ impl ProfileView {
         v.reload_lists(0.0);
         v.reload_worlds();
         v.reload_files();
+        v.refresh_update_card(0.0);
         v
+    }
+
+    /// `serve-client-updates` as the editor has it.
+    pub fn serving_updates(&self) -> bool {
+        crate::client_update::serving(self.props.get("serve-client-updates"))
+    }
+
+    /// The card's data again, at most every five seconds (the folders' answers are cached by file time).
+    pub fn refresh_update_card(&mut self, now: f64) {
+        if now - self.update_card_at < 5.0 {
+            return;
+        }
+        self.update_card_at = now;
+        self.update_card = crate::client_update::card_info(&self.update_srv, self.serving_updates(), mc_update::embedded_pubkey().is_some());
+    }
+
+    /// The card's switch: writes `serve-client-updates` (the server reads it at its start).
+    pub fn set_serving_updates(&mut self, on: bool) {
+        let clean = !self.props_dirty();
+        self.props.set("serve-client-updates", if on { "true" } else { "false" });
+        if clean {
+            self.save_props();
+        }
+        self.invalidate_update_card();
+    }
+
+    /// The card is read again at the next poll.
+    pub fn invalidate_update_card(&mut self) {
+        self.update_card_at = f64::NEG_INFINITY;
     }
 
     pub fn props_path(&self) -> PathBuf {
@@ -107,6 +146,7 @@ impl ProfileView {
         }
         self.props_polled = now;
         self.refresh_ext_pages();
+        self.refresh_update_card(now);
         if !self.props_dirty() && std::fs::read(self.props_path()).is_ok_and(|b| b != self.props_disk) {
             self.reload_props();
         }

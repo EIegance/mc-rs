@@ -52,8 +52,8 @@ Counts: 163 game-path sites, 16 open, 147 D (kept).
 | `crates/mc-core/src/world/mob_spawner.rs:237` | guard | S1 | a spawner of a bat is not ported (SPWN2: its spawn draws two world-random steps fewer than the original) | spawner_tick |
 | `crates/mc-jvm/src/java_math.rs:114` | guard | S1 | Math.pow with a base other than 2.0 is not ported | pow |
 | `crates/mc-net/src/packets.rs:281` | guard | S1 | a synced id outside 0..31 is not ported | put |
-| `crates/mc-server/src/host.rs:389` | diag | M | {}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported. | open_impl |
-| `crates/mc-server/src/lib.rs:1207` | guard | S1 | a respawn of a removed player is not ported | handle_on_departed |
+| `crates/mc-server/src/host.rs:390` | diag | M | {}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported. | open_impl |
+| `crates/mc-server/src/lib.rs:1211` | guard | S1 | a respawn of a removed player is not ported | handle_on_departed |
 
 ## D (kept) (147): the panic stays
 
@@ -67,18 +67,18 @@ Counts: 163 game-path sites, 16 open, 147 D (kept).
 | `crates/mc-core/src/anvil.rs:221` | ClassCastException: a SkullOwner that is not a string is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/block_logic.rs:93` | canSurvive of block {other} not ported yet | every caller passes a fixed id that has an arm | np1-block-arms |
 | `crates/mc-core/src/block_logic.rs:144` | canBePlaced of block {other} not ported yet | every caller passes a fixed id that has an arm | np1-block-arms |
-| `crates/mc-core/src/enchant.rs:88` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
-| `crates/mc-core/src/enchant.rs:127` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
-| `crates/mc-core/src/enchant.rs:143` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
-| `crates/mc-core/src/enchant.rs:231` | WeightedPicker returned null: not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/enchant.rs:271` | ClassCastException: an ench tag that is not a list is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/enchant.rs:287` | ClassCastException: a StoredEnchantments tag that is not a list is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/enchant.rs:291` | ClassCastException: a stored enchantment that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/enchant.rs:295` | a stored enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/enchant.rs:93` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
+| `crates/mc-core/src/enchant.rs:132` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
+| `crates/mc-core/src/enchant.rs:148` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
+| `crates/mc-core/src/enchant.rs:245` | WeightedPicker returned null: not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/enchant.rs:290` | ClassCastException: an ench tag that is not a list is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/enchant.rs:306` | ClassCastException: a StoredEnchantments tag that is not a list is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/enchant.rs:310` | ClassCastException: a stored enchantment that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/enchant.rs:314` | a stored enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/entity_nbt.rs:98` | minecart variant {v} is not ported | carts are made with variants 0, 1, 2, 3, 5; type 4 is opaque NBT | np4-item-vehicle-rider-arms |
 | `crates/mc-core/src/entity_nbt.rs:1196` | a villager's offers with an unregistered item are not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/item_attrs.rs:221` | a horse's jumpStrength modifier is not ported | a horse has no equipment slot an item can sit in (its armour is in the chest inventory, `canPickUpLoot` is false): only a crafted Equipment tag AND a crafted AttributeModifiers tag reach it | np9-open-sites |
-| `crates/mc-core/src/menu.rs:1232` | a quick move in a horse menu whose inventory is larger than its slots is not ported | `dropChest` (hasChest false with 17 slots kept) runs in `HorseBaseEntity.die`, health <= 0: `HorseMenu.isValid` (isAlive) is false and `handleWindowClick` refuses the click | np9-open-sites |
+| `crates/mc-core/src/menu.rs:1234` | a quick move in a horse menu whose inventory is larger than its slots is not ported | `dropChest` (hasChest false with 17 slots kept) runs in `HorseBaseEntity.die`, health <= 0: `HorseMenu.isValid` (isAlive) is false and `handleWindowClick` refuses the click | np9-open-sites |
 | `crates/mc-core/src/populate.rs:191` | creature spawn entries of biome {other} not ported | biome above 22: vanilla's biomeList[id] is null and throws too | np2-closed-sets |
 | `crates/mc-core/src/scoreboard.rs:721` | a scoreboard list entry that is no compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:726` | an unknown criterion in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
@@ -197,12 +197,12 @@ Counts: 163 game-path sites, 16 open, 147 D (kept).
 | `crates/mc-server/src/handler.rs:144` | a player changing dimension outside the server's tick is not ported | hoist and base tick read the same portal state | np7-dimension-portals |
 | `crates/mc-server/src/handler.rs:743` | handling packet {other} is not ported | the socket layer queues exactly HANDLED_IDS | np4-item-vehicle-rider-arms |
 | `crates/mc-server/src/integrated.rs:379` | a second login on the memory connection is not ported | one Link per IntegratedServer; the in-process client logs in once | np2-closed-sets |
-| `crates/mc-server/src/interact.rs:311` | NullPointerException: mining a block that startMining removed is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-server/src/interact.rs:494` | a command with an unpaired surrogate is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-server/src/interact.rs:683` | using item {id} is not ported | every item with a startUsing is handled above the guard | np4-item-vehicle-rider-arms |
+| `crates/mc-server/src/interact.rs:310` | NullPointerException: mining a block that startMining removed is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-server/src/interact.rs:492` | a command with an unpaired surrogate is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-server/src/interact.rs:681` | using item {id} is not ported | every item with a startUsing is handled above the guard | np4-item-vehicle-rider-arms |
 | `crates/mc-server/src/menu_net.rs:662` | a trader that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-server/src/menu_net.rs:729` | a horse menu over a chest flag with a 2-slot inventory (vanilla throws) is not ported | vanilla throws AIOOBE when the menu reads slot 2 | np6-mob-ai-states |
 | `crates/mc-server/src/menu_net.rs:745` | a horse that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-server/src/menu_net.rs:827` | a minecart that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-server/src/netio.rs:397` | handling packet {other} is not ported | the reader accepts only the C2S ids, each handled in the socket layer or HANDLED_IDS | f1-cmd |
+| `crates/mc-server/src/netio.rs:416` | handling packet {other} is not ported | the reader accepts only the C2S ids, each handled in the socket layer or HANDLED_IDS | f1-cmd |
 | `crates/mc-server/src/tracker.rs:887` | an ender pearl landing for a thrower whose handler's player is not in the world is not ported | the handler's player is in the entity map of its dimension whenever an entity event is handled (it is out of the map only inside with_player, which handles no entity events) | np10-pearl-thorns |

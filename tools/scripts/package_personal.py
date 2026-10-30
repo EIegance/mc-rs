@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildver  # noqa: E402
 import backport_assets  # noqa: E402
+import update_sign  # noqa: E402
 REL = ROOT / "target" / "release"
 GAME = ROOT / "vendor-private" / "1.6.4"
 SYS32 = Path("C:/Windows/System32")
@@ -102,15 +103,24 @@ def main(argv):
     rev = subprocess.run(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     out = ROOT / "dist" / buildver.zip_name("personal", version, rev)
     out.parent.mkdir(exist_ok=True)
+    exes = {}
+    for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe", "mc-world-studio.exe"):
+        # a newer copy from a side target dir wins (built there while the release exe was running / locked)
+        alt = ROOT / "target" / "pkg" / "release" / exe
+        exes[exe] = alt if alt.is_file() and alt.stat().st_mtime > (REL / exe).stat().st_mtime else REL / exe
+    dlls = {dll: SYS32 / dll for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") if (SYS32 / dll).is_file()}
+    # SRV-UPDATE: the signed client update (our own binaries and the runtime DLLs, never a Mojang file) is made first and goes INSIDE the zip, where
+    # mc_serve of that install finds it by itself: installing the build on the server PC is all a host does
+    update_files = {k: v for k, v in exes.items() if k in ("mc-client.exe", "mc-launcher.exe", "mc-world-studio.exe")}
+    update_files.update(dlls)
+    bundle, bundle_problem = update_sign.package_bundle(ROOT / "dist", version, rev, update_files, label="personal")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe", "mc-world-studio.exe"):
-            # a newer copy from a side target dir wins (built there while the release exe was running / locked)
-            alt = ROOT / "target" / "pkg" / "release" / exe
-            src = alt if alt.is_file() and alt.stat().st_mtime > (REL / exe).stat().st_mtime else REL / exe
+        for exe, src in exes.items():
             z.write(src, f"MC-RS/{exe}")
-        for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
-            if (SYS32 / dll).is_file():
-                z.write(SYS32 / dll, f"MC-RS/{dll}")
+        for dll, src in dlls.items():
+            z.write(src, f"MC-RS/{dll}")
+        if bundle is not None:
+            z.write(bundle, f"MC-RS/{update_sign.in_zip_name(version)}")
         # what the Rust port needs: the client jar (textures, models, lang), the version JSON (the launcher's root check)
         # and the sound assets; no Java builds (no libraries / natives / reference jars / JDK)
         z.write(GAME / "client.jar", "MC-RS/vendor-private/1.6.4/client.jar")
@@ -143,6 +153,10 @@ def main(argv):
         nxt = buildver.record_build(version, rev, "personal", a.highlights)
         print(f"[personal] recorded v{version} in docs/BUILDS.md (highlights: {a.highlights or '-'}); VERSION is now {nxt}")
         print("[personal] REMINDER for the coordinator: commit VERSION and docs/BUILDS.md (fill in the new row's highlights)")
+    if bundle_problem:
+        # the zip is made, but a build without its signed update would leave every player on it unable to update: fail loudly
+        print(f"[personal] FAILED (the zip is written): {bundle_problem}", file=sys.stderr)
+        return 3
     return 0
 
 

@@ -249,6 +249,49 @@ pub fn read_text(path: &std::path::Path) -> Result<String, String> {
     Ok(if len > LIMIT { format!("... (the last {} of {})\n{text}", human(LIMIT), human(len)) } else { text })
 }
 
+/// SRV-UPDATE: a signed client update (.mcu) for the server to offer to clients that are too old for it (the override of the install's own bundle).
+fn add_client_update_button(ui: &mut egui::Ui, view: &mut ProfileView) {
+    if ui
+        .button("Add client update...")
+        .on_hover_text("Copies a signed client update (.mcu, made by the packaging script) into this server's updates folder. It replaces the update that came with this install when it is the same version or newer.")
+        .clicked()
+    {
+        if let Some(path) = rfd::FileDialog::new().set_title("Pick a client update").add_filter("Client update", &["mcu"]).pick_file() {
+            view.files.update_note = Some(crate::client_update::add_client_update(&view.dir, &path, mc_update::embedded_pubkey().as_ref()));
+            view.reload_files();
+            view.invalidate_update_card();
+        }
+    }
+}
+
+/// SRV-UPDATE: the one line on the main page: what the server offers to clients that are too old, the switch, the override.
+pub fn client_update_card(ui: &mut egui::Ui, view: &mut ProfileView) {
+    let text = crate::client_update::card_text(&view.update_card);
+    let keyed = view.update_card.keyed;
+    let mut on = view.serving_updates();
+    ui.horizontal_wrapped(|ui| {
+        let color = if !keyed || !on || view.update_card.offer.is_none() { Color32::GRAY } else { ui.visuals().text_color() };
+        ui.label(RichText::new(text).color(color));
+        if ui
+            .add_enabled(keyed, egui::Checkbox::new(&mut on, "Offer it"))
+            .on_hover_text("serve-client-updates: Rust clients too old for this server download the update from it when they join. Takes effect at the next server start.")
+            .changed()
+        {
+            view.set_serving_updates(on);
+        }
+        add_client_update_button(ui, view);
+    });
+    match &view.files.update_note {
+        Some(Ok(m)) => {
+            ui.weak(m);
+        }
+        Some(Err(e)) => {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+        None => {}
+    }
+}
+
 pub fn files_tab(ui: &mut egui::Ui, view: &mut ProfileView) -> Vec<Action> {
     let mut actions = Vec::new();
     let here = view.dir.join(&view.files.rel);
@@ -259,9 +302,16 @@ pub fn files_tab(ui: &mut egui::Ui, view: &mut ProfileView) -> Vec<Action> {
         if ui.button("Refresh").clicked() {
             view.reload_files();
         }
+        add_client_update_button(ui, view);
         let shown = if view.files.rel.as_os_str().is_empty() { "/".to_string() } else { format!("/{}", view.files.rel.display()) };
         ui.monospace(shown);
     });
+    if let Some(note) = &view.files.update_note {
+        match note {
+            Ok(m) => ui.label(m),
+            Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
+        };
+    }
     ui.separator();
     ui.columns(2, |cols| {
         egui::ScrollArea::vertical().id_salt("files-list").auto_shrink([false, false]).show(&mut cols[0], |ui| {

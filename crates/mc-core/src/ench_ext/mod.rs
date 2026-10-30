@@ -6,6 +6,7 @@
 
 pub mod anvil;
 pub mod config;
+pub mod hoes;
 pub mod num;
 pub mod power;
 pub mod repair;

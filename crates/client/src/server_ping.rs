@@ -25,11 +25,13 @@ pub struct Fields {
     pub protocol: i32,
     pub version: String,
     pub loaded: bool,
+    /// SRV-UPDATE: the update the server announced after the six fields of its answer (None: none, or an answer that is not the 1.6 one).
+    pub update: Option<mc_update::announce::Announce>,
 }
 
 impl Default for Fields {
     fn default() -> Self {
-        Self { status: String::new(), motd: String::new(), ping: 0, protocol: 78, version: "1.6.4".into(), loaded: false }
+        Self { status: String::new(), motd: String::new(), ping: 0, protocol: 78, version: "1.6.4".into(), loaded: false, update: None }
     }
 }
 
@@ -128,6 +130,8 @@ pub fn apply_reply(text: &str, f: &mut Fields) -> Result<(), PollError> {
             let online = parse_int(at(&parts, 4)?, 0);
             let max = parse_int(at(&parts, 5)?, 0);
             f.status = status(online, max, online >= 0 && max >= 0);
+            // (fields after the sixth are an extension: a vanilla answer has none, and a vanilla client never looks)
+            f.update = parts.get(6..).and_then(mc_update::announce::Announce::from_parts);
         } else {
             f.version = "???".into();
             f.motd = "\u{a7}8???".into();
@@ -167,6 +171,12 @@ fn read_error(e: &std::io::Error) -> PollError {
 
 /// `MultiplayerScreen.poll(server)`: connect, send the ping, read the kick and set the fields of `f`.
 pub fn poll(ip: &str, f: &mut Fields, timeout: Duration) -> Result<(), PollError> {
+    let text = fetch(ip, timeout)?;
+    apply_reply(&text, f)
+}
+
+/// The first half of [`poll`]: the sanitized text of the server's answer to the ping.
+pub fn fetch(ip: &str, timeout: Duration) -> Result<String, PollError> {
     let (host, port) = parse_address(ip);
     if !(0..=65535).contains(&port) {
         // (`new InetSocketAddress`)
@@ -209,7 +219,7 @@ pub fn poll(ip: &str, f: &mut Fields, timeout: Duration) -> Result<(), PollError
     let mut raw = vec![0u8; n as usize * 2];
     stream.read_exact(&mut raw).map_err(|e| read_error(&e))?;
     let units: Vec<u16> = raw.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-    apply_reply(&sanitize(&units), f)
+    Ok(sanitize(&units))
 }
 
 /// Entries being polled (`runningAttempts`).

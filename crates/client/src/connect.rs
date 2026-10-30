@@ -49,9 +49,15 @@ pub fn client_settings(ctx: &Ctx) -> Settings {
     }
 }
 
+/// What the connect thread found: the socket, or (SRV-UPDATE) a server whose announced update this build needs.
+enum Opened {
+    Conn(Box<Result<Connection, OpenError>>),
+    Update(mc_update::announce::Announce),
+}
+
 enum State {
     /// The socket is being opened on a thread (`networkHandler == null`).
-    Connecting(mpsc::Receiver<Result<Connection, OpenError>>),
+    Connecting(mpsc::Receiver<Opened>),
     /// The handshake went out; the key exchange and the login are under way (`networkHandler != null`).
     LoggingIn(Box<Remote>),
     /// The remote went on to the game, or the screen was replaced.
@@ -75,13 +81,23 @@ impl ConnectScreen {
         eprintln!("Connecting to {host}, {port}");
         let (tx, rx) = mpsc::channel();
         let (h, p) = (host.clone(), port);
+        // SRV-UPDATE: with the setting on (and an update key in this build) the server is asked first whether it offers an update this build needs
+        let probe = crate::server_update::enabled().then(|| address.to_string());
+        // (the launcher's check before the game starts asks the server joined last)
+        if probe.is_some() {
+            mc_update::job::remember_server(&ctx.game_dir, address);
+        }
         std::thread::Builder::new()
             .name("connect".into())
             .spawn(move || {
-                let _ = tx.send(match u16::try_from(p) {
+                if let Some(a) = probe.and_then(|addr| crate::server_update::probe(&addr)) {
+                    let _ = tx.send(Opened::Update(a));
+                    return;
+                }
+                let _ = tx.send(Opened::Conn(Box::new(match u16::try_from(p) {
                     Ok(port) => Remote::open(&h, port),
                     Err(_) => Err(OpenError::Other(format!("java.lang.IllegalArgumentException: port out of range:{p}"))),
-                });
+                })));
             })
             .expect("thread");
         Self { base: Base::default(), host, port, username: ctx.local.name.clone(), settings: client_settings(ctx), state: State::Connecting(rx) }
@@ -102,14 +118,21 @@ impl Screen for ConnectScreen {
     fn tick(&mut self, ctx: &mut Ctx) {
         match std::mem::replace(&mut self.state, State::Finished) {
             State::Connecting(rx) => match rx.try_recv() {
-                Ok(Ok(conn)) => {
-                    let remote = Remote::new(conn, &self.host, self.port, &self.username, self.settings.clone());
-                    self.state = State::LoggingIn(Box::new(remote));
-                }
-                Ok(Err(e)) => {
-                    let reason = open_failure(&e, &self.host);
-                    eprintln!("[net] connect failed: {reason}");
-                    self.failed(ctx, reason);
+                Ok(Opened::Conn(opened)) => match *opened {
+                    Ok(conn) => {
+                        let remote = Remote::new(conn, &self.host, self.port, &self.username, self.settings.clone());
+                        self.state = State::LoggingIn(Box::new(remote));
+                    }
+                    Err(e) => {
+                        let reason = open_failure(&e, &self.host);
+                        eprintln!("[net] connect failed: {reason}");
+                        self.failed(ctx, reason);
+                    }
+                },
+                Ok(Opened::Update(a)) => {
+                    let address = crate::server_update::join_address(&self.host, self.port);
+                    // (the prompt, or with "Always update automatically" the download itself)
+                    ctx.pending = Some(Action::Replace(crate::server_update::screen_for_update(ctx, address, a)));
                 }
                 Err(mpsc::TryRecvError::Empty) => self.state = State::Connecting(rx),
                 Err(mpsc::TryRecvError::Disconnected) => self.failed(ctx, "java.lang.Exception: the connection thread failed".into()),

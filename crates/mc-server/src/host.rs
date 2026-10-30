@@ -65,6 +65,7 @@ pub struct HostConfig {
     pub snow_golem_damage: i32,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
+    pub stats_survival_only: bool,
     /// The extension `enchanting-rework` (ENCH-1): the parameters of the enchanting / anvil / repair rework, or None (off, the default: vanilla).
     /// Inert until ENCH-4: nothing reads it yet.
     pub enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
@@ -578,6 +579,7 @@ impl Host {
         server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
         server.net().allow_flight = cfg.allow_flight;
         server.net().announce_achievements = cfg.announce_achievements;
+        server.net().stats_survival_only = cfg.stats_survival_only;
         server.net().ench_config = cfg.enchanting_rework.clone();
         server.set_mob_difficulty(cfg.mob_difficulty.clone());
         if cfg.mob_difficulty.is_some() {
@@ -1085,6 +1087,7 @@ mod tests {
             enderman_griefing: true,
             snow_golem_damage: 0,
             announce_achievements: false,
+            stats_survival_only: false,
             enchanting_rework: None,
             mob_difficulty: None,
             worldgen: None,

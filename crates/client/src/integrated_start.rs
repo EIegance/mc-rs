@@ -97,6 +97,7 @@ fn host_config(
         view_distance: view.clamp(3, max_view),
         simulation_distance: simulation,
         announce_achievements: ext.announce_achievements,
+        stats_survival_only: ext.stats_survival_only,
         modern_trapdoors: ext.modern_trapdoors,
         backports: crate::backport::current(),
         enderman_griefing: true,

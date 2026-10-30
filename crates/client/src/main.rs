@@ -124,6 +124,7 @@ mod section_graph;
 mod occlusion_audit;
 mod multiplayer;
 mod server_ping;
+mod server_update;
 mod options;
 mod orbit_cam;
 mod backport;
@@ -834,6 +835,8 @@ struct App {
     /// record there (`--stats-per-world on`, `MC_STATS_PER_WORLD=1`; an extension, off = vanilla's one record per user).
     stats_dir: Option<PathBuf>,
     stats_per_scope: bool,
+    /// `stats_survival_only` (STATS-SURVIVAL): the local counts pause outside survival.
+    stats_survival_only: bool,
     /// EXT-UI: the `ext_options::epoch()` this app last put into its own fields (`sync_ext_options`).
     ext_epoch: u64,
     /// EXT-UI: the frame cap or the uncapped switch changed: the swap interval is set again (`sync_options`).
@@ -1972,6 +1975,10 @@ impl App {
         }
         // (the record kind changes when no world is open, else when it is left: `StatsStore::set_per_scope`)
         self.stats_per_scope = o.stats_per_world;
+        self.stats_survival_only = o.stats_survival_only;
+        if let Some(ctx) = self.ctx.as_ref() {
+            ctx.stats.borrow_mut().survival_only = o.stats_survival_only;
+        }
         if let Some(ctx) = self.ctx.as_ref() {
             ctx.stats.borrow_mut().store.set_per_scope(o.stats_per_world && self.stats_dir.is_some());
         }
@@ -4493,7 +4500,9 @@ impl ApplicationHandler for App {
             profile_dir: self.stats_dir.clone(),
             per_scope: self.stats_per_scope && self.stats_dir.is_some(),
         };
-        let stats = std::rc::Rc::new(std::cell::RefCell::new(client_stats::ClientStats::new(stats_cfg, uuids)));
+        let mut stats_state = client_stats::ClientStats::new(stats_cfg, uuids);
+        stats_state.survival_only = self.stats_survival_only;
+        let stats = std::rc::Rc::new(std::cell::RefCell::new(stats_state));
         let mut ctx = Ctx {
             res,
             special,
@@ -4753,6 +4762,8 @@ const MARKER_PERF_LAYER: &[u8] = if cfg!(feature = "perf-layer") { b"mc-rs-featu
 fn main() {
     std::hint::black_box((MARKER_VULKAN, MARKER_PERF_LAYER));
     eprintln!("[client] mc164 Rust port v{}", env!("MC_VERSION"));
+    // SRV-UPDATE: the `.old` files of a finished update (a running executable could not be deleted then)
+    mc_update::swap::cleanup_old(&server_update::install_dir());
     frame_log::init();
     bench::init();
     #[cfg(feature = "perf-probe")]
@@ -4881,6 +4892,7 @@ fn main() {
         game_dir,
         stats_dir: arg("--stats-dir").map(PathBuf::from),
         stats_per_scope: ext.stats_per_world,
+        stats_survival_only: ext.stats_survival_only,
         ext_epoch: ext_options::epoch(),
         present_dirty: false,
         size: (width, height),

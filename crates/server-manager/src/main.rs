@@ -7,6 +7,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod client_update;
 mod console;
 mod ext_pages;
 mod launch;
@@ -565,6 +566,13 @@ impl App {
         let console = self.console_of(name);
         let running = self.procs.contains_key(name);
         let mut send: Option<String> = None;
+        // SRV-UPDATE: what this server offers to clients that are too old for it, and its switch
+        if let Some(v) = self.view.as_mut() {
+            egui::Panel::top("client-update-card").show(ui, |ui| {
+                ui_misc::client_update_card(ui, v);
+                ui.add_space(2.0);
+            });
+        }
         egui::Panel::bottom("console-input").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {

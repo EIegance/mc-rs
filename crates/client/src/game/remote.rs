@@ -670,7 +670,9 @@ impl Game {
         let creative = self.player.borrow().creative;
         let drops = std::mem::take(&mut self.player.borrow_mut().stat_drops);
         let local: Vec<(i32, i32)> = self.body.as_mut().and_then(|b| b.local_stats.as_mut()).map(std::mem::take).unwrap_or_default();
-        ctx.stats.borrow_mut().tick_player(creative, local, drops, ctx.time_ms());
+        // (the game mode: the body's, which also tells adventure from survival; creative alone when there is no body)
+        let mode = self.body.as_ref().map_or(i32::from(creative), |b| b.game_mode);
+        ctx.stats.borrow_mut().tick_player(mode, local, drops, ctx.time_ms());
     }
 
     /// `ClientNetworkHandler.handleLogin` for the game: the connection is the game's from now on.

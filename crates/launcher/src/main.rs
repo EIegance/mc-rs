@@ -15,6 +15,7 @@ mod extensions_tab;
 mod game;
 mod legacy;
 mod packs;
+mod prelaunch;
 mod profile_stats;
 mod profiles;
 mod profiles_tab;
@@ -22,6 +23,7 @@ mod rustreport;
 mod shots;
 mod tabs;
 mod theme;
+mod update_cli;
 mod version;
 mod worlds;
 
@@ -30,6 +32,10 @@ use game::{Build, Layout, Running, Settings};
 use profiles::ProfileStore;
 
 fn main() -> eframe::Result {
+    // SRV-UPDATE: `--apply-update` (the updater a client starts) and an update waiting from before; no window for either
+    if let Some(code) = update_cli::startup() {
+        std::process::exit(code);
+    }
     shots::mark_start();
     let shots = std::env::var_os("MC_LAUNCHER_SHOTS").is_some();
     let viewport = egui::ViewportBuilder::default()
@@ -89,6 +95,8 @@ struct App {
     ext_polled: f64,
     client: Option<Running>,
     server: Option<Running>,
+    /// SRV-UPDATE-2: the check of the server joined last (and the update it leads to) between pressing Play and the game starting.
+    prelaunch: Option<prelaunch::PreLaunch>,
     show_server_log: bool,
     error: Option<String>,
     /// The screenshot mode (`MC_LAUNCHER_SHOTS`), when on.
@@ -150,6 +158,7 @@ impl App {
             ext_polled: f64::NEG_INFINITY,
             client: None,
             server: None,
+            prelaunch: None,
             show_server_log: false,
             error: None,
             shots: shots::Shots::from_env(),
@@ -203,7 +212,57 @@ impl App {
         }
     }
 
+    /// Play: the Rust client first asks the server it joined last whether it needs an update (SRV-UPDATE-2); everything else starts the game.
     fn play(&mut self, ctx: &egui::Context) {
+        if let (Ok(layout), Build::Rust) = (&self.layout, self.settings.build) {
+            let allowed = self.ext.as_ref().is_none_or(|e| e.is_on("update_from_servers"));
+            let game_dir = layout.game_dir(Build::Rust, game::Side::Client);
+            if let Some(addr) = prelaunch::address_to_check(&game_dir, allowed, mc_update::embedded_pubkey().is_some()) {
+                let c = ctx.clone();
+                self.prelaunch = Some(prelaunch::PreLaunch::start(addr, std::sync::Arc::new(move || c.request_repaint())));
+                self.error = None;
+                return;
+            }
+        }
+        self.launch_game(ctx);
+    }
+
+    /// The download for an announcement of the server `address`: into the Rust client's game folder, and the updater starts the new client with
+    /// the command line Play would have used.
+    fn make_update_job(&self, announce: &mc_update::announce::Announce, address: &str) -> Result<mc_update::job::Job, String> {
+        let layout = self.layout.as_ref().map_err(|e| e.clone())?;
+        let game_dir = layout.game_dir(Build::Rust, game::Side::Client);
+        let cmd = layout.client_command(Build::Rust, &self.settings, None, None)?;
+        Ok(mc_update::job::Job {
+            address: address.to_string(),
+            announce: announce.clone(),
+            relaunch: prelaunch::relaunch_for(&cmd, &game_dir),
+            game_dir,
+            install_dir: mc_update::job::install_dir(),
+            pubkey: mc_update::embedded_pubkey(),
+            own_compat: mc_update::COMPAT,
+        })
+    }
+
+    /// Picks up the server's answer and the download's progress (every frame while a check is running).
+    fn pump_prelaunch(&mut self, ctx: &egui::Context) {
+        let Some(mut p) = self.prelaunch.take() else { return };
+        let auto = self.ext.as_ref().is_some_and(|e| e.is_on("update_auto"));
+        let addr = p.address.clone();
+        let out = p.pump(auto, &|a| self.make_update_job(a, &addr));
+        self.after_prelaunch(ctx, p, out);
+    }
+
+    fn after_prelaunch(&mut self, ctx: &egui::Context, p: prelaunch::PreLaunch, out: prelaunch::Out) {
+        match out {
+            prelaunch::Out::Wait => self.prelaunch = Some(p),
+            prelaunch::Out::Launch => self.launch_game(ctx),
+            // (the updater swaps the files and starts the new client; this launcher is replaced too)
+            prelaunch::Out::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    fn launch_game(&mut self, ctx: &egui::Context) {
         let Ok(layout) = &self.layout else { return };
         let server_up = self.server.as_mut().is_some_and(|s| s.is_running());
         let connect = (self.settings.join_local_server && server_up).then(|| format!("localhost:{}", self.settings.server_port));
@@ -313,7 +372,7 @@ impl App {
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let can_play = !client_running && self.store.find(&self.settings.profile).is_some();
+            let can_play = !client_running && self.prelaunch.is_none() && self.store.find(&self.settings.profile).is_some();
             if theme::big_button(ui, "Play", 200.0, true, can_play).clicked() {
                 self.play(ctx);
             }
@@ -330,6 +389,19 @@ impl App {
             ui.add_space(6.0);
             ui.checkbox(&mut self.settings.join_local_server, "Join the local server when playing");
         });
+        // SRV-UPDATE-2: the server joined last needs a newer game? (asked after Play; this panel is the whole question)
+        if let Some(mut p) = self.prelaunch.take() {
+            ui.add_space(6.0);
+            let addr = p.address.clone();
+            let mut always = false;
+            let out = egui::Frame::group(ui.style()).show(ui, |ui| p.show(ui, &|a| self.make_update_job(a, &addr), &mut || always = true)).inner;
+            if always {
+                if let Some(ext) = self.ext.as_mut() {
+                    ext.set("update_auto", Some("on"));
+                }
+            }
+            self.after_prelaunch(ctx, p, out);
+        }
         if let Some(e) = &self.error {
             ui.colored_label(theme::err(ui), e);
         }
@@ -383,6 +455,8 @@ impl eframe::App for App {
         let client_running = self.client.as_mut().is_some_and(|c| c.is_running());
         let server_running = self.server.as_mut().is_some_and(|s| s.is_running());
         self.read_back_extensions(ctx);
+        // (the panel itself is drawn on the Play page; the check goes on whichever page is open)
+        self.pump_prelaunch(ctx);
         if self.tab == Tab::Extensions {
             // (a value changed in the game shows here within half a second)
             ctx.request_repaint_after(std::time::Duration::from_millis(500));

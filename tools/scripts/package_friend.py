@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildver  # noqa: E402
+import update_sign  # noqa: E402
 EXE = ".exe" if os.name == "nt" else ""
 # (published name, cargo binary name)
 BINARIES = (("mc-launcher" + EXE, "mc-launcher"), ("mc-client" + EXE, "mc-client"), ("mc_serve" + EXE, "mc_serve"),
@@ -142,14 +143,17 @@ def build(target_dir):
     subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
 
-def make_zip(out_zip, binaries, readme_text, version):
+def make_zip(out_zip, binaries, readme_text, version, bundle=None, bundle_version=None):
     """Writes the zip (binaries: {published name: path}) under the folder TOP, then checks it; on a forbidden entry the
-    zip is deleted and SystemExit raised."""
+    zip is deleted and SystemExit raised. `bundle`: the signed client update (SRV-UPDATE), stored as updates/client-<bundle_version>.mcu next
+    to the exes, where mc_serve of that install finds it."""
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_zip.with_suffix(".zip.tmp")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name, path in binaries.items():
             z.write(path, f"{TOP}/{name}")
+        if bundle is not None:
+            z.write(bundle, f"{TOP}/{update_sign.in_zip_name(bundle_version)}")
         z.writestr(f"{TOP}/README.txt", readme_text.replace("\r\n", "\n").replace("\n", "\r\n"))
         z.writestr(f"{TOP}/VERSION", version)
     bad = check_zip(tmp)
@@ -180,8 +184,11 @@ def main(argv=None):
             raise SystemExit(f"[package] missing {p} - build it (drop --no-build)")
         binaries[published] = p
     short = git("rev-parse", "--short=8", "HEAD")
+    # the signed client update (SRV-UPDATE): the client and the launcher only; it goes INSIDE the zip, where mc_serve of that install offers it by itself
+    bundle, bundle_problem = update_sign.package_bundle(a.out, version, short,
+                                                        {k: v for k, v in binaries.items() if k in ("mc-client" + EXE, "mc-launcher" + EXE)}, label="package")
     out = make_zip(a.out / buildver.zip_name("portable", version, short), binaries, README.read_text(encoding="utf-8"),
-                   version_text(version))
+                   version_text(version), bundle, version)
     with zipfile.ZipFile(out) as z:
         for info in z.infolist():
             print(f"  {info.file_size:>12,}  {info.filename}")
@@ -192,6 +199,10 @@ def main(argv=None):
         nxt = buildver.record_build(version, short, "portable", a.highlights)
         print(f"[package] recorded v{version} in docs/BUILDS.md (highlights: {a.highlights or '-'}); VERSION is now {nxt}")
         print("[package] REMINDER for the coordinator: commit VERSION and docs/BUILDS.md (fill in the new row's highlights)")
+    if bundle_problem:
+        # the zip is made, but a build without its signed update would leave every player on it unable to update: fail loudly
+        print(f"[package] FAILED (the zip is written): {bundle_problem}", file=sys.stderr)
+        return 3
     return 0
 
 

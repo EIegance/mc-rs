@@ -101,7 +101,7 @@ pub fn extension_rows() -> Vec<ExtensionRow> {
                 mc_settings::Control::Choice(list) => Kind::Choice(list),
                 other => panic!("{key}: a server row is a toggle, a slider or a choice, not {other:?}"),
             };
-            let default = s.default_value(false, true).unwrap_or_else(|| panic!("{key}: a server row has a default"));
+            let default = server_default(s);
             let default = match kind {
                 Kind::Bool => {
                     if default == "on" || default == "true" {
@@ -115,6 +115,13 @@ pub fn extension_rows() -> Vec<ExtensionRow> {
             Some(ExtensionRow { def: KeyDef { key, kind, default, help: s.hint }, label: s.label })
         })
         .collect()
+}
+
+/// The default a dedicated server row shows and writes for a new profile, in the registry's words: the registry's own, or the server's
+/// (`mc_settings::SERVER_DIFFERENCES`).
+pub fn server_default(s: &mc_settings::Setting) -> &'static str {
+    let registry = s.default_value(false, true).unwrap_or_else(|| panic!("{}: a server row has a default", s.key));
+    mc_settings::SERVER_DIFFERENCES.iter().find(|d| d.0 == s.key).map_or(registry, |d| d.1)
 }
 
 /// A key of the table or an extension row, by its file key.
@@ -457,14 +464,14 @@ mod tests {
             mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Client && !KEYS.iter().any(|k| k.key == server_key_of(s))).collect();
         let keys: Vec<&str> = rows.iter().map(|r| r.def.key).collect();
         assert_eq!(keys, server.iter().map(|s| server_key_of(s)).collect::<Vec<_>>());
-        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1), modern-trapdoors the three world gen rows (WG-A4, WG-D2) and content-packs (ST-3) make 21; the Backports master switch and its 28 server rows (BP-0) make 50; the mob rules (ENDER-GRIEF, SNOWGOLEM-DMG) make 52
-        assert_eq!(rows.len(), 52);
+        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1), modern-trapdoors the three world gen rows (WG-A4, WG-D2) and content-packs (ST-3) make 21; the Backports master switch and its 28 server rows (BP-0) make 50; the mob rules (ENDER-GRIEF, SNOWGOLEM-DMG) make 52; `serve-client-updates` (SRV-UPDATE) makes 53; `stats-survival-only` (STATS-SURVIVAL) makes 54
+        assert_eq!(rows.len(), 54);
         for (row, s) in rows.iter().zip(&server) {
             assert_eq!(row.label, s.label, "{}", row.def.key);
             assert_eq!(row.def.help, s.hint, "{}", row.def.key);
             // the tooltip of every row: the registry's one-sentence hint, never empty (the manager shows it always, no Option Hints switch)
             assert!(!row.def.help.trim().is_empty(), "{} has no hint for its tooltip", row.def.key);
-            let registry_default = s.default_value(false, true).unwrap();
+            let registry_default = server_default(s);
             let want = match s.control {
                 mc_settings::Control::Toggle => {
                     if registry_default == "on" || registry_default == "true" {
@@ -495,6 +502,9 @@ mod tests {
         assert_eq!(default("worldgen"), "false");
         assert_eq!(default("worldgen-preset"), "vanilla");
         assert_eq!(default("worldgen-height"), "vanilla");
+        // the server's own default (SERVER_DIFFERENCES): a new profile says true; the registry row stays off for the game
+        assert_eq!(default("stats-survival-only"), "true");
+        assert_eq!(mc_settings::setting("stats_survival_only").unwrap().default_value(false, true), Some("off"));
         assert_eq!(find("share-skins").unwrap().kind, Kind::Bool);
         assert_eq!(find("simulation-distance").unwrap().kind, Kind::Int(1, 15));
         // every server key the registry names is a row here or a vanilla key
@@ -509,7 +519,7 @@ mod tests {
         for (i, a) in keys.iter().enumerate() {
             assert!(!keys[i + 1..].contains(a), "{a}");
         }
-        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "mob-cap-monsters", "mob-cap-split-monsters", "mob-cap-monsters-surface", "mob-cap-monsters-underground", "mob-cap-animals", "mob-cap-ambient", "mob-cap-water", "server-relight", "announce-achievements", "enchanting-rework", "modern-trapdoors", "enderman-griefing", "snow-golem-damage"] {
+        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "mob-cap-monsters", "mob-cap-split-monsters", "mob-cap-monsters-surface", "mob-cap-monsters-underground", "mob-cap-animals", "mob-cap-ambient", "mob-cap-water", "server-relight", "announce-achievements", "stats-survival-only", "enchanting-rework", "modern-trapdoors", "enderman-griefing", "snow-golem-damage"] {
             assert!(find(key).is_some(), "{key}");
         }
         for a in KEYS.iter() {

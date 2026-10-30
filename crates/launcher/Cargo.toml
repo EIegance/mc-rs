@@ -15,6 +15,8 @@ mc-backports = { version = "0.1.0", path = "../mc-backports" }
 mc-core = { version = "0.1.0", path = "../mc-core" }
 mc-jvm = { version = "0.1.0", path = "../mc-jvm" }
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
+# SRV-UPDATE: `--apply-update` installs a staged update
+mc-update = { path = "../mc-update" }
 png = "0.18.1"
 rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -33,3 +35,5 @@ winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# its prelaunch tests sign a bundle (without this the launcher's tests only built when another crate unified the feature on)
+mc-update = { path = "../mc-update", features = ["test-signing"] }

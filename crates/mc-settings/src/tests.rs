@@ -221,6 +221,20 @@ fn dependencies_and_server_keys_are_consistent() {
     }
 }
 
+/// The dedicated server's own defaults (SERVER_DIFFERENCES): a row of the server side, its value a valid one, and the registry keeps the core default.
+#[test]
+fn the_server_defaults_are_server_rows_and_the_registry_keeps_the_core_default() {
+    for (key, server, why) in SERVER_DIFFERENCES {
+        let s = setting(key).unwrap_or_else(|| panic!("{key}"));
+        assert!(s.side != Side::Client, "{key} is a server default but a client row");
+        assert!(s.accepts(server), "{key}: {server} is not a value of the row");
+        assert!(!why.is_empty() && !s.default_values().contains(server), "{key}: the server's default is the registry's, or it says nothing why");
+    }
+    let stats = setting("stats_survival_only").unwrap();
+    assert_eq!(stats.default_value(false, true), Some("off"), "the core default (parity, oracle) stays off");
+    assert_eq!(SERVER_DIFFERENCES.iter().find(|d| d.0 == "stats_survival_only").map(|d| d.1), Some("on"));
+}
+
 #[test]
 fn the_flight_letters_are_the_ones_f3_does_not_use() {
     let Control::Choice(list) = setting("flight_key").unwrap().control else { panic!() };

@@ -46,6 +46,8 @@ lewton = "0.10.2"
 mc-server = { version = "0.1.0", path = "../mc-server" }
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
+# SRV-UPDATE: the signed update bundle, the download on the game port and the file swap
+mc-update = { path = "../mc-update" }
 
 [build-dependencies]
 png = "0.18.1"
@@ -57,3 +59,4 @@ winresource = "0.1"
 mc-golden = { version = "0.1.0", path = "../mc-golden" }
 mc-server = { version = "0.1.0", path = "../mc-server" }
 tempfile = "3.27.0"
+mc-update = { path = "../mc-update", features = ["test-signing"] }

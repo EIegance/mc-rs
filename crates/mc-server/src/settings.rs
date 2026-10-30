@@ -126,9 +126,16 @@ pub struct DedicatedSettings {
     /// The extension `share-skins` (not a vanilla property): whether the server relays the skins Rust clients upload (`skin_share`). Default true;
     /// read (and written back) only when the file has it, so the file stays what vanilla writes.
     pub share_skins: bool,
+    /// The extension `serve-client-updates` (SRV-UPDATE; not a vanilla property): the server offers the signed client update in its `updates/` folder to
+    /// Rust clients that are too old for it (announced in the server-list answer, downloaded on the game port before login). Default true; with no
+    /// bundle in the folder nothing changes on the wire. Read (and written back) only when the file has it.
+    pub serve_client_updates: bool,
     /// The extension `announce-achievements` (EXT-ACH; not a vanilla property): a player's first achievement is announced in chat to
     /// everyone. Default false (vanilla: no line); read (and written back) only when the file has it.
     pub announce_achievements: bool,
+    /// The extension `stats-survival-only` (STATS-SURVIVAL; not a vanilla property): no statistic counts while a player is in creative or
+    /// adventure (achievements still count). Default false (vanilla); read only when the file has it.
+    pub stats_survival_only: bool,
     /// The extension `enchanting-rework` (ENCH-1; not a vanilla property): the enchanting / anvil / repair rework, parameters in
     /// `enchanting-rework.properties` next to `server.properties`. Default false (vanilla); read (and written back) only when the file has it.
     pub enchanting_rework: bool,
@@ -240,7 +247,10 @@ impl DedicatedSettings {
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
+        let serve_client_updates = if p.contains("serve-client-updates") { p.get_bool("serve-client-updates", true) } else { true };
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
+        // (the dedicated default is on, `mc_settings::SERVER_DIFFERENCES`; a file that lacks the key is never given it)
+        let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
@@ -296,7 +306,9 @@ impl DedicatedSettings {
             max_lod_render_distance,
             simulation_distance,
             share_skins,
+            serve_client_updates,
             announce_achievements,
+            stats_survival_only,
             enchanting_rework,
             mob_difficulty,
             worldgen,
@@ -366,6 +378,7 @@ impl DedicatedSettings {
         if self.announce_achievements {
             v.push("announce-achievements=true: an extension: a player's first achievement is announced in chat to everyone (vanilla: no line)".to_string());
         }
+        // (no line for stats-survival-only: it is on by default for a dedicated server, so a line would print at every start)
         if self.enchanting_rework {
             v.push("enchanting-rework=true: an extension: the enchanting table, anvil and repair rules are reworked (parameters in enchanting-rework.properties; vanilla 1.6.4 has none of it)".to_string());
         }
@@ -611,6 +624,14 @@ worldgen-preset=rare-diamonds
     }
 
     #[test]
+    fn stats_survival_only_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.stats_survival_only && !file.contains("stats-survival-only"), "{file}");
+        assert!(!read_text(b"stats-survival-only=false\n").0.stats_survival_only);
+        assert!(read_text(b"stats-survival-only=true\n").0.stats_survival_only);
+    }
+
+    #[test]
     fn the_simulation_distance_extension_is_absent_by_default_and_never_added_to_the_file() {
         // absent = vanilla: not read as a value, and not written (the file is what vanilla writes)
         let mut p = ServerProperties::from_text(b"view-distance=8\n").unwrap();
@@ -691,6 +712,20 @@ worldgen-preset=rare-diamonds
 ", false)] {
             let mut p = ServerProperties::from_text(text).unwrap();
             assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).share_skins, want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_serve_client_updates_extension_is_on_by_default_and_never_added_to_the_file() {
+        let mut p = ServerProperties::from_text(b"view-distance=8
+").unwrap();
+        assert!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).serve_client_updates);
+        assert!(!p.contains("serve-client-updates") && !p.store_text(0).contains("serve-client-updates"));
+        for (text, want) in [(&b"serve-client-updates=false
+"[..], false), (b"serve-client-updates=true
+", true)] {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).serve_client_updates, want, "{text:?}");
         }
     }
 

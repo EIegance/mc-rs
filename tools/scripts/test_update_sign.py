@@ -1,0 +1,118 @@
+"""Unit tests of update_sign.py (SRV-UPDATE): python -I tools/scripts/test_update_sign.py"""
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import update_sign as u  # noqa: E402
+
+
+class SignTests(unittest.TestCase):
+    def test_rfc8032_vectors(self):
+        u.selftest()
+
+    def test_keygen_refuses_to_overwrite(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "mc-rs" / "update-signing.key"
+            pub = u.keygen(p)
+            self.assertEqual(len(pub), 32)
+            self.assertEqual(u.public_key(u.load_seed(p)), pub)
+            with self.assertRaises(SystemExit):
+                u.keygen(p)
+            self.assertEqual(u.public_key(u.load_seed(p)), pub)
+
+    def test_a_bundle_verifies_and_a_tampered_one_does_not(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "mc-client.exe").write_bytes(b"MZ client")
+            (d / "vcruntime140.dll").write_bytes(b"MZ dll")
+            seed = bytes(range(32))
+            out = u.build_bundle(d / "u.mcu", {"mc-client.exe": d / "mc-client.exe", "vcruntime140.dll": d / "vcruntime140.dll"},
+                                 "0.7.0", "abcd1234", 3, seed)
+            m, why = u.verify_bundle(out, u.public_key(seed))
+            self.assertIsNone(why)
+            self.assertEqual((m["version"], m["compat"], len(m["files"])), ("0.7.0", 3, 2))
+            self.assertIsNone(u.verify_bundle(out, u.public_key(bytes(32)))[0], "another key")
+            # rewrite the zip with one byte of a file changed
+            bad = d / "bad.mcu"
+            with zipfile.ZipFile(out) as src, zipfile.ZipFile(bad, "w") as dst:
+                for info in src.infolist():
+                    data = src.read(info.filename)
+                    if info.filename == "files/mc-client.exe":
+                        data = b"MZ evil!!!"
+                    dst.writestr(info.filename, data)
+            m, why = u.verify_bundle(bad, u.public_key(seed))
+            self.assertIsNone(m)
+            self.assertIn("hash", why)
+
+    def test_no_mojang_file_gets_into_a_bundle(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for name in ("client.jar", "sounds.ogg", "../x.exe", "1.6.4.json", "mc-client.exe.bak"):
+                f = d / "f"
+                f.write_bytes(b"x")
+                with self.assertRaises(SystemExit, msg=name):
+                    u.build_bundle(d / "b.mcu", {name: f}, "0", "0", 1, bytes(32))
+
+    def test_the_compat_line_is_found(self):
+        self.assertGreaterEqual(u.read_compat(), 1)
+
+    def test_package_bundle_skips_without_a_key_and_for_non_windows_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            f = d / "mc-client.exe"
+            f.write_bytes(b"MZ")
+            key = d / "nokey" / "update-signing.key"
+            pubfile = d / "pub.txt"
+            quiet = io.StringIO()
+            with contextlib.redirect_stderr(quiet):
+                out, problem = u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client.exe": f}, label="test", key_file=key, pubkey_file=pubfile)
+                self.assertIsNone(out)
+                self.assertIn("NO UPDATE BUNDLE", problem)
+                self.assertIn("NO UPDATE BUNDLE", quiet.getvalue(), "the message is loud (stderr)")
+            self.assertEqual(u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client": f}, label="test", key_file=key), (None, None), "not a Windows build: skipped on purpose")
+            pub = u.keygen(key)
+            pubfile.write_text(pub.hex() + "\n", encoding="ascii")
+            out, problem = u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client.exe": f}, label="test", key_file=key, pubkey_file=pubfile)
+            self.assertIsNone(problem)
+            self.assertEqual(out.name, "update-0.7.0-abcd1234.mcu")
+            self.assertIsNotNone(u.verify_bundle(out, pub)[0])
+            # a committed public key that is not this key's: the bundle is written but the packager must fail
+            pubfile.write_text("00" * 32 + "\n", encoding="ascii")
+            with contextlib.redirect_stderr(quiet):
+                out, problem = u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client.exe": f}, label="test", key_file=key, pubkey_file=pubfile)
+            self.assertIsNotNone(out)
+            self.assertIn("WRONG PUBLIC KEY", problem)
+
+    def test_the_bundle_goes_inside_the_zip_where_the_server_finds_it(self):
+        self.assertEqual(u.in_zip_name("0.6.23"), "updates/client-0.6.23.mcu")
+        import package_friend as pf
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            bins = {}
+            for name in ("mc-launcher.exe", "mc-client.exe", "mc_serve.exe"):
+                (d / name).write_bytes(b"MZ fake")
+                bins[name] = d / name
+            key = d / "k" / "update-signing.key"
+            pub = u.keygen(key)
+            (d / "pub.txt").write_text(pub.hex(), encoding="ascii")
+            bundle, problem = u.package_bundle(d, "0.6.23", "abcd1234", {k: v for k, v in bins.items() if k != "mc_serve.exe"}, label="t", key_file=key,
+                                               pubkey_file=d / "pub.txt")
+            self.assertIsNone(problem)
+            out = pf.make_zip(d / "out" / "p.zip", bins, "readme", "version 0.6.23\n", bundle, "0.6.23")
+            with zipfile.ZipFile(out) as z:
+                self.assertIn("mc164-rust/updates/client-0.6.23.mcu", z.namelist())
+                inner = d / "inner.mcu"
+                inner.write_bytes(z.read("mc164-rust/updates/client-0.6.23.mcu"))
+            m, why = u.verify_bundle(inner, pub)
+            self.assertIsNone(why)
+            self.assertEqual(sorted(e["name"] for e in m["files"]), ["mc-client.exe", "mc-launcher.exe"])
+            self.assertEqual(pf.check_zip(out), [], "the friend zip stays clean with the bundle in it")
+
+
+if __name__ == "__main__":
+    unittest.main()
