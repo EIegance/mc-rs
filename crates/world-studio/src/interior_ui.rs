@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Ui};
-use mc_worldgen_config::{BiomeShaping, Easing, GenConfig, InteriorRise};
+use mc_worldgen_config::{Easing, GenConfig, InteriorRise};
 use serde_json::{json, Value};
 
 use crate::model::get;
@@ -69,7 +69,8 @@ pub fn scan(gen: &Arc<GenConfig>, seed: i64, cx0: i32, cz0: i32) -> Option<Scan>
 }
 
 /// What the last finished scan found, for the biome page (`(document token, deepest per biome)`).
-static LAST: Mutex<Option<(String, Vec<(i32, f32)>)>> = Mutex::new(None);
+type LastScan = Option<(String, Vec<(i32, f32)>)>;
+static LAST: Mutex<LastScan> = Mutex::new(None);
 
 /// The deepest interior distance (blocks) the last scan found of biome `id` (`Some(-1.0)` = not in the map window, `None` = no scan yet).
 pub fn deepest(id: i32) -> Option<f32> {
@@ -413,9 +414,6 @@ pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, biome: &Value, ops: &mut Vec<Op>) 
         ui.end_row();
     }
 }
-
-#[allow(dead_code)]
-fn _uses(_: &BiomeShaping) {}
 
 #[cfg(test)]
 mod tests {
