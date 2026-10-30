@@ -449,7 +449,7 @@ mod tests {
         }
         // the fallback without the file is the vanilla rose's sprite (an alias: no new pixels)
         let al = aliases();
-        assert_eq!(al.last().cloned(), Some(("bp_wither_rose", "flower_rose".to_string())));
+        assert_eq!(al.iter().find(|a| a.0 == "bp_wither_rose").cloned(), Some(("bp_wither_rose", "flower_rose".to_string())));
         assert!(crate::block_render_table::ATLAS_SPRITES.contains(&"flower_rose"));
         let e = mc_backports::assets::entries_for("bp_wither_rose").next().expect("a manifest row");
         assert_eq!((e.version.as_str(), e.dest.as_str()), ("1.21.7", "textures/blocks/bp_wither_rose.png"));
