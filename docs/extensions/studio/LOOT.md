@@ -29,11 +29,29 @@ Called `pack_id:name` in the world. Modern shape; unknown keys are ignored, unkn
 * **Entries**: `item`, `empty`, `loot_table` (a nested table, looked up by `pack:name`, a short name only one table has, or a vanilla id). `quality` is read and
   ignored (there is no luck in 1.6.4).
 * **Conditions**: `random_chance`, `random_chance_with_looting`, `killed_by_player`, `entity_properties` (`predicate.flags.is_on_fire`), `any_of` / `alternative`,
-  `all_of`, `inverted`; and two 1.6.4 forms: `mob_state` (`slime_size`, `magma_cube_size`, `horse_type`, `pig_saddled`, `sheep_sheared`, `fleece_color` between
-  `min` and `max`) and `random_int` (`nextInt(bound + looting * looting_bound) <test> value`).
+  `all_of`, `inverted`; and the 1.6.4 forms: `mob_state` (`slime_size`, `magma_cube_size`, `horse_type`, `pig_saddled`, `sheep_sheared`, `fleece_color` between
+  `min` and `max`), `random_int` (`nextInt(bound + looting * looting_bound) <test> value`), `rare_drop` (`nextInt(bound) - looting < threshold`, the rare
+  drop's gate: 200 and 5) and `killed_by_skeleton` (the creeper's disc).
+* **Entry `minecraft:equipment`** (mob tables): the mob's worn and held items, each by its own drop chance (`dropEquipment`): see below.
 * **Functions**: `set_count` (`add`, `max_per_looting`), `set_data` (a number, or `state`), `set_damage` (fraction of durability left), `enchant_randomly`
   (optional `enchantments`), `enchant_with_levels`, `looting_enchant`, `furnace_smelt`. Each can have `conditions`; entry functions can be `"once": true`.
 * A pool with a single usable entry picks it without a draw (modern Minecraft); `"draw_single": true` draws anyway (1.6.4's pick).
+
+## What else a mob's death does (stages, equipment, rare drop, experience)
+A mob table holds all of 1.6.4's death, not only `dropFewItems`. A pool has a `"stage"`, the place in the death where it rolls (the order of the
+draws is what makes the tables exact, and a variant's drops sit between the first two):
+
+| stage | 1.6.4 | the vanilla pools |
+|---|---|---|
+| `drops` (default) | `dropFewItems`: the main drops | the item pools |
+| `extras` | after a variant's drops: `dropEquipment`, then the rare drop | a pool with one `minecraft:equipment` entry (every piece the mob holds, `nextFloat() - 0.01 * Looting < its chance` after a player hit, a chance above 1 always, worn down first), then a pool `[killed_by_player, rare_drop 200 / 5]` with the rare items (zombie: iron ingot, carrot, potato, one `nextInt(3)`; pigman: gold ingot; wither skeleton: skull; every other mob: an `empty` entry, because 1.6.4 draws the gate for every mob) |
+| `final` | after the death status and a horse's inventory (not gated by `doMobLoot` or a baby) | the creeper: a pool `[killed_by_skeleton]` with the 12 music discs, one `nextInt(12)` |
+
+`"experience"` (mob tables, `getExperiencePoints`): `{"amount": <number>, "equipment_bonus": true}` or `{"state": "slime_size"}`; a plain number also works. The
+amount is drawn from the *world's* Random (an animal's `1 + nextInt(3)` is `{"min":1,"max":3}`), `equipment_bonus` adds `1 + nextInt(3)` of the *mob's* Random for each
+piece of equipment that is not a sure drop (monsters do). A player hit is needed (as in 1.6.4). Vanilla values: monsters 5, blaze 10, wither 50, slime / magma cube their
+size, animals and squid 1 to 3, golems 0. A table **without** `experience` leaves the mob's own value (an entity variant's `xp` also wins). A table **without** `extras`
+pools drops no equipment and no rare item (a replaced zombie table has no iron); without a `final` pool a creeper drops no disc.
 
 ## Draw order (what makes the vanilla tables exact)
 Prepare: the `once` functions of every entry in pool and entry order, then the first pool's conditions and rolls. Then per roll: the pool's functions
@@ -45,7 +63,7 @@ in its own slot) - 1.6.4's `addLoot`. A mob table with `drop_singly` drops each 
 | id | used by |
 |---|---|
 | `minecraft:chests/simple_dungeon`, `desert_pyramid`, `jungle_temple`, `jungle_temple_dispenser`, `stronghold_corridor`, `stronghold_crossing`, `stronghold_library`, `abandoned_mineshaft` (chest minecarts), `village_blacksmith`, `spawn_bonus_chest`, `nether_bridge` | the chest or dispenser of that structure, when it is generated |
-| `minecraft:entities/<mob>` (21 of them: zombie, zombie_pigman, skeleton, wither_skeleton, creeper, spider (also cave spider), slime, magma_cube, ghast, blaze, enderman, witch, chicken, pig, cow (also mooshroom), sheep, squid, horse (all types), iron_golem, snow_golem, wither) | the mob's main drops (`dropFewItems`). Not the rare drop, the equipment drops, the experience or a creeper's music disc |
+| `minecraft:entities/<mob>` (21 of them: zombie, zombie_pigman, skeleton, wither_skeleton, creeper, spider (also cave spider), slime, magma_cube, ghast, blaze, enderman, witch, chicken, pig, cow (also mooshroom), sheep, squid, horse (all types), iron_golem, snow_golem, wither) | the mob's death: the main drops (`dropFewItems`), the equipment drops, the rare drop, a creeper's music disc and the experience (stages above) |
 | `minecraft:gameplay/fishing` | the catch of a bite (1.6.4: one raw fish) |
 | any table | the `loot_table` of a custom structure (its chests start empty and are filled with a Random of the world seed and the chest's place) and of an entity variant (in addition to its `drops`) |
 
@@ -56,6 +74,8 @@ reaches the next chest, drop or catch; chests already filled keep their items.
 * `mc-core/tests/loot_tables_exact.rs`: the 11 chest tables against the written-out 1.6.4 sequence (entries, the enchanted book's draws, the amount, `addLoot`)
   over 500 seeds each: same stacks in the same slots, same Random state after.
 * `mc-core/src/world/loot_sites_tests.rs`: all 21 mob tables (every horse type, Looting 0 to 3, player kill or not, burning or not) against `living_drops`.
+* `mc-core/src/world/loot_sites_tests.rs` also runs the whole death (drops, equipment with its wear, rare drop, disc, experience) of 23 mob kinds against the 1.6.4 code,
+  with and without a player hit, Looting 0 to 3, a skeleton as killer and equipment: same items, same orbs, both Randoms in the same state.
 * `mc-server/tests/oracle_loot_tables.rs`: the oracle's Looting 0-3 and witch scenarios with every drop rolled through the tables.
 * `MC_LOOT_FORCE_TABLES=1` (a test switch, `mc_core::loot::force_vanilla`) sends every vanilla site through its table; the oracle tests for bonus chests, dungeons,
   temples, structures, population, the Nether, fishing, golems and the mob scenarios pass that way.

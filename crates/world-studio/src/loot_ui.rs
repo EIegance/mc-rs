@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use mc_content::item_names;
-use mc_content::loot::{self as cl, Cmp, Cond, Entry, EntryKind, Func, FuncKind, LootTable, Num, Pool, STATES, VANILLA};
+use mc_content::loot::{self as cl, Cmp, Cond, Entry, EntryKind, Func, FuncKind, LootTable, Num, Pool, Stage, STATES, VANILLA};
 use mc_core::loot::{vanilla, Context, LootHandle, LootRegistry};
 use mc_jvm::JavaRandom;
 
@@ -60,6 +60,8 @@ pub struct SimResult {
     pub empty: u32,
     pub rows: Vec<SimRow>,
     pub chests: bool,
+    /// Mob tables with an `experience`: the mean experience per kill.
+    pub xp: Option<f64>,
 }
 
 /// Rolls `table` `rolls` times (each a fresh chest of 27 slots when `as_chest`, else just the stacks the table makes) with one Random from `seed`
@@ -78,6 +80,11 @@ pub fn simulate(label: &str, table: &LootTable, others: &[(String, LootTable)], 
     let random = JavaRandom::new(seed);
     let mut rows: BTreeMap<(i32, i32), SimRow> = BTreeMap::new();
     let mut empty = 0;
+    // the world's Random (the experience amount) is its own stream
+    let world_random = JavaRandom::new(seed ^ 0x5DEECE66D);
+    let bonus_slots = ctx.equipment.iter().filter(|q| q.chance <= 1.0).count() as i32;
+    let mut xp_total = 0i64;
+    let mut has_xp = false;
     for _ in 0..rolls {
         let mut this: BTreeMap<(i32, i32), i64> = BTreeMap::new();
         if as_chest {
@@ -88,8 +95,13 @@ pub fn simulate(label: &str, table: &LootTable, others: &[(String, LootTable)], 
                 *this.entry((s.id, s.metadata)).or_default() += s.size as i64;
             }
         } else {
+            // a mob table: all of its death (the drops, the equipment, the rare drop, the music disc)
             for s in handle.drops(&random, ctx) {
                 *this.entry((s.id, s.metadata)).or_default() += s.size as i64;
+            }
+            if let Some(x) = handle.experience(&world_random, &random, ctx, bonus_slots) {
+                has_xp = true;
+                xp_total += x as i64;
             }
         }
         if this.is_empty() {
@@ -104,7 +116,7 @@ pub fn simulate(label: &str, table: &LootTable, others: &[(String, LootTable)], 
     }
     let mut rows: Vec<SimRow> = rows.into_values().collect();
     rows.sort_by(|a, b| b.total.cmp(&a.total).then(a.id.cmp(&b.id)));
-    SimResult { label: label.to_string(), rolls, empty, rows, chests: as_chest }
+    SimResult { label: label.to_string(), rolls, empty, rows, chests: as_chest, xp: has_xp.then(|| xp_total as f64 / rolls.max(1) as f64) }
 }
 
 pub struct LootPage {
@@ -121,6 +133,9 @@ pub struct LootPage {
     luck: i32,
     open_water: bool,
     as_chest: bool,
+    /// Mob tables: the mob wears a sword and a helmet (for the equipment entry), and a skeleton killed it (the creeper's disc).
+    equipped: bool,
+    by_skeleton: bool,
     seed: i64,
     states: [i32; 6],
     result: Option<SimResult>,
@@ -128,7 +143,7 @@ pub struct LootPage {
 
 impl Default for LootPage {
     fn default() -> Self {
-        LootPage { items: Vec::new(), sel: None, msg: None, new_name: String::new(), vanilla_pick: 0, rolls: 1000, looting: 0, by_player: true, on_fire: false, luck: 0, open_water: true, as_chest: true, seed: 1, states: [1, 1, 0, 0, 0, 0], result: None }
+        LootPage { items: Vec::new(), sel: None, msg: None, new_name: String::new(), vanilla_pick: 0, rolls: 1000, looting: 0, by_player: true, on_fire: false, luck: 0, open_water: true, as_chest: true, equipped: false, by_skeleton: false, seed: 1, states: [1, 1, 0, 0, 0, 0], result: None }
     }
 }
 
@@ -194,7 +209,13 @@ impl LootPage {
         for (i, (key, _)) in STATES.iter().enumerate() {
             states.push((*key, self.states[i]));
         }
-        Context { looting: self.looting, by_player: self.by_player, on_fire: self.on_fire, states, luck: self.luck as f32, open_water: self.open_water }
+        let mut equipment = Vec::new();
+        if self.equipped {
+            // an iron sword in the hand and an iron helmet, with the 8.5 % chance a spawned mob has
+            equipment.push(mc_core::loot::EquipSlot { slot: 0, stack: mc_core::item::ItemStack::new(267, 1, 0), chance: 0.085 });
+            equipment.push(mc_core::loot::EquipSlot { slot: 4, stack: mc_core::item::ItemStack::new(306, 1, 0), chance: 0.085 });
+        }
+        Context { looting: self.looting, by_player: self.by_player, on_fire: self.on_fire, states, luck: self.luck as f32, open_water: self.open_water, equipment, killed_by_skeleton: self.by_skeleton }
     }
 
     fn others(&self, skip: Option<usize>) -> Vec<(String, LootTable)> {
@@ -315,6 +336,8 @@ impl LootPage {
                 ui.add(egui::DragValue::new(&mut self.looting).range(0..=3));
                 ui.checkbox(&mut self.by_player, "killed by a player").on_hover_text("Some drops need a player kill");
                 ui.checkbox(&mut self.on_fire, "burning").on_hover_text("A burning pig drops cooked meat");
+                ui.checkbox(&mut self.equipped, "wears a sword and helmet").on_hover_text("Mob tables: gives the mob an iron sword and an iron helmet (8.5 % drop chance each) for the equipment entry, and for the experience bonus");
+                ui.checkbox(&mut self.by_skeleton, "killed by a skeleton").on_hover_text("Mob tables: the creeper's music disc needs it");
                 ui.label("Luck").on_hover_text("Fishing: the rod's Luck of the Sea level. An entry's weight becomes its weight plus its quality times the luck");
                 ui.add(egui::DragValue::new(&mut self.luck).range(0..=10));
                 ui.checkbox(&mut self.open_water, "open water").on_hover_text("Fishing: the hook floats in open water, which the treasure needs");
@@ -334,6 +357,9 @@ impl LootPage {
             if let Some(r) = &self.result {
                 ui.separator();
                 ui.label(format!("{}: {} {}{}", r.label, r.rolls, if r.chests { "chests" } else { "rolls" }, if r.empty > 0 { format!(", {} gave nothing", r.empty) } else { String::new() }));
+                if let Some(xp) = r.xp {
+                    ui.label(format!("Experience per kill: {xp:.2} on average (only when a player hit the mob)"));
+                }
                 if r.rows.is_empty() {
                     ui.weak("Nothing came out.");
                 } else {
@@ -400,11 +426,13 @@ fn new_cond(kind: usize) -> Cond {
         6 => Cond::AnyOf(Vec::new()),
         7 => Cond::AllOf(Vec::new()),
         9 => Cond::OpenWater(true),
+        10 => Cond::RareDrop { bound: 200, threshold: 5 },
+        11 => Cond::KilledBySkeleton,
         _ => Cond::Inverted(Box::new(Cond::KilledByPlayer)),
     }
 }
 
-const COND_NAMES: [&str; 10] = ["Killed by a player", "Mob is burning", "Random chance", "Random chance with Looting", "Mob state", "1.6.4 random draw", "Any of", "All of", "Not", "Hook in open water"];
+const COND_NAMES: [&str; 12] = ["Killed by a player", "Mob is burning", "Random chance", "Random chance with Looting", "Mob state", "1.6.4 random draw", "Any of", "All of", "Not", "Hook in open water", "Rare drop gate (1.6.4)", "Killed by a skeleton"];
 
 fn new_func(kind: usize) -> Func {
     Func::new(match kind {
@@ -521,6 +549,15 @@ fn cond_ui(ui: &mut egui::Ui, salt: &str, c: &mut Cond, depth: usize) -> bool {
                 .response
                 .on_hover_text("eq equal, ne not equal, lt less, le less or equal, gt greater, ge greater or equal");
                 int_drag(ui, value, -1000, 100_000, "The number it is compared with");
+            }
+            Cond::RareDrop { bound, threshold } => {
+                ui.label("rare drop").on_hover_text("1.6.4's rare drop: draws a whole number from 0 up to below the bound, takes the killer's Looting level off it and holds when the result is below the threshold (a zombie's iron: 200 and 5)");
+                int_drag(ui, bound, 1, 100_000, "The draw is from 0 up to below this");
+                ui.label("minus Looting is below");
+                int_drag(ui, threshold, -1000, 100_000, "Holds when the draw minus the Looting level is below this");
+            }
+            Cond::KilledBySkeleton => {
+                ui.label("killed by a skeleton").on_hover_text("A skeleton (of either kind) killed the mob: how a creeper drops a music disc");
             }
             Cond::AnyOf(_) => {
                 ui.label("any of").on_hover_text("Holds when one of these holds (the first that does ends the check: the others draw nothing)");
@@ -668,6 +705,7 @@ fn kind_label(k: &EntryKind) -> &'static str {
         EntryKind::Item { .. } => "Item",
         EntryKind::Empty => "Nothing",
         EntryKind::Table(_) => "Another table",
+        EntryKind::Equipment => "Mob's equipment",
     }
 }
 
@@ -683,6 +721,9 @@ fn entry_ui(ui: &mut egui::Ui, salt: &str, e: &mut Entry) {
             }
             if ui.selectable_label(matches!(e.kind, EntryKind::Table(_)), "Another table").on_hover_text("Rolls another table in its place").clicked() && !matches!(e.kind, EntryKind::Table(_)) {
                 e.kind = EntryKind::Table(String::new());
+            }
+            if ui.selectable_label(matches!(e.kind, EntryKind::Equipment), "Mob's equipment").on_hover_text("Mob tables: drops what the mob wears or holds, each piece with the drop chance the mob has for its slot (1.6.4's dropEquipment)").clicked() {
+                e.kind = EntryKind::Equipment;
             }
         });
         match &mut e.kind {
@@ -717,6 +758,9 @@ fn entry_ui(ui: &mut egui::Ui, salt: &str, e: &mut Entry) {
             EntryKind::Empty => {
                 ui.weak("nothing drops");
             }
+            EntryKind::Equipment => {
+                ui.weak("what the mob wears: each piece by its own chance, 8.5 % by default, more with Looting; worn down; needs a pool with only this entry");
+            }
             EntryKind::Table(name) => {
                 ui.add(egui::TextEdit::singleline(name).hint_text("pack_id:name, or a vanilla id").desired_width(220.0)).on_hover_text("The table to roll: another table of the pack (pack_id:name or just name), or a vanilla one such as minecraft:chests/simple_dungeon");
             }
@@ -725,6 +769,37 @@ fn entry_ui(ui: &mut egui::Ui, salt: &str, e: &mut Entry) {
         int_drag(ui, &mut e.weight, 1, cl::MAX_WEIGHT, "The weight");
         ui.label("quality").on_hover_text("Fishing: how luck changes the weight. Luck of the Sea level 2 turns weight 10 and quality -2 into 6, and weight 5 and quality 2 into 9");
         int_drag(ui, &mut e.quality, -1000, 1000, "Added to the weight once per level of luck");
+    });
+}
+
+/// A mob table's experience: the amount (or a mob state such as a slime's size) and the equipment bonus.
+fn experience_ui(ui: &mut egui::Ui, t: &mut LootTable) {
+    let mut set = t.experience.is_some();
+    ui.horizontal_wrapped(|ui| {
+        if ui.checkbox(&mut set, "sets the experience").on_hover_text("Off: the mob keeps its own experience (5 for a monster, 1 to 3 for an animal ...). On: this table says how much a kill gives, when a player hit the mob").changed() {
+            t.experience = set.then(|| cl::Experience { amount: Num::Const(5.0), state: String::new(), equipment_bonus: true });
+        }
+        if let Some(x) = &mut t.experience {
+            let mut by_state = !x.state.is_empty();
+            egui::ComboBox::from_id_salt("xp-source").width(110.0).selected_text(if by_state { "from the mob" } else { "a number" }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut by_state, false, "a number");
+                ui.selectable_value(&mut by_state, true, "from the mob");
+            });
+            if by_state {
+                if x.state.is_empty() {
+                    x.state = STATES[0].0.to_string();
+                }
+                egui::ComboBox::from_id_salt("xp-state").selected_text(x.state.clone()).show_ui(ui, |ui| {
+                    for (key, tip) in STATES {
+                        ui.selectable_value(&mut x.state, key.to_string(), key).on_hover_text(tip);
+                    }
+                });
+            } else {
+                x.state.clear();
+                num_ui(ui, "xp", &mut x.amount, 0.0, 100_000.0, 0, "The experience of a kill (a number between two draws from the world's Random, as animals do)");
+            }
+            ui.checkbox(&mut x.equipment_bonus, "plus 1 to 3 per piece of equipment").on_hover_text("1.6.4: every piece of equipment that is not a sure drop adds 1 to 3 (monsters do; animals do not)");
+        }
     });
 }
 
@@ -766,9 +841,28 @@ fn edit_table(ui: &mut egui::Ui, it: &mut LootItem, simulate_it: &mut bool, remo
         }
     });
     ui.add_space(4.0);
+    let it_is_mob = it.table.kind == "minecraft:entity";
+    if it_is_mob {
+        experience_ui(ui, &mut it.table);
+    }
     let mut del_pool = None;
     for (pi, p) in it.table.pools.iter_mut().enumerate() {
-        egui::CollapsingHeader::new(format!("Pool {} - {} entr{}", pi + 1, p.entries.len(), if p.entries.len() == 1 { "y" } else { "ies" })).id_salt(("pool", pi)).default_open(true).show(ui, |ui| {
+        let stage = match p.stage {
+            Stage::Drops => "",
+            Stage::Extras => " - after the drops",
+            Stage::Final => " - at the end",
+        };
+        egui::CollapsingHeader::new(format!("Pool {} - {} entr{}{stage}", pi + 1, p.entries.len(), if p.entries.len() == 1 { "y" } else { "ies" })).id_salt(("pool", pi)).default_open(true).show(ui, |ui| {
+            if it_is_mob {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("When").on_hover_text("Mob tables: where in the death the pool is rolled. Drops: the main drops. After the drops: the equipment and the rare drop, after an entity variant's drops. At the end: after the death status and a horse's inventory (the creeper's music disc). The order of the draws is what makes the vanilla tables exact");
+                    egui::ComboBox::from_id_salt(("stage", pi)).selected_text(p.stage.key()).show_ui(ui, |ui| {
+                        for s in Stage::ALL {
+                            ui.selectable_value(&mut p.stage, s, s.key());
+                        }
+                    });
+                });
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Rolls").on_hover_text("How many times the pool picks an entry");
                 num_ui(ui, &format!("rolls{pi}"), &mut p.rolls, 0.0, cl::MAX_ROLLS, 0, "The number of picks");
@@ -803,7 +897,7 @@ fn edit_table(ui: &mut egui::Ui, it: &mut LootItem, simulate_it: &mut bool, remo
                             del_entry = Some(ei);
                         }
                     });
-                    if !matches!(e.kind, EntryKind::Empty) {
+                    if !matches!(e.kind, EntryKind::Empty | EntryKind::Equipment) {
                         ui.collapsing(format!("Functions ({})", e.functions.len()), |ui| funcs_ui(ui, &format!("{salt}f"), &mut e.functions, false));
                     }
                     ui.collapsing(format!("Conditions ({})", e.conditions.len()), |ui| {
@@ -927,6 +1021,33 @@ mod tests {
         p.items[0].name = "Not a name".into();
         p.items[0].table.pools.clear();
         assert!(p.pack_entries().is_err());
+    }
+
+    #[test]
+    fn the_simulator_includes_the_rare_drop_the_equipment_and_the_experience() {
+        let zombie = vanilla::default("minecraft:entities/zombie").unwrap();
+        let mut p = LootPage::default();
+        p.equipped = true;
+        let ctx = p.context();
+        let r = simulate("zombie", &zombie, &[], "", &ctx, 4000, 3, false);
+        let have = |id: i32| r.rows.iter().filter(|x| x.id == id).map(|x| x.total).sum::<u64>();
+        // the iron, carrot and potato together are 2.5 % of the kills, the sword 8.5 %
+        assert!((50..160).contains(&(have(265) + have(391) + have(392))), "rare {}", have(265) + have(391) + have(392));
+        assert!((200..500).contains(&have(267)), "sword {}", have(267));
+        assert!(have(367) > 3000);
+        // 5 and 1 to 3 more for the two pieces that are not sure drops
+        let xp = r.xp.expect("a mob table has experience");
+        assert!((8.5..11.5).contains(&xp), "xp {xp}");
+        // a creeper's disc needs the skeleton, and a table without experience shows none
+        let creeper = vanilla::default("minecraft:entities/creeper").unwrap();
+        let disc = |skeleton: bool| {
+            let mut c = ctx.clone();
+            c.killed_by_skeleton = skeleton;
+            simulate("creeper", &creeper, &[], "", &c, 200, 1, false).rows.iter().filter(|x| (2256..=2267).contains(&x.id)).map(|x| x.total).sum::<u64>()
+        };
+        assert_eq!((disc(false), disc(true)), (0, 200));
+        let chest = vanilla::default("minecraft:chests/simple_dungeon").unwrap();
+        assert!(simulate("c", &chest, &[], "", &ctx, 10, 1, true).xp.is_none());
     }
 
     #[test]

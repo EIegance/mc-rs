@@ -25,6 +25,9 @@
 //! * Pool `functions` run before the entry is picked and apply to the picked stack (1.6.4's witch draws a count first). Only `set_count` is allowed
 //!   there.
 //! * `"drop_singly": true` (mob tables): each item of a stack is dropped on its own, as 1.6.4 mobs do.
+//! * Mob tables carry what 1.6.4 does besides `dropFewItems`, in pools with a `"stage"`: `"drops"` (the default: the main drops), `"extras"`
+//!   (after a variant's drops: the equipment pseudo-entry `minecraft:equipment` and the rare drop, a pool with the `rare_drop` condition) and
+//!   `"final"` (after the death status: the creeper's music disc, `killed_by_skeleton`). `"experience"` is the mob's experience.
 //! * A chest table fills a chest the 1.6.4 way: each stack goes to a random slot and replaces what is there.
 
 use std::collections::BTreeMap;
@@ -232,6 +235,43 @@ impl Cmp {
     }
 }
 
+/// When in a mob's death a pool is rolled (the places 1.6.4 draws in): see the module text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    /// `dropFewItems`: the main drops.
+    #[default]
+    Drops,
+    /// `dropEquipment` and the rare drop: after the main drops (and a variant's drops).
+    Extras,
+    /// After the death status (and a horse's inventory): the creeper's music disc.
+    Final,
+}
+
+impl Stage {
+    pub const ALL: [Stage; 3] = [Stage::Drops, Stage::Extras, Stage::Final];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Stage::Drops => "drops",
+            Stage::Extras => "extras",
+            Stage::Final => "final",
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Stage> {
+        Stage::ALL.into_iter().find(|k| k.key() == s)
+    }
+}
+
+/// A mob's experience (`getExperiencePoints`): `amount` (a number drawn from the world's Random, or the value of the mob state `state`: a slime's
+/// size), and with `equipment_bonus` 1 to 3 more (the mob's Random) for each piece of equipment that is not a sure drop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Experience {
+    pub amount: Num,
+    pub state: String,
+    pub equipment_bonus: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cond {
     /// `nextFloat() < chance`.
@@ -247,6 +287,10 @@ pub enum Cond {
     State { state: String, min: i32, max: i32 },
     /// 1.6.4's `nextInt(bound + looting * looting_bound) <test> value`.
     RandomInt { bound: i32, looting_bound: i32, test: Cmp, value: i32 },
+    /// 1.6.4's rare drop gate: `nextInt(bound) - looting < threshold` (the zombie's iron: `nextInt(200) - looting < 5`).
+    RareDrop { bound: i32, threshold: i32 },
+    /// The mob was killed by a skeleton (the creeper's music disc).
+    KilledBySkeleton,
     /// The first term that holds ends it (later terms draw nothing).
     AnyOf(Vec<Cond>),
     AllOf(Vec<Cond>),
@@ -293,6 +337,9 @@ pub enum EntryKind {
     Empty,
     /// Another table, rolled in place of this entry.
     Table(String),
+    /// A mob's equipment (`dropEquipment`): each piece that is held drops with the chance the mob has for its slot, `nextFloat() - 0.01 * Looting <
+    /// chance` for a player kill (a chance above 1 is a sure drop), a tool or armor worn down first. Needs a single-entry pool.
+    Equipment,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -334,11 +381,13 @@ pub struct Pool {
     /// Run before each pick (only `set_count`).
     pub functions: Vec<Func>,
     pub entries: Vec<Entry>,
+    /// Mob tables: when in the death the pool is rolled.
+    pub stage: Stage,
 }
 
 impl Default for Pool {
     fn default() -> Self {
-        Pool { rolls: Num::Const(1.0), draw_single: false, conditions: Vec::new(), functions: Vec::new(), entries: Vec::new() }
+        Pool { rolls: Num::Const(1.0), draw_single: false, conditions: Vec::new(), functions: Vec::new(), entries: Vec::new(), stage: Stage::Drops }
     }
 }
 
@@ -350,11 +399,13 @@ pub struct LootTable {
     pub replaces: Vec<String>,
     pub drop_singly: bool,
     pub pools: Vec<Pool>,
+    /// Mob tables: the experience. `None` leaves the mob's own 1.6.4 value.
+    pub experience: Option<Experience>,
 }
 
 impl Default for LootTable {
     fn default() -> Self {
-        LootTable { kind: "minecraft:generic".into(), replaces: Vec::new(), drop_singly: false, pools: Vec::new() }
+        LootTable { kind: "minecraft:generic".into(), replaces: Vec::new(), drop_singly: false, pools: Vec::new(), experience: None }
     }
 }
 
@@ -432,12 +483,14 @@ fn parse_cond(v: &Value, depth: usize, what: &str) -> Result<Cond, String> {
                 value: int(o, "value", 0, what)?,
             }
         }
+        "rare_drop" => Cond::RareDrop { bound: int(o, "bound", 200, what)?, threshold: int(o, "threshold", 5, what)? },
+        "killed_by_skeleton" => Cond::KilledBySkeleton,
         "any_of" | "alternative" => Cond::AnyOf(terms(o)?),
         "all_of" => Cond::AllOf(terms(o)?),
         "inverted" => Cond::Inverted(Box::new(parse_cond(o.get("term").ok_or_else(|| format!("{what}: inverted needs a \"term\""))?, depth + 1, what)?)),
         other => {
             return Err(format!(
-                "{what}: the condition \"{other}\" is not known (random_chance, random_chance_with_looting, killed_by_player, entity_properties, mob_state, random_int, any_of, all_of, inverted)"
+                "{what}: the condition \"{other}\" is not known (random_chance, random_chance_with_looting, killed_by_player, entity_properties, mob_state, random_int, rare_drop, killed_by_skeleton, any_of, all_of, inverted)"
             ))
         }
     })
@@ -517,9 +570,40 @@ fn parse_entry(v: &Value, what: &str) -> Result<Entry, String> {
             }
             EntryKind::Table(n.to_string())
         }
-        other => return Err(format!("{what}: the entry type \"{other}\" is not known (item, empty, loot_table)")),
+        "equipment" => EntryKind::Equipment,
+        other => return Err(format!("{what}: the entry type \"{other}\" is not known (item, empty, loot_table, equipment)")),
     };
     Ok(Entry { kind, weight: int(o, "weight", 1, what)?, quality: int(o, "quality", 0, what)?, conditions: parse_conds(o, what)?, functions: parse_funcs(o, what)? })
+}
+
+fn parse_experience(v: &Value) -> Result<Experience, String> {
+    let what = "experience";
+    if !v.is_object() {
+        return Ok(Experience { amount: Num::parse(v, what)?, state: String::new(), equipment_bonus: false });
+    }
+    let o = obj(v, what)?;
+    let state = o.get("state").and_then(Value::as_str).unwrap_or("").to_string();
+    if !state.is_empty() && !STATES.iter().any(|s| s.0 == state) {
+        return Err(format!("{what}: the state \"{state}\" is not known ({})", STATES.iter().map(|s| s.0).collect::<Vec<_>>().join(", ")));
+    }
+    let amount = match o.get("amount") {
+        Some(a) => Num::parse(a, what)?,
+        None => Num::Const(0.0),
+    };
+    Ok(Experience { amount, state, equipment_bonus: flag(o, "equipment_bonus", what)? })
+}
+
+fn experience_json(x: &Experience) -> Value {
+    let mut o = Map::new();
+    if x.state.is_empty() {
+        o.insert("amount".into(), x.amount.to_json());
+    } else {
+        o.insert("state".into(), json!(x.state));
+    }
+    if x.equipment_bonus {
+        o.insert("equipment_bonus".into(), json!(true));
+    }
+    Value::Object(o)
 }
 
 fn parse_pool(v: &Value, what: &str) -> Result<Pool, String> {
@@ -531,6 +615,10 @@ fn parse_pool(v: &Value, what: &str) -> Result<Pool, String> {
             None => Num::Const(1.0),
         },
         draw_single: flag(o, "draw_single", what)?,
+        stage: match o.get("stage").and_then(Value::as_str) {
+            None => Stage::Drops,
+            Some(k) => Stage::from_key(k).ok_or_else(|| format!("{what}: the stage \"{k}\" is not known (drops, extras, final)"))?,
+        },
         conditions: parse_conds(o, what)?,
         functions: parse_funcs(o, what)?,
         entries: entries.iter().enumerate().map(|(i, e)| parse_entry(e, &format!("{what} entry {}", i + 1))).collect::<Result<_, _>>()?,
@@ -559,6 +647,10 @@ impl LootTable {
             replaces,
             drop_singly: flag(o, "drop_singly", "the loot table")?,
             pools: pools.iter().enumerate().map(|(i, p)| parse_pool(p, &format!("pool {}", i + 1))).collect::<Result<_, _>>()?,
+            experience: match o.get("experience") {
+                None | Some(Value::Null) => None,
+                Some(x) => Some(parse_experience(x)?),
+            },
         };
         t.validate()?;
         Ok(t)
@@ -569,6 +661,11 @@ impl LootTable {
         for r in &self.replaces {
             if vanilla_kind(r).is_none() {
                 return Err(format!("\"{r}\" is not a vanilla loot table this game has (see the Loot page for the list)"));
+            }
+        }
+        if let Some(x) = &self.experience {
+            if x.state.is_empty() {
+                check_num(x.amount, 0.0, 100_000.0, "experience")?;
             }
         }
         for (pi, p) in self.pools.iter().enumerate() {
@@ -619,6 +716,9 @@ impl LootTable {
             o.insert("drop_singly".into(), json!(true));
         }
         o.insert("pools".into(), Value::Array(self.pools.iter().map(pool_json).collect()));
+        if let Some(x) = &self.experience {
+            o.insert("experience".into(), experience_json(x));
+        }
         Value::Object(o)
     }
 
@@ -655,6 +755,7 @@ fn check_cond(c: &Cond, what: &str) -> Result<(), String> {
         Cond::RandomChance(p) if !(0.0..=1.0).contains(p) => Err(format!("{what}: a chance is between 0 and 1")),
         Cond::RandomChanceLooting { chance, per_level } if !(0.0..=1.0).contains(chance) || !(0.0..=1.0).contains(per_level) => Err(format!("{what}: chances are between 0 and 1")),
         Cond::RandomInt { bound, looting_bound, .. } if *bound < 1 || *bound > 100_000 || !(0..=100).contains(looting_bound) => Err(format!("{what}: random_int needs a bound of 1 to 100000")),
+        Cond::RareDrop { bound, .. } if *bound < 1 || *bound > 100_000 => Err(format!("{what}: rare_drop needs a bound of 1 to 100000")),
         Cond::AnyOf(t) | Cond::AllOf(t) => t.iter().try_for_each(|c| check_cond(c, what)),
         Cond::Inverted(t) => check_cond(t, what),
         _ => Ok(()),
@@ -732,6 +833,12 @@ fn cond_json(c: &Cond) -> Value {
             put("test", json!(test.key()));
             put("value", json!(value));
         }
+        Cond::RareDrop { bound, threshold } => {
+            put("condition", json!("minecraft:rare_drop"));
+            put("bound", json!(bound));
+            put("threshold", json!(threshold));
+        }
+        Cond::KilledBySkeleton => put("condition", json!("minecraft:killed_by_skeleton")),
         Cond::AnyOf(t) => {
             put("condition", json!("minecraft:any_of"));
             put("terms", Value::Array(t.iter().map(cond_json).collect()));
@@ -823,6 +930,9 @@ fn entry_json(e: &Entry) -> Value {
             o.insert("type".into(), json!("minecraft:loot_table"));
             o.insert("name".into(), json!(n));
         }
+        EntryKind::Equipment => {
+            o.insert("type".into(), json!("minecraft:equipment"));
+        }
     }
     o.insert("weight".into(), json!(e.weight));
     if e.quality != 0 {
@@ -842,6 +952,9 @@ fn pool_json(p: &Pool) -> Value {
     o.insert("rolls".into(), p.rolls.to_json());
     if p.draw_single {
         o.insert("draw_single".into(), json!(true));
+    }
+    if p.stage != Stage::Drops {
+        o.insert("stage".into(), json!(p.stage.key()));
     }
     if !p.conditions.is_empty() {
         o.insert("conditions".into(), Value::Array(p.conditions.iter().map(cond_json).collect()));
@@ -1002,6 +1115,36 @@ mod tests {
         assert_eq!(n(r#"{"type":"minecraft:constant","value":2}"#), Num::Const(2.0));
         assert_eq!(n(r#"{"min":1,"max":3}"#), Num::Uniform(1.0, 3.0));
         assert_eq!(n(r#"{"type":"uniform","min":0,"max":1}"#), Num::Uniform(0.0, 1.0));
+    }
+
+    #[test]
+    fn stages_equipment_the_rare_gate_and_experience_round_trip() {
+        let text = r#"{ "type": "minecraft:entity", "replaces": ["minecraft:entities/zombie"], "drop_singly": true,
+          "experience": { "amount": {"min": 1, "max": 3}, "equipment_bonus": true },
+          "pools": [
+            { "entries": [ { "type": "minecraft:item", "name": "minecraft:rotten_flesh" } ] },
+            { "stage": "extras", "entries": [ { "type": "minecraft:equipment" } ] },
+            { "stage": "extras", "conditions": [ { "condition": "minecraft:killed_by_player" }, { "condition": "minecraft:rare_drop", "bound": 200, "threshold": 5 } ],
+              "entries": [ { "type": "minecraft:item", "name": "minecraft:iron_ingot" }, { "type": "minecraft:empty" } ] },
+            { "stage": "final", "conditions": [ { "condition": "minecraft:killed_by_skeleton" } ], "entries": [ { "type": "minecraft:item", "name": "item_2256" } ] } ] }"#;
+        let t = LootTable::parse(text.as_bytes()).unwrap();
+        assert_eq!(t.pools[0].stage, Stage::Drops);
+        assert_eq!(t.pools[1].stage, Stage::Extras);
+        assert_eq!(t.pools[1].entries[0].kind, EntryKind::Equipment);
+        assert_eq!(t.pools[2].conditions[1], Cond::RareDrop { bound: 200, threshold: 5 });
+        assert_eq!(t.pools[3].stage, Stage::Final);
+        assert_eq!(t.pools[3].conditions, vec![Cond::KilledBySkeleton]);
+        let x = t.experience.clone().unwrap();
+        assert_eq!((x.amount, x.state.as_str(), x.equipment_bonus), (Num::Uniform(1.0, 3.0), "", true));
+        let again = LootTable::parse(t.to_json().as_bytes()).unwrap();
+        assert_eq!(t, again);
+        // a plain number, a mob state, and the mistakes
+        let n = |e: &str| LootTable::parse(format!(r#"{{"experience":{e},"pools":[]}}"#).as_bytes());
+        assert_eq!(n("12").unwrap().experience.unwrap().amount, Num::Const(12.0));
+        assert_eq!(n(r#"{"state":"slime_size"}"#).unwrap().experience.unwrap().state, "slime_size");
+        assert!(n(r#"{"state":"nothing"}"#).unwrap_err().contains("not known"));
+        assert!(LootTable::parse(br#"{"pools":[{"stage":"later","entries":[]}]}"#).unwrap_err().contains("stage"));
+        assert!(LootTable::parse(br#"{"pools":[{"conditions":[{"condition":"rare_drop","bound":0}],"entries":[]}]}"#).unwrap_err().contains("rare_drop"));
     }
 
     #[test]

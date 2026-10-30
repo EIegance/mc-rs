@@ -44,6 +44,23 @@ impl World {
         }
     }
 
+    /// The table of a mob's death (its drops, equipment, rare drop, music disc and experience) when a pack replaces it (`None`: the 1.6.4 code).
+    pub(super) fn mob_table(&self, l: &LivingBase) -> Option<LootHandle> {
+        crate::loot::vanilla::entity_table_id(&l.loot).and_then(|id| self.loot_table(id))
+    }
+
+    /// The experience a dying mob gives when its table says (`experience`); `None` = the mob's own 1.6.4 value. The amount is drawn from the
+    /// world's Random, the equipment bonus from the mob's. A variant that sets its own experience keeps it.
+    pub(super) fn mob_table_xp(&mut self, e: &EntityBase, l: &LivingBase) -> Option<i32> {
+        let h = self.mob_table(l)?;
+        if self.variants.is_some() && self.variant_of(l).is_some_and(|v| v.xp >= 0) {
+            return None;
+        }
+        let ctx = Self::drop_context(e, l, true, 0);
+        let bonus = (0..5).filter(|&s| l.equipment[s].is_some() && l.drop_chances[s] <= 1.0f32).count() as i32;
+        h.experience(&self.random, &l.random, &ctx, bonus)
+    }
+
     /// The `Context` of a mob that dies: what the mob's drop tables may ask.
     pub(super) fn drop_context(e: &EntityBase, l: &LivingBase, by_player: bool, looting: i32) -> Context {
         let mut states: Vec<(&'static str, i32)> = Vec::new();
