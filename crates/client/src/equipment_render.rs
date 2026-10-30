@@ -2,7 +2,7 @@
 //! `PlayerRenderer.bindTexture(mob, layer, tickDelta)` and `renderArmorPiece`), the helmet and the held item
 //! (`renderMore`), and `ItemInHandRenderer.render` for the held item itself.
 
-use crate::entity_model::{Humanoid, Part};
+use crate::entity_model::{Humanoid, Part, PartDraw};
 use crate::entity_sink::mx;
 use crate::item_render::{self, RESCALE_NORMAL};
 use crate::Ctx;

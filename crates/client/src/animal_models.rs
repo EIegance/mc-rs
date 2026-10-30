@@ -4,7 +4,7 @@
 // (the Java literals such as 3.141593F and 1.570796F are kept as written; its `if` clamps leave a NaN alone)
 #![allow(clippy::approx_constant, clippy::manual_clamp, clippy::neg_multiply)]
 
-use crate::entity_model::{Anim, Part};
+use crate::entity_model::{Anim, Part, PartDraw};
 use mc_core::math_helper::{cos, sin};
 use crate::entity_sink::mx;
 
@@ -54,34 +54,7 @@ pub struct Wolf {
 impl Wolf {
     /// `WolfModel()` (a 64 x 32 sheet).
     pub fn new() -> Self {
-        let t = (64, 32);
-        let r = 0.0;
-        let y = 13.5;
-        let mut head = Part::new(t, 0, 0);
-        head.add_box(-3.0, -3.0, -2.0, 6, 6, 4, r);
-        head.set_pos(-1.0, y, -7.0);
-        let mut body = Part::new(t, 18, 14);
-        body.add_box(-4.0, -2.0, -3.0, 6, 9, 6, r);
-        body.set_pos(0.0, 14.0, 2.0);
-        let mut neck = Part::new(t, 21, 0);
-        neck.add_box(-4.0, -3.0, -3.0, 8, 6, 7, r);
-        neck.set_pos(-1.0, 14.0, 2.0);
-        let leg = |x: f32, z: f32| {
-            let mut l = Part::new(t, 0, 18);
-            l.add_box(-1.0, 0.0, -1.0, 2, 8, 2, r);
-            l.set_pos(x, 16.0, z);
-            l
-        };
-        let back_right = leg(-2.5, 7.0);
-        let back_left = leg(0.5, 7.0);
-        let front_right = leg(-2.5, -4.0);
-        let front_left = leg(0.5, -4.0);
-        let mut tail = Part::new(t, 9, 18);
-        tail.add_box(-1.0, 0.0, -1.0, 2, 8, 2, r);
-        tail.set_pos(-1.0, 12.0, 8.0);
-        head.tex(16, 14).add_box(-3.0, -5.0, 0.0, 2, 2, 1, r);
-        head.tex(16, 14).add_box(1.0, -5.0, 0.0, 2, 2, 1, r);
-        head.tex(0, 10).add_box(-1.5, 0.0, -5.0, 3, 3, 4, r);
+        let [head, body, back_right, back_left, front_right, front_left, tail, neck] = mc_model::defs::wolf();
         Self { head, body, back_right, back_left, front_right, front_left, tail, neck }
     }
 
