@@ -19,11 +19,13 @@ use std::sync::OnceLock;
 pub const SPRITE_BASE: u16 = 0x8000;
 
 /// The backport sprites a block draws with: the atlas name, which is also the manifest file `textures/blocks/<name>.png`. Index 0 is the inverted
-/// detector's top, 1..=16 the stained glass colours and 17..=32 the pane tops, each in metadata order (`GLASS_FIRST`, `PANE_TOP_FIRST`; light grey is `silver`).
-pub static SPRITES: [&str; 33] = [
+/// detector's top, 1..=16 the stained glass colours and 17..=32 the pane tops, each in metadata order (`GLASS_FIRST`, `PANE_TOP_FIRST`; light grey is `silver`),
+/// 33 the wither rose.
+pub static SPRITES: [&str; 34] = [
     "bp_daylight_detector_inverted_top",
     "bp_glass_white", "bp_glass_orange", "bp_glass_magenta", "bp_glass_light_blue", "bp_glass_yellow", "bp_glass_lime", "bp_glass_pink", "bp_glass_gray", "bp_glass_silver", "bp_glass_cyan", "bp_glass_purple", "bp_glass_blue", "bp_glass_brown", "bp_glass_green", "bp_glass_red", "bp_glass_black",
     "bp_glass_pane_top_white", "bp_glass_pane_top_orange", "bp_glass_pane_top_magenta", "bp_glass_pane_top_light_blue", "bp_glass_pane_top_yellow", "bp_glass_pane_top_lime", "bp_glass_pane_top_pink", "bp_glass_pane_top_gray", "bp_glass_pane_top_silver", "bp_glass_pane_top_cyan", "bp_glass_pane_top_purple", "bp_glass_pane_top_blue", "bp_glass_pane_top_brown", "bp_glass_pane_top_green", "bp_glass_pane_top_red", "bp_glass_pane_top_black",
+    "bp_wither_rose",
 ];
 
 const GLASS_FIRST: usize = 1;
@@ -56,7 +58,11 @@ struct Spec {
     faces: &'static [(usize, &'static str)],
 }
 
-static SPECS: [Spec; 1] = [Spec { id: 205, like: 151, faces: &[(1, "bp_daylight_detector_inverted_top")] }];
+static SPECS: [Spec; 2] = [
+    Spec { id: 205, like: 151, faces: &[(1, "bp_daylight_detector_inverted_top")] },
+    // the wither rose: the rose's cross-model row with its own sprite on every face
+    Spec { id: 204, like: 38, faces: &[(0, "bp_wither_rose"), (1, "bp_wither_rose"), (2, "bp_wither_rose"), (3, "bp_wither_rose"), (4, "bp_wither_rose"), (5, "bp_wither_rose")] },
+];
 
 /// The row of stained glass (201: glass's, in the translucent pass, one sprite per colour on every face) or of its pane (202: the pane's).
 fn stained_row(id: i32, like: i32) -> (i32, BlockRender) {
@@ -141,6 +147,23 @@ pub static INVERTED_DETECTOR_BLOCK_GUI: BlockGui = BlockGui {
     sprites: [Some("daylight_detector_side"), Some("bp_daylight_detector_inverted_top"), Some("daylight_detector_side"), Some("daylight_detector_side"), Some("daylight_detector_side"), Some("daylight_detector_side")],
 };
 
+/// The wither rose as an item: flat, like the rose (a block of the blocks atlas drawn as a sprite).
+pub static WITHER_ROSE_GUI: ItemGui = ItemGui {
+    id: 204,
+    meta: 0,
+    ench: None,
+    rarity: 15,
+    glint: false,
+    atlas: 0,
+    is_3d: false,
+    layered: false,
+    sprite: [Some("bp_wither_rose"), None],
+    tint: TINT,
+    max_size: 64,
+    max_damage: 0,
+    tooltip: &["\u{e000}tile.bp.witherRose.name\u{e001}\u{e004}"],
+};
+
 /// The stained glass and pane entries, one per colour: `(items of 201, items of 202, blocks of 201)`. Built once; the strings are leaked (32 short ones).
 type StainedTables = (Vec<ItemGui>, Vec<ItemGui>, Vec<BlockGui>);
 
@@ -191,6 +214,7 @@ fn stained() -> &'static StainedTables {
 pub fn item_gui(id: i32, meta: i32) -> Option<&'static ItemGui> {
     match id {
         205 => Some(&INVERTED_DETECTOR_GUI),
+        204 => Some(&WITHER_ROSE_GUI),
         201 => stained().0.get((meta & 15) as usize),
         202 => stained().1.get((meta & 15) as usize),
         _ => None,
@@ -210,6 +234,7 @@ pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
 pub fn lang_default(key: &str) -> Option<&'static str> {
     match key {
         "tile.bp.invertedDaylightDetector.name" => Some("Inverted Daylight Sensor"),
+        "tile.bp.witherRose.name" => Some("Wither Rose"),
         // (`tile.bp.stainedGlass.<colour>.name`, the colour being the metadata)
         _ => {
             let rest = key.strip_prefix("tile.bp.")?.strip_suffix(".name")?;
@@ -229,13 +254,16 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
 /// Where the creative inventory lists a backport block: `(tab, after this entry, block id, how many metadata values)`. Tab 0 is Building Blocks, 1
 /// Decorations, 2 Redstone and 5 the search (`item_gui_table::TABS`); a block follows its vanilla sibling, its metadata values in order (the 16 colours).
 /// The search tab holds both glass and pane, so the panes follow the glass pane there.
-const CREATIVE: [(i32, Entry, i32, i32); 6] = [
+const CREATIVE: [(i32, Entry, i32, i32); 8] = [
     (2, (151, 0, None), 205, 1),
     (5, (151, 0, None), 205, 1),
     (0, (20, 0, None), 201, 16),
     (1, (102, 0, None), 202, 16),
     (5, (20, 0, None), 201, 16),
     (5, (102, 0, None), 202, 16),
+    // the wither rose follows the rose (Decorations; the search tab too)
+    (1, (38, 0, None), 204, 1),
+    (5, (38, 0, None), 204, 1),
 ];
 
 /// The creative list of `tab` with the backport blocks whose switch is on, each after its vanilla sibling (appended when the sibling is not in the list).
@@ -340,6 +368,49 @@ mod tests {
         assert_eq!(lang.translate("tile.bp.invertedDaylightDetector.name"), "Inverted Daylight Sensor");
         // the pick gives the normal detector (modern: one block with a state)
         assert_eq!(crate::pick_block::pick_item(205, 0), 151);
+    }
+
+    #[test]
+    fn the_wither_rose_is_a_cross_flower_with_its_own_sprite_a_flat_item_and_a_decorations_entry() {
+        let (rose, wr) = (table::by_id(38).unwrap(), render(204).expect("a row for the wither rose"));
+        assert!(table::by_id(204).is_none(), "the generated table is the original's");
+        assert_eq!((wr.render_type, wr.render_layer, wr.is_cube, wr.solid_render, wr.shape), (rose.render_type, rose.render_layer, rose.is_cube, rose.solid_render, rose.shape));
+        assert_eq!(wr.render_type, 1, "the cross model");
+        for meta in 0..16 {
+            for face in 0..6 {
+                assert_eq!(wr.sprite(face, meta), Some("bp_wither_rose"));
+            }
+        }
+        // the fallback without the file is the vanilla rose's sprite (an alias: no new pixels)
+        let al = aliases();
+        assert_eq!(al.last().cloned(), Some(("bp_wither_rose", "flower_rose".to_string())));
+        assert!(crate::block_render_table::ATLAS_SPRITES.contains(&"flower_rose"));
+        let e = mc_backports::assets::entries_for("bp_wither_rose").next().expect("a manifest row");
+        assert_eq!((e.version.as_str(), e.dest.as_str()), ("1.21.7", "textures/blocks/bp_wither_rose.png"));
+        // the item is flat, with a name
+        let g = item_gui(204, 0).unwrap();
+        assert_eq!((g.id, g.is_3d, g.sprite[0]), (204, false, Some("bp_wither_rose")));
+        assert!(block_gui(204, 0).is_none());
+        assert_eq!(lang_default("tile.bp.witherRose.name"), Some("Wither Rose"));
+        assert_eq!(crate::pick_block::pick_item(204, 0), 204);
+        // creative: Decorations and the search tab, right after the rose; nowhere with the switch off
+        let on = Backports::none().with(Feature::WitherRose, true);
+        let mut deco = crate::item_gui_table::TABS[1].items.to_vec();
+        creative_after(Backports::none(), 1, &mut deco);
+        assert_eq!(deco, crate::item_gui_table::TABS[1].items);
+        creative_after(on, 1, &mut deco);
+        let at = deco.iter().position(|e| *e == (38, 0, None)).unwrap();
+        assert_eq!(deco[at + 1], (204, 0, None));
+        assert_eq!(deco.len(), crate::item_gui_table::TABS[1].items.len() + 1);
+        let mut search = crate::item_gui_table::SEARCH.to_vec();
+        creative_after(on, 5, &mut search);
+        assert_eq!(search.iter().filter(|e| e.0 == 204).count(), 1);
+        let lang = crate::lang::Lang::load(b"");
+        let stack = crate::item_render::stack_of(&(204, 0, None));
+        assert!(crate::item_render::gui(&stack).is_some());
+        assert_eq!(crate::item_render::hover_name(&stack, &lang), "Wither Rose");
+        // a flower pot's wither rose is the pot's plant (metadata 12)
+        assert_eq!(mc_core::world::World::flower_pot_metadata(&mc_core::item::ItemStack::new(204, 1, 0)), 12);
     }
 
     #[test]

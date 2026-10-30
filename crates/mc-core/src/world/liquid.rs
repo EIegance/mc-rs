@@ -46,7 +46,7 @@ fn in_bits(m: &[u64; 4], id: i32) -> bool {
 
 /// `PlantBlock` subclasses whose `canSurvive` is ported (`block_logic::can_survive`): `neighborChanged` ->
 /// `canSurviveOrBreak`.
-const PLANTS: [i32; 14] = [6, 31, 32, 37, 38, 39, 40, 111, 59, 141, 142, 104, 105, 115];
+const PLANTS: [i32; 15] = [6, 31, 32, 37, 38, 39, 40, 111, 59, 141, 142, 104, 105, 115, 204];
 
 /// Index of a liquid's shared block object state (water 0, lava 1).
 fn liquid_index(material: Material) -> usize {

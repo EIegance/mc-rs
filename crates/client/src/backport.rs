@@ -100,7 +100,7 @@ pub fn block_sprites() -> Vec<(String, crate::atlas::LoadedSprite)> {
 /// A slice that adds blocks adds its switch here (and its sprites to `backport_blocks::SPRITES`). A file that is not there is not stitched, and the sprite's
 /// name is then an alias of the manifest's vanilla fallback sprite ([`crate::backport_blocks::aliases`]): the block draws in a vanilla look, the atlas is
 /// the vanilla one (no stand-in pixels: that keeps the atlas of a machine without the Mojang files identical to the original's).
-const TEXTURE_FEATURES: [Feature; 2] = [Feature::InvertedDetector, Feature::StainedGlass];
+const TEXTURE_FEATURES: [Feature; 3] = [Feature::InvertedDetector, Feature::StainedGlass, Feature::WitherRose];
 
 /// The atlas sprites of the blocks of the switches that are on and whose manifest file is in `root`: `(atlas name, sprite)`.
 pub fn block_texture_sprites(b: Backports, root: &Path) -> Vec<(String, crate::atlas::LoadedSprite)> {

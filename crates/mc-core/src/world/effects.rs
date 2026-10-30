@@ -26,6 +26,7 @@ pub const INVISIBILITY: i32 = 14;
 pub const BLINDNESS: i32 = 15;
 pub const HUNGER: i32 = 17;
 pub const POISON: i32 = 19;
+pub const WITHER_EFFECT: i32 = 20;
 pub const ABSORPTION: i32 = 22;
 
 /// `StatusEffect.getPotionColor()`; a missing `BY_ID` entry is a `NullPointerException` in Java.

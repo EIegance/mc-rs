@@ -29,6 +29,8 @@ impl World {
     pub fn flower_pot_metadata(stack: &ItemStack) -> i32 {
         match stack.id {
             38 => 1,
+            // a wither rose (`bp_wither_rose`; `flower_pot_use` refuses it with the switch off)
+            204 => 12,
             37 => 2,
             81 => 9,
             39 => 8,
@@ -55,6 +57,7 @@ impl World {
             return false;
         }
         let m = Self::flower_pot_metadata(held);
+        let m = if m == 12 && !self.backports.is(mc_backports::Feature::WitherRose) { 0 } else { m };
         if m > 0 {
             self.bp_stat(p.base.id, crate::bp_ext::stats::POT_FLOWER, 1);
             self.set_block_metadata(x, y, z, m, 2);
