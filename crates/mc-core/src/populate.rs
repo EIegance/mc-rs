@@ -913,6 +913,7 @@ fn run_rule_attempt(
             F::SandPatch | F::GravelPatch | F::ClayPatch => world.get_surface_height(ax, az),
             _ => ay,
         };
+        eprintln!("DBG attempt {ax},{probe},{az} cell {:?} want {}", world.band_id_at(ax, probe, az), b.id);
         if world.band_id_at(ax, probe, az) != Some(b.id) {
             return;
         }
