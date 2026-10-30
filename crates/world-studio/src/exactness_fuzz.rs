@@ -406,7 +406,7 @@ fn random_config(r: &mut Rng) -> GenConfig {
 fn random_terrain_graph(r: &mut Rng) -> mc_worldgen_config::Graph {
     use mc_worldgen_config::{Graph, GraphNode, NodeKind};
     let mut g = Graph::new(Vec::new());
-    let mut add = |g: &mut Graph, kind: NodeKind, p: &[(&str, f64)], inputs: &[(&str, u16)]| -> u16 {
+    let add = |g: &mut Graph, kind: NodeKind, p: &[(&str, f64)], inputs: &[(&str, u16)]| -> u16 {
         let id = g.next_id();
         let mut n = GraphNode::new(id, kind);
         n.p = p.iter().map(|(k, v)| (k.to_string(), *v)).collect();
@@ -463,7 +463,7 @@ fn random_terrain_graph(r: &mut Rng) -> mc_worldgen_config::Graph {
 fn random_cave_graph(r: &mut Rng) -> mc_worldgen_config::Graph {
     use mc_worldgen_config::{Graph, GraphNode, NodeKind};
     let mut g = Graph::new(Vec::new());
-    let mut add = |g: &mut Graph, kind: NodeKind, p: &[(&str, f64)], inputs: &[(&str, u16)]| -> u16 {
+    let add = |g: &mut Graph, kind: NodeKind, p: &[(&str, f64)], inputs: &[(&str, u16)]| -> u16 {
         let id = g.next_id();
         let mut n = GraphNode::new(id, kind);
         n.p = p.iter().map(|(k, v)| (k.to_string(), *v)).collect();

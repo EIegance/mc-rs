@@ -1231,7 +1231,8 @@ mod tests {
         let sh = BiomeShaping { ridged: Some(NoiseTerm::new(128.0, 30.0, 3)), terraces: Some(Terraces { step: 8.0, smoothness: 0.25 }), blend_radius: Some(32), ..Default::default() };
         let mut e = editor_with_biome(Some(sh.clone()));
         let o = Owner::biome(e.doc(), 0).unwrap();
-        apply(&mut e, convert_biome(e.doc(), &o), 1.0);
+        let op = convert_biome(e.doc(), &o);
+        apply(&mut e, op, 1.0);
         assert!(e.issues().is_empty(), "{:?}", e.issues());
         let g = read_graph(e.doc(), &o).expect("a graph");
         assert!(g.output().is_some());
@@ -1295,7 +1296,8 @@ mod tests {
         cfg.gen.carvers.extra.push(mc_worldgen_config::ExtraCarver::new(mc_worldgen_config::ExtraKind::Recipe, false));
         let mut e = Editor::new(cfg);
         let o = Owner::carver("carvers.extra", 0);
-        apply(&mut e, convert_recipe(e.doc(), &o), 1.0);
+        let op = convert_recipe(e.doc(), &o);
+        apply(&mut e, op, 1.0);
         assert!(e.issues().is_empty(), "{:?}", e.issues());
         assert!(e.cfg().gen.carvers.extra[0].graph.is_some() && e.cfg().gen.carvers.extra[0].recipe.is_empty());
         assert!(e.undo());
@@ -1307,7 +1309,8 @@ mod tests {
         let sh = BiomeShaping { ridged: Some(NoiseTerm::new(128.0, 30.0, 3)), ..Default::default() };
         let mut e = editor_with_biome(Some(sh));
         let o = Owner::biome(e.doc(), 0).unwrap();
-        apply(&mut e, convert_biome(e.doc(), &o), 1.0);
+        let op = convert_biome(e.doc(), &o);
+        apply(&mut e, op, 1.0);
         let g = read_graph(e.doc(), &o).unwrap();
         let t = thumbnails(&e.cfg().gen, &o, &g);
         assert_eq!(t.len(), g.nodes.len() - 1);
