@@ -172,12 +172,14 @@ fn without_band_rules_or_cells_the_world_is_as_before() {
 #[test]
 fn zz_debug() {
     big(|| {
+        eprintln!("== all");
         let mut all = world(config(Some(oak_rule(6.0)), rule(Some(0), None)), None);
         println!("presence {:?}", all.band_presence(0, 0));
         let h = all.get_height(5, 5);
         println!("id at ground {:?} {:?}", all.band_id_at(5, h, 5), h);
         let b = blocks(&mut all, 0);
         println!("logs {} bases {}", b.iter().filter(|x| x.3 == 17).count(), tree_bases(&b).len());
+        eprintln!("== ctl");
         let mut c = config(None, rule(Some(300), None));
         c.band_biomes[0].decoration = Some(oak_rule(6.0));
         let mut ctl = world(c, None);

@@ -855,6 +855,7 @@ struct BandCell {
 /// of the band's cells) and is dropped unless the cell holding it names the band biome; a rule whose `y` misses all the band's cells is skipped
 /// whole. A config whose band biomes have no rules (every config before this) or a chunk without cells returns at once: no draw.
 fn run_band_rules(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, cx: i32, cz: i32) {
+    eprintln!("DBG enter {cx},{cz} gate {}", cfg.band_biomes.iter().any(|b| b.decoration.as_ref().is_some_and(|e| !e.features.is_empty())));
     if !cfg.band_biomes.iter().any(|b| b.decoration.as_ref().is_some_and(|e| !e.features.is_empty())) {
         return;
     }
