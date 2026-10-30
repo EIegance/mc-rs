@@ -993,8 +993,9 @@ mod tests {
         let zombie = vanilla::build("minecraft:entities/zombie").unwrap();
         let ctx = Context { looting: 3, by_player: true, ..Context::default() };
         let r = simulate("z", &zombie, &[], "", &ctx, 2000, 1, false);
-        assert_eq!(r.rows.len(), 1);
+        // the flesh, and now and then the rare drop (the table holds the whole death)
         assert_eq!(r.rows[0].id, 367);
+        assert!(r.rows[1..].iter().all(|x| matches!(x.id, 265 | 391 | 392)), "{:?}", r.rows);
         // nextInt(3) + nextInt(looting + 1): 1 + 1.5 per roll
         let mean = r.rows[0].total as f64 / 2000.0;
         assert!((2.3..2.7).contains(&mean), "{mean}");
