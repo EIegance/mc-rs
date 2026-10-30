@@ -77,6 +77,8 @@ pub struct MapView {
     /// What the last edit remade, and the most chunks outstanding since the engine was idle (the progress line's total).
     last_change: Change,
     prog_peak: usize,
+    /// The interior distance overlay and scan (WG-INTERIOR).
+    interior: crate::interior_ui::Overlay,
 }
 
 impl MapView {
@@ -108,6 +110,7 @@ impl MapView {
             area_chunks: 0,
             last_change: Change::All,
             prog_peak: 0,
+            interior: crate::interior_ui::Overlay::new(),
         }
     }
 
@@ -179,6 +182,7 @@ impl MapView {
     pub fn follow(&mut self, input: &MapInput, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         self.feed(input, now, ctx);
+        self.interior.tick(ctx, (self.view.centre_x, self.view.centre_z));
     }
 
     fn feed(&mut self, input: &MapInput, now: f64, ctx: &egui::Context) {
@@ -215,6 +219,7 @@ impl MapView {
                 self.last_change = change;
                 self.prog_peak = 0;
             }
+            self.interior.set_inputs(input.gen, &token, self.seed);
             self.applied = token;
             self.pending = None;
         } else {
@@ -266,6 +271,9 @@ impl MapView {
                 self.view.centre_z = 0.0;
             }
             ui.checkbox(&mut self.wide, "Wide").on_hover_text("Give the map more room");
+            if self.interior.available() {
+                ui.checkbox(&mut self.interior.on, "Interior").on_hover_text("Paint the interior distance (blocks to the nearest other biome) over the map: dark blue at an edge, yellow at the cap. The interior rise of a biome reads it.");
+            }
         });
 
         // the map (with the legend beside it when wide, under it otherwise)
@@ -396,6 +404,9 @@ impl MapView {
                 painter.line_segment([p - egui::vec2(0.0, 10.0), p + egui::vec2(0.0, 10.0)], s);
             }
         }
+        let (vx, vz, bpp) = (self.view.centre_x, self.view.centre_z, self.view.blocks_per_px);
+        self.interior.tick(ctx, (vx, vz));
+        self.interior.paint(ctx, &painter, &|bx, bz| egui::pos2(rect.min.x + ((bx - vx) / bpp + w as f64 / 2.0) as f32, rect.min.y + ((bz - vz) / bpp + h as f64 / 2.0) as f32));
         let o = to_screen(0.0, 0.0);
         if rect.contains(o) {
             let s = egui::Stroke::new(1.5, Color32::WHITE);
@@ -437,6 +448,11 @@ impl MapView {
             status += &format!("   colours {} ms", b.as_millis());
         }
         ui.weak(status);
+        if self.interior.on {
+            if let Some(c) = self.interior.caption() {
+                ui.weak(c);
+            }
+        }
 
         vrect
     }

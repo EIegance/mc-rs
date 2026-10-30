@@ -3,7 +3,7 @@
 //! made in, and a config without the option never computes anything.
 
 use mc_core::biome_source::BiomeSource;
-use mc_core::gen_config::WorldGeneratorType;
+use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::overworld::{OverworldGenerator, RawChunk};
 use mc_worldgen_config::{
     BandBiome, BiomeColors, BiomeKind, BiomePlacement, BiomeShaping, Climate, CurvePoint, Easing, GenConfig, InteriorRise, SummitNoise,
@@ -24,7 +24,7 @@ fn config(rise: Option<InteriorRise>) -> GenConfig {
     b.name = "valley".into();
     b.id = VALLEY;
     b.title = "valley".into();
-    b.kind = BiomeKind::Plains;
+    b.kind = BiomeKind::Forest;
     b.temperature = 0.8;
     b.rainfall = 0.4;
     b.snowy = false;
@@ -33,7 +33,7 @@ fn config(rise: Option<InteriorRise>) -> GenConfig {
     b.filler_block = 3;
     b.colors = BiomeColors::new(0x66AA66, 0x449944, 0x3F76E4, 0x78A7FF);
     b.decorator.biome = VALLEY;
-    b.decorator.kind = BiomeKind::Plains;
+    b.decorator.kind = BiomeKind::Forest;
     b.base_height = Some(0.15);
     b.height_variation = Some(0.25);
     b.shaping = rise.map(|r| BiomeShaping { interior_rise: Some(r), ..Default::default() });

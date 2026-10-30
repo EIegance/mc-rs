@@ -359,6 +359,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut 
             field_row(ui, cx, "   Radius (blocks)", "9 to 64 (8 or less is the vanilla kernel).", &format!("{sp}.blend_radius"), Kind::Int { lo: 0, hi: 64 }, ops);
         }
     }
+    crate::interior_ui::rows(ui, cx, sel, biome, ops);
     rule_rows(ui, cx, sel, p, biome, ops);
 }
 
