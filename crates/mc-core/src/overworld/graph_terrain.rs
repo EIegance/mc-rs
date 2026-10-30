@@ -141,7 +141,7 @@ impl TerrainGraph {
                     let term = n.opt("seed").map_or(1000 + id as i64, |s| s as i64);
                     Op::Cells(mix64(seed as u64 ^ (salt(biome, term) as u64).wrapping_mul(0x1F3D_5B79_A7C3_E1D5)), p("scale"))
                 }
-                NodeKind::Curve => Op::Curve(r("in")?, HeightCurve { input: CurveInput::Noise, scale: 0.0, octaves: 0, points: n.curve.clone() }),
+                NodeKind::Curve => Op::Curve(r("in")?, HeightCurve { input: CurveInput::Noise, scale: 0.0, octaves: 0, points: n.curve.clone(), smooth: p("smooth") == 1.0 }),
                 NodeKind::Terrace => Op::Terrace(r("in")?, pf("step"), pf("smoothness"), p("world") == 1.0),
                 NodeKind::Cliff => Op::Cliff(r("in")?, pf("threshold"), pf("height"), pf("sharpness")),
                 NodeKind::Remap => Op::Remap(r("in")?, [p("in_lo"), p("in_hi"), p("out_lo"), p("out_hi")], p("clamp") == 1.0),
@@ -173,7 +173,7 @@ impl TerrainGraph {
                     over = r("overhang");
                     absolute = p("mode") == 1.0;
                     if !n.curve.is_empty() {
-                        y_curve = Some(HeightCurve { input: CurveInput::Y, scale: 0.0, octaves: 0, points: n.curve.clone() });
+                        y_curve = Some(HeightCurve { input: CurveInput::Y, scale: 0.0, octaves: 0, points: n.curve.clone(), smooth: p("warp_smooth") == 1.0 });
                     }
                     continue;
                 }

@@ -100,7 +100,7 @@ fn a_converted_shaping_is_a_valid_graph_for_every_term() {
     let mut s = BiomeShaping::default();
     s.ridged = Some(NoiseTerm::new(128.0, 30.0, 3));
     s.billow = Some(NoiseTerm::new(64.0, 10.0, 2));
-    s.height_curve = Some(HeightCurve { input: CurveInput::Y, scale: 100.0, octaves: 1, points: vec![CurvePoint { at: 60.0, offset: 0.0 }, CurvePoint { at: 100.0, offset: 10.0 }] });
+    s.height_curve = Some(HeightCurve { input: CurveInput::Y, scale: 100.0, octaves: 1, points: vec![CurvePoint { at: 60.0, offset: 0.0 }, CurvePoint { at: 100.0, offset: 10.0 }], smooth: true });
     s.terraces = Some(Terraces { step: 8.0, smoothness: 0.2 });
     s.cliffs = Some(Cliffs { scale: 100.0, height: 10.0, threshold: 0.4, sharpness: 0.5 });
     s.overhang = Some(0.5);

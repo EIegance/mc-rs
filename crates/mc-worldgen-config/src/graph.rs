@@ -251,7 +251,7 @@ impl NodeKind {
                 &S
             }
             NodeKind::Curve => {
-                const S: KindSpec = KindSpec { title: "Curve", group: "Shape", tip: "Maps the input through a piecewise-linear curve (flat beyond the first and last point).", domain: Both, inputs: IN, params: &[], curve: true };
+                const S: KindSpec = KindSpec { title: "Curve", group: "Shape", tip: "Maps the input through a piecewise-linear curve (flat beyond the first and last point).", domain: Both, inputs: IN, params: &[pc("smooth", "Joined by", 0.0, &["Straight lines", "Smooth curve"], "Straight lines between the points, or a smooth curve that never overshoots them.")], curve: true };
                 &S
             }
             NodeKind::Terrace => {
@@ -428,7 +428,10 @@ impl NodeKind {
                 tip: "The ground of the biome. Height is the offset from the biome height in blocks (or the height itself); the optional sockets add roughness, damping and overhang. Weighted by the biome's share like the shaping terms.",
                 domain: Terrain,
                 inputs: &[inp("height", "Height", true), inp("gap", "Peak gap", false), inp("damp", "Flatten noise", false), inp("overhang", "Overhang", false)],
-                params: &[pc("mode", "Height is", 1.0, &["An offset (blocks)", "The ground height (y)"], "Offset: added to the biome height. Ground height: the absolute height of the ground.")],
+                params: &[
+                    pc("mode", "Height is", 1.0, &["An offset (blocks)", "The ground height (y)"], "Offset: added to the biome height. Ground height: the absolute height of the ground."),
+                    pc("warp_smooth", "Height warp joined by", 0.0, &["Straight lines", "Smooth curve"], "How the height warp curve below joins its points."),
+                ],
                 curve: true,
             };
                 &S
@@ -661,6 +664,17 @@ impl Graph {
             if n.curve.windows(2).any(|w| w[0].at > w[1].at) {
                 err(format!("{p}.curve"), "points must be sorted by 'at'".into());
             }
+            if n.kind == NodeKind::OutGround && n.curve.len() > 1 {
+                // a height warp may rise at most 0.95 blocks per block (as a classic y curve), or the world folds over itself
+                let hc = crate::shaping::HeightCurve { input: CurveInput::Y, scale: 0.0, octaves: 0, points: n.curve.clone(), smooth: n.param("warp_smooth") == 1.0 };
+                for i in 1..n.curve.len() {
+                    let (a, b) = (n.curve[i - 1], n.curve[i]);
+                    let slope = if hc.smooth && b.at > a.at { hc.segment_max_slope(i - 1) } else { (b.offset - a.offset) as f64 / ((b.at - a.at) as f64).max(1e-6) };
+                    if slope > 0.95 {
+                        err(format!("{p}.curve[{i}]"), format!("a height warp may rise at most 0.95 blocks per block (this segment rises {slope:.2})"));
+                    }
+                }
+            }
             if n.kind == NodeKind::Rise && n.param("full") < n.param("start") + 4.0 {
                 err(format!("{p}.p.full"), "Full must be at least 4 above Start".into());
             }
@@ -785,14 +799,18 @@ impl Graph {
             }
         }
         let mut y_warp = Vec::new();
+        let mut warp_smooth = false;
         if let Some(hc) = &sh.height_curve {
             match hc.input {
                 CurveInput::Noise => {
                     let n = b.add(NodeKind::Noise, &[("shape", 0.0), ("scale", hc.scale as f64), ("octaves", hc.octaves as f64), ("amplitude", 1.0), ("seed", SEED_CURVE)], &[]);
-                    let id = b.add_curve(NodeKind::Curve, &[], &[("in", n)], hc.points.clone());
+                    let id = b.add_curve(NodeKind::Curve, &[("smooth", f64::from(hc.smooth))], &[("in", n)], hc.points.clone());
                     chain(&mut b, &mut sum, id);
                 }
-                CurveInput::Y => y_warp = hc.points.clone(),
+                CurveInput::Y => {
+                    y_warp = hc.points.clone();
+                    warp_smooth = hc.smooth;
+                }
             }
         }
         if let Some(k) = &sh.cliffs {
@@ -825,7 +843,11 @@ impl Graph {
                 inputs.push((name, v));
             }
         }
-        b.add_curve(NodeKind::OutGround, &[("mode", 0.0)], &inputs, y_warp);
+        let mut out_p = vec![("mode", 0.0)];
+        if warp_smooth {
+            out_p.push(("warp_smooth", 1.0));
+        }
+        b.add_curve(NodeKind::OutGround, &out_p, &inputs, y_warp);
         b.finish()
     }
 

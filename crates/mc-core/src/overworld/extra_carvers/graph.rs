@@ -124,7 +124,7 @@ impl CaveGraph {
                     fades.push((ramp("in_from", "in_to"), ramp("out_from", "out_to")));
                     Op::Fade(fades.len() - 1)
                 }
-                NodeKind::Curve => Op::Curve(r("in")?, HeightCurve { input: CurveInput::Noise, scale: 0.0, octaves: 0, points: n.curve.clone() }),
+                NodeKind::Curve => Op::Curve(r("in")?, HeightCurve { input: CurveInput::Noise, scale: 0.0, octaves: 0, points: n.curve.clone(), smooth: p("smooth") == 1.0 }),
                 NodeKind::Remap => Op::Remap(r("in")?, [p("in_lo"), p("in_hi"), p("out_lo"), p("out_hi")], p("clamp") == 1.0),
                 NodeKind::Abs => Op::Abs(r("in")?),
                 NodeKind::Ridge => Op::Ridge(r("in")?),

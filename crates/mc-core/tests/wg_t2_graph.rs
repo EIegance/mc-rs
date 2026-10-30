@@ -128,13 +128,14 @@ fn random_shaping(r: &mut Rng, all: bool) -> BiomeShaping {
     if on(r) {
         let y = r.chance(0.3) && !all;
         s.height_curve = Some(if y {
-            HeightCurve { input: CurveInput::Y, scale: 100.0, octaves: 1, points: vec![CurvePoint { at: 60.0, offset: 0.0 }, CurvePoint { at: r.f(95.0, 120.0), offset: r.f(2.0, 15.0) }] }
+            HeightCurve { input: CurveInput::Y, scale: 100.0, octaves: 1, points: vec![CurvePoint { at: 60.0, offset: 0.0 }, CurvePoint { at: r.f(95.0, 120.0), offset: r.f(2.0, 15.0) }], smooth: r.chance(0.4) }
         } else {
             HeightCurve {
                 input: CurveInput::Noise,
                 scale: r.f(60.0, 500.0),
                 octaves: r.i(1, 4),
                 points: vec![CurvePoint { at: -1.0, offset: r.f(-15.0, 0.0) }, CurvePoint { at: 0.0, offset: 0.0 }, CurvePoint { at: 1.0, offset: r.f(5.0, 50.0) }],
+                smooth: r.chance(0.4),
             }
         });
     }
