@@ -553,7 +553,7 @@ impl World {
     }
 
     /// `LivingEntity.addStatusEffect(instance)` of a living entity in the map (not the wither's, which refuses all).
-    fn entity_add_effect_by_id(&mut self, id: u64, inst: crate::entity::EffectInstance) {
+    pub(super) fn entity_add_effect_by_id(&mut self, id: u64, inst: crate::entity::EffectInstance) {
         match self.entity_map.get(&id) {
             Some(Entity::Player(p)) => {
                 let mut p = p.clone();

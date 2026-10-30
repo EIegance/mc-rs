@@ -45,6 +45,7 @@ fn pot_plant(meta: i32) -> Option<(i32, i32)> {
         9 => (81, 0),
         10 => (32, 0),
         11 => (31, 2),
+        12 => (204, 0), // a wither rose (`bp_wither_rose`)
         _ => return None,
     })
 }

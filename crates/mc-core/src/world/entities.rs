@@ -688,6 +688,9 @@ impl World {
         if !self.pet_deaths.is_empty() {
             self.tell_pet_owners();
         }
+        if !self.wither_rose_touches.is_empty() {
+            self.apply_wither_rose_touches();
+        }
         if self.players.is_empty() {
             let idle = self.idle_timeout;
             self.idle_timeout += 1;
@@ -1596,7 +1599,7 @@ impl World {
         match id {
             // null: liquids, plants, rails, torches, fire, vines, cobweb, sugar cane, wire, levers, buttons, plates,
             // tripwire and hooks, signs, portals
-            8 | 9 | 10 | 11 | 6 | 31 | 32 | 37 | 38 | 39 | 40 | 59 | 104 | 105 | 115 | 141 | 142 | 27 | 28 | 66 | 157 | 50
+            8 | 9 | 10 | 11 | 6 | 31 | 32 | 37 | 38 | 204 | 39 | 40 | 59 | 104 | 105 | 115 | 141 | 142 | 27 | 28 | 66 | 157 | 50
             | 75 | 76 | 51 | 106 | 30 | 83 | 55 | 69 | 77 | 143 | 70 | 72 | 147 | 148 | 131 | 132 | 63 | 68 | 90 | 119 => None,
             // PistonBaseBlock.getCollisionShape: updateShape first (the base is shortened by a quarter on the side of
             // its head when extended; the bounds stay as set), then the default
@@ -2174,6 +2177,8 @@ impl World {
                     }
                 }
             }
+            // a wither rose (`bp_wither_rose`, `WitherRoseBlock.entityInside`): the entity gets Wither at the next entity tick (server only)
+            204 if !self.is_multiplayer && !self.remote_mob_move && self.backports.is(mc_backports::Feature::WitherRose) => self.wither_rose_touches.push(e.id),
             77 => {} // stone button: only wooden ones (143) react
             81 => damage.push(crate::entity::HazardOp::Cactus), // CactusBlock: takeDamage(CACTUS, 1)
             _ => {}  // Block.onEntityCollision (TNT reacts to burning arrows only)

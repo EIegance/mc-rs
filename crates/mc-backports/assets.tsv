@@ -55,7 +55,7 @@ textures/blocks/bp_observer_top.png	jar	1.13.2	assets/minecraft/textures/block/o
 # inverted daylight detector (BP-10)
 textures/blocks/bp_daylight_detector_inverted_top.png	jar	1.12.2	assets/minecraft/textures/blocks/daylight_detector_inverted_top.png	c603bf7f8aa5a946bfd148198ef92b5530080744	tint:gray:daylight_detector_top	bp_inverted_detector
 # wither rose (BP-12)
-textures/blocks/bp_wither_rose.png	jar	1.21.7	assets/minecraft/textures/block/wither_rose.png	75708fef65108c44d5d98b9f259b1e9210bf799d	sprite:flower	bp_wither_rose
+textures/blocks/bp_wither_rose.png	jar	1.21.7	assets/minecraft/textures/block/wither_rose.png	75708fef65108c44d5d98b9f259b1e9210bf799d	sprite:flower_rose	bp_wither_rose
 # stonecutter (BP-14): the classic full-block textures come from Mojang's bedrock-samples, the menu from 1.21.7
 textures/blocks/bp_stonecutter_top.png	bedrock	v1.26.60.5	resource_pack/textures/blocks/stonecutter_top.png	4013c9f9c6eee7cd2956768ea9a9dc93214316a2	sprite:furnace_top	bp_stonecutter
 textures/blocks/bp_stonecutter_side.png	bedrock	v1.26.60.5	resource_pack/textures/blocks/stonecutter_side.png	f74c74a4921a8cd3418ab3155c5691db240684fa	sprite:stone	bp_stonecutter

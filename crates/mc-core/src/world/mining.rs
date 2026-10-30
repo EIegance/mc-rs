@@ -902,6 +902,8 @@ impl World {
             // PlantBlock.canBePlaced (saplings, flowers, tall grass: canBePlacedOn grass, dirt, farmland) and
             // CarpetBlock.canBePlaced (canSurvive: the block below is not air)
             6 | 31 | 37 | 38 => free && (below == 2 || below == 3 || below == 60),
+            // a wither rose (`bp_wither_rose`): also netherrack and soul sand
+            204 => free && crate::bp_ext::blocks::wither_rose_soil(below),
             171 => free && below != 0,
             // TorchBlock.canBePlaced (redstone torches inherit it): a solid neighbour or a floor
             50 | 75 | 76 => self.torch_can_be_placed(x, y, z),

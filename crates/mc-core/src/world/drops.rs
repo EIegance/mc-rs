@@ -183,6 +183,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         205 => Drop::Item(151, 0),
         // an observer drops itself (a pickaxe, as any stone block)
         203 => Drop::Item(203, 0),
+        // a wither rose (`bp_ext::blocks`) drops itself
+        204 => Drop::Item(204, 0),
         // stained glass and its panes (`bp_ext::blocks`): nothing by themselves (glass and panes; silk touch keeps them)
         201 | 202 => Drop::Nothing,
         // the end portal frame (`getDropItem` 0: the chance roll, no item)
@@ -205,6 +207,8 @@ fn flower_pot_plant(meta: i32) -> Option<(i32, i32)> {
         9 => Some((81, 0)),
         10 => Some((32, 0)),
         11 => Some((31, 2)),
+        // a wither rose (`bp_wither_rose`)
+        12 => Some((204, 0)),
         _ => None,
     }
 }

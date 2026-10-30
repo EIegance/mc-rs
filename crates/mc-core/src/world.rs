@@ -712,6 +712,8 @@ pub struct World {
     pub(crate) sponge_busy: bool,
     /// `bp_pet_death`: named pets that died since the last entity tick, told to their owners then ([`crate::bp_ext::pets`]).
     pub pet_deaths: Vec<crate::bp_ext::pets::PetDeathNote>,
+    /// `bp_wither_rose`: the entities that stood in a wither rose this tick, given Wither at the next entity tick (`bp_blocks.rs`).
+    pub(crate) wither_rose_touches: Vec<u64>,
     /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
     /// False (the default) is vanilla: no hook runs, nothing is queued, no extra packet is sent.
     pub server_relight: bool,
@@ -1148,6 +1150,7 @@ impl World {
             bp_observer_chunks: std::collections::HashSet::new(),
             sponge_busy: false,
             pet_deaths: Vec::new(),
+            wither_rose_touches: Vec::new(),
             server_relight: false,
             band_light_track: false,
             band_light_dirty: Vec::new(),
@@ -3257,7 +3260,7 @@ mod wg_perf1_tests {
         for id in -5..4200 {
             assert_eq!(in_bitmap(&REMOVABLE_MAP, id), REMOVABLE.contains(&id), "removable {id}");
             assert_eq!(in_bitmap(&PLACEABLE_MAP, id), PLACEABLE.contains(&id), "placeable {id}");
-            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || id == 201 || id == 202 || id == 203 || id == 205, "can_place_id {id}");
+            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || id == 201 || id == 202 || id == 203 || id == 204 || id == 205, "can_place_id {id}");
         }
     }
 
@@ -3320,3 +3323,5 @@ mod bp11_tests;
 #[cfg(test)]
 #[path = "world/bp13_tests.rs"]
 mod bp13_tests;
+#[path = "world/bp12_tests.rs"]
+mod bp12_tests;
