@@ -302,7 +302,7 @@ fn an_observer_in_a_high_band_pulses_after_a_save_and_a_reload() {
     w2.backports = on();
     w2.insert_chunk(back);
     assert_eq!(w2.get_block(12, 300, 12), OBS, "the observer is there after the reload");
-    assert_eq!(w2.get_metadata(12, 300, 12) & 7, EAST);
+    assert_eq!(w2.get_block_metadata(12, 300, 12) & 7, EAST);
     // the watched cell is cleared: the observer finds the change in its band and pulses
     w2.set_block_with_metadata(13, 300, 12, 0, 0, 3);
     assert_eq!(pulse(&mut w2, (12, 300, 12), 4), ".##.");
