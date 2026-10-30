@@ -205,8 +205,14 @@ mod tests {
     fn editor() -> Editor {
         let mut e = Editor::new(WorldgenConfig::vanilla());
         let (op, _) = crate::surface::add_surface_biome(e.doc(), &[]).unwrap();
-        if let Op::Set(p, v) = op {
-            e.set(&p, v, 0.0).unwrap();
+        match op {
+            Op::Set(p, v) => {
+                e.set(&p, v, 0.0).unwrap();
+            }
+            Op::Many(m, k) => {
+                e.set_many(&m, &k, 0.0).unwrap();
+            }
+            Op::Focus(_) => {}
         }
         let rules = json!([{"top": 1, "filler": 1, "min_y": 100, "max_y": 140}, {"top": 3, "filler": 3, "max_y": 70}, {"top": 2, "filler": 3}]);
         if let Some(Op::Set(p, v)) = crate::shaping_ui::set_key(e.doc(), "band_biomes[0]", "surface_rules", Some(rules)) {

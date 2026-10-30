@@ -353,7 +353,7 @@ pub fn biome_handles(cur: &Value, sel: usize, env: &Env) -> Vec<Handle> {
             label: format!("Peak height y {}", peak as i64),
             shape: Shape::Arrow { from: [cx - 6.0, gy, cz] },
             pos: [cx - 6.0, peak as f32 + env.bias as f32, cz],
-            target: Target::Axis { axis: 1, field: int_field(&sp, "peak_height", peak, (env.sea + 8) as f64, env.top.max(256) as f64) },
+            target: Target::Axis { axis: 1, field: int_field(&sp, "peak_height", peak, (env.sea + 8) as f64, env.top.max(128) as f64) },
             colour: GREEN,
         });
     }
@@ -607,7 +607,7 @@ mod tests {
     }
 
     fn env() -> Env {
-        Env { centre: [100.0, 70.0, 100.0], half: 100.0, bias: 0, disc: Some(48.0), sea: 63, top: 256 }
+        Env { centre: [100.0, 70.0, 100.0], half: 100.0, bias: 0, disc: Some(48.0), sea: 63, top: 128 }
     }
 
     /// A camera looking at the middle of the area from the south-east.
@@ -743,9 +743,9 @@ mod tests {
         drag(&mut e, "variation", up(at("variation"), 20.0), 4, t);
         assert!((e.cfg().gen.band_biomes[0].height_variation.unwrap() - 1.3).abs() < 0.06);
         t += 10.0;
-        drag(&mut e, "peak", up(at("peak"), 30.0), 4, t);
+        drag(&mut e, "peak", up(at("peak"), 5.0), 4, t);
         let peak0 = by_id(&biome_handles(shaped().doc(), 0, &env()), "peak").pos[1];
-        assert_eq!(sh(&e).peak_height, Some(peak0 as i32 + 30));
+        assert_eq!(sh(&e).peak_height, Some(peak0 as i32 + 5));
         t += 10.0;
         drag(&mut e, "cliff", up(at("cliff"), 15.0), 4, t);
         assert_eq!(sh(&e).cliffs.unwrap().height, 35.0);

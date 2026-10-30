@@ -980,7 +980,7 @@ impl View3d {
     /// Where the handles stand: the middle of the area (the forced disc of the test bed is centred there).
     fn gizmo_env(&self, doc: &serde_json::Value) -> gizmo::Env {
         let geti = |p: &str, d: i64| crate::model::get(doc, p).and_then(serde_json::Value::as_i64).unwrap_or(d) as i32;
-        let (sea, top) = (geti("terrain.sea_level", 63), geti("terrain.max_height", 256));
+        let (sea, top) = (geti("terrain.sea_level", 63), geti("terrain.max_height", 128));
         let (bx, bz) = self.bed_centre();
         let (rx, rz) = (bx - self.region.cx0 * 16, bz - self.region.cz0 * 16);
         let ground = self.column_top(rx, rz).map_or((sea + 2 + self.bias()) as f32, |y| y as f32 + 1.0);
