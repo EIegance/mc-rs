@@ -234,22 +234,24 @@ pub fn set_easing(cur: &Value, idx: usize, easing: Easing) -> Option<Op> {
     Some(Op::Set(path, Value::Object(o)))
 }
 
-/// A point added to the custom curve (halfway between the last two, at the middle of the curve) or removed.
+/// A point added to the custom curve: halfway between its last two points (the curve keeps its end), or in the middle of an empty / one-point curve.
 pub fn add_curve_point(cur: &Value, idx: usize) -> Option<Op> {
     let path = format!("band_biomes[{idx}].shaping.interior_rise.curve");
     let mut pts = get(cur, &path)?.as_array()?.clone();
     if pts.len() >= mc_worldgen_config::MAX_CURVE_POINTS {
         return None;
     }
-    let (a, b) = match pts.len() {
-        0 => (0.0, 0.0),
-        n => (pts[n - 1]["at"].as_f64().unwrap_or(0.0), pts[n - 1]["offset"].as_f64().unwrap_or(0.0)),
+    let num = |p: &Value, k: &str| p[k].as_f64().unwrap_or(0.0);
+    let n = pts.len();
+    let (at, offset, place) = match n {
+        0 => (0.5, 0.5, 0),
+        1 => ((num(&pts[0], "at") + 1.0) / 2.0, (num(&pts[0], "offset") + 1.0) / 2.0, 1),
+        _ => ((num(&pts[n - 2], "at") + num(&pts[n - 1], "at")) / 2.0, (num(&pts[n - 2], "offset") + num(&pts[n - 1], "offset")) / 2.0, n - 1),
     };
-    let at = (a + (1.0 - a) / 2.0).clamp(0.0, 1.0);
-    if at <= a {
+    if place > 0 && at <= num(&pts[place - 1], "at") {
         return None;
     }
-    pts.push(json!({"at": at, "offset": (b + (1.0 - b) / 2.0).clamp(0.0, 1.0)}));
+    pts.insert(place, json!({"at": at, "offset": offset}));
     Some(Op::Set(path, Value::Array(pts)))
 }
 
