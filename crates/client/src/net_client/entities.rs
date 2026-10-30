@@ -2376,6 +2376,27 @@ mod tests {
         assert!(m.living.leashed && m.living.leash_holder == Some(5));
     }
 
+    /// `bp_leads`: a boat can be the led end of a lead; the holder leaving, or a data packet for the boat, behaves as for a mob.
+    #[test]
+    fn a_lead_ties_a_boat_to_its_holder_until_the_holder_is_gone() {
+        let mut e = Entities::new();
+        assert!(e.add_object(5, 77, (9 * 32, 4 * 32, 9 * 32), 0, 0, (0, 0, 0), 0));
+        assert!(e.add_object(7, 1, (12 * 32, 4 * 32, 9 * 32), 0, 0, (0, 0, 0), 0));
+        e.leash(7, 5);
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!(b.leashed && b.leash_holder == Some(5) && b.leash_holder_nid == 5);
+        e.data(7, &Some(vec![Some(SyncedEntry { type_: 0, id: 17, value: Some(SyncedValue::Int(3)), dirty: true })]));
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!(b.leashed && b.leash_holder == Some(5), "a data packet keeps the lead");
+        e.leash(7, -1);
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!(!b.leashed && b.leash_holder.is_none() && b.leash_holder_nid == -1);
+        e.leash(7, 5);
+        e.remove(5);
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!(!b.leashed && b.leash_holder.is_none());
+    }
+
     /// The dragon's flight history, its wings and the crystal that heals it are the client's own tick; a data packet does not reset them.
     #[test]
     fn the_dragon_beats_its_wings_and_keeps_its_history_across_a_data_packet() {

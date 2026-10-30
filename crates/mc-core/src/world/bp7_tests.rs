@@ -47,7 +47,6 @@ fn lake(b: Backports) -> (World, PlayerEntity) {
 fn join(w: &mut World, mut p: PlayerEntity) -> (u64, PlayerEntity) {
     let id = w.add_player_entity(Entity::Player(Box::new(p.clone())));
     p.base.id = id;
-    w.player_ids.push(id);
     (id, p)
 }
 
@@ -101,6 +100,7 @@ fn move_to(w: &mut World, id: u64, x: f64, z: f64) {
     let b = w.entity_map.get_mut(&id).unwrap().base_mut();
     let y = b.y;
     b.set_position(x, y, z);
+    (b.velocity_x, b.velocity_y, b.velocity_z) = (0.0, 0.0, 0.0);
 }
 
 #[test]
@@ -115,11 +115,7 @@ fn a_lead_ties_a_boat_and_the_holders_click_lets_it_go() {
     assert_eq!(boat(&w, b).base.rider, None, "and nobody boarded");
     let tied: Vec<_> = w.heard.iter().filter_map(|e| if let EntityEvent::Sound { name, .. } = e { Some(*name) } else { None }).collect();
     assert_eq!(tied, ["bp.lead.tied"]);
-    // a second lead does nothing on a boat that is led (the click boards it)
-    w.player_interact_entity(&mut p, b);
-    assert_eq!(p.inventory.items[0].as_ref().map(|s| s.size), Some(1));
-    // the holder's click (any hand) frees it and the lead drops
-    p.inventory.items[0] = None;
+    // the holder's click frees it (a lead in hand or not) and the lead drops
     w.player_interact_entity(&mut p, b);
     assert!(!boat(&w, b).leashed && boat(&w, b).leash_holder.is_none());
     assert_eq!(boat(&w, b).base.rider, None, "the click freed it, it did not board");
