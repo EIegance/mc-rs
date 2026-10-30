@@ -41,6 +41,7 @@ pub const KEYS: [&str; 34] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
+    "craft_shift_into_grid",
     "stats_per_world",
     "modern_stats_screen",
     "share_skin",
@@ -84,6 +85,9 @@ pub struct ExtOptions {
     /// Survival Pick Block (`survival_pick_block`, not vanilla, default on): the middle click in survival and adventure brings a block's item
     /// from the main inventory into the hotbar (`pick_block.rs`). Off is vanilla's pick (only a hotbar stack is selected). Applies live.
     pub survival_pick_block: bool,
+    /// Shift-click into the crafting grid (`craft_shift_into_grid`, QoL, default on): a shift-click of an inventory stack at a crafting table
+    /// puts it into the grid first (`mc_core::menu::CRAFT_SHIFT_BUTTON`), when the server announced it. Off is vanilla's move. Applies live.
+    pub craft_shift_into_grid: bool,
     /// Each world and server has its own achievements and statistics (`--stats-per-world`, `MC_STATS_PER_WORLD`).
     pub stats_per_world: bool,
     /// The Statistics button opens the modern-style statistics screen (tabs General / Items / Mobs, and Blocks with `bp_more_stats`) instead of
@@ -166,6 +170,7 @@ impl Default for ExtOptions {
             ctrl_sprint: false,
             instant_travel: true,
             survival_pick_block: true,
+            craft_shift_into_grid: true,
             stats_per_world: false,
             modern_stats_screen: true,
             share_skin: true,
@@ -224,6 +229,7 @@ impl ExtOptions {
             "ctrl_sprint" => on_off(self.ctrl_sprint),
             "instant_travel" => on_off(self.instant_travel),
             "survival_pick_block" => on_off(self.survival_pick_block),
+            "craft_shift_into_grid" => on_off(self.craft_shift_into_grid),
             "stats_per_world" => on_off(self.stats_per_world),
             "modern_stats_screen" => on_off(self.modern_stats_screen),
             "share_skin" => on_off(self.share_skin),
@@ -266,6 +272,7 @@ impl ExtOptions {
             "ctrl_sprint" => parse_bool(value).map(|v| self.ctrl_sprint = v).is_some(),
             "instant_travel" => parse_bool(value).map(|v| self.instant_travel = v).is_some(),
             "survival_pick_block" => parse_bool(value).map(|v| self.survival_pick_block = v).is_some(),
+            "craft_shift_into_grid" => parse_bool(value).map(|v| self.craft_shift_into_grid = v).is_some(),
             "stats_per_world" => parse_bool(value).map(|v| self.stats_per_world = v).is_some(),
             "modern_stats_screen" => parse_bool(value).map(|v| self.modern_stats_screen = v).is_some(),
             "share_skin" => parse_bool(value).map(|v| self.share_skin = v).is_some(),
@@ -513,6 +520,11 @@ pub fn survival_pick_block() -> bool {
     current().survival_pick_block
 }
 
+/// Shift-click into the crafting grid (`craft_shift_into_grid`).
+pub fn craft_shift_into_grid() -> bool {
+    current().craft_shift_into_grid
+}
+
 /// The enchanting rework's extra texts are shown (`enchanting_hints`; off: the table and the anvil show only vanilla's texts).
 pub fn enchanting_hints() -> bool {
     current().enchanting_hints
@@ -674,6 +686,7 @@ mod tests {
             ctrl_sprint: true,
             instant_travel: false,
             survival_pick_block: false,
+            craft_shift_into_grid: false,
             stats_per_world: false,
             modern_stats_screen: false,
             share_skin: false,
@@ -974,6 +987,7 @@ taau_sharpness=30");
             want.upscale_sharpness = render_scale::DEFAULT_UPSCALE_SHARPNESS;
             want.item_model_fix = true;
             want.survival_pick_block = true;
+            want.craft_shift_into_grid = true;
             // (the file below says `modern_trapdoors=on`, the sample has it off)
             want.modern_trapdoors = true;
             // (nor does `content_packs`)

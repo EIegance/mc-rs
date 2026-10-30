@@ -199,8 +199,7 @@ pub fn item_tooltip_lines(ctx: &Ctx, stack: &ItemStack) -> Vec<String> {
 /// `InventoryMenuScreen`); the base behaviour is in the provided methods.
 /// `craft_shift_into_grid` is on and the server announced the grid shift-click (`MCRS|Ext`): the only case a client asks for it.
 pub fn craft_grid_wanted() -> bool {
-    crate::settings_store::with(|s| s.effective("craft_shift_into_grid", &|name| std::env::var(name).ok())).is_some_and(|v| matches!(v.as_str(), "on" | "true" | "1"))
-        && mc_core::menu::craft_shift_announced()
+    crate::ext_options::craft_shift_into_grid() && mc_core::menu::craft_shift_announced()
 }
 
 pub trait Container {

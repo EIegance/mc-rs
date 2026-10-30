@@ -455,8 +455,6 @@ pub static SETTINGS: &[Setting] = &[
     tog("instant_travel", QualityOfLife, "Instant Travel", "on", Live)
         .env(&["MC_INSTANT_TRAVEL"])
         .hint("No Downloading terrain screen when you change dimension; off is vanilla's screen."),
-    tog("craft_shift_into_grid", QualityOfLife, "Shift-Click into Crafting Grid", "on", Live)
-        .hint("Shift-clicking an item in your inventory at a crafting table puts it into the grid first; off is vanilla's move between inventory and hotbar."),
     tog("survival_pick_block", QualityOfLife, "Survival Pick Block", "on", Live)
         .hint("The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick."),
     tog("modern_stats_screen", QualityOfLife, "Modern Stats Screen", "on", Live)
@@ -570,6 +568,8 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers."),
     tog("inv_sort_middle", InventorySorting, "Middle-Click Sort", "off", Live)
         .hint("The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied."),
+    tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
+        .hint("Shift-clicking an item at a crafting table puts it in the grid first; off is vanilla."),
     Setting::new("inv_sort_editor", InventorySorting, "Edit Layouts...", Control::Editor("inv_sort"), Fixed(""), Live)
         .absent()
         .hint("Set what each inventory slot should hold, and which slots a deposit leaves alone."),
