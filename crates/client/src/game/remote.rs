@@ -4750,7 +4750,7 @@ mod tests {
                     let keys = WalkKeys { forward: true, left: side > 0.0, ..WalkKeys::default() };
                     tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0);
                     // (full speed: the 0.4 blocks a tick of the top speed, along the heading)
-                    if let Some(RemoteEntity { entity: Entity::Boat(bt), .. }) = r.net.entities.map.get_mut(&9) {
+                    if let Some(crate::net_client::entities::RemoteEntity { entity: Entity::Boat(bt), .. }) = r.net.entities.map.get_mut(&9) {
                         let a = bt.base.yaw as f64 * std::f64::consts::PI / 180.0;
                         (bt.base.velocity_x, bt.base.velocity_z) = (a.cos() * 0.4, a.sin() * 0.4);
                     }
