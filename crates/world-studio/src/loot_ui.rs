@@ -1027,8 +1027,7 @@ mod tests {
     #[test]
     fn the_simulator_includes_the_rare_drop_the_equipment_and_the_experience() {
         let zombie = vanilla::default("minecraft:entities/zombie").unwrap();
-        let mut p = LootPage::default();
-        p.equipped = true;
+        let p = LootPage { equipped: true, ..LootPage::default() };
         let ctx = p.context();
         let r = simulate("zombie", &zombie, &[], "", &ctx, 4000, 3, false);
         let have = |id: i32| r.rows.iter().filter(|x| x.id == id).map(|x| x.total).sum::<u64>();
