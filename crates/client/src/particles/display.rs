@@ -468,7 +468,7 @@ impl ParticleManager {
         if block == 0 {
             return;
         }
-        let sprite = crate::block_render_table::by_id(block).and_then(|b| b.sprite(0, meta));
+        let sprite = crate::backport_blocks::render(block).and_then(|b| b.sprite(0, meta));
         for i in 0..4 {
             for j in 0..4 {
                 for k in 0..4 {
@@ -510,7 +510,7 @@ impl ParticleManager {
             5 => px = x as f64 + max_x + var7,
             _ => {}
         }
-        let sprite = crate::block_render_table::by_id(id).and_then(|b| b.sprite(0, meta));
+        let sprite = crate::backport_blocks::render(id).and_then(|b| b.sprite(0, meta));
         let own = self.next_own();
         let mut p = kinds::block(Rnd { own: &own, math: &self.math }, px, py, pz, 0.0, 0.0, 0.0, sprite);
         p.rand = own;

@@ -575,6 +575,21 @@ fn ctm_variants(sprites: &[Sprite], level: crate::ctm::CtmLevel) -> Vec<Sprite> 
     out
 }
 
+/// The sprite lookup of an atlas.
+type SpriteIndex = HashMap<String, usize, std::hash::BuildHasherDefault<NameHasher>>;
+
+/// BP-10: each `(name, target)` whose name is not a sprite of the atlas becomes another name of the sprite `target` (when that is there). Only the lookup
+/// changes: the image and the layout of the atlas are the same.
+fn add_aliases(index: &mut SpriteIndex, aliases: &[(&str, String)]) {
+    for (alias, target) in aliases {
+        if !index.contains_key(*alias) {
+            if let Some(&i) = index.get(target.as_str()) {
+                index.insert(alias.to_string(), i);
+            }
+        }
+    }
+}
+
 impl Atlas {
     /// An atlas of these sprites (the last one is `missingno`), for the tests.
     #[cfg(test)]
@@ -670,7 +685,12 @@ impl Atlas {
             let i = r.sprite.unwrap();
             sprites[i].init(width, height, r.origin_x, r.origin_y);
         }
-        let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
+        let mut index: SpriteIndex = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
+        if dir == "blocks" {
+            // BP-10: the sprite name of a backport block whose texture is not stitched (its switch is off) is the vanilla sprite of the manifest's fallback:
+            // an alias in the lookup only, so the image and the layout stay the vanilla atlas's
+            add_aliases(&mut index, &crate::backport_blocks::aliases());
+        }
         let missing = sprites.len() - 1;
         Atlas { width, height, sprites, index, missing, grid: Default::default(), ctm, pack_ctm }
     }
@@ -776,6 +796,21 @@ mod tests {
 
     /// EXT-CTM: the connected-texture tiles are in the atlas only at the level that asks for them; the original's sprites keep their pixels, and no two
     /// sprites overlap.
+    #[test]
+    fn a_name_without_a_sprite_becomes_an_alias_of_its_fallback_and_a_stitched_one_stays() {
+        let mut index = SpriteIndex::default();
+        index.insert("daylight_detector_top".into(), 3);
+        index.insert("bp_here".into(), 7);
+        add_aliases(
+            &mut index,
+            &[("bp_daylight_detector_inverted_top", "daylight_detector_top".to_string()), ("bp_here", "daylight_detector_top".to_string()), ("bp_orphan", "nope".to_string())],
+        );
+        assert_eq!(index.get("bp_daylight_detector_inverted_top"), Some(&3), "an alias of the vanilla sprite");
+        assert_eq!(index.get("bp_here"), Some(&7), "a stitched sprite keeps its own place");
+        assert_eq!(index.get("bp_orphan"), None, "the fallback is not in the atlas: no alias");
+        assert_eq!(index.len(), 3);
+    }
+
     #[test]
     fn connected_texture_tiles_are_stitched_only_when_asked_for() {
         use crate::ctm::CtmLevel;

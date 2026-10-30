@@ -517,7 +517,7 @@ impl ParticleManager {
             let mut parts = rest.splitn(2, '_');
             let id: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
             let meta: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-            let sprite = crate::block_render_table::by_id(id).and_then(|b| b.sprite(0, meta));
+            let sprite = crate::backport_blocks::render(id).and_then(|b| b.sprite(0, meta));
             let mut p = kinds::block(r, x, y, z, vx, vy, vz, sprite);
             display::update_color(&mut p, id, meta);
             Some(p)

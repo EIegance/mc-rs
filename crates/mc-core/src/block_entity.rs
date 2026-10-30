@@ -389,7 +389,7 @@ impl BlockEntity {
             149 | 150 => Some(BlockEntity::Comparator(0)),
             116 => Some(BlockEntity::EnchantTable(None)),
             130 => Some(BlockEntity::EnderChest(EnderChestBlockEntity::default())),
-            151 => Some(BlockEntity::DaylightDetector),
+            151 | 205 => Some(BlockEntity::DaylightDetector),
             119 => Some(BlockEntity::EndPortal),
             84 => Some(BlockEntity::RecordPlayer(None)),
             154 => Some(BlockEntity::Hopper(HopperBlockEntity::default())),

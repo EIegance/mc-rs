@@ -75,6 +75,7 @@ mod projectiles;
 mod fishing;
 mod fishing_modern;
 mod bp_sponge;
+mod bp_blocks;
 pub mod client_ticks;
 pub mod client_mobs;
 mod potions;
@@ -700,6 +701,9 @@ pub struct World {
     /// The backports in force (`bp_ext`, BP-1). None (the default) is vanilla 1.6.4: every hook tests it first and changes nothing. A server sets it
     /// from its settings; a client's world takes the set its server announced (`MCRS|Ext` v2), so it predicts only what its server does.
     pub backports: mc_backports::Backports,
+    /// The backport blocks (ids 200..=231) this world stored since it was created: bit n = id 200 + n. The server writes them to the world stamp
+    /// `<world>/mcrs/backports.json` when it saves (`mc_backports::stamp`).
+    pub bp_blocks_used: u32,
     /// `bp_sponge`: a sponge is soaking up water right now (its removals tell the sponge's neighbours; the nested change is ignored).
     pub(crate) sponge_busy: bool,
     /// `bp_pet_death`: named pets that died since the last entity tick, told to their owners then ([`crate::bp_ext::pets`]).
@@ -1136,6 +1140,7 @@ impl World {
             loot: None,
             dmd: None,
             backports: mc_backports::Backports::none(),
+            bp_blocks_used: 0,
             sponge_busy: false,
             pet_deaths: Vec::new(),
             server_relight: false,
@@ -1585,7 +1590,7 @@ impl World {
 
     /// Whether `set_block_with_metadata` can place this block id (its callbacks are ported or verified no-ops).
     pub fn can_place_id(id: i32) -> bool {
-        in_bitmap(&PLACEABLE_MAP, id)
+        in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id)
     }
 
     pub fn chunk(&self, cx: i32, cz: i32) -> Option<&Chunk> {
@@ -2291,7 +2296,7 @@ impl World {
             return false;
         }
         assert!(
-            in_bitmap(&REMOVABLE_MAP, old) && in_bitmap(&PLACEABLE_MAP, id),
+            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old)) && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id)),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         // (a section made by this write starts with the sky light its columns have, not with a full 15: the heights are the old ones)
@@ -2376,6 +2381,10 @@ impl World {
     /// The `onAdded` chain and what follows it in `WorldChunk.setBlockWithMetadataAt` (block entity, client bookkeeping, dirty log, golems).
     #[inline(always)]
     fn run_added_callbacks(&mut self, wx: i32, y: i32, wz: i32, id: i32, old: i32) {
+        // a backport block (`bp_ext::blocks`) goes into the world stamp
+        if crate::bp_ext::blocks::in_range(id) {
+            self.bp_blocks_used |= 1u32 << (id - crate::bp_ext::blocks::FIRST);
+        }
         // `bp_sponge` (`SpongeBlock.onPlace`, `WetSpongeBlock.onPlace`): a sponge that replaces another block soaks up water, a wet one dries in the Nether
         if id == 19 && old != 19 && !self.is_multiplayer && self.backports.is(mc_backports::Feature::Sponge) {
             self.sponge_on_added(wx, y, wz);
@@ -2559,7 +2568,7 @@ impl World {
             return false;
         }
         assert!(
-            in_bitmap(&REMOVABLE_MAP, old) && in_bitmap(&PLACEABLE_MAP, id),
+            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old)) && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id)),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         let mut created = false;
@@ -3227,7 +3236,7 @@ mod wg_perf1_tests {
         for id in -5..4200 {
             assert_eq!(in_bitmap(&REMOVABLE_MAP, id), REMOVABLE.contains(&id), "removable {id}");
             assert_eq!(in_bitmap(&PLACEABLE_MAP, id), PLACEABLE.contains(&id), "placeable {id}");
-            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id), "can_place_id {id}");
+            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || id == 205, "can_place_id {id}");
         }
     }
 
@@ -3281,3 +3290,6 @@ mod bp7_tests;
 #[cfg(test)]
 #[path = "world/bp8_tests.rs"]
 mod bp8_tests;
+#[cfg(test)]
+#[path = "world/bp10_tests.rs"]
+mod bp10_tests;

@@ -23,7 +23,7 @@ pub const MAX_BYTES: usize = 24_000;
 /// `None`: the block has no block entity or nothing in it that a stack could carry (moving piston, end portal, ender chest, daylight detector).
 pub fn item_of_block(block: i32) -> Option<i32> {
     match block {
-        36 | 119 | 130 | 151 => None,
+        36 | 119 | 130 | 151 | 205 => None,
         61 | 62 => Some(61),
         63 | 68 => Some(323),
         117 => Some(379),

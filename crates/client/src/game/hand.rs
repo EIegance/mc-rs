@@ -632,7 +632,7 @@ impl Game {
 
     /// `renderInWallEffect(tickDelta, sprite)`: the block's side sprite (`getSprite(2)`) dark across the screen.
     fn render_in_wall_effect(&mut self, ctx: &mut Ctx, id: i32) {
-        let name = crate::block_render_table::by_id(id).and_then(|b| b.sprite(2, 0));
+        let name = crate::backport_blocks::render(id).and_then(|b| b.sprite(2, 0));
         let s = self.atlas.sprite(name.unwrap_or("missingno"));
         let (u0, u1, v0, v1) = (s.u_min() as f64, s.u_max() as f64, s.v_min() as f64, s.v_max() as f64);
         crate::anim_lazy::use_gl_name(&s.name);

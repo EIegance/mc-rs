@@ -155,7 +155,7 @@ impl World {
             // SkullBlock.updateShape (metadata & 7): the floor skull by default
             144 => super::entities::skull_shape(meta & 7),
             // DaylightDetectorBlock.updateShape
-            151 => f(0.0, 0.0, 0.0, 1.0, 0.375, 1.0),
+            151 | 205 => f(0.0, 0.0, 0.0, 1.0, 0.375, 1.0),
             // CarpetBlock.updateShape: 1 * (1 + 0) / 16.0F high
             171 => f(0.0, 0.0, 0.0, 1.0, 1.0f32 / 16.0f32, 1.0),
             _ => return None,

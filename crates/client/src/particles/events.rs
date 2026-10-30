@@ -116,7 +116,7 @@ impl ParticleManager {
         if var5 == 0 {
             return;
         }
-        let max_y = crate::block_render_table::by_id(var5).map_or(1.0, |b| b.shape[4]);
+        let max_y = crate::backport_blocks::render(var5).map_or(1.0, |b| b.shape[4]);
         for _ in 0..color {
             let vx = self.wrnd.next_gaussian() * 0.02;
             let vy = self.wrnd.next_gaussian() * 0.02;

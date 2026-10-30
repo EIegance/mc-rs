@@ -96,8 +96,9 @@ fn check(id: i32) {
 /// `Block.BY_ID[id]` (`None` where the original has null, including id 0, air). Panics outside 0..4095 like Java.
 pub fn by_id(id: i32) -> Option<&'static BlockProps> {
     check(id);
-    let k = *INDEX.get(id as usize)?; // ids 256..4095: never registered in 1.6.4
-    if k < 0 { None } else { Some(&BLOCKS[k as usize]) }
+    // (ids 256..4095 are never registered; the backports' own blocks, 200..=231, are in `bp_ext::blocks`, asked only for an id this table lacks)
+    let k = *INDEX.get(id as usize)?;
+    if k < 0 { crate::bp_ext::blocks::by_id(id) } else { Some(&BLOCKS[k as usize]) }
 }
 
 /// All registered blocks in id order.
@@ -119,6 +120,15 @@ macro_rules! id_bits {
             }
             i += 1;
         }
+        // (the backports' blocks, `bp_ext::blocks`: always answered, whatever the switch)
+        let mut i = 0;
+        while i < crate::bp_ext::blocks::ROWS.len() {
+            if crate::bp_ext::blocks::ROWS[i].$field {
+                let id = crate::bp_ext::blocks::ROWS[i].id as usize;
+                m[id >> 6] |= 1u64 << (id & 63);
+            }
+            i += 1;
+        }
         m
     }};
 }
@@ -130,6 +140,13 @@ macro_rules! id_bytes {
             let v = BLOCKS[i].$field;
             assert!(v >= 0 && v <= 255);
             t[BLOCKS[i].id as usize] = v as u8;
+            i += 1;
+        }
+        let mut i = 0;
+        while i < crate::bp_ext::blocks::ROWS.len() {
+            let v = crate::bp_ext::blocks::ROWS[i].$field;
+            assert!(v >= 0 && v <= 255);
+            t[crate::bp_ext::blocks::ROWS[i].id as usize] = v as u8;
             i += 1;
         }
         t

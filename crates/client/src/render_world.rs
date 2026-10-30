@@ -7,7 +7,6 @@
 //! lists are made on the GL thread.
 
 use crate::atlas::Atlas;
-use crate::block_render_table as table;
 use crate::block_renderer::{BlockRenderer, BlockView, ChunkMapView};
 use mc_core::biome::Biome;
 use mc_core::chunk::Chunk;
@@ -201,7 +200,7 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
                             r.tess.begin();
                             r.tess.offset(-ox as f64, -oy as f64, -oz as f64);
                         }
-                        if let Some(b) = table::by_id(id) {
+                        if let Some(b) = crate::backport_blocks::render(id) {
                             if b.render_layer != layer {
                                 other = true;
                             } else {

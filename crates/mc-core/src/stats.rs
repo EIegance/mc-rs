@@ -201,7 +201,7 @@ fn mined_tables() -> &'static ([Option<i32>; 256], Vec<i32>) {
         let mut list = Vec::new();
         for (i, e) in t.iter_mut().enumerate() {
             let b = i as i32;
-            if crate::block::by_id(b).is_some() && !NO_STATS.contains(&b) {
+            if crate::block::by_id(b).is_some() && !NO_STATS.contains(&b) && !crate::bp_ext::blocks::in_range(b) {
                 *e = Some(BLOCKS_MINED_BASE + b);
                 list.push(BLOCKS_MINED_BASE + b);
             }
@@ -225,7 +225,7 @@ pub fn mined_list() -> &'static [i32] {
 pub fn used_stat(id: i32) -> Option<i32> {
     static TABLE: OnceLock<Vec<Option<i32>>> = OnceLock::new();
     let t = TABLE.get_or_init(|| {
-        let mut t: Vec<Option<i32>> = (0..32000).map(|i| crate::item::by_id(i).map(|_| ITEMS_USED_BASE + i)).collect();
+        let mut t: Vec<Option<i32>> = (0..32000).map(|i| crate::item::by_id(i).filter(|_| !crate::bp_ext::blocks::in_range(i)).map(|_| ITEMS_USED_BASE + i)).collect();
         apply_merges(&mut t, |_| {});
         t
     });
@@ -267,14 +267,14 @@ pub fn crafted_stat(id: i32) -> Option<i32> {
 fn created(id: i32) -> bool {
     let item_of = |base: i32| id.checked_sub(base).filter(|i| (0..32000).contains(i));
     if let Some(b) = id.checked_sub(BLOCKS_MINED_BASE).filter(|b| (0..256).contains(b)) {
-        return crate::block::by_id(b).is_some() && !NO_STATS.contains(&b);
+        return crate::block::by_id(b).is_some() && !NO_STATS.contains(&b) && !crate::bp_ext::blocks::in_range(b);
     }
     if let Some(i) = item_of(ITEMS_CRAFTED_BASE) {
         // (the crafted statistics exist for the results of recipes and smeltings: before the merge they are all in the table)
         return crafted_created(i);
     }
     if let Some(i) = item_of(ITEMS_USED_BASE) {
-        return crate::item::by_id(i).is_some();
+        return crate::item::by_id(i).is_some() && !crate::bp_ext::blocks::in_range(i);
     }
     if let Some(i) = item_of(ITEMS_BROKEN_BASE) {
         return crate::item::by_id(i).is_some_and(|p| p.max_damage > 0 && !p.has_custom_data);

@@ -55,7 +55,7 @@ pub const BLOCKS: [BlockDef; 6] = [
     BlockDef { key: "stained_glass_pane", id: STAINED_GLASS_PANE, name: "Stained Glass Pane", feature: Feature::StainedGlass },
     BlockDef { key: "observer", id: OBSERVER, name: "Observer", feature: Feature::Observer },
     BlockDef { key: "wither_rose", id: WITHER_ROSE, name: "Wither Rose", feature: Feature::WitherRose },
-    BlockDef { key: "inverted_daylight_detector", id: INVERTED_DAYLIGHT_DETECTOR, name: "Inverted Daylight Detector", feature: Feature::InvertedDetector },
+    BlockDef { key: "inverted_daylight_detector", id: INVERTED_DAYLIGHT_DETECTOR, name: "Inverted Daylight Sensor", feature: Feature::InvertedDetector },
 ];
 
 /// The backport enchantments: `(world stamp key, id)`.

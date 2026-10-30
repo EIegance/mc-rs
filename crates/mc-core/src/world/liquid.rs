@@ -173,7 +173,7 @@ impl World {
             77 | 143 => self.button_neighbor_changed(x, y, z),
             96 => self.trapdoor_neighbor_changed(x, y, z, _neighbor),
             // DaylightDetectorBlock.neighborChanged: nothing
-            151 => {}
+            151 | 205 => {}
             // CarpetBlock.neighborChanged -> tryBreak: drops and removeBlock over air
             171 => {
                 if self.get_block(x, y - 1, z) == 0 {
@@ -360,7 +360,7 @@ impl World {
             70 | 72 | 147 | 148 => self.plate_tick(id, x, y, z),
             77 | 143 => self.button_tick(id, x, y, z),
             // DaylightDetectorBlock.tick: nothing
-            151 => {}
+            151 | 205 => {}
             137 => self.command_block_tick(x, y, z),
             // RedstoneLampBlock.tick: a lit lamp without a signal goes out (flags 2)
             124 => {
