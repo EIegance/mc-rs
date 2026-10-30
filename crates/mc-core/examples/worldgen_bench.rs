@@ -3,7 +3,7 @@
 //!   cargo run --release -p mc-core --example worldgen_bench -- [--radius R] [--seeds a,b,c] [--runs N]
 //!                                                               [--no-structures] [--large] [--quick]
 //!                                                               [--preset ID] [--bounds MIN:MAX]
-//!                                                               [--max-height N] [--height-scale S] [--shaped f1|f2]
+//!                                                               [--max-height N] [--height-scale S] [--shaped f1|f2|interior]
 //!
 //! For each seed a fresh overworld is made by loading the (2R+1)^2 chunk area around the origin, single thread, vanilla
 //! settings (no perf layer: the plain path; the perf layer only moves the raw part to worker threads). Every run is made
@@ -106,7 +106,7 @@ struct Run {
 }
 
 /// The WG-F2 bench config: a 256-high world with a highland biome of weight 2.5 among the vanilla rows; `f2` gives it the whole toolkit.
-fn shaped_config(cfg: &mut mc_core::gen_config::GenConfig, f2: bool) {
+fn shaped_config(cfg: &mut mc_core::gen_config::GenConfig, f2: bool, interior: bool) {
     use mc_core::gen_config::*;
     cfg.terrain.max_height = 256;
     let mut b = BandBiome::frozen_peaks();
@@ -137,6 +137,7 @@ fn shaped_config(cfg: &mut mc_core::gen_config::GenConfig, f2: bool) {
             overhang: Some(0.4),
             peak_height: Some(200),
             blend_radius: Some(64),
+            interior_rise: None,
         });
         let mut high = SurfaceRule::new(1, 1);
         high.min_y = Some(110);
@@ -144,6 +145,12 @@ fn shaped_config(cfg: &mut mc_core::gen_config::GenConfig, f2: bool) {
         steep.min_slope = Some(1.5);
         steep.noise = Some(RuleNoise { scale: 24.0, octaves: 2, threshold: 0.0, above: true });
         b.surface_rules = vec![high, steep];
+    }
+    if interior {
+        // (WG-INTERIOR) the F1 highlands with a rise: 40 blocks, from 32 to 256 blocks inside, with crags
+        let mut r = InteriorRise::new(32.0, 256.0, 40.0);
+        r.summit = Some(SummitNoise { ridged: true, scale: 64.0, amplitude: 20.0, octaves: 3 });
+        b.shaping = Some(BiomeShaping { interior_rise: Some(r), ..Default::default() });
     }
     cfg.band_biomes.push(b);
     cfg.layers.placements.push(BiomePlacement { biome: 40, climate: Climate::Any, weight: 2.5 });
@@ -163,7 +170,7 @@ fn make_world(seed: i64, a: &Args) -> World {
             cfg.terrain.height_scale = s;
         }
         if let Some(kind) = &a.shaped {
-            shaped_config(&mut cfg, kind == "f2");
+            shaped_config(&mut cfg, kind == "f2", kind == "interior");
         }
         world.source = Some(Box::new(ChunkSource::with_config(seed, ty, a.structures, std::sync::Arc::new(cfg))));
     }

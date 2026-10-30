@@ -24,6 +24,7 @@ fn with_shaped() -> WorldgenConfig {
         overhang: Some(0.4),
         peak_height: Some(120),
         blend_radius: Some(64),
+        interior_rise: None,
     });
     let mut rule = SurfaceRule::new(1, 1);
     rule.min_y = Some(90);

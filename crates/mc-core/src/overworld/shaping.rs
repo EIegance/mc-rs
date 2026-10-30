@@ -62,7 +62,11 @@ fn salt(id: i32, term: i64) -> i64 {
 }
 
 struct ShapedBiome {
+    /// The biome id (the interior rise only lifts the columns whose own noise biome this is).
+    id: usize,
     p: BiomeShaping,
+    /// The summit noise of the interior rise (WG-INTERIOR).
+    summit: Option<Octaves>,
     ridged: Option<Octaves>,
     billow: Option<Octaves>,
     curve: Option<Octaves>,
@@ -202,7 +206,8 @@ impl Shaping {
                     s.wide[cells as usize] = Some(WideKernel::new(cells as usize, total));
                 }
             }
-            s.biomes.push(ShapedBiome { has_terms: sh.has_terms(), cliff: sh.cliffs.as_ref().map(|k| Octaves::new(seed, salt(b.id, 4), k.scale, 2)), ridged: sh.ridged.as_ref().map(|t| oct(t, 1)), billow: sh.billow.as_ref().map(|t| oct(t, 2)), curve, p: sh.clone() });
+            let summit = sh.interior_rise.as_ref().and_then(|r| r.summit.as_ref()).map(|t| Octaves::new(seed, salt(b.id, 5), t.scale, t.octaves));
+            s.biomes.push(ShapedBiome { id, summit, has_terms: sh.has_terms(), cliff: sh.cliffs.as_ref().map(|k| Octaves::new(seed, salt(b.id, 4), k.scale, 2)), ridged: sh.ridged.as_ref().map(|t| oct(t, 1)), billow: sh.billow.as_ref().map(|t| oct(t, 2)), curve, p: sh.clone() });
         }
         Some(s)
     }
@@ -321,7 +326,10 @@ impl Shaping {
 
     /// Applies the terms of the shaped biomes to the columns of a chunk's grid: `shares[c]` are the shares of column `c` (index `i * sz + j`),
     /// `(x, z)` the grid origin in noise cells. Columns without any share keep the vanilla numbers (`shaped` stays false).
-    pub(super) fn apply_terms(&self, cols: &mut [Column], shares: &[Shares], x: i32, z: i32, sx: i32, sz: i32) {
+    ///
+    /// `own` / `dist` (WG-INTERIOR; empty without a rise): the noise-biome id of each column's own cell and its interior distance in blocks.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_terms(&self, cols: &mut [Column], shares: &[Shares], x: i32, z: i32, sx: i32, sz: i32, own: &[i32], dist: &[f32]) {
         if !self.any_terms {
             return;
         }
@@ -337,6 +345,7 @@ impl Shaping {
             billow: Vec<f64>,
             curve: Vec<f64>,
             cliff: Vec<f64>,
+            summit: Vec<f64>,
         }
         let samples: Vec<Option<Samples>> = self
             .biomes
@@ -347,7 +356,7 @@ impl Shaping {
                     return None;
                 }
                 let g = |o: &Option<Octaves>| o.as_ref().map(|o| o.grid(x, z, sx, sz, 4.0)).unwrap_or_default();
-                Some(Samples { ridged: g(&b.ridged), billow: g(&b.billow), curve: g(&b.curve), cliff: g(&b.cliff) })
+                Some(Samples { ridged: g(&b.ridged), billow: g(&b.billow), curve: g(&b.curve), cliff: g(&b.cliff), summit: g(&b.summit) })
             })
             .collect();
         let sea = self.sea;
@@ -365,6 +374,23 @@ impl Shaping {
                 let w = sh[slot] as f64;
                 let Some(sm) = samples[slot].as_ref().filter(|_| w > 0.0) else { continue };
                 let mut o = 0.0;
+                if let (Some(r), false) = (&b.p.interior_rise, dist.is_empty()) {
+                    // (interior rise: only the columns of the biome itself, in blocks of the real ground, so a stretched tall column rises as much)
+                    if own[c].clamp(0, 255) as usize == b.id {
+                        let f = r.factor(dist[c] as f64);
+                        if f > 0.0 {
+                            let mut real = r.height as f64 * f;
+                            if let (Some(t), Some(_)) = (&r.summit, &b.summit) {
+                                let n = sm.summit[c];
+                                real += t.amplitude as f64 * f * if t.ridged { (1.0 - n.abs()) * (1.0 - n.abs()) } else { n.abs() };
+                            }
+                            let s = col.stretch;
+                            let real_top = if h0 > sea { sea + (h0 - sea) * s } else { h0 } + real;
+                            let new_h = if real_top > sea { sea + (real_top - sea) / s } else { real_top };
+                            o += new_h - h0;
+                        }
+                    }
+                }
                 if let Some(t) = &b.p.ridged {
                     let r = 1.0 - sm.ridged[c].abs();
                     o += t.amplitude as f64 * r * r;
