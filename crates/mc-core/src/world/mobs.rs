@@ -745,6 +745,10 @@ impl World {
             }
         }
         l.dead = true;
+        // `bp_wither_rose`: a mob the wither killed leaves a wither rose
+        if self.backports.is(mc_backports::Feature::WitherRose) && !self.is_multiplayer {
+            self.wither_rose_on_kill(e, l, attacker);
+        }
         // `source.getAttacker() instanceof PlayerEntity`: `EnchantmentHelper.getLootingModifier(player)`
         let looting = attacker.filter(|a| a.player).map_or(0, |a| a.looting);
         if !l.baby && self.game_rules.get_bool("doMobLoot") {

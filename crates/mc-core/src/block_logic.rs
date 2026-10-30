@@ -48,6 +48,8 @@ fn plant_soil(id: i32, below: i32) -> bool {
         // WheatBlock (and carrots, potatoes): farmland only
         WHEAT | CARROTS | POTATOES => below == FARMLAND,
         LILY_PAD => below == WATER,
+        // a wither rose (`bp_wither_rose`): the flowers' soil and netherrack and soul sand
+        crate::bp_ext::blocks::WITHER_ROSE => crate::bp_ext::blocks::wither_rose_soil(below),
         BROWN_MUSHROOM | RED_MUSHROOM => block::is_solid_render(below),
         _ => below == GRASS || below == DIRT || below == FARMLAND,
     }
@@ -61,6 +63,8 @@ pub fn can_survive(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
             (world.get_actual_light(x, y, z) >= 8 || world.has_sky_access(x, y, z))
                 && plant_soil(id, world.get_block(x, y - 1, z))
         }
+        // the wither rose: the soil only (modern flowers have no light rule)
+        crate::bp_ext::blocks::WITHER_ROSE => plant_soil(id, world.get_block(x, y - 1, z)),
         // MushroomPlantBlock: mycelium, or dark enough on a solid-rendering block
         BROWN_MUSHROOM | RED_MUSHROOM => {
             if world.y_in_world(y) {
@@ -98,7 +102,7 @@ pub fn can_survive(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
 pub fn can_be_placed(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
     match id {
         // PlantBlock.canBePlaced: base check and soil (mushrooms add canSurvive)
-        YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH | LILY_PAD => {
+        YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH | LILY_PAD | crate::bp_ext::blocks::WITHER_ROSE => {
             block_can_be_placed(world, x, y, z) && plant_soil(id, world.get_block(x, y - 1, z))
         }
         BROWN_MUSHROOM | RED_MUSHROOM => {

@@ -27,6 +27,9 @@ pub const INVERTED_DETECTOR: i32 = ids::INVERTED_DAYLIGHT_DETECTOR as i32;
 pub const STAINED_GLASS: i32 = ids::STAINED_GLASS as i32;
 pub const STAINED_GLASS_PANE: i32 = ids::STAINED_GLASS_PANE as i32;
 
+/// The wither rose (`ids::WITHER_ROSE`): a cross-model flower (BP-12).
+pub const WITHER_ROSE: i32 = ids::WITHER_ROSE as i32;
+
 /// Whether `id` lies in the range the backports reserve for their blocks (registered or not).
 #[inline]
 pub const fn in_range(id: i32) -> bool {
@@ -40,6 +43,7 @@ const fn sounds(key: &'static str, brk: &'static str, step: &'static str, place:
 /// `Block.WOOD_SOUND`, `STONE_SOUND` and `GLASS_SOUND` of 1.6.4.
 pub const SOUND_WOOD: Sounds = sounds("wood", "dig.wood", "step.wood", "dig.wood");
 pub const SOUND_STONE: Sounds = sounds("stone", "dig.stone", "step.stone", "dig.stone");
+pub const SOUND_GRASS: Sounds = sounds("grass", "dig.grass", "step.grass", "dig.grass");
 pub const SOUND_GLASS: Sounds = sounds("stone", "random.glass", "step.stone", "step.stone");
 
 /// A full-cube block row with the defaults of `Block`'s constructor; the caller overrides what differs with `..` (the shape, the render type, the block
@@ -84,7 +88,7 @@ pub const fn row(id: i32, key: &'static str, sprite: &'static str, class: &'stat
 /// by itself and only silk touch keeps it); the pane (202) is a `PaneBlock` of the same kind. The inverted daylight detector (205) is the daylight
 /// detector's row with another id: wood, hardness 0.2, 6 tall (0.375), a signal source with a block entity (`DaylightDetectorBlock` is its class too, so
 /// the world's dispatch by class treats them alike).
-pub(crate) const ROWS: [BlockProps; 3] = [
+pub(crate) const ROWS: [BlockProps; 4] = [
     BlockProps { render_layer: 1, ..row(STAINED_GLASS, "bp.stainedGlass", "glass", "GlassBlock", Material::Glass, false, 0.3, 1.5, 0, SOUND_GLASS) },
     BlockProps { render_layer: 1, render_type: 18, ..row(STAINED_GLASS_PANE, "bp.stainedGlassPane", "glass", "PaneBlock", Material::Glass, false, 0.3, 1.5, 0, SOUND_GLASS) },
     BlockProps {
@@ -93,10 +97,19 @@ pub(crate) const ROWS: [BlockProps; 3] = [
         is_signal_source: true,
         ..row(INVERTED_DETECTOR, "bp.invertedDaylightDetector", "daylight_detector", "DaylightDetectorBlock", Material::Wood, false, 0.2, 1.0, 0, SOUND_WOOD)
     },
+    // the wither rose (204): the rose's row (a `PlantBlock` of render type 1, the 0.3 .. 0.7 box 0.6 high, instant to break, no random tick: modern flowers
+    // do not tick); its survival rule is `wither_rose_soil`
+    BlockProps {
+        translucent: true,
+        render_type: 1,
+        piston_move_behavior: 1,
+        shape: [0.3f32 as f64, 0.0, 0.3f32 as f64, 0.7f32 as f64, 0.6f32 as f64, 0.7f32 as f64],
+        ..row(WITHER_ROSE, "bp.witherRose", "flower_rose", "PlantBlock", Material::Plant, false, 0.0, 0.0, 0, SOUND_GRASS)
+    },
 ];
 
 /// The block properties of the backports.
-pub static BLOCKS: [BlockProps; 3] = ROWS;
+pub static BLOCKS: [BlockProps; 4] = ROWS;
 
 /// The properties of a backport block id (`None` for any other id, including a reserved id nothing uses yet).
 #[inline]
@@ -126,7 +139,7 @@ const fn coloured_item(id: i32) -> ItemProps {
     ItemProps { id, max_stack_size: 64, max_damage: 0, has_custom_data: true }
 }
 
-static ITEMS: [ItemProps; 3] = [coloured_item(STAINED_GLASS), coloured_item(STAINED_GLASS_PANE), item(INVERTED_DETECTOR)];
+static ITEMS: [ItemProps; 4] = [coloured_item(STAINED_GLASS), coloured_item(STAINED_GLASS_PANE), item(INVERTED_DETECTOR), item(WITHER_ROSE)];
 
 /// `Item.BY_ID[id]` of a backport block item.
 pub fn item_props(id: i32) -> Option<&'static ItemProps> {
@@ -199,6 +212,23 @@ pub const fn colour_of_dye(dye: i32) -> i32 {
     !dye & 15
 }
 
+/// The soil a wither rose stands on (modern `WitherRoseBlock.mayPlaceOn`: the dirt blocks, farmland, netherrack, soul sand): grass, dirt, farmland (1.6.4's
+/// flowers), and netherrack and soul sand. No light rule (a modern flower survives in the dark; the Nether has none).
+#[inline]
+pub const fn wither_rose_soil(below: i32) -> bool {
+    matches!(below, 2 | 3 | 60 | 87 | 88)
+}
+
+/// The Wither effect (potion id 20) an entity in a wither rose gets, as `(amplifier, duration in ticks)`. Modern gives Wither I for 40 ticks; the user asked
+/// for Wither II (amplifier 1).
+pub const ROSE_EFFECT: (i32, i32) = (1, 40);
+
+/// Whether a wither rose hurts an entity: not in peaceful (`difficulty` 0), never a player in creative mode.
+#[inline]
+pub const fn rose_poisons(difficulty: i32, creative_player: bool) -> bool {
+    difficulty > 0 && !creative_player
+}
+
 /// The world-stamp key of a block id (`ids::BlockDef::key`).
 pub fn stamp_key(id: i32) -> Option<&'static str> {
     u16::try_from(id).ok().and_then(ids::block_by_id).map(|d| d.key)
@@ -245,12 +275,14 @@ macro_rules! pane_recipe {
 }
 
 /// The crafting recipes of the backport blocks, tried after every vanilla one: stained glass (a ring of 8 glass round a dye, 8 pieces) and its panes
-/// (6 glass of one colour, 16 panes). (The inverted detector has none: it is made by a right-click.)
-pub static RECIPES: [Recipe; 32] = [
+/// (6 glass of one colour, 16 panes), and the wither rose's black dye. (The inverted detector has none: it is made by a right-click.)
+pub static RECIPES: [Recipe; 33] = [
     tint_recipe!(0), tint_recipe!(1), tint_recipe!(2), tint_recipe!(3), tint_recipe!(4), tint_recipe!(5), tint_recipe!(6), tint_recipe!(7),
     tint_recipe!(8), tint_recipe!(9), tint_recipe!(10), tint_recipe!(11), tint_recipe!(12), tint_recipe!(13), tint_recipe!(14), tint_recipe!(15),
     pane_recipe!(0), pane_recipe!(1), pane_recipe!(2), pane_recipe!(3), pane_recipe!(4), pane_recipe!(5), pane_recipe!(6), pane_recipe!(7),
     pane_recipe!(8), pane_recipe!(9), pane_recipe!(10), pane_recipe!(11), pane_recipe!(12), pane_recipe!(13), pane_recipe!(14), pane_recipe!(15),
+    // a wither rose makes one black dye (ink sac, dye damage 0; modern: the rose is a dye ingredient)
+    Recipe { feature: Feature::WitherRose, pattern: Pattern::Shapeless(&[(WITHER_ROSE, 0)]), result: (351, 1, 0) },
 ];
 
 /// The result of the grid among `list`, for the backports `b` (the first recipe whose switch is on and whose pattern matches).
@@ -500,9 +532,9 @@ mod tests {
         assert_eq!(crafted(on, &grid_of([[a, a, a], [a, a, None], [None; 3]])), None);
         let glass = Some((20, 0));
         assert_eq!(crafted(on, &grid_of([[glass; 3], [glass; 3], [None; 3]])), None, "6 glass -> 16 glass panes is the vanilla table's");
-        // the recipe table: 16 + 16 and every one is gated by the stained glass switch
-        assert_eq!(RECIPES.len(), 32);
-        assert!(RECIPES.iter().all(|r| r.feature == Feature::StainedGlass));
+        // the recipe table: 16 + 16 gated by the stained glass switch, and the wither rose's dye
+        assert_eq!(RECIPES.len(), 33);
+        assert!(RECIPES.iter().filter(|r| r.feature == Feature::StainedGlass).count() == 32 && RECIPES[32].feature == Feature::WitherRose);
         assert!(crafts(on, STAINED_GLASS) && crafts(on, STAINED_GLASS_PANE) && !crafts(Backports::none(), STAINED_GLASS) && !crafts(on, 205));
         // a 2 x 2 grid (the inventory) cannot hold either
         let two: [Option<ItemStack>; 4] = std::array::from_fn(|_| Some(ItemStack::new(20, 1, 0)));
@@ -527,6 +559,34 @@ mod tests {
             assert_eq!(*g, format!("{} Stained Glass", COLOURS[i]));
             assert_eq!(*p, format!("{} Stained Glass Pane", COLOURS[i]));
         }
+    }
+
+    #[test]
+    fn a_wither_rose_makes_one_black_dye_and_has_a_row_an_item_and_a_creative_entry() {
+        let on = Backports::none().with(Feature::WitherRose, true);
+        let rose = Some((WITHER_ROSE, 0));
+        for items in [grid_of([[rose, None, None], [None; 3], [None; 3]]), grid_of([[None; 3], [None, None, rose], [None; 3]])] {
+            assert_eq!(crafted(on, &items), Some((351, 1, 0)), "1 rose -> 1 ink sac (black dye)");
+            assert_eq!(crafted(Backports::none(), &items), None, "off: no recipe");
+            assert_eq!(crafted(Backports::none().with(Feature::StainedGlass, true), &items), None, "another switch");
+        }
+        let one: [Option<ItemStack>; 4] = [None, Some(ItemStack::new(WITHER_ROSE, 1, 0)), None, None];
+        assert_eq!(craft(on, &Grid { width: 2, height: 2, items: &one }).map(|r| (r.id, r.size, r.metadata)), Some((351, 1, 0)), "the inventory grid too");
+        // two roses are not the recipe (shapeless of exactly one)
+        assert_eq!(crafted(on, &grid_of([[rose, rose, None], [None; 3], [None; 3]])), None);
+        // the vanilla rose still makes its red dye
+        assert_eq!(crafted(on, &grid_of([[Some((38, 0)), None, None], [None; 3], [None; 3]])), None, "(vanilla recipes are the vanilla table's)");
+        let r = by_id(WITHER_ROSE).unwrap();
+        assert_eq!((r.class, r.render_type, r.opacity, r.light, r.solid_render, r.is_cube, r.mining_time, r.ticks_randomly), ("PlantBlock", 1, 0, 0, false, false, 0.0, false));
+        assert_eq!(r.shape[4], 0.6f32 as f64);
+        assert!(item_props(WITHER_ROSE).is_some() && is_block(WITHER_ROSE));
+        assert!(in_creative(on, WITHER_ROSE) && !in_creative(Backports::none(), WITHER_ROSE));
+        assert_eq!(feature_of(WITHER_ROSE), Some(Feature::WitherRose));
+        assert_eq!(display_name(WITHER_ROSE), Some("Wither Rose"));
+        assert_eq!(crate::item_display_names::display_name(WITHER_ROSE, 0), "Wither Rose");
+        assert_eq!(stamp_keys(1 << 4), ["wither_rose"]);
+        assert!(rose_poisons(1, false) && rose_poisons(3, false) && !rose_poisons(0, false) && !rose_poisons(2, true));
+        assert_eq!(ROSE_EFFECT, (1, 40));
     }
 
     #[test]

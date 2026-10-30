@@ -589,6 +589,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 2 => var17 = Some(37),
                 7 => var17 = Some(40),
                 8 => var17 = Some(39),
+                // a wither rose in the pot (`bp_wither_rose`)
+                12 => var17 = Some(204),
                 _ => {}
             }
             self.tess.add_offset(var25 / 16.0, var15 / 16.0, var16 / 16.0);
