@@ -172,7 +172,7 @@ fn whoever_stands_in_a_rose_gets_wither_but_not_the_wither_creative_players_or_p
     assert_eq!(mob_effect(&w, z), Some(crate::bp_ext::blocks::ROSE_EFFECT.0), "Wither II for a mob");
     // a survival player
     let id = p.base.id;
-    w.entity_map.insert(id, Entity::Player(p.clone()));
+    w.entity_map.insert(id, Entity::Player(Box::new(p.clone())));
     touch(&mut w, id);
     assert_eq!(mob_effect(&w, id), Some(1));
     // a creative player: nothing
@@ -180,7 +180,7 @@ fn whoever_stands_in_a_rose_gets_wither_but_not_the_wither_creative_players_or_p
     c.abilities.creative_mode = true;
     c.base.id = id + 1000;
     let cid = c.base.id;
-    w.entity_map.insert(cid, Entity::Player(c));
+    w.entity_map.insert(cid, Entity::Player(Box::new(c)));
     touch(&mut w, cid);
     assert_eq!(mob_effect(&w, cid), None, "not in creative");
     // the wither itself refuses every effect
