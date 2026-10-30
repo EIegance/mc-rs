@@ -17,6 +17,8 @@
 //!
 //! `--quick` is a small smoke run (radius 2, one seed, one run) for the tests / CI.
 //!
+//! `--shaped graph` (WG-T2) is `f2` with the shaping converted into a node graph (the A/B of the graph's cost against the fields).
+//!
 //! `--shaped f1|f2` (WG-F2) generates with a 256-high config that places a custom highland biome among the vanilla ones (`f1`: its heights only;
 //! `f2`: plus every shaping term, a 64-block blend radius and two surface rules): the A/B of the toolkit's cost on the same terrain height.
 //!
@@ -106,7 +108,7 @@ struct Run {
 }
 
 /// The WG-F2 bench config: a 256-high world with a highland biome of weight 2.5 among the vanilla rows; `f2` gives it the whole toolkit.
-fn shaped_config(cfg: &mut mc_core::gen_config::GenConfig, f2: bool, interior: bool) {
+fn shaped_config(cfg: &mut mc_core::gen_config::GenConfig, f2: bool, interior: bool, graph: bool) {
     use mc_core::gen_config::*;
     cfg.terrain.max_height = 256;
     let mut b = BandBiome::frozen_peaks();
@@ -146,6 +148,12 @@ fn shaped_config(cfg: &mut mc_core::gen_config::GenConfig, f2: bool, interior: b
         steep.noise = Some(RuleNoise { scale: 24.0, octaves: 2, threshold: 0.0, above: true });
         b.surface_rules = vec![high, steep];
     }
+    if graph {
+        // (WG-T2) `graph`: the f2 shaping converted to a node graph (the blend radius stays on the biome)
+        let sh = b.shaping.take().expect("graph is f2 plus a conversion");
+        b.graph = Some(Graph::from_shaping(&sh));
+        b.shaping = sh.blend_radius.map(|r| BiomeShaping { blend_radius: Some(r), ..Default::default() });
+    }
     if interior {
         // (WG-INTERIOR) the F1 highlands with a rise: 40 blocks, from 32 to 256 blocks inside, with crags
         let mut r = InteriorRise::new(32.0, 256.0, 40.0);
@@ -170,7 +178,7 @@ fn make_world(seed: i64, a: &Args) -> World {
             cfg.terrain.height_scale = s;
         }
         if let Some(kind) = &a.shaped {
-            shaped_config(&mut cfg, kind == "f2", kind == "interior");
+            shaped_config(&mut cfg, kind == "f2" || kind == "graph", kind == "interior", kind == "graph");
         }
         world.source = Some(Box::new(ChunkSource::with_config(seed, ty, a.structures, std::sync::Arc::new(cfg))));
     }

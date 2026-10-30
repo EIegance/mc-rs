@@ -227,9 +227,9 @@ impl NodeKind {
                 domain: Cave,
                 inputs: &[],
                 params: &[
-                    pn("scale_x", "Scale X (blocks)", 24.0, 4.0, 512.0, "Blocks per noise feature along x."),
-                    pn("scale_y", "Scale Y (blocks)", 16.0, 4.0, 512.0, "Blocks per noise feature along y; tall = columns, short = layers."),
-                    pn("scale_z", "Scale Z (blocks)", 24.0, 4.0, 512.0, "Blocks per noise feature along z."),
+                    pn("scale_x", "Scale X (blocks)", 24.0, 4.0, 1024.0, "Blocks per noise feature along x."),
+                    pn("scale_y", "Scale Y (blocks)", 16.0, 4.0, 1024.0, "Blocks per noise feature along y; tall = columns, short = layers."),
+                    pn("scale_z", "Scale Z (blocks)", 24.0, 4.0, 1024.0, "Blocks per noise feature along z."),
                     pi("octaves", "Octaves", 2.0, 1.0, 4.0, "Each octave has half the scale and weight."),
                     pn("warp", "Warp (blocks)", 0.0, 0.0, 64.0, "Pushes the sampling position around by up to this many blocks."),
                     po("seed", "Seed variant", 0.0, 0.0, 1_000_000.0, "Two noises with the same variant are the same noise. Absent = a variant of its own."),

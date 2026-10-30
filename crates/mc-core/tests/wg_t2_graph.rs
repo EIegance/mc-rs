@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 const SEED: i64 = 20261031;
 const ID: i32 = 41;
-const WEIGHT: f64 = 3.0;
+const WEIGHT: f64 = 8.0;
 
 fn big<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new().stack_size(256 << 20).spawn(f).unwrap().join().unwrap()
@@ -55,18 +55,43 @@ fn checked(c: GenConfig) -> GenConfig {
 }
 
 /// The blocks of a square of chunks, in a fixed order or a shuffled one.
-fn blocks(cfg: &GenConfig, from: i32, side: i32, reverse: bool) -> Vec<Vec<u8>> {
+fn blocks(cfg: &GenConfig, from: (i32, i32), side: i32, reverse: bool) -> Vec<Vec<u8>> {
     let cfg = cfg.clone();
     big(move || {
         let mut g = OverworldGenerator::with_config(SEED, Arc::new(cfg));
         g.set_top(256);
-        let mut coords: Vec<(i32, i32)> = (from..from + side).flat_map(|x| (from..from + side).map(move |z| (x, z))).collect();
+        let mut coords: Vec<(i32, i32)> = (from.0..from.0 + side).flat_map(|x| (from.1..from.1 + side).map(move |z| (x, z))).collect();
         if reverse {
             coords.reverse();
         }
         let mut out: Vec<(i32, i32, RawChunk)> = coords.into_iter().map(|(x, z)| (x, z, g.generate(x, z))).collect();
         out.sort_by_key(|(x, z, _)| (*x, *z));
         out.into_iter().map(|(_, _, c)| c.blocks.to_vec()).collect()
+    })
+}
+
+/// The chunk origin of a `side` x `side` chunk area that lies (nearly) wholly in the custom biome.
+fn area(side: i32) -> (i32, i32) {
+    big(move || {
+        let cfg = config(Some(biome(None, None)));
+        let mut src = mc_core::biome_source::BiomeSource::with_gen_config(SEED, &cfg);
+        let (w, x0, z0) = (600, -300, -300);
+        let ids = src.get_noise_biomes(x0, z0, w, w);
+        let n = 4 * (side + 2);
+        for cz in (0..w - n).step_by(4) {
+            for cx in (0..w - n).step_by(4) {
+                let mut hit = 0;
+                for j in (0..n).step_by(2) {
+                    for i in (0..n).step_by(2) {
+                        hit += i32::from(ids[((cz + j) * w + cx + i) as usize] == ID);
+                    }
+                }
+                if hit * 100 >= (n / 2) * (n / 2) * 90 {
+                    return ((x0 + cx) / 4 + 1, (z0 + cz) / 4 + 1);
+                }
+            }
+        }
+        panic!("no area of the custom biome found")
     })
 }
 
@@ -160,14 +185,15 @@ fn a_converted_shaping_generates_the_same_chunks() {
     for _ in 0..5 {
         cases.push(random_shaping(&mut r, false));
     }
-    let plain = blocks(&config(None), -4, 6, false);
+    let at = area(5);
+    let plain = blocks(&config(None), at, 5, false);
     let mut changed = 0;
     for (n, s) in cases.iter().enumerate() {
         let classic = checked(config(Some(biome(Some(s.clone()), None))));
         let (rest, g) = converted(s);
         assert_eq!(g.problems(GraphDomain::Terrain), vec![], "case {n}");
         let graphed = checked(config(Some(biome(rest, Some(g)))));
-        let (a, b) = (blocks(&classic, -4, 6, false), blocks(&graphed, -4, 6, false));
+        let (a, b) = (blocks(&classic, at, 5, false), blocks(&graphed, at, 5, false));
         for (i, (x, y)) in a.iter().zip(&b).enumerate() {
             assert!(x == y, "case {n} {s:?}: chunk {i} differs after the conversion");
         }
@@ -206,10 +232,11 @@ fn a_free_graph_shapes_terrain_deterministically_in_any_order() {
     let g = free_graph();
     assert_eq!(g.problems(GraphDomain::Terrain), vec![]);
     let cfg = checked(config(Some(biome(None, Some(g)))));
-    let a = blocks(&cfg, -3, 5, false);
-    let b = blocks(&cfg, -3, 5, true);
+    let at = area(5);
+    let a = blocks(&cfg, at, 5, false);
+    let b = blocks(&cfg, at, 5, true);
     assert!(a == b, "chunk order changed the terrain");
-    assert!(a != blocks(&config(None), -3, 5, false), "the graph changed nothing");
+    assert!(a != blocks(&config(None), at, 5, false), "the graph changed nothing");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -246,6 +273,7 @@ fn twenty_node_graph() -> Graph {
 /// The `Terrain` stage time per chunk (ms) of a config over a block of chunks, best of `reps`.
 fn terrain_ms(cfg: &GenConfig, reps: usize) -> f64 {
     let cfg = cfg.clone();
+    let at = area(8);
     big(move || {
         let mut best = f64::MAX;
         for _ in 0..reps {
@@ -254,8 +282,8 @@ fn terrain_ms(cfg: &GenConfig, reps: usize) -> f64 {
             mc_core::gen_timing::set_enabled(true);
             mc_core::gen_timing::take();
             let mut n = 0;
-            for cx in -4..4 {
-                for cz in -4..4 {
+            for cx in at.0..at.0 + 8 {
+                for cz in at.1..at.1 + 8 {
                     std::hint::black_box(g.generate(cx, cz));
                     n += 1;
                 }
