@@ -378,9 +378,7 @@ impl DedicatedSettings {
         if self.announce_achievements {
             v.push("announce-achievements=true: an extension: a player's first achievement is announced in chat to everyone (vanilla: no line)".to_string());
         }
-        if self.stats_survival_only {
-            v.push("stats-survival-only=true: an extension: statistics pause in creative and adventure (vanilla: they always count)".to_string());
-        }
+        // (no line for stats-survival-only: it is on by default for a dedicated server, so a line would print at every start)
         if self.enchanting_rework {
             v.push("enchanting-rework=true: an extension: the enchanting table, anvil and repair rules are reworked (parameters in enchanting-rework.properties; vanilla 1.6.4 has none of it)".to_string());
         }
