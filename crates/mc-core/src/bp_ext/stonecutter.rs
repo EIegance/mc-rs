@@ -146,9 +146,9 @@ mod tests {
     fn result_of_follows_the_lists_order_and_rejects_bad_indexes() {
         assert_eq!(result_of((1, 0), 0).map(|s| (s.id, s.size, s.metadata)), Some((44, 2, 0)));
         assert_eq!(result_of((1, 0), 4).map(|s| (s.id, s.size, s.metadata)), Some((98, 1, 3)));
-        assert_eq!(result_of((1, 0), 5), None);
-        assert_eq!(result_of((1, 0), -1), None);
-        assert_eq!(result_of((5, 0), 0), None, "planks have no cuts");
+        assert!(result_of((1, 0), 5).is_none());
+        assert!(result_of((1, 0), -1).is_none());
+        assert!(result_of((5, 0), 0).is_none(), "planks have no cuts");
         assert_eq!(count_for((1, 0)), 5);
     }
 }
