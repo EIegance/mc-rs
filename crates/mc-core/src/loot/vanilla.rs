@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use mc_content::loot::{Cond, Entry, EntryKind, Func, FuncKind, Kind, LootTable, Num, Pool, VANILLA};
+use mc_content::loot::{Cond, Entry, EntryKind, Experience, Func, FuncKind, Kind, LootTable, Num, Pool, Stage, VANILLA};
 
 use crate::entity::Loot;
 
@@ -168,7 +168,7 @@ fn fishing_treasure() -> LootTable {
 pub fn build(id: &str) -> Option<LootTable> {
     use crate::structure::{fortress, mineshaft, stronghold, temple, village};
     let ch = Kind::Chest;
-    Some(match id {
+    let table = match id {
         DUNGEON => chest(ch, &dungeon_rows(), Some((1, 1, 1)), Num::Const(8.0), false),
         DESERT_TEMPLE | JUNGLE_TEMPLE => chest(ch, &temple::TREASURE_LOOT, Some((1, 1, 1)), uniform(2, 6), false),
         JUNGLE_DISPENSER => chest(Kind::Dispenser, &temple::TRAP_LOOT, None, Num::Const(2.0), true),
@@ -245,7 +245,47 @@ pub fn build(id: &str) -> Option<LootTable> {
         "minecraft:entities/snow_golem" => mob(vec![item_pool(332, vec![set_count(0, 15, 0)])]),
         "minecraft:entities/wither" => mob(vec![item_pool(399, Vec::new())]),
         _ => return None,
-    })
+    };
+    Some(decorate(id, table))
+}
+
+fn plain(kind: EntryKind) -> Entry {
+    Entry { kind, weight: 1, quality: 0, conditions: Vec::new(), functions: Vec::new() }
+}
+
+/// What a mob does at its death besides `dropFewItems` (the pools after the main drops, in the order of `LivingEntity.die`): `dropEquipment`, the
+/// rare drop (`nextInt(200) - looting < 5` after a player hit it: a draw for every mob, but only a zombie, a pigman and a wither skeleton have
+/// something to give), the creeper's music disc (a skeleton killed it) and the experience (`getExperiencePoints`).
+fn decorate(id: &str, mut t: LootTable) -> LootTable {
+    let Some(name) = id.strip_prefix("minecraft:entities/") else { return t };
+    t.pools.push(Pool { stage: Stage::Extras, entries: vec![plain(EntryKind::Equipment)], ..Pool::default() });
+    let rare = match name {
+        // ZombieEntity.dropRareItem: an iron ingot, a carrot or a potato
+        "zombie" => [265, 391, 392].iter().map(|&i| Entry::item_id(i, 0, 1)).collect(),
+        // ZombiePigmanEntity.dropRareItem: a gold ingot
+        "zombie_pigman" => vec![Entry::item_id(266, 0, 1)],
+        // SkeletonEntity.dropRareItem of a wither skeleton: a wither skull (metadata 1)
+        "wither_skeleton" => vec![Entry::item_id(397, 1, 1)],
+        _ => vec![plain(EntryKind::Empty)],
+    };
+    t.pools.push(Pool { stage: Stage::Extras, conditions: vec![Cond::KilledByPlayer, Cond::RareDrop { bound: 200, threshold: 5 }], entries: rare, ..Pool::default() });
+    if name == "creeper" {
+        // CreeperEntity.die: a random music disc (`RECORD_13 + nextInt(12)`) when a skeleton killed it
+        let discs = (2256..=2267).map(|i| Entry::item_id(i, 0, 1)).collect();
+        t.pools.push(Pool { stage: Stage::Final, conditions: vec![Cond::KilledBySkeleton], entries: discs, ..Pool::default() });
+    }
+    let (amount, state, equipment_bonus) = match name {
+        "slime" => (Num::Const(0.0), "slime_size", true),
+        "magma_cube" => (Num::Const(0.0), "magma_cube_size", true),
+        "blaze" => (Num::Const(10.0), "", true),
+        "wither" => (Num::Const(50.0), "", true),
+        "iron_golem" | "snow_golem" => (Num::Const(0.0), "", false),
+        // animals and squid: 1 + World.random.nextInt(3)
+        "chicken" | "pig" | "cow" | "sheep" | "squid" | "horse" => (uniform(1, 3), "", false),
+        _ => (Num::Const(5.0), "", true),
+    };
+    t.experience = Some(Experience { amount, state: state.to_string(), equipment_bonus });
+    t
 }
 
 /// The vanilla table `id` (shared, built once).

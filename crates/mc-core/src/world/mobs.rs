@@ -751,6 +751,8 @@ impl World {
         }
         // `source.getAttacker() instanceof PlayerEntity`: `EnchantmentHelper.getLootingModifier(player)`
         let looting = attacker.filter(|a| a.player).map_or(0, |a| a.looting);
+        // (ST-6) the content packs' table of this mob: its drops, equipment, rare drop and music disc; none = the 1.6.4 code
+        let table = self.mob_table(l);
         if !l.baby && self.game_rules.get_bool("doMobLoot") {
             // (ST-5) a variant's own drops, instead of the base mob's or after them
             let variant = if self.variants.is_some() { self.variant_of(l) } else { None };
@@ -760,42 +762,14 @@ impl World {
             if let Some(v) = &variant {
                 self.variant_drops(e, l, v, l.player_hit_timer > 0, looting);
             }
-            self.living_drop_equipment(e, l, l.player_hit_timer > 0, looting);
-            if l.player_hit_timer > 0 {
-                let r = l.random.next_int_bounded(200) - looting;
-                if r < 5 {
-                    match l.loot {
-                        // ZombieEntity.dropRareItem: an iron ingot, a carrot or a potato (dropItem(id, 1))
-                        Loot::Zombie => {
-                            let id = [265, 391, 392][l.random.next_int_bounded(3) as usize];
-                            self.entity_drop_stack(e, crate::item::ItemStack::new(id, 1, 0), 0.0);
-                        }
-                        // ZombiePigmanEntity.dropRareItem: a gold ingot
-                        Loot::Pigman => self.entity_drop_stack(e, crate::item::ItemStack::new(266, 1, 0), 0.0),
-                        // SkeletonEntity.dropRareItem: a skull for a wither skeleton only (none exists)
-                        Loot::Skeleton => {}
-                        // SkeletonEntity.dropRareItem of a wither skeleton: a skull of damage 1 (dropItem(stack, 0))
-                        Loot::WitherSkeleton => self.entity_drop_stack(e, crate::item::ItemStack::new(397, 1, 1), 0.0),
-                        _ => {}
-                    }
-                }
-            }
+            self.living_death_extras(e, l, table.as_ref(), l.player_hit_timer > 0, looting);
         }
         self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 3 });
         // HorseBaseEntity.die: the inventory drops, then the chest
         if l.horse.is_some() {
             self.horse_drop_inventory_and_chest(e, l);
         }
-        // CreeperEntity.die: after `super.die(source)`, a creeper whose damage source names a skeleton (either type: `instanceof
-        // SkeletonEntity`; the object counts even when it has left the world) drops a random music disc, `dropItem(RECORD_13 + nextInt(12), 1)`
-        if matches!(l.loot, Loot::Creeper) {
-            if let Some(a) = attacker {
-                if matches!(self.entity_or_ghost(a.id), Some(Entity::PathMob(m)) if m.kind == MobKind::Skeleton) {
-                    let id = 2256 + l.random.next_int_bounded(2267 - 2256 + 1);
-                    self.entity_drop_stack(e, crate::item::ItemStack::new(id, 1, 0), 0.0);
-                }
-            }
-        }
+        self.living_death_final(e, l, table.as_ref(), attacker, l.player_hit_timer > 0, looting);
         // SkeletonEntity.die (either type): after `super.die(source)`, a skeleton an arrow of a player killed from 50 blocks or more
         // (horizontally; the player's position as the arrow's hit found it) is the "snipeSkeleton" achievement
         if by_arrow && matches!(l.loot, Loot::Skeleton | Loot::WitherSkeleton) {
@@ -805,6 +779,78 @@ impl World {
                     self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 16, amount: 1 });
                 }
             }
+        }
+    }
+
+    /// After the main drops (and a variant's): `dropEquipment` and the rare drop. With a table (ST-6) its `extras` pools do both (a table without
+    /// them drops no equipment and no rare item), else the 1.6.4 code.
+    pub(super) fn living_death_extras(&mut self, e: &EntityBase, l: &mut LivingBase, table: Option<&crate::loot::LootHandle>, by_player: bool, looting: i32) {
+        let Some(h) = table else {
+            self.living_drop_equipment(e, l, by_player, looting);
+            self.living_rare_drop(e, l, by_player, looting);
+            return;
+        };
+        if !h.has_stage(mc_content::loot::Stage::Extras) {
+            return;
+        }
+        let mut ctx = Self::drop_context(e, l, by_player, looting);
+        ctx.equipment = (0..5).filter_map(|slot| l.equipment[slot].clone().map(|stack| crate::loot::EquipSlot { slot, stack, chance: l.drop_chances[slot] })).collect();
+        let (stacks, worn) = h.mob_roll(Some(mc_content::loot::Stage::Extras), &l.random, &ctx);
+        // the dropped stack is the very object in the equipment slot: the damage shows there too
+        for (slot, d) in worn {
+            if let Some(eq) = l.equipment[slot].as_mut() {
+                eq.metadata = d;
+            }
+        }
+        for s in stacks {
+            self.entity_drop_stack(e, s, 0.0);
+        }
+    }
+
+    /// The rare drop of 1.6.4 (`dropRareDrop`): after a player hit the mob, `nextInt(200) - looting < 5` (a draw for every mob) gives a zombie
+    /// an iron ingot, a carrot or a potato, a pigman a gold ingot, a wither skeleton a skull.
+    fn living_rare_drop(&mut self, e: &EntityBase, l: &mut LivingBase, by_player: bool, looting: i32) {
+        if !by_player {
+            return;
+        }
+        let r = l.random.next_int_bounded(200) - looting;
+        if r < 5 {
+            match l.loot {
+                // ZombieEntity.dropRareItem: an iron ingot, a carrot or a potato (dropItem(id, 1))
+                Loot::Zombie => {
+                    let id = [265, 391, 392][l.random.next_int_bounded(3) as usize];
+                    self.entity_drop_stack(e, crate::item::ItemStack::new(id, 1, 0), 0.0);
+                }
+                // ZombiePigmanEntity.dropRareItem: a gold ingot
+                Loot::Pigman => self.entity_drop_stack(e, crate::item::ItemStack::new(266, 1, 0), 0.0),
+                // SkeletonEntity.dropRareItem: a skull for a wither skeleton only (none exists)
+                Loot::Skeleton => {}
+                // SkeletonEntity.dropRareItem of a wither skeleton: a skull of damage 1 (dropItem(stack, 0))
+                Loot::WitherSkeleton => self.entity_drop_stack(e, crate::item::ItemStack::new(397, 1, 1), 0.0),
+                _ => {}
+            }
+        }
+    }
+
+    /// The end of `die`, after the death status and a horse's inventory: with a table (ST-6) its `final` pools (the creeper's music disc), else
+    /// the 1.6.4 code. (Not gated by `doMobLoot` or a baby, as in 1.6.4.)
+    pub(super) fn living_death_final(&mut self, e: &EntityBase, l: &mut LivingBase, table: Option<&crate::loot::LootHandle>, attacker: Option<Attacker>, by_player: bool, looting: i32) {
+        let skeleton = |w: &Self, a: Option<Attacker>| a.is_some_and(|a| matches!(w.entity_or_ghost(a.id), Some(Entity::PathMob(m)) if m.kind == MobKind::Skeleton));
+        let Some(h) = table else {
+            if matches!(l.loot, Loot::Creeper) && skeleton(self, attacker) {
+                let id = 2256 + l.random.next_int_bounded(2267 - 2256 + 1);
+                self.entity_drop_stack(e, crate::item::ItemStack::new(id, 1, 0), 0.0);
+            }
+            return;
+        };
+        if !h.has_stage(mc_content::loot::Stage::Final) {
+            return;
+        }
+        let mut ctx = Self::drop_context(e, l, by_player, looting);
+        ctx.killed_by_skeleton = skeleton(self, attacker);
+        let (stacks, _) = h.mob_roll(Some(mc_content::loot::Stage::Final), &l.random, &ctx);
+        for s in stacks {
+            self.entity_drop_stack(e, s, 0.0);
         }
     }
 
@@ -956,7 +1002,11 @@ impl World {
         l.death_ticks += 1;
         if l.death_ticks == 20 {
             if mob_xp && l.player_hit_timer > 0 && !l.baby && self.game_rules.get_bool("doMobLoot") {
-                let mut xp = match l.xp_drop {
+                // (ST-6) the table's experience, else the mob's own
+                let table_xp = self.mob_table_xp(e, l);
+                let own = table_xp.unwrap_or(l.xp_drop);
+                let mut xp = match own {
+                    _ if table_xp.is_some() => own,
                     -1 => 1 + self.random.next_int_bounded(3),
                     // MobEntity.getXpDrop: 1 .. 3 more for every piece of equipment that is not a sure drop
                     n if n > 0 => {
@@ -2877,7 +2927,7 @@ impl World {
         // (ST-6) a content pack's table for this mob's drops, instead of the 1.6.4 code below
         if let Some(h) = crate::loot::vanilla::entity_table_id(&l.loot).and_then(|id| self.loot_table(id)) {
             let ctx = Self::drop_context(e, l, by_player, looting);
-            for d in h.drops(r, &ctx) {
+            for d in h.mob_roll(Some(mc_content::loot::Stage::Drops), r, &ctx).0 {
                 self.entity_drop_stack(e, d, 0.0);
             }
             return;

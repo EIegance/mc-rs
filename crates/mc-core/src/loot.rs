@@ -9,11 +9,12 @@
 //! [`LootHandle::fill`] where it fills the chest. With no table replaced, no code of this module runs (the sites keep their 1.6.4 path), except
 //! under the test switch [`force_vanilla`], which sends them through the vanilla tables so the oracle tests prove the encoding.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use mc_content::loot::{self as cl, Cmp, Cond, Entry, EntryKind, Func, FuncKind, LootTable, Num, Pool};
+use mc_content::loot::{self as cl, Cmp, Cond, Entry, EntryKind, Func, FuncKind, LootTable, Num, Pool, Stage};
 use mc_jvm::JavaRandom;
 
 use crate::item::{self, ItemStack};
@@ -31,7 +32,22 @@ pub struct Context {
     pub luck: f32,
     /// A fishing hook floats in open water (`Cond::OpenWater`).
     pub open_water: bool,
+    /// The equipment the mob wears, for the `equipment` entry: (slot, stack, the chance to drop it) in slot order.
+    pub equipment: Vec<EquipSlot>,
+    /// A skeleton killed the mob (`Cond::KilledBySkeleton`).
+    pub killed_by_skeleton: bool,
 }
+
+/// One piece of a mob's equipment as the `equipment` entry sees it.
+#[derive(Clone, Debug)]
+pub struct EquipSlot {
+    pub slot: usize,
+    pub stack: ItemStack,
+    pub chance: f32,
+}
+
+/// What a mob's roll gave besides the stacks: the equipment that was worn down by its drop, (slot, new damage).
+pub type Worn = Vec<(usize, i32)>;
 
 impl Context {
     pub fn state(&self, key: &str) -> Option<i32> {
@@ -158,6 +174,10 @@ impl LootHandle {
     }
 
     fn with_engine<R>(&self, random: &JavaRandom, ctx: &Context, f: impl FnOnce(&Engine) -> R) -> R {
+        self.with_engine_ex(random, ctx, false, &RefCell::new(Vec::new()), f)
+    }
+
+    fn with_engine_ex<R>(&self, random: &JavaRandom, ctx: &Context, singly: bool, worn: &RefCell<Worn>, f: impl FnOnce(&Engine) -> R) -> R {
         let reg = self.reg.clone();
         let resolve = move |n: &str| match &reg {
             Some(r) => r.lookup(n),
@@ -166,17 +186,17 @@ impl LootHandle {
                 vanilla::default(&full)
             }
         };
-        f(&Engine { random, ctx, resolve: &resolve, depth: 0 })
+        f(&Engine { random, ctx, resolve: &resolve, depth: 0, singly, worn })
     }
 
     /// The draws that come first: the `once` functions of the entries, then the rolls of the first pool.
     pub fn prepare(&self, random: &JavaRandom, ctx: &Context) -> Prepared {
-        self.with_engine(random, ctx, |e| e.prepare(&self.table))
+        self.with_engine(random, ctx, |e| e.prepare(&self.table, None))
     }
 
     /// The rest of the roll; every stack goes to `emit`.
     pub fn run(&self, prep: Prepared, random: &JavaRandom, ctx: &Context, emit: &mut dyn FnMut(ItemStack)) {
-        self.with_engine(random, ctx, |e| e.run(&self.table, prep, emit));
+        self.with_engine(random, ctx, |e| e.run(&self.table, None, prep, emit));
     }
 
     pub fn roll(&self, random: &JavaRandom, ctx: &Context, emit: &mut dyn FnMut(ItemStack)) {
@@ -204,20 +224,41 @@ impl LootHandle {
 
     /// A mob's drops: the stacks in order, split into single items when the table says `drop_singly`.
     pub fn drops(&self, random: &JavaRandom, ctx: &Context) -> Vec<ItemStack> {
+        self.mob_roll(None, random, ctx).0
+    }
+
+    /// The pools of one death stage (`None`: all of them), rolled like a whole table: the stacks in order (split into single items when the
+    /// table says `drop_singly`; equipment is dropped whole) and the equipment that was worn down.
+    pub fn mob_roll(&self, stage: Option<Stage>, random: &JavaRandom, ctx: &Context) -> (Vec<ItemStack>, Worn) {
         let mut out = Vec::new();
-        let singly = self.table.drop_singly;
-        self.roll(random, ctx, &mut |s| {
-            if singly {
-                for _ in 0..s.size {
-                    let mut one = s.copy();
-                    one.size = 1;
-                    out.push(one);
-                }
-            } else {
-                out.push(s);
-            }
+        let worn = RefCell::new(Vec::new());
+        self.with_engine_ex(random, ctx, self.table.drop_singly, &worn, |e| {
+            let prep = e.prepare(&self.table, stage);
+            e.run(&self.table, stage, prep, &mut |s| out.push(s));
         });
-        out
+        (out, worn.into_inner())
+    }
+
+    /// Whether the table has a pool in `stage`.
+    pub fn has_stage(&self, stage: Stage) -> bool {
+        self.table.pools.iter().any(|p| p.stage == stage)
+    }
+
+    /// The mob's experience from the table's `experience` (None: the table says nothing, the mob's own value stands). The amount is drawn from
+    /// the world's Random, the equipment bonus (for each of `bonus_slots` pieces of equipment that is not a sure drop) from the mob's.
+    pub fn experience(&self, world: &JavaRandom, mob: &JavaRandom, ctx: &Context, bonus_slots: i32) -> Option<i32> {
+        let x = self.table.experience.as_ref()?;
+        let mut v = if x.state.is_empty() {
+            self.with_engine(world, ctx, |e| e.count(x.amount, 0))
+        } else {
+            ctx.state(&x.state).unwrap_or(0)
+        };
+        if v > 0 && x.equipment_bonus {
+            for _ in 0..bonus_slots {
+                v += 1 + mob.next_int_bounded(3);
+            }
+        }
+        Some(v)
     }
 }
 
@@ -260,6 +301,9 @@ struct Engine<'a> {
     ctx: &'a Context,
     resolve: &'a dyn Fn(&str) -> Option<Arc<LootTable>>,
     depth: usize,
+    /// Every item of a stack drops on its own (a mob table's `drop_singly`).
+    singly: bool,
+    worn: &'a RefCell<Worn>,
 }
 
 const MAX_DEPTH: usize = 8;
@@ -301,6 +345,8 @@ impl Engine<'_> {
             Cond::RandomChance(p) => self.random.next_float() < *p as f32,
             Cond::RandomChanceLooting { chance, per_level } => self.random.next_float() < (*chance + self.ctx.looting as f64 * *per_level) as f32,
             Cond::KilledByPlayer => self.ctx.by_player,
+            Cond::KilledBySkeleton => self.ctx.killed_by_skeleton,
+            Cond::RareDrop { bound, threshold } => self.random.next_int_bounded((*bound).max(1)) - self.ctx.looting < *threshold,
             Cond::OnFire(b) => self.ctx.on_fire == *b,
             Cond::OpenWater(b) => self.ctx.open_water == *b,
             Cond::State { state, min, max } => self.ctx.state(state).is_some_and(|v| v >= *min && v <= *max),
@@ -402,9 +448,14 @@ impl Engine<'_> {
         }
     }
 
-    fn prepare(&self, table: &LootTable) -> Prepared {
-        let mut templates = Vec::with_capacity(table.pools.len());
-        for pool in &table.pools {
+    fn pools_of(table: &LootTable, stage: Option<Stage>) -> Vec<&Pool> {
+        table.pools.iter().filter(|p| stage.is_none_or(|s| p.stage == s)).collect()
+    }
+
+    fn prepare(&self, table: &LootTable, stage: Option<Stage>) -> Prepared {
+        let pools = Self::pools_of(table, stage);
+        let mut templates = Vec::with_capacity(pools.len());
+        for pool in &pools {
             let mut row = Vec::with_capacity(pool.entries.len());
             for e in &pool.entries {
                 let mut t = Self::template(e);
@@ -417,13 +468,13 @@ impl Engine<'_> {
             }
             templates.push(row);
         }
-        let head = table.pools.first().map(|p| if self.conds_ok(&p.conditions) { Some(self.count(p.rolls, 0)) } else { None });
+        let head = pools.first().map(|p| if self.conds_ok(&p.conditions) { Some(self.count(p.rolls, 0)) } else { None });
         Prepared { templates, head }
     }
 
-    fn run(&self, table: &LootTable, prep: Prepared, emit: &mut dyn FnMut(ItemStack)) {
+    fn run(&self, table: &LootTable, stage: Option<Stage>, prep: Prepared, emit: &mut dyn FnMut(ItemStack)) {
         let Prepared { templates, head } = prep;
-        for (pi, (pool, row)) in table.pools.iter().zip(&templates).enumerate() {
+        for (pi, (pool, row)) in Self::pools_of(table, stage).into_iter().zip(&templates).enumerate() {
             let rolls = match (pi, head) {
                 (0, Some(h)) => h,
                 _ => {
@@ -484,9 +535,9 @@ impl Engine<'_> {
             EntryKind::Table(name) => {
                 if self.depth < MAX_DEPTH {
                     if let Some(t) = (self.resolve)(name) {
-                        let inner = Engine { random: self.random, ctx: self.ctx, resolve: self.resolve, depth: self.depth + 1 };
-                        let prep = inner.prepare(&t);
-                        inner.run(&t, prep, emit);
+                        let inner = Engine { random: self.random, ctx: self.ctx, resolve: self.resolve, depth: self.depth + 1, singly: self.singly, worn: self.worn };
+                        let prep = inner.prepare(&t, None);
+                        inner.run(&t, None, prep, emit);
                     }
                 }
             }
@@ -499,7 +550,38 @@ impl Engine<'_> {
                     self.apply(f, &mut st);
                 }
                 if st.size > 0 {
-                    emit(st);
+                    if self.singly {
+                        for _ in 0..st.size {
+                            let mut one = st.copy();
+                            one.size = 1;
+                            emit(one);
+                        }
+                    } else {
+                        emit(st);
+                    }
+                }
+            }
+            EntryKind::Equipment => {
+                // `MobEntity.dropEquipment`: a piece is dropped when a player hit the mob (or its chance is above 1, a sure drop) and
+                // `nextFloat() - looting * 0.01 < chance`; a tool or armor piece is worn down first
+                for q in &self.ctx.equipment {
+                    let mut st = q.stack.copy();
+                    let fixed = q.chance > 1.0f32;
+                    if (self.ctx.by_player || fixed) && self.random.next_float() - self.ctx.looting as f32 * 0.01f32 < q.chance {
+                        if !fixed && st.max_damage() > 0 {
+                            let hi = (st.max_damage() - 25).max(1);
+                            let mut d = st.max_damage() - self.random.next_int_bounded(self.random.next_int_bounded(hi) + 1);
+                            if d > hi {
+                                d = hi;
+                            }
+                            if d < 1 {
+                                d = 1;
+                            }
+                            st.metadata = d;
+                            self.worn.borrow_mut().push((q.slot, d));
+                        }
+                        emit(st);
+                    }
                 }
             }
         }
