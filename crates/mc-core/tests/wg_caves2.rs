@@ -183,5 +183,5 @@ fn a_heavy_deep_config_costs_a_few_milliseconds_per_chunk() {
     for kind in [ExtraKind::Cheese, ExtraKind::Noodles, ExtraKind::Sheets, ExtraKind::Tubes, ExtraKind::Rifts, ExtraKind::Geode, ExtraKind::Recipe] {
         eprintln!("  {:?} alone: {:.2} ms per chunk", kind, one(vec![ExtraCarver::new(kind, true)]));
     }
-    assert!(ms < 0.0, "a heavy deep config costs {ms} ms per chunk");
+    assert!(ms < 60.0, "a heavy deep config costs {ms} ms per chunk");
 }

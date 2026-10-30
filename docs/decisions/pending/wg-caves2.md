@@ -22,3 +22,4 @@ Tests: `extra_carvers.rs` tests, `mc-core/tests/wg_caves2.rs`, `mc-worldgen-conf
 9. **Tubes / rifts / geodes** are pure per (seed, carver, lattice node or start chunk) like the F6 starts; rifts reach up to 125 blocks (180 branching), so a rift config scans 19 to 25 chunks round a chunk.
 10. **List size**: `MAX_EXTRA_CARVERS` is 12 now (was 8) so one of every kind fits.
 11. **Left**: frozen-hash rows for the new kinds (no golden capture here); no per-biome list in the deep band (as F6); fluid zones only flood air that earlier carvers made.
+12. **Cost** (Azure VM, release, 1 thread, ms per deep chunk; `wg_caves2::a_heavy_deep_config_costs_a_few_milliseconds_per_chunk`): default deep column 0.54; one carver alone: cheese 0.71, noodles 0.68, sheets 0.61, tubes 0.66, rifts 0.57, geode 0.54, recipe 0.88 (budget 1.5); all 8 new kinds with rules, band tags and 2 stone mixes 4.35 (column + the tags' second carve).
