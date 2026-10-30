@@ -76,6 +76,7 @@ mod fishing;
 mod fishing_modern;
 mod bp_sponge;
 mod bp_blocks;
+mod bp_observer;
 pub mod client_ticks;
 pub mod client_mobs;
 mod potions;
@@ -704,6 +705,9 @@ pub struct World {
     /// The backport blocks (ids 200..=231) this world stored since it was created: bit n = id 200 + n. The server writes them to the world stamp
     /// `<world>/mcrs/backports.json` when it saves (`mc_backports::stamp`).
     pub bp_blocks_used: u32,
+    /// `bp_observer` (BP-13): the chunks (server, loaded) that hold an observer. Empty in a world without observers, which is all the change hook below
+    /// then costs (one test); filled when an observer is placed or a chunk with one is loaded, emptied by the chunk's unload.
+    pub(crate) bp_observer_chunks: std::collections::HashSet<(i32, i32)>,
     /// `bp_sponge`: a sponge is soaking up water right now (its removals tell the sponge's neighbours; the nested change is ignored).
     pub(crate) sponge_busy: bool,
     /// `bp_pet_death`: named pets that died since the last entity tick, told to their owners then ([`crate::bp_ext::pets`]).
@@ -1143,6 +1147,7 @@ impl World {
             dmd: None,
             backports: mc_backports::Backports::none(),
             bp_blocks_used: 0,
+            bp_observer_chunks: std::collections::HashSet::new(),
             sponge_busy: false,
             pet_deaths: Vec::new(),
             wither_rose_touches: Vec::new(),
@@ -1582,6 +1587,10 @@ impl World {
             .collect();
         self.be_list.extend(others);
         self.chunk_list.push((chunk.x, chunk.z));
+        // `bp_observer`: a loaded chunk with observers joins the index
+        if !self.is_multiplayer && Self::chunk_has_observer(&chunk) {
+            self.bp_observer_chunks.insert((cx, cz));
+        }
         self.chunks.insert((chunk.x, chunk.z), chunk);
         self.watch_chunk(cx, cz);
     }
@@ -2258,6 +2267,9 @@ impl World {
                     self.update_neighbor_comparators(x, y, z, id);
                 }
             }
+            if changed {
+                self.observers_saw(x, y, z);
+            }
             return changed;
         }
         // (`getChunkAt`: a chunk that is not loaded is loaded or generated)
@@ -2276,6 +2288,10 @@ impl World {
             if block::by_id(id).is_some_and(|b| b.is_analog_signal_source) {
                 self.update_neighbor_comparators(x, y, z, id);
             }
+        }
+        // `bp_observer`: an observer that watches this cell sees the change (whatever the flags)
+        if changed {
+            self.observers_saw(x, y, z);
         }
         changed
     }
@@ -2387,6 +2403,9 @@ impl World {
         // a backport block (`bp_ext::blocks`) goes into the world stamp
         if crate::bp_ext::blocks::in_range(id) {
             self.bp_blocks_used |= 1u32 << (id - crate::bp_ext::blocks::FIRST);
+            if id == crate::bp_ext::blocks::OBSERVER && !self.is_multiplayer {
+                self.observer_on_added(wx, y, wz);
+            }
         }
         // `bp_sponge` (`SpongeBlock.onPlace`, `WetSpongeBlock.onPlace`): a sponge that replaces another block soaks up water, a wet one dries in the Nether
         if id == 19 && old != 19 && !self.is_multiplayer && self.backports.is(mc_backports::Feature::Sponge) {
@@ -2523,6 +2542,7 @@ impl World {
                     self.update_neighbor_comparators(x, y, z, id);
                 }
             }
+            self.observers_saw(x, y, z);
             return true;
         }
         let c = self.loaded_mut(x >> 4, z >> 4);
@@ -2549,6 +2569,7 @@ impl World {
                 self.update_neighbor_comparators(x, y, z, id);
             }
         }
+        self.observers_saw(x, y, z);
         true
     }
 
@@ -3239,7 +3260,7 @@ mod wg_perf1_tests {
         for id in -5..4200 {
             assert_eq!(in_bitmap(&REMOVABLE_MAP, id), REMOVABLE.contains(&id), "removable {id}");
             assert_eq!(in_bitmap(&PLACEABLE_MAP, id), PLACEABLE.contains(&id), "placeable {id}");
-            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || id == 201 || id == 202 || id == 204 || id == 205, "can_place_id {id}");
+            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || id == 201 || id == 202 || id == 203 || id == 204 || id == 205, "can_place_id {id}");
         }
     }
 
@@ -3299,6 +3320,9 @@ mod bp10_tests;
 #[cfg(test)]
 #[path = "world/bp11_tests.rs"]
 mod bp11_tests;
+#[cfg(test)]
+#[path = "world/bp13_tests.rs"]
+mod bp13_tests;
 #[cfg(test)]
 #[path = "world/bp12_tests.rs"]
 mod bp12_tests;

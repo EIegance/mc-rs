@@ -26,6 +26,8 @@ pub const INVERTED_DETECTOR: i32 = ids::INVERTED_DAYLIGHT_DETECTOR as i32;
 /// Stained glass and its pane (`ids::STAINED_GLASS`, `ids::STAINED_GLASS_PANE`): the metadata is the colour, as for wool (0 white .. 15 black).
 pub const STAINED_GLASS: i32 = ids::STAINED_GLASS as i32;
 pub const STAINED_GLASS_PANE: i32 = ids::STAINED_GLASS_PANE as i32;
+/// The observer (`ids::OBSERVER`): the metadata is the facing (0..=5, the piston's numbering: the side it watches), bit 8 = powered.
+pub const OBSERVER: i32 = ids::OBSERVER as i32;
 
 /// The wither rose (`ids::WITHER_ROSE`): a cross-model flower (BP-12).
 pub const WITHER_ROSE: i32 = ids::WITHER_ROSE as i32;
@@ -88,9 +90,11 @@ pub const fn row(id: i32, key: &'static str, sprite: &'static str, class: &'stat
 /// by itself and only silk touch keeps it); the pane (202) is a `PaneBlock` of the same kind. The inverted daylight detector (205) is the daylight
 /// detector's row with another id: wood, hardness 0.2, 6 tall (0.375), a signal source with a block entity (`DaylightDetectorBlock` is its class too, so
 /// the world's dispatch by class treats them alike).
-pub(crate) const ROWS: [BlockProps; 4] = [
+pub(crate) const ROWS: [BlockProps; 5] = [
     BlockProps { render_layer: 1, ..row(STAINED_GLASS, "bp.stainedGlass", "glass", "GlassBlock", Material::Glass, false, 0.3, 1.5, 0, SOUND_GLASS) },
     BlockProps { render_layer: 1, render_type: 18, ..row(STAINED_GLASS_PANE, "bp.stainedGlassPane", "glass", "PaneBlock", Material::Glass, false, 0.3, 1.5, 0, SOUND_GLASS) },
+    // the observer (203): a stone cube like a dispenser (hardness 3.0), a signal source (its back, while powered); class `ObserverBlock`
+    BlockProps { is_signal_source: true, ..row(OBSERVER, "bp.observer", "bp_observer_side", "ObserverBlock", Material::Stone, true, 3.0, 3.0, 0, SOUND_STONE) },
     BlockProps {
         shape: [0.0, 0.0, 0.0, 1.0, 0.375, 1.0],
         has_block_entity: true,
@@ -109,7 +113,7 @@ pub(crate) const ROWS: [BlockProps; 4] = [
 ];
 
 /// The block properties of the backports.
-pub static BLOCKS: [BlockProps; 4] = ROWS;
+pub static BLOCKS: [BlockProps; 5] = ROWS;
 
 /// The properties of a backport block id (`None` for any other id, including a reserved id nothing uses yet).
 #[inline]
@@ -139,7 +143,7 @@ const fn coloured_item(id: i32) -> ItemProps {
     ItemProps { id, max_stack_size: 64, max_damage: 0, has_custom_data: true }
 }
 
-static ITEMS: [ItemProps; 4] = [coloured_item(STAINED_GLASS), coloured_item(STAINED_GLASS_PANE), item(INVERTED_DETECTOR), item(WITHER_ROSE)];
+static ITEMS: [ItemProps; 5] = [coloured_item(STAINED_GLASS), coloured_item(STAINED_GLASS_PANE), item(OBSERVER), item(INVERTED_DETECTOR), item(WITHER_ROSE)];
 
 /// `Item.BY_ID[id]` of a backport block item.
 pub fn item_props(id: i32) -> Option<&'static ItemProps> {
@@ -274,13 +278,18 @@ macro_rules! pane_recipe {
     }};
 }
 
+/// 6 cobblestone round 2 redstone and 1 nether quartz (the middle row; mirrored too) make an observer.
+static OBSERVER_GRID: [Option<(i32, i32)>; 9] =
+    [Some((4, 0)), Some((4, 0)), Some((4, 0)), Some((331, 0)), Some((331, 0)), Some((406, 0)), Some((4, 0)), Some((4, 0)), Some((4, 0))];
+
 /// The crafting recipes of the backport blocks, tried after every vanilla one: stained glass (a ring of 8 glass round a dye, 8 pieces) and its panes
-/// (6 glass of one colour, 16 panes), and the wither rose's black dye. (The inverted detector has none: it is made by a right-click.)
-pub static RECIPES: [Recipe; 33] = [
+/// (6 glass of one colour, 16 panes), the observer, and the wither rose's black dye. (The inverted detector has none: it is made by a right-click.)
+pub static RECIPES: [Recipe; 34] = [
     tint_recipe!(0), tint_recipe!(1), tint_recipe!(2), tint_recipe!(3), tint_recipe!(4), tint_recipe!(5), tint_recipe!(6), tint_recipe!(7),
     tint_recipe!(8), tint_recipe!(9), tint_recipe!(10), tint_recipe!(11), tint_recipe!(12), tint_recipe!(13), tint_recipe!(14), tint_recipe!(15),
     pane_recipe!(0), pane_recipe!(1), pane_recipe!(2), pane_recipe!(3), pane_recipe!(4), pane_recipe!(5), pane_recipe!(6), pane_recipe!(7),
     pane_recipe!(8), pane_recipe!(9), pane_recipe!(10), pane_recipe!(11), pane_recipe!(12), pane_recipe!(13), pane_recipe!(14), pane_recipe!(15),
+    Recipe { feature: Feature::Observer, pattern: Pattern::Shaped { width: 3, height: 3, items: &OBSERVER_GRID }, result: (OBSERVER, 1, 0) },
     // a wither rose makes one black dye (ink sac, dye damage 0; modern: the rose is a dye ingredient)
     Recipe { feature: Feature::WitherRose, pattern: Pattern::Shapeless(&[(WITHER_ROSE, 0)]), result: (351, 1, 0) },
 ];
@@ -532,9 +541,9 @@ mod tests {
         assert_eq!(crafted(on, &grid_of([[a, a, a], [a, a, None], [None; 3]])), None);
         let glass = Some((20, 0));
         assert_eq!(crafted(on, &grid_of([[glass; 3], [glass; 3], [None; 3]])), None, "6 glass -> 16 glass panes is the vanilla table's");
-        // the recipe table: 16 + 16 gated by the stained glass switch, and the wither rose's dye
-        assert_eq!(RECIPES.len(), 33);
-        assert!(RECIPES.iter().filter(|r| r.feature == Feature::StainedGlass).count() == 32 && RECIPES[32].feature == Feature::WitherRose);
+        // the recipe table: 16 + 16 gated by the stained glass switch, the observer, and the wither rose's dye
+        assert_eq!(RECIPES.len(), 34);
+        assert!(RECIPES.iter().filter(|r| r.feature == Feature::StainedGlass).count() == 32 && RECIPES[32].feature == Feature::Observer && RECIPES[33].feature == Feature::WitherRose);
         assert!(crafts(on, STAINED_GLASS) && crafts(on, STAINED_GLASS_PANE) && !crafts(Backports::none(), STAINED_GLASS) && !crafts(on, 205));
         // a 2 x 2 grid (the inventory) cannot hold either
         let two: [Option<ItemStack>; 4] = std::array::from_fn(|_| Some(ItemStack::new(20, 1, 0)));
@@ -600,5 +609,30 @@ mod tests {
         }
         assert!(!pane_joins(102, 101) && !pane_joins(101, 102), "1.6.4: a glass pane and iron bars do not join");
         assert!(!pane_joins(1, STAINED_GLASS_PANE), "only panes join");
+    }
+
+    #[test]
+    fn six_cobblestone_two_redstone_and_a_quartz_make_an_observer_and_the_switch_gates_the_recipe_and_the_entry() {
+        let on = Backports::none().with(Feature::Observer, true);
+        let (c, r, q) = (Some((4, 0)), Some((331, 0)), Some((406, 0)));
+        let grid = grid_of([[c, c, c], [r, r, q], [c, c, c]]);
+        assert_eq!(crafted(on, &grid), Some((OBSERVER, 1, 0)));
+        assert_eq!(crafted(on, &grid_of([[c, c, c], [q, r, r], [c, c, c]])), Some((OBSERVER, 1, 0)), "mirrored");
+        assert_eq!(crafted(Backports::none(), &grid), None, "off: no recipe");
+        assert_eq!(crafted(Backports::none().with(Feature::StainedGlass, true), &grid), None, "another switch");
+        // the quartz in another place, a missing redstone, the quartz row not in the middle, a stone for a cobblestone
+        assert_eq!(crafted(on, &grid_of([[c, c, c], [r, q, r], [c, c, c]])), None, "the quartz is at an end of the row");
+        assert_eq!(crafted(on, &grid_of([[c, c, c], [r, None, q], [c, c, c]])), None);
+        assert_eq!(crafted(on, &grid_of([[c, c, c], [r, r, q], [c, c, Some((1, 0))]])), None);
+        assert_eq!(crafted(on, &grid_of([[None; 3], [r, r, q], [c, c, c]])), None);
+        assert!(crafts(on, OBSERVER) && !crafts(Backports::none(), OBSERVER));
+        assert!(in_creative(on, OBSERVER) && !in_creative(Backports::none(), OBSERVER));
+        assert_eq!(feature_of(OBSERVER), Some(Feature::Observer));
+        assert_eq!(display_name(OBSERVER), Some("Observer"));
+        assert_eq!(crate::item_display_names::display_name(OBSERVER, 0), "Observer");
+        assert_eq!(stamp_keys(1 << 3), ["observer"]);
+        let p = by_id(OBSERVER).unwrap();
+        assert_eq!((p.class, p.is_signal_source, p.solid_render, p.is_cube, p.mining_time, p.piston_move_behavior, p.has_block_entity), ("ObserverBlock", true, true, true, 3.0, 0, false));
+        assert!(item_props(OBSERVER).is_some());
     }
 }

@@ -20,13 +20,33 @@ pub const SPRITE_BASE: u16 = 0x8000;
 
 /// The backport sprites a block draws with: the atlas name, which is also the manifest file `textures/blocks/<name>.png`. Index 0 is the inverted
 /// detector's top, 1..=16 the stained glass colours and 17..=32 the pane tops, each in metadata order (`GLASS_FIRST`, `PANE_TOP_FIRST`; light grey is `silver`),
-/// 33 the wither rose.
-pub static SPRITES: [&str; 34] = [
+/// 33 the wither rose, 34..=38 the observer (`OBSERVER_FIRST`: front, back, back lit, side, top).
+pub static SPRITES: [&str; 39] = [
     "bp_daylight_detector_inverted_top",
     "bp_glass_white", "bp_glass_orange", "bp_glass_magenta", "bp_glass_light_blue", "bp_glass_yellow", "bp_glass_lime", "bp_glass_pink", "bp_glass_gray", "bp_glass_silver", "bp_glass_cyan", "bp_glass_purple", "bp_glass_blue", "bp_glass_brown", "bp_glass_green", "bp_glass_red", "bp_glass_black",
     "bp_glass_pane_top_white", "bp_glass_pane_top_orange", "bp_glass_pane_top_magenta", "bp_glass_pane_top_light_blue", "bp_glass_pane_top_yellow", "bp_glass_pane_top_lime", "bp_glass_pane_top_pink", "bp_glass_pane_top_gray", "bp_glass_pane_top_silver", "bp_glass_pane_top_cyan", "bp_glass_pane_top_purple", "bp_glass_pane_top_blue", "bp_glass_pane_top_brown", "bp_glass_pane_top_green", "bp_glass_pane_top_red", "bp_glass_pane_top_black",
     "bp_wither_rose",
+    "bp_observer_front", "bp_observer_back", "bp_observer_back_on", "bp_observer_side", "bp_observer_top",
 ];
+
+const OBSERVER_FIRST: usize = 34;
+
+/// The sprite of the face `face` (0 bottom, 1 top, 2..5 the sides: the piston's direction numbers) of an observer with metadata `meta` (bits 0..2 the
+/// side it watches, bit 8 pulsing): the eyes on the watching side, the output (lit while pulsing) on the opposite one, the top texture above and below a
+/// sideways observer and the plain side texture elsewhere. (The sprites are not turned for an observer that looks up or down.)
+pub fn observer_sprite(face: usize, meta: i32) -> &'static str {
+    let facing = ((meta & 7) as usize).min(5);
+    let name = if face == facing {
+        0
+    } else if face == facing ^ 1 {
+        if meta & 8 != 0 { 2 } else { 1 }
+    } else if facing >= 2 && face < 2 {
+        4
+    } else {
+        3
+    };
+    SPRITES[OBSERVER_FIRST + name]
+}
 
 const GLASS_FIRST: usize = 1;
 const PANE_TOP_FIRST: usize = 17;
@@ -75,10 +95,22 @@ fn stained_row(id: i32, like: i32) -> (i32, BlockRender) {
     (id, BlockRender { render_type: base.render_type, render_layer: 1, is_cube: base.is_cube, solid_render: base.solid_render, shape: base.shape, sprites })
 }
 
+/// The observer's row (203): a stone cube whose faces follow the facing and the pulse in the metadata ([`observer_sprite`]).
+fn observer_row() -> (i32, BlockRender) {
+    let base = table::by_id(1).expect("stone's row");
+    let mut sprites = base.sprites;
+    for (meta, faces) in sprites.iter_mut().enumerate() {
+        for (face, s) in faces.iter_mut().enumerate() {
+            *s = sprite_index(observer_sprite(face, meta as i32));
+        }
+    }
+    (203, BlockRender { render_type: 0, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites })
+}
+
 fn rows() -> &'static [(i32, BlockRender)] {
     static R: OnceLock<Vec<(i32, BlockRender)>> = OnceLock::new();
     R.get_or_init(|| {
-        let mut v: Vec<(i32, BlockRender)> = vec![stained_row(201, 20), stained_row(202, 102)];
+        let mut v: Vec<(i32, BlockRender)> = vec![stained_row(201, 20), stained_row(202, 102), observer_row()];
         v.extend(SPECS.iter().map(|s| {
             let base = table::by_id(s.like).expect("the vanilla row a backport block copies");
             let mut sprites = base.sprites;
@@ -164,6 +196,34 @@ pub static WITHER_ROSE_GUI: ItemGui = ItemGui {
     tooltip: &["\u{e000}tile.bp.witherRose.name\u{e001}\u{e004}"],
 };
 
+/// The observer as an item (the eyes on the side that faces the viewer, like a dispenser).
+pub static OBSERVER_GUI: ItemGui = ItemGui {
+    id: 203,
+    meta: 0,
+    ench: None,
+    rarity: 15,
+    glint: false,
+    atlas: 0,
+    is_3d: true,
+    layered: false,
+    sprite: [Some("bp_observer_top"), None],
+    tint: TINT,
+    max_size: 64,
+    max_damage: 0,
+    tooltip: &["\u{e000}tile.bp.observer.name\u{e001}\u{e004}"],
+};
+
+/// ... and as a 3D block in the hand and in a slot.
+pub static OBSERVER_BLOCK_GUI: BlockGui = BlockGui {
+    id: 203,
+    meta: 0,
+    render_type: 0,
+    color: 0xffffffu32 as i32,
+    bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    sprites_meta: [Some("bp_observer_top"), Some("bp_observer_top"), Some("bp_observer_side"), Some("bp_observer_front"), Some("bp_observer_side"), Some("bp_observer_side")],
+    sprites: [Some("bp_observer_top"), Some("bp_observer_top"), Some("bp_observer_side"), Some("bp_observer_front"), Some("bp_observer_side"), Some("bp_observer_side")],
+};
+
 /// The stained glass and pane entries, one per colour: `(items of 201, items of 202, blocks of 201)`. Built once; the strings are leaked (32 short ones).
 type StainedTables = (Vec<ItemGui>, Vec<ItemGui>, Vec<BlockGui>);
 
@@ -214,6 +274,7 @@ fn stained() -> &'static StainedTables {
 pub fn item_gui(id: i32, meta: i32) -> Option<&'static ItemGui> {
     match id {
         205 => Some(&INVERTED_DETECTOR_GUI),
+        203 => Some(&OBSERVER_GUI),
         204 => Some(&WITHER_ROSE_GUI),
         201 => stained().0.get((meta & 15) as usize),
         202 => stained().1.get((meta & 15) as usize),
@@ -225,6 +286,7 @@ pub fn item_gui(id: i32, meta: i32) -> Option<&'static ItemGui> {
 pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     match id {
         205 => Some(&INVERTED_DETECTOR_BLOCK_GUI),
+        203 => Some(&OBSERVER_BLOCK_GUI),
         201 => stained().2.get((meta & 15) as usize),
         _ => None,
     }
@@ -234,6 +296,7 @@ pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
 pub fn lang_default(key: &str) -> Option<&'static str> {
     match key {
         "tile.bp.invertedDaylightDetector.name" => Some("Inverted Daylight Sensor"),
+        "tile.bp.observer.name" => Some("Observer"),
         "tile.bp.witherRose.name" => Some("Wither Rose"),
         // (`tile.bp.stainedGlass.<colour>.name`, the colour being the metadata)
         _ => {
@@ -254,7 +317,10 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
 /// Where the creative inventory lists a backport block: `(tab, after this entry, block id, how many metadata values)`. Tab 0 is Building Blocks, 1
 /// Decorations, 2 Redstone and 5 the search (`item_gui_table::TABS`); a block follows its vanilla sibling, its metadata values in order (the 16 colours).
 /// The search tab holds both glass and pane, so the panes follow the glass pane there.
-const CREATIVE: [(i32, Entry, i32, i32); 8] = [
+const CREATIVE: [(i32, Entry, i32, i32); 10] = [
+    // the observer follows the dropper (Redstone tab and search)
+    (2, (158, 0, None), 203, 1),
+    (5, (158, 0, None), 203, 1),
     (2, (151, 0, None), 205, 1),
     (5, (151, 0, None), 205, 1),
     (0, (20, 0, None), 201, 16),
@@ -383,7 +449,7 @@ mod tests {
         }
         // the fallback without the file is the vanilla rose's sprite (an alias: no new pixels)
         let al = aliases();
-        assert_eq!(al.last().cloned(), Some(("bp_wither_rose", "flower_rose".to_string())));
+        assert_eq!(al.iter().find(|a| a.0 == "bp_wither_rose").cloned(), Some(("bp_wither_rose", "flower_rose".to_string())));
         assert!(crate::block_render_table::ATLAS_SPRITES.contains(&"flower_rose"));
         let e = mc_backports::assets::entries_for("bp_wither_rose").next().expect("a manifest row");
         assert_eq!((e.version.as_str(), e.dest.as_str()), ("1.21.7", "textures/blocks/bp_wither_rose.png"));
@@ -515,5 +581,75 @@ mod tests {
         assert_eq!(lang_default("tile.bp.other.3.name"), None);
         // the pick gives the stained item itself (id and colour)
         assert_eq!(crate::pick_block::pick_item(201, 7), 201);
+    }
+    #[test]
+    fn the_observer_row_puts_the_eyes_on_the_watched_side_and_the_output_on_the_opposite_one_lit_while_pulsing() {
+        let r = render(203).expect("a row for the observer");
+        assert!(table::by_id(203).is_none(), "the generated table is the original's");
+        assert_eq!((r.render_type, r.render_layer, r.is_cube, r.solid_render, r.shape), (0, 0, true, true, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
+        // every facing, off and pulsing (metadata bit 8): face 0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east
+        for facing in 0..6usize {
+            let opposite = facing ^ 1;
+            for lit in [false, true] {
+                let meta = facing as i32 | if lit { 8 } else { 0 };
+                for face in 0..6usize {
+                    let want = if face == facing {
+                        "bp_observer_front"
+                    } else if face == opposite {
+                        if lit { "bp_observer_back_on" } else { "bp_observer_back" }
+                    } else if facing >= 2 && face < 2 {
+                        "bp_observer_top"
+                    } else {
+                        "bp_observer_side"
+                    };
+                    assert_eq!(r.sprite(face as i32, meta), Some(want), "facing {facing} lit {lit} face {face}");
+                }
+            }
+        }
+        // a north-watching observer: eyes north, output south, the top texture above and below, the side texture east and west
+        assert_eq!([0, 1, 2, 3, 4, 5].map(|f| r.sprite(f, 2).unwrap()), ["bp_observer_top", "bp_observer_top", "bp_observer_front", "bp_observer_back", "bp_observer_side", "bp_observer_side"]);
+        // a stray metadata (6, 7) does not index out of anything
+        for meta in [6, 7, 14, 15] {
+            assert!((0..6).all(|f| r.sprite(f, meta).is_some()));
+        }
+        // the five textures are in the manifest with the observer's switch, the 1.13.2 ones, and have a vanilla fallback alias
+        let files: Vec<_> = mc_backports::assets::entries_for("bp_observer").map(|e| (e.dest.clone(), e.version.clone())).collect();
+        assert_eq!(files.len(), 5);
+        for n in ["front", "back", "back_on", "side", "top"] {
+            assert!(files.contains(&(format!("textures/blocks/bp_observer_{n}.png"), "1.13.2".to_string())), "{n}");
+        }
+        let al = aliases();
+        let of = |n: &str| al.iter().find(|a| a.0 == n).map(|a| a.1.clone());
+        assert_eq!(of("bp_observer_front").as_deref(), Some("dispenser_front_horizontal"));
+        for (_, target) in al.iter().filter(|a| a.0.starts_with("bp_observer")) {
+            assert!(crate::block_render_table::ATLAS_SPRITES.contains(&target.as_str()), "{target} is a sprite of the vanilla atlas");
+        }
+    }
+
+    #[test]
+    fn the_observer_item_is_named_listed_after_the_dropper_and_draws_as_a_cube() {
+        let on = Backports::none().with(Feature::Observer, true);
+        let redstone = crate::item_gui_table::TABS[2].items;
+        let mut off = redstone.to_vec();
+        creative_after(Backports::none(), 2, &mut off);
+        assert_eq!(off, redstone, "off: 1.6.4's list");
+        let mut l = redstone.to_vec();
+        creative_after(on, 2, &mut l);
+        let at = l.iter().position(|e| *e == (158, 0, None)).unwrap();
+        assert_eq!(l[at + 1], (203, 0, None), "after the dropper");
+        assert_eq!(l.len(), redstone.len() + 1);
+        let mut search = crate::item_gui_table::SEARCH.to_vec();
+        creative_after(on, 5, &mut search);
+        assert!(search.contains(&(203, 0, None)));
+        let g = item_gui(203, 0).expect("an item entry");
+        assert_eq!((g.id, g.is_3d), (203, true));
+        assert_eq!(block_gui(203, 0).map(|b| b.sprites_meta[3]), Some(Some("bp_observer_front")));
+        let lang = crate::lang::Lang::load(b"");
+        assert_eq!(lang.translate("tile.bp.observer.name"), "Observer");
+        let stack = crate::item_render::stack_of(&(203, 0, None));
+        assert!(crate::item_render::gui(&stack).is_some());
+        assert_eq!(crate::item_render::hover_name(&stack, &lang), "Observer");
+        // the pick gives the observer itself, whatever its facing
+        assert_eq!(crate::pick_block::pick_item(203, 5), 203);
     }
 }
