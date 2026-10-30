@@ -969,7 +969,7 @@ impl StructureBed {
         });
         self.v3.set_force(Some(Force { biome: self.biome, radius: crate::builder::EVERYWHERE }));
         self.v3.set_custom(Some(spec));
-        let vin = view3d::Input { gen: inp.gen, hash: inp.hash, valid: inp.valid, seed, pick: None, map_centre: (0, 0), ore_focus: None, cfg: inp.cfg, real: None };
+        let vin = view3d::Input { gen: inp.gen, hash: inp.hash, valid: inp.valid, seed, pick: None, map_centre: (0, 0), ore_focus: None, cfg: inp.cfg, real: None, gizmo: None };
         self.v3.show(ui, &vin, None);
         if self.v3.progress().is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(30));

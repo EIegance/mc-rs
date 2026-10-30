@@ -54,7 +54,8 @@ pub struct CurvePoint {
     pub offset: f32,
 }
 
-/// A piecewise-linear curve (points sorted by `at`; flat beyond the first and last point).
+/// A curve through its points (sorted by `at`; flat beyond the first and last point): piecewise linear, or with `smooth` a monotone cubic
+/// (WG-T1, Fritsch-Carlson / PCHIP tangents: it never overshoots the points, so a rising run stays rising).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct HeightCurve {
@@ -64,31 +65,103 @@ pub struct HeightCurve {
     /// For a noise input: octaves (1..=6). Ignored for a y input.
     pub octaves: i32,
     pub points: Vec<CurvePoint>,
+    /// WG-T1: join the points with a monotone cubic instead of straight lines. Left out of the document (and the hash) while false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub smooth: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Slope of the segment `j..j+1` of a point list (blocks of output per unit of input; 0 for a zero-width segment).
+fn secant(p: &[CurvePoint], j: usize) -> f64 {
+    let w = (p[j + 1].at - p[j].at) as f64;
+    if w <= 0.0 {
+        0.0
+    } else {
+        (p[j + 1].offset - p[j].offset) as f64 / w
+    }
+}
+
+/// The tangent of the monotone cubic at point `k`: the end points take the slope of their segment, an inner point the weighted harmonic
+/// mean of the two neighbouring slopes (0 at a turning point), which keeps every segment inside the Fritsch-Carlson monotone region.
+fn tangent(p: &[CurvePoint], k: usize) -> f64 {
+    let n = p.len();
+    if n < 2 {
+        return 0.0;
+    }
+    if k == 0 {
+        return secant(p, 0);
+    }
+    if k == n - 1 {
+        return secant(p, n - 2);
+    }
+    let (d0, d1) = (secant(p, k - 1), secant(p, k));
+    if d0 * d1 <= 0.0 {
+        return 0.0;
+    }
+    let (h0, h1) = ((p[k].at - p[k - 1].at) as f64, (p[k + 1].at - p[k].at) as f64);
+    let (w1, w2) = (2.0 * h1 + h0, h1 + 2.0 * h0);
+    (w1 + w2) / (w1 / d0 + w2 / d1)
+}
+
+/// The value of a point list at `x` (flat beyond the ends; 0 without points); `smooth` = monotone cubic between the points.
+pub fn eval_points(p: &[CurvePoint], smooth: bool, x: f64) -> f64 {
+    let (Some(first), Some(last)) = (p.first(), p.last()) else { return 0.0 };
+    if x <= first.at as f64 {
+        return first.offset as f64;
+    }
+    if x >= last.at as f64 {
+        return last.offset as f64;
+    }
+    for (i, w) in p.windows(2).enumerate() {
+        let (a, b) = (w[0], w[1]);
+        if x <= b.at as f64 {
+            let span = (b.at - a.at) as f64;
+            if span <= 0.0 {
+                return b.offset as f64;
+            }
+            let t = (x - a.at as f64) / span;
+            if !smooth {
+                return a.offset as f64 + (b.offset as f64 - a.offset as f64) * t;
+            }
+            let (ma, mb) = (tangent(p, i), tangent(p, i + 1));
+            let (t2, t3) = (t * t, t * t * t);
+            return (2.0 * t3 - 3.0 * t2 + 1.0) * a.offset as f64 + (t3 - 2.0 * t2 + t) * span * ma + (-2.0 * t3 + 3.0 * t2) * b.offset as f64 + (t3 - t2) * span * mb;
+        }
+    }
+    last.offset as f64
 }
 
 impl HeightCurve {
     /// The curve's value at `x` (flat beyond the ends; 0 without points).
     pub fn eval(&self, x: f64) -> f64 {
+        eval_points(&self.points, self.smooth, x)
+    }
+
+    /// The steepest rise (largest derivative) of segment `i..i+1`: the slope of the line, or the exact maximum of the cubic's derivative (a
+    /// quadratic, so its end values and its vertex).
+    pub fn segment_max_slope(&self, i: usize) -> f64 {
         let p = &self.points;
-        let (Some(first), Some(last)) = (p.first(), p.last()) else { return 0.0 };
-        if x <= first.at as f64 {
-            return first.offset as f64;
+        if i + 1 >= p.len() {
+            return 0.0;
         }
-        if x >= last.at as f64 {
-            return last.offset as f64;
+        let d = secant(p, i);
+        if !self.smooth {
+            return d;
         }
-        for w in p.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            if x <= b.at as f64 {
-                let span = (b.at - a.at) as f64;
-                if span <= 0.0 {
-                    return b.offset as f64;
-                }
-                let t = (x - a.at as f64) / span;
-                return a.offset as f64 + (b.offset as f64 - a.offset as f64) * t;
+        let (ma, mb) = (tangent(p, i), tangent(p, i + 1));
+        // derivative in t: a t^2 + b t + c
+        let (a, b, c) = (3.0 * ma + 3.0 * mb - 6.0 * d, 6.0 * d - 4.0 * ma - 2.0 * mb, ma);
+        let mut best = c.max(a + b + c);
+        if a < 0.0 {
+            let t = -b / (2.0 * a);
+            if t > 0.0 && t < 1.0 {
+                best = best.max(a * t * t + b * t + c);
             }
         }
-        last.offset as f64
+        best
     }
 }
 
@@ -206,7 +279,7 @@ impl InteriorRise {
                 } else if t >= 1.0 {
                     1.0
                 } else {
-                    HeightCurve { input: CurveInput::Noise, scale: 0.0, octaves: 0, points: self.curve.clone() }.eval(t).clamp(0.0, 1.0)
+                    HeightCurve { input: CurveInput::Noise, scale: 0.0, octaves: 0, points: self.curve.clone(), smooth: false }.eval(t).clamp(0.0, 1.0)
                 }
             }
         }

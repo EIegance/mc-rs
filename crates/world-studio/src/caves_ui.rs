@@ -278,6 +278,9 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                     if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this carver").small()).clicked() {
                         removed = Some(i);
                     }
+                    if ui.small_button("Show handles in 3D").on_hover_text("Open the caves x-ray with this carver's handles: drag the two planes (lowest and highest height) and the arrow (size). They edit the numbers above.").clicked() {
+                        ops.push(Op::Focus(format!("{root}[{i}]")));
+                    }
                     if matches!(kind, ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Sheets)
                         && ui.add_enabled(!cx.read_only, egui::Button::new("Turn into a recipe").small()).on_hover_text("Replace this carver by a recipe with the layers it is made of, to edit by hand. It carves the same cells until you change a layer.").clicked()
                     {

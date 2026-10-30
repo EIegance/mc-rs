@@ -133,6 +133,7 @@ fn shaped_config(cfg: &mut mc_core::gen_config::GenConfig, f2: bool, interior: b
                 scale: 300.0,
                 octaves: 2,
                 points: vec![CurvePoint { at: -1.0, offset: -10.0 }, CurvePoint { at: 0.3, offset: 5.0 }, CurvePoint { at: 1.0, offset: 60.0 }],
+                smooth: false,
             }),
             terraces: Some(Terraces { step: 6.0, smoothness: 0.3 }),
             cliffs: Some(Cliffs { scale: 150.0, height: 20.0, threshold: 0.5, sharpness: 0.9 }),

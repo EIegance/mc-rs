@@ -13,6 +13,8 @@ mod caves2_ui;
 mod caves_ui;
 mod curve_ui;
 mod flythrough;
+mod gizmo;
+mod gradient;
 mod gen3d;
 mod gl3d;
 mod graph_ui;
@@ -178,6 +180,8 @@ struct App {
     follow_page: bool,
     /// The ore (index in the config's list) the ore view emphasises: the one last edited or picked.
     focus_ore: Option<usize>,
+    /// WG-T1: the extra carver (deep?, index) whose handles the 3D caves view shows: the one picked with "Show handles in 3D" or last edited.
+    gizmo_carver: Option<(bool, usize)>,
     /// The page of the last frame (a change of it is what the preview follows).
     last_page: Page,
     /// WG-B6: the fly-through in progress (a throw-away server and our game window), its last status, and "keep world".
@@ -312,6 +316,7 @@ impl App {
             tab: PreviewTab::Map,
             follow_page: true,
             focus_ore: None,
+            gizmo_carver: None,
             last_page: Page::Biomes,
             fly: None,
             fly_status: flythrough::Status::Idle,
@@ -835,6 +840,9 @@ impl App {
                     let before = ore_count(self);
                     let r = self.editor.set(&path, v, now).map(|_| ());
                     if r.is_ok() {
+                        if let Some(c) = gizmo_carver_of(&path) {
+                            self.gizmo_carver = Some(c);
+                        }
                         // an edit of an ore makes it the one the ore view emphasises; a new ore too, a removed one clears it
                         if let Some(i) = Self::ore_index(&path) {
                             self.focus_ore = Some(i);
@@ -847,7 +855,15 @@ impl App {
                 }
                 Op::Many(edits, key) => self.editor.set_many(&edits, &key, now).map(|_| ()),
                 Op::Focus(path) => {
-                    if let Some(i) = Self::ore_index(&path) {
+                    if let Some((deep, i)) = gizmo_carver_of(&path) {
+                        // "Show handles in 3D" of a carver: the caves x-ray, with the deep layer if the carver is a deep one
+                        self.gizmo_carver = Some((deep, i));
+                        self.tab = PreviewTab::View3d;
+                        self.view3d.set_mode(mesh::Mode::Caves);
+                        if deep && !self.view3d.deep() {
+                            self.view3d.set_deep(true);
+                        }
+                    } else if let Some(i) = Self::ore_index(&path) {
                         self.focus_ore = Some(i);
                         self.tab = PreviewTab::View3d;
                         self.view3d.set_mode(mesh::Mode::Ores);
@@ -1242,7 +1258,7 @@ impl eframe::App for App {
 
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right));
             rui.set_clip_rect(right.expand2(egui::vec2(0.0, 4.0)));
-            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.tab, &mut self.follow_page, &mut self.shell.dock_big, ore_focus, &self.source, &self.editor, &mut rui, &cx);
+            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.tab, &mut self.follow_page, &mut self.shell.dock_big, ore_focus, self.gizmo_carver, &self.source, &self.editor, &mut rui, &cx, &mut ops);
 
             // thin rules between the columns; the right one is the splitter that sizes the preview dock
             let rule = if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) };
@@ -1677,7 +1693,7 @@ impl App {
 
     /// The preview pane: the 2D seed map (WG-B2) or the 3D view (WG-B3), and a summary of the changes.
     #[allow(clippy::too_many_arguments)]
-    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, structs: &mut structures_ui::StructuresPage, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx) {
+    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, structs: &mut structures_ui::StructuresPage, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, gizmo_carver: Option<(bool, usize)>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx, ops: &mut Vec<Op>) {
         // the heading and the tabs stay put; the tab's content scrolls under them
         theme::heading(ui, "Preview");
         ui.horizontal_wrapped(|ui| {
@@ -1735,7 +1751,8 @@ impl App {
                     let all = surface::all_biomes(cx.cur);
                     let custom = surface::custom_biomes(cx.cur);
                     let first_surface = vertical::arr(cx.cur, "band_biomes").iter().find(|b| b.get("base_height").is_some()).and_then(|b| b.get("id")?.as_i64());
-                    builder.show(ui, &builder::BuilderInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed(), biomes: &all, custom: &custom }, first_surface);
+                    builder.show(ui, &builder::BuilderInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed(), biomes: &all, custom: &custom, gizmo_doc: Some((cx.cur, cx.read_only)) }, first_surface);
+                    ops.extend(builder.take_ops());
                 }
                 PreviewTab::Structures => {
                     map.follow(&input, ui.ctx());
@@ -1753,11 +1770,27 @@ impl App {
                     // (WG-T2) the eye of a graph node: the 3D view shows the config with that node as the output
                     let eye_gen = graph_ui::eye_config(ui.ctx(), input.gen);
                     let eye_hash = format!("{}{}", input.hash, graph_ui::eye_tag(ui.ctx()));
+                    let focus = match gizmo_carver {
+                        Some((deep, i)) if v3.mode() == mesh::Mode::Caves => gizmo::Focus::Carver { deep, i },
+                        _ => gizmo::Focus::None,
+                    };
                     v3.show(
                         ui,
-                        &view3d::Input { gen: eye_gen.as_ref().unwrap_or(input.gen), hash: if eye_gen.is_some() { &eye_hash } else { input.hash }, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block(), ore_focus, cfg: editor.cfg(), real },
+                        &view3d::Input {
+                            gen: eye_gen.as_ref().unwrap_or(input.gen),
+                            hash: if eye_gen.is_some() { &eye_hash } else { input.hash },
+                            valid: input.valid,
+                            seed: map.seed(),
+                            pick: map.picked(),
+                            map_centre: map.centre_block(),
+                            ore_focus,
+                            cfg: editor.cfg(),
+                            real,
+                            gizmo: Some(view3d::GizmoIn { doc: cx.cur, focus, read_only: cx.read_only }),
+                        },
                         structs.pick_mut(),
                     );
+                    ops.extend(v3.take_ops());
                 }
             }
             ui.add_space(8.0);
@@ -1946,6 +1979,16 @@ impl App {
     }
 }
 
+/// The extra carver a document path or focus names: `carvers.extra[i]...` (surface) or `deep.carvers.extra[i]...`.
+fn gizmo_carver_of(path: &str) -> Option<(bool, usize)> {
+    let (deep, rest) = match path.strip_prefix("deep.carvers.extra[") {
+        Some(r) => (true, r),
+        None => (false, path.strip_prefix("carvers.extra[")?),
+    };
+    let n = rest.split_once(']')?.0;
+    Some((deep, n.parse().ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1975,6 +2018,7 @@ mod tests {
             tab: PreviewTab::Map,
             follow_page: true,
             focus_ore: None,
+            gizmo_carver: None,
             last_page: Page::Biomes,
             fly: None,
             fly_status: flythrough::Status::Idle,
@@ -2128,6 +2172,7 @@ mod tests {
             tab: PreviewTab::Map,
             follow_page: true,
             focus_ore: None,
+            gizmo_carver: None,
             last_page: Page::Biomes,
             fly: None,
             fly_status: flythrough::Status::Idle,
