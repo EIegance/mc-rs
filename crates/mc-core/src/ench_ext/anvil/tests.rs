@@ -13,6 +13,10 @@ const SILK_TOUCH: i32 = 33;
 const UNBREAKING: i32 = 34;
 const FORTUNE: i32 = 35;
 const SHARPNESS: i32 = 16;
+const WOOD_HOE: i32 = 290;
+const IRON_HOE: i32 = 292;
+const IRON_INGOT: i32 = 265;
+const PLANKS: i32 = 5;
 
 /// xorshift64*: the tests need random inputs, not good ones.
 struct Rng(u64);
@@ -764,7 +768,54 @@ fn full_repair_is_what_a_big_enough_stack_is_quoted() {
     assert_eq!((i64::from(out.material_units), i64::from(out.levels), out.restored), (full.units, full.levels, 900));
     assert!(full_repair(&c, &tool(DIAMOND_PICKAXE, 0, &[])).is_none(), "undamaged");
     assert!(full_repair(&c, &ItemStack::new(1, 1, 0)).is_none(), "no durability");
-    assert!(full_repair(&c, &ItemStack::new(290, 1, 5)).is_none(), "a hoe has no repair material");
+    let hoe = full_repair(&c, &ItemStack::new(WOOD_HOE, 1, 5)).expect("a wood hoe repairs with planks");
+    assert_eq!((hoe.material, hoe.restored), (PLANKS, 5));
     let off = EnchConfig { policy_material_repair: false, ..EnchConfig::default() };
     assert!(full_repair(&off, &pick).is_none());
+}
+
+/// Rework on: a hoe is repaired at the anvil with its tier's material like the other tools (`policy.material-repair`).
+#[test]
+fn a_hoe_repairs_at_the_anvil_with_its_tier_material() {
+    let c = cfg();
+    let hoe = tool(IRON_HOE, 100, &[]);
+    let (op, out) = run(&c, &hoe, Some(&ItemStack::new(IRON_INGOT, 2, 0)), None, false, 100);
+    assert_eq!(op.kind, OpKind::MaterialRepair);
+    assert!(out.material_units > 0 && out.restored > 0, "units and durability restored");
+    let res = out.result.expect("a repair result");
+    assert!(res.metadata < 100, "less damage after the repair");
+}
+
+/// Rework on: two hoes of one kind merge their enchantments like the other tools.
+#[test]
+fn two_hoes_of_one_kind_merge_like_other_tools() {
+    let c = cfg();
+    let l = tool(IRON_HOE, 0, &[(EFFICIENCY, 2)]);
+    let r = tool(IRON_HOE, 0, &[(EFFICIENCY, 2)]);
+    let (op, out) = run(&c, &l, Some(&r), None, false, 100);
+    assert_eq!(op.kind, OpKind::ItemMerge);
+    assert_eq!(ench_of(&out.result.expect("a merge")), vec![(EFFICIENCY, 3)]);
+}
+
+/// Rework on: a book of Efficiency, Unbreaking, Fortune or Silk Touch applies to any hoe at the anvil (vanilla refuses Efficiency,
+/// Fortune and Silk Touch on a hoe: it is not a digger there).
+#[test]
+fn a_hoe_takes_the_digger_books_at_the_anvil() {
+    let c = cfg();
+    for hoe_id in 290..=294 {
+        for ench in [EFFICIENCY, SILK_TOUCH, UNBREAKING, FORTUNE] {
+            let hoe = tool(hoe_id, 0, &[]);
+            let (op, out) = run(&c, &hoe, Some(&book(&[(ench, 1)])), None, false, 100);
+            assert_eq!(op.kind, OpKind::BookToItem, "hoe {hoe_id} with {ench}");
+            let res = out.result.unwrap_or_else(|| panic!("hoe {hoe_id} takes enchantment {ench}"));
+            assert_eq!(ench_of(&res), vec![(ench, 1)]);
+        }
+    }
+    let hoe = tool(IRON_HOE, 0, &[]);
+    let (_, out) = run(&c, &hoe, Some(&book(&[(EFFICIENCY, 3)])), None, false, 100);
+    assert_eq!(ench_of(&out.result.expect("book applied")), vec![(EFFICIENCY, 3)]);
+    let (_, out) = run(&c, &ItemStack::new(IRON_HOE, 1, 0), Some(&book(&[(SHARPNESS, 1)])), None, false, 100);
+    if let Some(r) = out.result {
+        assert!(!ench_of(&r).iter().any(|e| e.0 == SHARPNESS), "Sharpness stays off a hoe");
+    }
 }

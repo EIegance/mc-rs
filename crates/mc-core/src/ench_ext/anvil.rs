@@ -10,6 +10,7 @@
 use super::config::EnchConfig;
 use super::notice;
 use super::power::{is_exceptional, power_score};
+use super::hoes;
 use super::repair::{self, Kind, Quote, RepairState};
 use crate::anvil::{self, AnvilState, EnchMap};
 use crate::item::ItemStack;
@@ -142,6 +143,11 @@ impl AnvilOutcome {
     }
 }
 
+/// The repair material of a tool of the rework: vanilla's tiers, and the hoes (`hoes::repair_ingredient`).
+fn repair_ingredient(id: i32) -> Option<i32> {
+    anvil::repair_ingredient(id).or_else(|| hoes::repair_ingredient(id))
+}
+
 /// `MATERIALS` index of a repair ingredient item (`repair.m0.<material>`).
 fn material_index(ingredient: i32) -> usize {
     match ingredient {
@@ -162,7 +168,7 @@ pub fn merged_enchantments(left: &ItemStack, right: &ItemStack, creative: bool) 
     for (id, level) in anvil::get_enchantments(right) {
         let current = anvil::map_get(&m, id).unwrap_or(0);
         let mut new = if current == level { level + 1 } else { level.max(current) };
-        let mut ok = anvil::can_enchant(id, left) || creative || left.id == ENCHANTED_BOOK;
+        let mut ok = hoes::can_enchant(id, left) || creative || left.id == ENCHANTED_BOOK;
         for &(other, _) in &m {
             if other != id && !crate::enchant::is_compatible(id, other) {
                 ok = false;
@@ -193,7 +199,7 @@ pub fn classify(cfg: &EnchConfig, left: &ItemStack, right: Option<&ItemStack>, n
     };
     let book = r.id == ENCHANTED_BOOK && !anvil::stored_enchantments(r).elements.is_empty();
     // row 2
-    if anvil::is_damageable(left.id) && anvil::is_repairable(left.id, r.id) {
+    if anvil::is_damageable(left.id) && repair_ingredient(left.id) == Some(r.id) {
         return make(if cfg.policy_material_repair && left.metadata > 0 { OpKind::MaterialRepair } else { OpKind::None });
     }
     // rows 5 and 6
@@ -327,7 +333,7 @@ fn vanilla(op: &AnvilOp) -> AnvilOutcome {
 
 fn vanilla_on(left: &ItemStack, right: &Option<ItemStack>, name: &Option<String>, creative: bool) -> AnvilOutcome {
     let mut st = AnvilState { item_name: name.clone(), ..Default::default() };
-    let (result, end) = anvil::update_result_cap(&mut st, &Some(left.clone()), right, creative, false);
+    let (result, end) = anvil::update_result_with(&mut st, &Some(left.clone()), right, creative, false, hoes::can_enchant);
     let levels = if result.is_some() { st.repair_cost } else { 0 };
     AnvilOutcome { result, levels, ..AnvilOutcome::none(end) }
 }
@@ -438,7 +444,7 @@ pub fn full_repair(cfg: &EnchConfig, left: &ItemStack) -> Option<FullRepair> {
     if !cfg.policy_material_repair || !anvil::is_damageable(left.id) || left.metadata <= 0 {
         return None;
     }
-    let material = anvil::repair_ingredient(left.id)?;
+    let material = repair_ingredient(left.id)?;
     let d = anvil::max_damage(left.id);
     let idx = material_index(material);
     let (state, p) = state_of(cfg, left);
