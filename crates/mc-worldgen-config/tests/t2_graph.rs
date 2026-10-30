@@ -97,17 +97,19 @@ fn a_bad_graph_is_named_by_the_validator() {
 
 #[test]
 fn a_converted_shaping_is_a_valid_graph_for_every_term() {
-    let mut s = BiomeShaping::default();
-    s.ridged = Some(NoiseTerm::new(128.0, 30.0, 3));
-    s.billow = Some(NoiseTerm::new(64.0, 10.0, 2));
-    s.height_curve = Some(HeightCurve { input: CurveInput::Y, scale: 100.0, octaves: 1, points: vec![CurvePoint { at: 60.0, offset: 0.0 }, CurvePoint { at: 100.0, offset: 10.0 }], smooth: true });
-    s.terraces = Some(Terraces { step: 8.0, smoothness: 0.2 });
-    s.cliffs = Some(Cliffs { scale: 100.0, height: 10.0, threshold: 0.4, sharpness: 0.5 });
-    s.overhang = Some(0.5);
-    s.peak_height = Some(120);
     let mut r = InteriorRise::new(10.0, 90.0, 40.0);
     r.summit = Some(SummitNoise { ridged: true, scale: 50.0, amplitude: 10.0, octaves: 2 });
-    s.interior_rise = Some(r);
+    let s = BiomeShaping {
+        ridged: Some(NoiseTerm::new(128.0, 30.0, 3)),
+        billow: Some(NoiseTerm::new(64.0, 10.0, 2)),
+        height_curve: Some(HeightCurve { input: CurveInput::Y, scale: 100.0, octaves: 1, points: vec![CurvePoint { at: 60.0, offset: 0.0 }, CurvePoint { at: 100.0, offset: 10.0 }], smooth: true }),
+        terraces: Some(Terraces { step: 8.0, smoothness: 0.2 }),
+        cliffs: Some(Cliffs { scale: 100.0, height: 10.0, threshold: 0.4, sharpness: 0.5 }),
+        overhang: Some(0.5),
+        peak_height: Some(120),
+        interior_rise: Some(r),
+        ..Default::default()
+    };
     let g = Graph::from_shaping(&s);
     assert_eq!(g.problems(GraphDomain::Terrain), Vec::<(String, String)>::new());
     assert!(g.nodes.len() <= MAX_GRAPH_NODES);
