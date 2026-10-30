@@ -506,6 +506,11 @@ impl Graph {
         Self { v: GRAPH_VERSION, nodes, ui: BTreeMap::new() }
     }
 
+    /// A text of everything the generator reads of the graph (not the node positions): for change detection.
+    pub fn key(&self) -> String {
+        format!("{}:{:?}", self.v, self.nodes)
+    }
+
     pub fn node(&self, id: u16) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == id)
     }

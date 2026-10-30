@@ -379,7 +379,7 @@ impl Shaping {
                 .enumerate()
                 .map(|(slot, b)| {
                     let g = b.graph.as_ref().filter(|_| active[slot])?;
-                    Some(g.run(&ColumnCtx { h0: &h0, v: &rough, stretch: &stretch, dist, own, biome: b.id, x, z, sx: sx as usize, sz: sz as usize, sea }))
+                    Some(g.run(&ColumnCtx { h0: &h0, v: &rough, stretch: &stretch, dist, own, biome: b.id, x, z, sx: sx as usize, sz: sz as usize, sea, spacing: 4.0 }))
                 })
                 .collect()
         } else {

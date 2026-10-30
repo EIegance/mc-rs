@@ -227,6 +227,7 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
             let on = e.get("enabled").and_then(Value::as_bool).unwrap_or(true);
             let (fq_label, fq_tip, sz_label, sz_tip, unit) = kind_text(kind);
             let numbers = match kind {
+                ExtraKind::Recipe if e.get("graph").is_some() => "node graph".to_string(),
                 ExtraKind::Recipe => format!("{} layers", e.get("recipe").and_then(Value::as_array).map_or(0, Vec::len)),
                 ExtraKind::FluidZone => format!("{} {unit}", num(f("frequency"))),
                 _ => format!("{} {unit}, size {}", num(f("frequency")), num(f("size"))),
@@ -260,7 +261,10 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                     field(ui, cx, ops, &p("fill_level"), &format!("Fill below {y_name}"), "Carved cells below this height get the fill (lava, water) instead of air.", int_kind(0, rows - 1), y_hint(f("fill_level")));
                 });
                 if kind == ExtraKind::Recipe {
-                    crate::caves2_ui::recipe_editor(ui, cx, ops, &root, i);
+                    // (WG-T2) a recipe is a stack of layers or a node graph
+                    if !crate::graph_ui::carver_section(ui, cx, ops, &root, i) {
+                        crate::caves2_ui::recipe_editor(ui, cx, ops, &root, i);
+                    }
                 }
                 if kind.is_field() {
                     crate::caves2_ui::slice_preview(ui, e, (root.as_str(), i), accent(ui));

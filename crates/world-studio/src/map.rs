@@ -68,7 +68,7 @@ pub fn palette_name(pal: &[Custom], id: u8) -> String {
 
 /// What the terrain stage reads of the custom biomes: their heights, shaping and surface rules (the key of the map's height pass).
 fn shape_key(gen: &GenConfig) -> String {
-    gen.band_biomes.iter().map(|b| format!("{}:{:?}:{:?}:{:?}:{:?};", b.id, b.base_height, b.height_variation, b.shaping, b.surface_rules)).collect()
+    gen.band_biomes.iter().map(|b| format!("{}:{:?}:{:?}:{:?}:{:?}:{};", b.id, b.base_height, b.height_variation, b.shaping, b.surface_rules, b.graph.as_ref().map(|g| g.key()).unwrap_or_default())).collect()
 }
 
 

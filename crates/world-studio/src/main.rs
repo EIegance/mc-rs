@@ -15,6 +15,7 @@ mod curve_ui;
 mod flythrough;
 mod gen3d;
 mod gl3d;
+mod graph_ui;
 mod blend_preview;
 mod live;
 mod look;
@@ -1749,9 +1750,12 @@ impl App {
                         Source::Live(l) => Some(blend_preview::RealWorld::Live { picked: l.folder.clone(), seed: l.seed, level: l.name.clone() }),
                         _ => None,
                     };
+                    // (WG-T2) the eye of a graph node: the 3D view shows the config with that node as the output
+                    let eye_gen = graph_ui::eye_config(ui.ctx(), input.gen);
+                    let eye_hash = format!("{}{}", input.hash, graph_ui::eye_tag(ui.ctx()));
                     v3.show(
                         ui,
-                        &view3d::Input { gen: input.gen, hash: input.hash, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block(), ore_focus, cfg: editor.cfg(), real },
+                        &view3d::Input { gen: eye_gen.as_ref().unwrap_or(input.gen), hash: if eye_gen.is_some() { &eye_hash } else { input.hash }, valid: input.valid, seed: map.seed(), pick: map.picked(), map_centre: map.centre_block(), ore_focus, cfg: editor.cfg(), real },
                         structs.pick_mut(),
                     );
                 }

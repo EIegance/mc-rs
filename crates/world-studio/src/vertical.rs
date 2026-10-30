@@ -506,8 +506,15 @@ fn shape_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mu
     if on {
         field_row(ui, cx, "Base height", "Height of the ground relative to the sea level, in the units of the terrain blend: ocean -1.0, river -0.5, plains 0.1, hills 0.3, jungle hills 1.8. About 8 blocks per 0.1. Up to 3.0: with a variation of 4.0 the peaks reach about y 360 (needs a terrain height limit of 512).", &format!("{p}.base_height"), Kind::Float { lo: -1.9, hi: 3.0, open_lo: false }, ops);
         field_row(ui, cx, "Height variation", "How rough the ground is: desert 0.2, plains 0.3, extreme hills 1.5. Up to 4.0. Taller peaks need a terrain height limit above 128 (Terrain page); the Peak height term of the shaping toolkit sets a wanted height directly.", &format!("{p}.height_variation"), Kind::Float { lo: 0.0, hi: 4.0, open_lo: false }, ops);
-        // (WG-F2) the shaping toolkit and the surface rules
-        crate::shaping_ui::rows(ui, cx, sel, p, biome, ops);
+        // (WG-F2) the shaping toolkit and the surface rules; (WG-T2) a biome with a graph has the graph editor below instead of the terms
+        if biome.get("graph").is_some() {
+            ui.label("Shaping").on_hover_text("A node graph shapes this biome's ground (Terrain graph section below). Remove the graph or use Back to panels to get the fixed fields again.");
+            ui.weak("Shaped by a node graph (below)");
+            ui.end_row();
+            crate::shaping_ui::rule_rows(ui, cx, sel, p, biome, ops);
+        } else {
+            crate::shaping_ui::rows(ui, cx, sel, p, biome, ops);
+        }
     }
 }
 
@@ -706,6 +713,11 @@ pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             crate::decoration_ui::fog_row(ui, cx, &p, sel, ops);
         });
         ui.add_space(4.0);
+        // (WG-T2) the node graph of a surface biome
+        if list[sel].get("base_height").is_some() {
+            crate::graph_ui::biome_section(ui, cx, ops, sel);
+            ui.add_space(4.0);
+        }
         egui::CollapsingHeader::new(RichText::new("Decoration (attempts per chunk in the band)").strong()).id_salt(("band-deco", sel)).default_open(crate::decoration_ui::hook_open()).show(ui, |ui| {
             ui.weak("A decoration attempt that lands in the band runs only if its count here is above 0. Decimals are a chance (0.5 = every second chunk).");
             egui::Grid::new(("band-deco-grid", sel)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {

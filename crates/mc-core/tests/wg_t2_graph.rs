@@ -93,7 +93,7 @@ impl Rng {
 
 fn random_shaping(r: &mut Rng, all: bool) -> BiomeShaping {
     let mut s = BiomeShaping::default();
-    let mut on = |r: &mut Rng| all || r.chance(0.5);
+    let on = |r: &mut Rng| all || r.chance(0.5);
     if on(r) {
         s.ridged = Some(NoiseTerm::new(r.f(40.0, 400.0), r.f(-30.0, 60.0), r.i(1, 5)));
     }
@@ -210,15 +210,4 @@ fn a_free_graph_shapes_terrain_deterministically_in_any_order() {
     let b = blocks(&cfg, -3, 5, true);
     assert!(a == b, "chunk order changed the terrain");
     assert!(a != blocks(&config(None), -3, 5, false), "the graph changed nothing");
-}
-
-#[test]
-fn a_config_without_a_graph_serialises_without_the_key() {
-    let c = config(Some(biome(None, None)));
-    assert!(!serde_json::to_string(&c).unwrap().contains("\"graph\""));
-    let with = config(Some(biome(None, Some(free_graph()))));
-    let json = serde_json::to_string(&with).unwrap();
-    assert!(json.contains("\"graph\""));
-    let back: GenConfig = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, with);
 }

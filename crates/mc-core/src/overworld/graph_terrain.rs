@@ -74,6 +74,8 @@ pub(super) struct ColumnCtx<'a> {
     pub sx: usize,
     pub sz: usize,
     pub sea: f64,
+    /// Blocks between two columns (4 in the generator; the Studio's thumbnails use wider steps).
+    pub spacing: f64,
 }
 
 #[inline]
@@ -187,7 +189,7 @@ impl TerrainGraph {
     /// Runs the program over the columns.
     pub(super) fn run(&self, c: &ColumnCtx) -> GraphOut {
         let n = c.sx * c.sz;
-        let grids: Vec<Vec<f64>> = self.noises.iter().map(|o| o.grid(c.x, c.z, c.sx as i32, c.sz as i32, 4.0)).collect();
+        let grids: Vec<Vec<f64>> = self.noises.iter().map(|o| o.grid(c.x, c.z, c.sx as i32, c.sz as i32, c.spacing)).collect();
         let mut regs = vec![0f64; self.ops.len() * n];
         for (k, op) in self.ops.iter().enumerate() {
             let (done, rest) = regs.split_at_mut(k * n);
@@ -204,7 +206,7 @@ impl TerrainGraph {
                 Op::Pos(is_x) => {
                     for (i, d) in dst.iter_mut().enumerate() {
                         let (ci, cj) = ((i / c.sz) as i32, (i % c.sz) as i32);
-                        *d = if *is_x { (c.x + ci) as f64 * 4.0 } else { (c.z + cj) as f64 * 4.0 };
+                        *d = if *is_x { (c.x + ci) as f64 * c.spacing } else { (c.z + cj) as f64 * c.spacing };
                     }
                 }
                 Op::Const(v) => dst.fill(*v),
@@ -224,7 +226,7 @@ impl TerrainGraph {
                 Op::Cells(s, scale) => {
                     for (i, d) in dst.iter_mut().enumerate() {
                         let (ci, cj) = ((i / c.sz) as i32, (i % c.sz) as i32);
-                        *d = cells_at(*s, (c.x + ci) as f64 * 4.0, (c.z + cj) as f64 * 4.0, *scale);
+                        *d = cells_at(*s, (c.x + ci) as f64 * c.spacing, (c.z + cj) as f64 * c.spacing, *scale);
                     }
                 }
                 Op::Curve(x, hc) => {
@@ -294,8 +296,8 @@ impl TerrainGraph {
                         let (i, j) = ((idx / c.sz) as i32, (idx % c.sz) as i32);
                         let (ia, ib) = ((i - 1).max(0), (i + 1).min(c.sx as i32 - 1));
                         let (ja, jb) = ((j - 1).max(0), (j + 1).min(c.sz as i32 - 1));
-                        let dx = if ib > ia { (at(ib, j) - at(ia, j)).abs() / ((ib - ia) as f64 * 4.0) } else { 0.0 };
-                        let dz = if jb > ja { (at(i, jb) - at(i, ja)).abs() / ((jb - ja) as f64 * 4.0) } else { 0.0 };
+                        let dx = if ib > ia { (at(ib, j) - at(ia, j)).abs() / ((ib - ia) as f64 * c.spacing) } else { 0.0 };
+                        let dz = if jb > ja { (at(i, jb) - at(i, ja)).abs() / ((jb - ja) as f64 * c.spacing) } else { 0.0 };
                         *d = range_mask(dx.max(dz), *lo, *hi, *soft);
                     }
                 }
@@ -380,4 +382,47 @@ fn range_mask(v: f64, lo: f64, hi: f64, fall: f64) -> f64 {
     } else {
         smooth(1.0 - (v - hi) / fall)
     }
+}
+
+/// The values of a node of a biome's terrain graph over a `w * h` window of the ground plane (the World Studio's thumbnails and its eye):
+/// `(i, j)` is the position `(x0 + i * spacing, z0 + j * spacing)` blocks, row-major by j. `target` `None` = the graph's output (the height
+/// offset in blocks). The column context is synthetic: the biome's own height and roughness (as the blend gives a column deep inside it), an
+/// interior distance of half the graph's cap, no stretch. `None` when the graph does not compile.
+#[allow(clippy::too_many_arguments)]
+pub fn terrain_graph_preview(cfg: &crate::gen_config::GenConfig, seed: i64, biome: i32, target: Option<u16>, x0: f64, z0: f64, w: usize, h: usize, spacing: f64) -> Option<Vec<f64>> {
+    let b = cfg.band_biomes.iter().find(|b| b.id == biome)?;
+    let g = b.graph.as_ref()?;
+    let t = &cfg.terrain;
+    let base = b.base_height.unwrap_or(0.1);
+    let var = b.height_variation.unwrap_or(0.3);
+    let height = (base * t.height_mul - t.height_sub) / t.height_div;
+    let center_y = 17.0 / 2.0 + (height as f64 * 17.0 / 16.0) * 4.0;
+    let v = (var * t.variation_mul + t.variation_add) as f64;
+    let n = w * h;
+    let (h0, rough, stretch) = (vec![center_y * 8.0; n], vec![v; n], vec![1.0; n]);
+    let cap = g.interior_cap().unwrap_or(0.0);
+    let dist = if cap > 0.0 { vec![cap * 0.5; n] } else { Vec::new() };
+    let own = vec![biome; n];
+    // (the grid origin is in columns of `spacing` blocks; fractional origins round)
+    let ctx = ColumnCtx {
+        h0: &h0,
+        v: &rough,
+        stretch: &stretch,
+        dist: &dist,
+        own: &own,
+        biome: biome.clamp(0, 255) as usize,
+        x: (x0 / spacing).round() as i32,
+        z: (z0 / spacing).round() as i32,
+        // (the program indexes `i * sz + j`; the caller reads it back as row j, column i)
+        sx: w,
+        sz: h,
+        sea: t.sea_level as f64,
+        spacing,
+    };
+    let out = match target {
+        Some(id) => TerrainGraph::node_values(g, id, biome, seed, &ctx)?,
+        None => TerrainGraph::new(g, biome, seed)?.run(&ctx).offset,
+    };
+    // (transpose: the program's index is i * h + j; the window is read as j * w + i)
+    Some((0..n).map(|k| out[(k % w) * h + k / w]).collect())
 }
