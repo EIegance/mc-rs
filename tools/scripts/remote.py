@@ -516,6 +516,8 @@ def disk_line(vm):
 def disk_guard(vm, need_gb, what, force=False):
     """Refuses (SystemExit) when the VM has less free disk than the job's estimate, listing what can be deleted."""
     free = free_bytes(vm)
+    if free < GC_TRIGGER_GB * GB:
+        free = gc_agent_dirs(vm, free)
     if free >= need_gb * GB:
         print(f"[remote] {vm}: {free / GB:.1f} GB free, {what} needs about {need_gb} GB", flush=True)
         return
@@ -784,6 +786,10 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
     with cache_lock():
         cands = AUTO_VMS if vm == AUTO else (vm,)
         probes = {v: probe_vm(v, now) for v in cands}
+        if vm == AUTO:  # a VM under the GC trigger frees its idle agent dirs before the choice (an explicit VM: disk_guard)
+            for v in cands:
+                if probes[v] and probes[v]["free"] < GC_TRIGGER_GB * GB:
+                    probes[v]["free"] = gc_agent_dirs(v, probes[v]["free"])
         live = live_reserves(load_cache().get("reserve") or [], {v: p["dirs"] for v, p in probes.items() if p}, now)
         key = f"{name}:{what}"
         own = {r.get("vm") for r in live if r.get("key") == key}  # the VMs where this checkout's `what` job already booked
@@ -947,7 +953,7 @@ def local_agent_worktrees(root):
 # one row per agent dir: `AGENT <name> <in use 0/1> <overlay holds files 0/1>` (run in ~/mcwt)
 MERGED_LIST_SH = IN_USE_SH + r"""
 cd "$HOME/mcwt" 2>/dev/null || exit 0
-for d in s-agent-* target-s-agent-*; do
+for d in s-* target-s-*; do
   [ -e "$d" ] || continue
   if in_use "$d"; then u=1; else u=0; fi
   o=0; ov="$d/oracle/golden-overlay"
@@ -989,13 +995,126 @@ def clean_merged_agents(vm, root=ROOT):
                              {r[0] for r in rows if r[1]}, {r[0] for r in rows if r[2]}, live)
     lines = [f"{vm}: kept {n} ({why})" for n, act, why in plan if act == "keep"]
     gone = [n for n, act, _ in plan if act == "remove"]
-    if gone:
-        rc, out, err = ssh(vm, "bash -s", stdin=(f"NAMES={shlex.quote(' '.join(gone))}\n" + MERGED_REMOVE_SH).encode(),
-                           check=False, retries=2)
-        if rc != 0:
-            return rc, lines + [f"{vm}: removal failed ({rc}): {err.decode(errors='replace')[-300:].strip()}"]
-        lines += [f"{vm}: {ln.strip()}" for ln in out.decode(errors="replace").splitlines() if ln.strip()]
-    return 0, lines or [f"{vm}: nothing to remove"]
+    rc, more = remove_vm_dirs(vm, gone)
+    if rc != 0:
+        return rc, lines + more
+    return 0, (lines + more) or [f"{vm}: nothing to remove"]
+
+
+# ---------------------------------------------------------------- a landed branch's VM dirs; the free-space GC (before a heavy job)
+GC_TRIGGER_GB = 80  # free disk under this before a heavy job: the idle agent dirs go first (gc_agent_dirs)
+GC_TARGET_GB = 120  # ... until this much is free
+GC_MIN_IDLE_MIN = 360  # an agent dir untouched this long (minutes) may go
+
+
+def branch_snap(branch):
+    """The VM snapshot name (~/mcwt) of the checkout of a PC branch `worktree-<dir>`: worktree-agent-<id> is s-agent-<id>.
+    None for any other branch name.
+    >>> branch_snap("worktree-agent-ab12"), branch_snap("main"), branch_snap("worktree-")
+    ('s-agent-ab12', None, None)
+    """
+    if not branch.startswith("worktree-") or len(branch) == len("worktree-"):
+        return None
+    return snapname_for(branch[len("worktree-"):])
+
+
+def snap_vm_dirs(names, snap):
+    """The dirs of `names` that belong to snapshot `snap` and nothing else: the snapshot dir, its target dir and the target
+    dirs of its suffixes (target-<snap>-clippy, -clippy-perf). s-agent-ab never takes s-agent-ab12's dirs.
+    >>> snap_vm_dirs(["s-agent-ab", "s-agent-ab12", "target-s-agent-ab", "target-s-agent-ab-clippy", "target-s-agent-ab12", "target-clippy"], "s-agent-ab")
+    ['s-agent-ab', 'target-s-agent-ab', 'target-s-agent-ab-clippy']
+    """
+    t = "target-" + snap
+    return [n for n in names if n in (snap, t) or n.startswith(t + "-")]
+
+
+def branch_vm_dirs(names, branches):
+    """The sorted dirs of `names` (~/mcwt basenames on a VM) that the merged PC branches `branches` own (branch_snap,
+    snap_vm_dirs); the other branches own none.
+    >>> branch_vm_dirs(["s-agent-ab", "target-s-agent-ab-clippy", "s-agent-ab12", "s-Minecraft_Rewrite"], ["worktree-agent-ab", "main"])
+    ['s-agent-ab', 'target-s-agent-ab-clippy']
+    """
+    snaps = [s for s in map(branch_snap, branches) if s]
+    return sorted({n for s in snaps for n in snap_vm_dirs(names, s)})
+
+
+def remove_vm_dirs(vm, names):
+    """Removes these ~/mcwt dirs on the VM (MERGED_REMOVE_SH: a dir a process uses, or with an unpromoted golden overlay, is
+    kept). Returns (rc, report lines)."""
+    if not names:
+        return 0, []
+    stdin = f"NAMES={shlex.quote(' '.join(names))}\n" + MERGED_REMOVE_SH
+    rc, out, err = ssh(vm, "bash -s", stdin=stdin.encode(), check=False, retries=2)
+    if rc != 0:
+        return rc, [f"{vm}: removal failed ({rc}): {err.decode(errors='replace')[-300:].strip()}"]
+    return 0, [f"{vm}: {ln.strip()}" for ln in out.decode(errors="replace").splitlines() if ln.strip()]
+
+
+def clean_branch_dirs(vm, branches):
+    """After a land (land.py): removes the VM dirs of the merged PC branches `branches` (branch_vm_dirs: exact names) on `vm`.
+    Returns (rc, lines); (255, one line) when the VM does not answer (one try; nothing is changed)."""
+    if not any(branch_snap(b) for b in branches):
+        return 0, []
+    rc, out, err = ssh(vm, "bash -s", stdin=MERGED_LIST_SH.encode(), check=False, retries=1)
+    if rc == 255:
+        return rc, [f"{vm}: unreachable, branch dirs not cleaned"]
+    if rc != 0:
+        return rc, [f"{vm}: listing failed ({rc}): {err.decode(errors='replace')[-300:].strip()}"]
+    names = [f.split()[1] for f in out.decode(errors="replace").splitlines() if f.startswith("AGENT ") and len(f.split()) == 4]
+    gone = branch_vm_dirs(names, branches)
+    if not gone:
+        return 0, [f"{vm}: no dirs of the landed branches"]
+    return remove_vm_dirs(vm, gone)
+
+
+def gc_plan(entries, free, live, protected=(), target=GC_TARGET_GB * GB, min_idle=GC_MIN_IDLE_MIN):
+    """The agent dirs to delete, oldest first, until `target` bytes are free: an s-agent-* / target-s-agent-* dir (agent_dir_id)
+    whose agent id is not in `live` (has a PC worktree), that no process uses, that is untouched for `min_idle` minutes and whose
+    snapshot is not in `protected` (unpromoted golden overlays). Result: [(name, bytes)].
+    >>> e = lambda n, idle, gb, use=0: {"name": n, "idle": idle, "bytes": gb * GB, "in_use": bool(use)}
+    >>> [n for n, _ in gc_plan([e("s-agent-a", 400, 50), e("target-s-agent-a", 400, 40), e("s-agent-b", 900, 30), e("s-agent-c", 900, 30, 1), e("s-agent-d", 100, 30), e("target-verify", 999, 9)], 10 * GB, {"c"}, target=100 * GB)]
+    ['s-agent-b', 's-agent-a', 'target-s-agent-a']
+    """
+    cands = []
+    for e in entries:
+        i = agent_dir_id(e["name"])
+        if i is None or i in live or e["in_use"] or e["idle"] < min_idle or e["name"] in protected:
+            continue
+        cands.append(e)
+    cands.sort(key=lambda e: -e["idle"])  # oldest first (the sort is stable: a target dir follows its snapshot of the same age)
+    out, got = [], free
+    for e in cands:
+        if got >= target:
+            break
+        out.append((e["name"], e["bytes"]))
+        got += e["bytes"]
+    return out
+
+
+def gc_agent_dirs(vm, free, root=ROOT):
+    """The free-space GC before a heavy job (disk_guard; resolve_vm for --vm auto): when `free` bytes are under GC_TRIGGER_GB,
+    removes the gc_plan dirs (idle, no PC worktree, not in use, no unpromoted overlay) until GC_TARGET_GB is free, prints what
+    it removed and returns the free bytes now. At or above the trigger nothing happens and `free` comes back."""
+    if free >= GC_TRIGGER_GB * GB:
+        return free
+    try:
+        live = local_agent_worktrees(root)
+    except SystemExit as e:  # no PC worktree list: delete nothing
+        print(f"[remote] {vm}: GC skipped ({e})", flush=True)
+        return free
+    _, out, _ = ssh(vm, "bash -s", stdin=LIST_DIRS.encode(), check=False)
+    text = out.decode(errors="replace")
+    free2, entries = parse_listing(text)
+    plan = gc_plan(entries, free if free2 is None else free2, live, {o["snap"] for o in parse_overlays(text)})
+    print(f"[remote] {vm}: {free / GB:.1f} GB free, under {GC_TRIGGER_GB} GB: "
+          + (f"removing {len(plan)} idle agent dir(s) to reach {GC_TARGET_GB} GB" if plan else "no idle agent dir to remove"),
+          flush=True)
+    if not plan:
+        return free
+    _, lines = remove_vm_dirs(vm, [n for n, _ in plan])
+    for ln in lines:
+        print(f"[remote]   {ln}", flush=True)
+    return free_bytes(vm)
 
 
 # ---------------------------------------------------------------- commands

@@ -356,6 +356,7 @@ class VmAuto(unittest.TestCase):
         self.addCleanup(td.cleanup)
         # the logic under test takes two candidates: named here, not the Oracle-only production lists (see OracleOnly)
         for p in (mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"),
+        mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free),  # no VM touched: the GC is tested apart
                   mock.patch.object(remote, "AUTO_VMS", ("aws", "oracle")),
                   mock.patch.object(remote, "GOLDENS_VMS", ("aws",))):
             p.start()
@@ -524,6 +525,9 @@ class OracleOnly(unittest.TestCase):
         p = mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json")
         p.start()
         self.addCleanup(p.stop)
+        g = mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free)  # no VM touched
+        g.start()
+        self.addCleanup(g.stop)
 
     def test_defaults_name_azure(self):
         self.assertEqual(remote.DEFAULT_VM, "azure")
@@ -552,6 +556,39 @@ class OracleOnly(unittest.TestCase):
 def load_tests(loader, tests, ignore):
     tests.addTests(doctest.DocTestSuite(remote))
     return tests
+
+
+def gc_entry(name, idle, gb, busy=False):
+    return {"name": name, "idle": idle, "bytes": gb * remote.GB, "in_use": busy}
+
+
+class BranchDirsAndGc(unittest.TestCase):
+    """The VM dirs of a landed branch (exact names) and the free-space GC pick (pure: no ssh)."""
+    NAMES = ["s-agent-ab", "s-agent-ab12", "target-s-agent-ab", "target-s-agent-ab-clippy", "target-s-agent-ab-clippy-perf",
+             "target-s-agent-ab12", "s-Minecraft_Rewrite", "target-s-Minecraft_Rewrite", "target-verify"]
+
+    def test_a_landed_branch_takes_only_its_own_snapshot_and_targets(self):
+        self.assertEqual(remote.branch_vm_dirs(self.NAMES, ["worktree-agent-ab"]),
+                         ["s-agent-ab", "target-s-agent-ab", "target-s-agent-ab-clippy", "target-s-agent-ab-clippy-perf"])
+        self.assertEqual(remote.branch_vm_dirs(self.NAMES, ["worktree-agent-ab12"]), ["s-agent-ab12", "target-s-agent-ab12"])
+        self.assertEqual(remote.branch_vm_dirs(self.NAMES, ["main", "feature-x", "worktree-"]), [])
+
+    def test_gc_skips_live_busy_recent_protected_and_non_agent_dirs(self):
+        entries = [gc_entry("s-agent-old", 900, 20), gc_entry("target-s-agent-old", 900, 30), gc_entry("s-agent-live", 900, 20),
+                   gc_entry("s-agent-busy", 900, 20, True), gc_entry("s-agent-new", 60, 20), gc_entry("s-agent-ov", 900, 20),
+                   gc_entry("target0", 900, 20)]
+        plan = remote.gc_plan(entries, 10 * remote.GB, {"live"}, {"s-agent-ov"}, target=200 * remote.GB)
+        self.assertEqual(plan, [("s-agent-old", 20 * remote.GB), ("target-s-agent-old", 30 * remote.GB)])
+
+    def test_gc_oldest_first_until_the_target(self):
+        entries = [gc_entry("s-agent-a", 400, 50), gc_entry("s-agent-b", 900, 30), gc_entry("s-agent-c", 500, 40)]
+        self.assertEqual([n for n, _ in remote.gc_plan(entries, 10 * remote.GB, set(), target=60 * remote.GB)],
+                         ["s-agent-b", "s-agent-c"])
+        self.assertEqual(remote.gc_plan(entries, 130 * remote.GB, set(), target=120 * remote.GB), [])  # enough free already
+
+    def test_gc_needs_six_idle_hours(self):
+        self.assertEqual(remote.gc_plan([gc_entry("s-agent-x", 359, 5)], 0, set()), [])
+        self.assertEqual([n for n, _ in remote.gc_plan([gc_entry("s-agent-x", 360, 5)], 0, set())], ["s-agent-x"])
 
 
 if __name__ == "__main__":
