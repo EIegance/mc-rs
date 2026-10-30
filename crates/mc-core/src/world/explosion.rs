@@ -967,10 +967,10 @@ impl World {
                 ]
             }
             // PaneBlock.updateShape (iron bars, glass panes): thin bars towards the connected sides (floats)
-            101 | 102 => {
+            101 | 102 | 202 => {
                 let connects = |w: &mut World, bx: i32, bz: i32| {
                     let o = w.get_block(bx, y, bz);
-                    block::is_solid_render(o) || o == id || o == 20
+                    block::is_solid_render(o) || o == id || o == 20 || crate::bp_ext::blocks::pane_joins(id, o)
                 };
                 let (n, s, w, e) = (connects(self, x, z - 1), connects(self, x, z + 1), connects(self, x - 1, z), connects(self, x + 1, z));
                 let (mut x0, mut x1, mut z0, mut z1) = (0.4375f32, 0.5625f32, 0.4375f32, 0.5625f32);

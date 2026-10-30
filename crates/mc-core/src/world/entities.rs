@@ -1560,7 +1560,7 @@ impl World {
                             self.fence_collisions(id, x, y, z, b, &mut out);
                         } else if block::by_id(id).is_some_and(|p| p.class == "StairsBlock") {
                             self.stairs_collisions(x, y, z, b, &mut out);
-                        } else if id == 101 || id == 102 {
+                        } else if id == 101 || id == 102 || id == 202 {
                             self.pane_collisions(id, x, y, z, b, &mut out);
                         } else if id == 34 {
                             self.head_collisions(x, y, z, b, &mut out);
@@ -1982,7 +1982,7 @@ impl World {
         // PaneBlock.shouldConnectTo: an opaque cube, the same pane, or glass
         let connects = |w: &mut World, bx: i32, bz: i32| {
             let o = w.get_block(bx, y, bz);
-            block::is_solid_render(o) || o == id || o == 20
+            block::is_solid_render(o) || o == id || o == 20 || crate::bp_ext::blocks::pane_joins(id, o)
         };
         let n = connects(self, x, z - 1);
         let s = connects(self, x, z + 1);
@@ -2070,7 +2070,7 @@ impl World {
         match id {
             // (the end portal block has no `getCollisionShape` of its own: the default's box from its bounds, which `updateShape` -
             // reached by a ray trace - makes a plate 1/16 high; until then a full cube, so a world's `isFullCube` says yes)
-            85 | 113 | 43 | 44 | 125 | 126 | 34 | 101 | 102 | 154 | 117 | 118 | 119 => {
+            85 | 113 | 43 | 44 | 125 | 126 | 34 | 101 | 102 | 202 | 154 | 117 | 118 | 119 => {
                 let s = self.block_bounds.get(&id).unwrap_or(block::by_id(id).expect("registered").shape);
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
             }

@@ -689,6 +689,8 @@ pub fn is_item_use_on_ported(id: i32) -> bool {
 fn item_block_meta(id: i32, damage: i32) -> i32 {
     match id {
         5 | 6 | 24 | 31 | 35 | 97 | 98 | 139 | 159 | 171 | 17 | 155 | 43 | 44 | 125 | 126 | 78 | 106 | 111 => damage,
+        // stained glass and its panes: the colour (`bp_ext::blocks`)
+        201 | 202 => damage & 15,
         // LeavesItem.getBlockMetadata
         18 => damage | 4,
         // PistonBlockItem.getBlockMetadata: 7 (no facing yet)

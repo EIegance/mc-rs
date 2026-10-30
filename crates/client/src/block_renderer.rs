@@ -1262,8 +1262,21 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             139 => {
                 if face == 0 { base(self) } else { true }
             }
-            101 | 102 => {
+            101 | 102 | 202 => {
                 if self.world.get_block(x, y, z) == id { false } else { base(self) }
+            }
+            // stained glass (`bp_stained_glass`): hides its face against glass of the same colour, shows it against another colour
+            // (`BlockStainedGlass.shouldSideBeRendered`: the neighbour's metadata differs -> draw)
+            201 => {
+                let (sx, sy, sz) = match face {
+                    0 => (x, y + 1, z),
+                    1 => (x, y - 1, z),
+                    2 => (x, y, z + 1),
+                    3 => (x, y, z - 1),
+                    4 => (x + 1, y, z),
+                    _ => (x - 1, y, z),
+                };
+                if self.world.get_block(x, y, z) == id && self.world.get_metadata(x, y, z) == self.world.get_metadata(sx, sy, sz) { false } else { base(self) }
             }
             93 | 94 | 149 | 150 => face != 0 && face != 1,
             119 => {

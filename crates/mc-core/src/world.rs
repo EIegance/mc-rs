@@ -3293,3 +3293,6 @@ mod bp8_tests;
 #[cfg(test)]
 #[path = "world/bp10_tests.rs"]
 mod bp10_tests;
+#[cfg(test)]
+#[path = "world/bp11_tests.rs"]
+mod bp11_tests;

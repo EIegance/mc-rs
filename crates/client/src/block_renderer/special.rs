@@ -185,7 +185,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 }
             }
             // PaneBlock.updateShape
-            101 | 102 => {
+            101 | 102 | 202 => {
                 let (mut var5, mut var6, mut var7, mut var8) = (0.4375f32, 0.5625f32, 0.4375f32, 0.5625f32);
                 let var9 = self.pane_connects_to(id, self.world.get_block(x, y, z - 1));
                 let var10 = self.pane_connects_to(id, self.world.get_block(x, y, z + 1));
@@ -312,7 +312,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
 
     /// `PaneBlock.shouldConnectTo(id)`.
     pub(super) fn pane_connects_to(&self, id: i32, other: i32) -> bool {
-        block::is_solid_render(other) || other == id || other == 20
+        block::is_solid_render(other) || other == id || other == 20 || mc_core::bp_ext::blocks::pane_joins(id, other)
     }
 
     /// `WallBlock.shouldConnectTo(world, x, y, z)`: the fence rule with the wall's own id.
@@ -769,7 +769,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             Some(f) => (f, f),
             None => {
                 let var66 = self.world.get_metadata(x, y, z);
-                (self.sprite(id, 0, var66), self.atlas.sprite(if id == 101 { "iron_bars" } else { "glass_pane_top" }))
+                (
+                    self.sprite(id, 0, var66),
+                    self.atlas.sprite(match id {
+                        101 => "iron_bars",
+                        202 => crate::backport_blocks::pane_top_sprite(var66),
+                        _ => "glass_pane_top",
+                    }),
+                )
             }
         };
         let var24 = var65.get_u(7.0) as f64;

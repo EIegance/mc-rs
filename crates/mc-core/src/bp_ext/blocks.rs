@@ -23,6 +23,9 @@ pub const LAST: i32 = 231;
 /// The daylight detector of 1.6.4 and the inverted one (`ids::INVERTED_DAYLIGHT_DETECTOR`).
 pub const DAYLIGHT_DETECTOR: i32 = 151;
 pub const INVERTED_DETECTOR: i32 = ids::INVERTED_DAYLIGHT_DETECTOR as i32;
+/// Stained glass and its pane (`ids::STAINED_GLASS`, `ids::STAINED_GLASS_PANE`): the metadata is the colour, as for wool (0 white .. 15 black).
+pub const STAINED_GLASS: i32 = ids::STAINED_GLASS as i32;
+pub const STAINED_GLASS_PANE: i32 = ids::STAINED_GLASS_PANE as i32;
 
 /// Whether `id` lies in the range the backports reserve for their blocks (registered or not).
 #[inline]
@@ -77,17 +80,23 @@ pub const fn row(id: i32, key: &'static str, sprite: &'static str, class: &'stat
     }
 }
 
-/// The rows, in id order. The inverted daylight detector (205) is the daylight detector's row with another id: wood, hardness 0.2, 6 tall (0.375), a
-/// signal source with a block entity (`DaylightDetectorBlock` is its class too, so the world's dispatch by class treats them alike).
-pub(crate) const ROWS: [BlockProps; 1] = [BlockProps {
-    shape: [0.0, 0.0, 0.0, 1.0, 0.375, 1.0],
-    has_block_entity: true,
-    is_signal_source: true,
-    ..row(INVERTED_DETECTOR, "bp.invertedDaylightDetector", "daylight_detector", "DaylightDetectorBlock", Material::Wood, false, 0.2, 1.0, 0, SOUND_WOOD)
-}];
+/// The rows, in id order. Stained glass (201) is glass with a translucent render pass and a colour in its metadata (class `GlassBlock`: it drops nothing
+/// by itself and only silk touch keeps it); the pane (202) is a `PaneBlock` of the same kind. The inverted daylight detector (205) is the daylight
+/// detector's row with another id: wood, hardness 0.2, 6 tall (0.375), a signal source with a block entity (`DaylightDetectorBlock` is its class too, so
+/// the world's dispatch by class treats them alike).
+pub(crate) const ROWS: [BlockProps; 3] = [
+    BlockProps { render_layer: 1, ..row(STAINED_GLASS, "bp.stainedGlass", "glass", "GlassBlock", Material::Glass, false, 0.3, 1.5, 0, SOUND_GLASS) },
+    BlockProps { render_layer: 1, render_type: 18, ..row(STAINED_GLASS_PANE, "bp.stainedGlassPane", "glass", "PaneBlock", Material::Glass, false, 0.3, 1.5, 0, SOUND_GLASS) },
+    BlockProps {
+        shape: [0.0, 0.0, 0.0, 1.0, 0.375, 1.0],
+        has_block_entity: true,
+        is_signal_source: true,
+        ..row(INVERTED_DETECTOR, "bp.invertedDaylightDetector", "daylight_detector", "DaylightDetectorBlock", Material::Wood, false, 0.2, 1.0, 0, SOUND_WOOD)
+    },
+];
 
 /// The block properties of the backports.
-pub static BLOCKS: [BlockProps; 1] = ROWS;
+pub static BLOCKS: [BlockProps; 3] = ROWS;
 
 /// The properties of a backport block id (`None` for any other id, including a reserved id nothing uses yet).
 #[inline]
@@ -112,7 +121,12 @@ const fn item(id: i32) -> ItemProps {
     ItemProps { id, max_stack_size: 64, max_damage: 0, has_custom_data: false }
 }
 
-static ITEMS: [ItemProps; 1] = [item(INVERTED_DETECTOR)];
+/// (The colour is the item's damage, so a stack of glass is told apart by it: `has_custom_data`.)
+const fn coloured_item(id: i32) -> ItemProps {
+    ItemProps { id, max_stack_size: 64, max_damage: 0, has_custom_data: true }
+}
+
+static ITEMS: [ItemProps; 3] = [coloured_item(STAINED_GLASS), coloured_item(STAINED_GLASS_PANE), item(INVERTED_DETECTOR)];
 
 /// `Item.BY_ID[id]` of a backport block item.
 pub fn item_props(id: i32) -> Option<&'static ItemProps> {
@@ -140,6 +154,49 @@ pub fn in_creative(b: Backports, id: i32) -> bool {
 /// The English name of a backport block's item (`/give`'s feedback, the anvil's rename check).
 pub fn display_name(id: i32) -> Option<&'static str> {
     u16::try_from(id).ok().and_then(ids::block_by_id).map(|d| d.name)
+}
+
+/// The name of a backport block's item of metadata `meta` ("Red Stained Glass"; the other blocks have one name).
+pub fn display_name_meta(id: i32, meta: i32) -> Option<&'static str> {
+    match id {
+        STAINED_GLASS => Some(GLASS_NAMES[(meta & 15) as usize]),
+        STAINED_GLASS_PANE => Some(PANE_NAMES[(meta & 15) as usize]),
+        _ => display_name(id),
+    }
+}
+
+/// The 16 colours of stained glass in metadata order (the wool colours; 1.6.4's dye names).
+pub const COLOURS: [&str; 16] = [
+    "White", "Orange", "Magenta", "Light Blue", "Yellow", "Lime", "Pink", "Gray", "Light Gray", "Cyan", "Purple", "Blue", "Brown", "Green", "Red", "Black",
+];
+pub const GLASS_NAMES: [&str; 16] = [
+    "White Stained Glass", "Orange Stained Glass", "Magenta Stained Glass", "Light Blue Stained Glass", "Yellow Stained Glass", "Lime Stained Glass",
+    "Pink Stained Glass", "Gray Stained Glass", "Light Gray Stained Glass", "Cyan Stained Glass", "Purple Stained Glass", "Blue Stained Glass",
+    "Brown Stained Glass", "Green Stained Glass", "Red Stained Glass", "Black Stained Glass",
+];
+pub const PANE_NAMES: [&str; 16] = [
+    "White Stained Glass Pane", "Orange Stained Glass Pane", "Magenta Stained Glass Pane", "Light Blue Stained Glass Pane", "Yellow Stained Glass Pane",
+    "Lime Stained Glass Pane", "Pink Stained Glass Pane", "Gray Stained Glass Pane", "Light Gray Stained Glass Pane", "Cyan Stained Glass Pane",
+    "Purple Stained Glass Pane", "Blue Stained Glass Pane", "Brown Stained Glass Pane", "Green Stained Glass Pane", "Red Stained Glass Pane",
+    "Black Stained Glass Pane",
+];
+
+/// `PaneBlock.shouldConnectTo` for what 1.6.4 does not know: a pane, iron bars or a stained pane join stained glass, and a stained pane joins the other
+/// panes and the bars (modern: every pane and bar joins every other). The rest of the rule (an opaque cube, the same block, glass) stays the caller's.
+/// `this` is the pane's block id, `other` the neighbour's.
+#[inline]
+pub const fn pane_joins(this: i32, other: i32) -> bool {
+    const fn is_pane(id: i32) -> bool {
+        id == 101 || id == 102 || id == STAINED_GLASS_PANE
+    }
+    other == STAINED_GLASS || (is_pane(this) && is_pane(other) && (this == STAINED_GLASS_PANE || other == STAINED_GLASS_PANE))
+}
+
+/// The wool / dye mapping: the stained glass colour (metadata) a dye item of damage `dye` gives (`BlockColored.getBlockFromDye`: the colours run the
+/// other way round, ink sac 0 = black 15 .. bone meal 15 = white 0).
+#[inline]
+pub const fn colour_of_dye(dye: i32) -> i32 {
+    !dye & 15
 }
 
 /// The world-stamp key of a block id (`ids::BlockDef::key`).
@@ -170,8 +227,31 @@ pub struct Recipe {
     pub result: (i32, i32, i32),
 }
 
-/// The crafting recipes of the backport blocks, tried after every vanilla one. (The inverted detector has none: it is made by a right-click.)
-pub static RECIPES: [Recipe; 0] = [];
+/// 8 glass around a dye make 8 stained glass of its colour.
+macro_rules! tint_recipe {
+    ($dye:expr) => {{
+        static RING: [Option<(i32, i32)>; 9] =
+            [Some((20, 0)), Some((20, 0)), Some((20, 0)), Some((20, 0)), Some((351, $dye)), Some((20, 0)), Some((20, 0)), Some((20, 0)), Some((20, 0))];
+        Recipe { feature: Feature::StainedGlass, pattern: Pattern::Shaped { width: 3, height: 3, items: &RING }, result: (STAINED_GLASS, 8, colour_of_dye($dye)) }
+    }};
+}
+
+/// 6 stained glass of one colour (two rows of three) make 16 panes of that colour.
+macro_rules! pane_recipe {
+    ($c:expr) => {{
+        static SIX: [Option<(i32, i32)>; 6] = [Some((STAINED_GLASS, $c)); 6];
+        Recipe { feature: Feature::StainedGlass, pattern: Pattern::Shaped { width: 3, height: 2, items: &SIX }, result: (STAINED_GLASS_PANE, 16, $c) }
+    }};
+}
+
+/// The crafting recipes of the backport blocks, tried after every vanilla one: stained glass (a ring of 8 glass round a dye, 8 pieces) and its panes
+/// (6 glass of one colour, 16 panes). (The inverted detector has none: it is made by a right-click.)
+pub static RECIPES: [Recipe; 32] = [
+    tint_recipe!(0), tint_recipe!(1), tint_recipe!(2), tint_recipe!(3), tint_recipe!(4), tint_recipe!(5), tint_recipe!(6), tint_recipe!(7),
+    tint_recipe!(8), tint_recipe!(9), tint_recipe!(10), tint_recipe!(11), tint_recipe!(12), tint_recipe!(13), tint_recipe!(14), tint_recipe!(15),
+    pane_recipe!(0), pane_recipe!(1), pane_recipe!(2), pane_recipe!(3), pane_recipe!(4), pane_recipe!(5), pane_recipe!(6), pane_recipe!(7),
+    pane_recipe!(8), pane_recipe!(9), pane_recipe!(10), pane_recipe!(11), pane_recipe!(12), pane_recipe!(13), pane_recipe!(14), pane_recipe!(15),
+];
 
 /// The result of the grid among `list`, for the backports `b` (the first recipe whose switch is on and whose pattern matches).
 pub fn craft_among(list: &[Recipe], b: Backports, g: &Grid) -> Option<ItemStack> {
@@ -370,5 +450,95 @@ mod tests {
         assert!(smelt_among(&SMELT, Backports::none(), 12).is_none());
         assert!(smelt_among(&SMELT, Backports::all(), 13).is_none());
         assert!(smelting_result(12).is_none() && smelting_xp(205).is_none());
+    }
+
+    fn grid_of(rows: [[Option<(i32, i32)>; 3]; 3]) -> Vec<Option<ItemStack>> {
+        rows.iter().flatten().map(|c| c.map(|(id, m)| ItemStack::new(id, 1, m))).collect()
+    }
+
+    fn crafted(b: Backports, items: &[Option<ItemStack>]) -> Option<(i32, i32, i32)> {
+        craft(b, &Grid { width: 3, height: 3, items }).map(|r| (r.id, r.size, r.metadata))
+    }
+
+    #[test]
+    fn eight_glass_round_a_dye_make_eight_stained_glass_of_its_wool_colour() {
+        let on = Backports::none().with(Feature::StainedGlass, true);
+        let g = Some((20, 0));
+        for dye in 0..16 {
+            let items = grid_of([[g, g, g], [g, Some((351, dye)), g], [g, g, g]]);
+            assert_eq!(crafted(on, &items), Some((STAINED_GLASS, 8, 15 - dye)), "dye {dye}");
+            assert_eq!(colour_of_dye(dye), 15 - dye);
+            assert_eq!(crafted(Backports::none(), &items), None, "off: no recipe");
+            assert_eq!(crafted(Backports::none().with(Feature::Sponge, true), &items), None, "another switch");
+        }
+        // the ends of the wool mapping: ink sac = black (15), bone meal = white (0), rose red = red (14), lapis = blue (11)
+        let ring = |d| grid_of([[g, g, g], [g, Some((351, d)), g], [g, g, g]]);
+        assert_eq!(crafted(on, &ring(0)).map(|r| r.2), Some(15));
+        assert_eq!(crafted(on, &ring(15)).map(|r| r.2), Some(0));
+        assert_eq!(crafted(on, &ring(1)).map(|r| r.2), Some(14));
+        assert_eq!(crafted(on, &ring(4)).map(|r| r.2), Some(11));
+        // not a ring: seven glass, the dye off centre, another item in the middle
+        assert_eq!(crafted(on, &grid_of([[g, g, g], [g, Some((351, 1)), None], [g, g, g]])), None);
+        assert_eq!(crafted(on, &grid_of([[Some((351, 1)), g, g], [g, g, g], [g, g, g]])), None);
+        assert_eq!(crafted(on, &grid_of([[g, g, g], [g, Some((280, 0)), g], [g, g, g]])), None);
+        assert_eq!(crafted(on, &grid_of([[None; 3]; 3])), None, "an empty grid");
+    }
+
+    #[test]
+    fn six_stained_glass_of_one_colour_make_sixteen_panes_of_it() {
+        let on = Backports::none().with(Feature::StainedGlass, true);
+        for c in 0..16 {
+            let s = Some((STAINED_GLASS, c));
+            for items in [grid_of([[s, s, s], [s, s, s], [None; 3]]), grid_of([[None; 3], [s, s, s], [s, s, s]])] {
+                assert_eq!(crafted(on, &items), Some((STAINED_GLASS_PANE, 16, c)), "colour {c}");
+                assert_eq!(crafted(Backports::none(), &items), None);
+            }
+        }
+        // two colours do not mix; plain glass is vanilla's recipe (not this table's); five are too few
+        let (a, b) = (Some((STAINED_GLASS, 1)), Some((STAINED_GLASS, 2)));
+        assert_eq!(crafted(on, &grid_of([[a, a, a], [a, a, b], [None; 3]])), None);
+        assert_eq!(crafted(on, &grid_of([[a, a, a], [a, a, None], [None; 3]])), None);
+        let glass = Some((20, 0));
+        assert_eq!(crafted(on, &grid_of([[glass; 3], [glass; 3], [None; 3]])), None, "6 glass -> 16 glass panes is the vanilla table's");
+        // the recipe table: 16 + 16 and every one is gated by the stained glass switch
+        assert_eq!(RECIPES.len(), 32);
+        assert!(RECIPES.iter().all(|r| r.feature == Feature::StainedGlass));
+        assert!(crafts(on, STAINED_GLASS) && crafts(on, STAINED_GLASS_PANE) && !crafts(Backports::none(), STAINED_GLASS) && !crafts(on, 205));
+        // a 2 x 2 grid (the inventory) cannot hold either
+        let two: [Option<ItemStack>; 4] = std::array::from_fn(|_| Some(ItemStack::new(20, 1, 0)));
+        assert!(craft(on, &Grid { width: 2, height: 2, items: &two }).is_none());
+    }
+
+    #[test]
+    fn the_stained_blocks_are_registered_with_the_colour_as_the_item_damage_and_a_name_per_colour() {
+        let on = Backports::none().with(Feature::StainedGlass, true);
+        for id in [STAINED_GLASS, STAINED_GLASS_PANE] {
+            assert!(item_props(id).unwrap().has_custom_data, "stacks of different colours do not merge");
+            assert!(in_creative(on, id) && !in_creative(Backports::none(), id));
+            assert_eq!(feature_of(id), Some(Feature::StainedGlass));
+        }
+        assert_eq!(display_name_meta(STAINED_GLASS, 14), Some("Red Stained Glass"));
+        assert_eq!(display_name_meta(STAINED_GLASS_PANE, 8), Some("Light Gray Stained Glass Pane"));
+        assert_eq!(display_name_meta(STAINED_GLASS, 17), Some("Red Stained Glass"), "the low four bits");
+        assert_eq!(display_name_meta(INVERTED_DETECTOR, 3), display_name(INVERTED_DETECTOR));
+        assert_eq!(crate::item_display_names::display_name(STAINED_GLASS, 0), "White Stained Glass");
+        assert_eq!(crate::item_display_names::display_name(STAINED_GLASS_PANE, 15), "Black Stained Glass Pane");
+        for (i, (g, p)) in GLASS_NAMES.iter().zip(PANE_NAMES.iter()).enumerate() {
+            assert_eq!(*g, format!("{} Stained Glass", COLOURS[i]));
+            assert_eq!(*p, format!("{} Stained Glass Pane", COLOURS[i]));
+        }
+    }
+
+    #[test]
+    fn panes_join_stained_glass_and_the_stained_pane_joins_the_other_panes() {
+        for pane in [101, 102, STAINED_GLASS_PANE] {
+            assert!(pane_joins(pane, STAINED_GLASS), "{pane} joins stained glass");
+            assert!(!pane_joins(pane, 20) && !pane_joins(pane, 1) && !pane_joins(pane, 0), "the rest of the rule is the caller's");
+        }
+        for other in [101, 102, STAINED_GLASS_PANE] {
+            assert!(pane_joins(STAINED_GLASS_PANE, other) && pane_joins(other, STAINED_GLASS_PANE), "{other}");
+        }
+        assert!(!pane_joins(102, 101) && !pane_joins(101, 102), "1.6.4: a glass pane and iron bars do not join");
+        assert!(!pane_joins(1, STAINED_GLASS_PANE), "only panes join");
     }
 }
