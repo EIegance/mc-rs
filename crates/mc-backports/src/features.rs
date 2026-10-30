@@ -61,7 +61,7 @@ const TABLE: [(Feature, &str, Option<u8>); 30] = [
     (Feature::ExplosionDrops, "bp_explosion_drops", None),
     (Feature::Sponge, "bp_sponge", Some(9)),
     (Feature::Fishing, "bp_fishing", Some(10)),
-    (Feature::FishingEnchants, "bp_fishing_enchants", None),
+    (Feature::FishingEnchants, "bp_fishing_enchants", Some(19)),
     (Feature::Leads, "bp_leads", Some(11)),
     (Feature::Boats, "bp_boats", Some(12)),
     (Feature::InvertedDetector, "bp_inverted_detector", Some(13)),

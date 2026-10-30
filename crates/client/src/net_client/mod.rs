@@ -388,7 +388,7 @@ impl Remote {
     /// The handshake of `ConnectScreen` (`HandshakePacket(78, username, address, port)`) over the opened socket.
     pub fn new(mut conn: Connection, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
         // (a server we join over the network is vanilla until its `MCRS|Ext` says otherwise; the integrated server's setting must not linger)
-        mc_core::bp_ext::mushroom::set_subtypes(false);
+        mc_core::bp_ext::set_process_flags(mc_backports::Backports::none());
         mc_core::bp_ext::render::set(mc_backports::Backports::none());
         conn.send(&Handshake { version: 78, username: JString::from(username), address: JString::from(host), port });
         conn.flush();
@@ -591,7 +591,7 @@ impl Remote {
         // (BP-1: the backports the server runs and this client predicts: tool speeds, the placement of the mushroom items; version 1 has none)
         self.backports = mc_backports::Backports::from_flags(backports);
         world.backports = self.backports;
-        mc_core::bp_ext::mushroom::set_subtypes(self.backports.is(mc_backports::Feature::MushroomSilk));
+        mc_core::bp_ext::set_process_flags(self.backports);
         mc_core::bp_ext::render::set(self.backports);
     }
 
@@ -601,6 +601,15 @@ impl Remote {
         let Some((bobber, hooked)) = data.and_then(mc_net::hook_channel::decode) else { return };
         if let Some(mc_core::entity::Entity::Bobber(b)) = self.entities.map.get_mut(&bobber).map(|r| &mut r.entity) {
             b.hooked_entity = (hooked >= 0).then_some(hooked as u64);
+        }
+    }
+
+    /// `MCRS|Bite` of the server (`bp_fishing`): the fish at a modern bobber bites, so the bobber is pulled down as the server's is. A bobber or message that is
+    /// not known is ignored.
+    fn bite_message(&mut self, data: Option<&[u8]>) {
+        let Some((bobber, biting)) = data.and_then(mc_net::hook_channel::decode_bite) else { return };
+        if let Some(mc_core::entity::Entity::Bobber(b)) = self.entities.map.get_mut(&bobber).map(|r| &mut r.entity) {
+            b.modern.get_or_insert_with(Default::default).biting = biting;
         }
     }
 
@@ -1153,6 +1162,11 @@ impl Remote {
             }
             63 => {
                 let p: Particle = raw.parse();
+                if p.count == 0 {
+                    // (ours, as in modern Minecraft: one particle at the place, its velocity the offsets times the speed; 1.6.4's server never sends a count of 0)
+                    let s = p.velocityScale as f64;
+                    ev.push(Event::Particle { name: p.r#type.to_string(), x: p.x as f64, y: p.y as f64, z: p.z as f64, vx: p.velocityX as f64 * s, vy: p.velocityY as f64 * s, vz: p.velocityZ as f64 * s });
+                }
                 for _ in 0..p.count {
                     let (var3, var5, var7) = (self.random.next_gaussian() * p.velocityX as f64, self.random.next_gaussian() * p.velocityY as f64, self.random.next_gaussian() * p.velocityZ as f64);
                     let s = p.velocityScale as f64;
@@ -1265,6 +1279,9 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_net::hook_channel::CHANNEL {
                     self.hook_message(p.data.as_deref());
+                }
+                if p.channel.to_string() == mc_net::hook_channel::BITE_CHANNEL {
+                    self.bite_message(p.data.as_deref());
                 }
                 if p.channel.to_string() == mc_net::biome_channel::CHANNEL {
                     self.biomes_message(p.data.as_deref(), world, ev);

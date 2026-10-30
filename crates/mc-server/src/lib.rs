@@ -1465,7 +1465,7 @@ impl Server {
             o.world.backports = b;
         }
         self.net().backports = b;
-        mc_core::bp_ext::mushroom::set_subtypes(b.is(mc_backports::Feature::MushroomSilk));
+        mc_core::bp_ext::set_process_flags(b);
     }
 
     /// The extension `enderman-griefing`: sets [`World::enderman_griefing`] on the overworld, the Nether and the End. True is vanilla.

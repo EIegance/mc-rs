@@ -1146,7 +1146,7 @@ impl Menu<'_> {
                 }
                 r
             } else if slot != 1 && slot != 0 {
-                if crate::world::World::smelting_result_of(orig.id).is_some() {
+                if crate::world::World::smelting_result_for(&orig).is_some() {
                     self.move_item_from_slot(slot, &mut st, 0, 1, false)
                 } else if crate::world::World::furnace_fuel_time(&Some(orig.clone())) > 0 {
                     self.move_item_from_slot(slot, &mut st, 1, 2, false)

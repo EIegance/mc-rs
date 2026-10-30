@@ -273,7 +273,9 @@ impl World {
             self.moving_block_drop_items(x, y, z);
             return;
         }
-        match drop_rule(id, meta) {
+        // (`bp_sponge`: a wet sponge drops itself as a wet sponge)
+        let rule = if id == 19 && self.backports.is(mc_backports::Feature::Sponge) { Drop::Item(19, meta & 1) } else { drop_rule(id, meta) };
+        match rule {
             Drop::Nothing => {}
             Drop::Item(item, damage) => {
                 if !(self.random.next_float() > luck) && item > 0 {

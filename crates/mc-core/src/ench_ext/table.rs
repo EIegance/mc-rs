@@ -73,7 +73,8 @@ pub fn table_accepts(cfg: &EnchConfig, stack: &ItemStack) -> bool {
 pub fn quality(cfg: &EnchConfig, entries: &[Entry]) -> f64 {
     let mut q = 0.0;
     for e in entries {
-        let i = index_of_id(e.id).expect("an enchantment of 1.6.4");
+        // (an enchantment the rework knows nothing of - Luck of the Sea, Lure - adds nothing to the quality)
+        let Some(i) = index_of_id(e.id) else { continue };
         q += cfg.quality_value[i] * ipow(f64::from(e.level) / f64::from(enchant::max_level(e.id)), cfg.quality_level_exponent);
     }
     q + cfg.quality_extra_bonus * (entries.len() as i64 - 1) as f64

@@ -27,6 +27,10 @@ pub struct Context {
     pub by_player: bool,
     pub on_fire: bool,
     pub states: Vec<(&'static str, i32)>,
+    /// Luck (a fishing rod's Luck of the Sea level): an entry's weight is `max(floor(weight + quality * luck), 0)`; 0 leaves every weight as written.
+    pub luck: f32,
+    /// A fishing hook floats in open water (`Cond::OpenWater`).
+    pub open_water: bool,
 }
 
 impl Context {
@@ -263,6 +267,9 @@ const MAX_DEPTH: usize = 8;
 /// The id of an enchantment named by its config name (`sharpness`) or number.
 pub fn enchantment_id(name: &str) -> Option<i32> {
     let n = name.strip_prefix("minecraft:").unwrap_or(name);
+    if let Some(id) = crate::bp_ext::fishing::id_by_name(n) {
+        return Some(id);
+    }
     if let Ok(id) = n.parse::<i32>() {
         return item::enchantments_all().iter().any(|e| e.id == id).then_some(id);
     }
@@ -295,6 +302,7 @@ impl Engine<'_> {
             Cond::RandomChanceLooting { chance, per_level } => self.random.next_float() < (*chance + self.ctx.looting as f64 * *per_level) as f32,
             Cond::KilledByPlayer => self.ctx.by_player,
             Cond::OnFire(b) => self.ctx.on_fire == *b,
+            Cond::OpenWater(b) => self.ctx.open_water == *b,
             Cond::State { state, min, max } => self.ctx.state(state).is_some_and(|v| v >= *min && v <= *max),
             Cond::RandomInt { bound, looting_bound, test, value } => {
                 let b = bound.saturating_add(looting_bound.saturating_mul(self.ctx.looting));
@@ -443,7 +451,16 @@ impl Engine<'_> {
             }
         }
         let avail: Vec<usize> = (0..pool.entries.len()).filter(|&i| self.conds_ok(&pool.entries[i].conditions)).collect();
-        let total: i64 = avail.iter().map(|&i| pool.entries[i].weight as i64).sum();
+        // (modern `getWeight(luck)`: `max(floor(weight + quality * luck), 0)`; with no luck the weight as written, so the 1.6.4 tables are untouched)
+        let weight_of = |i: usize| -> i32 {
+            let e = &pool.entries[i];
+            if self.ctx.luck == 0.0 {
+                e.weight
+            } else {
+                ((e.weight as f32 + e.quality as f32 * self.ctx.luck).floor() as i32).max(0)
+            }
+        };
+        let total: i64 = avail.iter().map(|&i| weight_of(i) as i64).sum();
         if avail.is_empty() || total <= 0 {
             return;
         }
@@ -453,7 +470,7 @@ impl Engine<'_> {
             let mut r = self.random.next_int_bounded(total.min(i32::MAX as i64) as i32);
             let mut pick = avail[avail.len() - 1];
             for &i in &avail {
-                r -= pool.entries[i].weight;
+                r -= weight_of(i);
                 if r < 0 {
                     pick = i;
                     break;

@@ -43,9 +43,9 @@ textures/blocks/bp_glass_pane_top_red.png	jar	1.12.2	assets/minecraft/textures/b
 textures/blocks/bp_glass_pane_top_black.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_black.png	b0536d74823834110c06bad1f7333aa5824ec590	tint:black:glass_pane_top	bp_stained_glass
 # modern sponge (BP-6)
 textures/blocks/bp_sponge_wet.png	jar	1.12.2	assets/minecraft/textures/blocks/sponge_wet.png	b68abce016256287fd8d60088e572d205a08b82a	sprite:sponge	bp_sponge
-sound/bp/sponge/absorb1.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb1.ogg	225b26ba6d8842e364ace9d8b0c64831c18c16e7	none	bp_sponge
-sound/bp/sponge/absorb2.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb2.ogg	b7d69f7b5bb8c1b16592f831a7eb21b8ca35bcab	none	bp_sponge
-sound/bp/sponge/absorb3.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb3.ogg	b75918507a7a30d84baa72b6279dfd30139d956c	none	bp_sponge
+sound/bp/sponge/absorb1.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb1.ogg	225b26ba6d8842e364ace9d8b0c64831c18c16e7	sound:random.drink	bp_sponge
+sound/bp/sponge/absorb2.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb2.ogg	b7d69f7b5bb8c1b16592f831a7eb21b8ca35bcab	sound:random.drink	bp_sponge
+sound/bp/sponge/absorb3.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb3.ogg	b75918507a7a30d84baa72b6279dfd30139d956c	sound:random.drink	bp_sponge
 # observers (BP-13): the 1.13 textures (user 2026-10-29)
 textures/blocks/bp_observer_front.png	jar	1.13.2	assets/minecraft/textures/block/observer_front.png	bb8d916944d84d878e5fb1880ec8e3cdf5e792d3	sprite:dispenser_front	bp_observer
 textures/blocks/bp_observer_back.png	jar	1.13.2	assets/minecraft/textures/block/observer_back.png	bd0aca21936889faa6c59cf4a625356fc6234355	sprite:furnace_top	bp_observer

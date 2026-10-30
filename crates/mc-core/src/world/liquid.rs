@@ -101,6 +101,11 @@ impl World {
         if block::by_id(id).is_none() {
             return; // air or an unregistered id: BY_ID is null
         }
+        // `bp_sponge` (`SpongeBlock.neighborChanged`): water that flows against a sponge is soaked up
+        if id == 19 && self.backports.is(mc_backports::Feature::Sponge) {
+            self.sponge_try_absorb(x, y, z);
+            return;
+        }
         if in_bits(&NEIGHBOR_NOOP_BITS, id) {
             return;
         }

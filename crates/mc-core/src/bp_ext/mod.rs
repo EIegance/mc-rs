@@ -6,6 +6,7 @@
 pub mod arrow;
 pub mod building;
 pub mod explosion;
+pub mod fishing;
 pub mod ghast;
 pub mod mushroom;
 pub mod pets;
@@ -13,6 +14,16 @@ pub mod pick_nbt;
 pub mod recipes;
 pub mod render;
 pub mod rod;
+pub mod sponge;
 pub mod stats;
 pub mod tempt;
 pub mod tools;
+
+/// Sets the process-wide switches of the backports whose items and recipes are read where no world is at hand (the huge mushroom and sponge subtypes,
+/// the fishing enchantments): the server calls it when it starts with its set, a client with the set its server announced (and with none when it joins a
+/// server over the network, until the announcement comes).
+pub fn set_process_flags(b: mc_backports::Backports) {
+    mushroom::set_subtypes(b.is(mc_backports::Feature::MushroomSilk));
+    sponge::set_active(b.is(mc_backports::Feature::Sponge));
+    fishing::set_enchants_active(b.is(mc_backports::Feature::FishingEnchants));
+}

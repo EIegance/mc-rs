@@ -4344,6 +4344,8 @@ pub struct BobberEntity {
     pub lerp_steps: i32,
     pub lerp: (f64, f64, f64, f64, f64),
     pub lerp_velocity: (f64, f64, f64),
+    /// `bp_fishing`: the modern hook's state (`crate::bp_ext::fishing`). `None` is 1.6.4's bobber.
+    pub modern: Option<crate::bp_ext::fishing::ModernHook>,
 }
 
 impl BobberEntity {
@@ -4373,6 +4375,7 @@ impl BobberEntity {
             lerp_steps: 0,
             lerp: (0.0, 0.0, 0.0, 0.0, 0.0),
             lerp_velocity: (0.0, 0.0, 0.0),
+            modern: None,
         }
     }
 

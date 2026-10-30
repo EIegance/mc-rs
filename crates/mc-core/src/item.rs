@@ -5,7 +5,7 @@
 //! below 4096 are block items; vanilla's last item is 2267). Mod data on a stack goes in tag keys that contain `:`
 //! (`"mymod:key"`). No vanilla key does, so a vanilla export strips them by that rule alone.
 
-use crate::item_table::{EnchantmentProps, ItemProps, LootProps, DUNGEON_LOOT, ENCHANTMENTS_ALL, ITEMS};
+use crate::item_table::{EnchantmentProps, ItemProps, LootProps, DUNGEON_LOOT, ITEMS};
 use crate::math_helper;
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 use mc_jvm::JavaRandom;
@@ -20,17 +20,24 @@ static MUSHROOM_SUBTYPE_ITEMS: [ItemProps; 2] = [
     ItemProps { id: 100, max_stack_size: 64, max_damage: 0, has_custom_data: true },
 ];
 
+/// The sponge item while `bp_sponge` is on: damage 1 is the wet sponge, which stays apart from the dry ones in a stack.
+static SPONGE_SUBTYPE_ITEM: ItemProps = ItemProps { id: 19, max_stack_size: 64, max_damage: 0, has_custom_data: true };
+
 /// `Item.BY_ID[id]` (None for unregistered ids: null in the original).
 pub fn by_id(id: i32) -> Option<&'static ItemProps> {
     if (id == 99 || id == 100) && crate::bp_ext::mushroom::subtypes() {
         return Some(&MUSHROOM_SUBTYPE_ITEMS[(id - 99) as usize]);
+    }
+    if id == 19 && crate::bp_ext::sponge::active() {
+        return Some(&SPONGE_SUBTYPE_ITEM);
     }
     ITEMS.binary_search_by_key(&id, |p| p.id).ok().map(|i| &ITEMS[i])
 }
 
 /// `Enchantment.ALL`.
 pub fn enchantments_all() -> &'static [EnchantmentProps] {
-    &ENCHANTMENTS_ALL
+    // (`bp_fishing_enchants`: Luck of the Sea and Lure after the 22 of 1.6.4 while the switch is on)
+    crate::bp_ext::fishing::enchantments_all()
 }
 
 /// `ItemStack`: id, size (count), metadata (damage) and the optional tag.

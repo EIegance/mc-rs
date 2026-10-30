@@ -799,6 +799,8 @@ impl World {
             265 | 331 => 0.7,
             336 => 0.3,
             351 | 406 => 0.2,
+            // the dried sponge (`bp_sponge`; no other recipe makes one)
+            19 if crate::bp_ext::sponge::active() => crate::bp_ext::sponge::SMELT_XP,
             _ => 0.0,
         }
     }
@@ -860,10 +862,18 @@ impl World {
         }
     }
 
+    /// The recipe of a stack: 1.6.4's by item id, and (`bp_sponge`, [`crate::bp_ext::sponge::active`]) the wet sponge, which smelts to a dry one.
+    pub fn smelting_result_for(input: &ItemStack) -> Option<ItemStack> {
+        if input.id == crate::bp_ext::sponge::SPONGE {
+            return (input.metadata & crate::bp_ext::sponge::WET != 0 && crate::bp_ext::sponge::active()).then(|| ItemStack::new(19, 1, 0));
+        }
+        Self::smelting_result(input.id)
+    }
+
     /// `FurnaceBlockEntity.canCook`.
-    fn furnace_can_cook(f: &crate::block_entity::FurnaceBlockEntity) -> bool {
+    pub(super) fn furnace_can_cook(f: &crate::block_entity::FurnaceBlockEntity) -> bool {
         let Some(input) = &f.inventory[0] else { return false };
-        let Some(result) = Self::smelting_result(input.id) else { return false };
+        let Some(result) = Self::smelting_result_for(input) else { return false };
         match &f.inventory[2] {
             None => true,
             Some(out) => {
@@ -879,9 +889,14 @@ impl World {
     }
 
     /// `FurnaceBlockEntity.finishCooking`.
-    fn furnace_finish_cooking(f: &mut crate::block_entity::FurnaceBlockEntity) {
+    pub(super) fn furnace_finish_cooking(f: &mut crate::block_entity::FurnaceBlockEntity) {
         if Self::furnace_can_cook(f) {
-            let result = Self::smelting_result(f.inventory[0].as_ref().expect("input").id).expect("recipe");
+            let input_stack = f.inventory[0].as_ref().expect("input");
+            let result = Self::smelting_result_for(input_stack).expect("recipe");
+            // `bp_sponge` (`AbstractFurnaceBlockEntity.burn`): a wet sponge dried with an empty bucket in the fuel slot fills the bucket
+            if input_stack.id == crate::bp_ext::sponge::SPONGE && f.inventory[1].as_ref().is_some_and(|s| s.id == crate::bp_ext::sponge::BUCKET) {
+                f.inventory[1] = Some(ItemStack::new(crate::bp_ext::sponge::WATER_BUCKET, 1, 0));
+            }
             match &mut f.inventory[2] {
                 None => f.inventory[2] = Some(result.copy()),
                 Some(out) if out.id == result.id => out.size += 1,

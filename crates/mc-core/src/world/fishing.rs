@@ -118,7 +118,7 @@ impl World {
     }
 
     /// `FishingBobberEntity.remove()`: removed, and the thrower's `fishingBobber` cleared (unconditionally).
-    fn bobber_remove(&mut self, t: &mut BobberEntity) {
+    pub(super) fn bobber_remove(&mut self, t: &mut BobberEntity) {
         t.base.removed = true;
         self.bobber_clear_thrower(t.thrower);
     }
@@ -195,6 +195,11 @@ impl World {
                 }
                 _ => t.hooked_entity = None,
             }
+        }
+        // `bp_fishing`: the modern hook's states, wobble and wait
+        if self.modern_fishing() {
+            self.bobber_modern_tick(t, true, lx, lz);
+            return;
         }
         if t.shake > 0 {
             t.shake -= 1;
@@ -413,6 +418,14 @@ impl World {
             t.pitch %= 360.0;
             return;
         }
+        // `bp_fishing`: the same flight and wobble as the server's modern hook (a hooked bobber is drawn on its entity)
+        if self.modern_fishing() {
+            if t.hooked_entity.is_none() {
+                let (lx, lz) = (t.base.x, t.base.z);
+                self.bobber_modern_tick(t, false, lx, lz);
+            }
+            return;
+        }
         if t.shake > 0 {
             t.shake -= 1;
         }
@@ -554,17 +567,30 @@ impl World {
         };
         if let Some(bid) = p.fish_hook {
             let Some(Entity::Bobber(mut b)) = self.entity_map.remove(&bid) else { panic!("a fishing bobber that is gone but still held is not ported") };
+            let modern = b.modern.is_some();
             let damage = self.bobber_retrieve(&mut b, p);
             self.entity_map.insert(bid, Entity::Bobber(b));
+            if modern {
+                // (`bp_fishing`: modern's `FISHING_BOBBER_RETRIEVE`, whatever the reel pulled in)
+                let pitch = 0.4f32 / (self.random.next_float() * 0.4f32 + 0.8f32);
+                let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
+                self.entity_notify(EntityEvent::Sound { name: "bp.bobber.retrieve", x, y, z, volume: 1.0f32, pitch, except: None });
+            }
             if self.take_damage_and_break(p, sel, damage) {
                 self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + FISHING_ROD, amount: 1 });
             }
         } else {
-            let r = self.item_random.as_ref().expect("Item.random (unseeded, static) is not pinned");
-            let pitch = 0.4f32 / (r.next_float() * 0.4f32 + 0.8f32);
+            let modern = self.modern_fishing();
+            let pitch = if modern {
+                // (`bp_fishing`: modern's `FISHING_BOBBER_THROW`, with the world's Random)
+                0.4f32 / (self.random.next_float() * 0.4f32 + 0.8f32)
+            } else {
+                let r = self.item_random.as_ref().expect("Item.random (unseeded, static) is not pinned");
+                0.4f32 / (r.next_float() * 0.4f32 + 0.8f32)
+            };
             let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
-            self.entity_notify(EntityEvent::Sound { name: "random.bow", x, y, z, volume: 0.5f32, pitch, except: None });
-            let b = self.new_bobber_by(p);
+            self.entity_notify(EntityEvent::Sound { name: if modern { "bp.bobber.castfast" } else { "random.bow" }, x, y, z, volume: 0.5f32, pitch, except: None });
+            let b = if modern { self.new_modern_bobber_by(p) } else { self.new_bobber_by(p) };
             let id = self.add_entity_id(Entity::Bobber(b)).expect("a fishing bobber that could not be added is not ported");
             p.fish_hook = Some(id);
         }
@@ -580,29 +606,41 @@ impl World {
     /// `FishingBobberEntity.retrieve()`: pulls a hooked entity towards the thrower (3), or, when a fish was biting
     /// (`fishTravelTimer > 0`), adds a raw fish flying to the thrower and an experience orb (1 to 6) at the thrower, with
     /// the fish-caught statistic (1); 2 when the bobber sits in the ground. The bobber is removed.
+    /// Pulls the entity `h` a bobber hooks towards the thrower: `bp_rod_pull`'s modern pull (`(thrower - hook) * 0.1`), else 1.6.4's with its lift. Modern
+    /// fishing (`bp_fishing`) pulls the modern way too.
+    pub(super) fn bobber_pull_hooked(&mut self, b: &BobberEntity, p: &mut PlayerEntity, h: u64) {
+        let (dx, dy, dz) = (p.base.x - b.base.x, p.base.y - b.base.y, p.base.z - b.base.z);
+        let d = sqrt_d(dx * dx + dy * dy + dz * dz) as f64;
+        // (a modern hook pulls the modern way whether or not `bp_rod_pull` is on)
+        let backports = self.backports.with(mc_backports::Feature::RodPull, self.backports.is(mc_backports::Feature::RodPull) || b.modern.is_some());
+        let target = if h == p.base.id { Some(&mut p.base) } else { self.entity_map.get_mut(&h).map(|e| e.base_mut()) };
+        if let Some(e) = target {
+            // bp_rod_pull (bp_ext::rod): modern's pull; 1.6.4's d * 0.1 with the lift when off
+            let (px, py, pz) = crate::bp_ext::rod::pull(backports, dx, dy, dz, sqrt_d(d) as f64 * 0.08);
+            e.velocity_x += px;
+            e.velocity_y += py;
+            e.velocity_z += pz;
+        }
+        if backports.is(mc_backports::Feature::RodPull) {
+            // a hooked player's client moves itself: it needs the velocity (packet 28 to it and its trackers)
+            match self.entity_map.get_mut(&h) {
+                Some(Entity::Player(hp)) => hp.base.damaged = true,
+                // a TNT's velocity goes to the clients now, not at its next tracker interval
+                Some(Entity::PrimedTnt(t)) => t.base.velocity_dirty = true,
+                // (a dropped item a modern hook caught: the same)
+                Some(Entity::Item(i)) if b.modern.is_some() => i.base.velocity_dirty = true,
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn bobber_retrieve(&mut self, b: &mut BobberEntity, p: &mut PlayerEntity) -> i32 {
+        if b.modern.is_some() {
+            return self.bobber_modern_retrieve(b, p);
+        }
         let mut wear = 0;
         if let Some(h) = b.hooked_entity {
-            let (dx, dy, dz) = (p.base.x - b.base.x, p.base.y - b.base.y, p.base.z - b.base.z);
-            let d = sqrt_d(dx * dx + dy * dy + dz * dz) as f64;
-            let backports = self.backports;
-            let target = if h == p.base.id { Some(&mut p.base) } else { self.entity_map.get_mut(&h).map(|e| e.base_mut()) };
-            if let Some(e) = target {
-                // bp_rod_pull (bp_ext::rod): modern's pull; 1.6.4's d * 0.1 with the lift when off
-                let (px, py, pz) = crate::bp_ext::rod::pull(backports, dx, dy, dz, sqrt_d(d) as f64 * 0.08);
-                e.velocity_x += px;
-                e.velocity_y += py;
-                e.velocity_z += pz;
-            }
-            if backports.is(mc_backports::Feature::RodPull) {
-                // a hooked player's client moves itself: it needs the velocity (packet 28 to it and its trackers)
-                match self.entity_map.get_mut(&h) {
-                    Some(Entity::Player(hp)) => hp.base.damaged = true,
-                    // a TNT's velocity goes to the clients now, not at its next tracker interval
-                    Some(Entity::PrimedTnt(t)) => t.base.velocity_dirty = true,
-                    _ => {}
-                }
-            }
+            self.bobber_pull_hooked(b, p, h);
             wear = 3;
         } else if b.fish_travel_timer > 0 {
             // (ST-6) a content pack's fishing table gives the catch; 1.6.4 always lands a raw fish

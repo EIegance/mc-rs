@@ -73,6 +73,8 @@ mod egg_baby;
 pub mod signs;
 mod projectiles;
 mod fishing;
+mod fishing_modern;
+mod bp_sponge;
 pub mod client_ticks;
 pub mod client_mobs;
 mod potions;
@@ -347,6 +349,9 @@ pub enum EntityEvent {
     GameEventTo { player: u64, event: i32 },
     /// An `EntityEventPacket` to the player itself only (the network handler's `sendPacket`).
     SelfStatus { player: u64, status: i8 },
+    /// `bp_fishing` (modern `ServerLevel.sendParticles`, a `ParticleS2CPacket` to the players within 32 blocks): count 0 is one particle at the place with the
+    /// offsets times `speed` as its velocity; above 0 that many, scattered by the offsets, with a speed of `speed`.
+    Particle { name: &'static str, x: f64, y: f64, z: f64, ox: f32, oy: f32, oz: f32, speed: f32, count: i32 },
     /// `ServerWorld.tickWeather`: `isRaining()` changed - a `GameEventPacket` to every player (`begin`: it started, event
     /// 1; else it stopped, event 2).
     RainChanged { begin: bool },
@@ -693,6 +698,8 @@ pub struct World {
     /// The backports in force (`bp_ext`, BP-1). None (the default) is vanilla 1.6.4: every hook tests it first and changes nothing. A server sets it
     /// from its settings; a client's world takes the set its server announced (`MCRS|Ext` v2), so it predicts only what its server does.
     pub backports: mc_backports::Backports,
+    /// `bp_sponge`: a sponge is soaking up water right now (its removals tell the sponge's neighbours; the nested change is ignored).
+    pub(crate) sponge_busy: bool,
     /// `bp_pet_death`: named pets that died since the last entity tick, told to their owners then ([`crate::bp_ext::pets`]).
     pub pet_deaths: Vec<crate::bp_ext::pets::PetDeathNote>,
     /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
@@ -1127,6 +1134,7 @@ impl World {
             loot: None,
             dmd: None,
             backports: mc_backports::Backports::none(),
+            sponge_busy: false,
             pet_deaths: Vec::new(),
             server_relight: false,
             band_light_track: false,
@@ -2366,6 +2374,10 @@ impl World {
     /// The `onAdded` chain and what follows it in `WorldChunk.setBlockWithMetadataAt` (block entity, client bookkeeping, dirty log, golems).
     #[inline(always)]
     fn run_added_callbacks(&mut self, wx: i32, y: i32, wz: i32, id: i32, old: i32) {
+        // `bp_sponge` (`SpongeBlock.onPlace`, `WetSpongeBlock.onPlace`): a sponge that replaces another block soaks up water, a wet one dries in the Nether
+        if id == 19 && old != 19 && !self.is_multiplayer && self.backports.is(mc_backports::Feature::Sponge) {
+            self.sponge_on_added(wx, y, wz);
+        }
         // (`Chunk.setBlockWithMetadataAt`: `if (!this.world.isMultiplayer) block.onAdded(...)`)
         if !self.is_multiplayer && in_bitmap(&ADDED_CALLBACK_MAP, id) {
             if id != 0 && is_falling_block(id) {
@@ -3258,3 +3270,6 @@ mod bp4_tests;
 #[cfg(test)]
 #[path = "world/bp5_tests.rs"]
 mod bp5_tests;
+#[cfg(test)]
+#[path = "world/bp6_tests.rs"]
+mod bp6_tests;

@@ -23,6 +23,11 @@ pub const BLACKSMITH: &str = "minecraft:chests/village_blacksmith";
 pub const BONUS_CHEST: &str = "minecraft:chests/spawn_bonus_chest";
 pub const NETHER_FORTRESS: &str = "minecraft:chests/nether_bridge";
 pub const FISHING: &str = "minecraft:gameplay/fishing";
+/// `bp_fishing`: modern's catch categories (fish 85, junk 10, treasure 5) and the table of each.
+pub const FISHING_MODERN: &str = "minecraft:gameplay/fishing_modern";
+pub const FISHING_FISH: &str = "minecraft:gameplay/fishing/fish";
+pub const FISHING_JUNK: &str = "minecraft:gameplay/fishing/junk";
+pub const FISHING_TREASURE: &str = "minecraft:gameplay/fishing/treasure";
 
 type Row = (i32, i32, i32, i32, i32);
 
@@ -98,6 +103,67 @@ fn state(state: &str, min: i32, max: i32) -> Cond {
     Cond::State { state: state.into(), min, max }
 }
 
+/// An entry that is another table, with the weight and quality of a catch category.
+fn category(table: &str, weight: i32, quality: i32, conditions: Vec<Cond>) -> Entry {
+    Entry { kind: EntryKind::Table(table.to_string()), weight, quality, conditions, functions: Vec::new() }
+}
+
+/// Modern's `gameplay/fishing`: one pick of junk (10, quality -2), treasure (5, quality +2, only in open water) or fish (85, quality -1). Luck of the
+/// Sea adds `quality * level` to each weight, so luck turns junk and fish into treasure.
+fn modern_fishing() -> LootTable {
+    let entries = vec![
+        category(FISHING_JUNK, 10, -2, Vec::new()),
+        category(FISHING_TREASURE, 5, 2, vec![Cond::OpenWater(true)]),
+        category(FISHING_FISH, 85, -1, Vec::new()),
+    ];
+    LootTable { kind: Kind::Fishing.type_name().into(), pools: vec![Pool { entries, ..Pool::default() }], ..LootTable::default() }
+}
+
+/// `set_damage` to a fraction of the durability left (modern: 1.0 is undamaged).
+fn damaged(lo: f64, hi: f64) -> Func {
+    Func::new(FuncKind::SetDamage { damage: Num::Uniform(lo, hi) })
+}
+
+/// Modern's `gameplay/fishing/junk` with the items 1.6.4 has: lily pad 17, leather boots 10, leather 10, bone 10, water bottle 10, string 5, fishing
+/// rod 2, bowl 10, stick 5, ink sac 1 (ten of them), tripwire hook 10, rotten flesh 10. (Bamboo does not exist here.)
+fn fishing_junk() -> LootTable {
+    let mut boots = Entry::item_id(301, 0, 10);
+    boots.functions.push(damaged(0.0, 0.9));
+    let mut rod = Entry::item_id(346, 0, 2);
+    rod.functions.push(damaged(0.0, 0.9));
+    let mut ink = Entry::item_id(351, 0, 1);
+    ink.functions.push(Func::new(FuncKind::SetCount { count: Num::Const(10.0), add: false, max_per_looting: 0 }));
+    let entries = vec![
+        Entry::item_id(111, 0, 17),
+        boots,
+        Entry::item_id(334, 0, 10),
+        Entry::item_id(352, 0, 10),
+        Entry::item_id(373, 0, 10),
+        Entry::item_id(287, 0, 5),
+        rod,
+        Entry::item_id(281, 0, 10),
+        Entry::item_id(280, 0, 5),
+        ink,
+        Entry::item_id(131, 0, 10),
+        Entry::item_id(367, 0, 10),
+    ];
+    LootTable { kind: Kind::Fishing.type_name().into(), pools: vec![Pool { entries, ..Pool::default() }], ..LootTable::default() }
+}
+
+/// Modern's `gameplay/fishing/treasure` with the items 1.6.4 has: name tag, saddle, bow (worn down to at most a quarter of its durability, enchanted as at level 30), fishing rod (the same)
+/// and an enchanted book (level 30), each with weight 1. (The nautilus shell does not exist here.)
+fn fishing_treasure() -> LootTable {
+    let enchanted = || Func::new(FuncKind::EnchantWithLevels { levels: Num::Const(30.0) });
+    let mut bow = Entry::item_id(261, 0, 1);
+    bow.functions = vec![damaged(0.0, 0.25), enchanted()];
+    let mut rod = Entry::item_id(346, 0, 1);
+    rod.functions = vec![damaged(0.0, 0.25), enchanted()];
+    let mut book = Entry::item_id(340, 0, 1);
+    book.functions = vec![enchanted()];
+    let entries = vec![Entry::item_id(421, 0, 1), Entry::item_id(329, 0, 1), bow, rod, book];
+    LootTable { kind: Kind::Fishing.type_name().into(), pools: vec![Pool { entries, ..Pool::default() }], ..LootTable::default() }
+}
+
 /// The vanilla table `id`, built fresh (None for an id that is not one of [`VANILLA`]).
 pub fn build(id: &str) -> Option<LootTable> {
     use crate::structure::{fortress, mineshaft, stronghold, temple, village};
@@ -114,6 +180,10 @@ pub fn build(id: &str) -> Option<LootTable> {
         BONUS_CHEST => chest(ch, &crate::feature::BONUS_LOOT_ROWS, None, Num::Const(10.0), false),
         NETHER_FORTRESS => chest(ch, &fortress::LOOT_ROWS, None, uniform(2, 5), false),
         FISHING => LootTable { kind: Kind::Fishing.type_name().into(), pools: vec![item_pool(349, Vec::new())], ..LootTable::default() },
+        FISHING_MODERN => modern_fishing(),
+        FISHING_FISH => LootTable { kind: Kind::Fishing.type_name().into(), pools: vec![item_pool(349, Vec::new())], ..LootTable::default() },
+        FISHING_JUNK => fishing_junk(),
+        FISHING_TREASURE => fishing_treasure(),
         "minecraft:entities/zombie" => mob(vec![item_pool(367, vec![set_count(0, 2, 0), looting()])]),
         "minecraft:entities/zombie_pigman" => mob(vec![item_pool(367, vec![set_count(0, 1, 1)]), item_pool(371, vec![set_count(0, 1, 1)])]),
         "minecraft:entities/skeleton" => mob(vec![item_pool(262, vec![set_count(0, 2, 1)]), item_pool(352, vec![set_count(0, 2, 1)])]),
