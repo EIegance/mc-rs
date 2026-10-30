@@ -185,7 +185,7 @@ pub fn set_smooth(cur: &Value, sel: usize, on: bool) -> Option<Op> {
         return None;
     }
     get(cur, &curve_path(sel))?;
-    crate::shaping_ui::set_key(cur, &curve_path(sel), "smooth", on.then(|| json!(true)))
+    crate::shaping_ui::set_key(cur, &curve_path(sel), "smooth", on.then_some(json!(true)))
 }
 
 /// The shape presets: name, tooltip.
@@ -241,8 +241,11 @@ pub fn curve_of(noise: bool, pts: &[(f64, f64)], smooth: bool) -> mc_worldgen_co
     }
 }
 
+/// One drawn piece of the curve: from, to, too steep.
+pub type Seg = ((f64, f64), (f64, f64), bool);
+
 /// The plot's line: the points, or with `smooth` samples of the cubic between them (`flag` = the segment is steeper than a y curve may be).
-pub fn polyline(noise: bool, pts: &[(f64, f64)], smooth: bool, ax: &Axes) -> Vec<((f64, f64), (f64, f64), bool)> {
+pub fn polyline(noise: bool, pts: &[(f64, f64)], smooth: bool, ax: &Axes) -> Vec<Seg> {
     let (Some(first), Some(last)) = (pts.first().copied(), pts.last().copied()) else { return Vec::new() };
     let hc = curve_of(noise, pts, smooth);
     let mut out = vec![((ax.x0, first.1), (first.0, first.1), false)];

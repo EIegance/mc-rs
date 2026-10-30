@@ -307,7 +307,6 @@ const GREEN: Color32 = Color32::from_rgb(110, 210, 120);
 const ORANGE: Color32 = Color32::from_rgb(240, 170, 70);
 const CYAN: Color32 = Color32::from_rgb(90, 200, 230);
 const YELLOW: Color32 = Color32::from_rgb(240, 225, 90);
-const PINK: Color32 = Color32::from_rgb(235, 130, 200);
 
 fn f64_at(cur: &Value, path: &str) -> Option<f64> {
     get(cur, path)?.as_f64()
@@ -850,9 +849,7 @@ mod tests {
         let ctx = egui::Context::default();
         let e = shaped();
         let hs = biome_handles(e.doc(), 0, &env());
-        let mut st = State::default();
-        st.hover = Some("base".into());
-        st.drag = Some(Drag { id: "peak".into(), pos: [90.0, 150.0, 100.0], ..Drag::default() });
+        let st = State { hover: Some("base".into()), drag: Some(Drag { id: "peak".into(), pos: [90.0, 150.0, 100.0], ..Drag::default() }) };
         crate::ui_pages::test_frame(&ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(egui::vec2(RECT_W, RECT_H), egui::Sense::click_and_drag());
             let painter = ui.painter_at(r);
