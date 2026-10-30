@@ -370,6 +370,26 @@ def step_clean_merged(c):
             c.say(f"[land] {ln}")
 
 
+def step_clean_branch_dirs(c):
+    """After the push: the snapshot and target dirs of the branches this land merged (remote.clean_branch_dirs: exact names of
+    worktree-<dir> branches) on the land's VM and on the other VMs that answer. Report only: the land is pushed already, so a
+    failure is logged and the land stays LANDED."""
+    import remote
+    if not any(remote.branch_snap(b) for b in c.merged):
+        return
+    for vm in dict.fromkeys([c.args.vm, *remote.AUTO_VMS]):
+        try:
+            if vm_available(vm):
+                rc, lines = remote.clean_branch_dirs(vm, c.merged)
+            else:
+                rc, lines = 255, [f"{vm}: does not answer, branch dirs not cleaned"]
+        except (Exception, SystemExit) as e:  # remote.py exits on a git / ssh error: logged, never a failure of the land
+            rc, lines = 1, [f"{vm}: branch dirs not cleaned ({e})"]
+        c.say(f"[land] clean-branch-dirs {vm} (rc {rc})")
+        for ln in lines:
+            c.say(f"[land] {ln}")
+
+
 def live_agent_ids(c):
     ids = []
     for block in c.git("worktree", "list", "--porcelain")[1].split("\n\n"):
@@ -619,6 +639,7 @@ STEPS = [
     ("verify", step_verify, lambda c: c.args.full and not c.args.no_verify),
     ("screens", step_screens, lambda c: c.args.full and not c.args.no_screens),
     ("push", step_push, lambda c: not c.args.no_push),
+    ("clean-branch-dirs", step_clean_branch_dirs, lambda c: not c.args.no_push and bool(c.merged)),
 ]
 
 
