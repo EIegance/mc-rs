@@ -600,6 +600,8 @@ impl Entities {
                     n.speed_boost = o.speed_boost;
                     n.in_water = o.in_water;
                     n.base.first_tick = o.base.first_tick;
+                    // (a lead on the boat: a packet of its own sets it)
+                    (n.leashed, n.leash_holder, n.leash_holder_nid) = (o.leashed, o.leash_holder, o.leash_holder_nid);
                 }
                 (Entity::Minecart(n), Entity::Minecart(o)) => {
                     let (x, y, z, yaw) = (o.base.x, o.base.y, o.base.z, o.base.yaw);
@@ -841,6 +843,11 @@ impl Entities {
             m.living.leashed = known;
             m.living.leash_holder = known.then_some(holder as u64);
             m.living.leash_holder_nid = if known { holder } else { -1 };
+        } else if let Entity::Boat(b) = &mut r.entity {
+            // (`bp_leads`: a led boat)
+            b.leashed = known;
+            b.leash_holder = known.then_some(holder as u64);
+            b.leash_holder_nid = if known { holder } else { -1 };
         }
     }
 
@@ -1083,6 +1090,10 @@ impl Entities {
             if let Entity::PathMob(m) = &mut r.entity {
                 if m.living.leash_holder == Some(id as u64) {
                     (m.living.leashed, m.living.leash_holder, m.living.leash_holder_nid) = (false, None, -1);
+                }
+            } else if let Entity::Boat(b) = &mut r.entity {
+                if b.leash_holder == Some(id as u64) {
+                    (b.leashed, b.leash_holder, b.leash_holder_nid) = (false, None, -1);
                 }
             }
         }
@@ -2363,6 +2374,27 @@ mod tests {
         e.data(6, &Some(vec![Some(SyncedEntry { type_: 0, id: 16, value: Some(SyncedValue::Byte(1)), dirty: true })]));
         let Entity::PathMob(m) = &e.map[&6].entity else { unreachable!() };
         assert!(m.living.leashed && m.living.leash_holder == Some(5));
+    }
+
+    /// `bp_leads`: a boat can be the led end of a lead; the holder leaving, or a data packet for the boat, behaves as for a mob.
+    #[test]
+    fn a_lead_ties_a_boat_to_its_holder_until_the_holder_is_gone() {
+        let mut e = Entities::new();
+        assert!(e.add_object(5, 77, (9 * 32, 4 * 32, 9 * 32), 0, 0, (0, 0, 0), 0));
+        assert!(e.add_object(7, 1, (12 * 32, 4 * 32, 9 * 32), 0, 0, (0, 0, 0), 0));
+        e.leash(7, 5);
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!(b.leashed && b.leash_holder == Some(5) && b.leash_holder_nid == 5);
+        e.data(7, &Some(vec![Some(SyncedEntry { type_: 0, id: 17, value: Some(SyncedValue::Int(3)), dirty: true })]));
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!(b.leashed && b.leash_holder == Some(5), "a data packet keeps the lead");
+        e.leash(7, -1);
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!(!b.leashed && b.leash_holder.is_none() && b.leash_holder_nid == -1);
+        e.leash(7, 5);
+        e.remove(5);
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!(!b.leashed && b.leash_holder.is_none());
     }
 
     /// The dragon's flight history, its wings and the crystal that heals it are the client's own tick; a data packet does not reset them.

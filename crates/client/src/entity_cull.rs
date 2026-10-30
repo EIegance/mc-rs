@@ -107,6 +107,7 @@ impl Culler<'_> {
             let holder = match e {
                 Entity::PathMob(m) if m.living.leashed => m.living.leash_holder,
                 Entity::Bat(m) if m.living.leashed => m.living.leash_holder,
+                Entity::Boat(m) if m.leashed => m.leash_holder,
                 _ => None,
             };
             if let Some(shape) = holder.and_then(|id| (self.shape_of)(id)) {

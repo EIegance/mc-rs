@@ -865,7 +865,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
             // MobRenderer.render: renderRiders draws the lead after the model
             if let Some(h) = m.living.leashed.then_some(m.living.leash_holder).flatten().and_then(|id| (v.holder)(id)) {
-                render_leash(ctx, &m.base, &m.living, &h, d, v.partial);
+                let l = &m.living;
+                render_leash(ctx, LeashEnd { width: m.base.width, height: m.base.height, pos: (m.base.x, m.base.y, m.base.z), last: (l.last_x, l.last_y, l.last_z), body_yaw: (l.last_body_yaw, l.body_yaw), foot_dy: 0.0 }, &h, d, v.partial);
             }
         }
         Entity::Bat(b) => {
@@ -908,6 +909,11 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
         Entity::Boat(b) => {
             let yaw = lerp_f(b.last_yaw, b.base.yaw, v.partial);
             crate::vehicle_render::render_boat(ctx, b, yaw, d, v);
+            // (`bp_leads`: the lead of a led boat, the mob renderer's rope from the boat's side; the boat's y is the middle of its box)
+            if let Some(h) = b.leashed.then_some(b.leash_holder).flatten().and_then(|id| (v.holder)(id)) {
+                let end = LeashEnd { width: b.base.width, height: 0.0, pos: (b.base.x, b.base.y, b.base.z), last: (b.last_x, b.last_y, b.last_z), body_yaw: (b.last_yaw, b.base.yaw), foot_dy: -(b.base.height as f64) * 0.5 };
+                render_leash(ctx, end, &h, d, v.partial);
+            }
         }
         Entity::Firework(_) => crate::vehicle_render::render_item_sprite(ctx, "fireworks", d, v),
     }
@@ -3712,14 +3718,26 @@ fn render_leash_knot(ctx: &mut Ctx, d: (f64, f64, f64)) {
     unsafe { gl::PopMatrix() };
 }
 
+/// What `MobRenderer.renderRiders` reads of the led entity; a boat (`bp_leads`) gives the same numbers from its own fields. `foot_dy` is the
+/// distance from the entity's `y` down to where its feet are (0 for a mob).
+#[derive(Clone, Copy)]
+struct LeashEnd {
+    width: f32,
+    height: f32,
+    pos: (f64, f64, f64),
+    last: (f64, f64, f64),
+    body_yaw: (f32, f32),
+    foot_dy: f64,
+}
+
 /// `MobRenderer.renderRiders`: the lead from the mob's side to its holder, two strips of 24 segments sagging in the middle, brown
 /// and dark brown by turns. `d` is the mob's place relative to the camera.
-fn render_leash(ctx: &mut Ctx, mob: &EntityBase, l: &LivingBase, h: &LeashHolder, d: (f64, f64, f64), partial: f32) {
+fn render_leash(ctx: &mut Ctx, mob: LeashEnd, h: &LeashHolder, d: (f64, f64, f64), partial: f32) {
     use mc_jvm::strict_trig::{cos as dcos, sin as dsin};
     let lerp = |from: f64, to: f64, amount: f64| from + (to - from) * amount;
     let half = (partial * 0.5f32) as f64;
     let rad = (std::f64::consts::PI / 180.0) as f32 as f64;
-    let var50 = d.1 - (1.6 - mob.height as f64) * 0.5;
+    let var50 = d.1 + mob.foot_dy - (1.6 - mob.height as f64) * 0.5;
     let var12 = lerp(h.angles.0 as f64, h.angles.1 as f64, half) * rad;
     let var14 = lerp(h.angles.2 as f64, h.angles.3 as f64, half) * rad;
     let mut var16 = dcos(var12);
@@ -3736,12 +3754,12 @@ fn render_leash(ctx: &mut Ctx, mob: &EntityBase, l: &LivingBase, h: &LeashHolder
     let var24 = lerp(h.last.0, h.pos.0, t) - var16 * 0.7 - var18 * 0.5 * var22;
     let var26 = lerp(h.last.1 + eye * 0.7, h.pos.1 + eye * 0.7, t) - var20 * 0.5 - 0.25;
     let var28 = lerp(h.last.2, h.pos.2, t) - var18 * 0.7 + var16 * 0.5 * var22;
-    let var30 = lerp(l.last_body_yaw as f64, l.body_yaw as f64, t) * rad + std::f64::consts::PI / 2.0;
+    let var30 = lerp(mob.body_yaw.0 as f64, mob.body_yaw.1 as f64, t) * rad + std::f64::consts::PI / 2.0;
     var16 = dcos(var30) * mob.width as f64 * 0.4;
     var18 = dsin(var30) * mob.width as f64 * 0.4;
-    let var32 = lerp(l.last_x, mob.x, t) + var16;
-    let var34 = lerp(l.last_y, mob.y, t);
-    let var36 = lerp(l.last_z, mob.z, t) + var18;
+    let var32 = lerp(mob.last.0, mob.pos.0, t) + var16;
+    let var34 = lerp(mob.last.1, mob.pos.1, t) + mob.foot_dy;
+    let var36 = lerp(mob.last.2, mob.pos.2, t) + var18;
     let var49 = d.0 + var16;
     let var51 = d.2 + var18;
     let var38 = (var24 - var32) as f32 as f64;

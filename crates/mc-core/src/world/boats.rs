@@ -120,6 +120,8 @@ impl World {
             return;
         }
         self.portal_resume = false;
+        // (`bp_leads`: a led boat is towed, or let go)
+        self.boat_update_leash(b);
         if b.damaged_timer > 0 {
             b.damaged_timer -= 1;
             b.synced_touched |= 1;
@@ -214,6 +216,7 @@ impl World {
             b.base.velocity_z *= 0.99f32 as f64;
         } else if !b.base.removed {
             b.base.removed = true;
+            self.boat_detach_leash(b, true, true);
             let base = b.base.clone();
             for _ in 0..3 {
                 self.entity_drop_stack(&base, ItemStack::new(5, 1, 0), 0.0);
@@ -580,6 +583,8 @@ impl World {
                     let base = b.base.clone();
                     self.entity_drop_stack(&base, ItemStack::new(BOAT_ITEM, 1, 0), 0.0);
                 }
+                // (`bp_leads`: the lead of a destroyed boat drops)
+                self.boat_detach_leash(b, true, !creative);
                 b.base.removed = true;
             }
         }
