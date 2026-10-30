@@ -58,6 +58,9 @@ Work fast and stay in scope.
   root. Never delete a worktree or a target dir you did not create. Delete your VM target dirs when done
   (`preland.py` does it unless `--keep`; PC mode has none; never delete `target/preland`).
 - Don't read CLAUDE.md, docs/DECISIONS.md, docs/history/* or docs/PERF.md whole; grep.
+- **Bump `mc_update::COMPAT`** (crates/mc-update/src/lib.rs) when your slice adds a block or item id, a new or changed packet /
+  channel, or a world format change: servers offer updates only to clients with a LOWER compat (v0.6.24 shipped new blocks
+  on compat 1 and older clients were not prompted).
 - Never edit `docs/QUEUE.md` (the coordinator owns it; agent edits there conflicted at every land). Put status notes in
   your report and decision file.
 - Big edits: write a Python edit script with the Write tool and run it.
