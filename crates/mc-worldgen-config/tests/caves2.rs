@@ -91,7 +91,8 @@ fn the_new_kinds_round_trip_through_files_and_change_the_hash() {
     // each new option moves the hash
     let mut seen = std::collections::BTreeSet::new();
     seen.insert(cfg.content_hash());
-    let edits: Vec<Box<dyn Fn(&mut WorldgenConfig)>> = vec![
+    type Edit = Box<dyn Fn(&mut WorldgenConfig)>;
+    let edits: Vec<Edit> = vec![
         Box::new(|c| c.gen.deep.carvers.extra[0].pillars = 0.9),
         Box::new(|c| c.gen.deep.carvers.extra[0].rules[0].chance = 0.9),
         Box::new(|c| c.gen.deep.carvers.extra[0].rules[1].inside = false),
