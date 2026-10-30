@@ -1002,10 +1002,11 @@ impl World {
         l.death_ticks += 1;
         if l.death_ticks == 20 {
             if mob_xp && l.player_hit_timer > 0 && !l.baby && self.game_rules.get_bool("doMobLoot") {
+                // (ST-6) the table's experience, else the mob's own
                 let table_xp = self.mob_table_xp(e, l);
-                let mut xp = match l.xp_drop {
-                    // (ST-6) the table's experience
-                    _ if table_xp.is_some() => table_xp.unwrap_or(0),
+                let own = table_xp.unwrap_or(l.xp_drop);
+                let mut xp = match own {
+                    _ if table_xp.is_some() => own,
                     -1 => 1 + self.random.next_int_bounded(3),
                     // MobEntity.getXpDrop: 1 .. 3 more for every piece of equipment that is not a sure drop
                     n if n > 0 => {
