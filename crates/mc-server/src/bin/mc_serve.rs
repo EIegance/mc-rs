@@ -211,7 +211,7 @@ fn main() {
         stats_survival_only: s.stats_survival_only,
         enchanting_rework,
         mob_difficulty,
-        worldgen: s.worldgen.then(|| new_world_preset),
+        worldgen: s.worldgen.then_some(new_world_preset),
         worldgen_bounds: (s.worldgen_height == "tall").then_some(mc_worldgen_config::WorldBounds::TALL),
         content_packs: s.content_packs,
         max_players: max,
