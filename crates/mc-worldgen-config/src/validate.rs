@@ -57,6 +57,9 @@ pub fn is_generatable_block(id: i32) -> bool {
 }
 
 const MAX_Y: i32 = 256;
+/// The lowest row and one over the highest row of the tallest world (`WorldBounds::TALL`): the range of a feature rule's `y`.
+const DEEPEST_Y: i32 = -128;
+const TALLEST_Y: i32 = 512;
 /// The largest sand / clay / gravel patch size that stays inside the chunks a population has loaded: the origin lies 8..=23 blocks into
 /// the chunk's 32-block square and the disc radius is at most `size - 1`, so `size - 1 <= 8`.
 pub const MAX_SAFE_PATCH: i32 = 9;
@@ -535,7 +538,10 @@ impl Validator<'_> {
             let q = format!("{p}.decoration.features[{i}]");
             self.count(&format!("{q}.count"), r.count, 0.0, MAX_RULE_COUNT);
             if let Some(y) = r.y {
-                self.y_range(&format!("{q}.y"), y);
+                // (WG-BF1) a rule of a vertical biome reaches the deep and the high band: the rows of the tallest world
+                if y.min < DEEPEST_Y || y.max > TALLEST_Y || y.min >= y.max {
+                    self.err(&format!("{q}.y"), format!("y range must satisfy {DEEPEST_Y} <= min < max <= {TALLEST_Y} (got {}..{})", y.min, y.max));
+                }
             }
             if r.block.is_some() && !r.feature.takes_block() {
                 self.err(&format!("{q}.block"), format!("only an ore rule has a block ({} does not)", r.feature.id()));

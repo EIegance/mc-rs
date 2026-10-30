@@ -33,7 +33,14 @@ impl VeinFeature {
     /// (`((b + 0.5 - c) / half)^2`, a division each) depend on one coordinate only, so they are computed once per
     /// cell column / row / layer of the step's box instead of once per cell; each cell then costs two additions and
     /// two comparisons. The values are the same doubles, the sums are formed in the same order.
+    #[inline]
     pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        self.place_from(world, random, x, y, z, 0)
+    }
+
+    /// [`VeinFeature::place`] with the lowest row a block may be placed in (`place` = 0, the vanilla floor; the feature rules of a band biome in the deep
+    /// band pass the band's bottom, WG-BF1).
+    pub fn place_from(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32, floor: i32) -> bool {
         let size = self.size;
         let angle = random.next_float() * PI_F;
         // `x + 8 + sin * size / 8.0F`: int + float is computed in float, then widened to double.
@@ -68,7 +75,7 @@ impl VeinFeature {
                 continue; // (the plain loops would not run)
             }
             if nx > SPAN as i64 || ny > SPAN as i64 || nz > SPAN as i64 {
-                self.cells_plain(world, (cx, cy, cz), (half_w, half_h), (min_x, min_y, min_z), (max_x, max_y, max_z));
+                self.cells_plain(world, (cx, cy, cz), (half_w, half_h), (min_x, min_y, min_z), (max_x, max_y, max_z), floor);
                 continue;
             }
             let (nx, ny, nz) = (nx as usize, ny as usize, nz as usize);
@@ -93,7 +100,7 @@ impl VeinFeature {
                             let by = min_y + ky as i32;
                             // (WG-D9: a vein never reaches below y 0, as in vanilla, where the world has no such rows; in a world with a deep band it would
                             // read it, generate it and store a section of it for every vein of the surface, ~5 % on the size of the world)
-                            if by < 0 {
+                            if by < floor {
                                 continue;
                             }
                             for (kz, &sz) in sq_z[..nz].iter().enumerate() {
@@ -113,7 +120,7 @@ impl VeinFeature {
     }
 
     /// One step's box with the plain loops (the reference's), for a box too large for [`VeinFeature::place`]'s tables.
-    fn cells_plain(&self, world: &mut World, c: (f64, f64, f64), half: (f64, f64), min: (i32, i32, i32), max: (i32, i32, i32)) {
+    fn cells_plain(&self, world: &mut World, c: (f64, f64, f64), half: (f64, f64), min: (i32, i32, i32), max: (i32, i32, i32), floor: i32) {
         let ((cx, cy, cz), (half_w, half_h)) = (c, half);
         let mut bx = min.0;
         while bx <= max.0 {
@@ -124,7 +131,7 @@ impl VeinFeature {
                 while by <= max.1 {
                     let dy = (by as f64 + 0.5 - cy) / half_h;
                     let dxy = dx2 + dy * dy;
-                    if dxy < 1.0 && by >= 0 {
+                    if dxy < 1.0 && by >= floor {
                         let mut bz = min.2;
                         while bz <= max.2 {
                             let dz = (bz as f64 + 0.5 - cz) / half_w;
@@ -494,13 +501,19 @@ pub struct LakeFeature {
 }
 
 impl LakeFeature {
-    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, mut y: i32, z: i32) -> bool {
+    #[inline]
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        self.place_from(world, random, x, y, z, 0)
+    }
+
+    /// [`LakeFeature::place`] over a floor row other than 0 (the lake needs 5 rows over it; a band biome in the deep band, WG-BF1).
+    pub fn place_from(&self, world: &mut World, random: &JavaRandom, x: i32, mut y: i32, z: i32, floor: i32) -> bool {
         let x0 = x - 8;
         let z0 = z - 8;
-        while y > 5 && world.is_air(x0, y, z0) {
+        while y > floor + 5 && world.is_air(x0, y, z0) {
             y -= 1;
         }
-        if y <= 4 {
+        if y <= floor + 4 {
             return false;
         }
         let y0 = y - 4;

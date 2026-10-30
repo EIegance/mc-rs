@@ -384,6 +384,13 @@ pub fn line_alpha(age: i32, focused: bool, opacity: f32) -> Option<i32> {
     Some((alpha as f32 * opacity) as i32)
 }
 
+/// The sent-history part of a line sent from the bed chat (`bed_chat_history`): the line joins the history as the normal chat's Enter adds
+/// it (`addRecentMessage`), and the history cursor moves to the new end, so Up brings the line back first (`go_through_history`).
+pub fn remember_bed_line(chat: &mut ChatGui, history_size: &mut i32, text: &str) {
+    chat.add_recent(text);
+    *history_size = chat.recent().len() as i32;
+}
+
 /// `ChatScreen`.
 pub struct ChatScreen {
     base: Base,
@@ -482,12 +489,17 @@ impl ChatScreen {
     }
 
     /// `SleepingChatScreen.keyPressed` for Enter: `sendChat(trimmed)` when not empty, the field is cleared and the scroll reset; the
-    /// line is not kept in the history and the screen stays open.
+    /// screen stays open. Vanilla keeps the line out of the sent history (Up cannot bring it back); with `bed_chat_history` (not vanilla,
+    /// default on) it joins the history as the normal chat's Enter does (`remember_bed_line`).
     pub fn send_line_and_clear(&mut self, ctx: &Ctx) {
         let text = self.field.text();
         let text = text.trim_matches(|c: char| c <= ' ');
         if !text.is_empty() {
-            self.chat.borrow_mut().outgoing.push(text.to_string());
+            let mut chat = self.chat.borrow_mut();
+            if crate::ext_options::bed_chat_history() {
+                remember_bed_line(&mut chat, &mut self.history_size, text);
+            }
+            chat.outgoing.push(text.to_string());
         }
         self.field.set_text(&ctx.font, "");
         self.chat.borrow_mut().reset_scroll();
@@ -800,6 +812,21 @@ mod tests {
         c.add_recent("b");
         c.add_recent("a");
         assert_eq!(c.recent(), ["a", "b", "a"]);
+    }
+
+    /// A line sent from the bed chat is the first one Up brings back: it is the newest sent line, and the cursor sits past it (the
+    /// `go_through_history` at `history_size - 1`). Sent twice in a row it is kept once.
+    #[test]
+    fn a_line_sent_from_bed_is_the_top_of_the_sent_history() {
+        let mut c = ChatGui::default();
+        c.add_recent("earlier");
+        let mut history_size = c.recent().len() as i32;
+        remember_bed_line(&mut c, &mut history_size, "in bed");
+        assert_eq!(c.recent().last().map(String::as_str), Some("in bed"));
+        assert_eq!(c.recent()[(history_size - 1) as usize], "in bed", "Up starts at the bed line");
+        remember_bed_line(&mut c, &mut history_size, "in bed");
+        assert_eq!(c.recent(), ["earlier", "in bed"]);
+        assert_eq!(history_size, 2);
     }
 
     #[test]
