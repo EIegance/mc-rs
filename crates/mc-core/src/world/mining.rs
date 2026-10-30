@@ -1452,6 +1452,12 @@ impl World {
                 self.set_block_metadata(x, y, z, f, 2);
                 self.name_placed_container(x, y, z, stack);
             }
+            // `bp_observer` (`ObserverBlock.getStateForPlacement`): facing away from the player (the side it watches is the way the player looks; its back,
+            // the output, is towards the player)
+            203 => {
+                let f = Self::piston_facing_for_placement(p, x, y, z);
+                self.set_block_metadata(x, y, z, [1, 0, 3, 2, 5, 4][f as usize], 2);
+            }
             // PistonBaseBlock.onPlaced: the facing, then checkExtended
             29 | 33 => {
                 let f = Self::piston_facing_for_placement(p, x, y, z);

@@ -226,6 +226,12 @@ impl World {
             151 | 205 => {
                 if direct { 0 } else { self.get_block_metadata(x, y, z) }
             }
+            // `bp_observer` (`ObserverBlock.getSignal` / `getDirectSignal`): 15 out of its back while powered (the asking block sits behind it, so the
+            // direction towards the observer is its facing)
+            203 => {
+                let m = self.get_block_metadata(x, y, z);
+                if m & 8 != 0 && m & 7 == dir { 15 } else { 0 }
+            }
             // RedstoneBlock: getSignal 15, no direct signal
             152 => {
                 if direct { 0 } else { 15 }

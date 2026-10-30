@@ -181,6 +181,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         7 | 84 | 95 | 107 | 116 | 122 | 146 | 147 | 148 | 151 | 154 | 158 => Drop::Item(id, 0),
         // an inverted daylight detector (`bp_ext::blocks`) gives a normal one
         205 => Drop::Item(151, 0),
+        // an observer drops itself (a pickaxe, as any stone block)
+        203 => Drop::Item(203, 0),
         // stained glass and its panes (`bp_ext::blocks`): nothing by themselves (glass and panes; silk touch keeps them)
         201 | 202 => Drop::Nothing,
         // the end portal frame (`getDropItem` 0: the chance roll, no item)

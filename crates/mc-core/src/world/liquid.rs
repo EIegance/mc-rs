@@ -174,8 +174,8 @@ impl World {
             96 => self.trapdoor_neighbor_changed(x, y, z, _neighbor),
             // DaylightDetectorBlock.neighborChanged: nothing
             151 | 205 => {}
-            // stained glass and its panes (`bp_ext::blocks`): `Block`'s no-op, like glass
-            201 | 202 => {}
+            // stained glass and its panes (`bp_ext::blocks`): `Block`'s no-op, like glass; the observer's (203) too (it watches shape changes, not neighbour updates)
+            201 | 202 | 203 => {}
             // CarpetBlock.neighborChanged -> tryBreak: drops and removeBlock over air
             171 => {
                 if self.get_block(x, y - 1, z) == 0 {
@@ -363,6 +363,8 @@ impl World {
             77 | 143 => self.button_tick(id, x, y, z),
             // DaylightDetectorBlock.tick: nothing
             151 | 205 => {}
+            // `bp_observer`: the observer's pulse (on after two ticks, off after two more)
+            203 => self.observer_tick(x, y, z),
             137 => self.command_block_tick(x, y, z),
             // RedstoneLampBlock.tick: a lit lamp without a signal goes out (flags 2)
             124 => {
