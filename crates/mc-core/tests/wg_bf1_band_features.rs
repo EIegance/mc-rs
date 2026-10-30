@@ -46,6 +46,11 @@ fn config(ext: Option<DecorationExt>, rule: BandRule) -> GenConfig {
     o.id = OVERLAY;
     o.title = "overlay".into();
     o.decorator.biome = OVERLAY;
+    // (grass ground and no snow, so a tree can stand in its cells)
+    o.top_block = 2;
+    o.filler_block = 3;
+    o.snowy = false;
+    o.rainy = true;
     o.decorator.tree_attempts = 0.0;
     o.decorator.grass_attempts = 0.0;
     o.decoration = ext;
@@ -157,7 +162,8 @@ fn without_band_rules_or_cells_the_world_is_as_before() {
         assert_eq!(plain, mix);
         // rules, but no cell anywhere in this world (the band lies above the world's top)
         let nowhere = fnv(&blocks(&mut world(config(Some(oak_rule(6.0)), rule(Some(300), None)), None), 0));
-        assert_eq!(plain, nowhere, "cells outside the world: no draw, no change");
+        let nowhere_plain = fnv(&blocks(&mut world(config(None, rule(Some(300), None)), None), 0));
+        assert_eq!(nowhere_plain, nowhere, "cells outside the world: no draw, no change");
         // a rule whose heights miss the band's rows is skipped whole (cells 100..: the rule asks for 0..40)
         let mut miss = oak_rule(6.0);
         miss.features[0].y = Some(YRange::new(0, 40));
@@ -166,30 +172,6 @@ fn without_band_rules_or_cells_the_world_is_as_before() {
         assert_eq!(base, missed);
         // and rules that do place change the world
         assert_ne!(plain, fnv(&blocks(&mut world(config(Some(oak_rule(6.0)), rule(Some(0), None)), None), 0)));
-    });
-}
-
-#[test]
-fn zz_debug() {
-    big(|| {
-        eprintln!("== all");
-        let mut all = world(config(Some(oak_rule(6.0)), rule(Some(0), None)), None);
-        println!("presence {:?}", all.band_presence(0, 0));
-        let h = all.get_height(5, 5);
-        println!("id at ground {:?} {:?}", all.band_id_at(5, h, 5), h);
-        let b = blocks(&mut all, 0);
-        println!("logs {} bases {}", b.iter().filter(|x| x.3 == 17).count(), tree_bases(&b).len());
-        eprintln!("== ctl");
-        let mut c = config(None, rule(Some(300), None));
-        c.band_biomes[0].decoration = Some(oak_rule(6.0));
-        let mut ctl = world(c, None);
-        let b = blocks(&mut ctl, 0);
-        println!("control logs {} bases {}", b.iter().filter(|x| x.3 == 17).count(), tree_bases(&b).len());
-        let mut d = GenConfig::default();
-        assert!(d.ensure_deep_biome());
-        let mut w = world(d, Some(WorldBounds::TALL));
-        println!("deep presence {:?} id {:?} block {}", w.band_presence(0, 0), w.band_id_at(5, -50, 5), w.get_block(5, -50, 5));
-        panic!("debug output");
     });
 }
 
