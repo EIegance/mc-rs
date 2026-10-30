@@ -1,0 +1,183 @@
+//! `bp_boats` on a world: the modern boat's tick (`AbstractBoat`: status, float, control, move) for the server and for the client that drives it,
+//! the mobs that climb in, and the server's acceptance of a driver's `MCRS|Vehicle` move. The numbers are in `bp_ext/boats.rs`.
+
+use super::*;
+use crate::bp_ext::boats::{self, Input, Status};
+use crate::entity::{Aabb, BoatEntity, Entity};
+use crate::math_helper::floor_d;
+
+fn ceil_i(v: f64) -> i32 {
+    v.ceil() as i32
+}
+
+/// What a driver's client tells the server about the boat it moved (`MCRS|Vehicle`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriveMove {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub velocity: (f64, f64, f64),
+    pub on_ground: bool,
+}
+
+impl World {
+    /// `AbstractBoat.checkInWater` / `isUnderwater` / `getGroundFriction` together (`getStatus`): sets the surface and the friction under it.
+    fn boat_modern_status(&mut self, b: &mut BoatEntity) -> Status {
+        let s = b.base.shape;
+        // isUnderwater: water over the top of the box
+        let d = s.max_y + 0.001;
+        let (x0, x1, z0, z1) = (floor_d(s.min_x), ceil_i(s.max_x), floor_d(s.min_z), ceil_i(s.max_z));
+        let (y0, y1) = (floor_d(s.max_y), ceil_i(d));
+        let mut under = false;
+        for x in x0..x1 {
+            for y in y0..y1 {
+                for z in z0..z1 {
+                    if self.get_material(x, y, z) == Material::Water {
+                        let meta = self.get_block_metadata(x, y, z);
+                        if d < y as f64 + boats::water_height(meta) {
+                            if meta != 0 {
+                                b.bp_water_level = s.max_y;
+                                return Status::UnderFlowingWater;
+                            }
+                            under = true;
+                        }
+                    }
+                }
+            }
+        }
+        if under {
+            b.bp_water_level = s.max_y;
+            return Status::UnderWater;
+        }
+        // checkInWater: water at the bottom of the box
+        let (y0, y1) = (floor_d(s.min_y), ceil_i(s.min_y + 0.001));
+        let mut level = f64::NEG_INFINITY;
+        let mut in_water = false;
+        for x in x0..x1 {
+            for y in y0..y1 {
+                for z in z0..z1 {
+                    if self.get_material(x, y, z) == Material::Water {
+                        let meta = self.get_block_metadata(x, y, z);
+                        let top = y as f64 + boats::water_height(meta);
+                        level = level.max(top);
+                        in_water |= s.min_y < top;
+                    }
+                }
+            }
+        }
+        b.bp_water_level = level;
+        if in_water {
+            return Status::InWater;
+        }
+        // getGroundFriction: something solid right under the box
+        let slice = Aabb::new(s.min_x, s.min_y - 0.001, s.min_z, s.max_x, s.min_y, s.max_z);
+        if self.get_block_collisions(&slice).is_empty() {
+            Status::InAir
+        } else {
+            let under = self.get_block(floor_d((s.min_x + s.max_x) / 2.0), floor_d(s.min_y - 0.001), floor_d((s.min_z + s.max_z) / 2.0));
+            b.bp_land_friction = boats::ground_friction(under);
+            Status::OnLand
+        }
+    }
+
+    /// One tick of the modern boat's own physics (client or server): where it floats, the friction and buoyancy, the keys of its driver (None: nobody
+    /// steers), then the move. Returns what `Entity.move` met.
+    pub(super) fn boat_modern_physics(&mut self, b: &mut BoatEntity, input: Option<Input>) -> (Vec<crate::entity::HazardOp>, bool) {
+        b.bp_old_status = b.bp_status;
+        b.bp_status = self.boat_modern_status(b);
+        let player = input.is_some();
+        let (inv, vy) = boats::float(b.bp_status, b.bp_water_level, b.base.shape.min_y, b.base.height as f64, b.base.velocity_y, b.bp_land_friction, player);
+        b.base.velocity_x *= inv as f64;
+        b.base.velocity_z *= inv as f64;
+        b.base.velocity_y = vy;
+        b.bp_delta_rotation *= inv;
+        b.bp_turned = 0.0;
+        if let Some(i) = input {
+            let (turn, push) = boats::control(&mut b.bp_delta_rotation, i);
+            b.base.yaw += turn;
+            b.bp_turned = turn;
+            if b.base.yaw.abs() > 3600.0 {
+                let shift = 3600.0f32.copysign(b.base.yaw);
+                b.base.yaw -= shift;
+                b.last_yaw -= shift;
+            }
+            let (px, pz) = boats::push_vector(b.base.yaw, push);
+            b.base.velocity_x += px;
+            b.base.velocity_z += pz;
+        }
+        b.pitch = 0.0;
+        b.base.in_water = b.in_water;
+        let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
+        self.move_entity_ex(&mut b.base, vx, vy, vz, false, true)
+    }
+
+    /// `BoatEntity.tick()` of the server for `bp_boats`, after the base tick, the lead and the damage timers.
+    pub(super) fn boat_modern_tick(&mut self, b: &mut BoatEntity) {
+        b.bp_moves = 0;
+        if b.bp_drive > 0 {
+            // the driver's client moves the boat (`MCRS|Vehicle`); the server only keeps up the rest of it
+            b.bp_drive -= 1;
+        } else {
+            // a player at the helm steers by its input fields; a mob aboard does not
+            let input = match self.rider_info(b.base.rider) {
+                Some(r) if r.living && matches!(b.base.rider.and_then(|id| self.entity_map.get(&id)), Some(Entity::Player(_))) => Some(Input::from_ride(r.sideways_speed, r.forward_speed)),
+                _ => None,
+            };
+            let (ops, fizz) = self.boat_modern_physics(b, input);
+            if self.boat_move_after(b, ops, fizz) {
+                return;
+            }
+        }
+        self.boat_pushes_and_blocks(b);
+        self.boat_modern_board(b);
+    }
+
+    /// Modern: a land mob that touches an empty boat climbs in (`AbstractBoat.tick`: `startRiding`). One rider only.
+    fn boat_modern_board(&mut self, b: &mut BoatEntity) {
+        if b.base.rider.is_some() || b.base.removed {
+            return;
+        }
+        let area = b.base.shape.grown(0.2, -0.01, 0.2);
+        for id in self.entities_in_box(Some(b.base.id), &area) {
+            let ok = matches!(self.entity_map.get(&id), Some(Entity::PathMob(m))
+                if boats::mob_can_board(m.kind) && m.base.vehicle.is_none() && m.base.rider.is_none() && !m.base.removed
+                    && m.base.width < boats::MAX_PASSENGER_WIDTH && m.living.health > 0.0);
+            if ok {
+                if let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&id) {
+                    m.base.riding_pitch_delta = 0.0;
+                    m.base.riding_yaw_delta = 0.0;
+                    m.base.vehicle = Some(b.base.id);
+                }
+                b.base.rider = Some(id);
+                return;
+            }
+        }
+    }
+
+    /// `MCRS|Vehicle` from the driver `player`: moves its boat to where the client put it, if the player rides a boat, the server has the switch on
+    /// and the move is within what a boat can do. True when taken.
+    pub fn boat_accept_drive(&mut self, player: u64, m: DriveMove) -> bool {
+        if !boats::on(self.backports) {
+            return false;
+        }
+        let Some(boat) = self.entity_map.get(&player).and_then(|e| e.base().vehicle) else { return false };
+        if !self.has_chunk((m.x.floor() as i32) >> 4, (m.z.floor() as i32) >> 4) {
+            return false;
+        }
+        let Some(Entity::Boat(b)) = self.entity_map.get_mut(&boat) else { return false };
+        if b.base.rider != Some(player) || b.bp_moves >= boats::MAX_MOVES_PER_TICK || !boats::move_is_sane((b.base.x, b.base.y, b.base.z), (m.x, m.y, m.z)) {
+            return false;
+        }
+        if !(m.yaw.is_finite() && m.velocity.0.is_finite() && m.velocity.1.is_finite() && m.velocity.2.is_finite()) {
+            return false;
+        }
+        b.bp_moves += 1;
+        b.bp_drive = boats::DRIVE_GRACE;
+        b.base.set_position(m.x, m.y, m.z);
+        b.base.yaw = m.yaw;
+        (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = m.velocity;
+        b.base.on_ground = m.on_ground;
+        true
+    }
+}

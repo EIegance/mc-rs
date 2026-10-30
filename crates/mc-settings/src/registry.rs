@@ -661,7 +661,7 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("bp-fishing-enchants"),
     bp("bp_leads", BackportGameplay, "Modern Leads", "Leads stretch, break and cut as in modern Minecraft, and can hold a boat.")
         .integrated("bp-leads"),
-    bp("bp_boats", BackportGameplay, "Modern Boats", "Boats steer with the movement keys, glide on ice and do not break on a bump; one rider, player or animal.")
+    bp("bp_boats", BackportGameplay, "Modern Boats", "Boats steer with A/D and go with W/S, move smoothly and do not break on a bump; one rider, player or animal.")
         .integrated("bp-boats"),
     // ---- Backports > New Blocks ----
     bp("bp_inverted_detector", NewBlocks, "Inverted Detectors", "Right-clicking a daylight detector inverts it: it is strongest at night.")

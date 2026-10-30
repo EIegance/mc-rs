@@ -28,6 +28,7 @@ const MINECART_ITEM: i32 = 328;
 pub(super) struct RiderInfo {
     pub living: bool,
     pub forward_speed: f32,
+    pub sideways_speed: f32,
     pub yaw: f32,
 }
 
@@ -69,10 +70,10 @@ impl World {
     pub(super) fn rider_info(&self, id: Option<u64>) -> Option<RiderInfo> {
         let e = self.entity_map.get(&id?)?;
         Some(match e {
-            Entity::Player(p) => RiderInfo { living: true, forward_speed: p.living.forward_speed, yaw: p.base.yaw },
-            Entity::PathMob(m) => RiderInfo { living: true, forward_speed: m.living.forward_speed, yaw: m.base.yaw },
-            Entity::Bat(m) => RiderInfo { living: true, forward_speed: m.living.forward_speed, yaw: m.base.yaw },
-            other => RiderInfo { living: false, forward_speed: 0.0, yaw: other.base().yaw },
+            Entity::Player(p) => RiderInfo { living: true, forward_speed: p.living.forward_speed, sideways_speed: p.living.sideways_speed, yaw: p.base.yaw },
+            Entity::PathMob(m) => RiderInfo { living: true, forward_speed: m.living.forward_speed, sideways_speed: m.living.sideways_speed, yaw: m.base.yaw },
+            Entity::Bat(m) => RiderInfo { living: true, forward_speed: m.living.forward_speed, sideways_speed: m.living.sideways_speed, yaw: m.base.yaw },
+            other => RiderInfo { living: false, forward_speed: 0.0, sideways_speed: 0.0, yaw: other.base().yaw },
         })
     }
 

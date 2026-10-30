@@ -19,6 +19,7 @@ pub mod hook_channel;
 pub mod packets;
 pub mod packets_gen;
 pub mod pick_channel;
+pub mod vehicle_channel;
 pub mod proto2;
 mod registry;
 pub mod skin_channel;

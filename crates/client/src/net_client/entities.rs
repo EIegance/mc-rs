@@ -459,6 +459,12 @@ pub struct Entities {
     pub own_id: Option<i32>,
     /// The local rider's `(forwardSpeed, yaw)` while the player rides a boat: what `BoatEntity.tick` reads.
     pub local_ride: Option<(f32, f32)>,
+    /// `bp_boats`: the local rider's sideways input (the left key positive), beside [`Entities::local_ride`]'s forward one.
+    pub local_ride_side: f32,
+    /// `bp_boats`: the move of the boat the local player drives, for the server (`MCRS|Vehicle`), taken by the connection after the tick.
+    pub vehicle_out: Option<mc_net::vehicle_channel::VehicleMove>,
+    /// `bp_boats`: how far the driven boat turned this tick and its heading; the driver's view follows it.
+    pub ride_turn: Option<(f32, f32)>,
     /// The local player's `(yaw, pitch)` as the horse it rides reads them (`HorseBaseEntity.moveRelative`: `rider.yaw`, `rider.pitch`),
     /// set by the game before the table's tick.
     pub own_look: Option<(f32, f32)>,
@@ -492,7 +498,7 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), next_seq: 1, own_seq: 0 }
+        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, local_ride_side: 0.0, vehicle_out: None, ride_turn: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), next_seq: 1, own_seq: 0 }
     }
 
     /// `Minecraft.respawnPlayer` (a death, or another dimension: `setWorld` then gives the new world its player before its
@@ -1142,7 +1148,10 @@ impl Entities {
             if simulated(&r.entity) {
                 lerp_velocity(&mut r.entity, v);
             } else if let Entity::Boat(b) = &mut r.entity {
-                World::boat_lerp_velocity(b, v);
+                // (`bp_boats`: the boat the local player drives has its own velocity; the server's lags behind it)
+                if !(b.bp_local && b.bp_modern) {
+                    World::boat_lerp_velocity(b, v);
+                }
             } else {
                 let b = r.entity.base_mut();
                 (b.velocity_x, b.velocity_y, b.velocity_z) = v;
@@ -1155,14 +1164,18 @@ impl Entities {
     pub fn attach(&mut self, rider: i32, vehicle: i32, own: i32) {
         let vehicle_known = vehicle >= 0 && self.map.contains_key(&vehicle);
         if rider == own {
-            if let Some(RemoteEntity { entity: Entity::Boat(b), .. }) = self.map.get_mut(&vehicle) {
-                b.empty = false;
-            }
             // `startRiding`: the vehicle it leaves has no rider; the one it takes has the player
             for r in self.map.values_mut() {
                 if r.entity.base().rider == Some(own as u64) {
                     r.entity.base_mut().rider = None;
+                    if let Entity::Boat(b) = &mut r.entity {
+                        b.bp_local = false;
+                    }
                 }
+            }
+            if let Some(RemoteEntity { entity: Entity::Boat(b), .. }) = self.map.get_mut(&vehicle) {
+                b.empty = false;
+                b.bp_local = true;
             }
             if vehicle_known {
                 if let Some(r) = self.map.get_mut(&vehicle) {
@@ -1399,6 +1412,14 @@ impl Entities {
             // PlayerEntity.rideTick of a rider on a pig: the angles and the body are the ones it had
             let kept = (r.entity.base().yaw, pitch_of(&r.entity));
             self.tick_body(world, &mut r, rider, particles);
+            // `bp_boats`: the boat the local player drives goes to the server, and the driver's view turns with it
+            if let Entity::Boat(b) = &r.entity {
+                if b.bp_local && b.bp_modern && !b.empty {
+                    let flags = if b.base.on_ground { mc_net::vehicle_channel::FLAG_ON_GROUND } else { 0 };
+                    self.vehicle_out = Some(mc_net::vehicle_channel::VehicleMove { id, x: b.base.x, y: b.base.y, z: b.base.z, yaw: b.base.yaw, velocity: (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z), flags });
+                    self.ride_turn = Some((b.bp_turned, b.base.yaw));
+                }
+            }
             // `LivingEntity.tickStatusEffects` of another entity: it has no effect list on this side, the swirl comes from the colour
             // (data 7) and the ambient flag (data 8) the server synced
             if let Some(color) = int(&r.data, 7).filter(|c| *c > 0) {
@@ -1480,6 +1501,8 @@ impl Entities {
                     self.map.get(&(rid as i32)).and_then(|ri| living_ref(&ri.entity).map(|l| (l.forward_speed, ri.entity.base().yaw)))
                 }
             });
+            b.bp_local = rider.is_some_and(|rid| Some(rid as i32) == self.own_id);
+            b.bp_keys = (self.local_ride_side, input.map_or(0.0, |i| i.0));
             let out = world.boat_client_tick(b, input);
             particles.extend(out);
             return;
