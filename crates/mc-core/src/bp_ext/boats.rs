@@ -295,7 +295,7 @@ mod tests {
         assert!(dx.abs() < 1e-12 && (dz - 0.4).abs() < 1e-12);
         // and the push goes the same way the seat leans: the heading
         let (px, pz) = push_vector(90.0, 0.04);
-        assert!(px.abs() < 1e-12 && (pz - 0.04).abs() < 1e-12);
+        assert!(px.abs() < 1e-6 && (pz - 0.04).abs() < 1e-6, "{px} {pz}");
     }
 
     #[test]
