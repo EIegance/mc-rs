@@ -29,7 +29,7 @@ Usage: windows ended at ~12 % and ~11 %, paced evenly.
   items, sign text, spawner mobs, note pitches.
 - **Servers:** `worldgen-preset` can name a pack in the server's `packs/` folder (Server Manager lists them).
 - **Enchanting rework:** hoes repair at the anvil, combine, and take Efficiency / Unbreaking / Fortune / Silk Touch.
-- **Loot tables (landing now):** rare drops, equipment drops, XP and the creeper's music disc are part of the tables too
+- **Loot tables:** rare drops, equipment drops, XP and the creeper's music disc are part of the tables too
   (vanilla still exact: 23 mob kinds and 67 oracle tests compared).
 
 ## Open / worth knowing
