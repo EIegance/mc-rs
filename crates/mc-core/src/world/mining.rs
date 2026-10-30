@@ -637,6 +637,8 @@ pub enum BlockUse {
     OpenAnvil(i32, i32, i32),
     /// `BeaconBlock.use`: true, `openBeaconMenu(blockEntity)`.
     OpenBeacon(i32, i32, i32),
+    /// `StonecutterBlock.use` (`bp_stonecutter`): true, the player opens the stonecutter menu.
+    OpenStonecutter(i32, i32, i32),
 }
 
 /// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
@@ -839,6 +841,10 @@ impl World {
             }
             if b.class == "AnvilBlock" {
                 return BlockUse::OpenAnvil(x, y, z);
+            }
+            if b.class == "StonecutterBlock" {
+                // `bp_stonecutter` (`StonecutterBlock.useWithoutItem`): true, the stonecutter menu opens (a placed one works whatever the switch says)
+                return BlockUse::OpenStonecutter(x, y, z);
             }
             if b.class == "EnderChestBlock" {
                 return if self.ender_chest_use(x, y, z) { BlockUse::OpenEnderChest(x, y, z) } else { BlockUse::Used };

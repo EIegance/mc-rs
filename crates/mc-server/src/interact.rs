@@ -725,6 +725,8 @@ impl Net {
                     self.open_beacon(world, idx, (bx, by, bz));
                 } else if let BlockUse::OpenAnvil(ax, ay, az) = used {
                     self.open_anvil(world, idx, (ax, ay, az));
+                } else if let BlockUse::OpenStonecutter(sx, sy, sz) = used {
+                    self.open_stonecutter(world, idx, (sx, sy, sz));
                 } else if let BlockUse::OpenEnderChest(ex, ey, ez) = used {
                     self.open_ender_chest(world, idx, (ex, ey, ez));
                 } else if used == BlockUse::Used {

@@ -1903,6 +1903,8 @@ impl Game {
                     7 => Some(MenuKind::Beacon(0, 0, 0)),
                     8 => Some(MenuKind::Anvil(0, 0, 0)),
                     9 => Some(MenuKind::Hopper(0, 0, 0)),
+                    // `bp_stonecutter` (window type 12, `mc_backports::ids::WINDOW_STONECUTTER`)
+                    12 => Some(MenuKind::Stonecutter(0, 0, 0)),
                     _ => None,
                 };
                 match kind_of {
@@ -1941,7 +1943,7 @@ impl Game {
                     }
                     // `handleOpenInventoryMenu`: a type the switch does not know, or a horse window whose animal the client does not know
                     // (`getEntity(ownerId) instanceof HorseBaseEntity` fails), does nothing - no screen, no `networkId`, no close packet
-                    None if kind == 11 || !(0..=11).contains(&kind) => {}
+                    None if kind == 11 || !(0..=12).contains(&kind) => {}
                     None => {
                         // (a window of a kind this client cannot show is closed again so the server does not wait on it)
                         r.net.send(&CloseInventoryMenu { id });

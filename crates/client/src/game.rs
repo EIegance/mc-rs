@@ -2188,7 +2188,8 @@ impl Game {
             84 => return meta != 0,
             _ => {}
         }
-        if matches!(id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138 | 116 | 117 | 130 | 69 | 26) {
+        // (200 is the stonecutter, `bp_stonecutter`: its right-click opens the menu)
+        if matches!(id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138 | 116 | 117 | 130 | 69 | 26 | 200) {
             return true;
         }
         // `bp_inverted_detector`: a right-click turns a daylight detector inside out (an inverted one, 205, turns back whatever the switch says)

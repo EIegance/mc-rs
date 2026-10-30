@@ -21,6 +21,15 @@ impl World {
         true
     }
 
+    /// `bp_stonecutter` (`StonecutterMenu` result slot `onTake`): the cut sound at the block, the pitch 0.9 to 1.0 from the world's Random. The client plays
+    /// the file `bp.stonecutter.cut` of the backports' folder, or `random.click` without it.
+    pub fn cutter_took(&mut self, x: i32, y: i32, z: i32) {
+        let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
+        if !self.is_multiplayer {
+            self.entity_notify(EntityEvent::Sound { name: "bp.stonecutter.cut", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 1.0f32, pitch, except: None });
+        }
+    }
+
     /// Whether the entity `id` is a wither (alive, or a ghost of one that has just left).
     fn is_wither_mob(&self, id: u64) -> bool {
         matches!(self.entity_or_ghost(id), Some(Entity::PathMob(m)) if m.kind == MobKind::Wither)
