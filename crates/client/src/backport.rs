@@ -100,7 +100,7 @@ pub fn block_sprites() -> Vec<(String, crate::atlas::LoadedSprite)> {
 /// A slice that adds blocks adds its switch here (and its sprites to `backport_blocks::SPRITES`). A file that is not there is not stitched, and the sprite's
 /// name is then an alias of the manifest's vanilla fallback sprite ([`crate::backport_blocks::aliases`]): the block draws in a vanilla look, the atlas is
 /// the vanilla one (no stand-in pixels: that keeps the atlas of a machine without the Mojang files identical to the original's).
-const TEXTURE_FEATURES: [Feature; 1] = [Feature::InvertedDetector];
+const TEXTURE_FEATURES: [Feature; 2] = [Feature::InvertedDetector, Feature::StainedGlass];
 
 /// The atlas sprites of the blocks of the switches that are on and whose manifest file is in `root`: `(atlas name, sprite)`.
 pub fn block_texture_sprites(b: Backports, root: &Path) -> Vec<(String, crate::atlas::LoadedSprite)> {
@@ -200,7 +200,7 @@ pub static FISHING_BOOKS: [ItemGui; 6] = [
 /// The GUI data of a stack the 1.6.4 table does not have: the wet sponge and the fishing books.
 pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'static ItemGui> {
     if mc_core::bp_ext::blocks::in_range(id) {
-        return crate::backport_blocks::item_gui(id);
+        return crate::backport_blocks::item_gui(id, meta);
     }
     if id == 19 && meta & 1 == 1 && mc_core::bp_ext::render::is(Feature::Sponge) {
         return Some(&WET_SPONGE_GUI);
@@ -217,7 +217,7 @@ pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'stati
 /// The 3D block of the wet sponge item, when the backports' sprite is in the atlas.
 pub fn extra_block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     if mc_core::bp_ext::blocks::in_range(id) {
-        return crate::backport_blocks::block_gui(id);
+        return crate::backport_blocks::block_gui(id, meta);
     }
     (id == 19 && meta & 1 == 1 && wet_sprite_in_atlas() && mc_core::bp_ext::render::is(Feature::Sponge)).then_some(&WET_SPONGE_BLOCK_GUI)
 }
@@ -308,7 +308,7 @@ mod tests {
             let b = with_extras(0, building);
             let at = b.iter().position(|e| *e == (19, 0, None)).unwrap();
             assert_eq!(b[at + 1], (19, 1, None), "the wet sponge follows the sponge");
-            assert_eq!(b.len(), building.len() + 1);
+            assert_eq!(b.len(), building.len() + 1 + 16, "the wet sponge and the 16 stained glasses");
             let t = with_extras(7, tools);
             assert_eq!(&t[t.len() - 2..], &[(403, 0, Some((61, 3))), (403, 0, Some((62, 3)))]);
             // the search tab has every level

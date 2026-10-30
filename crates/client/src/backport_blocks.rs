@@ -18,8 +18,26 @@ use std::sync::OnceLock;
 /// A sprite index of a [`BlockRender`] at or above this names a backport sprite ([`SPRITES`]), below it the vanilla `SPRITE_NAMES`.
 pub const SPRITE_BASE: u16 = 0x8000;
 
-/// The backport sprites a block draws with: the atlas name, which is also the manifest file `textures/blocks/<name>.png`.
-pub static SPRITES: [&str; 1] = ["bp_daylight_detector_inverted_top"];
+/// The backport sprites a block draws with: the atlas name, which is also the manifest file `textures/blocks/<name>.png`. Index 0 is the inverted
+/// detector's top, 1..=16 the stained glass colours and 17..=32 the pane tops, each in metadata order (`GLASS_FIRST`, `PANE_TOP_FIRST`; light grey is `silver`).
+pub static SPRITES: [&str; 33] = [
+    "bp_daylight_detector_inverted_top",
+    "bp_glass_white", "bp_glass_orange", "bp_glass_magenta", "bp_glass_light_blue", "bp_glass_yellow", "bp_glass_lime", "bp_glass_pink", "bp_glass_gray", "bp_glass_silver", "bp_glass_cyan", "bp_glass_purple", "bp_glass_blue", "bp_glass_brown", "bp_glass_green", "bp_glass_red", "bp_glass_black",
+    "bp_glass_pane_top_white", "bp_glass_pane_top_orange", "bp_glass_pane_top_magenta", "bp_glass_pane_top_light_blue", "bp_glass_pane_top_yellow", "bp_glass_pane_top_lime", "bp_glass_pane_top_pink", "bp_glass_pane_top_gray", "bp_glass_pane_top_silver", "bp_glass_pane_top_cyan", "bp_glass_pane_top_purple", "bp_glass_pane_top_blue", "bp_glass_pane_top_brown", "bp_glass_pane_top_green", "bp_glass_pane_top_red", "bp_glass_pane_top_black",
+];
+
+const GLASS_FIRST: usize = 1;
+const PANE_TOP_FIRST: usize = 17;
+
+/// The sprite of stained glass (and the side of a stained pane) of colour `meta`.
+pub fn glass_sprite(meta: i32) -> &'static str {
+    SPRITES[GLASS_FIRST + (meta & 15) as usize]
+}
+
+/// The top strip of a stained pane of colour `meta`.
+pub fn pane_top_sprite(meta: i32) -> &'static str {
+    SPRITES[PANE_TOP_FIRST + (meta & 15) as usize]
+}
 
 /// The name of the backport sprite behind a [`BlockRender`] sprite index (`SPRITE_BASE + n`).
 pub fn sprite_name(i: u16) -> Option<&'static str> {
@@ -40,22 +58,32 @@ struct Spec {
 
 static SPECS: [Spec; 1] = [Spec { id: 205, like: 151, faces: &[(1, "bp_daylight_detector_inverted_top")] }];
 
+/// The row of stained glass (201: glass's, in the translucent pass, one sprite per colour on every face) or of its pane (202: the pane's).
+fn stained_row(id: i32, like: i32) -> (i32, BlockRender) {
+    let base = table::by_id(like).expect("the vanilla row a backport block copies");
+    let mut sprites = base.sprites;
+    for (meta, faces) in sprites.iter_mut().enumerate() {
+        *faces = [sprite_index(glass_sprite(meta as i32)); 6];
+    }
+    // render pass 1: the chunk mesher's water layer, drawn after the opaque one, sorted with water and ice (both renderers take the layers of `CompiledChunk`)
+    (id, BlockRender { render_type: base.render_type, render_layer: 1, is_cube: base.is_cube, solid_render: base.solid_render, shape: base.shape, sprites })
+}
+
 fn rows() -> &'static [(i32, BlockRender)] {
     static R: OnceLock<Vec<(i32, BlockRender)>> = OnceLock::new();
     R.get_or_init(|| {
-        SPECS
-            .iter()
-            .map(|s| {
-                let base = table::by_id(s.like).expect("the vanilla row a backport block copies");
-                let mut sprites = base.sprites;
-                for (face, name) in s.faces {
-                    for meta in sprites.iter_mut() {
-                        meta[*face] = sprite_index(name);
-                    }
+        let mut v: Vec<(i32, BlockRender)> = vec![stained_row(201, 20), stained_row(202, 102)];
+        v.extend(SPECS.iter().map(|s| {
+            let base = table::by_id(s.like).expect("the vanilla row a backport block copies");
+            let mut sprites = base.sprites;
+            for (face, name) in s.faces {
+                for meta in sprites.iter_mut() {
+                    meta[*face] = sprite_index(name);
                 }
-                (s.id, BlockRender { render_type: base.render_type, render_layer: base.render_layer, is_cube: base.is_cube, solid_render: base.solid_render, shape: base.shape, sprites })
-            })
-            .collect()
+            }
+            (s.id, BlockRender { render_type: base.render_type, render_layer: base.render_layer, is_cube: base.is_cube, solid_render: base.solid_render, shape: base.shape, sprites })
+        }));
+        v
     })
 }
 
@@ -113,39 +141,112 @@ pub static INVERTED_DETECTOR_BLOCK_GUI: BlockGui = BlockGui {
     sprites: [Some("daylight_detector_side"), Some("bp_daylight_detector_inverted_top"), Some("daylight_detector_side"), Some("daylight_detector_side"), Some("daylight_detector_side"), Some("daylight_detector_side")],
 };
 
-/// The item entry of a backport block id (always: an item in an inventory outlives its switch).
-pub fn item_gui(id: i32) -> Option<&'static ItemGui> {
-    (id == 205).then_some(&INVERTED_DETECTOR_GUI)
+/// The stained glass and pane entries, one per colour: `(items of 201, items of 202, blocks of 201)`. Built once; the strings are leaked (32 short ones).
+type StainedTables = (Vec<ItemGui>, Vec<ItemGui>, Vec<BlockGui>);
+
+fn stained() -> &'static StainedTables {
+    static T: OnceLock<StainedTables> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut glass = Vec::new();
+        let mut panes = Vec::new();
+        let mut blocks = Vec::new();
+        for meta in 0..16 {
+            let sprite = glass_sprite(meta);
+            let tip = |key: &str| -> &'static [&'static str] {
+                let text: &'static str = Box::leak(format!("\u{e000}tile.bp.{key}.{meta}.name\u{e001}\u{e004}").into_boxed_str());
+                Box::leak(vec![text].into_boxed_slice())
+            };
+            let item = |id: i32, is_3d: bool, key: &str| ItemGui {
+                id,
+                meta,
+                ench: None,
+                rarity: 15,
+                glint: false,
+                atlas: 0,
+                is_3d,
+                layered: false,
+                sprite: [Some(sprite), None],
+                tint: TINT,
+                max_size: 64,
+                max_damage: 0,
+                tooltip: tip(key),
+            };
+            glass.push(item(201, true, "stainedGlass"));
+            panes.push(item(202, false, "stainedGlassPane"));
+            blocks.push(BlockGui {
+                id: 201,
+                meta,
+                render_type: 0,
+                color: 0xffffffu32 as i32,
+                bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                sprites_meta: [Some(sprite); 6],
+                sprites: [Some(sprite); 6],
+            });
+        }
+        (glass, panes, blocks)
+    })
 }
 
-/// The 3D block entry of a backport block id.
-pub fn block_gui(id: i32) -> Option<&'static BlockGui> {
-    (id == 205).then_some(&INVERTED_DETECTOR_BLOCK_GUI)
+/// The item entry of a backport block id and colour (always: an item in an inventory outlives its switch).
+pub fn item_gui(id: i32, meta: i32) -> Option<&'static ItemGui> {
+    match id {
+        205 => Some(&INVERTED_DETECTOR_GUI),
+        201 => stained().0.get((meta & 15) as usize),
+        202 => stained().1.get((meta & 15) as usize),
+        _ => None,
+    }
+}
+
+/// The 3D block entry of a backport block id (the stained pane is a flat item, like the glass pane).
+pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
+    match id {
+        205 => Some(&INVERTED_DETECTOR_BLOCK_GUI),
+        201 => stained().2.get((meta & 15) as usize),
+        _ => None,
+    }
 }
 
 /// English text for the keys of the backport blocks (1.6.4's language file has none).
 pub fn lang_default(key: &str) -> Option<&'static str> {
     match key {
         "tile.bp.invertedDaylightDetector.name" => Some("Inverted Daylight Sensor"),
-        _ => None,
+        // (`tile.bp.stainedGlass.<colour>.name`, the colour being the metadata)
+        _ => {
+            let rest = key.strip_prefix("tile.bp.")?.strip_suffix(".name")?;
+            let (kind, meta) = rest.rsplit_once('.')?;
+            let meta: usize = meta.parse().ok().filter(|m| *m < 16)?;
+            match kind {
+                "stainedGlass" => Some(mc_core::bp_ext::blocks::GLASS_NAMES[meta]),
+                "stainedGlassPane" => Some(mc_core::bp_ext::blocks::PANE_NAMES[meta]),
+                _ => None,
+            }
+        }
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------- creative inventory
 
-/// Where the creative inventory lists a backport block: `(tab, after this entry, entry)`. Tab 2 is Redstone and 5 the search (`item_gui_table::TABS`); the
-/// block follows its vanilla sibling.
-const CREATIVE: [(i32, Entry, Entry); 2] = [(2, (151, 0, None), (205, 0, None)), (5, (151, 0, None), (205, 0, None))];
+/// Where the creative inventory lists a backport block: `(tab, after this entry, block id, how many metadata values)`. Tab 0 is Building Blocks, 1
+/// Decorations, 2 Redstone and 5 the search (`item_gui_table::TABS`); a block follows its vanilla sibling, its metadata values in order (the 16 colours).
+/// The search tab holds both glass and pane, so the panes follow the glass pane there.
+const CREATIVE: [(i32, Entry, i32, i32); 6] = [
+    (2, (151, 0, None), 205, 1),
+    (5, (151, 0, None), 205, 1),
+    (0, (20, 0, None), 201, 16),
+    (1, (102, 0, None), 202, 16),
+    (5, (20, 0, None), 201, 16),
+    (5, (102, 0, None), 202, 16),
+];
 
 /// The creative list of `tab` with the backport blocks whose switch is on, each after its vanilla sibling (appended when the sibling is not in the list).
 pub fn creative_after(b: Backports, tab: i32, list: &mut Vec<Entry>) {
-    for (t, after, entry) in CREATIVE {
-        if t != tab || !mc_core::bp_ext::blocks::in_creative(b, entry.0) {
+    for (t, after, id, n) in CREATIVE {
+        if t != tab || !mc_core::bp_ext::blocks::in_creative(b, id) {
             continue;
         }
-        match list.iter().position(|e| *e == after) {
-            Some(i) => list.insert(i + 1, entry),
-            None => list.push(entry),
+        let at = list.iter().position(|e| *e == after).map_or(list.len(), |i| i + 1);
+        for meta in 0..n {
+            list.insert(at + meta as usize, (id, meta, None));
         }
     }
 }
@@ -154,6 +255,7 @@ pub fn creative_after(b: Backports, tab: i32, list: &mut Vec<Entry>) {
 mod tests {
     use super::*;
     use mc_backports::Feature;
+    use crate::item_gui_table::Entry;
 
     #[test]
     fn the_render_row_is_the_detectors_with_the_inverted_top() {
@@ -167,9 +269,10 @@ mod tests {
                 assert_eq!(i.sprite(face, meta), n.sprite(face, meta));
             }
         }
-        assert!(render(206).is_none());
+        assert!(render(206).is_none() && render(200).is_none());
         assert_eq!(render(151).map(|r| r as *const _), table::by_id(151).map(|r| r as *const _), "a vanilla id is the original's row");
-        assert_eq!(sprite_name(SPRITE_BASE + 1), None);
+        assert_eq!(sprite_name(SPRITE_BASE + 1), Some("bp_glass_white"));
+        assert_eq!(sprite_name(SPRITE_BASE + SPRITES.len() as u16), None);
         assert_eq!(sprite_name(5), None);
     }
 
@@ -187,6 +290,18 @@ mod tests {
         let al = aliases();
         assert_eq!(al.len(), SPRITES.len(), "every sprite has a manifest fallback");
         assert_eq!(al[0], ("bp_daylight_detector_inverted_top", "daylight_detector_top".to_string()));
+        assert_eq!(al[1], ("bp_glass_white", "glass".to_string()), "without the file stained glass draws as glass");
+        assert_eq!(al[17], ("bp_glass_pane_top_white", "glass_pane_top".to_string()));
+        assert!(al[1..17].iter().all(|a| a.1 == "glass") && al[17..].iter().all(|a| a.1 == "glass_pane_top"));
+        // every sprite is its own name (the atlas indexes by it) and the manifest holds the real 1.12.2 file of each
+        let mut names: Vec<_> = SPRITES.to_vec();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), SPRITES.len());
+        for e in mc_backports::assets::entries_for("bp_stained_glass") {
+            assert_eq!(e.version, "1.12.2");
+            assert!(SPRITES.iter().any(|s| e.dest == format!("textures/blocks/{s}.png")), "{}", e.dest);
+        }
         // the fallback names a sprite of the vanilla atlas
         assert!(crate::block_render_table::ATLAS_SPRITES.contains(&"daylight_detector_top"));
     }
@@ -218,12 +333,116 @@ mod tests {
 
     #[test]
     fn the_item_has_a_name_a_gui_entry_and_a_3d_block() {
-        assert_eq!(item_gui(205).map(|g| g.id), Some(205));
-        assert_eq!(block_gui(205).map(|g| g.sprites[1]), Some(Some("bp_daylight_detector_inverted_top")));
-        assert!(item_gui(151).is_none() && block_gui(206).is_none());
+        assert_eq!(item_gui(205, 0).map(|g| g.id), Some(205));
+        assert_eq!(block_gui(205, 0).map(|g| g.sprites[1]), Some(Some("bp_daylight_detector_inverted_top")));
+        assert!(item_gui(151, 0).is_none() && block_gui(206, 0).is_none());
         let lang = crate::lang::Lang::load(b"");
         assert_eq!(lang.translate("tile.bp.invertedDaylightDetector.name"), "Inverted Daylight Sensor");
         // the pick gives the normal detector (modern: one block with a state)
         assert_eq!(crate::pick_block::pick_item(205, 0), 151);
+    }
+
+    #[test]
+    fn stained_glass_has_a_translucent_row_with_the_sprite_of_its_colour_on_every_face() {
+        let (g, p) = (render(201).expect("a row for stained glass"), render(202).expect("a row for the stained pane"));
+        let (glass, pane) = (table::by_id(20).unwrap(), table::by_id(102).unwrap());
+        // the render pass is the translucent one (the chunk mesher's water / ice layer: both renderers draw `CompiledChunk`'s second layer after the opaque one)
+        assert_eq!((g.render_layer, p.render_layer), (1, 1));
+        assert_eq!((glass.render_layer, pane.render_layer), (0, 0), "the vanilla rows keep pass 0");
+        assert_eq!((g.render_type, g.is_cube, g.solid_render, g.shape), (glass.render_type, glass.is_cube, glass.solid_render, glass.shape));
+        assert_eq!((p.render_type, p.is_cube, p.solid_render, p.shape), (pane.render_type, pane.is_cube, pane.solid_render, pane.shape));
+        assert!(table::by_id(201).is_none() && table::by_id(202).is_none(), "the generated table is the original's");
+        for meta in 0..16 {
+            for face in 0..6 {
+                assert_eq!(g.sprite(face, meta), Some(glass_sprite(meta)));
+                assert_eq!(p.sprite(face, meta), Some(glass_sprite(meta)));
+            }
+            assert_eq!(pane_top_sprite(meta), SPRITES[17 + meta as usize]);
+        }
+        assert_eq!(glass_sprite(0), "bp_glass_white");
+        assert_eq!(glass_sprite(8), "bp_glass_silver", "light grey is `silver` in 1.12.2");
+        assert_eq!(glass_sprite(14), "bp_glass_red");
+        assert_eq!(glass_sprite(16 + 15), "bp_glass_black", "the low four bits");
+        assert_eq!(pane_top_sprite(3), "bp_glass_pane_top_light_blue");
+    }
+
+    #[test]
+    fn the_creative_inventory_lists_16_stained_glass_and_16_panes_beside_their_vanilla_blocks() {
+        let on = Backports::none().with(Feature::StainedGlass, true);
+        let tabs = &crate::item_gui_table::TABS;
+        let count = |l: &[Entry], id: i32| l.iter().filter(|e| e.0 == id).count();
+        // off: 1.6.4's lists
+        for tab in [0, 1, 5] {
+            let base: Vec<Entry> = if tab == 5 { crate::item_gui_table::SEARCH.to_vec() } else { tabs[tab as usize].items.to_vec() };
+            let mut l = base.clone();
+            creative_after(Backports::none(), tab, &mut l);
+            assert_eq!(l, base);
+            let mut other = base.clone();
+            creative_after(Backports::none().with(Feature::Sponge, true), tab, &mut other);
+            assert_eq!(other, base, "another switch");
+        }
+        // Building Blocks: the 16 colours in order right after the glass
+        let mut building = tabs[0].items.to_vec();
+        creative_after(on, 0, &mut building);
+        let at = building.iter().position(|e| *e == (20, 0, None)).unwrap();
+        for meta in 0..16 {
+            assert_eq!(building[at + 1 + meta as usize], (201, meta, None));
+        }
+        assert_eq!(count(&building, 201), 16);
+        assert_eq!(building.len(), tabs[0].items.len() + 16);
+        // Decorations: the panes after the glass pane
+        let mut deco = tabs[1].items.to_vec();
+        creative_after(on, 1, &mut deco);
+        let at = deco.iter().position(|e| *e == (102, 0, None)).unwrap();
+        assert!((0..16).all(|m| deco[at + 1 + m as usize] == (202, m, None)));
+        assert_eq!((count(&deco, 202), count(&deco, 201)), (16, 0));
+        // the search tab has all 32
+        let mut search = crate::item_gui_table::SEARCH.to_vec();
+        creative_after(on, 5, &mut search);
+        assert_eq!((count(&search, 201), count(&search, 202)), (16, 16));
+        assert_eq!(search.len(), crate::item_gui_table::SEARCH.len() + 32);
+        // across the whole creative inventory (every tab once): 32 entries of the two blocks
+        let mut all = 0;
+        for tab in [0, 1, 5] {
+            let mut l = if tab == 5 { crate::item_gui_table::SEARCH.to_vec() } else { tabs[tab as usize].items.to_vec() };
+            creative_after(on, tab, &mut l);
+            all += l.iter().filter(|e| e.0 == 201 || e.0 == 202).count();
+        }
+        assert_eq!(all, 64, "16 + 16 in a tab and again in the search");
+        // every entry has a GUI entry with its own name
+        let lang = crate::lang::Lang::load(b"");
+        for e in search.iter().filter(|e| e.0 == 201 || e.0 == 202) {
+            let stack = crate::item_render::stack_of(e);
+            assert!(crate::item_render::gui(&stack).is_some(), "{e:?}");
+            let name = crate::item_render::hover_name(&stack, &lang);
+            let want = mc_core::bp_ext::blocks::display_name_meta(e.0, e.1).unwrap();
+            assert_eq!(name, want, "{e:?}");
+        }
+        assert_eq!(crate::item_render::hover_name(&crate::item_render::stack_of(&(201, 14, None)), &lang), "Red Stained Glass");
+        assert_eq!(crate::item_render::hover_name(&crate::item_render::stack_of(&(202, 8, None)), &lang), "Light Gray Stained Glass Pane");
+    }
+
+    #[test]
+    fn the_stained_items_draw_with_the_sprite_of_their_colour_the_pane_flat_and_the_glass_as_a_cube() {
+        for meta in 0..16 {
+            let (g, p) = (item_gui(201, meta).unwrap(), item_gui(202, meta).unwrap());
+            assert_eq!((g.id, g.meta, g.is_3d, g.sprite[0]), (201, meta, true, Some(glass_sprite(meta))));
+            assert_eq!((p.id, p.meta, p.is_3d, p.sprite[0]), (202, meta, false, Some(glass_sprite(meta))), "a flat item like the glass pane");
+            let b = block_gui(201, meta).unwrap();
+            assert_eq!((b.id, b.meta, b.sprites[0], b.sprites[5]), (201, meta, Some(glass_sprite(meta)), Some(glass_sprite(meta))));
+            // the same entries come out of the client's item path
+            let stack = crate::item_render::stack_of(&(201, meta, None));
+            assert_eq!(crate::item_render::gui(&stack).map(|g| g.meta), Some(meta));
+            assert_eq!(crate::item_render::block_gui(201, meta).map(|g| g.meta), Some(meta));
+        }
+        assert!(block_gui(202, 0).is_none(), "the pane item is flat");
+        assert!(item_gui(201, 17).is_some(), "a damage past 15 reads the low four bits");
+        assert_eq!(lang_default("tile.bp.stainedGlass.14.name"), Some("Red Stained Glass"));
+        assert_eq!(lang_default("tile.bp.stainedGlassPane.0.name"), Some("White Stained Glass Pane"));
+        assert_eq!(lang_default("tile.bp.stainedGlass.16.name"), None);
+        assert_eq!(lang_default("tile.bp.stainedGlass.x.name"), None);
+        assert_eq!(lang_default("tile.bp.other.3.name"), None);
+        // the pick gives the stained item itself (id and colour)
+        assert_eq!(crate::pick_block::pick_item(201, 7), 201);
     }
 }

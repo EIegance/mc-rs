@@ -299,4 +299,89 @@ mod tests {
             assert_eq!((x, z), ((0.0, 1.0), (0.0, 1.0)));
         }
     }
+
+    /// Like [`Cells`], with a metadata (the colour of stained glass) for each cell: `(block id, metadata)`.
+    #[derive(Default)]
+    struct Coloured(HashMap<(i32, i32, i32), (i32, i32)>);
+
+    impl BlockView for Coloured {
+        fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
+            self.0.get(&(x, y, z)).map_or(0, |c| c.0)
+        }
+        fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
+            self.0.get(&(x, y, z)).map_or(0, |c| c.1)
+        }
+        fn comparator_output(&self, _: i32, _: i32, _: i32) -> i32 {
+            0
+        }
+        fn light_color(&self, _: i32, _: i32, _: i32, _: i32) -> i32 {
+            15 << 20
+        }
+        fn biome(&self, _: i32, _: i32) -> &'static Biome {
+            Biome::get(1)
+        }
+        fn raw_brightness(&self, _: i32, _: i32, _: i32) -> i32 {
+            15
+        }
+    }
+
+    /// The vertices of block `id` at (0, 0, 0) of `w`: the x and z extent and the count.
+    fn mesh_of(w: &Coloured, id: i32, b: mc_backports::Backports) -> ((f32, f32), (f32, f32), usize) {
+        let (a, c) = (atlas(CtmLevel::Off), colors());
+        let mut r = BlockRenderer::new(w, &a, &c, true, 0);
+        r.tess.begin();
+        mc_core::bp_ext::render::scoped(b, || assert!(r.tesselate_in_world(id, 0, 0, 0)));
+        let data = r.tess.take().data;
+        let (mut x, mut z) = ((f32::MAX, f32::MIN), (f32::MAX, f32::MIN));
+        for v in data.chunks(8) {
+            let (vx, vz) = (f32::from_bits(v[0]), f32::from_bits(v[2]));
+            x = (x.0.min(vx), x.1.max(vx));
+            z = (z.0.min(vz), z.1.max(vz));
+        }
+        (x, z, data.len() / 8)
+    }
+
+    fn world_of(cells: &[((i32, i32, i32), i32, i32)]) -> Coloured {
+        Coloured(cells.iter().map(|&(p, id, meta)| (p, (id, meta))).collect())
+    }
+
+    #[test]
+    fn a_stained_pane_joins_stained_glass_and_is_a_post_alone_with_the_pane_post_switch() {
+        let none = mc_backports::Backports::none();
+        let post = none.with(mc_backports::Feature::PanePost, true);
+        // alone: the cross of 1.6.4, or the post
+        let lone = world_of(&[((0, 0, 0), 202, 5)]);
+        assert_eq!(mesh_of(&lone, 202, none).0, (0.0, 1.0));
+        let (x, z, n) = mesh_of(&lone, 202, post);
+        assert_eq!((x, z, n), ((0.4375, 0.5625), (0.4375, 0.5625), 24));
+        // stained glass to the east: the arm towards it (and not the full cross), with either setting
+        let joined = world_of(&[((0, 0, 0), 202, 5), ((1, 0, 0), 201, 5)]);
+        for b in [none, post] {
+            let (x, z, _) = mesh_of(&joined, 202, b);
+            assert_eq!(x.1, 1.0, "reaches the glass");
+            assert!(x.0 >= 0.4375 && z.0 >= 0.4375 && z.1 <= 0.5625, "{x:?} {z:?}: an arm, not the cross");
+        }
+        // a glass pane next to a stained pane joins it too
+        let beside = world_of(&[((0, 0, 0), 102, 0), ((1, 0, 0), 202, 5)]);
+        assert_eq!(mesh_of(&beside, 102, none).0 .1, 1.0);
+        // and a 1.6.4 lone glass pane is unchanged by it all
+        assert_eq!(mesh_of(&world_of(&[((0, 0, 0), 102, 0)]), 102, none).0, (0.0, 1.0));
+    }
+
+    #[test]
+    fn stained_glass_hides_its_face_against_the_same_colour_only() {
+        let none = mc_backports::Backports::none();
+        let (_, _, one) = mesh_of(&world_of(&[((0, 0, 0), 201, 3)]), 201, none);
+        assert_eq!(one, 24, "six faces");
+        let (_, _, same) = mesh_of(&world_of(&[((0, 0, 0), 201, 3), ((1, 0, 0), 201, 3)]), 201, none);
+        assert_eq!(same, 20, "the side facing the same colour is not drawn");
+        let (_, _, other) = mesh_of(&world_of(&[((0, 0, 0), 201, 3), ((1, 0, 0), 201, 4)]), 201, none);
+        assert_eq!(other, 24, "another colour shows it");
+        let (_, _, glass) = mesh_of(&world_of(&[((0, 0, 0), 201, 3), ((1, 0, 0), 20, 0)]), 201, none);
+        assert_eq!(glass, 24, "plain glass is another block");
+        // the translucent pass is the render row's: the chunk mesher takes the layer from it
+        assert_eq!(crate::backport_blocks::render(201).map(|r| r.render_layer), Some(1));
+        assert_eq!(crate::backport_blocks::render(202).map(|r| r.render_layer), Some(1));
+        assert_eq!(crate::backport_blocks::render(20).map(|r| r.render_layer), Some(0), "glass keeps pass 0");
+    }
 }

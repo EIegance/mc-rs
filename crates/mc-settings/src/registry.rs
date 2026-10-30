@@ -666,7 +666,7 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Backports > New Blocks ----
     bp("bp_inverted_detector", NewBlocks, "Inverted Detectors", "Right-clicking a daylight detector inverts it: it is strongest at night.")
         .integrated("bp-inverted-detector"),
-    bp("bp_stained_glass", NewBlocks, "Stained Glass", "Stained glass and panes in 16 colours, with the old textures; they tint a beacon's beam.")
+    bp("bp_stained_glass", NewBlocks, "Stained Glass", "Stained glass and panes in 16 colours with the old textures: 8 glass round a dye make 8 pieces.")
         .integrated("bp-stained-glass"),
     bp("bp_wither_rose", NewBlocks, "Wither Roses", "Mobs killed by a wither leave a wither rose, which poisons with wither on touch.")
         .integrated("bp-wither-rose"),

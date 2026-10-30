@@ -350,7 +350,7 @@ static NAMES: &[(i32, Names)] = &[
 /// and carpet take the low four bits, everything else the last entry (the clamp / the default of the item).
 pub fn display_name(id: i32, meta: i32) -> String {
     // (the backports' block items, `bp_ext::blocks`)
-    let Ok(k) = NAMES.binary_search_by_key(&id, |e| e.0) else { return crate::bp_ext::blocks::display_name(id).map_or_else(|| format!("item.{id}.name"), str::to_string) };
+    let Ok(k) = NAMES.binary_search_by_key(&id, |e| e.0) else { return crate::bp_ext::blocks::display_name_meta(id, meta).map_or_else(|| format!("item.{id}.name"), str::to_string) };
     match &NAMES[k].1 {
         Names::One(s) => (*s).to_string(),
         Names::Sub(v) => {
