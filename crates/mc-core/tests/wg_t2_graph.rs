@@ -211,3 +211,111 @@ fn a_free_graph_shapes_terrain_deterministically_in_any_order() {
     assert!(a == b, "chunk order changed the terrain");
     assert!(a != blocks(&config(None), -3, 5, false), "the graph changed nothing");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// cost
+
+/// A 20-node terrain graph: three noises (ridged, billow, plain), a mask, a terrace, a curve, mixes and sums.
+fn twenty_node_graph() -> Graph {
+    let mut g = Graph::new(vec![
+        node(1, NodeKind::Noise, &[("shape", 1.0), ("scale", 160.0), ("octaves", 4.0), ("amplitude", 40.0)], &[]),
+        node(2, NodeKind::Noise, &[("shape", 2.0), ("scale", 90.0), ("octaves", 3.0), ("amplitude", 15.0)], &[]),
+        node(3, NodeKind::Noise, &[("shape", 0.0), ("scale", 300.0), ("octaves", 2.0), ("amplitude", 1.0)], &[]),
+        node(4, NodeKind::Curve, &[], &[("in", 3)]),
+        node(5, NodeKind::NoiseMask, &[("threshold", 0.1), ("softness", 0.5)], &[("in", 3)]),
+        node(6, NodeKind::Mix, &[], &[("a", 2), ("b", 1), ("mask", 5)]),
+        node(7, NodeKind::BiomeHeight, &[], &[]),
+        node(8, NodeKind::Add, &[], &[("a", 6), ("b", 4)]),
+        node(9, NodeKind::Terrace, &[("step", 6.0), ("smoothness", 0.3), ("world", 0.0)], &[("in", 8)]),
+        node(10, NodeKind::BiomeRoughness, &[], &[]),
+        node(11, NodeKind::Multiply, &[], &[("a", 10), ("b", 9)]),
+        node(12, NodeKind::Constant, &[("value", 0.5)], &[]),
+        node(13, NodeKind::Multiply, &[], &[("a", 11), ("b", 12)]),
+        node(14, NodeKind::HeightMask, &[("lo", 0.0), ("hi", 40.0), ("falloff", 20.0)], &[("in", 13)]),
+        node(15, NodeKind::Mix, &[], &[("a", 8), ("b", 13), ("mask", 14)]),
+        node(16, NodeKind::Max, &[], &[("a", 15), ("b", 7)]),
+        node(17, NodeKind::Subtract, &[], &[("a", 16), ("b", 7)]),
+        node(18, NodeKind::Abs, &[], &[("in", 17)]),
+        node(19, NodeKind::Add, &[], &[("a", 18), ("b", 9)]),
+        node(20, NodeKind::OutGround, &[("mode", 0.0)], &[("height", 19)]),
+    ]);
+    g.nodes[3].curve = vec![CurvePoint { at: -1.0, offset: -10.0 }, CurvePoint { at: 0.3, offset: 5.0 }, CurvePoint { at: 1.0, offset: 40.0 }];
+    g
+}
+
+/// The `Terrain` stage time per chunk (ms) of a config over a block of chunks, best of `reps`.
+fn terrain_ms(cfg: &GenConfig, reps: usize) -> f64 {
+    let cfg = cfg.clone();
+    big(move || {
+        let mut best = f64::MAX;
+        for _ in 0..reps {
+            let mut g = OverworldGenerator::with_config(SEED, Arc::new(cfg.clone()));
+            g.set_top(256);
+            mc_core::gen_timing::set_enabled(true);
+            mc_core::gen_timing::take();
+            let mut n = 0;
+            for cx in -4..4 {
+                for cz in -4..4 {
+                    std::hint::black_box(g.generate(cx, cz));
+                    n += 1;
+                }
+            }
+            mc_core::gen_timing::set_enabled(false);
+            let t = mc_core::gen_timing::take();
+            let i = mc_core::gen_timing::STAGES.iter().position(|&s| s == mc_core::gen_timing::Stage::Terrain).unwrap();
+            best = best.min(t.nanos[i] as f64 / 1e6 / n as f64);
+        }
+        best
+    })
+}
+
+#[test]
+fn a_graph_costs_about_what_the_fields_cost_on_the_terrain_stage() {
+    let mut r = Rng(7);
+    let s = random_shaping(&mut r, true);
+    let (rest, conv) = converted(&s);
+    let (classic, graph, wide, plain) = (
+        checked(config(Some(biome(Some(s.clone()), None)))),
+        checked(config(Some(biome(rest.clone(), Some(conv))))),
+        checked(config(Some(biome(rest, Some(twenty_node_graph()))))),
+        checked(config(Some(biome(None, None)))),
+    );
+    let (a, b, c, p) = (terrain_ms(&classic, 5), terrain_ms(&graph, 5), terrain_ms(&wide, 5), terrain_ms(&plain, 5));
+    eprintln!("terrain stage per chunk: plain {p:.3} ms, classic fields {a:.3} ms, converted graph {b:.3} ms ({:+.1} %), 20-node graph {c:.3} ms ({:+.1} % of classic)", (b / a - 1.0) * 100.0, (c / a - 1.0) * 100.0);
+    assert!(b < a * 1.5 + 0.05, "converted graph {b} ms against {a} ms");
+    assert!(c < a * 3.0 + 0.1, "20-node graph {c} ms against {a} ms");
+}
+
+#[test]
+fn a_cave_graph_costs_about_what_the_recipe_costs() {
+    use mc_core::deep_gen::DeepGenerator;
+    use mc_worldgen_config::{Combine, DeepConfig, ExtraCarver, ExtraKind, NoiseLayer};
+    let recipe = ExtraCarver::new(ExtraKind::Recipe, true);
+    let converted = ExtraCarver { recipe: Vec::new(), graph: Some(Graph::from_layers(&recipe.recipe)), ..recipe.clone() };
+    // a 4-noise cave graph: about 20 nodes
+    let mut layers = vec![NoiseLayer::blobs(24.0, 0.6), NoiseLayer::blobs(18.0, 0.9), NoiseLayer::blobs(40.0, 0.55), NoiseLayer::blobs(12.0, 0.8)];
+    layers[1].ridge = true;
+    layers[3].op = Combine::Max;
+    let wide = ExtraCarver { recipe: Vec::new(), graph: Some(Graph::from_layers(&layers)), ..recipe.clone() };
+    let time = |e: &ExtraCarver| {
+        let mut d = DeepConfig::default();
+        d.carvers.extra = vec![e.clone()];
+        let g = DeepGenerator::new(SEED, &d, -128);
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let mut n = 0usize;
+            for cx in -3..3 {
+                for cz in -3..3 {
+                    n += g.column(cx, cz).iter().filter(|&&b| b == 0).count();
+                }
+            }
+            std::hint::black_box(n);
+            best = best.min(t.elapsed().as_secs_f64() * 1000.0 / 36.0);
+        }
+        best
+    };
+    let (a, b, c) = (time(&recipe), time(&converted), time(&wide));
+    eprintln!("deep column per chunk: recipe {a:.3} ms, converted graph {b:.3} ms ({:+.1} %), 4-noise graph {c:.3} ms", (b / a - 1.0) * 100.0);
+    assert!(b < a * 1.5 + 0.1, "converted graph {b} ms against {a} ms");
+}
