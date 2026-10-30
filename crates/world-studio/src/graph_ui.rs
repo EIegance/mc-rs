@@ -432,6 +432,8 @@ struct State {
     thumbs_key: u64,
     thumbs_at: f64,
     fitted: bool,
+    /// The part of a node drag (canvas units) that is not a whole unit yet.
+    carry: Vec2,
 }
 
 fn hash_of(s: &str) -> u64 {
@@ -544,6 +546,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, o: &Owner) {
         thumbs_key: 0,
         thumbs_at: -1.0,
         fitted: false,
+        carry: Vec2::ZERO,
     });
     let dark = ui.visuals().dark_mode;
     let mut next: Option<Graph> = None;
@@ -777,6 +780,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, o: &Owner) {
                     }
                     st.sel.insert(id);
                 }
+                st.carry = Vec2::ZERO;
                 st.mode = if edit { Mode::Move } else { Mode::Pan };
             } else if ui.input(|i| i.modifiers.shift) {
                 st.mode = Mode::Box(p);
@@ -793,9 +797,12 @@ pub fn show(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, o: &Owner) {
         match &st.mode {
             Mode::Pan => st.pan += d,
             Mode::Move if edit => {
+                // (whole canvas units only; the rest waits in `carry` for the next frame)
+                st.carry += d / st.zoom;
+                let (ix, iy) = (st.carry.x.trunc(), st.carry.y.trunc());
+                st.carry -= Vec2::new(ix, iy);
                 let mut c = g.clone();
-                move_nodes(&mut c, &st.sel, (d.x / st.zoom).round() as i32, (d.y / st.zoom).round() as i32);
-                // (sub-unit drags would be lost to the rounding: carry them in the pan-free way of moving by whole units)
+                move_nodes(&mut c, &st.sel, ix as i32, iy as i32);
                 if c.ui != g.ui {
                     changed = Some(c);
                 }
