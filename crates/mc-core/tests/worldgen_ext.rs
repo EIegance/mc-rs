@@ -238,3 +238,40 @@ fn a_pack_file_is_a_new_world_preset_and_applies_to_a_world_with_remapped_ids() 
     assert_eq!(reopened.config.band_biome_named("deep_caverns").unwrap().id, 42);
     assert_eq!(reopened.config.band_biome_named("deep_caverns").unwrap().decorator.biome, 42);
 }
+
+#[test]
+fn a_server_preset_names_a_pack_of_its_packs_folder_or_falls_back_to_vanilla() {
+    use mc_content::pack::{write_file, ContentPack, Meta};
+    use mc_core::worldgen_ext::{resolve_server_preset, server_new_world_preset};
+    use mc_worldgen_config::pack::{write_pack_file, PackMeta};
+    use std::collections::BTreeMap;
+    let server = tempfile::tempdir().unwrap();
+    let folder = server.path().join("packs");
+    std::fs::create_dir_all(&folder).unwrap();
+    let cfg = preset("tall-mountains").unwrap();
+    let meta = Meta { name: "Tall".into(), author: "tester".into(), description: "a pack".into(), version: "1".into(), ..Meta::default() };
+    // an .mcsp (ST-3) and an .mcwg (WG-F5) with the same world gen config, a broken file and a pack with no world gen part
+    write_file(&folder.join("tall.mcsp"), &ContentPack::build(&meta, "test", Some(&cfg), BTreeMap::new()).unwrap()).unwrap();
+    write_pack_file(&folder.join("tall-old.mcwg"), &cfg, &PackMeta { name: "Tall old".into(), ..PackMeta::default() }, "test", None).unwrap();
+    std::fs::write(folder.join("broken.mcsp"), b"junk").unwrap();
+    write_file(&folder.join("plain.mcsp"), &ContentPack::build(&meta, "test", None, BTreeMap::new()).unwrap()).unwrap();
+
+    // a built-in preset is itself
+    assert_eq!(resolve_server_preset("rare-diamonds", server.path()).unwrap(), "rare-diamonds");
+    assert_eq!(server_new_world_preset("vanilla", server.path()), ("vanilla".to_string(), None));
+    // a file name of packs/ (either format), or a path to one: a pack id that gives the pack's own config
+    for (value, file) in [("tall.mcsp", folder.join("tall.mcsp")), ("tall-old.mcwg", folder.join("tall-old.mcwg")), ("packs/tall.mcsp", server.path().join("packs/tall.mcsp"))] {
+        let id = resolve_server_preset(value, server.path()).unwrap();
+        assert_eq!(id, format!("pack:{}", file.display()), "{value}");
+        assert_eq!(initial_config(&id, WorldGeneratorType::Default).unwrap().content_hash(), cfg.content_hash(), "{value}");
+        let (id, none) = server_new_world_preset(value, server.path());
+        assert!(none.is_none() && id.starts_with("pack:"), "{value}");
+    }
+    // unknown names: the default and an error line that names the value
+    for (value, want) in [("nope.mcsp", "nope.mcsp"), ("no-such-preset", "no-such-preset"), ("broken.mcsp", "not a good pack"), ("plain.mcsp", "no world gen part")] {
+        let (id, err) = server_new_world_preset(value, server.path());
+        let err = err.unwrap_or_else(|| panic!("{value} should be refused"));
+        assert_eq!(id, "vanilla", "{value}");
+        assert!(err.contains(want) && err.contains("default preset vanilla"), "{value}: {err}");
+    }
+}

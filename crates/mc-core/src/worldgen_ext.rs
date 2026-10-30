@@ -59,11 +59,65 @@ pub fn initial_config(preset_id: &str, generator_type: WorldGeneratorType) -> Re
         let base = BaseKind::from(generator_type);
         return Ok(WorldgenConfig::new("vanilla", base, GenConfig::vanilla(base)));
     }
-    // WG-F5: a pack file as the preset (`pack:<path of a .mcwg>`); a new world has no custom biome ids yet, so the pack keeps its own
+    // WG-F5: a pack file as the preset (`pack:<path of a .mcwg or .mcsp>`)
     if let Some(path) = preset_id.strip_prefix(PACK_PRESET_PREFIX) {
-        return mc_worldgen_config::pack::config_from_pack_file(Path::new(path)).map_err(|e| format!("world gen pack {path}: {e}"));
+        return pack_config(Path::new(path)).map_err(|e| format!("world gen pack {path}: {e}"));
     }
     mc_worldgen_config::preset(preset_id).ok_or_else(|| format!("world gen preset \"{preset_id}\" is not known (use one of: {})", mc_worldgen_config::preset_ids().collect::<Vec<_>>().join(", ")))
+}
+
+/// The world gen config of a pack file: a `.mcwg` (WG-F5) or an `.mcsp` (ST-3, its world gen part). A new world has no custom biome ids
+/// yet, so the pack keeps its own.
+fn pack_config(path: &Path) -> Result<WorldgenConfig, String> {
+    if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case(mc_content::pack::EXTENSION)) {
+        return mc_worldgen_config::pack::config_from_pack_file(path).map_err(|e| e.to_string());
+    }
+    let pack = mc_content::pack::read_file(path).map_err(|e| e.to_string())?;
+    match mc_content::world::plan_worldgen(&pack, &mc_worldgen_config::BiomeRegistry::vanilla()).map_err(|e| e.to_string())? {
+        Some(plan) => Ok(plan.config),
+        None => Err("it has no world gen part".to_string()),
+    }
+}
+
+/// What the server's `worldgen-preset` names, for a NEW world (WG-F5 for servers). A built-in preset id is itself. A pack is a file name of
+/// `<server folder>/packs/` or a path (relative to the server folder), ending in `.mcsp` or `.mcwg`, that is a good pack with a world gen part.
+/// The result is an id [`initial_config`] takes (`pack:<absolute path>` for a pack); anything else is an error that names the value.
+pub fn resolve_server_preset(value: &str, server_dir: &Path) -> Result<String, String> {
+    let v = value.trim();
+    if v == "vanilla" || mc_worldgen_config::preset(v).is_some() {
+        return Ok(v.to_string());
+    }
+    let p = Path::new(v);
+    let is_pack = p.extension().is_some_and(|x| x.eq_ignore_ascii_case(mc_content::pack::EXTENSION) || x.eq_ignore_ascii_case(mc_worldgen_config::pack::EXTENSION));
+    if !is_pack {
+        return Err(format!("world gen preset \"{v}\" is not known (use one of: {}, or a pack file name such as my-pack.mcsp)", mc_worldgen_config::preset_ids().collect::<Vec<_>>().join(", ")));
+    }
+    let folder = server_dir.join(mc_content::library::FOLDER);
+    let path = if p.components().count() == 1 {
+        folder.join(v)
+    } else if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        server_dir.join(p)
+    };
+    if !path.is_file() {
+        return Err(format!("world gen pack \"{v}\" was not found (a file name is looked up in {}; a path names the file)", folder.display()));
+    }
+    let pack = mc_content::pack::read_file(&path).map_err(|e| format!("world gen pack \"{v}\" is not a good pack: {e}"))?;
+    if pack.worldgen.is_none() {
+        return Err(format!("world gen pack \"{v}\" has no world gen part"));
+    }
+    let abs = if path.is_absolute() { path } else { std::env::current_dir().map(|c| c.join(&path)).unwrap_or(path) };
+    Ok(format!("{PACK_PRESET_PREFIX}{}", abs.display()))
+}
+
+/// The preset a NEW world of a server starts with, and the error line the server logs when the setting does not name one: the default
+/// (`vanilla`) is used then. Used only when the extension is on.
+pub fn server_new_world_preset(value: &str, server_dir: &Path) -> (String, Option<String>) {
+    match resolve_server_preset(value, server_dir) {
+        Ok(id) => (id, None),
+        Err(e) => ("vanilla".to_string(), Some(format!("{e}; a new world uses the default preset vanilla"))),
+    }
 }
 
 impl WorldGenSetup {

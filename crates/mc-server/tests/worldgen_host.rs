@@ -2,7 +2,7 @@
 //! the folder survives a restart, an older world is left alone, the extension off ignores the folder, a damaged folder refuses the world.
 
 use mc_core::gen_config::GenConfig;
-use mc_core::worldgen_ext::WorldgenConfig;
+use mc_core::worldgen_ext::{server_new_world_preset, WorldgenConfig};
 use mc_server::host::{Host, HostConfig};
 use mc_worldgen_config::{preset, GenStamp};
 use std::path::{Path, PathBuf};
@@ -272,4 +272,32 @@ fn the_height_setting_is_listed_with_the_values_the_server_knows() {
         _ => panic!("a choice"),
     };
     assert_eq!(ids, ["vanilla", "tall"]);
+}
+
+#[test]
+fn a_new_world_from_a_pack_preset_takes_the_packs_config_and_an_unknown_name_falls_back_to_vanilla() {
+    let tmp = Temp::new("pack");
+    let rare = preset("rare-diamonds").unwrap();
+    let meta = mc_content::pack::Meta { name: "Rare".into(), author: "tester".into(), description: "a pack".into(), version: "1".into(), ..Default::default() };
+    let pack = mc_content::pack::ContentPack::build(&meta, "test", Some(&rare), Default::default()).unwrap();
+    std::fs::create_dir_all(tmp.0.join("packs")).unwrap();
+    mc_content::pack::write_file(&tmp.0.join("packs").join("rare.mcsp"), &pack).unwrap();
+    // the setting names the pack by its file name: the new world's config is the pack's (same config hash)
+    let (id, err) = server_new_world_preset("rare.mcsp", &tmp.0);
+    assert!(err.is_none(), "{err:?}");
+    {
+        let mut host = open(&tmp.0, Some(&id));
+        assert_eq!(host.worldgen.as_ref().map(|w| w.stamp.clone()), Some(GenStamp { config: hash_of(&rare), engine: 1 }));
+        assert_eq!(stamp(&mut host, 0, 0), Some(GenStamp { config: hash_of(&rare), engine: 1 }), "a spawn-area chunk");
+        assert_eq!(diamond_size(&host), 4, "rare-diamonds' ores");
+        host.save(true);
+    }
+    // a name that is not there: the default (vanilla) and an error line that names it; the world is made, not refused
+    let other = Temp::new("pack-unknown");
+    let (id, err) = server_new_world_preset("missing.mcsp", &other.0);
+    let err = err.expect("an error line");
+    assert!(err.contains("missing.mcsp") && err.contains("default preset vanilla"), "{err}");
+    let mut host = open(&other.0, Some(&id));
+    assert_eq!(diamond_size(&host), 7, "the vanilla ores");
+    assert_ne!(stamp(&mut host, 0, 0).map(|s| s.config), Some(hash_of(&rare)));
 }
