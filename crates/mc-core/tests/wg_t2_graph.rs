@@ -309,7 +309,10 @@ fn a_graph_costs_about_what_the_fields_cost_on_the_terrain_stage() {
         checked(config(Some(biome(None, None)))),
     );
     let (a, b, c, p) = (terrain_ms(&classic, 5), terrain_ms(&graph, 5), terrain_ms(&wide, 5), terrain_ms(&plain, 5));
-    eprintln!("terrain stage per chunk: plain {p:.3} ms, classic fields {a:.3} ms, converted graph {b:.3} ms ({:+.1} %), 20-node graph {c:.3} ms ({:+.1} % of classic)", (b / a - 1.0) * 100.0, (c / a - 1.0) * 100.0);
+    let line = format!("terrain stage per chunk: plain {p:.3} ms, classic fields {a:.3} ms, converted graph {b:.3} ms ({:+.1} %), 20-node graph {c:.3} ms ({:+.1} % of classic)", (b / a - 1.0) * 100.0, (c / a - 1.0) * 100.0);
+    eprintln!("{line}");
+    // (WG_T2_SHOW=1 turns the numbers into a failure message, which the test runner prints)
+    assert!(std::env::var("WG_T2_SHOW").is_err(), "{line}");
     assert!(b < a * 1.5 + 0.05, "converted graph {b} ms against {a} ms");
     assert!(c < a * 3.0 + 0.1, "20-node graph {c} ms against {a} ms");
 }
@@ -344,6 +347,8 @@ fn a_cave_graph_costs_about_what_the_recipe_costs() {
         best
     };
     let (a, b, c) = (time(&recipe), time(&converted), time(&wide));
-    eprintln!("deep column per chunk: recipe {a:.3} ms, converted graph {b:.3} ms ({:+.1} %), 4-noise graph {c:.3} ms", (b / a - 1.0) * 100.0);
+    let line = format!("deep column per chunk: recipe {a:.3} ms, converted graph {b:.3} ms ({:+.1} %), 4-noise graph {c:.3} ms", (b / a - 1.0) * 100.0);
+    eprintln!("{line}");
+    assert!(std::env::var("WG_T2_SHOW").is_err(), "{line}");
     assert!(b < a * 1.5 + 0.1, "converted graph {b} ms against {a} ms");
 }
