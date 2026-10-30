@@ -20,4 +20,5 @@ Tests: `extra_carvers.rs` tests, `mc-core/tests/wg_caves2.rs`, `mc-worldgen-conf
 7. **Deep early-out fix**: `DeepGenerator::carve` skipped everything when caves and ravines were both off, extras included; extras now run.
 8. **Presets**: "Deep: cheese + noodles", "Deep: crystal halls", "Deep: lava lakes" (`deep_only`: listed on the Below bedrock page only). The surface dropdown still has its 8.
 9. **Tubes / rifts / geodes** are pure per (seed, carver, lattice node or start chunk) like the F6 starts; rifts reach up to 125 blocks (180 branching), so a rift config scans 19 to 25 chunks round a chunk.
-10. **Left**: frozen-hash rows for the new kinds (no golden capture here); no per-biome list in the deep band (as F6); fluid zones only flood air that earlier carvers made.
+10. **List size**: `MAX_EXTRA_CARVERS` is 12 now (was 8) so one of every kind fits.
+11. **Left**: frozen-hash rows for the new kinds (no golden capture here); no per-biome list in the deep band (as F6); fluid zones only flood air that earlier carvers made.

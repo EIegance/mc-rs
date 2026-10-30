@@ -79,7 +79,7 @@ const MAX_ATTEMPTS: i32 = 10_000;
 /// The rows of the deep band (8 sections): the carvers of the deep generator work on a column this tall.
 pub const DEEP_ROWS: i32 = 128;
 /// The most extra carvers (WG-F6) one carver config holds.
-pub const MAX_EXTRA_CARVERS: usize = 8;
+pub const MAX_EXTRA_CARVERS: usize = 12;
 /// The most stone mix entries (WG-F6) of the deep band.
 pub const MAX_STONE_MIX: usize = 8;
 

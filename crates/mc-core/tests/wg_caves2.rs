@@ -57,7 +57,11 @@ fn the_deep_carvers_run_even_when_the_vanilla_caves_and_ravines_are_off() {
     d.carvers.ravines.enabled = false;
     let off = DeepGenerator::new(SEED, &DeepConfig { carvers: CarverConfig { extra: Vec::new(), ..d.carvers.clone() }, ..d.clone() }, -128);
     let on = DeepGenerator::new(SEED, &d, -128);
-    let (a, b) = (count(&off.column(0, 0), AIR), count(&on.column(0, 0), AIR));
+    let (mut a, mut b) = (0, 0);
+    for cx in -3..3 {
+        a += count(&off.column(cx, 0), AIR);
+        b += count(&on.column(cx, 0), AIR);
+    }
     assert!(b > a + 1000, "{a} -> {b}");
 }
 

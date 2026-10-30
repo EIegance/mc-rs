@@ -122,7 +122,7 @@ fn the_validator_names_the_out_of_range_values() {
     assert!(issue(&|g| g.deep.stone_mix[0].max_y = 5).contains("deep.stone_mix[0].max_y"));
     assert!(issue(&|g| g.deep.stone_mix[0].min_y = -20).contains("must not be above"));
     assert!(issue(&|g| g.deep.stone_mix = vec![StoneMix::new(13, 0.1, 32.0, -100, -50); 9]).contains("deep.stone_mix: at most 8"));
-    assert!(issue(&|g| g.carvers.extra = vec![ExtraCarver::new(ExtraKind::Caverns, false); 9]).contains("carvers.extra: at most 8"));
+    assert!(issue(&|g| g.carvers.extra = vec![ExtraCarver::new(ExtraKind::Caverns, false); 13]).contains("carvers.extra: at most 12"));
     assert_eq!(issue(&|_| {}), "");
 }
 
