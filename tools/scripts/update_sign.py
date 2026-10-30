@@ -244,23 +244,44 @@ def verify_bundle(path, public):
         return None, f"unreadable: {e}"
 
 
-def package_bundle(out_dir, version, commit8, files, label="update"):
-    """The packagers' entry: dist/update-<version>-<commit8>.mcu from `files` ({name: Path}); None (with a note) when this PC has no key."""
+def in_zip_name(version):
+    """Where the packagers put the signed bundle inside the zip (under the zip's top folder): a server finds it next to its exe."""
+    return f"updates/client-{version}.mcu"
+
+
+def banner(label, text):
+    bar = "*" * 100
+    print(f"{bar}\n[{label}] {text}\n{bar}", file=sys.stderr, flush=True)
+
+
+def package_bundle(out_dir, version, commit8, files, label="update", key_file=None, pubkey_file=None):
+    """The packagers' entry: out_dir/update-<version>-<commit8>.mcu from `files` ({name: Path}).
+    Returns (path, problem): `path` is None when no bundle was written; `problem` is a text (also printed loudly) when this build will NOT be
+    able to update players (no signing key on this PC, or the committed public key is not this key's), None when all is well or the bundle
+    was skipped on purpose (not a Windows build)."""
     bad = [n for n in files if not ALLOWED_NAMES.match(n)]
     if bad:
         print(f"[{label}] no .mcu bundle: {bad} are not Windows binaries of ours (the update bundle is for the Windows builds)")
-        return None
-    seed = load_seed()
+        return None, None
+    seed = load_seed(key_file)
     if seed is None:
-        print(f"[{label}] no update signing key on this PC: no .mcu bundle written. Make it once: python -I tools/scripts/update_sign.py keygen")
-        return None
-    pub = PUBKEY_FILE.read_text(encoding="ascii").strip() if PUBKEY_FILE.is_file() else ""
+        problem = (f"NO UPDATE BUNDLE: there is no update signing key on this PC ({key_file or key_path()}), so this build cannot update players and a "
+                   "server running it cannot offer an update. Make the key once: python -I tools/scripts/update_sign.py keygen (commit the public "
+                   "key it writes, then build again). The zip was written without a bundle.")
+        banner(label, problem)
+        return None, problem
+    pk = Path(pubkey_file) if pubkey_file else PUBKEY_FILE
+    pub = pk.read_text(encoding="ascii").strip() if pk.is_file() else ""
+    problem = None
     if pub != public_key(seed).hex():
-        print(f"[{label}] WARNING: {PUBKEY_FILE.relative_to(ROOT)} is not the public key of this PC's key: builds do not accept this bundle")
+        problem = (f"WRONG PUBLIC KEY: {pk} is not the public key of this PC's signing key, so builds do not accept this bundle. Put the output of "
+                   "`python -I tools/scripts/update_sign.py pubkey` into that file, commit it and build again.")
+        banner(label, problem)
     out = Path(out_dir) / f"update-{version}-{commit8}.mcu"
-    build_bundle(out, files, version, commit8, read_compat(), seed)
-    print(f"[{label}] {out} ({out.stat().st_size // (1 << 20)} MB, compat {read_compat()}) - copy it to a server's updates/ folder")
-    return out
+    compat = read_compat()
+    build_bundle(out, files, version, commit8, compat, seed)
+    print(f"[{label}] {out} ({out.stat().st_size // (1 << 20)} MB, compat {compat}); the zip carries it as {in_zip_name(version)}: a server run from that install offers it by itself")
+    return out, problem
 
 
 # ---- command line ----

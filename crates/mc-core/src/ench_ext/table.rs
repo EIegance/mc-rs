@@ -93,7 +93,8 @@ pub fn beta(cfg: &EnchConfig, offer: i32) -> f64 {
 /// `None` when no candidate exists (nothing enchantable at this level: the click fails and nothing is consumed).
 pub fn generate(cfg: &EnchConfig, random: &JavaRandom, item_id: i32, offer: i32) -> Option<Vec<Entry>> {
     let k = cfg.bias_candidates;
-    let mut cands: Vec<Option<Vec<Entry>>> = (0..k).map(|_| enchant::enchantment_entries(random, item_id, offer)).collect();
+    let class = super::hoes::rework_class(item_id);
+    let mut cands: Vec<Option<Vec<Entry>>> = (0..k).map(|_| enchant::enchantment_entries_as(random, item_id, offer, class)).collect();
     if cands.iter().all(Option::is_none) {
         return None;
     }

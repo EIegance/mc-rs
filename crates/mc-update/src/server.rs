@@ -1,15 +1,17 @@
 //! The server's side of SRV-UPDATE: the `updates/` folder next to `server.properties`, the newest signed bundle in it, the announcement for the
 //! server-list answer and the download of a bundle on the game port ([`crate::proto`]).
 //!
-//! The server reads **only** `<server dir>/updates/*.mcu` (read-only; the request names a bundle by its sha256, never by a path), serves a bundle
-//! only if its manifest verifies against the build's public key and its compat is at least the server's own, and limits the downloads per IP and
-//! overall ([`Limiter`]) and their speed.
+//! The server reads **only** `<server dir>/updates/*.mcu` and, with [`UpdateServer::with_install_dir`], the `updates/` folder of its own install
+//! (next to the exe: the signed bundle the packager put in the zip, so installing a new build is all a host does). Both read-only; the request
+//! names a bundle by its sha256, never by a path. A bundle is served only if its manifest verifies against the build's public key and its compat
+//! is at least the server's own; downloads are limited per IP and overall ([`Limiter`]) and in speed, and completed ones are counted per version
+//! in `<server dir>/updates/downloads.json` ([`DOWNLOADS_FILE`]) for the Server Manager.
 
 use crate::announce::Announce;
 use crate::bundle::{self, file_sha256};
 use crate::proto::{self, Request, Status};
 use crate::MAX_BUNDLE_BYTES;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::net::{IpAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -17,6 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const FOLDER: &str = "updates";
+/// The per-version count of completed downloads, in the server's `updates/` folder.
+pub const DOWNLOADS_FILE: &str = "downloads.json";
 /// How long the folder's answer is reused before it is looked at again.
 pub const RESCAN: Duration = Duration::from_secs(30);
 /// The speed of one download, bytes per second (a 100 MB bundle takes about 12 s).
@@ -96,12 +100,36 @@ struct Candidate {
     announce: Announce,
     bundle_compat: u32,
     version: (u32, u32, u32),
+    /// The version string as the manifest has it (cleaned).
+    version_text: String,
+    /// Found in the install's own `updates/` folder (else in the server's).
+    from_install: bool,
+}
+
+/// What a server offers right now (for the Server Manager's card and the log).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub version: String,
+    pub compat: u32,
+    pub size: u64,
+    /// From the install's own `updates/` folder (the bundle that came in the zip), not one a host added to the server folder.
+    pub from_install: bool,
+    pub file_name: String,
 }
 
 #[derive(Default)]
 struct Index {
     scanned: Option<Instant>,
     found: Vec<Candidate>,
+}
+
+/// The completed downloads per version of the server whose `updates/` folder is `updates_dir` (empty when there is no file).
+pub fn read_downloads(updates_dir: &Path) -> BTreeMap<String, u64> {
+    std::fs::read_to_string(updates_dir.join(DOWNLOADS_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// "0.7.3" to (0, 7, 3); unreadable parts count as 0.
@@ -112,17 +140,27 @@ pub fn version_tuple(v: &str) -> (u32, u32, u32) {
 
 pub struct UpdateServer {
     dir: PathBuf,
+    /// The install's own `updates/` folder (next to the exe), if any.
+    install_dir: Option<PathBuf>,
     pubkey: Option<[u8; 32]>,
     own_compat: u32,
     rate: u64,
     limiter: Arc<Limiter>,
     index: Mutex<Index>,
+    stats_lock: Mutex<()>,
 }
 
 impl UpdateServer {
     /// A server for the folder `dir` (it need not exist), announcing `own_compat`. `pubkey` None serves nothing (a dev build cannot check a bundle).
     pub fn new(dir: PathBuf, own_compat: u32, pubkey: Option<[u8; 32]>) -> Arc<Self> {
-        Arc::new(Self { dir, pubkey, own_compat, rate: DEFAULT_RATE, limiter: Arc::new(Limiter::default()), index: Mutex::new(Index::default()) })
+        Arc::new(Self { dir, install_dir: None, pubkey, own_compat, rate: DEFAULT_RATE, limiter: Arc::new(Limiter::default()), index: Mutex::new(Index::default()), stats_lock: Mutex::new(()) })
+    }
+
+    /// The same, also reading the `updates/` folder of the install this server runs from. Ignored when it is the server's own folder.
+    pub fn with_install_dir(self: Arc<Self>, install_dir: PathBuf) -> Arc<Self> {
+        let s = Arc::try_unwrap(self).ok().expect("not shared yet");
+        let same = same_dir(&s.dir, &install_dir);
+        Arc::new(Self { install_dir: if same { None } else { Some(install_dir) }, ..s })
     }
 
     /// The same with another download speed (0: unlimited).
@@ -135,14 +173,23 @@ impl UpdateServer {
         &self.dir
     }
 
-    /// Looks at the folder now: every `*.mcu` of at most [`MAX_BUNDLE_BYTES`] whose manifest verifies and whose compat is at least the server's.
+    pub fn install_dir(&self) -> Option<&Path> {
+        self.install_dir.as_deref()
+    }
+
+    /// Looks at the folders now: every `*.mcu` of at most [`MAX_BUNDLE_BYTES`] whose manifest verifies and whose compat is at least the server's.
     /// Returns the notes to log. A file already seen (same name, size and time) keeps its earlier result.
     pub fn refresh(&self) -> Vec<String> {
         let mut notes = Vec::new();
         let mut idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let old = std::mem::take(&mut idx.found);
         let mut found = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(&self.dir) {
+        let mut dirs = vec![(&self.dir, false)];
+        if let Some(i) = &self.install_dir {
+            dirs.push((i, true));
+        }
+        for (dir, from_install) in dirs {
+            let Ok(rd) = std::fs::read_dir(dir) else { continue };
             let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "mcu")).collect();
             paths.sort();
             for path in paths {
@@ -155,7 +202,7 @@ impl UpdateServer {
                     found.push(c.clone());
                     continue;
                 }
-                match self.examine(&path, len, modified) {
+                match self.examine(&path, len, modified, from_install) {
                     Ok(c) => found.push(c),
                     Err(why) => notes.push(format!("{}: not served: {why}", path.display())),
                 }
@@ -166,7 +213,7 @@ impl UpdateServer {
         notes
     }
 
-    fn examine(&self, path: &Path, len: u64, modified: SystemTime) -> Result<Candidate, String> {
+    fn examine(&self, path: &Path, len: u64, modified: SystemTime, from_install: bool) -> Result<Candidate, String> {
         if len == 0 || len > MAX_BUNDLE_BYTES {
             return Err(format!("{len} bytes (the limit is {MAX_BUNDLE_BYTES})"));
         }
@@ -182,15 +229,17 @@ impl UpdateServer {
             announce: Announce { compat: self.own_compat, version: crate::announce::clean_version(&v.manifest.version), size: len, sha256: sha },
             bundle_compat: v.manifest.compat,
             version: version_tuple(&v.manifest.version),
+            version_text: crate::announce::clean_version(&v.manifest.version),
+            from_install,
         })
     }
 
+    /// The newest by (compat, version); on a tie a bundle a host put in the server folder (the override) beats the install's own, then the newer file.
     fn best(found: &[Candidate]) -> Option<&Candidate> {
-        found.iter().max_by_key(|c| (c.bundle_compat, c.version, c.modified))
+        found.iter().max_by_key(|c| (c.bundle_compat, c.version, !c.from_install, c.modified))
     }
 
-    /// The announcement of the newest served bundle, if there is one (the folder is looked at again after [`RESCAN`]).
-    pub fn announce(&self) -> Option<Announce> {
+    fn fresh(&self) {
         let stale = {
             let idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
             idx.scanned.is_none_or(|t| t.elapsed() >= RESCAN)
@@ -200,14 +249,53 @@ impl UpdateServer {
                 eprintln!("[update] {n}");
             }
         }
+    }
+
+    /// What the server offers now (the folders are looked at again after [`RESCAN`]).
+    pub fn offer(&self) -> Option<Offer> {
+        self.fresh();
+        let idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        Self::best(&idx.found).map(|c| Offer {
+            version: c.version_text.clone(),
+            compat: c.bundle_compat,
+            size: c.len,
+            from_install: c.from_install,
+            file_name: c.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()),
+        })
+    }
+
+    /// Adds one completed download of `version` to the count on disk and returns the new total of that version.
+    pub fn record_download(&self, version: &str) -> u64 {
+        let _g = self.stats_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = read_downloads(&self.dir);
+        let n = m.entry(version.to_string()).or_insert(0);
+        *n += 1;
+        let total = *n;
+        let _ = std::fs::create_dir_all(&self.dir);
+        let tmp = self.dir.join(format!("{DOWNLOADS_FILE}.tmp"));
+        if let Ok(text) = serde_json::to_string_pretty(&m) {
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, self.dir.join(DOWNLOADS_FILE));
+            }
+        }
+        total
+    }
+
+    /// The announcement of the newest served bundle, if there is one (the folder is looked at again after [`RESCAN`]).
+    pub fn announce(&self) -> Option<Announce> {
+        self.fresh();
         let idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
         Self::best(&idx.found).map(|c| c.announce.clone())
     }
 
     /// The file of the served bundle with this hash.
     pub fn find(&self, sha: &[u8; 32]) -> Option<(PathBuf, u64)> {
+        self.find_full(sha).map(|(p, l, _)| (p, l))
+    }
+
+    fn find_full(&self, sha: &[u8; 32]) -> Option<(PathBuf, u64, String)> {
         let idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        idx.found.iter().find(|c| &c.announce.sha256 == sha).map(|c| (c.path.clone(), c.len))
+        idx.found.iter().find(|c| &c.announce.sha256 == sha).map(|c| (c.path.clone(), c.len, c.version_text.clone()))
     }
 
     /// Answers one download request on `stream` (blocking; the caller runs it on its own thread). `request` holds the [`proto::REQUEST_LEN`]
@@ -227,7 +315,7 @@ impl UpdateServer {
             let _ = proto::respond(&mut stream, Status::Busy, 0);
             return;
         };
-        let Some((path, total)) = self.find(&req.sha256) else {
+        let Some((path, total, version)) = self.find_full(&req.sha256) else {
             let _ = proto::respond(&mut stream, Status::NotFound, 0);
             return;
         };
@@ -246,6 +334,8 @@ impl UpdateServer {
                 let _ = stream.flush();
                 // (a clean close: the client reads to the end of what it asked for)
                 let _ = stream.shutdown(std::net::Shutdown::Write);
+                let n = self.record_download(&version);
+                eprintln!("[update] {peer} has downloaded {version} ({n} completed download{} of this version)", if n == 1 { "" } else { "s" });
             }
             Err(e) => eprintln!("[update] {peer}: download ended: {e}"),
         }
@@ -384,5 +474,84 @@ mod tests {
         s.announce();
         assert!(s.find(&file_sha256(&d.path().join("server.properties")).unwrap()).is_none());
         assert_eq!(unhex32(&hex(&[5; 32])), Some([5; 32]));
+    }
+
+    #[test]
+    fn the_bundle_in_the_install_folder_is_served_with_no_copying() {
+        let d = tempfile::tempdir().unwrap();
+        let install = d.path().join("install").join(FOLDER);
+        std::fs::create_dir_all(&install).unwrap();
+        good_bundle(&install.join("client-0.6.23.mcu"), &SEED, "0.6.23", 2);
+        good_bundle(&install.join("client-0.6.20.mcu"), &SEED, "0.6.20", 2);
+        let s = server(&d.path().join("srv"), 2, &SEED).with_install_dir(install.clone());
+        let o = s.offer().expect("the install's bundle is offered");
+        assert_eq!((o.version.as_str(), o.from_install, o.compat), ("0.6.23", true, 2));
+        assert_eq!(s.announce().unwrap().version, "0.6.23");
+        assert!(!d.path().join("srv").join(FOLDER).exists(), "the server folder is not created or written by reading");
+        // a forged bundle in the install folder is not served
+        good_bundle(&install.join("client-9.9.9.mcu"), &[1; 32], "9.9.9", 9);
+        s.refresh();
+        assert_eq!(s.offer().unwrap().version, "0.6.23");
+    }
+
+    #[test]
+    fn a_bundle_added_to_the_server_folder_overrides_on_a_tie_and_the_newer_install_bundle_wins_otherwise() {
+        let d = tempfile::tempdir().unwrap();
+        let install = d.path().join("install").join(FOLDER);
+        let own = d.path().join("srv").join(FOLDER);
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        good_bundle(&install.join("client-0.6.23.mcu"), &SEED, "0.6.23", 2);
+        good_bundle(&own.join("added.mcu"), &SEED, "0.6.23", 2);
+        let s = server(&d.path().join("srv"), 2, &SEED).with_install_dir(install.clone());
+        assert!(!s.offer().unwrap().from_install, "same version: the host's override");
+        // an old bundle left in the server folder does not hold back a newer install
+        good_bundle(&own.join("added.mcu"), &SEED, "0.6.10", 2);
+        std::fs::remove_file(install.join("client-0.6.23.mcu")).unwrap();
+        good_bundle(&install.join("client-0.6.25.mcu"), &SEED, "0.6.25", 2);
+        s.refresh();
+        let o = s.offer().unwrap();
+        assert_eq!((o.version.as_str(), o.from_install), ("0.6.25", true));
+        // the install folder being the server folder itself is not read twice
+        let same = server(&d.path().join("srv"), 2, &SEED).with_install_dir(own.clone());
+        assert!(same.install_dir().is_none());
+    }
+
+    #[test]
+    fn completed_downloads_are_counted_per_version_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let s = server(d.path(), 2, &SEED);
+        let up = d.path().join(FOLDER);
+        assert!(read_downloads(&up).is_empty(), "no file, no downloads");
+        assert_eq!(s.record_download("0.6.23"), 1);
+        assert_eq!(s.record_download("0.6.23"), 2);
+        assert_eq!(s.record_download("0.6.24"), 1);
+        let m = read_downloads(&up);
+        assert_eq!((m["0.6.23"], m["0.6.24"]), (2, 1));
+        std::fs::write(up.join(DOWNLOADS_FILE), b"garbage").unwrap();
+        assert!(read_downloads(&up).is_empty(), "a damaged file reads as empty");
+        assert_eq!(s.record_download("0.6.23"), 1);
+    }
+
+    #[test]
+    fn a_finished_download_is_counted_and_a_cancelled_one_is_not() {
+        let d = tempfile::tempdir().unwrap();
+        let u = d.path().join(FOLDER);
+        std::fs::create_dir_all(&u).unwrap();
+        good_bundle(&u.join("b.mcu"), &SEED, "0.7.1", 2);
+        let s = server(d.path(), 2, &SEED);
+        let a = s.announce().unwrap();
+        let (addr, _h) = game_port(s);
+        proto::download(&addr, &a.sha256, a.size, &d.path().join("dl.part"), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        // (the server counts right after it closes its end)
+        let mut n = 0;
+        for _ in 0..100 {
+            n = read_downloads(&u).get("0.7.1").copied().unwrap_or(0);
+            if n > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(n, 1);
     }
 }

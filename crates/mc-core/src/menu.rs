@@ -708,9 +708,11 @@ impl Menu<'_> {
                 let shelves = self.menu.enchant.bookshelves;
                 let r = self.menu.enchant.random.as_ref().expect("the enchanting table menu's unseeded Random is not pinned");
                 let seed = r.next_long();
+                // (the rework's enchantability: a hoe is a tool of its tier there, vanilla's 0 otherwise)
+                let (_, enchantability) = if ext.is_some() { crate::ench_ext::hoes::rework_class(st.id) } else { crate::enchant::item_class(st.id) };
                 let mut costs = [0; 3];
                 for (i, c) in costs.iter_mut().enumerate() {
-                    *c = crate::enchant::required_xp_level(r, i as i32, shelves, st.id);
+                    *c = crate::enchant::required_xp_level_as(r, i as i32, shelves, enchantability);
                 }
                 self.menu.enchant.seed = seed;
                 self.menu.enchant.costs = costs;

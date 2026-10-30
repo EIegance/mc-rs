@@ -83,6 +83,10 @@ impl ConnectScreen {
         let (h, p) = (host.clone(), port);
         // SRV-UPDATE: with the setting on (and an update key in this build) the server is asked first whether it offers an update this build needs
         let probe = crate::server_update::enabled().then(|| address.to_string());
+        // (the launcher's check before the game starts asks the server joined last)
+        if probe.is_some() {
+            mc_update::job::remember_server(&ctx.game_dir, address);
+        }
         std::thread::Builder::new()
             .name("connect".into())
             .spawn(move || {
@@ -127,7 +131,8 @@ impl Screen for ConnectScreen {
                 },
                 Ok(Opened::Update(a)) => {
                     let address = crate::server_update::join_address(&self.host, self.port);
-                    ctx.pending = Some(Action::Replace(Box::new(crate::server_update::PromptScreen::new(address, a))));
+                    // (the prompt, or with "Always update automatically" the download itself)
+                    ctx.pending = Some(Action::Replace(crate::server_update::screen_for_update(ctx, address, a)));
                 }
                 Err(mpsc::TryRecvError::Empty) => self.state = State::Connecting(rx),
                 Err(mpsc::TryRecvError::Disconnected) => self.failed(ctx, "java.lang.Exception: the connection thread failed".into()),

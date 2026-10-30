@@ -17,6 +17,14 @@ pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
     ("stats_survival_only", "on", "the user's default (STATS-SURVIVAL); the game and a server file without the key keep the vanilla counting"),
 ];
 
+/// Where a dedicated server's default differs from the registry's: the value the server reads for a key its file lacks, and the one the Server
+/// Manager shows and writes for a new profile. The registry (the game's, the core's) keeps the vanilla-side default, so the parity and oracle
+/// tests see no change. `(setting key, the server's default, why)`. Like `enderman-griefing` and `snow-golem-damage`, the key is never written
+/// to a file that lacks it.
+pub const SERVER_DIFFERENCES: &[(&str, &str, &str)] = &[
+    ("stats_survival_only", "on", "the user's default for servers (STATS-SURVIVAL); the registry keeps the core's off for the game"),
+];
+
 const fn page(id: PageId, title: &'static str, parent: Option<PageId>, nav: &'static str) -> Page {
     Page { id, title, parent, nav, dedicated_only: false }
 }
@@ -694,6 +702,10 @@ pub static SETTINGS: &[Setting] = &[
     // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
     tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
         .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks."),
+    // (the Gameplay page is full at 12 rows: this switch is in the file only; the update prompt and the launcher offer it where it is needed)
+    tog("update_auto", Gameplay, "Update Automatically", "off", Live)
+        .shown(Shown::FileOnly)
+        .hint("A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel."),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
         .shown(Shown::FileOnly)
         .env(&["MC_GFX_CLIENT_RELIGHT"])

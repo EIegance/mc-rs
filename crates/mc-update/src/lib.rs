@@ -4,6 +4,8 @@
 //! - [`bundle`]: the signed update bundle (`.mcu`, a zip of the manifest, its ed25519 signature and our own binaries), its checks and the staging.
 //! - [`ed25519`], [`sha`]: the signature check and the hashes, no dependencies.
 //! - [`announce`]: the fields the server adds to its server-list answer (compat, version, size, bundle hash).
+//! - [`probe`]: asking a server (the server-list ping) whether it offers an update; [`job`]: the player's download, check and hand-over to the
+//!   updater, shared by the game and the launcher.
 //! - [`proto`]: the pre-login download request on the game port (resumable by offset) and the client's download.
 //! - [`server`]: the server's side: the `updates/` folder, the newest signed bundle, the per-IP limits.
 //! - [`swap`]: the file swap with rollback, and the updater's main (the launcher runs it with `--apply-update`).
@@ -15,6 +17,8 @@
 pub mod announce;
 pub mod bundle;
 pub mod ed25519;
+pub mod job;
+pub mod probe;
 pub mod proto;
 pub mod server;
 pub mod sha;

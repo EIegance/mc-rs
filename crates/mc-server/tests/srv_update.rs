@@ -20,7 +20,13 @@ const SEED: [u8; 32] = [41; 32];
 
 /// A game port on its own thread: returns its port and a stop flag. `updates`: the folder to serve (None: the extension is off).
 fn start(updates: Option<&Path>) -> (u16, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    start_with_install(updates, None)
+}
+
+/// The same with the install's own `updates/` folder as well (what `mc_serve` reads next to its exe).
+fn start_with_install(updates: Option<&Path>, install: Option<&Path>) -> (u16, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
     let folder = updates.map(Path::to_path_buf);
+    let install = install.map(Path::to_path_buf);
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -32,7 +38,10 @@ fn start(updates: Option<&Path>) -> (u16, Arc<AtomicBool>, std::thread::JoinHand
         let mut server = Server::new(world, 3, 20, 16);
         let mut listener = Listener::bind("127.0.0.1", 0, "test").expect("a loopback port");
         if let Some(f) = folder {
-            let u = UpdateServer::new(f, 2, Some(ed25519::public_key(&SEED))).with_rate(0);
+            let mut u = UpdateServer::new(f, 2, Some(ed25519::public_key(&SEED))).with_rate(0);
+            if let Some(i) = install {
+                u = u.with_install_dir(i);
+            }
             u.refresh();
             listener.updates = Some(u);
         }
@@ -100,6 +109,35 @@ fn the_ping_announces_the_update_and_the_bundle_downloads_before_login() {
     s.read_exact(&mut head).unwrap();
     assert_eq!(head[0], proto::Status::BadVersion as u8);
 
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_bundle_that_came_with_the_install_is_announced_and_downloads_are_counted() {
+    // the host copied nothing: the signed bundle is in the install's own updates folder (the zip put it there)
+    let dir = std::env::temp_dir().join(format!("mc-srv-update-install-{}", std::process::id()));
+    let install = dir.join("install").join("updates");
+    let server_updates = dir.join("server").join("updates");
+    std::fs::create_dir_all(&install).unwrap();
+    good_bundle(&install.join("client-0.7.2.mcu"), &SEED, "0.7.2", 2);
+    let (port, stop, h) = start_with_install(Some(&server_updates), Some(&install));
+    let text = ping_text(port);
+    let parts: Vec<String> = text.split('\0').map(String::from).collect();
+    let a = Announce::from_parts(&parts[6..]).expect("the install's bundle is announced");
+    assert_eq!(a.version, "0.7.2");
+    proto::download(&format!("127.0.0.1:{port}"), &a.sha256, a.size, &dir.join("dl.part"), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    // (the server counts right after it closes its end)
+    let mut n = 0;
+    for _ in 0..200 {
+        n = mc_update::server::read_downloads(&server_updates).get("0.7.2").copied().unwrap_or(0);
+        if n > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(n, 1, "one completed download of 0.7.2 is counted in the server's updates folder");
     stop.store(true, Ordering::Relaxed);
     h.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);

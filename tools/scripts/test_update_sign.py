@@ -1,4 +1,6 @@
 """Unit tests of update_sign.py (SRV-UPDATE): python -I tools/scripts/test_update_sign.py"""
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -64,17 +66,52 @@ class SignTests(unittest.TestCase):
             d = Path(d)
             f = d / "mc-client.exe"
             f.write_bytes(b"MZ")
-            old = u.key_path
-            u.key_path = lambda: d / "nokey" / "update-signing.key"
-            try:
-                self.assertIsNone(u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client.exe": f}, label="test"))
-                self.assertIsNone(u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client": f}, label="test"))
-                u.keygen(u.key_path())
-                out = u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client.exe": f}, label="test")
-                self.assertEqual(out.name, "update-0.7.0-abcd1234.mcu")
-                self.assertIsNotNone(u.verify_bundle(out, u.public_key(u.load_seed()))[0])
-            finally:
-                u.key_path = old
+            key = d / "nokey" / "update-signing.key"
+            pubfile = d / "pub.txt"
+            quiet = io.StringIO()
+            with contextlib.redirect_stderr(quiet):
+                out, problem = u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client.exe": f}, label="test", key_file=key, pubkey_file=pubfile)
+                self.assertIsNone(out)
+                self.assertIn("NO UPDATE BUNDLE", problem)
+                self.assertIn("NO UPDATE BUNDLE", quiet.getvalue(), "the message is loud (stderr)")
+            self.assertEqual(u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client": f}, label="test", key_file=key), (None, None), "not a Windows build: skipped on purpose")
+            pub = u.keygen(key)
+            pubfile.write_text(pub.hex() + "\n", encoding="ascii")
+            out, problem = u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client.exe": f}, label="test", key_file=key, pubkey_file=pubfile)
+            self.assertIsNone(problem)
+            self.assertEqual(out.name, "update-0.7.0-abcd1234.mcu")
+            self.assertIsNotNone(u.verify_bundle(out, pub)[0])
+            # a committed public key that is not this key's: the bundle is written but the packager must fail
+            pubfile.write_text("00" * 32 + "\n", encoding="ascii")
+            with contextlib.redirect_stderr(quiet):
+                out, problem = u.package_bundle(d, "0.7.0", "abcd1234", {"mc-client.exe": f}, label="test", key_file=key, pubkey_file=pubfile)
+            self.assertIsNotNone(out)
+            self.assertIn("WRONG PUBLIC KEY", problem)
+
+    def test_the_bundle_goes_inside_the_zip_where_the_server_finds_it(self):
+        self.assertEqual(u.in_zip_name("0.6.23"), "updates/client-0.6.23.mcu")
+        import package_friend as pf
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            bins = {}
+            for name in ("mc-launcher.exe", "mc-client.exe", "mc_serve.exe"):
+                (d / name).write_bytes(b"MZ fake")
+                bins[name] = d / name
+            key = d / "k" / "update-signing.key"
+            pub = u.keygen(key)
+            (d / "pub.txt").write_text(pub.hex(), encoding="ascii")
+            bundle, problem = u.package_bundle(d, "0.6.23", "abcd1234", {k: v for k, v in bins.items() if k != "mc_serve.exe"}, label="t", key_file=key,
+                                               pubkey_file=d / "pub.txt")
+            self.assertIsNone(problem)
+            out = pf.make_zip(d / "out" / "p.zip", bins, "readme", "version 0.6.23\n", bundle, "0.6.23")
+            with zipfile.ZipFile(out) as z:
+                self.assertIn("mc164-rust/updates/client-0.6.23.mcu", z.namelist())
+                inner = d / "inner.mcu"
+                inner.write_bytes(z.read("mc164-rust/updates/client-0.6.23.mcu"))
+            m, why = u.verify_bundle(inner, pub)
+            self.assertIsNone(why)
+            self.assertEqual(sorted(e["name"] for e in m["files"]), ["mc-client.exe", "mc-launcher.exe"])
+            self.assertEqual(pf.check_zip(out), [], "the friend zip stays clean with the bundle in it")
 
 
 if __name__ == "__main__":
