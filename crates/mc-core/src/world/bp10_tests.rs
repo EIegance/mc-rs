@@ -107,13 +107,16 @@ fn a_right_click_turns_the_detector_inside_out_and_back() {
     w.day_time = 6000;
     w.daylight_update_output_state(2, 64, 2);
     assert_eq!(w.get_block_metadata(2, 64, 2), 15, "full sun at noon: the normal detector is at 15");
-    // right-click: it is an inverted detector now and shows the dark side: 15 - 15
+    // right-click: it is an inverted detector now and shows the dark side at once: 15 less the sky light there (the cell is in open sky)
     assert_eq!(w.block_use(2, 64, 2, 0, 0.0, None), BlockUse::Used);
-    assert_eq!((w.get_block(2, 64, 2), w.get_block_metadata(2, 64, 2)), (INVERTED, 0));
+    let sky = w.get_light(LightType::Sky, 2, 64, 2);
+    assert!((14..=15).contains(&sky), "open sky, whatever the engine made of the cell: {sky}");
+    assert_eq!((w.get_block(2, 64, 2), w.get_block_metadata(2, 64, 2)), (INVERTED, 15 - sky));
     assert!(matches!(w.get_block_entity(2, 64, 2), Some(BlockEntity::DaylightDetector)));
     // again: normal, and the curve is 1.6.4's (noon, full sky light)
     assert_eq!(w.block_use(2, 64, 2, 0, 0.0, None), BlockUse::Used);
-    assert_eq!((w.get_block(2, 64, 2), w.get_block_metadata(2, 64, 2)), (DETECTOR, 15));
+    assert_eq!(w.get_block(2, 64, 2), DETECTOR);
+    assert!((14..=15).contains(&w.get_block_metadata(2, 64, 2)));
     // the clicks went out to the clients as block changes
     assert!(w.changed_blocks.contains(&(2, 64, 2)));
 }

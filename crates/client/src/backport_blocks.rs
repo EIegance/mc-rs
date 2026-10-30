@@ -222,5 +222,7 @@ mod tests {
         assert!(item_gui(151).is_none() && block_gui(206).is_none());
         let lang = crate::lang::Lang::load(b"");
         assert_eq!(lang.translate("tile.bp.invertedDaylightDetector.name"), "Inverted Daylight Sensor");
+        // the pick gives the normal detector (modern: one block with a state)
+        assert_eq!(crate::pick_block::pick_item(205, 0), 151);
     }
 }

@@ -59,6 +59,7 @@ pub fn pick_item(id: i32, meta: i32) -> i32 {
         44 => 44,
         125 => 126,
         126 => 126,
+        205 => 151,                               // `bp_inverted_detector`: one block with a state in modern, so the pick is the normal detector
         55 => 331,                                // redstone wire: Item.REDSTONE
         59 => 295,                                // WheatBlock.getSeedItem
         141 => 391,                               // CarrotsBlock
