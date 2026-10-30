@@ -1473,6 +1473,7 @@ impl Server {
         }
         self.net().backports = b;
         mc_core::bp_ext::set_process_flags(b);
+        mc_core::bp_ext::blocks::set_keep_on_load(!b.is_empty());
     }
 
     /// The extension `enderman-griefing`: sets [`World::enderman_griefing`] on the overworld, the Nether and the End. True is vanilla.

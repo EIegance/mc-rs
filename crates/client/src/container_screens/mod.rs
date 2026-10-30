@@ -14,6 +14,7 @@ pub mod enchanting_table;
 pub mod furnace;
 pub mod hopper;
 pub mod horse;
+pub mod stonecutter;
 pub mod trade;
 
 use crate::container::{Container, ContainerState};
@@ -42,6 +43,8 @@ pub enum Kind {
     Anvil,
     /// `BeaconScreen` over `BeaconMenu` (230 x 219).
     Beacon,
+    /// `StonecutterScreen` over `StonecutterMenu` (`bp_stonecutter`).
+    Stonecutter,
 }
 
 impl Kind {
@@ -59,6 +62,7 @@ impl Kind {
             MenuKind::EnderChest(..) => Kind::Chest { rows: 3 },
             MenuKind::Anvil(..) => Kind::Anvil,
             MenuKind::Beacon(..) => Kind::Beacon,
+            MenuKind::Stonecutter(..) => Kind::Stonecutter,
             MenuKind::Horse(c) => Kind::Horse { chest: c.size > 2, armor: c.armor },
             MenuKind::Cart(_, true) => Kind::Hopper,
             MenuKind::Cart(_, false) => Kind::Chest { rows: 3 },
@@ -97,6 +101,7 @@ impl Kind {
             Kind::Horse { chest, .. } => horse::slot_pos(chest, i),
             Kind::Anvil => anvil::slot_pos(i),
             Kind::Beacon => beacon::slot_pos(i),
+            Kind::Stonecutter => stonecutter::slot_pos(i),
         }
     }
 
@@ -114,6 +119,7 @@ impl Kind {
             Kind::Horse { chest, .. } => horse::horse_slots(chest) + 36,
             Kind::Anvil => 3 + 36,
             Kind::Beacon => 1 + 36,
+            Kind::Stonecutter => 2 + 36,
         }
     }
 
@@ -137,6 +143,12 @@ impl Kind {
                 2 => 0,
                 _ => 2,
             },
+            // the input is the cutter's own inventory, the result another
+            Kind::Stonecutter => match i {
+                0 => 1,
+                1 => 0,
+                _ => 2,
+            },
             _ => u8::from(i >= self.main_start()) + 1,
         }
     }
@@ -147,6 +159,7 @@ impl Kind {
         match self {
             Kind::CraftingTable => i != 0,
             Kind::Furnace | Kind::Trade | Kind::Anvil => i != 2,
+            Kind::Stonecutter => i != 1,
             Kind::Beacon if i == 0 => beacon::payment_allowed(s.id),
             Kind::Brewing if i < 3 => s.id == 373 || s.id == 374,
             Kind::Brewing if i == 3 => mc_core::potion::is_potion_ingredient(s.id),
@@ -187,6 +200,8 @@ pub struct ContainerScreen {
     anvil: Option<anvil::State>,
     /// The beacon screen's buttons and its copy of the beacon.
     beacon: Option<beacon::State>,
+    /// The stonecutter screen's list position and scroller.
+    cutter: stonecutter::State,
     /// The enchanting rework's table of an ext-capable client: a second container slot (the lapis, menu slot 37) and the 1.8-style layout.
     lapis: bool,
 }
@@ -204,7 +219,7 @@ impl ContainerScreen {
             _ => 0,
         };
         let lapis = kind == Kind::Enchant && player.borrow().open.as_ref().is_some_and(|o| o.menu.lapis_slot());
-        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None, lapis }
+        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None, cutter: Default::default(), lapis }
     }
 
     /// `getInventoryName()` of the container, translated.
@@ -313,6 +328,7 @@ impl Container for ContainerScreen {
             }
             Kind::Anvil => anvil::render_background(ctx, &self.st, &self.player),
             Kind::Beacon => beacon::render_background(ctx, &mut self.st),
+            Kind::Stonecutter => stonecutter::render_background(ctx, &self.st, &self.player, &self.cutter, mouse_x, mouse_y),
         }
     }
 
@@ -360,6 +376,9 @@ impl Container for ContainerScreen {
         if self.kind == Kind::Trade {
             trade::render_overlay(ctx, &mut self.st, &self.player, &self.trade, mouse_x, mouse_y);
         }
+        if self.kind == Kind::Stonecutter {
+            stonecutter::render_overlay(ctx, &mut self.st, &self.player, &self.cutter, mouse_x, mouse_y);
+        }
         // AnvilScreen.render: after the container, lighting off, the rename field
         if let Some(a) = self.anvil.as_mut() {
             unsafe { render_gl::gl::Disable(render_gl::gl::LIGHTING) };
@@ -387,6 +406,7 @@ impl Container for ContainerScreen {
                 trade::render_labels(ctx, &self.st, &shown)
             }
             Kind::Anvil => anvil::render_labels(ctx, &self.st, &self.player),
+            Kind::Stonecutter => stonecutter::render_labels(ctx, &self.st, &title),
             Kind::Beacon => {
                 if let Some(b) = self.beacon.as_ref() {
                     beacon::render_labels(ctx, &mut self.st, b, mouse_x, mouse_y);
@@ -420,6 +440,18 @@ impl Screen for ContainerScreen {
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, delta: f32) {
         self.poll_listener(ctx);
+        if self.kind == Kind::Stonecutter {
+            // handleMouse: the wheel and a held scroller move the list (the creative screen reads the mouse the same way)
+            let n = stonecutter::offers(&self.player).0.len();
+            self.cutter.sync(n);
+            for d in std::mem::take(&mut ctx.wheel) {
+                self.cutter.wheel(d, n);
+            }
+            if !ctx.mouse_down {
+                self.cutter.scrolling = false;
+            }
+            self.cutter.drag(mouse_y - self.st.y, n);
+        }
         render_background(ctx, self.st.width, self.st.height);
         self.render_container(ctx, mouse_x, mouse_y, delta);
     }
@@ -456,6 +488,18 @@ impl Screen for ContainerScreen {
                     }
                     Some(beacon::Click::Handled) | None => {}
                 }
+            }
+        }
+        if self.kind == Kind::Stonecutter && button == 0 {
+            // StonecutterScreen.mouseClicked: a cell chooses its cut (the click sound, then clickMenuButton and the packet); the scroller's track grabs it
+            let (px, py) = (mouse_x - self.st.x, mouse_y - self.st.y);
+            let n = stonecutter::offers(&self.player).0.len();
+            self.cutter.scrolling = false;
+            if let Some(i) = stonecutter::cell_at(px, py, self.cutter.start, n) {
+                crate::sound::click();
+                self.player.borrow_mut().click_open_menu_button(i as i32);
+            } else if stonecutter::on_track(px, py) {
+                self.cutter.scrolling = true;
             }
         }
         if self.kind == Kind::Trade && button == 0 {
@@ -534,6 +578,10 @@ impl Screen for ContainerScreen {
     /// effects P and S (`MC|Beacon`): the clicks of the live checks of the integrated server.
     fn script_screen(&mut self, _ctx: &mut Ctx, what: &str) -> Option<Action> {
         if let (Kind::Enchant, Some(n)) = (self.kind, what.strip_prefix("enchant:")) {
+            self.player.borrow_mut().click_open_menu_button(n.parse().unwrap_or(0));
+            return Some(Action::None);
+        }
+        if let (Kind::Stonecutter, Some(n)) = (self.kind, what.strip_prefix("cut:")) {
             self.player.borrow_mut().click_open_menu_button(n.parse().unwrap_or(0));
             return Some(Action::None);
         }
@@ -644,6 +692,18 @@ mod tests {
                     v.push((36 + c * 18, 58 + 137));
                 }
             }
+            Kind::Stonecutter => {
+                // StonecutterMenu: the input (20, 33), the result (143, 33), the inventory from (8, 84), the hotbar at 142
+                v.extend([(20, 33), (143, 33)]);
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, 84 + r * 18));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((8 + c * 18, 142));
+                }
+            }
             Kind::Horse { chest, .. } => {
                 // HorseMenu: the saddle (8, 18), the armour (8, 36), 3 x 5 chest slots at (80 + 18c, 18 + 18r), the player's
                 // inventory at 102 + 18r + (3 - 4) * 18 and the hotbar at 160 - 18
@@ -707,7 +767,7 @@ mod tests {
 
     #[test]
     fn slot_layouts_match_the_menu_constructors() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Horse { chest: false, armor: true }, Kind::Horse { chest: true, armor: false }, Kind::Anvil, Kind::Beacon] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Horse { chest: false, armor: true }, Kind::Horse { chest: true, armor: false }, Kind::Anvil, Kind::Beacon, Kind::Stonecutter] {
             let want = vanilla(kind);
             assert_eq!(want.len(), kind.slot_count(), "{kind:?}");
             for (i, w) in want.iter().enumerate() {
@@ -740,6 +800,7 @@ mod tests {
             (MenuKind::Horse(mc_core::menu::HorseCtx { horse: 0, armor: false, size: 17, chest: true }), Kind::Horse { chest: true, armor: false }),
             (MenuKind::Anvil(0, 0, 0), Kind::Anvil),
             (MenuKind::Beacon(0, 0, 0), Kind::Beacon),
+            (MenuKind::Stonecutter(0, 0, 0), Kind::Stonecutter),
         ];
         for (mk, kind) in cases {
             assert_eq!(Kind::of(&mk), kind);
@@ -750,7 +811,7 @@ mod tests {
     /// A click at a slot's pixel position hits that slot (and only it).
     #[test]
     fn a_point_in_a_slot_maps_to_its_id() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Horse { chest: false, armor: true }, Kind::Horse { chest: true, armor: false }, Kind::Anvil, Kind::Beacon] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Horse { chest: false, armor: true }, Kind::Horse { chest: true, armor: false }, Kind::Anvil, Kind::Beacon, Kind::Stonecutter] {
             let mut st = ContainerState::new();
             st.background_width = kind.background_width();
             st.background_height = kind.background_height();

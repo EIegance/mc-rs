@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// The first and last block id of the reserved range (`mc_backports::ids::BLOCK_RANGE`).
 pub const FIRST: i32 = 200;
 pub const LAST: i32 = 231;
+/// The stonecutter (`ids::STONECUTTER`, BP-14): a full cube with a menu that cuts the stone family one block at a time ([`super::stonecutter`]).
+pub const STONECUTTER: i32 = ids::STONECUTTER as i32;
 /// The daylight detector of 1.6.4 and the inverted one (`ids::INVERTED_DAYLIGHT_DETECTOR`).
 pub const DAYLIGHT_DETECTOR: i32 = 151;
 pub const INVERTED_DETECTOR: i32 = ids::INVERTED_DAYLIGHT_DETECTOR as i32;
@@ -90,7 +92,9 @@ pub const fn row(id: i32, key: &'static str, sprite: &'static str, class: &'stat
 /// by itself and only silk touch keeps it); the pane (202) is a `PaneBlock` of the same kind. The inverted daylight detector (205) is the daylight
 /// detector's row with another id: wood, hardness 0.2, 6 tall (0.375), a signal source with a block entity (`DaylightDetectorBlock` is its class too, so
 /// the world's dispatch by class treats them alike).
-pub(crate) const ROWS: [BlockProps; 5] = [
+pub(crate) const ROWS: [BlockProps; 6] = [
+    // the stonecutter (200): a stone cube (hardness 3.5, as modern), class `StonecutterBlock`; its use opens the menu
+    row(STONECUTTER, "bp.stonecutter", "bp_stonecutter_side", "StonecutterBlock", Material::Stone, true, 3.5, 3.5, 0, SOUND_STONE),
     BlockProps { render_layer: 1, ..row(STAINED_GLASS, "bp.stainedGlass", "glass", "GlassBlock", Material::Glass, false, 0.3, 1.5, 0, SOUND_GLASS) },
     BlockProps { render_layer: 1, render_type: 18, ..row(STAINED_GLASS_PANE, "bp.stainedGlassPane", "glass", "PaneBlock", Material::Glass, false, 0.3, 1.5, 0, SOUND_GLASS) },
     // the observer (203): a stone cube like a dispenser (hardness 3.0), a signal source (its back, while powered); class `ObserverBlock`
@@ -113,7 +117,7 @@ pub(crate) const ROWS: [BlockProps; 5] = [
 ];
 
 /// The block properties of the backports.
-pub static BLOCKS: [BlockProps; 5] = ROWS;
+pub static BLOCKS: [BlockProps; 6] = ROWS;
 
 /// The properties of a backport block id (`None` for any other id, including a reserved id nothing uses yet).
 #[inline]
@@ -143,7 +147,7 @@ const fn coloured_item(id: i32) -> ItemProps {
     ItemProps { id, max_stack_size: 64, max_damage: 0, has_custom_data: true }
 }
 
-static ITEMS: [ItemProps; 5] = [coloured_item(STAINED_GLASS), coloured_item(STAINED_GLASS_PANE), item(OBSERVER), item(INVERTED_DETECTOR), item(WITHER_ROSE)];
+static ITEMS: [ItemProps; 6] = [item(STONECUTTER), coloured_item(STAINED_GLASS), coloured_item(STAINED_GLASS_PANE), item(OBSERVER), item(INVERTED_DETECTOR), item(WITHER_ROSE)];
 
 /// `Item.BY_ID[id]` of a backport block item.
 pub fn item_props(id: i32) -> Option<&'static ItemProps> {
@@ -282,13 +286,17 @@ macro_rules! pane_recipe {
 static OBSERVER_GRID: [Option<(i32, i32)>; 9] =
     [Some((4, 0)), Some((4, 0)), Some((4, 0)), Some((331, 0)), Some((331, 0)), Some((406, 0)), Some((4, 0)), Some((4, 0)), Some((4, 0))];
 
-/// The crafting recipes of the backport blocks, tried after every vanilla one: stained glass (a ring of 8 glass round a dye, 8 pieces) and its panes
+/// An iron ingot over three stone (modern: `" I "` / `"SSS"`) makes a stonecutter.
+static STONECUTTER_GRID: [Option<(i32, i32)>; 6] = [None, Some((265, 0)), None, Some((1, 0)), Some((1, 0)), Some((1, 0))];
+
+/// The crafting recipes of the backport blocks, tried after every vanilla one: the stonecutter, stained glass (a ring of 8 glass round a dye, 8 pieces) and its panes
 /// (6 glass of one colour, 16 panes), the observer, and the wither rose's black dye. (The inverted detector has none: it is made by a right-click.)
-pub static RECIPES: [Recipe; 34] = [
+pub static RECIPES: [Recipe; 35] = [
     tint_recipe!(0), tint_recipe!(1), tint_recipe!(2), tint_recipe!(3), tint_recipe!(4), tint_recipe!(5), tint_recipe!(6), tint_recipe!(7),
     tint_recipe!(8), tint_recipe!(9), tint_recipe!(10), tint_recipe!(11), tint_recipe!(12), tint_recipe!(13), tint_recipe!(14), tint_recipe!(15),
     pane_recipe!(0), pane_recipe!(1), pane_recipe!(2), pane_recipe!(3), pane_recipe!(4), pane_recipe!(5), pane_recipe!(6), pane_recipe!(7),
     pane_recipe!(8), pane_recipe!(9), pane_recipe!(10), pane_recipe!(11), pane_recipe!(12), pane_recipe!(13), pane_recipe!(14), pane_recipe!(15),
+    Recipe { feature: Feature::Stonecutter, pattern: Pattern::Shaped { width: 3, height: 2, items: &STONECUTTER_GRID }, result: (STONECUTTER, 1, 0) },
     Recipe { feature: Feature::Observer, pattern: Pattern::Shaped { width: 3, height: 3, items: &OBSERVER_GRID }, result: (OBSERVER, 1, 0) },
     // a wither rose makes one black dye (ink sac, dye damage 0; modern: the rose is a dye ingredient)
     Recipe { feature: Feature::WitherRose, pattern: Pattern::Shapeless(&[(WITHER_ROSE, 0)]), result: (351, 1, 0) },
@@ -327,6 +335,23 @@ pub struct Smelt {
 
 /// The furnace recipes of the backport blocks. None yet.
 pub static SMELTING: [Smelt; 0] = [];
+
+/// Whether a chunk read from disk (or a chunk packet) keeps the stonecutter. 1.6.4 erases a block id without a block on loading
+/// (`Chunk.validateBlockCounters`), and id 200 is the one backport id inside the range the oracle probes feed it (`oracle_chunk`: it must stay erased
+/// there), so it survives only where the game says backports are in use: the host sets this before it reads its first chunk, the client when its server
+/// announces a set. Off (the default, every test and tool) the loader is 1.6.4's. The other backport ids (201..) are beyond those probes and always kept.
+static KEEP_ON_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets [`survives_load`]: `true` when any backport is in use in this process.
+pub fn set_keep_on_load(on: bool) {
+    KEEP_ON_LOAD.store(on, Ordering::Relaxed);
+}
+
+/// Whether block `id` is kept when a chunk is loaded (see [`set_keep_on_load`]); every other id is the loader's own business.
+#[inline]
+pub fn survives_load(id: i32) -> bool {
+    id != STONECUTTER || KEEP_ON_LOAD.load(Ordering::Relaxed)
+}
 
 /// The process-wide set the furnace reads (it has no world at hand): the server sets it with the other process flags.
 static ACTIVE: AtomicU32 = AtomicU32::new(0);
@@ -401,7 +426,7 @@ mod tests {
         assert!(ITEMS.iter().all(|i| by_id(i.id).is_some()), "an item without a block");
         // the vanilla table is untouched: a reserved id is unknown to it
         assert!(crate::block_table::BLOCKS.iter().all(|b| !in_range(b.id)));
-        assert!(by_id(200).is_none() && by_id(206).is_none() && by_id(151).is_none() && by_id(-1).is_none());
+        assert!(by_id(200).is_some() && by_id(206).is_none() && by_id(151).is_none() && by_id(-1).is_none());
     }
 
     #[test]
@@ -542,8 +567,8 @@ mod tests {
         let glass = Some((20, 0));
         assert_eq!(crafted(on, &grid_of([[glass; 3], [glass; 3], [None; 3]])), None, "6 glass -> 16 glass panes is the vanilla table's");
         // the recipe table: 16 + 16 gated by the stained glass switch, the observer, and the wither rose's dye
-        assert_eq!(RECIPES.len(), 34);
-        assert!(RECIPES.iter().filter(|r| r.feature == Feature::StainedGlass).count() == 32 && RECIPES[32].feature == Feature::Observer && RECIPES[33].feature == Feature::WitherRose);
+        assert_eq!(RECIPES.len(), 35);
+        assert!(RECIPES.iter().filter(|r| r.feature == Feature::StainedGlass).count() == 32 && RECIPES[32].feature == Feature::Stonecutter && RECIPES[33].feature == Feature::Observer && RECIPES[34].feature == Feature::WitherRose);
         assert!(crafts(on, STAINED_GLASS) && crafts(on, STAINED_GLASS_PANE) && !crafts(Backports::none(), STAINED_GLASS) && !crafts(on, 205));
         // a 2 x 2 grid (the inventory) cannot hold either
         let two: [Option<ItemStack>; 4] = std::array::from_fn(|_| Some(ItemStack::new(20, 1, 0)));
@@ -634,5 +659,38 @@ mod tests {
         let p = by_id(OBSERVER).unwrap();
         assert_eq!((p.class, p.is_signal_source, p.solid_render, p.is_cube, p.mining_time, p.piston_move_behavior, p.has_block_entity), ("ObserverBlock", true, true, true, 3.0, 0, false));
         assert!(item_props(OBSERVER).is_some());
+    }
+
+    #[test]
+    fn an_iron_ingot_over_three_stone_make_a_stonecutter_and_the_switch_gates_the_recipe_and_the_entry() {
+        let on = Backports::none().with(Feature::Stonecutter, true);
+        let (i, s) = (Some((265, 0)), Some((1, 0)));
+        for grid in [grid_of([[None, i, None], [s, s, s], [None; 3]]), grid_of([[None; 3], [None, i, None], [s, s, s]])] {
+            assert_eq!(crafted(on, &grid), Some((STONECUTTER, 1, 0)));
+            assert_eq!(crafted(Backports::none(), &grid), None, "off: no recipe");
+            assert_eq!(crafted(Backports::none().with(Feature::Observer, true), &grid), None, "another switch");
+        }
+        // the ingot over a corner stone, cobblestone for stone, two stone: not the recipe
+        assert_eq!(crafted(on, &grid_of([[i, None, None], [s, s, s], [None; 3]])), None);
+        assert_eq!(crafted(on, &grid_of([[None, i, None], [s, Some((4, 0)), s], [None; 3]])), None);
+        assert_eq!(crafted(on, &grid_of([[None, i, None], [s, s, None], [None; 3]])), None);
+        assert!(crafts(on, STONECUTTER) && !crafts(Backports::none(), STONECUTTER));
+        assert!(in_creative(on, STONECUTTER) && !in_creative(Backports::none(), STONECUTTER));
+        assert_eq!(feature_of(STONECUTTER), Some(Feature::Stonecutter));
+        assert_eq!(display_name(STONECUTTER), Some("Stonecutter"));
+        assert_eq!(crate::item_display_names::display_name(STONECUTTER, 0), "Stonecutter");
+        assert_eq!(stamp_keys(1), ["stonecutter"]);
+        let p = by_id(STONECUTTER).unwrap();
+        assert_eq!((p.class, p.is_signal_source, p.solid_render, p.is_cube, p.mining_time, p.has_block_entity, p.shape), ("StonecutterBlock", false, true, true, 3.5, false, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
+        assert!(item_props(STONECUTTER).is_some());
+    }
+
+    #[test]
+    fn the_loader_erases_the_stonecutter_id_like_1_6_4_until_the_game_says_backports_are_in_use() {
+        // (nothing in this test binary calls `set_keep_on_load`: the default is 1.6.4's loader, which the oracle probes of `oracle_chunk` rely on)
+        assert!(!survives_load(STONECUTTER), "id 200 is an unregistered id to the loader by default");
+        for id in [0, 1, 199, 201, OBSERVER, 205, 231] {
+            assert!(survives_load(id), "{id}: the other ids are the loader's own business");
+        }
     }
 }

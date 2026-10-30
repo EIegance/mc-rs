@@ -18,6 +18,7 @@ pub mod recipes;
 pub mod render;
 pub mod rod;
 pub mod sponge;
+pub mod stonecutter;
 pub mod stats;
 pub mod tempt;
 pub mod tools;

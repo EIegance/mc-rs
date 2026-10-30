@@ -514,6 +514,34 @@ impl Ctx {
         self.textures.insert(path.to_string(), tex);
     }
 
+    /// Binds a GUI texture of the backports' folder (`vendor-private/backports/<dest>`, e.g. `textures/gui/bp_stonecutter.png`): `false` when the folder or the
+    /// file is not there (the caller draws its fallback; the miss is remembered, so the disk is not asked every frame).
+    pub fn bind_backport(&mut self, dest: &str) -> bool {
+        thread_local! {
+            static ABSENT: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
+        }
+        let key = format!("backport:{dest}");
+        if let Some(t) = self.textures.get(&key) {
+            t.bind();
+            return true;
+        }
+        if ABSENT.with(|a| a.borrow().contains(&key)) {
+            return false;
+        }
+        match backport::read(dest).and_then(|b| Image::decode_png(&b).ok()) {
+            Some(img) => {
+                let t = Texture::upload(&img);
+                t.bind();
+                self.textures.insert(key, t);
+                true
+            }
+            None => {
+                ABSENT.with(|a| a.borrow_mut().insert(key));
+                false
+            }
+        }
+    }
+
     /// `LayeredTexture`: the listed PNGs drawn over each other at (0, 0) onto a canvas of the first one's size
     /// (`Graphics.drawImage`, source-over); `None` entries are skipped. A layer that fails to load leaves the texture
     /// as it is so far (the original prints the stack trace and uploads nothing).

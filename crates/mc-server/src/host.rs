@@ -362,6 +362,8 @@ impl Host {
 
     fn open_impl(cfg: HostConfig, setup: impl FnOnce(&mut Net, &NewLevel), integrated: bool) -> Result<Host, String> {
         let dir = cfg.dir.clone();
+        // (the backports are known before the first chunk is read: 1.6.4's loader erases ids without a block, and the stonecutter must not be one of them)
+        mc_core::bp_ext::blocks::set_keep_on_load(!cfg.backports.is_empty());
         let dat = std::fs::read(dir.join("level.dat")).ok();
         let old = std::fs::read(dir.join("level.dat_old")).ok();
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);

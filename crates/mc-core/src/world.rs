@@ -3260,7 +3260,7 @@ mod wg_perf1_tests {
         for id in -5..4200 {
             assert_eq!(in_bitmap(&REMOVABLE_MAP, id), REMOVABLE.contains(&id), "removable {id}");
             assert_eq!(in_bitmap(&PLACEABLE_MAP, id), PLACEABLE.contains(&id), "placeable {id}");
-            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || id == 201 || id == 202 || id == 203 || id == 204 || id == 205, "can_place_id {id}");
+            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || id == 200 || id == 201 || id == 202 || id == 203 || id == 204 || id == 205, "can_place_id {id}");
         }
     }
 

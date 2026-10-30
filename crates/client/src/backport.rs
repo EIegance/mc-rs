@@ -100,7 +100,7 @@ pub fn block_sprites() -> Vec<(String, crate::atlas::LoadedSprite)> {
 /// A slice that adds blocks adds its switch here (and its sprites to `backport_blocks::SPRITES`). A file that is not there is not stitched, and the sprite's
 /// name is then an alias of the manifest's vanilla fallback sprite ([`crate::backport_blocks::aliases`]): the block draws in a vanilla look, the atlas is
 /// the vanilla one (no stand-in pixels: that keeps the atlas of a machine without the Mojang files identical to the original's).
-const TEXTURE_FEATURES: [Feature; 4] = [Feature::InvertedDetector, Feature::StainedGlass, Feature::Observer, Feature::WitherRose];
+const TEXTURE_FEATURES: [Feature; 5] = [Feature::InvertedDetector, Feature::StainedGlass, Feature::Observer, Feature::WitherRose, Feature::Stonecutter];
 
 /// The atlas sprites of the blocks of the switches that are on and whose manifest file is in `root`: `(atlas name, sprite)`.
 pub fn block_texture_sprites(b: Backports, root: &Path) -> Vec<(String, crate::atlas::LoadedSprite)> {
@@ -117,6 +117,15 @@ pub fn block_texture_sprites(b: Backports, root: &Path) -> Vec<(String, crate::a
         }
     }
     out
+}
+
+/// The bytes of a file of the backports' folder (`dest` as the manifest names it, e.g. `textures/gui/bp_stonecutter.png`), or `None` without the folder or
+/// the file: the GUI textures of the new screens, which are not atlas sprites.
+pub fn read(dest: &str) -> Option<Vec<u8>> {
+    if dest.contains("..") {
+        return None;
+    }
+    std::fs::read(root()?.join(dest)).ok()
 }
 
 /// Whether the wet sponge's own sprite is in the atlas that was stitched last.

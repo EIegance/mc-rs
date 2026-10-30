@@ -43,6 +43,23 @@ pub enum MenuKind {
     /// `ChestMenu` (27 slots) or, with the flag, `HopperMenu` (5 slots) over a chest or hopper minecart's inventory (kept in
     /// `grid` while a click runs).
     Cart(u64, bool),
+    /// `StonecutterMenu` at a stonecutter block (`bp_stonecutter`, window type 12): the input is `grid[0]`, the result `grid[1]`; the chosen cut is
+    /// [`PlayerMenu::cutter`].
+    Stonecutter(i32, i32, i32),
+}
+
+/// The stonecutter menu's own state: which cut of the input's list is chosen (`-1` none) and the kind of the input the list was made for (modern
+/// `StonecutterMenu.selectedRecipeIndex` / `input`). The list is [`crate::bp_ext::stonecutter::cuts_for`] of the input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CutterState {
+    pub selected: i32,
+    pub input: Option<(i32, i32)>,
+}
+
+impl Default for CutterState {
+    fn default() -> Self {
+        Self { selected: -1, input: None }
+    }
 }
 
 /// What `HorseMenu` knows of its horse: the entity id, `canHaveArmor()` and the inventory's size (2 or 17).
@@ -113,6 +130,8 @@ pub struct PlayerMenu {
     pub ench_ext: Option<EnchExt>,
     /// The table's lapis slot (menu slot 37) of an ext-capable client: not part of the vanilla layout, so it is kept apart from `grid`.
     pub lapis: Option<ItemStack>,
+    /// The stonecutter menu's chosen cut (unused by every other menu).
+    pub cutter: CutterState,
 }
 
 /// What the enchanting rework needs of one table window: its configuration and whether the client has the second (lapis) slot.
@@ -153,8 +172,9 @@ impl PlayerMenu {
                     27
                 }
             }
+            MenuKind::Stonecutter(..) => 2,
         };
-        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None, client: false, ench_ext: None, lapis: None }
+        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None, client: false, ench_ext: None, lapis: None, cutter: CutterState::default() }
     }
 
     /// The crafting grid's width.
@@ -192,13 +212,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) | MenuKind::Stonecutter(..) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) | MenuKind::Stonecutter(..))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -258,6 +278,8 @@ pub enum MenuEvent {
     /// the window opens; a vanilla client computes its own result and must be told the real one), the result slot as it is now (a
     /// vanilla client is sent it even when unchanged: it recomputed a vanilla result on every input change), and the line for its chat.
     AnvilExt { levels: i32, result: Option<ItemStack>, quote_line: Option<String> },
+    /// A result was taken out of the stonecutter at these coordinates (`bp_stonecutter`): the server plays the cut sound there.
+    CutterTake { x: i32, y: i32, z: i32 },
 }
 
 
@@ -410,6 +432,9 @@ impl Menu<'_> {
         if self.is_grid(slot) {
             self.update_result();
         }
+        if self.is_cutter_input(slot) {
+            self.cutter_changed();
+        }
         if anvil_in {
             // inventory.setItem -> markDirty, then InventorySlot.setItem -> markDirty
             self.anvil_dirty();
@@ -442,6 +467,84 @@ impl Menu<'_> {
     /// The output slot of an anvil menu.
     fn is_anvil_result(&self, slot: usize) -> bool {
         slot == 2 && matches!(self.menu.kind, MenuKind::Anvil(..))
+    }
+
+    /// The stonecutter menu's input slot.
+    fn is_cutter_input(&self, slot: usize) -> bool {
+        slot == 0 && matches!(self.menu.kind, MenuKind::Stonecutter(..))
+    }
+
+    /// The stonecutter menu's result slot.
+    fn is_cutter_result(&self, slot: usize) -> bool {
+        slot == 1 && matches!(self.menu.kind, MenuKind::Stonecutter(..))
+    }
+
+    /// `StonecutterMenu.slotsChanged`: when the input is another kind of item than the list was made for, the list is made again - no cut chosen and no
+    /// result (modern clears the choice whenever the input item changes, also when it runs out). The same kind keeps the choice and the result.
+    fn cutter_changed(&mut self) {
+        let key = self.menu.grid[0].as_ref().filter(|s| s.size > 0).map(crate::bp_ext::stonecutter::key_of);
+        if key != self.menu.cutter.input {
+            self.menu.cutter.input = key;
+            self.menu.cutter.selected = -1;
+            self.menu.grid[1] = None;
+        }
+    }
+
+    /// `StonecutterMenu.setupResultSlot`: the chosen cut of the input's list is the result, else the slot is empty.
+    fn cutter_setup_result(&mut self) {
+        let key = self.menu.grid[0].as_ref().filter(|s| s.size > 0).map(crate::bp_ext::stonecutter::key_of);
+        self.menu.grid[1] = key.and_then(|k| crate::bp_ext::stonecutter::result_of(k, self.menu.cutter.selected));
+    }
+
+    /// `StonecutterMenu.clickMenuButton(player, id)`: choose cut `id` of the input's list (an index past the list is refused).
+    fn cutter_select(&mut self, id: i32) -> bool {
+        let Some(input) = self.menu.grid[0].as_ref().filter(|s| s.size > 0).map(crate::bp_ext::stonecutter::key_of) else { return false };
+        if id < 0 || id as usize >= crate::bp_ext::stonecutter::count_for(input) {
+            return false;
+        }
+        self.menu.cutter.input = Some(input);
+        self.menu.cutter.selected = id;
+        self.cutter_setup_result();
+        true
+    }
+
+    /// `StonecutterMenu.resultSlot.onTake`: the cut costs one of the input; the result is made again while the input lasts (and the cut sounds).
+    fn cutter_result_taken(&mut self, item: &ItemStack) {
+        // (the crafted statistic: what the take counted in `remove` / `on_quick_moved`)
+        self.events.push(MenuEvent::Crafted { item: item.id, amount: self.menu.remove_amount });
+        self.menu.remove_amount = 0;
+        if let Some(inp) = self.menu.grid[0].as_mut() {
+            inp.size -= 1;
+            if inp.size <= 0 {
+                self.menu.grid[0] = None;
+            }
+        }
+        // (the input changed: a stack that ran out resets the choice, one that did not keeps it and gets its result again)
+        self.cutter_changed();
+        if self.menu.grid[0].is_some() {
+            self.cutter_setup_result();
+        }
+        if let MenuKind::Stonecutter(x, y, z) = self.menu.kind {
+            self.events.push(MenuEvent::CutterTake { x, y, z });
+        }
+    }
+
+    /// Whether `item` fits whole into the menu's slots `from..to` (merging into stacks, then empty slots): the stonecutter moves a result by shift-click
+    /// only when all of it has room (the take consumes an input, so a part-moved result would be paid for once and given twice).
+    fn cutter_room_for(&self, item: &ItemStack, from: usize, to: usize) -> bool {
+        let mut left = item.size;
+        let max = item.max_size();
+        for i in from..to {
+            match self.get(i) {
+                None => left -= max,
+                Some(s) if s.id == item.id && s.metadata == item.metadata && matches_nbt(item, s) => left -= (max - s.size).max(0),
+                _ => {}
+            }
+            if left <= 0 {
+                return true;
+            }
+        }
+        false
     }
 
     /// `slot.canPickUp(player)`: the anvil result needs the levels (or creative mode), a cost, and an item.
@@ -678,6 +781,9 @@ impl Menu<'_> {
 
     /// `InventorySlot.markDirty()` (only the table's inventory reacts).
     fn mark_dirty_slot(&mut self, slot: usize) {
+        if self.is_cutter_input(slot) {
+            self.cutter_changed();
+        }
         if self.is_anvil_input(slot) {
             self.anvil_dirty();
         }
@@ -729,6 +835,9 @@ impl Menu<'_> {
     pub fn button_click(&mut self, id: i32, xp_level: i32) -> bool {
         // the base `onButtonClick` (the player's inventory, a chest, a furnace, a cart's menu ...) is `return false`: nothing
         // changes, and the caller still updates the listeners
+        if matches!(self.menu.kind, MenuKind::Stonecutter(..)) {
+            return self.cutter_select(id);
+        }
         if !matches!(self.menu.kind, MenuKind::Enchant(..)) {
             return false;
         }
@@ -873,6 +982,13 @@ impl Menu<'_> {
             // ResultInventory.removeItem hands over the whole stack
             return self.menu.grid[2].take();
         }
+        if self.is_cutter_result(slot) {
+            // the result slot counts what it hands over (the whole stack)
+            if let Some(r) = &self.menu.grid[1] {
+                self.menu.remove_amount += amount.min(r.size);
+            }
+            return self.menu.grid[1].take();
+        }
         if self.is_beacon_slot(slot) {
             // BeaconBlockEntity.removeItem: the whole stack, or `amount` of it as a new stack (the tag is not copied)
             let inv = self.menu.grid[0].as_mut()?;
@@ -928,6 +1044,9 @@ impl Menu<'_> {
 
     /// `slot.isItemAllowed(item)`.
     fn allowed(&self, slot: usize, item: &ItemStack) -> bool {
+        if self.is_cutter_result(slot) {
+            return false;
+        }
         if self.is_beacon_slot(slot) {
             // PaymentSlot.isItemAllowed
             return matches!(item.id, 388 | 264 | 266 | 265);
@@ -1006,6 +1125,10 @@ impl Menu<'_> {
             self.anvil_result_removed();
             return None;
         }
+        if self.is_cutter_result(slot) {
+            self.cutter_result_taken(item);
+            return None;
+        }
         if self.is_trade_slot(slot) {
             if slot == 2 {
                 self.trade_result_removed(item_id);
@@ -1055,6 +1178,12 @@ impl Menu<'_> {
                 self.menu.remove_amount += new.size - old.size;
                 self.events.push(MenuEvent::Crafted { item: old.id, amount: self.menu.remove_amount });
                 self.menu.remove_amount = 0;
+            }
+            return;
+        }
+        if self.is_cutter_result(slot) {
+            if old.id == new.id && new.size - old.size > 0 {
+                self.menu.remove_amount += new.size - old.size;
             }
             return;
         }
@@ -1195,6 +1324,26 @@ impl Menu<'_> {
                 self.move_item_from_slot(slot, &mut st, 1, 28, false)
             } else {
                 self.move_item_from_slot(slot, &mut st, 1, 37, false)
+            }
+        } else if let MenuKind::Stonecutter(..) = self.menu.kind {
+            // StonecutterMenu.quickMoveStack: the result to the player (from the end, whole or not at all); the input to the player; an item that has
+            // cuts into the input slot; the player's main slots to the hotbar and back
+            if slot == 1 {
+                let r = self.cutter_room_for(&orig, 2, 38) && self.move_item_from_slot(slot, &mut st, 2, 38, true);
+                if r {
+                    self.on_quick_moved(slot, &mut st, &orig);
+                }
+                r
+            } else if slot == 0 {
+                self.move_item_from_slot(slot, &mut st, 2, 38, false)
+            } else if crate::bp_ext::stonecutter::is_input(&orig) {
+                self.move_item_from_slot(slot, &mut st, 0, 1, false)
+            } else if (2..29).contains(&slot) {
+                self.move_item_from_slot(slot, &mut st, 29, 38, false)
+            } else if (29..38).contains(&slot) {
+                self.move_item_from_slot(slot, &mut st, 2, 29, false)
+            } else {
+                false
             }
         } else if let MenuKind::Anvil(..) = self.menu.kind {
             // AnvilMenu.quickMoveItem: the result to the player (from the end); an input to the player; the player's slots
@@ -1635,6 +1784,7 @@ impl Menu<'_> {
                         let ok = self.get(s).is_some()
                             && self.can_drag_into(Some(s), Some(&cur), true)
                             && !self.is_result(s)
+                            && !self.is_cutter_result(s)
                             && self.can_pick_up(s)
                             && (pass != 0 || self.get(s).unwrap().size != self.get(s).unwrap().max_size());
                         if ok {
@@ -1669,6 +1819,15 @@ impl Menu<'_> {
                     self.events.push(MenuEvent::Drop(s));
                 }
             }
+            return;
+        }
+        if let MenuKind::Stonecutter(..) = self.menu.kind {
+            // StonecutterMenu.removed: the input is given back (dropped after the cursor); the result is not an item of its own
+            if let Some(s) = self.menu.grid[0].take() {
+                self.events.push(MenuEvent::Drop(s));
+            }
+            self.menu.grid[1] = None;
+            self.menu.cutter = CutterState::default();
             return;
         }
         if let MenuKind::Anvil(..) = self.menu.kind {

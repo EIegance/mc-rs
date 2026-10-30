@@ -520,6 +520,20 @@ impl SandboxPlayer {
         let xp = self.xp_level;
         let ench = usize::try_from(id).ok().and_then(|k| self.ench_option(k));
         let Some(open) = self.open.as_mut() else { return };
+        if matches!(open.menu.kind, MenuKind::Stonecutter(..)) {
+            // `StonecutterMenu.clickMenuButton` on the client (`bp_stonecutter`): the menu chooses the cut at once, so its result shows without waiting
+            // for the server; a choice the menu accepts goes to the server (packet 108), which decides what the slot really holds
+            let accepted = {
+                let mut m = Menu { inv: &mut self.inv, menu: &mut open.menu, creative, events: Vec::new(), world: None };
+                m.button_click(id, xp)
+            };
+            open.dirty = true;
+            let window = open.network_id;
+            if self.net && accepted {
+                self.net_out.push(NetOut::Button { window, button: id });
+            }
+            return;
+        }
         if self.net {
             // EnchantingTableMenu.onButtonClick on a client (`world.isMultiplayer`): the check only, the server enchants
             let cost = open.menu.enchant.costs.get(id as usize).copied().unwrap_or(0);
@@ -785,6 +799,32 @@ mod tests {
         assert_eq!(p.xp_level, 30 - costs[1]);
         assert_eq!(p.pending_levels, -costs[1]);
         assert_eq!(p.open.as_ref().unwrap().menu.enchant.costs, [0, 0, 0]);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+    }
+
+    /// `bp_stonecutter`: a client of a server predicts the chosen cut at once (the result slot shows it) and sends the choice (packet 108) only when the menu
+    /// accepted it; a click that takes the result runs the same menu code, so the prediction equals the server's.
+    #[test]
+    fn the_stonecutter_menu_predicts_the_cut_sends_the_choice_and_takes_the_result() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.net = true;
+        let mut o = OpenContainer::new(MenuKind::Stonecutter(0, 0, 0), "Stonecutter");
+        o.network_id = 3;
+        o.menu.grid[0] = Some(ItemStack::new(1, 4, 0));
+        p.open = Some(o);
+        let buttons = |p: &SandboxPlayer| -> Vec<i32> { p.net_out.iter().filter_map(|o| if let NetOut::Button { button, .. } = o { Some(*button) } else { None }).collect() };
+        p.click_open_menu_button(0);
+        assert_eq!(p.open_slot(1).map(|s| (s.id, s.size, s.metadata)), Some((44, 2, 0)), "stone -> 2 slabs, shown before the server answers");
+        p.click_open_menu_button(9);
+        p.click_open_menu_button(-1);
+        assert_eq!(buttons(&p), [0], "a cut that is not in the list is not sent");
+        assert_eq!(p.open_slot(1).map(|s| s.size), Some(2));
+        // taking the result (menu slot 1) is the menu's click: 1 stone paid, the cursor holds the slabs
+        p.click_open_menu(1, 0, 0);
+        assert_eq!(p.inv.cursor.as_ref().map(|c| (c.id, c.size)), Some((44, 2)));
+        assert_eq!(p.open_slot(0).map(|s| s.size), Some(3));
+        assert_eq!(p.open_slot(1).map(|s| (s.id, s.size)), Some((44, 2)));
         assert!(p.errors.is_empty(), "{:?}", p.errors);
     }
 

@@ -204,6 +204,10 @@ impl Net {
                     let cur: Vec<Option<&ItemStack>> = slots.iter().map(|s| s.as_ref()).collect();
                     self.menu_update_slots(idx, &cur, false, true, true);
                 }
+                MenuEvent::CutterTake { x, y, z } => {
+                    world.cutter_took(x, y, z);
+                    self.drain_entity_events(world);
+                }
                 MenuEvent::AnvilUsed { x, y, z } => {
                     with_player(world, eid, |w, p| w.anvil_used(p, x, y, z));
                     self.drain_entity_events(world);
@@ -1141,6 +1145,29 @@ impl Net {
         self.send(idx, tick, &mc_net::packets_gen::InventoryMenuData { menuId: id, dataId: 0, value: 0 });
     }
 
+    /// `bp_stonecutter` (`ServerPlayer.openMenu(StonecutterMenu)`): `OpenInventoryMenu` (type 12, "Stonecutter", 2 slots, a custom name), the menu (the
+    /// input and the result live in the menu itself), `addListener`.
+    pub fn open_stonecutter(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: mc_backports::ids::WINDOW_STONECUTTER as i32, displayName: mc_net::JString::from("Stonecutter"), size: 2, hasCustomName: true, ownerId: 0 });
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |_w, p| {
+            p.open_menu = Some(PlayerMenu::new(MenuKind::Stonecutter(pos.0, pos.1, pos.2)));
+        });
+        let sp = &mut self.players[idx];
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; 38];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+    }
+
     /// `ServerPlayerEntity.openCraftingTableMenu(x, y, z)`.
     pub(crate) fn open_crafting_table(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
         self.bp_stat(world, idx, mc_core::bp_ext::stats::CRAFTING_TABLE, 1);
@@ -1222,6 +1249,11 @@ impl Net {
                 }
                 _ => false,
             },
+            // StonecutterMenu.stillValid: the block is still a stonecutter, within 8
+            Some(MenuKind::Stonecutter(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                world.get_block(x, y, z) == mc_core::bp_ext::blocks::STONECUTTER && dx * dx + dy * dy + dz * dz <= 64.0
+            }
             // AnvilMenu.isValid: the block is still an anvil, within 8
             Some(MenuKind::Anvil(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));

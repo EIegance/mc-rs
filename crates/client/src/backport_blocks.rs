@@ -20,14 +20,29 @@ pub const SPRITE_BASE: u16 = 0x8000;
 
 /// The backport sprites a block draws with: the atlas name, which is also the manifest file `textures/blocks/<name>.png`. Index 0 is the inverted
 /// detector's top, 1..=16 the stained glass colours and 17..=32 the pane tops, each in metadata order (`GLASS_FIRST`, `PANE_TOP_FIRST`; light grey is `silver`),
-/// 33 the wither rose, 34..=38 the observer (`OBSERVER_FIRST`: front, back, back lit, side, top).
-pub static SPRITES: [&str; 39] = [
+/// 33 the wither rose, 34..=38 the observer (`OBSERVER_FIRST`: front, back, back lit, side, top), 39..=42 the stonecutter (`STONECUTTER_FIRST`: top, side,
+/// other side, bottom).
+pub static SPRITES: [&str; 43] = [
     "bp_daylight_detector_inverted_top",
     "bp_glass_white", "bp_glass_orange", "bp_glass_magenta", "bp_glass_light_blue", "bp_glass_yellow", "bp_glass_lime", "bp_glass_pink", "bp_glass_gray", "bp_glass_silver", "bp_glass_cyan", "bp_glass_purple", "bp_glass_blue", "bp_glass_brown", "bp_glass_green", "bp_glass_red", "bp_glass_black",
     "bp_glass_pane_top_white", "bp_glass_pane_top_orange", "bp_glass_pane_top_magenta", "bp_glass_pane_top_light_blue", "bp_glass_pane_top_yellow", "bp_glass_pane_top_lime", "bp_glass_pane_top_pink", "bp_glass_pane_top_gray", "bp_glass_pane_top_silver", "bp_glass_pane_top_cyan", "bp_glass_pane_top_purple", "bp_glass_pane_top_blue", "bp_glass_pane_top_brown", "bp_glass_pane_top_green", "bp_glass_pane_top_red", "bp_glass_pane_top_black",
     "bp_wither_rose",
     "bp_observer_front", "bp_observer_back", "bp_observer_back_on", "bp_observer_side", "bp_observer_top",
+    "bp_stonecutter_top", "bp_stonecutter_side", "bp_stonecutter_other_side", "bp_stonecutter_bottom",
 ];
+
+const STONECUTTER_FIRST: usize = 39;
+
+/// The sprite of the face `face` (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east) of a stonecutter: Bedrock's classic full block, the top, the bottom, and
+/// the side texture on the north and south faces and the other side texture on the west and east ones (no facing).
+pub fn stonecutter_sprite(face: usize) -> &'static str {
+    SPRITES[STONECUTTER_FIRST + match face {
+        1 => 0,
+        0 => 3,
+        2 | 3 => 1,
+        _ => 2,
+    }]
+}
 
 const OBSERVER_FIRST: usize = 34;
 
@@ -107,10 +122,22 @@ fn observer_row() -> (i32, BlockRender) {
     (203, BlockRender { render_type: 0, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites })
 }
 
+/// The stonecutter's row (200): a stone cube with the four Bedrock textures ([`stonecutter_sprite`]).
+fn stonecutter_row() -> (i32, BlockRender) {
+    let base = table::by_id(1).expect("stone's row");
+    let mut sprites = base.sprites;
+    for faces in sprites.iter_mut() {
+        for (face, s) in faces.iter_mut().enumerate() {
+            *s = sprite_index(stonecutter_sprite(face));
+        }
+    }
+    (200, BlockRender { render_type: 0, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites })
+}
+
 fn rows() -> &'static [(i32, BlockRender)] {
     static R: OnceLock<Vec<(i32, BlockRender)>> = OnceLock::new();
     R.get_or_init(|| {
-        let mut v: Vec<(i32, BlockRender)> = vec![stained_row(201, 20), stained_row(202, 102), observer_row()];
+        let mut v: Vec<(i32, BlockRender)> = vec![stonecutter_row(), stained_row(201, 20), stained_row(202, 102), observer_row()];
         v.extend(SPECS.iter().map(|s| {
             let base = table::by_id(s.like).expect("the vanilla row a backport block copies");
             let mut sprites = base.sprites;
@@ -224,6 +251,34 @@ pub static OBSERVER_BLOCK_GUI: BlockGui = BlockGui {
     sprites: [Some("bp_observer_top"), Some("bp_observer_top"), Some("bp_observer_side"), Some("bp_observer_front"), Some("bp_observer_side"), Some("bp_observer_side")],
 };
 
+/// The stonecutter as an item (a cube: the top texture, like the other blocks' flat view).
+pub static STONECUTTER_GUI: ItemGui = ItemGui {
+    id: 200,
+    meta: 0,
+    ench: None,
+    rarity: 15,
+    glint: false,
+    atlas: 0,
+    is_3d: true,
+    layered: false,
+    sprite: [Some("bp_stonecutter_top"), None],
+    tint: TINT,
+    max_size: 64,
+    max_damage: 0,
+    tooltip: &["\u{e000}tile.bp.stonecutter.name\u{e001}\u{e004}"],
+};
+
+/// ... and as a 3D block in the hand and in a slot (bottom, top, north, south, west, east).
+pub static STONECUTTER_BLOCK_GUI: BlockGui = BlockGui {
+    id: 200,
+    meta: 0,
+    render_type: 0,
+    color: 0xffffffu32 as i32,
+    bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    sprites_meta: [Some("bp_stonecutter_bottom"), Some("bp_stonecutter_top"), Some("bp_stonecutter_side"), Some("bp_stonecutter_side"), Some("bp_stonecutter_other_side"), Some("bp_stonecutter_other_side")],
+    sprites: [Some("bp_stonecutter_bottom"), Some("bp_stonecutter_top"), Some("bp_stonecutter_side"), Some("bp_stonecutter_side"), Some("bp_stonecutter_other_side"), Some("bp_stonecutter_other_side")],
+};
+
 /// The stained glass and pane entries, one per colour: `(items of 201, items of 202, blocks of 201)`. Built once; the strings are leaked (32 short ones).
 type StainedTables = (Vec<ItemGui>, Vec<ItemGui>, Vec<BlockGui>);
 
@@ -274,6 +329,7 @@ fn stained() -> &'static StainedTables {
 pub fn item_gui(id: i32, meta: i32) -> Option<&'static ItemGui> {
     match id {
         205 => Some(&INVERTED_DETECTOR_GUI),
+        200 => Some(&STONECUTTER_GUI),
         203 => Some(&OBSERVER_GUI),
         204 => Some(&WITHER_ROSE_GUI),
         201 => stained().0.get((meta & 15) as usize),
@@ -286,6 +342,7 @@ pub fn item_gui(id: i32, meta: i32) -> Option<&'static ItemGui> {
 pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     match id {
         205 => Some(&INVERTED_DETECTOR_BLOCK_GUI),
+        200 => Some(&STONECUTTER_BLOCK_GUI),
         203 => Some(&OBSERVER_BLOCK_GUI),
         201 => stained().2.get((meta & 15) as usize),
         _ => None,
@@ -297,6 +354,7 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
     match key {
         "tile.bp.invertedDaylightDetector.name" => Some("Inverted Daylight Sensor"),
         "tile.bp.observer.name" => Some("Observer"),
+        "tile.bp.stonecutter.name" => Some("Stonecutter"),
         "tile.bp.witherRose.name" => Some("Wither Rose"),
         // (`tile.bp.stainedGlass.<colour>.name`, the colour being the metadata)
         _ => {
@@ -317,7 +375,10 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
 /// Where the creative inventory lists a backport block: `(tab, after this entry, block id, how many metadata values)`. Tab 0 is Building Blocks, 1
 /// Decorations, 2 Redstone and 5 the search (`item_gui_table::TABS`); a block follows its vanilla sibling, its metadata values in order (the 16 colours).
 /// The search tab holds both glass and pane, so the panes follow the glass pane there.
-const CREATIVE: [(i32, Entry, i32, i32); 10] = [
+const CREATIVE: [(i32, Entry, i32, i32); 12] = [
+    // the stonecutter follows the furnace, beside the crafting table (Decorations has no Functional tab; the search tab too)
+    (1, (61, 0, None), 200, 1),
+    (5, (61, 0, None), 200, 1),
     // the observer follows the dropper (Redstone tab and search)
     (2, (158, 0, None), 203, 1),
     (5, (158, 0, None), 203, 1),
@@ -363,7 +424,7 @@ mod tests {
                 assert_eq!(i.sprite(face, meta), n.sprite(face, meta));
             }
         }
-        assert!(render(206).is_none() && render(200).is_none());
+        assert!(render(206).is_none() && render(199).is_none());
         assert_eq!(render(151).map(|r| r as *const _), table::by_id(151).map(|r| r as *const _), "a vanilla id is the original's row");
         assert_eq!(sprite_name(SPRITE_BASE + 1), Some("bp_glass_white"));
         assert_eq!(sprite_name(SPRITE_BASE + SPRITES.len() as u16), None);
@@ -651,5 +712,66 @@ mod tests {
         assert_eq!(crate::item_render::hover_name(&stack, &lang), "Observer");
         // the pick gives the observer itself, whatever its facing
         assert_eq!(crate::pick_block::pick_item(203, 5), 203);
+    }
+
+    #[test]
+    fn the_stonecutter_row_is_the_classic_bedrock_cube_with_its_four_textures_and_a_vanilla_fallback() {
+        let r = render(200).expect("a row for the stonecutter");
+        assert!(table::by_id(200).is_none(), "the generated table is the original's");
+        assert_eq!((r.render_type, r.render_layer, r.is_cube, r.solid_render, r.shape), (0, 0, true, true, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
+        // bottom, top, north and south (the side), west and east (the other side): the same for every metadata
+        for meta in 0..16 {
+            assert_eq!(
+                [0, 1, 2, 3, 4, 5].map(|f| r.sprite(f, meta).unwrap()),
+                ["bp_stonecutter_bottom", "bp_stonecutter_top", "bp_stonecutter_side", "bp_stonecutter_side", "bp_stonecutter_other_side", "bp_stonecutter_other_side"]
+            );
+        }
+        // the manifest: the four block textures from the Bedrock samples, each with a vanilla sprite as the fallback (an alias: no new pixels)
+        let blocks: Vec<_> = mc_backports::assets::entries_for("bp_stonecutter").filter(|e| e.dest.starts_with("textures/blocks/")).collect();
+        assert_eq!(blocks.len(), 4);
+        assert!(blocks.iter().all(|e| e.version.starts_with('v')), "bedrock-samples, not a Java jar");
+        let al = aliases();
+        for n in ["top", "side", "other_side", "bottom"] {
+            let target = al.iter().find(|a| a.0 == format!("bp_stonecutter_{n}")).map(|a| a.1.clone()).expect("a fallback");
+            assert!(crate::block_render_table::ATLAS_SPRITES.contains(&target.as_str()), "{target}");
+        }
+        // the menu's panel and sprites are in the manifest too (read by the screen, not stitched)
+        let gui: Vec<_> = mc_backports::assets::entries_for("bp_stonecutter").filter(|e| e.dest.starts_with("textures/gui/")).map(|e| e.dest.clone()).collect();
+        for f in [crate::container_screens::stonecutter::PANEL, "textures/gui/bp_stonecutter_recipe.png", "textures/gui/bp_stonecutter_scroller.png", "textures/gui/bp_stonecutter_scroller_disabled.png"] {
+            assert!(gui.iter().any(|g| g == f), "{f}");
+        }
+    }
+
+    #[test]
+    fn the_stonecutter_item_is_named_a_cube_and_listed_in_decorations_after_the_furnace() {
+        let on = Backports::none().with(Feature::Stonecutter, true);
+        let deco = crate::item_gui_table::TABS[1].items;
+        let mut off = deco.to_vec();
+        creative_after(Backports::none(), 1, &mut off);
+        assert_eq!(off, deco, "off: 1.6.4's list");
+        let mut l = deco.to_vec();
+        creative_after(on, 1, &mut l);
+        let at = l.iter().position(|e| *e == (61, 0, None)).unwrap();
+        assert_eq!(l[at + 1], (200, 0, None), "right after the furnace, beside the crafting table");
+        assert_eq!(l.len(), deco.len() + 1);
+        assert!(l.iter().position(|e| *e == (58, 0, None)).unwrap() < at, "the crafting table is before it");
+        let mut search = crate::item_gui_table::SEARCH.to_vec();
+        creative_after(on, 5, &mut search);
+        assert_eq!(search.iter().filter(|e| e.0 == 200).count(), 1);
+        // not in the other tabs, not for another switch
+        let mut other = crate::item_gui_table::TABS[0].items.to_vec();
+        creative_after(on, 0, &mut other);
+        assert!(!other.iter().any(|e| e.0 == 200));
+        let mut wrong = deco.to_vec();
+        creative_after(Backports::none().with(Feature::Observer, true), 1, &mut wrong);
+        assert!(!wrong.iter().any(|e| e.0 == 200));
+        let g = item_gui(200, 0).expect("an item entry");
+        assert_eq!((g.id, g.is_3d), (200, true));
+        assert_eq!(block_gui(200, 0).map(|b| (b.sprites[1], b.sprites[2], b.sprites[4])), Some((Some("bp_stonecutter_top"), Some("bp_stonecutter_side"), Some("bp_stonecutter_other_side"))));
+        let lang = crate::lang::Lang::load(b"");
+        let stack = crate::item_render::stack_of(&(200, 0, None));
+        assert!(crate::item_render::gui(&stack).is_some());
+        assert_eq!(crate::item_render::hover_name(&stack, &lang), "Stonecutter");
+        assert_eq!(crate::pick_block::pick_item(200, 0), 200);
     }
 }
