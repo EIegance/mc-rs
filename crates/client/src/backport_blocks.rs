@@ -320,7 +320,7 @@ mod tests {
         assert_eq!(al[0], ("bp_daylight_detector_inverted_top", "daylight_detector_top".to_string()));
         assert_eq!(al[1], ("bp_glass_white", "glass".to_string()), "without the file stained glass draws as glass");
         assert_eq!(al[17], ("bp_glass_pane_top_white", "glass_pane_top".to_string()));
-        assert!(al[1..17].iter().all(|a| a.1 == "glass") && al[17..].iter().all(|a| a.1 == "glass_pane_top"));
+        assert!(al[1..17].iter().all(|a| a.1 == "glass") && al[17..33].iter().all(|a| a.1 == "glass_pane_top"));
         // every sprite is its own name (the atlas indexes by it) and the manifest holds the real 1.12.2 file of each
         let mut names: Vec<_> = SPRITES.to_vec();
         names.sort();
