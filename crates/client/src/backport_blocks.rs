@@ -271,7 +271,8 @@ mod tests {
         }
         assert!(render(206).is_none() && render(200).is_none());
         assert_eq!(render(151).map(|r| r as *const _), table::by_id(151).map(|r| r as *const _), "a vanilla id is the original's row");
-        assert_eq!(sprite_name(SPRITE_BASE + 1), None);
+        assert_eq!(sprite_name(SPRITE_BASE + 1), Some("bp_glass_white"));
+        assert_eq!(sprite_name(SPRITE_BASE + SPRITES.len() as u16), None);
         assert_eq!(sprite_name(5), None);
     }
 

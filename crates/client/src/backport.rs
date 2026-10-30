@@ -308,7 +308,7 @@ mod tests {
             let b = with_extras(0, building);
             let at = b.iter().position(|e| *e == (19, 0, None)).unwrap();
             assert_eq!(b[at + 1], (19, 1, None), "the wet sponge follows the sponge");
-            assert_eq!(b.len(), building.len() + 1);
+            assert_eq!(b.len(), building.len() + 1 + 16, "the wet sponge and the 16 stained glasses");
             let t = with_extras(7, tools);
             assert_eq!(&t[t.len() - 2..], &[(403, 0, Some((61, 3))), (403, 0, Some((62, 3)))]);
             // the search tab has every level
