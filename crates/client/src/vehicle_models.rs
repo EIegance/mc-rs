@@ -2,7 +2,7 @@
 //! from `entity_model::Part` with the same boxes, pivots and rotations as the original's constructors, drawn in the same
 //! matrix order as their `render` methods.
 
-use crate::entity_model::Part;
+use crate::entity_model::{Part, PartDraw};
 use render_gl::gl;
 
 use crate::entity_sink::mx;

@@ -20,6 +20,7 @@ use crate::camera::{self, CamMode, Camera};
 use crate::gen3d::{Change3d, Gen3d, Msg3, Request, MAX_FULL, MAX_N, MIN_N};
 use crate::gl3d::{Aa, FrameParams, Outline, Renderer, Upload, ViewLook};
 use crate::look::Table;
+use crate::region_pick::{self, RegionPick};
 use crate::mesh::{MeshMsg, MeshOptions, Mesher, Mode};
 use crate::voxel::{Kind, Region};
 
@@ -717,7 +718,8 @@ impl View3d {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, input: &Input) {
+    /// `pick`: the region export box of the Structures page, while its form is open: the 3D view draws it and lets the person set its corners.
+    pub fn show(&mut self, ui: &mut egui::Ui, input: &Input, pick: Option<&mut RegionPick>) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.ensure_assets();
@@ -757,7 +759,7 @@ impl View3d {
         self.drain_mesh();
 
         egui::CollapsingHeader::new("View options").default_open(true).show(ui, |ui| self.controls(ui));
-        self.viewport(ui, &ctx);
+        self.viewport(ui, &ctx, pick);
         self.status(ui);
         let busy = self.gen.running || self.blend.running || self.mesher.as_ref().is_some_and(|m| m.busy) || self.data_rev != self.meshed_rev || self.renderer.pending() > 0;
         if busy {
@@ -925,7 +927,7 @@ impl View3d {
         blend_preview::nearest_edge(&dir, ccx, ccz)
     }
 
-    fn viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, mut pick: Option<&mut RegionPick>) {
         let width = ui.available_width().floor().max(160.0);
         // as tall as the window leaves room for, with two status lines under it
         let room = ctx.content_rect().bottom() - ui.cursor().min.y - 56.0;
@@ -933,7 +935,18 @@ impl View3d {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click_and_drag());
         // input
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
-        if resp.dragged_by(egui::PointerButton::Primary) {
+        // the region export box: handles, clicks on surfaces and keys come before the camera reads the drag
+        let (mut grabbed, mut hover) = (false, None);
+        if let Some(p) = pick.as_deref_mut().filter(|p| p.open) {
+            let region = &self.region;
+            let solid = |x: i32, y: i32, z: i32| region.id_rel(x, y, z) != 0;
+            let (w, h) = (region.width() as f32, region.height() as f32);
+            let frame = region_pick::Frame { rect, mvp: self.cam.mvp(rect.width() / rect.height().max(1.0)), anchor: (region.cx0 * 16, region.cz0 * 16), bias: self.bias(), lo: [0.0; 3], hi: [w, h, w], solid: &solid };
+            let out = region_pick::interact(ctx, &resp, p, &frame);
+            grabbed = out.grabbed;
+            hover = out.hover;
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) && !grabbed {
             let d = resp.drag_delta();
             self.cam.drag(d.x, d.y);
             self.cam_fit = false;
@@ -979,6 +992,13 @@ impl View3d {
         let mvp = self.cam.mvp(aspect);
         let params = FrameParams::new(&self.cam, aspect, (self.region.cx0 * 16, self.region.cz0 * 16), self.look, self.mode == Mode::Ores, self.mode != Mode::Surface);
         painter.add(self.renderer.callback(rect, params));
+        if let Some(p) = pick.as_deref().filter(|p| p.open) {
+            let region = &self.region;
+            let solid = |x: i32, y: i32, z: i32| region.id_rel(x, y, z) != 0;
+            let (w, h) = (region.width() as f32, region.height() as f32);
+            let frame = region_pick::Frame { rect, mvp, anchor: (region.cx0 * 16, region.cz0 * 16), bias: self.bias(), lo: [0.0; 3], hi: [w, h, w], solid: &solid };
+            region_pick::draw(&painter, p, &frame, hover);
+        }
         if self.renderer.wants_repaint() {
             ctx.request_repaint();
         }

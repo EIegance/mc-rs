@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use render_gl::gl;
 
-use crate::entity_model::Part;
+use crate::entity_model::{Part, PartDraw};
 
 /// Compiles and draws the boxes of model parts.
 pub trait EntitySink: Send + Sync {

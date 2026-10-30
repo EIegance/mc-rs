@@ -5,7 +5,7 @@
 // (the Java literals are kept as written)
 #![allow(clippy::approx_constant, clippy::manual_clamp)]
 
-use crate::entity_model::{Anim, Humanoid, HumanoidKind, Part, DEG};
+use crate::entity_model::{Anim, Humanoid, HumanoidKind, Part, PartDraw, DEG};
 use mc_core::math_helper::{cos, sin};
 use mc_jvm::JavaRandom;
 use crate::entity_sink::mx;
@@ -42,29 +42,7 @@ impl Villager {
 
     /// `VillagerModel(reduction, pivotPoint, textureWidth, textureHeight)`.
     pub fn with(r: f32, pivot: f32, t: (i32, i32)) -> Self {
-        let mut head = Part::new(t, 0, 0);
-        head.set_pos(0.0, 0.0 + pivot, 0.0);
-        head.tex(0, 0).add_box(-4.0, -10.0, -4.0, 8, 10, 8, r);
-        let mut nose = Part::new(t, 0, 0);
-        nose.set_pos(0.0, pivot - 2.0, 0.0);
-        nose.tex(24, 0).add_box(-1.0, -1.0, -6.0, 2, 4, 2, r);
-        head.children.push(nose);
-        let mut body = Part::new(t, 0, 0);
-        body.set_pos(0.0, 0.0 + pivot, 0.0);
-        body.tex(16, 20).add_box(-4.0, 0.0, -3.0, 8, 12, 6, r);
-        body.tex(0, 38).add_box(-4.0, 0.0, -3.0, 8, 18, 6, r + 0.5);
-        let mut arms = Part::new(t, 0, 0);
-        arms.set_pos(0.0, 0.0 + pivot + 2.0, 0.0);
-        arms.tex(44, 22).add_box(-8.0, -2.0, -2.0, 4, 8, 4, r);
-        arms.tex(44, 22).add_box(4.0, -2.0, -2.0, 4, 8, 4, r);
-        arms.tex(40, 38).add_box(-4.0, 2.0, -2.0, 8, 4, 4, r);
-        let mut right_leg = Part::new(t, 0, 22);
-        right_leg.set_pos(-2.0, 12.0 + pivot, 0.0);
-        right_leg.add_box(-2.0, 0.0, -2.0, 4, 12, 4, r);
-        let mut left_leg = Part::new(t, 0, 22);
-        left_leg.flipped = true;
-        left_leg.set_pos(2.0, 12.0 + pivot, 0.0);
-        left_leg.add_box(-2.0, 0.0, -2.0, 4, 12, 4, r);
+        let [head, body, arms, right_leg, left_leg] = mc_model::defs::villager(r, pivot, t);
         Self { head, body, arms, right_leg, left_leg }
     }
 

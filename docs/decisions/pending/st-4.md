@@ -14,7 +14,14 @@
 - Sponge `.schem` (v2, v3; `mc-core/src/schematic_sponge.rs`): converted at import, the pack keeps the `.schematic` (no pack or
   reader change, one format on disk). Block states map to 1.6.4 id + meta by a table (families: wood logs / leaves, colours, slabs,
   stairs, doors, torches, chests, ...); a state with no 1.6.4 block (granite, concrete, ...) becomes air and the page warns with the
-  count per state. Block entities keep their position and 1.6.4 id only (chest contents, sign text are dropped). `Offset` is ignored.
+  count per state. Block entities keep their position and 1.6.4 id, and their contents (follow-up 2026-10-30): containers
+  (chest, trapped chest, dispenser, dropper, furnace, hopper) keep `Items` (modern `minecraft:` id -> 1.6.4 id + meta by
+  `item_to_1_6_4`: aliases, dye / wool / wood families, then the 1.6.4 item names; `count` (v3) or `Count` (v2)); an item with no
+  1.6.4 id is dropped and counted in the warning as `item minecraft:xxx`; a slot past the container's size is dropped. Signs:
+  `Text1..4` (v2) or `front_text.messages` (v3), JSON components and `§` codes made plain, cut to 15 units. Spawners: `EntityId`
+  or `SpawnData` id (v2) / `SpawnData.entity.id` (v3), for the 1.6.4 mobs (other mobs: no EntityId). Note blocks: a 1.6.4 "Music"
+  tile with the state's `note`. Skulls: not converted (unknown blocks, counted).
+  `Offset`: NOT applied (simpler: an origin needs a placement change and a field the .schematic has no room for).
 - Not done: entities in schematics (paintings, item frames), mirrored village houses, loot tables (ST-6: chests with a
   `loot_table` start empty), flat worlds (villages there ignore custom houses), applying a published structure to chunks already generated.
 - Region export: reads the saved chunks of an opened world folder (unexplored chunks are generated from the seed); a box picked in the 3D view is

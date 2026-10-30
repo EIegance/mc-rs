@@ -19,6 +19,7 @@ use mc_core::schematic_sponge as sponge;
 use mc_core::structure::custom::CustomStructures;
 
 use crate::camera::CamMode;
+use crate::region_pick::{self, RegionPick};
 use crate::view3d::{self, CustomSpec, Force, View3d};
 
 /// One structure of the pack being made.
@@ -45,13 +46,6 @@ pub struct Env<'a> {
     pub read_only: bool,
 }
 
-/// The region export form.
-struct ExportForm {
-    from: (i32, i32, i32),
-    to: (i32, i32, i32),
-    open: bool,
-}
-
 pub struct StructuresPage {
     pub items: Vec<Item>,
     sel: Option<usize>,
@@ -59,7 +53,10 @@ pub struct StructuresPage {
     pending: Option<Pending>,
     turn: f32,
     spin: bool,
-    export: ExportForm,
+    /// The region export form: its corners are the coordinate fields and the box picked in the 3D view.
+    export: RegionPick,
+    /// The person asked to pick the box in the 3D view: the app switches the preview to it.
+    want_3d: bool,
     /// Counts edits: the placed set is rebuilt when it changes.
     rev: u64,
     built: Option<(u64, Arc<CustomStructures>, Vec<String>)>,
@@ -79,7 +76,8 @@ impl Default for StructuresPage {
             pending: None,
             turn: 0.6,
             spin: true,
-            export: ExportForm { from: (0, 60, 0), to: (15, 80, 15), open: false },
+            export: RegionPick::default(),
+            want_3d: false,
             rev: 0,
             built: None,
             faces: None,
@@ -132,6 +130,16 @@ impl StructuresPage {
         let key = format!("studio:{}", sel.name);
         let village = sel.def.kind == Kind::Village;
         Some(CustomSpec { set, key: Some(key), village })
+    }
+
+    /// The region export box for the 3D view to show and set (only while the export form is open).
+    pub fn pick_mut(&mut self) -> Option<&mut RegionPick> {
+        self.export.open.then_some(&mut self.export)
+    }
+
+    /// Whether the page asked for the 3D view (once).
+    pub fn take_want_3d(&mut self) -> bool {
+        std::mem::take(&mut self.want_3d)
     }
 
     fn touch(&mut self) {
@@ -262,6 +270,9 @@ impl StructuresPage {
             }
             if ui.button(if self.export.open { "Hide the region export" } else { "Export a region of the world..." }).on_hover_text("Save a box of the opened world as a .schematic, to edit in MCEdit or to add here").clicked() {
                 self.export.open = !self.export.open;
+                if !self.export.open {
+                    self.export.picking = false;
+                }
             }
         });
         if let Some((ok, text)) = &self.msg {
@@ -369,16 +380,37 @@ impl StructuresPage {
     fn export_box(&mut self, ui: &mut egui::Ui, env: &Env) {
         ui.group(|ui| {
             ui.label("Export a box of the opened world as a .schematic (both corners are included).");
-            let drag = |ui: &mut egui::Ui, label: &str, v: &mut (i32, i32, i32)| {
+            let drag = |ui: &mut egui::Ui, label: &str, v: &mut (i32, i32, i32)| -> bool {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    ui.add(egui::DragValue::new(&mut v.0).prefix("x ").speed(1.0));
-                    ui.add(egui::DragValue::new(&mut v.1).prefix("y ").range(0..=255).speed(1.0));
-                    ui.add(egui::DragValue::new(&mut v.2).prefix("z ").speed(1.0));
-                });
+                    let mut c = ui.add(egui::DragValue::new(&mut v.0).prefix("x ").speed(1.0)).changed();
+                    c |= ui.add(egui::DragValue::new(&mut v.1).prefix("y ").range(0..=255).speed(1.0)).changed();
+                    c |= ui.add(egui::DragValue::new(&mut v.2).prefix("z ").speed(1.0)).changed();
+                    c
+                })
+                .inner
             };
-            drag(ui, "First corner", &mut self.export.from);
-            drag(ui, "Opposite corner", &mut self.export.to);
+            ui.horizontal_wrapped(|ui| {
+                let on = self.export.picking;
+                if ui.selectable_label(on, if on { "Picking in the 3D view" } else { "Pick in the 3D view" }).on_hover_text("Click a surface in the 3D view for the first corner and another for the opposite one; then drag a face handle or press the arrow keys to move the selected face. The fields below follow").clicked() {
+                    self.export.picking = !on;
+                    self.want_3d = !on;
+                }
+                if self.export.defined() && ui.button("Clear the box").on_hover_text("Forget the picked box (the numbers stay)").clicked() {
+                    self.export.clear();
+                }
+            });
+            if self.export.picking {
+                ui.weak(match self.export.stage {
+                    region_pick::Stage::First => "Click a surface in the 3D view: the first corner.",
+                    region_pick::Stage::Second => "Click another surface: the opposite corner (the box follows the pointer).",
+                    region_pick::Stage::Adjust => "Drag a coloured handle to move a face, or select one and press the arrow keys (Up / Right / PageUp add, Down / Left / PageDown remove; Shift = 8). Click a surface to start a new box, Esc to clear.",
+                });
+            }
+            let moved = drag(ui, "First corner", &mut self.export.from) | drag(ui, "Opposite corner", &mut self.export.to);
+            if moved {
+                self.export.set_manual();
+            }
             let (a, b) = (self.export.from, self.export.to);
             let size = ((a.0 - b.0).abs() + 1, (a.1 - b.1).abs() + 1, (a.2 - b.2).abs() + 1);
             ui.weak(format!("{} x {} x {} blocks. Chunks the world has not explored are generated from its seed.", size.0, size.1, size.2));
@@ -938,7 +970,7 @@ impl StructureBed {
         self.v3.set_force(Some(Force { biome: self.biome, radius: crate::builder::EVERYWHERE }));
         self.v3.set_custom(Some(spec));
         let vin = view3d::Input { gen: inp.gen, hash: inp.hash, valid: inp.valid, seed, pick: None, map_centre: (0, 0), ore_focus: None, cfg: inp.cfg, real: None };
-        self.v3.show(ui, &vin);
+        self.v3.show(ui, &vin, None);
         if self.v3.progress().is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(30));
         }
@@ -1076,5 +1108,32 @@ mod tests {
         let back = Schematic::read(&s.write()).unwrap();
         assert_eq!(back.blocks, s.blocks);
         assert!(capture_region(tmp.path(), 11, "default", (0, 0, 0), (5000, 10, 5)).is_err());
+    }
+
+    #[test]
+    fn the_export_box_is_the_coordinate_fields_and_the_3d_pick_is_offered_only_while_the_form_is_open() {
+        let ctx = egui::Context::default();
+        let mut page = StructuresPage::default();
+        assert!(page.pick_mut().is_none() && !page.take_want_3d());
+        page.export.open = true;
+        page.export.picking = true;
+        page.export.click((4, 70, 9));
+        page.export.click((1, 64, 12));
+        // the corners the 3D view set are the numbers the export reads
+        assert_eq!((page.export.from, page.export.to), ((4, 70, 9), (1, 64, 12)));
+        assert_eq!(page.export.size(), (4, 7, 4));
+        page.export.nudge(region_pick::Face::XMax, 2);
+        assert_eq!(page.export.normalized(), ((1, 64, 9), (6, 70, 12)));
+        for _ in 0..2 {
+            crate::ui_pages::test_frame(&ctx, |ui| {
+                page.show(ui, &Env { world: None, read_only: false });
+            });
+        }
+        assert!(page.pick_mut().is_some());
+        // the page asks for the 3D view once, when the pick button is pressed
+        page.want_3d = true;
+        assert!(page.take_want_3d() && !page.take_want_3d());
+        page.export.open = false;
+        assert!(page.pick_mut().is_none());
     }
 }
