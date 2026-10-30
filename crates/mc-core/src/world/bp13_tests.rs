@@ -289,6 +289,8 @@ fn an_observer_in_a_high_band_pulses_after_a_save_and_a_reload() {
     w.set_bounds(WorldBounds::TALL);
     w.backports = on();
     w.insert_chunk(Chunk::empty(0, 0));
+    // (a band sleeps without a player near it: its ticks wait, so it is woken as a player would wake it)
+    w.wake_band(0, 0, crate::chunk_bands::Band::High);
     w.set_block_with_metadata(12, 300, 12, OBS, EAST, 3);
     w.set_block_with_metadata(13, 300, 12, 1, 0, 3);
     assert_eq!(pulse(&mut w, (12, 300, 12), 4), ".##.");
@@ -301,6 +303,7 @@ fn an_observer_in_a_high_band_pulses_after_a_save_and_a_reload() {
     w2.set_bounds(WorldBounds::TALL);
     w2.backports = on();
     w2.insert_chunk(back);
+    w2.wake_band(0, 0, crate::chunk_bands::Band::High);
     assert_eq!(w2.get_block(12, 300, 12), OBS, "the observer is there after the reload");
     assert_eq!(w2.get_block_metadata(12, 300, 12) & 7, EAST);
     // the watched cell is cleared: the observer finds the change in its band and pulses
