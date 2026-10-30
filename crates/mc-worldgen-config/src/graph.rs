@@ -173,9 +173,16 @@ impl NodeKind {
     pub fn spec(self) -> &'static KindSpec {
         use Domain::*;
         match self {
-            NodeKind::BiomeHeight => &KindSpec { title: "Biome height", group: "Inputs", tip: "The column's centre height in blocks (the blend of the biomes round it) before this graph moves it.", domain: Terrain, inputs: &[], params: &[], curve: false },
-            NodeKind::BiomeRoughness => &KindSpec { title: "Biome roughness", group: "Inputs", tip: "The column's height variation (how rough the ground is, 0.3 on plains).", domain: Terrain, inputs: &[], params: &[], curve: false },
-            NodeKind::InteriorDistance => &KindSpec {
+            NodeKind::BiomeHeight => {
+                const S: KindSpec = KindSpec { title: "Biome height", group: "Inputs", tip: "The column's centre height in blocks (the blend of the biomes round it) before this graph moves it.", domain: Terrain, inputs: &[], params: &[], curve: false };
+                &S
+            }
+            NodeKind::BiomeRoughness => {
+                const S: KindSpec = KindSpec { title: "Biome roughness", group: "Inputs", tip: "The column's height variation (how rough the ground is, 0.3 on plains).", domain: Terrain, inputs: &[], params: &[], curve: false };
+                &S
+            }
+            NodeKind::InteriorDistance => {
+                const S: KindSpec = KindSpec {
                 title: "Interior distance",
                 group: "Inputs",
                 tip: "How many blocks the column lies inside this biome (distance to the nearest column of another biome), 0 in columns of other biomes.",
@@ -183,10 +190,19 @@ impl NodeKind {
                 inputs: &[],
                 params: &[pn("cap", "Cap (blocks)", 128.0, 4.0, 512.0, "The distance field stops growing here (use at least the full-rise distance of a Rise node).")],
                 curve: false,
-            },
-            NodeKind::Position => &KindSpec { title: "Position", group: "Inputs", tip: "A world coordinate in blocks (Y is the row of the carver's block array, caves only).", domain: Both, inputs: &[], params: &[pc("axis", "Axis", 0.0, &["X", "Y", "Z"], "Which coordinate.")], curve: false },
-            NodeKind::Constant => &KindSpec { title: "Constant", group: "Inputs", tip: "A fixed number.", domain: Both, inputs: &[], params: &[pn("value", "Value", 0.0, -BIG, BIG, "The number.")], curve: false },
-            NodeKind::Noise => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::Position => {
+                const S: KindSpec = KindSpec { title: "Position", group: "Inputs", tip: "A world coordinate in blocks (Y is the row of the carver's block array, caves only).", domain: Both, inputs: &[], params: &[pc("axis", "Axis", 0.0, &["X", "Y", "Z"], "Which coordinate.")], curve: false };
+                &S
+            }
+            NodeKind::Constant => {
+                const S: KindSpec = KindSpec { title: "Constant", group: "Inputs", tip: "A fixed number.", domain: Both, inputs: &[], params: &[pn("value", "Value", 0.0, -BIG, BIG, "The number.")], curve: false };
+                &S
+            }
+            NodeKind::Noise => {
+                const S: KindSpec = KindSpec {
                 title: "Noise",
                 group: "Noise",
                 tip: "Fractal noise over the ground plane, about -1 to 1, times the amplitude. Ridged = sharp crests (1 - |n|) squared, billow = rounded humps |n|.",
@@ -200,8 +216,11 @@ impl NodeKind {
                     po("seed", "Seed variant", 0.0, 0.0, 1_000_000.0, "Two noises with the same variant are the same noise. Absent = a variant of its own."),
                 ],
                 curve: false,
-            },
-            NodeKind::Noise3 => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::Noise3 => {
+                const S: KindSpec = KindSpec {
                 title: "Noise 3D",
                 group: "Noise",
                 tip: "Smooth value noise 0 to 1 (the cave recipe layers' noise), sampled every 4 blocks and interpolated.",
@@ -216,8 +235,11 @@ impl NodeKind {
                     po("seed", "Seed variant", 0.0, 0.0, 1_000_000.0, "Two noises with the same variant are the same noise. Absent = a variant of its own."),
                 ],
                 curve: false,
-            },
-            NodeKind::Cells => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::Cells => {
+                const S: KindSpec = KindSpec {
                 title: "Cells",
                 group: "Noise",
                 tip: "Voronoi distance: 0 at the heart of each cell, 1 at its border. Cracked and blobby shapes.",
@@ -225,9 +247,15 @@ impl NodeKind {
                 inputs: &[],
                 params: &[pn("scale", "Cell size (blocks)", 128.0, 16.0, 4096.0, "Distance between cell centres."), po("seed", "Seed variant", 0.0, 0.0, 1_000_000.0, "Absent = a variant of its own.")],
                 curve: false,
-            },
-            NodeKind::Curve => &KindSpec { title: "Curve", group: "Shape", tip: "Maps the input through a piecewise-linear curve (flat beyond the first and last point).", domain: Both, inputs: IN, params: &[], curve: true },
-            NodeKind::Terrace => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::Curve => {
+                const S: KindSpec = KindSpec { title: "Curve", group: "Shape", tip: "Maps the input through a piecewise-linear curve (flat beyond the first and last point).", domain: Both, inputs: IN, params: &[], curve: true };
+                &S
+            }
+            NodeKind::Terrace => {
+                const S: KindSpec = KindSpec {
                 title: "Terrace",
                 group: "Shape",
                 tip: "Snaps the input to steps. 'Classic' reads the input as a height offset of the stretched world (what the biome's Terraces term does).",
@@ -239,8 +267,11 @@ impl NodeKind {
                     pc("world", "Reads", 0.0, &["Plain value", "Classic (offset)"], "Classic: the input is an offset from the biome height in the stretched world."),
                 ],
                 curve: false,
-            },
-            NodeKind::Cliff => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::Cliff => {
+                const S: KindSpec = KindSpec {
                 title: "Cliff",
                 group: "Shape",
                 tip: "Steps the ground by a height where the input noise (-1 to 1) crosses a level.",
@@ -252,8 +283,11 @@ impl NodeKind {
                     pn("sharpness", "Sharpness", 0.8, 0.0, 1.0, "0 = a gentle slope, 1 = a sheer face."),
                 ],
                 curve: false,
-            },
-            NodeKind::Remap => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::Remap => {
+                const S: KindSpec = KindSpec {
                 title: "Remap",
                 group: "Shape",
                 tip: "Maps the input range linearly onto an output range.",
@@ -267,10 +301,19 @@ impl NodeKind {
                     pc("clamp", "Clamp", 1.0, &["No", "Yes"], "Hold the output inside its range."),
                 ],
                 curve: false,
-            },
-            NodeKind::Abs => &KindSpec { title: "Absolute", group: "Shape", tip: "|x|", domain: Both, inputs: IN, params: &[], curve: false },
-            NodeKind::Ridge => &KindSpec { title: "Ridge", group: "Shape", tip: "Folds a 0 to 1 value into a ridge: 1 - |2x - 1| (thin sheets where x is 0.5).", domain: Both, inputs: IN, params: &[], curve: false },
-            NodeKind::FadeY => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::Abs => {
+                const S: KindSpec = KindSpec { title: "Absolute", group: "Shape", tip: "|x|", domain: Both, inputs: IN, params: &[], curve: false };
+                &S
+            }
+            NodeKind::Ridge => {
+                const S: KindSpec = KindSpec { title: "Ridge", group: "Shape", tip: "Folds a 0 to 1 value into a ridge: 1 - |2x - 1| (thin sheets where x is 0.5).", domain: Both, inputs: IN, params: &[], curve: false };
+                &S
+            }
+            NodeKind::FadeY => {
+                const S: KindSpec = KindSpec {
                 title: "Fade by height",
                 group: "Shape",
                 tip: "A 0 to 1 ramp over the rows: weak low down and growing to full (fade in), full low down and dying out higher up (fade out), or both.",
@@ -283,14 +326,35 @@ impl NodeKind {
                     po("out_to", "Fade out to row", 60.0, -64.0, 4096.0, "... and gone from here up."),
                 ],
                 curve: false,
-            },
-            NodeKind::Add => &KindSpec { title: "Add", group: "Combine", tip: "A + B", domain: Both, inputs: AB, params: &[], curve: false },
-            NodeKind::Subtract => &KindSpec { title: "Subtract", group: "Combine", tip: "Terrain: A - B. Caves: A minus the positive part of B (pillars and walls inside a cave).", domain: Both, inputs: AB, params: &[], curve: false },
-            NodeKind::Multiply => &KindSpec { title: "Multiply", group: "Combine", tip: "A x B", domain: Both, inputs: AB, params: &[], curve: false },
-            NodeKind::Min => &KindSpec { title: "Min", group: "Combine", tip: "The smaller of A and B (caves: carved only where both are).", domain: Both, inputs: AB, params: &[], curve: false },
-            NodeKind::Max => &KindSpec { title: "Max", group: "Combine", tip: "The larger of A and B (caves: carved where either is).", domain: Both, inputs: AB, params: &[], curve: false },
-            NodeKind::Mix => &KindSpec { title: "Mix", group: "Combine", tip: "A where the mask is 0, B where it is 1, blended between.", domain: Both, inputs: &[inp("a", "A", true), inp("b", "B", true), inp("mask", "Mask", true)], params: &[], curve: false },
-            NodeKind::HeightMask => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::Add => {
+                const S: KindSpec = KindSpec { title: "Add", group: "Combine", tip: "A + B", domain: Both, inputs: AB, params: &[], curve: false };
+                &S
+            }
+            NodeKind::Subtract => {
+                const S: KindSpec = KindSpec { title: "Subtract", group: "Combine", tip: "Terrain: A - B. Caves: A minus the positive part of B (pillars and walls inside a cave).", domain: Both, inputs: AB, params: &[], curve: false };
+                &S
+            }
+            NodeKind::Multiply => {
+                const S: KindSpec = KindSpec { title: "Multiply", group: "Combine", tip: "A x B", domain: Both, inputs: AB, params: &[], curve: false };
+                &S
+            }
+            NodeKind::Min => {
+                const S: KindSpec = KindSpec { title: "Min", group: "Combine", tip: "The smaller of A and B (caves: carved only where both are).", domain: Both, inputs: AB, params: &[], curve: false };
+                &S
+            }
+            NodeKind::Max => {
+                const S: KindSpec = KindSpec { title: "Max", group: "Combine", tip: "The larger of A and B (caves: carved where either is).", domain: Both, inputs: AB, params: &[], curve: false };
+                &S
+            }
+            NodeKind::Mix => {
+                const S: KindSpec = KindSpec { title: "Mix", group: "Combine", tip: "A where the mask is 0, B where it is 1, blended between.", domain: Both, inputs: &[inp("a", "A", true), inp("b", "B", true), inp("mask", "Mask", true)], params: &[], curve: false };
+                &S
+            }
+            NodeKind::HeightMask => {
+                const S: KindSpec = KindSpec {
                 title: "Height mask",
                 group: "Masks",
                 tip: "1 while the input is between Low and High, easing to 0 over the falloff outside.",
@@ -298,8 +362,11 @@ impl NodeKind {
                 inputs: IN,
                 params: &[pn("lo", "Low", 60.0, -BIG, BIG, "Lower end of the range."), pn("hi", "High", 120.0, -BIG, BIG, "Upper end of the range."), pn("falloff", "Falloff", 16.0, 0.0, BIG, "Width of the ramps outside the range.")],
                 curve: false,
-            },
-            NodeKind::SlopeMask => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::SlopeMask => {
+                const S: KindSpec = KindSpec {
                 title: "Slope mask",
                 group: "Masks",
                 tip: "1 where the input changes between this much and that much per block of distance (the steepness of a height), 0 elsewhere.",
@@ -307,8 +374,11 @@ impl NodeKind {
                 inputs: IN,
                 params: &[pn("lo", "From slope", 0.5, 0.0, 64.0, "Per block."), pn("hi", "To slope", 4.0, 0.0, 64.0, "Per block."), pn("softness", "Softness", 0.25, 0.0, 64.0, "Width of the ramps.")],
                 curve: false,
-            },
-            NodeKind::NoiseMask => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::NoiseMask => {
+                const S: KindSpec = KindSpec {
                 title: "Threshold mask",
                 group: "Masks",
                 tip: "0 below the threshold, 1 above, smoothly over the softness. Feed it a noise for patches.",
@@ -316,8 +386,11 @@ impl NodeKind {
                 inputs: IN,
                 params: &[pn("threshold", "Threshold", 0.0, -BIG, BIG, "The level."), pn("softness", "Softness", 0.2, 0.0001, BIG, "Width of the transition.")],
                 curve: false,
-            },
-            NodeKind::Rise => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::Rise => {
+                const S: KindSpec = KindSpec {
                 title: "Interior rise",
                 group: "Shape",
                 tip: "Lifts the ground the deeper inside the biome a column lies: nothing up to Start, the full height from Full on. Optional crags noise makes the summit rougher.",
@@ -333,8 +406,11 @@ impl NodeKind {
                     pc("crag_ridged", "Crag shape", 1.0, &["Billow", "Ridged"], "Ridged crests or rounded humps."),
                 ],
                 curve: true,
-            },
-            NodeKind::Peak => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::Peak => {
+                const S: KindSpec = KindSpec {
                 title: "Peak height",
                 group: "Shape",
                 tip: "Lifts the ground until the crests reach a height. 'Lift' passes the lifted offset on; 'Gap' gives the shortfall that the ground output turns into extra roughness. Use one of each with the same input.",
@@ -342,8 +418,11 @@ impl NodeKind {
                 inputs: IN,
                 params: &[pi("y", "Peak y", 120.0, 0.0, 2048.0, "The height (y) the crests should reach."), pc("out", "Gives", 0.0, &["Lift", "Gap"], "Lift = the new offset, Gap = the shortfall (blocks, 0 when reached).")],
                 curve: false,
-            },
-            NodeKind::OutGround => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::OutGround => {
+                const S: KindSpec = KindSpec {
                 title: "Ground output",
                 group: "Outputs",
                 tip: "The ground of the biome. Height is the offset from the biome height in blocks (or the height itself); the optional sockets add roughness, damping and overhang. Weighted by the biome's share like the shaping terms.",
@@ -351,8 +430,11 @@ impl NodeKind {
                 inputs: &[inp("height", "Height", true), inp("gap", "Peak gap", false), inp("damp", "Flatten noise", false), inp("overhang", "Overhang", false)],
                 params: &[pc("mode", "Height is", 1.0, &["An offset (blocks)", "The ground height (y)"], "Offset: added to the biome height. Ground height: the absolute height of the ground.")],
                 curve: true,
-            },
-            NodeKind::OutAir => &KindSpec {
+            };
+                &S
+            }
+            NodeKind::OutAir => {
+                const S: KindSpec = KindSpec {
                 title: "Air output",
                 group: "Outputs",
                 tip: "The cave field: a cell is carved where it is above zero.",
@@ -360,7 +442,9 @@ impl NodeKind {
                 inputs: &[inp("field", "Field", true)],
                 params: &[],
                 curve: false,
-            },
+            };
+                &S
+            }
         }
     }
 }
