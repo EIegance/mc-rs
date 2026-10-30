@@ -634,6 +634,8 @@ mod tests {
         let mut e = Editor::new(WorldgenConfig::vanilla());
         let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
         set(&mut e, op, 0.0);
+        let op = crate::shaping_ui::set_shaping(e.doc(), 0, true).unwrap();
+        set(&mut e, op, 0.5);
         let mut t = 1.0;
         for key in ["peak_height", "blend_radius", "terraces", "cliffs", "height_curve"] {
             let op = crate::shaping_ui::set_term(e.doc(), 0, key, true).unwrap();
