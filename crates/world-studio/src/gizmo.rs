@@ -307,6 +307,7 @@ const GREEN: Color32 = Color32::from_rgb(110, 210, 120);
 const ORANGE: Color32 = Color32::from_rgb(240, 170, 70);
 const CYAN: Color32 = Color32::from_rgb(90, 200, 230);
 const YELLOW: Color32 = Color32::from_rgb(240, 225, 90);
+const PURPLE: Color32 = Color32::from_rgb(200, 120, 240);
 
 fn f64_at(cur: &Value, path: &str) -> Option<f64> {
     get(cur, path)?.as_f64()
@@ -424,9 +425,52 @@ pub fn biome_handles(cur: &Value, sel: usize, env: &Env) -> Vec<Handle> {
     out
 }
 
-/// Hook for the "Interior rise" section of the Surface biomes page (WG-INTERIOR: D0 / D1 / H / easing): its handles join the biome's here.
-pub fn interior_handles(_cur: &Value, _sel: usize, _env: &Env) -> Vec<Handle> {
-    Vec::new()
+/// The Interior rise of the biome `band_biomes[sel]` (WG-INTERIOR), in the test bed:
+/// * the height `H`: a plane at base + H (the base is the ground the base-height arrow stands at) and a vertical arrow beside it (Axis on `height`);
+/// * the start `D0` and the full `D1` distance: rings round the middle, which is the deepest point of the forced disc (radius `disc`). The column
+///   `d` blocks inside lies `disc - d` from the middle, so the ring of `d` has radius `disc - d` (a number past the disc stands at the middle).
+///   Their handles are radial: outwards is shallower, so the number goes down (`per_unit` -1).
+///
+/// Without a disc (the whole area is the biome, or no test bed) the deepest point is not placed: only the height handles stand.
+pub fn interior_handles(cur: &Value, sel: usize, env: &Env) -> Vec<Handle> {
+    let sp = format!("band_biomes[{sel}].shaping.interior_rise");
+    let (Some(start), Some(full), Some(height)) = (f64_at(cur, &format!("{sp}.start")), f64_at(cur, &format!("{sp}.full")), f64_at(cur, &format!("{sp}.height"))) else {
+        return Vec::new();
+    };
+    let [cx, gy, cz] = env.centre;
+    let mut out = vec![
+        Handle {
+            id: "rise-height".into(),
+            label: format!("Rise height {} blocks", num(height)),
+            shape: Shape::Arrow { from: [cx - 10.0, gy, cz + 10.0] },
+            pos: [cx - 10.0, gy + height as f32, cz + 10.0],
+            target: Target::Axis { axis: 1, field: float_field(&sp, "height", height, 1.0, -512.0, 512.0, 1.0) },
+            colour: PURPLE,
+        },
+        Handle {
+            id: "rise-plane".into(),
+            label: format!("Rise height {} blocks", num(height)),
+            shape: Shape::Plane { half: env.half * 0.5 },
+            pos: [cx, gy + height as f32, cz],
+            target: Target::Axis { axis: 1, field: float_field(&sp, "height", height, 1.0, -512.0, 512.0, 1.0) },
+            colour: PURPLE,
+        },
+    ];
+    if let Some(disc) = env.disc {
+        let centre = [cx, gy, cz];
+        // D0 <= D1 - 4 and D1 >= D0 + 4 (the validator's gap)
+        let start_field = float_field(&sp, "start", start, -1.0, 0.0, (full - 4.0).clamp(0.0, 512.0), 1.0);
+        let full_field = float_field(&sp, "full", full, -1.0, (start + 4.0).clamp(0.0, 512.0), 512.0, 1.0);
+        out.push(rise_ring("rise-start", format!("Rise starts at {} blocks inside", num(start)), centre, disc as f64, start, start_field));
+        out.push(rise_ring("rise-full", format!("Rise full at {} blocks inside", num(full)), centre, disc as f64, full, full_field));
+    }
+    out
+}
+
+/// A ring of the interior rise: the column `d` blocks inside, radius `disc - d` from the middle (see [`interior_handles`]).
+fn rise_ring(id: &str, label: String, centre: V3, disc: f64, d: f64, field: Field) -> Handle {
+    let r = (disc - d).max(0.0) as f32;
+    Handle { id: id.into(), label, shape: Shape::Ring { centre }, pos: [centre[0] + r, centre[1], centre[2]], target: Target::Radial { centre, field }, colour: PURPLE }
 }
 
 /// Blocks one unit of a carver's `size` is drawn as (the small kinds are tunnel radii, the large ones room radii).
@@ -583,7 +627,7 @@ pub fn legend(focus: Focus, n: usize) -> String {
     match focus {
         Focus::None => String::new(),
         _ if n == 0 => "No handles: the biome needs a base height (a surface biome), or the carver is not in the view.".to_string(),
-        Focus::Biome(_) => "Handles: drag the green arrows (base height, variation, peak, cliff), the ring (blend radius), the planes (terrace step, rule altitudes) and the yellow dots (y curve). They edit the same numbers as the panel; Undo takes a drag back in one step.".to_string(),
+        Focus::Biome(_) => "Handles: drag the green arrows (base height, variation, peak, cliff), the ring (blend radius), the planes (terrace step, rule altitudes) and the yellow dots (y curve); the purple ones are the interior rise (its height plane and arrow, the rings of its start and full distances). They edit the same numbers as the panel; Undo takes a drag back in one step.".to_string(),
         Focus::Carver { .. } => "Handles: drag the two planes (lowest and highest height) and the arrow (size) of the carver picked on the Caves page; they edit the same numbers as the page.".to_string(),
     }
 }
@@ -835,13 +879,111 @@ mod tests {
     }
 
     #[test]
-    fn no_handles_without_a_surface_biome_and_no_hook_handles_yet() {
+    fn no_handles_without_a_surface_biome_and_no_rise_handles_without_a_rise() {
         let e = Editor::new(WorldgenConfig::vanilla());
         assert!(biome_handles(e.doc(), 0, &env()).is_empty());
         assert!(handles_for(e.doc(), Focus::None, &env()).is_empty());
         let s = shaped();
         assert!(interior_handles(s.doc(), 0, &env()).is_empty());
+        assert!(biome_handles(s.doc(), 0, &env()).iter().all(|h| !h.id.starts_with("rise")));
         assert!(!legend(Focus::Biome(0), 3).is_empty() && legend(Focus::None, 0).is_empty());
+    }
+
+    /// The Interior rise of biome 0 as the Studio reads it.
+    fn rise(e: &Editor) -> mc_worldgen_config::InteriorRise {
+        e.cfg().gen.band_biomes[0].shaping.as_ref().unwrap().interior_rise.clone().unwrap()
+    }
+
+    /// The shaped biome with an interior rise: start 10, full 30, height 40 (the test bed's disc is 48 blocks, so the start ring stands 38 from
+    /// the middle and the full ring 18).
+    fn risen() -> Editor {
+        let mut e = shaped();
+        let op = crate::interior_ui::set_rise(e.doc(), 0, true).unwrap();
+        set(&mut e, op, 20.0);
+        for (k, v) in [("start", 10.0), ("full", 30.0), ("height", 40.0)] {
+            let op = crate::interior_ui::set_part(e.doc(), 0, k, Some(json!(v))).unwrap();
+            set(&mut e, op, 21.0);
+        }
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        e
+    }
+
+    #[test]
+    fn the_rise_handles_map_to_their_fields() {
+        let e = risen();
+        let hs = biome_handles(e.doc(), 0, &env());
+        let (cx, gy, cz) = (100.0f32, 70.0f32, 100.0f32);
+        // the plane stands at base + height; the rings at disc - d from the middle
+        assert_eq!(by_id(&hs, "rise-plane").pos, [cx, gy + 40.0, cz]);
+        let dist = |id: &str| {
+            let p = by_id(&hs, id).pos;
+            ((p[0] - cx).powi(2) + (p[2] - cz).powi(2)).sqrt()
+        };
+        assert!((dist("rise-start") - 38.0).abs() < 1e-3, "{}", dist("rise-start"));
+        assert!((dist("rise-full") - 18.0).abs() < 1e-3, "{}", dist("rise-full"));
+        // each handle edits its own key of the rise object
+        let field = |id: &str| match &by_id(&hs, id).target {
+            Target::Axis { field, .. } | Target::Radial { field, .. } => field.clone(),
+            Target::CurvePoint { .. } => panic!("{id}"),
+        };
+        for (id, key) in [("rise-height", "height"), ("rise-plane", "height"), ("rise-start", "start"), ("rise-full", "full")] {
+            assert_eq!(field(id).parent, "band_biomes[0].shaping.interior_rise", "{id}");
+            assert_eq!(field(id).key, key, "{id}");
+        }
+        assert_eq!(field("rise-start").per_unit, -1.0, "outwards is shallower: the number goes down");
+        // a disc of 48 blocks: the start ring keeps the start under the full one less 4
+        assert_eq!((field("rise-start").lo, field("rise-start").hi), (0.0, 26.0));
+        assert_eq!((field("rise-full").lo, field("rise-full").hi), (14.0, 512.0));
+        // no disc (the whole area is the biome): only the height stands
+        let no_disc = interior_handles(e.doc(), 0, &Env { disc: None, ..env() });
+        assert_eq!(no_disc.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["rise-height", "rise-plane"]);
+    }
+
+    #[test]
+    fn dragging_the_rise_height_is_one_undo_step() {
+        let mut e = risen();
+        let p = by_id(&biome_handles(e.doc(), 0, &env()), "rise-height").pos;
+        // 20 blocks up: the height goes from 40 to 60
+        drag(&mut e, "rise-height", [p[0], p[1] + 20.0, p[2]], 8, 100.0);
+        assert!((rise(&e).height - 60.0).abs() < 0.3, "{}", rise(&e).height);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert!(e.undo(), "one undo");
+        assert_eq!(rise(&e).height, 40.0, "the whole drag was one step");
+        // the plane (the same field) drags too
+        let q = by_id(&biome_handles(e.doc(), 0, &env()), "rise-plane").pos;
+        drag(&mut e, "rise-plane", [q[0], q[1] - 30.0, q[2]], 6, 200.0);
+        assert!((rise(&e).height - 10.0).abs() < 0.3, "{}", rise(&e).height);
+    }
+
+    #[test]
+    fn dragging_a_rise_ring_edits_its_distance_in_one_undo_step() {
+        let mut e = risen();
+        let s = by_id(&biome_handles(e.doc(), 0, &env()), "rise-start").pos;
+        // 10 blocks towards the middle: the ring of 28 blocks is the start at 20 (48 - 28)
+        drag(&mut e, "rise-start", [s[0] - 10.0, s[1], s[2]], 6, 100.0);
+        assert_eq!(rise(&e).start, 20.0);
+        assert_eq!(rise(&e).full, 30.0, "the other distance does not move");
+        assert!(e.undo());
+        assert_eq!(rise(&e).start, 10.0, "one step");
+    }
+
+    #[test]
+    fn the_start_and_full_distances_stay_in_order() {
+        let mut e = risen();
+        // the start ring dragged to the middle stops at the full distance less 4 blocks (30 - 4 = 26)
+        let s = by_id(&biome_handles(e.doc(), 0, &env()), "rise-start").pos;
+        drag(&mut e, "rise-start", [100.0, s[1], 100.0], 6, 100.0);
+        assert_eq!(rise(&e).start, 26.0);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert!(e.undo());
+        // the full ring dragged out past the rim stops at the start plus 4 blocks (10 + 4 = 14)
+        let f = by_id(&biome_handles(e.doc(), 0, &env()), "rise-full").pos;
+        drag(&mut e, "rise-full", [160.0, f[1], 100.0], 6, 200.0);
+        assert_eq!(rise(&e).full, 14.0);
+        assert_eq!(rise(&e).start, 10.0);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert!(e.undo());
+        assert_eq!(rise(&e).full, 30.0, "one step");
     }
 
     #[test]
