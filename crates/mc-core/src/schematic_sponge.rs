@@ -3,16 +3,20 @@
 //! The palette maps each entry to a block state string (`minecraft:oak_stairs[facing=north,half=bottom]`). [`state_to_block`]
 //! turns one into a 1.6.4 id and metadata for the blocks 1.6.4 has; a state with no such block becomes air and is counted in
 //! [`SpongeImport::unknown`] (the page warns with the list). The block data is one varint per block (the palette index), in the
-//! order `(y * Length + z) * Width + x`, the same as `.schematic`. `Offset` is not used: the structure is placed by its own rules.
-//! Block entities keep their position and, for the ones 1.6.4 has, their id; their contents are not converted (chests are empty).
+//! order `(y * Length + z) * Width + x`, the same as `.schematic`. `Offset` is not used: the structure is placed by its own rules
+//! (the box corner is the anchor; WorldEdit's paste origin has no place in that).
+//! Block entities keep their position and, for the ones 1.6.4 has, their 1.6.4 id and contents: a container's `Items` (modern
+//! ids and counts mapped by [`item_to_1_6_4`]), a sign's four lines (JSON text components and `§` codes made plain), a spawner's
+//! mob. A note block's pitch becomes a 1.6.4 "Music" tile. Skulls are not converted (they stay unknown blocks).
 
 use std::collections::BTreeMap;
 
-use crate::nbt::{self, Nbt, NbtCompound};
+use crate::nbt::{self, Nbt, NbtCompound, NbtList};
 use crate::schematic::{self, Schematic, SchematicError, MAX_VOLUME};
 use mc_jvm::JString;
 
-/// A Sponge schematic read: the blocks, and the block states with no 1.6.4 block (made air) with how many blocks each covers.
+/// A Sponge schematic read: the blocks, and what has no 1.6.4 equivalent (made air or dropped) with how many blocks or items
+/// each covers. Block states are keyed by their name (`minecraft:granite`), items as `item minecraft:mystery_item`.
 #[derive(Clone, Debug, Default)]
 pub struct SpongeImport {
     pub schematic: Schematic,
@@ -52,6 +56,9 @@ pub fn read(bytes: &[u8]) -> Result<SpongeImport, SchematicError> {
     let indices = varints(schematic::byte_array(b, data_key).ok_or(SchematicError::Missing(data_key))?, volume)?;
     let mut s = Schematic::new(width, height, length);
     let mut unknown = BTreeMap::new();
+    // note blocks keep their pitch in the state: a 1.6.4 "Music" tile each
+    let notes: Vec<Option<u8>> = names.iter().map(|n| note_of(n)).collect();
+    let mut tiles = Vec::new();
     for (i, &p) in indices.iter().enumerate() {
         if p >= names.len() {
             return Err(SchematicError::Inconsistent(format!("block {i} uses palette index {p}, the palette has {}", names.len())));
@@ -60,13 +67,20 @@ pub fn read(bytes: &[u8]) -> Result<SpongeImport, SchematicError> {
             Some((id, meta)) => {
                 s.blocks[i] = id;
                 s.data[i] = meta;
+                if let Some(note) = notes[p] {
+                    let (x, y, z) = (i % width, (i / width) % length, i / (width * length));
+                    let mut tag = NbtCompound::new();
+                    tag.put("id", Nbt::String(JString::from("Music")));
+                    schematic::set_tile_pos(&mut tag, x, y, z);
+                    tag.put("note", Nbt::Byte(note as i8));
+                    tiles.push(tag);
+                }
             }
             None => *unknown.entry(names[p].clone()).or_insert(0) += 1,
         }
     }
 
-    // block entities: the ones 1.6.4 has, at a position that is not air
-    let mut tiles = Vec::new();
+    // block entities: the ones 1.6.4 has, at a position that is not air. v3 keeps the contents under "Data"; v2 has them flat.
     if let Some(list) = b.get_list("BlockEntities") {
         for e in &list.elements {
             let Nbt::Compound(t) = e else { continue };
@@ -84,12 +98,297 @@ pub fn read(bytes: &[u8]) -> Result<SpongeImport, SchematicError> {
             let mut tag = NbtCompound::new();
             tag.put("id", Nbt::String(JString::from(name)));
             schematic::set_tile_pos(&mut tag, x, y, z);
+            let data = t.get_compound("Data").unwrap_or(t);
+            contents(name, data, &mut tag, &mut unknown);
             tiles.push(tag);
         }
     }
     s.tile_entities = tiles;
     Ok(SpongeImport { schematic: s, unknown })
 }
+
+/// The 1.6.4 contents of a block entity (`name` is its 1.6.4 id), from the compound that holds its data: a sign's lines, a
+/// spawner's mob, or a container's `Items` (none for the ones with no items of their own).
+fn contents(name: &str, src: &NbtCompound, tag: &mut NbtCompound, unknown: &mut BTreeMap<String, usize>) {
+    match name {
+        "Sign" => {
+            for (i, line) in sign_lines(src).iter().enumerate() {
+                tag.put(JString::from(format!("Text{}", i + 1).as_str()), Nbt::String(JString::from(line.as_str())));
+            }
+        }
+        "MobSpawner" => {
+            if let Some(mob) = spawner_mob(src) {
+                tag.put("EntityId", Nbt::String(JString::from(mob)));
+            }
+        }
+        "EnderChest" | "Beacon" | "RecordPlayer" => {}
+        _ => {
+            let size = match name {
+                "Trap" | "Dropper" => 9,
+                "Furnace" => 3,
+                "Hopper" => 5,
+                _ => 27,
+            };
+            tag.put("Items", Nbt::List(items(src, size, unknown)));
+        }
+    }
+}
+
+/// The `Items` of a container as 1.6.4 stacks (`Slot`, `id`, `Count`, `Damage`). A stack with no 1.6.4 item, or a slot past the
+/// container's size, is dropped; the items dropped for having no 1.6.4 id are counted in `unknown`.
+fn items(src: &NbtCompound, size: i8, unknown: &mut BTreeMap<String, usize>) -> NbtList {
+    let mut out = NbtList::new();
+    let Some(list) = src.get_list("Items") else { return out };
+    for e in &list.elements {
+        let Nbt::Compound(it) = e else { continue };
+        let Some(Nbt::Byte(slot)) = it.get("Slot") else { continue };
+        if *slot < 0 || *slot >= size {
+            continue;
+        }
+        let Some(name) = it.get_string("id").map(|j| j.to_string()) else { continue };
+        let count = count_of(it);
+        if count == 0 {
+            continue;
+        }
+        match item_to_1_6_4(&name) {
+            Some((id, meta)) => {
+                let mut stack = NbtCompound::new();
+                stack.put("Slot", Nbt::Byte(*slot));
+                stack.put("id", Nbt::Short(id as i16));
+                stack.put("Count", Nbt::Byte(count as i8));
+                stack.put("Damage", Nbt::Short(meta as i16));
+                out.add(Nbt::Compound(stack));
+            }
+            None => *unknown.entry(format!("item {name}")).or_insert(0) += count,
+        }
+    }
+    out
+}
+
+/// A stack's size: `Count` (v2, a byte) or `count` (v3, an int); a 1.6.4 stack holds 64 at most.
+fn count_of(it: &NbtCompound) -> usize {
+    let n = match it.get("count").or_else(|| it.get("Count")) {
+        Some(Nbt::Int(n)) => i64::from(*n),
+        Some(Nbt::Byte(n)) => i64::from(*n),
+        Some(Nbt::Short(n)) => i64::from(*n),
+        _ => 1,
+    };
+    n.clamp(0, 64) as usize
+}
+
+/// The four lines of a sign, as 1.6.4 keeps them: `Text1..Text4` (v2), or the front `messages` (v3), made plain and cut to 15
+/// UTF-16 units.
+fn sign_lines(src: &NbtCompound) -> [String; 4] {
+    let mut out: [String; 4] = Default::default();
+    if src.contains("Text1") {
+        for (i, line) in out.iter_mut().enumerate() {
+            if let Some(t) = src.get_string(&format!("Text{}", i + 1)) {
+                *line = plain_text(&t.to_string());
+            }
+        }
+    } else if let Some(Nbt::List(messages)) = src.get_compound("front_text").and_then(|f| f.get("messages")) {
+        for (line, m) in out.iter_mut().zip(&messages.elements) {
+            if let Nbt::String(t) = m {
+                *line = plain_text(&t.to_string());
+            }
+        }
+    }
+    for line in out.iter_mut() {
+        let units: Vec<u16> = line.encode_utf16().take(15).collect();
+        *line = String::from_utf16_lossy(&units);
+    }
+    out
+}
+
+/// The plain text of a sign line: a JSON text component (`{"text":"hi","color":"red"}`, a list of them, a quoted string) gives its
+/// text; any other line is kept as it is. Formatting codes (`§` and the character after it) are removed.
+fn plain_text(line: &str) -> String {
+    let t = line.trim_start();
+    let text = if t.starts_with('{') || t.starts_with('"') || (t.starts_with('[') && t.contains('"')) {
+        json_text(t)
+    } else {
+        line.to_string()
+    };
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            chars.next();
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The text values of a JSON text component: the strings a `text` key holds, a bare string, or the strings of a list. Other
+/// keys' values (colours, events) are left out.
+fn json_text(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let (mut out, mut i, mut text_next) = (String::new(), 0, true);
+    while i < c.len() {
+        if c[i] != '"' {
+            i += 1;
+            continue;
+        }
+        let (lit, after) = json_string(&c, i);
+        i = after;
+        let mut j = i;
+        while j < c.len() && c[j].is_whitespace() {
+            j += 1;
+        }
+        if j < c.len() && c[j] == ':' {
+            text_next = lit == "text";
+            i = j + 1;
+        } else {
+            if text_next {
+                out.push_str(&lit);
+            }
+            text_next = true;
+        }
+    }
+    out
+}
+
+/// The JSON string literal that starts at `c[start]` (a quote): its decoded text and the index after its closing quote.
+fn json_string(c: &[char], start: usize) -> (String, usize) {
+    let mut units: Vec<u16> = Vec::new();
+    let mut i = start + 1;
+    while i < c.len() && c[i] != '"' {
+        if c[i] == '\\' && i + 1 < c.len() {
+            i += 1;
+            match c[i] {
+                'n' => units.push(10),
+                't' => units.push(9),
+                'r' => units.push(13),
+                'b' => units.push(8),
+                'f' => units.push(12),
+                'u' => {
+                    let hex: String = c[i + 1..(i + 5).min(c.len())].iter().collect();
+                    if let Ok(v) = u16::from_str_radix(&hex, 16) {
+                        units.push(v);
+                    }
+                    i += 4;
+                }
+                other => {
+                    let mut b = [0u16; 2];
+                    units.extend_from_slice(other.encode_utf16(&mut b));
+                }
+            }
+        } else {
+            let mut b = [0u16; 2];
+            units.extend_from_slice(c[i].encode_utf16(&mut b));
+        }
+        i += 1;
+    }
+    (String::from_utf16_lossy(&units), i + 1)
+}
+
+/// The mob of a spawner: its 1.6.4 `EntityId`, or the modern `SpawnData` id (v2: `SpawnData.id`; v3: `SpawnData.entity.id`),
+/// for the mobs 1.6.4 has. Any other mob gives none (the spawner then spawns 1.6.4's default).
+fn spawner_mob(src: &NbtCompound) -> Option<&'static str> {
+    let modern = src.get_compound("SpawnData").and_then(|d| d.get_string("id").or_else(|| d.get_compound("entity").and_then(|e| e.get_string("id"))));
+    let id = src.get_string("EntityId").or(modern)?.to_string();
+    mob_name(id.strip_prefix("minecraft:").unwrap_or(&id))
+}
+
+/// The 1.6.4 entity name of a modern mob id (without the namespace).
+fn mob_name(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "creeper" => "Creeper",
+        "skeleton" => "Skeleton",
+        "spider" => "Spider",
+        "giant" => "Giant",
+        "zombie" => "Zombie",
+        "slime" => "Slime",
+        "ghast" => "Ghast",
+        "zombie_pigman" | "zombified_piglin" => "PigZombie",
+        "enderman" => "Enderman",
+        "cave_spider" => "CaveSpider",
+        "silverfish" => "Silverfish",
+        "blaze" => "Blaze",
+        "magma_cube" => "LavaSlime",
+        "ender_dragon" => "EnderDragon",
+        "wither" => "WitherBoss",
+        "bat" => "Bat",
+        "witch" => "Witch",
+        "pig" => "Pig",
+        "sheep" => "Sheep",
+        "cow" => "Cow",
+        "chicken" => "Chicken",
+        "squid" => "Squid",
+        "wolf" => "Wolf",
+        "mooshroom" => "MushroomCow",
+        "snow_golem" => "SnowMan",
+        "ocelot" => "Ozelot",
+        "iron_golem" => "VillagerGolem",
+        "villager" => "Villager",
+        _ => return None,
+    })
+}
+
+/// The pitch (0-24) of a note block state (`minecraft:note_block[instrument=harp,note=12,powered=false]`).
+fn note_of(state: &str) -> Option<u8> {
+    let (head, props) = state.split_once('[')?;
+    if head != "minecraft:note_block" {
+        return None;
+    }
+    let v: u8 = props.strip_suffix(']')?.split(',').find_map(|kv| kv.strip_prefix("note=")?.parse().ok())?;
+    (v <= 24).then_some(v)
+}
+
+/// The 1.6.4 item and metadata of a modern item id (`minecraft:oak_planks`); `None` for an item 1.6.4 does not have. Blocks
+/// that are items too (planks, logs, stairs, slabs) take their block's id.
+fn item_to_1_6_4(item: &str) -> Option<(i32, i32)> {
+    let name = item.strip_prefix("minecraft:").unwrap_or(item);
+    if let Some(&(_, id, meta)) = ITEM_ALIASES.iter().find(|(n, _, _)| *n == name) {
+        return Some((id, meta));
+    }
+    // dyes: 1.6.4's dye metadata is the wool colour counted from black
+    if let Some(c) = colour(name, "_dye") {
+        return Some((351, 15 - i32::from(c)));
+    }
+    for (suffix, id) in [("_wool", 35), ("_carpet", 171), ("_stained_glass", 95), ("_stained_glass_pane", 160), ("_terracotta", 159)] {
+        if let Some(c) = colour(name, suffix) {
+            return Some((id, i32::from(c)));
+        }
+    }
+    for (suffix, id) in [("_log", 17), ("_planks", 5), ("_leaves", 18), ("_sapling", 6)] {
+        if let Some(w) = wood(name, suffix) {
+            return Some((id, i32::from(w)));
+        }
+    }
+    if let Some((id, meta)) = slab(name, &Props(Vec::new())) {
+        return Some((i32::from(id), i32::from(meta)));
+    }
+    if let Some(id) = stairs(name) {
+        return Some((i32::from(id), 0));
+    }
+    if let Some(&(_, id, meta)) = PLAIN.iter().find(|(n, _, _)| *n == name) {
+        return Some((i32::from(id), i32::from(meta)));
+    }
+    mc_content::item_names::by_name(name)
+}
+
+/// Modern item names whose 1.6.4 item has another name (the doors are the wooden and iron door items, 324 and 330).
+const ITEM_ALIASES: &[(&str, i32, i32)] = &[
+    ("oak_door", 324, 0),
+    ("iron_door", 330, 0),
+    ("oak_sign", 323, 0),
+    ("sugar_cane", 338, 0),
+    ("wheat_seeds", 295, 0),
+    ("porkchop", 319, 0),
+    ("beef", 363, 0),
+    ("cooked_beef", 364, 0),
+    ("chicken", 365, 0),
+    ("cooked_chicken", 366, 0),
+    ("milk_bucket", 335, 0),
+    ("experience_bottle", 384, 0),
+    ("enchanted_golden_apple", 322, 1),
+    ("empty_map", 395, 0),
+    ("redstone", 331, 0),
+    ("glowstone_dust", 348, 0),
+];
 
 /// The data of `count` varints (7 bits a byte, the high bit set on all but the last byte of each).
 fn varints(bytes: &[u8], count: usize) -> Result<Vec<usize>, SchematicError> {
@@ -611,7 +910,7 @@ fn tile_name(id: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nbt::{write_ref, NbtList};
+    use crate::nbt::write_ref;
 
     fn varints(values: &[u32]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -807,5 +1106,202 @@ mod tests {
         c.put("Length", Nbt::Short(1));
         assert_eq!(read(&file(&c)).unwrap_err(), SchematicError::Missing("Palette"));
         assert!(read(b"not a schematic").is_err());
+    }
+
+    /// An item stack as a Sponge file writes it: the namespaced id, the count under `count_key` (v2 `Count`, v3 `count`).
+    fn stack(slot: i8, id: &str, count_key: &str, count: Nbt) -> Nbt {
+        let mut s = NbtCompound::new();
+        s.put("Slot", Nbt::Byte(slot));
+        s.put("id", Nbt::String(JString::from(id)));
+        s.put(count_key, count);
+        Nbt::Compound(s)
+    }
+
+    fn nbt_list(items: Vec<Nbt>) -> Nbt {
+        let mut l = NbtList::new();
+        for i in items {
+            l.add(i);
+        }
+        Nbt::List(l)
+    }
+
+    /// The palette and block data of a 2 x 1 x 2 box: a chest at (0,0,0), a sign at (1,0,0), stone at (0,0,1), air at (1,0,1).
+    fn chest_sign_palette_and_blocks() -> (NbtCompound, Nbt) {
+        let mut p = NbtCompound::new();
+        p.put(
+            "Palette",
+            Nbt::Compound(palette(&[
+                ("minecraft:air", 0),
+                ("minecraft:chest[facing=north,type=single]", 1),
+                ("minecraft:oak_sign[rotation=4]", 2),
+                ("minecraft:stone", 3),
+            ])),
+        );
+        (p, Nbt::ByteArray(varints(&[1, 2, 3, 0])))
+    }
+
+    /// The contents both versions carry: two known stacks and one unknown item (2 of it), and a sign whose text is a JSON
+    /// component, a `§` coded line, a plain line and an empty one.
+    fn check_chest_and_sign(imp: &SpongeImport) {
+        let s = &imp.schematic;
+        assert_eq!(s.tile_entities.len(), 2, "{:?}", s.tile_entities);
+        let chest = &s.tile_entities[0];
+        assert_eq!(chest.get_string("id").map(|j| j.to_string()).as_deref(), Some("Chest"));
+        assert_eq!(schematic::tile_pos(chest), Some((0, 0, 0)));
+        let Some(Nbt::List(items)) = chest.get("Items") else { panic!("the chest has no Items") };
+        let stacks: Vec<(i8, i16, i8, i16)> = items
+            .elements
+            .iter()
+            .map(|e| {
+                let Nbt::Compound(c) = e else { panic!("a stack is not a compound") };
+                match (c.get("Slot"), c.get("id"), c.get("Count"), c.get("Damage")) {
+                    (Some(Nbt::Byte(s)), Some(Nbt::Short(i)), Some(Nbt::Byte(n)), Some(Nbt::Short(d))) => (*s, *i, *n, *d),
+                    _ => panic!("a stack in the wrong shape: {c:?}"),
+                }
+            })
+            .collect();
+        assert_eq!(stacks, vec![(0, 265, 5, 0), (2, 264, 1, 0)], "iron ingots and a diamond; the unknown item is dropped");
+        let sign = &s.tile_entities[1];
+        assert_eq!(sign.get_string("id").map(|j| j.to_string()).as_deref(), Some("Sign"));
+        assert_eq!(schematic::tile_pos(sign), Some((1, 0, 0)));
+        let text: Vec<String> = (1..=4).map(|i| sign.get_string(&format!("Text{i}")).map(|j| j.to_string()).unwrap_or_default()).collect();
+        assert_eq!(text, ["Hi", "Bold", "plain", ""]);
+        assert_eq!(imp.unknown.get("item minecraft:mystery_item"), Some(&2), "{:?}", imp.unknown);
+        assert_eq!(imp.unknown.len(), 1, "{:?}", imp.unknown);
+    }
+
+    #[test]
+    fn a_version_2_chest_and_sign_keep_their_contents() {
+        let (mut c, blocks) = chest_sign_palette_and_blocks();
+        c.put("Version", Nbt::Int(2));
+        c.put("Width", Nbt::Short(2));
+        c.put("Height", Nbt::Short(1));
+        c.put("Length", Nbt::Short(2));
+        c.put("BlockData", blocks);
+        // v2: the entries flat at the top of the file, the contents beside Id and Pos
+        let mut chest = NbtCompound::new();
+        chest.put("Id", Nbt::String(JString::from("minecraft:chest")));
+        chest.put("Pos", Nbt::IntArray(vec![0, 0, 0]));
+        chest.put(
+            "Items",
+            nbt_list(vec![
+                stack(0, "minecraft:iron_ingot", "Count", Nbt::Byte(5)),
+                stack(2, "minecraft:diamond", "Count", Nbt::Byte(1)),
+                stack(4, "minecraft:mystery_item", "Count", Nbt::Byte(2)),
+            ]),
+        );
+        let mut sign = NbtCompound::new();
+        sign.put("Id", Nbt::String(JString::from("minecraft:oak_sign")));
+        sign.put("Pos", Nbt::IntArray(vec![1, 0, 0]));
+        sign.put("Text1", Nbt::String(JString::from(r#"{"text":"Hi","color":"red"}"#)));
+        sign.put("Text2", Nbt::String(JString::from("\u{a7}lBold")));
+        sign.put("Text3", Nbt::String(JString::from("plain")));
+        sign.put("Text4", Nbt::String(JString::from("")));
+        c.put("BlockEntities", nbt_list(vec![Nbt::Compound(chest), Nbt::Compound(sign)]));
+        let imp = read(&file(&c)).unwrap();
+        check_chest_and_sign(&imp);
+    }
+
+    #[test]
+    fn a_version_3_chest_and_sign_keep_their_contents() {
+        let (mut b, blocks) = chest_sign_palette_and_blocks();
+        b.put("Data", blocks);
+        // v3: the contents under "Data", items with a lowercase `count` (an int), the sign's text in front_text.messages
+        let mut chest = NbtCompound::new();
+        chest.put("Id", Nbt::String(JString::from("minecraft:chest")));
+        chest.put("Pos", Nbt::IntArray(vec![0, 0, 0]));
+        let mut chest_data = NbtCompound::new();
+        chest_data.put(
+            "Items",
+            nbt_list(vec![
+                stack(0, "minecraft:iron_ingot", "count", Nbt::Int(5)),
+                stack(2, "minecraft:diamond", "count", Nbt::Int(1)),
+                stack(4, "minecraft:mystery_item", "count", Nbt::Int(2)),
+            ]),
+        );
+        chest.put("Data", Nbt::Compound(chest_data));
+        let mut sign = NbtCompound::new();
+        sign.put("Id", Nbt::String(JString::from("minecraft:oak_sign")));
+        sign.put("Pos", Nbt::IntArray(vec![1, 0, 0]));
+        let mut sign_data = NbtCompound::new();
+        let mut front = NbtCompound::new();
+        front.put(
+            "messages",
+            nbt_list(vec![
+                Nbt::String(JString::from(r#"{"text":"Hi","color":"red"}"#)),
+                Nbt::String(JString::from("\"\u{a7}lBold\"")),
+                Nbt::String(JString::from("plain")),
+                Nbt::String(JString::from("")),
+            ]),
+        );
+        sign_data.put("front_text", Nbt::Compound(front));
+        sign.put("Data", Nbt::Compound(sign_data));
+        b.put("BlockEntities", nbt_list(vec![Nbt::Compound(chest), Nbt::Compound(sign)]));
+        let mut c = NbtCompound::new();
+        c.put("Version", Nbt::Int(3));
+        c.put("Offset", Nbt::IntArray(vec![0, 0, 0]));
+        c.put("Width", Nbt::Short(2));
+        c.put("Height", Nbt::Short(1));
+        c.put("Length", Nbt::Short(2));
+        c.put("Blocks", Nbt::Compound(b));
+        let imp = read(&file(&c)).unwrap();
+        check_chest_and_sign(&imp);
+    }
+
+    #[test]
+    fn spawners_and_note_blocks_keep_their_mob_and_pitch() {
+        let mut c = NbtCompound::new();
+        c.put("Version", Nbt::Int(2));
+        c.put("Width", Nbt::Short(2));
+        c.put("Height", Nbt::Short(1));
+        c.put("Length", Nbt::Short(1));
+        c.put(
+            "Palette",
+            Nbt::Compound(palette(&[("minecraft:air", 0), ("minecraft:note_block[instrument=harp,note=12,powered=false]", 1), ("minecraft:spawner", 2)])),
+        );
+        c.put("BlockData", Nbt::ByteArray(varints(&[1, 2])));
+        let mut spawner = NbtCompound::new();
+        spawner.put("Id", Nbt::String(JString::from("minecraft:spawner")));
+        spawner.put("Pos", Nbt::IntArray(vec![1, 0, 0]));
+        let mut spawn_data = NbtCompound::new();
+        let mut entity = NbtCompound::new();
+        entity.put("id", Nbt::String(JString::from("minecraft:cave_spider")));
+        spawn_data.put("entity", Nbt::Compound(entity));
+        spawner.put("SpawnData", Nbt::Compound(spawn_data));
+        c.put("BlockEntities", nbt_list(vec![Nbt::Compound(spawner)]));
+        let imp = read(&file(&c)).unwrap();
+        let tiles = &imp.schematic.tile_entities;
+        assert_eq!(tiles.len(), 2, "{tiles:?}");
+        assert_eq!(tiles[0].get_string("id").map(|j| j.to_string()).as_deref(), Some("Music"));
+        assert_eq!(schematic::tile_pos(&tiles[0]), Some((0, 0, 0)));
+        assert!(matches!(tiles[0].get("note"), Some(Nbt::Byte(12))), "{:?}", tiles[0]);
+        assert_eq!(tiles[1].get_string("id").map(|j| j.to_string()).as_deref(), Some("MobSpawner"));
+        assert_eq!(tiles[1].get_string("EntityId").map(|j| j.to_string()).as_deref(), Some("CaveSpider"));
+        assert!(imp.unknown.is_empty());
+    }
+
+    #[test]
+    fn modern_item_ids_map_to_1_6_4_items() {
+        assert_eq!(item_to_1_6_4("minecraft:iron_ingot"), Some((265, 0)));
+        assert_eq!(item_to_1_6_4("minecraft:red_dye"), Some((351, 1)));
+        assert_eq!(item_to_1_6_4("minecraft:light_blue_dye"), Some((351, 12)));
+        assert_eq!(item_to_1_6_4("minecraft:bone_meal"), Some((351, 15)));
+        assert_eq!(item_to_1_6_4("minecraft:black_wool"), Some((35, 15)));
+        assert_eq!(item_to_1_6_4("minecraft:spruce_planks"), Some((5, 1)));
+        assert_eq!(item_to_1_6_4("minecraft:oak_door"), Some((324, 0)));
+        assert_eq!(item_to_1_6_4("minecraft:oak_stairs"), Some((53, 0)));
+        assert_eq!(item_to_1_6_4("minecraft:stone"), Some((1, 0)));
+        assert_eq!(item_to_1_6_4("minecraft:mystery_item"), None);
+        assert_eq!(item_to_1_6_4("minecraft:netherite_ingot"), None);
+    }
+
+    #[test]
+    fn sign_text_comes_out_plain() {
+        assert_eq!(plain_text(r#"{"text":"Hi","color":"red"}"#), "Hi");
+        assert_eq!(plain_text(r#"["a",{"text":"b","bold":true},{"text":"c"}]"#), "abc");
+        assert_eq!(plain_text(r#""quoted \"x\"""#), r#"quoted "x""#);
+        assert_eq!(plain_text(r#"{"text":"é"}"#), "\u{e9}");
+        assert_eq!(plain_text("[legacy]"), "[legacy]");
+        assert_eq!(plain_text("\u{a7}cRed \u{a7}lbold"), "Red bold");
     }
 }
