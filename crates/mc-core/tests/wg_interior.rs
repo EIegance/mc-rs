@@ -242,3 +242,47 @@ fn every_easing_goes_from_nothing_to_everything() {
     r.easing = Easing::Linear;
     assert!((r.factor(50.0) - 0.5f64.powi(4)).abs() < 1e-9);
 }
+
+/// Timing (WG_INTERIOR_BENCH=1, prints to the log): ms per chunk of `generate` for the valley biome without / with a rise (same biome heights),
+/// interleaved rounds, and what the first tile of the field costs (cold) for caps 256 and 512.
+#[test]
+fn interior_bench() {
+    if std::env::var("WG_INTERIOR_BENCH").is_err() {
+        return;
+    }
+    big(|| {
+        let mut crags = InteriorRise::new(32.0, 256.0, 40.0);
+        crags.summit = Some(SummitNoise { ridged: true, scale: 64.0, amplitude: 20.0, octaves: 3 });
+        let (plain, with) = (config(None), config(Some(crags)));
+        let area: Vec<(i32, i32)> = (-20..20).flat_map(|x| (-20..20).map(move |z| (x, z))).collect();
+        let run = |cfg: &GenConfig| {
+            let mut g = generator(cfg);
+            let t = std::time::Instant::now();
+            for &(x, z) in &area {
+                std::hint::black_box(g.generate(x, z));
+            }
+            t.elapsed().as_secs_f64() * 1000.0 / area.len() as f64
+        };
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        for _ in 0..5 {
+            a.push(run(&plain));
+            b.push(run(&with));
+        }
+        let med = |v: &mut Vec<f64>| {
+            v.sort_by(|x, y| x.partial_cmp(y).unwrap());
+            v[v.len() / 2]
+        };
+        eprintln!("INTERIOR-BENCH generate ms/chunk (1600 chunks incl. the cold tile): plain median {:.3}; with rise median {:.3}", med(&mut a), med(&mut b));
+        for cap in [256.0f32, 512.0] {
+            let mut g = generator(&config(Some(InteriorRise::new(16.0, cap, 10.0))));
+            let t = std::time::Instant::now();
+            g.interior_distances(0, 0, 1, 1).unwrap();
+            let first = t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            g.interior_distances(0, 0, 128, 128).unwrap();
+            let warm = t.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("INTERIOR-BENCH cap {cap}: first tile {first:.1} ms (= {:.3} ms per chunk over its 1024 chunks), 128 x 128 cells warm {warm:.2} ms", first / 1024.0);
+        }
+    });
+}
+
