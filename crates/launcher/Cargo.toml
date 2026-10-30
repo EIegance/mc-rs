@@ -35,3 +35,5 @@ winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# its prelaunch tests sign a bundle (without this the launcher's tests only built when another crate unified the feature on)
+mc-update = { path = "../mc-update", features = ["test-signing"] }
