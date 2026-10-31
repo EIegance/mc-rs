@@ -1,26 +1,24 @@
-## D-pending: an animal's fall damage resets its love (AnimalEntity.takeDamage)
+## D-pending: NP4b animal fall damage resets love (Rust already matches)
 
-**What.** `AnimalEntity.takeDamage` runs before `LivingEntity.takeDamage`: after the invulnerability check it sets
-`fastMovementCooldown = 60`, (`aiEnabled` false: the flee speed modifier), `walkTarget = null` and `inLoveTimer = 0`.
-A fall that hurts goes through it (`LivingEntity.takeFallDamage` -> `this.takeDamage(FALL, ceil(d - 3))`), so a loved cow,
-pig, sheep, wolf, ocelot, mooshroom or horse that falls loses its love. A chicken's `takeFallDamage` is empty: no damage,
-no reset. The port's fall path called `living_take_damage` directly and skipped the reset.
+**What.** QUEUE NP4b asked whether a loved animal that takes fall damage keeps its love in Rust. It does not: the reset is
+already ported. Vanilla: `Entity.checkFallDamage` -> `LivingEntity.takeFallDamage` -> `takeDamage(FALL, ceil(d - 3))`, a
+virtual call that reaches `AnimalEntity.takeDamage`, which returns at `isInvulnerable()` and otherwise sets `inLoveTimer = 0`
+before `super.takeDamage`. Rust: `living_take_fall_damage` (`world/mobs.rs`) sets `animal_fall_hit = !invulnerable` and the
+damage; `animal_fall_reset` (same file, called at the end of the animal's tick and after a boat's rider fall) clears
+`in_love` for the animal kinds whose vanilla class extends `AnimalEntity`. Chicken is excluded at the source (empty
+`takeFallDamage`, `fall_damage = false`).
 
-**Fix.** `LivingBase.animal_fall_hit` is set by `living_take_fall_damage` (and `horse_take_fall_damage`) when the damage is
-not refused by invulnerability. `World::animal_fall_reset` applies the reset: after the animal's move (the tick's `living_mob_tick`
-call), and for a rider that is an animal right after the vehicle's fall (`boats.rs`). The flag is taken (cleared) in both
-places. The love tick comes after the move in the port too, so it sees 0, as in vanilla (no hearts drawn that tick).
+**Why the end-of-tick reset is equivalent.** Vanilla `LivingEntity.tick` runs `mobTick()` (the love countdown and hearts)
+before the movement that falls. Rust runs the AI/mobTick closure before the move too, and applies the reset after the move.
+Both leave `inLoveTimer == 0` at the end of the tick, and the next tick's `mobTick` sees 0 in both.
 
-**Evidence.** `oracle/suites/worldnpfall.json` (ScenarioNpfall, 30 trials: cow, pig, sheep, chicken, wolf; loved or not;
-falls of 4, 6, 10 blocks into a pit; 728 ticks, both the packets and every entity's estate). Before the fix the first
-difference was tick 16, a cow that landed from 4 blocks: the golden's Random had no heart draws (the reset came first),
-the port drew them. After the fix `oracle_npfall` passes.
+**Evidence.** Existing oracle `npfall` (`ScenarioNpfall`, `oracle_npfall.rs`: cow, pig, sheep, chicken, wolf, loved or not,
+dropped 4/6/10 blocks) and `boatfall2` (a boat's fall resets its rider's love). New plain world tests
+`world/np4b_fall_tests.rs`: a loved cow that falls 6 blocks is out of love and hurt; a loved cow that stays down keeps
+its love; a loved chicken that falls keeps its love. All three pass (`remote.py test -k np4b_fall`, 3 passed).
 
-**Alternatives.** (a) Pass the PathMob's love state into `living_take_fall_damage`: needs the animal fields threaded through
-every caller of the move (ai, boats, leash); rejected. (b) Reset in the love tick from a "fell this tick" flag: the decrement
-would run first and could draw a heart at 600 % 10; rejected in favour of the same-point reset.
+**Alternatives.** A probe variant and fix were not needed: the differential oracle already covers the direct fall.
 
-**Not ported (open).** `AnimalEntity.takeDamage`'s `!aiEnabled` branch (the fleeing movement-speed modifier for NoAI animals)
-is not in the port's attack path either (`combat.rs` sets only `fast_movement_cooldown`, `in_love`, and wolves' walk
-target); the fall path does the same. Not probed (no NoAI animal in the scenario). Also: the attack path clears the walk
-target only for wolves, while vanilla clears it for every animal; the fall path does it for all animals.
+**Open (not changed).** The horse path (`horse_take_fall_damage`) sets the flag, but a ridden horse may not reach
+`animal_tick_inner` in the same tick, so its reset could land a tick late. Not checked here; no oracle covers a ridden
+horse's love after a fall.
