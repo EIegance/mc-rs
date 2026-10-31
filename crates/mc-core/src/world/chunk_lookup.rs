@@ -33,6 +33,9 @@ use std::ops::Deref;
 
 const SLOTS: usize = 256;
 
+/// HZ-1: the next chunk epoch (the high half of `Chunk::rev`); process-wide, so a chunk of another world or of an earlier load of the same position never shares one.
+static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 #[derive(Clone, Copy)]
 struct Slot {
     x: i32,
@@ -204,13 +207,19 @@ impl ChunkLookup {
         };
         // SAFETY: `p` came from `HashMap::get_mut` (write provenance) and is the chunk with this key in `self.map`
         // (module docs); `&mut self` makes this the only access to the chunk while the reference lives.
-        Some(unsafe { &mut *p })
+        let c = unsafe { &mut *p };
+        // HZ-1: a `&mut Chunk` is the only way to write a chunk in the map, so every one counts as a write (see `Chunk::rev`)
+        c.rev = c.rev.wrapping_add(1);
+        Some(c)
     }
 
     /// `HashMap::insert` (clears the cache: the table may move its elements; bumps the area generation).
-    pub fn insert(&mut self, k: (i32, i32), c: Chunk) -> Option<Chunk> {
+    pub fn insert(&mut self, k: (i32, i32), mut c: Chunk) -> Option<Chunk> {
         self.clear();
         self.generation += 1;
+        // HZ-1: a number no chunk of any map has had (the low 32 bits count the writes), whatever the chunk was before (a clone of one that is
+        // still around, a chunk of another world)
+        c.rev = NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32;
         self.map.insert(k, c)
     }
 
@@ -345,5 +354,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// HZ-1: a write access moves a chunk's revision, a read does not, and a chunk entering the map gets one nobody had.
+    #[test]
+    fn revisions_follow_write_access() {
+        let mut l = ChunkLookup::default();
+        l.insert((0, 0), Chunk::empty(0, 0));
+        l.insert((1, 0), Chunk::empty(1, 0));
+        let (a, b) = (l.get(&(0, 0)).unwrap().rev, l.get(&(1, 0)).unwrap().rev);
+        assert_ne!(a >> 32, b >> 32, "an epoch each");
+        assert_eq!(l.get(&(0, 0)).unwrap().rev, a);
+        assert!(l.get_cached(&(0, 0)).is_some_and(|c| c.rev == a));
+        l.get_mut(&(0, 0)).unwrap();
+        l.get_mut(&(0, 0)).unwrap();
+        assert_eq!(l.get(&(0, 0)).unwrap().rev, a + 2);
+        assert_eq!(l.get(&(1, 0)).unwrap().rev, b, "the other chunk is untouched");
+        // the same chunk put in again (or a clone of it) is a new chunk
+        let c = l.remove(&(0, 0)).unwrap();
+        l.insert((0, 0), c.clone());
+        let again = l.get(&(0, 0)).unwrap().rev;
+        assert!(again != a + 2 && again >> 32 != a >> 32);
+        assert_ne!(c.rev, again);
     }
 }

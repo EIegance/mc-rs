@@ -40,6 +40,15 @@ pub struct LightChunk {
     block: [Option<Nibbles>; 16],
     /// The height of each column (`z << 4 | x`): the first y with open sky, from the blocks.
     heights: [u16; 256],
+    /// HZ-1: the revision of this chunk's overlay: a number no overlay chunk has had when it is made, bumped on every change of its light or heights
+    /// (`set`, `block_changed`). A mesh worker's copy keeps the revision it was copied at, so equal revisions mean equal cells.
+    rev: u64,
+}
+
+/// The next fresh revision (process-wide: an overlay that starts over never repeats one).
+fn fresh_rev() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32
 }
 
 fn nib(a: &[u8; 2048], i: usize) -> i32 {
@@ -97,7 +106,18 @@ impl LightChunk {
             }
             *slot = Some(a);
         }
-        Self { sky, block: Default::default(), heights }
+        Self { sky, block: Default::default(), heights, rev: fresh_rev() }
+    }
+
+    /// Whether the copy `b` (sections `lo..=hi` only) holds what this chunk holds there.
+    fn same_cells(&self, b: &LightChunk, lo: i32, hi: i32) -> bool {
+        self.heights == b.heights && (lo.max(0)..=hi.min(15)).all(|s| self.sky[s as usize] == b.sky[s as usize] && self.block[s as usize] == b.block[s as usize])
+    }
+
+    /// Bumps the revision (a write that did not come through `set`; the tests).
+    #[cfg(test)]
+    fn touch(&mut self) {
+        self.rev = self.rev.wrapping_add(1);
     }
 
     fn get(&self, kind: Kind, lx: i32, y: i32, lz: i32) -> i32 {
@@ -111,7 +131,7 @@ impl LightChunk {
     /// Whether the value changed.
     fn set(&mut self, kind: Kind, lx: i32, y: i32, lz: i32, v: i32) -> bool {
         let (s, i) = ((y >> 4) as usize, ((y & 15) << 8 | lz << 4 | lx) as usize);
-        match kind {
+        let changed = match kind {
             Kind::Sky => match self.sky[s].as_mut() {
                 Some(a) => nib_set(a, i, v),
                 None => false,
@@ -122,7 +142,9 @@ impl LightChunk {
                 }
                 nib_set(self.block[s].get_or_insert_with(|| Box::new([0; 2048])), i, v)
             }
-        }
+        };
+        self.rev += changed as u64;
+        changed
     }
 }
 
@@ -292,6 +314,7 @@ impl LightMap {
         let col = ((z & 15) << 4 | (x & 15)) as usize;
         let old_h = lc.heights[col] as i32;
         lc.heights[col] = column_height(c, x & 15, z & 15);
+        lc.rev += 1;
         let old_h = if self.has_sky { old_h } else { 256 };
         let mut r = Relighter::new();
         let mut g = Grid { blocks, map: self, touched: Vec::new() };
@@ -308,7 +331,7 @@ impl LightMap {
             for dx in -1..=1 {
                 let k = (cx.wrapping_add(dx), cz.wrapping_add(dz));
                 if let Some(c) = self.chunks.get(&k) {
-                    let mut t = LightChunk { sky: Default::default(), block: Default::default(), heights: c.heights };
+                    let mut t = LightChunk { sky: Default::default(), block: Default::default(), heights: c.heights, rev: c.rev };
                     for s in lo.max(0)..=hi.min(15) {
                         t.sky[s as usize] = c.sky[s as usize].clone();
                         t.block[s as usize] = c.block[s as usize].clone();
@@ -322,14 +345,27 @@ impl LightMap {
 
     /// Whether a [`LightMap::window`] copy still equals this map.
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
-    pub fn window_matches(&self, copy: &LightMap, cx: i32, cz: i32, lo: i32, hi: i32) -> bool {
+    pub fn window_matches(&self, copy: &LightMap, cx: i32, cz: i32, lo: i32, hi: i32, check: bool) -> bool {
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let k = (cx.wrapping_add(dx), cz.wrapping_add(dz));
                 match (self.chunks.get(&k), copy.chunks.get(&k)) {
                     (None, None) => {}
                     (Some(a), Some(b)) => {
-                        if a.heights != b.heights || !(lo.max(0)..=hi.min(15)).all(|s| a.sky[s as usize] == b.sky[s as usize] && a.block[s as usize] == b.block[s as usize]) {
+                        // (HZ-1: the same revision is the same cells; the cross-check compares them anyway)
+                        let same = if crate::mesh_rev::use_rev() && a.rev == b.rev && !check {
+                            crate::mesh_rev::count_rev(true);
+                            true
+                        } else {
+                            let same = a.same_cells(b, lo, hi);
+                            if crate::mesh_rev::use_rev() && a.rev == b.rev {
+                                crate::mesh_rev::rev_agrees(same, "light");
+                            } else {
+                                crate::mesh_rev::count_rev(false);
+                            }
+                            same
+                        };
+                        if !same {
                             return false;
                         }
                     }
@@ -378,6 +414,12 @@ fn global() -> &'static RwLock<LightMap> {
 #[cfg(test)]
 thread_local! {
     static OPTION_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Test builds: sets this thread's option (see `OPTION_HERE`).
+#[cfg(test)]
+pub(crate) fn set_option_here(on: Option<bool>) {
+    OPTION_HERE.with(|c| c.set(on));
 }
 
 /// Whether the option is on.
@@ -540,10 +582,10 @@ pub fn window(cx: i32, cz: i32, lo: i32, hi: i32) -> Option<LightMap> {
 
 /// Whether a worker's copy (`None`: made with the option off) still equals the overlay.
 #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
-pub fn window_matches(copy: &Option<LightMap>, cx: i32, cz: i32, lo: i32, hi: i32) -> bool {
+pub fn window_matches(copy: &Option<LightMap>, cx: i32, cz: i32, lo: i32, hi: i32, check: bool) -> bool {
     match (read(), copy) {
         (None, None) => true,
-        (Some(o), Some(c)) => o.window_matches(c, cx, cz, lo, hi),
+        (Some(o), Some(c)) => o.window_matches(c, cx, cz, lo, hi, check),
         _ => false,
     }
 }
@@ -748,19 +790,41 @@ mod tests {
             }
         }
         let w = m.window(0, 0, 2, 4);
-        assert!(m.window_matches(&w, 0, 0, 2, 4));
+        // (each answer by the revisions and, with `check`, by the cells too: they agree)
+        let both = |m: &LightMap| {
+            let (fast, exact) = (m.window_matches(&w, 0, 0, 2, 4, false), m.window_matches(&w, 0, 0, 2, 4, true));
+            assert_eq!(fast, exact);
+            fast
+        };
+        assert!(both(&m));
         let mut m2 = m.clone();
-        m2.chunks.get_mut(&(1, 1)).unwrap().sky[3].as_mut().unwrap()[7] ^= 0x10;
-        assert!(!m2.window_matches(&w, 0, 0, 2, 4), "a sky value in the window");
+        let c2 = m2.chunks.get_mut(&(1, 1)).unwrap();
+        c2.sky[3].as_mut().unwrap()[7] ^= 0x10;
+        c2.touch();
+        assert!(!both(&m2), "a sky value in the window");
         let mut m3 = m.clone();
-        m3.chunks.get_mut(&(1, 1)).unwrap().sky[9].as_mut().unwrap()[7] ^= 0x10;
-        assert!(m3.window_matches(&w, 0, 0, 2, 4), "a section outside the window");
+        let c3 = m3.chunks.get_mut(&(1, 1)).unwrap();
+        c3.sky[9].as_mut().unwrap()[7] ^= 0x10;
+        c3.touch();
+        assert!(both(&m3), "a section outside the window");
         let mut m4 = m.clone();
-        m4.chunks.get_mut(&(-1, 0)).unwrap().heights[5] += 1;
-        assert!(!m4.window_matches(&w, 0, 0, 2, 4), "a height");
+        let c4 = m4.chunks.get_mut(&(-1, 0)).unwrap();
+        c4.heights[5] += 1;
+        c4.touch();
+        assert!(!both(&m4), "a height");
         let mut m5 = m.clone();
         m5.chunks.remove(&(0, 1));
-        assert!(!m5.window_matches(&w, 0, 0, 2, 4), "a chunk gone");
+        assert!(!both(&m5), "a chunk gone");
+        // the overlay's own writes bump the revision: a changed cell, a changed height
+        let mut m6 = m.clone();
+        let c6 = m6.chunks.get_mut(&(0, 0)).unwrap();
+        let old = c6.get(Kind::Block, 3, 70, 3);
+        assert!(c6.set(Kind::Block, 3, 70, 3, (old + 1) & 15));
+        assert!(!both(&m6), "a block light value set through `set`");
+        assert!(both(&m), "the original overlay still matches");
+        let mut m7 = m.clone();
+        m7.chunks.insert((0, 0), LightChunk::new(blocks.get(&(0, 0)).unwrap(), true));
+        assert!(!m7.window_matches(&w, 0, 0, 2, 4, false), "an overlay chunk made anew has a revision of its own, equal cells or not");
     }
 
     /// A column whose top block (leaves) is at the top cell of a section, so its height is the next section's floor: the cell above it is a
@@ -981,7 +1045,7 @@ mod tests {
             // hooks do nothing with the option off
             let snapshot = global().read().unwrap().clone();
             chunks::set_block(&mut client, x, y + 30, z, 1, 0);
-            assert!(global().read().unwrap().window_matches(&snapshot, sx, sz, 0, 15), "the option off: the hooks leave the overlay alone");
+            assert!(global().read().unwrap().window_matches(&snapshot, sx, sz, 0, 15, true), "the option off: the hooks leave the overlay alone");
             set_option(Some(true));
         });
     }

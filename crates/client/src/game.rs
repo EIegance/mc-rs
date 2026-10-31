@@ -2081,10 +2081,14 @@ impl Game {
         if let Some(a) = self.mesh_ahead.as_mut() {
             let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer() };
             let (u0, r0, l0) = (a.used, a.refused, a.late);
+            let rev0 = crate::mesh_rev::rev_counts();
             let ready: Vec<Option<Option<render_world::CompiledChunk>>> = crate::frame_log::span("ahead_take", || take.iter().map(|&k| a.take(k, w.chunk_map(), &env)).collect());
             crate::frame_log::count("#ahead_used", a.used - u0);
             crate::frame_log::count("#ahead_refused", a.refused - r0);
             crate::frame_log::count("#ahead_late", a.late - l0);
+            let rev1 = crate::mesh_rev::rev_counts();
+            crate::frame_log::count("#ahead_rev_cols", rev1.0 - rev0.0);
+            crate::frame_log::count("#ahead_cmp_cols", rev1.1 - rev0.1);
             // (inline on this thread: it never waits for another)
             return take
                 .iter()
