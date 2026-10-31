@@ -4,6 +4,15 @@ One row per item: status (`todo` / `running <agent>` / `landed <sha>`), size, mo
 live in the file it names. Features: `builder` agent, brief from `.claude/skills/slice/feature-brief.md`, fast land.
 Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `land.py --full`.
 
+## HORIZON takeaways (user 2026-10-31: deep dive docs/research/horizon-deep-dive.md; MIT, ideas only, no code copied)
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| HZ-1 | Cheap mesh-ahead check: per-section revision counters (or CoW sections) instead of `MeshInput::matches` comparing ~280 KB per pick; identical output; est. +20-30 % sections/frame in a fill | S | builder | todo |
+| HZ-2 | Client-paced chunk sending: the client acks batches and asks for N by its mesh backlog ("Auto" value of `chunk_send_rate`); new packets, COMPAT bump; est. view 12 in ~0.5-1 s | M | builder | todo |
+| HZ-3 | mimalloc for mc-client and mc_serve (allocator was 13-17 % of server time); first check nothing depends on addresses | S | builder | todo |
+| HZ-4 | Integrated server: no deflate/inflate on the in-memory connection (setting) | S-M | builder | todo |
+| HZ-5 | Facing-bucket draw order (+X +Z other +Y -Z -X -Y): ~30 % fewer terrain draw commands; screenshot gate | S | builder | todo |
+
 ## PLAYTEST 10 (user, v0.6.24, 2026-10-30/31 night) - status 2026-10-31 ~10:30 UTC
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
