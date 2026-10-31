@@ -38,7 +38,7 @@ fn chip(id: i32, meta: i32, around: &[(i32, i32, i32)]) -> [f64; 6] {
     }
     assert!(w.set_block_with_metadata(X, Y, Z, id, meta, 3));
     // (the placement's own updates may have changed the state, a rail without a slope to climb: the metadata set again, silently)
-    assert!(w.set_block_metadata(X, Y, Z, meta, 0));
+    w.set_block_metadata(X, Y, Z, meta, 0);
     w.hit_chip_bounds(X, Y, Z)
 }
 
@@ -46,10 +46,16 @@ fn near(a: [f64; 6], b: [f64; 6]) -> bool {
     a.iter().zip(b.iter()).all(|(p, q)| (p - q).abs() < 1e-6)
 }
 
-#[track_caller]
+/// The cases that differ from the table, collected so one run shows every one of them.
+thread_local! {
+    static FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn check(name: &str, id: i32, meta: i32, around: &[(i32, i32, i32)], want: [f64; 6]) {
     let got = chip(id, meta, around);
-    assert!(near(got, want), "{name} (id {id}, meta {meta}): got {got:?}, want {want:?}");
+    if !near(got, want) {
+        FAILS.with(|f| f.borrow_mut().push(format!("{name} (id {id}, meta {meta}): got {got:?}, want {want:?}")));
+    }
 }
 
 #[test]
@@ -81,7 +87,10 @@ fn the_chip_box_is_the_box_the_ray_trace_leaves_per_block_and_state() {
         let mut w = plateau();
         assert!(w.set_block_with_metadata(X, Y, Z, 64, 0, 3));
         assert!(w.set_block_with_metadata(X, Y + 1, Z, 64, 8, 3));
-        assert!(near(w.hit_chip_bounds(X, Y, Z), [0.0, 0.0, 0.0, 0.1875, 1.0, 1.0]), "closed door");
+        let got = w.hit_chip_bounds(X, Y, Z);
+        if !near(got, [0.0, 0.0, 0.0, 0.1875, 1.0, 1.0]) {
+            FAILS.with(|f| f.borrow_mut().push(format!("closed door: got {got:?}")));
+        }
     }
     // FenceBlock.updateShape: the post 3/8 .. 5/8, stretched to the sides a fence or a solid block is on
     check("lone fence", 85, 0, &[], [0.375, 0.0, 0.375, 0.625, 1.0, 0.625]);
@@ -140,6 +149,10 @@ fn the_chip_box_is_the_box_the_ray_trace_leaves_per_block_and_state() {
     check("stone", 1, 0, &[], FULL);
     check("cauldron", 118, 0, &[], FULL);
     check("brewing stand", 117, 0, &[], [0.0, 0.0, 0.0, 1.0, 0.125, 1.0]);
+    let fails = FAILS.with(|f| f.borrow().clone());
+    assert!(fails.is_empty(), "{} cases differ:
+{}", fails.len(), fails.join("
+"));
 }
 
 #[test]
