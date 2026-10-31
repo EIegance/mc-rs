@@ -91,6 +91,21 @@ fn configs() -> Vec<(String, DeepConfig)> {
     v
 }
 
+/// Configs only the cost test lists (where the time goes).
+fn cost_only() -> Vec<(String, DeepConfig)> {
+    let eight = [ExtraKind::Cheese, ExtraKind::Noodles, ExtraKind::Sheets, ExtraKind::Tubes, ExtraKind::Rifts, ExtraKind::Geode, ExtraKind::Recipe, ExtraKind::FluidZone];
+    let plain: Vec<ExtraCarver> = eight.iter().map(|&k| ExtraCarver::new(k, true)).collect();
+    let rules_only: Vec<ExtraCarver> = eight.iter().map(|&k| ExtraCarver { rules: rules(), ..ExtraCarver::new(k, true) }).collect();
+    let tags_only: Vec<ExtraCarver> = eight.iter().map(|&k| ExtraCarver { band_biome: Some(40), ..ExtraCarver::new(k, true) }).collect();
+    vec![
+        ("mix-only".into(), cfg(Vec::new(), true)),
+        ("heavy8-bare".into(), cfg(plain.clone(), false)),
+        ("heavy8-bare+mix".into(), cfg(plain, true)),
+        ("heavy8-rules".into(), cfg(rules_only, false)),
+        ("heavy8-tags".into(), cfg(tags_only, false)),
+    ]
+}
+
 fn hash_of(g: &DeepGenerator) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for cx in -1..=2 {
@@ -123,7 +138,7 @@ fn deep_cave_cost() {
     let mut out = String::new();
     let only = std::env::var("DEEP_CAVE_ONLY").ok();
     let sweeps = std::env::var("DEEP_CAVE_SWEEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
-    for (name, d) in configs() {
+    for (name, d) in configs().into_iter().chain(cost_only()) {
         if only.as_ref().is_some_and(|o| name != *o) {
             continue;
         }
