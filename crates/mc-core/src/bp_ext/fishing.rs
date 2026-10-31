@@ -126,6 +126,8 @@ pub struct ModernHook {
     pub lure: i32,
     /// `life`: ticks spent on the ground (it goes away at 1200).
     pub life: i32,
+    /// Ticks the bobber has been pulled down by a bite (0 while it is not): the drawing dips it with this (see [`render_lift`]).
+    pub bite_age: i32,
 }
 
 impl Default for ModernHook {
@@ -148,8 +150,53 @@ impl ModernHook {
             luck: luck.max(0),
             lure: lure.max(0),
             life: 0,
+            bite_age: 0,
         }
     }
+}
+
+/// How far above the hook's place the bobber's sprite is drawn while it floats: the sprite (half a block) is centred on the hook's place, which
+/// is the water's surface, so half of it would sit in the water and its lower half under the translucent water; lifted by this the bobber
+/// floats on the surface with a little of it under (play-test 2026-10-31: it did not look as if it floated).
+pub const FLOAT_LIFT: f64 = 0.15;
+/// How far a bite pulls the sprite down from its floating place (it is then a full half block under the surface).
+pub const DIP_DEPTH: f64 = 0.5;
+/// Ticks the dip takes to reach its depth.
+pub const DIP_TICKS: f32 = 2.0;
+
+/// The height the bobber's sprite is drawn above (or, negative, under) the hook's place: nothing in flight or when hooked to an entity,
+/// [`FLOAT_LIFT`] while it floats, and with a bite a quick dip ([`DIP_DEPTH`] in [`DIP_TICKS`]) that shivers while the fish tugs.
+/// `partial` is the frame's share of the tick.
+pub fn render_lift(m: &ModernHook, partial: f32) -> f64 {
+    if m.state != HookState::Bobbing {
+        return 0.0;
+    }
+    if !m.biting {
+        return FLOAT_LIFT;
+    }
+    let age = (m.bite_age as f32 + partial).max(0.0);
+    let ramp = (age / DIP_TICKS).min(1.0) as f64;
+    let shiver = if age > DIP_TICKS { 0.06 * ((age * 1.7).sin() as f64) } else { 0.0 };
+    FLOAT_LIFT - DIP_DEPTH * ramp + shiver
+}
+
+/// How many blocks the fish is from the hook for `time_until_hooked` ticks to go: it swims in at this many blocks a tick (modern: 0.1, so at most
+/// 8 blocks; the trail was too short to see, play-test 2026-10-31).
+pub const FISH_BLOCKS_PER_TICK: f32 = 0.15;
+/// A trail particle every this many blocks between the fish and the hook (besides the pair at the fish itself).
+pub const TRAIL_SPACING: f32 = 0.4;
+/// At most this many trail particles in one tick.
+pub const TRAIL_MAX: usize = 24;
+
+/// The places of the wake's trail: `distance` blocks of the line from the fish at `(fx, fz)` to the hook at `(hx, hz)`, one every [`TRAIL_SPACING`]
+/// (not at the fish, where the pair already is, nor on the hook), at most [`TRAIL_MAX`].
+pub fn trail_points(hx: f64, hz: f64, fx: f64, fz: f64) -> Vec<(f64, f64)> {
+    let dist = ((fx - hx).powi(2) + (fz - hz).powi(2)).sqrt();
+    let n = ((dist / TRAIL_SPACING as f64) as usize).min(TRAIL_MAX);
+    (1..n).map(|i| {
+        let t = i as f64 / n as f64;
+        (fx + (hx - fx) * t, fz + (hz - fz) * t)
+    }).collect()
 }
 
 /// `RandomSource.triangle(center, maxDeviation)`: `center + maxDeviation * (nextDouble() - nextDouble())`.
@@ -269,6 +316,48 @@ pub fn water_height(meta: i32, water_above: bool) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bobber_is_drawn_on_the_surface_and_a_bite_dips_it_under() {
+        let mut m = ModernHook::new(0, 0);
+        assert_eq!(render_lift(&m, 0.5), 0.0, "in flight it is drawn at its place");
+        m.state = HookState::Bobbing;
+        assert_eq!(render_lift(&m, 0.5), FLOAT_LIFT, "floating: lifted so most of the sprite is above the water");
+        // the sprite is half a block: its bottom stays under the surface by a little and its top is well above it
+        const { assert!(FLOAT_LIFT > 0.0 && FLOAT_LIFT < 0.25 && FLOAT_LIFT + 0.25 > 0.3) };
+        m.biting = true;
+        let mut last = render_lift(&m, 0.0);
+        assert!(last <= FLOAT_LIFT);
+        for age in 1..=4 {
+            m.bite_age = age;
+            let l = render_lift(&m, 0.0);
+            if age <= 2 {
+                assert!(l < last, "the dip is quick: age {age}: {l} against {last}");
+            }
+            // the sprite's top (lift + 0.25) is under the surface once it is down
+            if age >= 2 {
+                assert!(l + 0.25 < 0.0, "age {age}: the bobber has gone under: {l}");
+            }
+            last = l;
+        }
+        m.state = HookState::HookedInEntity;
+        assert_eq!(render_lift(&m, 0.5), 0.0);
+    }
+
+    #[test]
+    fn the_wake_trail_runs_from_the_fish_to_the_hook() {
+        // a fish 8 blocks out: a trail of many drops between it and the hook, none at either end
+        let t = trail_points(0.0, 0.0, 8.0, 0.0);
+        assert!(t.len() >= 18, "{t:?}");
+        assert!(t.iter().all(|p| p.0 > 0.0 && p.0 < 8.0 && p.1.abs() < 1e-9));
+        assert!(t.windows(2).all(|w| w[1].0 < w[0].0), "from the fish towards the hook");
+        // a short way: fewer; at the hook: none
+        assert_eq!(trail_points(0.0, 0.0, 3.0, 0.0).len(), 6);
+        assert!(trail_points(0.0, 0.0, 0.3, 0.0).is_empty());
+        assert!(trail_points(2.0, 2.0, 2.0, 2.0).is_empty());
+        // the fish starts further out than modern's 8 blocks at most (80 ticks)
+        const { assert!(80.0 * FISH_BLOCKS_PER_TICK > 8.0 && 20.0 * FISH_BLOCKS_PER_TICK >= 3.0) };
+    }
 
     #[test]
     fn the_enchantment_rows_and_costs_are_those_of_a_rare_level_3_enchantment() {

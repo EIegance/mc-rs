@@ -122,6 +122,7 @@ impl World {
             }
             HookState::HookedInEntity => return,
             HookState::Bobbing => {
+                m.bite_age = if m.biting { m.bite_age + 1 } else { 0 };
                 let mut d0 = t.base.y + t.base.velocity_y - by as f64 - height;
                 if d0.abs() < 0.01 {
                     d0 += d0.signum() * 0.1;
@@ -270,9 +271,9 @@ impl World {
                 m.fish_angle += fx::triangle(r, 0.0, 9.188) as f32;
                 let f = m.fish_angle * deg;
                 let (f1, f2) = (crate::math_helper::sin(f), crate::math_helper::cos(f));
-                let d0 = t.base.x + (f1 * m.time_until_hooked as f32 * 0.1f32) as f64;
+                let d0 = t.base.x + (f1 * m.time_until_hooked as f32 * fx::FISH_BLOCKS_PER_TICK) as f64;
                 let d1 = (floor_d(t.base.y) as f32 + 1.0f32) as f64;
-                let d2 = t.base.z + (f2 * m.time_until_hooked as f32 * 0.1f32) as f64;
+                let d2 = t.base.z + (f2 * m.time_until_hooked as f32 * fx::FISH_BLOCKS_PER_TICK) as f64;
                 if matches!(self.get_block(floor_d(d0), floor_d(d1 - 1.0), floor_d(d2)), 8 | 9) {
                     if r.next_float() < 0.15f32 {
                         self.send_particles("bubble", d0, d1 - 0.1, d2, 1, f1, 0.1, f2, 0.0);
@@ -280,6 +281,12 @@ impl World {
                     let (f3, f4) = (f1 * 0.04f32, f2 * 0.04f32);
                     self.send_particles("wake", d0, d1, d2, 0, f4, 0.01, -f3, 1.0);
                     self.send_particles("wake", d0, d1, d2, 0, -f4, 0.01, f3, 1.0);
+                }
+                // the wake behind the fish, all the way to the bobber (no random draws: the wait's and the bite's are as they were)
+                for (tx, tz) in fx::trail_points(t.base.x, t.base.z, d0, d2) {
+                    if matches!(self.get_block(floor_d(tx), floor_d(d1 - 1.0), floor_d(tz)), 8 | 9) {
+                        self.send_particles("wake", tx, d1, tz, 0, 0.0, 0.01, 0.0, 1.0);
+                    }
                 }
             } else {
                 let pitch = 1.0f32 + (r.next_float() - r.next_float()) * 0.4f32;

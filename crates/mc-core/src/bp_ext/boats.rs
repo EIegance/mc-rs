@@ -34,6 +34,13 @@ pub const UNDER_WATER_FRICTION: f32 = 0.45;
 pub const LAND_FRICTION: f32 = 0.6;
 /// What the buoyancy adds to the vertical velocity per unit of the submerged part (`0.04 / 0.65`).
 pub const BUOYANCY: f64 = 0.04 / 0.65;
+/// How deep the bottom of the hull rests under the surface: 1.6.4's boat (five buoyancy slices) floats with the bottom of its box at the surface
+/// (measured over 100 ticks in still water: 0.003 under it), so the hull stands out of the water; a little under it keeps the balance off the
+/// edge of "in water". Modern's own balance is 0.65 of the height under (0.39 for this 0.6 hull), which sat the hull 0.36 lower than the 1.6.4
+/// boat the player knows (play-test 2026-10-31: "the boat is in the water").
+pub const REST_DEPTH: f64 = 0.03;
+/// The equilibrium share of the height under the surface in modern's formula (`BUOYANCY` against gravity).
+const BALANCE: f64 = 0.04 / BUOYANCY;
 /// The top horizontal speed on the water with `W` held: the push over `1 - friction`.
 pub const TOP_SPEED: f64 = FORWARD_PUSH as f64 / (1.0 - WATER_FRICTION as f64);
 /// The most a rider's view may turn away from the boat's heading (`clampRotation`).
@@ -115,7 +122,8 @@ pub fn float(status: Status, water_level: f64, bottom: f64, height: f64, vy: f64
     let mut inv;
     match status {
         Status::InWater => {
-            f = (water_level - bottom) / height;
+            // (the surface is read `BALANCE * height - REST_DEPTH` higher than it is, so the balance is where the hull is `REST_DEPTH` under it)
+            f = (water_level - bottom + BALANCE * height - REST_DEPTH) / height;
             inv = WATER_FRICTION;
         }
         Status::UnderFlowingWater => {
@@ -275,13 +283,14 @@ mod tests {
     }
 
     #[test]
-    fn a_floating_boat_settles_about_two_thirds_under() {
-        // the vertical velocity is zero where the submerged share is 0.65 (modern's resting depth)
-        let (_, vy) = float(Status::InWater, 0.65 * 0.6, 0.0, 0.6, 0.0, LAND_FRICTION, false);
+    fn a_floating_boat_rests_at_1_6_4s_depth() {
+        // the vertical velocity is zero where the hull's bottom is REST_DEPTH under the surface (1.6.4's float height, not modern's 0.39)
+        let (_, vy) = float(Status::InWater, REST_DEPTH, 0.0, 0.6, 0.0, LAND_FRICTION, false);
         assert!(vy.abs() < 1e-9, "{vy}");
+        const { assert!(REST_DEPTH < 0.65 * 0.6 - 0.3) }; // well above modern's resting depth
         // lower it and it rises, raise it and it sinks
         assert!(float(Status::InWater, 0.6, 0.0, 0.6, 0.0, LAND_FRICTION, false).1 > 0.0);
-        assert!(float(Status::InWater, 0.1, 0.0, 0.6, 0.0, LAND_FRICTION, false).1 < 0.0);
+        assert!(float(Status::InWater, 0.01, 0.0, 0.6, 0.0, LAND_FRICTION, false).1 < 0.0);
         // in the air it falls
         assert!(float(Status::InAir, 0.0, 0.0, 0.6, 0.0, LAND_FRICTION, false).1 < 0.0);
     }
