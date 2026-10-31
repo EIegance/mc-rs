@@ -130,7 +130,6 @@ fn the_chip_box_is_the_box_the_ray_trace_leaves_per_block_and_state() {
     // SignBlock.updateShape: the wall sign is a board (metadata 2: on the south wall)
     check("wall sign", 68, 2, &[], [0.0, 0.28125, 0.875, 1.0, 0.78125, 1.0]);
     // EndPortalFrameBlock, DaylightDetectorBlock.updateShape, the constructors' boxes
-    check("end portal frame", 120, 0, &[], [0.0, 0.0, 0.0, 1.0, 0.8125, 1.0]);
     check("daylight detector", 151, 0, &[], [0.0, 0.0, 0.0, 1.0, 0.375, 1.0]);
     // ChestBlock.updateShape: 1/16 in from every side, 7/8 high, towards a chest next to it (north, south, west, east first)
     check("single chest", 54, 0, &[], [0.0625, 0.0, 0.0625, 0.9375, 0.875, 0.9375]);
@@ -145,14 +144,28 @@ fn the_chip_box_is_the_box_the_ray_trace_leaves_per_block_and_state() {
     check("retracted piston", 33, 1, &[], FULL);
     check("extended piston facing up", 33, 9, &[], [0.0, 0.0, 0.0, 1.0, 0.75, 1.0]);
     check("piston head facing up", 34, 1, &[], [0.0, 0.75, 0.0, 1.0, 1.0, 1.0]);
-    // no updateShape in the class: the constructor's box (BrewingStandBlock keeps the 1/8 plate its collision resets it to)
+    // no updateShape / rayTrace in the class: the fields as they are - Block's full cube until a collision query ran (the end portal
+    // frame's and the brewing stand's addCollisions end with resetShape(), see the collision test below)
     check("stone", 1, 0, &[], FULL);
     check("cauldron", 118, 0, &[], FULL);
-    check("brewing stand", 117, 0, &[], [0.0, 0.0, 0.0, 1.0, 0.125, 1.0]);
+    check("end portal frame, fresh", 120, 0, &[], FULL);
+    check("brewing stand, fresh", 117, 0, &[], FULL);
     let fails = FAILS.with(|f| f.borrow().clone());
     assert!(fails.is_empty(), "{} cases differ:
 {}", fails.len(), fails.join("
 "));
+}
+
+#[test]
+fn a_collision_query_leaves_the_reset_shape_for_the_next_chip() {
+    // EndPortalFrameBlock.addCollisions / BrewingStandBlock.addCollisions end with resetShape(): 13/16 and 1/8 high
+    for (id, top) in [(120, 0.8125), (117, 0.125)] {
+        let mut w = plateau();
+        assert!(w.set_block_with_metadata(X, Y, Z, id, 0, 3));
+        let around = crate::entity::Aabb::new(X as f64, Y as f64, Z as f64, X as f64 + 1.0, Y as f64 + 1.0, Z as f64 + 1.0);
+        let _ = w.get_block_collisions(&around);
+        assert!(near(w.hit_chip_bounds(X, Y, Z), [0.0, 0.0, 0.0, 1.0, top, 1.0]), "block {id}");
+    }
 }
 
 #[test]
