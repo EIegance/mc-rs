@@ -328,6 +328,27 @@ impl BlockView for ChunkMapView<'_> {
     }
 }
 
+/// SOD-23: `info(id).is_some_and(|b| b.solid_render)` for every id below 4096, made on the first ask (the table behind `info` is static).
+fn solid_render_table() -> &'static [bool] {
+    static T: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+    T.get_or_init(|| (0..4096).map(|id| info(id).is_some_and(|b| b.solid_render)).collect())
+}
+
+/// SOD-23: the blocks whose faces `should_render_face` decides by the full-cube shape and the neighbour's `solid_render` alone (the `_ => base` arm with the
+/// full box): standard blocks (render type 0) that are full opaque cubes, but for the ids the rule has an arm of its own for.
+fn plain_cube_table() -> &'static [bool] {
+    static T: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        // (the ids of `should_render_face`'s own arms, leaves (18) and the observer (203, drawn by its own function) with them)
+        const OWN_RULE: [i32; 29] = [8, 9, 10, 11, 18, 20, 79, 44, 126, 78, 171, 85, 113, 107, 154, 145, 122, 139, 101, 102, 202, 201, 93, 94, 149, 150, 119, 90, 203];
+        (0..4096)
+            .map(|id| {
+                info(id).is_some_and(|b| b.render_type == 0 && b.is_cube && b.solid_render && b.shape == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]) && !OWN_RULE.contains(&id)
+            })
+            .collect()
+    })
+}
+
 /// The static table entry of a block id (unregistered ids render nothing).
 fn info(id: i32) -> Option<&'static BlockRender> {
     crate::backport_blocks::render(id)
@@ -382,6 +403,8 @@ pub struct BlockRenderer<'a, V: BlockView> {
     /// The bounds of each `Block` object (`Block.minX` ...): `updateShape` and the piston's `setShapeForRendering`
     /// write them, `Block.shouldRenderFace` reads them; separate from the renderer's own `minX` ... after `prepare`.
     block_shapes: ShapeMap,
+    /// SOD-23: the `grass_side_overlay` sprite, looked up on the first grass block of the compile.
+    grass_overlay: std::cell::OnceCell<&'a Sprite>,
     /// `AnvilBlock.currentRenderPart`.
     anvil_part: i32,
     north_face_rotation: i32,
@@ -813,6 +836,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             max_z: 1.0,
             max_ambient_occlusion: false,
             block_shapes: ShapeMap::default(),
+            grass_overlay: std::cell::OnceCell::new(),
             anvil_part: 0,
             north_face_rotation: 0,
             south_face_rotation: 0,
@@ -932,7 +956,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         if id == 18 {
             return !self.fancy;
         }
-        info(id).is_some_and(|b| b.solid_render)
+        // (SOD-23: the table of `info(id).is_some_and(|b| b.solid_render)`, one byte a block id)
+        solid_render_table().get(id as usize).copied().unwrap_or(false)
     }
 
     /// `WorldRegion.isSolidBlock`: `material.blocksMovement() && isCube()`.
@@ -1114,6 +1139,11 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         material(self.world.get_block(x, y, z))
     }
 
+    /// `atlas.sprite("grass_side_overlay")`, looked up once per renderer.
+    fn grass_overlay(&self) -> &'a Sprite {
+        self.grass_overlay.get_or_init(|| self.atlas.sprite("grass_side_overlay"))
+    }
+
     /// `getSprite(block, face, metadata)`, `missingno` where the block has none.
     fn sprite(&self, id: i32, face: i32, meta: i32) -> &'a Sprite {
         if id == 145 {
@@ -1157,8 +1187,9 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 return s;
             }
         }
-        match info(id).and_then(|b| b.sprite(face, meta)) {
-            Some(n) => self.atlas.sprite(n),
+        // (SOD-23: the table entry's sprite is looked up once per atlas: `Atlas::table_sprite` gives what `sprite(name)` of `BlockRender::sprite` gives)
+        match info(id) {
+            Some(b) => self.atlas.table_sprite(b.sprite_index(face, meta)),
             None => self.atlas.missing(),
         }
     }
@@ -1810,6 +1841,15 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         match var5 {
             // `bp_observer` (203): its side texture is turned when it looks up or down
             0 if id == 203 => self.tesselate_observer(id, x, y, z),
+            0 if self.buried_plain_cube(id, x, y, z) => {
+                // SOD-23: every face is culled (`tesselate_block` would test the six, draw none and return false); what it leaves behind is
+                // the end state of its two paths: no ambient occlusion pending, and the AO path's `tess.brightness(983055)`
+                if self.ao_setting != 0 && block::light(id) == 0 {
+                    self.tess.brightness(983055);
+                }
+                self.ambient_occlusion = false;
+                false
+            }
             0 => self.tesselate_block(id, x, y, z),
             4 => self.tesselate_liquid(id, x, y, z),
             31 => self.tesselate_axis_block(id, x, y, z),
@@ -1852,6 +1892,22 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             // every other render type (22, the chest-like block entities included) draws nothing here
             _ => false,
         }
+    }
+
+    /// SOD-23: whether the block `id` at (x, y, z), whose shape was just prepared, is a full opaque cube (a block whose faces `should_render_face` decides by
+    /// the neighbour alone) with a full opaque cube on all six sides: no face of it is drawn. `tesselate_with_ambient_occlusion` and `tesselate_without_
+    /// ambient_occlusion` then draw nothing, return false and change no state but the two things the caller restores. Not in force while the faces are forced.
+    fn buried_plain_cube(&self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        plain_cube_table().get(id as usize).copied().unwrap_or(false)
+            && !self.render_face_always
+            && self.forced_sprite.is_none()
+            && (self.min_x, self.min_y, self.min_z, self.max_x, self.max_y, self.max_z) == (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+            && self.is_solid_render_at(x, y - 1, z)
+            && self.is_solid_render_at(x, y + 1, z)
+            && self.is_solid_render_at(x, y, z - 1)
+            && self.is_solid_render_at(x, y, z + 1)
+            && self.is_solid_render_at(x - 1, y, z)
+            && self.is_solid_render_at(x + 1, y, z)
     }
 
     /// `tesselateBlock(block, x, y, z)`.
@@ -1973,7 +2029,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_north_face(xd, yd, zd, var28);
             if self.fancy && var28.name == "grass_side" && self.forced_sprite.is_none() {
                 self.tess.color_f3(var18 * r, var21 * g, var24 * b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_north_face(xd, yd, zd, o);
             }
             var9 = true;
@@ -1986,7 +2042,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_south_face(xd, yd, zd, var29);
             if self.fancy && var29.name == "grass_side" && self.forced_sprite.is_none() {
                 self.tess.color_f3(var18 * r, var21 * g, var24 * b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_south_face(xd, yd, zd, o);
             }
             var9 = true;
@@ -1999,7 +2055,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_west_face(xd, yd, zd, var30);
             if self.fancy && var30.name == "grass_side" && self.forced_sprite.is_none() {
                 self.tess.color_f3(var19 * r, var22 * g, var25 * b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_west_face(xd, yd, zd, o);
             }
             var9 = true;
@@ -2012,7 +2068,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_east_face(xd, yd, zd, var31);
             if self.fancy && var31.name == "grass_side" && self.forced_sprite.is_none() {
                 self.tess.color_f3(var19 * r, var22 * g, var25 * b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_east_face(xd, yd, zd, o);
             }
             var9 = true;
@@ -2201,7 +2257,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_north_face(xd, yd, zd, var22);
             if self.fancy && var22.name == "grass_side" && self.forced_sprite.is_none() {
                 self.multiply_vertex_colors(r, g, b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_north_face(xd, yd, zd, o);
             }
             var8 = true;
@@ -2258,7 +2314,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_south_face(xd, yd, zd, var77);
             if self.fancy && var77.name == "grass_side" && self.forced_sprite.is_none() {
                 self.multiply_vertex_colors(r, g, b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_south_face(xd, yd, zd, o);
             }
             var8 = true;
@@ -2315,7 +2371,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_west_face(xd, yd, zd, var78);
             if self.fancy && var78.name == "grass_side" && self.forced_sprite.is_none() {
                 self.multiply_vertex_colors(r, g, b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_west_face(xd, yd, zd, o);
             }
             var8 = true;
@@ -2371,7 +2427,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_east_face(xd, yd, zd, var79);
             if self.fancy && var79.name == "grass_side" && self.forced_sprite.is_none() {
                 self.multiply_vertex_colors(r, g, b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_east_face(xd, yd, zd, o);
             }
             var8 = true;
@@ -3923,6 +3979,9 @@ mod piston_sprite_tests {
 
 
 /// VK-S: the slab shading fix reads the light under a hanging half block, and only there.
+#[cfg(test)]
+mod buried_tests;
+
 #[cfg(test)]
 mod slab_shading_tests {
     use super::*;

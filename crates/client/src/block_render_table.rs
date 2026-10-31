@@ -746,6 +746,12 @@ fn by_id_is_the_sorted_search() {
 }
 
 impl BlockRender {
+    /// The entry of the name lists `getSprite(face, metadata)` picks (0: no sprite); `Atlas::table_sprite` resolves it.
+    #[inline]
+    pub fn sprite_index(&self, face: i32, metadata: i32) -> u16 {
+        self.sprites[(metadata & 15) as usize][face.clamp(0, 5) as usize]
+    }
+
     /// `getSprite(face, metadata)`: the sprite's name, or None.
     pub fn sprite(&self, face: i32, metadata: i32) -> Option<&'static str> {
         let i = self.sprites[(metadata & 15) as usize][face.clamp(0, 5) as usize];

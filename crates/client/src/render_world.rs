@@ -172,9 +172,20 @@ pub fn compile_chunk_window(
     compile_view(view, atlas, colors, fancy, ao, key)
 }
 
+/// Whether the section holds no block (every cell reads 0), and its arrays are the length every read assumes (else the reads panic as they always did).
+fn section_is_air(s: &mc_core::chunk::Section) -> bool {
+    s.blocks.len() == 4096 && s.add.as_ref().is_none_or(|a| a.len() == 2048) && s.blocks.iter().all(|&b| b == 0) && s.add.as_ref().is_none_or(|a| a.iter().all(|&b| b == 0))
+}
+
 /// The compile of section `key` through `view` (its window, bound and overlay set).
 fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, fancy: bool, ao: i32, key: (i32, i32, i32)) -> Option<CompiledChunk> {
     let (cx, sy, cz) = key;
+    // SOD-23: a section without a block draws nothing and its scan finds no block: the same None, without the 4096 reads (and the renderer's set-up)
+    if let Some(sec) = view.window.as_ref().and_then(|(_, _, w)| w[4]).and_then(|c| c.section_at(sy.wrapping_mul(16))) {
+        if section_is_air(sec) {
+            return None;
+        }
+    }
     // SOD-1: the cells the compile reads, copied flat once (the reads go through it; the mesh is the same)
     view.slice = crate::level_slice::LevelSlice::build(&view, cx, sy, cz);
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
@@ -192,8 +203,16 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
         let (mut other, mut drew, mut begun) = (false, false, false);
         for y in oy..oy + 16 {
             for z in oz..oz + 16 {
+                // (SOD-23: the section's own row of 16 cells read from the slice at once, a row of air skipped; the ids are the ones `get_block` gives)
+                let row = view.slice.as_ref().and_then(|s| s.block_row(ox, y, z));
+                if row.is_some_and(|r| r.iter().all(|&i| i == 0)) {
+                    continue;
+                }
                 for x in ox..ox + 16 {
-                    let id = view.get_block(x, y, z);
+                    let id = match &row {
+                        Some(r) => r[(x - ox) as usize] as i32,
+                        None => view.get_block(x, y, z),
+                    };
                     if id > 0 {
                         if !begun {
                             begun = true;
