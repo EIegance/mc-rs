@@ -1,0 +1,222 @@
+//! The terrain's always-on audit (RENDER-AUDIT, 2026-10-30; not vanilla, invisible while nothing is wrong): players on Vulkan reported sections that
+//! do not render. This is the cheap check that finds a section the game draws but the terrain cannot, and heals it by asking the game for the
+//! mesh again.
+//!
+//! What it looks at (all CPU-side bookkeeping, no GPU readback; the readback comparison of the arenas is the opt-in `check`):
+//! - **every id the game lists in a pass** (`Terrain::draw_pass_ids_in_frame`): the game lists a section only when it holds a mesh for the layer,
+//!   so the id must map to a live book slot that has the layer and belongs to the section the id was uploaded for ([`judge_handle`]). A listed id
+//!   without a handle, or with a handle of a freed slot, of another section or of a slot without the layer, is a section the game believes
+//!   it draws and nothing draws: a *lost* section.
+//! - **every live section, every [`BOOK_EVERY`] frames** ([`check_book`]): its ranges lie inside the logical arena and inside the buffer behind
+//!   it, its region has an arena, its table entry holds its origin and level of detail, and its cull entry is the one the book would write (the
+//!   cull entry is rewritten on the spot: healed).
+//! - **uploads that stay pending** for [`STUCK_FRAMES`] frames (a staging or arena buffer that cannot be made).
+//!
+//! A lost section is reported once ([`Shared::lost`], drained by [`Terrain::take_audit`](super::Terrain::take_audit)); the client puts it into
+//! the flight recorder and has the section meshed again (which uploads it anew). The counters in [`Summary`] are for the recorder's once-a-second line.
+
+use std::collections::HashSet;
+
+use super::book::{Book, RegionKey, SectionKey};
+
+/// Frames between two scans of the whole book.
+pub const BOOK_EVERY: u64 = 64;
+/// Frames an upload may stay pending before it is reported.
+pub const STUCK_FRAMES: u64 = 90;
+/// The most lines kept for the client between two polls.
+pub const MAX_LINES: usize = 64;
+
+/// What is wrong with a listed section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The id has no handle for the layer (the upload never ran, failed, or was dropped).
+    NoHandle,
+    /// The handle's slot holds no section (freed).
+    DeadSlot,
+    /// The handle's slot holds another section.
+    WrongSection(SectionKey),
+    /// The section has no vertices in the layer.
+    NoLayer,
+    /// The section's ranges run past the arena (logical capacity or the buffer behind it), or its region has no arena.
+    OutsideArena,
+    /// The section's table entry does not hold its origin and level of detail.
+    BadEntry,
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fault::NoHandle => write!(f, "no handle"),
+            Fault::DeadSlot => write!(f, "handle of a freed slot"),
+            Fault::WrongSection(k) => write!(f, "slot holds another section {k:?}"),
+            Fault::NoLayer => write!(f, "slot has no vertices in the layer"),
+            Fault::OutsideArena => write!(f, "ranges outside the arena"),
+            Fault::BadEntry => write!(f, "table entry differs"),
+        }
+    }
+}
+
+/// The counters for the flight recorder's line (monotonic; the client prints differences).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// Ids the passes listed (summed over the passes), and those of them that were lost.
+    pub listed: u64,
+    pub lost_listed: u64,
+    /// Faults of the whole-book scans, and cull entries rewritten.
+    pub book_faults: u64,
+    pub entries_healed: u64,
+    /// Whole-book scans made, and the sections they looked at in the last one.
+    pub scans: u64,
+    pub scanned: u32,
+    /// Frames whose transfers failed (the passes still drew what exists), and the uploads left pending by the per-frame budget.
+    pub transfer_failures: u64,
+    pub deferred_uploads: u64,
+    /// Uploads waiting now, and the frames the oldest has waited.
+    pub pending: u32,
+    pub pending_frames: u32,
+    /// Distinct reports of stuck uploads.
+    pub stuck: u64,
+}
+
+/// What the client takes: the sections to mesh again and the lines for the recorder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    pub lost: Vec<SectionKey>,
+    pub lines: Vec<String>,
+}
+
+/// The audit's findings between polls (behind a mutex the client reads without touching the terrain's own lock).
+#[derive(Default)]
+pub struct Shared {
+    pub lost: HashSet<SectionKey>,
+    pub lines: Vec<String>,
+    pub summary: Summary,
+}
+
+impl Shared {
+    pub fn line(&mut self, text: String) {
+        if self.lines.len() < MAX_LINES {
+            self.lines.push(text);
+        }
+    }
+
+    /// `key` is lost: reported once until polled.
+    pub fn lose(&mut self, key: SectionKey, why: Fault, layer: Option<usize>) {
+        if self.lost.insert(key) {
+            let layer = layer.map_or(String::new(), |l| format!(" layer {l}"));
+            self.line(format!("lost section {key:?}{layer}: {why}"));
+        }
+    }
+
+    pub fn take(&mut self) -> Report {
+        let mut lost: Vec<SectionKey> = self.lost.drain().collect();
+        lost.sort_unstable();
+        Report { lost, lines: std::mem::take(&mut self.lines) }
+    }
+}
+
+/// Whether the handle the terrain keeps for a client id is one that draws: `key` is the section the id was uploaded for (None: the id was never
+/// uploaded), `handle` the handle of the pass' layer (0: none; else table slot + 1).
+pub fn judge_handle(book: &Book, key: Option<SectionKey>, handle: u32, layer: usize) -> Option<Fault> {
+    if handle == 0 {
+        return Some(Fault::NoHandle);
+    }
+    let slot = handle - 1;
+    let Some(rec) = book.section(slot) else { return Some(Fault::DeadSlot) };
+    if let Some(k) = key {
+        if rec.key != k {
+            return Some(Fault::WrongSection(rec.key));
+        }
+    }
+    if book.layer_mask(slot) >> layer & 1 == 0 || rec.places[layer].is_none() {
+        return Some(Fault::NoLayer);
+    }
+    None
+}
+
+/// The sections of the book whose ranges are not inside an arena that exists. `buffer_capacity(region, layer)` is the vertices the buffer behind the
+/// arena holds (None: no buffer yet); `waiting(slot, layer)` whether the layer's upload is still pending (its buffer may be made by it).
+pub fn check_book(book: &Book, buffer_capacity: impl Fn(RegionKey, usize) -> Option<u32>, waiting: impl Fn(u32, usize) -> bool) -> Vec<(SectionKey, Fault)> {
+    let mut out = Vec::new();
+    for (slot, rec) in book.live_sections() {
+        for (layer, place) in rec.places.iter().enumerate() {
+            let Some(p) = place else { continue };
+            let end = u64::from(p.first) + u64::from(p.count);
+            let logical = book.region(rec.region).map_or(0, |r| u64::from(r.arenas[layer].capacity()));
+            let bad = match buffer_capacity(rec.region, layer) {
+                Some(cap) => end > logical || end > u64::from(cap),
+                // (no buffer: fine while the upload that makes it is pending)
+                None => !waiting(slot, layer),
+            };
+            if bad {
+                out.push((rec.key, Fault::OutsideArena));
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::book::LayerShape;
+    use super::*;
+
+    fn put(book: &mut Book, key: SectionKey, n0: Option<u32>, n1: Option<u32>) -> u32 {
+        book.insert(key, 0, [n0, n1], [LayerShape::default(); 2], 0.0, 0).slot
+    }
+
+    #[test]
+    fn a_live_section_with_the_layer_draws_and_every_other_case_is_a_fault() {
+        let mut b = Book::new();
+        let s = put(&mut b, (1, 2, 3), Some(40), None);
+        assert_eq!(judge_handle(&b, Some((1, 2, 3)), s + 1, 0), None);
+        assert_eq!(judge_handle(&b, None, s + 1, 0), None, "an id with no recorded key is judged by the slot alone");
+        assert_eq!(judge_handle(&b, Some((1, 2, 3)), 0, 0), Some(Fault::NoHandle));
+        assert_eq!(judge_handle(&b, Some((1, 2, 3)), s + 1, 1), Some(Fault::NoLayer), "no translucent layer");
+        assert_eq!(judge_handle(&b, Some((9, 9, 9)), s + 1, 0), Some(Fault::WrongSection((1, 2, 3))));
+        assert_eq!(judge_handle(&b, Some((1, 2, 3)), 99, 0), Some(Fault::DeadSlot), "a slot past the table");
+        b.remove(s, 0);
+        assert_eq!(judge_handle(&b, Some((1, 2, 3)), s + 1, 0), Some(Fault::DeadSlot), "removed");
+    }
+
+    #[test]
+    fn a_slot_given_to_another_section_is_found_by_its_key() {
+        let mut b = Book::new();
+        let a = put(&mut b, (0, 0, 0), Some(8), None);
+        b.remove(a, 0);
+        b.release_upto(1);
+        // the freed slot is reused by another section
+        let c = put(&mut b, (5, 0, 5), Some(8), None);
+        assert_eq!(a, c, "the slot was reused");
+        assert_eq!(judge_handle(&b, Some((0, 0, 0)), a + 1, 0), Some(Fault::WrongSection((5, 0, 5))));
+    }
+
+    #[test]
+    fn the_book_scan_finds_ranges_outside_the_arena_and_forgives_a_pending_buffer() {
+        let mut b = Book::new();
+        let s = put(&mut b, (0, 0, 0), Some(100), Some(10));
+        let region = (0, 0);
+        let big = 1 << 20;
+        assert!(check_book(&b, |_, _| Some(big), |_, _| false).is_empty());
+        // the buffer behind the opaque arena is too small for the range
+        assert_eq!(check_book(&b, |_, l| Some(if l == 0 { 50 } else { big }), |_, _| false), vec![((0, 0, 0), Fault::OutsideArena)]);
+        // no buffer at all: a fault unless the upload is waiting
+        assert_eq!(check_book(&b, |r, _| (r != region).then_some(big), |_, _| false).len(), 1);
+        assert!(check_book(&b, |r, _| (r != region).then_some(big), |slot, _| slot == s).is_empty());
+    }
+
+    #[test]
+    fn findings_are_reported_once_until_polled() {
+        let mut sh = Shared::default();
+        sh.lose((1, 1, 1), Fault::NoHandle, Some(0));
+        sh.lose((1, 1, 1), Fault::DeadSlot, Some(0));
+        sh.lose((0, 4, 0), Fault::BadEntry, None);
+        let r = sh.take();
+        assert_eq!(r.lost, vec![(0, 4, 0), (1, 1, 1)]);
+        assert_eq!(r.lines.len(), 2);
+        assert!(sh.take().lost.is_empty());
+        sh.lose((1, 1, 1), Fault::NoHandle, Some(0));
+        assert_eq!(sh.take().lost, vec![(1, 1, 1)], "reported again after a poll");
+    }
+}
