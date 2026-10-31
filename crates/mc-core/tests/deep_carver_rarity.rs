@@ -49,8 +49,9 @@ fn a_group_never_places_two_members_in_one_region_and_shares_follow_the_rarities
     let n = (side / step) as usize;
     let w: Vec<Vec<f32>> = (0..3).map(|i| placement_weights(carve_seed(SEED) as u64, &list, i, (-side / 2, -side / 2), (n, n), step).unwrap()).collect();
     let mut counts = [0usize; 3];
-    for s in 0..n * n {
-        let here: Vec<usize> = (0..3).filter(|&i| w[i][s] > 0.0).collect();
+    for (s, ((a, b), c)) in w[0].iter().zip(&w[1]).zip(&w[2]).enumerate() {
+        let vals = [*a, *b, *c];
+        let here: Vec<usize> = (0..3).filter(|&i| vals[i] > 0.0).collect();
         assert!(here.len() <= 1, "sample {s} has members {here:?}");
         for i in here {
             counts[i] += 1;
@@ -69,10 +70,10 @@ fn a_group_whose_shares_add_up_to_more_than_one_is_scaled_and_still_exclusive() 
     let a = placement_weights(carve_seed(SEED) as u64, &list, 0, (0, 0), (n, n), 32).unwrap();
     let b = placement_weights(carve_seed(SEED) as u64, &list, 1, (0, 0), (n, n), 32).unwrap();
     let (mut ca, mut cb) = (0, 0);
-    for s in 0..n * n {
-        assert!(!(a[s] > 0.0 && b[s] > 0.0));
-        ca += (a[s] > 0.0) as usize;
-        cb += (b[s] > 0.0) as usize;
+    for (x, y) in a.iter().zip(&b) {
+        assert!(!(*x > 0.0 && *y > 0.0));
+        ca += (*x > 0.0) as usize;
+        cb += (*y > 0.0) as usize;
     }
     // every region goes to one of them (half each)
     assert_eq!(ca + cb, n * n);
@@ -86,14 +87,14 @@ fn the_edge_fades_inside_the_region_and_never_reaches_past_it() {
     let n = 512usize;
     let (h, s) = (placement_weights(9, &hard, 0, (0, 0), (n, n), 4).unwrap(), placement_weights(9, &soft, 0, (0, 0), (n, n), 4).unwrap());
     let mut partial = 0;
-    for i in 0..n * n {
-        if s[i] > 0.0 {
-            assert!(h[i] > 0.0, "the fade reaches outside the region at {i}");
+    for (i, (soft, hard)) in s.iter().zip(&h).enumerate() {
+        if *soft > 0.0 {
+            assert!(*hard > 0.0, "the fade reaches outside the region at {i}");
         }
-        if s[i] > 0.0 && s[i] < 1.0 {
+        if *soft > 0.0 && *soft < 1.0 {
             partial += 1;
         }
-        assert!(s[i] <= h[i] + 1e-6);
+        assert!(*soft <= *hard + 1e-6);
     }
     assert!(partial > 100, "no fade: {partial}");
 }

@@ -41,7 +41,7 @@ pub fn section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, root: &str, i: usize, e:
     } else {
         "Where it appears: everywhere".to_string()
     };
-    let mut push = |ops: &mut Vec<Op>, change: &dyn Fn(&mut CarverPlacement)| {
+    let push = |ops: &mut Vec<Op>, change: &dyn Fn(&mut CarverPlacement)| {
         if let Some(op) = placement_edit(cx.cur, root, i, change) {
             ops.push(op);
         }
