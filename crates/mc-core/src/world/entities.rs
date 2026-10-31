@@ -961,8 +961,19 @@ impl World {
             }
         }
         let in_chunk = e.base().in_chunk;
-        if let Some(old) = self.entity_map.insert(id, e) {
-            self.entity_scratch_put(old);
+        // (the working copy and the map's entity change places: `insert` would copy the copy into the table and the old state out of it,
+        // twice each time an `Entity` is moved by value - a few KB per entity per tick; the swap moves each once. The old state is the next
+        // tick's scratch copy as before; an entity that left the map during its tick is put back)
+        match self.entity_map.get_mut(&id) {
+            Some(slot) => {
+                std::mem::swap(slot, &mut e);
+                if self.entity_scratch.len() < 32 {
+                    self.entity_scratch.push(e);
+                }
+            }
+            None => {
+                self.entity_map.insert(id, e);
+            }
         }
         // the vehicle ticks its rider (`World.tickEntity(entity.rider)`), or lets it go
         let rider = self.entity_map[&id].base().rider;
@@ -1009,13 +1020,6 @@ impl World {
     fn entity_tick_unwound(&mut self, id: u64, e: &mut Entity) {
         if let (Some(Entity::PathMob(husk)), Entity::PathMob(w)) = (self.entity_map.get_mut(&id), e) {
             husk.exchange_heavy(w);
-        }
-    }
-
-    /// Keeps the entity a tick replaced as the next working copy (a few per kind are enough).
-    fn entity_scratch_put(&mut self, old: Entity) {
-        if self.entity_scratch.len() < 32 {
-            self.entity_scratch.push(old);
         }
     }
 

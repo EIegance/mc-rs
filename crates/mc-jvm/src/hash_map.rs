@@ -245,7 +245,16 @@ impl<V, K: JavaKey> JavaHashMap<V, K> {
     }
 
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        self.inner_mut().insert(key, value)
+        self.inner_mut().insert::<false>(key, value)
+    }
+
+    /// `insert` of a key the caller knows is NOT in the map (so the result is always `None`): the same buckets, chain order, tree
+    /// shape and iteration order as `insert`, without the `equals` checks along the chain and the tree bin's one-time search of
+    /// both subtrees for an equal key (that search finds nothing; it was the cost of building a set of non-comparable keys with
+    /// many equal hash codes, e.g. the ticking chunks). `debug_assert`ed in checked builds.
+    pub fn insert_absent(&mut self, key: K, value: V) {
+        debug_assert!(!self.contains_key(&key), "insert_absent: the key is in the map");
+        self.inner_mut().insert::<true>(key, value);
     }
 
     /// `remove` (`removeNode` with `movable = true`).
@@ -395,7 +404,8 @@ impl<V, K: JavaKey> Inner<V, K> {
         }
     }
 
-    fn insert(&mut self, key: K, value: V) -> Option<V> {
+    /// `UNIQUE`: the key is known to be absent (see [`JavaHashMap::insert_absent`]); no equality check is made.
+    fn insert<const UNIQUE: bool>(&mut self, key: K, value: V) -> Option<V> {
         if self.table.is_empty() {
             self.resize();
         }
@@ -403,7 +413,7 @@ impl<V, K: JavaKey> Inner<V, K> {
         let i = self.index(hash);
         match head_of(self.table[i]) {
             Head::Tree(t) => {
-                if let Some(old) = self.trees[t].put(hash, key, value) {
+                if let Some(old) = self.trees[t].put::<UNIQUE>(hash, key, value) {
                     return Some(old);
                 }
             }
@@ -415,7 +425,7 @@ impl<V, K: JavaKey> Inner<V, K> {
                 let (mut n, mut last, mut chain_before) = (h, NIL, 0usize);
                 while n != NIL {
                     let node = &mut self.nodes[n as usize];
-                    if node.hash == hash && key.java_equals(&node.key) {
+                    if !UNIQUE && node.hash == hash && key.java_equals(&node.key) {
                         return Some(std::mem::replace(&mut node.value, value));
                     }
                     chain_before += 1;
@@ -786,7 +796,7 @@ impl<K: JavaKey, V> TreeBin<K, V> {
 
     /// `putTreeVal`: returns the old value when an equal key is found on the way (or, for keys that are not
     /// comparable / compare equal, in a one-time search of both subtrees), as in JDK 8.
-    fn put(&mut self, hash: i32, key: K, value: V) -> Option<V> {
+    fn put<const UNIQUE: bool>(&mut self, hash: i32, key: K, value: V) -> Option<V> {
         let root = self.root().expect("tree bin root");
         let mut p = root;
         let mut searched = false;
@@ -796,14 +806,14 @@ impl<K: JavaKey, V> TreeBin<K, V> {
                 true
             } else if ph < hash {
                 false
-            } else if key.java_equals(&self.nodes[p].key) {
+            } else if !UNIQUE && key.java_equals(&self.nodes[p].key) {
                 return self.nodes[p].value.replace(value);
             } else {
                 match key.compare_to(&self.nodes[p].key) {
                     Some(Ordering::Less) => true,
                     Some(Ordering::Greater) => false,
                     _ => {
-                        if !searched {
+                        if !UNIQUE && !searched {
                             searched = true;
                             let found = self.nodes[p]
                                 .left
@@ -1332,5 +1342,32 @@ mod arena_tests {
             }
         }
         assert!(trees_seen > 10_000, "tree bins rarely present: {trees_seen}");
+    }
+
+    /// `insert_absent` of keys that are not in the map builds the same table, chains, trees and iteration order as `insert`.
+    #[test]
+    fn insert_absent_equals_insert() {
+        let pool: Vec<JString> = (0..64)
+            .map(|i: u32| JString::from((0..6).map(|k| if (i >> k) & 1 == 0 { "Aa" } else { "BB" }).collect::<String>().as_str()))
+            .chain((0..80).map(|i| JString::from(format!("k{i}").as_str())))
+            .collect();
+        for seed in 0..40i64 {
+            let rng = crate::JavaRandom::new(seed);
+            let (mut a, mut b): (JavaHashMap<i64>, JavaHashMap<i64>) = (JavaHashMap::new(), JavaHashMap::new());
+            for round in 0..4 {
+                for (n, key) in pool.iter().enumerate() {
+                    if rng.next_int_bounded(3) == 0 {
+                        continue;
+                    }
+                    assert_eq!(a.insert(key.clone(), n as i64), None);
+                    b.insert_absent(key.clone(), n as i64);
+                }
+                let dump = |m: &JavaHashMap<i64>| m.iter().map(|(k, v)| (k.units().to_vec(), *v)).collect::<Vec<_>>();
+                assert_eq!(dump(&a), dump(&b), "seed {seed} round {round}");
+                assert_eq!((a.capacity(), a.has_tree_bins()), (b.capacity(), b.has_tree_bins()));
+                a.clear();
+                b.clear();
+            }
+        }
     }
 }

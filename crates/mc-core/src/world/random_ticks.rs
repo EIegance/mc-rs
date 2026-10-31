@@ -206,11 +206,15 @@ impl World {
             self.decay_region = vec![0; (S * S * S) as usize];
         }
         if self.is_area_loaded_box(x - R - 1, y - R - 1, z - R - 1, x + R + 1, y + R + 1, z + R + 1) {
+            // (the passes below only spread from the cells of the previous level inside the box: `any_prev` says whether there are
+            // any, so a pass that could not change a cell is not run - with no log in reach none of the four is)
+            let mut any_prev = false;
             for a in -R..=R {
                 for b in -R..=R {
                     for c in -R..=R {
                         let id = self.get_block(x + a, y + b, z + c);
                         self.decay_region[idx(a, b, c)] = if id == LOG {
+                            any_prev = true;
                             0
                         } else if id == LEAVES {
                             -2
@@ -220,21 +224,30 @@ impl World {
                     }
                 }
             }
+            // (the six neighbours of a cell of the 32-wide array, in the order -x +x -y +y -z +z)
+            const OFFSETS: [isize; 6] = [-(S * S) as isize, (S * S) as isize, -S as isize, S as isize, -1, 1];
             for d in 1..=4 {
+                if !any_prev {
+                    break;
+                }
+                let mut any = false;
                 for a in -R..=R {
                     for b in -R..=R {
                         for c in -R..=R {
-                            if self.decay_region[idx(a, b, c)] == d - 1 {
-                                for (da, db, dc) in [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)] {
-                                    let j = idx(a + da, b + db, c + dc);
+                            let i = idx(a, b, c);
+                            if self.decay_region[i] == d - 1 {
+                                for off in OFFSETS {
+                                    let j = (i as isize + off) as usize;
                                     if self.decay_region[j] == -2 {
                                         self.decay_region[j] = d;
+                                        any = true;
                                     }
                                 }
                             }
                         }
                     }
                 }
+                any_prev = any;
             }
         }
         if self.decay_region[idx(0, 0, 0)] >= 0 {

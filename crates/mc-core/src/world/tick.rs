@@ -70,6 +70,105 @@ impl IdentityHashes {
     }
 }
 
+/// Which chunks of the players' squares were inserted into a chunk set already: a bitmap over the squares' bounding box.
+/// `None` from [`ChunkSeen::new`] when that box is too large for one (players far apart): the caller then uses the plain `insert`.
+pub(super) struct ChunkSeen {
+    x0: i32,
+    z0: i32,
+    w: usize,
+    bits: Vec<u64>,
+}
+
+impl ChunkSeen {
+    /// The bitmap for the squares of `radius` chunks around each of `centres` (chunk coordinates); `None` for no centre or a box over
+    /// 2^18 chunks.
+    pub(super) fn new(centres: impl Iterator<Item = (i32, i32)>, radius: i32) -> Option<Self> {
+        let (mut x0, mut z0, mut x1, mut z1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+        for (cx, cz) in centres {
+            x0 = x0.min(cx as i64 - radius as i64);
+            z0 = z0.min(cz as i64 - radius as i64);
+            x1 = x1.max(cx as i64 + radius as i64);
+            z1 = z1.max(cz as i64 + radius as i64);
+        }
+        if x0 > x1 {
+            return None;
+        }
+        let (w, h) = ((x1 - x0 + 1) as u64, (z1 - z0 + 1) as u64);
+        if w * h > 1 << 18 {
+            return None;
+        }
+        Some(Self { x0: x0 as i32, z0: z0 as i32, w: w as usize, bits: vec![0; (w * h).div_ceil(64) as usize] })
+    }
+
+    /// Marks the chunk; true when it was marked already.
+    pub(super) fn set(&mut self, x: i32, z: i32) -> bool {
+        let i = (z - self.z0) as usize * self.w + (x - self.x0) as usize;
+        let (word, bit) = (i >> 6, 1u64 << (i & 63));
+        let was = self.bits[word] & bit != 0;
+        self.bits[word] |= bit;
+        was
+    }
+}
+
+/// `World.purgeTickingChunks`' set: for each player (chunk coordinates `centres`) the square of `radius` chunks around it, added in
+/// x-major order, `identity(x, z)` called once per cell in that order (also for a cell the set has already). `bitmap`: skip the cells
+/// of an earlier square (`HashSet.add` of an equal key changes nothing) and add a first-seen one with `insert_absent`, which spares
+/// the map its equality searches; the entries and their order are the same as with the plain `insert` (`bitmap` false).
+pub(super) fn fill_ticking_set(set: &mut mc_jvm::JavaHashMap<(), ChunkPos>, centres: &[(i32, i32)], radius: i32, mut identity: impl FnMut(i32, i32) -> i32, bitmap: bool) {
+    let mut seen = if bitmap { ChunkSeen::new(centres.iter().copied(), radius) } else { None };
+    for &(cx, cz) in centres {
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                let (x, z) = (dx + cx, dz + cz);
+                let key = ChunkPos { x, z, identity: identity(x, z) };
+                match &mut seen {
+                    Some(s) => {
+                        if !s.set(x, z) {
+                            set.insert_absent(key, ());
+                        }
+                    }
+                    None => {
+                        set.insert(key, ());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `NaturalSpawner.tick`'s chunk map (`eligibleChunksForSpawning`, value true = edge ring) for the squares of `r` chunks around each
+/// player: inner cells `put(pos, false)`, edge cells `put(pos, true)` unless present. `identity` and `bitmap` as in
+/// [`fill_ticking_set`]: a cell of an earlier square is only looked up when an inner cell must turn its entry to false.
+pub(super) fn fill_spawn_set(set: &mut mc_jvm::JavaHashMap<bool, ChunkPos>, centres: &[(i32, i32)], r: i32, mut identity: impl FnMut(i32, i32) -> i32, bitmap: bool) {
+    let mut seen = if bitmap { ChunkSeen::new(centres.iter().copied(), r) } else { None };
+    for &(cx, cz) in centres {
+        for dx in -r..=r {
+            for dz in -r..=r {
+                let edge = dx == -r || dx == r || dz == -r || dz == r;
+                let (x, z) = (dx + cx, dz + cz);
+                let key = ChunkPos { x, z, identity: identity(x, z) };
+                match &mut seen {
+                    Some(s) => {
+                        if !s.set(x, z) {
+                            set.insert_absent(key, edge);
+                        } else if !edge {
+                            // (`put(key, false)`: the entry of an earlier player's edge ring becomes an inner one; the old key stays)
+                            *set.get_mut(&key).expect("a chunk of an earlier square is in the map") = false;
+                        }
+                    }
+                    None => {
+                        if !edge {
+                            set.insert(key, false);
+                        } else if !set.contains_key(&key) {
+                            set.insert(key, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// `WorldData` rain / thunder state and `World.rain` / `thunder` (with their previous values).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Weather {
@@ -172,20 +271,18 @@ impl World {
         self.ticking_chunks.clear();
         // (the literal 7 of `purgeTickingChunks`; the extension `simulation-distance` replaces it, vanilla is 7)
         let radius = self.simulation_distance;
-        for i in 0..self.players.len() {
-            let (px, _, pz) = self.players[i];
-            let (cx, cz) = ((px / 16.0).floor() as i32, (pz / 16.0).floor() as i32);
-            for dx in -radius..=radius {
-                for dz in -radius..=radius {
-                    let (x, z) = (dx + cx, dz + cz);
-                    let identity = match &self.identity_override {
-                        Some(m) => *m.get(&(x, z)).expect("identity hash of a ticking chunk"),
-                        None => self.identities.next(),
-                    };
-                    self.ticking_chunks.insert(ChunkPos { x, z, identity }, ());
-                }
-            }
-        }
+        let centres: Vec<(i32, i32)> = self.players.iter().map(|&(px, _, pz)| ((px / 16.0).floor() as i32, (pz / 16.0).floor() as i32)).collect();
+        let (identity_override, identities) = (&self.identity_override, &mut self.identities);
+        fill_ticking_set(
+            &mut self.ticking_chunks,
+            &centres,
+            radius,
+            |x, z| match identity_override {
+                Some(m) => *m.get(&(x, z)).expect("identity hash of a ticking chunk"),
+                None => identities.next(),
+            },
+            true,
+        );
         if self.ambient_sound_cooldown > 0 {
             self.ambient_sound_cooldown -= 1;
         }
@@ -634,5 +731,62 @@ impl World {
     /// list of ticks being run (false outside `doScheduledTicks`).
     pub fn will_tick_this_tick(&self, x: i32, y: i32, z: i32, block: i32) -> bool {
         self.ticks_this_tick.iter().any(|t| t.x == x && t.y == y && t.z == z && blocks_equal(t.block, block))
+    }
+}
+
+#[cfg(test)]
+mod set_fill_tests {
+    use super::*;
+
+    /// (x, z, identity) of a set's entries in iteration order.
+    fn ticking_dump(s: &mc_jvm::JavaHashMap<(), ChunkPos>) -> Vec<(i32, i32, i32)> {
+        s.iter().map(|(k, _)| (k.x, k.z, k.identity)).collect()
+    }
+    fn spawn_dump(s: &mc_jvm::JavaHashMap<bool, ChunkPos>) -> Vec<(i32, i32, i32, bool)> {
+        s.iter().map(|(k, v)| (k.x, k.z, k.identity, *v)).collect()
+    }
+
+    /// Random player sets (overlapping squares, the same chunk twice, far apart, negative coordinates): the bitmap path builds the very
+    /// same set (keys with their identities, values, iteration order) as the plain `insert`s, over several rounds (the sets are
+    /// cleared and refilled as the server does, so the table outlives `clear`), and draws the identities in the same number.
+    #[test]
+    fn bitmap_fill_equals_plain_fill() {
+        let rng = mc_jvm::JavaRandom::new(7);
+        let (mut fast_t, mut plain_t) = (mc_jvm::JavaHashMap::new(), mc_jvm::JavaHashMap::new());
+        let (mut fast_s, mut plain_s) = (mc_jvm::JavaHashMap::new(), mc_jvm::JavaHashMap::new());
+        let (mut ids_a, mut ids_b) = (IdentityHashes::default(), IdentityHashes::default());
+        for round in 0..300 {
+            let n = rng.next_int_bounded(7) as usize;
+            let spread = [2, 6, 20, 400][rng.next_int_bounded(4) as usize];
+            let mut centres: Vec<(i32, i32)> = (0..n).map(|_| (rng.next_int_bounded(spread) - spread / 2, rng.next_int_bounded(spread) - spread / 2)).collect();
+            if n > 1 && rng.next_int_bounded(4) == 0 {
+                centres[1] = centres[0];
+            }
+            let radius = [1, 3, 7][rng.next_int_bounded(3) as usize];
+            fast_t.clear();
+            plain_t.clear();
+            fill_ticking_set(&mut fast_t, &centres, radius, |_, _| ids_a.next(), true);
+            fill_ticking_set(&mut plain_t, &centres, radius, |_, _| ids_b.next(), false);
+            assert_eq!(ticking_dump(&fast_t), ticking_dump(&plain_t), "ticking set, round {round}");
+            fast_s.clear();
+            plain_s.clear();
+            fill_spawn_set(&mut fast_s, &centres, radius + 1, |_, _| ids_a.next(), true);
+            fill_spawn_set(&mut plain_s, &centres, radius + 1, |_, _| ids_b.next(), false);
+            assert_eq!(spawn_dump(&fast_s), spawn_dump(&plain_s), "spawn set, round {round}");
+            assert_eq!(ids_a.next(), ids_b.next(), "the identity stream is drawn the same number of times");
+        }
+        assert!(fast_t.has_tree_bins() && fast_s.has_tree_bins(), "the sets form tree bins like the server's");
+    }
+
+    #[test]
+    fn no_players_and_far_apart_players() {
+        let mut ids = IdentityHashes::default();
+        let mut t = mc_jvm::JavaHashMap::new();
+        fill_ticking_set(&mut t, &[], 7, |_, _| ids.next(), true);
+        assert!(t.is_empty());
+        // a bounding box over 2^18 chunks: no bitmap, the plain path
+        assert!(ChunkSeen::new([(0, 0), (100_000, -100_000)].into_iter(), 7).is_none());
+        fill_ticking_set(&mut t, &[(0, 0), (100_000, -100_000)], 7, |_, _| ids.next(), true);
+        assert_eq!(t.len(), 450);
     }
 }
