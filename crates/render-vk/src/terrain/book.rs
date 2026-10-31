@@ -230,6 +230,13 @@ impl Book {
         self.slots.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|r| (i as u32, r)))
     }
 
+    /// The live sections among the table slots `from..to`, with their slots.
+    pub fn live_sections_in(&self, from: u32, to: u32) -> impl Iterator<Item = (u32, &SectionRec)> {
+        let (from, to) = (from as usize, (to as usize).min(self.slots.len()));
+        let from = from.min(to);
+        self.slots[from..to].iter().enumerate().filter_map(move |(i, s)| s.as_ref().map(|r| ((from + i) as u32, r)))
+    }
+
     pub fn region(&self, key: RegionKey) -> Option<&Region> {
         self.regions.get(&key)
     }

@@ -19,8 +19,20 @@ use std::collections::HashSet;
 
 use super::book::{Book, RegionKey, SectionKey};
 
-/// Frames between two scans of the whole book.
+/// Frames one pass over the whole book takes (the book is scanned in steps of a frame each: [`step_of`]; one frame scanning it all stalled the
+/// frame, a spike every 64 frames).
 pub const BOOK_EVERY: u64 = 64;
+/// The fewest table slots a frame's step covers.
+pub const MIN_STEP: u32 = 64;
+
+/// The table slots `cursor..end` the next step covers, of `slots` in all, and the cursor after it (0 after the last slot: the pass is done).
+/// A pass takes [`BOOK_EVERY`] steps (more only for a small book, when [`MIN_STEP`] covers it sooner).
+pub fn step_of(cursor: u32, slots: u32) -> (u32, u32, u32) {
+    let cursor = if cursor >= slots { 0 } else { cursor };
+    let step = slots.div_ceil(BOOK_EVERY as u32).max(MIN_STEP);
+    let end = cursor.saturating_add(step).min(slots);
+    (cursor, end, if end >= slots { 0 } else { end })
+}
 /// Frames an upload may stay pending before it is reported.
 pub const STUCK_FRAMES: u64 = 90;
 /// The most lines kept for the client between two polls.
@@ -152,8 +164,13 @@ pub fn judge_handle(book: &Book, key: Option<SectionKey>, handle: u32, layer: us
 /// The sections of the book whose ranges are not inside an arena that exists. `buffer_capacity(region, layer)` is the vertices the buffer behind the
 /// arena holds (None: no buffer yet); `waiting(slot, layer)` whether the layer's upload is still pending (its buffer may be made by it).
 pub fn check_book(book: &Book, buffer_capacity: impl Fn(RegionKey, usize) -> Option<u32>, waiting: impl Fn(u32, usize) -> bool) -> Vec<(SectionKey, Fault)> {
+    check_book_in(book, 0, u32::try_from(book.slot_count()).unwrap_or(u32::MAX), buffer_capacity, waiting)
+}
+
+/// [`check_book`] for the sections in the table slots `from..to` (the audit takes the book in steps of a frame each, so no frame pays for all of it).
+pub fn check_book_in(book: &Book, from: u32, to: u32, buffer_capacity: impl Fn(RegionKey, usize) -> Option<u32>, waiting: impl Fn(u32, usize) -> bool) -> Vec<(SectionKey, Fault)> {
     let mut out = Vec::new();
-    for (slot, rec) in book.live_sections() {
+    for (slot, rec) in book.live_sections_in(from, to) {
         for (layer, place) in rec.places.iter().enumerate() {
             let Some(p) = place else { continue };
             let end = u64::from(p.first) + u64::from(p.count);
@@ -219,6 +236,40 @@ mod tests {
         // no buffer at all: a fault unless the upload is waiting
         assert_eq!(check_book(&b, |r, _| (r != region).then_some(big), |_, _| false).len(), 1);
         assert!(check_book(&b, |r, _| (r != region).then_some(big), |slot, _| slot == s).is_empty());
+    }
+
+    #[test]
+    fn the_book_steps_cover_every_slot_once_per_pass() {
+        for slots in [0u32, 1, 63, 64, 65, 4096, 10_000, 100_000] {
+            let (mut cursor, mut seen, mut steps) = (0u32, 0u64, 0u64);
+            loop {
+                let (from, to, next) = step_of(cursor, slots);
+                assert_eq!(from, cursor);
+                seen += u64::from(to - from);
+                steps += 1;
+                cursor = next;
+                if cursor == 0 {
+                    break;
+                }
+            }
+            assert_eq!(seen, u64::from(slots), "{slots} slots");
+            assert!(steps <= BOOK_EVERY.max(1), "{slots} slots took {steps} steps");
+        }
+        // a cursor past the end (the book shrank) starts again
+        assert_eq!(step_of(500, 100), (0, 64, 64));
+    }
+
+    #[test]
+    fn the_stepped_scan_finds_what_the_whole_scan_finds() {
+        let mut b = Book::new();
+        let s0 = put(&mut b, (0, 0, 0), Some(100), None);
+        let s1 = put(&mut b, (1, 0, 0), Some(100), None);
+        assert_eq!((s0, s1), (0, 1));
+        let small = |_: RegionKey, _: usize| Some(50u32);
+        assert_eq!(check_book_in(&b, 0, 1, small, |_, _| false), vec![((0, 0, 0), Fault::OutsideArena)]);
+        assert_eq!(check_book_in(&b, 1, 2, small, |_, _| false), vec![((1, 0, 0), Fault::OutsideArena)]);
+        assert!(check_book_in(&b, 2, 99, small, |_, _| false).is_empty(), "past the end");
+        assert!(check_book_in(&b, 5, 2, small, |_, _| false).is_empty(), "empty range");
     }
 
     #[test]
