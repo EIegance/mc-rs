@@ -187,6 +187,8 @@ impl WorldGenStore {
             return Err(StoreError(format!("{}: the active version {} has no file", active_path.display(), active.file_name())));
         }
         let store = Self { root, versions, active: active.number, registry };
+        // the stamps the versions refer to (content addressed, so every version keeps its own)
+        crate::stamps::load_dir(&store.root.join("stamps"));
         // the active file must hold what its name says (a hand-edited version would change every new chunk silently)
         store.active_config()?;
         Ok(Some(store))
@@ -285,6 +287,7 @@ impl WorldGenStore {
         // the band biomes (WG-E1) take their ids in this world's registry for good: a config that clashes with an id the world gave another
         // name is refused before anything is written
         self.register_band_biomes(&cfg.gen)?;
+        self.keep_stamps(&cfg.gen)?;
         let hash = cfg.content_hash();
         if let Some(v) = self.versions.iter().find(|v| v.hash == hash) {
             return Ok(v.number);
@@ -301,6 +304,27 @@ impl WorldGenStore {
         self.log("created", &info, &cfg.name);
         self.versions.push(info);
         Ok(number)
+    }
+
+    /// Writes the stamps the config refers to into `worldgen/stamps/<sha>.stamp` (a version is immutable, so its stamps are kept for good);
+    /// a stamp that is neither in the library nor in the folder refuses the config.
+    fn keep_stamps(&self, gen: &crate::types::GenConfig) -> Result<()> {
+        let refs = crate::stamps::referenced(gen);
+        if refs.is_empty() {
+            return Ok(());
+        }
+        let dir = self.root.join("stamps");
+        io(&dir, std::fs::create_dir_all(&dir))?;
+        for r in refs {
+            let path = dir.join(format!("{}.stamp", r.sha));
+            if path.exists() {
+                crate::stamps::load_dir(&dir);
+                continue;
+            }
+            let bytes = crate::stamps::raw(&r.sha).ok_or_else(|| StoreError(format!("the stamp \"{}\" ({}) is not available: import it first", r.name, r.sha)))?;
+            write_atomic_bytes(&path, &bytes)?;
+        }
+        Ok(())
     }
 
     /// New chunks use this version from now on (chunks already made keep their stamp).

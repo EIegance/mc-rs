@@ -51,10 +51,12 @@ pub enum ExtraKind {
     /// A flooded or lava zone (WG-CAVES2): inside big noise regions the air below `fill_level` becomes the fill. It carves nothing itself.
     /// `frequency` = the share of the area, `scale` = the width of a zone.
     FluidZone,
+    /// Sculpted cave stamps (WG-T3): volumes and paths from the library, scattered on a lattice (`stamps`). `frequency` and `size` are not used.
+    Stamps,
 }
 
 impl ExtraKind {
-    pub const ALL: [ExtraKind; 11] = [
+    pub const ALL: [ExtraKind; 12] = [
         ExtraKind::Caverns,
         ExtraKind::NoiseCaves,
         ExtraKind::Shafts,
@@ -66,6 +68,7 @@ impl ExtraKind {
         ExtraKind::Geode,
         ExtraKind::Recipe,
         ExtraKind::FluidZone,
+        ExtraKind::Stamps,
     ];
 
     pub fn title(self) -> &'static str {
@@ -81,6 +84,7 @@ impl ExtraKind {
             ExtraKind::Geode => "Crystal rooms",
             ExtraKind::Recipe => "Recipe",
             ExtraKind::FluidZone => "Fluid zones",
+            ExtraKind::Stamps => "Sculpted stamps",
         }
     }
 
@@ -98,6 +102,7 @@ impl ExtraKind {
             ExtraKind::Geode => (0.0, 2.0),
             ExtraKind::Recipe => (0.0, 8.0),
             ExtraKind::FluidZone => (0.02, 1.0),
+            ExtraKind::Stamps => (0.0, 8.0),
         }
     }
 
@@ -115,6 +120,7 @@ impl ExtraKind {
             ExtraKind::Geode => (4.0, 24.0),
             ExtraKind::Recipe => (0.0, 40.0),
             ExtraKind::FluidZone => (0.0, 40.0),
+            ExtraKind::Stamps => (0.0, 40.0),
         }
     }
 
@@ -132,6 +138,7 @@ impl ExtraKind {
             ExtraKind::Geode => "geode",
             ExtraKind::Recipe => "recipe",
             ExtraKind::FluidZone => "fluid_zone",
+            ExtraKind::Stamps => "stamps",
         }
     }
 
@@ -223,6 +230,9 @@ pub struct ExtraCarver {
     /// The cells this carver makes get this band biome (its id in `band_biomes`): its fog, mobs and so on. `None` = the cells keep their own.
     #[serde(default)]
     pub band_biome: Option<i32>,
+    /// Stamps (WG-T3): the scatter entries (1 to 8) of a `stamps` carver; volumes and paths from the library.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stamps: Vec<crate::stamps::StampScatter>,
 }
 
 impl ExtraCarver {
@@ -241,13 +251,14 @@ impl ExtraCarver {
             ExtraKind::Geode => (0.03, 9.0),
             ExtraKind::Recipe => (1.0, 1.0),
             ExtraKind::FluidZone => (0.3, 1.0),
+            ExtraKind::Stamps => (0.0, 0.0),
         };
         let (min_y, max_y) = match (kind, deep) {
             (ExtraKind::Shafts, false) => (6, 100),
             (ExtraKind::NoiseCaves, false) => (6, 70),
             (ExtraKind::NoiseCaves, true) => (6, 110),
-            (ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Tubes | ExtraKind::Recipe, false) => (6, 56),
-            (ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Tubes | ExtraKind::Recipe, true) => (6, 110),
+            (ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Tubes | ExtraKind::Recipe | ExtraKind::Stamps, false) => (6, 56),
+            (ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Tubes | ExtraKind::Recipe | ExtraKind::Stamps, true) => (6, 110),
             (ExtraKind::Sheets, false) => (8, 56),
             (ExtraKind::Sheets, true) => (8, 100),
             (ExtraKind::Rifts, false) => (8, 60),
@@ -292,6 +303,7 @@ impl ExtraCarver {
             graph: None,
             rules: Vec::new(),
             band_biome: None,
+            stamps: Vec::new(),
         };
         match kind {
             ExtraKind::Cheese => e.pillars = 0.5,

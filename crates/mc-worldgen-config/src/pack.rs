@@ -31,11 +31,13 @@ pub const MANIFEST: &str = "manifest.json";
 pub const CONFIG: &str = "config.json";
 pub const BIOMES: &str = "biomes.json";
 pub const PREVIEW: &str = "preview.png";
+/// The folder of the sculpted stamps (WG-T3): `worldgen/stamps/<name>.stamp`.
+pub const STAMP_DIR: &str = "worldgen/stamps/";
 
 /// A pack file bigger than this is refused unread.
 pub const MAX_PACK_BYTES: u64 = 16 << 20;
 /// The most entries a pack may hold (known and unknown).
-pub const MAX_ENTRIES: usize = 32;
+pub const MAX_ENTRIES: usize = 32 + crate::stamps::MAX_PACK_STAMPS;
 /// The most characters of the text fields.
 pub const MAX_NAME: usize = 64;
 pub const MAX_AUTHOR: usize = 64;
@@ -129,6 +131,13 @@ pub struct PackBiome {
     pub title: String,
 }
 
+/// One stamp a pack carries (already registered in the stamp library).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackStamp {
+    pub name: String,
+    pub sha: String,
+}
+
 /// A pack that was read and checked.
 #[derive(Clone, Debug)]
 pub struct Pack {
@@ -138,6 +147,8 @@ pub struct Pack {
     /// By id.
     pub biomes: Vec<PackBiome>,
     pub preview: Option<Vec<u8>>,
+    /// The sculpted stamps of the pack (WG-T3), registered in [`crate::stamps`]; every stamp the config refers to is among them.
+    pub stamps: Vec<PackStamp>,
     /// Things worth telling the person that did not stop the import (unknown files, a migration, an edited config).
     pub warnings: Vec<String>,
     /// The pack's config was written in an older config format and upgraded.
@@ -180,6 +191,19 @@ pub fn write_pack(cfg: &WorldgenConfig, meta: &PackMeta, created_by: &str, previ
     if let Some(png) = preview {
         check_png(png)?;
     }
+    // the stamps the config refers to travel in the pack (from the library, by sha)
+    let mut stamp_files: Vec<(String, std::sync::Arc<Vec<u8>>)> = Vec::new();
+    for r in crate::stamps::referenced(&cfg.gen) {
+        if stamp_files.iter().any(|(n, _)| *n == format!("{STAMP_DIR}{}.stamp", r.name)) {
+            return Err(PackError::Manifest(format!("two different stamps are both called \"{}\"", r.name)));
+        }
+        let bytes = crate::stamps::raw(&r.sha).ok_or_else(|| PackError::Manifest(format!("the stamp \"{}\" ({}) is not in the library", r.name, r.sha)))?;
+        stamp_files.push((format!("{STAMP_DIR}{}.stamp", r.name), bytes));
+    }
+    if stamp_files.len() > crate::stamps::MAX_PACK_STAMPS {
+        return Err(PackError::TooBig(format!("{} stamps (a pack holds at most {})", stamp_files.len(), crate::stamps::MAX_PACK_STAMPS)));
+    }
+    stamp_files.sort_by(|a, b| a.0.cmp(&b.0));
     let biomes: Vec<Value> = biome_list(&cfg.gen).iter().map(|b| json!({"name": b.name, "id": b.id, "title": b.title})).collect();
     let manifest = json!({
         "pack_format": PACK_FORMAT,
@@ -206,6 +230,9 @@ pub fn write_pack(cfg: &WorldgenConfig, meta: &PackMeta, created_by: &str, previ
     }
     let zip_err = |e: zip::result::ZipError| PackError::Zip(e.to_string());
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (entry, bytes) in &stamp_files {
+        entries.push((entry.as_str(), bytes.as_slice(), true));
+    }
     for (entry, bytes, deflate) in entries {
         let method = if deflate { zip::CompressionMethod::Deflated } else { zip::CompressionMethod::Stored };
         let options = zip::write::SimpleFileOptions::default()
@@ -278,6 +305,7 @@ pub fn read_pack_with(bytes: &[u8], first: u32, steps: &[MigrationStep]) -> Resu
     // names first: one unsafe name refuses the whole pack, whether we would read it or not
     let mut warnings = Vec::new();
     let mut known: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut stamp_entries: Vec<(String, usize)> = Vec::new();
     let mut seen = BTreeSet::new();
     for i in 0..archive.len() {
         let f = archive.by_index_raw(i).map_err(|e| PackError::Zip(e.to_string()))?;
@@ -289,6 +317,13 @@ pub fn read_pack_with(bytes: &[u8], first: u32, steps: &[MigrationStep]) -> Resu
             return Err(PackError::Zip(format!("the entry \"{name}\" is there twice")));
         }
         if f.is_dir() {
+            continue;
+        }
+        if name.starts_with(STAMP_DIR) && name.ends_with(".stamp") {
+            if f.size() > crate::stamps::MAX_STAMP_BYTES as u64 {
+                return Err(PackError::TooBig(format!("{name} is {} bytes (the limit is {})", f.size(), crate::stamps::MAX_STAMP_BYTES)));
+            }
+            stamp_entries.push((name[STAMP_DIR.len()..name.len() - ".stamp".len()].to_string(), i));
             continue;
         }
         match LIMITS.iter().find(|(n, _)| *n == name) {
@@ -318,6 +353,20 @@ pub fn read_pack_with(bytes: &[u8], first: u32, steps: &[MigrationStep]) -> Resu
     let biomes_bytes = read(BIOMES)?.ok_or(PackError::Missing(BIOMES))?;
     let preview = read(PREVIEW)?;
     drop(read);
+    if stamp_entries.len() > crate::stamps::MAX_PACK_STAMPS {
+        return Err(PackError::TooBig(format!("{} stamps (a pack holds at most {})", stamp_entries.len(), crate::stamps::MAX_PACK_STAMPS)));
+    }
+    let mut stamps = Vec::new();
+    for (name, i) in &stamp_entries {
+        if !crate::stamps::valid_name(name) {
+            return Err(PackError::Manifest(format!("\"{name}\" is not a stamp name")));
+        }
+        let f = archive.by_index(*i).map_err(|e| PackError::Zip(e.to_string()))?;
+        let mut data = Vec::new();
+        f.take(crate::stamps::MAX_STAMP_BYTES as u64 + 1).read_to_end(&mut data).map_err(|e| PackError::Zip(format!("{name}: {e}")))?;
+        let sha = crate::stamps::register(&data).map_err(|e| PackError::Manifest(format!("the stamp \"{name}\": {e}")))?;
+        stamps.push(PackStamp { name: name.clone(), sha });
+    }
 
     let manifest = parse_manifest(&manifest_bytes)?;
     let (config, biomes, migrated, more) = load_parts(&config_bytes, &biomes_bytes, manifest.config_format, &manifest.config_hash, first, steps)?;
@@ -325,7 +374,12 @@ pub fn read_pack_with(bytes: &[u8], first: u32, steps: &[MigrationStep]) -> Resu
     if let Some(png) = &preview {
         check_png(png)?;
     }
-    Ok(Pack { manifest, config, biomes, preview, warnings, migrated })
+    for r in crate::stamps::referenced(&config.gen) {
+        if !stamps.iter().any(|s| s.sha == r.sha) {
+            return Err(PackError::Manifest(format!("the config uses the stamp \"{}\" ({}) but the pack does not carry it", r.name, r.sha)));
+        }
+    }
+    Ok(Pack { manifest, config, biomes, preview, stamps, warnings, migrated })
 }
 
 /// The world gen part of a pack (the config text, `biomes.json`, the `config_format` and `config_hash` its manifest names): migrated, validated and

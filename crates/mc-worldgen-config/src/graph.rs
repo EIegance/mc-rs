@@ -21,6 +21,8 @@ pub const GRAPH_VERSION: u32 = 1;
 pub const MAX_GRAPH_NODES: usize = 48;
 /// The most noise-like nodes (`noise`, `noise3`, `cells`) in one graph.
 pub const MAX_NOISE_NODES: usize = 8;
+/// The most `scatter` nodes in one graph.
+pub const MAX_SCATTER_NODES: usize = 4;
 
 /// Where a graph is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,8 @@ pub enum NodeKind {
     NoiseMask,
     Rise,
     Peak,
+    /// WG-T3: scattered sculpted stamps (`Node::stamps`): heights in blocks in a terrain graph, the depth inside the stamp in a cave graph.
+    Scatter,
     OutGround,
     OutAir,
 }
@@ -129,7 +133,7 @@ const AB: &[InputSpec] = &[inp("a", "A", true), inp("b", "B", true)];
 const BIG: f64 = 100_000.0;
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 28] = [
+    pub const ALL: [NodeKind; 29] = [
         NodeKind::BiomeHeight,
         NodeKind::BiomeRoughness,
         NodeKind::InteriorDistance,
@@ -156,6 +160,7 @@ impl NodeKind {
         NodeKind::NoiseMask,
         NodeKind::Rise,
         NodeKind::Peak,
+        NodeKind::Scatter,
         NodeKind::OutGround,
         NodeKind::OutAir,
     ];
@@ -421,6 +426,18 @@ impl NodeKind {
             };
                 &S
             }
+            NodeKind::Scatter => {
+                const S: KindSpec = KindSpec {
+                    title: "Stamps",
+                    group: "Stamps",
+                    tip: "Sculpted stamps from the library, scattered on a lattice. Terrain: the stamps' heights in blocks (add them to the ground). Caves: how deep inside a stamp the block lies (above 0 = inside), 16 at most. The optional mask (0 to 1) scales the terrain heights.",
+                    domain: Both,
+                    inputs: &[inp("mask", "Mask", false)],
+                    params: &[],
+                    curve: false,
+                };
+                &S
+            }
             NodeKind::OutGround => {
                 const S: KindSpec = KindSpec {
                 title: "Ground output",
@@ -468,11 +485,14 @@ pub struct Node {
     /// Socket name -> the node whose value feeds it.
     #[serde(default, rename = "in", skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, u16>,
+    /// The scatter entries of a `scatter` node (WG-T3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stamps: Vec<crate::stamps::StampScatter>,
 }
 
 impl Node {
     pub fn new(id: u16, kind: NodeKind) -> Self {
-        Self { id, kind, p: BTreeMap::new(), curve: Vec::new(), inputs: BTreeMap::new() }
+        Self { id, kind, p: BTreeMap::new(), curve: Vec::new(), inputs: BTreeMap::new(), stamps: Vec::new() }
     }
 
     /// A parameter: the node's own value, else the spec's default (0 for an unknown key).
@@ -606,6 +626,9 @@ impl Graph {
         if self.nodes.iter().filter(|n| n.kind.is_noise()).count() > MAX_NOISE_NODES {
             err("nodes".into(), format!("at most {MAX_NOISE_NODES} noise nodes"));
         }
+        if self.nodes.iter().filter(|n| n.kind == NodeKind::Scatter).count() > MAX_SCATTER_NODES {
+            err("nodes".into(), format!("at most {MAX_SCATTER_NODES} stamp nodes"));
+        }
         let mut ids = std::collections::BTreeSet::new();
         for n in &self.nodes {
             if !ids.insert(n.id) {
@@ -636,6 +659,16 @@ impl Graph {
                 } else if ps.int && v.fract() != 0.0 {
                     err(format!("{p}.p.{k}"), format!("{} must be a whole number (got {v})", ps.label));
                 }
+            }
+            if n.kind == NodeKind::Scatter {
+                if n.stamps.is_empty() {
+                    err(format!("{p}.stamps"), "a stamp node needs at least one stamp entry".into());
+                }
+                for (path, m) in crate::stamps::list_problems(&format!("{p}.stamps"), &n.stamps) {
+                    err(path, m);
+                }
+            } else if !n.stamps.is_empty() {
+                err(format!("{p}.stamps"), format!("a {} node has no stamp entries", spec.title));
             }
             if n.kind == NodeKind::FadeY {
                 for (a, b) in [("in_from", "in_to"), ("out_from", "out_to")] {

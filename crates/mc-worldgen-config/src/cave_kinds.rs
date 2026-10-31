@@ -297,7 +297,7 @@ mod tests {
             let e = ExtraCarver::new(kind, false);
             let n = e.compiled_layers().len();
             match kind {
-                ExtraKind::Caverns | ExtraKind::NoiseCaves | ExtraKind::Shafts | ExtraKind::Rifts | ExtraKind::Geode | ExtraKind::Tubes => assert_eq!(n, 0, "{kind:?}"),
+                ExtraKind::Caverns | ExtraKind::NoiseCaves | ExtraKind::Shafts | ExtraKind::Rifts | ExtraKind::Geode | ExtraKind::Tubes | ExtraKind::Stamps => assert_eq!(n, 0, "{kind:?}"),
                 _ => assert!((1..=MAX_CAVE_LAYERS).contains(&n), "{kind:?}: {n}"),
             }
         }
