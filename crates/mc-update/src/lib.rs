@@ -67,6 +67,8 @@ pub enum UpdateError {
     Cancelled,
     /// The server answered badly or not at all.
     Server(String),
+    /// The server's address does not connect: the text is the whole message ("couldn't reach host:port: reason").
+    Unreachable(String),
 }
 
 impl std::fmt::Display for UpdateError {
@@ -83,6 +85,7 @@ impl std::fmt::Display for UpdateError {
             UpdateError::Changed => write!(f, "the server's update changed during the download"),
             UpdateError::Cancelled => write!(f, "cancelled"),
             UpdateError::Server(e) => write!(f, "server: {e}"),
+            UpdateError::Unreachable(e) => write!(f, "{e}"),
         }
     }
 }
