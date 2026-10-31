@@ -39,7 +39,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 37] = [
+pub const KEYS: [&str; 38] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
