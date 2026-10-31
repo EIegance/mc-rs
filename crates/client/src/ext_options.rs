@@ -188,7 +188,7 @@ impl Default for ExtOptions {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
-            stats_survival_only: false,
+            stats_survival_only: true,
             enchanting_rework: false,
             modern_trapdoors: true,
             mob_difficulty: false,
