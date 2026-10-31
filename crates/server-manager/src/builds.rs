@@ -385,7 +385,7 @@ mod tests {
         let s = Store::new(&t.path().join("app"));
         let files: [(&str, &[u8]); 2] = [("a.exe", b"aaa"), ("b.txt", b"bbb")];
         let src = make_src(t.path(), "suite-1-x", "1", "2026-10-31T10:00:00Z", &files);
-        assert!(s.publish(&src, Some(&ed25519::public_key(&[1; 32])), &mut |_, _| {}).unwrap_err().contains("signature"), "another key");
+        assert!(s.publish(&src, Some(&ed25519::public_key(&[1; 32])), &mut |_, _| {}).unwrap_err().contains("not signed"), "another key");
         assert!(s.publish(&src, None, &mut |_, _| {}).is_err(), "a build without a key");
         // a blob replaced by other bytes of the same length
         let sha = mc_update::sha::hex(&mc_update::sha::sha256(b"bbb"));
