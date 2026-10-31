@@ -50,10 +50,15 @@ struct Validator<'a> {
     defined: BTreeSet<i32>,
 }
 
-/// The block ids world generation can place: `1..=159` and `170..=173` (hay bale, carpet, hardened clay, coal block). Any other
-/// id stops the server with "block callbacks not ported yet" (`World::can_place_id`, which a test in mc-core pins to this).
+/// The backport ids (200..=231) that are registered blocks: `World::can_place_id` places them. A test in mc-core pins this list to the
+/// registry (a new backport block joins it there).
+pub const PLACEABLE_BACKPORT_IDS: [i32; 6] = [200, 201, 202, 203, 204, 205];
+
+/// The block ids world generation can place: `1..=159` and `170..=173` (the 1.6.4 blocks, hay bale, carpet, hardened clay, coal block; 0 is
+/// air, the "none" of the fields that name a block) and [`PLACEABLE_BACKPORT_IDS`]. Any other id is refused by the validator with the list.
+/// `World::can_place_id` (a test in mc-core pins this to it) places the same ids; the chunks keep the id as an unsigned byte (ids 128..=158 included).
 pub fn is_generatable_block(id: i32) -> bool {
-    (1..=159).contains(&id) || (170..=173).contains(&id)
+    (1..=159).contains(&id) || (170..=173).contains(&id) || PLACEABLE_BACKPORT_IDS.contains(&id)
 }
 
 const MAX_Y: i32 = 256;
@@ -174,7 +179,7 @@ impl Validator<'_> {
     /// A block the generator places (an ore, the gravel patch block): one the server can set during generation.
     fn block(&mut self, path: &str, v: i32) {
         if !is_generatable_block(v) {
-            self.err(path, format!("block id {v} cannot be placed by the generator (usable ids: 1..=159 and 170..=173, the blocks of Minecraft 1.6.4 whose placement is ported)"));
+            self.err(path, format!("block id {v} cannot be placed by the generator (usable ids: 1..=159 and 170..=173, the blocks of Minecraft 1.6.4 whose placement is ported, and the backport blocks 200..=205)"));
         }
     }
 
@@ -565,7 +570,8 @@ impl Validator<'_> {
             if let Some(sz) = r.size {
                 match r.feature {
                     FeatureKind::Ore => self.int(&format!("{q}.size"), sz, 1, 64),
-                    _ => self.int(&format!("{q}.size"), sz, 1, MAX_SAFE_PATCH),
+                    // (a patch of size 1 or 2 has no radius draw: `nextInt(size - 2)` needs a bound above 0, see DISC_WHY)
+                    _ => self.int_because(&format!("{q}.size"), sz, 3, MAX_SAFE_PATCH, DISC_WHY),
                 }
             }
         }

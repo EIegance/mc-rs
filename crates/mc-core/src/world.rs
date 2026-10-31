@@ -3278,7 +3278,11 @@ mod wg_perf1_tests {
         }
         // the config validator's lists (patch sizes, placeable blocks) are this file's
         for id in 0..4096 {
-            assert_eq!(mc_worldgen_config::is_generatable_block(id), id >= 1 && PLACEABLE.contains(&id), "generatable {id}");
+            let placeable_backport = mc_worldgen_config::PLACEABLE_BACKPORT_IDS.contains(&id);
+            assert_eq!(mc_worldgen_config::is_generatable_block(id), (id >= 1 && PLACEABLE.contains(&id)) || placeable_backport, "generatable {id}");
+            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || placeable_backport, "placeable {id}");
+            // the backport list is the registry's: the blocks 200..=231 the registry knows are the ones the config may place
+            assert_eq!(crate::bp_ext::blocks::is_block(id), placeable_backport, "registered backport {id}");
             assert_eq!(
                 mc_worldgen_config::placing_reads_neighbours(id),
                 in_bitmap(&ADDED_CALLBACK_MAP, id) && id != 12 && id != 13,

@@ -55,6 +55,8 @@ mod interior;
 mod shaping;
 #[cfg(test)]
 mod tall_tests;
+#[cfg(test)]
+mod id_tests;
 pub use blend_gen::BlendLink;
 use blend_gen::CarvePlan;
 
