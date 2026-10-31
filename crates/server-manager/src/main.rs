@@ -10,6 +10,7 @@
 mod client_update;
 mod console;
 mod ext_pages;
+mod firewall;
 mod launch;
 #[cfg(test)]
 mod live_tests;
@@ -118,6 +119,8 @@ struct App {
     history: Vec<String>,
     history_pos: Option<usize>,
     closing: bool,
+    /// Windows Firewall rule of mc_serve.exe: status line, "Allow..." dialog.
+    firewall: firewall::Firewall,
     /// MC_MANAGER_SHOT=file.png: save a screenshot of the window after a moment and close (for checking the layout).
     shot: Option<(PathBuf, u32)>,
 }
@@ -127,7 +130,10 @@ impl App {
         let layout = Layout::discover();
         let _ = std::fs::create_dir_all(&layout.servers_dir);
         let profiles = profiles::list(&layout.servers_dir);
+        let mut firewall = firewall::Firewall::new(layout.mc_serve.clone(), &layout.app_dir);
+        firewall.begin_check();
         let mut app = Self {
+            firewall,
             layout,
             profiles,
             selected: None,
@@ -218,6 +224,8 @@ impl App {
             Some(v) if v.name == name => v.settings.clone(),
             _ => profiles::ProfileSettings::load(&dir),
         };
+        // the firewall dialog (first start, or after an update changed mc_serve.exe) when other computers are meant to join
+        self.firewall.on_server_start(firewall::listens_beyond_loopback(&settings.host));
         let ctx2 = ctx.clone();
         let result = launch::server_command(&self.layout, &dir, &settings).and_then(|cmd| ServerProcess::spawn(cmd, move || ctx2.request_repaint()));
         match result {
@@ -562,6 +570,94 @@ impl App {
         }
     }
 
+    /// "Firewall: allowed / not allowed - Allow..." (Windows only).
+    fn firewall_line(&mut self, ui: &mut egui::Ui, name: &str) {
+        use firewall::{Status, Verdict};
+        if self.firewall.status == Status::Unsupported {
+            return;
+        }
+        let host = self.view.as_ref().filter(|v| v.name == name).map(|v| v.settings.host.clone()).unwrap_or_else(|| profiles::ProfileSettings::load(&self.layout.profile_dir(name)).host);
+        egui::Panel::top("firewall-line").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let allow_button = |ui: &mut egui::Ui, fw: &mut firewall::Firewall| {
+                    if ui.add_enabled(!fw.busy, egui::Button::new("Allow...").small()).on_hover_text("Adds a Windows Firewall rule for mc_serve.exe (asks for administrator rights).").clicked() {
+                        fw.dialog = true;
+                    }
+                };
+                ui.weak("Firewall:");
+                match self.firewall.status.clone() {
+                    Status::Unsupported => {}
+                    Status::Checking => {
+                        ui.spinner();
+                        ui.weak("checking ...");
+                    }
+                    Status::Failed(e) => {
+                        ui.colored_label(WARN, "could not be checked");
+                        ui.weak(e);
+                    }
+                    Status::Known(Verdict::Allowed) => {
+                        ui.colored_label(OK, "allowed");
+                    }
+                    Status::Known(v) if !firewall::listens_beyond_loopback(&host) => {
+                        ui.weak(format!("{} (this server listens on this computer only)", if v == Verdict::Blocked { "blocked" } else { "not allowed" }));
+                    }
+                    Status::Known(v) => {
+                        ui.colored_label(WARN, if v == Verdict::Blocked { "blocked by a rule - other players cannot join" } else { "not allowed - other players cannot join" });
+                        allow_button(ui, &mut self.firewall);
+                    }
+                }
+                if self.firewall.busy {
+                    ui.spinner();
+                }
+                if let Some((ok, m)) = &self.firewall.message {
+                    ui.colored_label(if *ok { OK } else { ERR }, m);
+                }
+            });
+            ui.add_space(2.0);
+        });
+    }
+
+    /// The firewall question: our own dialog, then the UAC prompt of the elevated netsh call.
+    fn firewall_dialog(&mut self, ctx: &egui::Context) {
+        if !self.firewall.dialog {
+            return;
+        }
+        let blocked = self.firewall.reason == Some(firewall::Reason::Blocked) || self.firewall.status == firewall::Status::Known(firewall::Verdict::Blocked);
+        let exe = self.firewall.exe_text().unwrap_or_default();
+        let (mut allow, mut later) = (false, false);
+        egui::Window::new("Windows Firewall").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label("Allow the MC-RS server through Windows Firewall so other players can join?");
+            ui.add_space(4.0);
+            if blocked {
+                ui.colored_label(WARN, "A Windows Firewall rule currently blocks this program. Allow replaces it with an allow rule.");
+            }
+            ui.weak(exe);
+            ui.add_space(4.0);
+            ui.weak("Windows asks for administrator rights once. Only this program is allowed, on private and public networks.");
+            if let Some((false, m)) = &self.firewall.message {
+                ui.colored_label(ERR, m);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.firewall.busy, egui::Button::new("Allow (needs admin)")).clicked() {
+                    allow = true;
+                }
+                if ui.add_enabled(!self.firewall.busy, egui::Button::new("Not now")).clicked() {
+                    later = true;
+                }
+                if self.firewall.busy {
+                    ui.spinner();
+                }
+            });
+        });
+        if allow {
+            self.firewall.allow();
+        } else if later {
+            self.firewall.decline();
+        }
+    }
+
     fn console_tab(&mut self, ui: &mut egui::Ui, name: &str) {
         let console = self.console_of(name);
         let running = self.procs.contains_key(name);
@@ -573,6 +669,7 @@ impl App {
                 ui.add_space(2.0);
             });
         }
+        self.firewall_line(ui, name);
         egui::Panel::bottom("console-input").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -683,6 +780,9 @@ impl eframe::App for App {
         }
         self.poll_processes(ctx);
         self.poll_tasks();
+        if self.firewall.poll() || self.firewall.busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
         self.screenshot(ctx);
 
         egui::Panel::bottom("status").show(ui, |ui| {
@@ -773,6 +873,7 @@ impl eframe::App for App {
         });
 
         self.dialogs(ctx);
+        self.firewall_dialog(ctx);
         if !self.procs.is_empty() || !self.tasks.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
