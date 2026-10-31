@@ -339,7 +339,7 @@ pub(crate) fn update_with(
         cancelled(cancel)?;
         cur = f.path.clone();
         let blob = blobs_dir.join(&f.sha256);
-        if blob.is_file() && std::fs::metadata(&blob).map(|m| m.len()) == Ok(f.size) && bundle::file_sha256(&blob).map(|h| hex(&h) == f.sha256).unwrap_or(false) {
+        if blob.is_file() && std::fs::metadata(&blob).map(|m| m.len() == f.size).unwrap_or(false) && bundle::file_sha256(&blob).map(|h| hex(&h) == f.sha256).unwrap_or(false) {
             done += f.size;
             emit(Phase::Downloading, done, &cur, progress);
             continue;
