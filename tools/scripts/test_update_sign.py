@@ -114,5 +114,92 @@ class SignTests(unittest.TestCase):
             self.assertEqual(pf.check_zip(out), [], "the friend zip stays clean with the bundle in it")
 
 
+class SuiteTests(unittest.TestCase):
+    """INST-1: dist/suite-<version>-<commit8>/ from a (fake) personal zip."""
+
+    def fake_zip(self, d):
+        z = d / "p.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("MC-RS/mc-client.exe", b"client")
+            f.writestr("MC-RS/mc-launcher.exe", b"launcher")
+            f.writestr("MC-RS/vendor-private/1.6.4/client.jar", b"jar")
+            f.writestr("MC-RS/vendor-private/backports/same.ogg", b"jar")  # same content, two paths: one blob
+            f.writestr("MC-RS/README.txt", b"readme")
+            f.writestr("MC-RS/VERSION", b"version 1")
+            f.writestr("MC-RS/run/launcher.json", b"{}")
+            f.writestr("MC-RS/updates/client-0.7.0.mcu", b"mcu")
+            f.writestr("MC-RS/data/saves/x", b"precious")
+            f.writestr("OTHER/ignored.txt", b"x")
+        return z
+
+    def test_the_suite_folder_is_signed_complete_and_has_no_user_data(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            key = d / "k" / "update-signing.key"
+            pub = u.keygen(key)
+            (d / "pub.txt").write_text(pub.hex(), encoding="ascii")
+            z = self.fake_zip(d)
+            out, problem = u.package_suite(d / "dist", z, "0.7.0", "abcd1234", notes="what is new", label="t", key_file=key, pubkey_file=d / "pub.txt")
+            self.assertIsNone(problem)
+            self.assertEqual(out.name, "suite-0.7.0-abcd1234")
+            m, why = u.verify_suite(out, pub)
+            self.assertIsNone(why)
+            self.assertEqual((m["format"], m["name"], m["version"], m["commit"], m["notes"]), (1, "Minecraft 1.6.4 RS", "0.7.0", "abcd1234", "what is new"))
+            self.assertEqual(m["compat"], u.read_compat())
+            self.assertTrue(m["created"].endswith("Z"))
+            self.assertEqual([e["path"] for e in m["files"]],
+                             ["README.txt", "VERSION", "mc-client.exe", "mc-launcher.exe", "vendor-private/1.6.4/client.jar", "vendor-private/backports/same.ogg"])
+            self.assertEqual(len(list((out / "files").iterdir())), 5, "content-addressed: equal files share a blob")
+            self.assertFalse(any(e["path"].split("/")[0] in ("data", "run", "updates", "game", "servers") for e in m["files"]))
+            self.assertIsNone(u.verify_suite(out, u.public_key(bytes(32)))[0], "another key")
+            # a tampered blob and a tampered manifest are caught
+            blob = out / "files" / m["files"][2]["sha256"]
+            blob.write_bytes(b"evil")
+            self.assertIn("hash", u.verify_suite(out, pub)[1])
+            blob.write_bytes(b"client")
+            self.assertIsNone(u.verify_suite(out, pub)[1])
+            (out / "manifest.json").write_bytes((out / "manifest.json").read_bytes().replace(b"0.7.0", b"9.9.9"))
+            self.assertIn("signature", u.verify_suite(out, pub)[1])
+
+    def test_no_key_skips_with_the_same_warning_and_a_wrong_public_key_is_flagged(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            z = self.fake_zip(d)
+            with contextlib.redirect_stderr(io.StringIO()):
+                out, problem = u.package_suite(d / "dist", z, "0.7.0", "abcd1234", label="t", key_file=d / "none.key", pubkey_file=d / "pub.txt")
+            self.assertIsNone(out)
+            self.assertIn("no update signing key", problem)
+            self.assertFalse((d / "dist").exists())
+            key = d / "k" / "update-signing.key"
+            u.keygen(key)
+            (d / "pub.txt").write_text("00" * 32, encoding="ascii")
+            with contextlib.redirect_stderr(io.StringIO()):
+                out, problem = u.package_suite(d / "dist", z, "0.7.0", "abcd1234", label="t", key_file=key, pubkey_file=d / "pub.txt")
+            self.assertIn("WRONG PUBLIC KEY", problem)
+
+    def test_paths_mirror_the_rust_rules(self):
+        for bad in ["data/x", "Data", "../x", "a/../x", "/abs", "C:/x", "a\b", "", "a//b", ".staging/x", "x.", "suite-installed.json"]:
+            self.assertFalse(u.suite_valid_path(bad), bad)
+        for ok in ["mc-client.exe", "vendor-private/1.6.4/client.jar", "database/x"]:
+            self.assertTrue(u.suite_valid_path(ok), ok)
+        with tempfile.TemporaryDirectory() as d:
+            z = Path(d) / "bad.zip"
+            with zipfile.ZipFile(z, "w") as f:
+                f.writestr("MC-RS/a/../evil.exe", b"x")
+            with self.assertRaises(SystemExit):
+                u.suite_members(z)
+
+    def test_a_rebuilt_folder_replaces_the_old_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            z = self.fake_zip(d)
+            seed = bytes(range(32))
+            u.build_suite(d / "s", z, "1", "c", 3, seed)
+            (d / "s" / "stale").write_text("x")
+            u.build_suite(d / "s", z, "1", "c", 3, seed)
+            self.assertFalse((d / "s" / "stale").exists())
+            self.assertFalse((d / "s.tmp").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
