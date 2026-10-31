@@ -36,6 +36,8 @@ mod schema;
 mod shell;
 mod entities_ui;
 mod loot_ui;
+mod sculpt;
+mod stamps_ui;
 mod structures_ui;
 mod decoration_ui;
 mod interior_ui;
@@ -211,6 +213,7 @@ struct App {
     ents: entities_ui::EntityContent,
     /// ST-6: the loot tables of the pack (the Loot page).
     loot: loot_ui::LootPage,
+    stamps: stamps_ui::StampsPage,
     /// MC_STUDIO_EXPORT_TO=<.mcwg>: once the map is drawn, export the open config (with the map as preview) there and close (a test of the export).
     export_to: Option<PathBuf>,
     /// ST-1: sidebar, search, dock size, history and help windows.
@@ -333,6 +336,7 @@ impl App {
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
+            stamps: stamps_ui::StampsPage::default(),
             export_to: None,
             shell: Shell::default(),
         };
@@ -1219,6 +1223,11 @@ impl eframe::App for App {
                         shell::SPAWNS_ENTRY => ents.show_spawns(ui, &env),
                         _ => ents.show_textures(ui, &env),
                     });
+                } else if i == shell::STAMPS_ENTRY {
+                    let env = stamps_ui::Env { read_only, doc: self.editor.doc() };
+                    let stamps = &mut self.stamps;
+                    let more = egui::ScrollArea::vertical().id_salt("stamps-page").auto_shrink([false, false]).show(&mut mui, |ui| stamps.show(ui, &env)).inner;
+                    ops.extend(more);
                 } else if i == shell::LOOT_ENTRY {
                     let env = loot_ui::Env {
                         read_only,
@@ -2035,6 +2044,7 @@ mod tests {
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
+            stamps: stamps_ui::StampsPage::default(),
             export_to: None,
             shell: Shell::default(),
         };
@@ -2189,6 +2199,7 @@ mod tests {
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
+            stamps: stamps_ui::StampsPage::default(),
             export_to: None,
             shell: Shell::default(),
         };

@@ -205,6 +205,7 @@ fn kind_text(kind: ExtraKind) -> (&'static str, &'static str, &'static str, &'st
         ExtraKind::Geode => ("Rooms per chunk", "How many crystal rooms start in every chunk (0.03 = one chunk in thirty).", "Outer radius (blocks)", "The radius of the room with its shell.", "per chunk"),
         ExtraKind::Recipe => ("Not used", "A recipe's cells come from its layers.", "Not used", "A recipe's cells come from its layers.", ""),
         ExtraKind::FluidZone => ("Area share", "The share of the area that lies in a flooded zone.", "Not used", "A fluid zone has no size of its own; see the zone width.", "of the area"),
+        ExtraKind::Stamps => ("Not used", "How often the stamps appear is set per stamp entry below.", "Not used", "The size comes from the stamp and the entry's size range.", ""),
     }
 }
 
@@ -230,6 +231,7 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                 ExtraKind::Recipe if e.get("graph").is_some() => "node graph".to_string(),
                 ExtraKind::Recipe => format!("{} layers", e.get("recipe").and_then(Value::as_array).map_or(0, Vec::len)),
                 ExtraKind::FluidZone => format!("{} {unit}", num(f("frequency"))),
+                ExtraKind::Stamps => format!("{} stamp entries", e.get("stamps").and_then(Value::as_array).map_or(0, Vec::len)),
                 _ => format!("{} {unit}, size {}", num(f("frequency")), num(f("size"))),
             };
             let mut head = RichText::new(format!("{}{}   {}, {}{}..{}", kind.title(), if on { "" } else { " (off)" }, numbers, if deep { "rows " } else { "y " }, f("min_y") as i64, f("max_y") as i64));
@@ -244,10 +246,10 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                 egui::Grid::new((root.as_str(), "grid", i)).num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
                     let p = |k: &str| format!("{root}[{i}].{k}");
                     field(ui, cx, ops, &p("enabled"), "On", "Off = this carver does nothing (kept in the list).", Kind::Bool, String::new());
-                    if kind != ExtraKind::Recipe {
+                    if !matches!(kind, ExtraKind::Recipe | ExtraKind::Stamps) {
                         field(ui, cx, ops, &p("frequency"), fq_label, fq_tip, float_kind(fl, fh), format!("({} to {})", num(fl), num(fh)));
                     }
-                    if !matches!(kind, ExtraKind::Recipe | ExtraKind::FluidZone) {
+                    if !matches!(kind, ExtraKind::Recipe | ExtraKind::FluidZone | ExtraKind::Stamps) {
                         field(ui, cx, ops, &p("size"), sz_label, sz_tip, float_kind(sl, sh), format!("({} to {})", num(sl), num(sh)));
                     }
                     crate::caves2_ui::kind_rows(ui, cx, ops, &root, i, kind);
@@ -265,6 +267,11 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                     if !crate::graph_ui::carver_section(ui, cx, ops, &root, i) {
                         crate::caves2_ui::recipe_editor(ui, cx, ops, &root, i);
                     }
+                }
+                if kind == ExtraKind::Stamps {
+                    // (WG-T3) cave rooms and tunnels from the stamp library
+                    ui.label(RichText::new("Stamps to scatter").strong());
+                    crate::stamps_ui::scatter_section(ui, (root.as_str(), "stamps", i), !cx.read_only, cx.cur, &format!("{root}[{i}].stamps"), false, crate::stamps_ui::carver_owner(i), 0, ops);
                 }
                 if kind.is_field() {
                     crate::caves2_ui::slice_preview(ui, e, (root.as_str(), i), accent(ui));

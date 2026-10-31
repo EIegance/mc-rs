@@ -717,6 +717,13 @@ pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
         if list[sel].get("base_height").is_some() {
             crate::graph_ui::biome_section(ui, cx, ops, sel);
             ui.add_space(4.0);
+            // (WG-T3) sculpted stamps scattered over the ground
+            let n = crate::model::get(cx.cur, &format!("{p}.stamps")).and_then(Value::as_array).map_or(0, Vec::len);
+            let owner = crate::model::get(cx.cur, &format!("{p}.id")).and_then(Value::as_i64).unwrap_or(0) as u64;
+            egui::CollapsingHeader::new(RichText::new(if n == 0 { "Sculpted stamps".to_string() } else { format!("Sculpted stamps ({n})") }).strong()).id_salt(("band-stamps", sel)).default_open(n > 0).show(ui, |ui| {
+                crate::stamps_ui::scatter_section(ui, ("band-stamps", sel), !cx.read_only, cx.cur, &format!("{p}.stamps"), true, owner, 0, ops);
+            });
+            ui.add_space(4.0);
         }
         egui::CollapsingHeader::new(RichText::new("Decoration (attempts per chunk in the band)").strong()).id_salt(("band-deco", sel)).default_open(crate::decoration_ui::hook_open()).show(ui, |ui| {
             ui.weak("A decoration attempt that lands in the band runs only if its count here is above 0. Decimals are a chance (0.5 = every second chunk).");

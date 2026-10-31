@@ -110,6 +110,11 @@ impl Stamp {
         Self { shape, poly }
     }
 
+    /// The path's curve as a polyline of `[x, y, z, radius]` (empty for the other kinds).
+    pub fn path_poly(&self) -> &[[f64; 4]] {
+        &self.poly
+    }
+
     /// A flat height stamp (all zero).
     pub fn flat_height(side: usize, cell: u8) -> Self {
         Self::new(Shape::Height { w: side, h: side, cell, unit: 8, samples: vec![0; side * side] })

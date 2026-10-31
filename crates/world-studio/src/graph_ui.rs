@@ -1114,6 +1114,20 @@ fn node_rows(ui: &mut Ui, cx: &Cx, o: &Owner, g: &Graph, id: u16, _ops: &mut Vec
             out = Some(c);
         }
     }
+    if n.kind == NodeKind::Scatter {
+        // (WG-T3) the stamps the node scatters
+        ui.label("Stamps");
+        let terrain = o.domain == GraphDomain::Terrain;
+        let owner = if terrain { o.index as u64 } else { 0x2_0000 + o.index as u64 };
+        let mut list = n.stamps.clone();
+        if crate::stamps_ui::scatter_rows(ui, ("graph-stamps", o.path.as_str(), id), edit, &mut list, terrain, owner, 1000 + id as u32 * 8) {
+            let mut c = out.take().unwrap_or_else(|| g.clone());
+            if let Some(node) = c.nodes.iter_mut().find(|x| x.id == id) {
+                node.stamps = list;
+            }
+            out = Some(c);
+        }
+    }
     out
 }
 
