@@ -796,12 +796,11 @@ mod tests {
         let r = render(200).expect("a row for the stonecutter");
         assert!(table::by_id(200).is_none(), "the generated table is the original's");
         assert_eq!((r.render_type, r.render_layer, r.is_cube, r.solid_render, r.shape), (0, 0, true, true, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
-        // bottom, top, north and south (the side), west and east (the other side): the same for every metadata
+        // bottom, top, and the side on the faces along the facing: north / south for the even metadata (0 south, 2 north), west / east for the odd ones
         for meta in 0..16 {
-            assert_eq!(
-                [0, 1, 2, 3, 4, 5].map(|f| r.sprite(f, meta).unwrap()),
-                ["bp_stonecutter_bottom", "bp_stonecutter_top", "bp_stonecutter_side", "bp_stonecutter_side", "bp_stonecutter_other_side", "bp_stonecutter_other_side"]
-            );
+            let (z, x) = ("bp_stonecutter_side", "bp_stonecutter_other_side");
+            let (z, x) = if meta & 1 == 0 { (z, x) } else { (x, z) };
+            assert_eq!([0, 1, 2, 3, 4, 5].map(|f| r.sprite(f, meta).unwrap()), ["bp_stonecutter_bottom", "bp_stonecutter_top", z, z, x, x], "meta {meta}");
         }
         // the manifest: the four block textures from the Bedrock samples, each with a vanilla sprite as the fallback (an alias: no new pixels)
         let blocks: Vec<_> = mc_backports::assets::entries_for("bp_stonecutter").filter(|e| e.dest.starts_with("textures/blocks/")).collect();
