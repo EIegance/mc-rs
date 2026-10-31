@@ -164,7 +164,7 @@ pub fn judge_handle(book: &Book, key: Option<SectionKey>, handle: u32, layer: us
 /// The sections of the book whose ranges are not inside an arena that exists. `buffer_capacity(region, layer)` is the vertices the buffer behind the
 /// arena holds (None: no buffer yet); `waiting(slot, layer)` whether the layer's upload is still pending (its buffer may be made by it).
 pub fn check_book(book: &Book, buffer_capacity: impl Fn(RegionKey, usize) -> Option<u32>, waiting: impl Fn(u32, usize) -> bool) -> Vec<(SectionKey, Fault)> {
-    check_book_in(book, 0, book.slot_count(), buffer_capacity, waiting)
+    check_book_in(book, 0, u32::try_from(book.slot_count()).unwrap_or(u32::MAX), buffer_capacity, waiting)
 }
 
 /// [`check_book`] for the sections in the table slots `from..to` (the audit takes the book in steps of a frame each, so no frame pays for all of it).

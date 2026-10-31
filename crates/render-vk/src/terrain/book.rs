@@ -230,11 +230,6 @@ impl Book {
         self.slots.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|r| (i as u32, r)))
     }
 
-    /// The table slots there are (live or free): the audit walks them in steps.
-    pub fn slot_count(&self) -> u32 {
-        self.slots.len().min(u32::MAX as usize) as u32
-    }
-
     /// The live sections among the table slots `from..to`, with their slots.
     pub fn live_sections_in(&self, from: u32, to: u32) -> impl Iterator<Item = (u32, &SectionRec)> {
         let (from, to) = (from as usize, (to as usize).min(self.slots.len()));
