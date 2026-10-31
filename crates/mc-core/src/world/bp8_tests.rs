@@ -288,8 +288,8 @@ fn a_modern_boat_splashes_where_a_1_6_4_boat_does_and_is_otherwise_silent() {
         w.heard.iter().filter(|e| matches!(e, EntityEvent::Sound { name: "liquid.splash", .. })).count()
     };
     let vanilla = splashes(Backports::none());
-    let modern = splashes(modern());
-    assert!(modern >= vanilla.min(1) && modern <= vanilla.max(1) * 3, "1.6.4 splashes {vanilla} times, modern {modern}");
+    let modern_splashes = splashes(modern());
+    assert!(modern_splashes >= vanilla.min(1) && modern_splashes <= vanilla.max(1) * 3, "1.6.4 splashes {vanilla} times, modern {modern_splashes}");
     // and nothing else sounds while it floats and sails: no step, no paddle sound
     let (mut w, p) = lake(modern());
     w.log_sounds = true;
