@@ -34,10 +34,11 @@ pub const UNDER_WATER_FRICTION: f32 = 0.45;
 pub const LAND_FRICTION: f32 = 0.6;
 /// What the buoyancy adds to the vertical velocity per unit of the submerged part (`0.04 / 0.65`).
 pub const BUOYANCY: f64 = 0.04 / 0.65;
-/// How deep the bottom of the hull rests under the surface: 1.6.4's (five buoyancy slices, shifted down 0.125, flip from sinking to rising at the third
-/// slice: the box bottom 0.115 under the surface). Modern's own balance is 0.65 of the height under (0.39 for this 0.6 hull), which sat the hull
-/// 0.27 lower than the 1.6.4 boat the player knows (play-test 2026-10-31: "the boat is in the water").
-pub const REST_DEPTH: f64 = 0.12;
+/// How deep the bottom of the hull rests under the surface: 1.6.4's boat (five buoyancy slices) floats with the bottom of its box at the surface
+/// (measured over 100 ticks in still water: 0.003 under it), so the hull stands out of the water; a little under it keeps the balance off the
+/// edge of "in water". Modern's own balance is 0.65 of the height under (0.39 for this 0.6 hull), which sat the hull 0.36 lower than the 1.6.4
+/// boat the player knows (play-test 2026-10-31: "the boat is in the water").
+pub const REST_DEPTH: f64 = 0.03;
 /// The equilibrium share of the height under the surface in modern's formula (`BUOYANCY` against gravity).
 const BALANCE: f64 = 0.04 / BUOYANCY;
 /// The top horizontal speed on the water with `W` held: the push over `1 - friction`.
@@ -286,7 +287,7 @@ mod tests {
         // the vertical velocity is zero where the hull's bottom is REST_DEPTH under the surface (1.6.4's float height, not modern's 0.39)
         let (_, vy) = float(Status::InWater, REST_DEPTH, 0.0, 0.6, 0.0, LAND_FRICTION, false);
         assert!(vy.abs() < 1e-9, "{vy}");
-        assert!(REST_DEPTH < 0.65 * 0.6 - 0.2, "well above modern's resting depth");
+        assert!(REST_DEPTH < 0.65 * 0.6 - 0.3, "well above modern's resting depth");
         // lower it and it rises, raise it and it sinks
         assert!(float(Status::InWater, 0.6, 0.0, 0.6, 0.0, LAND_FRICTION, false).1 > 0.0);
         assert!(float(Status::InWater, 0.01, 0.0, 0.6, 0.0, LAND_FRICTION, false).1 < 0.0);
