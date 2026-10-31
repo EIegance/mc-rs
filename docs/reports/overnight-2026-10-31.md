@@ -1,7 +1,7 @@
 # Overnight report, 2026-10-31
 
 **Build: v0.6.25 is not packaged yet** - it follows as soon as 4 screenshot scenes are fixed (below); I'll send it when it's in `dist/`.
-Checks: the full test gate passed 15,451 of 15,453 tests (the 2 were the new tab-ping test timing out by 1 ms on the busy VM - its bound is now 15 ms). The screenshot pass failed 4 of 414: Video Settings x2 (the new Max Framerate slider replaces vanilla's button; one scene was masked, two weren't) and the multiplayer server list x2 (the "Can't connect" state changed - a code bug, being fixed).
+Checks: the full test gate passed 15,451 of 15,453 tests (the 2 were the new tab-ping test timing out by 1 ms on the busy VM - its bound is now 15 ms). The screenshot pass failed 4 of 414: Video Settings x2 (the new Max Framerate slider replaces vanilla's button; one scene was masked, two weren't) and the multiplayer server list x2 (the "Can't connect" state changed - probably a code change from tonight, being fixed).
 Usage: weekly 41 % -> 43 % overnight, kept on the even line to ~95 % at Tuesday's reset (no 5-hour cap any more).
 
 ## Your playtest notes, fixed (all on main)
