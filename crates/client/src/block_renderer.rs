@@ -1839,7 +1839,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         }
         self.update_shape(id, x, y, z);
         match var5 {
-            // `bp_observer` (203): its side texture is turned when it looks up or down
+            // `bp_observer` (203): its model is turned as a whole per facing (`tesselate_observer`)
             0 if id == 203 => self.tesselate_observer(id, x, y, z),
             0 if self.buried_plain_cube(id, x, y, z) => {
                 // SOD-23: every face is culled (`tesselate_block` would test the six, draw none and return false); what it leaves behind is
@@ -1957,7 +1957,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         var6
     }
 
-    /// The observer (`bp_observer`): a cube whose faces take `backport_blocks::observer_face_rotations` of its facing.
+    /// The observer (`bp_observer`): a cube whose faces take `backport_blocks::observer_face_rotations` of its facing (the whole model's turn).
     fn tesselate_observer(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
         let facing = self.world.get_metadata(x, y, z) & 7;
         let r = crate::backport_blocks::observer_face_rotations(facing);
@@ -1965,8 +1965,9 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         self.top_face_rotation = r[1];
         self.north_face_rotation = r[2];
         self.south_face_rotation = r[3];
-        self.west_face_rotation = r[4];
-        self.east_face_rotation = r[5];
+        // as in vanilla 1.6.4, `tesselate_west_face` reads `east_face_rotation` and `tesselate_east_face` reads `west_face_rotation`
+        self.east_face_rotation = r[4];
+        self.west_face_rotation = r[5];
         let drew = self.tesselate_block(id, x, y, z);
         self.clear_rotations();
         drew

@@ -49,19 +49,44 @@ pub fn stonecutter_sprite(face: usize, meta: i32) -> &'static str {
 
 const OBSERVER_FIRST: usize = 34;
 
-/// The sprite of the face `face` (0 bottom, 1 top, 2..5 the sides: the piston's direction numbers) of an observer with metadata `meta` (bits 0..2 the
-/// side it watches, bit 8 pulsing): the eyes on the watching side, the output (lit while pulsing) on the opposite one, the top texture above and below a
-/// sideways observer and the plain side texture elsewhere. (The sprites are not turned for an observer that looks up or down.)
+/// The observer's model turned as a whole, per facing (the piston's numbering: 0 down .. 5 east). For each world face (0 down, 1 up, 2 north, 3 south,
+/// 4 west, 5 east): the model face the turn carries onto it (0 down, 1 up, 2 north = front, 3 south = back, 4 west, 5 east = sides) and the turn in
+/// degrees, clockwise seen from outside ([`observer_turn_degrees`]). Rules: the modern `blockstates/observer.json` turns the one model north none,
+/// east y 90, south y 180, west y 270, down x 90, up x 270 (the front faces the facing), with `uvlock` off, so each texture turns with its face. A
+/// turn maps north -> east -> south -> west under y (clockwise seen from above) and north -> down, down -> south, south -> up, up -> north under x 90.
+const OBSERVER_TURNS: [[(usize, i32); 6]; 6] = [
+    [(2, 0), (3, 0), (1, 180), (0, 180), (4, 270), (5, 90)],
+    [(3, 180), (2, 180), (0, 0), (1, 0), (4, 90), (5, 270)],
+    [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0)],
+    [(0, 180), (1, 180), (3, 0), (2, 0), (5, 0), (4, 0)],
+    [(0, 90), (1, 270), (5, 0), (4, 0), (2, 0), (3, 0)],
+    [(0, 270), (1, 90), (4, 0), (5, 0), (3, 0), (2, 0)],
+];
+
+/// The model face and the turn of world face `face` of an observer watching `facing` ([`OBSERVER_TURNS`]); a stray facing (6, 7) is unturned.
+fn observer_placement(facing: i32, face: usize) -> (usize, i32) {
+    match usize::try_from(facing).ok().and_then(|f| OBSERVER_TURNS.get(f)) {
+        Some(row) => row[face],
+        None => (face, 0),
+    }
+}
+
+/// The turn of the texture of face `face` (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east) of an observer that watches `facing`, in degrees
+/// clockwise seen from outside (0, 90, 180 or 270).
+pub fn observer_turn_degrees(facing: i32, face: i32) -> i32 {
+    observer_placement(facing, face as usize).1
+}
+
+/// The sprite of the face `face` (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east) of an observer with metadata `meta` (bits 0..2 the facing, bit 8
+/// pulsing): the model's front on the watched side, its back (lit while pulsing) on the opposite one, the top texture on the faces the model's up and
+/// down land on (the arrow runs along the facing) and the side texture on the rest, each as the whole-model turn puts it ([`OBSERVER_TURNS`]).
 pub fn observer_sprite(face: usize, meta: i32) -> &'static str {
-    let facing = ((meta & 7) as usize).min(5);
-    let name = if face == facing {
-        0
-    } else if face == facing ^ 1 {
-        if meta & 8 != 0 { 2 } else { 1 }
-    } else if facing >= 2 && face < 2 {
-        4
-    } else {
-        3
+    let (model, _) = observer_placement(meta & 7, face);
+    let name = match model {
+        2 => 0,
+        3 => if meta & 8 != 0 { 2 } else { 1 },
+        0 | 1 => 4,
+        _ => 3,
     };
     SPRITES[OBSERVER_FIRST + name]
 }
@@ -260,19 +285,19 @@ pub static OBSERVER_BLOCK_GUI: BlockGui = BlockGui {
     sprites: [Some("bp_observer_top"), Some("bp_observer_top"), Some("bp_observer_side"), Some("bp_observer_front"), Some("bp_observer_side"), Some("bp_observer_side")],
 };
 
-/// `bp_observer`: the texture rotation of face `face` (0 down, 1 up, 2 north, 3 south, 4 west, 5 east) of an observer that watches
-/// `facing` (the piston's numbering). Looking down turns the side texture a quarter turn one way (1), looking up the other way (2), on the
-/// four side faces; the top and bottom faces show the front and back unturned, and the other facings are unturned everywhere. The
-/// sprite of each face is [`BlockRender::sprite`] of the observer's row (front on the watched face, back opposite, top / side otherwise).
+/// `bp_observer`: the mesher's turn code of face `face` (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east) of an observer that watches `facing`:
+/// [`observer_turn_degrees`] in the mesher's numbering (`*_face_rotation`: 1 for 90, 2 for 270, 3 for 180 degrees; 0 unturned). The mesher's
+/// codes 1 and 2 are not the same way round as their degrees, so the codes are not in order.
 pub fn observer_face_rotation(facing: i32, face: i32) -> i32 {
-    match (facing, face) {
-        (0, 2..=5) => 1,
-        (1, 2..=5) => 2,
+    match observer_turn_degrees(facing, face) {
+        90 => 1,
+        180 => 3,
+        270 => 2,
         _ => 0,
     }
 }
 
-/// [`observer_face_rotation`] for the six faces of an observer with `facing` (the mesher's per-face rotations).
+/// [`observer_face_rotation`] for the six faces of an observer with `facing` (the mesher's per-face rotations, bottom first).
 pub fn observer_face_rotations(facing: i32) -> [i32; 6] {
     std::array::from_fn(|face| observer_face_rotation(facing, face as i32))
 }
@@ -701,17 +726,20 @@ mod tests {
         let r = render(203).expect("a row for the observer");
         assert!(table::by_id(203).is_none(), "the generated table is the original's");
         assert_eq!((r.render_type, r.render_layer, r.is_cube, r.solid_render, r.shape), (0, 0, true, true, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
-        // every facing, off and pulsing (metadata bit 8): face 0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east
+        // every facing, off and pulsing (metadata bit 8): face 0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east. The front is on the watched
+        // face and the back opposite; the top texture is on the faces the model's up and down land on (north / south for a vertical observer,
+        // down / up for a sideways one), the side texture on the rest
         for facing in 0..6usize {
             let opposite = facing ^ 1;
             for lit in [false, true] {
                 let meta = facing as i32 | if lit { 8 } else { 0 };
                 for face in 0..6usize {
+                    let top = if facing < 2 { face == 2 || face == 3 } else { face < 2 };
                     let want = if face == facing {
                         "bp_observer_front"
                     } else if face == opposite {
                         if lit { "bp_observer_back_on" } else { "bp_observer_back" }
-                    } else if facing >= 2 && face < 2 {
+                    } else if top {
                         "bp_observer_top"
                     } else {
                         "bp_observer_side"
@@ -741,23 +769,46 @@ mod tests {
     }
 
     #[test]
-    fn the_observer_faces_give_a_sprite_and_a_rotation_for_all_six_facings() {
+    fn the_observer_faces_take_the_whole_model_turn_for_all_six_facings() {
+        // Rules: the modern `blockstates/observer.json` turns one model per facing - north none, east y 90, south y 180, west y 270, down x 90,
+        // up x 270 - and the model is front = north, back = south, top = up and down, sides = east and west. `uvlock` is off, so each texture
+        // turns with its face: a y turn carries north -> east -> south -> west (clockwise seen from above), an x 90 turn carries north -> down ->
+        // south -> up -> north. Each entry is (texture, degrees clockwise seen from outside) for the world faces down, up, north, south, west, east.
         let r = render(203).expect("a row for the observer");
-        // (sprite, rotation) for the faces down, up, north, south, west, east, per facing
         let want: [[(&str, i32); 6]; 6] = [
-            [("bp_observer_front", 0), ("bp_observer_back", 0), ("bp_observer_side", 1), ("bp_observer_side", 1), ("bp_observer_side", 1), ("bp_observer_side", 1)],
-            [("bp_observer_back", 0), ("bp_observer_front", 0), ("bp_observer_side", 2), ("bp_observer_side", 2), ("bp_observer_side", 2), ("bp_observer_side", 2)],
+            // down (x 90): the front faces down, the back up, the arrow runs down the north and south faces, the sides turn 270 / 90
+            [("bp_observer_front", 0), ("bp_observer_back", 0), ("bp_observer_top", 180), ("bp_observer_top", 180), ("bp_observer_side", 270), ("bp_observer_side", 90)],
+            // up (x 270): the front faces up, the arrow runs up the north and south faces
+            [("bp_observer_back", 180), ("bp_observer_front", 180), ("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_side", 90), ("bp_observer_side", 270)],
+            // north (none): nothing turns
             [("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_front", 0), ("bp_observer_back", 0), ("bp_observer_side", 0), ("bp_observer_side", 0)],
-            [("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_back", 0), ("bp_observer_front", 0), ("bp_observer_side", 0), ("bp_observer_side", 0)],
-            [("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_side", 0), ("bp_observer_side", 0), ("bp_observer_front", 0), ("bp_observer_back", 0)],
-            [("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_side", 0), ("bp_observer_side", 0), ("bp_observer_back", 0), ("bp_observer_front", 0)],
+            // south (y 180): the arrow runs south on the top and bottom
+            [("bp_observer_top", 180), ("bp_observer_top", 180), ("bp_observer_back", 0), ("bp_observer_front", 0), ("bp_observer_side", 0), ("bp_observer_side", 0)],
+            // west (y 270): the arrow runs west on the top and bottom
+            [("bp_observer_top", 90), ("bp_observer_top", 270), ("bp_observer_side", 0), ("bp_observer_side", 0), ("bp_observer_front", 0), ("bp_observer_back", 0)],
+            // east (y 90): the arrow runs east on the top and bottom
+            [("bp_observer_top", 270), ("bp_observer_top", 90), ("bp_observer_side", 0), ("bp_observer_side", 0), ("bp_observer_back", 0), ("bp_observer_front", 0)],
         ];
+        // the mesher's codes: 90 -> 1, 270 -> 2, 180 -> 3 (`tesselate_*_face` branch on them)
+        let code = |deg: i32| match deg {
+            90 => 1,
+            180 => 3,
+            270 => 2,
+            _ => 0,
+        };
         for facing in 0..6i32 {
             let rotations = super::observer_face_rotations(facing);
             for face in 0..6usize {
-                let got = (r.sprite(face as i32, facing).unwrap(), super::observer_face_rotation(facing, face as i32));
-                assert_eq!(got, want[facing as usize][face], "facing {facing} face {face}");
-                assert_eq!(rotations[face], want[facing as usize][face].1, "the mesher's rotation, facing {facing} face {face}");
+                let (tex, deg) = want[facing as usize][face];
+                assert_eq!(r.sprite(face as i32, facing), Some(tex), "facing {facing} face {face}");
+                assert_eq!(super::observer_turn_degrees(facing, face as i32), deg, "facing {facing} face {face}");
+                assert_eq!(rotations[face], code(deg), "the mesher's code, facing {facing} face {face}");
+            }
+            // the lit back keeps its turn
+            for face in 0..6usize {
+                let (tex, _) = want[facing as usize][face];
+                let lit = if tex == "bp_observer_back" { "bp_observer_back_on" } else { tex };
+                assert_eq!(r.sprite(face as i32, facing | 8), Some(lit), "lit, facing {facing} face {face}");
             }
         }
         // a stray facing (6, 7) is unturned
