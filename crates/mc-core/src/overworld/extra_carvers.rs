@@ -20,6 +20,7 @@ mod graph;
 #[cfg(test)]
 mod graph_tests;
 mod noise;
+mod placement;
 mod rules;
 mod stamps;
 mod worms;
@@ -33,6 +34,7 @@ use mc_jvm::JavaRandom;
 
 pub use fields::{field_at, slice as field_slice};
 pub use graph::graph_slice;
+pub use placement::{present_at as placement_present_at, weights as placement_weights};
 
 const SALT_CAVERN: u64 = 0x243f_6a88_85a3_08d3;
 const SALT_SHAFT: u64 = 0x1319_8a2e_0370_7344;
@@ -95,6 +97,8 @@ struct Sink<'a> {
     tags: Option<Tags>,
     /// The carver being run belongs to another config (chunk blending): its cells are not recorded.
     foreign: bool,
+    /// Per carver of the list being run: the columns of this chunk its placement allows (deep-carver rarity); empty = no carver is limited.
+    masks: Vec<Option<placement::ColMask>>,
 }
 
 /// A cell must hold at least this many blocks of a carver to take its band biome.
@@ -199,7 +203,10 @@ impl<'a> Rule<'a> {
             idx,
             tag: e.band_biome.and_then(|b| u8::try_from(b).ok()).filter(|&b| b != NO_CELL),
             record: !e.rules.is_empty(),
-            clip: e.kind.clips_to_rows().then_some((e.min_y, e.max_y)),
+            clip: match (e.kind.clips_to_rows().then_some((e.min_y, e.max_y)), placement::y_clip(e)) {
+                (Some((a, b)), Some((c, d))) => Some((a.max(c), b.min(d))),
+                (a, b) => a.or(b),
+            },
         }
     }
 }
@@ -247,6 +254,11 @@ impl Sink<'_> {
     /// Whether the carver may work in the column (its biome list).
     #[inline]
     fn biome_ok(&self, rule: &Rule, x: i32, z: i32) -> bool {
+        if let Some(Some(m)) = self.masks.get(rule.idx) {
+            if !m.cols[(x | z << 4) as usize] {
+                return false;
+            }
+        }
         match self.biomes {
             Some(b) if !rule.biomes.is_empty() => rule.biomes.contains(&b[(x | z << 4) as usize]),
             _ => true,
@@ -308,6 +320,12 @@ impl Sink<'_> {
         }
     }
 
+    /// Whether the carver's placement leaves it no column of this chunk (it is skipped).
+    #[inline]
+    fn masked_out(&self, idx: usize) -> bool {
+        matches!(self.masks.get(idx), Some(Some(m)) if !m.any)
+    }
+
     #[inline]
     fn in_clip(&self, rule: &Rule, row: i32) -> bool {
         match rule.clip {
@@ -354,11 +372,14 @@ pub(super) fn carve_extras_owned<'k>(
         carved: if rules { vec![Vec::new(); k.extra.len()] } else { Vec::new() },
         tags: want_tags.then(|| Tags::new(col_h)),
         foreign: false,
+        masks: Vec::new(),
     };
     let seed = seed as u64;
+    sink.masks = placement::build_masks(seed, &k.extra, sink.base_x, sink.base_z);
+    let mut foreign_masks: Vec<(usize, Vec<Option<placement::ColMask>>)> = Vec::new();
     // the carvers that are a function of the position (and not of starts)
     for (idx, e) in k.extra.iter().enumerate() {
-        if !e.enabled {
+        if !e.enabled || sink.masked_out(idx) {
             continue;
         }
         match e.kind {
@@ -375,9 +396,19 @@ pub(super) fn carve_extras_owned<'k>(
             for sz in chunk.1.wrapping_sub(widest)..=chunk.1.wrapping_add(widest) {
                 let cfg = owner(sx, sz);
                 sink.foreign = !std::ptr::eq(cfg, k);
+                // (another config's carvers have their own list, so their own masks)
+                let swapped = sink.foreign.then(|| {
+                    let key = cfg as *const CarverConfig as usize;
+                    let at = foreign_masks.iter().position(|f| f.0 == key).unwrap_or_else(|| {
+                        foreign_masks.push((key, placement::build_masks(seed, &cfg.extra, sink.base_x, sink.base_z)));
+                        foreign_masks.len() - 1
+                    });
+                    std::mem::swap(&mut sink.masks, &mut foreign_masks[at].1);
+                    at
+                });
                 let (dx, dz) = (sx.wrapping_sub(chunk.0).abs(), sz.wrapping_sub(chunk.1).abs());
                 for (idx, e) in cfg.extra.iter().enumerate() {
-                    if !e.enabled || dx.max(dz) > e.reach_chunks() {
+                    if !e.enabled || dx.max(dz) > e.reach_chunks() || sink.masked_out(idx) {
                         continue;
                     }
                     match e.kind {
@@ -388,13 +419,16 @@ pub(super) fn carve_extras_owned<'k>(
                         _ => {}
                     }
                 }
+                if let Some(at) = swapped {
+                    std::mem::swap(&mut sink.masks, &mut foreign_masks[at].1);
+                }
             }
         }
         sink.foreign = false;
     }
     // fluid zones fill the air the carvers before them left, then the surface rules
     for (idx, e) in k.extra.iter().enumerate() {
-        if e.enabled && e.kind == ExtraKind::FluidZone {
+        if e.enabled && e.kind == ExtraKind::FluidZone && !sink.masked_out(idx) {
             fields::flood_zone(seed, idx, e, &mut sink);
         }
     }

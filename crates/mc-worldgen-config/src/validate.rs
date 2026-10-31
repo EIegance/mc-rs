@@ -436,6 +436,23 @@ impl Validator<'_> {
             self.float(&format!("{p}.threshold"), r.threshold, 0.0, 1.0);
             self.float(&format!("{p}.scale"), r.scale, 2.0, 64.0);
         }
+        if let Some(pl) = &e.placement {
+            let p = format!("{q}.placement");
+            self.float(&format!("{p}.one_in"), pl.one_in, 1.0, 1000.0);
+            self.float(&format!("{p}.region_size"), pl.region_size, 32.0, 4096.0);
+            self.float(&format!("{p}.edge"), pl.edge, 0.0, 512.0);
+            self.float(&format!("{p}.weight"), pl.weight, 0.01, 100.0);
+            if let Some([a, b]) = pl.y_range {
+                self.int(&format!("{p}.y_range[0]"), a, 0, rows - 1);
+                self.int(&format!("{p}.y_range[1]"), b, 0, rows - 1);
+                if a > b {
+                    self.err(&format!("{p}.y_range"), format!("the lower row ({a}) must not be above the upper ({b})"));
+                }
+            }
+            if pl.group.len() > 32 {
+                self.err(&format!("{p}.group"), "a group name has at most 32 characters".into());
+            }
+        }
         if let Some(b) = e.band_biome {
             if !self.defined.contains(&b) {
                 self.err(&format!("{q}.band_biome"), format!("{b} is not a biome defined in band_biomes"));

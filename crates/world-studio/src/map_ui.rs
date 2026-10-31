@@ -79,6 +79,8 @@ pub struct MapView {
     prog_peak: usize,
     /// The interior distance overlay and scan (WG-INTERIOR).
     interior: crate::interior_ui::Overlay,
+    /// Where the limited deep carvers appear (deep-carver rarity).
+    carvers: crate::rarity_ui::Overlay,
 }
 
 impl MapView {
@@ -111,6 +113,7 @@ impl MapView {
             last_change: Change::All,
             prog_peak: 0,
             interior: crate::interior_ui::Overlay::new(),
+            carvers: crate::rarity_ui::Overlay::new(),
         }
     }
 
@@ -235,6 +238,7 @@ impl MapView {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.feed(input, now, &ctx);
+        self.carvers.set_inputs(input.gen, self.seed);
         let p = crate::theme::palette(ui.visuals().dark_mode);
 
         // seed and centre
@@ -271,11 +275,17 @@ impl MapView {
                 self.view.centre_z = 0.0;
             }
             ui.checkbox(&mut self.wide, "Wide").on_hover_text("Give the map more room");
+            if self.carvers.available() {
+                ui.checkbox(&mut self.carvers.on, "Deep carvers").on_hover_text("Paint, in one colour per carver, where each deep carver that is limited to regions (rarity or group) appears.");
+            }
             if self.interior.available() {
                 ui.checkbox(&mut self.interior.on, "Interior").on_hover_text("Paint the interior distance (blocks to the nearest other biome) over the map: dark blue at an edge, yellow at the cap. The interior rise of a biome reads it.");
             }
         });
 
+        if self.carvers.on && self.carvers.available() {
+            self.carvers.legend(ui);
+        }
         // the map (with the legend beside it when wide, under it otherwise)
         let avail = ui.available_width();
         let (w, legend_w) = if self.wide { let mw = (avail * 0.66).floor(); (mw as usize, avail - mw - 12.0) } else { (avail.floor() as usize, avail) };
@@ -407,6 +417,7 @@ impl MapView {
         let (vx, vz, bpp) = (self.view.centre_x, self.view.centre_z, self.view.blocks_per_px);
         self.interior.tick(ctx, (vx, vz));
         self.interior.paint(ctx, &painter, &|bx, bz| egui::pos2(rect.min.x + ((bx - vx) / bpp + w as f64 / 2.0) as f32, rect.min.y + ((bz - vz) / bpp + h as f64 / 2.0) as f32));
+        self.carvers.paint(ctx, &painter, rect, (vx, vz, bpp), (w, h));
         // (WG-T3) where a scatter list places its stamps ("Show on the map")
         if !crate::stamps_ui::markers().is_empty() {
             let (a, b) = (self.view.block_at(0.0, 0.0, w, h), self.view.block_at(w as f64, h as f64, w, h));
