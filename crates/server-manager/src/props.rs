@@ -464,8 +464,8 @@ mod tests {
             mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Client && !KEYS.iter().any(|k| k.key == server_key_of(s))).collect();
         let keys: Vec<&str> = rows.iter().map(|r| r.def.key).collect();
         assert_eq!(keys, server.iter().map(|s| server_key_of(s)).collect::<Vec<_>>());
-        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1), modern-trapdoors the three world gen rows (WG-A4, WG-D2) and content-packs (ST-3) make 21; the Backports master switch and its 28 server rows (BP-0) make 50; the mob rules (ENDER-GRIEF, SNOWGOLEM-DMG) make 52; `serve-client-updates` (SRV-UPDATE) makes 53; `stats-survival-only` (STATS-SURVIVAL) makes 54; `breakable-bedrock` (BEDROCK-TNT) makes 55
-        assert_eq!(rows.len(), 55);
+        // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1), modern-trapdoors the three world gen rows (WG-A4, WG-D2) and content-packs (ST-3) make 21; the Backports master switch and its 28 server rows (BP-0) make 50; the mob rules (ENDER-GRIEF, SNOWGOLEM-DMG) make 52; `serve-client-updates` (SRV-UPDATE) makes 53; `stats-survival-only` (STATS-SURVIVAL) makes 54; `breakable-bedrock` (BEDROCK-TNT) makes 55; `chunk-send-rate` (chunk-load-speed) makes 56
+        assert_eq!(rows.len(), 56);
         for (row, s) in rows.iter().zip(&server) {
             assert_eq!(row.label, s.label, "{}", row.def.key);
             assert_eq!(row.def.help, s.hint, "{}", row.def.key);
@@ -505,6 +505,8 @@ mod tests {
         // the dedicated default is the registry's: on (a new profile says true)
         assert_eq!(default("stats-survival-only"), "true");
         assert_eq!(mc_settings::setting("stats_survival_only").unwrap().default_value(false, true), Some("on"));
+        // BEDROCK-TNT: the dedicated default is on (the registry's own, so no SERVER_DIFFERENCES row), the core's bedrock_tnt stays None
+        assert_eq!(default("breakable-bedrock"), "true");
         assert_eq!(find("share-skins").unwrap().kind, Kind::Bool);
         assert_eq!(find("simulation-distance").unwrap().kind, Kind::Int(1, 15));
         // every server key the registry names is a row here or a vanilla key

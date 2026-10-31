@@ -3,3 +3,5 @@ menu=video
 do=click:100:30;click:310:60
 mouse=-1:-1
 vanilla_menus=1
+# the Max Framerate slider replaces the three-way button (decision fps-slider-video-settings): its box (854x480 window, GUI scale 2) is left out of the diff
+mask=434,114,738,158

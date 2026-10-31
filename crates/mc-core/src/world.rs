@@ -3333,6 +3333,9 @@ mod bp10_tests;
 #[path = "world/bp11_tests.rs"]
 mod bp11_tests;
 #[cfg(test)]
+#[path = "world/hit_chip_tests.rs"]
+mod hit_chip_tests;
+#[cfg(test)]
 #[path = "world/bp13_tests.rs"]
 mod bp13_tests;
 #[cfg(test)]

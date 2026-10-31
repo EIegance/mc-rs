@@ -873,6 +873,14 @@ impl World {
     /// of the blocks whose shape depends on their state, `ray_shapes.rs` for the rest. The blocks whose fields vanilla keeps from one
     /// call to the next store them in `block_bounds`.
     fn ray_bounds_for(&mut self, id: i32, props: &block::BlockProps, meta: i32, x: i32, y: i32, z: i32) -> [f64; 6] {
+        match self.ray_bounds_opt(id, props, meta, x, y, z) {
+            Some(b) => b,
+            None => panic!("ray tracing through block {id} ({}) is not ported", props.class),
+        }
+    }
+
+    /// [`World::ray_bounds_for`], `None` for a class whose ray shape is not ported (instead of the panic).
+    fn ray_bounds_opt(&mut self, id: i32, props: &block::BlockProps, meta: i32, x: i32, y: i32, z: i32) -> Option<[f64; 6]> {
         let bounds: [f64; 6] = match id {
             // CakeBlock.updateShape: the bites eat into the x side (floats)
             92 => {
@@ -1060,15 +1068,35 @@ impl World {
             }
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).unwrap_or(props.shape),
             // pistons, signs, ladders, levers, plates, buttons, trap doors, stems, ...: `ray_shapes.rs` (stored by it)
-            other => match self.ray_extra_bounds(other, x, y, z) {
-                Some(b) => b,
-                None => panic!("ray tracing through block {other} ({}) is not ported", props.class),
-            },
+            other => self.ray_extra_bounds(other, x, y, z)?,
         };
         if RAY_STORED.contains(&id) {
             self.block_bounds.insert(id, bounds);
         }
-        bounds
+        Some(bounds)
+    }
+
+    /// The box `ParticleManager.handleBlockMining` places a hit chip in: `getMinX()..getMaxZ()` of the block, which are the fields
+    /// the `Block.rayTrace` that found the block left (`updateShape` first; D184) - so the state's box, not the constructor's.
+    /// A stair keeps the last of the eight octants its `rayTrace` loop set (7, the upper far corner); a block whose class is not
+    /// ported (or a liquid, which a hit never finds) keeps the bounds it had.
+    pub fn hit_chip_bounds(&mut self, x: i32, y: i32, z: i32) -> [f64; 6] {
+        let id = self.get_block(x, y, z);
+        let Some(props) = block::by_id(id).filter(|_| id > 0) else { return [0.0, 0.0, 0.0, 1.0, 1.0, 1.0] };
+        let meta = self.get_block_metadata(x, y, z);
+        if props.class == "StairsBlock" {
+            let b = stairs_octant(7);
+            self.block_bounds.insert(id, b);
+            return b;
+        }
+        if (8..=11).contains(&id) {
+            return [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        }
+        if id == 36 {
+            return self.moving_ray_bounds(x, y, z, props.shape);
+        }
+        let kept = self.block_bounds.get(&id).unwrap_or(props.shape);
+        self.ray_bounds_opt(id, props, meta, x, y, z).unwrap_or(kept)
     }
 
     /// `MovingBlock.updateShape(world, x, y, z)` and the bounds it leaves in the block (its fields are shared by every moving block): with a

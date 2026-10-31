@@ -3020,7 +3020,8 @@ impl App {
         };
         let mut user = match gfx_options::current().fps_limit {
             // (the Max Framerate slider, `fps_slider.rs`: no cap chosen is Unlimited whatever the old three-way option says; the title keeps 35)
-            None if title => vanilla,
+            // (a screenshot / scene run keeps vanilla's pace, as the oracle's frames did: a frame count is wall time to the server-list ping, the world's threads ...)
+            None if title || self.screenshot.is_some() => vanilla,
             None => None,
             // (the title screen keeps vanilla's 35 unless the limit is lower)
             Some(l) if title => Some(l.target().map_or(35, |n| n.min(35))),

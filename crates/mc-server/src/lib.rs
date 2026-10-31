@@ -73,6 +73,19 @@ pub fn fnv(b: &[u8]) -> i64 {
     h as i64
 }
 
+/// `ServerPlayerEntity.onUpdate` sends a player at most five chunks a tick (`list.size() < 5`).
+pub const VANILLA_CHUNK_SEND_RATE: usize = 5;
+/// The extension `chunk-send-rate` as a `Net` field: the setting while the performance layer is on, else vanilla's five. A view of 12 chunks
+/// (625 columns) is 6.3 s of sending at five a tick; the setting's default is 12. The chunks are the same, only more of them go in a tick.
+pub fn chunk_send_rate_for(setting: i32) -> usize {
+    #[cfg(feature = "perf-layer")]
+    if mc_core::perf::config().enabled {
+        return setting.clamp(VANILLA_CHUNK_SEND_RATE as i32, 40) as usize;
+    }
+    let _ = setting;
+    VANILLA_CHUNK_SEND_RATE
+}
+
 /// `LocalConnection.tick` reads packets while `n-- >= 0` from `n = 2500`: 2501 per tick.
 pub const MEMORY_PACKETS_PER_TICK: usize = 2501;
 /// `RemoteConnection.tick` polls while `n-- >= 0` from `n = 1000`: 1001 per tick.
@@ -362,6 +375,9 @@ pub struct Net {
     pub(crate) block_source: Option<commands::BlockSource>,
     /// `share-skins` (extension): the server takes the skins of registered Rust clients and relays them (`skin_share`).
     pub share_skins: bool,
+    /// `chunk-send-rate` (extension): how many chunks a player is sent each tick while its view fills in. [`VANILLA_CHUNK_SEND_RATE`] (5) is vanilla and what
+    /// a bare `Net` has; the hosts set [`chunk_send_rate_for`] of the setting.
+    pub chunk_send_rate: usize,
     /// `announce-achievements` (EXT-ACH, extension, default off): a first achievement is announced in chat (`achievement_ext.rs`).
     pub announce_achievements: bool,
     /// `stats-survival-only` (STATS-SURVIVAL, extension, default off): the statistics of a player who is not in survival do not count (`stats_survival.rs`).
@@ -518,6 +534,7 @@ impl Net {
             command_blocks: false,
             block_source: None,
             share_skins: true,
+            chunk_send_rate: VANILLA_CHUNK_SEND_RATE,
             announce_achievements: false,
             stats_survival_only: false,
             ench_config: None,
@@ -1035,7 +1052,8 @@ impl Net {
         if !self.players[idx].pending_chunks.is_empty() {
             let mut list: Vec<(i32, i32)> = Vec::new();
             let mut entities: Vec<(i32, i32, i32)> = Vec::new();
-            while !self.players[idx].pending_chunks.is_empty() && list.len() < 5 {
+            let rate = self.chunk_send_rate.max(1);
+            while !self.players[idx].pending_chunks.is_empty() && list.len() < rate {
                 let pos = self.players[idx].pending_chunks.remove(0);
                 if world.is_chunk_loaded_at(pos.0, pos.1) {
                     list.push(pos);

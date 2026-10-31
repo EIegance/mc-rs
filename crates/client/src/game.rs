@@ -1907,7 +1907,10 @@ impl Game {
             self.mesh.gate_confirm(scan.extent);
         }
         let limits = crate::fill_gate::Limits { slack: crate::fill_gate::SLACK, ..scan.limits };
-        self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD);
+        // (a column the ring of a section needs is there, or beyond the radius the server was seen to send: it will not come)
+        let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
+        let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD, &ring_ready);
     }
 
     /// The performance layer: the vanilla-like fill order (the fill gate) is on unless `MC_FILL_ORDER=fast` (or the game's Extensions option
@@ -2759,10 +2762,8 @@ impl Game {
     fn hit_particles(&mut self, h: Hit) {
         let colors = self.colors.clone();
         let Some(w) = self.world.as_mut() else { return };
-        let id = w.get_block(h.x, h.y, h.z);
-        let meta = w.get_block_metadata(h.x, h.y, h.z);
-        // (a modern trapdoor's chips come off its state's plate; every other block keeps `bounds_of`)
-        let bounds = w.hit_state_bounds(h.x, h.y, h.z).unwrap_or_else(|| Self::bounds_of(id, meta));
+        // (the bounds the pick's `rayTrace` left in the block: its state's box, a stair's last octant)
+        let bounds = w.hit_chip_bounds(h.x, h.y, h.z);
         self.particles.handle_block_mining(w, &colors, h.x, h.y, h.z, h.face as i32, bounds);
     }
 
