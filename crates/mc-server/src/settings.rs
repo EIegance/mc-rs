@@ -55,6 +55,8 @@ pub fn world_type_key(prop: &str) -> &'static str {
 
 /// The largest `view-distance` vanilla 1.6.4 accepts (`ChunkMap`: "Too big view radius!" above 15).
 pub const VANILLA_MAX_VIEW_DISTANCE: i32 = 15;
+/// The extension `chunk-send-rate`'s default (the registry's `chunk_send_rate`).
+pub const DEFAULT_CHUNK_SEND_RATE: i32 = 12;
 /// The largest `view-distance` with the extension `extended-view-distance=true` (SRV-RD; the owner's choice).
 pub const EXTENDED_MAX_VIEW_DISTANCE: i32 = 32;
 /// The largest `max-lod-render-distance` (SRV-RD groundwork for the future LOD code; 0 = off).
@@ -126,6 +128,9 @@ pub struct DedicatedSettings {
     /// The extension `share-skins` (not a vanilla property): whether the server relays the skins Rust clients upload (`skin_share`). Default true;
     /// read (and written back) only when the file has it, so the file stays what vanilla writes.
     pub share_skins: bool,
+    /// The extension `chunk-send-rate` (not a vanilla property): chunks sent to a player each tick while its view fills in, 5 (vanilla) to 40.
+    /// Default [`DEFAULT_CHUNK_SEND_RATE`]; read only when the file has the key, never written back. Ignored with the performance layer off.
+    pub chunk_send_rate: i32,
     /// The extension `serve-client-updates` (SRV-UPDATE; not a vanilla property): the server offers the signed client update in its `updates/` folder to
     /// Rust clients that are too old for it (announced in the server-list answer, downloaded on the game port before login). Default true; with no
     /// bundle in the folder nothing changes on the wire. Read (and written back) only when the file has it.
@@ -247,6 +252,7 @@ impl DedicatedSettings {
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
+        let chunk_send_rate = if p.contains("chunk-send-rate") { p.get_int("chunk-send-rate", DEFAULT_CHUNK_SEND_RATE).clamp(5, 40) } else { DEFAULT_CHUNK_SEND_RATE };
         let serve_client_updates = if p.contains("serve-client-updates") { p.get_bool("serve-client-updates", true) } else { true };
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
         // (the dedicated default is on, `mc_settings::SERVER_DIFFERENCES`; a file that lacks the key is never given it)
@@ -306,6 +312,7 @@ impl DedicatedSettings {
             max_lod_render_distance,
             simulation_distance,
             share_skins,
+            chunk_send_rate,
             serve_client_updates,
             announce_achievements,
             stats_survival_only,
@@ -713,6 +720,28 @@ worldgen-preset=rare-diamonds
             let mut p = ServerProperties::from_text(text).unwrap();
             assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).share_skins, want, "{text:?}");
         }
+    }
+
+    #[test]
+    fn the_chunk_send_rate_extension_defaults_to_12_is_limited_to_5_to_40_and_never_added_to_the_file() {
+        let rate = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let r = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).chunk_send_rate;
+            (r, p.contains("chunk-send-rate") || p.store_text(0).contains("chunk-send-rate"))
+        };
+        assert_eq!(rate(b"view-distance=8
+"), (12, false), "absent: the default, and the file does not gain the key");
+        assert_eq!(rate(b"chunk-send-rate=5
+"), (5, true));
+        assert_eq!(rate(b"chunk-send-rate=25
+").0, 25);
+        assert_eq!(rate(b"chunk-send-rate=2
+").0, 5, "below vanilla's five");
+        assert_eq!(rate(b"chunk-send-rate=900
+").0, 40);
+        assert_eq!(rate(b"chunk-send-rate=lots
+").0, 12, "a bad number is the default");
+        assert_eq!(mc_settings::setting("chunk_send_rate").and_then(|r| r.default_value(true, true)), Some(DEFAULT_CHUNK_SEND_RATE.to_string().as_str()), "the registry's default");
     }
 
     #[test]

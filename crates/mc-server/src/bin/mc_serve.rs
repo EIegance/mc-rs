@@ -243,6 +243,7 @@ fn main() {
         net.world_height = s.max_build_height;
         net.command_blocks = s.enable_command_block;
         net.share_skins = s.share_skins;
+        net.chunk_send_rate = mc_server::chunk_send_rate_for(s.chunk_send_rate);
         net.announce_achievements = s.announce_achievements;
         net.stats_survival_only = s.stats_survival_only;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file

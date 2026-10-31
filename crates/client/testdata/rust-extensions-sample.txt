@@ -15,6 +15,7 @@ background_fps=20
 uncapped_fps=on
 simulation_distance=12
 server_view_distance=5
+chunk_send_rate=20
 announce_achievements=off
 stats_survival_only=off
 enchanting_rework=on

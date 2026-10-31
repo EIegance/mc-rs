@@ -584,6 +584,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
         .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10."),
+    slider("chunk_send_rate", Gameplay, "Chunks Per Tick", 5, 40, 1, "", "12", NextWorld)
+        .integrated("chunk-send-rate")
+        .env(&["MC_CHUNK_SEND_RATE"])
+        .hint("How many chunks the server sends a player each tick while the world fills in; vanilla is 5. Needs the Performance Layer."),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time."),
