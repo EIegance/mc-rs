@@ -115,6 +115,21 @@ impl Shared {
     }
 }
 
+/// How many of the first uploads (their sizes in bytes) one frame takes in `budget` bytes: all that fit, and at least one (an upload bigger than the
+/// budget goes alone, else it would never go).
+pub fn within_budget(sizes: impl IntoIterator<Item = u64>, budget: u64) -> usize {
+    let mut used = 0u64;
+    let mut n = 0usize;
+    for size in sizes {
+        used = used.saturating_add(size);
+        if used > budget && n > 0 {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
+
 /// Whether the handle the terrain keeps for a client id is one that draws: `key` is the section the id was uploaded for (None: the id was never
 /// uploaded), `handle` the handle of the pass' layer (0: none; else table slot + 1).
 pub fn judge_handle(book: &Book, key: Option<SectionKey>, handle: u32, layer: usize) -> Option<Fault> {
@@ -204,6 +219,15 @@ mod tests {
         // no buffer at all: a fault unless the upload is waiting
         assert_eq!(check_book(&b, |r, _| (r != region).then_some(big), |_, _| false).len(), 1);
         assert!(check_book(&b, |r, _| (r != region).then_some(big), |slot, _| slot == s).is_empty());
+    }
+
+    #[test]
+    fn a_frame_takes_the_uploads_that_fit_and_at_least_one() {
+        assert_eq!(within_budget([10, 10, 10], 100), 3);
+        assert_eq!(within_budget([40, 40, 40], 100), 2, "the third would pass the budget");
+        assert_eq!(within_budget([500, 1, 1], 100), 1, "a big upload goes alone");
+        assert_eq!(within_budget([], 100), 0);
+        assert_eq!(within_budget([u64::MAX, u64::MAX], 100), 1, "no overflow");
     }
 
     #[test]

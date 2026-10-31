@@ -1695,15 +1695,7 @@ impl Inner {
         // RENDER-AUDIT: one frame stages at most UPLOAD_BUDGET bytes of sections (a burst after a teleport or a join could ask for more than a staging
         // buffer of a weak GPU can be, and every frame would then fail the same way); the rest stays pending, is not drawn (see `cull_pass`), and goes
         // in the next frames.
-        let mut used = 0u64;
-        let mut keep = pending.len();
-        for (i, p) in pending.iter().enumerate() {
-            used += align16(p.vertex_bytes().len() as u64) + align16(p.palette_len() as u64);
-            if used > UPLOAD_BUDGET && i > 0 {
-                keep = i;
-                break;
-            }
-        }
+        let keep = audit::within_budget(pending.iter().map(|p| align16(p.vertex_bytes().len() as u64) + align16(p.palette_len() as u64)), UPLOAD_BUDGET);
         let rest = pending.split_off(keep);
         if !rest.is_empty() {
             self.audit.lock().unwrap_or_else(|e| e.into_inner()).summary.deferred_uploads += rest.len() as u64;
