@@ -103,7 +103,7 @@ fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// One file in place: the new file is moved (or copied, across volumes) over the target's name.
-fn place(src: &Path, dst: &Path) -> std::io::Result<()> {
+pub(crate) fn place(src: &Path, dst: &Path) -> std::io::Result<()> {
     if std::fs::rename(src, dst).is_ok() {
         return Ok(());
     }
