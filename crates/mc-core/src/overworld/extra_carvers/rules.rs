@@ -20,9 +20,24 @@ const FLOOR: u8 = 1;
 const CEILING: u8 = 2;
 const WALL: u8 = 4;
 
-#[inline]
-fn solid(b: u8) -> bool {
+const fn solid_of(b: u8) -> bool {
     !matches!(b, block::AIR | block::WATER | block::FLOWING_WATER | block::LAVA | block::FLOWING_LAVA | block::BEDROCK)
+}
+
+/// [`solid_of`] of every block id.
+static SOLID: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = solid_of(i as u8);
+        i += 1;
+    }
+    t
+};
+
+#[inline(always)]
+fn solid(b: u8) -> bool {
+    SOLID[b as usize]
 }
 
 /// The face bits a rule is for.

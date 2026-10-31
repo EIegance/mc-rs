@@ -216,7 +216,7 @@ fn deep_cave_cost() {
             }
             tags = tags.min(t.elapsed().as_secs_f64() * 1000.0 / 16.0);
             // the real flow: the tags for the core band, then the column for the band load (chunks not made before)
-            let m = DeepGenerator::new(SEEDS[1], &d, -128);
+            let m = DeepGenerator::new(SEEDS[0], &d, -128);
             let t = Instant::now();
             let mut n = 0usize;
             for cx in -2..2 {

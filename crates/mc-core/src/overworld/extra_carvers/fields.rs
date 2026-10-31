@@ -79,9 +79,10 @@ fn raw_noise_by(p: &Prep, node: &impl Fn(usize, i32, i32, i32) -> f32, x: f64, r
     if l.warp > 0.0 {
         let k = p.kw;
         let (wx, wy, wz) = (x * k[0], row * k[1], z * k[2]);
-        px += (noise::value_by(|a, b, c| node(4, a, b, c), wx, wy, wz) as f64 - 0.5) * 2.0 * l.warp;
-        py += (noise::value_by(|a, b, c| node(5, a, b, c), wx, wy, wz) as f64 - 0.5) * 2.0 * l.warp;
-        pz += (noise::value_by(|a, b, c| node(6, a, b, c), wx, wy, wz) as f64 - 0.5) * 2.0 * l.warp;
+        let w = noise::value3_by(|a, b, c| node(4, a, b, c), |a, b, c| node(5, a, b, c), |a, b, c| node(6, a, b, c), wx, wy, wz);
+        px += (w[0] as f64 - 0.5) * 2.0 * l.warp;
+        py += (w[1] as f64 - 0.5) * 2.0 * l.warp;
+        pz += (w[2] as f64 - 0.5) * 2.0 * l.warp;
     }
     let (kx, ky, kz) = (p.k[0], p.k[1], p.k[2]);
     let (mut n, mut amp, mut norm, mut f) = (0f32, 1f32, 0f32, 1.0f64);
@@ -358,6 +359,24 @@ fn run_grid<F: FnMut(&mut Sink, i32, i32, i32)>(seed: u64, idx: usize, e: &Extra
                         let k = &corners[li];
                         ys[li] = [lerp(k[0], k[4], wy), lerp(k[1], k[5], wy), lerp(k[2], k[6], wy), lerp(k[3], k[7], wy)];
                         fade[li] = fades[li][(row - lo) as usize];
+                    }
+                    // the bounds of the field over the row's blocks (they lie between the four corners worked out above)
+                    let mut rb = (0f32, 0f32);
+                    for li in 0..nl {
+                        let (nmin, nmax) = ys[li].iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+                        let lb = layer_bounds(preps[li].l, nmin, nmax, fade[li], fade[li]);
+                        rb = if li == 0 { lb } else { combine_bounds(rb, lb, preps[li].l.op) };
+                    }
+                    if rb.1 <= SKIP_BELOW {
+                        continue;
+                    }
+                    if rb.0 > INSIDE_ABOVE {
+                        for kk in 0..4 {
+                            for i in 0..4 {
+                                cell(sink, 4 * gx as i32 + i, 4 * gz as i32 + kk, row);
+                            }
+                        }
+                        continue;
                     }
                     for (kk, &wz) in W.iter().enumerate() {
                         let mut zs = [[0f32; 2]; MAX_CAVE_LAYERS];

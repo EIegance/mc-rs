@@ -35,3 +35,21 @@ pub(super) fn value_by(c: impl Fn(i32, i32, i32) -> f32, x: f64, y: f64, z: f64)
     let x11 = l(c(0, 1, 1), c(1, 1, 1), sx);
     l(l(x00, x10, sy), l(x01, x11, sy), sz)
 }
+
+/// [`value_by`] of three noises at the same position (the warp's x, y and z): the position's cell and weights are worked out once.
+#[inline(always)]
+pub(super) fn value3_by(c0: impl Fn(i32, i32, i32) -> f32, c1: impl Fn(i32, i32, i32) -> f32, c2: impl Fn(i32, i32, i32) -> f32, x: f64, y: f64, z: f64) -> [f32; 3] {
+    let (ix, iy, iz) = (floor_d(x), floor_d(y), floor_d(z));
+    let (fx, fy, fz) = ((x - ix as f64) as f32, (y - iy as f64) as f32, (z - iz as f64) as f32);
+    let (sx, sy, sz) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy), fz * fz * (3.0 - 2.0 * fz));
+    let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let one = |c: &dyn Fn(i32, i32, i32) -> f32| {
+        let c = |dx: i32, dy: i32, dz: i32| c(ix.wrapping_add(dx), iy.wrapping_add(dy), iz.wrapping_add(dz));
+        let x00 = l(c(0, 0, 0), c(1, 0, 0), sx);
+        let x10 = l(c(0, 1, 0), c(1, 1, 0), sx);
+        let x01 = l(c(0, 0, 1), c(1, 0, 1), sx);
+        let x11 = l(c(0, 1, 1), c(1, 1, 1), sx);
+        l(l(x00, x10, sy), l(x01, x11, sy), sz)
+    };
+    [one(&c0), one(&c1), one(&c2)]
+}

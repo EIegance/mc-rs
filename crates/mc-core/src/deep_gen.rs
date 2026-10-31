@@ -469,6 +469,14 @@ impl DeepGenerator {
     }
 }
 
+/// Whether no block of a vein can lie in the chunk whose corner is `base`: the vein's ellipsoids sit on the line from `(x0, z0)` to `(x1, z1)` and are at
+/// most `size / 16 + 0.5` blocks (plus a block of margin) wide on either side of it.
+fn vein_misses((x0, x1): (f64, f64), (z0, z1): (f64, f64), size: i32, (base_x, base_z): (i32, i32)) -> bool {
+    let reach = size as f64 / 16.0 + 1.5;
+    let (bx, bz) = (base_x as f64, base_z as f64);
+    x0.max(x1) + reach < bx || x0.min(x1) - reach > bx + 15.0 || z0.max(z1) + reach < bz || z0.min(z1) - reach > bz + 15.0
+}
+
 /// One ore vein (`WorldGenMinable`'s shape: a chain of ellipsoids along a line), starting at (x, row, z), replacing stone inside the chunk (cx, cz) only.
 /// The draws do not depend on the chunk asked for.
 fn vein(a: &mut [u8], r: &JavaRandom, (cx, cz): (i32, i32), (x, row, z): (i32, i32, i32), size: i32, id: u8) {
@@ -480,6 +488,13 @@ fn vein(a: &mut [u8], r: &JavaRandom, (cx, cz): (i32, i32), (x, row, z): (i32, i
     let y0 = (row + r.next_int_bounded(3) - 2) as f64;
     let y1 = (row + r.next_int_bounded(3) - 2) as f64;
     let (base_x, base_z) = (cx.wrapping_mul(16), cz.wrapping_mul(16));
+    if vein_misses((x0, x1), (z0, z1), size, (base_x, base_z)) {
+        // (no ellipsoid of the vein reaches the chunk: only the draws it makes are needed)
+        for _ in 0..=size {
+            r.next_double();
+        }
+        return;
+    }
     for i in 0..=size {
         let t = i as f64 / size as f64;
         let (px, py, pz) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, z0 + (z1 - z0) * t);
@@ -527,6 +542,13 @@ fn vein_exposed(a: &mut [u8], r: &JavaRandom, (cx, cz): (i32, i32), (x, row, z):
     let y0 = (row + r.next_int_bounded(3) - 2) as f64;
     let y1 = (row + r.next_int_bounded(3) - 2) as f64;
     let (base_x, base_z) = (cx.wrapping_mul(16), cz.wrapping_mul(16));
+    if vein_misses((x0, x1), (z0, z1), size, (base_x, base_z)) {
+        // (no ellipsoid of the vein reaches the chunk: only the draws it makes are needed)
+        for _ in 0..=size {
+            r.next_double();
+        }
+        return;
+    }
     let air_at = |a: &[u8], lx: i32, lz: i32, row: i32| -> bool {
         (0..16).contains(&lx) && (0..16).contains(&lz) && (0..ROWS as i32).contains(&row) && ex.exposes(i32::from(a[at(lx, lz, row)]))
     };
