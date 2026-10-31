@@ -235,7 +235,7 @@ pub struct ExtraCarver {
     pub stamps: Vec<crate::stamps::StampScatter>,
     /// Where it appears (deep-carver rarity): `None` = everywhere, as before. Left out of the file and the hash while `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub placement: Option<Placement>,
+    pub placement: Option<CarverPlacement>,
 }
 
 /// The rarity presets of the Studio's dropdown: label and `1 in N`.
@@ -245,15 +245,15 @@ pub const RARITY_PRESETS: [(&str, f64); 5] = [("Everywhere", 1.0), ("Common (1 i
 /// `edge` blocks at the border of a region, only within `y_range`, and mutually exclusive with the other carvers of its `group`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Placement {
+pub struct CarverPlacement {
     /// 1 = everywhere (the default); N = in 1 of N regions. The presets are 2, 4, 10 and 30.
-    #[serde(default = "Placement::default_one_in")]
+    #[serde(default = "CarverPlacement::default_one_in")]
     pub one_in: f64,
     /// The scale of the patches, in blocks (32 to 4096).
-    #[serde(default = "Placement::default_region_size")]
+    #[serde(default = "CarverPlacement::default_region_size")]
     pub region_size: f64,
     /// Blocks over which the carver thins out inside the border of its region (0 = a hard wall).
-    #[serde(default = "Placement::default_edge")]
+    #[serde(default = "CarverPlacement::default_edge")]
     pub edge: f64,
     /// Only these rows (the units of `min_y` / `max_y`), inclusive; `None` = all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,17 +264,17 @@ pub struct Placement {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group: String,
     /// The share among the "everywhere" members of a group (0.01 to 100).
-    #[serde(default = "Placement::default_weight")]
+    #[serde(default = "CarverPlacement::default_weight")]
     pub weight: f64,
 }
 
-impl Default for Placement {
+impl Default for CarverPlacement {
     fn default() -> Self {
         Self { one_in: 1.0, region_size: 256.0, edge: 32.0, y_range: None, group: String::new(), weight: 1.0 }
     }
 }
 
-impl Placement {
+impl CarverPlacement {
     fn default_one_in() -> f64 {
         1.0
     }

@@ -3,7 +3,7 @@
 //! them through the real `Editor` and validator); the overlay samples the generator's own placement field, so it shows what the world gets.
 
 use eframe::egui::{self, Color32, RichText, Ui};
-use mc_worldgen_config::{ExtraCarver, GenConfig, Placement, RARITY_PRESETS};
+use mc_worldgen_config::{ExtraCarver, GenConfig, CarverPlacement, RARITY_PRESETS};
 use serde_json::Value;
 
 use crate::model::get;
@@ -11,7 +11,7 @@ use crate::ui_pages::{Cx, Op};
 
 /// The edit that changes the placement of extra carver `i` of the list at `root` (`deep.carvers.extra`). A placement that changes nothing is
 /// removed from the carver (the file and its hash stay what they were). `None` when the carver does not parse.
-pub fn placement_edit(cur: &Value, root: &str, i: usize, change: impl FnOnce(&mut Placement)) -> Option<Op> {
+pub fn placement_edit(cur: &Value, root: &str, i: usize, change: impl FnOnce(&mut CarverPlacement)) -> Option<Op> {
     let path = format!("{root}[{i}]");
     let mut e: ExtraCarver = serde_json::from_value(get(cur, &path)?.clone()).ok()?;
     let mut p = e.placement.take().unwrap_or_default();
@@ -34,14 +34,14 @@ pub fn carver_colour(i: usize) -> Color32 {
 
 /// The "Where it appears" section of one extra deep carver.
 pub fn section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, root: &str, i: usize, e: &Value) {
-    let pl: Placement = e.get("placement").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    let pl: CarverPlacement = e.get("placement").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     let head = if pl.uses_regions() {
         let group = if pl.group.is_empty() { String::new() } else { format!(", group \"{}\"", pl.group) };
         format!("Where it appears: {}{}", rarity_label(pl.one_in), group)
     } else {
         "Where it appears: everywhere".to_string()
     };
-    let mut push = |ops: &mut Vec<Op>, change: &dyn Fn(&mut Placement)| {
+    let mut push = |ops: &mut Vec<Op>, change: &dyn Fn(&mut CarverPlacement)| {
         if let Some(op) = placement_edit(cx.cur, root, i, change) {
             ops.push(op);
         }
@@ -156,7 +156,7 @@ impl Overlay {
     }
 
     fn limited(&self) -> Vec<usize> {
-        (0..self.list.len()).filter(|&i| self.list[i].enabled && self.list[i].placement.as_ref().is_some_and(Placement::uses_regions)).collect()
+        (0..self.list.len()).filter(|&i| self.list[i].enabled && self.list[i].placement.as_ref().is_some_and(CarverPlacement::uses_regions)).collect()
     }
 
     /// Whether any carver is limited to regions (the checkbox is shown).
@@ -273,7 +273,7 @@ mod tests {
         let mut o = Overlay::new();
         let mut gen = GenConfig::default();
         let mut rare = ExtraCarver::new(ExtraKind::Cheese, true);
-        rare.placement = Some(Placement { one_in: 4.0, ..Placement::default() });
+        rare.placement = Some(CarverPlacement { one_in: 4.0, ..CarverPlacement::default() });
         gen.deep.carvers.extra = vec![ExtraCarver::new(ExtraKind::Noodles, true), rare];
         o.set_inputs(&gen, 5);
         assert!(o.available());

@@ -9,7 +9,7 @@ const SEED: i64 = 20_261_031;
 
 fn placed(kind: ExtraKind, one_in: f64, edge: f64, size: f64, group: &str) -> ExtraCarver {
     let mut e = ExtraCarver::new(kind, true);
-    e.placement = Some(Placement { one_in, edge, region_size: size, group: group.to_string(), ..Placement::default() });
+    e.placement = Some(CarverPlacement { one_in, edge, region_size: size, group: group.to_string(), ..CarverPlacement::default() });
     e
 }
 
@@ -132,7 +132,7 @@ fn the_generated_deep_follows_the_placement_in_any_order() {
     let mut cheese = ExtraCarver::new(ExtraKind::Cheese, true);
     let base = DeepGenerator::new(SEED, &cfg(Vec::new()), -128);
     let every = DeepGenerator::new(SEED, &cfg(vec![cheese.clone()]), -128);
-    cheese.placement = Some(Placement { one_in: 4.0, edge: 0.0, region_size: 64.0, ..Placement::default() });
+    cheese.placement = Some(CarverPlacement { one_in: 4.0, edge: 0.0, region_size: 64.0, ..CarverPlacement::default() });
     let list = vec![cheese.clone()];
     let rare = DeepGenerator::new(SEED, &cfg(list.clone()), -128);
     let (mut absent, mut full, mut partial) = (0, 0, 0);
@@ -171,8 +171,8 @@ fn a_placement_that_changes_nothing_is_the_old_output() {
     // (y_range over every row and no regions = the carver as before)
     let plain = cfg(vec![ExtraCarver::new(ExtraKind::Cheese, true), ExtraCarver::new(ExtraKind::Noodles, true)]);
     let mut inert = plain.clone();
-    inert.carvers.extra[0].placement = Some(Placement::default());
-    inert.carvers.extra[1].placement = Some(Placement { y_range: Some([0, 127]), ..Placement::default() });
+    inert.carvers.extra[0].placement = Some(CarverPlacement::default());
+    inert.carvers.extra[1].placement = Some(CarverPlacement { y_range: Some([0, 127]), ..CarverPlacement::default() });
     let (a, b) = (DeepGenerator::new(SEED, &plain, -128), DeepGenerator::new(SEED, &inert, -128));
     for cx in -1..=2 {
         for cz in -1..=2 {
@@ -187,7 +187,7 @@ fn a_y_range_keeps_the_carver_in_its_rows() {
     let mut e = ExtraCarver::new(ExtraKind::Caverns, true);
     e.frequency = 0.5;
     let wide = DeepGenerator::new(SEED, &cfg(vec![e.clone()]), -128);
-    e.placement = Some(Placement { y_range: Some([40, 60]), ..Placement::default() });
+    e.placement = Some(CarverPlacement { y_range: Some([40, 60]), ..CarverPlacement::default() });
     let ranged = DeepGenerator::new(SEED, &cfg(vec![e]), -128);
     let mut any = false;
     for cx in 0..4 {

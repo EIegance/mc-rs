@@ -7,7 +7,7 @@
 //! ending at a wall. Everything is a function of (seed, carver list, position): independent of the generation order and of the chunk borders.
 
 use super::{hash, mix64, unit, value3};
-use crate::gen_config::{ExtraCarver, Placement};
+use crate::gen_config::{ExtraCarver, CarverPlacement};
 
 const SALT_POINT: u64 = 0x6a09_e667_f3bc_c908;
 const SALT_ACTIVE: u64 = 0xbb67_ae85_84ca_a73b;
@@ -60,7 +60,7 @@ impl Regions {
             let s = mix64(seed ^ SALT_SOLO ^ (idx as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
             return Some(Regions { points: s, pick: mix64(s ^ SALT_ACTIVE), size: pl.region_size.max(8.0), edge: pl.edge.max(0.0), who: Who::Solo(1.0 / pl.one_in.max(1.0)) });
         }
-        let members: Vec<(usize, &Placement)> =
+        let members: Vec<(usize, &CarverPlacement)> =
             list.iter().enumerate().filter_map(|(i, e)| e.placement.as_ref().filter(|p| p.group == pl.group).map(|p| (i, p))).collect();
         let first = members[0].1;
         let s = mix64(seed ^ SALT_GROUP ^ fnv(&pl.group));
@@ -198,7 +198,7 @@ pub(super) fn column_mask(seed: u64, list: &[ExtraCarver], idx: usize, base_x: i
 
 /// Whether any enabled carver of the list is limited to regions.
 pub(super) fn any_regions(list: &[ExtraCarver]) -> bool {
-    list.iter().any(|e| e.enabled && e.placement.as_ref().is_some_and(Placement::uses_regions))
+    list.iter().any(|e| e.enabled && e.placement.as_ref().is_some_and(CarverPlacement::uses_regions))
 }
 
 /// The column masks of every carver of the list for a chunk; empty when none is limited to regions.
