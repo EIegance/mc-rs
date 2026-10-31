@@ -17,6 +17,7 @@ mod gizmo;
 mod gradient;
 mod gen3d;
 mod gl3d;
+mod graph_ui;
 mod blend_preview;
 mod live;
 mod look;
@@ -1766,6 +1767,9 @@ impl App {
                         Source::Live(l) => Some(blend_preview::RealWorld::Live { picked: l.folder.clone(), seed: l.seed, level: l.name.clone() }),
                         _ => None,
                     };
+                    // (WG-T2) the eye of a graph node: the 3D view shows the config with that node as the output
+                    let eye_gen = graph_ui::eye_config(ui.ctx(), input.gen);
+                    let eye_hash = format!("{}{}", input.hash, graph_ui::eye_tag(ui.ctx()));
                     let focus = match gizmo_carver {
                         Some((deep, i)) if v3.mode() == mesh::Mode::Caves => gizmo::Focus::Carver { deep, i },
                         _ => gizmo::Focus::None,
@@ -1773,8 +1777,8 @@ impl App {
                     v3.show(
                         ui,
                         &view3d::Input {
-                            gen: input.gen,
-                            hash: input.hash,
+                            gen: eye_gen.as_ref().unwrap_or(input.gen),
+                            hash: if eye_gen.is_some() { &eye_hash } else { input.hash },
                             valid: input.valid,
                             seed: map.seed(),
                             pick: map.picked(),

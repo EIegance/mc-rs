@@ -1142,6 +1142,9 @@ pub struct BandBiome {
     /// The shaping toolkit (WG-F2): extra density terms, a wide blend radius. Absent = the terrain WG-F1 makes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shaping: Option<crate::shaping::BiomeShaping>,
+    /// WG-T2: a node graph that shapes the ground instead of the classic shaping terms (`shaping` then holds at most a `blend_radius`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<crate::graph::Graph>,
     /// Surface rules (WG-F2), in order; the first that holds for a column picks its top and filler blocks. Empty = the biome's own blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surface_rules: Vec<crate::shaping::SurfaceRule>,
@@ -1222,6 +1225,7 @@ impl BandBiome {
             base_height: None,
             height_variation: None,
             shaping: None,
+            graph: None,
             surface_rules: Vec::new(),
             decoration: None,
             structures: Default::default(),
@@ -1264,6 +1268,7 @@ impl BandBiome {
             base_height: None,
             height_variation: None,
             shaping: None,
+            graph: None,
             surface_rules: Vec::new(),
             decoration: None,
             structures: Default::default(),
@@ -1301,6 +1306,7 @@ impl BandBiome {
             base_height: None,
             height_variation: None,
             shaping: None,
+            graph: None,
             surface_rules: Vec::new(),
             decoration: None,
             structures: Default::default(),

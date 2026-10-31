@@ -214,6 +214,9 @@ pub struct ExtraCarver {
     /// Recipe: the layers (1 to [`crate::cave_kinds::MAX_CAVE_LAYERS`]).
     #[serde(default)]
     pub recipe: Vec<NoiseLayer>,
+    /// Recipe (WG-T2): a node graph that makes the field instead of the layers (`recipe` is then empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<crate::graph::Graph>,
     /// Blocks placed on the floors, ceilings and walls of what this carver made (any kind).
     #[serde(default)]
     pub rules: Vec<CaveRule>,
@@ -286,6 +289,7 @@ impl ExtraCarver {
             crystal_block: 0,
             crystal_chance: 0.0,
             recipe: Vec::new(),
+            graph: None,
             rules: Vec::new(),
             band_biome: None,
         };

@@ -94,7 +94,7 @@ pub fn band_surface_key(gen: &GenConfig) -> String {
         .iter()
         .map(|b| {
             format!(
-                "{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}",
+                "{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{}",
                 b.name,
                 b.id,
                 b.kind,
@@ -105,7 +105,9 @@ pub fn band_surface_key(gen: &GenConfig) -> String {
                 b.height_variation.map(f32::to_bits),
                 // (WG-F2) the shaping toolkit and the surface rules: `{:?}` of a float prints every bit that matters
                 b.shaping,
-                b.surface_rules
+                b.surface_rules,
+                // (WG-T2) the node graph, without its editor positions
+                b.graph.as_ref().map(|g| g.key()).unwrap_or_default()
             )
         })
         .collect::<Vec<_>>()

@@ -402,6 +402,102 @@ fn random_config(r: &mut Rng) -> GenConfig {
     c
 }
 
+/// WG-T2: a random terrain graph (a few noises joined by random nodes, any output mode). It may be invalid; the caller checks the validator.
+fn random_terrain_graph(r: &mut Rng) -> mc_worldgen_config::Graph {
+    use mc_worldgen_config::{Graph, GraphNode, NodeKind};
+    let mut g = Graph::new(Vec::new());
+    let add = |g: &mut Graph, kind: NodeKind, p: &[(&str, f64)], inputs: &[(&str, u16)]| -> u16 {
+        let id = g.next_id();
+        let mut n = GraphNode::new(id, kind);
+        n.p = p.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        n.inputs = inputs.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        g.nodes.push(n);
+        id
+    };
+    let mut pool = Vec::new();
+    for _ in 0..r.i32(1, 3) {
+        let p = [("shape", r.i32(0, 2) as f64), ("scale", r.log(16.0, 4096.0)), ("octaves", r.i32(1, 6) as f64), ("amplitude", r.f64(-120.0, 120.0))];
+        pool.push(add(&mut g, NodeKind::Noise, &p, &[]));
+    }
+    pool.push(add(&mut g, NodeKind::BiomeHeight, &[], &[]));
+    pool.push(add(&mut g, NodeKind::BiomeRoughness, &[], &[]));
+    let k = r.f64(-50.0, 50.0);
+    pool.push(add(&mut g, NodeKind::Constant, &[("value", k)], &[]));
+    if r.chance(0.3) {
+        pool.push(add(&mut g, NodeKind::Cells, &[("scale", r.log(16.0, 4096.0))], &[]));
+    }
+    for _ in 0..r.i32(2, 12) {
+        let pick = |r: &mut Rng, pool: &[u16]| pool[r.i32(0, pool.len() as i32 - 1) as usize];
+        let (a, b, c) = (pick(r, &pool), pick(r, &pool), pick(r, &pool));
+        let id = match r.i32(0, 11) {
+            0 => add(&mut g, NodeKind::Add, &[], &[("a", a), ("b", b)]),
+            1 => add(&mut g, NodeKind::Subtract, &[], &[("a", a), ("b", b)]),
+            2 => add(&mut g, NodeKind::Multiply, &[], &[("a", a), ("b", b)]),
+            3 => add(&mut g, NodeKind::Min, &[], &[("a", a), ("b", b)]),
+            4 => add(&mut g, NodeKind::Max, &[], &[("a", a), ("b", b)]),
+            5 => add(&mut g, NodeKind::Mix, &[], &[("a", a), ("b", b), ("mask", c)]),
+            6 => add(&mut g, NodeKind::Abs, &[], &[("in", a)]),
+            7 => add(&mut g, NodeKind::Terrace, &[("step", r.log(2.0, 64.0)), ("smoothness", r.f64(0.0, 1.0)), ("world", r.i32(0, 1) as f64)], &[("in", a)]),
+            8 => add(&mut g, NodeKind::HeightMask, &[("lo", r.f64(-50.0, 50.0)), ("hi", r.f64(50.0, 150.0)), ("falloff", r.f64(0.0, 60.0))], &[("in", a)]),
+            9 => add(&mut g, NodeKind::NoiseMask, &[("threshold", r.f64(-1.0, 1.0)), ("softness", r.f64(0.05, 1.0))], &[("in", a)]),
+            10 => add(&mut g, NodeKind::SlopeMask, &[("lo", r.f64(0.0, 2.0)), ("hi", r.f64(2.0, 10.0)), ("softness", r.f64(0.0, 2.0))], &[("in", pool[0])]),
+            _ => add(&mut g, NodeKind::Remap, &[("in_lo", -1.0), ("in_hi", 1.0), ("out_lo", r.f64(-40.0, 0.0)), ("out_hi", r.f64(0.0, 80.0)), ("clamp", r.i32(0, 1) as f64)], &[("in", a)]),
+        };
+        pool.push(id);
+    }
+    let last = *pool.last().expect("a pool");
+    let mut inputs = vec![("height", last)];
+    if r.chance(0.3) {
+        let d = add(&mut g, NodeKind::Constant, &[("value", r.f64(0.0, 1.0))], &[]);
+        inputs.push(("damp", d));
+    }
+    if r.chance(0.3) {
+        let o = add(&mut g, NodeKind::Constant, &[("value", r.f64(0.0, 2.0))], &[]);
+        inputs.push(("overhang", o));
+    }
+    add(&mut g, NodeKind::OutGround, &[("mode", r.i32(0, 1) as f64)], &inputs);
+    g
+}
+
+/// WG-T2: a random cave graph (noise nodes joined by random operations).
+fn random_cave_graph(r: &mut Rng) -> mc_worldgen_config::Graph {
+    use mc_worldgen_config::{Graph, GraphNode, NodeKind};
+    let mut g = Graph::new(Vec::new());
+    let add = |g: &mut Graph, kind: NodeKind, p: &[(&str, f64)], inputs: &[(&str, u16)]| -> u16 {
+        let id = g.next_id();
+        let mut n = GraphNode::new(id, kind);
+        n.p = p.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        n.inputs = inputs.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        g.nodes.push(n);
+        id
+    };
+    let mut pool = Vec::new();
+    for _ in 0..r.i32(1, 3) {
+        let p = [("scale_x", r.log(4.0, 512.0)), ("scale_y", r.log(4.0, 512.0)), ("scale_z", r.log(4.0, 512.0)), ("octaves", r.i32(1, 4) as f64), ("warp", r.f64(0.0, 64.0))];
+        pool.push(add(&mut g, NodeKind::Noise3, &p, &[]));
+    }
+    pool.push(add(&mut g, NodeKind::Position, &[("axis", 1.0)], &[]));
+    for _ in 0..r.i32(2, 10) {
+        let pick = |r: &mut Rng, pool: &[u16]| pool[r.i32(0, pool.len() as i32 - 1) as usize];
+        let (a, b, c) = (pick(r, &pool), pick(r, &pool), pick(r, &pool));
+        let id = match r.i32(0, 8) {
+            0 => add(&mut g, NodeKind::Add, &[], &[("a", a), ("b", b)]),
+            1 => add(&mut g, NodeKind::Subtract, &[], &[("a", a), ("b", b)]),
+            2 => add(&mut g, NodeKind::Multiply, &[], &[("a", a), ("b", b)]),
+            3 => add(&mut g, NodeKind::Min, &[], &[("a", a), ("b", b)]),
+            4 => add(&mut g, NodeKind::Max, &[], &[("a", a), ("b", b)]),
+            5 => add(&mut g, NodeKind::Mix, &[], &[("a", a), ("b", b), ("mask", c)]),
+            6 => add(&mut g, NodeKind::Ridge, &[], &[("in", a)]),
+            7 => add(&mut g, NodeKind::HeightMask, &[("lo", r.f64(0.0, 1.0)), ("hi", r.f64(1.0, 2.0)), ("falloff", r.f64(0.0, 1.0))], &[("in", a)]),
+            _ => add(&mut g, NodeKind::NoiseMask, &[("threshold", r.f64(0.0, 1.0)), ("softness", r.f64(0.05, 0.6))], &[("in", a)]),
+        };
+        pool.push(id);
+    }
+    let last = *pool.last().expect("a pool");
+    add(&mut g, NodeKind::OutAir, &[], &[("field", last)]);
+    g
+}
+
 /// WG-F6: the cave builder's fields drawn over their validator ranges: the width factors, the liquid, 1-3 extra carvers (any kind, any fill,
 /// sometimes a biome list) on the surface and in the deep band, and a stone mix. Left alone when the draw is not valid together with the config.
 fn add_cave_builder(c: &mut GenConfig, r: &mut Rng) -> bool {
@@ -478,6 +574,14 @@ fn add_cave_builder(c: &mut GenConfig, r: &mut Rng) -> bool {
                         rule
                     })
                     .collect();
+                // (WG-T2) a recipe carver is sometimes the same recipe as a converted node graph, sometimes a random graph
+                if e.kind == ExtraKind::Recipe && r.chance(0.6) {
+                    let g = if r.chance(0.5) { mc_worldgen_config::Graph::from_layers(&e.recipe) } else { random_cave_graph(r) };
+                    if g.problems(mc_worldgen_config::GraphDomain::Cave).is_empty() {
+                        e.graph = Some(g);
+                        e.recipe.clear();
+                    }
+                }
                 e
             })
             .collect()
@@ -507,6 +611,11 @@ fn add_cave_builder(c: &mut GenConfig, r: &mut Rng) -> bool {
 /// WG-F2: puts a custom surface biome with a random shaping toolkit (every part drawn over the validator's whole range) and random surface rules
 /// into the config, placed with a weight that makes it most of the land. The config is left alone when the draw is not valid together with it.
 fn add_shaped_biome(c: &mut GenConfig, r: &mut Rng) -> bool {
+    add_shaped_biome_with(c, r, false)
+}
+
+/// [`add_shaped_biome`]; `force_graph` (WG-T2) always gives the biome a node graph (converted from its shaping or random).
+fn add_shaped_biome_with(c: &mut GenConfig, r: &mut Rng, force_graph: bool) -> bool {
     // (blocks the rules may name: stone, grass, dirt, sand, gravel, sandstone, clay, ice, snow, netherrack)
     const BLOCKS: [i32; 10] = [1, 2, 3, 12, 13, 24, 82, 79, 80, 87];
     let mut b = BandBiome::frozen_peaks();
@@ -574,6 +683,17 @@ fn add_shaped_biome(c: &mut GenConfig, r: &mut Rng) -> bool {
         s.interior_rise = Some(rise);
     }
     b.shaping = r.chance(0.9).then_some(s);
+    // (WG-T2) a third of the shaped biomes carry their shaping as the converted node graph, some a random graph of their own
+    let convert = if force_graph { r.chance(0.5) && b.shaping.is_some() } else { r.chance(0.35) };
+    if convert {
+        if let Some(sh) = b.shaping.take() {
+            b.graph = Some(mc_worldgen_config::Graph::from_shaping(&sh));
+            b.shaping = sh.blend_radius.map(|br| BiomeShaping { blend_radius: Some(br), ..Default::default() });
+        }
+    } else if force_graph || r.chance(0.2) {
+        b.shaping = b.shaping.take().map(|sh| BiomeShaping { blend_radius: sh.blend_radius, ..Default::default() });
+        b.graph = Some(random_terrain_graph(r));
+    }
     for _ in 0..r.i32(0, 3) {
         let mut rule = SurfaceRule::new(BLOCKS[r.i32(0, 9) as usize], BLOCKS[r.i32(0, 9) as usize]);
         if r.chance(0.5) {
@@ -1026,6 +1146,66 @@ fn random_configs_match_the_server() {
     assert!(tally.shaped * 8 >= tally.cases.saturating_sub(2) / 3, "the shaped-biome cases are being skipped");
     assert!(tally.caves * 8 >= tally.cases.saturating_sub(2) / 3, "the cave builder cases are being skipped");
     assert!(tally.banded * 8 >= tally.cases.saturating_sub(2) / 5, "the band feature cases are being skipped");
+    assert_eq!(tally.mismatches, 0, "the World Studio pipeline differs from the server generator (see the MISMATCH lines above)");
+}
+
+/// WG-T2: configs whose only novelty is node graphs (a surface biome whose ground a converted or a random terrain graph makes, recipe carvers
+/// on the surface and in the deep band made by converted or random cave graphs): the Studio's pipeline must equal the server's.
+#[test]
+fn graph_configs_match_the_server() {
+    use mc_worldgen_config::{ExtraCarver, ExtraKind, Fill, Graph, GraphDomain};
+    quiet_refusals();
+    let cases = env_u64("WG_FUZZ_GRAPH_CASES").map(|n| n as usize).unwrap_or(24);
+    let mut r = Rng(0x72A9_5EED);
+    let mut tally = Tally::default();
+    let (mut terrain_graphs, mut cave_graphs) = (0, 0);
+    for case in 0..cases {
+        // (the vanilla 128 rows: a taller config needs the tall generator the checks below do not build)
+        let mut cfg = GenConfig::vanilla(BaseKind::VanillaDefault);
+        if case % 2 == 0 {
+            terrain_graphs += usize::from(add_shaped_biome_with(&mut cfg, &mut r, true) && cfg.band_biomes.last().is_some_and(|b| b.graph.is_some()));
+        }
+        if case % 2 == 1 || case % 4 == 0 {
+            let carvers = |deep: bool, r: &mut Rng| -> Vec<ExtraCarver> {
+                (0..r.i32(1, 2))
+                    .filter_map(|_| {
+                        let kind = [ExtraKind::Cheese, ExtraKind::Noodles, ExtraKind::Sheets, ExtraKind::Recipe][r.i32(0, 3) as usize];
+                        let mut e = ExtraCarver::new(ExtraKind::Recipe, deep);
+                        let g = if r.chance(0.5) { Graph::from_layers(&ExtraCarver::new(kind, deep).compiled_layers()) } else { random_cave_graph(r) };
+                        if !g.problems(GraphDomain::Cave).is_empty() {
+                            return None;
+                        }
+                        e.recipe.clear();
+                        e.graph = Some(g);
+                        e.fill = [Fill::Air, Fill::Water, Fill::Lava][r.i32(0, 2) as usize];
+                        let (a, b) = (r.i32(1, 126), r.i32(1, 126));
+                        e.min_y = a.min(b);
+                        e.max_y = a.max(b);
+                        Some(e)
+                    })
+                    .collect()
+            };
+            cfg.carvers.extra = carvers(false, &mut r);
+            cfg.deep.carvers.extra = carvers(true, &mut r);
+            cave_graphs += cfg.carvers.extra.len() + cfg.deep.carvers.extra.len();
+        }
+        let seed = r.next_u64() as i64;
+        let (cx0, cz0) = (r.i32(-512, 512), r.i32(-512, 512));
+        let issues = validity(&cfg);
+        assert!(issues.is_empty(), "case {case}: the fuzz made an invalid config: {issues:?}");
+        tally.cases += 1;
+        let problems = check_case(seed, &cfg, cx0, cz0, &mut tally);
+        if !problems.is_empty() {
+            tally.mismatches += problems.len();
+            eprintln!("WG-T2 MISMATCH case {case} seed {seed} area {cx0},{cz0}:");
+            for p in &problems {
+                eprintln!("  {p}");
+            }
+            eprintln!("  config: {}", serde_json::to_string(&cfg).unwrap_or_default());
+        }
+    }
+    eprintln!("WG-T2 graph fuzz: {} cases, {} comparisons, {} terrain graphs, {} cave graphs, {} mismatches", tally.cases, tally.compared, terrain_graphs, cave_graphs, tally.mismatches);
+    assert!(terrain_graphs > 0 && cave_graphs > 0, "the fuzz made no graphs");
     assert_eq!(tally.mismatches, 0, "the World Studio pipeline differs from the server generator (see the MISMATCH lines above)");
 }
 

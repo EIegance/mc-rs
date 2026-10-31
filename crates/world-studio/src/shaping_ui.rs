@@ -415,7 +415,7 @@ fn curve_rows(ui: &mut Ui, cx: &Cx, sel: usize, cp: &str, ops: &mut Vec<Op>) {
     ui.end_row();
 }
 
-fn rule_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut Vec<Op>) {
+pub(crate) fn rule_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut Vec<Op>) {
     let rules = biome.get("surface_rules").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     ui.label("Surface rules").on_hover_text("Ordered rules for the top and filler blocks of this biome's ground. The first rule whose conditions all hold wins; none = the biome's own blocks.");
     ui.vertical(|ui| {
