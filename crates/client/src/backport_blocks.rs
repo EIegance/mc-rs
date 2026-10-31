@@ -805,8 +805,7 @@ mod tests {
                 assert_eq!(rotations[face], code(deg), "the mesher's code, facing {facing} face {face}");
             }
             // the lit back keeps its turn
-            for face in 0..6usize {
-                let (tex, _) = want[facing as usize][face];
+            for (face, &(tex, _)) in want[facing as usize].iter().enumerate() {
                 let lit = if tex == "bp_observer_back" { "bp_observer_back_on" } else { tex };
                 assert_eq!(r.sprite(face as i32, facing | 8), Some(lit), "lit, facing {facing} face {face}");
             }
