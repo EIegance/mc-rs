@@ -3433,6 +3433,13 @@ fn render_bobber(ctx: &mut Ctx, b: &mc_core::entity::BobberEntity, d: (f64, f64,
         Some(p) => (p.0 - v.cam.0, p.1 - v.cam.1, p.2 - v.cam.2),
         None => d,
     };
+    // `bp_fishing`: a floating modern bobber is drawn on the surface (not half under it) and a bite dips it under (`fishing::render_lift`); the line
+    // ends at the sprite. Nothing else moves: 1.6.4's bobber and a hooked one are drawn at the hook's place.
+    let lift = match (&b.modern, glued) {
+        (Some(m), None) => mc_core::bp_ext::fishing::render_lift(m, v.partial),
+        _ => 0.0,
+    };
+    let d = (d.0, d.1 + lift, d.2);
     ctx.bind("textures/particle/particles.png");
     unsafe {
         gl::PushMatrix();
@@ -3502,7 +3509,7 @@ fn render_bobber(ctx: &mut Ctx, b: &mc_core::entity::BobberEntity, d: (f64, f64,
     let (px, py, pz) = (b.base.prev_x, b.base.prev_y, b.base.prev_z);
     let (var46, var33, var35) = match glued {
         Some(p) => (p.0, p.1 + 0.25, p.2),
-        None => (lerp_d(px, b.base.x, td), lerp_d(py, b.base.y, td) + 0.25, lerp_d(pz, b.base.z, td)),
+        None => (lerp_d(px, b.base.x, td), lerp_d(py, b.base.y, td) + 0.25 + lift, lerp_d(pz, b.base.z, td)),
     };
     let var37 = (var23 - var46) as f32 as f64;
     let var39 = (var25 - var33) as f32 as f64;

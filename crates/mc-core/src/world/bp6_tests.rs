@@ -473,6 +473,43 @@ fn a_bobber_floats_on_the_surface_bobs_and_waits_for_a_fish() {
 }
 
 #[test]
+fn the_fish_leaves_a_long_clear_wake_and_the_bobber_dips_at_the_bite() {
+    let (mut w, mut b, _pid) = pool_with_bobber(Backports::all(), enchanted_rod(0, 0));
+    let mut per_tick: Vec<usize> = Vec::new();
+    let mut farthest = 0.0f64;
+    let mut dipped = false;
+    let mut approaching = false;
+    for _ in 0..4000 {
+        w.time += 1;
+        w.bobber_tick(&mut b);
+        let m = b.modern.as_ref().unwrap();
+        let wakes: Vec<(f64, f64)> = w.heard.drain(..).filter_map(|e| if let EntityEvent::Particle { name: "wake", count: 0, x, z, .. } = e { Some((x, z)) } else { None }).collect();
+        if m.time_until_hooked > 0 && !m.biting {
+            approaching = true;
+            per_tick.push(wakes.len());
+            for (x, z) in &wakes {
+                farthest = farthest.max(((x - b.base.x).powi(2) + (z - b.base.z).powi(2)).sqrt());
+            }
+        }
+        if m.biting {
+            // the first tick of the bite: the drawn bobber is lifted less than a tick later it is under the surface
+            let mut m2 = m.clone();
+            m2.bite_age = 2;
+            assert!(fx::render_lift(&m2, 0.0) + 0.25 < 0.0);
+            dipped = true;
+            break;
+        }
+    }
+    assert!(approaching && dipped);
+    // every tick of the swim has the pair at the fish; far out, the trail between it and the bobber besides
+    assert!(per_tick.len() >= 19, "the swim takes at least 20 ticks: {}", per_tick.len());
+    let total: usize = per_tick.iter().sum();
+    assert!(total >= 4 * 20, "a thick wake: {total} drops in {} ticks", per_tick.len());
+    assert!(per_tick.iter().any(|&n| n >= 8), "a trail of drops between the fish and the bobber: {per_tick:?}");
+    assert!(farthest >= 2.5, "the wake starts out at the fish, {farthest} blocks away");
+}
+
+#[test]
 fn reeling_in_before_the_bite_catches_nothing() {
     let (mut w, mut b, pid) = pool_with_bobber(Backports::all(), enchanted_rod(0, 0));
     for _ in 0..30 {

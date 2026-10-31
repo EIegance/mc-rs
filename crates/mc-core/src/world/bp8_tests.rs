@@ -106,7 +106,7 @@ fn a_driven_boat_accelerates_to_modern_top_speed() {
     assert!(top > 0.36 && top <= 0.4 + 1e-9, "faster than 1.6.4's 0.35 cap, settling at 0.4: {top}");
     // it goes along its heading (yaw 0 is +x), and nothing was thrown out
     assert!(boat(&w, b).base.x > 30.0 && (boat(&w, b).base.z - 8.5).abs() < 0.5);
-    assert!(boat(&w, b).base.y < 64.0 && boat(&w, b).base.y > 63.5, "floats on the lake: {}", boat(&w, b).base.y);
+    assert!(boat(&w, b).base.y < 64.2 && boat(&w, b).base.y > 63.5, "floats on the lake: {}", boat(&w, b).base.y);
 }
 
 #[test]
@@ -256,4 +256,47 @@ fn no_rider_no_crash_on_an_empty_modern_boat_and_it_drifts_to_a_stop() {
     tick(&mut w, b, 60);
     assert!(speed(&w, b) < 0.01);
     assert!(!boat(&w, b).base.removed);
+}
+
+/// The surface of the test lake (water up to y = 63: a source block's surface is 8/9 up).
+const SURFACE: f64 = 63.0 + 8.0 / 9.0;
+
+#[test]
+fn a_modern_boat_floats_as_high_as_a_1_6_4_boat() {
+    // the bottom of the hull in still water, after the bobbing has died away
+    let rest = |b: Backports| {
+        let (mut w, _p) = lake(b);
+        let id = boat_at(&mut w, 8.5, 64.0, 8.5);
+        tick(&mut w, id, 300);
+        boat(&w, id).base.shape.min_y
+    };
+    let modern_depth = SURFACE - rest(modern());
+    let vanilla_depth = SURFACE - rest(Backports::none());
+    assert!((modern_depth - crate::bp_ext::boats::REST_DEPTH).abs() < 0.05, "modern: the hull is {modern_depth} under the surface");
+    assert!((modern_depth - vanilla_depth).abs() < 0.1, "1.6.4 floats {vanilla_depth} deep, modern {modern_depth}");
+    // the rim is well above the water (hull 0.6 high)
+    assert!(0.6 - modern_depth > 0.4);
+}
+
+#[test]
+fn a_modern_boat_splashes_where_a_1_6_4_boat_does_and_is_otherwise_silent() {
+    let splashes = |b: Backports| {
+        let (mut w, _p) = lake(b);
+        w.log_sounds = true;
+        let id = boat_at(&mut w, 8.5, 72.0, 8.5);
+        tick(&mut w, id, 80);
+        w.heard.iter().filter(|e| matches!(e, EntityEvent::Sound { name: "liquid.splash", .. })).count()
+    };
+    let vanilla = splashes(Backports::none());
+    let modern = splashes(modern());
+    assert!(modern >= vanilla.min(1) && modern <= vanilla.max(1) * 3, "1.6.4 splashes {vanilla} times, modern {modern}");
+    // and nothing else sounds while it floats and sails: no step, no paddle sound
+    let (mut w, p) = lake(modern());
+    w.log_sounds = true;
+    let id = boat_at(&mut w, 8.5, 64.0, 8.5);
+    tick(&mut w, id, 40);
+    w.heard.clear();
+    drive(&mut w, p, id, 0.0, 0.98);
+    tick(&mut w, id, 60);
+    assert!(w.heard.iter().all(|e| !matches!(e, EntityEvent::Sound { .. })), "1.6.4 plays nothing while a boat is sailed: {:?}", w.heard);
 }

@@ -514,12 +514,19 @@ pub fn water_splash(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64)
     p
 }
 
+/// The size of a wake drop against the rain splash it is built from.
+pub const WAKE_SIZE: f32 = 1.8;
+/// The numerator of a wake drop's lifetime (`WAKE_LIFE / (random * 0.8 + 0.2)` ticks; modern 8).
+pub const WAKE_LIFE: f64 = 16.0;
+
 /// `WakeParticle(world, x, y, z, vx, vy, vz)` (`bp_fishing`): the rain splash's construction with no gravity and the velocity the server sent.
 pub fn wake(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = rain_splash(rnd, x, y, z);
     p.kind = Kind::Wake;
     p.gravity = 0.0;
-    p.lifetime = (8.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
+    // (modern's drops are tiny and short-lived; the trail of the fish has to be seen from a few blocks: bigger, and they stay twice as long)
+    p.size *= WAKE_SIZE;
+    p.lifetime = (WAKE_LIFE / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p.velocity_x = vx;
     p.velocity_y = vy;
     p.velocity_z = vz;
@@ -909,7 +916,8 @@ fn tick_with(p: &mut Particle, world: &mut World, rnd: Rnd, spawns: &mut Vec<Spa
                 p.velocity_x *= f(0.98);
                 p.velocity_y *= f(0.98);
                 p.velocity_z *= f(0.98);
-                let s = i as f32 * 0.001;
+                // (a longer-lived drop than modern's starts with `i < 0`: no negative box)
+                let s = i.max(0) as f32 * 0.001;
                 p.set_size(s, s);
                 p.set_texture_coordinates(19 + i.rem_euclid(4));
             }
