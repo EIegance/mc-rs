@@ -184,9 +184,9 @@ pub fn render_lift(m: &ModernHook, partial: f32) -> f64 {
 /// 8 blocks; the trail was too short to see, play-test 2026-10-31).
 pub const FISH_BLOCKS_PER_TICK: f32 = 0.15;
 /// A trail particle every this many blocks between the fish and the hook (besides the pair at the fish itself).
-pub const TRAIL_SPACING: f32 = 0.6;
+pub const TRAIL_SPACING: f32 = 0.4;
 /// At most this many trail particles in one tick.
-pub const TRAIL_MAX: usize = 14;
+pub const TRAIL_MAX: usize = 24;
 
 /// The places of the wake's trail: `distance` blocks of the line from the fish at `(fx, fz)` to the hook at `(hx, hz)`, one every [`TRAIL_SPACING`]
 /// (not at the fish, where the pair already is, nor on the hook), at most [`TRAIL_MAX`].
@@ -348,11 +348,11 @@ mod tests {
     fn the_wake_trail_runs_from_the_fish_to_the_hook() {
         // a fish 8 blocks out: a trail of many drops between it and the hook, none at either end
         let t = trail_points(0.0, 0.0, 8.0, 0.0);
-        assert_eq!(t.len(), 12, "{t:?}");
+        assert_eq!(t.len(), 19, "{t:?}");
         assert!(t.iter().all(|p| p.0 > 0.0 && p.0 < 8.0 && p.1.abs() < 1e-9));
         assert!(t.windows(2).all(|w| w[1].0 < w[0].0), "from the fish towards the hook");
         // a short way: fewer; at the hook: none
-        assert_eq!(trail_points(0.0, 0.0, 3.0, 0.0).len(), 4);
+        assert_eq!(trail_points(0.0, 0.0, 3.0, 0.0).len(), 6);
         assert!(trail_points(0.0, 0.0, 0.3, 0.0).is_empty());
         assert!(trail_points(2.0, 2.0, 2.0, 2.0).is_empty());
         // the fish starts further out than modern's 8 blocks at most (80 ticks)

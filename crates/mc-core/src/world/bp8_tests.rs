@@ -267,8 +267,14 @@ fn a_modern_boat_floats_as_high_as_a_1_6_4_boat() {
     let rest = |b: Backports| {
         let (mut w, _p) = lake(b);
         let id = boat_at(&mut w, 8.5, 64.0, 8.5);
-        tick(&mut w, id, 300);
-        boat(&w, id).base.shape.min_y
+        tick(&mut w, id, 200);
+        // (1.6.4's boat bobs a little: the mean of 100 ticks)
+        let mut sum = 0.0;
+        for _ in 0..100 {
+            tick(&mut w, id, 1);
+            sum += boat(&w, id).base.shape.min_y;
+        }
+        sum / 100.0
     };
     let modern_depth = SURFACE - rest(modern());
     let vanilla_depth = SURFACE - rest(Backports::none());
