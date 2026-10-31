@@ -43,12 +43,10 @@ fn expected() -> HashMap<String, String> {
     m
 }
 
-/// `expected()` for a store migrated from a launcher json: the json does not know `stats_survival_only`, so the game's default `on` applies
-/// and nothing is written for it.
+/// `expected()` for a store migrated from a launcher json with the sample files beside it: the sample's `stats_survival_only=off` is in
+/// the files, so it stays (the json alone would give the game's default, which is not written).
 fn launcher_default_on() -> HashMap<String, String> {
-    let mut m = expected();
-    m.remove("stats_survival_only");
-    m
+    expected()
 }
 
 /// The keys the `launcher.json` of the launcher before SET-5 carried, as `legacy.rs` reads them (its fields, the nested `graphics` object and

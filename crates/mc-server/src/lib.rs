@@ -157,6 +157,8 @@ pub struct ServerPlayer {
     pub chat_visibility: i32,
     /// `keepAliveTime`, `savedKeepAliveTime`: when and which keep-alive id was last sent (network mode measures the ping).
     pub keepalive_sent: Option<(std::time::Instant, i32)>,
+    /// The keep-alive is queued and its bytes are not written yet: the write stamps its send time (what the wire sees, not the tick).
+    pub keepalive_unwritten: bool,
     /// `InventoryMenu.isSynced(player)` of the current menu (and of the player's own while another is open), the rejected
     /// clicks' ids by menu (`transactions`), `ServerPlayerEntity.menuId` (the last menu number given), the open menu's
     /// id (0: the player's own) and its tracked stacks.
@@ -237,6 +239,7 @@ impl ServerPlayer {
             drop_item_cooldown: 0,
             chat_visibility: 0,
             keepalive_sent: None,
+            keepalive_unwritten: false,
             menu_synced: true,
             own_synced: true,
             transactions: Vec::new(),
@@ -1194,6 +1197,7 @@ impl Net {
         if due_keepalive {
             let id = self.keepalive_random.next_int();
             sp.keepalive_sent = Some((std::time::Instant::now(), id));
+            sp.keepalive_unwritten = true;
             self.send_conn(conn, tick, &KeepAlive { timeMillis: id });
         }
     }

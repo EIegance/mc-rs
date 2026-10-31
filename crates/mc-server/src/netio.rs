@@ -361,6 +361,11 @@ impl Listener {
     fn write_out_net(c: &mut Conn, net: &mut Net) {
         if let Some(eid) = c.player {
             let out = if let Some(p) = net.players.iter_mut().find(|p| p.conn == eid) {
+                // the keep-alive leaves now: its send time is the write, not the tick that queued it (tick work after it is not wire time)
+                if p.keepalive_unwritten && !p.outbox.is_empty() {
+                    p.keepalive_unwritten = false;
+                    p.keepalive_sent = p.keepalive_sent.map(|(_, id)| (Instant::now(), id));
+                }
                 std::mem::take(&mut p.outbox)
             } else if let Some(i) = net.departed.iter().position(|p| p.conn == eid) {
                 // the server let the player go (a kick): what it was sent last, then the connection closes
