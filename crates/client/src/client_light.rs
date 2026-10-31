@@ -417,7 +417,7 @@ thread_local! {
 }
 
 /// Test builds: sets this thread's option (see `OPTION_HERE`).
-#[cfg(test)]
+#[cfg(all(test, feature = "perf-layer"))]
 pub(crate) fn set_option_here(on: Option<bool>) {
     OPTION_HERE.with(|c| c.set(on));
 }
