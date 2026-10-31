@@ -33,6 +33,7 @@ use std::time::Instant;
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 
+use super::audit;
 use super::book::{Book, LayerShape, Place, RegionKey, SectionKey, INITIAL_PALETTE_WORDS, LAYERS};
 use super::check;
 use super::draw::{self, DrawCmd, Ring};
@@ -59,6 +60,8 @@ const INITIAL_TABLE_ENTRIES: usize = 4096;
 /// Bytes of a section's cull entry (`gpucull`), one per table slot.
 const CULL_ENTRY_BYTES: usize = gpucull::ENTRY_BYTES;
 const INITIAL_INDEX_QUADS: u32 = 16384;
+/// The most bytes of section vertices and palettes one frame stages (RENDER-AUDIT); the rest of a burst of uploads goes in the next frames.
+const UPLOAD_BUDGET: u64 = 64 << 20;
 const LIGHTMAP_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const ATLAS_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
@@ -453,9 +456,19 @@ struct Inner {
     ended_stats: TerrainStats,
     /// The handles of each client id ([`Terrain::upload_section_id`]); index 0 is never given out.
     ids: Vec<[u32; LAYERS]>,
+    /// The section each client id was uploaded for (parallel to `ids`; the audit names a lost section by it).
+    id_keys: Vec<SectionKey>,
     /// The handles of a pass of client ids, translated (kept between passes to spare the allocation).
     id_scratch: Vec<u32>,
     warned: bool,
+    /// The audit's findings, shared with the [`Terrain`] (`take_audit`) so the client reads them without this lock.
+    audit: Arc<Mutex<audit::Shared>>,
+    /// The audit does not report lost ids before this frame (every section was dropped on purpose: the vertex form changed).
+    audit_quiet_until: u64,
+    /// The frame from which uploads have been pending without a break, and whether that was reported.
+    pending_since: Option<(u64, bool)>,
+    /// Frames whose transfers failed since the start, and the last error (the passes draw what exists).
+    transfer_failures: u64,
 }
 
 /// The client ids of a [`Terrain`] (EMU-RT2): handed out and taken back on the game thread when it uploads and removes a section, while the
@@ -498,6 +511,7 @@ fn variant(layer: usize, depth_only: bool, solid: bool) -> u8 {
 pub struct Terrain {
     inner: Mutex<Inner>,
     ids: Mutex<IdAlloc>,
+    audit: Arc<Mutex<audit::Shared>>,
 }
 
 /// The most taps of the terrain shader's anisotropic filtering (`atlas_color` in `terrain.wgsl`; the same 16 the options offer).
@@ -565,7 +579,9 @@ impl Terrain {
     /// A terrain whose atlas is filtered as `filter` says (F5). The filter is fixed for the terrain's life (the sampler is part of the
     /// descriptor set layout).
     pub fn with_filter(dev: Arc<Device>, filter: TerrainFilter) -> Result<Terrain, VkError> {
-        Ok(Terrain { inner: Mutex::new(Inner::new(dev, filter)?), ids: Mutex::default() })
+        let inner = Inner::new(dev, filter)?;
+        let audit = Arc::clone(&inner.audit);
+        Ok(Terrain { inner: Mutex::new(inner), ids: Mutex::default(), audit })
     }
 
     /// LIVE-GFX: another atlas filter. The levels the client is asked to build ([`Terrain::wanted_mip_levels`]) change at once; the sampler (it is part of
@@ -642,7 +658,11 @@ impl Terrain {
             if g.ids.len() <= i {
                 g.ids.resize(i + 1, [0; LAYERS]);
             }
+            if g.id_keys.len() <= i {
+                g.id_keys.resize(i + 1, SectionKey::default());
+            }
             g.ids[i] = handles;
+            g.id_keys[i] = key;
         }
     }
 
@@ -701,14 +721,29 @@ impl Terrain {
         let mut g = self.lock();
         let mut handles = std::mem::take(&mut g.id_scratch);
         handles.clear();
+        // (the audit: the game lists an id only for a section it holds a mesh of, so a listed id that draws nothing is a lost section)
+        let audited = !params.depth_only;
+        let mut listed = 0u64;
+        let mut faults: Vec<(u32, audit::Fault)> = Vec::new();
         handles.extend(ids.into_iter().map(|id| {
-            let h = g.ids.get((id & !GHOST) as usize).map_or(0, |h| h[params.layer]);
+            let raw = (id & !GHOST) as usize;
+            let h = g.ids.get(raw).map_or(0, |h| h[params.layer]);
+            if audited && raw != 0 {
+                listed += 1;
+                let key = (g.id_keys.len() > raw).then(|| g.id_keys[raw]);
+                if let Some(f) = audit::judge_handle(&g.book, key, h, params.layer) {
+                    faults.push((raw as u32, f));
+                }
+            }
             if h != 0 {
                 h | (id & GHOST)
             } else {
                 0
             }
         }));
+        if audited {
+            g.audit_listed(params.layer, listed, &faults);
+        }
         g.queue_pass(params, &handles);
         g.id_scratch = handles;
         if let Err(e) = g.record_pass_in_frame(nf) {
@@ -904,6 +939,17 @@ impl Terrain {
         }
     }
 
+    /// RENDER-AUDIT: what the audit found since the last call: the sections the game draws that the terrain cannot (to be meshed again) and the lines
+    /// for the flight recorder. Takes the audit's own lock only, never the terrain's.
+    pub fn take_audit(&self) -> audit::Report {
+        self.audit.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// RENDER-AUDIT: the audit's counters (the flight recorder prints their changes once a second).
+    pub fn audit_summary(&self) -> audit::Summary {
+        self.audit.lock().unwrap_or_else(|e| e.into_inner()).summary
+    }
+
     /// The layers uploaded and not yet copied to the GPU (tests).
     #[doc(hidden)]
     pub fn pending_uploads(&self) -> usize {
@@ -1011,8 +1057,13 @@ impl Inner {
             stats: TerrainStats::default(),
             ended_stats: TerrainStats::default(),
             ids: vec![[0; LAYERS]],
+            id_keys: vec![SectionKey::default()],
             id_scratch: Vec::new(),
             warned: false,
+            audit: Arc::default(),
+            audit_quiet_until: 0,
+            pending_since: None,
+            transfer_failures: 0,
             dev,
         };
         // (on an error from here `Drop` destroys what exists)
@@ -1242,6 +1293,8 @@ impl Inner {
             return;
         }
         self.palette = on;
+        // (RENDER-AUDIT: every section is gone on purpose; the game meshes them again, so the ids it still lists are not reported for a while)
+        self.audit_quiet_until = self.submitted + 240;
         let tag = self.tag();
         let slots: Vec<u32> = self.book.live_sections().map(|(s, _)| s).collect();
         for s in slots {
@@ -1476,6 +1529,7 @@ impl Inner {
             eprintln!("[terrain-log] frame {} passes {} {:?}", self.submitted, self.stats.passes, self.stats.frame);
         }
         self.stats.total_draws += u64::from(self.stats.draws);
+        self.audit_frame();
         self.ended_stats = self.stats();
         self.last_plans = self.passes.drain(..).map(|p| p.plan).collect();
         self.drawn = 0;
@@ -1487,7 +1541,11 @@ impl Inner {
     /// One pass inside the emulator's frame: the transfers once per frame, then the passes queued since the last call.
     fn record_pass_in_frame(&mut self, nf: &crate::emu::NativeFrame<'_>) -> Result<(), VkError> {
         if !self.transferred {
-            self.record_transfers(nf.upload_cmd, nf.target.slot)?;
+            // (RENDER-AUDIT: a failed upload (a buffer that cannot be made) must not blank the terrain: the uploads stay pending and the passes draw
+            // what the arenas hold)
+            if let Err(e) = self.record_transfers(nf.upload_cmd, nf.target.slot) {
+                self.note_transfer_failure(&e);
+            }
             self.transferred = true;
         }
         let from = self.drawn;
@@ -1613,27 +1671,150 @@ impl Inner {
     /// The WorldPass flow: the transfers, then the GPU culling of every pass queued so far (the passes are queued before the frame is submitted).
     fn record_transfers_and_cull(&mut self, cmd: vk::CommandBuffer, slot: usize) -> Result<(), VkError> {
         self.gpu_record_us = 0;
-        self.record_transfers(cmd, slot)?;
+        if let Err(e) = self.record_transfers(cmd, slot) {
+            self.note_transfer_failure(&e);
+        }
         self.cull_passes(cmd, slot, 0..self.passes.len());
         Ok(())
     }
 
     fn record_transfers_inner(&mut self, cmd: vk::CommandBuffer, slot: usize) -> Result<(), VkError> {
         self.ensure_slot(slot)?;
+        // RENDER-AUDIT: the host-written tables reach the GPU (a no-op on coherent memory) and the frame slot's descriptors name the tables as they are
+        // now (a table that grew since this slot's last frame was replaced; the old buffer goes when the frames in flight are done), whatever happens to
+        // the uploads below. The cull table was never flushed: on a memory type that is not coherent the compute culling read entries that were not there.
+        let dev = self.dev.clone();
+        self.table.flush(&dev);
+        self.cull_table.flush(&dev);
+        self.write_descriptors(slot);
         self.fill_dyn_mask(slot);
         // what is still alive of the pending uploads
         let book = &self.book;
         self.pending.retain(|p| book.section(p.slot).and_then(|r| r.places[p.layer]).is_some_and(|pl| pl.first == p.first));
-        let pending = std::mem::take(&mut self.pending);
+        let mut pending = std::mem::take(&mut self.pending);
+        // RENDER-AUDIT: one frame stages at most UPLOAD_BUDGET bytes of sections (a burst after a teleport or a join could ask for more than a staging
+        // buffer of a weak GPU can be, and every frame would then fail the same way); the rest stays pending, is not drawn (see `cull_pass`), and goes
+        // in the next frames.
+        let keep = audit::within_budget(pending.iter().map(|p| align16(p.vertex_bytes().len() as u64) + align16(p.palette_len() as u64)), UPLOAD_BUDGET);
+        let rest = pending.split_off(keep);
+        if !rest.is_empty() {
+            self.audit.lock().unwrap_or_else(|e| e.into_inner()).summary.deferred_uploads += rest.len() as u64;
+        }
         let r = self.record_transfers_of(cmd, slot, &pending);
         if r.is_err() {
             // (P8-4: a buffer that could not be made must not lose the uploads of the frame: they are recorded again next frame, the sections' ranges
             // are reserved and would otherwise stay empty until the section is made again)
+            pending.extend(rest);
             self.pending = pending;
         } else {
+            self.pending = rest;
             self.check_snapshot(cmd);
         }
         r
+    }
+
+    /// RENDER-AUDIT: a frame's transfers failed. Counted, shown to the flight recorder and stderr (the first, then every 64th), and the frame goes on.
+    fn note_transfer_failure(&mut self, e: &VkError) {
+        self.transfer_failures += 1;
+        let n = self.transfer_failures;
+        let mut a = self.audit.lock().unwrap_or_else(|e| e.into_inner());
+        a.summary.transfer_failures = n;
+        if n == 1 || n.is_multiple_of(64) {
+            let text = format!("transfers failed (#{n}, {} uploads pending, {} sections): {e}", self.pending.len(), self.book.section_count());
+            eprintln!("[render-vk] terrain: {text}");
+            a.line(text);
+        }
+    }
+
+    /// RENDER-AUDIT: the game listed `listed` ids in a pass of `layer`; `faults` are the ones that draw nothing (raw client id, fault). A lost section
+    /// is reported for a new mesh unless the sections were dropped on purpose a moment ago.
+    fn audit_listed(&mut self, layer: usize, listed: u64, faults: &[(u32, audit::Fault)]) {
+        let quiet = self.submitted < self.audit_quiet_until;
+        let mut a = self.audit.lock().unwrap_or_else(|e| e.into_inner());
+        a.summary.listed += listed;
+        if faults.is_empty() {
+            return;
+        }
+        a.summary.lost_listed += faults.len() as u64;
+        if quiet {
+            return;
+        }
+        for &(id, f) in faults {
+            match self.id_keys.get(id as usize).copied().filter(|_| id != 0) {
+                Some(key) => a.lose(key, f, Some(layer)),
+                None => a.line(format!("listed id {id} (layer {layer}) has no section: {f}")),
+            }
+        }
+    }
+
+    /// RENDER-AUDIT, at the end of every frame: the pending uploads' age and, every [`audit::BOOK_EVERY`] frames, the scan of the whole book.
+    fn audit_frame(&mut self) {
+        let frame = self.submitted;
+        let pending = self.pending.len();
+        let mut stuck_line = None;
+        if pending == 0 {
+            self.pending_since = None;
+        } else {
+            let (since, reported) = self.pending_since.get_or_insert((frame, false));
+            if frame.saturating_sub(*since) >= audit::STUCK_FRAMES && !*reported {
+                *reported = true;
+                stuck_line = Some(format!("{pending} uploads pending since frame {since} (now {frame}); {} transfer failures so far", self.transfer_failures));
+            }
+        }
+        let since = self.pending_since.map_or(0, |(s, _)| s);
+        {
+            let mut a = self.audit.lock().unwrap_or_else(|e| e.into_inner());
+            a.summary.pending = pending as u32;
+            a.summary.pending_frames = if pending == 0 { 0 } else { frame.saturating_sub(since).min(u64::from(u32::MAX)) as u32 };
+            if let Some(l) = stuck_line {
+                a.summary.stuck += 1;
+                a.line(l);
+            }
+        }
+        if !frame.is_multiple_of(audit::BOOK_EVERY) || self.submitted < self.audit_quiet_until {
+            return;
+        }
+        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().map(|p| (p.slot, p.layer)).collect();
+        let phys = &self.phys;
+        let stride = self.stride();
+        let mut faults = audit::check_book(&self.book, |r, l| phys.get(&(r, l)).filter(|p| p.stride == stride).map(|p| p.capacity), |s, l| waiting.contains(&(s, l)));
+        // the table entries: the origin and level of detail of each live section, and the cull entry the book would write (rewritten when it differs)
+        let mut healed = 0u64;
+        let mut fix: Vec<(u32, u32)> = Vec::new();
+        let mut scanned = 0u32;
+        for (slot, rec) in self.book.live_sections() {
+            scanned += 1;
+            let at = slot as usize * TABLE_ENTRY_SIZE;
+            let entry_ok = self.table.mapped().and_then(|m| m.get(at..at + TABLE_ENTRY_SIZE)).is_some_and(|e| check::entry_matches(e, rec.key, rec.lod));
+            if !entry_ok {
+                faults.push((rec.key, audit::Fault::BadEntry));
+            }
+            if let (Some(want), Some(m)) = (self.cull_entry_of(slot, self.book.region_slot_of(slot)), self.cull_table.mapped()) {
+                let at = slot as usize * CULL_ENTRY_BYTES;
+                if m.get(at..at + CULL_ENTRY_BYTES).is_none_or(|have| have != gpucull::entry_bytes(&want)) {
+                    fix.push((slot, self.book.region_slot_of(slot)));
+                }
+            }
+        }
+        for (slot, rs) in fix {
+            self.write_cull_entry(slot, rs);
+            healed += 1;
+        }
+        if healed > 0 {
+            let dev = self.dev.clone();
+            self.cull_table.flush(&dev);
+        }
+        let mut a = self.audit.lock().unwrap_or_else(|e| e.into_inner());
+        a.summary.scans += 1;
+        a.summary.scanned = scanned;
+        a.summary.book_faults += faults.len() as u64;
+        a.summary.entries_healed += healed;
+        if healed > 0 {
+            a.line(format!("{healed} cull entries differed from the book and were rewritten (frame {frame})"));
+        }
+        for (key, f) in faults {
+            a.lose(key, f, None);
+        }
     }
 
     /// GFXFIX-3: the frame slot's mask words (binding 7): per section-table slot the bits of the lights whose sphere touches the section. Written whole when the

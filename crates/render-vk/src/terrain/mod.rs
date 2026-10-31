@@ -2,6 +2,7 @@
 //!
 //! - `vertex`: the 28-byte section-relative vertex and the conversion from the mesher's batch (run on the meshing workers).
 //! - `alloc`, `book`: the arena sub-allocator and the section / region / table-slot bookkeeping, without Vulkan (unit-tested).
+//! - `audit`: the always-on audit (a section the game draws that the terrain cannot, found by its id / the book; healed by a new mesh).
 //! - `octree`, `draw`: the draw list (VK10): the region octree's frustum culling, the facing buckets, the indirect commands and their ring.
 //! - `gpucull`: the same decisions on the GPU (VK11): a compute pass writes the commands and the counts, `vkCmdDrawIndexedIndirectCount` draws them.
 //! - `gpuorder`: the blended translucent pass on the GPU in the game's order (SOD-7): a prefix-sum compaction over the list.
@@ -14,6 +15,7 @@
 //! two `record_*` hooks at the position of the terrain pass.
 
 pub mod alloc;
+pub mod audit;
 pub mod book;
 pub mod check;
 pub mod draw;

@@ -401,7 +401,34 @@ struct GraphRun {
     opened: Vec<(u64, usize)>,
     /// When the last walk was handed to the worker.
     sent: Option<std::time::Instant>,
+    /// RENDER-AUDIT: the watch on the walk and the sink.
+    audit: Audit,
 }
+
+/// RENDER-AUDIT: what the renderer keeps to check, while it runs, that the section graph does not hide a section a segment from the eye reaches, and to
+/// heal the sections the sink lost.
+#[derive(Default)]
+struct Audit {
+    /// The xorshift state of the sampling (0: not started).
+    rng: u64,
+    /// Frames with a walk that held (the audit looks at every third).
+    frames: u64,
+    /// The graph is left out of the frames until then: the audit caught a walk hiding a section it reaches.
+    off_until: Option<std::time::Instant>,
+    /// Sections checked, and walks caught.
+    checked: u64,
+    violations: u64,
+    /// The last time a violation went to the flight recorder.
+    logged: Option<std::time::Instant>,
+    /// The sections the sink lost that were meshed again, and when.
+    healed: HashMap<(i32, i32, i32), std::time::Instant>,
+    healed_total: u64,
+    /// The last frame's opaque pass: sections listed, left out by the graph, left out by the fog.
+    last: [u64; 3],
+}
+
+/// How long the graph is left out after the audit caught it.
+const AUDIT_OFF: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// SOD-6: the camera of a frame's terrain passes as the section graph needs it (`WorldRenderer::set_graph_view`).
 #[derive(Clone, Copy, Debug)]
@@ -1004,8 +1031,13 @@ impl WorldRenderer {
         // SOD-6: the first pass of the frame walks the section graph from the eye; the frame's passes leave out what it did not touch
         if pass == 0 {
             self.remake_graph_for_seams();
+            let off = self.walk.audit.off_until.is_some_and(|t| std::time::Instant::now() < t);
             self.walk.used = match self.graph_view.take() {
-                Some(view) if crate::section_graph::active() && self.window_sorted => crate::frame_log::span("graph", || self.walk_graph(&view)),
+                Some(view) if crate::section_graph::active() && self.window_sorted && !off => {
+                    let used = crate::frame_log::span("graph", || self.walk_graph(&view));
+                    // (RENDER-AUDIT: a walk that holds is checked against the sections it leaves out; a caught walk is not used, this frame or the next seconds)
+                    used && self.audit_graph(&view, cam, visible)
+                }
                 _ => false,
             };
             crate::frame_log::count("#graph_used", u64::from(self.walk.used));
@@ -1058,6 +1090,7 @@ impl WorldRenderer {
         // (the ghosts count: the caller's choices, e.g. fancy water's colour pass after its depth pass, stay the game's)
         let count = draws.len() as i32;
         if pass == 0 {
+            self.walk.audit.last = [draws.len() as u64, graph_culled, fog_culled];
             // (the sections the opaque pass drew: SOD-6's benches compare it with the graph on and off)
             crate::frame_log::count("#terrain_drawn", draws.len() as u64 - graph_culled - fog_culled);
             if self.fog_cull.is_some() {
@@ -1152,6 +1185,127 @@ impl WorldRenderer {
             }
         }
         good
+    }
+
+    /// RENDER-AUDIT: every third frame with a walk that holds, up to two sections the walk left out (visible by the game's flag, with a drawn list, among
+    /// the nearest) are tried with random segments from the eye to points of them that the frame can see, against the quads the walk's data was made from
+    /// (`section_graph::audit_section`). A segment that reaches one unblocked means the graph hides what the screen shows: the graph is left out for
+    /// [`AUDIT_OFF`] (this frame too), the finding goes to the flight recorder with the section, the eye and the walk's numbers. Returns whether the walk
+    /// may be used.
+    fn audit_graph(&mut self, view: &GraphView, cam: (f64, f64, f64), visible: &dyn Fn((i32, i32, i32)) -> bool) -> bool {
+        self.walk.audit.frames += 1;
+        if !self.walk.audit.frames.is_multiple_of(3) {
+            return true;
+        }
+        let frames = self.walk.audit.frames;
+        let mut rng = if self.walk.audit.rng == 0 { 0x9E37_79B9_7F4A_7C15 } else { self.walk.audit.rng };
+        // the candidates: the sections the walk left out, one of five of those among the nearest (rotating), two at most
+        let rotate = (frames / 3) as usize % 5;
+        let mut picked: Vec<(usize, (i32, i32, i32))> = Vec::new();
+        let mut ghosts = 0usize;
+        for &s in self.sorted.iter().take(1500) {
+            let slot = &self.slots[s];
+            if slot.lists[0] == 0 {
+                continue;
+            }
+            let o = slot.origin;
+            let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
+            if !visible(key) || self.graph_drawn(s) {
+                continue;
+            }
+            ghosts += 1;
+            if ghosts % 5 == rotate {
+                picked.push((s, key));
+                if picked.len() >= 2 {
+                    break;
+                }
+            }
+        }
+        let seams = self.graph_seams;
+        let quad = |dir: usize, x: i32, y: i32, z: i32| -> bool {
+            let k = (x >> 4, y >> 4, z >> 4);
+            let Some(i) = self.slot_of(k) else { return false };
+            let slot = &self.slots[i];
+            if slot.lists[0] == 0 || slot.graph.vis.is_none() {
+                return false;
+            }
+            let l = [x & 15, y & 15, z & 15];
+            let axis = dir >> 1;
+            if seams && (l[axis] == if dir & 1 == 1 { 15 } else { 0 } || (0..3).any(|o| o != axis && (l[o] == 0 || l[o] == 15))) {
+                return false;
+            }
+            self.occ.get(&k).is_some_and(|m| m.get(dir, l[0], l[1], l[2]))
+        };
+        let in_view = |p: [f64; 3]| view.frustum.is_visible(cam, p, p);
+        let mut caught = None;
+        for &(_, key) in &picked {
+            if let Some(p) = crate::section_graph::audit_section(view.eye, view.radius, key, 24, &mut rng, &in_view, &quad) {
+                caught = Some((key, p));
+                break;
+            }
+        }
+        let checked = picked.len() as u64;
+        self.walk.audit.rng = rng;
+        self.walk.audit.checked += checked;
+        let Some((key, p)) = caught else { return true };
+        let now = std::time::Instant::now();
+        let a = &mut self.walk.audit;
+        a.violations += 1;
+        a.off_until = Some(now + AUDIT_OFF);
+        if a.logged.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(2)) {
+            a.logged = Some(now);
+            let (seq, epoch, visited) = self.walk.done.as_ref().map_or((0, 0, 0), |d| (d.seq, d.epoch, d.visited));
+            let text = format!(
+                "section graph hid section {key:?} that a segment from the eye {:?} reaches at {p:?} (reach {:.2}, {} ghosts, walk seq {seq} epoch {epoch} visited {visited}, {} changes since, seams {seams}); graph off for {} s (violation #{})",
+                view.eye,
+                view.radius,
+                ghosts,
+                self.walk.opened.len(),
+                AUDIT_OFF.as_secs(),
+                self.walk.audit.violations
+            );
+            eprintln!("[client] graph-audit: {text}");
+            crate::flight::event("graph-audit", format_args!("{text}"));
+        }
+        false
+    }
+
+    /// RENDER-AUDIT: what the sink's audit found since the last call (`TerrainSink::take_audit`), to the flight recorder. Returns the sections the sink lost
+    /// that the game still holds a mesh of: the caller has them meshed again, which uploads them anew (each at most once in five seconds).
+    pub fn poll_audit(&mut self) -> Vec<(i32, i32, i32)> {
+        let mut out = Vec::new();
+        let Some(r) = self.sink.take_audit() else { return out };
+        for l in &r.lines {
+            eprintln!("[client] vk-audit: {l}");
+            crate::flight::event("vk-audit", format_args!("{l}"));
+        }
+        let a = &self.walk.audit;
+        if let Some(c) = &r.counters {
+            crate::flight::event(
+                "vk-frame",
+                format_args!("{c} | graph: opaque listed {} graph-out {} fog-out {}, audit checked {} caught {}, healed {}", a.last[0], a.last[1], a.last[2], a.checked, a.violations, a.healed_total),
+            );
+        }
+        let now = std::time::Instant::now();
+        let recent = std::time::Duration::from_secs(5);
+        for key in r.lost {
+            if !self.sections.contains_key(&key) || self.walk.audit.healed.get(&key).is_some_and(|t| now.duration_since(*t) < recent) {
+                continue;
+            }
+            self.walk.audit.healed.insert(key, now);
+            out.push(key);
+            if out.len() >= 256 {
+                break;
+            }
+        }
+        self.walk.audit.healed.retain(|_, t| now.duration_since(*t) < std::time::Duration::from_secs(60));
+        if !out.is_empty() {
+            self.walk.audit.healed_total += out.len() as u64;
+            let text = format!("{} lost sections are meshed again, first {:?}", out.len(), out[0]);
+            eprintln!("[client] vk-audit: {text}");
+            crate::flight::event("vk-audit", format_args!("{text}"));
+        }
+        out
     }
 
     /// SOD-6b: when the seam rule changed (`vk_watertight_seams`, or the terrain moved to another sink), the sections' components are made again from

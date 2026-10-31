@@ -43,11 +43,14 @@ pub struct VkTerrainSink {
     /// The ids of the pass being queued, as bytes (kept between frames to spare the allocation).
     handles: Vec<u8>,
     warned: bool,
+    /// RENDER-AUDIT: when the counters line was last made and the audit counters then (the line shows the changes).
+    audit_at: std::time::Instant,
+    audit_seen: terrain::audit::Summary,
 }
 
 impl VkTerrainSink {
     pub fn new(terrain: Arc<Terrain>) -> VkTerrainSink {
-        VkTerrainSink { terrain, handles: Vec::new(), warned: false }
+        VkTerrainSink { terrain, handles: Vec::new(), warned: false, audit_at: std::time::Instant::now(), audit_seen: terrain::audit::Summary::default() }
     }
 
     /// Runs `f` on the terrain at this point of the GL command stream (queued for the emulator's worker with `emu_thread`), or now when there is
@@ -188,6 +191,39 @@ impl TerrainSink for VkTerrainSink {
 
     fn set_section_range(&mut self, min_sy: i32, count: i32) {
         terrain::set_world_y(min_sy * 16, (min_sy + count) * 16);
+    }
+
+    fn take_audit(&mut self) -> Option<crate::terrain_sink::SinkAudit> {
+        let r = self.terrain.take_audit();
+        let counters = (self.audit_at.elapsed() >= std::time::Duration::from_secs(1)).then(|| {
+            let (now, was) = (self.terrain.audit_summary(), self.audit_seen);
+            let st = self.terrain.ended_frame_stats();
+            let f = &st.frame;
+            self.audit_at = std::time::Instant::now();
+            self.audit_seen = now;
+            format!(
+                "ids listed {} lost {} | book {} sections {} regions, scan {} faults {} healed {} | pending {} ({} frames) deferred {} failed {} stuck {} | last frame: gpu listed {} regions {} out {} cpu drawn {}/{} up {} B",
+                now.listed - was.listed,
+                now.lost_listed - was.lost_listed,
+                st.sections,
+                st.regions,
+                now.scanned,
+                now.book_faults - was.book_faults,
+                now.entries_healed - was.entries_healed,
+                now.pending,
+                now.pending_frames,
+                now.deferred_uploads - was.deferred_uploads,
+                now.transfer_failures - was.transfer_failures,
+                now.stuck - was.stuck,
+                f.gpu_listed,
+                f.gpu_regions,
+                f.regions_culled,
+                f.drawn,
+                f.listed,
+                st.uploaded_bytes
+            )
+        });
+        (!r.lost.is_empty() || !r.lines.is_empty() || counters.is_some()).then_some(crate::terrain_sink::SinkAudit { lost: r.lost, lines: r.lines, counters })
     }
 }
 
