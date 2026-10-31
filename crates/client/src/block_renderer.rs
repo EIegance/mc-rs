@@ -334,6 +334,21 @@ fn solid_render_table() -> &'static [bool] {
     T.get_or_init(|| (0..4096).map(|id| info(id).is_some_and(|b| b.solid_render)).collect())
 }
 
+/// SOD-23: the blocks whose faces `should_render_face` decides by the full-cube shape and the neighbour's `solid_render` alone (the `_ => base` arm with the
+/// full box): standard blocks (render type 0) that are full opaque cubes, but for the ids the rule has an arm of its own for.
+fn plain_cube_table() -> &'static [bool] {
+    static T: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        // (the ids of `should_render_face`'s own arms, leaves (18) and the observer (203, drawn by its own function) with them)
+        const OWN_RULE: [i32; 29] = [8, 9, 10, 11, 18, 20, 79, 44, 126, 78, 171, 85, 113, 107, 154, 145, 122, 139, 101, 102, 202, 201, 93, 94, 149, 150, 119, 90, 203];
+        (0..4096)
+            .map(|id| {
+                info(id).is_some_and(|b| b.render_type == 0 && b.is_cube && b.solid_render && b.shape == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]) && !OWN_RULE.contains(&id)
+            })
+            .collect()
+    })
+}
+
 /// The static table entry of a block id (unregistered ids render nothing).
 fn info(id: i32) -> Option<&'static BlockRender> {
     crate::backport_blocks::render(id)
@@ -1826,6 +1841,15 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         match var5 {
             // `bp_observer` (203): its side texture is turned when it looks up or down
             0 if id == 203 => self.tesselate_observer(id, x, y, z),
+            0 if self.buried_plain_cube(id, x, y, z) => {
+                // SOD-23: every face is culled (`tesselate_block` would test the six, draw none and return false); what it leaves behind is
+                // the end state of its two paths: no ambient occlusion pending, and the AO path's `tess.brightness(983055)`
+                if self.ao_setting != 0 && block::light(id) == 0 {
+                    self.tess.brightness(983055);
+                }
+                self.ambient_occlusion = false;
+                false
+            }
             0 => self.tesselate_block(id, x, y, z),
             4 => self.tesselate_liquid(id, x, y, z),
             31 => self.tesselate_axis_block(id, x, y, z),
@@ -1868,6 +1892,22 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             // every other render type (22, the chest-like block entities included) draws nothing here
             _ => false,
         }
+    }
+
+    /// SOD-23: whether the block `id` at (x, y, z), whose shape was just prepared, is a full opaque cube (a block whose faces `should_render_face` decides by
+    /// the neighbour alone) with a full opaque cube on all six sides: no face of it is drawn. `tesselate_with_ambient_occlusion` and `tesselate_without_
+    /// ambient_occlusion` then draw nothing, return false and change no state but the two things the caller restores. Not in force while the faces are forced.
+    fn buried_plain_cube(&self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        plain_cube_table().get(id as usize).copied().unwrap_or(false)
+            && !self.render_face_always
+            && self.forced_sprite.is_none()
+            && (self.min_x, self.min_y, self.min_z, self.max_x, self.max_y, self.max_z) == (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+            && self.is_solid_render_at(x, y - 1, z)
+            && self.is_solid_render_at(x, y + 1, z)
+            && self.is_solid_render_at(x, y, z - 1)
+            && self.is_solid_render_at(x, y, z + 1)
+            && self.is_solid_render_at(x - 1, y, z)
+            && self.is_solid_render_at(x + 1, y, z)
     }
 
     /// `tesselateBlock(block, x, y, z)`.
@@ -3939,6 +3979,9 @@ mod piston_sprite_tests {
 
 
 /// VK-S: the slab shading fix reads the light under a hanging half block, and only there.
+#[cfg(test)]
+mod buried_tests;
+
 #[cfg(test)]
 mod slab_shading_tests {
     use super::*;
