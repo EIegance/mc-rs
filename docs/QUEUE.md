@@ -4,6 +4,15 @@ One row per item: status (`todo` / `running <agent>` / `landed <sha>`), size, mo
 live in the file it names. Features: `builder` agent, brief from `.claude/skills/slice/feature-brief.md`, fast land.
 Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `land.py --full`.
 
+## INSTALLER + suite updates (user 2026-10-31, FIRST among features; plan docs/extensions/installer/PLAN.md)
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| INST-1 | Suite manifest + signing + delta download / verify / staged swap / rollback (mc-update); package_personal.py writes the manifest | M | builder | todo |
+| INST-2 | Server Manager "Builds" page + HTTP update host (port 25580, minecraft.boak.website) | M | builder | todo |
+| INST-3 | Launcher hub: Updates area (ask, then install), self-update step, Server Manager / World Studio buttons | M | builder | todo |
+| INST-4 | Installer app: folder choice (LOCALAPPDATA / Program Files / drive roots), shortcuts, uninstall entry, offline + web setup | M-L | builder | todo |
+| INST-5 | First-run import of old portable installs | S | builder | todo |
+
 ## HORIZON takeaways (user 2026-10-31: deep dive docs/research/horizon-deep-dive.md; MIT, ideas only, no code copied)
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
