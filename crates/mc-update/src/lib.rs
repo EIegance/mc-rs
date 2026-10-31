@@ -14,6 +14,7 @@
 //! baked into the build from `update_pubkey.txt`; a build without one refuses every update), and every file only if it matches the signed
 //! manifest's size and sha256. Nothing in the transport (the ping, the download) is trusted.
 
+pub mod addr;
 pub mod announce;
 pub mod bundle;
 pub mod ed25519;
@@ -66,6 +67,8 @@ pub enum UpdateError {
     Cancelled,
     /// The server answered badly or not at all.
     Server(String),
+    /// The server's address does not connect: the text is the whole message ("couldn't reach host:port: reason").
+    Unreachable(String),
 }
 
 impl std::fmt::Display for UpdateError {
@@ -82,6 +85,7 @@ impl std::fmt::Display for UpdateError {
             UpdateError::Changed => write!(f, "the server's update changed during the download"),
             UpdateError::Cancelled => write!(f, "cancelled"),
             UpdateError::Server(e) => write!(f, "server: {e}"),
+            UpdateError::Unreachable(e) => write!(f, "{e}"),
         }
     }
 }

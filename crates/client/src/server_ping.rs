@@ -8,7 +8,6 @@ use mc_core::world::signs::is_valid_chat_character;
 use mc_net::packets::PingHost;
 use mc_net::{JString, Out, Packet};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -182,12 +181,9 @@ pub fn fetch(ip: &str, timeout: Duration) -> Result<String, PollError> {
         // (`new InetSocketAddress`)
         return Err(PollError::Other("java.lang.IllegalArgumentException"));
     }
-    let lookup = if host.is_empty() { "127.0.0.1" } else { host.as_str() };
-    let mut addrs: Vec<SocketAddr> = (lookup, port as u16).to_socket_addrs().map_err(|_| PollError::UnknownHost)?.collect();
-    // (`InetAddress.getByName`: the first address, IPv4 before IPv6)
-    addrs.sort_by_key(|a| a.is_ipv6());
-    let addr = addrs.first().ok_or(PollError::UnknownHost)?;
-    let mut stream = TcpStream::connect_timeout(addr, timeout).map_err(|e| {
+    // (`InetAddress.getByName`: IPv4 before IPv6; the next address when one does not answer, each with its own timeout)
+    let addrs = mc_update::addr::resolve(&host, port as u16).map_err(|_| PollError::UnknownHost)?;
+    let mut stream = mc_update::addr::connect_first(&addrs, timeout).map_err(|e| {
         if is_timeout(&e) || e.kind() == std::io::ErrorKind::ConnectionRefused {
             PollError::Reach
         } else {

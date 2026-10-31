@@ -37,23 +37,15 @@ fn trace_pkt() -> bool {
 /// `InetAddress.getByName`: the first address, IPv4 before IPv6 (`java.net.preferIPv6Addresses` is false). "localhost" resolves to `::1` and
 /// `127.0.0.1` on Windows, in that order, and a server that listens on IPv4 only (`mc_serve`, the original) is not on `::1`: taking the
 /// resolver's first address made "localhost:25565" a "Connection refused" while the server-list ping (which sorts) reached the server.
-pub fn ipv4_first(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
-    addrs.sort_by_key(|a| a.is_ipv6());
-    addrs
-}
+/// (The helper lives in `mc_update::addr`, shared with the update code.)
+pub use mc_update::addr::ipv4_first;
 
 /// Connects to the first address; when that fails the others are tried (the original has only the first), and the error is the first one's.
 fn connect_first(addrs: &[SocketAddr], timeout: Duration) -> Result<TcpStream, OpenError> {
-    let mut first_err = None;
-    for a in addrs {
-        match TcpStream::connect_timeout(a, timeout) {
-            Ok(s) => return Ok(s),
-            Err(e) => {
-                first_err.get_or_insert(e);
-            }
-        }
+    if addrs.is_empty() {
+        return Err(OpenError::UnknownHost);
     }
-    Err(first_err.map_or(OpenError::UnknownHost, OpenError::Failed))
+    mc_update::addr::connect_first(addrs, timeout).map_err(OpenError::Failed)
 }
 
 /// The prefix of `Connection.closed` when the integrated server ended with an error (its message follows).

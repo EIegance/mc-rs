@@ -2,29 +2,14 @@
 //! dependencies, so the launcher can do it before the game starts. The client keeps its own full server-list code for the screen.
 //! The answer is not trusted (see [`crate::announce`]); it only decides whether to ask the player.
 
+use crate::addr;
 use crate::announce::Announce;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::time::Duration;
 
 /// How long the probe waits for the server before the game starts without it.
 pub const TIMEOUT: Duration = Duration::from_millis(2500);
-
-/// "host", "host:port", "[v6]" or "[v6]:port" to host and port (default 25565).
-pub fn split_address(address: &str) -> (String, u16) {
-    let a = address.trim();
-    if let Some(rest) = a.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            let port = rest[end + 1..].strip_prefix(':').and_then(|p| p.trim().parse().ok()).unwrap_or(25565);
-            return (rest[..end].to_string(), port);
-        }
-    }
-    match a.rsplit_once(':') {
-        // (more than one colon without brackets is a bare IPv6 address)
-        Some((h, p)) if !h.contains(':') => (h.to_string(), p.trim().parse().unwrap_or(25565)),
-        _ => (a.to_string(), 25565),
-    }
-}
 
 /// The bytes of the 1.6 server-list ping: `0xFE 0x01 0xFA "MC|PingHost" <len> <protocol 78> <host> <port>`.
 pub fn request_bytes(host: &str, port: u16) -> Vec<u8> {
@@ -46,11 +31,9 @@ pub fn request_bytes(host: &str, port: u16) -> Vec<u8> {
 
 /// The text of the server's answer (the `0xFF` kick), or None when it does not answer like a Minecraft server.
 pub fn fetch_text(address: &str, timeout: Duration) -> Option<String> {
-    let (host, port) = split_address(address);
-    let lookup = if host.is_empty() { "127.0.0.1" } else { host.as_str() };
-    let mut addrs: Vec<SocketAddr> = (lookup, port).to_socket_addrs().ok()?.collect();
-    addrs.sort_by_key(|a| a.is_ipv6());
-    let mut s = TcpStream::connect_timeout(addrs.first()?, timeout).ok()?;
+    let (host, port) = addr::split_address(address);
+    let addrs = addr::resolve(&host, port).ok()?;
+    let mut s: TcpStream = addr::connect_first(&addrs, timeout).ok()?;
     let _ = s.set_nodelay(true);
     let _ = s.set_read_timeout(Some(timeout));
     s.write_all(&request_bytes(&host, port)).ok()?;
@@ -112,13 +95,20 @@ mod tests {
     }
 
     #[test]
-    fn addresses_split_like_the_client_joins() {
-        assert_eq!(split_address("example.com"), ("example.com".into(), 25565));
-        assert_eq!(split_address("example.com:25570"), ("example.com".into(), 25570));
-        assert_eq!(split_address("[::1]:25570"), ("::1".into(), 25570));
-        assert_eq!(split_address("[::1]"), ("::1".into(), 25565));
-        assert_eq!(split_address("::1"), ("::1".into(), 25565));
-        assert_eq!(split_address("host:bad"), ("host".into(), 25565));
+    fn a_hostname_is_probed_like_an_ip() {
+        // (the launcher asks the address it saved: a hostname, with or without a port)
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let a = Announce { compat: 3, version: "0.6.24".into(), size: 5 << 20, sha256: [9; 32] };
+        let reply = answer(&format!("\u{a7}1\u{0}78\u{0}1.6.4\u{0}motd\u{0}2\u{0}20{}", a.ping_suffix()));
+        let h = std::thread::spawn(move || {
+            let (mut st, _) = l.accept().unwrap();
+            let mut got = vec![0u8; request_bytes("localhost", port).len()];
+            st.read_exact(&mut got).unwrap();
+            st.write_all(&reply).unwrap();
+        });
+        assert_eq!(probe(&format!("localhost:{port}"), 2, Duration::from_secs(5)), Some(a));
+        h.join().unwrap();
     }
 
     #[test]
