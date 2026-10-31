@@ -472,7 +472,7 @@ impl DeepGenerator {
 /// Whether no block of a vein can lie in the chunk whose corner is `base`: the vein's ellipsoids sit on the line from `(x0, z0)` to `(x1, z1)` and are at
 /// most `size / 16 + 0.5` blocks (plus a block of margin) wide on either side of it.
 fn vein_misses((x0, x1): (f64, f64), (z0, z1): (f64, f64), size: i32, (base_x, base_z): (i32, i32)) -> bool {
-    let reach = size as f64 / 16.0 + 1.5;
+    let reach = size.max(0) as f64 / 16.0 + 1.5;
     let (bx, bz) = (base_x as f64, base_z as f64);
     x0.max(x1) + reach < bx || x0.min(x1) - reach > bx + 15.0 || z0.max(z1) + reach < bz || z0.min(z1) - reach > bz + 15.0
 }

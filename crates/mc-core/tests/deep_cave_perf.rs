@@ -196,7 +196,7 @@ fn the_carve_memo_changes_nothing() {
     assert!(plain.cell_tags(0, 0).is_none());
 }
 
-/// Ms per chunk (column, then the tags' second carve) of each config: the best of a few sweeps over 16 chunks.
+/// Ms per chunk (column, then the tags' second carve) of each config: the best of a few sweeps over 64 chunks.
 #[test]
 fn deep_cave_cost() {
     let mut out = String::new();
@@ -212,32 +212,32 @@ fn deep_cave_cost() {
         for _ in 0..sweeps {
             let t = cpu_ns();
             let mut n = 0usize;
-            for cx in -2..2 {
-                for cz in -2..2 {
+            for cx in -4..4 {
+                for cz in -4..4 {
                     n += g.column(cx, cz).len();
                 }
             }
             std::hint::black_box(n);
-            col = col.min((cpu_ns() - t) as f64 / 1.0e6 / 16.0);
+            col = col.min((cpu_ns() - t) as f64 / 1.0e6 / 64.0);
             let t = cpu_ns();
-            for cx in -2..2 {
-                for cz in -2..2 {
+            for cx in -4..4 {
+                for cz in -4..4 {
                     std::hint::black_box(g.cell_tags(cx, cz));
                 }
             }
-            tags = tags.min((cpu_ns() - t) as f64 / 1.0e6 / 16.0);
+            tags = tags.min((cpu_ns() - t) as f64 / 1.0e6 / 64.0);
             // the real flow: the tags for the core band, then the column for the band load (chunks not made before)
             let m = DeepGenerator::new(SEEDS[0], &d, -128);
             let t = cpu_ns();
             let mut n = 0usize;
-            for cx in -2..2 {
-                for cz in -2..2 {
+            for cx in -4..4 {
+                for cz in -4..4 {
                     std::hint::black_box(m.cell_tags(cx + 40 * sweep, cz));
                     n += m.column(cx + 40 * sweep, cz).len();
                 }
             }
             std::hint::black_box(n);
-            pair = pair.min((cpu_ns() - t) as f64 / 1.0e6 / 16.0);
+            pair = pair.min((cpu_ns() - t) as f64 / 1.0e6 / 64.0);
             sweep += 1;
         }
         out.push_str(&format!("COST {name:<28} column {col:6.2} ms  tags {tags:6.2} ms  column+tags {pair:6.2} ms\n"));
