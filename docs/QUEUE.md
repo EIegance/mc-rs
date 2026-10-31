@@ -36,6 +36,7 @@ Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `
 | PT10-TRAPPARITY | PARITY: vanilla trapdoor (id 96) hit/break chips from a full cube with modern-trapdoors OFF; 1.6.4 uses the plate bounds (setBlockBoundsBasedOnState via raytrace). Oracle probe + fix | S | porter | landed 5f2c8a77 (hit-chip bounds = 1.6.4 for every state-dependent block) |
 | PT10-STONECUT-SHIFT | stonecutter shift-click not reproduced (core + client prediction move cuttable stacks): ask the user which item, test over the network | S | - | needs user |
 | PT10-WROSE-POT | potted wither rose not rendering with backports on | S | Haiku | landed 4ddbde4b |
+| PT10-STUDIO-FPS | World Studio runs at 15-25 fps constantly while idle and feels slow; even dragging its window is laggy (no other app is). Profile the idle frame: continuous repaint (egui request_repaint every frame?), the 3D preview / WG-T3 sculpt overlay's software-projected mesh, preview regeneration loops, blocking work on the UI thread; fix so idle = no redraw (or cheap), interaction smooth | M | builder | todo (after the stutter fix) |
 
 ## PLAYTEST 9 (user, 2026-10-26 afternoon) - FIRST (bugs > features); screenshots in the chat: skeleton in a closed wooden room = underground, skeleton under a floating platform = not
 | # | Item | Size | Model | Status |
