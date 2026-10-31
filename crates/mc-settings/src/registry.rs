@@ -596,6 +596,11 @@ pub static SETTINGS: &[Setting] = &[
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
         .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties."),
+    // (the Gameplay page is full at 12 rows: this switch is in the file only, like update_auto)
+    tog("breakable_bedrock", Gameplay, "Breakable Bedrock", "on", NextWorld)
+        .integrated("breakable-bedrock")
+        .shown(Shown::FileOnly)
+        .hint("TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties."),
     tog("modern_trapdoors", Gameplay, "Modern Trapdoors", "on", NextWorld)
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft."),

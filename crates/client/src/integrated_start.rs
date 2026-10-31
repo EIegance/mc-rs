@@ -79,6 +79,7 @@ fn host_config(
     level: &LevelData,
     enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     mob_difficulty: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
+    breakable_bedrock: Option<std::sync::Arc<mc_core::bedrock_ext::BedrockConfig>>,
 ) -> HostConfig {
     let ext = crate::ext_options::current();
     let view = ext.server_view_distance as i32;
@@ -104,6 +105,7 @@ fn host_config(
         snow_golem_damage: ext.snow_golem_damage as i32,
         enchanting_rework,
         mob_difficulty,
+        breakable_bedrock,
         worldgen: ext.world_gen.then(|| "vanilla".to_string()),
         worldgen_bounds: None,
         content_packs: ext.content_packs,
@@ -183,6 +185,25 @@ impl App {
         } else {
             None
         };
+        // the extension `breakable-bedrock` (BEDROCK-TNT): `<game dir>/bedrock-tnt.properties`, as for mob-difficulty
+        let breakable_bedrock = if crate::ext_options::current().breakable_bedrock {
+            match mc_server::bedrock_config_file::load_or_create(&ctx.game_dir.join(mc_server::bedrock_config_file::FILE_NAME)) {
+                Ok(loaded) => {
+                    for n in &loaded.notes {
+                        eprintln!("[client] {n}");
+                    }
+                    Some(std::sync::Arc::new(loaded.config))
+                }
+                Err(errs) => {
+                    let lines: Vec<&str> = errs.iter().map(String::as_str).collect();
+                    let screen = MessageScreen::new(&ctx.lang.translate("selectWorld.title"), &lines);
+                    self.handle(Action::Open(Box::new(screen)), event_loop);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let owner = ctx.local.name.clone();
         {
             // `startGame`: the world's own record (the extension), and `stats.increment(Stats.GAMES_STARTED, 1)`
@@ -193,7 +214,7 @@ impl App {
             st.increment(mc_core::stats::GAMES_STARTED, 1);
         }
         // (the owner, cheats and the other single-player rules are `IntegratedServer::open`'s: `integrated::apply_rules`)
-        let cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level, enchanting_rework, mob_difficulty), &owner);
+        let cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level, enchanting_rework, mob_difficulty, breakable_bedrock), &owner);
         let title = ctx.lang.translate("menu.loadingLevel");
         eprintln!("[client] starting the integrated server");
         let handle = IntegratedServer::spawn(cfg);

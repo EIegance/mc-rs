@@ -30,6 +30,7 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         monster_spawn_block_light_limit: mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
         mob_caps: mc_core::world::MobCaps::VANILLA,
         mob_difficulty: None,
+        breakable_bedrock: None,
         worldgen: None,
         worldgen_bounds: None,
         content_packs: false,

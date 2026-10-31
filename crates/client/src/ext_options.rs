@@ -37,7 +37,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 36] = [
+pub const KEYS: [&str; 37] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -60,6 +60,7 @@ pub const KEYS: [&str; 36] = [
     "modern_trapdoors",
     "enchanting_hints",
     "mob_difficulty",
+    "breakable_bedrock",
     "world_gen",
     "content_packs",
     "snow_golem_damage",
@@ -128,6 +129,9 @@ pub struct ExtOptions {
     /// The single-player server runs Dynamic Mob Difficulty (`mob-difficulty`, DMD-1; default off). Its parameters are
     /// `<game dir>/mob-difficulty.properties`.
     pub mob_difficulty: bool,
+    /// The single-player server lets a lot of TNT break bedrock (`breakable-bedrock`, BEDROCK-TNT; default on). Its parameters are
+    /// `<game dir>/bedrock-tnt.properties`.
+    pub breakable_bedrock: bool,
     /// The single-player server gives a NEW world its own world generation settings (`worldgen`, WG-A4; default off): a `worldgen/` folder in
     /// the world, the preset chosen on Create World. Off: vanilla, nothing written. A world made without it keeps generating as before.
     pub world_gen: bool,
@@ -192,6 +196,7 @@ impl Default for ExtOptions {
             enchanting_rework: false,
             modern_trapdoors: true,
             mob_difficulty: false,
+            breakable_bedrock: true,
             world_gen: false,
             content_packs: true,
             snow_golem_damage: 1,
@@ -252,6 +257,7 @@ impl ExtOptions {
             "enchanting_rework" => on_off(self.enchanting_rework),
             "modern_trapdoors" => on_off(self.modern_trapdoors),
             "mob_difficulty" => on_off(self.mob_difficulty),
+            "breakable_bedrock" => on_off(self.breakable_bedrock),
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
             "snow_golem_damage" => self.snow_golem_damage.to_string(),
@@ -306,6 +312,7 @@ impl ExtOptions {
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
             "modern_trapdoors" => parse_bool(value).map(|v| self.modern_trapdoors = v).is_some(),
             "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
+            "breakable_bedrock" => parse_bool(value).map(|v| self.breakable_bedrock = v).is_some(),
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
             "snow_golem_damage" => parse_number(value, SNOW_GOLEM_DAMAGE_RANGE).map(|v| self.snow_golem_damage = v).is_some(),
@@ -716,6 +723,7 @@ mod tests {
             enchanting_rework: true,
             modern_trapdoors: false,
             mob_difficulty: true,
+            breakable_bedrock: false,
             world_gen: true,
             content_packs: false,
             snow_golem_damage: 5,
@@ -1009,6 +1017,8 @@ taau_sharpness=30");
             want.content_packs = true;
             // (nor does `snow_golem_damage`: the launcher has no flag for it and the file above does not list it)
             want.snow_golem_damage = 1;
+            // (nor does `breakable_bedrock`: the file above does not list it)
+            want.breakable_bedrock = true;
             want
         });
     }

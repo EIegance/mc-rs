@@ -130,6 +130,7 @@ impl Run {
             stats_survival_only: false,
             enchanting_rework: None,
             mob_difficulty: None,
+            breakable_bedrock: None,
             worldgen: None,
             worldgen_bounds: None,
             content_packs: false,
