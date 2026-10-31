@@ -92,11 +92,71 @@ pub struct DeepGenerator {
     cfg: DeepConfig,
     /// The bottom of the world (`WorldBounds::min_y`, -128..=-16): the floor lies here and nothing below is made.
     bottom: i32,
+    /// A hash of (seed, bottom, config): what the carve memo is keyed by.
+    fingerprint: u64,
+    /// Whether the carve of a chunk is shared between [`column`](Self::column) and [`cell_tags`](Self::cell_tags) (only a config with a band
+    /// biome carver asks for both).
+    memo: bool,
+}
+
+/// What a chunk's carve left behind for the other of `column` / `cell_tags`.
+enum Kept {
+    /// The column after stage 4 (base column and carvers), and the cells: `column` takes it and goes on with stage 5.
+    Carved(Vec<u8>, Option<crate::overworld::CellTags>),
+    /// The cells only (`column` ran first).
+    Tags(Option<crate::overworld::CellTags>),
+}
+
+/// The newest carves, oldest first. Output never depends on it: an entry is exactly what the carve would make again.
+static MEMO: std::sync::Mutex<MemoList> = std::sync::Mutex::new(std::collections::VecDeque::new());
+/// The memo's entries, oldest first, by (config fingerprint, cx, cz).
+type MemoList = std::collections::VecDeque<((u64, i32, i32), Kept)>;
+/// The most chunks the carve memo holds (a `Carved` entry is 32 KiB).
+const MEMO_CAP: usize = 96;
+
+fn memo_lock() -> std::sync::MutexGuard<'static, MemoList> {
+    MEMO.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn memo_put(key: (u64, i32, i32), kept: Kept) {
+    let mut m = memo_lock();
+    m.retain(|(k, _)| *k != key);
+    m.push_back((key, kept));
+    while m.len() > MEMO_CAP {
+        m.pop_front();
+    }
+}
+
+/// How many carves the memo holds now (tests).
+#[doc(hidden)]
+pub fn memo_entries() -> usize {
+    memo_lock().len()
 }
 
 impl DeepGenerator {
     pub fn new(seed: i64, cfg: &DeepConfig, bottom: i32) -> Self {
-        Self { seed, cfg: cfg.clone(), bottom: bottom.clamp(BOTTOM, -16) }
+        let bottom = bottom.clamp(BOTTOM, -16);
+        let memo = cfg.enabled && cfg.carvers.extra.iter().any(|e| e.enabled && e.band_biome.is_some());
+        let fingerprint = if memo {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for b in format!("{seed}|{bottom}|{cfg:?}").bytes() {
+                h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+            }
+            h
+        } else {
+            0
+        };
+        Self { seed, cfg: cfg.clone(), bottom, fingerprint, memo }
+    }
+
+    /// The same generator with the carve memo on or off (off: every call works from scratch; the output is the same either way).
+    pub fn with_memo(mut self, on: bool) -> Self {
+        self.memo = on && self.cfg.enabled && self.cfg.carvers.extra.iter().any(|e| e.enabled && e.band_biome.is_some());
+        self
+    }
+
+    fn memo_key(&self, cx: i32, cz: i32) -> (u64, i32, i32) {
+        (self.fingerprint, cx, cz)
     }
 
     pub fn config(&self) -> &DeepConfig {
@@ -132,12 +192,28 @@ impl DeepGenerator {
 
     /// The 128 rows of the chunk's column of blocks (index `(x * 16 + z) * 128 + (y + 128)`), rows below the world's bottom left as air.
     pub fn column(&self, cx: i32, cz: i32) -> Vec<u8> {
-        let mut a = self.base_column(cx, cz);
         if !self.cfg.enabled {
-            return a;
+            return self.base_column(cx, cz);
         }
-        // 4. caves and ravines (the overworld's carvers; stone only)
-        let _ = self.carve(cx, cz, &mut a);
+        // 1. to 4. (stone, floor, ceiling, then the overworld's carvers; stone only)
+        let kept = if self.memo {
+            let mut m = memo_lock();
+            let key = self.memo_key(cx, cz);
+            m.iter().position(|(k, v)| *k == key && matches!(v, Kept::Carved(..))).and_then(|i| m.remove(i)).map(|(_, v)| v)
+        } else {
+            None
+        };
+        let mut a = match kept {
+            Some(Kept::Carved(a, _)) => a,
+            _ => {
+                let mut a = self.base_column(cx, cz);
+                let tags = self.carve(cx, cz, &mut a, false);
+                if self.memo {
+                    memo_put(self.memo_key(cx, cz), Kept::Tags(tags));
+                }
+                a
+            }
+        };
         // 5. the stone mix, 6. lava lakes, 7. ores
         self.stone_mix(cx, cz, &mut a);
         self.lava_lakes(cx, cz, &mut a);
@@ -152,8 +228,22 @@ impl DeepGenerator {
         if !self.cfg.enabled || !self.cfg.carvers.extra.iter().any(|e| e.enabled && e.band_biome.is_some()) {
             return None;
         }
+        if self.memo {
+            let key = self.memo_key(cx, cz);
+            let hit = memo_lock().iter().find(|(k, _)| *k == key).map(|(_, v)| match v {
+                Kept::Carved(_, t) | Kept::Tags(t) => t.clone(),
+            });
+            if let Some(t) = hit {
+                return t;
+            }
+            // (`column` follows for a chunk that is made: keep the whole carve for it)
+            let mut a = self.base_column(cx, cz);
+            let tags = self.carve(cx, cz, &mut a, false);
+            memo_put(key, Kept::Carved(a, tags.clone()));
+            return tags;
+        }
         let mut a = self.base_column(cx, cz);
-        self.carve(cx, cz, &mut a)
+        self.carve(cx, cz, &mut a, true)
     }
 
     /// Stages 1 to 3 of [`column`](Self::column): stone, the floor and the underside of the bedrock layer.
@@ -193,12 +283,17 @@ impl DeepGenerator {
         a
     }
 
-    fn carve(&self, cx: i32, cz: i32, a: &mut [u8]) -> Option<crate::overworld::CellTags> {
+    /// Stage 4. `tags_only`: the caller keeps only the band biome cells (the surface rules are skipped).
+    fn carve(&self, cx: i32, cz: i32, a: &mut [u8], tags_only: bool) -> Option<crate::overworld::CellTags> {
         let k = &self.cfg.carvers;
         if !k.caves.enabled && !k.ravines.enabled && !k.extra.iter().any(|e| e.enabled) {
             return None;
         }
-        crate::overworld::carve_chunk_deep_tagged(self.seed ^ SALT_CARVE, k, cx, cz, a)
+        if tags_only {
+            crate::overworld::carve_chunk_deep_tags_only(self.seed ^ SALT_CARVE, k, cx, cz, a)
+        } else {
+            crate::overworld::carve_chunk_deep_tagged(self.seed ^ SALT_CARVE, k, cx, cz, a)
+        }
     }
 
     /// Blotches of other blocks in the stone: where a smooth 3D noise (sampled every 4 blocks, interpolated) is above the threshold that makes
@@ -376,6 +471,14 @@ impl DeepGenerator {
     }
 }
 
+/// Whether no block of a vein can lie in the chunk whose corner is `base`: the vein's ellipsoids sit on the line from `(x0, z0)` to `(x1, z1)` and are at
+/// most `size / 16 + 0.5` blocks (plus a block of margin) wide on either side of it.
+fn vein_misses((x0, x1): (f64, f64), (z0, z1): (f64, f64), size: i32, (base_x, base_z): (i32, i32)) -> bool {
+    let reach = size.max(0) as f64 / 16.0 + 1.5;
+    let (bx, bz) = (base_x as f64, base_z as f64);
+    x0.max(x1) + reach < bx || x0.min(x1) - reach > bx + 15.0 || z0.max(z1) + reach < bz || z0.min(z1) - reach > bz + 15.0
+}
+
 /// One ore vein (`WorldGenMinable`'s shape: a chain of ellipsoids along a line), starting at (x, row, z), replacing stone inside the chunk (cx, cz) only.
 /// The draws do not depend on the chunk asked for.
 fn vein(a: &mut [u8], r: &JavaRandom, (cx, cz): (i32, i32), (x, row, z): (i32, i32, i32), size: i32, id: u8) {
@@ -387,6 +490,13 @@ fn vein(a: &mut [u8], r: &JavaRandom, (cx, cz): (i32, i32), (x, row, z): (i32, i
     let y0 = (row + r.next_int_bounded(3) - 2) as f64;
     let y1 = (row + r.next_int_bounded(3) - 2) as f64;
     let (base_x, base_z) = (cx.wrapping_mul(16), cz.wrapping_mul(16));
+    if vein_misses((x0, x1), (z0, z1), size, (base_x, base_z)) {
+        // (no ellipsoid of the vein reaches the chunk: only the draws it makes are needed)
+        for _ in 0..=size {
+            r.next_double();
+        }
+        return;
+    }
     for i in 0..=size {
         let t = i as f64 / size as f64;
         let (px, py, pz) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, z0 + (z1 - z0) * t);
@@ -434,6 +544,13 @@ fn vein_exposed(a: &mut [u8], r: &JavaRandom, (cx, cz): (i32, i32), (x, row, z):
     let y0 = (row + r.next_int_bounded(3) - 2) as f64;
     let y1 = (row + r.next_int_bounded(3) - 2) as f64;
     let (base_x, base_z) = (cx.wrapping_mul(16), cz.wrapping_mul(16));
+    if vein_misses((x0, x1), (z0, z1), size, (base_x, base_z)) {
+        // (no ellipsoid of the vein reaches the chunk: only the draws it makes are needed)
+        for _ in 0..=size {
+            r.next_double();
+        }
+        return;
+    }
     let air_at = |a: &[u8], lx: i32, lz: i32, row: i32| -> bool {
         (0..16).contains(&lx) && (0..16).contains(&lz) && (0..ROWS as i32).contains(&row) && ex.exposes(i32::from(a[at(lx, lz, row)]))
     };

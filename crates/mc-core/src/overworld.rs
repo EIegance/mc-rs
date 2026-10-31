@@ -786,7 +786,7 @@ pub fn carve_chunk(
     custom: &crate::biome::CustomBiomes,
     after: &mut dyn FnMut(usize, &[u8]),
 ) {
-    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, biomes, custom, true, after);
+    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, biomes, custom, true, false, after);
 }
 
 /// [`carve_chunk`] that also answers the band biome cells the extra carvers made (WG-CAVES2, `ExtraCarver::band_biome`).
@@ -801,7 +801,7 @@ pub fn carve_chunk_tagged(
     custom: &crate::biome::CustomBiomes,
     after: &mut dyn FnMut(usize, &[u8]),
 ) -> Option<CellTags> {
-    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, biomes, custom, true, after)
+    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, biomes, custom, true, false, after)
 }
 
 /// [`carve_chunk`] for the deep band (WG-D8): a column of 128 rows without column biomes, so the extra carvers ignore their biome lists.
@@ -811,7 +811,12 @@ pub fn carve_chunk_deep(seed: i64, carvers: &CarverConfig, chunk_x: i32, chunk_z
 
 /// [`carve_chunk_deep`] that also answers the band biome cells the extra carvers made (rows count from y -128: the tags are for world y -128 up).
 pub fn carve_chunk_deep_tagged(seed: i64, carvers: &CarverConfig, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) -> Option<CellTags> {
-    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, &[0i32; 256], &crate::biome::CustomBiomes::default(), false, &mut |_, _| {}).map(|t| t.at_y0(-128))
+    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, &[0i32; 256], &crate::biome::CustomBiomes::default(), false, false, &mut |_, _| {}).map(|t| t.at_y0(-128))
+}
+
+/// [`carve_chunk_deep_tagged`] for a caller that keeps only the cells: the carvers' surface rules are not applied to `blocks`.
+pub fn carve_chunk_deep_tags_only(seed: i64, carvers: &CarverConfig, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) -> Option<CellTags> {
+    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, &[0i32; 256], &crate::biome::CustomBiomes::default(), false, true, &mut |_, _| {}).map(|t| t.at_y0(-128))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -824,6 +829,7 @@ fn carve_chunk_inner(
     biomes: &[i32],
     custom: &crate::biome::CustomBiomes,
     column_biomes: bool,
+    tags_only: bool,
     after: &mut dyn FnMut(usize, &[u8]),
 ) -> Option<CellTags> {
     // World.getBiome(x, z) inside the chunk being generated: never loaded yet, so the biome source - the same
@@ -841,7 +847,13 @@ fn carve_chunk_inner(
         ravines.place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start);
     }
     // the cave builder's extra carvers (WG-F6; none in a vanilla config)
-    let tags = if carvers.extra.is_empty() { None } else { extra_carvers::carve_extras(seed, carvers, (chunk_x, chunk_z), blocks, column_biomes.then_some(biomes), &surface_at) };
+    let tags = if carvers.extra.is_empty() {
+        None
+    } else if tags_only {
+        extra_carvers::carve_extras_tags_only(seed, carvers, (chunk_x, chunk_z), blocks, column_biomes.then_some(biomes), &surface_at)
+    } else {
+        extra_carvers::carve_extras(seed, carvers, (chunk_x, chunk_z), blocks, column_biomes.then_some(biomes), &surface_at)
+    };
     after(3, blocks);
     tags
 }
@@ -904,7 +916,7 @@ fn carve_chunk_mixed(
                     }
                 };
                 let foreign = plan.olds.iter().flatten().flat_map(|c| c.carvers.extra.iter()).filter(|e| e.enabled).map(|e| e.reach_chunks()).max().unwrap_or(0);
-                tags = extra_carvers::carve_extras_owned(seed, carvers, (chunk_x, chunk_z), blocks, Some(biomes), &surface_at, &owner, foreign);
+                tags = extra_carvers::carve_extras_owned(seed, carvers, (chunk_x, chunk_z), blocks, Some(biomes), &surface_at, &owner, foreign, true);
             }
         }
         after(stage, blocks);

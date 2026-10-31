@@ -6,7 +6,7 @@
 //! `Graph::from_layers` builds a graph whose instructions are the very operations of `fields::finish` / `combine` in the same f32 order, so
 //! a converted recipe carves the same cells bit for bit.
 
-use super::fields::{lerp3, prepare_nodes, raw_noise as raw_noise_node, Prep, SKIP_BELOW, W};
+use super::fields::{grid_noise, lerp3, prepare_nodes, raw_noise as raw_noise_node, Prep, SKIP_BELOW, W};
 use super::Sink;
 use crate::gen_config::{ExtraCarver, Graph, NoiseLayer, NodeKind};
 use mc_worldgen_config::stamps::{CavePlacement, ScatterSet, StampScatter, Want};
@@ -372,22 +372,7 @@ pub(super) fn run_graph_grid(seed: u64, idx: usize, e: &ExtraCarver, g: &CaveGra
     let (nn, nf) = (g.noise_count(), g.fade_count());
     let row0 = lo & !3;
     let ny = (((hi - row0) >> 2) + 2) as usize;
-    let grids: Vec<Vec<f32>> = preps
-        .iter()
-        .map(|p| {
-            let mut grid = vec![0f32; 25 * ny];
-            for gx in 0..5usize {
-                for gz in 0..5usize {
-                    let x = sink.base_x.wrapping_add(4 * gx as i32) as f64;
-                    let z = sink.base_z.wrapping_add(4 * gz as i32) as f64;
-                    for gy in 0..ny {
-                        grid[(gx * 5 + gz) * ny + gy] = raw_noise_node(p, x, (row0 + 4 * gy as i32) as f64, z);
-                    }
-                }
-            }
-            grid
-        })
-        .collect();
+    let grids: Vec<Vec<f32>> = preps.iter().map(|p| grid_noise(p, sink.base_x, sink.base_z, row0, ny)).collect();
     // (WG-T3) the stamps of the scatter nodes that reach the chunk
     let sets = g.scatter_sets(seed, idx);
     let (cbx, cbz) = (sink.base_x as f64, sink.base_z as f64);
