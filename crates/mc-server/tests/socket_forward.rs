@@ -61,6 +61,17 @@ struct Client {
 }
 
 impl Client {
+    /// Reads what arrived and answers its keep-alives at once (as the client's frame loop does); the other packets are left in place.
+    /// Returns how many were answered.
+    fn answer_keepalives(&mut self) -> usize {
+        self.read_available();
+        let ids = mc_net::take_keepalives(&mut self.inbuf);
+        for id in &ids {
+            self.send(0, &id.to_be_bytes());
+        }
+        ids.len()
+    }
+
     fn send(&mut self, id: u8, body: &[u8]) {
         let mut bytes = vec![id];
         bytes.extend_from_slice(body);
@@ -287,4 +298,23 @@ fn player_abilities_flying_reaches_the_handler() {
     client.send_packet(&abilities(false));
     pump(&mut server, &mut listener, &mut client, 3);
     assert!(!flying(&server), "the player stopped flying");
+}
+
+/// TAB-PING: the keep-alive round trip on loopback is the wire's, not a tick's. The server ticks every 50 ms and waits between the ticks
+/// as `mc_serve` does; the client answers as soon as it reads. The old stamp (at the tick that handled the answer) put 25-50 ms on it.
+#[test]
+fn the_keepalive_ping_on_loopback_is_the_round_trip_not_a_tick() {
+    let (mut server, mut listener, mut client, idx) = login();
+    // (the ping is measured in network mode only: a real socket server)
+    server.net().net_mode = true;
+    let mut replies = 0usize;
+    let mut next = std::time::Instant::now();
+    for _ in 0..60 {
+        server.tick();
+        next += std::time::Duration::from_millis(50);
+        listener.poll_until(&mut server, next, || replies += client.answer_keepalives());
+    }
+    assert!(replies >= 2, "the keep-alives were answered: {replies}");
+    let ping = server.net().players[idx].ping;
+    assert!(ping < 5, "a loopback ping is under 5 ms: {ping} ms");
 }

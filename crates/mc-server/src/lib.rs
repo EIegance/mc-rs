@@ -1232,11 +1232,17 @@ impl Net {
     /// `handleKeepAlive`: an answer with the last id updates the ping, `(ping * 3 + delay) / 4` (the delay is wall
     /// time: only measured in network mode).
     pub(crate) fn handle_keepalive(&mut self, idx: usize, id: i32) {
+        self.keepalive_answered(idx, id, std::time::Instant::now());
+    }
+
+    /// The same with the moment the answer arrived. The socket layer stamps it as it reads it (a tick handles what was read up to a tick
+    /// earlier, which put up to 50 ms on a loopback ping): the delay is from the send to that moment, the smoothing is the same.
+    pub(crate) fn keepalive_answered(&mut self, idx: usize, id: i32, arrived: std::time::Instant) {
         let net_mode = self.net_mode;
         let sp = &mut self.players[idx];
         if let Some((at, saved)) = sp.keepalive_sent {
             if saved == id && net_mode {
-                let delay = at.elapsed().as_millis() as i32;
+                let delay = arrived.saturating_duration_since(at).as_millis() as i32;
                 sp.ping = (sp.ping * 3 + delay) / 4;
             }
         }

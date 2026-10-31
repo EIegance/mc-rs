@@ -747,6 +747,13 @@ impl Remote {
         self.conn.send(&KeepAlive { timeMillis: k.timeMillis });
     }
 
+    /// The keep-alive answers already in the socket go out now (`Connection::answer_keepalives`); the tick answers the rest.
+    pub fn answer_keepalives(&mut self) {
+        if self.phase == Phase::Play {
+            self.conn.answer_keepalives();
+        }
+    }
+
     /// `ClientNetworkHandler.tick`: reads the socket, applies every packet to `world`, moves the entities one tick.
     pub fn tick(&mut self, world: &mut World) -> Vec<Event> {
         let mut ev = Vec::new();

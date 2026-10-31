@@ -16,6 +16,7 @@ pub mod cfb8;
 pub mod ench_channel;
 pub mod ext_channel;
 pub mod hook_channel;
+pub mod keepalive;
 pub mod packets;
 pub mod packets_gen;
 pub mod pick_channel;
@@ -25,6 +26,7 @@ mod registry;
 pub mod skin_channel;
 
 pub use registry::create;
+pub use keepalive::take_keepalives;
 
 /// How a read or write failed, as the Java exception class (simple name) the original would throw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

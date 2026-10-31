@@ -145,6 +145,21 @@ impl Listener {
         self.poll_at(server, next_tick);
     }
 
+    /// The wait between two server ticks: the sockets are polled about every millisecond until `until`, and `between` runs after each
+    /// poll (a client answers its keep-alives there in a test). A packet read in the wait is queued for the next tick, as a poll between
+    /// ticks always is; only its arrival time is closer to the truth (see `Net::keepalive_answered`).
+    pub fn poll_until(&mut self, server: &mut Server, until: Instant, mut between: impl FnMut()) {
+        loop {
+            self.poll(server);
+            between();
+            let now = Instant::now();
+            if now >= until {
+                return;
+            }
+            std::thread::sleep((until - now).min(Duration::from_millis(1)));
+        }
+    }
+
     /// [`Listener::poll`] with the tick the packets read are queued for: the next one between ticks; inside a tick's connection phase
     /// (the integrated server's `ListenThread.tick()`) the tick that is running, whose handlers come right after.
     pub fn poll_at(&mut self, server: &mut Server, next_tick: i32) {
@@ -393,6 +408,15 @@ impl Listener {
     fn handle(&self, c: &mut Conn, server: &mut Server, next_tick: i32, id: u8, raw: &[u8]) {
         match c.state {
             State::Play => match id {
+                // the keep-alive answer is stamped as it is read (not queued for the tick: `Net::keepalive_answered`)
+                0 => {
+                    if let Some(eid) = c.player {
+                        if let Some(idx) = server.net().players.iter().position(|p| p.conn == eid) {
+                            let k: mc_net::packets_gen::KeepAlive = parse(raw);
+                            server.net().keepalive_answered(idx, k.timeMillis, Instant::now());
+                        }
+                    }
+                }
                 id if is_queued(id) => {
                     if let Some(eid) = c.player {
                         if let Some(idx) = server.net().players.iter().position(|p| p.conn == eid) {
