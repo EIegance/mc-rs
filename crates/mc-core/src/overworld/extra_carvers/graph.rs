@@ -244,7 +244,7 @@ impl CaveGraph {
                     see(lo as f64);
                     see(hi as f64);
                     for p in &hc.points {
-                        if p.at as f32 > lo && (p.at as f32) < hi {
+                        if p.at > lo && p.at < hi {
                             see(p.at as f64);
                         }
                     }

@@ -225,7 +225,7 @@ impl TerrainGraph {
                 Op::Roughness => dst.copy_from_slice(c.v),
                 Op::Dist => {
                     for (i, d) in dst.iter_mut().enumerate() {
-                        *d = if c.dist.is_empty() || c.own.get(i).map_or(true, |&b| b.clamp(0, 255) as usize != c.biome) { 0.0 } else { c.dist[i] as f64 };
+                        *d = if c.dist.is_empty() || c.own.get(i).is_none_or(|&b| b.clamp(0, 255) as usize != c.biome) { 0.0 } else { c.dist[i] as f64 };
                     }
                 }
                 Op::Pos(is_x) => {
