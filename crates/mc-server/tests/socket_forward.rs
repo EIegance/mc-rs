@@ -322,5 +322,6 @@ fn the_keepalive_ping_on_loopback_is_the_round_trip_not_a_tick() {
     }
     assert!(replies >= 2, "the keep-alives were answered: {replies}");
     let ping = server.net().players[idx].ping;
-    assert!(ping < 5, "a loopback ping is under 5 ms: {ping} ms");
+    // (under 15 ms: the old tick stamp read 25-50 ms; a loaded test VM adds a few ms of scheduling)
+    assert!(ping < 15, "a loopback ping is under 15 ms: {ping} ms");
 }
