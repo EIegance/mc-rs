@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn the_message_is_for_a_player() {
-        let e = io::Error::new(io::ErrorKind::Other, "No such host is known. (os error 11001)");
+        let e = io::Error::other("No such host is known. (os error 11001)");
         assert_eq!(unreachable_message("minecraft.boak.website", 25565, &e), "couldn't reach minecraft.boak.website:25565: No such host is known.");
         let e = io::Error::new(io::ErrorKind::TimedOut, "timed out");
         assert_eq!(unreachable_message("::1", 25570, &e), "couldn't reach [::1]:25570: timed out");
