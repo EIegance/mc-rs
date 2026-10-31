@@ -461,6 +461,8 @@ pub struct Atlas {
     missing: usize,
     /// SOD-8: where the animated sprites lie, for the mesher's per-section sprite sets (made on first use).
     grid: std::sync::OnceLock<crate::anim_lazy::AnimGrid>,
+    /// SOD-23: the sprite of each entry of the block render table's name lists (`table_sprite`), 0 = not looked up yet, else the sprite index + 1.
+    table_memo: std::sync::OnceLock<Box<[std::sync::atomic::AtomicU32]>>,
     /// EXT-CTM: the connected-texture variants this atlas was stitched with (`Off`: none, the original's atlas).
     pub ctm: crate::ctm::CtmLevel,
     /// EXT-CTM: the connected-texture rules of the resource packs (`ctm_pack.rs`), whose tiles the atlas holds; None for the original's atlas.
@@ -596,7 +598,7 @@ impl Atlas {
     pub fn test_atlas(width: i32, height: i32, sprites: Vec<Sprite>) -> Atlas {
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
         let missing = sprites.len() - 1;
-        Atlas { width, height, sprites, index, missing, grid: Default::default(), ctm: crate::ctm::CtmLevel::Off, pack_ctm: None }
+        Atlas { width, height, sprites, index, missing, grid: Default::default(), table_memo: Default::default(), ctm: crate::ctm::CtmLevel::Off, pack_ctm: None }
     }
 
     /// Loads and stitches the sprites of `ATLAS_SPRITES` from the resources (`TextureAtlas.loadAndStitch`); a
@@ -692,7 +694,7 @@ impl Atlas {
             add_aliases(&mut index, &crate::backport_blocks::aliases());
         }
         let missing = sprites.len() - 1;
-        Atlas { width, height, sprites, index, missing, grid: Default::default(), ctm, pack_ctm }
+        Atlas { width, height, sprites, index, missing, grid: Default::default(), table_memo: Default::default(), ctm, pack_ctm }
     }
 
     /// The sprite `name`, if the atlas has it (`sprite` answers `missingno` for a name it does not know).
@@ -703,6 +705,32 @@ impl Atlas {
     /// `TextureAtlas.getSprite(name)`: the sprite, or `missingno`.
     pub fn sprite(&self, name: &str) -> &Sprite {
         &self.sprites[self.index.get(name).copied().unwrap_or(self.missing)]
+    }
+
+    /// SOD-23: the sprite `getSprite` finds for entry `i` of a block render row's sprite table (`BlockRender::sprite_index`): what `sprite(name)` gives for the
+    /// entry's name (`missingno` for 0, the entry that names none), the answer of each entry kept after its first lookup (the name hash and string compare
+    /// ran for every face of every block).
+    pub fn table_sprite(&self, i: u16) -> &Sprite {
+        use crate::backport_blocks::{sprite_name, SPRITES, SPRITE_BASE};
+        use crate::block_render_table::SPRITE_NAMES;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        if i == 0 {
+            return self.missing();
+        }
+        let name = |i: u16| if i >= SPRITE_BASE { sprite_name(i) } else { Some(SPRITE_NAMES[i as usize]) };
+        let slot = if i >= SPRITE_BASE { SPRITE_NAMES.len() + usize::from(i - SPRITE_BASE) } else { usize::from(i) };
+        let memo = self.table_memo.get_or_init(|| (0..SPRITE_NAMES.len() + SPRITES.len()).map(|_| AtomicU32::new(0)).collect());
+        let Some(m) = memo.get(slot) else {
+            return name(i).map_or_else(|| self.missing(), |n| self.sprite(n));
+        };
+        let v = m.load(Ordering::Relaxed);
+        if v != 0 {
+            return &self.sprites[v as usize - 1];
+        }
+        let Some(n) = name(i) else { return self.missing() };
+        let idx = self.index.get(n).copied().unwrap_or(self.missing);
+        m.store(idx as u32 + 1, Ordering::Relaxed);
+        &self.sprites[idx]
     }
 
     /// The index of the sprite called `name` in `sprites` (None: not in this atlas).
@@ -922,7 +950,7 @@ mod tests {
         let fire = SpriteAnim { index: vec![1, 0], time: vec![-1, -1], default_time: 1, explicit: true };
         let sprites = vec![sprite("water", 3, Some(water)), sprite("still", 1, None), sprite("fire", 2, Some(fire)), sprite("missingno", 1, None)];
         let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
-        Atlas { width: 4, height: 4, sprites, index, missing: 3, grid: Default::default(), ctm: crate::ctm::CtmLevel::Off, pack_ctm: None }
+        Atlas { width: 4, height: 4, sprites, index, missing: 3, grid: Default::default(), table_memo: Default::default(), ctm: crate::ctm::CtmLevel::Off, pack_ctm: None }
     }
 
     /// LIVE-GFX: the frames the animation shows now (what an atlas uploaded again from its first frames gets back on top): the sprites that left frame 0.
@@ -970,5 +998,27 @@ mod tests {
         let frozen = an.sprites.clone();
         assert!(an.advance_enabled(false, &atlas).is_empty());
         assert_eq!(an.sprites, frozen);
+    }
+
+    /// SOD-23: the memoised sprite of a render table entry is the one `sprite(name)` finds, for every entry of both name lists, asked twice (cold, then kept).
+    #[test]
+    fn table_sprite_is_the_lookup_by_name() {
+        use crate::backport_blocks::{sprite_name, SPRITES, SPRITE_BASE};
+        use crate::block_render_table::SPRITE_NAMES;
+        // an atlas holding about every third name of the lists, missingno last
+        let mut sprites: Vec<Sprite> = SPRITE_NAMES.iter().skip(1).step_by(3).chain(SPRITES.iter().step_by(3)).map(|n| Sprite::test_sprite(n, 0, 0, 4)).collect();
+        sprites.push(Sprite::test_sprite("missingno", 0, 0, 4));
+        let atlas = Atlas::test_atlas(8, 8, sprites);
+        for pass in 0..2 {
+            for i in 0..SPRITE_NAMES.len() as u16 {
+                let want = if i == 0 { atlas.missing() } else { atlas.sprite(SPRITE_NAMES[i as usize]) };
+                assert!(std::ptr::eq(atlas.table_sprite(i), want), "entry {i} pass {pass}");
+            }
+            for n in 0..SPRITES.len() as u16 + 3 {
+                let i = SPRITE_BASE + n;
+                let want = sprite_name(i).map_or(atlas.missing(), |name| atlas.sprite(name));
+                assert!(std::ptr::eq(atlas.table_sprite(i), want), "backport entry {n} pass {pass}");
+            }
+        }
     }
 }

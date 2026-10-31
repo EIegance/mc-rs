@@ -260,6 +260,20 @@ impl LevelSlice {
         self.index(x, y, z).map(|i| self.cells[i].id as i32)
     }
 
+    /// SOD-23: `getBlock` of the 16 cells (x .. x + 16, y, z) when all of them are inside the slice (the compile's scan of its own section).
+    #[inline]
+    pub fn block_row(&self, x: i32, y: i32, z: i32) -> Option<[u16; 16]> {
+        let i = self.index(x, y, z)?;
+        if x.wrapping_sub(self.x0) as u32 as usize + 16 > self.nx {
+            return None;
+        }
+        let mut row = [0u16; 16];
+        for (r, c) in row.iter_mut().zip(&self.cells[i..i + 16]) {
+            *r = c.id;
+        }
+        Some(row)
+    }
+
     #[inline(always)]
     pub fn metadata(&self, x: i32, y: i32, z: i32) -> Option<i32> {
         self.index(x, y, z).map(|i| self.cells[i].meta as i32)

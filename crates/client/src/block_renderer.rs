@@ -382,6 +382,8 @@ pub struct BlockRenderer<'a, V: BlockView> {
     /// The bounds of each `Block` object (`Block.minX` ...): `updateShape` and the piston's `setShapeForRendering`
     /// write them, `Block.shouldRenderFace` reads them; separate from the renderer's own `minX` ... after `prepare`.
     block_shapes: ShapeMap,
+    /// SOD-23: the `grass_side_overlay` sprite, looked up on the first grass block of the compile.
+    grass_overlay: std::cell::OnceCell<&'a Sprite>,
     /// `AnvilBlock.currentRenderPart`.
     anvil_part: i32,
     north_face_rotation: i32,
@@ -813,6 +815,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             max_z: 1.0,
             max_ambient_occlusion: false,
             block_shapes: ShapeMap::default(),
+            grass_overlay: std::cell::OnceCell::new(),
             anvil_part: 0,
             north_face_rotation: 0,
             south_face_rotation: 0,
@@ -1114,6 +1117,11 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         material(self.world.get_block(x, y, z))
     }
 
+    /// `atlas.sprite("grass_side_overlay")`, looked up once per renderer.
+    fn grass_overlay(&self) -> &'a Sprite {
+        self.grass_overlay.get_or_init(|| self.atlas.sprite("grass_side_overlay"))
+    }
+
     /// `getSprite(block, face, metadata)`, `missingno` where the block has none.
     fn sprite(&self, id: i32, face: i32, meta: i32) -> &'a Sprite {
         if id == 145 {
@@ -1157,8 +1165,9 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 return s;
             }
         }
-        match info(id).and_then(|b| b.sprite(face, meta)) {
-            Some(n) => self.atlas.sprite(n),
+        // (SOD-23: the table entry's sprite is looked up once per atlas: `Atlas::table_sprite` gives what `sprite(name)` of `BlockRender::sprite` gives)
+        match info(id) {
+            Some(b) => self.atlas.table_sprite(b.sprite_index(face, meta)),
             None => self.atlas.missing(),
         }
     }
@@ -1973,7 +1982,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_north_face(xd, yd, zd, var28);
             if self.fancy && var28.name == "grass_side" && self.forced_sprite.is_none() {
                 self.tess.color_f3(var18 * r, var21 * g, var24 * b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_north_face(xd, yd, zd, o);
             }
             var9 = true;
@@ -1986,7 +1995,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_south_face(xd, yd, zd, var29);
             if self.fancy && var29.name == "grass_side" && self.forced_sprite.is_none() {
                 self.tess.color_f3(var18 * r, var21 * g, var24 * b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_south_face(xd, yd, zd, o);
             }
             var9 = true;
@@ -1999,7 +2008,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_west_face(xd, yd, zd, var30);
             if self.fancy && var30.name == "grass_side" && self.forced_sprite.is_none() {
                 self.tess.color_f3(var19 * r, var22 * g, var25 * b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_west_face(xd, yd, zd, o);
             }
             var9 = true;
@@ -2012,7 +2021,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_east_face(xd, yd, zd, var31);
             if self.fancy && var31.name == "grass_side" && self.forced_sprite.is_none() {
                 self.tess.color_f3(var19 * r, var22 * g, var25 * b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_east_face(xd, yd, zd, o);
             }
             var9 = true;
@@ -2201,7 +2210,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_north_face(xd, yd, zd, var22);
             if self.fancy && var22.name == "grass_side" && self.forced_sprite.is_none() {
                 self.multiply_vertex_colors(r, g, b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_north_face(xd, yd, zd, o);
             }
             var8 = true;
@@ -2258,7 +2267,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_south_face(xd, yd, zd, var77);
             if self.fancy && var77.name == "grass_side" && self.forced_sprite.is_none() {
                 self.multiply_vertex_colors(r, g, b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_south_face(xd, yd, zd, o);
             }
             var8 = true;
@@ -2315,7 +2324,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_west_face(xd, yd, zd, var78);
             if self.fancy && var78.name == "grass_side" && self.forced_sprite.is_none() {
                 self.multiply_vertex_colors(r, g, b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_west_face(xd, yd, zd, o);
             }
             var8 = true;
@@ -2371,7 +2380,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_east_face(xd, yd, zd, var79);
             if self.fancy && var79.name == "grass_side" && self.forced_sprite.is_none() {
                 self.multiply_vertex_colors(r, g, b);
-                let o = self.atlas.sprite("grass_side_overlay");
+                let o = self.grass_overlay();
                 self.tesselate_east_face(xd, yd, zd, o);
             }
             var8 = true;
