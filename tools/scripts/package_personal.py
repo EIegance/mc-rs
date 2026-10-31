@@ -6,6 +6,8 @@ Unlike package_friend.py, it bundles the user's own 1.6.4 client.jar and sound a
 Minecraft install. That makes it personal use only: never share, upload or commit the zip (it contains Mojang files).
 The zip goes to dist/, which is gitignored.
 
+Next to the zip, dist/suite-<version>-<commit8>/ holds the signed suite manifest and the content-addressed files (INST-1).
+
 The zip is named mc164-rust-personal-v<version>-<commit8>.zip (version: VERSION at the repo root). After the zip is
 written, its row is appended to docs/BUILDS.md and VERSION's PATCH is bumped (left in the working tree for the
 coordinator to commit); --no-bump skips both (test builds).
@@ -147,15 +149,17 @@ def main(argv):
         z.writestr("MC-RS/README.txt", readme.replace("\n", "\r\n"))
         z.writestr("MC-RS/VERSION", f"version {version}\ncommit {rev}\n")
     print(f"[personal] {out} ({out.stat().st_size // (1 << 20)} MB) - personal use only, do not share")
+    # INST-1: the same files as dist/suite-<version>-<commit8>/ (signed manifest.json + manifest.sig + files/<sha256>): what the Server Manager serves
+    suite_dir, suite_problem = update_sign.package_suite(ROOT / "dist", out, version, rev, notes=a.highlights, label="personal")
     if a.no_bump:
         print(f"[personal] --no-bump: VERSION and docs/BUILDS.md unchanged (v{version})")
     else:
         nxt = buildver.record_build(version, rev, "personal", a.highlights)
         print(f"[personal] recorded v{version} in docs/BUILDS.md (highlights: {a.highlights or '-'}); VERSION is now {nxt}")
         print("[personal] REMINDER for the coordinator: commit VERSION and docs/BUILDS.md (fill in the new row's highlights)")
-    if bundle_problem:
+    if bundle_problem or suite_problem:
         # the zip is made, but a build without its signed update would leave every player on it unable to update: fail loudly
-        print(f"[personal] FAILED (the zip is written): {bundle_problem}", file=sys.stderr)
+        print(f"[personal] FAILED (the zip is written): {bundle_problem or suite_problem}", file=sys.stderr)
         return 3
     return 0
 

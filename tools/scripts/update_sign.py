@@ -24,7 +24,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -281,6 +283,125 @@ def package_bundle(out_dir, version, commit8, files, label="update", key_file=No
     compat = read_compat()
     build_bundle(out, files, version, commit8, compat, seed)
     print(f"[{label}] {out} ({out.stat().st_size // (1 << 20)} MB, compat {compat}); the zip carries it as {in_zip_name(version)}: a server run from that install offers it by itself")
+    return out, problem
+
+
+# ---- the suite (INST-1: docs/extensions/installer/PLAN.md) ----
+SUITE_FORMAT = 1
+SUITE_NAME = "Minecraft 1.6.4 RS"
+# Top-level folders of the portable zip that are NOT part of the installed suite: the user's data (the installer's data\\ folder, the portable
+# layout's run\\ game\\ servers\\) and the server-offered .mcu bundles (the host serves the files themselves). Mirrors mc-update's suite::valid_path.
+SUITE_SKIP_TOP = ("data", "run", "game", "servers", "updates", ".staging")
+SUITE_RESERVED = ("suite-installed.json", "suite-installed.sig")
+
+
+def suite_valid_path(p):
+    """Mirror of `mc_update::suite::valid_path`: a path a suite manifest may list."""
+    if not p or len(p) > 260 or "\\" in p or ":" in p or p.startswith("/") or any(ord(c) < 32 for c in p):
+        return False
+    comps = p.split("/")
+    for c in comps:
+        if c in ("", ".", "..") or c.endswith(".") or c.endswith(" ") or len(c) > 120:
+            return False
+    return comps[0].lower() not in ("data", ".staging") + SUITE_RESERVED
+
+
+def suite_members(zip_path, top="MC-RS/"):
+    """[(relative path, ZipInfo)] of the files of the zip that belong to the installed suite, sorted."""
+    out = []
+    with zipfile.ZipFile(zip_path) as z:
+        for info in z.infolist():
+            if info.is_dir() or not info.filename.startswith(top):
+                continue
+            rel = info.filename[len(top):]
+            first = rel.split("/")[0].lower()
+            if first in SUITE_SKIP_TOP or first in SUITE_RESERVED:
+                continue
+            if not suite_valid_path(rel):
+                raise SystemExit(f"REFUSED: {rel!r} may not go in the suite manifest")
+            out.append((rel, info))
+    out.sort(key=lambda t: t[0])
+    lc = [r.lower() for r, _ in out]
+    if len(set(lc)) != len(lc):
+        raise SystemExit("REFUSED: the zip has two files whose names differ only in case")
+    return out
+
+
+def build_suite(out_dir, zip_path, version, commit, compat, seed, notes="", top="MC-RS/", created=None):
+    """Writes `out_dir/{manifest.json, manifest.sig, files/<sha256>}` for every suite file of the zip (the layout the Server Manager serves);
+    returns (out_dir, manifest dict). The manifest is signed with `seed` (the owner's key; this function never prints or stores it)."""
+    out_dir = Path(out_dir)
+    tmp = out_dir.with_name(out_dir.name + ".tmp")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    (tmp / "files").mkdir(parents=True)
+    entries = []
+    with zipfile.ZipFile(zip_path) as z:
+        for rel, info in suite_members(zip_path, top):
+            data = z.read(info)
+            h = hashlib.sha256(data).hexdigest()
+            blob = tmp / "files" / h
+            if not blob.exists():
+                blob.write_bytes(data)
+            entries.append({"path": rel, "size": len(data), "sha256": h})
+    if not entries:
+        raise SystemExit("REFUSED: the zip holds no suite files")
+    manifest = json.dumps({
+        "format": SUITE_FORMAT, "name": SUITE_NAME, "version": version, "commit": commit, "compat": compat,
+        "created": created or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "files": entries, "notes": notes,
+    }, indent=1, sort_keys=True).encode("utf-8")
+    (tmp / "manifest.json").write_bytes(manifest)
+    (tmp / "manifest.sig").write_bytes(sign(seed, manifest))
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    os.replace(tmp, out_dir)
+    return out_dir, json.loads(manifest)
+
+
+def verify_suite(dir_, public):
+    """(manifest dict, None) when the folder's signature and every blob are right, else (None, why)."""
+    try:
+        d = Path(dir_)
+        manifest = (d / "manifest.json").read_bytes()
+        if not verify(public, manifest, (d / "manifest.sig").read_bytes()):
+            return None, "the signature does not match"
+        m = json.loads(manifest)
+        for e in m["files"]:
+            if not suite_valid_path(e["path"]):
+                return None, f"{e['path']!r} is not an allowed path"
+            data = (d / "files" / e["sha256"]).read_bytes()
+            if len(data) != e["size"] or hashlib.sha256(data).hexdigest() != e["sha256"]:
+                return None, f"{e['path']} does not match its hash"
+        return m, None
+    except (KeyError, OSError, ValueError) as e:
+        return None, f"unreadable: {e}"
+
+
+def suite_dir_name(version, commit8):
+    return f"suite-{version}-{commit8}"
+
+
+def package_suite(out_dir, zip_path, version, commit8, notes="", label="suite", key_file=None, pubkey_file=None):
+    """The packagers' entry: out_dir/suite-<version>-<commit8>/ from the finished zip. Returns (path, problem) like [package_bundle]: no key on this
+    PC -> (None, the same warning the .mcu path prints); the committed public key not this key's -> written anyway, with the problem text."""
+    seed = load_seed(key_file)
+    if seed is None:
+        problem = (f"NO SUITE MANIFEST: there is no update signing key on this PC ({key_file or key_path()}), so this build cannot be published to the "
+                   "Server Manager. Make the key once: python -I tools/scripts/update_sign.py keygen (commit the public key it writes, then build "
+                   "again). The zip was written without the suite folder.")
+        banner(label, problem)
+        return None, problem
+    pk = Path(pubkey_file) if pubkey_file else PUBKEY_FILE
+    pub = pk.read_text(encoding="ascii").strip() if pk.is_file() else ""
+    problem = None
+    if pub != public_key(seed).hex():
+        problem = (f"WRONG PUBLIC KEY: {pk} is not the public key of this PC's signing key, so builds do not accept this suite. Put the output of "
+                   "`python -I tools/scripts/update_sign.py pubkey` into that file, commit it and build again.")
+        banner(label, problem)
+    out, m = build_suite(Path(out_dir) / suite_dir_name(version, commit8), zip_path, version, commit8, read_compat(), seed, notes)
+    total = sum(e["size"] for e in m["files"])
+    print(f"[{label}] {out} ({len(m['files'])} files, {total // (1 << 20)} MB, compat {m['compat']}): manifest.json + manifest.sig + files/<sha256>")
     return out, problem
 
 
