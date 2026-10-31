@@ -32,6 +32,7 @@ pub mod enchant;
 pub mod bp_ext;
 pub mod ench_ext;
 pub mod dmd_ext;
+pub mod bedrock_ext;
 pub mod game_rules;
 pub mod gen_timing;
 pub mod item_display_names;

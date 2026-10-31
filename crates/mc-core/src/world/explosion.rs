@@ -110,6 +110,7 @@ impl World {
             t.base.removed = true;
             let (x, y, z, id) = (t.base.x, t.base.y, t.base.z, t.base.id);
             self.explosion_drop_all_next = self.backports.is(mc_backports::Feature::ExplosionDrops);
+            self.bedrock_blast_next = self.bedrock_tnt.is_some();
             self.explode(Some(id), x, y, z, 4.0);
         }
     }
@@ -182,6 +183,9 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     pub fn explode_full(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool) {
         let drop_all = std::mem::take(&mut self.explosion_drop_all_next);
+        if std::mem::take(&mut self.bedrock_blast_next) {
+            self.bedrock_count_blast(x, y, z, power);
+        }
         // A blast sets off the TNT minecarts and end crystals it reaches from inside its entity loop, each in turn inside the last: a
         // hundred carts in one pit nest a hundred explosions. The frames of the port are big (entities are moved about by value), a
         // thread's stack (2 MB in a test, 1 MB for a Windows main thread) is not, so every few levels (a level takes about 21 KB: 94 of them 2 MB) the blast goes on on a fresh stack.

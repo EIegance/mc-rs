@@ -59,6 +59,7 @@ mod prefetch;
 pub mod mining;
 pub mod chests;
 mod explosion;
+mod bedrock_tnt;
 mod vec3_pool;
 mod ray_shapes;
 pub(crate) mod leash;
@@ -745,6 +746,11 @@ pub struct World {
     /// bp_explosion_drops: set by the three sources that drop every block (primed TNT, a TNT minecart, a creeper) just before they explode; the next
     /// [`World::explode_full`] takes it (so a blast they set off inside, or any other source, drops as in 1.6.4).
     pub explosion_drop_all_next: bool,
+    /// The extension `breakable-bedrock` (BEDROCK-TNT; not a vanilla property): the bedrock damage runtime. `None` (the default) is vanilla.
+    pub bedrock_tnt: Option<Box<crate::bedrock_ext::BedrockTnt>>,
+    /// BEDROCK-TNT: set by primed TNT and a TNT minecart just before they explode (only while `bedrock_tnt` is on); the next
+    /// [`World::explode_full`] takes it and counts the blast.
+    pub bedrock_blast_next: bool,
     /// `World.getVec3dPool()`, as a counter (see [`Vec3Pool`]): the original's `Vec3dPool.create` hands out a cached vector
     /// (`setComponents`: a -0.0 component stays) while the tick has used fewer vectors than the pool's largest tick so far, and a
     /// new one (the constructor turns -0.0 into 0.0) beyond that; the player velocities of an explosion packet show which.
@@ -1158,6 +1164,8 @@ impl World {
             modern_trapdoors: false,
             enderman_griefing: true,
             snow_golem_damage: 0,
+            bedrock_tnt: None,
+            bedrock_blast_next: false,
             relight_ext: Default::default(),
             spawn_monsters: false,
             do_mob_spawning: true,

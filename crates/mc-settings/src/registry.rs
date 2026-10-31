@@ -596,6 +596,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
         .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties."),
+    tog("breakable_bedrock", Gameplay, "Breakable Bedrock", "on", NextWorld)
+        .integrated("breakable-bedrock")
+        .hint("A lot of TNT breaks bedrock: ten blasts next to a block, fewer when they go off together; cracks heal after 5 minutes. Numbers in bedrock-tnt.properties."),
     tog("modern_trapdoors", Gameplay, "Modern Trapdoors", "on", NextWorld)
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft."),

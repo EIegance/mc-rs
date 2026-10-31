@@ -71,6 +71,8 @@ pub struct HostConfig {
     pub enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// The extension `mob-difficulty` (DMD-1): the parameters of Dynamic Mob Difficulty, or None (off, the default: vanilla). Inert until DMD-2.
     pub mob_difficulty: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
+    /// The extension `breakable-bedrock` (BEDROCK-TNT): the parameters of the bedrock damage, or None (off, the default: vanilla, bedrock is immune).
+    pub breakable_bedrock: Option<std::sync::Arc<mc_core::bedrock_ext::BedrockConfig>>,
     /// The extension `worldgen` (WG-A4): `None` (off, the default) is vanilla, nothing read, nothing written. `Some(preset id)`: a world with a
     /// `worldgen/` folder generates with its active config (and stamps its chunks); a NEW world gets the folder with this preset as
     /// version 0. A world that exists without the folder is left alone (vanilla, nothing written). Superflat worlds never get one.
@@ -590,6 +592,7 @@ impl Host {
         if cfg.mob_difficulty.is_some() {
             server.net().dmd_file = Some(cfg.files.join(crate::dmd_config_file::FILE_NAME));
         }
+        server.set_breakable_bedrock(cfg.breakable_bedrock.clone(), Some(&dir));
         server.net().nether_allowed = cfg.allow_nether;
         // (the extension `content-packs`: what joining Rust clients are offered)
         if let Some(c) = &content {
@@ -1108,6 +1111,7 @@ mod tests {
             stats_survival_only: false,
             enchanting_rework: None,
             mob_difficulty: None,
+            breakable_bedrock: None,
             worldgen: None,
             worldgen_bounds: None,
             content_packs: false,

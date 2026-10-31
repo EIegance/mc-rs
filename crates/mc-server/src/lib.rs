@@ -36,6 +36,7 @@ pub mod achievement_ext;
 pub mod stats_survival;
 pub mod ench_config_file;
 pub mod dmd_config_file;
+pub mod bedrock_config_file;
 pub mod chat;
 pub mod commands;
 pub use mc_core::item_display_names as item_names;
@@ -1435,6 +1436,25 @@ impl Server {
             make(&mut o.world);
         }
         self.net().dmd_config = cfg.clone();
+    }
+
+    /// The extension `breakable-bedrock` (BEDROCK-TNT): sets [`World::bedrock_tnt`] on the overworld, the Nether and the End; the damage of each is
+    /// saved in `dir` (`data/`, `DIM-1/`, `DIM1/`) and read from there now. `None` is vanilla. Call after the dimensions exist.
+    pub fn set_breakable_bedrock(&mut self, cfg: Option<std::sync::Arc<mc_core::bedrock_ext::BedrockConfig>>, dir: Option<&std::path::Path>) {
+        let make = |w: &mut mc_core::world::World, file: Option<std::path::PathBuf>| {
+            w.bedrock_tnt = cfg.as_ref().map(|c| {
+                let mut b = mc_core::bedrock_ext::BedrockTnt::new(c.clone());
+                b.file = file;
+                b.load();
+                Box::new(b)
+            });
+        };
+        make(&mut self.world, dir.map(|d| d.join("data").join("bedrock-tnt.dat")));
+        for o in self.net().others.iter_mut() {
+            let sub = if o.world.dimension == -1 { "DIM-1" } else { "DIM1" };
+            let file = dir.map(|d| d.join(sub).join("bedrock-tnt.dat"));
+            make(&mut o.world, file);
+        }
     }
 
     /// The extension `server-relight` (P7-14, SRL-1): sets [`World::server_relight`] on the overworld, the Nether and the End.

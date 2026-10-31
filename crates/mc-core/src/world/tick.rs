@@ -150,6 +150,10 @@ impl World {
         self.village_siege_tick();
         self.portal_forcer_tick();
         self.do_block_events();
+        if self.bedrock_tnt.is_some() {
+            // the extension `breakable-bedrock`: resolve the blasts of the last ticks, heal, refresh the cracks
+            self.bedrock_tick();
+        }
     }
 
     /// The ticking chunks in `HashSet` iteration order (as last built).

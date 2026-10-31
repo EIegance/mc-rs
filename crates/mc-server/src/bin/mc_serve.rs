@@ -155,6 +155,20 @@ fn main() {
         }
         std::sync::Arc::new(loaded.config)
     });
+    // the extension `breakable-bedrock` (BEDROCK-TNT): its parameter file sits next to server.properties, read only when the switch is on
+    let breakable_bedrock = s.breakable_bedrock.then(|| {
+        let loaded = mc_server::bedrock_config_file::load_or_create(&files.join(mc_server::bedrock_config_file::FILE_NAME)).unwrap_or_else(|errs| {
+            for e in errs {
+                eprintln!("{e}");
+            }
+            eprintln!("Fix those lines (or remove the file to get the defaults) and start again.");
+            std::process::exit(1);
+        });
+        for n in &loaded.notes {
+            eprintln!("(note) {n}");
+        }
+        std::sync::Arc::new(loaded.config)
+    });
     let max = max_arg.unwrap_or(s.max_players);
     let spawn_protection = spawn_protection_arg.unwrap_or(s.spawn_protection);
     let motd = motd_arg.unwrap_or_else(|| s.motd.clone());
@@ -211,6 +225,7 @@ fn main() {
         stats_survival_only: s.stats_survival_only,
         enchanting_rework,
         mob_difficulty,
+        breakable_bedrock,
         worldgen: s.worldgen.then_some(new_world_preset),
         worldgen_bounds: (s.worldgen_height == "tall").then_some(mc_worldgen_config::WorldBounds::TALL),
         content_packs: s.content_packs,
