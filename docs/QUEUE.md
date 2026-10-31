@@ -4,6 +4,15 @@ One row per item: status (`todo` / `running <agent>` / `landed <sha>`), size, mo
 live in the file it names. Features: `builder` agent, brief from `.claude/skills/slice/feature-brief.md`, fast land.
 Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `land.py --full`.
 
+## PLAYTEST 10 (user, v0.6.24, 2026-10-30/31 night) - status 2026-10-31 ~10:30 UTC
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| PT10-FIXES | boats seat/float/sound, fishing bobber/wake/dip, stained glass in inventory, stonecutter tooltip/facing, inverted detector creative entry, FPS page + Max Framerate slider (Unlimited default), tab ping = real RTT, stats-survival default on, update-probe hostnames, floor trapdoor hit chips, server-manager tree, firewall prompt, breakable bedrock, Vulkan missing-chunk fixes | - | - | landed f1f844cb |
+| PT10-CHUNKLOAD | Slow chunk loading: cause = 5 chunks/tick send rate + ~2.6 compiles per section; fix = `chunk_send_rate` (default 12, Performance) + ring rule in the fill gate; INTEG with the bedrock follow-up (World Rules sub-page, dedicated default on) | M | Haiku INTEG | running |
+| PT10-TRAPPARITY | PARITY: vanilla trapdoor (id 96) hit/break chips from a full cube with modern-trapdoors OFF; 1.6.4 uses the plate bounds (setBlockBoundsBasedOnState via raytrace). Oracle probe + fix | S | porter | todo |
+| PT10-STONECUT-SHIFT | stonecutter shift-click not reproduced (core + client prediction move cuttable stacks): ask the user which item, test over the network | S | - | needs user |
+| PT10-WROSE-POT | potted wither rose not rendering with backports on | S | Haiku | todo |
+
 ## PLAYTEST 9 (user, 2026-10-26 afternoon) - FIRST (bugs > features); screenshots in the chat: skeleton in a closed wooden room = underground, skeleton under a floating platform = not
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
