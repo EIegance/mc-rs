@@ -239,7 +239,7 @@ fn a_damaged_block_that_is_gone_is_forgotten_and_unloaded_chunks_are_left_alone(
     // a creative player (or anything else) took the block away
     w.set_block_with_metadata(0, 60, 0, 0, 0, 3);
     pump(&mut w, 40);
-    assert!(w.bedrock_tnt.as_ref().unwrap().damage.get(&(0, 60, 0)).is_none());
+    assert!(!w.bedrock_tnt.as_ref().unwrap().damage.contains_key(&(0, 60, 0)));
     // a blast at the edge of the loaded chunks reaches cells in a chunk that is not loaded: no panic, nothing loaded
     assert!(!w.is_chunk_loaded_at(3, 0));
     // (counted directly: the explosion's own rays would load the chunk, as in vanilla)
