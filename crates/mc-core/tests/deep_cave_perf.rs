@@ -119,10 +119,11 @@ fn hash_of(g: &DeepGenerator) -> u64 {
 
 #[test]
 fn deep_cave_output_is_frozen() {
+    // (the generators here work from scratch; the next test checks the carve memo against them)
     let mut table = String::new();
     for (name, d) in configs() {
         for seed in SEEDS {
-            let g = DeepGenerator::new(seed, &d, -128);
+            let g = DeepGenerator::new(seed, &d, -128).with_memo(false);
             table.push_str(&format!("{} {} {:016x}\n", name.replace(' ', "_"), seed, hash_of(&g)));
         }
     }
@@ -130,6 +131,58 @@ fn deep_cave_output_is_frozen() {
         panic!("BLESS TABLE:\n{table}");
     }
     assert_eq!(table.trim(), DATA.trim(), "deep cave output changed; the table now is:\n{table}");
+}
+
+/// `column` and `cell_tags` share one carve per chunk when a config asks for band biomes; the bytes are the ones each makes alone, in any order.
+#[test]
+fn the_carve_memo_changes_nothing() {
+    let all = configs();
+    for name in ["Cheese+rules+tag", "Rifts+rules+tag", "heavy8", "all12"] {
+        let d = &all.iter().find(|(n, _)| n == name).unwrap().1;
+        for seed in SEEDS {
+            let pure = DeepGenerator::new(seed, d, -128).with_memo(false);
+            let chunks = [(0, 0), (1, 0), (-1, 1), (2, 2)];
+            let want: Vec<_> = chunks.iter().map(|&(cx, cz)| (pure.column(cx, cz), pure.cell_tags(cx, cz))).collect();
+            assert!(want.iter().any(|(_, t)| t.is_some()), "{name}: tags");
+            // the generator of the chunk's core band and the one of its deep band are different instances
+            let a = DeepGenerator::new(seed, d, -128);
+            let b = DeepGenerator::new(seed, d, -128);
+            for (i, &(cx, cz)) in chunks.iter().enumerate() {
+                match i % 3 {
+                    // tags first (the core generator), then the column (the band load)
+                    0 => {
+                        assert_eq!(a.cell_tags(cx, cz), want[i].1, "{name}: tags first");
+                        assert_eq!(b.column(cx, cz), want[i].0, "{name}: column after tags");
+                    }
+                    // the column first, then the tags
+                    1 => {
+                        assert_eq!(b.column(cx, cz), want[i].0, "{name}: column first");
+                        assert_eq!(a.cell_tags(cx, cz), want[i].1, "{name}: tags after column");
+                    }
+                    // repeated calls
+                    _ => {
+                        assert_eq!(a.cell_tags(cx, cz), want[i].1);
+                        assert_eq!(a.cell_tags(cx, cz), want[i].1);
+                        assert_eq!(b.column(cx, cz), want[i].0);
+                        assert_eq!(b.column(cx, cz), want[i].0);
+                        assert_eq!(a.cell_tags(cx, cz), want[i].1);
+                    }
+                }
+            }
+        }
+    }
+    // the memo is bounded
+    let d = &all.iter().find(|(n, _)| n == "Cheese+rules+tag").unwrap().1;
+    let g = DeepGenerator::new(5, d, -128);
+    for cx in 0..30 {
+        for cz in 0..10 {
+            g.cell_tags(cx, cz);
+        }
+    }
+    assert!(mc_core::deep_gen::memo_entries() <= 96, "{}", mc_core::deep_gen::memo_entries());
+    // a config without band biomes never uses it
+    let plain = DeepGenerator::new(5, &all.iter().find(|(n, _)| n == "Cheese").unwrap().1, -128);
+    assert!(plain.cell_tags(0, 0).is_none());
 }
 
 /// Ms per chunk (column, then the tags' second carve) of each config: the best of a few sweeps over 16 chunks.
@@ -142,8 +195,9 @@ fn deep_cave_cost() {
         if only.as_ref().is_some_and(|o| name != *o) {
             continue;
         }
-        let g = DeepGenerator::new(SEEDS[0], &d, -128);
-        let (mut col, mut tags) = (f64::MAX, f64::MAX);
+        let g = DeepGenerator::new(SEEDS[0], &d, -128).with_memo(false);
+        let (mut col, mut tags, mut pair) = (f64::MAX, f64::MAX, f64::MAX);
+        let mut sweep = 0;
         for _ in 0..sweeps {
             let t = Instant::now();
             let mut n = 0usize;
@@ -161,8 +215,21 @@ fn deep_cave_cost() {
                 }
             }
             tags = tags.min(t.elapsed().as_secs_f64() * 1000.0 / 16.0);
+            // the real flow: the tags for the core band, then the column for the band load (chunks not made before)
+            let m = DeepGenerator::new(SEEDS[1], &d, -128);
+            let t = Instant::now();
+            let mut n = 0usize;
+            for cx in -2..2 {
+                for cz in -2..2 {
+                    std::hint::black_box(m.cell_tags(cx + 40 * sweep, cz));
+                    n += m.column(cx + 40 * sweep, cz).len();
+                }
+            }
+            std::hint::black_box(n);
+            pair = pair.min(t.elapsed().as_secs_f64() * 1000.0 / 16.0);
+            sweep += 1;
         }
-        out.push_str(&format!("COST {name:<28} column {col:6.2} ms  tags {tags:6.2} ms\n"));
+        out.push_str(&format!("COST {name:<28} column {col:6.2} ms  tags {tags:6.2} ms  column+tags {pair:6.2} ms\n"));
     }
     eprintln!("{out}");
 }

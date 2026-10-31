@@ -39,6 +39,47 @@ fn mask(f: CaveFace) -> u8 {
 /// The six neighbours of a cell: (face of the neighbour, dx, dz, drow).
 const SIDES: [(u8, i32, i32, i32); 6] = [(FLOOR, 0, 0, -1), (CEILING, 0, 0, 1), (WALL, -1, 0, 0), (WALL, 1, 0, 0), (WALL, 0, -1, 0), (WALL, 0, 1, 0)];
 
+/// Block index to (column `x * 16 + z`, row), by shifts when the column height is a power of two.
+struct Split {
+    h: usize,
+    shift: Option<u32>,
+}
+
+impl Split {
+    fn new(h: usize) -> Split {
+        Split { h, shift: h.is_power_of_two().then(|| h.trailing_zeros()) }
+    }
+
+    #[inline]
+    fn of(&self, i: usize) -> (usize, usize) {
+        match self.shift {
+            Some(s) => (i >> s, i & (self.h - 1)),
+            None => (i / self.h, i % self.h),
+        }
+    }
+}
+
+/// Calls `f` with the index of every non-zero byte of `v`, ascending (eight bytes at a time skip the zeros).
+fn for_nonzero(v: &[u8], mut f: impl FnMut(usize)) {
+    let mut chunks = v.chunks_exact(8);
+    let mut base = 0;
+    for c in &mut chunks {
+        if u64::from_ne_bytes(c.try_into().expect("8 bytes")) != 0 {
+            for (k, &b) in c.iter().enumerate() {
+                if b != 0 {
+                    f(base + k);
+                }
+            }
+        }
+        base += 8;
+    }
+    for (k, &b) in chunks.remainder().iter().enumerate() {
+        if b != 0 {
+            f(base + k);
+        }
+    }
+}
+
 /// Whether the rule passes its patch noise and its chance at the place (`wx`, `row`, `wz`). `h0` is `mix64(seed ^ SALT_RULE)` of the rule's
 /// chance hash (`hash(seed ^ (idx << 8 | ri), SALT_RULE, wx, row, wz)` without its first round). The two tests are independent, so the cheaper
 /// one (the chance) goes first.
@@ -73,60 +114,52 @@ pub(super) fn apply(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink) {
     let noise_seeds: Vec<u64> = (0..e.rules.len()).map(|ri| hash(seed, SALT_RULE, idx as i32, ri as i32, 0)).collect();
     let chance_h0: Vec<u64> = (0..e.rules.len()).map(|ri| mix64(seed ^ ((idx as u64) << 8 | ri as u64) ^ SALT_RULE)).collect();
     // the open cells (ascending) and their solid neighbours: per block index the faces it is for the carver's cells
+    let split = Split::new(col_h);
     let mut open = Vec::new();
     let mut faces_of = vec![0u8; sink.blocks.len()];
-    for xz in 0..256usize {
+    for_nonzero(&marks, |ci| {
+        if solid(sink.blocks[ci]) {
+            // (another carver's shell, or something else, has since filled the cell)
+            return;
+        }
+        open.push(ci);
+        let (xz, row) = split.of(ci);
         let (x, z) = ((xz >> 4) as i32, (xz & 15) as i32);
-        for row in 0..col_h {
-            let ci = xz * col_h + row;
-            if marks[ci] == 0 {
+        for (face, dx, dz, dr) in SIDES {
+            let (tx, tz, tr) = (x + dx, z + dz, row as i32 + dr);
+            if !(0..16).contains(&tx) || !(0..16).contains(&tz) || tr < 0 || tr >= sink.col_h {
                 continue;
             }
-            if solid(sink.blocks[ci]) {
-                // (another carver's shell, or something else, has since filled the cell)
-                continue;
-            }
-            open.push(ci);
-            for (face, dx, dz, dr) in SIDES {
-                let (tx, tz, tr) = (x + dx, z + dz, row as i32 + dr);
-                if !(0..16).contains(&tx) || !(0..16).contains(&tz) || tr < 0 || tr >= sink.col_h {
-                    continue;
-                }
-                let ti = (tx as usize * 16 + tz as usize) * col_h + tr as usize;
-                if solid(sink.blocks[ti]) {
-                    faces_of[ti] |= face;
-                }
+            let ti = (tx as usize * 16 + tz as usize) * col_h + tr as usize;
+            if solid(sink.blocks[ti]) {
+                faces_of[ti] |= face;
             }
         }
-    }
+    });
     // 1. rules that replace the surface block: once per block, with all its faces
-    for xz in 0..256usize {
+    for_nonzero(&faces_of, |ti| {
+        let faces = faces_of[ti];
+        let (xz, tr) = split.of(ti);
         let (wx, wz) = (((xz >> 4) as i32).wrapping_add(sink.base_x), ((xz & 15) as i32).wrapping_add(sink.base_z));
-        for tr in 0..col_h {
-            let ti = xz * col_h + tr;
-            let faces = faces_of[ti];
-            if faces == 0 {
+        let tr = tr as i32;
+        for (ri, r) in e.rules.iter().enumerate() {
+            if r.inside || mask(r.surface) & faces == 0 || tr < r.min_y || tr > r.max_y {
                 continue;
             }
-            let tr = tr as i32;
-            for (ri, r) in e.rules.iter().enumerate() {
-                if r.inside || mask(r.surface) & faces == 0 || tr < r.min_y || tr > r.max_y {
-                    continue;
-                }
-                if passes(r, chance_h0[ri], noise_seeds[ri], (wx, tr, wz)) {
-                    sink.blocks[ti] = ids[ri];
-                    break;
-                }
+            if passes(r, chance_h0[ri], noise_seeds[ri], (wx, tr, wz)) {
+                sink.blocks[ti] = ids[ri];
+                break;
             }
         }
-    }
+    });
     // 2. rules that put their block in the air next to the surface
     if e.rules.iter().any(|r| r.inside) {
         for ci in open {
             if sink.blocks[ci] != block::AIR {
                 continue;
             }
-            let (row, xz) = ((ci % col_h) as i32, ci / col_h);
+            let (xz, row) = split.of(ci);
+            let row = row as i32;
             let (x, z) = ((xz >> 4) as i32, (xz & 15) as i32);
             let (wx, wz) = (x.wrapping_add(sink.base_x), z.wrapping_add(sink.base_z));
             'sides: for (face, dx, dz, dr) in SIDES {
