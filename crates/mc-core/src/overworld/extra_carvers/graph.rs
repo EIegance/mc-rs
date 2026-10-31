@@ -9,7 +9,11 @@
 use super::fields::{lerp3, prepare_nodes, raw_noise as raw_noise_node, Prep, SKIP_BELOW, W};
 use super::Sink;
 use crate::gen_config::{ExtraCarver, Graph, NoiseLayer, NodeKind};
+use mc_worldgen_config::stamps::{CavePlacement, ScatterSet, StampScatter, Want};
 use mc_worldgen_config::{CurveInput, HeightCurve, YFade};
+
+/// How deep inside (+) or far outside (-) a stamp the `scatter` node reports, in blocks.
+const SCATTER_CAP: f32 = 16.0;
 
 /// Blocks per batch: the 4 x 4 columns of one cell at one row.
 const LANES: usize = 16;
@@ -37,6 +41,8 @@ enum Op {
     Mix(usize, usize, usize),
     HeightMask(usize, f64, f64, f64),
     Threshold(usize, f64, f64),
+    /// The depth inside the stamps of scatter slot `i` (WG-T3).
+    Scatter(usize),
 }
 
 /// A compiled cave graph.
@@ -45,6 +51,8 @@ pub(super) struct CaveGraph {
     /// The noise layers (scale, octaves, warp) and the seed index of each noise node.
     noises: Vec<(NoiseLayer, i32)>,
     fades: Vec<(Option<YFade>, Option<YFade>)>,
+    /// The scatter nodes: node id and entries.
+    scatters: Vec<(u16, Vec<StampScatter>)>,
     out: usize,
 }
 
@@ -57,6 +65,8 @@ pub(super) struct Lanes<'a> {
     pub noise: &'a [Reg],
     /// The ramp value of each fade slot at this row.
     pub fade: &'a [f32],
+    /// The depth inside the stamps of each scatter slot.
+    pub scatter: &'a [Reg],
 }
 
 /// The bounds of every input over one cell.
@@ -66,6 +76,7 @@ pub(super) struct CellBounds<'a> {
     pub z: (f32, f32),
     pub noise: &'a [(f32, f32)],
     pub fade: &'a [(f32, f32)],
+    pub scatter: &'a [(f32, f32)],
 }
 
 fn smooth(t: f64) -> f64 {
@@ -119,6 +130,7 @@ impl CaveGraph {
         let mut ops = Vec::new();
         let mut noises = Vec::new();
         let mut fades = Vec::new();
+        let mut scatters: Vec<(u16, Vec<StampScatter>)> = Vec::new();
         let mut out = None;
         for &i in &order {
             let n = &g.nodes[i];
@@ -149,6 +161,10 @@ impl CaveGraph {
                 NodeKind::Mix => Op::Mix(r("a")?, r("b")?, r("mask")?),
                 NodeKind::HeightMask => Op::HeightMask(r("in")?, p("lo"), p("hi"), p("falloff")),
                 NodeKind::NoiseMask => Op::Threshold(r("in")?, p("threshold"), p("softness")),
+                NodeKind::Scatter => {
+                    scatters.push((n.id, n.stamps.clone()));
+                    Op::Scatter(scatters.len() - 1)
+                }
                 NodeKind::OutAir => {
                     out = Some(r("field")?);
                     continue;
@@ -158,7 +174,7 @@ impl CaveGraph {
             reg_of.insert(n.id, ops.len());
             ops.push(op);
         }
-        Some(Self { ops, noises, fades, out: out? })
+        Some(Self { ops, noises, fades, scatters, out: out? })
     }
 
     pub(super) fn noise_count(&self) -> usize {
@@ -167,6 +183,11 @@ impl CaveGraph {
 
     pub(super) fn fade_count(&self) -> usize {
         self.fades.len()
+    }
+
+    /// The compiled scatter lists of the graph's stamp nodes (`None` where no stamp of the node is in the library).
+    pub(super) fn scatter_sets(&self, seed: u64, idx: usize) -> Vec<Option<ScatterSet>> {
+        self.scatters.iter().map(|(id, list)| ScatterSet::new(seed, super::stamps::owner(idx) + 0x1_0000, 1000 + *id as u32 * 8, list, Want::Cave)).collect()
     }
 
     /// The grid noise preparation of every noise node (one `Prep` per node).
@@ -217,6 +238,7 @@ impl CaveGraph {
                 }
                 Op::HeightMask(a, lo, hi, fall) => un(dst, &done[*a], |x| range_mask(x as f64, *lo, *hi, *fall) as f32),
                 Op::Threshold(a, thr, soft) => un(dst, &done[*a], |x| smooth((x as f64 - thr) / soft + 0.5) as f32),
+                Op::Scatter(i) => *dst = l.scatter[*i],
             }
         }
         *out = regs[self.out];
@@ -234,6 +256,7 @@ impl CaveGraph {
                 Op::Const(c) => (*c, *c),
                 Op::Noise(i) => b.noise[*i],
                 Op::Fade(i) => b.fade[*i],
+                Op::Scatter(i) => b.scatter[*i],
                 Op::Curve(a, hc) => {
                     let (lo, hi) = g(*a);
                     let mut best = (f64::MAX, f64::MIN);
@@ -365,6 +388,14 @@ pub(super) fn run_graph_grid(seed: u64, idx: usize, e: &ExtraCarver, g: &CaveGra
             grid
         })
         .collect();
+    // (WG-T3) the stamps of the scatter nodes that reach the chunk
+    let sets = g.scatter_sets(seed, idx);
+    let (cbx, cbz) = (sink.base_x as f64, sink.base_z as f64);
+    let placed: Vec<Vec<CavePlacement<'_>>> = sets.iter().map(|s| s.as_ref().map(|s| s.cave_placements(e.min_y, e.max_y, [cbx - 16.0, cbz - 16.0, cbx + 31.0, cbz + 31.0])).unwrap_or_default()).collect();
+    let ns = placed.len();
+    let mut near: Vec<Vec<usize>> = vec![Vec::new(); ns];
+    let mut scatter_iv = vec![(-SCATTER_CAP, -SCATTER_CAP); ns];
+    let mut scatter_lanes: Vec<Reg> = vec![[-SCATTER_CAP; LANES]; ns];
     let fade_tab: Vec<Vec<f32>> = (0..nf).map(|i| (lo..=hi).map(|r| g.fade_at(i, r as f64)).collect()).collect();
     let mut regs: Vec<Reg> = vec![[0.0; LANES]; g.ops.len().max(1)];
     let mut corners: Vec<[f32; 8]> = vec![[0.0; 8]; nn];
@@ -396,7 +427,17 @@ pub(super) fn run_graph_grid(seed: u64, idx: usize, e: &ExtraCarver, g: &CaveGra
                 }
                 let x0 = sink.base_x.wrapping_add(4 * gx as i32) as f32;
                 let z0 = sink.base_z.wrapping_add(4 * gz as i32) as f32;
-                let cb = CellBounds { x: (x0, x0 + 3.0), row: (r_first as f32, r_last as f32), z: (z0, z0 + 3.0), noise: &noise_iv, fade: &fade_iv };
+                for (si, list) in placed.iter().enumerate() {
+                    near[si].clear();
+                    let m = SCATTER_CAP as f64;
+                    for (pi, cp) in list.iter().enumerate() {
+                        if cp.reaches(x0 as f64 - m, z0 as f64 - m, x0 as f64 + 4.0 + m, z0 as f64 + 4.0 + m, r_first as f64 - m, r_last as f64 + 1.0 + m) {
+                            near[si].push(pi);
+                        }
+                    }
+                    scatter_iv[si] = if near[si].is_empty() { (-SCATTER_CAP, -SCATTER_CAP) } else { (-SCATTER_CAP, SCATTER_CAP) };
+                }
+                let cb = CellBounds { x: (x0, x0 + 3.0), row: (r_first as f32, r_last as f32), z: (z0, z0 + 3.0), noise: &noise_iv, fade: &fade_iv, scatter: &scatter_iv };
                 if skip && g.bounds(&cb, &mut scratch).1 <= SKIP_BELOW {
                     continue;
                 }
@@ -418,7 +459,12 @@ pub(super) fn run_graph_grid(seed: u64, idx: usize, e: &ExtraCarver, g: &CaveGra
                     for (fi, tab) in fade_tab.iter().enumerate() {
                         fade_now[fi] = tab[(row - lo) as usize];
                     }
-                    g.run(&mut regs, &Lanes { x: &px, z: &pz, row: row as f32, noise: &noise_lanes, fade: &fade_now }, &mut field);
+                    for (si, list) in placed.iter().enumerate() {
+                        for l in 0..LANES {
+                            scatter_lanes[si][l] = scatter_depth(list, &near[si], px[l] as f64 + 0.5, row as f64 + 0.5, pz[l] as f64 + 0.5);
+                        }
+                    }
+                    g.run(&mut regs, &Lanes { x: &px, z: &pz, row: row as f32, noise: &noise_lanes, fade: &fade_now, scatter: &scatter_lanes }, &mut field);
                     for kk in 0..4 {
                         for i in 0..4 {
                             if field[kk * 4 + i] > 0.0 {
@@ -435,9 +481,17 @@ pub(super) fn run_graph_grid(seed: u64, idx: usize, e: &ExtraCarver, g: &CaveGra
 /// The field of a cave graph (or of one of its nodes, `target`) at exact positions: the World Studio's thumbnails. `(x, row, z)` of the point
 /// `(i, j)` is `origin + i * du + j * dv`, row-major.
 #[allow(clippy::too_many_arguments)]
-pub fn graph_slice(seed: u64, idx: usize, g: &Graph, target: Option<u16>, origin: [f64; 3], du: [f64; 3], dv: [f64; 3], w: usize, h: usize) -> Vec<f32> {
+pub fn graph_slice(seed: u64, idx: usize, g: &Graph, target: Option<u16>, origin: [f64; 3], du: [f64; 3], dv: [f64; 3], w: usize, h: usize, rows: (i32, i32)) -> Vec<f32> {
     let Some(prog) = CaveGraph::new(g, target) else { return Vec::new() };
     let preps = prog.preps(seed, idx);
+    // (the stamps near the slice)
+    let sets = prog.scatter_sets(seed, idx);
+    let corner = |a: f64, b: f64| [0, 1, 2].map(|k| origin[k] + a * du[k] + b * dv[k]);
+    let cs = [corner(0.0, 0.0), corner(w as f64, 0.0), corner(0.0, h as f64), corner(w as f64, h as f64)];
+    let fold = |k: usize| cs.iter().fold((f64::MAX, f64::MIN), |(a, b), c| (a.min(c[k]), b.max(c[k])));
+    let (bx, bz) = (fold(0), fold(2));
+    let placed: Vec<Vec<CavePlacement<'_>>> = sets.iter().map(|s| s.as_ref().map(|s| s.cave_placements(rows.0, rows.1, [bx.0 - 16.0, bz.0 - 16.0, bx.1 + 16.0, bz.1 + 16.0])).unwrap_or_default()).collect();
+    let all: Vec<Vec<usize>> = placed.iter().map(|l| (0..l.len()).collect()).collect();
     let mut regs: Vec<Reg> = vec![[0.0; LANES]; prog.ops.len().max(1)];
     let mut out = Vec::with_capacity(w * h);
     let total = w * h;
@@ -447,6 +501,7 @@ pub fn graph_slice(seed: u64, idx: usize, g: &Graph, target: Option<u16>, origin
         let (mut px, mut pz, mut py) = ([0f32; LANES], [0f32; LANES], [0f64; LANES]);
         let mut noise: Vec<Reg> = vec![[0.0; LANES]; preps.len()];
         let mut fade: Vec<Reg> = vec![[0.0; LANES]; prog.fade_count()];
+        let mut scat: Vec<Reg> = vec![[-SCATTER_CAP; LANES]; placed.len()];
         for l in 0..n {
             let (i, j) = ((at + l) % w, (at + l) / w);
             let (a, b) = (i as f64, j as f64);
@@ -460,24 +515,41 @@ pub fn graph_slice(seed: u64, idx: usize, g: &Graph, target: Option<u16>, origin
             for (fi, f) in fade.iter_mut().enumerate() {
                 f[l] = prog.fade_at(fi, y);
             }
+            for (si, list) in placed.iter().enumerate() {
+                scat[si][l] = scatter_depth(list, &all[si], x, y, z);
+            }
         }
         // (the row is per lane here: run one lane at a time when the slice is not flat in y)
         let flat = py[..n].iter().all(|&y| y == py[0]);
         if flat {
             let fnow: Vec<f32> = fade.iter().map(|f| f[0]).collect();
             let mut field = [0f32; LANES];
-            prog.run(&mut regs, &Lanes { x: &px, z: &pz, row: py[0] as f32, noise: &noise, fade: &fnow }, &mut field);
+            prog.run(&mut regs, &Lanes { x: &px, z: &pz, row: py[0] as f32, noise: &noise, fade: &fnow, scatter: &scat }, &mut field);
             out.extend_from_slice(&field[..n]);
         } else {
             for l in 0..n {
                 let one: Vec<Reg> = noise.iter().map(|r| [r[l]; LANES]).collect();
                 let fnow: Vec<f32> = fade.iter().map(|f| f[l]).collect();
+                let sone: Vec<Reg> = scat.iter().map(|r| [r[l]; LANES]).collect();
                 let mut field = [0f32; LANES];
-                prog.run(&mut regs, &Lanes { x: &[px[l]; LANES], z: &[pz[l]; LANES], row: py[l] as f32, noise: &one, fade: &fnow }, &mut field);
+                prog.run(&mut regs, &Lanes { x: &[px[l]; LANES], z: &[pz[l]; LANES], row: py[l] as f32, noise: &one, fade: &fnow, scatter: &sone }, &mut field);
                 out.push(field[0]);
             }
         }
         at += n;
     }
     out
+}
+
+/// How deep the point lies inside the nearest stamp of `list` (only the placements `which`), in blocks, clamped to `+-SCATTER_CAP`
+/// (negative = outside every stamp).
+fn scatter_depth(list: &[CavePlacement<'_>], which: &[usize], x: f64, y: f64, z: f64) -> f32 {
+    let mut best = -SCATTER_CAP;
+    for &i in which {
+        let d = (-list[i].sd(x, y, z) as f32).min(SCATTER_CAP);
+        if d > best {
+            best = d;
+        }
+    }
+    best
 }

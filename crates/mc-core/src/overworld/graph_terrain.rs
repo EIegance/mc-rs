@@ -35,12 +35,15 @@ enum Op {
     Threshold(usize, f64, f64),
     Rise { dist: usize, crags: Option<usize>, r: Box<InteriorRise>, crag_amp: f64, crag_ridged: bool },
     Peak(usize, f64, bool),
+    /// WG-T3: the scatter set `.1` (index into `scatters`), gated by the optional mask register.
+    Scatter(Option<usize>, usize),
 }
 
 /// A compiled terrain graph of one biome.
 pub(super) struct TerrainGraph {
     ops: Vec<Op>,
     noises: Vec<Octaves>,
+    scatters: Vec<mc_worldgen_config::stamps::ScatterSet>,
     height: usize,
     gap: Option<usize>,
     damp: Option<usize>,
@@ -118,6 +121,7 @@ impl TerrainGraph {
         let mut reg_of = std::collections::BTreeMap::new();
         let mut ops: Vec<Op> = Vec::new();
         let mut noises: Vec<Octaves> = Vec::new();
+        let mut scatters: Vec<mc_worldgen_config::stamps::ScatterSet> = Vec::new();
         let (mut height, mut gap, mut damp, mut over) = (None, None, None, None);
         let mut absolute = false;
         let mut y_curve = None;
@@ -168,6 +172,14 @@ impl TerrainGraph {
                     Op::Rise { dist: r("dist")?, crags: r("crags"), r: Box::new(ir), crag_amp: pf("crag_amp"), crag_ridged: p("crag_ridged") == 1.0 }
                 }
                 NodeKind::Peak => Op::Peak(r("in")?, p("y"), p("out") == 1.0),
+                NodeKind::Scatter => match mc_worldgen_config::stamps::ScatterSet::new(seed as u64, biome as u64, 1000 + id as u32 * 8, &n.stamps, mc_worldgen_config::stamps::Want::Height) {
+                    Some(set) => {
+                        scatters.push(set);
+                        Op::Scatter(r("mask"), scatters.len() - 1)
+                    }
+                    // (no stamp of the node is in the library: it adds nothing)
+                    None => Op::Const(0.0),
+                },
                 NodeKind::OutGround => {
                     height = Some(r("height")?);
                     gap = r("gap");
@@ -186,7 +198,7 @@ impl TerrainGraph {
             ops.push(op);
         }
         let has_slope = ops.iter().any(|o| matches!(o, Op::SlopeMask(..)));
-        Some(Self { ops, noises, height: height?, gap, damp, over, absolute, has_slope, y_curve })
+        Some(Self { ops, noises, scatters, height: height?, gap, damp, over, absolute, has_slope, y_curve })
     }
 
     /// Runs the program over the columns. A slope mask reads the columns next to a column, which at the border of the grid lie outside it (and
@@ -349,6 +361,9 @@ impl TerrainGraph {
                             0.0
                         };
                     }
+                }
+                Op::Scatter(mask, k) => {
+                    self.scatters[*k].heights(c.x as f64 * c.spacing, c.z as f64 * c.spacing, c.sx, c.sz, c.spacing, mask.map(a), dst);
                 }
                 Op::Peak(x, y, gap) => {
                     for (i, (d, &o)) in dst.iter_mut().zip(a(*x)).enumerate() {

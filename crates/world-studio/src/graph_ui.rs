@@ -476,7 +476,7 @@ fn thumbnails(gen: &GenConfig, o: &Owner, g: &Graph) -> BTreeMap<u16, Vec<f64>> 
             mc_core::overworld::terrain_graph_preview(gen, PREVIEW_SEED, o.index, Some(n.id), 0.0, 0.0, THUMB, THUMB, THUMB_STEP)
         } else {
             let mid = gen_row_mid(gen, o);
-            let f = mc_core::overworld::graph_slice(PREVIEW_SEED as u64, o.index as usize, g, Some(n.id), [0.0, mid, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, 4.0], THUMB, THUMB);
+            let f = mc_core::overworld::graph_slice(PREVIEW_SEED as u64, o.index as usize, g, Some(n.id), [0.0, mid, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, 4.0], THUMB, THUMB, gen_rows(gen, o));
             (!f.is_empty()).then(|| f.into_iter().map(f64::from).collect())
         };
         if let Some(v) = v {
@@ -484,6 +484,11 @@ fn thumbnails(gen: &GenConfig, o: &Owner, g: &Graph) -> BTreeMap<u16, Vec<f64>> 
         }
     }
     out
+}
+
+fn gen_rows(gen: &GenConfig, o: &Owner) -> (i32, i32) {
+    let list = if o.path.starts_with("deep.") { &gen.deep.carvers.extra } else { &gen.carvers.extra };
+    list.get(o.index as usize).map_or((8, 60), |e| (e.min_y, e.max_y))
 }
 
 fn gen_row_mid(gen: &GenConfig, o: &Owner) -> f64 {

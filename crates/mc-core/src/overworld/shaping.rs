@@ -77,6 +77,8 @@ struct ShapedBiome {
     graph: Option<TerrainGraph>,
     /// The y height curve (classic) or the graph's y warp.
     ycurve: Option<HeightCurve>,
+    /// WG-T3: the sculpted stamps scattered over this biome's ground (added to the height offset after the terms or the graph).
+    stamps: Option<mc_worldgen_config::stamps::ScatterSet>,
 }
 
 /// The kernel of a radius: a bump `P(d / (r + 1))` per axis, scaled so that all its cells weigh as much as the vanilla 25.
@@ -164,7 +166,7 @@ impl Shaping {
         let used: Vec<_> = cfg
             .band_biomes
             .iter()
-            .filter(|b| b.graph.is_some() || b.shaping.as_ref().is_some_and(|s| s.has_terms() || s.blend_radius.is_some_and(|r| r > 8)))
+            .filter(|b| b.graph.is_some() || !b.stamps.is_empty() || b.shaping.as_ref().is_some_and(|s| s.has_terms() || s.blend_radius.is_some_and(|r| r > 8)))
             .take(MAX_SHAPED_BIOMES)
             .collect();
         if used.is_empty() {
@@ -204,7 +206,8 @@ impl Shaping {
             if ycurve.is_some() {
                 s.y_curves.push(slot);
             }
-            let has_terms = sh.has_terms() || graph.is_some();
+            let stamps = mc_worldgen_config::stamps::ScatterSet::new(seed as u64, b.id as u64, 0, &b.stamps, mc_worldgen_config::stamps::Want::Height);
+            let has_terms = sh.has_terms() || graph.is_some() || stamps.is_some();
             s.any_terms |= has_terms;
             if let Some(r) = sh.blend_radius.filter(|&r| r > 8) {
                 let cells = ((r + 3) / 4).clamp(VANILLA_RADIUS + 1, MAX_RADIUS as i32);
@@ -216,7 +219,7 @@ impl Shaping {
                 }
             }
             let summit = sh.interior_rise.as_ref().and_then(|r| r.summit.as_ref()).map(|t| Octaves::new(seed, salt(b.id, 5), t.scale, t.octaves));
-            s.biomes.push(ShapedBiome { id, summit, graph, ycurve, has_terms, cliff: sh.cliffs.as_ref().map(|k| Octaves::new(seed, salt(b.id, 4), k.scale, 2)), ridged: sh.ridged.as_ref().map(|t| oct(t, 1)), billow: sh.billow.as_ref().map(|t| oct(t, 2)), curve, p: sh.clone() });
+            s.biomes.push(ShapedBiome { id, summit, graph, ycurve, has_terms, stamps, cliff: sh.cliffs.as_ref().map(|k| Octaves::new(seed, salt(b.id, 4), k.scale, 2)), ridged: sh.ridged.as_ref().map(|t| oct(t, 1)), billow: sh.billow.as_ref().map(|t| oct(t, 2)), curve, p: sh.clone() });
         }
         Some(s)
     }
@@ -385,6 +388,18 @@ impl Shaping {
         } else {
             Vec::new()
         };
+        // (WG-T3) the stamp heights of the biomes that have a share in the chunk, over the same columns
+        let stamp_h: Vec<Option<Vec<f64>>> = self
+            .biomes
+            .iter()
+            .enumerate()
+            .map(|(slot, b)| {
+                let set = b.stamps.as_ref().filter(|_| active[slot])?;
+                let mut out = vec![0.0; cols.len()];
+                set.heights(x as f64 * 4.0, z as f64 * 4.0, sx as usize, sz as usize, 4.0, None, &mut out);
+                Some(out)
+            })
+            .collect();
         for (c, col) in cols.iter_mut().enumerate() {
             let sh = &shares[c];
             if !self.biomes.iter().enumerate().any(|(s, b)| b.has_terms && sh[s] > 0.0) {
@@ -460,9 +475,10 @@ impl Shaping {
                     continue;
                 }
                 let mut o = off[slot];
+                let st = stamp_h.get(slot).and_then(Option::as_ref).map_or(0.0, |v| v[c]);
                 if let Some(out) = graph_outs.get(slot).and_then(Option::as_ref) {
                     damp += w * 0.9 * out.damp[c];
-                    centre += w * o;
+                    centre += w * (o + st);
                     over += w * out.over[c];
                     continue;
                 }
@@ -473,7 +489,7 @@ impl Shaping {
                     o = down(terrace(up(hb), t.step as f64, t.smoothness as f64)) - h0;
                     damp += w * 0.9 * (1.0 - t.smoothness as f64);
                 }
-                centre += w * o;
+                centre += w * (o + st);
                 over += w * b.p.overhang.unwrap_or(0.0) as f64;
             }
             col.center_y = centre / 8.0;

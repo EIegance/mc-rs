@@ -134,7 +134,7 @@ pub fn field_at(seed: u64, idx: usize, layers: &[NoiseLayer], x: f64, row: f64, 
 #[allow(clippy::too_many_arguments)]
 pub fn slice(seed: u64, idx: usize, e: &ExtraCarver, origin: [f64; 3], du: [f64; 3], dv: [f64; 3], w: usize, h: usize) -> Vec<f32> {
     if let Some(g) = &e.graph {
-        return super::graph::graph_slice(seed, idx, g, None, origin, du, dv, w, h);
+        return super::graph::graph_slice(seed, idx, g, None, origin, du, dv, w, h, (e.min_y, e.max_y));
     }
     let layers = e.compiled_layers();
     if layers.is_empty() {

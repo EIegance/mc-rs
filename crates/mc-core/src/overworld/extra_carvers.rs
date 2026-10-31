@@ -21,6 +21,7 @@ mod graph;
 mod graph_tests;
 mod noise;
 mod rules;
+mod stamps;
 mod worms;
 
 use super::SurfaceAt;
@@ -353,6 +354,7 @@ pub(super) fn carve_extras_owned<'k>(
             ExtraKind::NoiseCaves => noise_caves(seed, idx, e, &mut sink),
             ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Sheets | ExtraKind::Recipe => fields::carve_field(seed, idx, e, &mut sink),
             ExtraKind::Tubes => worms::tubes(seed, idx, e, &mut sink),
+            ExtraKind::Stamps => stamps::carve(seed, idx, e, &mut sink),
             _ => {}
         }
     }

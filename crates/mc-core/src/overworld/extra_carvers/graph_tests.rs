@@ -191,6 +191,6 @@ fn a_slice_of_a_converted_recipe_is_the_recipes_field() {
     assert!(x == y);
     // a node's own values: the first noise node is a 0..1 noise
     let g = b.graph.as_ref().unwrap();
-    let v = graph_slice(9, 0, g, Some(g.nodes[0].id), origin, du, dv, 12, 10);
+    let v = graph_slice(9, 0, g, Some(g.nodes[0].id), origin, du, dv, 12, 10, (8, 60));
     assert!(v.iter().all(|&n| (0.0..=1.0).contains(&n)), "{v:?}");
 }
