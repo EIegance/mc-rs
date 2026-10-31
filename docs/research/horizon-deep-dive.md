@@ -303,3 +303,102 @@ fills on 30 fps machines are still slow after 1 and 2. 7 belongs with SRV-RD, 8 
 | Light | `R/light.rs`, `docs/performance/lighting-worker-results.md` |
 | Thread priority, allocator | `crates/horizon-threads/src/lib.rs` |
 | Their perf story | `docs/graphics.md` ("Results", "What changed"), `docs/visibility-benchmark.md` |
+
+## 11. Development workflow (follow-up 2026-10-31)
+
+Read from `.github/workflows/*.yml`, `tools/{parity,parity_reach,parity_shim,gate,supervise,pr_ready,port_ledger}.py`,
+`tools/ci/`, `.githooks/`, `docs/{release-flow,parity-workflow,profiling,benchmark,how-horizon-is-built}.md`,
+`CONTRIBUTING.md` and the root `Cargo.toml`. Nothing was run. Their setup is a public GitHub repo where most code is
+written by AI agents (Claude). GitHub runners do the cheap checks. Two self-hosted machines that hold the maintainer's
+Minecraft copy run the vanilla "harnesses", 326 tests that feed the same inputs to Horizon and the real game. A
+nightly is released automatically.
+
+### 11.1 How they work
+
+- **CI.** `ci.yml` "checks":
+  - `verify` = three parallel jobs: python, rustfmt + clippy `-D warnings`, and `cargo test --workspace --lib --bins
+    --tests` plus doc tests. That takes ~4 min on 4-core runners.
+  - A docs-only change skips the Rust steps (`tools/ci/rust_changes.py`).
+  - Dependencies are cached with `Swatinem/rust-cache`, saved only from main and read by pull requests.
+  - **nextest was tried and dropped:** one process per test reloads big tables, and it was no faster on their runners
+    (#4978).
+  - **Examples are left out of the test build**; there are ~275 and they were most of the build and link time.
+- **Harness selection by traced inputs.**
+  - `tools/parity.py` runs each harness under a tracer that records every file it read: Python modules, Java oracle
+    sources, and the Rust sources of the probes it built (from Cargo dep-info).
+  - `parity_reach.py` narrows those Rust files to the **items reachable from the probe's entry points**, a
+    name-matching, over-approximating graph of fns, types, impls and macros.
+  - A harness reruns only when one of its reached inputs changed; otherwise **its last pass stands** (passes are cached
+    by input hash).
+  - On their last 20 pull requests this cut the harnesses run from 2255 to 1061. Every harness that failed in CI that
+    week was still selected.
+  - `parity_shim.py` stands in for `java` / `javac` and **replays an oracle run whose inputs are unchanged**, so a
+    Rust-only change pays only for the Rust side.
+- **Flake handling.**
+  - `gate.py` makes a harness whose script, oracle or probe is new or changed **pass 3 runs in a row**. The 3 runs
+    reuse the oracle, so they are cheap.
+  - `parity_hosts.json` has a `known_flaky` list, **each with its reason**. Those harnesses get one fresh retry, which
+    the summary prints as `RETRIED`.
+- **Integration.** `supervise.py` handles several worktree branches at once:
+  - `check` trial-merges them with **`git merge-tree`**, in the object database, in about a second for 10 branches:
+    each branch alone, every pair, then the largest set without conflicts.
+  - `integrate` merges that set, gates it **once**, and on failure **retries each half** so the good branches still
+    land.
+- **Heavy checks batched on main.**
+  - `parity-main.yml` runs on main one run at a time, covering every merge since the last green commit.
+  - On a failure, `parity_main.py bisect` **bisects the batch's merges, runs only the failing harnesses, and comments on
+    the guilty pull request**.
+  - The nightly audit (`nightly.yml`) runs every harness from scratch, compares the results with last night's, and
+    **opens or closes a `parity-regression` issue per harness** automatically.
+- **Release.** A batch train:
+  - `release_train.py` starts a nightly after 5 player-facing merges have settled, or after 6 h;
+  - it is published **only if the packaged build's smoke test drew a world** and no `release-blocker` issue is open;
+  - checksums are signed.
+- **Agent tooling.**
+  - `pr_ready.py`: one command that runs what CI would, for the touched crates, and prints a Markdown block for the PR.
+  - The `overlap-note` workflow comments when two open PRs change the same functions.
+  - `horizon-ctl`: a JSON / MCP control socket, so agents can read the live game's state and act like a player.
+  - `port_ledger.py`: every vanilla method mapped to its Rust ports, with call-graph **"seam" checks**: a method ported
+    on one path (in-frame / server-client / server) whose callee one of the paths never reaches.
+- **Profiles.**
+  - `dev`: `debug = "line-tables-only"` (smaller and faster to link).
+  - `fast`: release without LTO, 16 codegen units, incremental, for iteration; harness probes build with the same
+    settings.
+  - Shipped `release`: `lto = "thin"`, `codegen-units = 1`.
+  - Runners use sccache. No mold or lld anywhere.
+- **Instrumentation.**
+  - `HORIZON_SPIKES=MS` prints the spans of slow frames and ticks, with wall vs thread-CPU time per span
+    (`R/spans.rs`).
+  - Benchmarks: `graphics_bench.py`, and `perf_bench.py` against **vanilla + Fabric with a dev-only driver mod flying
+    the same path**. Results go to `benchmarks/*.json`, compared with `--compare`. A JFR reader exists for Java-side
+    profiles.
+  - **No continuous perf regression gate.**
+- **Not present.** No mutation testing, no fuzzing, no property tests, and no screenshot gate beyond the release smoke
+  test.
+
+### 11.2 What we can take (ranked)
+
+| # | idea (Horizon source) | what it buys us | effort | what we already do as well or better |
+|---|---|---|---|---|
+| 1 | **A `dist` profile for player builds**: `inherits = "release"`, `lto = "thin"` (or fat), `codegen-units = 1`. Only `package_personal.py` uses it; tests keep `release` / `checked` (root `Cargo.toml`) | Faster game and server for the user; typically 5-15 % CPU (estimate, A/B by instruction counts). LTO does not change float semantics (no fast-math), so behaviour is the same. Costs a few minutes per package build | S | Our `checked` profile (overflow checks at release speed) has no Horizon equivalent |
+| 2 | **Auto-bisect a failed `land.py --full`** over the merges since the last green full gate, rerunning only the failing tests / scenes, and naming the guilty merge (`parity_main.py bisect`) | WORKFLOW says "find the culprit from git log" by hand. This turns a failed 70-min gate into a named commit without the coordinator digging | S-M | Our gate is broader: whole suite, goldens and 414 screenshot scenes |
+| 3 | **`git merge-tree` trial merges + halving** in `land.py` for several branches: largest conflict-free set, one preland, on failure land each half (`supervise.py check/integrate`) | Replaces the manual "Haiku INTEG branch" step (memory: chains fail on key-list conflicts); conflicts are named in about a second, before any build | S-M | `land.py` already merges several branches and regenerates `NOT_PORTED` on conflict |
+| 4 | **Flake gate for new or changed tests**: preland reruns the changed test functions 3x (`testpar.py --repeat` exists). Plus a `known_flaky` list where each entry needs a reason and a retry is printed `RETRIED` (`gate.py`, `parity_hosts.json`) | Fewer land failures from real-clock or port flakes (preland's own header lists such failures); flakiness found while the branch is fresh | S | `land.py` already re-renders failed screenshot scenes once and reports them as flaky |
+| 5 | **Nightly unattended full gate on the VM**: `land.py --full`-style verify of `main` (no screens, or screens on the PC when idle), diffed against last night, writing new failures into QUEUE (`nightly.yml` + `parity_issues.py`) | Regressions show up the morning after a land, not at the next build gate (when several slices are mixed) | S-M | Our golden suites are richer than their harness set per area; VMs already exist (`remote.py`) |
+| 6 | **Finer test selection and pass caching** (`parity_reach.py`): select golden-reading tests per module / item reached, not per crate + dependents; skip a test whose reached inputs are unchanged since a pass | Shorter `preland --quick` for mc-core / mc-server changes (today any touch reruns the crate and every dependent) | M-L | Our goldens are recorded once (`oracle/golden`), so we never need their oracle-replay shim; test selection by crate + lock graph (`preland.py`) is already decent |
+| 7 | **Smoke test of the packaged build** before handing it over: start the zipped client from `dist`, join an integrated world, check a world frame was drawn, and the same for `mc_serve` (release train `--smoke`) | Catches packaging-only breaks (missing assets or DLLs, launcher paths) that tests on the dev tree cannot see | S | The screenshot gate covers rendering itself far better than one smoke frame |
+| 8 | **Seam check from a port ledger**: a vanilla method ported on the integrated path but not reached from the remote / `mc_serve` path, found by comparing call graphs (`port_ledger.py`) | Finds singleplayer-vs-multiplayer divergences of the kind playtests report, statically | M | `np_triage.py` / `NOT_PORTED.md` already track unported methods; golden suites cover the server path |
+| 9 | **A live control socket for agents** (JSON state + actions, optionally MCP; `horizon-ctl`) | Builders can check a feature in a running game (state, inventory, block at, screenshot) instead of writing a scripted scene each time | M | `MC_SCRIPT` scenes + `screens.py` are deterministic, which is better for gates; a socket is for ad-hoc checks |
+| 10 | **Explicit test targets** (`--lib --bins --tests`, no examples / bench bins) and `[profile.dev] debug = "line-tables-only"` | Less building and linking in preland / testpar if our crates carry bench bins (to check: `mesh_bench`, `*_bench` bins); smaller dev targets on the 250 GB VMs | S | sccache shared across worktrees and VMs (D189) already; we test in `release` / `checked`, not `dev` |
+
+### 11.3 Not worth taking
+
+- **nextest.** They measured no gain with large static tables; our `testpar.py` already runs test binaries in parallel.
+- **Public-repo machinery**: the fork / label flow (`run-parity`), CODEOWNERS, signed checksums, the claim and triage
+  commands, and auto-published nightlies. Our repo is private, with one user and packaged personal builds.
+- **Running the oracle (Java) in every test run, plus a replay shim.** Our goldens are captured once and stored, which is
+  cheaper and deterministic.
+- **Lowering our gate to their level.** They have no mutation testing (`mutate.py` + survivors triage), no screenshot gate
+  (414 scenes), no fuzzing (`nbtfuzz`) and no `checked` overflow profile. Those are ours to keep.
+- **Their mold / lld choice.** They use neither, so there is nothing to learn there. For our Windows link times, `rust-lld`
+  would be our own experiment, not a Horizon idea.

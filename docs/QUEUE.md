@@ -12,6 +12,11 @@ Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `
 | HZ-3 | mimalloc for mc-client and mc_serve (allocator was 13-17 % of server time); first check nothing depends on addresses | S | builder | todo |
 | HZ-4 | Integrated server: no deflate/inflate on the in-memory connection (setting) | S-M | builder | todo |
 | HZ-5 | Facing-bucket draw order (+X +Z other +Y -Z -X -Y): ~30 % fewer terrain draw commands; screenshot gate | S | builder | todo |
+| HZW-1 | `dist` build profile for player builds (thin LTO, codegen-units 1), used only by package_personal.py; est. 5-15 % CPU, same behaviour | S | builder | todo |
+| HZW-2 | land.py --full auto-bisect: rerun only the failing tests/scenes on the merges since the last green gate, name the culprit | S-M | builder | todo |
+| HZW-3 | land.py trial merges (`git merge-tree`) + halving: conflicts found in ~1 s, one preland per set, a failure lands each half (replaces manual INTEG) | S-M | builder | todo |
+| HZW-4 | Flake gate: new/changed tests pass 3x in preland; a known-flaky list with a reason per entry | S | builder | todo |
+| HZW-5 | Nightly unattended full gate on the VM, diffed against the previous night, new failures written to QUEUE | S-M | builder | todo |
 
 ## PLAYTEST 10 (user, v0.6.24, 2026-10-30/31 night) - status 2026-10-31 ~10:30 UTC
 | # | Item | Size | Model | Status |
