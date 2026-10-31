@@ -2762,10 +2762,8 @@ impl Game {
     fn hit_particles(&mut self, h: Hit) {
         let colors = self.colors.clone();
         let Some(w) = self.world.as_mut() else { return };
-        let id = w.get_block(h.x, h.y, h.z);
-        let meta = w.get_block_metadata(h.x, h.y, h.z);
-        // (a modern trapdoor's chips come off its state's plate; every other block keeps `bounds_of`)
-        let bounds = w.hit_state_bounds(h.x, h.y, h.z).unwrap_or_else(|| Self::bounds_of(id, meta));
+        // (the bounds the pick's `rayTrace` left in the block: its state's box, a stair's last octant)
+        let bounds = w.hit_chip_bounds(h.x, h.y, h.z);
         self.particles.handle_block_mining(w, &colors, h.x, h.y, h.z, h.face as i32, bounds);
     }
 
