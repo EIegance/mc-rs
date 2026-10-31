@@ -20,11 +20,15 @@ pub struct ProfileSettings {
     pub perf_layer: bool,
     /// More arguments for `mc_serve`, split at spaces (`--op Name`, `--view 12`).
     pub extra_args: String,
+    /// The category of the Properties tab's tree that is shown (`prop_tree` ids; empty: the first).
+    pub props_category: String,
+    /// The tree's parent categories the user collapsed.
+    pub props_collapsed: Vec<String>,
 }
 
 impl Default for ProfileSettings {
     fn default() -> Self {
-        Self { host: "0.0.0.0".into(), perf_layer: true, extra_args: String::new() }
+        Self { host: "0.0.0.0".into(), perf_layer: true, extra_args: String::new(), props_category: String::new(), props_collapsed: Vec::new() }
     }
 }
 
