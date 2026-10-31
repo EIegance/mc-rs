@@ -81,9 +81,11 @@ impl Cx<'_> {
     }
 }
 
+/// The version stamp of the document the page counts are for, and the `(changed, problems)` counts found so far (see [`set_stats_stamp`]).
+type StatsCache = (Option<String>, Vec<(Page, (usize, usize))>);
+
 thread_local! {
-    /// The version stamp of the document the page counts are for, and the counts found so far (see [`set_stats_stamp`]).
-    static STATS: std::cell::RefCell<(Option<String>, Vec<(Page, (usize, usize))>)> = const { std::cell::RefCell::new((None, Vec::new())) };
+    static STATS: std::cell::RefCell<StatsCache> = const { std::cell::RefCell::new((None, Vec::new())) };
 }
 
 /// Sets what the counts of [`page_stats`] depend on (the document's hash, the vanilla base, the issues): while the stamp stays the same
