@@ -328,6 +328,12 @@ impl BlockView for ChunkMapView<'_> {
     }
 }
 
+/// SOD-23: `info(id).is_some_and(|b| b.solid_render)` for every id below 4096, made on the first ask (the table behind `info` is static).
+fn solid_render_table() -> &'static [bool] {
+    static T: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+    T.get_or_init(|| (0..4096).map(|id| info(id).is_some_and(|b| b.solid_render)).collect())
+}
+
 /// The static table entry of a block id (unregistered ids render nothing).
 fn info(id: i32) -> Option<&'static BlockRender> {
     crate::backport_blocks::render(id)
@@ -935,7 +941,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         if id == 18 {
             return !self.fancy;
         }
-        info(id).is_some_and(|b| b.solid_render)
+        // (SOD-23: the table of `info(id).is_some_and(|b| b.solid_render)`, one byte a block id)
+        solid_render_table().get(id as usize).copied().unwrap_or(false)
     }
 
     /// `WorldRegion.isSolidBlock`: `material.blocksMovement() && isCube()`.

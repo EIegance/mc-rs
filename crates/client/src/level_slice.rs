@@ -44,7 +44,6 @@ pub fn mode() -> u8 {
 /// What the mesher reads of one cell.
 #[derive(Clone, Copy, Default)]
 struct Cell {
-    id: u16,
     meta: u8,
     /// `ChunkMapView::light(true, ..)` (with `has_sky` applied for a section that is there).
     sky: u8,
@@ -56,7 +55,7 @@ struct Cell {
 
 thread_local! {
     /// The arrays of slices that were dropped (a compile makes one per section).
-    static POOL: RefCell<Vec<(Vec<Cell>, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    static POOL: RefCell<Vec<(Vec<Cell>, Vec<u8>, Vec<u16>)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub struct LevelSlice {
@@ -67,6 +66,8 @@ pub struct LevelSlice {
     ny: usize,
     nz: usize,
     cells: Vec<Cell>,
+    /// SOD-23: the block ids apart from the rest of the cell (the face tests of a compile read ids alone: a third of the cache lines of a 6-byte cell).
+    ids: Vec<u16>,
     /// Whether `sky` / `blk` / `raw` are filled (not with the client relight's overlay on).
     light: bool,
     /// The column biome ids, `nz * nx`.
@@ -75,11 +76,11 @@ pub struct LevelSlice {
 
 impl Drop for LevelSlice {
     fn drop(&mut self) {
-        let (c, b) = (std::mem::take(&mut self.cells), std::mem::take(&mut self.biomes));
+        let (c, b, i) = (std::mem::take(&mut self.cells), std::mem::take(&mut self.biomes), std::mem::take(&mut self.ids));
         POOL.with(|p| {
             let mut p = p.borrow_mut();
             if p.len() < 4 {
-                p.push((c, b));
+                p.push((c, b, i));
             }
         });
     }
@@ -138,9 +139,11 @@ impl LevelSlice {
         let y0 = (oy - margin).max(bounds.min_y);
         let y1 = (oy + 16 + margin).min(bounds.max_y);
         let (nx, ny, nz) = ((16 + 2 * margin) as usize, (y1 - y0) as usize, (16 + 2 * margin) as usize);
-        let (mut cells, mut biomes) = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
+        let (mut cells, mut biomes, mut ids) = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
         cells.clear();
         cells.resize(nx * ny * nz, Cell::default());
+        ids.clear();
+        ids.resize(nx * ny * nz, 0);
         biomes.clear();
         biomes.resize(nx * nz, 1);
         // each of the (up to) 9 columns: its part of the slice
@@ -165,7 +168,7 @@ impl LevelSlice {
                     continue;
                 }
                 match c.section_at(s * 16) {
-                    Some(sec) => Self::fill_section(&mut cells, sec, light, has_sky, (x0, y0, z0), (nx, nz), (xa, xb), (sya, syb), (za, zb)),
+                    Some(sec) => Self::fill_section(&mut cells, &mut ids, sec, light, has_sky, (x0, y0, z0), (nx, nz), (xa, xb), (sya, syb), (za, zb)),
                     None => {
                         if light {
                             Self::fill_empty(&mut cells, c, has_sky, (x0, y0, z0), (nx, nz), (xa, xb), (sya, syb), (za, zb));
@@ -174,13 +177,14 @@ impl LevelSlice {
                 }
             }
         }
-        Some(Self { x0, y0, z0, nx, ny, nz, cells, light, biomes })
+        Some(Self { x0, y0, z0, nx, ny, nz, cells, ids, light, biomes })
     }
 
     /// The cells of a section that is there.
     #[allow(clippy::too_many_arguments)]
     fn fill_section(
         cells: &mut [Cell],
+        ids: &mut [u16],
         sec: &Section,
         light: bool,
         has_sky: bool,
@@ -201,8 +205,9 @@ impl LevelSlice {
                     if let Some(add) = &sec.add {
                         id |= (nib(add, i) as u16) << 8;
                     }
-                    let cell = &mut cells[row + (x - x0) as usize];
-                    cell.id = id;
+                    let at = row + (x - x0) as usize;
+                    ids[at] = id;
+                    let cell = &mut cells[at];
                     cell.meta = nib(&sec.data, i);
                     if light {
                         let s = sky.map_or(0, |l| nib(l, i));
@@ -257,7 +262,7 @@ impl LevelSlice {
     /// `getBlock` of a cell inside the slice (y inside the world's bounds).
     #[inline(always)]
     pub fn block(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        self.index(x, y, z).map(|i| self.cells[i].id as i32)
+        self.index(x, y, z).map(|i| self.ids[i] as i32)
     }
 
     /// SOD-23: `getBlock` of the 16 cells (x .. x + 16, y, z) when all of them are inside the slice (the compile's scan of its own section).
@@ -268,9 +273,7 @@ impl LevelSlice {
             return None;
         }
         let mut row = [0u16; 16];
-        for (r, c) in row.iter_mut().zip(&self.cells[i..i + 16]) {
-            *r = c.id;
-        }
+        row.copy_from_slice(&self.ids[i..i + 16]);
         Some(row)
     }
 
