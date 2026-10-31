@@ -998,6 +998,8 @@ taau_sharpness=30");
             // (nor do `taau_sharpness` and `upscale_sharpness`)
             want.taau_sharpness = render_scale::DEFAULT_TAAU_SHARPNESS;
             want.upscale_sharpness = render_scale::DEFAULT_UPSCALE_SHARPNESS;
+            // (no launcher flag or file key for it: the game default, on)
+            want.stats_survival_only = true;
             want.item_model_fix = true;
             want.survival_pick_block = true;
             // (nor does `bed_chat_history`: no launcher flag, and the file above does not list it)
