@@ -289,7 +289,7 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | F1-FLAT2 | Client Create World: Customize + presets screens for superflat (vanilla GuiCreateFlatWorld / GuiFlatPresets), and the bonus chest option | M | Sonnet | landed 2026-10-20 (Customize + Presets screens, bonus chest) |
 | F1-CMD | Missing server commands + ignored client packets | M | Sonnet | landed (8a01c105 / 3b806c9c) |
 | F1-ANVIL | Converting old McRegion (pre-Anvil) worlds | M | - | DEFERRED (user 2026-10-20: leave it out for now; old worlds keep being refused with the clear message, host.rs) |
-| F1-RCON | Check RCON / Query (server.properties enable-rcon / enable-query, 1.6.4 RConThreadMain / RConThreadQuery): port if missing | S-M | Haiku | todo |
+| F1-RCON | Check RCON / Query (server.properties enable-rcon / enable-query, 1.6.4 RConThreadMain / RConThreadQuery): port if missing | S-M | Haiku | landed 10c3b0ad (checked 2026-10-31: RCON + Query match the original) |
 | COV2 | Re-measure line coverage (llvm-cov, tools/scripts/coverage.py) after tonight's batches; list uncovered server / core code for new probes | S | Haiku | landed (8a01c105 / 3b806c9c) |
 | COV3a-e | Probe batches for the biggest uncovered areas (docs/COVERAGE_MEASURED.md after COV2): a projectiles + fire (139 lines), b pistons + block-entity NBT (102), c server shell respawn / netio / commands (98), d pets / horses / spawners (76), e saves / maps / stats (71). NP-style: one multi-case probe per area, fix divergences found | M each | Sonnet (Haiku for e) | next |
 | COV4 | Minecart with a mob spawner near a player panics (COV3b); a block entity replaced over a live one is not modelled (no game input) | S | Haiku | landed 2026-10-20 (spawner minecarts); open -> SPWN2 |
