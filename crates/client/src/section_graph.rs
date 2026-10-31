@@ -778,6 +778,132 @@ impl Walk {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// the audit (RENDER-AUDIT)
+
+/// Walks the segment from `a` to `b` cell by cell (exact in `f64`): whether it gets to the closed box `[lo, hi]` without a crossing outside the eye box
+/// `[eye_lo, eye_hi]` being blocked (`quad(dir, x, y, z)`: the quad on face `dir` of the cell blocks, see [`Walk::run`]). The brute force of the
+/// walk's tests, kept for the audit that checks the walk of a real world while it runs.
+#[allow(clippy::too_many_arguments)]
+pub fn segment_reaches(a: [f64; 3], b: [f64; 3], eye_lo: [f64; 3], eye_hi: [f64; 3], lo: [f64; 3], hi: [f64; 3], quad: &dyn Fn(usize, i32, i32, i32) -> bool) -> bool {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let mut c = a.map(|v| v.floor() as i32);
+    let mut t_max = [0f64; 3];
+    let mut t_delta = [0f64; 3];
+    let mut stp = [0i32; 3];
+    for i in 0..3 {
+        if d[i] > 0.0 {
+            stp[i] = 1;
+            t_max[i] = ((c[i] + 1) as f64 - a[i]) / d[i];
+            t_delta[i] = 1.0 / d[i];
+        } else if d[i] < 0.0 {
+            stp[i] = -1;
+            t_max[i] = (c[i] as f64 - a[i]) / d[i];
+            t_delta[i] = -1.0 / d[i];
+        } else {
+            t_max[i] = f64::INFINITY;
+            t_delta[i] = f64::INFINITY;
+        }
+    }
+    let inside = |p: [f64; 3]| (0..3).all(|i| p[i] >= lo[i] && p[i] <= hi[i]);
+    if inside(a) {
+        return true;
+    }
+    // (a segment crosses at most this many cells: the audit never loops on a NaN)
+    for _ in 0..4096 {
+        let i = if t_max[0] <= t_max[1] && t_max[0] <= t_max[2] {
+            0
+        } else if t_max[1] <= t_max[2] {
+            1
+        } else {
+            2
+        };
+        let t = t_max[i];
+        if t.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less) && t != 1.0 {
+            return false;
+        }
+        let p = [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t];
+        if inside(p) {
+            return true;
+        }
+        c[i] += stp[i];
+        let dir = i * 2 + usize::from(stp[i] < 0);
+        let in_eye_box = (0..3).all(|k| p[k] >= eye_lo[k] && p[k] <= eye_hi[k]);
+        if !in_eye_box && quad(dir, c[0], c[1], c[2]) {
+            return false;
+        }
+        t_max[i] += t_delta[i];
+    }
+    false
+}
+
+/// A point of the section `key`'s box (or of one of its faces, the side the eye is on) that a segment from the eye reaches without being blocked, found
+/// among `rays` random points of each kind; `visible(p)` keeps the points the frame can see (a section left out may well be reached at points that
+/// are outside the view). None: the section is rightly left out as far as these rays can tell. `state` is the xorshift state of the sampling.
+pub fn audit_section(eye: [f64; 3], core: f64, key: (i32, i32, i32), rays: usize, state: &mut u64, visible: &dyn Fn([f64; 3]) -> bool, quad: &dyn Fn(usize, i32, i32, i32) -> bool) -> Option<[f64; 3]> {
+    let mut next = || {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        (*state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let lo = [key.0 as f64 * 16.0, key.1 as f64 * 16.0, key.2 as f64 * 16.0];
+    let hi = lo.map(|v| v + 16.0);
+    let (eye_lo, eye_hi) = (eye.map(|v| v - core), eye.map(|v| v + core));
+    for k in 0..rays * 2 {
+        let mut p = [lo[0] + next() * 16.0, lo[1] + next() * 16.0, lo[2] + next() * 16.0];
+        if k >= rays {
+            // (the near side is what a segment meets first)
+            let a = (next() * 3.0) as usize % 3;
+            p[a] = if eye[a] < lo[a] { lo[a] } else { hi[a] };
+        }
+        if visible(p) && segment_reaches(eye, p, eye_lo, eye_hi, lo, hi, quad) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn a_wall_between_the_eye_and_a_section_hides_it_and_a_gap_does_not() {
+        let eye = [2.5, 8.5, 8.5];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let all = |_: [f64; 3]| true;
+        // a wall of quads on the -x face of every cell of the plane x = 10: a segment moving +x into it is blocked
+        let wall = |dir: usize, x: i32, _y: i32, _z: i32| dir == 0 && x == 10;
+        assert_eq!(audit_section(eye, 0.5, (1, 0, 0), 24, &mut state, &all, &wall), None, "everything beyond the wall is hidden");
+        let open = |_: usize, _: i32, _: i32, _: i32| false;
+        assert!(audit_section(eye, 0.5, (1, 0, 0), 24, &mut state, &all, &open).is_some(), "no quads: the section is reached");
+        // a hole in the wall: only the segments through it get by
+        let holed = |dir: usize, x: i32, y: i32, z: i32| dir == 0 && x == 10 && !(y == 8 && z == 8);
+        let found = audit_section(eye, 0.5, (1, 0, 0), 4000, &mut state, &all, &holed);
+        assert!(found.is_some(), "the segments through the one open cell reach the section");
+        // points the frame cannot see do not count
+        assert_eq!(audit_section(eye, 0.5, (1, 0, 0), 24, &mut state, &|_| false, &open), None);
+    }
+
+    #[test]
+    fn the_eye_box_is_not_blocked_and_a_section_holding_the_eye_is_reached() {
+        let mut state = 7u64;
+        let all = |_: [f64; 3]| true;
+        // a quad right beside the eye (inside the eye box) blocks nothing
+        let near = |dir: usize, x: i32, _y: i32, _z: i32| dir == 0 && x == 3;
+        assert!(audit_section([2.9, 8.5, 8.5], 1.0, (0, 0, 0), 8, &mut state, &all, &near).is_some(), "the eye's own section");
+        assert!(audit_section([2.5, 8.5, 8.5], 1.5, (1, 0, 0), 24, &mut state, &all, &near).is_some(), "the quad lies in the eye box");
+        assert_eq!(audit_section([2.5, 8.5, 8.5], 0.3, (1, 0, 0), 24, &mut state, &all, &near), None, "outside a small eye box it blocks");
+    }
+
+    #[test]
+    fn a_segment_that_never_comes_back_from_nan_ends() {
+        let r = segment_reaches([f64::NAN; 3], [1.0; 3], [0.0; 3], [0.0; 3], [5.0; 3], [6.0; 3], &|_, _, _, _| false);
+        assert!(!r);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // the walk on a worker (the plan's "wide" form, made conservative)
 
 /// The eye box's half size beyond the near plane's reach: a walk holds while the eye stays within this of where it was made from.

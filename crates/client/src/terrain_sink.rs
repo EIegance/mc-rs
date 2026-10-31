@@ -153,6 +153,21 @@ pub trait TerrainSink {
     }
     /// WG-D6: the sections of a column are `min_sy .. min_sy + count` (the world's bounds; vanilla 0 and 16). The native terrain sizes its regions' boxes by it.
     fn set_section_range(&mut self, _min_sy: i32, _count: i32) {}
+    /// RENDER-AUDIT: what the sink's own audit found since the last call (only the native Vulkan sink has one).
+    fn take_audit(&mut self) -> Option<SinkAudit> {
+        None
+    }
+}
+
+/// RENDER-AUDIT: the findings of a sink's audit (`TerrainSink::take_audit`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SinkAudit {
+    /// Sections the game draws and the sink cannot: to be meshed again.
+    pub lost: Vec<SectionKey>,
+    /// Lines for the flight recorder.
+    pub lines: Vec<String>,
+    /// The once-a-second counters line (None between two seconds).
+    pub counters: Option<String>,
 }
 
 /// The vanilla path: a display list per section and layer.

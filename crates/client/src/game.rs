@@ -994,6 +994,10 @@ impl Game {
 
     fn tick_inner(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
         self.sync_span();
+        // RENDER-AUDIT: the sections the native terrain lost are meshed again
+        for key in self.renderer.poll_audit() {
+            self.mesh.mark_section(key);
+        }
         self.update_band_sky();
         if self.age % PRUNE_TICKS == 0 {
             self.prune_render_window();
