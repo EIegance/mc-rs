@@ -46,3 +46,101 @@ pub(super) fn carve(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::biome::block;
+    use crate::gen_config::{CarverConfig, ExtraKind, Graph, GraphNode, NodeKind};
+    use mc_worldgen_config::stamps::{register, PathPoint, Shape, Stamp, StampRef, StampScatter};
+
+    fn sphere_ref() -> StampRef {
+        let n = 24usize;
+        let m = (n - 1) as f64 / 2.0;
+        let mut sd = vec![0i8; n * n * n];
+        for y in 0..n {
+            for z in 0..n {
+                for x in 0..n {
+                    let d = ((x as f64 - m).powi(2) + (y as f64 - m).powi(2) + (z as f64 - m).powi(2)).sqrt() - 7.0;
+                    sd[(y * n + z) * n + x] = (d * 4.0).round().clamp(-127.0, 127.0) as i8;
+                }
+            }
+        }
+        let bytes = Stamp::new(Shape::Volume { n, cell: 1, unit: 4, sd }).encode();
+        StampRef { name: "ball".into(), sha: register(&bytes).unwrap() }
+    }
+
+    fn tunnel_ref() -> StampRef {
+        let pts = vec![PathPoint { x: -30.0, y: 0.0, z: 0.0, radius: 2.5 }, PathPoint { x: 0.0, y: 4.0, z: 6.0, radius: 3.0 }, PathPoint { x: 30.0, y: 0.0, z: -4.0, radius: 2.5 }];
+        let bytes = Stamp::new(Shape::Path { points: pts }).encode();
+        StampRef { name: "tunnel".into(), sha: register(&bytes).unwrap() }
+    }
+
+    fn carver(stamps: Vec<StampScatter>) -> ExtraCarver {
+        ExtraCarver { stamps, ..ExtraCarver::new(ExtraKind::Stamps, false) }
+    }
+
+    fn entry(r: StampRef) -> StampScatter {
+        StampScatter { spacing: 64, chance: 1.0, ..StampScatter::new(r) }
+    }
+
+    fn run(e: &ExtraCarver, chunk: (i32, i32)) -> Vec<u8> {
+        let mut blocks = vec![block::STONE; 256 * 128];
+        let k = CarverConfig { extra: vec![e.clone()], ..CarverConfig::default() };
+        super::super::carve_extras(777, &k, chunk, &mut blocks, None, &|_, _| block::GRASS);
+        blocks
+    }
+
+    fn carved(b: &[u8]) -> usize {
+        b.iter().filter(|&&v| v == block::AIR).count()
+    }
+
+    #[test]
+    fn a_stamps_carver_hollows_rooms_and_tunnels_and_is_pure() {
+        for r in [sphere_ref(), tunnel_ref()] {
+            let e = carver(vec![entry(r.clone())]);
+            let total: usize = (0..4).flat_map(|x| (0..4).map(move |z| (x, z))).map(|c| carved(&run(&e, c))).sum();
+            assert!(total > 300, "{}: carved {total}", r.name);
+            assert_eq!(run(&e, (1, 2)), run(&e, (1, 2)));
+            // rows outside min_y..max_y are left alone
+            let b = run(&e, (1, 2));
+            for col in 0..256 {
+                for row in (0..e.min_y).chain(e.max_y + 1..128) {
+                    assert_eq!(b[col * 128 + row as usize], block::STONE, "row {row}");
+                }
+            }
+        }
+        // an entry whose stamp is not in the library does nothing; so does an empty list
+        let ghost = StampScatter::new(StampRef { name: "ghost".into(), sha: "0".repeat(64) });
+        assert_eq!(carved(&run(&carver(vec![ghost]), (0, 0))), 0);
+        assert_eq!(carved(&run(&carver(Vec::new()), (0, 0))), 0);
+    }
+
+    #[test]
+    fn a_scatter_node_in_a_cave_graph_carves_inside_the_stamps_and_its_bounds_are_sound() {
+        let mut node = GraphNode::new(1, NodeKind::Scatter);
+        node.stamps = vec![entry(sphere_ref())];
+        let mut out = GraphNode::new(2, NodeKind::OutAir);
+        out.inputs.insert("field".into(), 1);
+        let g = Graph::new(vec![node, out]);
+        let e = ExtraCarver { graph: Some(g), ..ExtraCarver::new(ExtraKind::Recipe, false) };
+        let mut any = 0;
+        for chunk in [(0, 0), (1, 0), (-1, 3)] {
+            let (a, b) = (graph_run(&e, chunk, true), graph_run(&e, chunk, false));
+            assert_eq!(a, b, "skipping cells by their bounds must not change what is carved");
+            any += carved(&a);
+        }
+        assert!(any > 100, "the scatter node carved {any}");
+    }
+
+    fn graph_run(e: &ExtraCarver, chunk: (i32, i32), skip: bool) -> Vec<u8> {
+        use super::super::graph::{run_graph_grid, CaveGraph};
+        use super::super::Sink;
+        let mut blocks = vec![block::STONE; 256 * 128];
+        let mut sink = Sink { blocks: &mut blocks, col_h: 128, base_x: chunk.0 * 16, base_z: chunk.1 * 16, biomes: None, surface_at: &|_, _| block::GRASS, carved: vec![Vec::new(); 1], tags: None, foreign: false };
+        let rule = Rule::of(e, 0);
+        let prog = CaveGraph::new(e.graph.as_ref().unwrap(), None).unwrap();
+        run_graph_grid(777, 0, e, &prog, &mut sink, &mut |s, x, z, row| s.carve(&rule, x, z, row), skip);
+        blocks
+    }
+}
