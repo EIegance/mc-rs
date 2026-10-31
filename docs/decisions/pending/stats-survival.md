@@ -26,3 +26,11 @@ Open:
   setting; if the server manager should write `true`, change the server default in `server-manager` (not done).
 - Tests: `mc-server/tests/stats_survival.rs` (creative / adventure break nothing, survival counts, the pause rule), `client_stats.rs`
   test `the_local_counts_pause_outside_survival_when_the_setting_is_on`.
+
+# Default on (2026-10-31)
+
+- The user's decision (playtest 2026-10-31): on by default. The registry row, the launcher and the dedicated server now all default to on
+  (the two `*_DIFFERENCES` rows for it are gone: they are the game's default now). `ExtOptions::default()` is on.
+- Not changed: the core's `Net` default (`stats_survival_only: false` in mc-server) and the oracle / parity tests, which build the server
+  without the setting.
+- The launcher sample keeps `stats_survival_only=off` (the samples spell non-defaults on purpose).

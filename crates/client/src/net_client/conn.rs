@@ -267,6 +267,22 @@ impl Connection {
         }
     }
 
+    /// Answers the keep-alives that are in the socket now, at once (the frame loop calls this between the game's ticks: a keep-alive
+    /// read at a tick is answered up to a tick late, which the server's ping counts). The other packets wait for `next_packet`.
+    pub fn answer_keepalives(&mut self) {
+        if self.closed.is_some() {
+            return;
+        }
+        self.fill();
+        let ids = mc_net::take_keepalives(&mut self.rbuf);
+        for id in ids.iter() {
+            self.send(&mc_net::packets_gen::KeepAlive { timeMillis: *id });
+        }
+        if !ids.is_empty() {
+            self.flush();
+        }
+    }
+
     /// The next complete packet (reads the socket first). `Err`: a malformed packet (the connection is then closed).
     pub fn next_packet(&mut self) -> Option<Raw> {
         self.flush();
@@ -345,5 +361,36 @@ mod tests {
         let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = l.local_addr().unwrap().port();
         assert!(Connection::open("localhost", port).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod keepalive_answers {
+    use super::Connection;
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_keepalive_is_answered_when_it_is_read_not_at_the_tick() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut conn = Connection::open("127.0.0.1", port).ok().unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        // the keep-alive 7 as the server sends it; `next_packet` (the tick) is never called
+        peer.write_all(&[0, 0, 0, 0, 7]).unwrap();
+        let mut got = Vec::new();
+        let until = Instant::now() + Duration::from_secs(2);
+        while got.len() < 5 && Instant::now() < until {
+            conn.answer_keepalives();
+            let mut b = [0u8; 8];
+            match peer.read(&mut b) {
+                Ok(n) => got.extend_from_slice(&b[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
+                Err(e) => panic!("the peer: {e}"),
+            }
+        }
+        assert_eq!(got, vec![0, 0, 0, 0, 7], "the answer carries the keep-alive's id");
+        assert!(conn.next_packet().is_none(), "the keep-alive left the buffer");
     }
 }

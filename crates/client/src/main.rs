@@ -1977,6 +1977,9 @@ impl App {
         } else if !sleeping && self.stack.last().is_some_and(|s| s.is_sleep()) {
             self.handle(Action::ResumeGame, event_loop);
         }
+        if let Some(g) = self.game.as_mut().filter(|g| g.is_remote()) {
+            g.answer_keepalives();
+        }
         self.poll_remote(event_loop);
         self.poll_integrated(event_loop);
         self.poll_publish();

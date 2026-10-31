@@ -14,7 +14,6 @@ pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
     ("stats_per_world", "on", "the game starts with it off, the launcher passes on at every launch"),
     ("occlusion_culling", "on", "the game follows the build (on only with the performance layer), the launcher always says on"),
     ("render_distance", "12", "the game has no key (Video Settings' preset decides), the launcher writes 12"),
-    ("stats_survival_only", "on", "the user's default (STATS-SURVIVAL); the game and a server file without the key keep the vanilla counting"),
 ];
 
 /// Where a dedicated server's default differs from the registry's: the value the server reads for a key its file lacks, and the one the Server
@@ -22,7 +21,6 @@ pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
 /// tests see no change. `(setting key, the server's default, why)`. Like `enderman-griefing` and `snow-golem-damage`, the key is never written
 /// to a file that lacks it.
 pub const SERVER_DIFFERENCES: &[(&str, &str, &str)] = &[
-    ("stats_survival_only", "on", "the user's default for servers (STATS-SURVIVAL); the registry keeps the core's off for the game"),
 ];
 
 const fn page(id: PageId, title: &'static str, parent: Option<PageId>, nav: &'static str) -> Page {
@@ -587,7 +585,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time."),
-    tog("stats_survival_only", Gameplay, "Stats in Survival Only", "off", NextWorld)
+    tog("stats_survival_only", Gameplay, "Stats in Survival Only", "on", NextWorld)
         .integrated("stats-survival-only")
         .hint("Statistics count only in survival and hardcore; creative and adventure pause them."),
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)

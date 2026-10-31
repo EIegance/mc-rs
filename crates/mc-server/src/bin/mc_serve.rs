@@ -424,7 +424,8 @@ fn main() {
         next += tick;
         let now = Instant::now();
         if next > now {
-            std::thread::sleep(next - now);
+            // (the sockets are polled through the wait: a keep-alive answer is stamped when it arrives)
+            listener.borrow_mut().poll_until(&mut host.server, next, || {});
         } else if now - next > Duration::from_secs(2) {
             eprintln!("Can't keep up! Did the system time change, or is the server overloaded?");
             next = now;

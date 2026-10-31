@@ -230,9 +230,8 @@ fn the_server_defaults_are_server_rows_and_the_registry_keeps_the_core_default()
         assert!(s.accepts(server), "{key}: {server} is not a value of the row");
         assert!(!why.is_empty() && !s.default_values().contains(server), "{key}: the server's default is the registry's, or it says nothing why");
     }
-    let stats = setting("stats_survival_only").unwrap();
-    assert_eq!(stats.default_value(false, true), Some("off"), "the core default (parity, oracle) stays off");
-    assert_eq!(SERVER_DIFFERENCES.iter().find(|d| d.0 == "stats_survival_only").map(|d| d.1), Some("on"));
+    // (the game, the launcher and a dedicated server all default to on; the core's Net default stays off for the parity tests)
+    assert_eq!(setting("stats_survival_only").unwrap().default_value(false, true), Some("on"));
 }
 
 #[test]

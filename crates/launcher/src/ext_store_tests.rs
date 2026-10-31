@@ -33,22 +33,20 @@ fn sample_map() -> HashMap<String, String> {
 
 /// What the migration must write for the samples: every key, except the two the samples spell with the game's default (`stats_per_world=off`
 /// and `announce_achievements=off`, which are not the launcher's default but are the game's: a default is not written).
-/// The files alone write `stats_survival_only=off` (the game's default, not written); a launcher json gives its default `on` (see
-/// `launcher_default_on`).
+/// The files alone write `stats_survival_only=off` (not the game's default, which is on); a launcher json that lacks it gets the game's on,
+/// which is not written (see `launcher_default_on`).
 fn expected() -> HashMap<String, String> {
     let mut m = sample_map();
-    for k in ["stats_per_world", "announce_achievements", "stats_survival_only"] {
+    for k in ["stats_per_world", "announce_achievements"] {
         assert!(m.remove(k).is_some());
     }
     m
 }
 
-/// `expected()` for a store migrated from a launcher json: the json does not know `stats_survival_only`, so the launcher's default `on`
-/// (`LAUNCHER_DIFFERENCES`) is written.
+/// `expected()` for a store migrated from a launcher json with the sample files beside it: the sample's `stats_survival_only=off` is in
+/// the files, so it stays (the json alone would give the game's default, which is not written).
 fn launcher_default_on() -> HashMap<String, String> {
-    let mut m = expected();
-    m.insert("stats_survival_only".into(), "on".into());
-    m
+    expected()
 }
 
 /// The keys the `launcher.json` of the launcher before SET-5 carried, as `legacy.rs` reads them (its fields, the nested `graphics` object and
@@ -230,8 +228,8 @@ fn an_old_launcher_json_migrates_into_format_2_without_losing_a_value() {
     // (the json's render scale of 75 turns the Non-Native Rendering switch on when the file is read: PT9-NATIVE)
     let mut want = without_new_keys(expected());
     want.insert("non_native_rendering".into(), "on".into());
-    // (a key the json does not know gets the launcher's default)
-    want.insert("stats_survival_only".into(), "on".into());
+    // (a key the json does not know gets the game's default, on: not written)
+    want.remove("stats_survival_only");
     assert_eq!(diff(&want, &read_map(dir.path())), "");
 }
 

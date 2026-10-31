@@ -1352,6 +1352,13 @@ impl Game {
         (world, events)
     }
 
+    /// The frame loop's keep-alive answers (`Remote::answer_keepalives`): between two ticks, so a reply does not wait for the next one.
+    pub fn answer_keepalives(&mut self) {
+        if let Some(r) = self.remote.as_mut() {
+            r.net.answer_keepalives();
+        }
+    }
+
     /// What `ClientNetworkHandler` does in a client tick, then the player's own update (`LocalClientPlayerEntity.tick`).
     pub(super) fn tick_remote(&mut self, ctx: &Ctx, playing: bool, keys: &WalkKeys) {
         // `Minecraft.runTick`: the held left button (`handleMouseDown`) comes after the tick's clicks and before the world's tick (the player's
