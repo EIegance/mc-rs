@@ -201,15 +201,14 @@ fn the_carve_memo_changes_nothing() {
 fn deep_cave_cost() {
     let mut out = String::new();
     let only = std::env::var("DEEP_CAVE_ONLY").ok();
-    let sweeps = std::env::var("DEEP_CAVE_SWEEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
+    let sweeps: i32 = std::env::var("DEEP_CAVE_SWEEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
     for (name, d) in configs().into_iter().chain(cost_only()) {
         if only.as_ref().is_some_and(|o| name != *o) {
             continue;
         }
         let g = DeepGenerator::new(SEEDS[0], &d, -128).with_memo(false);
         let (mut col, mut tags, mut pair) = (f64::MAX, f64::MAX, f64::MAX);
-        let mut sweep = 0;
-        for _ in 0..sweeps {
+        for sweep in 0..sweeps {
             let t = cpu_ns();
             let mut n = 0usize;
             for cx in -4..4 {
@@ -238,7 +237,6 @@ fn deep_cave_cost() {
             }
             std::hint::black_box(n);
             pair = pair.min((cpu_ns() - t) as f64 / 1.0e6 / 64.0);
-            sweep += 1;
         }
         out.push_str(&format!("COST {name:<28} column {col:6.2} ms  tags {tags:6.2} ms  column+tags {pair:6.2} ms\n"));
     }
