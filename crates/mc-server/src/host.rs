@@ -592,7 +592,7 @@ impl Host {
         if cfg.mob_difficulty.is_some() {
             server.net().dmd_file = Some(cfg.files.join(crate::dmd_config_file::FILE_NAME));
         }
-        server.set_breakable_bedrock(cfg.breakable_bedrock.clone(), Some(&dir));
+        server.set_breakable_bedrock(cfg.breakable_bedrock.clone(), Some(dir.as_path()));
         server.net().nether_allowed = cfg.allow_nether;
         // (the extension `content-packs`: what joining Rust clients are offered)
         if let Some(c) = &content {
