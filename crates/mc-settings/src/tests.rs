@@ -249,7 +249,7 @@ fn the_bedrock_switch_is_a_button_on_the_world_rules_page_under_gameplay() {
     // the rows of the two pages: the sub-page holds the four world rules, Gameplay keeps the rest with its sub-page button under the cap
     assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "modern_trapdoors", "world_gen", "content_packs"]);
     let gameplay = page_settings(PageId::Gameplay).count() + children(PageId::Gameplay).count();
-    assert_eq!(gameplay, 9, "Gameplay has {gameplay} controls and navs");
+    assert_eq!(gameplay, 10, "Gameplay has {gameplay} controls and navs (the update row and the World Rules button among them)");
     assert!(page_settings(PageId::WorldRules).count() + children(PageId::WorldRules).count() <= MAX_CONTROLS);
 }
 
