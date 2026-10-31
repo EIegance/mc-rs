@@ -997,6 +997,7 @@ taau_sharpness=30");
                 "MC_STATS_PER_WORLD" => "0",
                 "MC_SIMULATION_DISTANCE" => "12",
                 "MC_INTEGRATED_VIEW" => "5",
+                "MC_CHUNK_SEND_RATE" => "20",
                 "MC_FILL_ORDER" => "fast",
                 "MC_PERF_LAYER" => "0",
                 _ => return None,
