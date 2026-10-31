@@ -724,7 +724,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, o: &Owner) {
     }
     if let Some(id) = eye_click {
         let on = eye_now.as_ref().is_some_and(|e| e.node == id);
-        set_eye(&ctx, if on { None } else { Some(Eye { owner: o.path.clone(), node: id, gain: eye_now.as_ref().map_or(if o.domain == GraphDomain::Terrain { 1.0 } else { 1.0 }, |e| e.gain) }) });
+        set_eye(&ctx, if on { None } else { Some(Eye { owner: o.path.clone(), node: id, gain: eye_now.as_ref().map_or(1.0, |e| e.gain) }) });
     }
 
     // box

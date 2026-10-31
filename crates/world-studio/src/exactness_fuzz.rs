@@ -1156,7 +1156,7 @@ fn graph_configs_match_the_server() {
     use mc_worldgen_config::{ExtraCarver, ExtraKind, Fill, Graph, GraphDomain};
     quiet_refusals();
     let cases = env_u64("WG_FUZZ_GRAPH_CASES").map(|n| n as usize).unwrap_or(24);
-    let mut r = Rng(0x7_2A9_5EED);
+    let mut r = Rng(0x72A9_5EED);
     let mut tally = Tally::default();
     let (mut terrain_graphs, mut cave_graphs) = (0, 0);
     for case in 0..cases {
