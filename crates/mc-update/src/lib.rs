@@ -14,6 +14,7 @@
 //! baked into the build from `update_pubkey.txt`; a build without one refuses every update), and every file only if it matches the signed
 //! manifest's size and sha256. Nothing in the transport (the ping, the download) is trusted.
 
+pub mod addr;
 pub mod announce;
 pub mod bundle;
 pub mod ed25519;

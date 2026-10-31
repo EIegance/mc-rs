@@ -17,7 +17,7 @@ use crate::sha::Sha256;
 use crate::UpdateError;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -174,16 +174,10 @@ pub fn download(addr: &str, sha256: &[u8; 32], size: u64, part: &Path, cancel: &
     Ok(())
 }
 
+/// The game port at `addr`: "host", "host:port", "ipv4[:port]" or "[ipv6][:port]" (the port defaults to 25565), IPv4 first, each
+/// address given 5 seconds. A failure reads "couldn't reach host:port: reason".
 fn connect(addr: &str) -> Result<TcpStream, UpdateError> {
-    let addrs: Vec<_> = addr.to_socket_addrs().map_err(|e| UpdateError::Server(format!("{addr}: {e}")))?.collect();
-    let mut err = None;
-    for a in addrs {
-        match TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
-            Ok(s) => return Ok(s),
-            Err(e) => err = Some(e),
-        }
-    }
-    Err(UpdateError::Server(err.map_or_else(|| "no address".to_string(), |e| e.to_string())))
+    crate::addr::connect(addr, Duration::from_secs(5)).map_err(UpdateError::Unreachable)
 }
 
 fn fetch_once(addr: &str, sha256: &[u8; 32], size: u64, part: &Path, have: u64, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<(), UpdateError> {
@@ -364,6 +358,19 @@ mod tests {
             }
         });
         assert!(matches!(r, Err(UpdateError::Cancelled)), "{r:?}");
+    }
+
+    #[test]
+    fn a_hostname_address_downloads_like_an_ip() {
+        let data: Arc<Vec<u8>> = Arc::new((0..30_000u32).map(|i| (i % 251) as u8).collect());
+        let d = tempfile::tempdir().unwrap();
+        let (addr, server) = test_server(data.clone(), 0, 0);
+        let port = addr.rsplit(':').next().unwrap().to_string();
+        let part = d.path().join("h.part");
+        download(&format!("localhost:{port}"), &hash_bytes(&data), data.len() as u64, &part, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), *data);
+        server.join().unwrap();
+        // (the unreachable message is checked in `addr`: a dead port here would wait out the retries)
     }
 
     #[test]
