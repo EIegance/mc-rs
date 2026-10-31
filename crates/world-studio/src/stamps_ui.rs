@@ -212,6 +212,7 @@ pub fn marker_color(i: usize) -> Color32 {
 const ROTATIONS: [(&str, stamps::Rotation); 3] = [("Any angle", stamps::Rotation::Any), ("Quarter turns", stamps::Rotation::Quarter), ("As drawn", stamps::Rotation::Fixed)];
 const BLENDS: [(&str, stamps::Blend); 3] = [("Add to the ground", stamps::Blend::Add), ("Only raise", stamps::Blend::Max), ("Only lower", stamps::Blend::Min)];
 
+#[allow(clippy::too_many_arguments)]
 fn num_row(ui: &mut Ui, edit: bool, label: &str, tip: &str, v: &mut f64, lo: f64, hi: f64, speed: f64) -> bool {
     ui.label(label).on_hover_text(tip);
     let c = ui.add_enabled(edit, egui::DragValue::new(v).speed(speed).range(lo..=hi).max_decimals(2)).on_hover_text(tip).changed();
@@ -345,6 +346,7 @@ pub fn carver_owner(i: usize) -> u64 {
 }
 
 /// The scatter list of a document path (`band_biomes[2].stamps`) as ops.
+#[allow(clippy::too_many_arguments)]
 pub fn scatter_section(ui: &mut Ui, id: impl std::hash::Hash + Copy + std::fmt::Debug, edit: bool, doc: &Value, path: &str, terrain: bool, owner: u64, first_index: u32, ops: &mut Vec<Op>) {
     let mut list: Vec<StampScatter> = crate::model::get(doc, path).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     if scatter_rows(ui, id, edit, &mut list, terrain, owner, first_index) {
