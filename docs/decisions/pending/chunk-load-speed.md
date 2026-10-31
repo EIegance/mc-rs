@@ -35,3 +35,13 @@
 - Frame spikes: none over 33 ms (first frames 25-28 ms; fill p99 2-10 ms). Turn 3 s after arrival: 35 % meshed at +0.1 s, complete after 0.77 s (3.6 s at rate 5, 0.4 s at 24).
 - **Proposed fix (not done):** while `dirty + held` > 64 (a fill) `update_chunks` uses deadline `frame start + 6 ms` whatever Max FPS says (Unlimited and caps under 120 too), at least one call.
   Mesh-ahead makes a call ~0.1 ms, so ~50 sections a frame: all done ~ last arrival + 0.5 s at any frame rate; frames cost ~8 ms only while filling. Rate 24 then buys ~1 s more; 12 stays right.
+
+## Fill budget (this slice; the proposed fix above, done)
+- `fill_budget` in `crates/client/src/game.rs`: while a fill runs (dirty + held > 64, latched until the queue is empty, so the tail does not
+  fall back to 1 call a frame) `update_chunks`' deadline is `max(vanilla deadline, now + 6 ms)`, Unlimited and capped alike (Vulkan and GL: the same
+  `Game` loop). `compile_dirty` keeps taking `take_next` calls (visible-first order, ring rule unchanged) until it, so ~50-60 sections a frame with
+  meshes made ahead (~0.1 ms a call); `MeshAhead::depth` grows with the picks, so the workers stay fed. With <= 64 waiting and no latch: the vanilla
+  deadline, zero cost. No setting (loading speed only; the order of picks is the same).
+- Not fps-independent in absolute terms: the budget is a constant 6 ms a frame, so sections/s = ~60 x fps (30 fps: ~1.8k/s, 200 fps: ~12k/s), up from
+  1 x fps. A 30 fps iGPU fills 10k sections in ~5 s instead of minutes. A larger budget at low fps would break the 33 ms frame; change `BUDGET_MS`.
+- Unit tests (`fill_budget::tests`, virtual-time frame loop). Real PC timing: run `chunk_load_probe.py` after a build.

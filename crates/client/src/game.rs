@@ -82,6 +82,138 @@ fn client_layer_on() -> bool {
     mc_core::perf::config().enabled && !*OFF.get_or_init(|| std::env::var("MC_CLIENT_MESH").is_ok_and(|v| v == "vanilla"))
 }
 
+/// The fill budget (chunk-load-speed): while a fill is running (many sections waiting) `update_chunks` meshes for a time budget
+/// of the main thread per frame instead of the vanilla count (one `compileChunks` call at "max" frame rate, the rest of a cap's
+/// 8 ms otherwise, which a slow frame has spent already). With the meshes made ahead a call costs ~0.1 ms (integrate and upload),
+/// so the budget is some 50 sections a frame whatever the frame rate. Which sections are picked, in which order, is unchanged
+/// (`take_next`), and with nothing waiting the vanilla deadline is used as before.
+mod fill_budget {
+    use std::time::{Duration, Instant};
+
+    /// Sections waiting (dirty + held) from which a fill is running.
+    pub const BACKLOG: usize = 64;
+    /// The main-thread time one frame spends on meshing while a fill runs (ms). Frames stay far under 33 ms.
+    pub const BUDGET_MS: f64 = 6.0;
+
+    thread_local! {
+        /// A fill is running: from more than `BACKLOG` waiting until the queue is empty (so the tail of a fill is not left to one call a frame).
+        static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The `renderTimeLimit` of this frame: the vanilla one (None: no limit, one call), pushed to at least `now + BUDGET_MS`
+    /// while a fill runs (`waiting` sections in the queue).
+    pub fn deadline(vanilla: Option<Instant>, now: Instant, waiting: usize) -> Option<Instant> {
+        let mut active = ACTIVE.get();
+        let d = deadline_with(&mut active, vanilla, now, waiting);
+        ACTIVE.set(active);
+        d
+    }
+
+    fn deadline_with(active: &mut bool, vanilla: Option<Instant>, now: Instant, waiting: usize) -> Option<Instant> {
+        if waiting == 0 {
+            *active = false;
+        } else if waiting > BACKLOG {
+            *active = true;
+        }
+        if !*active {
+            return vanilla;
+        }
+        let floor = now + Duration::from_secs_f64(BUDGET_MS / 1000.0);
+        Some(vanilla.map_or(floor, |v| v.max(floor)))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A frame loop in virtual time: `render_ms` of drawing per frame (the frame is at least `1000 / fps` ms), then the
+        /// compile loop of `compile_dirty` (one call at least, more while the deadline has not passed) at `call_ms` a call.
+        /// Returns the seconds until `n` sections are meshed and the longest frame in ms.
+        fn fill(n: usize, fps: f64, render_ms: f64, call_ms: f64, capped: bool) -> (f64, f64) {
+            let t0 = Instant::now();
+            let at = |ms: f64| t0 + Duration::from_secs_f64(ms / 1000.0);
+            let (mut now, mut left, mut worst) = (0.0f64, n, 0.0f64);
+            let min_frame = 1000.0 / fps;
+            let mut last_render_end = 0.0f64;
+            let mut active = false;
+            while left > 0 {
+                let frame_start = now;
+                now += render_ms;
+                let vanilla = capped.then(|| at(last_render_end + 1000.0 / 120.0));
+                let dl = deadline_with(&mut active, vanilla, at(now), left);
+                loop {
+                    now += call_ms;
+                    left -= 1;
+                    if left == 0 {
+                        break;
+                    }
+                    let Some(d) = dl else { break };
+                    if at(now) >= d {
+                        break;
+                    }
+                }
+                last_render_end = now;
+                now = now.max(frame_start + min_frame);
+                worst = worst.max(now - frame_start);
+            }
+            (now / 1000.0, worst)
+        }
+
+        #[test]
+        fn nothing_waiting_is_vanilla() {
+            let now = Instant::now();
+            let mut a = false;
+            assert_eq!(deadline_with(&mut a, None, now, 0), None);
+            assert_eq!(deadline_with(&mut a, None, now, BACKLOG), None);
+            let v = now + Duration::from_millis(3);
+            assert_eq!(deadline_with(&mut a, Some(v), now, 10), Some(v));
+        }
+
+        #[test]
+        fn a_fill_gets_the_budget_and_never_less_than_vanilla() {
+            let now = Instant::now();
+            let floor = now + Duration::from_millis(6);
+            let mut a = false;
+            assert_eq!(deadline_with(&mut a, None, now, 500), Some(floor));
+            assert_eq!(deadline_with(&mut a, Some(now - Duration::from_millis(40)), now, 500), Some(floor), "a spent cap budget");
+            let late = now + Duration::from_millis(8);
+            assert_eq!(deadline_with(&mut a, Some(late), now, 500), Some(late), "a cap with more left keeps it");
+            assert_eq!(deadline_with(&mut a, None, now, 3), Some(floor), "the tail of a fill keeps it");
+            assert_eq!(deadline_with(&mut a, None, now, 0), None, "an empty queue ends it");
+            assert_eq!(deadline_with(&mut a, None, now, 3), None);
+        }
+
+        #[test]
+        fn a_fill_takes_the_same_frames_at_any_frame_rate() {
+            // 0.1 ms a call (a mesh made ahead): ~60 sections in a 6 ms budget; the frame rate only sets how long a frame is
+            let n = 6000;
+            let (t_slow, w_slow) = fill(n, 30.0, 27.0, 0.1, true);
+            let (t_fast, w_fast) = fill(n, 200.0, 2.0, 0.1, true);
+            let (t_unl, _) = fill(n, 1000.0, 2.0, 0.1, false);
+            let t_old = n as f64 / 30.0; // one section a frame at 30 fps
+            eprintln!("fill {n}: 30 fps {t_slow:.2} s (longest frame {w_slow:.1} ms), 200 fps {t_fast:.2} s ({w_fast:.1} ms), unlimited {t_unl:.2} s; old 30 fps {t_old:.0} s");
+            assert!(t_slow < 4.0, "30 fps: {t_slow}");
+            assert!(t_fast < 1.5, "200 fps: {t_fast}");
+            assert!(t_unl < 1.5, "unlimited: {t_unl}");
+            assert!(t_slow < 4.0 * t_fast + 0.5, "a slow frame rate is not far behind a fast one");
+            assert!(w_slow < 33.5 && w_fast < 33.5, "frames stay under 33 ms: {w_slow} {w_fast}");
+        }
+
+        #[test]
+        fn a_capped_60_fps_fill_finishes() {
+            // vanilla's 8.3 ms budget is spent by a 16 ms frame: one call a frame; now the 6 ms budget
+            let (t60, _) = fill(3000, 60.0, 10.0, 0.1, true);
+            assert!(t60 < 3.0, "{t60}");
+        }
+
+        #[test]
+        fn a_small_queue_is_one_call_a_frame() {
+            let (t, _) = fill(BACKLOG, 30.0, 27.0, 0.1, false);
+            assert!(t > 1.5, "{t}");
+        }
+    }
+}
+
 /// The performance layer's meshing scheduler (PERF.md, round 3): how many `compileChunks` calls `compile_dirty` merges
 /// into one parallel group. It tracks the measured wall time per call (an exponential average over groups, kept across
 /// frames) and picks the group so that its predicted wall time fits what is left of the frame's budget. Idle cores make
@@ -1680,6 +1812,8 @@ impl Game {
         };
         crate::frame_log::span("updatechunks", || {
             self.collect_dirty();
+            // a running fill meshes for a time budget, not one call a frame (chunk-load-speed)
+            let deadline = fill_budget::deadline(deadline, std::time::Instant::now(), self.mesh.len() + self.mesh.held_len());
             self.compile_dirty(false, deadline);
         });
     }
