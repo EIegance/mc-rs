@@ -1907,7 +1907,10 @@ impl Game {
             self.mesh.gate_confirm(scan.extent);
         }
         let limits = crate::fill_gate::Limits { slack: crate::fill_gate::SLACK, ..scan.limits };
-        self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD);
+        // (a column the ring of a section needs is there, or beyond the radius the server was seen to send: it will not come)
+        let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
+        let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD, &ring_ready);
     }
 
     /// The performance layer: the vanilla-like fill order (the fill gate) is on unless `MC_FILL_ORDER=fast` (or the game's Extensions option

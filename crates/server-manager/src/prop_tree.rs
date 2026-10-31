@@ -129,7 +129,7 @@ pub fn category_of(key: &str) -> &'static str {
     }
     match page_of(key) {
         Some(PageId::Server) => "server",
-        Some(PageId::Gameplay) => "gameplay",
+        Some(PageId::Gameplay) | Some(PageId::WorldRules) => "gameplay",
         Some(PageId::MobRules) => "mobs",
         Some(PageId::WorldGen) => "world-gen",
         Some(PageId::ClientUpdates) => "client-updates",
@@ -206,6 +206,9 @@ mod tests {
         for (i, n) in nodes.iter().enumerate() {
             assert!(!nodes[i + 1..].iter().any(|m| m.id == n.id), "{}", n.id);
         }
+        // the Gameplay > World Rules sub-page is shown inside the Gameplay category (no node of its own)
+        assert_eq!(category_of("breakable-bedrock"), "gameplay");
+        assert_eq!(category_of("modern-trapdoors"), "gameplay");
         // every dedicated-only page of the registry has a node, and so do Gameplay, Backports and Advanced
         for p in mc_settings::PAGES.iter().filter(|p| p.dedicated_only) {
             assert!(nodes.iter().any(|n| n.page == Some(p.id)), "{} has no node", p.title);

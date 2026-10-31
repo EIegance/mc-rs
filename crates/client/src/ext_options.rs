@@ -30,6 +30,8 @@ pub const VANILLA_SIMULATION_DISTANCE: u32 = 7;
 /// The single-player server's view distance in chunks, and vanilla's.
 pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 15);
 pub const VANILLA_SERVER_VIEW_DISTANCE: u32 = 10;
+/// The single-player server's chunks sent per tick (`chunk-send-rate`; vanilla 5, the registry's default 12).
+pub const CHUNK_SEND_RATE_RANGE: (u32, u32) = (5, 40);
 /// The seconds the flight recorder keeps.
 pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 /// The letters F3 + letter does something else with in 1.6.4 (`Minecraft.runTick`): not offered as the capture key (the rows list the others).
@@ -37,7 +39,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 37] = [
+pub const KEYS: [&str; 38] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -54,6 +56,7 @@ pub const KEYS: [&str; 37] = [
     "uncapped_fps",
     "simulation_distance",
     "server_view_distance",
+    "chunk_send_rate",
     "announce_achievements",
     "stats_survival_only",
     "enchanting_rework",
@@ -117,6 +120,8 @@ pub struct ExtOptions {
     pub simulation_distance: u32,
     /// The single-player server's view distance, 3 to 15 (`MC_INTEGRATED_VIEW`).
     pub server_view_distance: u32,
+    /// The single-player server's chunks sent per tick while the view fills in, 5 to 40 (`chunk-send-rate`, `MC_CHUNK_SEND_RATE`; default 12).
+    pub chunk_send_rate: u32,
     /// The single-player server announces a player's first achievement in chat (`announce-achievements`, EXT-ACH; default off).
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
@@ -191,6 +196,7 @@ impl Default for ExtOptions {
             uncapped_fps: false,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
+            chunk_send_rate: 12,
             announce_achievements: false,
             stats_survival_only: true,
             enchanting_rework: false,
@@ -252,6 +258,7 @@ impl ExtOptions {
             "uncapped_fps" => on_off(self.uncapped_fps),
             "simulation_distance" => self.simulation_distance.to_string(),
             "server_view_distance" => self.server_view_distance.to_string(),
+            "chunk_send_rate" => self.chunk_send_rate.to_string(),
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
             "enchanting_rework" => on_off(self.enchanting_rework),
@@ -307,6 +314,7 @@ impl ExtOptions {
             "uncapped_fps" => parse_bool(value).map(|v| self.uncapped_fps = v).is_some(),
             "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
+            "chunk_send_rate" => parse_number(value, CHUNK_SEND_RATE_RANGE).map(|v| self.chunk_send_rate = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
@@ -452,6 +460,9 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     }
     if let Some(n) = env("MC_SIMULATION_DISTANCE").and_then(|v| v.trim().parse::<i64>().ok()) {
         o.simulation_distance = n.clamp(SIMULATION_DISTANCE_RANGE.0 as i64, SIMULATION_DISTANCE_RANGE.1 as i64) as u32;
+    }
+    if let Some(n) = env("MC_CHUNK_SEND_RATE").and_then(|v| v.trim().parse::<i64>().ok()) {
+        o.chunk_send_rate = n.clamp(CHUNK_SEND_RATE_RANGE.0 as i64, CHUNK_SEND_RATE_RANGE.1 as i64) as u32;
     }
     if let Some(n) = env("MC_INTEGRATED_VIEW").and_then(|v| v.trim().parse::<i64>().ok()) {
         o.server_view_distance = n.clamp(SERVER_VIEW_DISTANCE_RANGE.0 as i64, SERVER_VIEW_DISTANCE_RANGE.1 as i64) as u32;
@@ -718,6 +729,7 @@ mod tests {
             uncapped_fps: true,
             simulation_distance: 12,
             server_view_distance: 5,
+            chunk_send_rate: 20,
             announce_achievements: false,
             stats_survival_only: false,
             enchanting_rework: true,
@@ -993,6 +1005,7 @@ taau_sharpness=30");
                 "MC_STATS_PER_WORLD" => "0",
                 "MC_SIMULATION_DISTANCE" => "12",
                 "MC_INTEGRATED_VIEW" => "5",
+                "MC_CHUNK_SEND_RATE" => "20",
                 "MC_FILL_ORDER" => "fast",
                 "MC_PERF_LAYER" => "0",
                 _ => return None,
