@@ -531,15 +531,15 @@ impl Chunk {
     }
 
     /// `new WorldChunk(world, blocks, chunkX, chunkZ)`: blocks indexed `x << 11 | z << 7 | y`, height `len / 256`.
-    /// Ids are Java bytes (signed); ids of 128 and above would crash the original here (`BY_ID[negative]`).
+    /// The bytes are unsigned ids (0..=255): the 1.6.4 ids 128..=158 and the backport ids are real blocks of the generator's
+    /// config (the original's `BY_ID[negative]` crash is a vanilla generator that never makes them, so it cannot be reached here).
     pub fn from_blocks(blocks: &[u8], x: i32, z: i32, has_sky_light: bool) -> Self {
         let mut c = Self::empty(x, z);
         let height = (blocks.len() / 256) as i32;
         for bx in 0..16 {
             for bz in 0..16 {
                 for y in 0..height {
-                    let id = blocks[(bx << 11 | bz << 7 | y) as usize] as i8 as i32;
-                    assert!(id >= 0, "ArrayIndexOutOfBoundsException: block id {id} in a generated chunk");
+                    let id = blocks[(bx << 11 | bz << 7 | y) as usize] as i32;
                     if id != 0 {
                         let s = c.sections[(y >> 4) as usize]
                             .get_or_insert_with(|| Box::new(Section::new((y >> 4) << 4, has_sky_light)));
@@ -567,8 +567,7 @@ impl Chunk {
                 let used = last_nonzero(col).map_or(0, |p| p + 1);
                 for (y, &raw) in col[..used].iter().enumerate() {
                     let y = y as i32;
-                    let id = raw as i8 as i32;
-                    assert!(id >= 0, "ArrayIndexOutOfBoundsException: block id {id} in a generated chunk");
+                    let id = raw as i32;
                     if id == 0 {
                         continue;
                     }
@@ -1988,5 +1987,27 @@ mod write_nbt_equivalence {
         // lookups and copies work with static keys
         assert!(matches!(keyed.get("Data"), Some(Nbt::Int(1))));
         assert!(matches!(keyed.copy().get_j(&JString::from("Y")), Some(Nbt::Int(3))));
+    }
+}
+
+#[cfg(test)]
+mod raw_id_tests {
+    use super::*;
+
+    /// The raw chunk bytes are unsigned ids: 128..=158 (sandstone stairs .. dropper) and the backport ids are blocks, read back as themselves
+    /// (the generator's cave rules, ores and stone mix write them; the WG-B7 fuzz found the crash that the signed read made).
+    #[test]
+    fn raw_ids_from_128_up_are_blocks() {
+        let ids = [128u8, 129, 136, 155, 158, 200, 205];
+        let mut raw = vec![0u8; 16 * 16 * 128];
+        for (k, &id) in ids.iter().enumerate() {
+            raw[(k << 11) | (3 << 7) | 10] = id;
+        }
+        let from_blocks = Chunk::from_blocks(&raw, 0, 0, true);
+        let from_tall = Chunk::from_tall_blocks(&raw, 0, 0, true);
+        for (k, &id) in ids.iter().enumerate() {
+            assert_eq!(from_blocks.get_block(k as i32, 10, 3), id as i32, "from_blocks id {id}");
+            assert_eq!(from_tall.get_block(k as i32, 10, 3), id as i32, "from_tall_blocks id {id}");
+        }
     }
 }

@@ -47,4 +47,4 @@ pub use caves::*;
 pub use mobs::{BiomeMobs, MobScale};
 pub use ores::*;
 pub use types::*;
-pub use validate::{is_generatable_block, placing_reads_neighbours, validate, validate_with, Context, Issue, MAX_EXTRA_CARVERS, MAX_STONE_MIX};
+pub use validate::{is_generatable_block, placing_reads_neighbours, PLACEABLE_BACKPORT_IDS, validate, validate_with, Context, Issue, MAX_EXTRA_CARVERS, MAX_STONE_MIX};

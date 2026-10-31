@@ -620,7 +620,8 @@ fn add_shaped_biome(c: &mut GenConfig, r: &mut Rng) -> bool {
                 rule.block = Some(BLOCKS[r.i32(0, 9) as usize]);
             }
             if kind.takes_size() && r.chance(0.6) {
-                rule.size = Some(r.i32(1, if kind == FeatureKind::Ore { 24 } else { 9 }));
+                // (a patch needs 3 or more: its radius is `nextInt(size - 2)`, see the validator)
+            rule.size = Some(if kind == FeatureKind::Ore { r.i32(1, 24) } else { r.i32(3, 9) });
             }
             ext.features.push(rule);
         }
@@ -664,7 +665,8 @@ fn add_band_features(c: &mut GenConfig, r: &mut Rng) -> bool {
             rule.block = Some(BLOCKS[r.i32(0, 5) as usize]);
         }
         if kind.takes_size() && r.chance(0.6) {
-            rule.size = Some(r.i32(1, if kind == FeatureKind::Ore { 24 } else { 9 }));
+            // (a patch needs 3 or more: its radius is `nextInt(size - 2)`, see the validator)
+            rule.size = Some(if kind == FeatureKind::Ore { r.i32(1, 24) } else { r.i32(3, 9) });
         }
         ext.features.push(rule);
     }
@@ -1052,6 +1054,24 @@ fn a_cached_raw_chunk_leaves_the_generator_random_as_generating_does() {
 }
 
 /// The validator keeps every value the fuzz found a crash for out of reach, and says why.
+/// The "bound must be positive" crash: a patch feature of size 1 or 2 drew `nextInt(size - 2)`. The validator refuses it with the reason.
+#[test]
+fn a_patch_feature_of_size_1_or_2_is_refused() {
+    use mc_worldgen_config::BandRule;
+    let mut c = GenConfig::default();
+    let mut b = BandBiome::frozen_peaks();
+    b.name = "tiny_patch".into();
+    b.id = 41;
+    b.decorator.biome = 41;
+    let mut rule = FeatureRule::new(FeatureKind::SandPatch, 1.0);
+    rule.size = Some(2);
+    b.decoration = Some(DecorationExt { features: vec![rule], ..DecorationExt::default() });
+    c.band_biomes.push(b);
+    c.bands.push(BandRule { biome: "tiny_patch".into(), below: None, above: Some(40), where_surface_above: None, parents: Vec::new() });
+    let text = validity(&c).join("\n");
+    assert!(text.contains("decoration.features[0].size") && text.contains("must be between 3 and 9 (got 2)"), "{text}");
+}
+
 #[test]
 fn the_validator_names_the_values_that_stopped_the_generator() {
     let issue = |edit: &dyn Fn(&mut GenConfig)| {

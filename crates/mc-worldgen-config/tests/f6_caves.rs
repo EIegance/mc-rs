@@ -116,7 +116,9 @@ fn the_validator_names_the_out_of_range_values() {
     assert!(issue(&|g| g.deep.carvers.extra[0].max_y = 127).contains("deep.carvers.extra[0].max_y"), "the deep column has 128 rows, the top row is bedrock");
     assert!(issue(&|g| g.carvers.extra[1].biomes = vec![99]).contains("carvers.extra[1].biomes[0]: unknown biome id 99"));
     assert!(issue(&|g| g.deep.stone_mix[0].block = 0).contains("deep.stone_mix[0].block"));
-    assert!(issue(&|g| g.deep.stone_mix[0].block = 200).contains("deep.stone_mix[0].block"), "id 200 cannot be placed");
+    assert!(issue(&|g| g.deep.stone_mix[0].block = 206).contains("deep.stone_mix[0].block"), "id 206 is no registered block");
+    assert!(!issue(&|g| g.deep.stone_mix[0].block = 200).contains("stone_mix[0].block"), "the backport stonecutter (200) is placeable");
+    assert!(!issue(&|g| g.deep.stone_mix[0].block = 155).contains("stone_mix[0].block"), "1.6.4 quartz block (155) is placeable");
     assert!(issue(&|g| g.deep.stone_mix[0].fraction = 1.5).contains("deep.stone_mix[0].fraction"));
     assert!(issue(&|g| g.deep.stone_mix[0].scale = 4.0).contains("deep.stone_mix[0].scale"));
     assert!(issue(&|g| g.deep.stone_mix[0].max_y = 5).contains("deep.stone_mix[0].max_y"));
