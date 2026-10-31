@@ -10,6 +10,9 @@
 //! The pure parts (rule name, command lines, parsing, the decision) are tested everywhere; the Windows calls (PowerShell to read
 //! the rules, `Start-Process -Verb RunAs` to change them) exist only under `cfg(windows)`.
 
+// (the Windows calls are the only users of the command builders; the Linux test VM compiles them for their tests)
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
