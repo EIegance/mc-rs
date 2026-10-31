@@ -16,7 +16,6 @@ use super::*;
 use crate::entity::{Entity, MobKind};
 use crate::math_helper::floor_d;
 use super::monsters::SpawnData;
-use tick::ChunkPos;
 
 /// `MobCategory`: entity class, cap, material, peaceful, rare.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -195,28 +194,20 @@ impl World {
             return;
         }
         self.spawn_chunks.clear();
-        for i in 0..self.players.len() {
-            let (px, _, pz) = self.players[i];
-            let (cx, cz) = (floor_d(px / 16.0), floor_d(pz / 16.0));
-            // (the literal 8 of `NaturalSpawner.tick`: the ticking radius 7 plus the edge ring; see `World::simulation_distance`)
-            let r = self.simulation_distance + 1;
-            for dx in -r..=r {
-                for dz in -r..=r {
-                    let edge = dx == -r || dx == r || dz == -r || dz == r;
-                    let (x, z) = (dx + cx, dz + cz);
-                    let identity = match &self.spawn_identity_override {
-                        Some(m) => m.get(&(x, z)).copied().unwrap_or(0),
-                        None => self.spawn_identities.next(),
-                    };
-                    let key = ChunkPos { x, z, identity };
-                    if !edge {
-                        self.spawn_chunks.insert(key, false);
-                    } else if !self.spawn_chunks.contains_key(&key) {
-                        self.spawn_chunks.insert(key, true);
-                    }
-                }
-            }
-        }
+        // (the literal 8 of `NaturalSpawner.tick`: the ticking radius 7 plus the edge ring; see `World::simulation_distance`)
+        let r = self.simulation_distance + 1;
+        let centres: Vec<(i32, i32)> = self.players.iter().map(|&(px, _, pz)| (floor_d(px / 16.0), floor_d(pz / 16.0))).collect();
+        let (identity_override, identities) = (&self.spawn_identity_override, &mut self.spawn_identities);
+        super::tick::fill_spawn_set(
+            &mut self.spawn_chunks,
+            &centres,
+            r,
+            |x, z| match identity_override {
+                Some(m) => m.get(&(x, z)).copied().unwrap_or(0),
+                None => identities.next(),
+            },
+            true,
+        );
         let (sx, sy, sz) = self.spawn_point;
         for category in Category::ALL {
             if !(!category.peaceful() || spawn_animals) || !(category.peaceful() || spawn_monsters) || !(!category.rare() || rare) {
