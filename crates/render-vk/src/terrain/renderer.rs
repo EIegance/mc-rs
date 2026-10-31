@@ -467,6 +467,9 @@ struct Inner {
     audit_quiet_until: u64,
     /// The frame from which uploads have been pending without a break, and whether that was reported.
     pending_since: Option<(u64, bool)>,
+    /// The next table slot the audit's stepwise scan of the book looks at, and the sections it has looked at in the pass so far.
+    audit_cursor: u32,
+    audit_scanned: u32,
     /// Frames whose transfers failed since the start, and the last error (the passes draw what exists).
     transfer_failures: u64,
 }
@@ -1063,6 +1066,8 @@ impl Inner {
             audit: Arc::default(),
             audit_quiet_until: 0,
             pending_since: None,
+            audit_cursor: 0,
+            audit_scanned: 0,
             transfer_failures: 0,
             dev,
         };
@@ -1771,18 +1776,21 @@ impl Inner {
                 a.line(l);
             }
         }
-        if !frame.is_multiple_of(audit::BOOK_EVERY) || self.submitted < self.audit_quiet_until {
+        if self.submitted < self.audit_quiet_until {
             return;
         }
-        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().map(|p| (p.slot, p.layer)).collect();
+        // (a step of the book per frame, not the whole book every BOOK_EVERY frames: that was one long frame in 64)
+        let (from, to, next) = audit::step_of(self.audit_cursor, self.book.slot_count());
+        self.audit_cursor = next;
+        let waiting: std::collections::HashSet<(u32, usize)> = if self.pending.is_empty() { Default::default() } else { self.pending.iter().map(|p| (p.slot, p.layer)).collect() };
         let phys = &self.phys;
         let stride = self.stride();
-        let mut faults = audit::check_book(&self.book, |r, l| phys.get(&(r, l)).filter(|p| p.stride == stride).map(|p| p.capacity), |s, l| waiting.contains(&(s, l)));
+        let mut faults = audit::check_book_in(&self.book, from, to, |r, l| phys.get(&(r, l)).filter(|p| p.stride == stride).map(|p| p.capacity), |s, l| waiting.contains(&(s, l)));
         // the table entries: the origin and level of detail of each live section, and the cull entry the book would write (rewritten when it differs)
         let mut healed = 0u64;
         let mut fix: Vec<(u32, u32)> = Vec::new();
         let mut scanned = 0u32;
-        for (slot, rec) in self.book.live_sections() {
+        for (slot, rec) in self.book.live_sections_in(from, to) {
             scanned += 1;
             let at = slot as usize * TABLE_ENTRY_SIZE;
             let entry_ok = self.table.mapped().and_then(|m| m.get(at..at + TABLE_ENTRY_SIZE)).is_some_and(|e| check::entry_matches(e, rec.key, rec.lod));
@@ -1804,9 +1812,14 @@ impl Inner {
             let dev = self.dev.clone();
             self.cull_table.flush(&dev);
         }
+        self.audit_scanned += scanned;
         let mut a = self.audit.lock().unwrap_or_else(|e| e.into_inner());
-        a.summary.scans += 1;
-        a.summary.scanned = scanned;
+        if next == 0 {
+            // (a pass over the whole book is done)
+            a.summary.scans += 1;
+            a.summary.scanned = self.audit_scanned;
+            self.audit_scanned = 0;
+        }
         a.summary.book_faults += faults.len() as u64;
         a.summary.entries_healed += healed;
         if healed > 0 {
