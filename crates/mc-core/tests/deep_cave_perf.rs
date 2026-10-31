@@ -121,10 +121,15 @@ fn deep_cave_output_is_frozen() {
 #[test]
 fn deep_cave_cost() {
     let mut out = String::new();
+    let only = std::env::var("DEEP_CAVE_ONLY").ok();
+    let sweeps = std::env::var("DEEP_CAVE_SWEEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
     for (name, d) in configs() {
+        if only.as_ref().is_some_and(|o| name != *o) {
+            continue;
+        }
         let g = DeepGenerator::new(SEEDS[0], &d, -128);
         let (mut col, mut tags) = (f64::MAX, f64::MAX);
-        for _ in 0..4 {
+        for _ in 0..sweeps {
             let t = Instant::now();
             let mut n = 0usize;
             for cx in -2..2 {
