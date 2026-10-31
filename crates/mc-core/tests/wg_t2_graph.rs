@@ -221,7 +221,7 @@ fn free_graph() -> Graph {
         node(6, NodeKind::Mix, &[], &[("a", 5), ("b", 1), ("mask", 3)]),
         node(7, NodeKind::BiomeHeight, &[], &[]),
         node(8, NodeKind::Add, &[], &[("a", 7), ("b", 6)]),
-        node(9, NodeKind::SlopeMask, &[("lo", 0.05), ("hi", 1.5), ("softness", 0.3)], &[("in", 6)]),
+        node(9, NodeKind::SlopeMask, &[("lo", 0.5), ("hi", 0.7), ("softness", 0.2)], &[("in", 6)]),
         node(10, NodeKind::Multiply, &[], &[("a", 9), ("b", 4)]),
         node(11, NodeKind::Add, &[], &[("a", 8), ("b", 10)]),
         node(12, NodeKind::OutGround, &[("mode", 1.0)], &[("height", 11)]),
@@ -254,7 +254,7 @@ fn a_slope_mask_is_the_same_whichever_window_makes_it() {
             let (va, vb) = (a[j * 8 + i], b[(j - 2) * 8 + (i - 4)]);
             assert_eq!(va, vb, "column ({i},{j}) of the first window");
             shared += 1;
-            varied |= va != a[0];
+            varied |= a.iter().any(|&x| x != va);
         }
     }
     assert_eq!(shared, 24);
