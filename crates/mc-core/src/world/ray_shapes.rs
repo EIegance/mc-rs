@@ -163,4 +163,16 @@ impl World {
         self.block_bounds.insert(id, s);
         Some(s)
     }
+
+    /// The box the client's hit chips are placed in (`ParticleManager.handleBlockMining` reads the block's bounds after
+    /// `setBlockBoundsBasedOnState`): a trapdoor's state box, for `modern-trapdoors` only (a floor or ceiling trapdoor is a
+    /// thin plate, not the full cube its static shape is). `None` for every other block and with the switch off, so the
+    /// caller keeps the box it had.
+    pub fn hit_state_bounds(&mut self, x: i32, y: i32, z: i32) -> Option<[f64; 6]> {
+        let id = self.get_block(x, y, z);
+        if id != 96 || !self.modern_trapdoors {
+            return None;
+        }
+        self.ray_extra_bounds(id, x, y, z)
+    }
 }
