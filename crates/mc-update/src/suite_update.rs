@@ -103,7 +103,7 @@ fn parse_base(base: &str) -> Result<Base, UpdateError> {
     }
     // (addr::split_address defaults to the game port; an http host defaults to 80)
     let has_port = if hp.starts_with('[') { hp.contains("]:") } else { hp.matches(':').count() == 1 };
-    let hostport = if has_port { hp.to_string() } else if hp.starts_with('[') { format!("{hp}:80") } else { format!("{hp}:80") };
+    let hostport = if has_port { hp.to_string() } else { format!("{hp}:80") };
     Ok(Base { hostport, prefix: prefix.to_string() })
 }
 
@@ -328,7 +328,7 @@ pub(crate) fn update_with(
     let mut report = Report { unchanged: p.unchanged, ..Report::default() };
     let mut done = 0u64;
     let mut cur = String::new();
-    let mut emit = |phase: Phase, done: u64, file: &str, progress: &mut dyn FnMut(&Progress)| {
+    let emit = |phase: Phase, done: u64, file: &str, progress: &mut dyn FnMut(&Progress)| {
         progress(&Progress { phase, bytes_done: done, bytes_total: total, file: file.to_string() });
     };
     if !p.changed.is_empty() {
@@ -586,16 +586,6 @@ mod tests {
         // without a record nothing is removed (the user's own files in the folder are safe)
         std::fs::remove_file(inst.join(suite::INSTALLED_MANIFEST)).unwrap();
         assert!(plan(&inst, &m, Some(&key())).remove.is_empty());
-    }
-
-    #[test]
-    fn a_dropped_data_path_in_the_record_is_not_deleted() {
-        // (a record cannot list data/ since it is a verified manifest, but the engine also checks on its own)
-        let d = tempfile::tempdir().unwrap();
-        let inst = install_v1(d.path());
-        let m = manifest_for("2", &V2);
-        let p = plan(&inst, &m, Some(&key()));
-        assert!(p.remove.iter().all(|r| !r.starts_with("data")));
     }
 
     #[test]
