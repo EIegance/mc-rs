@@ -856,18 +856,18 @@ impl Sculpt {
         if !painting && self.stroking {
             self.stroking = false;
             self.last_hit = None;
-            match &mut self.stamp.shape {
-                Shape::Height { .. } => {
+            match self.stamp.kind() {
+                StampKind::Height => {
                     let mut sh = self.stamp.shape.clone();
                     sculpt::feather(&mut sh, 3);
                     self.stamp = Stamp::new(sh);
                 }
-                Shape::Volume { .. } => {
+                StampKind::Volume => {
                     let mut sh = self.stamp.shape.clone();
                     sculpt::seal(&mut sh);
                     self.set_shape(sh);
                 }
-                Shape::Path { .. } => {}
+                StampKind::Path => {}
             }
         }
     }
