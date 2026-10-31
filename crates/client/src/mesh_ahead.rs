@@ -551,18 +551,18 @@ mod tests {
         // a block of the cave's section changes: the copy for that section is stale; one for a section far from it is not
         let near = MeshInput::capture(&live, (0, -7, 0), &mut cache);
         let far = MeshInput::capture(&live, (0, 18, 0), &mut cache);
-        live.get_mut(&(0, 0)).unwrap().set_block(6, -98, 6, 1, 0, true);
+        { let c = live.get_mut(&(0, 0)).unwrap(); c.touch(); c }.set_block(6, -98, 6, 1, 0, true);
         assert!(!near.matches(&live) && far.matches(&live));
         // (the game forgets the snapshot of a column when one of its sections is marked)
         cache.invalidate((0, 0));
         // a block of a high section the first copy does not hold
         let near = MeshInput::capture(&live, (0, -7, 0), &mut cache);
-        live.get_mut(&(0, 0)).unwrap().set_block(6, 310, 6, 1, 0, true);
+        { let c = live.get_mut(&(0, 0)).unwrap(); c.touch(); c }.set_block(6, 310, 6, 1, 0, true);
         assert!(near.matches(&live));
         cache.invalidate((0, 0));
         // a band section that goes (the client's vertical window moved) is seen
         let high = MeshInput::capture(&live, (0, 18, 0), &mut cache);
-        live.get_mut(&(0, 0)).unwrap().ext.as_mut().unwrap().remove_section(18);
+        { let c = live.get_mut(&(0, 0)).unwrap(); c.touch(); c }.ext.as_mut().unwrap().remove_section(18);
         assert!(!high.matches(&live));
     }
 
