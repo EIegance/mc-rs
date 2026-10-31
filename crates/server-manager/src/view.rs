@@ -29,6 +29,8 @@ pub struct ProfileView {
     pub files: FilesState,
     pub new_key: String,
     pub new_value: String,
+    /// The Properties tab's search box (all categories).
+    pub props_search: String,
     /// The extension parameter files of the server folder, one page each (SET-6b).
     pub ext_pages: Vec<ExtPage>,
     /// The file name of the Extensions page shown; empty: the switches page.
@@ -101,6 +103,7 @@ impl ProfileView {
             files: FilesState::default(),
             new_key: String::new(),
             new_value: String::new(),
+            props_search: String::new(),
             ext_pages: Vec::new(),
             ext_selected: String::new(),
             content: Default::default(),

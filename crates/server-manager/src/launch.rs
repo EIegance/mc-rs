@@ -166,7 +166,7 @@ mod tests {
         layout.mc_serve = Some(exe.clone());
         layout.jar = Some(dir.path().join("client.jar"));
         let profile = dir.path().join("servers").join("A");
-        let s = ProfileSettings { host: "0.0.0.0".into(), perf_layer: false, extra_args: "--op Bob".into() };
+        let s = ProfileSettings { host: "0.0.0.0".into(), perf_layer: false, extra_args: "--op Bob".into(), ..ProfileSettings::default() };
         let cmd = server_command(&layout, &profile, &s).unwrap();
         assert_eq!(cmd.get_program(), exe.as_os_str());
         assert_eq!(cmd.get_current_dir(), Some(profile.as_path()));

@@ -1,6 +1,7 @@
 //! The Properties tab (every `server.properties` key with its type and default) and the Extensions tab.
 
-use crate::props::{self, Kind, KeyDef, PropsFile, KEYS};
+use crate::prop_tree::{self, PropRow};
+use crate::props::{self, Kind, KeyDef, PropsFile};
 use crate::ui_misc::Action;
 use crate::view::{PackChoice, ProfileView};
 use eframe::egui::{self, Color32};
@@ -129,51 +130,202 @@ fn save_row(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) {
     }
 }
 
+/// A grid of rows: the label (a vanilla key is its own label; an extension row shows the registry's label and, weak, its key) with the hint
+/// as tooltip, the editor, and the default / problem note. Nothing here changes which keys are written or their values.
+fn rows_grid(ui: &mut egui::Ui, view: &mut ProfileView, salt: &str, rows: &[PropRow]) {
+    egui::Grid::new(("props-rows", salt)).num_columns(3).spacing([14.0, 5.0]).striped(true).show(ui, |ui| {
+        for row in rows {
+            let def = &row.def;
+            ui.horizontal(|ui| {
+                ui.label(row.label).on_hover_text(def.help);
+                if !row.vanilla {
+                    ui.weak(def.key).on_hover_text(def.help);
+                }
+            });
+            edit_value(ui, def, &mut view.props);
+            status_note(ui, def, &view.props);
+            ui.end_row();
+        }
+    });
+}
+
+/// "Other keys in the file": the keys the table does not know, kept as they are; `filter` limits them to the ones whose name contains it.
+fn other_keys(ui: &mut egui::Ui, view: &mut ProfileView, filter: &str) {
+    let f = filter.trim().to_lowercase();
+    let unknown: Vec<String> = view.props.unknown_keys().into_iter().filter(|k| f.is_empty() || k.to_lowercase().contains(&f)).collect();
+    if f.is_empty() || !unknown.is_empty() {
+        ui.add_space(8.0);
+        ui.strong("Other keys in the file");
+        ui.weak("Keys the table does not know (a newer extension, your own notes): kept as they are. Edit, remove or add one here.");
+    }
+    egui::Grid::new("other-keys").num_columns(3).spacing([14.0, 5.0]).show(ui, |ui| {
+        for key in &unknown {
+            ui.label(key);
+            let mut v = view.props.get(key).unwrap_or("").to_string();
+            if ui.add(egui::TextEdit::singleline(&mut v).desired_width(280.0)).changed() {
+                view.props.set(key, &v);
+            }
+            if ui.button("Remove").clicked() {
+                view.props.remove(key);
+            }
+            ui.end_row();
+        }
+    });
+    if !f.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut view.new_key).hint_text("key").desired_width(160.0));
+        ui.label("=");
+        ui.add(egui::TextEdit::singleline(&mut view.new_value).hint_text("value").desired_width(200.0));
+        let ok = !view.new_key.trim().is_empty() && !view.new_key.contains(['=', ' ']);
+        if ui.add_enabled(ok, egui::Button::new("Add")).clicked() {
+            let (k, v) = (view.new_key.trim().to_string(), view.new_value.clone());
+            view.props.set(&k, &v);
+            view.new_key.clear();
+            view.new_value.clear();
+        }
+    });
+}
+
+/// The selected category's id (what was remembered, else the first).
+fn selected_category(view: &ProfileView) -> &'static str {
+    prop_tree::find_node(&view.settings.props_category).map_or(prop_tree::DEFAULT_CATEGORY, |n| n.id)
+}
+
+/// The sidebar: the category tree. Parents with sub-groups fold (the folded ones are remembered in `manager.json`); while a search is
+/// typed each entry shows how many rows match. Clicking an entry selects it and ends the search.
+fn tree_ui(ui: &mut egui::Ui, view: &mut ProfileView) {
+    let query = view.props_search.trim().to_string();
+    let counts: Vec<(&str, usize)> = if query.is_empty() { Vec::new() } else { prop_tree::search(&query).into_iter().map(|(id, r)| (id, r.len())).collect() };
+    let selected = selected_category(view);
+    let mut pick: Option<&'static str> = None;
+    let mut toggle: Option<&'static str> = None;
+    for n in prop_tree::tree() {
+        let folded = view.settings.props_collapsed.iter().any(|c| c == n.id);
+        let mut entries = vec![(&n, 0)];
+        if !folded {
+            entries.extend(n.children.iter().map(|c| (c, 1)));
+        }
+        for (node, depth) in entries {
+            ui.horizontal(|ui| {
+                ui.add_space(14.0 * depth as f32);
+                if !node.children.is_empty() {
+                    if ui.small_button(if folded { "+" } else { "-" }).on_hover_text("Fold / unfold the sub-groups").clicked() {
+                        toggle = Some(node.id);
+                    }
+                } else if depth == 0 {
+                    ui.add_space(22.0);
+                }
+                let mut text = egui::RichText::new(node.title);
+                if !query.is_empty() {
+                    match counts.iter().find(|c| c.0 == node.id) {
+                        Some((_, n)) => text = egui::RichText::new(format!("{} ({n})", node.title)).strong(),
+                        None => text = text.weak(),
+                    }
+                }
+                if ui.selectable_label(node.id == selected && query.is_empty(), text).clicked() {
+                    pick = Some(node.id);
+                }
+            });
+        }
+    }
+    if let Some(id) = toggle {
+        let c = &mut view.settings.props_collapsed;
+        if let Some(i) = c.iter().position(|x| x == id) {
+            c.remove(i);
+        } else {
+            c.push(id.to_string());
+        }
+    }
+    if let Some(id) = pick {
+        view.settings.props_category = id.to_string();
+        view.props_search.clear();
+    }
+}
+
+/// The rows of the selected category.
+fn category_ui(ui: &mut egui::Ui, view: &mut ProfileView) {
+    let id = selected_category(view);
+    let Some(node) = prop_tree::find_node(id) else { return };
+    ui.strong(prop_tree::path_of(id));
+    if id == "backports" {
+        ui.weak("The master switch for the Backports (modern features in 1.6.4). The groups under it hold the single switches; they apply when a world loads.");
+    }
+    let rows = prop_tree::rows_of(id);
+    if rows.is_empty() && node.children.is_empty() {
+        ui.weak("Nothing to set here.");
+    }
+    rows_grid(ui, view, id, &rows);
+    if !node.children.is_empty() {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label("Groups:");
+            for c in &node.children {
+                if ui.button(c.title).clicked() {
+                    view.settings.props_category = c.id.to_string();
+                }
+            }
+        });
+    }
+    if id == "advanced" {
+        other_keys(ui, view, "");
+    }
+}
+
+/// The search results: every category with matching rows, then the matching "other keys".
+fn search_ui(ui: &mut egui::Ui, view: &mut ProfileView) {
+    let query = view.props_search.trim().to_string();
+    let hits = prop_tree::search(&query);
+    let mut open: Option<&'static str> = None;
+    for (id, rows) in &hits {
+        ui.horizontal(|ui| {
+            ui.strong(prop_tree::path_of(id));
+            if ui.small_button("Open").clicked() {
+                open = Some(*id);
+            }
+        });
+        rows_grid(ui, view, id, rows);
+        ui.add_space(8.0);
+    }
+    let f = query.to_lowercase();
+    if view.props.unknown_keys().iter().any(|k| k.to_lowercase().contains(&f)) {
+        other_keys(ui, view, &query);
+    } else if hits.is_empty() {
+        ui.weak(format!("No setting matches \"{query}\" (labels and keys are searched)."));
+    }
+    if let Some(id) = open {
+        view.settings.props_category = id.to_string();
+        view.props_search.clear();
+    }
+}
+
 pub fn properties_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) {
     save_row(ui, view, running);
     ui.separator();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        let vanilla: Vec<KeyDef> = KEYS.to_vec();
-        let extensions: Vec<KeyDef> = props::extension_rows().into_iter().map(|r| r.def).collect();
-        for (title, defs) in [("Server properties (vanilla 1.6.4)", vanilla), ("Extensions of this port (not vanilla)", extensions)] {
-            ui.strong(title);
-            egui::Grid::new(title).num_columns(3).spacing([14.0, 5.0]).striped(true).show(ui, |ui| {
-                for def in &defs {
-                    ui.label(def.key).on_hover_text(def.help);
-                    edit_value(ui, def, &mut view.props);
-                    status_note(ui, def, &view.props);
-                    ui.end_row();
+    ui.horizontal(|ui| {
+        ui.label("Search");
+        ui.add(egui::TextEdit::singleline(&mut view.props_search).hint_text("label or key, in all categories").desired_width(300.0));
+        if !view.props_search.is_empty() && ui.button("Clear").clicked() {
+            view.props_search.clear();
+        }
+    });
+    ui.separator();
+    let height = ui.available_height();
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(200.0);
+            egui::ScrollArea::vertical().id_salt("props-tree").max_height(height).auto_shrink([false, false]).show(ui, |ui| tree_ui(ui, view));
+        });
+        ui.separator();
+        ui.vertical(|ui| {
+            egui::ScrollArea::vertical().id_salt("props-body").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+                if view.props_search.trim().is_empty() {
+                    category_ui(ui, view);
+                } else {
+                    search_ui(ui, view);
                 }
             });
-            ui.add_space(8.0);
-        }
-        ui.strong("Other keys in the file");
-        ui.weak("Keys the table above does not know (a newer extension, your own notes): kept as they are. Edit, remove or add one here.");
-        let unknown = view.props.unknown_keys();
-        egui::Grid::new("other-keys").num_columns(3).spacing([14.0, 5.0]).show(ui, |ui| {
-            for key in &unknown {
-                ui.label(key);
-                let mut v = view.props.get(key).unwrap_or("").to_string();
-                if ui.add(egui::TextEdit::singleline(&mut v).desired_width(280.0)).changed() {
-                    view.props.set(key, &v);
-                }
-                if ui.button("Remove").clicked() {
-                    view.props.remove(key);
-                }
-                ui.end_row();
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut view.new_key).hint_text("key").desired_width(160.0));
-            ui.label("=");
-            ui.add(egui::TextEdit::singleline(&mut view.new_value).hint_text("value").desired_width(200.0));
-            let ok = !view.new_key.trim().is_empty() && !view.new_key.contains(['=', ' ']);
-            if ui.add_enabled(ok, egui::Button::new("Add")).clicked() {
-                let (k, v) = (view.new_key.trim().to_string(), view.new_value.clone());
-                view.props.set(&k, &v);
-                view.new_key.clear();
-                view.new_value.clear();
-            }
         });
     });
 }

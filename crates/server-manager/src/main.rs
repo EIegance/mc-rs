@@ -16,6 +16,7 @@ mod live_tests;
 mod layout;
 mod lists;
 mod profiles;
+mod prop_tree;
 mod props;
 mod ui_content;
 mod ui_ext;
@@ -738,6 +739,7 @@ impl eframe::App for App {
                 Tab::Properties => {
                     if let Some(v) = self.view.as_mut() {
                         ui_props::properties_tab(ui, v, running);
+                        v.persist_settings();
                     }
                 }
                 Tab::Extensions => {
