@@ -1047,7 +1047,8 @@ mod tests {
         let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
         let live = started.world.chunk_map().clone();
         let mut cache = ColumnCache::new();
-        let mut keys: Vec<Key> = live.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))).collect();
+        // (the sections a mesh is made for: those that have blocks)
+        let mut keys: Vec<Key> = live.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))).filter(|k| live[&(k.0, k.2)].sections[k.1 as usize].as_ref().is_some_and(|s| !s.is_empty())).collect();
         keys.sort();
         keys.truncate(400);
         let inputs: Vec<MeshInput> = keys.iter().map(|&k| MeshInput::capture(&live, k, &mut cache)).collect();
