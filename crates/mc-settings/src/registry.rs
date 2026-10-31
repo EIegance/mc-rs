@@ -319,7 +319,7 @@ pub static SETTINGS: &[Setting] = &[
     ends(slider("fps_limit", FrameRate, "Max FPS", 10, 260, 10, "", "", Live), Some(End::GameSetting), Some(End::Unlimited))
         .absent()
         .env(&["MC_GFX_FPS_LIMIT"])
-        .hint("10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings sets the same cap. Game Setting is no cap chosen: Unlimited."),
+        .hint("10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap."),
     choice("frame_limiter", FrameRate, "Frame Limiter", LIMITERS, "smooth", Live)
         .env(&["MC_GFX_FRAME_LIMITER"])
         .hint("Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep."),
