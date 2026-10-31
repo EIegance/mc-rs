@@ -77,9 +77,11 @@ fn a_bare_net_sends_five_chunks_a_tick_and_the_setting_raises_it() {
     assert!(fast.iter().all(|&n| n <= 12), "at most twelve ({fast:?})");
     assert!(fast.contains(&12), "twelve a tick ({fast:?})");
     assert!(fast.len() * 2 < vanilla.len() + 4, "fewer ticks of sending: {} packets against {}", fast.len(), vanilla.len());
-    // the same columns
-    assert_eq!(cols_fast, cols_vanilla, "the window is the same chunks");
-    assert_eq!(cols_fast.len(), ((2 * VIEW + 1) * (2 * VIEW + 1)) as usize);
+    // the whole window both times (the spawn point differs from run to run, the window does not)
+    let want = ((2 * VIEW + 1) * (2 * VIEW + 1)) as usize;
+    assert_eq!((cols_vanilla.len(), cols_fast.len()), (want, want));
+    assert_eq!(vanilla.iter().sum::<usize>(), want);
+    assert_eq!(fast.iter().sum::<usize>(), want);
 }
 
 #[test]

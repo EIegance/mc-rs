@@ -282,6 +282,11 @@ pub static SETTINGS: &[Setting] = &[
         .needs("perf_layer")
         .env(&["MC_FILL_ORDER"])
         .hint("Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you."),
+    slider("chunk_send_rate", Performance, "Chunks Per Tick", 5, 40, 1, "", "12", NextWorld)
+        .integrated("chunk-send-rate")
+        .needs("perf_layer")
+        .env(&["MC_CHUNK_SEND_RATE"])
+        .hint("The server sends this many chunks a player each tick while the world fills in, so it loads faster; vanilla is 5."),
     // ---- Performance > Optimisations (the same picture, faster; the Vulkan-only ones are in Vulkan > Optimisations) ----
     tog("gl_no_error_context", Optimisations, "No-Error Context", "off", Restart)
         .gl()
@@ -584,10 +589,6 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
         .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10."),
-    slider("chunk_send_rate", Gameplay, "Chunks Per Tick", 5, 40, 1, "", "12", NextWorld)
-        .integrated("chunk-send-rate")
-        .env(&["MC_CHUNK_SEND_RATE"])
-        .hint("How many chunks the server sends a player each tick while the world fills in; vanilla is 5. Needs the Performance Layer."),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time."),
