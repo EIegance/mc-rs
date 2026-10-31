@@ -7,7 +7,7 @@ folder with a `rust-extensions.txt` of format 2 (SET-2 / SET-5: the one settings
 screens set is read back from it and a key at its default is not listed):
 
   1. `--open video` with `MC_MENU_DO` steps: the render distance and frame rate sliders of Video Settings; then `--open ext` (the Extensions hub, SET-3)
-     with steps through Performance (Frame Rate..., Vulkan...), Video (Fog, Sky & Clouds... with the curve editor: add, move, remove a point) and
+     with steps through Frame Rate, Performance (Vulkan...), Video (Fog, Sky & Clouds... with the curve editor: add, move, remove a point) and
      Low-End > Particles, Done all the way back;
   2. a second start on the same file, `--open ext:details` / `fog` / `video` / `curve` / ..., one picture each (`--screenshot`): the screens show what step 1 set;
   3. the file the game wrote is checked key by key (and options.txt's `viewDistance`: the preset nearest to the slider), then the same with the OpenGL
@@ -32,8 +32,8 @@ VIDEO_STEPS = ["screen:rd=0.5", "screen:rust", "screen:done", "screen:done"]
 
 # the Extensions hub (SET-3)
 EXT_STEPS = [
-    # Performance > Frame Rate: Frame Limiter (a choice); Performance > Vulkan: Vulkan Tier, a restart-only key
-    "screen:Performance...", "screen:Frame Rate...", "screen:Frame Limiter", "screen:Done", "screen:Vulkan...", "screen:Vulkan Tier", "screen:Done", "screen:Done",
+    # Frame Rate: Frame Limiter (a choice); Performance > Vulkan: Vulkan Tier, a restart-only key
+    "screen:Frame Rate...", "screen:Frame Limiter", "screen:Done", "screen:Performance...", "screen:Vulkan...", "screen:Vulkan Tier", "screen:Done", "screen:Done",
     # Video > Fog, Sky & Clouds: two toggles, then the fog: preset start, the scale, then the curve editor (its first edit makes the mode a custom curve)
     "screen:Video...", "screen:Fog, Sky & Clouds...", "screen:Sky", "screen:Clouds", "screen:Fog Mode", "screen:Fog Start", "screen:Fog Scale=0.4", "screen:Edit Fog Curve...",
     "screen:add:0.5,0.9", "screen:add:0.8,0.2", "screen:move:1,0.3,0.5", "screen:remove:2", "screen:done", "screen:Done",  # (Fog, Sky & Clouds)

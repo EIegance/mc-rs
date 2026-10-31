@@ -35,8 +35,9 @@ pub static PAGES: &[Page] = &[
     page(FogSkyClouds, "Fog, Sky & Clouds", Some(Video), "Fog, Sky & Clouds..."),
     page(Details, "Details", Some(Video), "Details..."),
     page(Fixes, "Fixes", Some(Video), "Fixes..."),
+    // (Frame Rate is a button of the hub, two clicks from Options: the cap, the limiter and the Video Settings slider)
+    page(FrameRate, "Frame Rate", None, "Frame Rate..."),
     page(Performance, "Performance", None, "Performance..."),
-    page(FrameRate, "Frame Rate", Some(Performance), "Frame Rate..."),
     page(Optimisations, "Optimisations", Some(Performance), "Optimisations..."),
     page(Vulkan, "Vulkan", Some(Performance), "Vulkan..."),
     page(VulkanOptimisations, "Vulkan Optimisations", Some(Performance), "Vulkan Optimisations..."),
@@ -314,11 +315,11 @@ pub static SETTINGS: &[Setting] = &[
         .shown(Shown::With("section_graph"))
         .env(&["MC_GFX_SECTION_GRAPH_GL"])
         .hint("The same with OpenGL, which then no longer makes the original's exact draw calls."),
-    // ---- Performance > Frame Rate ----
+    // ---- Frame Rate ----
     ends(slider("fps_limit", FrameRate, "Max FPS", 10, 260, 10, "", "", Live), Some(End::GameSetting), Some(End::Unlimited))
         .absent()
         .env(&["MC_GFX_FPS_LIMIT"])
-        .hint("10 to 260 frames a second, or Unlimited; Game Setting follows Max Framerate in Video Settings."),
+        .hint("10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings sets the same cap. Game Setting is no cap chosen: Unlimited."),
     choice("frame_limiter", FrameRate, "Frame Limiter", LIMITERS, "smooth", Live)
         .env(&["MC_GFX_FRAME_LIMITER"])
         .hint("Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep."),

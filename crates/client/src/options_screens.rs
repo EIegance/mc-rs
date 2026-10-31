@@ -129,9 +129,9 @@ pub struct VideoOptionsScreen {
 
 impl VideoOptionsScreen {
     /// Vanilla's Video Settings in reading order (two columns, 24 px apart), the same list in both modes (`options::vanilla_menus`). With the
-    /// Rust client the render distance is a slider (2 to 16 chunks with OpenGL, 2 to 32 with Vulkan; decision 5b.2). Max Framerate stays a
-    /// vanilla button: touching it releases the `fps_limit` an extension sets ([`Self::released_by`]). SET-4 took the Max FPS slider off this
-    /// screen (it is on Extensions > Performance > Frame Rate); the fourteen vanilla cells are full, so "Rust Graphics..." is in the row below.
+    /// Rust client the render distance is a slider (2 to 16 chunks with OpenGL, 2 to 32 with Vulkan; decision 5b.2). Max Framerate is a slider
+    /// of the `fps_limit` key in place of vanilla's three-way button (always, no setting; `fps_slider.rs`). The Frame Rate page of Extensions has the other frame rate rows; the fourteen
+    /// vanilla cells are full, so "Rust Graphics..." is in the row below.
     const SLOTS: [Opt; 14] = [
         Opt::Graphics,
         Opt::RenderDistance,
@@ -161,12 +161,6 @@ impl VideoOptionsScreen {
         (id == Self::RUST_GRAPHICS).then_some(mc_settings::PageId::Video)
     }
 
-    /// The extension key a touched vanilla button releases (the override is released, so the button never looks dead). Render Distance needs
-    /// none: its slider writes the key itself, and a preset distance removes `render_distance_gl` (`gfx_options::render_distance_edit`).
-    fn released_by(id: i32) -> Option<&'static str> {
-        (id == Opt::FramerateLimit.id()).then_some("fps_limit")
-    }
-
     /// The hover text of a button the Rust client changed or added. Extra hint text is an option (Option Hints, off by default).
     fn tip(id: i32) -> Option<String> {
         if !crate::settings_store::option_hints() {
@@ -189,7 +183,15 @@ impl Screen for VideoOptionsScreen {
         // is64BitJava: the port is a 64-bit program, so the far-render-distance warning never shows
         for (i, &o) in Self::SLOTS.iter().enumerate() {
             let i = i as i32;
-            self.base.buttons.push(option_widget(ctx, o, w2 - 155 + i % 2 * 160, height / 7 + 24 * (i >> 1)));
+            let (x, y) = (w2 - 155 + i % 2 * 160, height / 7 + 24 * (i >> 1));
+            if o == Opt::FramerateLimit {
+                // the Max Framerate slider in place of vanilla's three-way button: a slider of the `fps_limit` key
+                let limit = crate::fps_slider::shown();
+                let text = crate::fps_slider::text(&ctx.lang.translate("options.framerateLimit"), limit);
+                self.base.buttons.push(Button::slider(o.id(), x, y, &text, crate::fps_slider::pos_of(limit)));
+                continue;
+            }
+            self.base.buttons.push(option_widget(ctx, o, x, y));
         }
         if crate::options::vanilla_menus() {
             self.base.buttons.push(Button::new(200, w2 - 100, h6 + 168, &ctx.lang.translate("gui.done")));
@@ -221,9 +223,6 @@ impl Screen for VideoOptionsScreen {
             if let Some(page) = Self::opens(id) {
                 ctx.options.save();
                 return Action::Open(Box::new(crate::settings_screens::SettingsScreen::page(page)));
-            }
-            if let Some(key) = Self::released_by(id) {
-                crate::gfx_options::edit(key, None);
             }
             if ctx.options.gui_scale != scale {
                 return Action::Reinit; // init again with the new scaled size
@@ -296,9 +295,7 @@ mod video_tests {
     }
 
     #[test]
-    fn touching_max_framerate_releases_the_fps_override() {
-        assert_eq!(VideoOptionsScreen::released_by(Opt::FramerateLimit.id()), Some("fps_limit"));
-        assert_eq!(VideoOptionsScreen::released_by(Opt::RenderDistance.id()), None);
+    fn render_distance_presets_release_their_key() {
         // the render distance: a preset distance removes the key (the override is released), an exact one is written
         assert_eq!(crate::gfx_options::render_distance_edit(8, false).2, None);
         assert_eq!(crate::gfx_options::render_distance_edit(5, false).2.as_deref(), Some("5"));
