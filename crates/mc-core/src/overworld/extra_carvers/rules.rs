@@ -76,21 +76,16 @@ impl Split {
 
 /// Calls `f` with the index of every non-zero byte of `v`, ascending (eight bytes at a time skip the zeros).
 fn for_nonzero(v: &[u8], mut f: impl FnMut(usize)) {
-    let mut chunks = v.chunks_exact(8);
-    let mut base = 0;
-    for c in &mut chunks {
-        if u64::from_ne_bytes(c.try_into().expect("8 bytes")) != 0 {
-            for (k, &b) in c.iter().enumerate() {
-                if b != 0 {
-                    f(base + k);
-                }
+    for (ci, c) in v.chunks(8).enumerate() {
+        if let Ok(w) = <[u8; 8]>::try_from(c) {
+            if u64::from_ne_bytes(w) == 0 {
+                continue;
             }
         }
-        base += 8;
-    }
-    for (k, &b) in chunks.remainder().iter().enumerate() {
-        if b != 0 {
-            f(base + k);
+        for (k, &b) in c.iter().enumerate() {
+            if b != 0 {
+                f(ci * 8 + k);
+            }
         }
     }
 }

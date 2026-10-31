@@ -108,11 +108,13 @@ enum Kept {
 }
 
 /// The newest carves, oldest first. Output never depends on it: an entry is exactly what the carve would make again.
-static MEMO: std::sync::Mutex<std::collections::VecDeque<((u64, i32, i32), Kept)>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+static MEMO: std::sync::Mutex<MemoList> = std::sync::Mutex::new(std::collections::VecDeque::new());
+/// The memo's entries, oldest first, by (config fingerprint, cx, cz).
+type MemoList = std::collections::VecDeque<((u64, i32, i32), Kept)>;
 /// The most chunks the carve memo holds (a `Carved` entry is 32 KiB).
 const MEMO_CAP: usize = 96;
 
-fn memo_lock() -> std::sync::MutexGuard<'static, std::collections::VecDeque<((u64, i32, i32), Kept)>> {
+fn memo_lock() -> std::sync::MutexGuard<'static, MemoList> {
     MEMO.lock().unwrap_or_else(|e| e.into_inner())
 }
 
