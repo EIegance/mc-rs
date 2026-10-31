@@ -2069,6 +2069,40 @@ mod tests {
         assert!(tmp.path().join("world").join("players").join("McLocal.dat").exists(), "the player was saved as the server stopped");
     }
 
+    /// The backports the integrated server runs reach the mesher's process-wide switch (`render::set` on the `MCRS|Ext` announcement).
+    #[test]
+    fn a_local_connection_announces_the_backports_to_the_mesher() {
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = host_config(tmp.path());
+        cfg.backports = mc_backports::Backports::all();
+        let handle = mc_server::integrated::IntegratedServer::spawn(mc_server::integrated::IntegratedConfig::new(cfg, "McLocal"));
+        let pipe = handle.pipe.clone();
+        let give_up = Instant::now() + Duration::from_secs(180);
+        while !pipe.is_ready() {
+            assert!(Instant::now() < give_up, "the server never became ready (error {:?})", pipe.error());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        loop {
+            assert!(Instant::now() < give_up, "no login packet (error {:?})", pipe.error());
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        let mut world = live_client_world();
+        while !remote.backports.is(mc_backports::Feature::WitherRose) {
+            assert!(Instant::now() < give_up, "no announcement (bits {:#x}): {:?}", remote.backports.bits(), remote.log);
+            remote.tick(&mut world);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(mc_core::bp_ext::render::current().is(mc_backports::Feature::WitherRose), "the mesher's switch (bits {:#x})", mc_core::bp_ext::render::current().bits());
+        remote.disconnect();
+        handle.join().expect("the server thread ends cleanly");
+    }
+
     /// K1: the skins of two Rust players cross a published game. The owner (memory pipe) uploads at its login; the guest (socket) joins
     /// later and is sent the owner's skin when it registers; the owner then receives the guest's. A vanilla-like guest (it never sends
     /// `REGISTER`) gets nothing, and what it uploads is dropped.

@@ -26,9 +26,28 @@ pub mod tools;
 /// Sets the process-wide switches of the backports whose items and recipes are read where no world is at hand (the huge mushroom and sponge subtypes,
 /// the fishing enchantments): the server calls it when it starts with its set, a client with the set its server announced (and with none when it joins a
 /// server over the network, until the announcement comes).
+///
+/// The mesher's set ([`render`]) is set here too, so a server in this process (the integrated one) sets it when it opens, not only when its client's
+/// `MCRS|Ext` announcement arrives (the pot's wither rose and the other mesher reads depend on it).
 pub fn set_process_flags(b: mc_backports::Backports) {
     mushroom::set_subtypes(b.is(mc_backports::Feature::MushroomSilk));
     sponge::set_active(b.is(mc_backports::Feature::Sponge));
     fishing::set_enchants_active(b.is(mc_backports::Feature::FishingEnchants));
     blocks::set_active(b);
+    render::set(b);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_process_flags_set_the_mesher_switch_as_well() {
+        // (a server in this process, the integrated one, sets the flags and no announcement follows: the mesher reads the set of its server)
+        let rose = mc_backports::Backports::none().with(mc_backports::Feature::WitherRose, true);
+        set_process_flags(rose);
+        assert!(render::current().is(mc_backports::Feature::WitherRose), "the mesher's switch is on");
+        set_process_flags(mc_backports::Backports::none());
+        assert!(!render::current().is(mc_backports::Feature::WitherRose), "and off again with none");
+    }
 }
