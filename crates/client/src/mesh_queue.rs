@@ -201,16 +201,31 @@ impl MeshQueue {
 
     /// Moves the held sections `limits` lets go (or held for `max_hold`) into the dirty list, with the `seq` they were marked with.
     /// A section within 16 blocks is never held (`compileChunks` takes those at once). Returns how many were released.
+    ///
+    /// While chunks are still arriving (`limits.flow`) a section also waits for the columns round its own (`ring_ready(x, z)`: the column is
+    /// loaded, or will never come): a section compiled before its neighbours arrive is compiled again when they do (their arrival marks the
+    /// border), which was 2.6 compiles a section in a 12-chunk fill. Once the arrivals stop, or after `max_hold`, it goes whatever the ring is.
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
-    pub fn release_held(&mut self, now: std::time::Instant, cam: (f64, f64, f64), limits: &crate::fill_gate::Limits, max_hold: std::time::Duration) -> usize {
+    pub fn release_held(&mut self, now: std::time::Instant, cam: (f64, f64, f64), limits: &crate::fill_gate::Limits, max_hold: std::time::Duration, ring_ready: &dyn Fn(i32, i32) -> bool) -> usize {
         let Some(g) = self.gate.as_ref() else { return 0 };
         if g.held.is_empty() {
             return 0;
         }
         let mut go: Vec<(u64, Key)> = Vec::new();
+        // (a column's answer is the same for its sections)
+        let mut ring: HashMap<(i32, i32), bool> = HashMap::default();
         for (&key, &(seq, since)) in &g.held {
             let d2 = Self::squared_distance(key, cam);
-            if d2 <= 256.0 || now.duration_since(since) >= max_hold || limits.releases((d2 as f64).sqrt(), self.is_visible(key)) {
+            if d2 <= 256.0 || now.duration_since(since) >= max_hold {
+                go.push((seq, key));
+                continue;
+            }
+            if !limits.releases((d2 as f64).sqrt(), self.is_visible(key)) {
+                continue;
+            }
+            let ready = !limits.flow
+                || *ring.entry((key.0, key.2)).or_insert_with(|| (-1..=1).all(|dz| (-1..=1).all(|dx| ring_ready(key.0 + dx, key.2 + dz))));
+            if ready {
                 go.push((seq, key));
             }
         }
@@ -1534,7 +1549,7 @@ mod tests {
                     }
                     _ => {
                         let cam = (rng.next_double() * 16.0 * span as f64 - 8.0 * span as f64, rng.next_double() * 300.0, rng.next_double() * 16.0 * span as f64 - 8.0 * span as f64);
-                        a.release_held(now(), cam, &open(), crate::fill_gate::MAX_HOLD);
+                        a.release_held(now(), cam, &open(), crate::fill_gate::MAX_HOLD, &|_, _| true);
                         assert_eq!(a.held_len(), 0);
                         assert_eq!(a.keys(), b.keys(), "round {round} step {step}: dirty lists");
                         let (ra, rb) = (a.take_next(cam, false), b.take_next(cam, false));
@@ -1567,12 +1582,12 @@ mod tests {
         assert_eq!((m.len(), m.held_len()), (0, 3), "everything is new: held until released");
         assert!(m.gate_flow(now()) && m.gate_busy(now()));
         // the two within 16 blocks go whatever the limits say; 'far' (48 blocks away, the limit is 20) is held
-        assert_eq!(m.release_held(now(), cam, &closed, crate::fill_gate::MAX_HOLD), 2);
+        assert_eq!(m.release_held(now(), cam, &closed, crate::fill_gate::MAX_HOLD, &|_, _| true), 2);
         assert_eq!((m.len(), m.held_len()), (2, 1));
         assert_eq!(m.keys(), vec![near, mid], "the order of the marks");
         // held long enough: released
         let later = now() + crate::fill_gate::MAX_HOLD;
-        assert_eq!(m.release_held(later, cam, &closed, crate::fill_gate::MAX_HOLD), 1);
+        assert_eq!(m.release_held(later, cam, &closed, crate::fill_gate::MAX_HOLD, &|_, _| true), 1);
         assert_eq!(m.held_len(), 0);
         // a section that was compiled is marked at once, gate or not
         let (out, _) = m.take_next(cam, false);
@@ -1642,6 +1657,13 @@ mod tests {
     /// faster than chunks arrive). Returns, per column, the index of the pick that first compiled one of its sections, and
     /// the squared distance of the column from the camera's.
     fn simulate_fill(gate: bool, known_window: bool, slack: f64, per_frame: usize) -> (Vec<f64>, Vec<f64>) {
+        let (t, d, _) = simulate_fill_ring(gate, known_window, slack, per_frame, false, 5);
+        (t, d)
+    }
+
+    /// [`simulate_fill`] with the ring rule on or off and `per_tick` chunks arriving a tick; also returns the totals
+    /// `(compiles of loaded sections, frames until nothing is dirty or held, distinct sections compiled)`.
+    fn simulate_fill_ring(gate: bool, known_window: bool, slack: f64, per_frame: usize, ring: bool, per_tick: usize) -> (Vec<f64>, Vec<f64>, (usize, usize, usize)) {
         use crate::fill_gate;
         let v = 10;
         let cam = (8.0, 80.0, 8.0);
@@ -1657,6 +1679,7 @@ mod tests {
         let mut loaded: HashSet<(i32, i32)> = HashSet::default();
         let mut first: HashMap<(i32, i32), usize> = HashMap::default();
         let mut picked = 0usize;
+        let mut distinct: HashSet<Key> = HashSet::default();
         let mut next = 0;
         let (mut frames_used, mut most) = (0, 0);
         for frame in 0..2000 {
@@ -1664,7 +1687,7 @@ mod tests {
             let t = t0 + std::time::Duration::from_millis(10 * frame as u64);
             m.fake_now = Some(t);
             if frame % 5 == 0 {
-                for _ in 0..5 {
+                for _ in 0..per_tick {
                     if next < order.len() {
                         let (x, z) = order[next];
                         next += 1;
@@ -1680,7 +1703,9 @@ mod tests {
                     m.gate_confirm(s.extent);
                 }
                 let limits = fill_gate::Limits { slack, ..s.limits };
-                m.release_held(t, cam, &limits, fill_gate::MAX_HOLD);
+                let confirmed = m.gate_confirmed();
+                let ready = |x: i32, z: i32| !ring || loaded.contains(&(x, z)) || (confirmed > 0 && x.abs().max(z.abs()) > confirmed);
+                m.release_held(t, cam, &limits, fill_gate::MAX_HOLD, &ready);
             }
             let mut left = per_frame;
             let picked_before = picked;
@@ -1692,6 +1717,7 @@ mod tests {
                     if loaded.contains(&(k.0, k.2)) {
                         first.entry((k.0, k.2)).or_insert(picked);
                         picked += 1;
+                        distinct.insert(k);
                     }
                     m.compiled(k, false);
                 }
@@ -1705,7 +1731,23 @@ mod tests {
         let cols: Vec<(i32, i32)> = order.clone();
         let t: Vec<f64> = cols.iter().map(|c| first[c] as f64).collect();
         let d: Vec<f64> = cols.iter().map(|&(x, z)| (x * x + z * z) as f64).collect();
-        (t, d)
+        (t, d, (picked, frames_used, distinct.len()))
+    }
+
+    /// The ring rule: the sections of a fill are compiled once their neighbour columns are there, not again when each of the neighbours arrives
+    /// (2.6 compiles a section without it), and the fill is not later than the arrivals plus the gate's own wait. The same window arriving at
+    /// five and at twelve chunks a tick.
+    #[test]
+    fn a_section_waits_for_its_ring_and_is_compiled_about_once() {
+        for per_tick in [5, 12] {
+            let (_, _, (without, frames_without, distinct)) = simulate_fill_ring(true, false, crate::fill_gate::SLACK, usize::MAX, false, per_tick);
+            let (_, _, (with, frames_with, distinct_with)) = simulate_fill_ring(true, false, crate::fill_gate::SLACK, usize::MAX, true, per_tick);
+            eprintln!("{per_tick} chunks a tick: compiles {without} -> {with} ({distinct} sections), frames {frames_without} -> {frames_with}");
+            assert_eq!(distinct, distinct_with, "the same sections are compiled in the end");
+            assert!(with * 10 < without * 7, "the ring rule saves at least 30% of the compiles ({without} -> {with})");
+            assert!(with < distinct * 14 / 10, "about once a section ({with} for {distinct})");
+            assert!(frames_with <= frames_without + 60, "the fill is not much later ({frames_without} -> {frames_with} frames)");
+        }
     }
 
     /// The point of the gate: with it, a fast mesher fills in nearest first (a disc) as vanilla's backlog does; without it the
