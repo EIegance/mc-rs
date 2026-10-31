@@ -393,5 +393,8 @@ mod tests {
         let (_, _, empty) = mesh_of(&world_of(&[((0, 0, 0), 140, 0)]), 140, rose_on);
         let (_, _, rose) = mesh_of(&world_of(&[((0, 0, 0), 140, 12)]), 140, rose_on);
         assert_eq!(rose, empty + 16, "the cross of the rose in the pot ({empty} empty, {rose} with the rose)");
+        // with the switch off, metadata 12 is an empty pot as in 1.6.4: the same quads as metadata 0
+        let (_, _, off) = mesh_of(&world_of(&[((0, 0, 0), 140, 12)]), 140, none);
+        assert_eq!(off, empty, "no rose with the switch off");
     }
 }
