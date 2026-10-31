@@ -324,7 +324,7 @@ mod tests {
         m.state = HookState::Bobbing;
         assert_eq!(render_lift(&m, 0.5), FLOAT_LIFT, "floating: lifted so most of the sprite is above the water");
         // the sprite is half a block: its bottom stays under the surface by a little and its top is well above it
-        assert!(FLOAT_LIFT > 0.0 && FLOAT_LIFT < 0.25 && FLOAT_LIFT + 0.25 > 0.3);
+        const { assert!(FLOAT_LIFT > 0.0 && FLOAT_LIFT < 0.25 && FLOAT_LIFT + 0.25 > 0.3) };
         m.biting = true;
         let mut last = render_lift(&m, 0.0);
         assert!(last <= FLOAT_LIFT);
@@ -356,7 +356,7 @@ mod tests {
         assert!(trail_points(0.0, 0.0, 0.3, 0.0).is_empty());
         assert!(trail_points(2.0, 2.0, 2.0, 2.0).is_empty());
         // the fish starts further out than modern's 8 blocks at most (80 ticks)
-        assert!(80.0 * FISH_BLOCKS_PER_TICK > 8.0 && 20.0 * FISH_BLOCKS_PER_TICK >= 3.0);
+        const { assert!(80.0 * FISH_BLOCKS_PER_TICK > 8.0 && 20.0 * FISH_BLOCKS_PER_TICK >= 3.0) };
     }
 
     #[test]

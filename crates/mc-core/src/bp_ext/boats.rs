@@ -287,7 +287,7 @@ mod tests {
         // the vertical velocity is zero where the hull's bottom is REST_DEPTH under the surface (1.6.4's float height, not modern's 0.39)
         let (_, vy) = float(Status::InWater, REST_DEPTH, 0.0, 0.6, 0.0, LAND_FRICTION, false);
         assert!(vy.abs() < 1e-9, "{vy}");
-        assert!(REST_DEPTH < 0.65 * 0.6 - 0.3, "well above modern's resting depth");
+        const { assert!(REST_DEPTH < 0.65 * 0.6 - 0.3) }; // well above modern's resting depth
         // lower it and it rises, raise it and it sinks
         assert!(float(Status::InWater, 0.6, 0.0, 0.6, 0.0, LAND_FRICTION, false).1 > 0.0);
         assert!(float(Status::InWater, 0.01, 0.0, 0.6, 0.0, LAND_FRICTION, false).1 < 0.0);
