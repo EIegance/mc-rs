@@ -30,9 +30,9 @@ fn walk(env: Env) -> Vec<(PageId, Vec<Item>)> {
 }
 
 #[test]
-fn the_hub_is_the_seven_categories_in_order() {
+fn the_hub_is_the_eight_categories_in_order() {
     let titles = |env| hub_items(env).iter().map(|i| item_text(i, env, &Values::default())).collect::<Vec<_>>();
-    let want = ["Video...", "Performance...", "Low-End...", "Music & Sounds...", "Quality of Life...", "Gameplay...", "Advanced..."];
+    let want = ["Video...", "Frame Rate...", "Performance...", "Low-End...", "Music & Sounds...", "Quality of Life...", "Gameplay...", "Advanced..."];
     for env in ENVS {
         assert_eq!(titles(env), want, "{env:?}");
     }

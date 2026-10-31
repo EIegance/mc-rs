@@ -2510,7 +2510,7 @@ impl Game {
         if self.remote.is_some() && self.body.is_some() && !self.is_dead() {
             self.pick_trace(cam);
         }
-        self.update_chunks(ctx.options.fps_limit, cam, &frustum);
+        self.update_chunks(crate::fps_slider::chunk_mode(crate::gfx_options::current().fps_limit), cam, &frustum);
         crate::frame_log::lap("l_update");
         if cam.1 < 128.0 {
             if sky_in_clouds {

@@ -193,6 +193,11 @@ impl Button {
     fn set_slider(&mut self, ctx: &mut Ctx, value: f32) {
         self.slider = Some(value);
         if let Some(o) = crate::options::Opt::by_id(self.id) {
+            if o == crate::options::Opt::FramerateLimit {
+                // (the Max Framerate slider of Video Settings, `fps_slider.rs`: it edits the `fps_limit` key)
+                self.message = crate::fps_slider::on_slide(&ctx.lang.translate("options.framerateLimit"), value);
+                return;
+            }
             ctx.options.set_float(o, value);
             self.message = ctx.options.get_as_string(o, &ctx.lang);
         }
