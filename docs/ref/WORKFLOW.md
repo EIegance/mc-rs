@@ -55,6 +55,9 @@ other big docs whole.
   Caveat: the PC's `oracle/golden` lacks goldens the Oracle VM holds (bonus chest, nbtfuzz, ~15 mc-server `oracle_*`
   suites as of 2026-10-28): in PC mode tests of mc-core / mc-server then fail with "N golden file(s) are missing on this PC";
   use the VM mode (Azure holds the PC's set, Oracle the full one) for those crates.
+- Flake gate (VM mode, `preland.py`): a `#[test]` fn NEW or CHANGED on the branch runs 3 times on the VM; a failed run prints
+  `FLAKY: <test> passed k/3` and fails. `tools/flaky_tests.txt` lists known-flaky tests (`crate/test  # reason, date`; a reason is required).
+  A listed test that fails is re-run once, alone: it prints `RETRIED` and passes if the rerun passes.
 - `python -I tools/scripts/land.py <branch> [<branch> ...]`: merge, regenerate NOT_PORTED, then the check: skipped when
   the merged tree has a stamp (one branch based on the current main: `check OK (stamp)`), else `preland.py --quick --vm azure`
   on the merged main (the VM; PC mode `--local --deps` when no VM answers, `--local` or `MCR_LOCAL=1`), push. One line: `LANDED <sha>: ..., check OK, screens
