@@ -288,7 +288,7 @@ impl Stamp {
                 if data.len() != w * h * 2 {
                     return Err(format!("a {w} x {h} height stamp holds {} bytes of samples (got {})", w * h * 2, data.len()));
                 }
-                let samples = data.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+                let samples = data.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect();
                 Ok(Stamp::new(Shape::Height { w, h, cell, unit, samples }))
             }
             1 => {
@@ -321,7 +321,7 @@ impl Stamp {
                     return Err(format!("a path of {count} points holds {} bytes (got {})", count * 16, data.len()));
                 }
                 let mut points = Vec::new();
-                for c in data.chunks_exact(16) {
+                for c in data.as_chunks::<16>().0 {
                     let f = |i: usize| f32::from_le_bytes([c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]]);
                     let p = PathPoint { x: f(0), y: f(1), z: f(2), radius: f(3) };
                     if ![p.x, p.y, p.z, p.radius].iter().all(|v| v.is_finite()) || p.x.abs() > 512.0 || p.y.abs() > 512.0 || p.z.abs() > 512.0 || !(0.5..=16.0).contains(&p.radius) {
