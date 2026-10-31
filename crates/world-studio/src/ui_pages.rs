@@ -81,8 +81,43 @@ impl Cx<'_> {
     }
 }
 
+thread_local! {
+    /// The version stamp of the document the page counts are for, and the counts found so far (see [`set_stats_stamp`]).
+    static STATS: std::cell::RefCell<(Option<String>, Vec<(Page, (usize, usize))>)> = const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
+/// Sets what the counts of [`page_stats`] depend on (the document's hash, the vanilla base, the issues): while the stamp stays the same
+/// the counts are kept, not worked out again for every page on every frame (the sidebar asks for each page twice per frame, and one count
+/// walks every field of the schema). `None` (the tests, anything without a stamp) counts afresh every time.
+pub fn set_stats_stamp(stamp: Option<String>) {
+    STATS.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.0 != stamp || stamp.is_none() {
+            s.1.clear();
+            s.0 = stamp;
+        }
+    });
+}
+
 /// How many values of a page differ from vanilla, and how many problems the page's rows show.
 pub fn page_stats(page: Page, cx: &Cx) -> (usize, usize) {
+    if let Some(hit) = STATS.with(|s| {
+        let s = s.borrow();
+        s.0.as_ref().and_then(|_| s.1.iter().find(|(p, _)| *p == page).map(|(_, v)| *v))
+    }) {
+        return hit;
+    }
+    let counted = page_stats_uncached(page, cx);
+    STATS.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.0.is_some() {
+            s.1.push((page, counted));
+        }
+    });
+    counted
+}
+
+fn page_stats_uncached(page: Page, cx: &Cx) -> (usize, usize) {
     if page == Page::Surface {
         // (WG-F1: the entries of the three placement lists, and the problems on them or on the biomes)
         let problems = cx.issues.iter().filter(|i| i.path.starts_with("layers.placements") || i.path.starts_with("layers.rare_variants") || i.path.starts_with("layers.sub_biomes")).count();
@@ -801,6 +836,30 @@ mod tests {
         assert!(!cx.changed("decorators[0].tree_attempts"));
         assert!(!cx.changed("terrain.sea_level"));
         assert!(cx.vanilla_value("ores[99].size").is_none());
+    }
+
+    #[test]
+    fn page_counts_are_kept_while_the_stamp_stays_and_made_again_when_it_moves() {
+        let vanilla = gen_value(&GenConfig::default());
+        let mut cfg = WorldgenConfig::vanilla();
+        cfg.gen.carvers.caves.rarity = 3.0;
+        let one = gen_value(&cfg.gen);
+        cfg.gen.carvers.lava_level = 12;
+        let two = gen_value(&cfg.gen);
+        // without a stamp every call counts afresh
+        set_stats_stamp(None);
+        assert_eq!(page_stats(Page::Caves, &cx_of(&one, &vanilla, &[])).0, 1);
+        assert_eq!(page_stats(Page::Caves, &cx_of(&two, &vanilla, &[])).0, 2);
+        // with one, the counts of the stamp's document are kept ...
+        set_stats_stamp(Some("a".into()));
+        assert_eq!(page_stats(Page::Caves, &cx_of(&one, &vanilla, &[])).0, 1);
+        assert_eq!(page_stats(Page::Caves, &cx_of(&two, &vanilla, &[])).0, 1, "kept: the stamp did not move");
+        set_stats_stamp(Some("a".into()));
+        assert_eq!(page_stats(Page::Caves, &cx_of(&two, &vanilla, &[])).0, 1, "the same stamp again keeps them");
+        // ... and counted again when it moves
+        set_stats_stamp(Some("b".into()));
+        assert_eq!(page_stats(Page::Caves, &cx_of(&two, &vanilla, &[])).0, 2);
+        set_stats_stamp(None);
     }
 
     #[test]

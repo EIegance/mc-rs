@@ -64,6 +64,8 @@ pub struct MapView {
     last_build: Instant,
     legend: Vec<(u8, f64)>,
     legend_key: (u64, ChunkRect),
+    /// The chunks of the view that have their colours / their heights, for the status line (counted again only when the cache or the view changed).
+    loaded_key: ((u64, ChunkRect), (usize, usize)),
     rarity_side: usize,
     rarity: Option<RarityRun>,
     rarity_done: Option<(u64, Rarity, f64)>,
@@ -101,6 +103,7 @@ impl MapView {
             last_build: Instant::now(),
             legend: Vec::new(),
             legend_key: (u64::MAX, ChunkRect { x0: 0, z0: 0, x1: -1, z1: -1 }),
+            loaded_key: ((u64::MAX, ChunkRect { x0: 0, z0: 0, x1: -1, z1: -1 }), (0, 0)),
             rarity_side: 2,
             rarity: None,
             rarity_done: None,
@@ -451,7 +454,10 @@ impl MapView {
         }
 
         // status
-        let (lb, lh) = self.engine.loaded(vrect);
+        if self.loaded_key.0 != (self.engine.revision, vrect) {
+            self.loaded_key = ((self.engine.revision, vrect), self.engine.loaded(vrect));
+        }
+        let (lb, lh) = self.loaded_key.1;
         let n = vrect.count();
         let t = self.engine.timing;
         let mut status = format!("{lb}/{n} chunks coloured, {lh}/{n} shaded");

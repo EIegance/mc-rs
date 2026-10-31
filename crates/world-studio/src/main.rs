@@ -1139,6 +1139,9 @@ impl App {
         self.publish_profiles(ctx);
         self.shell.publish_flags(ctx);
 
+        // (the sidebar's and the summary's page counts are worked out once per edit, not once per frame)
+        ui_pages::set_stats_stamp(Some(format!("{}|{:?}|{}|{}", self.editor.hash(), self.vanilla.0, self.editor.issues().len(), self.reg_ids.len())));
+
         let p = theme::palette(self.dark);
         if self.applied_dark != Some(p.dark) {
             theme::apply(ctx, p);
