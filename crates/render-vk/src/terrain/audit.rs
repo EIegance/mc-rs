@@ -256,7 +256,7 @@ mod tests {
             assert!(steps <= BOOK_EVERY.max(1), "{slots} slots took {steps} steps");
         }
         // a cursor past the end (the book shrank) starts again
-        assert_eq!(step_of(500, 100), (0, 100, 0));
+        assert_eq!(step_of(500, 100), (0, 64, 64));
     }
 
     #[test]
