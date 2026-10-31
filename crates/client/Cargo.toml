@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 # The performance layer (docs/PERF.md round 2): the sandbox's chunk generation ahead on worker threads. Off by default.
-perf-layer = ["mc-core/perf-layer"]
+perf-layer = ["mc-core/perf-layer", "mc-server/perf-layer"]
 # MC_PROFILE=<dir>: the perf probe's sampling profiler on the main thread (src/profile.rs). Off by default.
 perf-probe = []
 # Slice M1: a counting global allocator for `MC_MEMSTAT=1` (the live heap bytes in its lines). Off by default.
