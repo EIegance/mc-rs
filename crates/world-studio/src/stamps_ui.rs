@@ -221,7 +221,7 @@ fn num_row(ui: &mut Ui, edit: bool, label: &str, tip: &str, v: &mut f64, lo: f64
 
 /// Editor of a scatter list. `terrain` = heightfield stamps (else cave volumes and paths). `owner` / `first_index` number the placements (the
 /// same numbers the generator uses; the map markers draw exactly what it places). Returns true when `list` changed.
-pub fn scatter_rows(ui: &mut Ui, id: impl std::hash::Hash + Copy, edit: bool, list: &mut Vec<StampScatter>, terrain: bool, owner: u64, first_index: u32) -> bool {
+pub fn scatter_rows(ui: &mut Ui, id: impl std::hash::Hash + Copy + std::fmt::Debug, edit: bool, list: &mut Vec<StampScatter>, terrain: bool, owner: u64, first_index: u32) -> bool {
     let mut changed = false;
     let k: Vec<Known> = known().into_iter().filter(|x| (x.kind == StampKind::Height) == terrain).collect();
     if list.is_empty() {
@@ -345,7 +345,7 @@ pub fn carver_owner(i: usize) -> u64 {
 }
 
 /// The scatter list of a document path (`band_biomes[2].stamps`) as ops.
-pub fn scatter_section(ui: &mut Ui, id: impl std::hash::Hash + Copy, edit: bool, doc: &Value, path: &str, terrain: bool, owner: u64, first_index: u32, ops: &mut Vec<Op>) {
+pub fn scatter_section(ui: &mut Ui, id: impl std::hash::Hash + Copy + std::fmt::Debug, edit: bool, doc: &Value, path: &str, terrain: bool, owner: u64, first_index: u32, ops: &mut Vec<Op>) {
     let mut list: Vec<StampScatter> = crate::model::get(doc, path).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     if scatter_rows(ui, id, edit, &mut list, terrain, owner, first_index) {
         ops.push(Op::Set(path.to_string(), serde_json::to_value(&list).unwrap_or(Value::Null)));
