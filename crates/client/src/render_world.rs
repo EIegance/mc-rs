@@ -1194,7 +1194,7 @@ impl WorldRenderer {
     /// may be used.
     fn audit_graph(&mut self, view: &GraphView, cam: (f64, f64, f64), visible: &dyn Fn((i32, i32, i32)) -> bool) -> bool {
         self.walk.audit.frames += 1;
-        if self.walk.audit.frames % 3 != 0 {
+        if !self.walk.audit.frames.is_multiple_of(3) {
             return true;
         }
         let frames = self.walk.audit.frames;

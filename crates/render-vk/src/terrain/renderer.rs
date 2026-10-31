@@ -1771,7 +1771,7 @@ impl Inner {
                 a.line(l);
             }
         }
-        if frame % audit::BOOK_EVERY != 0 || self.submitted < self.audit_quiet_until {
+        if !frame.is_multiple_of(audit::BOOK_EVERY) || self.submitted < self.audit_quiet_until {
             return;
         }
         let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().map(|p| (p.slot, p.layer)).collect();
