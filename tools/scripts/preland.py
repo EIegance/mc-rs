@@ -19,6 +19,9 @@ loaded VM, a fixed port that clashed. It runs, on the work in this checkout (com
   python   the tools/scripts/test_*.py of every changed script (or of a module it imports / a file it reads), locally;
   np       np_triage.py --check against the freshly generated NOT_PORTED table (the coordinator regenerates the committed
            one at the land, so a stale table is only a note), which still catches a stale tools/scripts/np_kept.txt line.
+  flake    (VM mode) the `#[test]` fns NEW or CHANGED on the branch (flake_gate.py: a body that differs from the merge base) run
+           3 times each on the VM; a failed run prints `FLAKY: <test> passed k/3` and fails the run. A test on
+           tools/flaky_tests.txt (known-flaky timing and port tests) that fails is re-run once, alone: `RETRIED` when it passes.
 
 Nothing runs for a part the branch does not touch (a tools-only branch skips clippy and the Rust tests). The clippy and the
 test jobs run on the VMs at the same time. When the jobs are done, this checkout's agent target dirs are deleted on each VM
@@ -63,6 +66,7 @@ sys.path.insert(0, str(SCRIPTS))
 import testpar  # noqa: E402
 import verify  # noqa: E402
 import worktree  # noqa: E402
+import flake_gate as fg  # noqa: E402
 
 ROOT = worktree.ROOT
 REPORTS = worktree.WT / "reports"
@@ -521,6 +525,48 @@ def clean_agent_targets(logs, keep):
                 print(f"[preland] {vm}: {ln}" if p.returncode == 0 else f"[preland] {vm}: clean-agent FAILED: {ln}")
 
 
+def changed_tests(root, base, files, ws, test_crates):
+    """(crate, fn name) of the `#[test]` fns new or changed on the branch (flake_gate.changed_names against the merge base), in
+    the crates the run tests (test_crates None = every crate)."""
+    ref = base_ref(root, base)
+    out = set()
+    for f in files:
+        crate = crate_of(f, ws)
+        if not f.endswith(".rs") or not crate or (test_crates is not None and crate not in test_crates) \
+                or not Path(root, f).is_file():
+            continue
+        now = Path(root, f).read_text(encoding="utf-8", errors="replace")
+        out.update((crate, n) for n in fg.changed_names(now, file_at(root, ref, f)))
+    return sorted(out)
+
+
+def named_jobs(vm, pkgs, selectors, repeat, profiles):
+    """The remote `test` jobs that run the tests matching the testpar `-k` selectors in the packages `pkgs`, `repeat` times each:
+    [(needs_goldens, remote.py args)], one per golden split (test_jobs)."""
+    out = []
+    for gold, crates in test_jobs({"test_crates": sorted(pkgs)}, ROOT):
+        a = test_args({"test_crates": crates}, profiles, crates)
+        if repeat > 1:
+            a += ["--repeat", str(repeat)]
+        for s in selectors:
+            a += ["-k", s]
+        out.append((gold, ["test", "--vm", vm, *([] if gold else ["--no-goldens"]), "--", *a]))
+    return out
+
+
+def rerun_alone(names, profiles, vm, tag, label, logs):
+    """Runs each test of `names` (testpar names, `crate/binary::test`) once more, alone, on the VM (blocking remote jobs whose logs
+    go into `logs`). {name: passed}: a name with no passing result line is False."""
+    got = {}
+    for i, (gold, args) in enumerate(named_jobs(vm, sorted({fg.split_full(n)[0] for n in names}), names, 1, profiles)):
+        log = REPORTS / f"preland-{tag}-{label}{i}.log"
+        logs[f"{label}{i}"] = log
+        start_remote(args, log).wait()
+        for full, ok in fg.run_results(read_text(log)):
+            got[full] = got.get(full, True) and ok
+    return {n: got.get(n, False) for n in names}
+
+
 def read_text(path):
     try:
         return Path(path).read_text(encoding="utf-8", errors="replace")
@@ -551,6 +597,10 @@ def main(argv):
     lock_sel = lock_selection_of(ROOT, a.base, ws) if LOCK_FILE in files else None
     p = plan(files, ROOT, ws, SCRIPTS, a.crate, lock_sel)
     profiles = ["release"] if a.quick else [x for x in a.profiles.split(",") if x]
+    try:
+        flaky = fg.load_flaky_file(ROOT)
+    except ValueError as e:
+        raise SystemExit(f"preland: {fg.FLAKY_FILE} {e}")
     print(f"[preland] {len(files)} changed file(s) since {a.base}; touched crates: {', '.join(p['touched']) or 'none'}")
     if LOCK_FILE in files:
         print("[preland] Cargo.lock: " + ("cannot be compared with the base: the whole workspace" if lock_sel is None else
@@ -569,6 +619,15 @@ def main(argv):
     for gold, crates in ([] if local else jobs):
         print(f"[preland]   test job: {'the whole workspace' if crates is None else ', '.join(crates)} "
               f"({'needs the goldens' if gold else 'no golden file: --no-goldens'})")
+    gate = changed_tests(ROOT, a.base, files, ws, p["test_crates"]) if p["rust"] and not a.no_remote else []
+    gate_jobs = []
+    if gate:
+        gate_names = ", ".join(f"{c}/{n}" for c, n in gate)
+        print(f"[preland] flake gate: {len(gate)} new or changed test(s), {fg.FLAKE_REPEAT} runs each on the VM"
+              f"{' (PC mode: skipped)' if local else ''}: {gate_names}")
+        if not local:
+            gate_jobs = named_jobs(a.vm, sorted({c for c, _ in gate}), sorted({"::" + n for _, n in gate}),
+                                   fg.FLAKE_REPEAT, profiles)
     if a.dry_run:
         if local:
             if p["rust"] and (lcrates is None or lcrates):
@@ -595,6 +654,11 @@ def main(argv):
             procs[key], logs[key] = start_remote(["test", "--vm", a.vm, *([] if gold else ["--no-goldens"]), "--",
                                                   *test_args(p, profiles, crates)], log), log
             wait_for(log, " job ", 180)
+        for gold, gargs in gate_jobs:  # the flake gate runs beside the test jobs
+            key = "flake" if gold else "flake-plain"
+            log = REPORTS / f"preland-{tag}-{key}.log"
+            procs[key], logs[key] = start_remote(gargs, log), log
+            wait_for(log, " job ", 180)
     results = {}  # step -> (ok, detail)
     if local:
         for k, (ok, detail, log) in run_local(p, lcrates, profiles, tag).items():
@@ -611,6 +675,7 @@ def main(argv):
         if not ok:
             print(out)
     test_results = []  # (ok, failed test names, exit status) of each test job
+    main_failed, gate_keys, gate_rcs = [], [], []  # the failed tests of the test jobs; the flake gate's jobs and exit statuses
     for name, pr in procs.items():
         rc = pr.wait()
         text = read_text(logs[name])
@@ -621,17 +686,55 @@ def main(argv):
             print(f"[preland] clippy: {results['clippy'][1]} ({logs[name]})", flush=True)
             if not ok:
                 print(tail(logs[name], 40))
+        elif name.startswith("flake"):
+            gate_keys.append(name)
+            gate_rcs.append(rc)
+            print(f"[preland] {name}: exit {rc} ({logs[name]})", flush=True)
         else:
             names = failed_lines(text)
+            main_failed += fg.failed_names(text) if rc != 0 else []
             test_results.append((rc == 0, names, rc))
             print(f"[preland] {name}: {'ok' if rc == 0 else 'failed'} ({logs[name]})", flush=True)
             if rc != 0:
                 print(tail(logs[name], 40))
+    # a failure whose tests are all on the known-flaky list is re-run once, alone; passing then is RETRIED, not a failure
+    if test_results and not all(r[0] for r in test_results) and main_failed:
+        names = sorted(set(main_failed))
+        if all(fg.flaky_reason(flaky, n) for n in names):
+            again = rerun_alone(names, profiles, a.vm, tag, "rerun-run", logs)
+            for n in names:
+                why = fg.flaky_reason(flaky, n)
+                print(f"[preland] RETRIED: {n} failed in the run and passed alone (known flaky: {why})" if again.get(n)
+                      else f"[preland] {n} fails alone too (known flaky: {why})", flush=True)
+            if all(again.get(n) for n in names):
+                test_results = [(True, [], 0)]
     if test_results:
         ok = all(r[0] for r in test_results)
         names = [n for _, ns, _ in test_results for n in ns]
         bad_rc = next((rc for r_ok, _, rc in test_results if not r_ok), 0)
         results["tests"] = (ok, "ok" if ok else (f"{len(names)}+ failed: " + "; ".join(names[:3]) if names else f"exit {bad_rc}"))
+    if gate_keys:
+        counts = fg.gate_counts([r for k in gate_keys for r in fg.run_results(read_text(logs[k]))], gate)
+        bad, short, not_run = fg.gate_problems(counts, gate)
+        known = [n for n in bad if fg.flaky_reason(flaky, n)]
+        alone = rerun_alone(known, profiles, a.vm, tag, "rerun-gate", logs) if known else {}
+        problems = []
+        for n, (passed, runs) in sorted(bad.items()):
+            why = fg.flaky_reason(flaky, n)
+            if why and alone.get(n):
+                print(f"[preland] RETRIED: {n} passed {passed}/{runs} in the flake gate and passed alone (known flaky: {why})",
+                      flush=True)
+                continue
+            line = f"FLAKY: {n} passed {passed}/{runs}" + (f" (known flaky: {why}; it fails alone too)" if why else "")
+            problems.append(line)
+            print(f"[preland] {line}", flush=True)
+        for n, (passed, runs) in sorted(short.items()):
+            problems.append(f"flake gate: {n} ran {runs}/{fg.FLAKE_REPEAT} times")
+        for crate, fn in not_run:
+            print(f"[preland] flake gate: {crate}/{fn} did not run (no binary of it in this profile?)", flush=True)
+        if not counts and any(gate_rcs):
+            problems.append(f"flake gate job exit {next(rc for rc in gate_rcs if rc)}")
+        results["flake"] = (not problems, "; ".join(problems) if problems else f"ok ({len(counts)} run(s) x{fg.FLAKE_REPEAT})")
     clean_agent_targets(list(logs.values()), a.keep) if logs else None
     bad = [f"{k} {v[1]}" for k, v in results.items() if not v[0]]
     elapsed = time.time() - t0
