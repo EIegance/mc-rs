@@ -407,6 +407,19 @@ impl MapView {
         let (vx, vz, bpp) = (self.view.centre_x, self.view.centre_z, self.view.blocks_per_px);
         self.interior.tick(ctx, (vx, vz));
         self.interior.paint(ctx, &painter, &|bx, bz| egui::pos2(rect.min.x + ((bx - vx) / bpp + w as f64 / 2.0) as f32, rect.min.y + ((bz - vz) / bpp + h as f64 / 2.0) as f32));
+        // (WG-T3) where a scatter list places its stamps ("Show on the map")
+        if !crate::stamps_ui::markers().is_empty() {
+            let (a, b) = (self.view.block_at(0.0, 0.0, w, h), self.view.block_at(w as f64, h as f64, w, h));
+            for (cx, cz, r, mi) in crate::stamps_ui::marker_circles(self.seed, [a.0 as f64, a.1 as f64, b.0 as f64, b.1 as f64]) {
+                let c = to_screen(cx, cz);
+                if !rect.expand(40.0).contains(c) {
+                    continue;
+                }
+                let col = crate::stamps_ui::marker_color(mi);
+                painter.circle_stroke(c, ((r / bpp) as f32).clamp(2.0, 400.0), egui::Stroke::new(1.5, col));
+                painter.circle_filled(c, 2.5, col);
+            }
+        }
         let o = to_screen(0.0, 0.0);
         if rect.contains(o) {
             let s = egui::Stroke::new(1.5, Color32::WHITE);

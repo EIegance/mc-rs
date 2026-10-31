@@ -378,6 +378,13 @@ impl Validator<'_> {
             ExtraKind::FluidZone if e.fill == crate::caves::Fill::Air => self.err(&format!("{q}.fill"), "a fluid zone needs water or lava".into()),
             _ => {}
         }
+        if e.kind == ExtraKind::Stamps {
+            for (path, message) in crate::stamps::list_problems(&format!("{q}.stamps"), &e.stamps) {
+                self.err(&path, message);
+            }
+        } else if !e.stamps.is_empty() {
+            self.err(&format!("{q}.stamps"), "only a stamps carver has stamp entries".into());
+        }
         if let Some(g) = &e.graph {
             if e.kind != ExtraKind::Recipe {
                 self.err(&format!("{q}.graph"), "only a recipe carver has a graph".into());
@@ -700,6 +707,12 @@ impl Validator<'_> {
     /// The shaping toolkit and the surface rules of one custom biome (WG-F2).
     fn shaping(&mut self, c: &GenConfig, p: &str, b: &BandBiome) {
         use crate::shaping::{CurveInput, MAX_BLEND_RADIUS, MAX_CURVE_POINTS, MAX_SHAPED_BIOMES, MAX_SURFACE_RULES};
+        for (path, message) in crate::stamps::list_problems(&format!("{p}.stamps"), &b.stamps) {
+            self.err(&path, message);
+        }
+        if !b.stamps.is_empty() && c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some() || !x.stamps.is_empty()).count() > MAX_SHAPED_BIOMES {
+            self.err(&format!("{p}.stamps"), format!("at most {MAX_SHAPED_BIOMES} biomes may have shaping, a graph or stamps"));
+        }
         if let Some(g) = &b.graph {
             for (path, message) in g.problems(crate::graph::Domain::Terrain) {
                 self.err(&format!("{p}.graph.{path}"), message);
@@ -707,12 +720,12 @@ impl Validator<'_> {
             if b.shaping.as_ref().is_some_and(|s| s.has_terms()) {
                 self.err(&format!("{p}.graph"), "a biome shapes the ground with a graph or with shaping terms, not both (only the blend radius may stay)".into());
             }
-            if c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some()).count() > MAX_SHAPED_BIOMES {
+            if c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some() || !x.stamps.is_empty()).count() > MAX_SHAPED_BIOMES {
                 self.err(&format!("{p}.graph"), format!("at most {MAX_SHAPED_BIOMES} biomes may have shaping or a graph"));
             }
         }
         if let Some(sh) = &b.shaping {
-            if c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some()).count() > MAX_SHAPED_BIOMES {
+            if c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some() || !x.stamps.is_empty()).count() > MAX_SHAPED_BIOMES {
                 self.err(&format!("{p}.shaping"), format!("at most {MAX_SHAPED_BIOMES} biomes may have shaping"));
             }
             for (name, term) in [("ridged", &sh.ridged), ("billow", &sh.billow)] {

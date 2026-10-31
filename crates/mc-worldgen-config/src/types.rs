@@ -1157,6 +1157,10 @@ pub struct BandBiome {
     /// WG-G2: the mob modifiers of the biome (stronger health / damage / speed ..., elites, spawn weight). Absent = vanilla mobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mobs: Option<crate::mobs::BiomeMobs>,
+    /// WG-T3: sculpted stamps scattered over the ground of this biome (landforms: craters, volcanoes, mesas), applied to the height offset after
+    /// the shaping terms or the graph, weighted by the biome's share. At most 8 entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stamps: Vec<crate::stamps::StampScatter>,
 }
 
 impl BandBiome {
@@ -1230,6 +1234,7 @@ impl BandBiome {
             decoration: None,
             structures: Default::default(),
             mobs: None,
+            stamps: Vec::new(),
         }
     }
 
@@ -1273,6 +1278,7 @@ impl BandBiome {
             decoration: None,
             structures: Default::default(),
             mobs: Some(crate::mobs::BiomeMobs::the_deep()),
+            stamps: Vec::new(),
         }
     }
 
@@ -1311,6 +1317,7 @@ impl BandBiome {
             decoration: None,
             structures: Default::default(),
             mobs: None,
+            stamps: Vec::new(),
         }
     }
 }

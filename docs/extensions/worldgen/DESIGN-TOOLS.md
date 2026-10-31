@@ -172,6 +172,10 @@ test bed, or the selected carver).
 | WG-T2 | **Node graph**: config types + validation + hash strip, compiler + register evaluator + interval bounds in `mc-core` (terrain hook beside `shaping.rs`, cave hook beside the recipe layers), converters classic -> graph, Studio Graph tab (canvas, add menu, rows panel, thumbnails, eye-to-preview), starter graphs | L | T1 (curve widget) | conversion byte-identical for random F2 configs and recipes; fuzz with random graphs; budget of 1.5 met in `worldgen_bench` |
 | WG-T3 | **Stamps**: stamp format + store + pack entries (+ PNG import), terrain scatter (biome list + graph node), `ExtraKind::Stamps` carver + 3D node, Stamps page, sculpt mode (height + volume brushes), path tool, scatter markers on the 2D map | L | T2 (node), T1 (picking, curves) | stamp round trip byte-identical through a pack; Studio placement = server placement (fuzz); scatter is pure (same chunk, any generation order); budgets of 2.2 met |
 
+WG-T3 status (2026-10-31, builder): built as one slice (format, store, pack entries, PNG import, terrain scatter in biomes and the graph `scatter` node,
+the stamps carver and the cave `scatter` node, Stamps page, sculpt window with height / volume brushes, path tool, map markers). Open items and the
+small deviations are in `docs/decisions/pending/wg-t3.md`.
+
 Order: **T1 -> T2 -> T3**. T1 is the quickest visible win and builds the picking and curve pieces the others reuse; T3's scatter
 node needs T2's graph. T3 can be split if it grows (T3a format + scatter + Stamps page with PNG import, T3b sculpt + path tool).
 Each is a builder slice with `preland.py --quick`; tests are the few listed in "done when" plus Studio unit tests (studio rush).

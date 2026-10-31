@@ -69,6 +69,8 @@ pub fn base_for_generator(generator: &str) -> BaseKind {
 /// Reads level.dat (or level.dat_old, as the game does) and the world's worldgen config.
 pub fn open_world(folder: &Path, now: SystemTime) -> Result<(WorldSummary, WorldgenConfig), String> {
     let read = |name: &str| std::fs::read(folder.join(name)).ok();
+    // (WG-T3) the world's stamps join the library, so the config's entries find them
+    mc_worldgen_config::stamps::load_dir(&folder.join("worldgen").join("stamps"));
     let (dat, old) = (read("level.dat"), read("level.dat_old"));
     if dat.is_none() && old.is_none() {
         return Err(format!("{}: not a world (no level.dat)", folder.display()));

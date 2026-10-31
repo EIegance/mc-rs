@@ -503,6 +503,7 @@ fn as_wg_pack(pack: &ContentPack) -> Option<wg::Pack> {
         config: part.config.clone(),
         biomes: part.biomes.clone(),
         preview: None,
+        stamps: Vec::new(),
         warnings: Vec::new(),
         migrated: part.migrated,
     })
