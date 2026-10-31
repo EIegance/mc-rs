@@ -137,7 +137,7 @@ impl DeepGenerator {
             return a;
         }
         // 4. caves and ravines (the overworld's carvers; stone only)
-        let _ = self.carve(cx, cz, &mut a);
+        let _ = self.carve(cx, cz, &mut a, false);
         // 5. the stone mix, 6. lava lakes, 7. ores
         self.stone_mix(cx, cz, &mut a);
         self.lava_lakes(cx, cz, &mut a);
@@ -153,7 +153,7 @@ impl DeepGenerator {
             return None;
         }
         let mut a = self.base_column(cx, cz);
-        self.carve(cx, cz, &mut a)
+        self.carve(cx, cz, &mut a, true)
     }
 
     /// Stages 1 to 3 of [`column`](Self::column): stone, the floor and the underside of the bedrock layer.
@@ -193,12 +193,17 @@ impl DeepGenerator {
         a
     }
 
-    fn carve(&self, cx: i32, cz: i32, a: &mut [u8]) -> Option<crate::overworld::CellTags> {
+    /// Stage 4. `tags_only`: the caller keeps only the band biome cells (the surface rules are skipped).
+    fn carve(&self, cx: i32, cz: i32, a: &mut [u8], tags_only: bool) -> Option<crate::overworld::CellTags> {
         let k = &self.cfg.carvers;
         if !k.caves.enabled && !k.ravines.enabled && !k.extra.iter().any(|e| e.enabled) {
             return None;
         }
-        crate::overworld::carve_chunk_deep_tagged(self.seed ^ SALT_CARVE, k, cx, cz, a)
+        if tags_only {
+            crate::overworld::carve_chunk_deep_tags_only(self.seed ^ SALT_CARVE, k, cx, cz, a)
+        } else {
+            crate::overworld::carve_chunk_deep_tagged(self.seed ^ SALT_CARVE, k, cx, cz, a)
+        }
     }
 
     /// Blotches of other blocks in the stone: where a smooth 3D noise (sampled every 4 blocks, interpolated) is above the threshold that makes

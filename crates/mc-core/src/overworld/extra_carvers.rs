@@ -88,8 +88,9 @@ struct Sink<'a> {
     /// The biome ids of the chunk's columns (index `x | z << 4`); `None` for the deep band (no column biomes).
     biomes: Option<&'a [i32]>,
     surface_at: SurfaceAt<'a>,
-    /// The cells (block indices) each carver of the list made, for the carvers that have surface rules (WG-CAVES2).
-    carved: Vec<Vec<u32>>,
+    /// The cells (block indices) each carver of the list made, for the carvers that have surface rules (WG-CAVES2): a flag per block of the chunk,
+    /// allocated by the carver's first cell; the list is empty when the rules are not wanted.
+    carved: Vec<Vec<u8>>,
     /// The band biome cells the carvers that name one made (WG-CAVES2).
     tags: Option<Tags>,
     /// The carver being run belongs to another config (chunk blending): its cells are not recorded.
@@ -260,7 +261,10 @@ impl Sink<'_> {
         }
         if rule.record {
             if let Some(v) = self.carved.get_mut(rule.idx) {
-                v.push(idx as u32);
+                if v.is_empty() {
+                    v.resize(self.blocks.len(), 0);
+                }
+                v[idx] = 1;
             }
         }
         if let (Some(t), Some(tags)) = (rule.tag, self.tags.as_mut()) {
@@ -315,7 +319,13 @@ impl Sink<'_> {
 
 /// The extra carvers of `k` for the chunk, after the vanilla carvers.
 pub(super) fn carve_extras(seed: i64, k: &CarverConfig, chunk: (i32, i32), blocks: &mut [u8], biomes: Option<&[i32]>, surface_at: SurfaceAt) -> Option<CellTags> {
-    carve_extras_owned(seed, k, chunk, blocks, biomes, surface_at, &|_, _| k, 0)
+    carve_extras_owned(seed, k, chunk, blocks, biomes, surface_at, &|_, _| k, 0, true)
+}
+
+/// [`carve_extras`] for a caller that wants the band biome cells only (the blocks are thrown away): the surface rules, which cannot change which
+/// cells the carvers make, are not applied.
+pub(super) fn carve_extras_tags_only(seed: i64, k: &CarverConfig, chunk: (i32, i32), blocks: &mut [u8], biomes: Option<&[i32]>, surface_at: SurfaceAt) -> Option<CellTags> {
+    carve_extras_owned(seed, k, chunk, blocks, biomes, surface_at, &|_, _| k, 0, false)
 }
 
 /// [`carve_extras`] where the starts may belong to other configs (chunk blending, WG-C3): `owner(sx, sz)` is the config whose carvers the start
@@ -330,6 +340,7 @@ pub(super) fn carve_extras_owned<'k>(
     surface_at: SurfaceAt,
     owner: &dyn Fn(i32, i32) -> &'k CarverConfig,
     foreign_reach: i32,
+    rules: bool,
 ) -> Option<CellTags> {
     let col_h = (blocks.len() / 256) as i32;
     let want_tags = k.extra.iter().any(|e| e.enabled && e.band_biome.is_some());
@@ -340,7 +351,7 @@ pub(super) fn carve_extras_owned<'k>(
         base_z: chunk.1.wrapping_mul(16),
         biomes,
         surface_at,
-        carved: vec![Vec::new(); k.extra.len()],
+        carved: if rules { vec![Vec::new(); k.extra.len()] } else { Vec::new() },
         tags: want_tags.then(|| Tags::new(col_h)),
         foreign: false,
     };
@@ -388,7 +399,7 @@ pub(super) fn carve_extras_owned<'k>(
         }
     }
     for (idx, e) in k.extra.iter().enumerate() {
-        if e.enabled && !e.rules.is_empty() {
+        if rules && e.enabled && !e.rules.is_empty() {
             rules::apply(seed, idx, e, &mut sink);
         }
     }

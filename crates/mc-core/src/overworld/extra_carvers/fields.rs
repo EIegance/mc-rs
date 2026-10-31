@@ -17,6 +17,8 @@ const SALT_FIELD: u64 = 0x4cf5_ad43_2745_937f;
 pub(super) const W: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
 /// A cell is skipped when its field cannot get above this (a little below zero: the interpolation may round a bit past its corners).
 pub(super) const SKIP_BELOW: f32 = -1.0e-4;
+/// A cell is hollow whole (no block of it is worked out) when its field is above this everywhere (the same margin on the other side).
+const INSIDE_ABOVE: f32 = 1.0e-3;
 
 /// A layer with the seeds of its octaves and its warp.
 pub(super) struct Prep<'a> {
@@ -179,6 +181,14 @@ pub(super) fn grid_noise(p: &Prep, base_x: i32, base_z: i32, row0: i32, ny: usiz
     g
 }
 
+/// A layer's numbers for the per-block loop (the same as `finish` reads from the layer).
+struct LayerK {
+    ridge: bool,
+    t: f32,
+    g: f32,
+    op: Combine,
+}
+
 /// A layer's field from its noise: `(ridge(n) * fade - threshold) * gain`.
 #[inline]
 fn finish(l: &NoiseLayer, n: f32, fade: f32) -> f32 {
@@ -278,7 +288,7 @@ pub(super) fn flood_zone(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink
 }
 
 /// Calls `cell` for every cell of the chunk in the carver's rows where the field is above zero.
-fn run_grid(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink, cell: &mut dyn FnMut(&mut Sink, i32, i32, i32)) {
+fn run_grid<F: FnMut(&mut Sink, i32, i32, i32)>(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink, cell: &mut F) {
     let lo = e.min_y.max(1);
     let hi = e.max_y.min(sink.col_h - 2);
     if lo > hi {
@@ -303,6 +313,7 @@ fn run_grid(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink, cell: &mut 
     let grids: Vec<Vec<f32>> = preps.iter().map(|p| grid_noise(p, sink.base_x, sink.base_z, row0, ny)).collect();
     let fades: Vec<Vec<f32>> = preps.iter().map(|p| (lo..=hi).map(|r| p.l.fade_at(r as f64) as f32).collect()).collect();
     let mut corners = [[0f32; 8]; MAX_CAVE_LAYERS];
+    let ks: Vec<LayerK> = preps.iter().map(|p| LayerK { ridge: p.l.ridge, t: p.l.threshold as f32, g: p.l.gain as f32, op: p.l.op }).collect();
     for gx in 0..4usize {
         for gz in 0..4usize {
             for gy in 0..ny - 1 {
@@ -327,6 +338,17 @@ fn run_grid(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink, cell: &mut 
                 if bounds.1 <= SKIP_BELOW {
                     continue;
                 }
+                if bounds.0 > INSIDE_ABOVE {
+                    // (the field is above zero at every block of the cell: the same blocks, in the same order, without working them out)
+                    for row in r_first..=r_last {
+                        for kk in 0..4 {
+                            for i in 0..4 {
+                                cell(sink, 4 * gx as i32 + i, 4 * gz as i32 + kk, row);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 for row in r_first..=r_last {
                     let wy = W[(row - row0 - 4 * gy as i32) as usize];
                     // (`lerp3` of every block, with the y and z steps shared by the blocks that have them in common: the same operations on the same values)
@@ -347,8 +369,9 @@ fn run_grid(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink, cell: &mut 
                             let mut acc = 0f32;
                             for li in 0..nl {
                                 let n = lerp(zs[li][0], zs[li][1], wx);
-                                let f = finish(preps[li].l, n, fade[li]);
-                                acc = if li == 0 { f } else { combine(acc, f, preps[li].l.op) };
+                                let k = &ks[li];
+                                let f = ((if k.ridge { 1.0 - (2.0 * n - 1.0).abs() } else { n }) * fade[li] - k.t) * k.g;
+                                acc = if li == 0 { f } else { combine(acc, f, k.op) };
                             }
                             if acc > 0.0 {
                                 cell(sink, 4 * gx as i32 + i as i32, 4 * gz as i32 + kk as i32, row);
