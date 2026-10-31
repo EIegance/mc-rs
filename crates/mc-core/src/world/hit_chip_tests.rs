@@ -46,7 +46,7 @@ fn near(a: [f64; 6], b: [f64; 6]) -> bool {
     a.iter().zip(b.iter()).all(|(p, q)| (p - q).abs() < 1e-6)
 }
 
-/// The cases that differ from the table, collected so one run shows every one of them.
+// The cases that differ from the table, collected so one run shows every one of them.
 thread_local! {
     static FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
