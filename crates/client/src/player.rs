@@ -828,6 +828,33 @@ mod tests {
         assert!(p.errors.is_empty(), "{:?}", p.errors);
     }
 
+    /// `bp_stonecutter`: a shift-click on a cuttable stack of the player's inventory moves it into the input slot on the client too (prediction), from the
+    /// hotbar and from the main slots; a stack with no cuts stays on the inventory side.
+    #[test]
+    fn shift_clicking_inventory_stacks_into_the_stonecutter_input() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.net = true;
+        let mut o = OpenContainer::new(MenuKind::Stonecutter(0, 0, 0), "Stonecutter");
+        o.network_id = 3;
+        p.open = Some(o);
+        p.inv.items[0] = Some(ItemStack::new(1, 12, 0));
+        p.inv.items[9] = Some(ItemStack::new(4, 5, 0));
+        p.inv.items[1] = Some(ItemStack::new(5, 5, 0));
+        // hotbar slot 0 is menu slot 29
+        p.click_open_menu(29, 0, 1);
+        assert_eq!(p.open_slot(0).map(|s| (s.id, s.size)), Some((1, 12)));
+        assert!(p.inv.items[0].is_none());
+        // a main slot (inventory slot 9 = menu slot 2) with other cobblestone: the input holds stone, so the cobblestone stays where it moves to (the hotbar)
+        p.click_open_menu(2, 0, 1);
+        assert_eq!(p.open_slot(0).map(|s| (s.id, s.size)), Some((1, 12)));
+        assert_eq!(p.inv.items.iter().flatten().filter(|s| s.id == 4).map(|s| s.size).sum::<i32>(), 5);
+        // planks have no cuts: they move along the inventory, not into the input
+        p.click_open_menu(30, 0, 1);
+        assert_eq!(p.open_slot(0).map(|s| s.id), Some(1));
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+    }
+
     /// `player.dropItem(stack)` of a click outside the menu runs on the client too: the "items dropped" statistic counts it.
     #[test]
     fn a_click_outside_the_menu_counts_a_drop() {

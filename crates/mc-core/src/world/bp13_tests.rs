@@ -329,3 +329,17 @@ fn an_observer_survives_a_save_and_a_load() {
     w2.insert_chunk(back);
     assert!(w2.bp_observer_chunks.contains(&(0, 0)), "the loaded chunk is indexed again");
 }
+
+/// `bp_stonecutter`: a stonecutter is placed facing the player (its front towards them), the four horizontal directions kept in the metadata
+/// (0 south, 1 west, 2 north, 3 east of the front; the player looking south gets a front that faces north).
+#[test]
+fn a_stonecutter_is_placed_facing_the_player_in_four_directions() {
+    let (mut w, mut p) = plateau(Backports::none().with(Feature::Stonecutter, true));
+    for (yaw, want) in [(0.0, 2), (90.0, 3), (180.0, 0), (270.0, 1)] {
+        World::set_position_and_angles(&mut p.base, &mut p.living, 8.5, 64.0, 8.5, yaw, 0.0);
+        w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
+        let mut stack = ItemStack::new(200, 2, 0);
+        assert!(w.block_item_use_on(&mut p, &mut stack, 12, 63, 12, 1, 0.5, 0.5, 0.5), "yaw {yaw}");
+        assert_eq!((w.get_block(12, 64, 12), w.get_block_metadata(12, 64, 12)), (200, want), "yaw {yaw}");
+    }
+}

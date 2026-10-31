@@ -73,6 +73,12 @@ pub static CUTS: [Cut; 24] = [
     cut((QUARTZ_BLOCK, 0), QUARTZ_BLOCK, 1, 2),
 ];
 
+/// The metadata a stonecutter placed by a player looking along `yaw` gets: the horizontal direction its front faces, 0 south, 1 west, 2 north, 3 east
+/// (the order of the yaw quarters; modern `getHorizontalDirection().getOpposite()`: the block faces the player). Bit 0 is the axis: 0 along z, 1 along x.
+pub fn facing_for_yaw(yaw: f32) -> i32 {
+    (crate::math_helper::floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 0.5) + 2) & 3
+}
+
 /// The key an input stack is matched by: its id and damage.
 #[inline]
 pub fn key_of(s: &ItemStack) -> (i32, i32) {
@@ -150,5 +156,16 @@ mod tests {
         assert!(result_of((1, 0), -1).is_none());
         assert!(result_of((5, 0), 0).is_none(), "planks have no cuts");
         assert_eq!(count_for((1, 0)), 5);
+    }
+
+    #[test]
+    fn a_placed_stonecutter_faces_the_player_in_four_directions() {
+        // yaw 0 looks south: the front faces north (2); 90 looks west: east (3); 180 north: south (0); 270 / -90 east: west (1)
+        assert_eq!([0.0, 90.0, 180.0, 270.0].map(facing_for_yaw), [2, 3, 0, 1]);
+        assert_eq!(facing_for_yaw(-90.0), 1);
+        assert_eq!(facing_for_yaw(44.0), 2);
+        assert_eq!(facing_for_yaw(46.0), 3);
+        assert_eq!(facing_for_yaw(-400.0), facing_for_yaw(-40.0));
+        assert!((0..360).all(|y| (0..4).contains(&facing_for_yaw(y as f32))));
     }
 }

@@ -147,6 +147,8 @@ pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: 
             mx::pop();
             return;
         };
+        // (a stained glass pane in the hand: blended, its texture is translucent)
+        let translucent_flat = item_render::begin_translucent(stack.id);
         // (the sprite's place in the stitched atlas: the texture coordinates are the original's, so the GPU's rounding is too)
         let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(gui.map_or(1, |g| g.atlas), Some(sprite));
         unsafe {
@@ -163,6 +165,7 @@ pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: 
             hand_glint(ctx, 256, fix.as_ref());
         }
         unsafe { gl::Disable(RESCALE_NORMAL) };
+        item_render::end_translucent(translucent_flat);
     }
     mx::pop();
 }

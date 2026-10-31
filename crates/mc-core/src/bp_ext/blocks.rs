@@ -167,9 +167,10 @@ pub fn feature_of(id: i32) -> Option<Feature> {
     u16::try_from(id).ok().and_then(ids::block_by_id).map(|d| d.feature)
 }
 
-/// Whether the creative inventory offers the block: its switch is on. A block already in a world needs no entry to keep working.
+/// Whether the creative inventory offers the block: its switch is on. A block already in a world needs no entry to keep working. The inverted
+/// detector has no entry of its own: in modern it is the same item as the normal one (a right-click toggles it), so the creative list shows one.
 pub fn in_creative(b: Backports, id: i32) -> bool {
-    feature_of(id).is_some_and(|f| b.is(f))
+    id != INVERTED_DETECTOR && feature_of(id).is_some_and(|f| b.is(f))
 }
 
 /// The English name of a backport block's item (`/give`'s feedback, the anvil's rename check).
@@ -480,7 +481,7 @@ mod tests {
     #[test]
     fn the_creative_entry_and_the_recipes_follow_the_switch() {
         let on = Backports::none().with(Feature::InvertedDetector, true);
-        assert!(in_creative(on, 205) && !in_creative(Backports::none(), 205));
+        assert!(!in_creative(on, 205) && !in_creative(Backports::none(), 205), "one detector item in the creative list: the inverted one has no entry");
         assert!(!in_creative(on, 151) && !in_creative(on, 1), "only the backport blocks");
         assert!(!in_creative(Backports::none().with(Feature::Sponge, true), 205), "another switch");
         assert_eq!(feature_of(205), Some(Feature::InvertedDetector));

@@ -1460,6 +1460,11 @@ impl World {
                 self.set_block_metadata(x, y, z, f, 2);
                 self.name_placed_container(x, y, z, stack);
             }
+            // `bp_stonecutter` (`StonecutterBlock.getStateForPlacement`: `getHorizontalDirection().getOpposite()`): it faces the player. Metadata 0..3 =
+            // the horizontal direction its front looks at (0 south, 1 west, 2 north, 3 east, the yaw quarters' order): the way the player looks, turned round
+            200 => {
+                self.set_block_metadata(x, y, z, crate::bp_ext::stonecutter::facing_for_yaw(yaw), 2);
+            }
             // `bp_observer` (`ObserverBlock.getStateForPlacement`): facing away from the player (the side it watches is the way the player looks; its back,
             // the output, is towards the player)
             203 => {
