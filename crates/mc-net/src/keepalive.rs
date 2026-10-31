@@ -1,7 +1,7 @@
 //! The keep-alive answers in a read buffer (client side). The frame loop takes them out of the buffer as they arrive, so the answer
 //! is not held to the game's tick: the server's ping counts the wait.
 
-use crate::{create, In, Packet};
+use crate::{create, In};
 
 /// Takes every keep-alive out of `buf` and returns their ids, in order. The other packets stay in `buf`, in order. The walk stops at a
 /// packet that is not whole yet, at an unknown id and at 252 (the encryption switch, which `Connection::next_packet` handles): what is
