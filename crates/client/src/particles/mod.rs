@@ -40,6 +40,8 @@ mod event_tests;
 #[cfg(test)]
 mod export_tests;
 #[cfg(test)]
+mod hit_box_tests;
+#[cfg(test)]
 mod sound_tests;
 #[cfg(test)]
 mod source_tests;

@@ -2757,7 +2757,8 @@ impl Game {
         let Some(w) = self.world.as_mut() else { return };
         let id = w.get_block(h.x, h.y, h.z);
         let meta = w.get_block_metadata(h.x, h.y, h.z);
-        let bounds = Self::bounds_of(id, meta);
+        // (a modern trapdoor's chips come off its state's plate; every other block keeps `bounds_of`)
+        let bounds = w.hit_state_bounds(h.x, h.y, h.z).unwrap_or_else(|| Self::bounds_of(id, meta));
         self.particles.handle_block_mining(w, &colors, h.x, h.y, h.z, h.face as i32, bounds);
     }
 
