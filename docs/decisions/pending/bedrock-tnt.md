@@ -1,7 +1,8 @@
 # BEDROCK-TNT (`breakable_bedrock` / `breakable-bedrock`), user 2026-10-30
 
-A lot of TNT breaks bedrock. Setting: Gameplay page, registry default on (the user's), NextWorld; dedicated server: off unless
-`breakable-bedrock=true` is in server.properties (like modern-trapdoors); core default off (`World.bedrock_tnt = None`), so oracle tests stay vanilla.
+A lot of TNT breaks bedrock. Setting: Gameplay > World Rules (a sub-page; Gameplay itself is full), registry default on (the user's), NextWorld, shown in the game and the
+launcher. Dedicated server (2026-10-31, user: ON everywhere): on unless `breakable-bedrock=false` is in server.properties (the registry's default,
+so no SERVER_DIFFERENCES row; no log line at start). Core default off (`World.bedrock_tnt = None`), so oracle tests stay vanilla.
 Constants: `bedrock-tnt.properties` (next to server.properties / in the game dir; written with comments on first use).
 
 ## Rules

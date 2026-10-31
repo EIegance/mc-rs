@@ -143,7 +143,7 @@ pub struct DedicatedSettings {
     /// next to `server.properties`. Default false (vanilla); read (and written back) only when the file has it.
     pub mob_difficulty: bool,
     /// The extension `breakable-bedrock` (BEDROCK-TNT; not a vanilla property): a lot of TNT breaks bedrock, parameters in `bedrock-tnt.properties`
-    /// next to `server.properties`. Default false (vanilla); read (and never written back) only when the file has it.
+    /// next to `server.properties`. Default TRUE (the user's; the core keeps `World.bedrock_tnt = None`); read (and never written back) only when the file has it.
     pub breakable_bedrock: bool,
     /// The extension `worldgen` (WG-A4; not a vanilla property): a NEW world gets a `worldgen/` folder with its own generator config
     /// (the preset in `worldgen-preset`, default `vanilla`); a world that exists keeps generating as before unless it has the folder.
@@ -256,7 +256,8 @@ impl DedicatedSettings {
         let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
-        let breakable_bedrock = p.contains("breakable-bedrock") && p.get_bool("breakable-bedrock", false);
+        // (the dedicated default is on, as the registry's; a file that lacks the key is never given it)
+        let breakable_bedrock = if p.contains("breakable-bedrock") { p.get_bool("breakable-bedrock", true) } else { true };
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
         let worldgen_preset = if p.contains("worldgen-preset") { p.get_string("worldgen-preset", "vanilla") } else { "vanilla".to_string() };
         let worldgen_height = if p.contains("worldgen-height") { p.get_string("worldgen-height", "vanilla") } else { "vanilla".to_string() };
@@ -390,9 +391,7 @@ impl DedicatedSettings {
         if self.mob_difficulty {
             v.push("mob-difficulty=true: an extension: hostile mobs grow faster, stronger and smarter with the level of the player they chase (parameters in mob-difficulty.properties; vanilla 1.6.4 has none of it)".to_string());
         }
-        if self.breakable_bedrock {
-            v.push("breakable-bedrock=true: an extension: bedrock breaks under a lot of TNT (parameters in bedrock-tnt.properties; vanilla 1.6.4 has none of it)".to_string());
-        }
+        // (no line for breakable-bedrock: it is on by default, so a line would print at every start)
         if self.worldgen {
             v.push(format!("worldgen=true: an extension: a new world gets its own world generation settings in its worldgen folder (preset {}); vanilla 1.6.4 has none of it", self.worldgen_preset));
         }
@@ -629,6 +628,14 @@ worldgen-preset=rare-diamonds
         for k in ["online-mode=false", "server-port=25565", "level-name=world", "difficulty=3", "max-players=20", "view-distance=10", "white-list=false", "max-build-height=256", "spawn-protection=16", "op-permission-level=4"] {
             assert!(text.contains(k), "{k} in\n{text}");
         }
+    }
+
+    #[test]
+    fn breakable_bedrock_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.breakable_bedrock && !file.contains("breakable-bedrock"), "{file}");
+        assert!(!read_text(b"breakable-bedrock=false\n").0.breakable_bedrock);
+        assert!(read_text(b"breakable-bedrock=true\n").0.breakable_bedrock);
     }
 
     #[test]

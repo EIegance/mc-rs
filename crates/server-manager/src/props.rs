@@ -505,6 +505,8 @@ mod tests {
         // the server's own default (SERVER_DIFFERENCES): a new profile says true; the registry row stays off for the game
         assert_eq!(default("stats-survival-only"), "true");
         assert_eq!(mc_settings::setting("stats_survival_only").unwrap().default_value(false, true), Some("off"));
+        // BEDROCK-TNT: the dedicated default is on (the registry's own, so no SERVER_DIFFERENCES row), the core's bedrock_tnt stays None
+        assert_eq!(default("breakable-bedrock"), "true");
         assert_eq!(find("share-skins").unwrap().kind, Kind::Bool);
         assert_eq!(find("simulation-distance").unwrap().kind, Kind::Int(1, 15));
         // every server key the registry names is a row here or a vanilla key

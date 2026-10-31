@@ -235,6 +235,24 @@ fn the_server_defaults_are_server_rows_and_the_registry_keeps_the_core_default()
     assert_eq!(SERVER_DIFFERENCES.iter().find(|d| d.0 == "stats_survival_only").map(|d| d.1), Some("on"));
 }
 
+/// BEDROCK-TNT's switch: an in-game button on Gameplay > World Rules (Gameplay itself is full at 12 controls and navs), on by default, and the
+/// server's default is the same (the registry's, so no SERVER_DIFFERENCES row); the core default is in `World` (None), not here.
+#[test]
+fn the_bedrock_switch_is_a_button_on_the_world_rules_page_under_gameplay() {
+    let s = setting("breakable_bedrock").unwrap();
+    assert!(s.has_button() && s.has_launcher_button(), "breakable_bedrock has no button");
+    assert_eq!(s.default_value(false, true), Some("on"));
+    assert_eq!(s.page, PageId::WorldRules);
+    assert_eq!(page(PageId::WorldRules).parent, Some(PageId::Gameplay));
+    assert!(children(PageId::Gameplay).any(|c| c.id == PageId::WorldRules));
+    assert!(!SERVER_DIFFERENCES.iter().any(|d| d.0 == "breakable_bedrock"), "the registry's default is the server's");
+    // the rows of the two pages: the sub-page holds the four world rules, Gameplay keeps the rest with its sub-page button under the cap
+    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "modern_trapdoors", "world_gen", "content_packs"]);
+    let gameplay = page_settings(PageId::Gameplay).count() + children(PageId::Gameplay).count();
+    assert_eq!(gameplay, 9, "Gameplay has {gameplay} controls and navs");
+    assert!(page_settings(PageId::WorldRules).count() + children(PageId::WorldRules).count() <= MAX_CONTROLS);
+}
+
 #[test]
 fn the_flight_letters_are_the_ones_f3_does_not_use() {
     let Control::Choice(list) = setting("flight_key").unwrap().control else { panic!() };
