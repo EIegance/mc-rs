@@ -966,16 +966,39 @@ fn flush() {
     crate::entity_render::capture_flush();
 }
 
+/// Whether the item `id` is drawn translucent (a backport's stained glass and panes: `backport_blocks::item_render_pass`), and if so blending is on
+/// (the usual alpha blend) until [`end_translucent`]. The textures of those blocks carry alpha that 1.6.4's item paths (alpha test only) would drop,
+/// leaving opaque coloured blocks.
+pub fn begin_translucent(id: i32) -> bool {
+    let on = crate::backport_blocks::item_render_pass(id) > 0;
+    if on {
+        unsafe {
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        }
+    }
+    on
+}
+
+/// Ends what [`begin_translucent`] began (blending off, as after the enchantment glint).
+pub fn end_translucent(on: bool) {
+    if on {
+        unsafe { gl::Disable(gl::BLEND) };
+    }
+}
+
 /// `BlockRenderer.renderAsItem(block, metadata, brightness)` with `applyColorTint` (the GUI path).
 ///
 /// With the Vulkan renderer's `item_path=native` the shape's quads (the faces of the box, one tesselator batch each) are collected between
 /// two state changes and drawn as one mesh, made once per distinct set of vertices (`item_sink::content_mesh`), instead of one batch per face.
 fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool) {
+    let translucent = begin_translucent(b.id);
     let capture = crate::entity_render::capture_begin();
     render_as_item_quads(ctx, b, brightness, tint);
     if capture {
         crate::entity_render::capture_end();
     }
+    end_translucent(translucent);
 }
 
 fn render_as_item_quads(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool) {
@@ -1219,6 +1242,11 @@ impl Default for ItemRenderer {
     }
 }
 
+/// Whether the stack draws as a 3D block (`render_gui_item`'s first branch).
+fn is_block_item(stack: &ItemStack) -> bool {
+    gui(stack).filter(|g| g.atlas == 0 && g.is_3d).and_then(|_| block_gui(stack.id, stack.metadata)).is_some()
+}
+
 impl ItemRenderer {
     /// `drawTexture(x, y, sprite, w, h)`: the sprite's rectangle of the bound atlas, `uv` = `[uMin, uMax, vMin, vMax]`
     /// (`Ctx::bind_atlas_sprite`).
@@ -1231,6 +1259,13 @@ impl ItemRenderer {
 
     /// `renderGuiItem(textRenderer, textureManager, item, x, y)`.
     pub fn render_gui_item(&self, ctx: &mut Ctx, stack: &ItemStack, x: i32, y: i32) {
+        // (the 3D block turns blending on itself, in `render_as_item`; the flat pane here)
+        let translucent_flat = !is_block_item(stack) && begin_translucent(stack.id);
+        self.render_gui_item_inner(ctx, stack, x, y);
+        end_translucent(translucent_flat);
+    }
+
+    fn render_gui_item_inner(&self, ctx: &mut Ctx, stack: &ItemStack, x: i32, y: i32) {
         let g = gui(stack);
         let tint = |pass: usize| g.map_or(16777215, |g| g.tint[pass]);
         let block = g.filter(|g| g.atlas == 0 && g.is_3d).and_then(|_| block_gui(stack.id, stack.metadata));

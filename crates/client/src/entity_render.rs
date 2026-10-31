@@ -3039,6 +3039,7 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
             }
         }
     } else {
+        let translucent_flat = item_render::begin_translucent(stack.id);
         if force {
             mx::scale(0.5128205, 0.5128205, 0.5128205);
             mx::translate(0.0, -0.05, 0.0);
@@ -3104,6 +3105,8 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
                 }
             }
         }
+        // (a stained glass pane lying there: blended, its texture is translucent)
+        item_render::end_translucent(translucent_flat);
     }
     unsafe {
         gl::Disable(RESCALE_NORMAL);

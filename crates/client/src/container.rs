@@ -328,6 +328,36 @@ pub trait Container {
             self.draw_item(ctx, &cursor, mouse_x - x - 8, mouse_y - y - 8, info.as_deref());
         }
         unsafe { gl::PopMatrix() };
+        // (a screen whose overlay draws item icons of its own - the stonecutter's cuts - gets the slot tooltip after them: it is drawn without depth, so
+        // anything drawn later would cover it)
+        let late = self.tooltips_after_overlay();
+        if !late {
+            self.render_slot_tooltips(ctx, mouse_x, mouse_y, sort_tip.clone());
+        }
+        unsafe {
+            gl::Enable(gl::LIGHTING);
+            gl::Enable(gl::DEPTH_TEST);
+        }
+        lighting::turn_on();
+        lighting::LEFT_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.render_overlay(ctx, mouse_x, mouse_y);
+        if late {
+            self.render_slot_tooltips(ctx, mouse_x, mouse_y, sort_tip);
+            unsafe {
+                gl::Enable(gl::LIGHTING);
+                gl::Enable(gl::DEPTH_TEST);
+            }
+            lighting::turn_on();
+        }
+    }
+
+    /// Whether the slot tooltip is drawn after [`Self::render_overlay`] (the overlay draws item icons that would cover it).
+    fn tooltips_after_overlay(&self) -> bool {
+        false
+    }
+
+    /// The tooltip of the hovered slot (only with an empty cursor) and the sort button's.
+    fn render_slot_tooltips(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, sort_tip: Option<String>) {
         if self.cursor().is_none() {
             if let Some(h) = self.st_ref().hovered {
                 if let Some(stack) = self.slot_item(h) {
@@ -338,13 +368,6 @@ pub trait Container {
         if let Some(tip) = sort_tip {
             render_tooltip(ctx, self.st(), &[tip], mouse_x, mouse_y);
         }
-        unsafe {
-            gl::Enable(gl::LIGHTING);
-            gl::Enable(gl::DEPTH_TEST);
-        }
-        lighting::turn_on();
-        lighting::LEFT_ON.store(true, std::sync::atomic::Ordering::Relaxed);
-        self.render_overlay(ctx, mouse_x, mouse_y);
     }
 
     /// `drawItem(item, x, y, itemInfo)`: the stack under the cursor.

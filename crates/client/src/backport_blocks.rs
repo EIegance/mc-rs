@@ -33,13 +33,16 @@ pub static SPRITES: [&str; 43] = [
 
 const STONECUTTER_FIRST: usize = 39;
 
-/// The sprite of the face `face` (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east) of a stonecutter: Bedrock's classic full block, the top, the bottom, and
-/// the side texture on the north and south faces and the other side texture on the west and east ones (no facing).
-pub fn stonecutter_sprite(face: usize) -> &'static str {
+/// The sprite of the face `face` (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east) of a stonecutter with metadata `meta` (0 south, 1 west, 2 north, 3 east:
+/// the way its front faces, `bp_ext::stonecutter::facing_for_yaw`): Bedrock's classic full block, the top, the bottom, the side texture on the two faces
+/// along the facing (north / south for 0 and 2, west / east for 1 and 3) and the other side texture on the faces across it.
+pub fn stonecutter_sprite(face: usize, meta: i32) -> &'static str {
+    let along_z = meta & 1 == 0;
     SPRITES[STONECUTTER_FIRST + match face {
         1 => 0,
         0 => 3,
-        2 | 3 => 1,
+        2 | 3 if along_z => 1,
+        4 | 5 if !along_z => 1,
         _ => 2,
     }]
 }
@@ -61,6 +64,12 @@ pub fn observer_sprite(face: usize, meta: i32) -> &'static str {
         3
     };
     SPRITES[OBSERVER_FIRST + name]
+}
+
+/// The render pass of a backport block's item (`Block.getRenderBlockPass()`): 1 for stained glass and its panes - their textures are translucent, so the
+/// item in a slot, in the hand and on the ground is drawn with blending (as the block is, in the chunk mesher's second layer) - 0 for the rest.
+pub fn item_render_pass(id: i32) -> i32 {
+    i32::from(id == 201 || id == 202)
 }
 
 const GLASS_FIRST: usize = 1;
@@ -126,9 +135,9 @@ fn observer_row() -> (i32, BlockRender) {
 fn stonecutter_row() -> (i32, BlockRender) {
     let base = table::by_id(1).expect("stone's row");
     let mut sprites = base.sprites;
-    for faces in sprites.iter_mut() {
+    for (meta, faces) in sprites.iter_mut().enumerate() {
         for (face, s) in faces.iter_mut().enumerate() {
-            *s = sprite_index(stonecutter_sprite(face));
+            *s = sprite_index(stonecutter_sprite(face, meta as i32));
         }
     }
     (200, BlockRender { render_type: 0, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites })
@@ -392,15 +401,13 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
 /// Where the creative inventory lists a backport block: `(tab, after this entry, block id, how many metadata values)`. Tab 0 is Building Blocks, 1
 /// Decorations, 2 Redstone and 5 the search (`item_gui_table::TABS`); a block follows its vanilla sibling, its metadata values in order (the 16 colours).
 /// The search tab holds both glass and pane, so the panes follow the glass pane there.
-const CREATIVE: [(i32, Entry, i32, i32); 12] = [
+const CREATIVE: [(i32, Entry, i32, i32); 10] = [
     // the stonecutter follows the furnace, beside the crafting table (Decorations has no Functional tab; the search tab too)
     (1, (61, 0, None), 200, 1),
     (5, (61, 0, None), 200, 1),
     // the observer follows the dropper (Redstone tab and search)
     (2, (158, 0, None), 203, 1),
     (5, (158, 0, None), 203, 1),
-    (2, (151, 0, None), 205, 1),
-    (5, (151, 0, None), 205, 1),
     (0, (20, 0, None), 201, 16),
     (1, (102, 0, None), 202, 16),
     (5, (20, 0, None), 201, 16),
@@ -487,12 +494,10 @@ mod tests {
         assert_eq!(off, redstone, "off: 1.6.4's list");
         let mut l = redstone.to_vec();
         creative_after(on, 2, &mut l);
-        let at = l.iter().position(|e| *e == (151, 0, None)).unwrap();
-        assert_eq!(l[at + 1], (205, 0, None));
-        assert_eq!(l.len(), redstone.len() + 1);
+        assert_eq!(l, redstone, "the inverted detector is the same item as the normal one: no creative entry");
         let mut search = crate::item_gui_table::SEARCH.to_vec();
         creative_after(on, 5, &mut search);
-        assert!(search.contains(&(205, 0, None)));
+        assert!(!search.contains(&(205, 0, None)));
         // not in the other tabs
         let mut other = crate::item_gui_table::TABS[0].items.to_vec();
         creative_after(on, 0, &mut other);
@@ -501,6 +506,37 @@ mod tests {
         let mut wrong = redstone.to_vec();
         creative_after(Backports::none().with(Feature::Sponge, true), 2, &mut wrong);
         assert_eq!(wrong, redstone);
+    }
+
+    #[test]
+    fn the_stained_glass_items_are_drawn_in_the_translucent_pass_like_their_blocks() {
+        for id in [201, 202] {
+            assert_eq!(item_render_pass(id), 1, "{id}");
+            assert_eq!(render(id).map(|r| r.render_layer), Some(1), "the block's layer is the item's pass");
+        }
+        for id in [0, 1, 20, 102, 200, 203, 204, 205] {
+            assert_eq!(item_render_pass(id), 0, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_stonecutter_shows_its_side_texture_along_its_facing() {
+        let name = |face, meta| stonecutter_sprite(face, meta);
+        // facing south / north (0, 2): the side on north and south, the other side on west and east (as before facings)
+        for meta in [0, 2] {
+            assert_eq!((name(2, meta), name(3, meta), name(4, meta), name(5, meta)), ("bp_stonecutter_side", "bp_stonecutter_side", "bp_stonecutter_other_side", "bp_stonecutter_other_side"));
+        }
+        // facing west / east (1, 3): turned
+        for meta in [1, 3] {
+            assert_eq!((name(2, meta), name(3, meta), name(4, meta), name(5, meta)), ("bp_stonecutter_other_side", "bp_stonecutter_other_side", "bp_stonecutter_side", "bp_stonecutter_side"));
+        }
+        for meta in 0..4 {
+            assert_eq!((name(1, meta), name(0, meta)), ("bp_stonecutter_top", "bp_stonecutter_bottom"));
+        }
+        let row = render(200).unwrap();
+        assert_eq!(row.sprite(2, 1), Some("bp_stonecutter_other_side"));
+        assert_eq!(row.sprite(4, 1), Some("bp_stonecutter_side"));
+        assert_eq!(row.sprite(2, 0), Some("bp_stonecutter_side"));
     }
 
     #[test]
@@ -760,12 +796,11 @@ mod tests {
         let r = render(200).expect("a row for the stonecutter");
         assert!(table::by_id(200).is_none(), "the generated table is the original's");
         assert_eq!((r.render_type, r.render_layer, r.is_cube, r.solid_render, r.shape), (0, 0, true, true, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
-        // bottom, top, north and south (the side), west and east (the other side): the same for every metadata
+        // bottom, top, and the side on the faces along the facing: north / south for the even metadata (0 south, 2 north), west / east for the odd ones
         for meta in 0..16 {
-            assert_eq!(
-                [0, 1, 2, 3, 4, 5].map(|f| r.sprite(f, meta).unwrap()),
-                ["bp_stonecutter_bottom", "bp_stonecutter_top", "bp_stonecutter_side", "bp_stonecutter_side", "bp_stonecutter_other_side", "bp_stonecutter_other_side"]
-            );
+            let (z, x) = ("bp_stonecutter_side", "bp_stonecutter_other_side");
+            let (z, x) = if meta & 1 == 0 { (z, x) } else { (x, z) };
+            assert_eq!([0, 1, 2, 3, 4, 5].map(|f| r.sprite(f, meta).unwrap()), ["bp_stonecutter_bottom", "bp_stonecutter_top", z, z, x, x], "meta {meta}");
         }
         // the manifest: the four block textures from the Bedrock samples, each with a vanilla sprite as the fallback (an alias: no new pixels)
         let blocks: Vec<_> = mc_backports::assets::entries_for("bp_stonecutter").filter(|e| e.dest.starts_with("textures/blocks/")).collect();

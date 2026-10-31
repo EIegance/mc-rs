@@ -168,6 +168,11 @@ impl Kind {
         }
     }
 
+    /// Whether the screen's overlay draws item icons that the slot tooltip must be drawn over (the stonecutter's cuts).
+    pub fn tooltips_after_overlay(self) -> bool {
+        self == Kind::Stonecutter
+    }
+
     /// `slot.isActive()`: a donkey's or mule's armour slot is drawn and clickable but never highlighted.
     pub fn slot_active(self, i: usize) -> bool {
         match self {
@@ -278,6 +283,10 @@ impl Container for ContainerScreen {
     }
     fn slot_active(&self, i: usize) -> bool {
         self.kind.slot_active(i)
+    }
+    /// The stonecutter's overlay draws the cuts' icons: the slot tooltip comes after them.
+    fn tooltips_after_overlay(&self) -> bool {
+        self.kind.tooltips_after_overlay()
     }
     /// `PaymentSlot.getMaxStackSize()`: 1.
     fn slot_max_stack(&self, i: usize) -> i32 {
@@ -610,6 +619,16 @@ impl Screen for ContainerScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The slot tooltip is drawn after the screen's overlay (the stonecutter's cut icons) only where the overlay draws icons; every vanilla screen
+    /// keeps the original's order.
+    #[test]
+    fn only_the_stonecutter_draws_its_slot_tooltip_after_the_overlay() {
+        assert!(Kind::Stonecutter.tooltips_after_overlay());
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Anvil, Kind::Beacon] {
+            assert!(!kind.tooltips_after_overlay());
+        }
+    }
 
     /// Every slot position of vanilla's menu constructors, in slot-id order (the same loops as the Java).
     fn vanilla(kind: Kind) -> Vec<(i32, i32)> {
