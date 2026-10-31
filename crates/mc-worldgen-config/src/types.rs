@@ -1278,6 +1278,7 @@ impl BandBiome {
             decoration: None,
             structures: Default::default(),
             mobs: Some(crate::mobs::BiomeMobs::the_deep()),
+            stamps: Vec::new(),
         }
     }
 
