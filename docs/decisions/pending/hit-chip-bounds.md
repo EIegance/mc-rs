@@ -9,7 +9,9 @@ that found the block left. Rust: `World::hit_chip_bounds` (mc-core `world/explos
 - Doors, beds, vines, panes, fences, walls etc.: the box of their `updateShape` at the hit state (the world stores only the
   `RAY_STORED` ones between calls; for a chip it is the same value).
 - Blocks without an `updateShape`/`rayTrace` override (cauldron, brewing stand, flower pot, lily pad, wire, repeaters, ...):
-  the constructor box or what the last collision query left (`block_bounds`), as the field would be in Java.
+  the fields as they are: Block's full cube until a collision query ran, then what it left (`block_bounds`), as in Java. So a
+  brewing stand or end portal frame hit before anything collided with one throws chips off a full cube (vanilla quirk, kept);
+  after a collision query: 1/8 and 13/16 high (`resetShape`).
 - A class whose ray shape is not ported (ray_extra_bounds is None) falls back to the kept bounds instead of panicking.
 - The modern-trapdoors switch no longer matters: vanilla 1.6.4 already chips off the trapdoor's plate (the old
   `hit_state_bounds` gated it on the switch, wrongly).
