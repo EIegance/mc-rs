@@ -79,6 +79,7 @@ impl Store {
         Self { root: app_dir.join(STORE_DIR) }
     }
 
+    #[cfg(test)]
     pub fn root(&self) -> &Path {
         &self.root
     }
