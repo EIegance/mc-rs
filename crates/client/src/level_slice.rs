@@ -53,9 +53,12 @@ struct Cell {
     raw: u8,
 }
 
+/// The arrays of a slice: cells, column biomes, block ids.
+type SliceArrays = (Vec<Cell>, Vec<u8>, Vec<u16>);
+
 thread_local! {
     /// The arrays of slices that were dropped (a compile makes one per section).
-    static POOL: RefCell<Vec<(Vec<Cell>, Vec<u8>, Vec<u16>)>> = const { RefCell::new(Vec::new()) };
+    static POOL: RefCell<Vec<SliceArrays>> = const { RefCell::new(Vec::new()) };
 }
 
 pub struct LevelSlice {
