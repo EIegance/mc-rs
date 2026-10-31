@@ -8,10 +8,10 @@ Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
 | PT10-FIXES | boats seat/float/sound, fishing bobber/wake/dip, stained glass in inventory, stonecutter tooltip/facing, inverted detector creative entry, FPS page + Max Framerate slider (Unlimited default), tab ping = real RTT, stats-survival default on, update-probe hostnames, floor trapdoor hit chips, server-manager tree, firewall prompt, breakable bedrock, Vulkan missing-chunk fixes | - | - | landed f1f844cb |
-| PT10-CHUNKLOAD | Slow chunk loading: cause = 5 chunks/tick send rate + ~2.6 compiles per section; fix = `chunk_send_rate` (default 12, Performance) + ring rule in the fill gate; INTEG with the bedrock follow-up (World Rules sub-page, dedicated default on) | M | Haiku INTEG | running |
-| PT10-TRAPPARITY | PARITY: vanilla trapdoor (id 96) hit/break chips from a full cube with modern-trapdoors OFF; 1.6.4 uses the plate bounds (setBlockBoundsBasedOnState via raytrace). Oracle probe + fix | S | porter | todo |
+| PT10-CHUNKLOAD | Slow chunk loading: cause = 5 chunks/tick send rate + ~2.6 compiles per section; fix = `chunk_send_rate` (default 12, Performance) + ring rule in the fill gate; INTEG with the bedrock follow-up (World Rules sub-page, dedicated default on) | M | Haiku INTEG | landed cf968f5c (real timing on the PC running) |
+| PT10-TRAPPARITY | PARITY: vanilla trapdoor (id 96) hit/break chips from a full cube with modern-trapdoors OFF; 1.6.4 uses the plate bounds (setBlockBoundsBasedOnState via raytrace). Oracle probe + fix | S | porter | landed 5f2c8a77 (hit-chip bounds = 1.6.4 for every state-dependent block) |
 | PT10-STONECUT-SHIFT | stonecutter shift-click not reproduced (core + client prediction move cuttable stacks): ask the user which item, test over the network | S | - | needs user |
-| PT10-WROSE-POT | potted wither rose not rendering with backports on | S | Haiku | todo |
+| PT10-WROSE-POT | potted wither rose not rendering with backports on | S | Haiku | landed 4ddbde4b |
 
 ## PLAYTEST 9 (user, 2026-10-26 afternoon) - FIRST (bugs > features); screenshots in the chat: skeleton in a closed wooden room = underground, skeleton under a floating platform = not
 | # | Item | Size | Model | Status |
