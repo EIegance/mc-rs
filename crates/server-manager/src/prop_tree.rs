@@ -13,6 +13,7 @@ pub struct Node {
     pub id: &'static str,
     pub title: &'static str,
     /// The registry page it mirrors (`None`: a group of this manager only: World, Content Packs).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub page: Option<PageId>,
     pub children: Vec<Node>,
 }
