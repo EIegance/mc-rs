@@ -10,6 +10,7 @@
 use super::noise;
 use super::{hash, Rule, Sink};
 use crate::gen_config::{Combine, ExtraCarver, NoiseLayer, MAX_CAVE_LAYERS};
+use crate::math_helper::floor_d;
 
 const SALT_FIELD: u64 = 0x4cf5_ad43_2745_937f;
 /// The interpolation weights of the four blocks of a cell (block centres).
@@ -22,6 +23,21 @@ pub(super) struct Prep<'a> {
     l: &'a NoiseLayer,
     oct: [u64; 4],
     warp: [u64; 3],
+    /// `1 / (scale * 0.8)` per axis (the warp noise has features 0.8 of the layer's scale) and `1 / scale`.
+    kw: [f64; 3],
+    k: [f64; 3],
+}
+
+impl Prep<'_> {
+    /// The seed of lattice `w`: 0..4 the octaves, 4..7 the warp axes.
+    #[inline(always)]
+    fn seed(&self, w: usize) -> u64 {
+        if w < 4 {
+            self.oct[w]
+        } else {
+            self.warp[w - 4]
+        }
+    }
 }
 
 fn prepare<'a>(seed: u64, idx: usize, layers: &'a [NoiseLayer]) -> Vec<Prep<'a>> {
@@ -40,7 +56,9 @@ pub(super) fn prepare_nodes<'a>(seed: u64, idx: usize, layers: impl Iterator<Ite
             for (a, s) in warp.iter_mut().enumerate() {
                 *s = hash(seed, SALT_FIELD, idx as i32, li, 10 + a as i32);
             }
-            Prep { l, oct, warp }
+            let kw = [1.0 / (l.scale[0] * 0.8), 1.0 / (l.scale[1] * 0.8), 1.0 / (l.scale[2] * 0.8)];
+            let k = [1.0 / l.scale[0], 1.0 / l.scale[1], 1.0 / l.scale[2]];
+            Prep { l, oct, warp, kw, k }
         })
         .collect()
 }
@@ -48,25 +66,117 @@ pub(super) fn prepare_nodes<'a>(seed: u64, idx: usize, layers: impl Iterator<Ite
 /// One layer's smooth noise (0..1) at a position (`row` is the row of the carver's block array): octaves of value noise, the position pushed
 /// around by the warp.
 pub(super) fn raw_noise(p: &Prep, x: f64, row: f64, z: f64) -> f32 {
+    raw_noise_by(p, &|w, a, b, c| noise::lat(p.seed(w), a, b, c), x, row, z)
+}
+
+/// [`raw_noise`] with the lattice corner values from `node(w, ix, iy, iz)` (`w` as in [`Prep::seed`]; it must answer `lat(p.seed(w), ..)`).
+#[inline(always)]
+fn raw_noise_by(p: &Prep, node: &impl Fn(usize, i32, i32, i32) -> f32, x: f64, row: f64, z: f64) -> f32 {
     let l = p.l;
     let (mut px, mut py, mut pz) = (x, row, z);
     if l.warp > 0.0 {
-        // (the warp noise has features 0.8 of the layer's scale)
-        let k = [1.0 / (l.scale[0] * 0.8), 1.0 / (l.scale[1] * 0.8), 1.0 / (l.scale[2] * 0.8)];
+        let k = p.kw;
         let (wx, wy, wz) = (x * k[0], row * k[1], z * k[2]);
-        px += (noise::value(p.warp[0], wx, wy, wz) as f64 - 0.5) * 2.0 * l.warp;
-        py += (noise::value(p.warp[1], wx, wy, wz) as f64 - 0.5) * 2.0 * l.warp;
-        pz += (noise::value(p.warp[2], wx, wy, wz) as f64 - 0.5) * 2.0 * l.warp;
+        px += (noise::value_by(|a, b, c| node(4, a, b, c), wx, wy, wz) as f64 - 0.5) * 2.0 * l.warp;
+        py += (noise::value_by(|a, b, c| node(5, a, b, c), wx, wy, wz) as f64 - 0.5) * 2.0 * l.warp;
+        pz += (noise::value_by(|a, b, c| node(6, a, b, c), wx, wy, wz) as f64 - 0.5) * 2.0 * l.warp;
     }
-    let (kx, ky, kz) = (1.0 / l.scale[0], 1.0 / l.scale[1], 1.0 / l.scale[2]);
+    let (kx, ky, kz) = (p.k[0], p.k[1], p.k[2]);
     let (mut n, mut amp, mut norm, mut f) = (0f32, 1f32, 0f32, 1.0f64);
     for o in 0..(l.octaves.clamp(1, 4) as usize) {
-        n += amp * noise::value(p.oct[o], px * kx * f, py * ky * f, pz * kz * f);
+        n += amp * noise::value_by(|a, b, c| node(o, a, b, c), px * kx * f, py * ky * f, pz * kz * f);
         norm += amp;
         amp *= 0.5;
         f *= 2.0;
     }
     n / norm
+}
+
+/// The lattice corner values of one noise over a box of nodes (inclusive ranges), hashed once. A lookup outside the box hashes as usual, so the
+/// box only ever has to be a good guess.
+struct LatBox {
+    seed: u64,
+    o: [i32; 3],
+    n: [usize; 3],
+    v: Vec<f32>,
+}
+
+impl LatBox {
+    /// The nodes `lo..=hi`; `None` when they are more than `budget` (hashing the corners of each use is cheaper then).
+    fn new(seed: u64, lo: [i32; 3], hi: [i32; 3], budget: usize) -> Option<LatBox> {
+        let mut n = [0usize; 3];
+        let mut total = 1usize;
+        for a in 0..3 {
+            let len = (hi[a] as i64 - lo[a] as i64 + 1).max(1) as usize;
+            total = total.saturating_mul(len);
+            if total > budget {
+                return None;
+            }
+            n[a] = len;
+        }
+        let mut v = Vec::with_capacity(total);
+        for dx in 0..n[0] {
+            for dy in 0..n[1] {
+                for dz in 0..n[2] {
+                    v.push(noise::lat(seed, lo[0].wrapping_add(dx as i32), lo[1].wrapping_add(dy as i32), lo[2].wrapping_add(dz as i32)));
+                }
+            }
+        }
+        Some(LatBox { seed, o: lo, n, v })
+    }
+
+    #[inline(always)]
+    fn get(&self, ix: i32, iy: i32, iz: i32) -> f32 {
+        let (dx, dy, dz) = (ix.wrapping_sub(self.o[0]) as u32 as usize, iy.wrapping_sub(self.o[1]) as u32 as usize, iz.wrapping_sub(self.o[2]) as u32 as usize);
+        if dx < self.n[0] && dy < self.n[1] && dz < self.n[2] {
+            self.v[(dx * self.n[1] + dy) * self.n[2] + dz]
+        } else {
+            noise::lat(self.seed, ix, iy, iz)
+        }
+    }
+}
+
+/// A layer's noise at the chunk's grid points (index `(gx * 5 + gz) * ny + gy`, the position `base + 4 * g` in x and z, `row0 + 4 * gy` in rows):
+/// the same values as [`raw_noise`] at each point, with the lattice corners that neighbouring points share hashed once.
+pub(super) fn grid_noise(p: &Prep, base_x: i32, base_z: i32, row0: i32, ny: usize) -> Vec<f32> {
+    let l = p.l;
+    let npoints = 25 * ny;
+    let budget = 3 * npoints;
+    // the extent of the grid in x, row and z
+    let ext = [(base_x as f64, base_x.wrapping_add(16) as f64), (row0 as f64, (row0 + 4 * (ny as i32 - 1)) as f64), (base_z as f64, base_z.wrapping_add(16) as f64)];
+    let range = |axis: usize, k: f64, pad: f64| {
+        let (a, b) = ((ext[axis].0 - pad) * k, (ext[axis].1 + pad) * k);
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        (floor_d(lo), floor_d(hi).saturating_add(1))
+    };
+    let mut boxes: [Option<LatBox>; 7] = Default::default();
+    let mut build = |w: usize, ks: [f64; 3], f: f64, pad: f64| {
+        let r = [range(0, ks[0] * f, pad), range(1, ks[1] * f, pad), range(2, ks[2] * f, pad)];
+        boxes[w] = LatBox::new(p.seed(w), [r[0].0, r[1].0, r[2].0], [r[0].1, r[1].1, r[2].1], budget);
+    };
+    if l.warp > 0.0 {
+        for w in 4..7 {
+            build(w, p.kw, 1.0, 0.0);
+        }
+    }
+    for o in 0..(l.octaves.clamp(1, 4) as usize) {
+        build(o, p.k, (1u32 << o) as f64, if l.warp > 0.0 { l.warp } else { 0.0 });
+    }
+    let node = |w: usize, a: i32, b: i32, c: i32| match &boxes[w] {
+        Some(bx) => bx.get(a, b, c),
+        None => noise::lat(p.seed(w), a, b, c),
+    };
+    let mut g = vec![0f32; npoints];
+    for gx in 0..5usize {
+        for gz in 0..5usize {
+            let x = base_x.wrapping_add(4 * gx as i32) as f64;
+            let z = base_z.wrapping_add(4 * gz as i32) as f64;
+            for gy in 0..ny {
+                g[(gx * 5 + gz) * ny + gy] = raw_noise_by(p, &node, x, (row0 + 4 * gy as i32) as f64, z);
+            }
+        }
+    }
+    g
 }
 
 /// A layer's field from its noise: `(ridge(n) * fade - threshold) * gain`.
@@ -107,6 +217,11 @@ fn combine_bounds((alo, ahi): (f32, f32), (flo, fhi): (f32, f32), op: Combine) -
         Combine::Max => (alo.max(flo), ahi.max(fhi)),
         Combine::Subtract => (alo - fhi.max(0.0), ahi - flo.max(0.0)),
     }
+}
+
+#[inline(always)]
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
 }
 
 /// Trilinear interpolation of the eight corner values (index `dx + 2 * dz + 4 * dy`) at the weights, y first, then z, then x.
@@ -185,20 +300,7 @@ fn run_grid(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink, cell: &mut 
     let row0 = lo & !3;
     let ny = (((hi - row0) >> 2) + 2) as usize;
     // the noise of every layer at the grid points, and each layer's height ramp per row
-    let mut grids: Vec<Vec<f32>> = Vec::with_capacity(nl);
-    for p in &preps {
-        let mut g = vec![0f32; 25 * ny];
-        for gx in 0..5usize {
-            for gz in 0..5usize {
-                let x = sink.base_x.wrapping_add(4 * gx as i32) as f64;
-                let z = sink.base_z.wrapping_add(4 * gz as i32) as f64;
-                for gy in 0..ny {
-                    g[(gx * 5 + gz) * ny + gy] = raw_noise(p, x, (row0 + 4 * gy as i32) as f64, z);
-                }
-            }
-        }
-        grids.push(g);
-    }
+    let grids: Vec<Vec<f32>> = preps.iter().map(|p| grid_noise(p, sink.base_x, sink.base_z, row0, ny)).collect();
     let fades: Vec<Vec<f32>> = preps.iter().map(|p| (lo..=hi).map(|r| p.l.fade_at(r as f64) as f32).collect()).collect();
     let mut corners = [[0f32; 8]; MAX_CAVE_LAYERS];
     for gx in 0..4usize {
@@ -227,12 +329,25 @@ fn run_grid(seed: u64, idx: usize, e: &ExtraCarver, sink: &mut Sink, cell: &mut 
                 }
                 for row in r_first..=r_last {
                     let wy = W[(row - row0 - 4 * gy as i32) as usize];
+                    // (`lerp3` of every block, with the y and z steps shared by the blocks that have them in common: the same operations on the same values)
+                    let mut ys = [[0f32; 4]; MAX_CAVE_LAYERS];
+                    let mut fade = [0f32; MAX_CAVE_LAYERS];
+                    for li in 0..nl {
+                        let k = &corners[li];
+                        ys[li] = [lerp(k[0], k[4], wy), lerp(k[1], k[5], wy), lerp(k[2], k[6], wy), lerp(k[3], k[7], wy)];
+                        fade[li] = fades[li][(row - lo) as usize];
+                    }
                     for (kk, &wz) in W.iter().enumerate() {
+                        let mut zs = [[0f32; 2]; MAX_CAVE_LAYERS];
+                        for li in 0..nl {
+                            let y = &ys[li];
+                            zs[li] = [lerp(y[0], y[2], wz), lerp(y[1], y[3], wz)];
+                        }
                         for (i, &wx) in W.iter().enumerate() {
                             let mut acc = 0f32;
                             for li in 0..nl {
-                                let n = lerp3(&corners[li], wx, wz, wy);
-                                let f = finish(preps[li].l, n, fades[li][(row - lo) as usize]);
+                                let n = lerp(zs[li][0], zs[li][1], wx);
+                                let f = finish(preps[li].l, n, fade[li]);
                                 acc = if li == 0 { f } else { combine(acc, f, preps[li].l.op) };
                             }
                             if acc > 0.0 {

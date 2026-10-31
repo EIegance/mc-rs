@@ -18,11 +18,17 @@ pub(super) fn lat(seed: u64, ix: i32, iy: i32, iz: i32) -> f32 {
 /// Smooth value noise (0..1) at the position `(x, y, z)` in lattice units.
 #[inline]
 pub(super) fn value(seed: u64, x: f64, y: f64, z: f64) -> f32 {
+    value_by(|a, b, c| lat(seed, a, b, c), x, y, z)
+}
+
+/// [`value`] with the lattice corner values from `c` (which must answer `lat(seed, ..)`: callers that cached corners get the same bits).
+#[inline(always)]
+pub(super) fn value_by(c: impl Fn(i32, i32, i32) -> f32, x: f64, y: f64, z: f64) -> f32 {
     let (ix, iy, iz) = (floor_d(x), floor_d(y), floor_d(z));
     let (fx, fy, fz) = ((x - ix as f64) as f32, (y - iy as f64) as f32, (z - iz as f64) as f32);
     let (sx, sy, sz) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy), fz * fz * (3.0 - 2.0 * fz));
     let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let c = |dx: i32, dy: i32, dz: i32| lat(seed, ix.wrapping_add(dx), iy.wrapping_add(dy), iz.wrapping_add(dz));
+    let c = |dx: i32, dy: i32, dz: i32| c(ix.wrapping_add(dx), iy.wrapping_add(dy), iz.wrapping_add(dz));
     let x00 = l(c(0, 0, 0), c(1, 0, 0), sx);
     let x10 = l(c(0, 1, 0), c(1, 1, 0), sx);
     let x01 = l(c(0, 0, 1), c(1, 0, 1), sx);
