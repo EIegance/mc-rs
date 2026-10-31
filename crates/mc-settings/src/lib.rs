@@ -64,6 +64,9 @@ pub enum PageId {
     /// Quality of Life > Sorting: how a chest is laid out and how fast the clicks go (EXT-SORT).
     InventorySorting,
     Gameplay,
+    /// Gameplay > World Rules (titled "World Rules"): the bedrock and TNT switch (BEDROCK-TNT), the trapdoors, the world generation and the content packs.
+    /// It holds the four rows that did not fit the Gameplay page (12 controls and navs at most).
+    WorldRules,
     /// Backports (launcher only, BP-0, `docs/extensions/backports/PLAN.md`): the master switch and four sub-pages. Modern features in 1.6.4, all on by default.
     Backports,
     /// Backports > Fixes (titled "Backport Fixes": Video > Fixes is another page).

@@ -48,6 +48,7 @@ pub static PAGES: &[Page] = &[
     page(Hud, "HUD", Some(QualityOfLife), "HUD..."),
     page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
+    page(WorldRules, "World Rules", Some(Gameplay), "World Rules..."),
     // (the Backports pages have rows only for the launcher: the game's hub skips them, `Shown::Launcher`)
     page(Backports, "Backports", None, "Backports..."),
     page(BackportFixes, "Backport Fixes", Some(Backports), "Backport Fixes..."),
@@ -600,18 +601,17 @@ pub static SETTINGS: &[Setting] = &[
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
         .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties."),
-    // (the Gameplay page is full at 12 rows: this switch is in the file only, like update_auto)
-    tog("breakable_bedrock", Gameplay, "Breakable Bedrock", "on", NextWorld)
+    // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----
+    tog("breakable_bedrock", WorldRules, "Breakable Bedrock", "on", NextWorld)
         .integrated("breakable-bedrock")
-        .shown(Shown::FileOnly)
         .hint("TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties."),
-    tog("modern_trapdoors", Gameplay, "Modern Trapdoors", "on", NextWorld)
+    tog("modern_trapdoors", WorldRules, "Modern Trapdoors", "on", NextWorld)
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft."),
-    tog("world_gen", Gameplay, "World Generation", "off", NextWorld)
+    tog("world_gen", WorldRules, "World Generation", "off", NextWorld)
         .integrated("worldgen")
         .hint("New worlds keep their own world generation settings in a worldgen folder; Create World offers presets."),
-    tog("content_packs", Gameplay, "Content Packs", "on", NextWorld)
+    tog("content_packs", WorldRules, "Content Packs", "on", NextWorld)
         .integrated("content-packs")
         .hint("Worlds load the packs in their content folder and servers send them to joining players."),
     slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)
