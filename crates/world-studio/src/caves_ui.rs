@@ -276,6 +276,10 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                 if kind.is_field() {
                     crate::caves2_ui::slice_preview(ui, e, (root.as_str(), i), accent(ui));
                 }
+                if deep {
+                    // (deep-carver rarity) where in the deep this carver appears
+                    crate::rarity_ui::section(ui, cx, ops, &root, i, e);
+                }
                 crate::caves2_ui::rules_editor(ui, cx, ops, &root, i);
                 crate::caves2_ui::band_picker(ui, cx, ops, &root, i);
                 if !deep {

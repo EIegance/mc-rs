@@ -39,6 +39,11 @@ const SALT_FLOOR: u64 = 0x6a09_e667_f3bc_c908;
 const SALT_CEIL: u64 = 0xbb67_ae85_84ca_a73b;
 const SALT_CEIL_WHITE: u64 = 0x3c6e_f372_fe94_f82b;
 const SALT_CARVE: i64 = 0x51ed_270b_a54f_f53a;
+
+/// The seed the deep carvers run with for a world seed (what the Studio's carver map needs to show where a carver's regions lie).
+pub fn carve_seed(world_seed: i64) -> i64 {
+    world_seed ^ SALT_CARVE
+}
 const SALT_LAKE: i64 = 0x1f83_d9ab_fb41_bd6b;
 const SALT_ORE: i64 = 0x5be0_cd19_137e_2179;
 const SALT_MIX: u64 = 0x9b05_688c_2b3e_6c1f;

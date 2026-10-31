@@ -233,6 +233,70 @@ pub struct ExtraCarver {
     /// Stamps (WG-T3): the scatter entries (1 to 8) of a `stamps` carver; volumes and paths from the library.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stamps: Vec<crate::stamps::StampScatter>,
+    /// Where it appears (deep-carver rarity): `None` = everywhere, as before. Left out of the file and the hash while `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<CarverPlacement>,
+}
+
+/// The rarity presets of the Studio's dropdown: label and `1 in N`.
+pub const RARITY_PRESETS: [(&str, f64); 5] = [("Everywhere", 1.0), ("Common (1 in 2)", 2.0), ("Uncommon (1 in 4)", 4.0), ("Rare (1 in 10)", 10.0), ("Very rare (1 in 30)", 30.0)];
+
+/// Where a carver appears: it is present in 1 in `one_in` regions (patches `region_size` blocks wide, cellular like biome regions), fading out over
+/// `edge` blocks at the border of a region, only within `y_range`, and mutually exclusive with the other carvers of its `group`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CarverPlacement {
+    /// 1 = everywhere (the default); N = in 1 of N regions. The presets are 2, 4, 10 and 30.
+    #[serde(default = "CarverPlacement::default_one_in")]
+    pub one_in: f64,
+    /// The scale of the patches, in blocks (32 to 4096).
+    #[serde(default = "CarverPlacement::default_region_size")]
+    pub region_size: f64,
+    /// Blocks over which the carver thins out inside the border of its region (0 = a hard wall).
+    #[serde(default = "CarverPlacement::default_edge")]
+    pub edge: f64,
+    /// Only these rows (the units of `min_y` / `max_y`), inclusive; `None` = all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_range: Option<[i32; 2]>,
+    /// Carvers with the same non-empty group name never share a region: each region picks at most one of them. The regions of a group are the first
+    /// member's `region_size`. The members with `one_in` above 1 get a `1 / one_in` share each (scaled down if they add up to more than 1); the
+    /// members with `one_in` 1 ("everywhere") split the rest by `weight`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    /// The share among the "everywhere" members of a group (0.01 to 100).
+    #[serde(default = "CarverPlacement::default_weight")]
+    pub weight: f64,
+}
+
+impl Default for CarverPlacement {
+    fn default() -> Self {
+        Self { one_in: 1.0, region_size: 256.0, edge: 32.0, y_range: None, group: String::new(), weight: 1.0 }
+    }
+}
+
+impl CarverPlacement {
+    fn default_one_in() -> f64 {
+        1.0
+    }
+    fn default_region_size() -> f64 {
+        256.0
+    }
+    fn default_edge() -> f64 {
+        32.0
+    }
+    fn default_weight() -> f64 {
+        1.0
+    }
+
+    /// Whether the carver is limited to regions (a rarity above 1 or a group); a y range alone is not.
+    pub fn uses_regions(&self) -> bool {
+        self.one_in > 1.0 || !self.group.is_empty()
+    }
+
+    /// Whether this placement changes nothing (the Studio stores `None` instead).
+    pub fn is_inert(&self) -> bool {
+        !self.uses_regions() && self.y_range.is_none()
+    }
 }
 
 impl ExtraCarver {
@@ -304,6 +368,7 @@ impl ExtraCarver {
             rules: Vec::new(),
             band_biome: None,
             stamps: Vec::new(),
+            placement: None,
         };
         match kind {
             ExtraKind::Cheese => e.pillars = 0.5,

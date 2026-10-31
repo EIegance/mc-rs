@@ -43,6 +43,7 @@ fn carve(e: &ExtraCarver, chunk: (i32, i32), skip: bool) -> Vec<u8> {
             carved: vec![Vec::new(); 1],
             tags: None,
             foreign: false,
+            masks: Vec::new(),
         };
         let rule = Rule::of(e, 0);
         let prog = CaveGraph::new(e.graph.as_ref().unwrap(), None).unwrap();
