@@ -8,6 +8,17 @@ use mc_worldgen_config::stamps::{register, PathPoint, Shape};
 use mc_worldgen_config::*;
 use std::time::Instant;
 
+/// The CPU time this thread has run, in ns (Linux: the scheduler's count, which a busy machine's other jobs do not inflate); the wall clock elsewhere.
+fn cpu_ns() -> u64 {
+    if let Ok(s) = std::fs::read_to_string("/proc/thread-self/schedstat") {
+        if let Some(n) = s.split_whitespace().next().and_then(|n| n.parse().ok()) {
+            return n;
+        }
+    }
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
 const SEEDS: [i64; 3] = [20_261_029, 1, -987_654_321];
 const DATA: &str = include_str!("data/deep_cave_hashes.txt");
 
@@ -199,7 +210,7 @@ fn deep_cave_cost() {
         let (mut col, mut tags, mut pair) = (f64::MAX, f64::MAX, f64::MAX);
         let mut sweep = 0;
         for _ in 0..sweeps {
-            let t = Instant::now();
+            let t = cpu_ns();
             let mut n = 0usize;
             for cx in -2..2 {
                 for cz in -2..2 {
@@ -207,17 +218,17 @@ fn deep_cave_cost() {
                 }
             }
             std::hint::black_box(n);
-            col = col.min(t.elapsed().as_secs_f64() * 1000.0 / 16.0);
-            let t = Instant::now();
+            col = col.min((cpu_ns() - t) as f64 / 1.0e6 / 16.0);
+            let t = cpu_ns();
             for cx in -2..2 {
                 for cz in -2..2 {
                     std::hint::black_box(g.cell_tags(cx, cz));
                 }
             }
-            tags = tags.min(t.elapsed().as_secs_f64() * 1000.0 / 16.0);
+            tags = tags.min((cpu_ns() - t) as f64 / 1.0e6 / 16.0);
             // the real flow: the tags for the core band, then the column for the band load (chunks not made before)
             let m = DeepGenerator::new(SEEDS[0], &d, -128);
-            let t = Instant::now();
+            let t = cpu_ns();
             let mut n = 0usize;
             for cx in -2..2 {
                 for cz in -2..2 {
@@ -226,7 +237,7 @@ fn deep_cave_cost() {
                 }
             }
             std::hint::black_box(n);
-            pair = pair.min(t.elapsed().as_secs_f64() * 1000.0 / 16.0);
+            pair = pair.min((cpu_ns() - t) as f64 / 1.0e6 / 16.0);
             sweep += 1;
         }
         out.push_str(&format!("COST {name:<28} column {col:6.2} ms  tags {tags:6.2} ms  column+tags {pair:6.2} ms\n"));
