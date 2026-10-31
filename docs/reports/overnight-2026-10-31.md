@@ -1,7 +1,7 @@
 # Overnight report, 2026-10-31
 
-**Build: v0.6.25 is not packaged yet** - it follows as soon as 4 screenshot scenes are fixed (below); I'll send it when it's in `dist/`.
-Checks: the full test gate passed 15,451 of 15,453 tests (the 2 were the new tab-ping test timing out by 1 ms on the busy VM - its bound is now 15 ms). The screenshot pass failed 4 of 414: Video Settings x2 (the new Max Framerate slider replaces vanilla's button; one scene was masked, two weren't) and the multiplayer server list x2 (the "Can't connect" state changed - probably a code change from tonight, being fixed).
+**Build: `dist/mc164-rust-personal-v0.6.25-e65e4848.zip`** (+ `update-0.6.25-e65e4848.mcu`, compat 3: v0.6.24 players are prompted when they join a server running this build).
+Checks: the full test gate passed 15,451 of 15,453 tests (the 2 were the new tab-ping test timing out by 1 ms on the busy VM - its bound is now 15 ms). Screenshots: 414/414 after two fixes (Video Settings scenes now mask the Max Framerate slider like the first one; the server-list scenes failed because the new Unlimited default made the screenshot harness too fast for the "Can't connect" ping - scene runs keep vanilla's pace again, normal play unchanged).
 Usage: weekly 41 % -> 43 % overnight, kept on the even line to ~95 % at Tuesday's reset (no 5-hour cap any more).
 
 ## Your playtest notes, fixed (all on main)
@@ -33,8 +33,11 @@ Usage: weekly 41 % -> 43 % overnight, kept on the even line to ~95 % at Tuesday'
 - **Vulkan missing chunks:** an always-on self-check plus three fixes (cull-table flush, upload failures, graph culling
   watchdog). If a chunk still goes missing, the check logs what it saw.
 
+## Also in this build
+- **Break particles match 1.6.4** for every block whose shape depends on its state (vanilla trapdoors used a full cube;
+  ~60 cases checked against the Java code).
+
 ## Running / next
-- Break-particle audit: every non-full block's hit particles matched to 1.6.4 (found: vanilla trapdoors used a full cube).
 - Potted wither rose still not drawn: a fix candidate (singleplayer never turned the renderer's backport switch on) is
   waiting for its test.
 - World Studio sculpted stamps (WG-T3) started.
