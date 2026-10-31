@@ -309,7 +309,13 @@ fn the_keepalive_ping_on_loopback_is_the_round_trip_not_a_tick() {
     server.net().net_mode = true;
     let mut replies = 0usize;
     let mut next = std::time::Instant::now();
-    for _ in 0..60 {
+    for tick_n in 0..100 {
+        // (the first 40 ticks are the login burst: the chunks sent after the login are read before the first answer, so the steady
+        // state is measured from tick 40 on, with the ping taken from zero)
+        if tick_n == 40 {
+            server.net().players[idx].ping = 0;
+            replies = 0;
+        }
         server.tick();
         next += std::time::Duration::from_millis(50);
         listener.poll_until(&mut server, next, || replies += client.answer_keepalives());
