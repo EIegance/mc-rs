@@ -97,6 +97,13 @@ pub fn queue(dirty: usize, held: usize) {
     }
 }
 
+/// A block (`kind` 1) or light (`kind` 2) change of the world marked the sections round a position: `k <kind> <x> <y> <z>`.
+pub fn changed(kind: u8, x: i32, y: i32, z: i32) {
+    if sink().is_some() {
+        line(format!("k {kind} {x} {y} {z}"));
+    }
+}
+
 /// Radius (chunks) of the `D` map.
 pub const MAP_RADIUS: i32 = 12;
 

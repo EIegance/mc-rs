@@ -1969,9 +1969,11 @@ impl Game {
         let dirty = std::mem::take(&mut w.dirty);
         let light = std::mem::take(&mut w.light_dirty);
         for (x, y, z) in dirty {
+            crate::mesh_order_log::changed(1, x, y, z);
             self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block);
         }
         for (x, y, z) in light {
+            crate::mesh_order_log::changed(2, x, y, z);
             self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Light);
         }
     }
