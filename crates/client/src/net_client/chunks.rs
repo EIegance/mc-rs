@@ -165,30 +165,65 @@ pub fn apply_chunk(world: &mut World, p: &WorldChunk) -> Result<ChunkEvent, Stri
 
 /// `handleWorldChunks`: the bulk packet, one block of data per chunk.
 pub fn apply_chunks(world: &mut World, p: &WorldChunks) -> Result<Vec<ChunkEvent>, String> {
+    let n = bulk_len(p)?;
+    let mut out = Vec::new();
+    for i in 0..n {
+        out.push(apply_column(world, p, i)?);
+    }
+    Ok(out)
+}
+
+/// The number of columns of a bulk packet. `Err`: the packet has no arrays.
+pub fn bulk_len(p: &WorldChunks) -> Result<usize, String> {
+    match (&p.chunkX, &p.chunkZ, &p.sections, &p.sectionsWithBlockIdsUpper, &p.data) {
+        (Some(xs), Some(_), Some(_), Some(_), Some(_)) => Ok(xs.len()),
+        _ => Err("bulk chunk packet without its arrays".into()),
+    }
+}
+
+/// Column `i` of a bulk packet, the way `handleWorldChunks` does it.
+pub fn apply_column(world: &mut World, p: &WorldChunks, i: usize) -> Result<ChunkEvent, String> {
     let (Some(xs), Some(zs), Some(secs), Some(uppers), Some(datas)) = (&p.chunkX, &p.chunkZ, &p.sections, &p.sectionsWithBlockIdsUpper, &p.data) else {
         return Err("bulk chunk packet without its arrays".into());
     };
     let has_sky = world.has_sky_light;
     let dimension = world.dimension;
-    let mut out = Vec::new();
-    for i in 0..xs.len() {
-        let (cx, cz) = (xs[i], zs[i]);
-        if world.chunk(cx, cz).is_none() {
-            world.insert_chunk(Chunk::empty(cx, cz));
-        } else {
-            world.client_forget_block_entities(cx, cz);
-        }
-        let chunk = world.chunk_mut(cx, cz).expect("just inserted");
-        let data = datas[i].as_deref().ok_or("bulk chunk without data")?;
-        update_chunk(chunk, data, secs[i], uppers[i], true, has_sky)?;
-        // `handleWorldChunks`
-        if dimension != 0 {
-            chunk.next_border_light_check = 0;
-        }
-        crate::client_light::on_chunk_loaded(world, cx, cz);
-        out.push(ChunkEvent::Loaded(cx, cz));
+    let (cx, cz) = (xs[i], zs[i]);
+    if world.chunk(cx, cz).is_none() {
+        world.insert_chunk(Chunk::empty(cx, cz));
+    } else {
+        world.client_forget_block_entities(cx, cz);
     }
-    Ok(out)
+    let chunk = world.chunk_mut(cx, cz).expect("just inserted");
+    let data = datas[i].as_deref().ok_or("bulk chunk without data")?;
+    crate::frame_log::span("chunk_build", || update_chunk(chunk, data, secs[i], uppers[i], true, has_sky))?;
+    // `handleWorldChunks`
+    if dimension != 0 {
+        chunk.next_border_light_check = 0;
+    }
+    crate::frame_log::count("#chunks_in", 1);
+    crate::frame_log::span("chunk_light", || crate::client_light::on_chunk_loaded(world, cx, cz));
+    Ok(ChunkEvent::Loaded(cx, cz))
+}
+
+/// Column `i` of a bulk packet whose `Chunk` the decoder thread built (`built`, for the world `env` described): when the world does not have the
+/// column and still is that world, the finished chunk goes in - the state is the one `apply_column` makes - else the column is done the old way.
+pub fn insert_column(world: &mut World, p: &WorldChunks, i: usize, built: Option<Chunk>, env: super::chunk_decode::Env) -> Result<ChunkEvent, String> {
+    let Some(mut chunk) = built else { return apply_column(world, p, i) };
+    let (cx, cz) = (chunk.x, chunk.z);
+    let now = super::chunk_decode::Env { has_sky: world.has_sky_light, bounds: world.bounds() };
+    if now != env || world.chunk(cx, cz).is_some() {
+        return apply_column(world, p, i);
+    }
+    // (`apply_column`: the chunk goes in empty and is written afterwards, and a chunk outside the overworld has its border-light checks started. The
+    // chunk map gives the chunk its own revision as it goes in, so a chunk that was in before never shares one with this.)
+    if world.dimension != 0 {
+        chunk.next_border_light_check = 0;
+    }
+    world.insert_chunk(chunk);
+    crate::frame_log::count("#chunks_in", 1);
+    crate::frame_log::span("chunk_light", || crate::client_light::on_chunk_loaded(world, cx, cz));
+    Ok(ChunkEvent::Loaded(cx, cz))
 }
 
 /// `ClientWorld.updateChunk(x, z, false)`: the chunk goes.

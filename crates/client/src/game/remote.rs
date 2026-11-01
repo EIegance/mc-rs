@@ -1320,11 +1320,36 @@ impl Game {
         self.remote = Some(r);
     }
 
+    /// The start of a frame: the main thread's time for putting chunks in the world starts again (1 ms; the screen of the first download takes more:
+    /// nothing moves behind it).
+    pub fn begin_remote_frame(&mut self) {
+        let budget = if self.downloading_screen { std::time::Duration::from_millis(8) } else { std::time::Duration::from_millis(1) };
+        if let Some(r) = self.remote.as_mut() {
+            r.net.begin_frame(budget);
+        }
+    }
+
+    /// Between two ticks of the frame: the chunk packets that wait at the head of the network queue go into the world, as far as the frame's
+    /// time allows (see `Remote::pump_chunks`).
+    pub fn pump_remote_chunks(&mut self, ctx: &Ctx) {
+        let Some(mut r) = self.remote.take() else { return };
+        let Some(mut world) = self.world.take() else {
+            self.remote = Some(r);
+            return;
+        };
+        let events = r.net.pump_chunks(&mut world);
+        self.world = Some(world);
+        for e in events {
+            self.remote_event(ctx, &mut r, e);
+        }
+        self.remote = Some(r);
+    }
+
     /// `ClientNetworkHandler.tick` with the world switches of respawn packets: the packets are handled in order, and the ones after
     /// a respawn packet that changed the dimension go into the new world (`handlePlayerRespawn` made it on the spot) - the chunks of
     /// the new dimension that follow it in the same read must not land in the world that is being left.
     fn remote_net_tick(&mut self, ctx: &Ctx, r: &mut RemoteGame, mut world: Box<World>) -> (Box<World>, Vec<Event>) {
-        let mut events = r.net.tick(&mut world);
+        let mut events = crate::frame_log::span("net_tick", || r.net.tick(&mut world));
         while r.net.take_world_switch() {
             self.world = Some(world);
             for e in std::mem::take(&mut events) {
@@ -2095,7 +2120,7 @@ impl Game {
                 let chunks = self.world.as_ref().map(|w| w.chunk_map());
                 let (smin, scount) = self.mesh.span();
                 let loaded = |x: i32, z: i32| chunks.map_or(Some(0), |c| crate::render_world::column_air_mask(c, x, z, smin, scount));
-                self.mesh.notify_chunk_arrived(x, z, &loaded);
+                crate::frame_log::span("chunk_notify", || self.mesh.notify_chunk_arrived(x, z, &loaded));
             }
             Event::ChunkUpdated(x, z, mask) => {
                 // a partial update: the sections it rewrote and the ones round them (lean marking; else the whole column as for a new chunk)

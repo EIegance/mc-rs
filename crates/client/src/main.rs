@@ -2684,6 +2684,9 @@ impl App {
             }
             ctx.timer.ticks_this_frame
         };
+        if let Some(g) = self.game.as_mut().filter(|g| g.is_remote()) {
+            g.begin_remote_frame();
+        }
         frame_log::span("ticks", || {
             for _ in 0..ticks {
                 self.tick(event_loop);
@@ -2692,6 +2695,10 @@ impl App {
                 }
             }
         });
+        // (the chunks that are decoded and wait at the head of the network queue go into the world, within the frame's time)
+        if let (Some(g), Some(ctx)) = (self.game.as_mut().filter(|g| g.is_remote()), self.ctx.as_ref()) {
+            frame_log::span("chunk_pump", || g.pump_remote_chunks(ctx));
+        }
         frame_log::count("#ticks", ticks.max(0) as u64);
         if pace == bg_fps::Pace::Hidden {
             // minimized with the background cap: the ticks ran, no frame is drawn
