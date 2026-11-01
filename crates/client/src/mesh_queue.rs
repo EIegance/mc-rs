@@ -81,6 +81,10 @@ pub const MARK_NAMES: [[&str; CAUSES]; 4] = [
 pub const SETTLE_QUIET: std::time::Duration = std::time::Duration::from_millis(300);
 /// ... or this long at most since its first mark, then it is compiled (the world may change every tick: lava, water).
 pub const SETTLE_MAX: std::time::Duration = std::time::Duration::from_millis(2000);
+/// A far section in view that a neighbouring chunk's arrival or departure marks again: the arrivals of a row of chunks take a few ticks, one
+/// compile after them instead of one after each (these two numbers are the quiet moment and the most it waits).
+pub const SETTLE_QUIET_VISIBLE: std::time::Duration = std::time::Duration::from_millis(120);
+pub const SETTLE_MAX_VISIBLE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// The most sections a column can have (`WorldBounds`: 8 below the core band, 16 in it, 16 above).
 pub const MAX_SY: usize = 40;
@@ -450,9 +454,10 @@ impl MeshQueue {
             }
             let compiled = self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled);
             let now = self.now();
+            let settles = Self::settles(cause, self.is_visible(key));
             // (a section settling: another mark only renews its wait, unless it must go now)
             if let Some(st) = self.gate.as_mut().and_then(|g| g.settle.get_mut(&key)) {
-                if compiled && Self::settles(cause) {
+                if compiled && settles {
                     st.last = now;
                     self.stats.settle_merged += 1;
                     return;
@@ -477,7 +482,7 @@ impl MeshQueue {
                 crate::mesh_order_log::held(key);
                 return;
             }
-            if self.lean && Self::settles(cause) && Self::squared_distance(key, self.cam) > 256.0 && !self.is_visible(key) {
+            if self.lean && settles && Self::squared_distance(key, self.cam) > 256.0 {
                 let seq = self.next_seq;
                 self.next_seq += 1;
                 if let Some(g) = self.gate.as_mut() {
@@ -506,10 +511,15 @@ impl MeshQueue {
         t
     }
 
-    /// Whether a mark of this cause may wait for a quiet moment when the section is far away and out of view: a neighbouring chunk, a
-    /// chunk that left, biome cells, bands, a block or a light change of the world (not a section's own chunk, the audit, a reload).
-    fn settles(cause: Cause) -> bool {
-        matches!(cause, Cause::Neighbour | Cause::Unload | Cause::Biome | Cause::Bands | Cause::Block | Cause::Light)
+    /// Whether a mark of this cause may wait for a quiet moment when the section is far away: out of view, a neighbouring chunk, a chunk that
+    /// left, biome cells, bands, a block or a light change of the world; in view, only the first four (a block change in view is compiled at
+    /// once). Never a section's own chunk, the audit, a reload.
+    fn settles(cause: Cause, visible: bool) -> bool {
+        if visible {
+            matches!(cause, Cause::Neighbour | Cause::Unload | Cause::Biome | Cause::Bands)
+        } else {
+            matches!(cause, Cause::Neighbour | Cause::Unload | Cause::Biome | Cause::Bands | Cause::Block | Cause::Light)
+        }
     }
 
     /// Lean marking on or off (the performance layer's fill gate must be on too; `set_gate`).
@@ -518,7 +528,7 @@ impl MeshQueue {
         self.lean = on;
     }
 
-    /// Moves the settling sections that are quiet, waited `SETTLE_MAX`, came within 16 blocks of `cam` or into view into the dirty list, with the
+    /// Moves the settling sections that are quiet, waited `SETTLE_MAX` (shorter in view) or came within 16 blocks of `cam` into the dirty list, with the
     /// `seq` of their first mark. Returns how many. Called once a frame (it looks at the sections at most every 5 ms).
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn release_settled(&mut self, now: std::time::Instant, cam: (f64, f64, f64)) -> usize {
@@ -529,7 +539,9 @@ impl MeshQueue {
         }
         let mut go: Vec<(u64, Key, Cause)> = Vec::new();
         for (&key, st) in &g.settle {
-            if now.saturating_duration_since(st.last) >= SETTLE_QUIET || now.saturating_duration_since(st.first) >= SETTLE_MAX || Self::squared_distance(key, cam) <= 256.0 || self.is_visible(key) {
+            // (in view the wait is short; a section that came into view has waited longer than that already)
+            let (quiet, most) = if self.is_visible(key) { (SETTLE_QUIET_VISIBLE, SETTLE_MAX_VISIBLE) } else { (SETTLE_QUIET, SETTLE_MAX) };
+            if now.saturating_duration_since(st.last) >= quiet || now.saturating_duration_since(st.first) >= most || Self::squared_distance(key, cam) <= 256.0 {
                 go.push((st.seq, key, st.cause));
             }
         }
@@ -2187,7 +2199,7 @@ mod tests {
             assert_eq!(m.release_settled(at(1000 + k * 100 + 50), cam), 0, "k {k}");
         }
         assert!(m.release_settled(at(1000 + 2000), cam) >= 1, "SETTLE_MAX");
-        // in view: it is released at once
+        // it comes into view while it settles: the short wait applies (120 ms quiet)
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
         m.cull(std::iter::once(far), |_| false);
@@ -2195,7 +2207,21 @@ mod tests {
         m.notify_position_as(160, 70, 160, Cause::Block, &all);
         assert!(m.settling_len() >= 1);
         m.cull(std::iter::once(far), |_| true);
-        assert!(m.release_settled(at(5010), cam) >= 1, "it came into view");
+        assert_eq!(m.release_settled(at(5060), cam), 0, "60 ms since the mark");
+        assert!(m.release_settled(at(5130), cam) >= 1, "it came into view, quiet for 130 ms");
+        // in view: a neighbour's arrival settles shortly, a block change does not
+        let _ = m.take_next(cam, false);
+        m.compiled(far, false);
+        m.cull(std::iter::once(far), |_| true);
+        m.fake_now = Some(at(5500));
+        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        assert!(m.is_dirty(far) && m.settling_len() == 0, "a block change in view is compiled at once");
+        let _ = m.take_next(cam, false);
+        m.compiled(far, false);
+        m.notify_chunk_arrived(9, 10, &all);
+        assert!(!m.is_dirty(far) && m.settling_len() >= 1, "a neighbour's arrival waits");
+        assert_eq!(m.release_settled(at(5560), cam), 0);
+        assert!(m.release_settled(at(5700), cam) >= 1);
         // pruned with its column
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
