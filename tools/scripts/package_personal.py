@@ -14,6 +14,9 @@ The zip is named mc164-rust-personal-v<version>-<commit8>.zip (version: VERSION 
 written, its row is appended to docs/BUILDS.md and VERSION's PATCH is bumped (left in the working tree for the
 coordinator to commit); --no-bump skips both (test builds).
 
+The programs are built with cargo's dist profile (root Cargo.toml: release plus thin LTO and one codegen unit) and
+copied from target/dist; tests, preland and screens keep the release profile.
+
 Usage: python -I tools/scripts/package_personal.py [--no-build] [--no-bump] [--highlights "one line"]
 """
 import argparse
@@ -29,7 +32,9 @@ import buildver  # noqa: E402
 import backport_assets  # noqa: E402
 import update_sign  # noqa: E402
 import make_installer  # noqa: E402
-REL = ROOT / "target" / "release"
+# the player builds use cargo's dist profile (root Cargo.toml [profile.dist]); tests, preland and screens keep release
+PROFILE = "dist"
+REL = ROOT / "target" / PROFILE
 GAME = ROOT / "vendor-private" / "1.6.4"
 SYS32 = Path("C:/Windows/System32")
 
@@ -91,6 +96,12 @@ Saves and options go to the "game" folder next to play.bat.
 """
 
 
+def build_cmd(cargo):
+    """The cargo command of the player build: every program the zip ships, with the shipped features, in the dist profile."""
+    return [cargo, "build", "--profile", PROFILE, "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager",
+            "-p", "world-studio", "-p", "installer", "--features", "mc-server/perf-layer,client/perf-layer,client/vulkan"]
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-build", action="store_true")
@@ -102,16 +113,14 @@ def main(argv):
         sys.path.insert(0, str(ROOT / "tools" / "scripts"))
         import testpar
         env = testpar.cargo_env()
-        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager", "-p", "world-studio", "-p", "installer",
-                        "--features", "mc-server/perf-layer,client/perf-layer,client/vulkan"],
-                       cwd=ROOT, env=env, check=True)
+        subprocess.run(build_cmd(testpar.cargo_exe(env)), cwd=ROOT, env=env, check=True)
     rev = subprocess.run(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     out = ROOT / "dist" / buildver.zip_name("personal", version, rev)
     out.parent.mkdir(exist_ok=True)
     exes = {}
     for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe", "mc-world-studio.exe"):
         # a newer copy from a side target dir wins (built there while the release exe was running / locked)
-        alt = ROOT / "target" / "pkg" / "release" / exe
+        alt = ROOT / "target" / "pkg" / PROFILE / exe
         exes[exe] = alt if alt.is_file() and alt.stat().st_mtime > (REL / exe).stat().st_mtime else REL / exe
     dlls = {dll: SYS32 / dll for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") if (SYS32 / dll).is_file()}
     # SRV-UPDATE: the signed client update (our own binaries and the runtime DLLs, never a Mojang file) is made first and goes INSIDE the zip, where
@@ -159,7 +168,7 @@ def main(argv):
     if suite_dir is not None:
         # (a newer copy from a side target dir wins, like the programs above)
         setup_exe = REL / "mc-installer.exe"
-        alt = ROOT / "target" / "pkg" / "release" / "mc-installer.exe"
+        alt = ROOT / "target" / "pkg" / PROFILE / "mc-installer.exe"
         if alt.is_file() and (not setup_exe.is_file() or alt.stat().st_mtime > setup_exe.stat().st_mtime):
             setup_exe = alt
         _, _, installer_problem = make_installer.package_installers(setup_exe, suite_dir, version, ROOT / "dist")
