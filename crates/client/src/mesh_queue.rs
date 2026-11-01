@@ -2288,7 +2288,7 @@ mod tests {
                 let limits = fill_gate::Limits { slack, ..s.limits };
                 let confirmed = m.gate_confirmed();
                 let ready = |x: i32, z: i32| !ring || loaded.contains(&(x, z)) || (confirmed > 0 && x.abs().max(z.abs()) > confirmed);
-                m.release_held(t, cam, &limits, fill_gate::MAX_HOLD, &ready);
+                m.release_held(t, cam, &limits, fill_gate::MAX_HOLD, &ready, &|_, _| false);
             }
             let mut left = per_frame;
             let picked_before = picked;
