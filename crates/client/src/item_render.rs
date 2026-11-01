@@ -1192,6 +1192,8 @@ pub(crate) fn is_christmas() -> bool {
 /// entity without a world: a closed single chest facing south.
 fn render_chest(ctx: &mut Ctx, id: i32) {
     flush();
+    // (HUD-FADE: the model's colour carries the HUD alpha, as the other item parts' do; white at 100 %, vanilla)
+    let c = gui_rgba([1.0; 3], gui_alpha());
     let tex = match id {
         130 => "textures/entity/chest/ender.png",
         146 => "textures/entity/chest/trapped.png",
@@ -1202,7 +1204,7 @@ fn render_chest(ctx: &mut Ctx, id: i32) {
     unsafe {
         mx::push();
         gl::Enable(RESCALE_NORMAL);
-        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        gl::Color4f(c[0], c[1], c[2], c[3]);
         mx::translate(0.0, 1.0, 1.0);
         mx::scale(1.0, -1.0, -1.0);
         mx::translate(0.5, 0.5, 0.5);
@@ -1214,7 +1216,7 @@ fn render_chest(ctx: &mut Ctx, id: i32) {
     unsafe {
         gl::Disable(RESCALE_NORMAL);
         mx::pop();
-        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        gl::Color4f(c[0], c[1], c[2], c[3]);
     }
 }
 
@@ -1228,6 +1230,12 @@ pub fn set_gui_alpha(a: f32) {
 
 fn gui_alpha() -> f32 {
     f32::from_bits(GUI_ALPHA.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// HUD-FADE: the colour a GUI item part is drawn with: `rgb` and the HUD alpha `a` (every item path takes its alpha from here, so a faded
+/// hotbar fades the chest too). At `a` = 1.0 this is the vanilla colour `rgb` with alpha 1.0.
+pub(crate) fn gui_rgba(rgb: [f32; 3], a: f32) -> [f32; 4] {
+    [rgb[0], rgb[1], rgb[2], a]
 }
 
 /// An `ItemRenderer` instance (`zOffset`, `applyColorTint`: off only for the locked achievements).
@@ -1432,6 +1440,19 @@ fn fill_rect(ctx: &mut Ctx, x: i32, y: i32, w: i32, h: i32, color: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// HUD-FADE: the chest (the block-entity item path, `render_chest`) takes the hotbar's alpha like the other item parts: at 50 % its white
+    /// is drawn with alpha 0.5, at 100 % the vanilla white with alpha 1.0; a tinted part keeps its colour and takes the alpha too.
+    #[test]
+    fn the_chest_item_takes_the_hud_alpha() {
+        set_gui_alpha(0.5);
+        assert_eq!(gui_rgba([1.0; 3], gui_alpha()), [1.0, 1.0, 1.0, 0.5]);
+        set_gui_alpha(1.0);
+        assert_eq!(gui_rgba([1.0; 3], gui_alpha()), [1.0, 1.0, 1.0, 1.0]);
+        set_gui_alpha(0.25);
+        assert_eq!(gui_rgba([0.5, 0.25, 0.8], gui_alpha()), [0.5, 0.25, 0.8, 0.25]);
+        set_gui_alpha(1.0);
+    }
 
     /// The faces of a block drawn as an item take their coordinates from the sprite's rectangle of the stitched blocks atlas
     /// (`sprite.getU(d)` / `getV(d)`), not from a 16 px texture of their own.
