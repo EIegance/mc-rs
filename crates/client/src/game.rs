@@ -1851,6 +1851,8 @@ impl Game {
         // the performance layer's fill gate (`fill_gate.rs`): the never-compiled sections that may be compiled now join the queue
         #[cfg(feature = "perf-layer")]
         self.release_held(cam, frustum);
+        #[cfg(feature = "perf-layer")]
+        self.mesh.release_settled(std::time::Instant::now(), self.pos);
         #[cfg(not(feature = "perf-layer"))]
         let _ = (cam, frustum);
         crate::mesh_order_log::queue(self.mesh.len(), self.mesh.held_len());
@@ -1968,13 +1970,15 @@ impl Game {
         let Some(w) = self.world.as_mut() else { return };
         let dirty = std::mem::take(&mut w.dirty);
         let light = std::mem::take(&mut w.light_dirty);
+        let chunks = w.chunk_map();
+        let loaded = |x: i32, z: i32| chunks.contains_key(&(x, z));
         for (x, y, z) in dirty {
             crate::mesh_order_log::changed(1, x, y, z);
-            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block);
+            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block, &loaded);
         }
         for (x, y, z) in light {
             crate::mesh_order_log::changed(2, x, y, z);
-            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Light);
+            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Light, &loaded);
         }
     }
 
@@ -2102,6 +2106,11 @@ impl Game {
         crate::frame_log::count("#mq_dropped_dirty", st.dropped_dirty);
         crate::frame_log::count("#mq_dropped_held", st.dropped_held);
         crate::frame_log::count("#mq_empty", st.empty);
+        crate::frame_log::count("#mq_skipped", st.skipped);
+        crate::frame_log::count("#mq_settled", st.settled);
+        crate::frame_log::count("#mq_settle_merged", st.settle_merged);
+        crate::frame_log::count("#mq_settle_released", st.settle_released);
+        crate::frame_log::count("#mq_dropped_settled", st.dropped_settled);
     }
 
     /// The performance layer's fill gate (`fill_gate.rs`): releases the held sections no column still to come sorts before.
@@ -2141,6 +2150,8 @@ impl Game {
     pub(crate) fn start_fill_gate(&mut self) {
         if client_layer_on() && !crate::ext_options::current().fast_fill {
             self.mesh.set_gate(true);
+            // (lean marking: no compiles of columns that are not there, far re-marks out of view settle; `MC_MESH_LEAN=0` turns it off)
+            self.mesh.set_lean(std::env::var("MC_MESH_LEAN").map_or(true, |v| v != "0"));
         }
     }
 
