@@ -110,7 +110,7 @@ const CELL: i32 = 1024;
 /// What [`solid_flags`] needs of one quad of the opaque layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuadBox {
-    /// The quad's bucket among the cut-out ones in the order they are drawn: 0..6 the facings, 6 the quads that are not axis-aligned.
+    /// The quad's bucket among the cut-out ones, which is its place in the draw order (`vertex::bucket_pos`).
     pub bucket: u8,
     /// The smallest and the largest quantised corner on each axis.
     pub lo: [i32; 3],

@@ -230,7 +230,7 @@ mod tests {
         // cut-out: +X 2, +Y 1, rest 1 undefined (4 quads); solid: +X 3, -Z 2 (5 quads)
         let mut s = shape([2, 1, 0, 0, 0, 0, 1], [8 * 1024; 6]);
         s.bucket_quads[SOLID_FIRST] = 3;
-        s.bucket_quads[SOLID_FIRST + 5] = 2;
+        s.bucket_quads[crate::terrain::vertex::bucket_of(5, true)] = 2;
         let eye = Some([20.0, 20.0, 2.0]);
         // the cut-out pass: +X and +Y and the undefined bucket are one run; the solid quads are not in it
         let (c, sk) = cmds_of(&s, 100, 4, eye, CUTOUT_BUCKETS);
@@ -250,6 +250,22 @@ mod tests {
         let all: u32 = cmds_of(&s, 0, 0, Some([20.0, 20.0, 20.0]), ALL_BUCKETS).0.iter().map(DrawCmd::quads).sum();
         let split: u32 = [CUTOUT_BUCKETS, SOLID_BUCKETS].into_iter().flat_map(|r| cmds_of(&s, 0, 0, Some([20.0, 20.0, 20.0]), r).0).map(|c| c.quads()).sum();
         assert_eq!(all, split);
+    }
+
+    #[test]
+    fn the_bucket_order_makes_fewer_commands_than_the_facing_order_did() {
+        // one quad per bucket, planes in the middle of the section, the eye in each of the eight octants: the buckets that face it and the
+        // quads that are not axis-aligned are drawn, and touching buckets are one command
+        let s = shape([1; 7], [8 * 1024; 6]);
+        let mut total = 0;
+        for o in 0..8 {
+            let eye = [if o & 1 == 0 { 20.0 } else { -4.0 }, if o & 2 == 0 { 20.0 } else { -4.0 }, if o & 4 == 0 { 20.0 } else { -4.0 }];
+            let (c, _) = cmds_of(&s, 0, 0, Some(eye), CUTOUT_BUCKETS);
+            assert_eq!(c.iter().map(DrawCmd::quads).sum::<u32>(), 4, "three facings and the undefined quad");
+            total += c.len();
+        }
+        // (the order +X +Y +Z -X -Y -Z other made 18 over the eight octants)
+        assert_eq!(total, 16);
     }
 
     #[test]

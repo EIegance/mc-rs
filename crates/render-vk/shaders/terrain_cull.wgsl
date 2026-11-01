@@ -6,7 +6,7 @@
 // The maths is terrain/gpucull.rs `reference_section`, line for line (the unit tests compare them on a device and on the CPU).
 // The cull table (CPU-written when a section is uploaded): per section 48 words, a header (origin x y z, lod) and two layers of 22 words:
 //   0 first vertex in the region's arena, 1 region slot, 2..5 the six plane bounds (i16 pairs), 5..7 bounds min (x|y, z), 7..9 bounds max,
-//   9..22 quads per bucket: the cut-out ones (+X +Y +Z -X -Y -Z, rest), then the solid ones (+X +Y +Z -X -Y -Z; SOD-10). A pass draws a range of the
+//   9..22 quads per bucket: the cut-out ones (+X +Z rest +Y -Z -X -Y), then the solid ones (the same order; SOD-10). A pass draws a range of the
 //   buckets (`cam_floor.w`: first | end << 8): the cut-out ones, the solid ones, or all; a solid bucket shares its facing's plane bound.
 
 struct CullPass {
@@ -36,6 +36,8 @@ struct RegionInfo {
 
 const ENTRY_WORDS: u32 = 48u;
 const LAYER_WORDS: u32 = 22u;
+// the facing at each position of a set of seven buckets, four bits each (vertex.rs BUCKET_FACING_PACKED; a test keeps them equal)
+const BUCKET_FACINGS: u32 = 0x4351620u;
 const MARGIN: f32 = 0.25;
 const BACK_MARGIN: f32 = 0.05;
 const SECTION_SLACK: f32 = 0.01;
@@ -122,11 +124,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
         var drawn = true;
-        // (the facing of the bucket: the solid buckets follow the seven cut-out ones)
-        var f = b;
-        if (b >= 7u) {
-            f = b - 7u;
-        }
+        // (the facing of the bucket: the solid buckets follow the seven cut-out ones; the order of the facings is vertex.rs BUCKET_FACING, HZ-5)
+        let f = (BUCKET_FACINGS >> (4u * (b % 7u))) & 15u;
         if (use_eye && f < 6u) {
             let a = f % 3u;
             let word = cull_table[l + 2u + f / 2u];
