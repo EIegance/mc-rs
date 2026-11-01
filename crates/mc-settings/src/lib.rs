@@ -4,9 +4,11 @@
 //!
 //! A [`Setting`] is one key of one file: its page, its label (the same text in the game and the launcher), the kind of control, the
 //! default, when a change applies, which renderer and which side (client, integrated or dedicated server) it belongs to, the old
-//! environment variable names, and a one-sentence hint (shown only with Option Hints on). A [`Page`] is a screen: a top-level page is a
-//! button of the hub; a page with a `parent` is a "..." button of that page. A page shows at most [`MAX_CONTROLS`] controls and
-//! navigation buttons.
+//! environment variable names, and a one-sentence hint (the description beside the control in the game's pages). A [`Page`] is a screen of the
+//! old tree (SET-3): a top-level page is a button of the hub; a page with a `parent` is a "..." button of that page. A page shows at most
+//! [`MAX_CONTROLS`] controls and navigation buttons. The launcher and the Server Manager still group by [`Page`]; the game (SET-UI,
+//! `docs/extensions/settings-ui/PLAN.md`) groups by [`UiPage`]: a few long scrolling pages, each row under a `category` header, with an
+//! optional [`Cost`] tag on the graphics and performance rows. [`ui_page_settings`] lists a page in that order.
 //!
 //! Differences from the design text (3a): a key that has one partner per renderer (Render Distance: `render_distance` for Vulkan,
 //! `render_distance_gl` for OpenGL; Graph Culling: `section_graph` / `section_graph_gl`) is two ordinary rows of the table - each key
@@ -87,6 +89,96 @@ pub enum PageId {
     MobRules,
     /// The dedicated server's client update service (Server Manager only; the Server page holds twelve already).
     ClientUpdates,
+}
+
+/// A big scrolling page of the game's settings screen (SET-UI): the user's grouping of every extension setting. The old [`PageId`] tree stays
+/// the launcher's and the Server Manager's grouping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UiPage {
+    Graphics,
+    Performance,
+    Gameplay,
+    Interface,
+    Backports,
+    World,
+    /// The dedicated server's keys (Server Manager only; no page of the game).
+    Server,
+}
+
+/// The pages of the game's screen, in the order of its tabs.
+pub const UI_PAGES: [UiPage; 6] = [UiPage::Graphics, UiPage::Performance, UiPage::Gameplay, UiPage::Interface, UiPage::Backports, UiPage::World];
+
+impl UiPage {
+    /// The tab's text and the screen's title.
+    pub const fn title(self) -> &'static str {
+        match self {
+            UiPage::Graphics => "Graphics",
+            UiPage::Performance => "Performance",
+            UiPage::Gameplay => "Gameplay",
+            UiPage::Interface => "Interface",
+            UiPage::Backports => "Backports",
+            UiPage::World => "World",
+            UiPage::Server => "Server",
+        }
+    }
+
+    /// A shorter tab text for a narrow window.
+    pub const fn short(self) -> &'static str {
+        match self {
+            UiPage::Performance => "Perf.",
+            UiPage::Interface => "Interf.",
+            UiPage::Backports => "Backp.",
+            other => other.title(),
+        }
+    }
+
+    /// Whether the game shows the page (the dedicated server's keys have none).
+    pub const fn in_game(self) -> bool {
+        !matches!(self, UiPage::Server)
+    }
+
+    /// The category headers of the page, in the order they are listed.
+    pub const fn categories(self) -> &'static [&'static str] {
+        match self {
+            UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Details", "Fixes"],
+            UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Optimisations", "Vulkan Optimisations", "Resolution", "Particles", "Low-End", "Render Paths", "Diagnostics"],
+            UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Statistics", "Multiplayer"],
+            UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting", "Sound"],
+            UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
+            UiPage::World => &["World Generation", "Rules", "Simulation"],
+            UiPage::Server => &["Server", "Mobs", "World Generation", "Client Updates"],
+        }
+    }
+
+    /// Whether rows of this page may carry a [`Cost`] tag: only the graphics and performance pages.
+    pub const fn has_costs(self) -> bool {
+        matches!(self, UiPage::Graphics | UiPage::Performance)
+    }
+}
+
+/// What a graphics or performance row costs a weak integrated GPU when it is turned up (or saves when it is turned on), from the measurements of
+/// `docs/CLIENT_PERF_VULKAN.md` and the decision files where there are any, else from what the row does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cost {
+    NoCost,
+    LowCost,
+    MediumCost,
+    HighCost,
+    /// The row exists to make the game faster.
+    SavesTime,
+}
+
+impl Cost {
+    /// The tag before the description.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Cost::NoCost => "No cost",
+            Cost::LowCost => "Low cost",
+            Cost::MediumCost => "Medium cost",
+            Cost::HighCost => "High cost",
+            Cost::SavesTime => "Saves time",
+        }
+    }
 }
 
 /// One page.
@@ -228,6 +320,12 @@ pub struct Setting {
     /// Old environment variable names still honoured (`MC_GFX_<KEY>`, `MC_CTRL_SPRINT`, ...).
     pub env_aliases: &'static [&'static str],
     pub shown: Shown,
+    /// The big page of the game's screen this row is on (SET-UI).
+    pub ui: UiPage,
+    /// The header within that page; one of `ui.categories()`. Empty means not placed yet (a test refuses it).
+    pub category: &'static str,
+    /// The cost tag (graphics and performance pages only).
+    pub cost: Option<Cost>,
 }
 
 impl Setting {
@@ -287,13 +385,28 @@ impl Setting {
         self.shown == Shown::Everywhere
     }
 
+    /// Whether the game's big pages list a row for it: the rows of the game and the Backports switches, not a file-only key, not the partner key of
+    /// another row, not a dedicated server's key.
+    pub fn has_ui_row(&self) -> bool {
+        self.side != Side::Dedicated && matches!(self.shown, Shown::Everywhere | Shown::Launcher)
+    }
+
     /// Whether the launcher's Extensions page lists a button for it: the rows of the game and the launcher-only ones.
     pub fn has_launcher_button(&self) -> bool {
         matches!(self.shown, Shown::Everywhere | Shown::Launcher)
     }
 
     const fn new(key: &'static str, page: PageId, label: &'static str, control: Control, default: DefaultValue, apply: Apply) -> Setting {
-        Setting { key, page, label, control, default, apply, renderer: Renderer::Both, side: Side::Client, needs: None, hint: "", env_aliases: &[], shown: Shown::Everywhere }
+        Setting { key, page, label, control, default, apply, renderer: Renderer::Both, side: Side::Client, needs: None, hint: "", env_aliases: &[], shown: Shown::Everywhere, ui: UiPage::Interface, category: "", cost: None }
+    }
+
+    /// Places the row on a big page under a category header (SET-UI).
+    const fn at(self, ui: UiPage, category: &'static str) -> Setting {
+        Setting { ui, category, ..self }
+    }
+
+    const fn cost(self, cost: Cost) -> Setting {
+        Setting { cost: Some(cost), ..self }
     }
 
     const fn hint(self, hint: &'static str) -> Setting {
@@ -365,6 +478,14 @@ pub fn page_settings(id: PageId) -> impl Iterator<Item = &'static Setting> {
 /// The rows of a page in the launcher's Extensions page, in order: [`page_settings`] plus the launcher-only rows ([`Shown::Launcher`]).
 pub fn launcher_page_settings(id: PageId) -> impl Iterator<Item = &'static Setting> {
     SETTINGS.iter().filter(move |s| s.page == id && s.has_launcher_button())
+}
+
+/// The rows of a big page, in the order the game lists them: by category (the order of [`UiPage::categories`]), the registry order within one.
+pub fn ui_page_settings(page: UiPage) -> Vec<&'static Setting> {
+    let cats = page.categories();
+    let mut rows: Vec<&'static Setting> = SETTINGS.iter().filter(|s| s.ui == page && s.has_ui_row()).collect();
+    rows.sort_by_key(|s| cats.iter().position(|c| *c == s.category).unwrap_or(usize::MAX));
+    rows
 }
 
 /// The keys a dedicated server's `server.properties` knows as extensions: the dedicated-only settings and the integrated ones' server keys.

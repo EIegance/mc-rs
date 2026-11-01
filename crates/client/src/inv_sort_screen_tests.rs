@@ -6,7 +6,6 @@ use crate::inv_sort::edit::Editor;
 use crate::settings_model as model;
 use mc_core::inv_sort::rules::parse_slot_name;
 use mc_core::inv_sort::{preset, Prefer, SortingFile, ToolType};
-use mc_settings::PageId;
 
 /// 320 x 240 is vanilla's least window at GUI scale 2 (640 x 480); 427 x 240 is 854 x 480 at scale 2; 341 x 256 is 1024 x 768 at scale 3; the others are
 /// larger windows.
@@ -208,10 +207,10 @@ fn the_named_screens_exist() {
 #[test]
 fn the_settings_page_lists_the_editor_row_and_defaults_leave_it_alone() {
     let env = crate::settings_screens::env();
-    let items = model::page_items(PageId::InventorySorting, env);
-    let has = items.iter().any(|i| matches!(i, model::Item::Setting(s) if s.key == "inv_sort_editor" && matches!(s.control, mc_settings::Control::Editor("inv_sort"))));
-    assert!(has, "the Sorting page has the Edit Layouts row");
-    assert!(model::reset_edits(PageId::InventorySorting, env).iter().all(|(s, _)| s.key != "inv_sort_editor"));
+    let rows = model::ui_rows(mc_settings::UiPage::Interface, env);
+    let has = rows.iter().any(|s| s.key == "inv_sort_editor" && matches!(s.control, mc_settings::Control::Editor("inv_sort")));
+    assert!(has, "the Interface page has the Edit Layouts row");
+    assert!(model::reset_edits(&rows, env).iter().all(|(s, _)| s.key != "inv_sort_editor"));
     let s = mc_settings::setting("inv_sort_editor").unwrap();
     assert_eq!(model::text(s, env, &crate::settings_screens::snapshot()), "Edit Layouts...");
     // the editor opens the editor, an unknown one is a bug

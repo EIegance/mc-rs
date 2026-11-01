@@ -44,6 +44,7 @@ mod entity_cull;
 mod uncapped;
 mod ext_options;
 mod settings_store;
+mod settings_layout;
 mod settings_model;
 mod settings_screens;
 #[cfg(test)]
