@@ -23,6 +23,53 @@ use crate::frustum::Class;
 /// A section: chunk x, section y (0..16; WG-D6: the world's section range, -8..32 at most), chunk z.
 pub type Key = (i32, i32, i32);
 
+/// Why a section was marked dirty (counters only, `MC_FRAME_LOG`'s `#mq_*` rows; nothing here changes what is compiled).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The section's own chunk arrived (or a reload marked it).
+    Own,
+    /// A neighbouring chunk arrived (the 3 x 3 box of its notice).
+    Neighbour,
+    /// A chunk left (the notice round it).
+    Unload,
+    /// New biome cells (the notice round the column).
+    Biome,
+    /// Band sections came or went.
+    Bands,
+    /// A block change of the world.
+    Block,
+    /// A light change of the world.
+    Light,
+    /// The terrain audit lost the section's mesh.
+    Audit,
+    /// Anything else (`mark_section`, a recycled slot).
+    Other,
+}
+
+/// The number of [`Cause`]s.
+pub const CAUSES: usize = 9;
+
+/// Counters per cause: the sections newly marked, the marks that found the section dirty or held already, the picks of never-compiled
+/// sections and the picks of compiled ones (re-meshes), plus the dirty / held sections dropped with their column and the empty compiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MarkStats {
+    pub marks: [u64; CAUSES],
+    pub merged: [u64; CAUSES],
+    pub first: [u64; CAUSES],
+    pub redo: [u64; CAUSES],
+    pub dropped_dirty: u64,
+    pub dropped_held: u64,
+    pub empty: u64,
+}
+
+/// The counter rows' names: `#mq_<kind>_<cause>`.
+pub const MARK_NAMES: [[&str; CAUSES]; 4] = [
+    ["#mq_mark_own", "#mq_mark_nbr", "#mq_mark_unload", "#mq_mark_biome", "#mq_mark_bands", "#mq_mark_block", "#mq_mark_light", "#mq_mark_audit", "#mq_mark_other"],
+    ["#mq_merged_own", "#mq_merged_nbr", "#mq_merged_unload", "#mq_merged_biome", "#mq_merged_bands", "#mq_merged_block", "#mq_merged_light", "#mq_merged_audit", "#mq_merged_other"],
+    ["#mq_first_own", "#mq_first_nbr", "#mq_first_unload", "#mq_first_biome", "#mq_first_bands", "#mq_first_block", "#mq_first_light", "#mq_first_audit", "#mq_first_other"],
+    ["#mq_redo_own", "#mq_redo_nbr", "#mq_redo_unload", "#mq_redo_biome", "#mq_redo_bands", "#mq_redo_block", "#mq_redo_light", "#mq_redo_audit", "#mq_redo_other"],
+];
+
 /// The most sections a column can have (`WorldBounds`: 8 below the core band, 16 in it, 16 above).
 pub const MAX_SY: usize = 40;
 
@@ -80,6 +127,8 @@ struct Column {
     mask: u64,
     /// `seq` of the marking of each dirty section (its place in `dirtyChunks`).
     seq: [u64; MAX_SY],
+    /// Why each dirty section was marked (counters).
+    cause: [Cause; MAX_SY],
 }
 
 /// How far (in columns) the far pick looks round the camera before it falls back to every column.
@@ -112,6 +161,11 @@ pub struct MeshQueue {
     touched: Option<Vec<Key>>,
     /// The fill gate (`fill_gate.rs`): None = off (vanilla's queue as it is).
     gate: Option<Gate>,
+    /// The cause the marks of the notice being made get, and the column whose arrival it is (its own sections are `Own`).
+    cause: Cause,
+    origin: Option<(i32, i32)>,
+    /// Counters since the last `take_stats`.
+    stats: MarkStats,
     /// Tests: the clock `add` stamps held sections with.
     #[cfg(test)]
     fake_now: Option<std::time::Instant>,
@@ -120,7 +174,7 @@ pub struct MeshQueue {
 /// The sections the fill gate holds back, and when the last never-compiled section was marked.
 struct Gate {
     /// Held section -> (`seq` it was marked with, when).
-    held: HashMap<Key, (u64, std::time::Instant)>,
+    held: HashMap<Key, (u64, std::time::Instant, Cause)>,
     last_new: Option<std::time::Instant>,
     /// The radius (chunks) the server was last seen to send.
     confirmed: i32,
@@ -148,6 +202,9 @@ impl MeshQueue {
             cull_step: 0,
             touched: None,
             gate: None,
+            cause: Cause::Other,
+            origin: None,
+            stats: MarkStats::default(),
             #[cfg(test)]
             fake_now: None,
         }
@@ -160,10 +217,10 @@ impl MeshQueue {
             self.gate.get_or_insert_with(|| Gate { held: HashMap::default(), last_new: None, confirmed: 0 });
         } else if let Some(g) = self.gate.take() {
             // (what was held is dirty like any other)
-            let mut held: Vec<(Key, u64)> = g.held.into_iter().map(|(k, v)| (k, v.0)).collect();
+            let mut held: Vec<(Key, u64, Cause)> = g.held.into_iter().map(|(k, v)| (k, v.0, v.2)).collect();
             held.sort_by_key(|h| h.1);
-            for (k, seq) in held {
-                self.insert_dirty(k, seq);
+            for (k, seq, cause) in held {
+                self.insert_dirty(k, seq, cause);
             }
         }
     }
@@ -211,13 +268,13 @@ impl MeshQueue {
         if g.held.is_empty() {
             return 0;
         }
-        let mut go: Vec<(u64, Key)> = Vec::new();
+        let mut go: Vec<(u64, Key, Cause)> = Vec::new();
         // (a column's answer is the same for its sections)
         let mut ring: HashMap<(i32, i32), bool> = HashMap::default();
-        for (&key, &(seq, since)) in &g.held {
+        for (&key, &(seq, since, cause)) in &g.held {
             let d2 = Self::squared_distance(key, cam);
             if d2 <= 256.0 || now.duration_since(since) >= max_hold {
-                go.push((seq, key));
+                go.push((seq, key, cause));
                 continue;
             }
             if !limits.releases((d2 as f64).sqrt(), self.is_visible(key)) {
@@ -226,18 +283,18 @@ impl MeshQueue {
             let ready = !limits.flow
                 || *ring.entry((key.0, key.2)).or_insert_with(|| (-1..=1).all(|dz| (-1..=1).all(|dx| ring_ready(key.0 + dx, key.2 + dz))));
             if ready {
-                go.push((seq, key));
+                go.push((seq, key, cause));
             }
         }
         // (the list's order is the order of the marks)
         go.sort_unstable_by_key(|t| t.0);
         if let Some(g) = self.gate.as_mut() {
-            for &(_, k) in &go {
+            for &(_, k, _) in &go {
                 g.held.remove(&k);
             }
         }
-        for &(seq, k) in &go {
-            self.insert_dirty(k, seq);
+        for &(seq, k, cause) in &go {
+            self.insert_dirty(k, seq, cause);
         }
         go.len()
     }
@@ -320,6 +377,14 @@ impl MeshQueue {
         self.state.get(&(key.0, key.2)).is_none_or(|c| !self.in_span(key.1) || c[self.iy(key.1)].visible)
     }
 
+    /// The cause a mark of `key` gets in the notice being made.
+    fn cause_for(&self, key: Key) -> Cause {
+        match (self.cause, self.origin) {
+            (Cause::Neighbour, Some((x, z))) if (key.0, key.2) == (x, z) => Cause::Own,
+            (c, _) => c,
+        }
+    }
+
     /// Marks one render chunk dirty unless it is.
     fn add(&mut self, key: Key) {
         if let Some(t) = self.touched.as_mut() {
@@ -327,13 +392,16 @@ impl MeshQueue {
         }
         assert!(self.in_span(key.1), "a render chunk's y index is one of the world's sections");
         let sy = self.iy(key.1);
+        let cause = self.cause_for(key);
         if self.gate.is_some() {
             // the fill gate: a section that was never compiled waits (`fill_gate.rs`); anything else is marked as vanilla does
             let dirty = self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> sy & 1 != 0);
             if dirty {
+                self.stats.merged[cause as usize] += 1;
                 return;
             }
             if self.gate.as_ref().is_some_and(|g| g.held.contains_key(&key)) {
+                self.stats.merged[cause as usize] += 1;
                 return;
             }
             if !self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled) {
@@ -344,21 +412,25 @@ impl MeshQueue {
                 let seq = self.next_seq;
                 self.next_seq += 1;
                 if let Some(g) = self.gate.as_mut() {
-                    g.held.insert(key, (seq, now));
+                    g.held.insert(key, (seq, now, cause));
                     g.last_new = Some(now);
                 }
+                self.stats.marks[cause as usize] += 1;
                 crate::mesh_order_log::held(key);
                 return;
             }
         }
         let seq = self.next_seq;
-        if self.insert_dirty(key, seq) {
+        if self.insert_dirty(key, seq, cause) {
             self.next_seq += 1;
+            self.stats.marks[cause as usize] += 1;
+        } else {
+            self.stats.merged[cause as usize] += 1;
         }
     }
 
     /// Puts a section into the dirty list with the given `seq` unless it is in it; whether it was put.
-    fn insert_dirty(&mut self, key: Key, seq: u64) -> bool {
+    fn insert_dirty(&mut self, key: Key, seq: u64, cause: Cause) -> bool {
         use std::collections::hash_map::Entry;
         let sy = self.iy(key.1);
         match self.col_index.entry((key.0, key.2)) {
@@ -367,6 +439,7 @@ impl MeshQueue {
                 if c.mask >> sy & 1 == 0 {
                     c.mask |= 1 << sy;
                     c.seq[sy] = seq;
+                    c.cause[sy] = cause;
                     self.dirty_count += 1;
                     return true;
                 }
@@ -377,11 +450,59 @@ impl MeshQueue {
                 v.insert(self.cols.len() as u32);
                 let mut seqs = [0; MAX_SY];
                 seqs[sy] = seq;
-                self.cols.push(Column { x: key.0, z: key.2, mask: 1 << sy, seq: seqs });
+                let mut causes = [Cause::Other; MAX_SY];
+                causes[sy] = cause;
+                self.cols.push(Column { x: key.0, z: key.2, mask: 1 << sy, seq: seqs, cause: causes });
                 self.dirty_count += 1;
                 true
             }
         }
+    }
+
+    /// A picked section leaves the dirty list: counted as a first compile or a re-mesh, by the cause that marked it.
+    fn remove_picked(&mut self, key: Key) {
+        let iy = self.iy(key.1);
+        let i = self.col_index[&(key.0, key.2)] as usize;
+        let cause = self.cols[i].cause[iy] as usize;
+        if self.state.get(&(key.0, key.2)).is_some_and(|c| c[iy].compiled) {
+            self.stats.redo[cause] += 1;
+        } else {
+            self.stats.first[cause] += 1;
+        }
+        self.remove(key);
+    }
+
+    /// The counters since the last call.
+    pub fn take_stats(&mut self) -> MarkStats {
+        std::mem::take(&mut self.stats)
+    }
+
+    /// The notice of a block change or a light change at a position (the 3 x 3 x 3 box of sections round it).
+    pub fn notify_position_as(&mut self, x: i32, y: i32, z: i32, cause: Cause) {
+        self.with_cause(cause, None, |q| q.notify_position(x, y, z));
+    }
+
+    /// `notify_chunk` of a chunk that left.
+    pub fn notify_chunk_unloaded(&mut self, cx: i32, cz: i32) {
+        self.with_cause(Cause::Unload, None, |q| q.notify_chunk_inner(cx, cz));
+    }
+
+    /// `notify_chunk` of a column's new biome cells.
+    pub fn notify_chunk_biomes(&mut self, cx: i32, cz: i32) {
+        self.with_cause(Cause::Biome, None, |q| q.notify_chunk_inner(cx, cz));
+    }
+
+    /// `mark_section` of a section the terrain audit lost.
+    pub fn mark_section_audit(&mut self, key: Key) {
+        self.with_cause(Cause::Audit, None, |q| q.add(key));
+    }
+
+    fn with_cause(&mut self, cause: Cause, origin: Option<(i32, i32)>, f: impl FnOnce(&mut Self)) {
+        let saved = (self.cause, self.origin);
+        self.cause = cause;
+        self.origin = origin;
+        f(self);
+        (self.cause, self.origin) = saved;
     }
 
     /// A section leaves the dirty list (it is dirty).
@@ -411,12 +532,15 @@ impl MeshQueue {
             .filter(|c| gone(c.x, c.z))
             .flat_map(|c| (0..n).filter(move |&sy| c.mask >> sy & 1 != 0).map(move |sy| (c.x, sy + min, c.z)))
             .collect();
+        self.stats.dropped_dirty += dirty.len() as u64;
         for k in dirty {
             self.remove(k);
         }
         self.state.retain(|&(x, z), _| !gone(x, z));
         if let Some(g) = self.gate.as_mut() {
+            let before = g.held.len();
             g.held.retain(|k, _| !gone(k.0, k.2));
+            self.stats.dropped_held += (before - g.held.len()) as u64;
         }
     }
 
@@ -548,6 +672,10 @@ impl MeshQueue {
     /// A chunk column appeared (the client's `Packet51MapChunk` handler: `notifyRegionChanged(cx << 4, 0, cz << 4, +15, 256, +15)`; a world with
     /// bands: the whole column).
     pub fn notify_chunk(&mut self, cx: i32, cz: i32) {
+        self.with_cause(Cause::Neighbour, Some((cx, cz)), |q| q.notify_chunk_inner(cx, cz));
+    }
+
+    fn notify_chunk_inner(&mut self, cx: i32, cz: i32) {
         let (lo, hi) = (self.sy_min * 16, (self.sy_min + self.sy_count) * 16);
         self.notify_region((cx * 16, lo, cz * 16), (cx * 16 + 15, hi, cz * 16 + 15));
     }
@@ -555,6 +683,10 @@ impl MeshQueue {
     /// WG-D6: the band sections of a column came or went: the sections below and above the core band are marked, with the core sections next
     /// to them (their top and bottom faces read the band's blocks and light). Nothing in a world without bands.
     pub fn notify_bands(&mut self, cx: i32, cz: i32) {
+        self.with_cause(Cause::Bands, None, |q| q.notify_bands_inner(cx, cz));
+    }
+
+    fn notify_bands_inner(&mut self, cx: i32, cz: i32) {
         let (x0, z0) = (cx * 16, cz * 16);
         if self.sy_min < 0 {
             self.notify_region((x0, self.sy_min * 16, z0), (x0 + 15, -1, z0 + 15));
@@ -711,6 +843,7 @@ impl MeshQueue {
         let st = &mut self.state.entry((key.0, key.2)).or_default()[iy];
         st.compiled = true;
         st.layers_empty = layers_empty;
+        self.stats.empty += layers_empty as u64;
     }
 
     /// `RenderChunk.squaredDistanceToCenter(camera)`, in `float`.
@@ -787,7 +920,7 @@ impl MeshQueue {
         let mut out = sorted;
         out.extend(far);
         for &k in &out {
-            self.remove(k);
+            self.remove_picked(k);
         }
         (out, self.dirty_count == 0)
     }
@@ -926,7 +1059,7 @@ impl MeshQueue {
             far_count = 1;
         }
         for &k in &out {
-            self.remove(k);
+            self.remove_picked(k);
         }
         (out, total == near_count + far_count)
     }

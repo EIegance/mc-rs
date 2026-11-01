@@ -2095,11 +2095,11 @@ impl Game {
                 self.mesh.notify_chunk(x, z);
             }
             Event::ChunkUnloaded(x, z) => {
-                self.mesh.notify_chunk(x, z);
+                self.mesh.notify_chunk_unloaded(x, z);
             }
             Event::BiomesLoaded(x, z) => {
                 // (WG-E2) the tints of the column's blocks (and the columns beside it) read the new cells
-                self.mesh.notify_chunk(x, z);
+                self.mesh.notify_chunk_biomes(x, z);
             }
             Event::BandsLoaded(x, z) => {
                 // (WG-D6) the band sections of the column, and the core sections next to them

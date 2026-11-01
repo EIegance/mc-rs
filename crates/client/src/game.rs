@@ -1184,7 +1184,7 @@ impl Game {
         self.sync_span();
         // RENDER-AUDIT: the sections the native terrain lost are meshed again
         for key in self.renderer.poll_audit() {
-            self.mesh.mark_section(key);
+            self.mesh.mark_section_audit(key);
         }
         self.update_band_sky();
         if self.age % PRUNE_TICKS == 0 {
@@ -1969,10 +1969,10 @@ impl Game {
         let dirty = std::mem::take(&mut w.dirty);
         let light = std::mem::take(&mut w.light_dirty);
         for (x, y, z) in dirty {
-            self.mesh.notify_position(x, y, z);
+            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block);
         }
         for (x, y, z) in light {
-            self.mesh.notify_position(x, y, z);
+            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Light);
         }
     }
 
@@ -2083,6 +2083,23 @@ impl Game {
             crate::frame_log::span("ahead_predict", || a.predict(&self.mesh, self.pos, w.chunk_map(), &env));
         }
         crate::frame_log::count("#dirty", self.mesh.len() as u64);
+        self.count_mark_stats();
+    }
+
+    /// `MC_FRAME_LOG`: the queue's counters per cause (`#mq_mark_*` newly marked, `#mq_merged_*` found dirty already, `#mq_first_*` / `#mq_redo_*`
+    /// picks of never-compiled / compiled sections), the sections dropped with their column and the empty compiles.
+    fn count_mark_stats(&mut self) {
+        let st = self.mesh.take_stats();
+        for (kind, vals) in [&st.marks, &st.merged, &st.first, &st.redo].into_iter().enumerate() {
+            for (i, &n) in vals.iter().enumerate() {
+                if n != 0 {
+                    crate::frame_log::count(crate::mesh_queue::MARK_NAMES[kind][i], n);
+                }
+            }
+        }
+        crate::frame_log::count("#mq_dropped_dirty", st.dropped_dirty);
+        crate::frame_log::count("#mq_dropped_held", st.dropped_held);
+        crate::frame_log::count("#mq_empty", st.empty);
     }
 
     /// The performance layer's fill gate (`fill_gate.rs`): releases the held sections no column still to come sorts before.
