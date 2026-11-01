@@ -1181,10 +1181,11 @@ impl Game {
     }
 
     fn tick_inner(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
+        self.verify_meshes_at();
         self.sync_span();
         // RENDER-AUDIT: the sections the native terrain lost are meshed again
         for key in self.renderer.poll_audit() {
-            self.mesh.mark_section(key);
+            self.mesh.mark_section_audit(key);
         }
         self.update_band_sky();
         if self.age % PRUNE_TICKS == 0 {
@@ -1850,7 +1851,13 @@ impl Game {
         crate::mesh_order_log::camera(self.pos);
         // the performance layer's fill gate (`fill_gate.rs`): the never-compiled sections that may be compiled now join the queue
         #[cfg(feature = "perf-layer")]
-        self.release_held(cam, frustum);
+        {
+            // (lean marking in a live world: the sections of columns outside the renderer's window wait until it holds them)
+            let window = if self.remote.is_some() { self.renderer.window_chunks() } else { None };
+            self.mesh.set_window(std::time::Instant::now(), window);
+            self.release_held(cam, frustum);
+            self.release_settled_sections();
+        }
         #[cfg(not(feature = "perf-layer"))]
         let _ = (cam, frustum);
         crate::mesh_order_log::queue(self.mesh.len(), self.mesh.held_len());
@@ -1968,11 +1975,15 @@ impl Game {
         let Some(w) = self.world.as_mut() else { return };
         let dirty = std::mem::take(&mut w.dirty);
         let light = std::mem::take(&mut w.light_dirty);
+        let chunks = w.chunk_map();
+        let loaded = |x: i32, z: i32| chunks.contains_key(&(x, z));
         for (x, y, z) in dirty {
-            self.mesh.notify_position(x, y, z);
+            crate::mesh_order_log::changed(1, x, y, z);
+            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block, &loaded);
         }
         for (x, y, z) in light {
-            self.mesh.notify_position(x, y, z);
+            crate::mesh_order_log::changed(2, x, y, z);
+            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Light, &loaded);
         }
     }
 
@@ -2035,7 +2046,7 @@ impl Game {
                     }
                     self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
                     if let Some(hashes) = self.mesh_hashes.as_mut() {
-                        hashes.0.insert(key, mesh_hash(mesh.as_ref()));
+                        hashes.0.insert(key, mesh_hash(mesh.as_ref().filter(|m| m.layers.iter().any(|l| l.as_ref().is_some_and(|b| !b.is_empty())))));
                     }
                     self.renderer.replace(key, mesh.as_ref());
                     // `RenderChunk.compile` renders every block of the section through the shared block objects: a stair, a fence and a slab keep
@@ -2083,6 +2094,72 @@ impl Game {
             crate::frame_log::span("ahead_predict", || a.predict(&self.mesh, self.pos, w.chunk_map(), &env));
         }
         crate::frame_log::count("#dirty", self.mesh.len() as u64);
+        self.count_mark_stats();
+    }
+
+    /// `MC_MESH_VERIFY=<age>` (a live world; tests of the mesh queue's lean marking): the sections' meshes are hashed as they are compiled, and at
+    /// game tick `<age>` every section of the window's loaded columns is compiled again from the world and compared with the mesh the game has for it
+    /// (none: empty). Prints `[mesh-verify] ...` with the number that differ. Nothing changes what is drawn.
+    fn verify_meshes_at(&mut self) {
+        static AT: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+        let at = *AT.get_or_init(|| std::env::var("MC_MESH_VERIFY").ok().and_then(|v| v.trim().parse().ok()));
+        let Some(at) = at else { return };
+        if self.mesh_hashes.is_none() {
+            self.mesh_hashes = Some((Default::default(), Default::default()));
+        }
+        if self.age != at {
+            return;
+        }
+        let (Some(w), Some(hashes)) = (self.world.as_ref(), self.mesh_hashes.as_ref()) else { return };
+        let (smin, scount) = self.mesh.span();
+        let (mut checked, mut stale, mut missing, mut first) = (0, 0, 0, None);
+        let mut cols: Vec<(i32, i32)> = w.chunk_map().keys().copied().filter(|&(x, z)| self.renderer.in_window(x, z)).collect();
+        cols.sort_unstable();
+        for (x, z) in cols {
+            for sy in smin..smin + scount {
+                let key = (x, sy, z);
+                let fresh = render_world::compile_chunk(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, key);
+                let fresh = mesh_hash(fresh.as_ref().filter(|m| m.layers.iter().any(|l| l.as_ref().is_some_and(|b| !b.is_empty()))));
+                let stored = hashes.0.get(&key).copied().unwrap_or(0);
+                checked += 1;
+                if fresh != stored {
+                    stale += 1;
+                    missing += (stored == 0) as i32;
+                    first.get_or_insert(key);
+                    eprintln!("[mesh-verify] differs {key:?} ({}) stored {stored:x} fresh {fresh:x}", self.mesh.pending(key));
+                }
+            }
+        }
+        eprintln!(
+            "[mesh-verify] age {at}: {checked} sections of the window compiled again, {stale} differ ({missing} have no mesh), first {first:?}; queue dirty {} held {} settling {} parked {}",
+            self.mesh.len(),
+            self.mesh.held_len(),
+            self.mesh.settling_len(),
+            self.mesh.parked_len()
+        );
+    }
+
+    /// `MC_FRAME_LOG`: the queue's counters per cause (`#mq_mark_*` newly marked, `#mq_merged_*` found dirty already, `#mq_first_*` / `#mq_redo_*`
+    /// picks of never-compiled / compiled sections), the sections dropped with their column and the empty compiles.
+    fn count_mark_stats(&mut self) {
+        let st = self.mesh.take_stats();
+        for (kind, vals) in [&st.marks, &st.merged, &st.first, &st.redo].into_iter().enumerate() {
+            for (i, &n) in vals.iter().enumerate() {
+                if n != 0 {
+                    crate::frame_log::count(crate::mesh_queue::MARK_NAMES[kind][i], n);
+                }
+            }
+        }
+        crate::frame_log::count("#mq_dropped_dirty", st.dropped_dirty);
+        crate::frame_log::count("#mq_dropped_held", st.dropped_held);
+        crate::frame_log::count("#mq_empty", st.empty);
+        crate::frame_log::count("#mq_skipped", st.skipped);
+        crate::frame_log::count("#mq_settled", st.settled);
+        crate::frame_log::count("#mq_settle_merged", st.settle_merged);
+        crate::frame_log::count("#mq_settle_released", st.settle_released);
+        crate::frame_log::count("#mq_dropped_settled", st.dropped_settled);
+        crate::frame_log::count("#mq_parked", st.parked);
+        crate::frame_log::count("#mq_unparked", st.unparked);
     }
 
     /// The performance layer's fill gate (`fill_gate.rs`): releases the held sections no column still to come sorts before.
@@ -2113,7 +2190,25 @@ impl Game {
         // (a column the ring of a section needs is there, or beyond the radius the server was seen to send: it will not come)
         let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
         let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        self.mesh.set_ring_always(confirmed > 0);
         self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD, &ring_ready);
+    }
+
+    /// Lean marking: the far sections that a neighbour's arrival marked again are compiled once the columns round them are in (or will not
+    /// come), the others after a quiet moment (`MeshQueue::release_settled`).
+    #[cfg(feature = "perf-layer")]
+    fn release_settled_sections(&mut self) {
+        let now = std::time::Instant::now();
+        if self.mesh.settling_len() == 0 {
+            self.mesh.release_settled(now, self.pos, &|_, _| true);
+            return;
+        }
+        let Some(w) = self.world.as_ref() else { return };
+        let chunks = w.chunk_map();
+        let confirmed = self.mesh.gate_confirmed();
+        let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
+        let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        self.mesh.release_settled(now, self.pos, &ring_ready);
     }
 
     /// The performance layer: the vanilla-like fill order (the fill gate) is on unless `MC_FILL_ORDER=fast` (or the game's Extensions option
@@ -2122,6 +2217,11 @@ impl Game {
     pub(crate) fn start_fill_gate(&mut self) {
         if client_layer_on() && !crate::ext_options::current().fast_fill {
             self.mesh.set_gate(true);
+            // (lean marking: no compiles of columns that are not there, far re-marks out of view settle; `MC_MESH_LEAN=0` turns it off)
+            let spec = std::env::var("MC_MESH_LEAN").unwrap_or_default();
+            self.mesh.set_lean(spec != "0");
+            let bits = [("-skip", 1u8), ("-settle", 2), ("-partial", 4), ("-park", 8), ("-ring", 16)].iter().filter(|(n, _)| spec.split(',').any(|t| t == *n)).fold(0, |a, (_, b)| a | b);
+            self.mesh.set_lean_off(bits);
         }
     }
 

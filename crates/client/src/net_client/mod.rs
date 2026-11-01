@@ -167,6 +167,8 @@ pub enum Event {
     Respawn { dimension: i32, difficulty: i32, game_mode: i32 },
     Abilities { invulnerable: bool, flying: bool, allow_flying: bool, creative: bool, fly_speed: f32, walk_speed: f32 },
     ChunkLoaded(i32, i32),
+    /// A partial update of a loaded chunk: the sections of the mask (a bit per section) were rewritten.
+    ChunkUpdated(i32, i32, i32),
     ChunkUnloaded(i32, i32),
     /// WG-D6: the band sections of a column came or went (protocol v2): the render chunks above and below the core band are marked, not the core band's.
     BandsLoaded(i32, i32),
@@ -1081,6 +1083,10 @@ impl Remote {
                     Ok(chunks::ChunkEvent::Loaded(x, z)) => {
                         self.chunks_loaded += 1;
                         ev.push(Event::ChunkLoaded(x, z));
+                    }
+                    Ok(chunks::ChunkEvent::Updated(x, z, mask)) => {
+                        self.chunks_loaded += 1;
+                        ev.push(Event::ChunkUpdated(x, z, mask));
                     }
                     Ok(chunks::ChunkEvent::Unloaded(x, z)) => ev.push(Event::ChunkUnloaded(x, z)),
                     Ok(chunks::ChunkEvent::Ignored) => {}
@@ -3101,7 +3107,7 @@ mod tests {
             loop {
                 for e in std::mem::take(&mut events) {
                     match e {
-                        Event::ChunkLoaded(x, z) | Event::ChunkUnloaded(x, z) => self.mesh.notify_chunk(x, z),
+                        Event::ChunkLoaded(x, z) | Event::ChunkUnloaded(x, z) | Event::ChunkUpdated(x, z, _) => self.mesh.notify_chunk(x, z),
                         Event::BandsLoaded(x, z) => self.mesh.notify_bands(x, z),
                         Event::BiomesLoaded(x, z) => self.mesh.notify_chunk(x, z),
                         Event::Respawn { dimension, difficulty, .. } => {
