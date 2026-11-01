@@ -25,6 +25,31 @@ pub fn terrain_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain.spv")))
 }
 
+/// The World Studio's egui painter: entry points `vs_main` and `fs_main` (`studio_ui.wgsl`).
+pub fn studio_ui_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/studio_ui.spv")))
+}
+
+/// The World Studio's terrain view: `cs_cull`, `vs_main` / `fs_main`, `vs_sky` / `fs_sky` (`studio_scene.wgsl`).
+pub fn studio_scene_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/studio_scene.spv")))
+}
+
+/// The World Studio's far-field clipmap: `vs_main` / `fs_main` (`studio_far.wgsl`).
+pub fn studio_far_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/studio_far.spv")))
+}
+
+/// The World Studio's cave x-ray: `vs_main` / `fs_main` (`studio_xray.wgsl`).
+pub fn studio_xray_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/studio_xray.spv")))
+}
+
+/// The World Studio's finishing pass: `vs_main` / `fs_main` (`studio_post.wgsl`).
+pub fn studio_post_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/studio_post.spv")))
+}
+
 /// Render Scale's upscale pass (LOWEND-2): entry points `vs_main` and `fs_main` (`upscale.wgsl`).
 pub fn upscale_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/upscale.spv")))
