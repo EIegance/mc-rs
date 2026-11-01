@@ -26,7 +26,7 @@ class ProfileChoice(unittest.TestCase):
                 self.assertNotIn("--release", cmd)
                 packages = [cmd[i + 1] for i, x in enumerate(cmd) if x == "-p"]
                 self.assertEqual(packages, ["client", "launcher", "mc-server", "server-manager", "world-studio", "installer"])
-                self.assertIn("mc-server/perf-layer,client/perf-layer,client/vulkan", cmd)
+                self.assertIn("mc-server/perf-layer,client/perf-layer,client/vulkan,mc-server/mimalloc,client/mimalloc", cmd)
 
     def test_the_side_target_dir_of_a_locked_exe_follows_the_profile(self):
         # main() looks for newer copies in target/pkg/<profile>/ (built there while the exe was locked)
