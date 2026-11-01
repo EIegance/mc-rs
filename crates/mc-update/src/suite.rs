@@ -24,6 +24,9 @@ pub const STAGING_DIR: &str = ".staging";
 /// were ours and may be deleted.
 pub const INSTALLED_MANIFEST: &str = "suite-installed.json";
 pub const INSTALLED_SIGNATURE: &str = "suite-installed.sig";
+/// In the install folder: written by the setup (INST-4). It marks a folder made by the setup (the launcher and the Server Manager then keep their
+/// user data in `data/`) and tells the uninstaller which shortcuts and registry entry to remove.
+pub const INSTALL_INFO: &str = "install-info.json";
 pub const MAX_FILES: usize = 100_000;
 pub const MAX_FILE_BYTES: u64 = 2 << 30;
 pub const MAX_TOTAL_BYTES: u64 = 8 << 30;
@@ -62,6 +65,11 @@ pub struct SuiteVerified {
     pub signature: [u8; 64],
 }
 
+/// `<root>/data` when `root` is a folder the setup installed (it has [`INSTALL_INFO`]); None for a portable folder or a source checkout.
+pub fn installed_data_dir(root: &Path) -> Option<std::path::PathBuf> {
+    root.join(INSTALL_INFO).is_file().then(|| root.join(DATA_DIR))
+}
+
 /// A path a suite manifest may list: relative, `/`-separated, no empty / `.` / `..` component, no drive or stream (`:`), no trailing dot or space
 /// (Windows), not under `data/`, not the staging folder or the install record.
 pub fn valid_path(p: &str) -> bool {
@@ -75,7 +83,7 @@ pub fn valid_path(p: &str) -> bool {
         }
         if first {
             let lc = comp.to_ascii_lowercase();
-            if lc == DATA_DIR || lc == STAGING_DIR || lc == INSTALLED_MANIFEST || lc == INSTALLED_SIGNATURE {
+            if lc == DATA_DIR || lc == STAGING_DIR || lc == INSTALLED_MANIFEST || lc == INSTALLED_SIGNATURE || lc == INSTALL_INFO || lc == "uninstall.exe" {
                 return false;
             }
             first = false;

@@ -97,12 +97,13 @@ impl Layout {
     }
 
     pub fn game_dir(&self, build: Build, side: Side) -> PathBuf {
-        self.root.join("run").join(format!("{}-{}", side.name(), build.dir_name()))
+        self.run_dir().join(format!("{}-{}", side.name(), build.dir_name()))
     }
 
     /// The launcher's data folder: settings, profiles, texture packs and the game folders.
+    /// `<install>/data` in a folder the setup made (INST-4; updates never touch it), else `run/` next to the launcher.
     pub fn run_dir(&self) -> PathBuf {
-        self.root.join("run")
+        mc_update::suite::installed_data_dir(&self.root).unwrap_or_else(|| self.root.join("run"))
     }
 
     pub fn settings_file(&self) -> PathBuf {
@@ -177,7 +178,7 @@ impl Layout {
     pub fn client_command(&self, build: Build, settings: &Settings, connect: Option<&str>, open: Option<&str>) -> Result<Command, String> {
         let game_dir = self.game_dir(build, Side::Client);
         std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
-        let run = self.root.join("run");
+        let run = self.run_dir();
         if build == Build::Rust {
             let mut cmd = Command::new(self.rust_client()?);
             cmd.arg("--jar")

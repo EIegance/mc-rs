@@ -55,7 +55,9 @@ impl Layout {
                 }
             }
         }
-        Self { servers_dir: app_dir.join("servers"), backups_dir: app_dir.join("backups"), app_dir, mc_serve, world_studio, jar }
+        // a folder the setup made (INST-4) keeps the servers and backups in its data folder, which updates and the uninstaller's default leave alone
+        let data = mc_update::suite::installed_data_dir(&app_dir).unwrap_or_else(|| app_dir.clone());
+        Self { servers_dir: data.join("servers"), backups_dir: data.join("backups"), app_dir, mc_serve, world_studio, jar }
     }
 
     pub fn profile_dir(&self, name: &str) -> PathBuf {

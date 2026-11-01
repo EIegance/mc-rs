@@ -213,7 +213,7 @@ impl App {
 
     fn save_settings(&self) {
         if let Ok(layout) = &self.layout {
-            let _ = std::fs::create_dir_all(layout.root.join("run"));
+            let _ = std::fs::create_dir_all(layout.run_dir());
             if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
                 let _ = std::fs::write(layout.settings_file(), json);
             }
