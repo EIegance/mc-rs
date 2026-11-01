@@ -275,6 +275,35 @@ mod real {
         }
     }
 
+    /// The two-phase occlusion culling (`vk_gpu_occlusion`) forced on (every opaque pass, whatever it hides) or off, whatever the options say (the
+    /// `MC_GFX_DIFF` / `MC_GFX_BENCH` harness). False without a native terrain.
+    pub fn set_gpu_occlusion(on: bool) -> bool {
+        match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(t) => {
+                t.set_occlusion(if on { render_vk::terrain::OcclusionMode::Always } else { render_vk::terrain::OcclusionMode::Off });
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `vk_gpu_occlusion` as the options say it, unless `MC_VK_TERRAIN_OCCLUSION` (`0`, `1` = while it hides enough, `always`) is set.
+    fn apply_occlusion(t: &render_vk::terrain::Terrain, on: bool) {
+        let mode = render_vk::terrain::OcclusionMode::from_env().unwrap_or(if on { render_vk::terrain::OcclusionMode::Auto } else { render_vk::terrain::OcclusionMode::Off });
+        t.set_occlusion(mode);
+    }
+
+    /// Sections the occlusion culling tested as candidates since the start, and those it found hidden.
+    pub fn occlusion_totals() -> (u64, u64) {
+        match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(t) => {
+                let s = if render_vk::emu::active_threaded() { t.ended_frame_stats() } else { t.stats() };
+                (s.occ.candidates, s.occ.candidates.saturating_sub(s.occ.visible))
+            }
+            None => (0, 0),
+        }
+    }
+
     /// Regions the GPU-made opaque passes drew since the start, and those drawn nearest first.
     pub fn front_to_back_totals() -> (u64, u64) {
         match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
@@ -581,6 +610,8 @@ mod real {
             if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
                 terrain.set_solid_split(paths.vk_solid_split);
             }
+            // `vk_gpu_occlusion`: the two-phase occlusion culling of the opaque terrain (`MC_VK_TERRAIN_OCCLUSION=0|1|always` wins)
+            apply_occlusion(&terrain, paths.vk_gpu_occlusion);
             // `vk_vertex_palette` (SOD-5): the sections are uploaded as 16-byte palette vertices (nothing is uploaded yet)
             terrain.set_vertex_palette(paths.vk_vertex_palette);
             if paths.gpu_culling && !terrain.gpu_culling_active() {
@@ -721,6 +752,11 @@ mod real {
                     }
                 }
             }
+            if now.vk_gpu_occlusion != was.vk_gpu_occlusion {
+                if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    apply_occlusion(&t, now.vk_gpu_occlusion);
+                }
+            }
             if now.vk_solid_split != was.vk_solid_split {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
@@ -847,6 +883,7 @@ mod real {
                     if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
                         terrain.set_solid_split(now.vk_solid_split);
                     }
+                    apply_occlusion(&terrain, now.vk_gpu_occlusion);
                     if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {
                         terrain.set_gpu_translucent(now.vk_gpu_translucent);
                     }
@@ -957,7 +994,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -1004,6 +1041,15 @@ mod none {
     }
 
     pub fn front_to_back_totals() -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// No Vulkan in this build: no native terrain.
+    pub fn set_gpu_occlusion(_on: bool) -> bool {
+        false
+    }
+
+    pub fn occlusion_totals() -> (u64, u64) {
         (0, 0)
     }
 
@@ -1213,7 +1259,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

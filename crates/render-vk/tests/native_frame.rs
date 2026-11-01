@@ -573,3 +573,74 @@ fn terrain_calls_queued_in_the_stream_draw_what_the_gl_threads_calls_draw() {
     // (the scene does change from frame to frame)
     assert!(want.windows(2).all(|p| p[0] != p[1]));
 }
+
+// ---- the two-phase occlusion culling (`terrain/occlude.rs`) ----
+
+const BLUE_UV: [f32; 2] = [0.25, 0.75];
+
+/// The terrain pass of layer 0 seen from `cam`, looking down -z, recorded now.
+fn terrain_pass_from(rig: &Rig, cam: (f64, f64, f64), handles: &[u32]) {
+    let p = PassParams {
+        layer: 0,
+        depth_only: false,
+        cam,
+        proj: perspective(70.0, W as f32 / H as f32, 0.05, 256.0),
+        model_view: IDENTITY,
+        fog: Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false },
+        alpha_ref: 0.1,
+        lightmap: [WHITE; 256],
+    };
+    let t = &rig.terrain;
+    assert!(rig.emu.native_pass(|nf| t.draw_pass_in_frame(nf, p, handles)).is_some(), "a frame is in progress");
+}
+
+/// A red wall in front, a green section hidden behind it (visible from the side), a blue one beside it, in 13 frames: 10 from the first camera, then 3 from
+/// one that sees round the wall. Returns the pictures and the culling's results (None: no device, or no `drawIndirectCount`).
+fn occlusion_run(mode: render_vk::terrain::OcclusionMode) -> Option<(Vec<Vec<u8>>, render_vk::terrain::OccStats)> {
+    let rig = Rig::new_with(true)?;
+    rig.terrain.set_occlusion(mode);
+    let wall = rig.terrain.upload_section((0, 0, 0), 0, [rect_quad((0.0, 16.0), (0.0, 16.0), 8.0, RED_UV), None]);
+    let hidden = rig.terrain.upload_section((0, 0, -1), 0, [rect_quad((4.0, 12.0), (4.0, 12.0), 4.0, GREEN_UV), None]);
+    let side = rig.terrain.upload_section((2, 0, -1), 0, [rect_quad((8.0, 14.0), (4.0, 12.0), 4.0, BLUE_UV), None]);
+    let handles = [wall[0], hidden[0], side[0]];
+    let mut frames = Vec::new();
+    for k in 0..13 {
+        let cam = if k < 10 { CAM } else { (38.0, 8.0, 30.0) };
+        rig.begin();
+        rig.setup_3d();
+        terrain_pass_from(&rig, cam, &handles);
+        frames.push(rig.read());
+        rig.end();
+    }
+    let stats = rig.terrain.stats().occ;
+    rig.finish();
+    Some((frames, stats))
+}
+
+fn near_px(p: &[u8; 4], want: [u8; 3]) -> bool {
+    (0..3).all(|i| (i32::from(p[i]) - i32::from(want[i])).abs() <= 2)
+}
+
+#[test]
+fn the_occlusion_culling_draws_the_picture_the_plain_pass_draws() {
+    use render_vk::terrain::OcclusionMode;
+    let Some((want, _)) = occlusion_run(OcclusionMode::Off) else { return };
+    let (got, stats) = occlusion_run(OcclusionMode::Always).expect("a device for the second run too");
+    for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!(g == w, "frame {k} differs");
+    }
+    // (the picture is the test: the green section is behind the wall from the first camera and in view from the second)
+    let green = |p: &[u8]| (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).filter(|&(x, y)| near_px(&px(p, x, y), GREEN)).count();
+    assert_eq!(green(&want[0]), 0, "the green section is hidden at first");
+    assert!(green(&want[12]) > 0, "and seen from the side");
+    // the culling did its work: candidates were tested and the hidden one was found
+    assert!(stats.results > 0 && stats.candidates > 0, "{stats:?}");
+    assert!(stats.visible < stats.candidates, "a candidate was found hidden: {stats:?}");
+}
+
+#[test]
+fn the_occlusion_culling_does_nothing_in_the_off_mode() {
+    use render_vk::terrain::OcclusionMode;
+    let Some((_, stats)) = occlusion_run(OcclusionMode::Off) else { return };
+    assert_eq!(stats.passes, 0);
+}

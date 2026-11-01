@@ -352,16 +352,14 @@ impl Inner {
             frame.begin_rendering(&gpu.device, true);
         }
         let ctx = frame.ctx;
-        let nf = NativeFrame {
-            cmd: ctx.cmd,
-            upload_cmd: ctx.upload_cmd,
-            target: PassTarget { extent: ctx.extent, color_format: ctx.color_format, slot: ctx.slot, samples: crate::post::sample_flags(frame.samples()), a2c: frame.samples() > 1 },
-            serial: ctx.serial,
-            _marker: std::marker::PhantomData,
-        };
+        let target = PassTarget { extent: ctx.extent, color_format: ctx.color_format, slot: ctx.slot, samples: crate::post::sample_flags(frame.samples()), a2c: frame.samples() > 1 };
+        let scope = ScopeCtl { frame: std::cell::RefCell::new(&mut *frame), device: &gpu.device };
+        let nf = NativeFrame { cmd: ctx.cmd, upload_cmd: ctx.upload_cmd, target, serial: ctx.serial, scope: &scope };
         let t0 = prof.enabled.then(std::time::Instant::now);
         let r = f(&nf);
         // (the pass bound its own pipeline, sets and dynamic state)
+        drop(nf);
+        let frame = scope.frame.into_inner();
         frame.reset_bound();
         if let Some(t0) = t0 {
             let t = prof.totals_mut();
@@ -383,7 +381,33 @@ pub struct NativeFrame<'a> {
     pub target: PassTarget,
     /// The frame's number (the first is 1).
     pub serial: u64,
-    _marker: std::marker::PhantomData<&'a ()>,
+    scope: &'a ScopeCtl<'a>,
+}
+
+/// The emulator's rendering scope as a native pass may break it (see [`NativeFrame::end_scope`]).
+struct ScopeCtl<'a> {
+    frame: std::cell::RefCell<&'a mut FrameState>,
+    device: &'a crate::device::Device,
+}
+
+impl std::fmt::Debug for ScopeCtl<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ScopeCtl")
+    }
+}
+
+impl NativeFrame<'_> {
+    /// Ends the rendering scope on `cmd`, so the pass can record work that may not run inside one (compute, barriers on what the scope wrote). The pass
+    /// must call [`NativeFrame::resume_scope`] before it returns or draws again.
+    pub fn end_scope(&self) {
+        self.scope.frame.borrow_mut().end_rendering(self.scope.device);
+    }
+
+    /// Opens the rendering scope again on the same targets, keeping the colour and the depth the scope left. The pass binds its pipeline, sets and
+    /// dynamic state again.
+    pub fn resume_scope(&self) {
+        self.scope.frame.borrow_mut().begin_rendering(self.scope.device, true);
+    }
 }
 
 /// The GL emulator: a `GlApi` (feature `gl-stub`) and the `FrameClient` of the renderer.

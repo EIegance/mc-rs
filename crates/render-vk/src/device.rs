@@ -51,6 +51,7 @@ pub struct Device {
     indirect_draws: bool,
     /// `drawIndirectCount` (core in Vulkan 1.2) is enabled: `vkCmdDrawIndexedIndirectCount` (the GPU culling of VK11).
     indirect_count: bool,
+    fragment_stores: bool,
     /// The descriptor-indexing features of the bindless entity textures are enabled (M1; `Caps::bindless_ready`).
     bindless: bool,
     /// `samplerAnisotropy` is enabled, and the device's `maxSamplerAnisotropy` (F5); 1.0 without the feature.
@@ -136,7 +137,10 @@ impl Device {
         let bindless = caps.bindless_ready() && instance.api_version() >= vk::API_VERSION_1_2;
         // anisotropic filtering of the terrain atlas (F5): a sampler may ask for it where the device has the feature
         let max_anisotropy = if caps.features.sampler_anisotropy { caps.limits.max_sampler_anisotropy.max(1.0) } else { 1.0 };
+        // the terrain occlusion boxes (a fragment shader that sets a flag in a storage buffer)
+        let fragment_stores = caps.features.fragment_stores_and_atomics;
         let core_features = vk::PhysicalDeviceFeatures::default()
+            .fragment_stores_and_atomics(fragment_stores)
             .sampler_anisotropy(caps.features.sampler_anisotropy)
             .multi_draw_indirect(indirect_draws)
             .draw_indirect_first_instance(indirect_draws)
@@ -197,6 +201,7 @@ impl Device {
             timestamp_period_ns: period,
             indirect_draws,
             indirect_count,
+            fragment_stores,
             bindless,
             max_anisotropy,
         }))
@@ -245,6 +250,11 @@ impl Device {
     /// True when `vkCmdDrawIndexedIndirectCount` may be used (`drawIndirectCount` is enabled, on top of [`Device::has_indirect_draws`]).
     pub fn has_indirect_count(&self) -> bool {
         self.indirect_count
+    }
+
+    /// True when a fragment shader may write storage buffers (fragmentStoresAndAtomics is enabled): the terrain occlusion boxes need it.
+    pub fn has_fragment_stores(&self) -> bool {
+        self.fragment_stores
     }
 
     /// True when the descriptor-indexing features of the bindless entity textures are enabled (M1).

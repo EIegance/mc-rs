@@ -3870,6 +3870,19 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::front_to_back_totals,
             exact: true,
         }),
+        // `MC_GFX_DIFF=vk_gpu_occlusion:2000:7` draws random cameras with the two-phase occlusion culling off and forced on (every opaque pass, whatever it
+        // hides); the counts are the candidates it tested and those it found hidden
+        "vk_gpu_occlusion" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "occlusion candidates",
+            verb: "found hidden",
+            set: |on| {
+                vk_backend::set_gpu_occlusion(on);
+            },
+            counts: vk_backend::occlusion_totals,
+            exact: true,
+        }),
         // SOD-10: `MC_GFX_DIFF=vk_solid_split:2000:7` draws random cameras with every quad alpha tested (the sections meshed without the split), then (after meshing the
         // world again) with the solid quads in their own pass without the alpha test, and compares the frames (see `palette_diff`); the counts are the opaque
         // layer's quads uploaded and those of them in the solid buckets
@@ -3919,7 +3932,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;
