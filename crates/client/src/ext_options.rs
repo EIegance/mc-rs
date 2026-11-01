@@ -482,6 +482,7 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     }
     if let Some(on) = env("MC_LOCAL_CHUNKS_RAW").and_then(|e| parse_bool(&e)) {
         o.local_chunks_raw = on;
+    }
     if let Some(e) = env("MC_FAR_CHUNKS") {
         o.far_chunks = !matches!(e.as_str(), "0" | "off" | "false");
     }
