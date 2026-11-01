@@ -682,7 +682,7 @@ impl MeshQueue {
 
     /// Where a section waits (`MC_MESH_VERIFY`): "dirty", "held", "settling", "parked" or "-".
     pub fn pending(&self, key: Key) -> &'static str {
-        if self.is_dirty(key) {
+        if self.in_span(key.1) && self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> self.iy(key.1) & 1 != 0) {
             "dirty"
         } else if let Some(g) = self.gate.as_ref() {
             if g.held.contains_key(&key) {
