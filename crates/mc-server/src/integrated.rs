@@ -1866,9 +1866,12 @@ mod tests {
         assert!(tmp.0.join("world").join("level.dat").exists());
     }
 
+    /// A decoded column: x, z, data.
+    type Column = (i32, i32, Vec<u8>);
+
     /// The bulk chunk packets (0x38) a fresh world sends the memory connection in `ticks` ticks: the first byte of each one's data, and its chunks
     /// as `mc_net` decodes them.
-    fn bulk_chunks(raw: bool, ticks: usize) -> (Vec<u8>, Vec<(i32, i32, Vec<u8>)>) {
+    fn bulk_chunks(raw: bool, ticks: usize) -> (Vec<u8>, Vec<Column>) {
         let tmp = Temp::new(if raw { "raw-chunks" } else { "zlib-chunks" });
         // (the clock seed is fixed: the two worlds must be the same world)
         let mut cfg = config(&tmp.0);
@@ -1988,7 +1991,7 @@ mod tests {
         assert!(!zchunks.is_empty(), "the world sent chunks");
         assert!(zfirst.iter().all(|&b| b == 0x78), "off: zlib streams ({zfirst:?})");
         assert!(!rfirst.is_empty() && rfirst.iter().all(|&b| b == mc_net::packets::RAW_CHUNK_MARKER), "on: stored ({rfirst:?})");
-        let coords = |c: &[(i32, i32, Vec<u8>)]| c.iter().map(|&(x, z, _)| (x, z)).collect::<Vec<_>>();
+        let coords = |c: &[Column]| c.iter().map(|&(x, z, _)| (x, z)).collect::<Vec<_>>();
         assert_eq!(coords(&zchunks), coords(&rchunks), "the same chunks, in the same order");
         for (z, r) in zchunks.iter().zip(&rchunks) {
             let diff = z.2.iter().zip(&r.2).filter(|(a, b)| a != b).count();
