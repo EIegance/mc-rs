@@ -109,6 +109,7 @@ mod lang;
 mod map_render;
 #[cfg(feature = "perf-layer")]
 mod mesh_ahead;
+mod mesh_rev;
 #[cfg(all(test, feature = "perf-layer"))]
 mod mesh_cost;
 #[cfg(test)]

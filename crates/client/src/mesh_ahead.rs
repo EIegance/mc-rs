@@ -13,7 +13,9 @@
 //! - it was made with the same settings (atlas, colour maps, fancy graphics, ambient occlusion, sky), and
 //! - no read escaped the copy, and
 //! - the copy equals the world now ([`MeshInput::matches`]: every column's presence, height map and biomes, every
-//!   copied section's presence and arrays).
+//!   copied section's presence and arrays). HZ-1: a column whose revision (`Chunk::rev`, `LightChunk::rev`: bumped by every write the
+//!   world's chunk map allows) is the one the copy was made at is equal without looking at its ~10 KB sections; only a column whose
+//!   revision moved is compared as before, so a refusal is exactly what it was.
 //!
 //! The mesh is a pure function of what it read, and what it read equals the world now, so it is the mesh
 //! `compile_chunk` would make now, byte for byte. Otherwise the section is meshed inline, as without the layer.
@@ -40,6 +42,8 @@ static CLONE_CACHE: AtomicBool = AtomicBool::new(true);
 static ADAPTIVE_DEPTH: AtomicBool = AtomicBool::new(true);
 /// The most jobs per worker that may be queued or running.
 const MAX_DEPTH: usize = 16;
+
+use crate::mesh_rev::{count_rev, cross_check, rev_agrees, use_rev};
 
 #[cfg(test)]
 pub fn set_options(clone_cache: bool, adaptive_depth: bool) {
@@ -159,7 +163,14 @@ fn snapshot(c: &Chunk, lo: i32, hi: i32) -> Chunk {
     t.biomes = c.biomes.clone();
     // (WG-E2: the 3D biome cells the tints read)
     t.biome3d = c.biome3d.clone();
+    // (HZ-1: the revision the copy shows)
+    t.rev = c.rev;
     t
+}
+
+/// Whether the copy `t` of a column holds what the live column `c` holds, in everything a mesh reads (sections `lo..=hi`).
+fn column_equal(t: &Chunk, c: &Chunk, lo: i32, hi: i32) -> bool {
+    t.height_map == c.height_map && t.biomes == c.biomes && t.biome3d == c.biome3d && (lo..=hi).all(|s| same_section(t.section_at(s.wrapping_mul(16)), c.section_at(s.wrapping_mul(16))))
 }
 
 fn same_section(a: Option<&Section>, b: Option<&Section>) -> bool {
@@ -197,8 +208,13 @@ impl MeshInput {
 
     /// Whether the copy still equals the world `live` (everything the mesh may read).
     pub fn matches(&self, live: &ChunkMap<Chunk>) -> bool {
+        self.matches_with(live, cross_check())
+    }
+
+    /// [`MeshInput::matches`], with `check`: compare the columns of equal revision with the data too (a disagreement is a violation).
+    pub fn matches_with(&self, live: &ChunkMap<Chunk>, check: bool) -> bool {
         let (cx, _, cz) = self.key;
-        if !crate::client_light::window_matches(&self.light, cx, cz, self.lo, self.hi) {
+        if !crate::client_light::window_matches(&self.light, cx, cz, self.lo, self.hi, check) {
             return false;
         }
         for dz in -1..=1 {
@@ -207,10 +223,20 @@ impl MeshInput {
                 match (self.cols[((dz + 1) * 3 + dx + 1) as usize].as_deref().map(|s| &s.0), live.get(&pos)) {
                     (None, None) => {}
                     (Some(t), Some(c)) => {
-                        if t.height_map != c.height_map || t.biomes != c.biomes || t.biome3d != c.biome3d {
-                            return false;
-                        }
-                        if !(self.lo..=self.hi).all(|s| same_section(t.section_at(s.wrapping_mul(16)), c.section_at(s.wrapping_mul(16)))) {
+                        // (HZ-1: the same revision is the same column; the cross-check compares it anyway)
+                        let same = if use_rev() && t.rev == c.rev && !check {
+                            count_rev(true);
+                            true
+                        } else {
+                            let same = column_equal(t, c, self.lo, self.hi);
+                            if use_rev() && t.rev == c.rev {
+                                rev_agrees(same, "block");
+                            } else {
+                                count_rev(false);
+                            }
+                            same
+                        };
+                        if !same {
                             return false;
                         }
                     }
@@ -302,6 +328,12 @@ impl MeshAhead {
     pub fn new(workers: usize, jitter: Option<u64>) -> Self {
         // (for A/B runs: `MC_SOD12_CACHE=0` copies the 27 sections for each guess, `MC_SOD12_DEPTH=0` keeps the guesses four per worker,
         // `MC_SOD12_SCRATCH=0` allocates the mesher's caches anew for each compile)
+        if std::env::var("MC_MESH_REV").is_ok_and(|v| v == "0") {
+            crate::mesh_rev::set_use_rev(false);
+        }
+        if std::env::var("MC_MESH_REV_CHECK").is_ok_and(|v| v == "1") {
+            crate::mesh_rev::set_cross_check(true);
+        }
         if std::env::var("MC_SOD12_CACHE").is_ok_and(|v| v == "0") {
             CLONE_CACHE.store(false, Ordering::Relaxed);
         }
@@ -519,18 +551,18 @@ mod tests {
         // a block of the cave's section changes: the copy for that section is stale; one for a section far from it is not
         let near = MeshInput::capture(&live, (0, -7, 0), &mut cache);
         let far = MeshInput::capture(&live, (0, 18, 0), &mut cache);
-        live.get_mut(&(0, 0)).unwrap().set_block(6, -98, 6, 1, 0, true);
+        { let c = live.get_mut(&(0, 0)).unwrap(); c.touch(); c }.set_block(6, -98, 6, 1, 0, true);
         assert!(!near.matches(&live) && far.matches(&live));
         // (the game forgets the snapshot of a column when one of its sections is marked)
         cache.invalidate((0, 0));
         // a block of a high section the first copy does not hold
         let near = MeshInput::capture(&live, (0, -7, 0), &mut cache);
-        live.get_mut(&(0, 0)).unwrap().set_block(6, 310, 6, 1, 0, true);
+        { let c = live.get_mut(&(0, 0)).unwrap(); c.touch(); c }.set_block(6, 310, 6, 1, 0, true);
         assert!(near.matches(&live));
         cache.invalidate((0, 0));
         // a band section that goes (the client's vertical window moved) is seen
         let high = MeshInput::capture(&live, (0, 18, 0), &mut cache);
-        live.get_mut(&(0, 0)).unwrap().ext.as_mut().unwrap().remove_section(18);
+        { let c = live.get_mut(&(0, 0)).unwrap(); c.touch(); c }.ext.as_mut().unwrap().remove_section(18);
         assert!(!high.matches(&live));
     }
 
@@ -587,29 +619,37 @@ mod tests {
         assert!(cache.reused > cache.copied, "the copies share their columns: {} reused, {} copied", cache.reused, cache.copied);
         let key = (sx, 3, sz);
         let input = MeshInput::capture(&live, key, &mut cache);
+        // (every raw write bumps the revision as the world's chunk map does; the answer by revisions is the answer by the data)
+        fn edit(w: &mut ChunkMap<Chunk>, p: (i32, i32)) -> &mut Chunk {
+            let c = w.get_mut(&p).unwrap();
+            c.touch();
+            c
+        }
         let matches_after = |f: &dyn Fn(&mut ChunkMap<Chunk>)| {
             let mut w = live.clone();
             f(&mut w);
-            input.matches(&w)
+            let (fast, exact) = (input.matches_with(&w, false), input.matches_with(&w, true));
+            assert_eq!(fast, exact);
+            fast
         };
-        assert!(!matches_after(&|w| w.get_mut(&(sx + 1, sz)).unwrap().sections[4].as_mut().unwrap().blocks[17] ^= 1));
-        assert!(!matches_after(&|w| w.get_mut(&(sx - 1, sz - 1)).unwrap().sections[2].as_mut().unwrap().block_light[100] ^= 0x10));
-        assert!(!matches_after(&|w| w.get_mut(&(sx, sz)).unwrap().sections[3].as_mut().unwrap().data[3] ^= 1));
-        assert!(!matches_after(&|w| w.get_mut(&(sx, sz + 1)).unwrap().height_map[9] += 1));
-        assert!(!matches_after(&|w| w.get_mut(&(sx, sz + 1)).unwrap().biomes[9] ^= 1));
+        assert!(!matches_after(&|w| edit(w, (sx + 1, sz)).sections[4].as_mut().unwrap().blocks[17] ^= 1));
+        assert!(!matches_after(&|w| edit(w, (sx - 1, sz - 1)).sections[2].as_mut().unwrap().block_light[100] ^= 0x10));
+        assert!(!matches_after(&|w| edit(w, (sx, sz)).sections[3].as_mut().unwrap().data[3] ^= 1));
+        assert!(!matches_after(&|w| edit(w, (sx, sz + 1)).height_map[9] += 1));
+        assert!(!matches_after(&|w| edit(w, (sx, sz + 1)).biomes[9] ^= 1));
         assert!(!matches_after(&|w| {
             w.remove(&(sx + 1, sz + 1));
         }));
-        assert!(!matches_after(&|w| w.get_mut(&(sx, sz)).unwrap().sections[4] = None));
+        assert!(!matches_after(&|w| edit(w, (sx, sz)).sections[4] = None));
         assert!(matches_after(&|w| {
-            w.get_mut(&(sx, sz)).unwrap().sections[1].as_mut().unwrap().blocks[0] ^= 1;
+            edit(w, (sx, sz)).sections[1].as_mut().unwrap().blocks[0] ^= 1;
         }));
-        assert!(matches_after(&|w| w.get_mut(&(sx + 2, sz)).unwrap().sections[3].as_mut().unwrap().blocks[0] ^= 1));
+        assert!(matches_after(&|w| edit(w, (sx + 2, sz)).sections[3].as_mut().unwrap().blocks[0] ^= 1));
 
         // a cached snapshot goes stale when its column changes: a copy made from it is refused, and one made after `invalidate` (what
         // `MeshAhead::forget` does for a marked section) holds the change
         let mut changed = live.clone();
-        changed.get_mut(&(sx, sz)).unwrap().sections[3].as_mut().unwrap().blocks[5] ^= 1;
+        edit(&mut changed, (sx, sz)).sections[3].as_mut().unwrap().blocks[5] ^= 1;
         assert!(!MeshInput::capture(&changed, key, &mut cache).matches(&changed), "the stale snapshot is refused");
         cache.invalidate((sx, sz));
         assert!(MeshInput::capture(&changed, key, &mut cache).matches(&changed), "the copy made after the invalidation matches");
@@ -673,7 +713,9 @@ mod tests {
             if [40, 100, 170].contains(&frame) {
                 let target = q.likely_next(cam, 24).into_iter().find(|k| live.get(&(k.0, k.2)).is_some_and(|c| c.sections[k.1 as usize].as_ref().is_some_and(|s| s.blocks.iter().any(|&b| b != 0))));
                 if let Some(k) = target {
-                    let sec = live.get_mut(&(k.0, k.2)).unwrap().sections[k.1 as usize].as_mut().unwrap();
+                    let c = live.get_mut(&(k.0, k.2)).unwrap();
+                    c.touch();
+                    let sec = c.sections[k.1 as usize].as_mut().unwrap();
                     let i = sec.blocks.iter().position(|&b| b != 0).unwrap();
                     sec.blocks[i] = if sec.blocks[i] == 20 { 1 } else { 20 };
                     if frame != 100 {
@@ -838,12 +880,190 @@ mod tests {
     /// Sets the options a bench variant names: `base` (none of SOD-12: the 27 sections cloned for each copy, four jobs per worker), `cache` (the clone
     /// cache), `depth` (the depth that follows the picks), `all` (both).
     fn apply_variant(name: &str) {
+        // (HZ-1: `norev` compares every column's data as before, `rev` takes the columns of an unchanged revision; both with the full SOD-12 options)
+        crate::mesh_rev::set_use_rev(name != "norev");
         match name {
+            "norev" | "rev" => set_options(true, true),
             "base" => set_options(false, false),
             "cache" => set_options(true, false),
             "depth" => set_options(false, true),
             "all" => set_options(true, true),
             other => panic!("no variant {other}"),
         }
+    }
+
+    // ---- HZ-1: the revision check, on a client world built the way the game builds it (chunks inserted into a `World`, written through
+    // `net_client::chunks`, the overlay following)
+
+    use mc_core::world::World;
+
+    /// A client world of 5 x 5 chunks with a floor of stone at y 0..=62 and a few features, and its overlay (the relight option on, this thread's).
+    fn rev_world() -> World {
+        crate::client_light::set_option_here(Some(true));
+        crate::client_light::reset(true);
+        let mut w = World::new(true);
+        w.empty_for_missing = true;
+        w.is_multiplayer = true;
+        w.track_dirty = true;
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                let mut c = Chunk::empty(cx, cz);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        for y in 0..63 {
+                            c.set_block(x, y, z, if y < 60 { 1 } else { 3 }, 0, true);
+                        }
+                    }
+                }
+                c.populate_height_map(true);
+                w.insert_chunk(c);
+                crate::client_light::on_chunk_loaded(&mut w, cx, cz);
+            }
+        }
+        w
+    }
+
+    /// The answers by revision and by data, which must be the same one.
+    fn answer(input: &MeshInput, w: &World) -> bool {
+        let (fast, exact) = (input.matches_with(w.chunk_map(), false), input.matches_with(w.chunk_map(), true));
+        assert_eq!(fast, exact, "the revisions and the data disagree");
+        fast
+    }
+
+    #[test]
+    fn a_copy_is_refused_when_the_world_it_holds_changes_and_taken_when_it_does_not() {
+        use crate::net_client::chunks::{set_block, unload};
+        let key = (0, 3, 0); // blocks y 48..=63 of the chunk at 0, 0 (the copy holds sections 2..=4 of the 3 x 3 chunks round it)
+        let mut cache = ColumnCache::new();
+        let mut w = rev_world();
+        let input = MeshInput::capture(w.chunk_map(), key, &mut cache);
+        assert!(answer(&input, &w), "nothing changed");
+        // a block in the section
+        assert!(set_block(&mut w, 5, 63, 5, 20, 0));
+        assert!(!answer(&input, &w), "a block in the section");
+        // ... and a different block, a different copy: each change is its own
+        let mut w = rev_world();
+        let input = MeshInput::capture(w.chunk_map(), key, &mut cache);
+        assert!(set_block(&mut w, 5, 63, 5, 3, 7));
+        assert!(!answer(&input, &w), "metadata in the section");
+        // a block on the border cell of a neighbour (x 16, one column over), and one in a corner neighbour
+        for (x, z) in [(16, 4), (-1, 4), (4, -1), (4, 16), (16, 16), (-1, -1)] {
+            let mut w = rev_world();
+            let input = MeshInput::capture(w.chunk_map(), key, &mut cache);
+            assert!(set_block(&mut w, x, 62, z, 20, 0));
+            assert!(!answer(&input, &w), "a block in the border cell {x},{z}");
+        }
+        // light: a torch in the section changes the block light of the overlay, and so the mesh
+        let mut w = rev_world();
+        let input = MeshInput::capture(w.chunk_map(), key, &mut cache);
+        assert!(set_block(&mut w, 8, 63, 8, 50, 5));
+        assert!(!answer(&input, &w), "a torch's light");
+        // light that comes from a neighbour's torch
+        let mut w = rev_world();
+        let input = MeshInput::capture(w.chunk_map(), key, &mut cache);
+        assert!(set_block(&mut w, 17, 63, 8, 50, 5));
+        assert!(!answer(&input, &w), "a torch in the neighbour chunk");
+        // a chunk of the window unloads, and a chunk arrives that the copy did not hold
+        let mut w = rev_world();
+        let input = MeshInput::capture(w.chunk_map(), key, &mut cache);
+        unload(&mut w, 1, 0);
+        assert!(!answer(&input, &w), "a chunk unloaded");
+        let mut w = rev_world();
+        let edge = MeshInput::capture(w.chunk_map(), (2, 3, 0), &mut cache);
+        w.insert_chunk(Chunk::empty(3, 0));
+        assert!(!answer(&edge, &w), "a chunk that arrives beside the window");
+        // unload and reload with other blocks: the new chunk is not the old one
+        let mut w = rev_world();
+        let input = MeshInput::capture(w.chunk_map(), key, &mut cache);
+        let mut again = w.chunk(1, 0).unwrap().clone();
+        unload(&mut w, 1, 0);
+        again.set_block(1, 63, 1, 20, 0, true);
+        w.insert_chunk(again);
+        assert!(!answer(&input, &w), "a chunk reloaded with another block");
+        // ... and with the very blocks it had: the data are the same, so the mesh is the same, so it is taken (the data decide, not the revision)
+        let mut w = rev_world();
+        let input = MeshInput::capture(w.chunk_map(), key, &mut cache);
+        let again = w.chunk(1, 0).unwrap().clone();
+        unload(&mut w, 1, 0);
+        w.insert_chunk(again);
+        crate::client_light::on_chunk_loaded(&mut w, 1, 0);
+        assert!(answer(&input, &w), "a chunk reloaded as it was");
+        // changes the copy does not hold: a chunk two away, a section far above in a chunk of the window, a light change far away
+        let mut w = rev_world();
+        let input = MeshInput::capture(w.chunk_map(), key, &mut cache);
+        assert!(set_block(&mut w, 40, 63, 3, 20, 0));
+        assert!(answer(&input, &w), "a block two chunks away");
+        assert!(set_block(&mut w, 9, 200, 9, 20, 0));
+        assert!(answer(&input, &w), "a block in a section the mesh does not read");
+        // another dimension: the same positions, other blocks (a world of its own); the copy of the first is refused
+        let other = rev_world();
+        let input = MeshInput::capture(other.chunk_map(), key, &mut cache);
+        let mut nether = World::new(true);
+        nether.empty_for_missing = true;
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                // (clones of the old chunks, raw-edited without a bump: only the new epoch tells them from the originals)
+                let mut c = other.chunk(cx, cz).unwrap().clone();
+                if (cx, cz) == (0, 0) {
+                    c.sections[3].as_mut().unwrap().blocks[17] ^= 1;
+                }
+                nether.insert_chunk(c);
+            }
+        }
+        assert!(!input.matches_with(nether.chunk_map(), false), "the copy of another dimension's chunks");
+        assert!(!input.matches_with(nether.chunk_map(), true));
+        crate::client_light::set_option_here(None);
+    }
+
+    #[test]
+    fn the_world_bumps_a_chunks_revision_on_every_write_access() {
+        let mut w = rev_world();
+        let r0 = w.chunk(0, 0).unwrap().rev;
+        assert_eq!(w.chunk(0, 0).unwrap().rev, r0, "a read does not count");
+        w.chunk_mut(0, 0).unwrap();
+        let r1 = w.chunk(0, 0).unwrap().rev;
+        assert_ne!(r1, r0);
+        crate::net_client::chunks::set_block(&mut w, 3, 64, 3, 20, 0);
+        let r2 = w.chunk(0, 0).unwrap().rev;
+        assert_ne!(r2, r1);
+        // two chunks entering the map never share a revision, even clones of one another or of a chunk that left
+        let a = w.chunk(0, 0).unwrap().clone();
+        w.insert_chunk(a.clone());
+        let r3 = w.chunk(0, 0).unwrap().rev;
+        w.insert_chunk(a);
+        assert_ne!(w.chunk(0, 0).unwrap().rev, r3);
+        assert_ne!(w.chunk(0, 0).unwrap().rev, r2);
+        let all: std::collections::HashSet<u64> = w.chunk_map().values().map(|c| c.rev >> 32).collect();
+        assert_eq!(all.len(), w.chunk_map().len(), "one epoch per chunk");
+    }
+
+    /// `MC_AHEAD_BENCH=1` (with `--nocapture`): the cost of [`MeshInput::matches`] on an unchanged world, by data (before HZ-1) and by revision, and on a
+    /// world where each copy's centre column has been written (one column of nine compared).
+    #[test]
+    fn rev_check_bench() {
+        if std::env::var("MC_AHEAD_BENCH").is_err() {
+            return;
+        }
+        let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+        let live = started.world.chunk_map().clone();
+        let mut cache = ColumnCache::new();
+        // (the sections a mesh is made for: those that have blocks)
+        let mut keys: Vec<Key> = live.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))).filter(|k| live[&(k.0, k.2)].sections[k.1 as usize].as_ref().is_some_and(|s| !s.is_empty())).collect();
+        keys.sort();
+        keys.truncate(400);
+        let inputs: Vec<MeshInput> = keys.iter().map(|&k| MeshInput::capture(&live, k, &mut cache)).collect();
+        for (name, on) in [("by data", false), ("by revision", true), ("by data", false), ("by revision", true)] {
+            crate::mesh_rev::set_use_rev(on);
+            let t = std::time::Instant::now();
+            let mut n = 0;
+            for _ in 0..20 {
+                for i in &inputs {
+                    assert!(std::hint::black_box(i.matches(&live)));
+                    n += 1;
+                }
+            }
+            eprintln!("[rev_bench] {name:12} {:.0} ns per check ({n} checks)", t.elapsed().as_nanos() as f64 / n as f64);
+        }
+        crate::mesh_rev::set_use_rev(true);
     }
 }

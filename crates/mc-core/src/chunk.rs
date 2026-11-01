@@ -404,6 +404,10 @@ pub struct Chunk {
     /// Not vanilla (extension `worldgen`, WG-E1): the 3D biome cells, where a band biome replaces the column biome (saved as `MCRS.Biomes3D`).
     /// `None` = every cell is the column biome (always, without band rules).
     pub biome3d: Option<Box<crate::band_cells::BiomeCells>>,
+    /// Not vanilla (HZ-1, the client's mesh-ahead check): the revision of this column in the world's chunk map. `ChunkLookup` gives a chunk a
+    /// number nobody else has when it enters the map and bumps it on every `get_mut` (the only way to write a chunk in the map), so two
+    /// reads of one chunk that show the same revision saw the same blocks, metadata, light, height map and biomes. Not saved, not compared.
+    pub rev: u64,
 }
 
 pub use mc_worldgen_config::GenStamp;
@@ -527,7 +531,13 @@ impl Chunk {
             gen_blended: false,
             ext: None,
             biome3d: None,
+            rev: 0,
         }
+    }
+
+    /// Bumps the revision (HZ-1): for a write that did not come through `ChunkLookup::get_mut` (a chunk held outside the world's map).
+    pub fn touch(&mut self) {
+        self.rev = self.rev.wrapping_add(1);
     }
 
     /// `new WorldChunk(world, blocks, chunkX, chunkZ)`: blocks indexed `x << 11 | z << 7 | y`, height `len / 256`.
