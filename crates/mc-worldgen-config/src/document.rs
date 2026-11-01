@@ -314,7 +314,7 @@ fn strip_empty_bands(map: &mut Map<String, Value>) {
     }
     // the placement lists of the layer stack (WG-F1) the same way
     if let Some(Value::Object(layers)) = map.get_mut("layers") {
-        for key in ["placements", "rare_variants", "sub_biomes"] {
+        for key in ["placements", "rare_variants", "sub_biomes", "biome_sizes"] {
             if layers.get(key).and_then(Value::as_array).is_some_and(Vec::is_empty) {
                 layers.remove(key);
             }

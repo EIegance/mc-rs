@@ -69,6 +69,8 @@ enum Kind {
     /// A custom rare variant like the mushroom island (WG-F1); only built for configs that have `rare_variants`.
     RareVariant(Box<Layer>, VariantRule),
     RegionHills(Box<Layer>, Chance),
+    /// A per-biome size (WG-BS); only built for configs that have `biome_sizes`.
+    BiomeSize(Box<Layer>, SizeRule),
     /// A custom sub-biome rule like the hills (WG-F1); only built for configs that have `sub_biomes`.
     SubBiome(Box<Layer>, SubRule),
     /// `ShoreLayer`; the pairs are the custom variants with a shore biome of their own (WG-F1, empty for vanilla).
@@ -113,6 +115,48 @@ struct VariantRule {
     parents: Vec<i32>,
     neighbours: Vec<i32>,
     radius: i32,
+}
+
+/// A per-biome size ready to apply (WG-BS, see `mc_worldgen_config::BiomeSize`). The layer works on a grid whose cells are `t` (at least 1)
+/// cells of its parent grid wide.
+///
+/// * `grow` (size above 1, on the `BiomeInit` grid, `t` = the size): a coarse cell is the biome if the pick of its first cell (its
+///   representative) is: a patch becomes `t` times as wide, the biome's share of the land stays (it is the share of the picks). A cell of the
+///   biome whose representative is another biome becomes a neighbouring land biome.
+/// * shrink (size below 1, after `m` zooms, `t` = size * 2^m): a coarse cell is the biome with the biome's share of the pick table; the
+///   cells it takes away from other biomes and the ones it gives up (replaced by a table pick) are seeded by the coarse cell, so all of it is
+///   one patch of the new size.
+///
+/// Land next to a snowy cell (ice plains within one cell) is never touched: the snowy regions keep their own picks.
+struct SizeRule {
+    biome: i32,
+    t: f64,
+    grow: bool,
+    /// The biome's share of the land as a threshold of `FIXED` (shrink only).
+    share: i32,
+    table: PickTable,
+}
+
+/// The first cell of coarse cell `c` (cells `t` wide): widths alternate (2.5 is 2, 3, 2, 3 ...), the origin is a cell start for every `t`.
+fn coarse_start(c: i32, t: f64) -> i32 {
+    (c as f64 * t).ceil() as i32
+}
+
+/// The coarse cell (of width `t` cells) that cell `v` lies in.
+fn coarse_cell(v: i32, t: f64) -> i32 {
+    let mut c = (v as f64 / t).floor() as i32;
+    while coarse_start(c + 1, t) <= v {
+        c += 1;
+    }
+    while coarse_start(c, t) > v {
+        c -= 1;
+    }
+    c
+}
+
+/// A cell the size layers may turn into another biome: not ocean and not the mushroom island.
+fn is_land(v: i32) -> bool {
+    v != OCEAN && v != MUSHROOM_ISLAND
 }
 
 /// A sub-biome rule ready to draw (WG-F1, see `mc_worldgen_config::SubBiomeRule`).
@@ -199,7 +243,25 @@ impl Layer {
             let rule = VariantRule { biome: v.biome, chance: Chance::new(v.odds), parents: v.parents.clone(), neighbours: v.neighbours.clone(), radius: v.min_size.max(0) };
             biomes = Self::boxed(9000 + i as i64, Kind::RareVariant(biomes, rule));
         }
-        biomes = zoom(1000, biomes, cfg.biome_zooms);
+        // (WG-BS) the per-biome sizes: growing ones on the BiomeInit grid, shrinking ones after the zoom that makes their cells fine enough.
+        // Without `biome_sizes` this loop is `zoom(1000, biomes, biome_zooms)`.
+        let (grow, mut shrink) = Self::size_rules(cfg);
+        for (k, rule) in grow.into_iter().enumerate() {
+            biomes = Self::boxed(9700 + k as i64, Kind::BiomeSize(biomes, rule));
+        }
+        let mut level = 0;
+        loop {
+            let (now, later): (Vec<_>, Vec<_>) = shrink.into_iter().partition(|(m, _)| *m <= level);
+            shrink = later;
+            for (k, (_, rule)) in now.into_iter().enumerate() {
+                biomes = Self::boxed(9800 + level as i64 * 100 + k as i64, Kind::BiomeSize(biomes, rule));
+            }
+            if level >= cfg.biome_zooms {
+                break;
+            }
+            biomes = Self::boxed(1000 + level as i64, Kind::NormalZoom(biomes));
+            level += 1;
+        }
         let mut hills = Self::boxed(1000, Kind::RegionHills(biomes, Chance::new(cfg.hills_chance)));
         // (WG-F1) the custom sub-biomes, right after the vanilla hills
         for (i, r) in cfg.sub_biomes.iter().enumerate() {
@@ -230,6 +292,39 @@ impl Layer {
         Layer::new(100, Kind::OceanRiverMixer(smooth, river, keep))
     }
 
+    /// The per-biome size rules of a config, sorted by biome id: those that grow, and those that shrink with the number of zooms after which they
+    /// run (WG-BS). Both empty for a config without `biome_sizes`.
+    fn size_rules(cfg: &LayerConfig) -> (Vec<SizeRule>, Vec<(i32, SizeRule)>) {
+        use mc_worldgen_config::decimal::FIXED;
+        let mut entries: Vec<(i32, f64)> = cfg
+            .biome_sizes
+            .iter()
+            .map(|e| (e.biome, if e.size.is_finite() { e.size.clamp(mc_worldgen_config::BIOME_SIZE_MIN, mc_worldgen_config::BIOME_SIZE_MAX) } else { 1.0 }))
+            .filter(|&(_, s)| (s - 1.0).abs() > 1e-9)
+            .collect();
+        entries.sort_by_key(|e| e.0);
+        entries.dedup_by_key(|e| e.0);
+        let temperate = cfg.group_table(false);
+        let total: f64 = temperate.iter().map(|&(_, w)| w.max(0.0)).sum();
+        let (mut grow, mut shrink) = (Vec::new(), Vec::new());
+        for (biome, s) in entries {
+            let table = PickTable::new(&temperate);
+            if s > 1.0 {
+                grow.push(SizeRule { biome, t: s, grow: true, share: 0, table });
+            } else {
+                let m = ((1.0 / s).log2().ceil().max(1.0) as i32).min(cfg.biome_zooms.max(0));
+                let t = (s * (1u32 << m) as f64).max(1.0);
+                let w: f64 = temperate.iter().filter(|e| e.0 == biome).map(|e| e.1.max(0.0)).sum();
+                let share = if total > 0.0 { (w / total * FIXED as f64).round() as i32 } else { 0 };
+                if share == 0 {
+                    continue; // not in the temperate pick (weight 0 or snowy only): nothing to cut
+                }
+                shrink.push((m, SizeRule { biome, t, grow: false, share, table }));
+            }
+        }
+        (grow, shrink)
+    }
+
     /// `setLocalWorldSeed`: parents first (the mixer seeds both inputs), then this layer.
     pub fn set_local_world_seed(&mut self, world_seed: i64) {
         self.rng.local_world_seed = world_seed;
@@ -250,6 +345,7 @@ impl Layer {
             | Kind::BiomeInit(p, _)
             | Kind::RareVariant(p, _)
             | Kind::RegionHills(p, _)
+            | Kind::BiomeSize(p, _)
             | Kind::SubBiome(p, _)
             | Kind::Shore(p, _)
             | Kind::HumidLakes(p)
@@ -549,6 +645,7 @@ impl Layer {
                     }
                 }
             }
+            Kind::BiomeSize(p, rule) => out = size_area(rng, p, rule, x, z, sx, sz),
             Kind::SubBiome(p, rule) => {
                 let pw = sx + 2;
                 let parent = p.get_area(x.wrapping_sub(1), z.wrapping_sub(1), sx + 2, sz + 2);
@@ -698,6 +795,70 @@ impl Layer {
     }
 }
 
+/// `Kind::BiomeSize` (WG-BS), see [`SizeRule`].
+fn size_area(rng: &mut Rng, p: &mut Layer, rule: &SizeRule, x: i32, z: i32, sx: i32, sz: i32) -> Vec<i32> {
+    let t = rule.t;
+    let b = rule.biome;
+    let mut out = vec![0i32; (sx * sz) as usize];
+    // the parent window: a border of one cell for neighbours, and (growing) back to the representative of the first coarse cell
+    let (bx, bz) = if rule.grow { (coarse_start(coarse_cell(x, t), t) - 1, coarse_start(coarse_cell(z, t), t) - 1) } else { (x - 1, z - 1) };
+    let (pw, ph) = (x + sx + 1 - bx, z + sz + 1 - bz);
+    let parent = p.get_area(bx, bz, pw, ph);
+    let at = |ax: i32, az: i32| parent[((ax - bx) + (az - bz) * pw) as usize];
+    for j in 0..sz {
+        for i in 0..sx {
+            let (xx, zz) = (x + i, z + j);
+            let own = at(xx, zz);
+            let (cx, cz) = (coarse_cell(xx, t), coarse_cell(zz, t));
+            let snowy = b != ICE_PLAINS && (-1..=1).any(|dz| (-1..=1).any(|dx| at(xx + dx, zz + dz) == ICE_PLAINS));
+            out[(i + j * sx) as usize] = if snowy || (!is_land(own) && own != b) {
+                own
+            } else if rule.grow {
+                let rep = at(coarse_start(cx, t), coarse_start(cz, t));
+                if rep == b && own != b {
+                    if is_land(own) {
+                        b
+                    } else {
+                        own
+                    }
+                } else if own == b && rep != b {
+                    // a cell of the biome whose coarse cell is not: one of the land neighbours takes it
+                    let cand: Vec<i32> = [rep, at(xx - 1, zz), at(xx + 1, zz), at(xx, zz - 1), at(xx, zz + 1)].into_iter().filter(|&v| v != b && is_land(v)).collect();
+                    if cand.is_empty() {
+                        b
+                    } else {
+                        rng.set_chunk_seed(xx as i64, zz as i64);
+                        cand[rng.next_int(cand.len() as i32) as usize]
+                    }
+                } else {
+                    own
+                }
+            } else {
+                // the coarse cell decides, for every cell in it alike
+                rng.set_chunk_seed(cx as i64, cz as i64);
+                if rng.next_int(mc_worldgen_config::decimal::FIXED) < rule.share {
+                    b
+                } else if own != b {
+                    own
+                } else {
+                    let mut v = b;
+                    if rule.table.bound() > 0 {
+                        for _ in 0..8 {
+                            let c = rule.table.pick(|n| rng.next_int(n));
+                            if c != b && is_land(c) {
+                                v = c;
+                                break;
+                            }
+                        }
+                    }
+                    v
+                }
+            };
+        }
+    }
+    out
+}
+
 /// `NormalZoomLayer` / `FuzzyZoomLayer` (fuzzy picks a random corner instead of the mode).
 fn zoom_area(r: &mut Rng, p: &mut Layer, x: i32, z: i32, sx: i32, sz: i32, fuzzy: bool) -> Vec<i32> {
     let px = x >> 1;
@@ -804,6 +965,8 @@ fn voronoi_area(r: &mut Rng, p: &mut Layer, x: i32, z: i32, sx: i32, sz: i32) ->
 
 #[cfg(test)]
 mod f1_tests;
+#[cfg(test)]
+mod size_tests;
 
 /// `NormalZoomLayer.zoom(seed, layer, magnification)`.
 fn zoom(seed: i64, mut layer: Box<Layer>, times: i32) -> Box<Layer> {

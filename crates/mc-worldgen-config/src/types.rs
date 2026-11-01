@@ -342,6 +342,10 @@ pub struct LayerConfig {
     /// Sub-biome rules like the hills (WG-F1): a parent biome's cell becomes the sub-biome with odds when its four neighbours are the parent too.
     #[serde(default)]
     pub sub_biomes: Vec<SubBiomeRule>,
+    /// Per-biome size (WG-BS): how large the patches of one biome are compared with the default, whatever the global size (`zoom_count`). Empty
+    /// (vanilla) = every biome as the stack makes it; left out of the hash while empty (like the placement lists). Doc: `docs/extensions/wg-biome-size.md`.
+    #[serde(default)]
+    pub biome_sizes: Vec<BiomeSize>,
     /// WG-F3, the Studio's test bed only: one biome forced into a disc of the layer stack's output. Never serialised, never part of the hash, never set
     /// by a server or a saved world; `None` (always, outside the Studio's builder preview) builds the stack of the config alone.
     #[serde(skip)]
@@ -441,7 +445,28 @@ pub struct SubBiomeRule {
     pub odds: f64,
 }
 
+/// The smallest and largest per-biome size factor (patch width compared with the default).
+pub const BIOME_SIZE_MIN: f64 = 0.25;
+pub const BIOME_SIZE_MAX: f64 = 4.0;
+
+/// A biome's size factor (WG-BS): `2` = patches twice as wide (and high) as the stack makes them, `0.5` = half as wide. Above 1 the biome is
+/// decided on a coarser grid (same share of the land, bigger patches, see `mc_core::biome_layer`); below 1 its patches are cut into pieces
+/// of that size (a smaller share of the land: raise its weight to compensate). 1 = no entry needed.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BiomeSize {
+    /// A vanilla biome id or a surface biome of this config.
+    pub biome: i32,
+    #[serde(with = "crate::decimal::num")]
+    pub size: f64,
+}
+
 impl LayerConfig {
+    /// The size factor of `biome` (1 when it has no entry).
+    pub fn size_of(&self, biome: i32) -> f64 {
+        self.biome_sizes.iter().find(|s| s.biome == biome).map_or(1.0, |s| s.size)
+    }
+
     pub fn vanilla(base: impl Into<BaseKind>) -> Self {
         use biome::*;
         let base = base.into();
@@ -464,6 +489,7 @@ impl LayerConfig {
             placements: Vec::new(),
             rare_variants: Vec::new(),
             sub_biomes: Vec::new(),
+            biome_sizes: Vec::new(),
             test_bed: None,
         }
     }
