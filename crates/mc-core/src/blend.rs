@@ -228,10 +228,10 @@ fn decode_side_file(rx: i32, rz: i32, bytes: &[u8]) -> HashMap<u16, Option<Arc<B
 // --- reading old chunks ----------------------------------------------------------------------------------------------------
 
 /// A region file opened for reading only (a write fails like a full disk, which `RegionFile` swallows).
-struct DiskFile {
-    file: std::fs::File,
-    len: u64,
-    pos: u64,
+pub(crate) struct DiskFile {
+    pub(crate) file: std::fs::File,
+    pub(crate) len: u64,
+    pub(crate) pos: u64,
 }
 
 impl RandomAccess for DiskFile {

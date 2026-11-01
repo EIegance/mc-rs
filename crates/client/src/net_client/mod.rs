@@ -7,6 +7,7 @@ pub mod scoreboard;
 pub mod chunks;
 pub mod conn;
 pub mod entities;
+pub mod far;
 pub mod interaction;
 pub mod mining_progress;
 pub mod predict;
@@ -336,6 +337,8 @@ pub struct Remote {
     /// it reports has seen the chunks arrive). `None`: nothing to answer (a server without Auto never announces a batch).
     pace_pending: Option<u32>,
     pace_ready: Option<u32>,
+    /// `MCRS|Far` (SRV-RD): the far chunks this connection holds (see `far`).
+    pub far: far::FarSet,
 }
 
 /// How many ticks after a use packet a window still counts as opened by it.
@@ -437,6 +440,7 @@ impl Remote {
             use_age: 0,
             pace_pending: None,
             pace_ready: None,
+            far: Default::default(),
         }
     }
 
@@ -575,6 +579,29 @@ impl Remote {
         self.pace_ready = self.pace_pending.take();
     }
 
+    /// `MCRS|Far` (SRV-RD), once a tick after the packets: tells the server our render distance when it changed, and every 20th tick drops the far
+    /// chunks that are beyond it (their events are returned). Nothing without the setting or on a server that runs no far ring.
+    pub fn far_tick(&mut self, world: &mut World, center: (i32, i32), render_distance: i32) -> Vec<Event> {
+        let mut ev = Vec::new();
+        if !crate::ext_options::current().far_chunks || self.phase != Phase::Play {
+            return ev;
+        }
+        if self.far.due() {
+            if render_distance != self.far.sent_rd {
+                let data = mc_net::far_ring::encode_distance(render_distance);
+                self.conn.send(&CustomPayload { channel: JString::from(mc_net::far_ring::CHANNEL), size: data.len() as i32, data: Some(data) });
+                self.far.sent_rd = render_distance;
+            }
+            for (x, z) in self.far.beyond(center, render_distance) {
+                if let chunks::ChunkEvent::Unloaded(x, z) = chunks::unload(world, x, z) {
+                    ev.push(Event::ChunkUnloaded(x, z));
+                }
+                self.far.unloaded((x, z));
+            }
+        }
+        ev
+    }
+
     /// `REGISTER` for `MCRS|Skin`, then the upload of our skin sheet when we share one.
     fn register_skin_channel(&mut self, skin: Option<&[u8]>) {
         // (the tests' vanilla-like client skips the announcement but still uploads: the server must drop that)
@@ -591,6 +618,10 @@ impl Remote {
             channels.push(mc_net::biome_channel::CHANNEL);
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
+            // (SRV-RD: a client with Far Chunks off does not list it, and the server sends it no far chunk)
+            if crate::ext_options::current().far_chunks {
+                channels.push(mc_net::far_ring::CHANNEL);
+            }
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
         }
@@ -845,6 +876,7 @@ impl Remote {
                     // held are gone with it; the chunks and entities of the new one come in the packets that follow)
                     self.dimension = p.dimension;
                     self.proto2 = None;
+                    self.far.clear();
                     self.world_switch = true;
                     self.started = false;
                     self.entities.map.clear();
@@ -1080,9 +1112,13 @@ impl Remote {
                 match chunks::apply_chunk(world, &p) {
                     Ok(chunks::ChunkEvent::Loaded(x, z)) => {
                         self.chunks_loaded += 1;
+                        self.far.loaded((x, z));
                         ev.push(Event::ChunkLoaded(x, z));
                     }
-                    Ok(chunks::ChunkEvent::Unloaded(x, z)) => ev.push(Event::ChunkUnloaded(x, z)),
+                    Ok(chunks::ChunkEvent::Unloaded(x, z)) => {
+                        self.far.unloaded((x, z));
+                        ev.push(Event::ChunkUnloaded(x, z));
+                    }
                     Ok(chunks::ChunkEvent::Ignored) => {}
                     Err(e) => self.note(format!("chunk {} {}: {e}", p.chunkX, p.chunkZ)),
                 }
@@ -1173,6 +1209,7 @@ impl Remote {
                         for e in list {
                             if let chunks::ChunkEvent::Loaded(x, z) = e {
                                 self.chunks_loaded += 1;
+                                self.far.loaded((x, z));
                                 ev.push(Event::ChunkLoaded(x, z));
                             }
                         }
@@ -1325,6 +1362,12 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_content::wire::CHANNEL {
                     self.content_message(p.data.as_deref());
+                }
+                if p.channel.to_string() == mc_net::far_ring::CHANNEL {
+                    // which chunks are far (drawn-only): announced before their chunk packets, or demoted from the real view
+                    if let Some(d) = p.data.as_deref() {
+                        self.far.message(d);
+                    }
                 }
                 if p.channel.to_string() == mc_net::chunk_pace::CHANNEL {
                     // a batch marker (HZ-2): answered with the mesh backlog a tick later (`pace_answer`); anything else is ignored

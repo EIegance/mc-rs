@@ -41,7 +41,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 38] = [
+pub const KEYS: [&str; 39] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -59,6 +59,7 @@ pub const KEYS: [&str; 38] = [
     "simulation_distance",
     "server_view_distance",
     "chunk_send_rate",
+    "far_chunks",
     "announce_achievements",
     "stats_survival_only",
     "enchanting_rework",
@@ -124,6 +125,9 @@ pub struct ExtOptions {
     pub server_view_distance: u32,
     /// The single-player server's chunks sent per tick while the view fills in, 5 to 40 (`chunk-send-rate`, `MC_CHUNK_SEND_RATE`; default 12).
     pub chunk_send_rate: u32,
+    /// Far Chunks (SRV-RD, `far_chunks`, default on): a server (or the single-player server) with a far ring sends the saved chunks past its view
+    /// distance, up to this client's render distance; they are drawn, never simulated. Off lists no channel and the single-player server runs no ring.
+    pub far_chunks: bool,
     /// The single-player server announces a player's first achievement in chat (`announce-achievements`, EXT-ACH; default off).
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
@@ -199,6 +203,7 @@ impl Default for ExtOptions {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             chunk_send_rate: 0,
+            far_chunks: true,
             announce_achievements: false,
             stats_survival_only: true,
             enchanting_rework: false,
@@ -261,6 +266,7 @@ impl ExtOptions {
             "simulation_distance" => self.simulation_distance.to_string(),
             "server_view_distance" => self.server_view_distance.to_string(),
             "chunk_send_rate" => self.chunk_send_rate.to_string(),
+            "far_chunks" => on_off(self.far_chunks),
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
             "enchanting_rework" => on_off(self.enchanting_rework),
@@ -317,6 +323,7 @@ impl ExtOptions {
             "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
             "chunk_send_rate" => parse_number(value, (CHUNK_SEND_RATE_AUTO, CHUNK_SEND_RATE_RANGE.1)).map(|v| self.chunk_send_rate = if v == 0 { 0 } else { v.max(CHUNK_SEND_RATE_RANGE.0) }).is_some(),
+            "far_chunks" => parse_bool(value).map(|v| self.far_chunks = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
@@ -465,6 +472,9 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     }
     if let Some(n) = env("MC_CHUNK_SEND_RATE").and_then(|v| v.trim().parse::<i64>().ok()) {
         o.chunk_send_rate = if n <= 0 { 0 } else { n.clamp(CHUNK_SEND_RATE_RANGE.0 as i64, CHUNK_SEND_RATE_RANGE.1 as i64) as u32 };
+    }
+    if let Some(e) = env("MC_FAR_CHUNKS") {
+        o.far_chunks = !matches!(e.as_str(), "0" | "off" | "false");
     }
     if let Some(n) = env("MC_INTEGRATED_VIEW").and_then(|v| v.trim().parse::<i64>().ok()) {
         o.server_view_distance = n.clamp(SERVER_VIEW_DISTANCE_RANGE.0 as i64, SERVER_VIEW_DISTANCE_RANGE.1 as i64) as u32;
@@ -732,6 +742,7 @@ mod tests {
             simulation_distance: 12,
             server_view_distance: 5,
             chunk_send_rate: 20,
+            far_chunks: false,
             announce_achievements: false,
             stats_survival_only: false,
             enchanting_rework: true,
