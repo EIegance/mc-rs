@@ -898,7 +898,7 @@ pub const VK_SOLID_SPLIT_DEFAULT: bool = false;
 
 /// The default of `vk_gpu_occlusion`: the two-phase occlusion culling of the opaque terrain (`render-vk` `terrain/occlude.rs`). The picture is the same
 /// (`MC_GFX_DIFF=vk_gpu_occlusion`); see `docs/decisions/pending/gpu-occlusion.md` for the measurements behind the default.
-pub const VK_GPU_OCCLUSION_DEFAULT: bool = false;
+pub const VK_GPU_OCCLUSION_DEFAULT: bool = true;
 
 // ---- M0: the tier of the Vulkan renderer (a separate block; docs/decisions/pending/n1c-bindless-entities.md) ----
 
