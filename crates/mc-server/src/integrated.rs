@@ -1899,10 +1899,11 @@ mod tests {
         (first, chunks)
     }
 
-    /// HZ-4 measurement (set `MC_HZ4_BENCH=1`, `MC_HZ4_VIEW=12`; run the test with `--nocapture`, release): the CPU a view fill spends on the zlib of
+    /// HZ-4 measurement (set `MC_HZ4_BENCH=1` and `MC_HZ4_VIEW=12`, release; the result is written to `$TMP/hz4-bench.txt`): the CPU a view fill spends on the zlib of
     /// the bulk chunk packets (the server's deflate and the client's inflate) against the stored form (a copy each side). Silent without the variable.
     #[test]
     fn hz4_fill_cost_bench() {
+        use std::fmt::Write as _;
         if std::env::var("MC_HZ4_BENCH").is_err() {
             return;
         }
@@ -1961,18 +1962,23 @@ mod tests {
         let copy = t.elapsed();
         let zbytes: usize = zipped.iter().map(Vec::len).sum();
         let per_col = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / columns.max(1) as f64;
-        println!("[hz4] view {view}: {columns} columns, {} packets, {raw_bytes} raw bytes, {zbytes} zlib bytes (sink {sink})", bodies.len());
-        println!("[hz4] ms/column: server deflate {:.3}, client inflate {:.3} | stored: server {:.4}, client copy {:.4}", per_col(deflate), per_col(inflate), per_col(store), per_col(copy));
+        let mut out = String::new();
+        writeln!(out, "[hz4] view {view}: {columns} columns, {} packets, {raw_bytes} raw bytes, {zbytes} zlib bytes (sink {sink})", bodies.len()).unwrap();
+        writeln!(out, "[hz4] ms/column: server deflate {:.3}, client inflate {:.3} | stored: server {:.4}, client copy {:.4}", per_col(deflate), per_col(inflate), per_col(store), per_col(copy)).unwrap();
         for v in [12, 16, 24, 32] {
             let n = ((2 * v + 1) * (2 * v + 1)) as f64;
-            println!(
+            writeln!(
+                out,
                 "[hz4] a view-{v} fill ({n} columns): zlib {:.0} ms server + {:.0} ms client, stored {:.1} + {:.1} ms",
                 per_col(deflate) * n,
                 per_col(inflate) * n,
                 per_col(store) * n,
                 per_col(copy) * n
-            );
+            )
+            .unwrap();
         }
+        // (a test's stdout is hidden: the result is in a file)
+        std::fs::write(std::env::temp_dir().join("hz4-bench.txt"), &out).unwrap();
     }
 
     #[test]
