@@ -399,6 +399,9 @@ pub struct Net {
     /// `chunk-send-rate` Auto (HZ-2): a client that registered `MCRS|Chunks` is sent chunks by its acks ([`chunk_send_auto_for`]); `chunk_send_rate` is
     /// the fixed rate for the others. A bare `Net` is not paced.
     pub chunk_send_auto: bool,
+    /// HZ-4: the bulk chunk packet (`WorldChunks`) of a memory connection carries its data uncompressed (a 0 byte, then the raw bytes: `data::store_uncompressed`);
+    /// the client's decoder tells it from zlib by that byte. Sockets always get zlib. Set by the client's `setup` from `local_chunks_raw`.
+    pub memory_raw_chunks: bool,
     /// With Auto: the most raw (uncompressed) chunk bytes a player is sent in a tick, for a thin link (0: no cap, the integrated server).
     pub chunk_bytes_cap: usize,
     /// The raw bytes of the chunks the last bulk packet carried (what the pacer measures a chunk by).
@@ -561,6 +564,7 @@ impl Net {
             share_skins: true,
             chunk_send_rate: VANILLA_CHUNK_SEND_RATE,
             chunk_send_auto: false,
+            memory_raw_chunks: false,
             chunk_bytes_cap: 0,
             chunks_raw_last: 0,
             announce_achievements: false,
@@ -1098,7 +1102,9 @@ impl Net {
                 if !sent {
                     let (mut pkt, all) = data::chunks_packet_parts(world, &list);
                     self.chunks_raw_last = all.len();
-                    data::finish_chunks_packet(&mut pkt, data::deflate_into_input_sized(&all));
+                    // (HZ-4: a memory connection gets the bytes as they are)
+                    let body = if self.raw_chunks_for(idx) { data::store_uncompressed(&all) } else { data::deflate_into_input_sized(&all) };
+                    data::finish_chunks_packet(&mut pkt, body);
                     self.send(idx, tick, &pkt);
                 }
                 let raw = self.chunks_raw_last;
@@ -1130,6 +1136,11 @@ impl Net {
         if last > 0 && self.idle_timeout > 0 && time_millis() - last > self.idle_timeout.wrapping_mul(1000).wrapping_mul(60) as i64 {
             self.idle_kicks.push(p.base.id);
         }
+    }
+
+    /// HZ-4: whether player `idx`'s bulk chunk packets go uncompressed (a memory connection and `memory_raw_chunks`).
+    pub(crate) fn raw_chunks_for(&self, idx: usize) -> bool {
+        self.memory_raw_chunks && self.players[idx].memory
     }
 
     /// `ServerPlayerEntity.updateLastActionTime()`.
