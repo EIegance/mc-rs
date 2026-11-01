@@ -591,7 +591,7 @@ mod tests {
         let data = data_dir(&app);
         assert!(migrate_to_data(&app, &data).contains(&"published".to_string()));
         let moved = Store::new(&data);
-        assert_eq!(moved.current_name().as_deref(), Some("1.0-aaaaaaaa"));
+        assert_eq!(moved.current_name().as_deref(), Some("1.0-abcd1234"));
         assert_eq!(moved.list().len(), 1);
     }
 }
