@@ -98,6 +98,15 @@ pub const SETTLE_MAX_HIDDEN: std::time::Duration = std::time::Duration::from_mil
 /// long it is marked anyway (a window that never comes).
 pub const PARK_MAX: std::time::Duration = std::time::Duration::from_millis(10_000);
 
+/// The leading row of a flight: a section whose ring reaches columns beyond the radius the server sends (they "will not come") waits for the next row while
+/// the camera moves, at most this long since it was marked (the row arrives ~1.3 s after the last at flying speed): compiled at the edge, it was compiled
+/// again when the next row arrived.
+pub const EDGE_HOLD: std::time::Duration = std::time::Duration::from_millis(2500);
+/// The camera counts as moving after it went this far (blocks, horizontally) within `MOVE_WINDOW`, for `MOVE_FOR` after that.
+pub const MOVE_BLOCKS: f64 = 3.0;
+pub const MOVE_WINDOW: std::time::Duration = std::time::Duration::from_millis(1000);
+pub const MOVE_FOR: std::time::Duration = std::time::Duration::from_millis(2000);
+
 /// The most sections a column can have (`WorldBounds`: 8 below the core band, 16 in it, 16 above).
 pub const MAX_SY: usize = 40;
 
@@ -212,6 +221,9 @@ pub struct MeshQueue {
     air: Vec<((i32, i32), u64)>,
     /// The camera of the last `release_settled`.
     cam: (f64, f64, f64),
+    /// Where and when the camera was last measured for movement, and until when it counts as moving (`EDGE_HOLD`).
+    move_anchor: Option<((f64, f64), std::time::Instant)>,
+    moving_until: Option<std::time::Instant>,
     /// Counters since the last `take_stats`.
     stats: MarkStats,
     /// Tests: the clock `add` stamps held sections with.
@@ -274,6 +286,8 @@ impl MeshQueue {
             window: None,
             skip: Vec::new(),
             air: Vec::new(),
+            move_anchor: None,
+            moving_until: None,
             cam: (0.0, 0.0, 0.0),
             stats: MarkStats::default(),
             #[cfg(test)]
@@ -347,14 +361,23 @@ impl MeshQueue {
     /// loaded, or will never come): a section compiled before its neighbours arrive is compiled again when they do (their arrival marks the
     /// border), which was 2.6 compiles a section in a 12-chunk fill. Once the arrivals stop, or after `max_hold`, it goes whatever the ring is.
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
-    pub fn release_held(&mut self, now: std::time::Instant, cam: (f64, f64, f64), limits: &crate::fill_gate::Limits, max_hold: std::time::Duration, ring_ready: &dyn Fn(i32, i32) -> bool) -> usize {
-        let Some(g) = self.gate.as_ref() else { return 0 };
-        if g.held.is_empty() {
+    pub fn release_held(
+        &mut self,
+        now: std::time::Instant,
+        cam: (f64, f64, f64),
+        limits: &crate::fill_gate::Limits,
+        max_hold: std::time::Duration,
+        ring_ready: &dyn Fn(i32, i32) -> bool,
+        beyond: &dyn Fn(i32, i32) -> bool,
+    ) -> usize {
+        if self.gate.as_ref().is_none_or(|g| g.held.is_empty()) {
             return 0;
         }
+        let edge_hold = self.lean && self.lean_off & 64 == 0 && self.camera_moving(now, cam);
+        let Some(g) = self.gate.as_ref() else { return 0 };
         let mut go: Vec<(u64, Key, Cause)> = Vec::new();
         // (a column's answer is the same for its sections)
-        let mut ring: HashMap<(i32, i32), bool> = HashMap::default();
+        let mut ring: HashMap<(i32, i32), (bool, bool)> = HashMap::default();
         for (&key, &(seq, since, cause)) in &g.held {
             let d2 = Self::squared_distance(key, cam);
             if d2 <= 256.0 || now.duration_since(since) >= max_hold {
@@ -364,8 +387,24 @@ impl MeshQueue {
             if !limits.releases((d2 as f64).sqrt(), self.is_visible(key)) {
                 continue;
             }
-            let ready = !(limits.flow || self.ring_always)
-                || *ring.entry((key.0, key.2)).or_insert_with(|| (-1..=1).all(|dz| (-1..=1).all(|dx| ring_ready(key.0 + dx, key.2 + dz))));
+            let ready = !(limits.flow || self.ring_always) || {
+                // (all columns round it there or not to come, and whether one of those is beyond the radius)
+                let (all, edge) = *ring.entry((key.0, key.2)).or_insert_with(|| {
+                    let (mut all, mut edge) = (true, false);
+                    for dz in -1..=1 {
+                        for dx in -1..=1 {
+                            let (x, z) = (key.0 + dx, key.2 + dz);
+                            if !ring_ready(x, z) {
+                                all = false;
+                            } else if beyond(x, z) {
+                                edge = true;
+                            }
+                        }
+                    }
+                    (all, edge)
+                });
+                all && !(edge_hold && edge && now.saturating_duration_since(since) < EDGE_HOLD)
+            };
             if ready {
                 go.push((seq, key, cause));
             }
@@ -381,6 +420,28 @@ impl MeshQueue {
             self.insert_dirty(k, seq, cause);
         }
         go.len()
+    }
+
+    /// Whether the camera went `MOVE_BLOCKS` within `MOVE_WINDOW` lately (a flight: the next row of chunks is on its way).
+    fn camera_moving(&mut self, now: std::time::Instant, cam: (f64, f64, f64)) -> bool {
+        let here = (cam.0, cam.2);
+        match self.move_anchor {
+            Some((a, t)) if now.saturating_duration_since(t) < MOVE_WINDOW => {
+                if (here.0 - a.0).hypot(here.1 - a.1) >= MOVE_BLOCKS {
+                    self.moving_until = Some(now + MOVE_FOR);
+                    self.move_anchor = Some((here, now));
+                }
+            }
+            _ => {
+                if let Some((a, _)) = self.move_anchor {
+                    if (here.0 - a.0).hypot(here.1 - a.1) >= MOVE_BLOCKS {
+                        self.moving_until = Some(now + MOVE_FOR);
+                    }
+                }
+                self.move_anchor = Some((here, now));
+            }
+        }
+        self.moving_until.is_some_and(|t| now < t)
     }
 
     /// WG-D6: the sections of a column are `min..min + count` (the world's bounds; vanilla 0 and 16). A change empties the queue like `reload`
@@ -2071,7 +2132,7 @@ mod tests {
                     }
                     _ => {
                         let cam = (rng.next_double() * 16.0 * span as f64 - 8.0 * span as f64, rng.next_double() * 300.0, rng.next_double() * 16.0 * span as f64 - 8.0 * span as f64);
-                        a.release_held(now(), cam, &open(), crate::fill_gate::MAX_HOLD, &|_, _| true);
+                        a.release_held(now(), cam, &open(), crate::fill_gate::MAX_HOLD, &|_, _| true, &|_, _| false);
                         assert_eq!(a.held_len(), 0);
                         assert_eq!(a.keys(), b.keys(), "round {round} step {step}: dirty lists");
                         let (ra, rb) = (a.take_next(cam, false), b.take_next(cam, false));
@@ -2104,12 +2165,12 @@ mod tests {
         assert_eq!((m.len(), m.held_len()), (0, 3), "everything is new: held until released");
         assert!(m.gate_flow(now()) && m.gate_busy(now()));
         // the two within 16 blocks go whatever the limits say; 'far' (48 blocks away, the limit is 20) is held
-        assert_eq!(m.release_held(now(), cam, &closed, crate::fill_gate::MAX_HOLD, &|_, _| true), 2);
+        assert_eq!(m.release_held(now(), cam, &closed, crate::fill_gate::MAX_HOLD, &|_, _| true, &|_, _| false), 2);
         assert_eq!((m.len(), m.held_len()), (2, 1));
         assert_eq!(m.keys(), vec![near, mid], "the order of the marks");
         // held long enough: released
         let later = now() + crate::fill_gate::MAX_HOLD;
-        assert_eq!(m.release_held(later, cam, &closed, crate::fill_gate::MAX_HOLD, &|_, _| true), 1);
+        assert_eq!(m.release_held(later, cam, &closed, crate::fill_gate::MAX_HOLD, &|_, _| true, &|_, _| false), 1);
         assert_eq!(m.held_len(), 0);
         // a section that was compiled is marked at once, gate or not
         let (out, _) = m.take_next(cam, false);
@@ -2305,6 +2366,37 @@ mod tests {
         m.set_gate(true);
         m.set_lean(true);
         m
+    }
+
+    /// The leading row of a flight (its ring reaches columns beyond the server's radius) waits for the next row while the camera moves, at most
+    /// `EDGE_HOLD`; a standing camera, or a row whose ring is all loaded, goes at once.
+    #[test]
+    fn the_leading_row_waits_for_the_next_row_while_the_camera_moves() {
+        let open = crate::fill_gate::Limits { flow: true, g_vis: 1e9, g_all: 1e9, slack: 1.0 };
+        let (ready, beyond) = (|_: i32, _: i32| true, |x: i32, _: i32| x == 4);
+        let t0 = now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let go = |m: &mut MeshQueue, t, x: f64| m.release_held(t, (x, 72.0, 8.0), &open, crate::fill_gate::MAX_HOLD, &ready, &beyond);
+        // moving: 8 blocks in half a second
+        let mut m = lean_q();
+        m.mark_section((-3, 4, 0));
+        assert_eq!(go(&mut m, at(0), 8.0), 1, "(-3, 4, 0): its ring is all loaded, none beyond the radius");
+        m.mark_section((3, 4, 0));
+        assert_eq!(go(&mut m, at(500), 16.0), 0, "the camera moves: (3, 4, 0) has a column beyond the radius in its ring");
+        assert_eq!(go(&mut m, at(2000), 24.0), 0);
+        assert_eq!(m.pending((3, 4, 0)), "held");
+        assert_eq!(go(&mut m, at(2600), 24.0), 1, "EDGE_HOLD since the mark");
+        // standing
+        let mut s = lean_q();
+        s.mark_section((3, 4, 0));
+        assert_eq!(go(&mut s, at(0), 8.0), 1);
+        // `-edge`: off
+        let mut o = lean_q();
+        o.set_lean_off(64);
+        o.mark_section((-3, 4, 0));
+        assert_eq!(go(&mut o, at(0), 8.0), 1);
+        o.mark_section((3, 4, 0));
+        assert_eq!(go(&mut o, at(500), 16.0), 1, "moving, but the hold is off");
     }
 
     /// A section without a block (air above the terrain) is not queued: it is flagged compiled and empty, and only the sections with blocks wait.
