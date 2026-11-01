@@ -32,9 +32,20 @@ import buildver  # noqa: E402
 import backport_assets  # noqa: E402
 import update_sign  # noqa: E402
 import make_installer  # noqa: E402
-# the player builds use cargo's dist profile (root Cargo.toml [profile.dist]); tests, preland and screens keep release
-PROFILE = "dist"
-REL = ROOT / "target" / PROFILE
+# the player builds use cargo's dist profile (root Cargo.toml [profile.dist]); --fast builds release (a much shorter
+# build, programs a little slower); tests, preland and screens keep release
+DIST_PROFILE = "dist"
+RELEASE_PROFILE = "release"
+
+
+def profile_for(fast):
+    """The cargo profile of the player build: dist, or release with --fast."""
+    return RELEASE_PROFILE if fast else DIST_PROFILE
+
+
+def bin_dir(profile):
+    """Where cargo puts the programs of a profile: target/<profile>."""
+    return ROOT / "target" / profile
 GAME = ROOT / "vendor-private" / "1.6.4"
 SYS32 = Path("C:/Windows/System32")
 
@@ -96,9 +107,9 @@ Saves and options go to the "game" folder next to play.bat.
 """
 
 
-def build_cmd(cargo):
-    """The cargo command of the player build: every program the zip ships, with the shipped features, in the dist profile."""
-    return [cargo, "build", "--profile", PROFILE, "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager",
+def build_cmd(cargo, profile):
+    """The cargo command of the player build: every program the zip ships, with the shipped features, in that profile."""
+    return [cargo, "build", "--profile", profile, "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager",
             "-p", "world-studio", "-p", "installer", "--features", "mc-server/perf-layer,client/perf-layer,client/vulkan"]
 
 
@@ -107,21 +118,24 @@ def main(argv):
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--no-bump", action="store_true", help="test build: no docs/BUILDS.md row, VERSION stays")
     ap.add_argument("--highlights", default="", help="the docs/BUILDS.md highlights line for this build")
+    ap.add_argument("--fast", action="store_true", help="release profile instead of dist (no thin LTO): a much shorter build")
     a = ap.parse_args(argv)
     version = buildver.read_version()
+    profile = profile_for(a.fast)
+    rel = bin_dir(profile)
     if not a.no_build:
         sys.path.insert(0, str(ROOT / "tools" / "scripts"))
         import testpar
         env = testpar.cargo_env()
-        subprocess.run(build_cmd(testpar.cargo_exe(env)), cwd=ROOT, env=env, check=True)
+        subprocess.run(build_cmd(testpar.cargo_exe(env), profile), cwd=ROOT, env=env, check=True)
     rev = subprocess.run(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     out = ROOT / "dist" / buildver.zip_name("personal", version, rev)
     out.parent.mkdir(exist_ok=True)
     exes = {}
     for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe", "mc-world-studio.exe"):
         # a newer copy from a side target dir wins (built there while the release exe was running / locked)
-        alt = ROOT / "target" / "pkg" / PROFILE / exe
-        exes[exe] = alt if alt.is_file() and alt.stat().st_mtime > (REL / exe).stat().st_mtime else REL / exe
+        alt = ROOT / "target" / "pkg" / profile / exe
+        exes[exe] = alt if alt.is_file() and alt.stat().st_mtime > (rel / exe).stat().st_mtime else rel / exe
     dlls = {dll: SYS32 / dll for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") if (SYS32 / dll).is_file()}
     # SRV-UPDATE: the signed client update (our own binaries and the runtime DLLs, never a Mojang file) is made first and goes INSIDE the zip, where
     # mc_serve of that install finds it by itself: installing the build on the server PC is all a host does
@@ -167,8 +181,8 @@ def main(argv):
     installer_problem = None
     if suite_dir is not None:
         # (a newer copy from a side target dir wins, like the programs above)
-        setup_exe = REL / "mc-installer.exe"
-        alt = ROOT / "target" / "pkg" / PROFILE / "mc-installer.exe"
+        setup_exe = rel / "mc-installer.exe"
+        alt = ROOT / "target" / "pkg" / profile / "mc-installer.exe"
         if alt.is_file() and (not setup_exe.is_file() or alt.stat().st_mtime > setup_exe.stat().st_mtime):
             setup_exe = alt
         _, _, installer_problem = make_installer.package_installers(setup_exe, suite_dir, version, ROOT / "dist")
