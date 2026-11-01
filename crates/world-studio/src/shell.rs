@@ -223,6 +223,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 /// The window state that is only about looks.
+#[derive(Default)]
 pub struct Shell {
     pub query: String,
     pub focus_search: bool,
@@ -239,24 +240,6 @@ pub struct Shell {
     pub recent: crate::start::RecentList,
     /// The "Save workspace as" box: the name being typed.
     pub ws_dialog: Option<String>,
-}
-
-impl Default for Shell {
-    fn default() -> Self {
-        Self {
-            query: String::new(),
-            focus_search: false,
-            changed_only: false,
-            flash: None,
-            show_stats: false,
-            show_help: false,
-            coming: None,
-            dock: crate::dock::Dock::default(),
-            start_open: false,
-            recent: crate::start::RecentList::default(),
-            ws_dialog: None,
-        }
-    }
 }
 
 pub const SEARCH_ID: &str = "studio-search";

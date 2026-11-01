@@ -109,7 +109,7 @@ impl Default for Layout {
 
 impl Layout {
     /// `tools=1,left=1,right=1,bottom=0,lw=230,rw=470,bh=170,bt=problems`
-    pub fn to_text(&self) -> String {
+    pub fn to_text(self) -> String {
         let b = |v: bool| u8::from(v);
         format!("tools={},left={},right={},bottom={},lw={:.0},rw={:.0},bh={:.0},bt={},det={}", b(self.tools), b(self.left), b(self.right), b(self.bottom), self.left_w, self.right_w, self.bottom_h, self.bottom_tab.key(), self.detail.0)
     }
