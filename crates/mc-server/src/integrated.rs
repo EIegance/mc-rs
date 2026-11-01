@@ -1903,6 +1903,11 @@ mod tests {
         assert!(!zchunks.is_empty(), "the world sent chunks");
         assert!(zfirst.iter().all(|&b| b == 0x78), "off: zlib streams ({zfirst:?})");
         assert!(!rfirst.is_empty() && rfirst.iter().all(|&b| b == mc_net::packets::RAW_CHUNK_MARKER), "on: stored ({rfirst:?})");
-        assert_eq!(zchunks, rchunks, "the client decodes the same chunks");
+        let coords = |c: &[(i32, i32, Vec<u8>)]| c.iter().map(|&(x, z, _)| (x, z)).collect::<Vec<_>>();
+        assert_eq!(coords(&zchunks), coords(&rchunks), "the same chunks, in the same order");
+        for (z, r) in zchunks.iter().zip(&rchunks) {
+            let diff = z.2.iter().zip(&r.2).filter(|(a, b)| a != b).count();
+            assert!(z.2 == r.2, "chunk ({}, {}): {} of {} bytes differ ({} vs {})", z.0, z.1, diff, z.2.len(), z.2.len(), r.2.len());
+        }
     }
 }
