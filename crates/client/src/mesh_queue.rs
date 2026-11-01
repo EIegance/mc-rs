@@ -665,12 +665,14 @@ impl MeshQueue {
 
     /// `notify_chunk` of a chunk that arrived; `loaded` as for `notify_position_as`.
     pub fn notify_chunk_arrived(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+        crate::mesh_order_log::notice('A', cx, cz);
         self.with_skip(cx, cz, loaded, |q| q.notify_chunk(cx, cz));
     }
 
     /// `notify_chunk` of a chunk that left. Lean marking: the column's own sections are not compiled to nothing, the ones with a mesh are
     /// returned for the caller to drop it (`replace(key, None)`), the others have nothing to drop; the loaded columns round it are marked.
     pub fn notify_chunk_unloaded(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) -> Vec<Key> {
+        crate::mesh_order_log::notice('U', cx, cz);
         let cleared = if self.lean && !loaded(cx, cz) { self.clear_column(cx, cz) } else { Vec::new() };
         self.with_skip(cx, cz, loaded, |q| q.with_cause(Cause::Unload, None, |q| q.notify_chunk_inner(cx, cz)));
         cleared
@@ -678,6 +680,7 @@ impl MeshQueue {
 
     /// `notify_chunk` of a column's new biome cells.
     pub fn notify_chunk_biomes(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+        crate::mesh_order_log::notice('B', cx, cz);
         self.with_skip(cx, cz, loaded, |q| q.with_cause(Cause::Biome, None, |q| q.notify_chunk_inner(cx, cz)));
     }
 

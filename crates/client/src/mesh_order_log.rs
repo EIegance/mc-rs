@@ -112,6 +112,13 @@ pub fn settled(why: u8, waited_ms: u128, key: (i32, i32, i32), cause: u8, visibl
     }
 }
 
+/// A chunk notice reached the queue: `N <cx> <cz>` (arrived), `U` (left), `B` (biomes).
+pub fn notice(kind: char, cx: i32, cz: i32) {
+    if sink().is_some() {
+        line(format!("N {kind} {cx} {cz}"));
+    }
+}
+
 /// Radius (chunks) of the `D` map.
 pub const MAP_RADIUS: i32 = 12;
 
