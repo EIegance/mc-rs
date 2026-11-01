@@ -66,10 +66,23 @@ other big docs whole.
   clippy) and ONE screenshot pass (perf-layer, always on the PC: it needs the GPU); the verify runs on the VM, or on the PC at
   below-normal priority when `--local`, `MCR_LOCAL=1` or no VM answers. `--full-both` restores both profiles, both clippy passes and both screenshot passes. For the build gate and
   parity fixes.
-- One land at a time (the pid lock in `U:/mcwt/reports/land.lock`). With 3+ ready branches that add settings (they
-  collide on key lists), one Haiku integration branch merges them and runs preland; land that one branch.
-- A build gate that fails: find the culprit from the failing test / scene (git log of the files), fix it in the lane it
-  belongs to, run the gate again. Don't ship a build from a failed gate.
+- One land at a time (the pid lock in `U:/mcwt/reports/land.lock`).
+- Several branches in one `land.py A B C ...` (HZW-3): a TRIAL first (`git merge-tree --write-tree`, ~1 s per branch, no
+  working-tree change) tries each branch on main plus the ones accepted before it. Conflicting branches are not merged; the
+  final line ends `NOT LANDED n: B (conflicts with A in <files>)` (partner: `main`, a branch, or the merged set; the log also
+  lists every pair). Send only those to an INTEG branch. The rest land with ONE check; if it fails, main is reset and the set is
+  landed by halves (a half that passes stays), so one bad branch is named (`NOT LANDED ...: B (check failed: ...)`) and the
+  others land. `--no-trial` / `--no-bisect` give the old behaviour. Worktrees are cleaned after the check, so a culprit keeps its branch.
+- A `--full` gate that fails (HZW-2): `reports/last-green-full.txt` holds the commit of the last land whose whole gate (verify +
+  screens) was green. The failing tests / scenes are re-run alone on the first-parent commits since then (binary search,
+  `remote.py test -k ...` / `screens.py all <scenes>`, main checked out detached and restored), and the LAND FAILED line ends
+  `(auto-bisect: first bad commit <sha> <subject> ...)`. No record yet: create it once with the sha of a known-green commit.
+- Watchdog: check / verify / screens have limits (`MCR_LAND_CHECK_TIMEOUT_S` 90 min, `_VERIFY_` 4 h, `_SCREENS_` 3 h); on expiry the
+  process tree is killed and the VM jobs it named are asked for their `done` marker (finished: their exit codes decide and the
+  land goes on; running: `LAND FAILED ... VM job X has no result yet (remote.py attach X)`). `remote.py follow` has per-poll ssh
+  timeouts and a 4 h limit (`MCR_JOB_MAX_WAIT_S`). Every land ends with a LANDED / LAND FAILED line, also after an exception.
+- A build gate that fails: the auto-bisect names the first bad commit; fix it in the lane it belongs to, run the gate again.
+  Don't ship a build from a failed gate.
 - Pending decision notes are numbered into `docs/DECISIONS.md` by the land (`cat >>`), then `git rm`'d.
 
 ## Builds for the user

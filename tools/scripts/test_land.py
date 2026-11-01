@@ -222,7 +222,7 @@ class LandTests(Repo):
         def check(c):
             real = c.run
 
-            def run(cmd, env=None, cwd=None, check=None):
+            def run(cmd, env=None, cwd=None, check=None, timeout=None):
                 if cmd[0] == "git":
                     return real(cmd, env, cwd, check)
                 self.calls.append("preland")
@@ -281,7 +281,7 @@ class LandTests(Repo):
         self.branch("bad", {"a.txt": "bad\n"})
         self.write("a.txt", "main\n")
         git(self.root, "commit", "-q", "-am", "main change")
-        line, rc = self.land("ok", "bad")
+        line, rc = self.land("ok", "bad", "--no-trial")  # the old behaviour: the first conflict fails the land
         self.assertEqual(rc, 1)
         self.assertIn("conflict merging bad in: a.txt", line)
         self.assertTrue((self.root / "ok.txt").is_file())
@@ -320,7 +320,7 @@ class LandTests(Repo):
             raise land.Fail("verify", "VERIFY FAILED abc in 3s (remote gcp)")
         line, rc = self.land("b", "--full", hooks={**self.hooks, "verify": bad})
         self.assertEqual(rc, 1)
-        self.assertRegex(line, r"^LAND FAILED at verify: VERIFY FAILED abc in 3s \(remote gcp\) \(log .*\)$")
+        self.assertRegex(line, r"^LAND FAILED at verify: VERIFY FAILED abc in 3s \(remote gcp\) \(auto-bisect skipped: no last green.*\) \(log .*\)$")
         self.assertNotIn("screens", self.calls)
         self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), git(self.root, "rev-parse", "origin/main"))
 
@@ -442,7 +442,7 @@ class StepTests(Repo):
         seen = []
         real = c.run
 
-        def run(cmd, env=None, cwd=None, check=None):
+        def run(cmd, env=None, cwd=None, check=None, timeout=None):
             if cmd[0] == "git":
                 return real(cmd, env, cwd, check)
             seen.append((cmd[3:], dict(env or {})))
@@ -683,7 +683,7 @@ class CleanMergedTests(Repo):
     def test_conflict_in_generated_and_other_files_still_aborts(self):
         self.branch("m1", {"docs/NOT_PORTED.md": "one\n", "a.txt": "one\n"})
         self.branch("m2", {"docs/NOT_PORTED.md": "two\n", "a.txt": "two\n"})
-        line, rc = self.land("m1", "m2", "--no-push")
+        line, rc = self.land("m1", "m2", "--no-push", "--no-trial")
         self.assertEqual(rc, 1)
         self.assertIn("LAND FAILED at merge: conflict merging m2 in: a.txt, docs/NOT_PORTED.md (merge aborted)", line)
         self.assertEqual(self.regen_calls, 0)

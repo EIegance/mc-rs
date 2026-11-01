@@ -134,11 +134,16 @@ def _opts(key):
             "-o", "ServerAliveCountMax=6", "-o", "ConnectTimeout=30", "-o", "BatchMode=yes"]
 
 
-def ssh(vm, cmd, stdin=None, check=True, retries=3):
-    """Runs `cmd` (a bash string) on the VM; returns (rc, stdout bytes, stderr bytes). Retries ssh-level failures (255)."""
+def ssh(vm, cmd, stdin=None, check=True, retries=3, timeout=None):
+    """Runs `cmd` (a bash string) on the VM; returns (rc, stdout bytes, stderr bytes). Retries ssh-level failures (255).
+    `timeout` (seconds, per attempt): an ssh that hangs (a half-dead connection) is killed and counts as an ssh-level
+    failure (255), so a poll never blocks for hours (2026-10-31: a land waited 3 h for a job that had long finished)."""
     key, dest = _ssh_base(vm)
     for attempt in range(retries):
-        p = subprocess.run(["ssh", *_opts(key), dest, cmd], input=stdin, capture_output=True)
+        try:
+            p = subprocess.run(["ssh", *_opts(key), dest, cmd], input=stdin, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p = subprocess.CompletedProcess([], 255, b"", f"ssh timed out after {timeout}s".encode())
         if p.returncode != 255:
             break
         time.sleep(3 * (attempt + 1))
@@ -147,9 +152,15 @@ def ssh(vm, cmd, stdin=None, check=True, retries=3):
     return p.returncode, p.stdout, p.stderr
 
 
+SCP_TIMEOUT_S = 1800  # a hung scp is killed after this (a result fetch is small; the sync bundle is the big one)
+
+
 def scp_to(vm, local, remote):
     key, dest = _ssh_base(vm)
-    p = subprocess.run(["scp", *_opts(key), str(local), f"{dest}:{remote}"], capture_output=True, text=True)
+    try:
+        p = subprocess.run(["scp", *_opts(key), str(local), f"{dest}:{remote}"], capture_output=True, text=True, timeout=SCP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"[remote] scp to {vm} timed out after {SCP_TIMEOUT_S}s")
     if p.returncode != 0:
         raise SystemExit(f"[remote] scp to {vm} failed: {p.stderr[-1500:]}")
 
@@ -157,7 +168,10 @@ def scp_to(vm, local, remote):
 def scp_from(vm, remote, local, recursive=False):
     key, dest = _ssh_base(vm)
     args = ["scp", *_opts(key)] + (["-r"] if recursive else []) + [f"{dest}:{remote}", str(local)]
-    p = subprocess.run(args, capture_output=True, text=True)
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=SCP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return False
     return p.returncode == 0
 
 
@@ -304,19 +318,51 @@ def start_job(vm, kind, snapname, sha, body, env=None):
     return job
 
 
-def follow(vm, job):
-    """Streams the job's log until it ends; returns its exit code."""
+JOB_POLL_TIMEOUT_S = 90  # one poll's ssh (cat done + tail log) is killed after this
+JOB_MAX_WAIT_S = 4 * 3600  # follow() gives up after this long without a `done` marker (env MCR_JOB_MAX_WAIT_S overrides)
+
+
+def job_dir(job):
+    return f"$HOME/mcwt/jobs/{job}"
+
+
+def job_result(vm, job, tail_bytes=4000):
+    """(exit code or None, tail of the log) of a VM job: None while it has no `done` marker or the VM cannot be asked.
+    One short ssh (the watchdog of land.py asks after a step timed out)."""
+    d = job_dir(job)
+    try:
+        rc, out, _ = ssh(vm, f"printf '%s\\n' \"$(cat {d}/done 2>/dev/null)\"; tail -c {tail_bytes} {d}/log 2>/dev/null",
+                         check=False, retries=2, timeout=JOB_POLL_TIMEOUT_S)
+    except (OSError, SystemExit):
+        return None, ""
+    if rc != 0:
+        return None, ""
+    first, _, rest = out.partition(b"\n")
+    mark = first.decode(errors="replace").strip()
+    return (int(mark) if mark.lstrip("-").isdigit() else (1 if mark else None)), rest.decode(errors="replace")
+
+
+def follow(vm, job, max_wait=None):
+    """Streams the job's log until it ends; returns its exit code. Watchdog: every poll's ssh has a timeout, and after
+    `max_wait` seconds (default JOB_MAX_WAIT_S / MCR_JOB_MAX_WAIT_S) without a `done` marker it stops with a clear error (the
+    job keeps running: remote.py attach). A `done` marker is always read first, so a finished job is never waited for."""
     off = 0
-    d = f"$HOME/mcwt/jobs/{job}"
+    d = job_dir(job)
     fails = 0
+    if max_wait is None:
+        max_wait = float(os.environ.get("MCR_JOB_MAX_WAIT_S") or JOB_MAX_WAIT_S)
+    deadline = time.time() + max_wait
     try:
         while True:
             rc, out, _ = ssh(vm, f"printf '%s\\n' \"$(cat {d}/done 2>/dev/null)\"; tail -c +{off + 1} {d}/log 2>/dev/null",
-                             check=False, retries=1)
+                             check=False, retries=1, timeout=JOB_POLL_TIMEOUT_S)
             if rc == 255:
                 fails += 1
                 if fails > 40:
                     raise SystemExit(f"[remote] lost the connection to {vm}; job {job} keeps running (remote.py attach {job} --vm {vm})")
+                if time.time() > deadline:
+                    raise SystemExit(f"[remote] WATCHDOG: no result of job {job} on {vm} after {max_wait:.0f}s and the VM does not "
+                                     f"answer (remote.py attach {job} --vm {vm})")
                 time.sleep(10)
                 continue
             fails = 0
@@ -327,7 +373,10 @@ def follow(vm, job):
                 sys.stdout.flush()
                 off += len(chunk)
             if done != "":
-                return int(done)
+                return int(done) if done.lstrip("-").isdigit() else 1
+            if time.time() > deadline:
+                raise SystemExit(f"[remote] WATCHDOG: job {job} on {vm} has no done marker after {max_wait:.0f}s "
+                                 f"(it keeps running: remote.py attach {job} --vm {vm})")
             time.sleep(8)
     except KeyboardInterrupt:
         raise SystemExit(f"\n[remote] detached; job {job} keeps running on {vm}: remote.py attach {job} --vm {vm}")
