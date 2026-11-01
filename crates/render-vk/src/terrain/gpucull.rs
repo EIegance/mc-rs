@@ -867,7 +867,8 @@ mod tests {
         let frustum = Frustum::new(&p.proj, &p.model_view);
         for _ in 0..2000 {
             let mut cp = CullPass::new(&p, &frustum, true, 0, 1 << 20);
-            cp.eye = Some([rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32]);
+            // (the section is at z -64: the eye's z is in the section's frame -20..40 like the other axes)
+            cp.eye = Some([rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32, rng.f(-84.0, -24.0) as f32]);
             cp.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
             let mut s = shape;
             for pl in &mut s.planes {
@@ -899,7 +900,8 @@ mod tests {
             let mut best = 0;
             for _ in 0..3000 {
                 let mut cp = CullPass::new(&p, &frustum, true, 0, 1 << 20).with_buckets(range.clone());
-                cp.eye = Some([rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32]);
+                // (the section is at z -64: the eye's z is in the section's frame -20..40 like the other axes)
+                cp.eye = Some([rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32, rng.f(-84.0, -24.0) as f32]);
                 cp.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
                 let mut s = shape;
                 for pl in &mut s.planes {

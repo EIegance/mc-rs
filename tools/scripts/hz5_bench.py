@@ -1,9 +1,11 @@
 """HZ-5's A/B: two client builds (the old facing-bucket order and the new one), interleaved, on the perf bench world (perf_bench.py).
 
-    python -I tools/scripts/hz5_bench.py --old OLD.exe --new NEW.exe [--rounds 2] [--views 12,16,24,32] [--place surface]
+    python -I tools/scripts/hz5_bench.py --old OLD.exe --new NEW.exe [--rounds 2] [--views 12,16,24,32] [--place village]
+
+The world is MC_PERF_DIR/world-4242: a copy of a screens scene's saved world (the server generates the rest of the terrain from its seed).
 
 Per render distance and build: the main thread's wall ms per frame, the GPU ms of the whole frame (`#gpu_us`) and of the opaque terrain pass
-(`#g_l_terrain`) with the default `gpu_culling`, and in a run of its own with `gpu_culling=off` (the CPU draw path, which counts them) the indirect
+(`g_l_terrain`) with the default `gpu_culling`, and in a run of its own with `gpu_culling=off` (the CPU draw path, which counts them) the indirect
 commands (`#terrain_cmds`) and draw calls (`#terrain_calls`) of a frame. Means over the measured phase (spin), medians over the rounds.
 """
 import argparse
@@ -20,8 +22,9 @@ import perf_bench as pb  # noqa: E402
 
 PLACES = {
     # x, y, z (the eye), warm, spin, fly
-    "surface": (0.5, 100.0, 0.5, 900, 300, 0),
-    "ground": (0.5, 70.0, 0.5, 900, 300, 0),
+    # over the plains village of the screens scenes sg_village / sod9_village (seed 60): stairs, fences, glass, crops, plants; the rest is generated
+    "village": (179.5, 100.0, 0.5, 900, 300, 0),
+    "ground": (179.5, 74.0, 0.5, 900, 300, 0),
 }
 
 
@@ -47,7 +50,7 @@ def phase_means(tag, warm, spin, fly):
         "frames": n,
         "wall": sum(r[0] for r in rows) / n,
         "gpu": col("#gpu_us") / 1000.0,
-        "terrain": col("#g_l_terrain") / 1000.0,
+        "terrain": col("g_l_terrain") / 1000.0,
         "cmds": col("#terrain_cmds"),
         "calls": col("#terrain_calls"),
     }
@@ -94,7 +97,7 @@ def main():
     ap.add_argument("--new", required=True)
     ap.add_argument("--rounds", type=int, default=2)
     ap.add_argument("--views", default="12,16,24,32")
-    ap.add_argument("--place", default="surface")
+    ap.add_argument("--place", default="village")
     ap.add_argument("--no-cpu-path", action="store_true", help="skip the gpu_culling=off runs that count the commands")
     a = ap.parse_args()
     exes = {"old": a.old, "new": a.new}
