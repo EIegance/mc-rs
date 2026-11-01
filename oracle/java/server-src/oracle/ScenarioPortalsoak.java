@@ -261,7 +261,8 @@ class ScenarioPortalsoak extends ScenarioNether {
             super.before(c);
             return;
         }
-        net.minecraft.world.chunk.storage.io.ChunkIo.INSTANCE.waitUntilFinished();
+        // (no ChunkIo.waitUntilFinished here: it opens the probe's IO gate for the whole tick, and the saves of unloaded chunks then race with
+        // the reads of the same tick; PlayerProbe.drainIo drains the queue between ticks)
         recordNether(c, i - 1);
         D167.hashes(c, hashed);
         // the portal caches of both worlds, when they changed (labelled with the tick they describe)
