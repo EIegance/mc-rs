@@ -13,3 +13,18 @@ Idea from `docs/research/horizon-deep-dive.md` (ranked row 6). No setting: the c
 - Translucent layer: not bucketed, one bucket, its order is the mesher's (unchanged).
 - Tooling touched: `#terrain_cmds` in the frame log (CPU draw path only), `tools/scripts/hz5_bench.py` (A/B of two builds),
   `remote.py` bundle exclusions via stdin (a VM with thousands of refs overflowed the Windows command line).
+
+## Measured (RTX 4060 Ti, 1280x720, village world seed 60, camera 100 m up, `tools/scripts/hz5_bench.py`, 2 rounds A/B, perf-layer + vulkan builds)
+Draw commands per frame (CPU draw path, `gpu_culling=off`, all passes) and the best of two rounds of the main thread's frame ms (the GPU is far below the
+CPU time, so fps is CPU bound and unchanged; the frame's GPU ms is the same to 0.002 ms; an integrated GPU could not be measured here):
+
+| RD | commands old | new | change | frame ms old / new | GPU ms old / new |
+|---|---|---|---|---|---|
+| 12 | 593 | 424 | -28 % | 0.693 / 0.693 | 0.119 / 0.118 |
+| 16 | 1132 | 836 | -26 % | 0.857 / 0.807 | 0.181 / 0.180 |
+| 24 | 2858 | 2122 | -26 % | 1.806 / 1.801 | 0.452 / 0.451 |
+| 32 | 5227 | 3971 | -24 % | 3.108 / 3.107 | 0.752 / 0.754 |
+
+Pictures: 12 scenes (sg_village, sg_mountain, sg_cave, leaves_big, water, fog_landscape, ctm_glass_window, slabfix_ceiling, mv_water3, sod9_village,
+p86_pillar_stairs, outline_fence) rendered with the Vulkan renderer by the old and the new order: the PNGs are byte-identical.
+`g_l_terrain` stays 0 in the frame log with the native terrain (no GPU mark for it): not usable for this A/B.
