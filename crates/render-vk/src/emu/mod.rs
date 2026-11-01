@@ -358,7 +358,7 @@ impl Inner {
         let t0 = prof.enabled.then(std::time::Instant::now);
         let r = f(&nf);
         // (the pass bound its own pipeline, sets and dynamic state)
-        drop(nf);
+        let _ = nf;
         let frame = scope.frame.into_inner();
         frame.reset_bound();
         if let Some(t0) = t0 {

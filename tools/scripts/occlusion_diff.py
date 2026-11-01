@@ -34,12 +34,13 @@ def pixels(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rd", default="16")
+    ap.add_argument("--on", default="always", help="the second setting (0 = the noise floor: off against off)")
     ap.add_argument("scenes", nargs="+")
     a = ap.parse_args()
     bad, total = [], 0
     for rd in a.rd.split(","):
         shots = {}
-        for label, value in (("off", "0"), ("on", "always")):
+        for label, value in (("off", "0"), ("on", a.on)):
             render(a.scenes, {"MC_GFX_RENDER_DISTANCE": rd, "MC_VK_TERRAIN_OCCLUSION": value})
             for n in a.scenes:
                 dst = screens.RUN / n / f"occ-rd{rd}-{label}.png"
@@ -52,6 +53,9 @@ def main():
             print(f"{n} RD {rd}: {'identical' if differ == 0 else f'{differ} pixels differ'}", flush=True)
             if differ != 0:
                 bad.append(f"{n}@{rd}")
+                w = sa[0]
+                at = [i // 3 for i in range(0, len(pa), 3) if pa[i:i + 3] != pb[i:i + 3]][:6]
+                print("  first differing pixels (x, y, off, on):", [(p % w, p // w, tuple(pa[p * 3:p * 3 + 3]), tuple(pb[p * 3:p * 3 + 3])) for p in at])
     if bad:
         print(f"OCCLUSION DIFF FAILED {len(bad)} of {total}: {' '.join(bad)}")
         return 1

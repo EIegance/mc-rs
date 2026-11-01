@@ -1,158 +1,142 @@
-"""The GPU bench of `vk_gpu_occlusion` (two-phase occlusion culling of the opaque terrain): off against on, same scene, same render distance.
+"""The GPU bench of `vk_gpu_occlusion` (two-phase occlusion culling of the opaque terrain): off against on, same place, same render distance, Vulkan renderer.
 
-    python -I tools/scripts/occlusion_bench.py [--exe EXE] [--rounds 3] [--frames 600] [--rds 12,16,24,32] [--size 1920x1080] SCENE...
+    python -I tools/scripts/occlusion_bench.py [--exe EXE] [--rounds 2] [--views 12,16,24,32] [--places mountain,village] [--always]
 
-Each run is a screens scene drawn offscreen (`MC_SCENE_FBO=1`) with `--screenshot --frames N`, `MC_GPU_TIMER=1`, `MC_GPU_PASS=1`, `MC_FRAME_LOG` and
-`MC_VK_TERRAIN_LOG=1`. The table has, per scene, render distance and setting: the whole frame's GPU time (`#gpu_us`), the opaque terrain pass' (`#g_l_terrain`),
-the wall-clock frame (mean fps, p99 frame ms) and what the culling did (sections drawn first / candidates / candidates found hidden, share of quads hidden, from
-the terrain log). Means are over the frames after `--skip`; a setting's figure is the median over the rounds, and the rounds alternate the order (A/B, B/A).
-The setting is `MC_VK_TERRAIN_OCCLUSION=0|1` (`1` = the product's Auto: on while it hides enough) or `always` with `--always`.
+Each run is `perf_bench.py run rust` in a world copied from a screens scene's capture (taken, with the chunks of the capture, from the screens scenes: `mountain` is sg_mountain's seed 25,
+the camera standing on the hilltop, 1.62 above the surface; `village` is sg_village's seed 60, the camera on the village's ground), so the integrated server generates the terrain round
+the camera. The camera stands still after the warm-up and looks round (spin); the client's render distance and the server's view distance are the
+asked one. `MC_GPU_TIMER=1`, `MC_FRAME_LOG`, `MC_VK_TERRAIN_LOG=1`, `MC_VK_TERRAIN_OCCLUSION=0|1|always`. Per place, view and setting (medians over the rounds of
+the measured phase): GPU ms of the whole frame, wall-clock frame ms (fps) and p99, and what the culling did (the last log line of the run: sections drawn
+first / candidates / candidates found hidden, share of the listed quads hidden, whether the controller had it on). The rounds alternate the order.
 """
 import argparse
-import os
 import re
 import shutil
 import statistics
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import bgproc  # noqa: E402
 import graph_bench as gb  # noqa: E402
+import perf_bench as pb  # noqa: E402
 import screens  # noqa: E402
-import setup_reference as s  # noqa: E402
+
+# seed, scene whose capture holds the level.dat, x, y, z (the eye), warm, spin
+PLACES = {
+    "mountain": (25, "sg_mountain", -248.5, 97.62, 275.5, 3000, 400),
+    "village": (60, "sg_village", 179.5, 71.62, 0.5, 3000, 400),
+}
 
 
-def run_scene(name, exe, size, rd, setting, tag, frames, extra_env):
-    path, keys, opts = screens.load_scene(name)
-    gold = screens.gold_dir(name)
-    game = screens.RUN / name / f"game-{tag}"
-    if game.exists():
-        shutil.rmtree(game)
-    screens.write_options(game, opts)
-    shutil.copytree(gold / "world", game / "saves" / keys.get("save", "scene"))
-    shutil.copy(gold / "chunks.txt", game / "chunks.txt")
-    out = screens.RUN / name / f"{tag}.png"
-    log = screens.RUN / name / f"{tag}.frames"
-    for p in (out, log):
-        if p.exists():
-            p.unlink()
-    w, h = size
-    cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--scene", str(path), "--screenshot", str(out), "--frames", str(frames),
-           "--width", str(w), "--height", str(h)]
-    env = {**os.environ, "MC_NO_FOCUS": "1", "MC_SCENE_FBO": "1", "MC_GFX_RENDERER": "vulkan", "MC_GPU_TIMER": "1", "MC_GPU_PASS": "1", "MC_FRAME_LOG": str(log),
-           "MC_VK_TERRAIN_LOG": "1", "MC_GFX_RENDER_DISTANCE": str(rd), "MC_VK_TERRAIN_OCCLUSION": setting}
-    env.update({k[4:]: v for k, v in keys.items() if k.startswith("env.")})
-    env.update(extra_env)
-    r = bgproc.run_background(cmd, cwd=game, env=env, timeout=900, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    shutil.rmtree(game, ignore_errors=True)
-    if not log.exists():
-        print(r.stdout[-1500:])
-        return None, ""
-    return log, r.stdout
+def make_world(seed, scene):
+    d = pb.world_dir(seed)
+    if (d / "level.dat").exists():
+        return
+    shutil.copytree(screens.gold_dir(scene) / "world", d)
 
 
-def means(log, skip):
-    lines = log.read_text(encoding="utf-8").splitlines()
+def phase_stats(tag, warm, spin):
+    lines = (pb.RESULTS / f"{tag}.frames").read_text(encoding="utf-8").splitlines()
     ni = next(i for i, l in enumerate(lines) if l.startswith("names "))
     names = lines[ni].split()[1:]
+    ib = names.index("#bt")
     rows = []
     for l in lines[ni + 1:]:
         p = l.split()
         v = p[2:]
         if len(v) < len(names):
             v += ["0"] * (len(names) - len(v))
-        rows.append((float(p[1]), dict(zip(names, map(float, v)))))
-    rows = rows[skip:]
+        if warm <= float(v[ib]) < warm + spin:
+            rows.append((float(p[1]), dict(zip(names, map(float, v)))))
     if not rows:
         return None
-    col = lambda k: statistics.fmean(r[1].get(k, 0.0) for r in rows)  # noqa: E731
     walls = sorted(r[0] for r in rows)
     return {
         "frames": len(rows),
-        "gpu": col("#gpu_us") / 1000.0,
-        "terrain": col("#g_l_terrain") / 1000.0,
-        "fps": 1000.0 / statistics.fmean(walls),
+        "wall": statistics.fmean(walls),
         "p99": walls[int((len(walls) - 1) * 0.99)],
+        "gpu": statistics.fmean(r[1].get("#gpu_us", 0.0) for r in rows) / 1000.0,
     }
 
 
-def occ_figures(stdout):
-    """The last `[terrain-log] occlusion` line: sections drawn first / candidates / visible of the last result, and the hidden share of quads."""
+def occ_figures(tag):
+    log = pb.RESULTS / f"{tag}.log"
+    if not log.exists():
+        return None
     last = None
-    for l in stdout.splitlines():
+    for l in log.read_text(errors="replace").splitlines():
         if "[terrain-log] occlusion" in l:
             last = l
     if last is None:
         return None
     g = lambda k: int(re.search(rf"{k}: (\d+)", last).group(1))  # noqa: E731
-    share = float(re.search(r"hidden ([\d.]+) %", last).group(1))
-    on = "on: true" in last
-    return {"first": g("last_first"), "cand": g("last_candidates"), "vis": g("last_visible"), "share": share, "on": on}
+    return {"first": g("last_first"), "cand": g("last_candidates"), "vis": g("last_visible"), "share": float(re.search(r"hidden ([\d.]+) %", last).group(1)), "on": "on: true" in last}
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--exe", default=str(s.ROOT / "target" / "release" / "mc-client.exe"))
-    ap.add_argument("--rounds", type=int, default=3)
-    ap.add_argument("--frames", type=int, default=600)
-    ap.add_argument("--skip", type=int, default=200, help="frames dropped at the start (the terrain appears, the culling's flags are made)")
-    ap.add_argument("--rds", default="12,16,24,32", help="render distances in chunks")
-    ap.add_argument("--size", default="1920x1080")
+    ap.add_argument("--exe", default=str(pb.s.ROOT / "target" / "release" / "mc-client.exe"))
+    ap.add_argument("--rounds", type=int, default=2)
+    ap.add_argument("--views", default="12,16,24,32")
+    ap.add_argument("--places", default="mountain,village")
     ap.add_argument("--always", action="store_true", help="the 'on' setting is MC_VK_TERRAIN_OCCLUSION=always (no self-disable)")
-    ap.add_argument("--wait", action="store_true", help="wait (up to 15 min per run) until no other game client runs; default: measure anyway and say so")
-    ap.add_argument("--env", action="append", default=[], help="NAME=value for the client")
-    ap.add_argument("scenes", nargs="+")
+    ap.add_argument("--warm", type=int, default=0, help="override the warm-up ticks")
     a = ap.parse_args()
-    extra = dict(e.split("=", 1) for e in a.env)
-    w, h = (int(v) for v in a.size.split("x"))
     on_value = "always" if a.always else "1"
     res, figs = {}, {}
+    for place in a.places.split(","):
+        seed, scene, *_ = PLACES[place]
+        make_world(seed, scene)
     for rnd in range(a.rounds):
-        for name in a.scenes:
-            for rd in (int(v) for v in a.rds.split(",")):
+        for place in a.places.split(","):
+            seed, scene, x, y, z, warm, spin = PLACES[place]
+            warm = a.warm or warm
+            for view in map(int, a.views.split(",")):
                 order = ["0", on_value] if rnd % 2 == 0 else [on_value, "0"]
                 for setting in order:
-                    tag = f"occ-rd{rd}-{'off' if setting == '0' else 'on'}-{rnd}"
-                    waited = gb.wait_idle(900 if a.wait else 0)
+                    name = "off" if setting == "0" else "on"
+                    tag = f"occ-{place}-{view}-{name}-{rnd}"
+                    cmd = [sys.executable, "-I", str(HERE / "perf_bench.py"), "run", "rust", "--exe", a.exe, "--tag", tag, "--seed", str(seed), "--view", str(min(view, 32)),
+                           "--render", "0", "--x", str(x), "--y", str(y), "--z", str(z), "--warm", str(warm), "--spin", str(spin), "--fly", "0", "--timeout", "1500",
+                           "--env", "MC_GFX_RENDERER=vulkan", "--env", f"MC_GFX_RENDER_DISTANCE={view}", "--env", "MC_GPU_TIMER=1", "--env", "MC_VK_TERRAIN_LOG=1",
+                           "--env", f"MC_VK_TERRAIN_OCCLUSION={setting}"]
+                    waited = gb.wait_idle(0)
                     if waited:
-                        print(f"{name} {tag}: waited {waited} s for another client to finish" if waited > 0 else f"{name} {tag}: another client still runs, measured anyway", flush=True)
-                    log, out = run_scene(name, a.exe, (w, h), rd, setting, tag, a.frames, extra)
-                    m = means(log, a.skip) if log else None
+                        print(f"{tag}: another client still runs, measured anyway", flush=True)
+                    r = subprocess.run(cmd, capture_output=True, text=True)
+                    m = phase_stats(tag, warm, spin) if (pb.RESULTS / f"{tag}.frames").exists() else None
                     if m is None:
-                        print(f"{name} {tag}: no result", flush=True)
+                        print(f"{tag}: no result\n{r.stdout[-1500:]}{r.stderr[-1500:]}", flush=True)
                         continue
-                    key = (name, rd, "off" if setting == "0" else "on")
+                    key = (place, view, name)
                     res.setdefault(key, []).append(m)
-                    if setting != "0":
-                        f = occ_figures(out)
+                    if name == "on":
+                        f = occ_figures(tag)
                         if f:
                             figs.setdefault(key, []).append(f)
-                    print(f"{name} {tag}: {m['frames']} frames, gpu {m['gpu']:.3f} ms, terrain pass {m['terrain']:.3f} ms, {m['fps']:.0f} fps, p99 {m['p99']:.2f} ms", flush=True)
-                    time.sleep(1)
+                    print(f"{tag}: {m['frames']} frames, gpu {m['gpu']:.3f} ms, wall {m['wall']:.3f} ms ({1000 / m['wall']:.0f} fps), p99 {m['p99']:.2f} ms", flush=True)
     print()
-    print(f"| scene | RD | culling | GPU frame ms | terrain pass ms | fps | p99 ms | drawn first / candidates / hidden (sections) | quads hidden |")
-    print("|---|---|---|---|---|---|---|---|---|")
-    for (name, rd, setting), ms in sorted(res.items()):
+    print("| place | RD | culling | GPU frame ms | wall ms (fps) | p99 ms | drawn first / candidates / hidden (sections) | quads hidden |")
+    print("|---|---|---|---|---|---|---|---|")
+    for (place, view, name), ms in sorted(res.items()):
         med = lambda k: statistics.median(m[k] for m in ms)  # noqa: E731
-        f = figs.get((name, rd, setting))
-        occ = ""
-        share = ""
+        f = figs.get((place, view, name))
+        occ, share = "", ""
         if f:
             last = f[-1]
             occ = f"{last['first']} / {last['cand']} / {last['cand'] - last['vis']}" + ("" if last["on"] else " (self-disabled)")
             share = f"{last['share']:.0f} %"
-        print(f"| {name} | {rd} | {setting} | {med('gpu'):.3f} | {med('terrain'):.3f} | {med('fps'):.0f} | {med('p99'):.2f} | {occ} | {share} |")
+        print(f"| {place} | {view} | {name} | {med('gpu'):.3f} | {med('wall'):.3f} ({1000 / med('wall'):.0f}) | {med('p99'):.2f} | {occ} | {share} |")
     print()
-    for name in a.scenes:
-        for rd in (int(v) for v in a.rds.split(",")):
-            off, on = res.get((name, rd, "off")), res.get((name, rd, "on"))
+    for place in a.places.split(","):
+        for view in map(int, a.views.split(",")):
+            off, on = res.get((place, view, "off")), res.get((place, view, "on"))
             if off and on:
                 o, n = statistics.median(m["gpu"] for m in off), statistics.median(m["gpu"] for m in on)
-                print(f"{name} RD {rd}: frame GPU {o:.3f} -> {n:.3f} ms ({(n / o - 1) * 100:+.1f} %)" if o else f"{name} RD {rd}: no GPU time")
+                ow, nw = statistics.median(m["wall"] for m in off), statistics.median(m["wall"] for m in on)
+                print(f"{place} RD {view}: frame GPU {o:.3f} -> {n:.3f} ms ({(n / o - 1) * 100:+.1f} %), wall {ow:.2f} -> {nw:.2f} ms ({(nw / ow - 1) * 100:+.1f} %)" if o else f"{place} RD {view}: no GPU time")
 
 
 if __name__ == "__main__":
