@@ -96,7 +96,7 @@ class ScenarioPortalsoak extends ScenarioNether {
             chat("/gamemode 1");
             pause(2);
         }
-        chat("/tp probe " + px + " " + (y + 4) + " " + pz);
+        op("AWAY", null);
         pause(9);
     }
 
@@ -342,6 +342,11 @@ class ScenarioPortalsoak extends ScenarioNether {
                         break;
                     case "C":
                         PlayerProbe.queue(c.conn, c.lines, i, new net.minecraft.network.packet.ChatMessagePacket(o.s));
+                        chatted = true;
+                        wake = i + 1;
+                        break;
+                    case "AWAY":
+                        PlayerProbe.queue(c.conn, c.lines, i, new net.minecraft.network.packet.ChatMessagePacket("/tp probe " + c.p.x + " " + (c.p.y + 4) + " " + c.p.z));
                         chatted = true;
                         wake = i + 1;
                         break;

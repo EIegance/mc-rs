@@ -90,6 +90,11 @@ impl PortalForcer {
     pub fn new(seed: i64) -> Self {
         Self { random: JavaRandom::new(seed), cache: HashMap::new(), cache_keys: Vec::new() }
     }
+
+    /// The cache in insertion order: (key, x, y, z, last use) - a view for the differential tests.
+    pub fn cache_snapshot(&self) -> Vec<(i64, i32, i32, i32, i64)> {
+        self.cache_keys.iter().map(|k| self.cache.get(k).map_or((*k, 0, 0, 0, -1), |p| (*k, p.x, p.y, p.z, p.last_use))).collect()
+    }
 }
 
 impl World {
