@@ -114,7 +114,8 @@ def run(a):
     spin = []
     for yaw in (90, 180, 270, 0):
         spin += [f"look:{yaw},0", "wait:30"]
-    script = "|".join(["wait:100", "say:/gamemode 1"] + [f"wait:{a.fill}"] + spin + spin + ["quit"])
+    shot = [f"look:90,12", "wait:20", f"shot:{a.shot}", "wait:20"] if a.shot else []
+    script = "|".join(["wait:100", "say:/gamemode 1", "say:/tp Bench 8.5 200.5 8.5"] + [f"wait:{a.fill}"] + shot + spin + spin + ["quit"])
     log = WORK / f"{a.tag}.log"
     p, out = start_server(a, files, far_max, a.view)
     time.sleep(a.server_wait)
@@ -155,18 +156,26 @@ def report(a):
         steady = [ms for t, ms in frames if t > t_done + 2000]
         fill = [ms for t, ms in frames if t_join <= t <= t_done]
         ticks, worst99, mx, n_ticks = 0.0, 0.0, 0.0, 0
+        early, early_n, early_p99 = 0.0, 0, 0.0  # the first 10 windows (20 s) with a player: the ring is filling
+        windows = 0
         for line in (WORK / f"{tag}.server.out").read_text(errors="replace").splitlines():
             m = re.search(r"\[tickstat\] (\d+) ticks, mean ([\d.]+) ms, p95 ([\d.]+) ms, p99 ([\d.]+) ms, max ([\d.]+) ms; (\d+) players", line)
             if m and int(m.group(6)) >= 1:
                 k = int(m.group(1))
                 ticks += float(m.group(2)) * k
                 n_ticks += k
+                windows += 1
+                if windows <= 10:
+                    early += float(m.group(2)) * k
+                    early_n += k
+                    early_p99 = max(early_p99, float(m.group(4)))
                 worst99 = max(worst99, float(m.group(4)))
                 mx = max(mx, float(m.group(5)))
         mean = ticks / n_ticks if n_ticks else float("nan")
+        mean_early = early / early_n if early_n else float("nan")
         fps = 1000.0 * len(steady) / sum(steady) if steady else float("nan")
         print(f"{tag}: columns {n}; arrived 50/90/99 %: {at(0.5):.1f} / {at(0.9):.1f} / {at(0.99):.1f} s, last {(t_done - t_join) / 1000:.1f} s; "
-              f"server tick mean {mean:.2f} ms, worst-window p99 {worst99:.2f} ms, max {mx:.1f} ms ({n_ticks} ticks); "
+              f"server tick mean {mean:.2f} ms (first 20 s {mean_early:.2f}, p99 {early_p99:.1f}), worst-window p99 {worst99:.2f} ms, max {mx:.1f} ms ({n_ticks} ticks); "
               f"client after fill: {fps:.0f} fps, p99 {pct(steady, 0.99):.1f} ms ({len(steady)} frames); during fill p99 {pct(fill, 0.99):.1f} ms")
 
 
@@ -186,6 +195,7 @@ def main():
             s.add_argument("--far", choices=("on", "off"), default="on")
             s.add_argument("--view", type=int, default=10)
             s.add_argument("--max-lod", type=int, default=40)
+            s.add_argument("--shot", help="a screenshot of the filled ring (looking east) goes here")
             s.add_argument("--fill", type=int, default=800, help="ticks to wait for the ring after the join")
     r = sub.add_parser("report")
     r.add_argument("tags", nargs="+")

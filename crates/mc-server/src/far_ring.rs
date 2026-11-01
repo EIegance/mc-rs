@@ -32,7 +32,7 @@ use crate::{data, Net};
 /// A far chunk the save did not have is looked for again after this many ticks (the world may have saved it since).
 pub const ABSENT_RETRY_TICKS: i32 = 600;
 /// Reads asked for and not yet sent, per player.
-const MAX_AHEAD: usize = 12;
+const MAX_AHEAD: usize = 24;
 /// The most far chunks sent to a player in a tick.
 const MAX_PER_TICK: usize = 24;
 /// The most unload packets in a tick.

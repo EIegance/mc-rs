@@ -1047,6 +1047,8 @@ taau_sharpness=30");
             want.snow_golem_damage = 1;
             // (nor does `breakable_bedrock`: the file above does not list it)
             want.breakable_bedrock = true;
+            // (nor does `far_chunks`: no launcher flag, no key in the file above: the game default, on)
+            want.far_chunks = true;
             want
         });
     }
