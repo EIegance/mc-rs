@@ -92,24 +92,59 @@ mod fill_budget {
 
     /// Sections waiting (dirty + held) from which a fill is running.
     pub const BACKLOG: usize = 64;
-    /// The main-thread time one frame spends on meshing while a fill runs (ms). Frames stay far under 33 ms.
-    pub const BUDGET_MS: f64 = 6.0;
+    /// The most main-thread time one frame spends on meshing while a fill runs (ms). Frames stay far under 33 ms.
+    pub const MAX_BUDGET_MS: f64 = 6.0;
+    /// The least (ms): a fast frame (500 per second and more) takes a meshing hitch of this size, not the whole maximum (measured 2026-11-01: a 6 ms budget
+    /// made 1300 frames of 800 over 5 ms while flying into new terrain; 1.5 ms made 120, the fill reached the same share of its sections at the same second).
+    pub const MIN_BUDGET_MS: f64 = 1.5;
+    /// The share of a frame (its smoothed length) the meshing may take: a 60 fps frame gets the maximum, a 500 fps frame the minimum.
+    pub const SHARE: f64 = 0.4;
+    /// The part of the budget out-of-view sections may use in a frame: the sections in view are meshed first (`DirtyChunkSorter`), and once a call took
+    /// none, the frame is not spent on what nobody sees (the invisible ones follow in the next frames).
+    pub const INVISIBLE_SHARE: f64 = 0.35;
 
     thread_local! {
         /// A fill is running: from more than `BACKLOG` waiting until the queue is empty (so the tail of a fill is not left to one call a frame).
         static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The smoothed frame length (ms) and when `deadline` was last called.
+        static FRAME: std::cell::Cell<(f64, Option<Instant>)> = const { std::cell::Cell::new((16.0, None)) };
     }
 
-    /// The `renderTimeLimit` of this frame: the vanilla one (None: no limit, one call), pushed to at least `now + BUDGET_MS`
+    /// The meshing budget (ms) for frames of `frame_ms`: [`SHARE`] of the frame between the minimum and the maximum.
+    pub fn budget_ms(frame_ms: f64) -> f64 {
+        (frame_ms * SHARE).clamp(MIN_BUDGET_MS, MAX_BUDGET_MS)
+    }
+
+    /// The time out-of-view sections may use in a frame whose budget is `budget_ms` (ms).
+    pub fn invisible_ms(budget_ms: f64) -> f64 {
+        budget_ms * INVISIBLE_SHARE
+    }
+
+    /// The smoothed frame length (ms) after a frame that took `dt_ms` (a long pause counts as 100 ms).
+    pub fn smooth(prev_ms: f64, dt_ms: f64) -> f64 {
+        0.8 * prev_ms + 0.2 * dt_ms.min(100.0)
+    }
+
+    /// The time out-of-view sections may use in this frame's fill (ms), None when no fill is running.
+    pub fn invisible_budget() -> Option<f64> {
+        ACTIVE.get().then(|| invisible_ms(budget_ms(FRAME.get().0)))
+    }
+
+    /// The `renderTimeLimit` of this frame: the vanilla one (None: no limit, one call), pushed to at least `now + budget_ms(frame length)`
     /// while a fill runs (`waiting` sections in the queue).
     pub fn deadline(vanilla: Option<Instant>, now: Instant, waiting: usize) -> Option<Instant> {
+        let (mut frame_ms, last) = FRAME.get();
+        if let Some(t) = last {
+            frame_ms = smooth(frame_ms, now.saturating_duration_since(t).as_secs_f64() * 1000.0);
+        }
+        FRAME.set((frame_ms, Some(now)));
         let mut active = ACTIVE.get();
-        let d = deadline_with(&mut active, vanilla, now, waiting);
+        let d = deadline_with(&mut active, vanilla, now, waiting, budget_ms(frame_ms));
         ACTIVE.set(active);
         d
     }
 
-    fn deadline_with(active: &mut bool, vanilla: Option<Instant>, now: Instant, waiting: usize) -> Option<Instant> {
+    fn deadline_with(active: &mut bool, vanilla: Option<Instant>, now: Instant, waiting: usize, budget_ms: f64) -> Option<Instant> {
         if waiting == 0 {
             *active = false;
         } else if waiting > BACKLOG {
@@ -118,7 +153,7 @@ mod fill_budget {
         if !*active {
             return vanilla;
         }
-        let floor = now + Duration::from_secs_f64(BUDGET_MS / 1000.0);
+        let floor = now + Duration::from_secs_f64(budget_ms / 1000.0);
         Some(vanilla.map_or(floor, |v| v.max(floor)))
     }
 
@@ -136,11 +171,12 @@ mod fill_budget {
             let min_frame = 1000.0 / fps;
             let mut last_render_end = 0.0f64;
             let mut active = false;
+            let mut frame_ms = 16.0f64;
             while left > 0 {
                 let frame_start = now;
                 now += render_ms;
                 let vanilla = capped.then(|| at(last_render_end + 1000.0 / 120.0));
-                let dl = deadline_with(&mut active, vanilla, at(now), left);
+                let dl = deadline_with(&mut active, vanilla, at(now), left, budget_ms(frame_ms));
                 loop {
                     now += call_ms;
                     left -= 1;
@@ -155,6 +191,7 @@ mod fill_budget {
                 last_render_end = now;
                 now = now.max(frame_start + min_frame);
                 worst = worst.max(now - frame_start);
+                frame_ms = smooth(frame_ms, now - frame_start);
             }
             (now / 1000.0, worst)
         }
@@ -163,10 +200,10 @@ mod fill_budget {
         fn nothing_waiting_is_vanilla() {
             let now = Instant::now();
             let mut a = false;
-            assert_eq!(deadline_with(&mut a, None, now, 0), None);
-            assert_eq!(deadline_with(&mut a, None, now, BACKLOG), None);
+            assert_eq!(deadline_with(&mut a, None, now, 0, 6.0), None);
+            assert_eq!(deadline_with(&mut a, None, now, BACKLOG, 6.0), None);
             let v = now + Duration::from_millis(3);
-            assert_eq!(deadline_with(&mut a, Some(v), now, 10), Some(v));
+            assert_eq!(deadline_with(&mut a, Some(v), now, 10, 6.0), Some(v));
         }
 
         #[test]
@@ -174,13 +211,31 @@ mod fill_budget {
             let now = Instant::now();
             let floor = now + Duration::from_millis(6);
             let mut a = false;
-            assert_eq!(deadline_with(&mut a, None, now, 500), Some(floor));
-            assert_eq!(deadline_with(&mut a, Some(now - Duration::from_millis(40)), now, 500), Some(floor), "a spent cap budget");
+            assert_eq!(deadline_with(&mut a, None, now, 500, 6.0), Some(floor));
+            assert_eq!(deadline_with(&mut a, Some(now - Duration::from_millis(40)), now, 500, 6.0), Some(floor), "a spent cap budget");
             let late = now + Duration::from_millis(8);
-            assert_eq!(deadline_with(&mut a, Some(late), now, 500), Some(late), "a cap with more left keeps it");
-            assert_eq!(deadline_with(&mut a, None, now, 3), Some(floor), "the tail of a fill keeps it");
-            assert_eq!(deadline_with(&mut a, None, now, 0), None, "an empty queue ends it");
-            assert_eq!(deadline_with(&mut a, None, now, 3), None);
+            assert_eq!(deadline_with(&mut a, Some(late), now, 500, 6.0), Some(late), "a cap with more left keeps it");
+            assert_eq!(deadline_with(&mut a, None, now, 3, 6.0), Some(floor), "the tail of a fill keeps it");
+            assert_eq!(deadline_with(&mut a, None, now, 0, 6.0), None, "an empty queue ends it");
+            assert_eq!(deadline_with(&mut a, None, now, 3, 6.0), None);
+            // a fast frame gets the small budget
+            assert_eq!(deadline_with(&mut a, None, now, 500, budget_ms(1.7)), Some(now + Duration::from_secs_f64(MIN_BUDGET_MS / 1000.0)));
+        }
+
+        #[test]
+        fn the_budget_follows_the_frame_between_its_bounds() {
+            assert_eq!(budget_ms(1.7), MIN_BUDGET_MS, "600 fps");
+            assert_eq!(budget_ms(16.7), MAX_BUDGET_MS, "60 fps");
+            assert_eq!(budget_ms(100.0), MAX_BUDGET_MS);
+            assert!((budget_ms(8.0) - 3.2).abs() < 1e-9, "125 fps");
+            assert!(invisible_ms(budget_ms(1.7)) < 0.6 && invisible_ms(MAX_BUDGET_MS) < 2.2);
+            // the smoothed length follows the frames and a pause does not run away
+            let mut f = 16.0;
+            for _ in 0..40 {
+                f = smooth(f, 2.0);
+            }
+            assert!((f - 2.0).abs() < 0.05);
+            assert!(smooth(2.0, 5000.0) <= 0.8 * 2.0 + 0.2 * 100.0 + 1e-9);
         }
 
         #[test]
@@ -193,8 +248,8 @@ mod fill_budget {
             let t_old = n as f64 / 30.0; // one section a frame at 30 fps
             eprintln!("fill {n}: 30 fps {t_slow:.2} s (longest frame {w_slow:.1} ms), 200 fps {t_fast:.2} s ({w_fast:.1} ms), unlimited {t_unl:.2} s; old 30 fps {t_old:.0} s");
             assert!(t_slow < 4.0, "30 fps: {t_slow}");
-            assert!(t_fast < 1.5, "200 fps: {t_fast}");
-            assert!(t_unl < 1.5, "unlimited: {t_unl}");
+            assert!(t_fast < 2.5, "200 fps: {t_fast}");
+            assert!(t_unl < 2.5, "unlimited: {t_unl}");
             assert!(t_slow < 4.0 * t_fast + 0.5, "a slow frame rate is not far behind a fast one");
             assert!(w_slow < 33.5 && w_fast < 33.5, "frames stay under 33 ms: {w_slow} {w_fast}");
         }
@@ -1943,6 +1998,9 @@ impl Game {
             Some(d) => d.saturating_duration_since(std::time::Instant::now()).as_secs_f64() * 1000.0,
             None => MESH_GROUP_MS,
         };
+        // (a running fill: the time out-of-view sections may use, from here)
+        let invisible_until = fill_budget::invisible_budget().map(|ms| std::time::Instant::now() + std::time::Duration::from_secs_f64(ms / 1000.0));
+        let mut last_visible = true;
         loop {
             // the load-aware scheduler (perf-layer, PERF.md round 3): how many `compileChunks` calls to merge, from the
             // measured wall time of a call (including the other cores being busy), so that a group fits what is left
@@ -1959,6 +2017,7 @@ impl Game {
                 done = d;
                 calls += 1;
             }
+            last_visible = take.iter().any(|&k| self.mesh.is_visible(k));
             if !take.is_empty() {
                 crate::mesh_order_log::camera(self.pos);
                 crate::mesh_order_log::picked(&take, |k| self.mesh.is_visible(k));
@@ -2005,6 +2064,12 @@ impl Game {
             let now = std::time::Instant::now();
             if now >= d || d - now > std::time::Duration::from_secs(1) {
                 break;
+            }
+            // the sections in view come first (`DirtyChunkSorter`); once a call took none, only the invisible budget is left
+            if let Some(until) = invisible_until {
+                if now >= until && !last_visible {
+                    break;
+                }
             }
         }
         // the performance layer: the sections the next calls will likely pick, meshed ahead from copies

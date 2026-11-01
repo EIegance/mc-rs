@@ -7,7 +7,7 @@
 //!   so the id must map to a live book slot that has the layer and belongs to the section the id was uploaded for ([`judge_handle`]). A listed id
 //!   without a handle, or with a handle of a freed slot, of another section or of a slot without the layer, is a section the game believes
 //!   it draws and nothing draws: a *lost* section.
-//! - **every live section, every [`BOOK_EVERY`] frames** ([`check_book`]): its ranges lie inside the logical arena and inside the buffer behind
+//! - **every live section, a few at a time** ([`step_of`], [`check_book`]): its ranges lie inside the logical arena and inside the buffer behind
 //!   it, its region has an arena, its table entry holds its origin and level of detail, and its cull entry is the one the book would write (the
 //!   cull entry is rewritten on the spot: healed).
 //! - **uploads that stay pending** for [`STUCK_FRAMES`] frames (a staging or arena buffer that cannot be made).
@@ -19,18 +19,23 @@ use std::collections::HashSet;
 
 use super::book::{Book, RegionKey, SectionKey};
 
-/// Frames one pass over the whole book takes (the book is scanned in steps of a frame each: [`step_of`]; one frame scanning it all stalled the
-/// frame, a spike every 64 frames).
-pub const BOOK_EVERY: u64 = 64;
-/// The fewest table slots a frame's step covers.
-pub const MIN_STEP: u32 = 64;
+/// The book is scanned a tiny slice at a time: [`STEP_SLOTS`] table slots every [`STEP_FRAMES`] frames, so the audit costs a few microseconds a frame
+/// whatever the frame rate. (Measured 2026-11-01: the scan of 1/64 of the book in every frame cost the render thread 0.4 ms, the fps of a fast
+/// machine fell from 1900 to 1200. A pass over a book of 6000 slots now takes 1500 frames: seconds, for a check that only finds what the listed-id
+/// audit missed.)
+pub const STEP_SLOTS: u32 = 16;
+/// The scan takes a step in a frame whose number is a multiple of this.
+pub const STEP_FRAMES: u64 = 4;
+
+/// Whether the frame numbered `frame` takes a step of the book scan.
+pub fn step_due(frame: u64) -> bool {
+    frame.is_multiple_of(STEP_FRAMES)
+}
 
 /// The table slots `cursor..end` the next step covers, of `slots` in all, and the cursor after it (0 after the last slot: the pass is done).
-/// A pass takes [`BOOK_EVERY`] steps (more only for a small book, when [`MIN_STEP`] covers it sooner).
 pub fn step_of(cursor: u32, slots: u32) -> (u32, u32, u32) {
     let cursor = if cursor >= slots { 0 } else { cursor };
-    let step = slots.div_ceil(BOOK_EVERY as u32).max(MIN_STEP);
-    let end = cursor.saturating_add(step).min(slots);
+    let end = cursor.saturating_add(STEP_SLOTS).min(slots);
     (cursor, end, if end >= slots { 0 } else { end })
 }
 /// Frames an upload may stay pending before it is reported.
@@ -240,7 +245,7 @@ mod tests {
 
     #[test]
     fn the_book_steps_cover_every_slot_once_per_pass() {
-        for slots in [0u32, 1, 63, 64, 65, 4096, 10_000, 100_000] {
+        for slots in [0u32, 1, 15, 16, 17, 4096, 10_000, 100_000] {
             let (mut cursor, mut seen, mut steps) = (0u32, 0u64, 0u64);
             loop {
                 let (from, to, next) = step_of(cursor, slots);
@@ -253,10 +258,10 @@ mod tests {
                 }
             }
             assert_eq!(seen, u64::from(slots), "{slots} slots");
-            assert!(steps <= BOOK_EVERY.max(1), "{slots} slots took {steps} steps");
+            assert_eq!(steps, u64::from(slots.div_ceil(STEP_SLOTS)).max(1), "{slots} slots");
         }
         // a cursor past the end (the book shrank) starts again
-        assert_eq!(step_of(500, 100), (0, 64, 64));
+        assert_eq!(step_of(500, 100), (0, STEP_SLOTS, STEP_SLOTS));
     }
 
     #[test]
