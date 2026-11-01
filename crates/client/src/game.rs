@@ -85,8 +85,9 @@ fn client_layer_on() -> bool {
 /// The fill budget (chunk-load-speed): while a fill is running (many sections waiting) `update_chunks` meshes for a time budget
 /// of the main thread per frame instead of the vanilla count (one `compileChunks` call at "max" frame rate, the rest of a cap's
 /// 8 ms otherwise, which a slow frame has spent already). With the meshes made ahead a call costs ~0.1 ms (integrate and upload),
-/// so the budget is some 50 sections a frame whatever the frame rate. Which sections are picked, in which order, is unchanged
-/// (`take_next`), and with nothing waiting the vanilla deadline is used as before.
+/// so the budget is 15 to 60 sections a frame. The budget is a share of the frame (1.5 to 6 ms, `budget_ms`): a fast frame takes a small hitch,
+/// not 6 ms, and out-of-view sections get only a third of it once the ones in view are done. Which sections are picked, in which order, is
+/// unchanged (`take_next`), and with nothing waiting the vanilla deadline is used as before.
 mod fill_budget {
     use std::time::{Duration, Instant};
 
