@@ -306,8 +306,8 @@ impl SettingsScreen {
         // (the selected tab is dark and yellow; none while searching)
         for (i, p) in UI_PAGES.iter().enumerate() {
             let label = tab_label(*p, self.geo.tab(i, UI_PAGES.len()).2, &|t| ctx.font.width(t));
-            let b = self.base.button(TAB_ID + i as i32);
             let selected = !self.searching() && *p == self.page;
+            let b = self.base.button(TAB_ID + i as i32);
             b.message = if selected { format!("\u{a7}e{label}") } else { label.to_string() };
             b.active = !selected;
         }
