@@ -820,7 +820,7 @@ pub fn problems(layers: &[TerrainLayer], sea_level: i32, max_height: i32) -> Vec
                     int_range(&mut out, format!("{k}.summit.octaves"), "octaves", t.octaves, 1, 6);
                 }
                 if r.easing == Easing::Custom {
-                    curve_problems(&mut out, &format!("{k}"), &r.curve, 1);
+                    curve_problems(&mut out, &k, &r.curve, 1);
                 }
             }
             LayerKind::Peak { y } => {
@@ -964,7 +964,7 @@ fn node_salt(n: &Node) -> u32 {
 }
 
 /// A plain noise node (the source of a curve / cliffs / crags): its node.
-fn plain_noise<'a>(g: &'a Graph, id: u16) -> Option<&'a Node> {
+fn plain_noise(g: &Graph, id: u16) -> Option<&Node> {
     g.node(id).filter(|n| n.kind == NodeKind::Noise && n.param("shape") == 0.0 && n.param("amplitude") == 1.0)
 }
 
