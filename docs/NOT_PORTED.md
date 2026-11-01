@@ -196,7 +196,7 @@ Counts: 163 game-path sites, 16 open, 147 D (kept).
 | `crates/mc-server/src/dimension.rs:356` | a dead entity changing dimension is not ported | every queue site checks removed first | np7-dimension-portals |
 | `crates/mc-server/src/handler.rs:144` | a player changing dimension outside the server's tick is not ported | hoist and base tick read the same portal state | np7-dimension-portals |
 | `crates/mc-server/src/handler.rs:750` | handling packet {other} is not ported | the socket layer queues exactly HANDLED_IDS | np4-item-vehicle-rider-arms |
-| `crates/mc-server/src/integrated.rs:379` | a second login on the memory connection is not ported | one Link per IntegratedServer; the in-process client logs in once | np2-closed-sets |
+| `crates/mc-server/src/integrated.rs:385` | a second login on the memory connection is not ported | one Link per IntegratedServer; the in-process client logs in once | np2-closed-sets |
 | `crates/mc-server/src/interact.rs:310` | NullPointerException: mining a block that startMining removed is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-server/src/interact.rs:492` | a command with an unpaired surrogate is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-server/src/interact.rs:681` | using item {id} is not ported | every item with a startUsing is handled above the guard | np4-item-vehicle-rider-arms |
