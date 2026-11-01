@@ -1181,6 +1181,7 @@ impl Game {
     }
 
     fn tick_inner(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
+        self.verify_meshes_at();
         self.sync_span();
         // RENDER-AUDIT: the sections the native terrain lost are meshed again
         for key in self.renderer.poll_audit() {
@@ -2045,7 +2046,7 @@ impl Game {
                     }
                     self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
                     if let Some(hashes) = self.mesh_hashes.as_mut() {
-                        hashes.0.insert(key, mesh_hash(mesh.as_ref()));
+                        hashes.0.insert(key, mesh_hash(mesh.as_ref().filter(|m| m.layers.iter().any(|l| l.as_ref().is_some_and(|b| !b.is_empty())))));
                     }
                     self.renderer.replace(key, mesh.as_ref());
                     // `RenderChunk.compile` renders every block of the section through the shared block objects: a stair, a fence and a slab keep
@@ -2094,6 +2095,47 @@ impl Game {
         }
         crate::frame_log::count("#dirty", self.mesh.len() as u64);
         self.count_mark_stats();
+    }
+
+    /// `MC_MESH_VERIFY=<age>` (a live world; tests of the mesh queue's lean marking): the sections' meshes are hashed as they are compiled, and at
+    /// game tick `<age>` every section of the window's loaded columns is compiled again from the world and compared with the mesh the game has for it
+    /// (none: empty). Prints `[mesh-verify] ...` with the number that differ. Nothing changes what is drawn.
+    fn verify_meshes_at(&mut self) {
+        static AT: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+        let at = *AT.get_or_init(|| std::env::var("MC_MESH_VERIFY").ok().and_then(|v| v.trim().parse().ok()));
+        let Some(at) = at else { return };
+        if self.mesh_hashes.is_none() {
+            self.mesh_hashes = Some((Default::default(), Default::default()));
+        }
+        if self.age != at {
+            return;
+        }
+        let (Some(w), Some(hashes)) = (self.world.as_ref(), self.mesh_hashes.as_ref()) else { return };
+        let (smin, scount) = self.mesh.span();
+        let (mut checked, mut stale, mut missing, mut first) = (0, 0, 0, None);
+        let mut cols: Vec<(i32, i32)> = w.chunk_map().keys().copied().filter(|&(x, z)| self.renderer.in_window(x, z)).collect();
+        cols.sort_unstable();
+        for (x, z) in cols {
+            for sy in smin..smin + scount {
+                let key = (x, sy, z);
+                let fresh = render_world::compile_chunk(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, key);
+                let fresh = mesh_hash(fresh.as_ref().filter(|m| m.layers.iter().any(|l| l.as_ref().is_some_and(|b| !b.is_empty()))));
+                let stored = hashes.0.get(&key).copied().unwrap_or(0);
+                checked += 1;
+                if fresh != stored {
+                    stale += 1;
+                    missing += (stored == 0) as i32;
+                    first.get_or_insert(key);
+                }
+            }
+        }
+        eprintln!(
+            "[mesh-verify] age {at}: {checked} sections of the window compiled again, {stale} differ ({missing} have no mesh), first {first:?}; queue dirty {} held {} settling {} parked {}",
+            self.mesh.len(),
+            self.mesh.held_len(),
+            self.mesh.settling_len(),
+            self.mesh.parked_len()
+        );
     }
 
     /// `MC_FRAME_LOG`: the queue's counters per cause (`#mq_mark_*` newly marked, `#mq_merged_*` found dirty already, `#mq_first_*` / `#mq_redo_*`
