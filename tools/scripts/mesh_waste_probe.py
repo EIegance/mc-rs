@@ -39,7 +39,7 @@ def run(a):
     shutil.copytree(BASE_WORLD, game / "saves" / "bench")
     spec = WORK / f"spec-{a.tag}.txt"
     spec.write_text("".join(f"{k}={v}\n" for k, v in {
-        "seed": 0, "save": "bench", "view": a.rd, "x": a.x, "y": 100, "z": 0.5, "warm": a.warm, "spin": 0, "fly": a.fly, "speed": a.speed, "flyyaw": -90,
+        "seed": 0, "save": "bench", "view": a.rd, "x": a.x, "y": 100, "z": 0.5, "warm": a.warm, "spin": 0, "fly": a.fly, "tail": a.tail, "back": int(a.back), "speed": a.speed, "flyyaw": -90,
         "width": 854, "height": 480, "mode": "bench"}.items()), encoding="utf-8")
     frames = WORK / f"{a.tag}.frames"
     env = dict(os.environ, MC_BENCH_SPEC=str(spec), MC_FRAME_LOG=str(frames), MC_NO_FOCUS="1", MC_INTEGRATED_VIEW=str(min(15, a.rd)), MC_GFX_FPS_LIMIT="unlimited",
@@ -134,6 +134,8 @@ def main():
     r.add_argument("--fly", type=int, default=800)
     r.add_argument("--speed", type=float, default=0.6)
     r.add_argument("--x", type=float, default=2000.5)
+    r.add_argument("--tail", type=int, default=0, help="ticks standing at the start after the flight (the flight with --back returns there)")
+    r.add_argument("--back", action="store_true", help="the flight turns round at half and returns along the same line")
     r.add_argument("--order-log", action="store_true")
     r.add_argument("--timeout", type=int, default=900)
     r.add_argument("--env", action="append", default=[])
