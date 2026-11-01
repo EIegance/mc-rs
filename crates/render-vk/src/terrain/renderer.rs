@@ -724,8 +724,8 @@ impl Terrain {
         let mut g = self.lock();
         let mut handles = std::mem::take(&mut g.id_scratch);
         handles.clear();
-        // (the audit: the game lists an id only for a section it holds a mesh of, so a listed id that draws nothing is a lost section)
-        let audited = !params.depth_only;
+        // (the audit: the game lists an id only for a section it holds a mesh of, so a listed id that draws nothing is a lost section; Off: no audit work)
+        let audited = !params.depth_only && audit::mode() != audit::Mode::Off;
         let mut listed = 0u64;
         let mut faults: Vec<(u32, audit::Fault)> = Vec::new();
         handles.extend(ids.into_iter().map(|id| {
@@ -1752,8 +1752,13 @@ impl Inner {
         }
     }
 
-    /// RENDER-AUDIT, at the end of every frame: the pending uploads' age and, a tiny step of the book scan every [`audit::STEP_FRAMES`] frames.
+    /// RENDER-AUDIT, at the end of every frame: the pending uploads' age and, a step of the book scan (see [`audit::Mode`]: a tiny one every few frames
+    /// in Light, a slice every frame in Full). Off: nothing.
     fn audit_frame(&mut self) {
+        let mode = audit::mode();
+        if mode == audit::Mode::Off {
+            return;
+        }
         let frame = self.submitted;
         let pending = self.pending.len();
         let mut stuck_line = None;
@@ -1776,11 +1781,13 @@ impl Inner {
                 a.line(l);
             }
         }
-        if self.submitted < self.audit_quiet_until || !audit::step_due(frame) {
+        if self.submitted < self.audit_quiet_until || !audit::step_due(mode, frame) {
             return;
         }
-        // (a few slots of the book every few frames: a step of 1/64 of the book in every frame cost the render thread 0.4 ms)
-        let (from, to, next) = audit::step_of(self.audit_cursor, u32::try_from(self.book.slot_count()).unwrap_or(u32::MAX));
+        // (Light: a few slots of the book every few frames; a step of 1/64 of the book in every frame cost the render thread 0.4 ms, so Full's slice is
+        // the 1/64 only when the user asks for the whole check)
+        let slots = u32::try_from(self.book.slot_count()).unwrap_or(u32::MAX);
+        let (from, to, next) = audit::step_of(self.audit_cursor, slots, audit::step_slots(mode, slots));
         self.audit_cursor = next;
         let waiting: std::collections::HashSet<(u32, usize)> = if self.pending.is_empty() { Default::default() } else { self.pending.iter().map(|p| (p.slot, p.layer)).collect() };
         let phys = &self.phys;

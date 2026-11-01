@@ -1218,14 +1218,18 @@ impl WorldRenderer {
         good
     }
 
-    /// RENDER-AUDIT: every third frame with a walk that holds, up to two sections the walk left out (visible by the game's flag, with a drawn list, among
-    /// the nearest) are tried with random segments from the eye to points of them that the frame can see, against the quads the walk's data was made from
-    /// (`section_graph::audit_section`). A segment that reaches one unblocked means the graph hides what the screen shows: the graph is left out for
-    /// [`AUDIT_OFF`] (this frame too), the finding goes to the flight recorder with the section, the eye and the walk's numbers. Returns whether the walk
-    /// may be used.
+    /// RENDER-AUDIT: every third frame (every frame under `chunk_audit=full`, none under `off`) with a walk that holds, up to two sections the walk left out
+    /// (visible by the game's flag, with a drawn list, among the nearest) are tried with random segments from the eye to points of them that the frame
+    /// can see, against the quads the walk's data was made from (`section_graph::audit_section`). A segment that reaches one unblocked means the graph
+    /// hides what the screen shows: the graph is left out for [`AUDIT_OFF`] (this frame too), the finding goes to the flight recorder with the section,
+    /// the eye and the walk's numbers. Returns whether the walk may be used.
     fn audit_graph(&mut self, view: &GraphView, cam: (f64, f64, f64), visible: &dyn Fn((i32, i32, i32)) -> bool) -> bool {
+        let mode = crate::gfx_options::chunk_audit();
+        if mode == crate::gfx_options::ChunkAudit::Off {
+            return true;
+        }
         self.walk.audit.frames += 1;
-        if !self.walk.audit.frames.is_multiple_of(3) {
+        if !crate::gfx_options::graph_audit_due(mode, self.walk.audit.frames) {
             return true;
         }
         let frames = self.walk.audit.frames;

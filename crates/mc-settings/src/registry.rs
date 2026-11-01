@@ -99,6 +99,7 @@ const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
 const FOG_CULLS: &[(&str, &str)] = &[("off", "Off"), ("exact", "Exact"), ("on", "On")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const TIERS: &[(&str, &str)] = &[("auto", "Auto"), ("baseline", "Baseline"), ("modern", "Modern")];
+const CHUNK_AUDITS: &[(&str, &str)] = &[("off", "Off"), ("light", "Light"), ("full", "Full")];
 const PATHS: &[(&str, &str)] = &[("native", "Native"), ("emulated", "Emulated")];
 const FILL_ORDERS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("fast", "Fastest")];
 const LIMITERS: &[(&str, &str)] = &[("smooth", "Smooth"), ("vanilla", "Vanilla")];
@@ -401,6 +402,11 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_VK_TIER"])
         .hint("Auto uses the modern paths where the card can; Baseline never does; Modern insists.")
         .at(U::Performance, "Renderer").cost(C::NoCost),
+    choice("chunk_audit", Vulkan, "Chunk Self-Check", CHUNK_AUDITS, "light", Live)
+        .vk()
+        .env(&["MC_GFX_CHUNK_AUDIT"])
+        .hint("Light checks every section the frame draws and a few table slots every 4th frame, and heals what it finds; Off does no check at all; Full checks the whole table over 64 frames and the section graph every frame (for chasing missing chunks; more cost).")
+        .at(U::Performance, "Renderer").cost(C::LowCost),
     // ---- Performance > Vulkan Optimisations (the same picture, faster) ----
     tog("gpu_culling", VulkanOptimisations, "GPU Culling", "on", Live)
         .vk()
