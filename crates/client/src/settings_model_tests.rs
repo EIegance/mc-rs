@@ -1,7 +1,7 @@
-//! SET-3: the screen tree against the registry, Defaults, the greyed / hidden rules, the hints gate, the controls.
+//! SET-3 / SET-UI: the big pages against the registry, search, Defaults, the greyed / hidden rules, the descriptions, the controls.
 
 use super::*;
-use mc_settings::{page, setting, MAX_CONTROLS, PAGES};
+use mc_settings::{setting, PAGES};
 
 const NO_VULKAN: Env = Env { vulkan_built: false, vulkan_running: false, perf_layer_build: true };
 const OPENGL_RUNS: Env = Env { vulkan_built: true, vulkan_running: false, perf_layer_build: true };
@@ -12,68 +12,31 @@ fn row(key: &str) -> &'static Setting {
     setting(key).unwrap_or_else(|| panic!("{key}"))
 }
 
-/// Every page the hub reaches by its buttons, with its buttons.
-fn walk(env: Env) -> Vec<(PageId, Vec<Item>)> {
-    let mut out = Vec::new();
-    let mut todo: Vec<(Option<PageId>, &'static Page)> = hub_items(env).into_iter().filter_map(|i| if let Item::Nav(p) = i { Some((None, p)) } else { None }).collect();
-    while let Some((parent, p)) = todo.pop() {
-        assert_eq!(p.parent, parent, "{} is opened from {parent:?}", p.title);
-        let items = page_items(p.id, env);
-        for i in &items {
-            if let Item::Nav(c) = i {
-                todo.push((Some(p.id), c));
+#[test]
+fn the_six_pages_list_every_visible_row_once() {
+    for env in ENVS {
+        let mut keys = Vec::new();
+        for p in UI_PAGES {
+            let rows = ui_rows(p, env);
+            assert!(!rows.is_empty(), "{p:?} is empty in {env:?}");
+            for s in rows {
+                assert!(s.has_ui_row() && visible(s, env), "{}", s.key);
+                assert_ne!(s.shown, Shown::FileOnly);
+                keys.push(s.key);
             }
         }
-        out.push((p.id, items));
-    }
-    out
-}
-
-#[test]
-fn the_hub_is_the_eight_categories_in_order() {
-    let titles = |env| hub_items(env).iter().map(|i| item_text(i, env, &Values::default())).collect::<Vec<_>>();
-    let want = ["Video...", "Frame Rate...", "Performance...", "Low-End...", "Music & Sounds...", "Quality of Life...", "Gameplay...", "Advanced..."];
-    for env in ENVS {
-        assert_eq!(titles(env), want, "{env:?}");
+        let want = mc_settings::SETTINGS.iter().filter(|s| s.has_ui_row() && visible(s, env)).count();
+        assert_eq!(keys.len(), want, "{env:?}");
+        let unique: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), keys.len(), "a row is on two pages in {env:?}");
     }
 }
 
 #[test]
-fn every_page_is_reachable_and_the_tree_is_the_registrys() {
+fn the_dedicated_servers_rows_are_not_in_the_game() {
     for env in ENVS {
-        let pages = walk(env);
-        let mut buttons = 0;
-        for (id, items) in &pages {
-            assert!(items.len() <= MAX_CONTROLS, "{} has {} buttons", page(*id).title, items.len());
-            assert!(!items.is_empty(), "{} is empty", page(*id).title);
-            buttons += items.iter().filter(|i| matches!(i, Item::Setting(_))).count();
-        }
-        // every page of the registry with a row to show (or a sub-page that has) is reached, once, and no other
-        for p in PAGES.iter().filter(|p| !p.dedicated_only) {
-            let has_rows = mc_settings::page_settings(p.id).any(|s| visible(s, env));
-            let reached = pages.iter().filter(|(id, _)| *id == p.id).count();
-            let want = usize::from(has_rows || mc_settings::children(p.id).any(|c| page_visible(c.id, env)));
-            assert_eq!(reached, want, "{} in {env:?}", p.title);
-        }
-        // every button of the registry is on exactly one page
-        let want = mc_settings::SETTINGS.iter().filter(|s| s.has_button() && s.side != mc_settings::Side::Dedicated && visible(s, env)).count();
-        assert_eq!(buttons, want, "{env:?}");
-        for (_, items) in &pages {
-            for i in items {
-                if let Item::Setting(s) = i {
-                    assert!(s.has_button(), "{} is not a button of its own", s.key);
-                    assert_ne!(s.shown, Shown::FileOnly);
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn the_dedicated_servers_page_is_not_in_the_game() {
-    for env in ENVS {
-        assert!(walk(env).iter().all(|(id, _)| *id != PageId::Server));
-        assert!(!hub_items(env).iter().any(|i| matches!(i, Item::Nav(p) if p.id == PageId::Server)));
+        assert!(UI_PAGES.iter().flat_map(|p| ui_rows(*p, env)).all(|s| s.side != mc_settings::Side::Dedicated));
+        assert!(search("cap", env).iter().all(|s| s.side != mc_settings::Side::Dedicated));
     }
 }
 
@@ -90,16 +53,20 @@ fn the_rows_of_the_vulkan_renderer_are_hidden_without_it_and_greyed_while_opengl
         assert!(greyed(s, OPENGL_RUNS, &v), "{} runs under OpenGL", s.key);
         assert!(!wrong_renderer(s, VULKAN_RUNS));
         assert!(!greyed(s, VULKAN_RUNS, &v2) || s.needs.is_some() || s.key == "renderer", "{} is greyed under Vulkan", s.key);
+        // the description says why
+        assert!(description(s, OPENGL_RUNS, &v).ends_with("Needs the Vulkan renderer."), "{}", s.key);
+        assert!(!description(s, VULKAN_RUNS, &v2).contains("Needs the Vulkan"), "{}", s.key);
     }
-    // the Vulkan page vanishes with its rows, the Performance page stays
-    assert!(!page_visible(PageId::Vulkan, NO_VULKAN) && page_visible(PageId::Vulkan, OPENGL_RUNS));
-    assert!(page_visible(PageId::Performance, NO_VULKAN));
-    assert!(!page_items(PageId::Performance, NO_VULKAN).iter().any(|i| matches!(i, Item::Nav(p) if p.id == PageId::Vulkan)));
-    assert!(page_items(PageId::Performance, OPENGL_RUNS).iter().any(|i| matches!(i, Item::Nav(p) if p.id == PageId::Vulkan)));
+    // a page keeps its rows without Vulkan, the Vulkan rows are gone from it
+    assert!(ui_rows(UiPage::Performance, NO_VULKAN).len() < ui_rows(UiPage::Performance, OPENGL_RUNS).len());
+    assert!(ui_rows(UiPage::Performance, NO_VULKAN).iter().any(|s| s.key == "perf_layer"));
+    assert!(!ui_rows(UiPage::Performance, NO_VULKAN).iter().any(|s| s.key == "gpu_culling") && ui_rows(UiPage::Performance, OPENGL_RUNS).iter().any(|s| s.key == "gpu_culling"));
     // a row for both renderers is never greyed for the renderer
     for key in ["particle_culling", "frame_limiter", "sky", "renderer"] {
         assert!(!wrong_renderer(row(key), OPENGL_RUNS) && !wrong_renderer(row(key), VULKAN_RUNS), "{key}");
     }
+    // the OpenGL-only row says so under Vulkan
+    assert!(description(row("gl_no_error_context"), VULKAN_RUNS, &Values::defaults(VULKAN_RUNS)).ends_with("Needs the OpenGL renderer."));
     // the renderer choice itself waits for a build that has Vulkan
     assert!(greyed(row("renderer"), NO_VULKAN, &Values::defaults(NO_VULKAN)) && !greyed(row("renderer"), OPENGL_RUNS, &Values::defaults(OPENGL_RUNS)));
 }
@@ -108,66 +75,87 @@ fn the_rows_of_the_vulkan_renderer_are_hidden_without_it_and_greyed_while_opengl
 fn a_row_whose_toggle_is_off_is_greyed() {
     let mut v = Values::defaults(VULKAN_RUNS);
     assert!(!greyed(row("fill_order"), VULKAN_RUNS, &v) && !greyed(row("flight_seconds"), VULKAN_RUNS, &v));
+    assert_eq!(description(row("flight_seconds"), VULKAN_RUNS, &v), row("flight_seconds").hint);
     v.apply(row("perf_layer"), &Edit::Set("off".into()), VULKAN_RUNS);
     v.apply(row("flight_recorder"), &Edit::Set("off".into()), VULKAN_RUNS);
     assert!(greyed(row("fill_order"), VULKAN_RUNS, &v) && greyed(row("flight_seconds"), VULKAN_RUNS, &v) && greyed(row("flight_key"), VULKAN_RUNS, &v));
+    // the description names the switch by its label
+    assert!(description(row("fill_order"), VULKAN_RUNS, &v).ends_with("Needs Performance Layer on."));
+    assert!(description(row("flight_key"), VULKAN_RUNS, &v).ends_with("Needs Flight Recorder on."));
     // (Native Model Walk needs the emulator thread)
     v.apply(row("emu_thread"), &Edit::Set("off".into()), VULKAN_RUNS);
     assert!(greyed(row("vk_native_model_walk"), VULKAN_RUNS, &v));
+    // the Backports switches need the master switch
+    assert!(!greyed(row("bp_sponge"), VULKAN_RUNS, &v));
+    v.apply(row("backports"), &Edit::Set("off".into()), VULKAN_RUNS);
+    assert!(greyed(row("bp_sponge"), VULKAN_RUNS, &v) && !greyed(row("backports"), VULKAN_RUNS, &v));
 }
 
 #[test]
-fn the_status_line_names_the_renderer_a_greyed_row_needs() {
-    let line = "Needs the Vulkan renderer.";
-    for p in [PageId::Vulkan, PageId::Advanced, PageId::Video, PageId::LowEnd, PageId::FogSkyClouds, PageId::Details] {
-        assert_eq!(status_lines(p, OPENGL_RUNS, &[], &[]).first().map(String::as_str), Some(line), "{p:?} under OpenGL");
-        assert!(!status_lines(p, VULKAN_RUNS, &[], &[]).iter().any(|l| l == line), "{p:?} under Vulkan");
-        assert!(!status_lines(p, NO_VULKAN, &[], &[]).iter().any(|l| l == line), "{p:?} without Vulkan: the rows are gone, nothing is greyed");
-    }
-    // pages with no Vulkan row say nothing
-    for p in [PageId::Sounds, PageId::Gameplay, PageId::QualityOfLife, PageId::Particles, PageId::Performance, PageId::FrameRate] {
-        assert!(status_lines(p, OPENGL_RUNS, &[], &[]).is_empty(), "{p:?}");
-    }
-}
-
-#[test]
-fn restart_and_next_world_lines_name_the_pages_rows_only() {
-    let lines = status_lines(PageId::Performance, VULKAN_RUNS, &["renderer", "vk_tier", "sound_music"], &["simulation_distance"]);
-    assert_eq!(lines, ["Restart to apply: Renderer"]);
-    // (the OpenGL-only No-Error Context row is greyed while Vulkan runs, which the status line names; it is on Optimisations)
-    assert_eq!(status_lines(PageId::Optimisations, VULKAN_RUNS, &[], &[]), ["Needs the OpenGL renderer."]);
-    let lines = status_lines(PageId::Gameplay, VULKAN_RUNS, &["renderer"], &["simulation_distance", "share_skin", "enchanting_rework"]);
-    assert_eq!(lines, ["Applies to the next world: Simulation, Enchanting Rework"]);
-    assert!(status_lines(PageId::Gameplay, VULKAN_RUNS, &[], &[]).is_empty());
+fn restart_and_next_world_lines_name_the_rows_shown_only() {
+    let perf = ui_rows(UiPage::Performance, VULKAN_RUNS);
+    assert_eq!(status_lines(&perf, VULKAN_RUNS, &["renderer", "vk_tier", "sound_music"], &["simulation_distance"]), ["Restart to apply: Renderer, Vulkan Tier"]);
+    let play = ui_rows(UiPage::Gameplay, VULKAN_RUNS);
+    let world = ui_rows(UiPage::World, VULKAN_RUNS);
+    assert_eq!(status_lines(&play, VULKAN_RUNS, &["renderer"], &["simulation_distance", "share_skin", "enchanting_rework"]), ["Applies to the next world: Enchanting Rework, Share My Skin"]);
+    assert_eq!(status_lines(&world, VULKAN_RUNS, &[], &["simulation_distance", "share_skin"]), ["Applies to the next world: Simulation"]);
+    assert!(status_lines(&play, VULKAN_RUNS, &[], &[]).is_empty());
     // (the pair's button names the running renderer's key)
-    assert_eq!(status_lines(PageId::Optimisations, OPENGL_RUNS, &["section_graph_gl"], &[]), ["Restart to apply: Graph Culling"]);
-    // (the greyed OpenGL-only No-Error Context row names the renderer it needs, as the Vulkan rows do under OpenGL)
-    assert_eq!(status_lines(PageId::Optimisations, VULKAN_RUNS, &["section_graph_gl"], &[]), ["Needs the OpenGL renderer."]);
+    assert_eq!(status_lines(&perf, OPENGL_RUNS, &["section_graph_gl"], &[]), ["Restart to apply: Graph Culling"]);
+    assert!(status_lines(&perf, VULKAN_RUNS, &["section_graph_gl"], &[]).is_empty(), "the Vulkan key is not changed");
 }
 
 #[test]
-fn hints_show_only_with_option_hints_on() {
-    let mut v = Values::defaults(VULKAN_RUNS);
-    let items: Vec<Item> = ENVS.iter().flat_map(|e| walk(*e)).flat_map(|(_, i)| i).collect();
-    let with_hint: Vec<&Item> = items.iter().filter(|i| matches!(i, Item::Setting(s) if !s.hint.is_empty())).collect();
-    assert!(with_hint.len() > 50, "the registry has hints");
-    assert!(!v.is_on("option_hints"));
-    for i in &items {
-        assert_eq!(tooltip(i, &v), None, "no tooltip with Option Hints off");
+fn every_visible_row_has_a_description_a_tag_only_on_graphics_and_performance() {
+    for env in ENVS {
+        let v = Values::defaults(env);
+        for p in UI_PAGES {
+            for s in ui_rows(p, env) {
+                assert!(!description(s, env, &v).is_empty(), "{}", s.key);
+                assert!(s.cost.is_none() || p.has_costs(), "{}", s.key);
+            }
+        }
     }
-    v.apply(row("option_hints"), &Edit::Set("on".into()), VULKAN_RUNS);
-    for i in &with_hint {
-        let Item::Setting(s) = i else { unreachable!() };
-        assert_eq!(tooltip(i, &v), Some(s.hint));
-    }
-    for i in items.iter().filter(|i| matches!(i, Item::Nav(_))) {
-        assert_eq!(tooltip(i, &v), None, "a navigation button has no hint");
-    }
-    // the status lines do not depend on the hints
-    assert_eq!(status_lines(PageId::Vulkan, OPENGL_RUNS, &["vk_tier"], &[]), ["Needs the Vulkan renderer.", "Restart to apply: Vulkan Tier"]);
-    // Option Hints is a row of Quality of Life, off by default
-    assert!(page_items(PageId::QualityOfLife, VULKAN_RUNS).iter().any(|i| matches!(i, Item::Setting(s) if s.key == "option_hints")));
+    // Option Hints is a row of Interface, off by default
+    assert!(ui_rows(UiPage::Interface, VULKAN_RUNS).iter().any(|s| s.key == "option_hints"));
     assert_eq!(text(row("option_hints"), VULKAN_RUNS, &Values::defaults(VULKAN_RUNS)), "Option Hints: OFF");
+}
+
+#[test]
+fn search_matches_label_and_description_across_the_pages() {
+    let keys = |q: &str, env| search(q, env).iter().map(|s| s.key).collect::<Vec<_>>();
+    // by label, any case
+    assert!(keys("zoom", VULKAN_RUNS).contains(&"zoom_amount"));
+    assert!(keys("ZOOM AMOUNT", VULKAN_RUNS).contains(&"zoom_amount"));
+    // by description (the hint says "fishing line")
+    assert!(keys("fishing line", VULKAN_RUNS).contains(&"rod_fix"));
+    // every word must match, in any order
+    assert!(keys("line fishing", VULKAN_RUNS).contains(&"rod_fix") && !keys("fishing zoom", VULKAN_RUNS).contains(&"rod_fix"));
+    // across the pages, in the order of the pages
+    let hits = search("sound", VULKAN_RUNS);
+    assert!(hits.iter().any(|s| s.ui == UiPage::Interface) && hits.windows(2).all(|w| UI_PAGES.iter().position(|p| *p == w[0].ui) <= UI_PAGES.iter().position(|p| *p == w[1].ui)));
+    // an empty query matches nothing, a query nothing has matches nothing
+    assert!(search("", VULKAN_RUNS).is_empty() && search("   ", VULKAN_RUNS).is_empty() && search("qqqzzz", VULKAN_RUNS).is_empty());
+    // the Vulkan rows are not found in a build without Vulkan
+    assert!(keys("compute shader", NO_VULKAN).is_empty() && keys("compute shader", OPENGL_RUNS).contains(&"gpu_culling"));
+    // the partner key of a pair and the file-only keys are not found
+    assert!(!keys("opengl renderer draws", OPENGL_RUNS).contains(&"render_distance_gl"));
+    assert!(!keys("repairs stale light itself", VULKAN_RUNS).contains(&"client_relight"));
+    // the Backports are found too
+    assert!(keys("observer", VULKAN_RUNS).contains(&"bp_observer"));
+}
+
+#[test]
+fn an_old_page_opens_its_big_page_at_its_first_category() {
+    assert_eq!(place_of(PageId::Video), Some((UiPage::Graphics, "Rendering")));
+    assert_eq!(place_of(PageId::Sounds), Some((UiPage::Interface, "Sound")));
+    assert_eq!(place_of(PageId::FrameRate), Some((UiPage::Performance, "Frame Rate")));
+    assert_eq!(place_of(PageId::Zoom), Some((UiPage::Interface, "Camera")));
+    assert_eq!(place_of(PageId::Server), None);
+    for p in PAGES.iter().filter(|p| !p.dedicated_only) {
+        let (page, cat) = place_of(p.id).unwrap_or_else(|| panic!("{}", p.title));
+        assert!(page.categories().contains(&cat), "{}", p.title);
+    }
 }
 
 /// An edit of `s` that leaves a value other than the default.
@@ -199,11 +187,11 @@ fn defaults_resets_the_rows_of_its_page_and_nothing_else() {
         for &s in &all {
             start.apply(s, &changed(s, env), env);
         }
-        for p in PAGES.iter().filter(|p| !p.dedicated_only && page_visible(p.id, env)) {
-            let edits = reset_edits(p.id, env);
+        for p in UI_PAGES {
+            let rows = ui_rows(p, env);
+            let edits = reset_edits(&rows, env);
             let page_keys: Vec<&str> = edits.iter().map(|(s, _)| s.key).collect();
-            // (a page with nothing but "..." buttons, Advanced without Vulkan, has nothing to reset and no Defaults button)
-            assert!(!page_keys.is_empty() || !page_items(p.id, env).iter().any(|i| matches!(i, Item::Setting(_))), "{}", p.title);
+            assert!(!page_keys.is_empty(), "{p:?}");
             let mut v = start.clone();
             for (s, e) in &edits {
                 assert_eq!(*e, Edit::Default);
@@ -212,17 +200,15 @@ fn defaults_resets_the_rows_of_its_page_and_nothing_else() {
             let defaults = Values::defaults(env);
             for s in &all {
                 if page_keys.contains(&s.key) {
-                    assert_eq!(v.get(s.key), defaults.get(s.key), "{} on {} is reset ({env:?})", s.key, p.title);
+                    assert_eq!(v.get(s.key), defaults.get(s.key), "{} on {p:?} is reset ({env:?})", s.key);
                 } else {
-                    assert_eq!(v.get(s.key), start.get(s.key), "{} is not on {} and keeps its value ({env:?})", s.key, p.title);
+                    assert_eq!(v.get(s.key), start.get(s.key), "{} is not on {p:?} and keeps its value ({env:?})", s.key);
                 }
-            }
-            // the rows of the page and the keys they stand for: not those of a sub-page
-            for c in mc_settings::children(p.id) {
-                assert!(mc_settings::SETTINGS.iter().filter(|s| s.page == c.id).all(|s| !page_keys.contains(&s.key)), "{} is a sub-page of {}", c.title, p.title);
             }
         }
     }
+    // the layout editor's button holds no value and is left alone
+    assert!(reset_edits(&ui_rows(UiPage::Interface, VULKAN_RUNS), VULKAN_RUNS).iter().all(|(s, _)| s.key != "inv_sort_editor"));
 }
 
 #[test]
@@ -231,7 +217,7 @@ fn defaults_follow_the_running_renderer_and_the_build() {
     for (env, lazy) in [(OPENGL_RUNS, "off"), (VULKAN_RUNS, "on")] {
         let mut v = Values::defaults(env);
         v.apply(row("lazy_animation"), &Edit::Set(if lazy == "on" { "off" } else { "on" }.into()), env);
-        for (s, e) in reset_edits(PageId::Optimisations, env) {
+        for (s, e) in reset_edits(&ui_rows(UiPage::Performance, env), env) {
             v.apply(s, &e, env);
         }
         assert_eq!(v.get("lazy_animation"), Some(lazy), "{env:?}");
@@ -239,14 +225,14 @@ fn defaults_follow_the_running_renderer_and_the_build() {
     let faithful = Env { perf_layer_build: false, ..OPENGL_RUNS };
     let mut v = Values::defaults(faithful);
     v.apply(row("occlusion_culling"), &Edit::Set("on".into()), faithful);
-    for (s, e) in reset_edits(PageId::Optimisations, faithful) {
+    for (s, e) in reset_edits(&ui_rows(UiPage::Performance, faithful), faithful) {
         v.apply(s, &e, faithful);
     }
     assert_eq!(v.get("occlusion_culling"), Some("off"));
     // Game Setting keys are removed
     let mut v = Values::defaults(OPENGL_RUNS);
     v.apply(row("fps_limit"), &Edit::Set("80".into()), OPENGL_RUNS);
-    for (s, e) in reset_edits(PageId::FrameRate, OPENGL_RUNS) {
+    for (s, e) in reset_edits(&ui_rows(UiPage::Performance, OPENGL_RUNS), OPENGL_RUNS) {
         v.apply(s, &e, OPENGL_RUNS);
     }
     assert_eq!(v.get("fps_limit"), None);
@@ -258,10 +244,10 @@ fn a_pair_of_renderer_keys_is_one_button_that_edits_the_running_renderers_key() 
     assert_eq!(target(rd, VULKAN_RUNS).key, "render_distance");
     assert_eq!(target(rd, OPENGL_RUNS).key, "render_distance_gl");
     assert_eq!(target(rd, NO_VULKAN).key, "render_distance_gl");
-    let video: Vec<&str> = page_items(PageId::Video, OPENGL_RUNS).iter().filter_map(|i| if let Item::Setting(s) = i { Some(s.key) } else { None }).collect();
-    assert_eq!(video.iter().filter(|k| k.starts_with("render_distance")).count(), 1, "one Render Dist. button");
-    assert_eq!(video.iter().filter(|k| k.starts_with("section_graph")).count(), 0);
-    assert_eq!(page_items(PageId::Optimisations, OPENGL_RUNS).iter().filter(|i| matches!(i, Item::Setting(s) if s.key.starts_with("section_graph"))).count(), 1);
+    let graphics: Vec<&str> = ui_rows(UiPage::Graphics, OPENGL_RUNS).iter().map(|s| s.key).collect();
+    assert_eq!(graphics.iter().filter(|k| k.starts_with("render_distance")).count(), 1, "one Render Dist. button");
+    assert_eq!(graphics.iter().filter(|k| k.starts_with("section_graph")).count(), 0);
+    assert_eq!(ui_rows(UiPage::Performance, OPENGL_RUNS).iter().filter(|s| s.key.starts_with("section_graph")).count(), 1);
     // the range is the running renderer's: 2 to 32 with Vulkan, 2 to 16 with OpenGL; the left notch removes the key
     let v = Values::defaults(VULKAN_RUNS);
     assert_eq!(text(rd, VULKAN_RUNS, &v), "Render Dist.: Game Setting");
@@ -274,8 +260,8 @@ fn a_pair_of_renderer_keys_is_one_button_that_edits_the_running_renderers_key() 
     v.apply(row("render_distance"), &Edit::Set("20".into()), OPENGL_RUNS);
     assert_eq!(text(rd, OPENGL_RUNS, &v), "Render Dist.: 10");
     assert_eq!(text(rd, VULKAN_RUNS, &v), "Render Dist.: 20");
-    // Defaults on Video resets both keys
-    let keys: Vec<&str> = reset_edits(PageId::Video, OPENGL_RUNS).iter().map(|(s, _)| s.key).collect();
+    // Defaults on Graphics resets both keys
+    let keys: Vec<&str> = reset_edits(&ui_rows(UiPage::Graphics, OPENGL_RUNS), OPENGL_RUNS).iter().map(|(s, _)| s.key).collect();
     assert!(keys.contains(&"render_distance") && keys.contains(&"render_distance_gl"));
     // Graph Culling: the GL key is off by default, the Vulkan one on
     let v = Values::defaults(OPENGL_RUNS);

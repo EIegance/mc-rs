@@ -12,9 +12,13 @@ pub const F6: i32 = 64;
 pub const F11: i32 = 87;
 pub const NUMPADENTER: i32 = 156;
 pub const HOME: i32 = 199;
+pub const UP: i32 = 200;
+pub const PRIOR: i32 = 201;
 pub const LEFT: i32 = 203;
 pub const RIGHT: i32 = 205;
 pub const END: i32 = 207;
+pub const DOWN: i32 = 208;
+pub const NEXT: i32 = 209;
 pub const DELETE: i32 = 211;
 
 /// (LWJGL code, LWJGL name, winit key).

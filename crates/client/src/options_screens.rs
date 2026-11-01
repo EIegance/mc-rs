@@ -102,7 +102,7 @@ impl Screen for OptionsScreen {
                 104 => Some(Box::new(SnooperScreen::new())),
                 105 => Some(Box::new(crate::resource_pack_screen::ResourcePacksScreen::new())),
                 Self::EXTENSIONS => Some(Box::new(crate::settings_screens::SettingsScreen::hub())),
-                Self::MUSIC_AND_SOUNDS => Some(Box::new(crate::settings_screens::SettingsScreen::page(mc_settings::PageId::Sounds))),
+                Self::MUSIC_AND_SOUNDS => Some(Box::new(crate::settings_screens::SettingsScreen::at(mc_settings::UiPage::Interface, "Sound"))),
                 200 => {
                     ctx.options.save();
                     return Action::Back;
@@ -156,9 +156,9 @@ impl VideoOptionsScreen {
         Self { base: Base::default(), title: "Video Settings".into() }
     }
 
-    /// The page a button of this screen opens: "Rust Graphics..." opens the Extensions > Video page, whose Done is `Action::Back` (back here).
-    fn opens(id: i32) -> Option<mc_settings::PageId> {
-        (id == Self::RUST_GRAPHICS).then_some(mc_settings::PageId::Video)
+    /// The page a button of this screen opens: "Rust Graphics..." opens the Extensions > Graphics page, whose Done is `Action::Back` (back here).
+    fn opens(id: i32) -> Option<mc_settings::UiPage> {
+        (id == Self::RUST_GRAPHICS).then_some(mc_settings::UiPage::Graphics)
     }
 
     /// The hover text of a button the Rust client changed or added. Extra hint text is an option (Option Hints, off by default).
@@ -288,7 +288,7 @@ mod video_tests {
 
     #[test]
     fn rust_graphics_opens_the_video_page_and_done_goes_back() {
-        assert_eq!(VideoOptionsScreen::opens(VideoOptionsScreen::RUST_GRAPHICS), Some(mc_settings::PageId::Video));
+        assert_eq!(VideoOptionsScreen::opens(VideoOptionsScreen::RUST_GRAPHICS), Some(mc_settings::UiPage::Graphics));
         assert!(VideoOptionsScreen::SLOTS.iter().all(|o| VideoOptionsScreen::opens(o.id()).is_none()));
         assert!(Opt::by_id(VideoOptionsScreen::RUST_GRAPHICS).is_none());
         assert!(matches!(crate::settings_screens::done_action(), Action::Back));

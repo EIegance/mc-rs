@@ -2,16 +2,17 @@
 //! the values are a [`Values`] (the file's words, a snapshot of the options now) and an edit is an [`Edit`] the caller applies. That is what the
 //! tests drive, with every renderer / build case ([`Env`]).
 //!
-//! The rules (design 3b of `docs/decisions/pending/settings-organization.md`):
-//! - a page lists its registry rows in order, then its "..." sub-pages; a row of the Vulkan renderer is **hidden** in a build without Vulkan
+//! The rules (design 3b of `docs/decisions/pending/settings-organization.md`; SET-UI replaced the tree of sub-pages by six big pages, `UiPage`):
+//! - a page lists its registry rows by category, in order; a row of the Vulkan renderer is **hidden** in a build without Vulkan
 //!   and **greyed** while OpenGL runs; the button of a key with a partner per renderer (Render Dist., Graph Culling) edits the key of the
 //!   running renderer; a row whose `needs` toggle is off is greyed;
 //! - a slider has the notches `[low] min..=max [high]`; a choice cycles; a toggle flips;
-//! - Defaults sets the page's rows (not its sub-pages) back to their defaults for the running renderer and build.
+//! - Defaults sets the page's rows back to their defaults for the running renderer and build;
+//! - the description beside a control is the registry's hint (and a note when the row is greyed); the search matches a row's label and description.
 
 use std::collections::HashMap;
 
-use mc_settings::{Control, End, Page, PageId, Renderer, Setting, Shown, SETTINGS};
+use mc_settings::{Control, End, PageId, Renderer, Setting, Shown, UiPage, SETTINGS, UI_PAGES};
 
 /// Which renderer this build has and runs, and whether the build has the performance layer (defaults depend on all three).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,14 +79,6 @@ pub enum Edit {
     Default,
 }
 
-/// One button of a page.
-#[derive(Clone, Copy, Debug)]
-pub enum Item {
-    Setting(&'static Setting),
-    /// A "..." button to a sub-page, or on the hub to a category.
-    Nav(&'static Page),
-}
-
 // ---- which rows a page has --------------------------------------------------------------------------------------------------------------
 
 /// The key of the other renderer's partner row (`Shown::With`), if this row has one.
@@ -122,21 +115,41 @@ pub fn greyed(s: &Setting, env: Env, v: &Values) -> bool {
     wrong_renderer(s, env) || s.needs.is_some_and(|k| !v.is_on(k)) || (s.key == "renderer" && !env.vulkan_built)
 }
 
-/// The buttons of a page in order: its visible rows, then its visible sub-pages.
-pub fn page_items(id: PageId, env: Env) -> Vec<Item> {
-    let mut out: Vec<Item> = mc_settings::page_settings(id).filter(|s| visible(s, env)).map(Item::Setting).collect();
-    out.extend(mc_settings::children(id).filter(|c| page_visible(c.id, env)).map(Item::Nav));
-    out
+/// The rows of a big page in the order the screen lists them (by category): the visible ones, the partner key of a pair left out.
+pub fn ui_rows(page: UiPage, env: Env) -> Vec<&'static Setting> {
+    mc_settings::ui_page_settings(page).into_iter().filter(|s| visible(s, env)).collect()
 }
 
-/// The buttons of the Extensions hub: the visible categories.
-pub fn hub_items(env: Env) -> Vec<Item> {
-    mc_settings::top_pages().filter(|p| !p.dedicated_only && page_visible(p.id, env)).map(Item::Nav).collect()
+/// Whether the row matches a search: every word of `query` (any case) is in the label or the description.
+pub fn matches_query(s: &Setting, query: &str) -> bool {
+    let hay = format!("{} {}", s.label, s.hint).to_ascii_lowercase();
+    query.split_whitespace().all(|w| hay.contains(&w.to_ascii_lowercase()))
 }
 
-/// Whether the page has anything to show, or a sub-page that has (a page whose rows are all hidden loses its button).
-pub fn page_visible(id: PageId, env: Env) -> bool {
-    mc_settings::page_settings(id).any(|s| visible(s, env)) || mc_settings::children(id).any(|c| page_visible(c.id, env))
+/// The rows that match a search over all the pages, in the order of the pages and their categories. An empty query matches nothing.
+pub fn search(query: &str, env: Env) -> Vec<&'static Setting> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    UI_PAGES.iter().flat_map(|p| ui_rows(*p, env)).filter(|s| matches_query(s, query)).collect()
+}
+
+/// The registry's description of a row and, when it is greyed, why: `Needs the Vulkan renderer.`, `Needs the OpenGL renderer.`, `Needs <label> on.`
+pub fn description(s: &'static Setting, env: Env, v: &Values) -> String {
+    let mut text = s.hint.to_string();
+    if wrong_renderer(s, env) {
+        text.push_str(if s.renderer == Renderer::Vulkan { " Needs the Vulkan renderer." } else { " Needs the OpenGL renderer." });
+    } else if let Some(n) = s.needs.filter(|k| !v.is_on(k)) {
+        let label = mc_settings::setting(n).map_or(n, |t| t.label);
+        text.push_str(&format!(" Needs {label} on."));
+    }
+    text
+}
+
+/// Where an old page name opens: the big page and the category of the old page's first row (a page of sub-pages only: its first sub-page's).
+pub fn place_of(id: PageId) -> Option<(UiPage, &'static str)> {
+    let first = mc_settings::launcher_page_settings(id).next().or_else(|| mc_settings::children(id).find_map(|c| mc_settings::launcher_page_settings(c.id).next()))?;
+    first.ui.in_game().then_some((first.ui, first.category))
 }
 
 /// The page named `name` (`--open ext:<name>`): its title or nav text without spaces and punctuation, any case, or a short alias.
@@ -308,12 +321,11 @@ pub fn next_choice(key: &str, v: &Values) -> Option<String> {
 
 // ---- Defaults ---------------------------------------------------------------------------------------------------------------------------
 
-/// The edits of Defaults on a page: every key of the page's visible rows (both keys of a pair) back to its default; not the sub-pages' keys.
-pub fn reset_edits(id: PageId, env: Env) -> Vec<(&'static Setting, Edit)> {
-    let rows: Vec<&'static Setting> = mc_settings::page_settings(id).filter(|s| visible(s, env) && !matches!(s.control, Control::Editor(_))).collect();
+/// The edits of Defaults on a page: every key of the page's rows (both keys of a pair) back to its default, the editors left alone.
+pub fn reset_edits(rows: &[&'static Setting], env: Env) -> Vec<(&'static Setting, Edit)> {
     let mut out = Vec::new();
-    for s in rows {
-        out.push((s, Edit::Default));
+    for s in rows.iter().filter(|s| visible(s, env) && !matches!(s.control, Control::Editor(_))) {
+        out.push((*s, Edit::Default));
         if let Some(p) = partner(s) {
             out.push((p, Edit::Default));
         }
@@ -323,37 +335,18 @@ pub fn reset_edits(id: PageId, env: Env) -> Vec<(&'static Setting, Edit)> {
 
 // ---- status lines ---------------------------------------------------------------------------------------------------------------------------
 
-/// The status lines under a page's buttons, in order: what needs the other renderer, what waits for a restart, what waits for the next world.
-/// `restart` and `next_world` are the keys changed in this run whose change only a restart / the next world applies.
-pub fn status_lines(id: PageId, env: Env, restart: &[&str], next_world: &[&str]) -> Vec<String> {
-    let rows: Vec<&'static Setting> = mc_settings::page_settings(id).filter(|s| visible(s, env)).collect();
+/// The status lines under the list, in order: what waits for a restart, what waits for the next world (a greyed row says what it needs beside its
+/// own description). `restart` and `next_world` are the keys changed in this run whose change only a restart / the next world applies; only the rows
+/// shown are named.
+pub fn status_lines(rows: &[&'static Setting], env: Env, restart: &[&str], next_world: &[&str]) -> Vec<String> {
     let mut lines = Vec::new();
-    if rows.iter().any(|s| wrong_renderer(s, env)) {
-        lines.push(if env.vulkan_running { "Needs the OpenGL renderer." } else { "Needs the Vulkan renderer." }.to_string());
-    }
     for (keys, head) in [(restart, "Restart to apply"), (next_world, "Applies to the next world")] {
-        let changed: Vec<&str> = rows.iter().map(|s| target(s, env)).filter(|t| keys.contains(&t.key)).map(|t| t.label).collect();
+        let changed: Vec<&str> = rows.iter().filter(|s| visible(s, env)).map(|s| target(s, env)).filter(|t| keys.contains(&t.key)).map(|t| t.label).collect();
         if !changed.is_empty() {
             lines.push(format!("{head}: {}", changed.join(", ")));
         }
     }
     lines
-}
-
-/// The hover text of a button: the row's one-sentence hint, only with Option Hints on.
-pub fn tooltip(item: &Item, v: &Values) -> Option<&'static str> {
-    match item {
-        Item::Setting(s) if v.is_on("option_hints") && !s.hint.is_empty() => Some(s.hint),
-        _ => None,
-    }
-}
-
-/// The text of a button for an item.
-pub fn item_text(item: &Item, env: Env, v: &Values) -> String {
-    match item {
-        Item::Setting(s) => text(s, env, v),
-        Item::Nav(p) => p.nav.to_string(),
-    }
 }
 
 #[cfg(test)]

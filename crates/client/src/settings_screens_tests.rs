@@ -1,8 +1,9 @@
-//! SET-3: the layout of every screen at the narrow and the usual width, the button ids, and the snapshot of the options against the registry.
+//! SET-UI: the layout of the screen at the narrow and the usual width, the sections of the list, the button ids, the names that open it, and the
+//! snapshot of the options against the registry.
 
 use super::*;
 use crate::options::Opt;
-use mc_settings::{Control, PAGES, SETTINGS};
+use mc_settings::{Control, SETTINGS};
 
 const ENVS: [Env; 3] = [
     Env { vulkan_built: false, vulkan_running: false, perf_layer_build: true },
@@ -10,44 +11,146 @@ const ENVS: [Env; 3] = [
     Env { vulkan_built: true, vulkan_running: true, perf_layer_build: true },
 ];
 
-/// The screens a window gives: 320 px is vanilla's least width; 427 x 240 is 854 x 480 at GUI scale 2; 341 x 256 is 1024 x 768 at scale 3.
-const SIZES: [(i32, i32); 3] = [(320, 240), (427, 240), (341, 256)];
+/// The windows a screen gets: 320 px is vanilla's least width; 427 x 240 is 854 x 480 at GUI scale 2; 341 x 256 is 1024 x 768 at scale 3; the
+/// last two are GUI scale 1 at 1280 x 720 and 1920 x 1080.
+const SIZES: [(i32, i32); 5] = [(320, 240), (427, 240), (341, 256), (1280, 720), (1920, 1080)];
 
-/// All the screens: the hub (no page) and every page, with their buttons.
-fn screens(env: Env) -> Vec<(Option<PageId>, usize)> {
-    let mut v = vec![(None, model::hub_items(env).len())];
-    for p in PAGES.iter().filter(|p| !p.dedicated_only && model::page_visible(p.id, env)) {
-        v.push((Some(p.id), model::page_items(p.id, env).len()));
-    }
-    v
+/// Six pixels a character, the vanilla font's widest digits and letters; the real font is narrower, so a layout that fits this fits the game.
+fn measure(t: &str) -> i32 {
+    t.chars().count() as i32 * 6
 }
 
 #[test]
-fn the_buttons_of_every_screen_fit_the_window_and_leave_room_for_the_status_lines() {
+fn the_parts_of_the_screen_fit_every_window_and_do_not_overlap() {
+    for (w, h) in SIZES {
+        let g = layout::geometry(w, h);
+        assert_eq!((g.width, g.height), (w, h));
+        // the tabs are in a row, inside the window, apart
+        let n = UI_PAGES.len();
+        let mut right = 0;
+        for i in 0..n {
+            let (x, y, tw, th) = g.tab(i, n);
+            assert!(x >= right && x >= 0 && x + tw <= w && tw >= 40 && y + th <= g.search.1, "{w}x{h} tab {i}: ({x},{y},{tw},{th})");
+            right = x + tw;
+            // the label fits (the short form when the title does not)
+            let label = tab_label(UI_PAGES[i], tw, &measure);
+            assert!(measure(label) <= tw - 6 || label == UI_PAGES[i].short(), "{w}x{h}: {label}");
+        }
+        // the search box is under the tabs and above the list
+        let (sx, sy, sw, sh) = g.search;
+        assert!(sx >= 0 && sx + sw <= w && sy >= g.tabs_y + g.tabs_h && sy + sh <= g.list_top, "{w}x{h}: search {:?}", g.search);
+        // the list has room for a few rows, the controls and descriptions are inside the window, side by side
+        assert!(g.view_h() >= 80, "{w}x{h}: the list shows {} px", g.view_h());
+        assert!(g.ctrl_x >= 0 && g.ctrl_x + g.ctrl_w <= g.desc_x && g.desc_x + g.desc_w <= g.bar_x, "{w}x{h}: {g:?}");
+        assert!(g.ctrl_w >= 110 && g.ctrl_w <= layout::CONTROL_W && g.desc_w >= 90, "{w}x{h}: {g:?}");
+        assert!(g.bar_x + 6 <= w);
+        // the bottom row: Defaults left of Done, both inside, under the status lines
+        for with_defaults in [true, false] {
+            let (defaults, done) = g.bottom_row(with_defaults);
+            let boxes: Vec<_> = defaults.into_iter().chain([done]).collect();
+            for &(x, y, bw) in &boxes {
+                assert!(x >= 0 && x + bw <= w && y >= g.list_bottom + 20 && y + 20 <= h, "{w}x{h}: ({x},{y}) {bw}");
+            }
+            if let Some(d) = defaults {
+                assert!(d.0 + d.2 < done.0 && d.1 == done.1);
+            } else {
+                assert_eq!(done.0 + done.2 / 2, w / 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_control_is_about_forty_per_cent_of_the_content_at_the_usual_widths() {
+    let g = layout::geometry(427, 240);
+    assert_eq!(g.ctrl_w, 150);
+    // a wide window keeps the 150 px button and gives the rest to the description
+    let wide = layout::geometry(1920, 1080);
+    assert_eq!(wide.ctrl_w, 150);
+    assert!(wide.desc_w > 300);
+    // a narrow one shrinks the control but never below 110 px
+    assert!(layout::geometry(320, 240).ctrl_w >= 110);
+}
+
+#[test]
+fn tab_labels_use_the_short_form_only_when_the_title_does_not_fit() {
+    assert_eq!(tab_label(UiPage::Performance, 80, &measure), "Performance");
+    assert_eq!(tab_label(UiPage::Performance, 50, &measure), "Perf.");
+    assert_eq!(tab_label(UiPage::Graphics, 60, &measure), "Graphics");
+    assert_eq!(tab_label(UiPage::World, 30, &measure), "World");
+    for p in UI_PAGES {
+        assert!(!p.short().is_empty() && p.short().len() <= p.title().len());
+    }
+}
+
+#[test]
+fn the_sections_follow_the_categories_and_a_search_names_the_page() {
     for env in ENVS {
-        for (page, n) in screens(env) {
-            for (w, h) in SIZES {
-                let mut boxes = Vec::new();
-                for k in 0..n {
-                    let (x, y) = slot(w, h, k);
-                    boxes.push((x, y, 150));
-                }
-                let (defaults, done) = bottom_row(w, h, page.is_some());
-                boxes.extend(defaults);
-                boxes.push(done);
-                for &(x, y, bw) in &boxes {
-                    assert!(x >= 0 && x + bw <= w && y >= 0 && y + 20 <= h, "{page:?} {w}x{h}: ({x},{y}) {bw}");
-                }
-                // no two buttons overlap
-                for (i, a) in boxes.iter().enumerate() {
-                    for b in &boxes[i + 1..] {
-                        assert!(a.0 + a.2 <= b.0 || b.0 + b.2 <= a.0 || a.1 + 20 <= b.1 || b.1 + 20 <= a.1, "{page:?} {w}x{h}: {a:?} on {b:?}");
+        let v = Values::defaults(env);
+        for p in UI_PAGES {
+            let rows = model::ui_rows(p, env);
+            let sections = sections_of(&rows, false, env, &v);
+            let headers: Vec<&str> = sections.iter().map(|s| s.header.as_str()).collect();
+            // the headers are the page's categories that have a visible row, once each, in order
+            let want: Vec<&str> = p.categories().iter().copied().filter(|c| rows.iter().any(|s| s.category == *c)).collect();
+            assert_eq!(headers, want, "{p:?} in {env:?}");
+            assert_eq!(sections.iter().map(|s| s.rows.len()).sum::<usize>(), rows.len());
+            // a tag exactly where the row has a cost
+            for (s, row) in rows.iter().zip(sections.iter().flat_map(|s| s.rows.iter())) {
+                assert_eq!(row.tag, s.cost.map(Cost::label), "{}", s.key);
+                assert!(row.desc.starts_with(s.hint));
+            }
+        }
+        let found = model::search("sound", env);
+        let sections = sections_of(&found, true, env, &v);
+        assert!(sections.iter().any(|s| s.header == "Interface: Sound"), "{:?}", sections.iter().map(|s| &s.header).collect::<Vec<_>>());
+        assert!(sections.iter().all(|s| s.header.contains(": ")));
+    }
+}
+
+#[test]
+fn every_page_lays_out_in_rows_that_fit_their_text_and_scrolls_to_its_end() {
+    for env in ENVS {
+        let v = Values::defaults(env);
+        for (w, h) in SIZES {
+            let g = layout::geometry(w, h);
+            for p in UI_PAGES {
+                let rows = model::ui_rows(p, env);
+                let l = layout::build(&g, &sections_of(&rows, false, env, &v), &measure);
+                // every row once, in order, below each other without a gap or overlap
+                let mut y = 0;
+                let mut next_row = 0;
+                for e in &l.entries {
+                    assert_eq!(e.y, y, "{p:?} {w}x{h}: entries are stacked");
+                    y += e.h;
+                    match &e.kind {
+                        Kind::Header(_) => assert_eq!(e.h, layout::HEADER_H),
+                        Kind::Row(k) => {
+                            assert_eq!(*k, next_row);
+                            next_row += 1;
+                            // the lines fit the description column (the tag takes room from the first)
+                            assert!(!e.lines.is_empty());
+                            for (n, line) in e.lines.iter().enumerate() {
+                                let room = g.desc_w - if n == 0 { e.tag_w } else { 0 };
+                                assert!(measure(line) <= room || !line.contains(' '), "{p:?} {w}x{h}: {line:?} is wider than {room}");
+                            }
+                            // the row is as tall as its text, at least a button, and holds both
+                            assert!(e.h >= layout::CONTROL_H + layout::ROW_GAP && e.h >= e.lines.len() as i32 * layout::LINE_H + layout::ROW_GAP);
+                            assert!(e.control_y() >= e.y && e.control_y() + layout::CONTROL_H <= e.y + e.h);
+                            assert!(e.text_y() >= e.y && e.text_y() + e.lines.len() as i32 * layout::LINE_H <= e.y + e.h + 1);
+                        }
                     }
                 }
-                // the grid ends above the three status lines (10 px each) that end 4 px above the bottom row
-                if n > 0 {
-                    let last = slot(w, h, n - 1).1 + 20;
-                    assert!(last <= done.1 - 4 - 30, "{page:?} {w}x{h}: the grid ends at {last}, the bottom row starts at {}", done.1);
+                assert_eq!(next_row, rows.len());
+                assert_eq!(l.content_h, y);
+                // the scroll reaches the last row's bottom and no further
+                let max = layout::max_scroll(l.content_h, g.view_h());
+                assert_eq!(max, (l.content_h - g.view_h()).max(0));
+                assert_eq!(layout::clamp_scroll(1e9, l.content_h, g.view_h()), max as f32);
+                assert_eq!(layout::clamp_scroll(-5.0, l.content_h, g.view_h()), 0.0);
+                if max > 0 {
+                    let last = l.entries.last().unwrap();
+                    assert!(last.y + last.h - max <= g.view_h(), "the end of the list is in view at the last scroll");
                 }
             }
         }
@@ -55,34 +158,55 @@ fn the_buttons_of_every_screen_fit_the_window_and_leave_room_for_the_status_line
 }
 
 #[test]
+fn a_page_needs_scrolling_in_a_small_window_and_the_big_ones_are_long() {
+    let env = ENVS[2];
+    let v = Values::defaults(env);
+    let g = layout::geometry(427, 240);
+    for p in [UiPage::Graphics, UiPage::Performance] {
+        let l = layout::build(&g, &sections_of(&model::ui_rows(p, env), false, env, &v), &measure);
+        assert!(l.content_h > 3 * g.view_h(), "{p:?}: {} px", l.content_h);
+    }
+}
+
+#[test]
+fn a_header_is_found_by_name_for_the_jump() {
+    let env = ENVS[2];
+    let v = Values::defaults(env);
+    let g = layout::geometry(427, 240);
+    let l = layout::build(&g, &sections_of(&model::ui_rows(UiPage::Interface, env), false, env, &v), &measure);
+    let (hud, sound) = (l.header_y("HUD").unwrap(), l.header_y("Sound").unwrap());
+    assert_eq!(hud, 0);
+    assert!(sound > hud && l.header_y("Nope").is_none());
+    // the jump clamps to the end of the list
+    assert!(layout::clamp_scroll(sound as f32, l.content_h, g.view_h()) <= layout::max_scroll(l.content_h, g.view_h()) as f32);
+    // the control of a row of the section sits under its header
+    let first_sound = l.entries.iter().find(|e| e.y > sound && matches!(e.kind, Kind::Row(_))).unwrap();
+    assert_eq!(first_sound.y, sound + layout::HEADER_H);
+}
+
+#[test]
+fn the_cost_tags_are_green_yellow_and_red() {
+    assert_eq!(cost_color(Cost::NoCost), cost_color(Cost::LowCost));
+    assert_eq!(cost_color(Cost::SavesTime), cost_color(Cost::LowCost));
+    assert_eq!(cost_color(Cost::MediumCost), 16777045);
+    assert_eq!(cost_color(Cost::HighCost), 16733525);
+    assert_ne!(cost_color(Cost::LowCost), cost_color(Cost::HighCost));
+}
+
+#[test]
 fn the_ids_do_not_clash_with_the_games_options_or_each_other() {
-    for id in [DONE, DEFAULTS, ITEM_ID, ITEM_ID + 11] {
+    for id in [DONE, DEFAULTS, TAB_ID, TAB_ID + 5, ITEM_ID, ITEM_ID + SETTINGS.len() as i32] {
         assert!(Opt::by_id(id).is_none(), "{id} is an option's id");
     }
-    const { assert!(DONE != DEFAULTS && DEFAULTS < ITEM_ID) };
-    const { assert!(mc_settings::MAX_CONTROLS as i32 + ITEM_ID < RESET_ID) };
+    const { assert!(DONE != DEFAULTS && DEFAULTS < TAB_ID && TAB_ID + 6 <= ITEM_ID) };
+    // (a list of every setting still ends before the id of the reset question)
+    assert!(ITEM_ID + (SETTINGS.len() as i32) < RESET_ID);
 }
 
 #[test]
-fn defaults_sits_left_of_done_on_a_page_and_the_hub_has_only_done() {
-    let (defaults, done) = bottom_row(427, 240, true);
-    let defaults = defaults.expect("a page has Defaults");
-    assert!(defaults.0 + defaults.2 < done.0 && defaults.1 == done.1);
-    let (none, done) = bottom_row(427, 240, false);
-    assert!(none.is_none() && done.0 + done.2 / 2 == 427 / 2 && done.2 == 200);
-}
-
-#[test]
-fn the_grid_is_vanillas_two_columns() {
-    assert_eq!(slot(427, 240, 0), (427 / 2 - 155, 240 / 6 - 12));
-    assert_eq!(slot(427, 240, 1).0 - slot(427, 240, 0).0, 160);
-    assert_eq!(slot(427, 240, 2).1 - slot(427, 240, 0).1, 24);
-}
-
-#[test]
-fn the_snapshot_has_a_word_the_registry_accepts_for_every_button() {
+fn the_snapshot_has_a_word_the_registry_accepts_for_every_row() {
     let v = snapshot_of(&gfx_options::GfxOptions::default(), &ext_options::ExtOptions::default(), false);
-    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && s.shown != mc_settings::Shown::Launcher && !matches!(s.control, Control::FogCurve | Control::Editor(_))) {
+    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && !matches!(s.control, Control::FogCurve | Control::Editor(_))) {
         match (v.get(s.key), s.default) {
             (None, mc_settings::DefaultValue::Absent) => {}
             (None, _) => panic!("{} has no word in the snapshot", s.key),
@@ -91,9 +215,10 @@ fn the_snapshot_has_a_word_the_registry_accepts_for_every_button() {
     }
     // the fog curve is a curve text
     assert!(SETTINGS.iter().find(|s| s.key == "fog_curve").unwrap().accepts(v.get("fog_curve").unwrap()));
-    // the game's defaults are the registry's (SET-1 pins it for the typed options; here for the words the screens read)
+    // the game's defaults are the registry's (SET-1 pins it for the typed options; here for the words the screens read), the Backports switches
+    // included: on when the file says nothing
     let env = Env { vulkan_built: true, vulkan_running: false, perf_layer_build: cfg!(feature = "perf-layer") };
-    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && s.shown != mc_settings::Shown::Launcher && s.key != "option_hints") {
+    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && s.key != "option_hints") {
         assert_eq!(v.get(s.key), s.default_value(env.vulkan_running, env.perf_layer_build), "default of {}", s.key);
     }
 }
@@ -101,8 +226,24 @@ fn the_snapshot_has_a_word_the_registry_accepts_for_every_button() {
 #[test]
 fn every_screen_can_be_opened_by_name() {
     assert!(SettingsScreen::named("").is_some() && SettingsScreen::named("hub").is_some() && SettingsScreen::named("curve").is_some());
-    for p in PAGES.iter().filter(|p| !p.dedicated_only) {
+    // the six pages by title, any case
+    for p in UI_PAGES {
+        assert!(SettingsScreen::named(p.title()).is_some(), "{}", p.title());
+        assert!(SettingsScreen::named(&p.title().to_ascii_uppercase()).is_some());
+    }
+    // the old pages of the tree still open (scenes and scripts name them)
+    for p in mc_settings::PAGES.iter().filter(|p| !p.dedicated_only) {
         assert!(SettingsScreen::named(p.title).is_some(), "{}", p.title);
     }
+    assert!(SettingsScreen::named("search:zoom").is_some());
     assert!(SettingsScreen::named("nope").is_none() && SettingsScreen::named("server").is_none());
+}
+
+#[test]
+fn a_named_page_is_the_page_and_the_jump_the_old_pages_category() {
+    let s = SettingsScreen::at(UiPage::Interface, "Sound");
+    assert_eq!((s.page, s.jump), (UiPage::Interface, Some("Sound")));
+    let hub = SettingsScreen::page(UiPage::Gameplay);
+    assert_eq!((hub.page, hub.jump), (UiPage::Gameplay, None));
+    assert!(!hub.searching());
 }
