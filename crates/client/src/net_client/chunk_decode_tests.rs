@@ -221,8 +221,7 @@ fn a_block_change_after_a_chunk_lands_after_it_and_an_unload_after_a_load() {
     let src = source(true);
     let (pipe, mut remote) = playing();
     let mut world = client(true, 0);
-    let top = src.chunk(0, 0).unwrap().height_map[0];
-    let change = mc_net::packets_gen::BlockUpdate { x: 0, y: top + 2, z: 0, block: 20, metadata: 0 };
+    let change = mc_net::packets_gen::BlockUpdate { x: 0, y: 120, z: 0, block: 20, metadata: 0 };
     let mut stream = wire(&bulk(&src, &[(0, 0), (1, 0)]));
     stream.extend(wire(&change));
     stream.extend(wire(&mc_server::data::chunk_packet(&src, 1, 0, true, 0)));
@@ -236,14 +235,14 @@ fn a_block_change_after_a_chunk_lands_after_it_and_an_unload_after_a_load() {
         all.extend(ev);
         if frame == 0 {
             assert_eq!(loaded(&all), vec![(0, 0)], "one column in the first frame");
-            seen_change_before_second_column = world.get_block(0, top + 2, 0) == 20;
+            seen_change_before_second_column = world.get_block(0, 120, 0) == 20;
         }
         if remote.queue.is_empty() {
             break;
         }
     }
     assert!(!seen_change_before_second_column, "the block change waits behind the second column");
-    assert_eq!(world.get_block(0, top + 2, 0), 20, "the block change landed");
+    assert_eq!(world.get_block(0, 120, 0), 20, "the block change landed");
     assert!(world.chunk(0, 0).is_some() && world.chunk(1, 0).is_none(), "the unload came after the load");
     assert_eq!(loaded(&all), vec![(0, 0), (1, 0)]);
     assert!(matches!(all.last(), Some(Event::ChunkUnloaded(1, 0))), "{:?}", all.len());
@@ -254,8 +253,7 @@ fn between_ticks_only_chunk_packets_go_in_and_everything_else_waits_for_the_tick
     let src = source(true);
     let (pipe, mut remote) = playing();
     let mut world = client(true, 0);
-    let top = src.chunk(0, 0).unwrap().height_map[0];
-    let change = mc_net::packets_gen::BlockUpdate { x: 0, y: top + 2, z: 0, block: 20, metadata: 0 };
+    let change = mc_net::packets_gen::BlockUpdate { x: 0, y: 120, z: 0, block: 20, metadata: 0 };
     let mut stream = wire(&bulk(&src, &[(0, 0), (1, 0)]));
     stream.extend(wire(&change));
     stream.extend(wire(&bulk(&src, &[(0, 1)])));
@@ -263,11 +261,11 @@ fn between_ticks_only_chunk_packets_go_in_and_everything_else_waits_for_the_tick
     remote.begin_frame(Duration::MAX);
     let ev = remote.pump_chunks(&mut world);
     assert_eq!(loaded(&ev), vec![(0, 0), (1, 0)], "the packet before the block change is in");
-    assert_eq!(world.get_block(0, top + 2, 0), 0, "the block change is not applied between ticks");
+    assert_eq!(world.get_block(0, 120, 0), 0, "the block change is not applied between ticks");
     assert!(world.chunk(0, 1).is_none(), "the chunk behind the block change waits too");
     let ev = remote.tick(&mut world);
     assert_eq!(loaded(&ev), vec![(0, 1)]);
-    assert_eq!(world.get_block(0, top + 2, 0), 20);
+    assert_eq!(world.get_block(0, 120, 0), 20);
 }
 
 #[test]
@@ -307,19 +305,18 @@ fn the_backlog_stops_the_read_and_nothing_is_lost() {
     let src = source(true);
     let (pipe, mut remote) = playing();
     let mut world = client(true, 0);
-    // three packets of 100 columns (the same four chunks over and over: the packets are valid, the columns are rewrites)
+    // four packets of 100 columns (the same four chunks over and over: the packets are valid, the columns are rewrites)
     let cols: Vec<(i32, i32)> = (0..100).map(|i| COLS[i % 4]).collect();
     let mut stream = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         stream.extend(wire(&bulk(&src, &cols)));
     }
     pipe.feed_client(stream);
     remote.begin_frame(Duration::ZERO);
     let ev = remote.pump_chunks(&mut world);
     assert_eq!(loaded(&ev).len(), 1, "one column for the frame's time");
-    assert!(remote.queue.len() <= 3, "the queue holds the packets read");
-    assert!(remote.queued_columns <= BACKLOG_COLUMNS + 100, "the read stopped at the backlog: {} columns waiting", remote.queued_columns);
-    assert!(remote.queue.len() < 3 || remote.queued_columns <= BACKLOG_COLUMNS + 100);
+    assert_eq!(remote.queue.len(), 3, "the read stopped at the backlog ({} columns waiting): the fourth packet is still in the buffer", remote.queued_columns);
+    assert!(remote.queued_columns <= BACKLOG_COLUMNS + 100);
     // the unread rest is still there for later
     let mut total = loaded(&ev).len();
     for _ in 0..1000 {
@@ -330,8 +327,8 @@ fn the_backlog_stops_the_read_and_nothing_is_lost() {
             break;
         }
     }
-    assert_eq!(total, 300, "every column came in");
-    assert_eq!(remote.chunks_loaded, 300);
+    assert_eq!(total, 400, "every column came in");
+    assert_eq!(remote.chunks_loaded, 400);
 }
 
 #[test]
