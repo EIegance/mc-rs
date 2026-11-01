@@ -332,6 +332,10 @@ pub struct Remote {
     /// The block of the last use packet (15) that named one, and the ticks since it (EXT-SORT-7: a window that opens soon after is that block's).
     last_use: Option<(i32, i32, i32)>,
     use_age: u32,
+    /// `MCRS|Chunks` (HZ-2): the newest chunk batch the server announced this tick, and the one from the tick before (answered now, so the backlog
+    /// it reports has seen the chunks arrive). `None`: nothing to answer (a server without Auto never announces a batch).
+    pace_pending: Option<u32>,
+    pace_ready: Option<u32>,
 }
 
 /// How many ticks after a use packet a window still counts as opened by it.
@@ -431,6 +435,8 @@ impl Remote {
             proto2_off: false,
             last_use: None,
             use_age: 0,
+            pace_pending: None,
+            pace_ready: None,
         }
     }
 
@@ -558,6 +564,17 @@ impl Remote {
         Ok(None)
     }
 
+    /// `MCRS|Chunks` (HZ-2): answers the batch of the tick before with the sections waiting to be meshed and the meshing rate (the game
+    /// publishes them each frame, `chunk_pace_client`), and holds this tick's batch for the next answer.
+    fn pace_answer(&mut self) {
+        if let Some(seq) = self.pace_ready.take() {
+            let (backlog, throughput) = crate::chunk_pace_client::snapshot();
+            let data = mc_net::chunk_pace::encode_ack(&mc_net::chunk_pace::Ack { seq, backlog, throughput });
+            self.conn.send(&CustomPayload { channel: JString::from(mc_net::chunk_pace::CHANNEL), size: data.len() as i32, data: Some(data) });
+        }
+        self.pace_ready = self.pace_pending.take();
+    }
+
     /// `REGISTER` for `MCRS|Skin`, then the upload of our skin sheet when we share one.
     fn register_skin_channel(&mut self, skin: Option<&[u8]>) {
         // (the tests' vanilla-like client skips the announcement but still uploads: the server must drop that)
@@ -573,6 +590,7 @@ impl Remote {
             }
             channels.push(mc_net::biome_channel::CHANNEL);
             channels.push(mc_content::wire::CHANNEL);
+            channels.push(mc_net::chunk_pace::CHANNEL);
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
         }
@@ -761,6 +779,7 @@ impl Remote {
             return ev;
         }
         self.use_age = self.use_age.saturating_add(1);
+        self.pace_answer();
         let mut budget = 4000;
         while budget > 0 {
             let Some(raw) = self.conn.next_packet() else { break };
@@ -1306,6 +1325,12 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_content::wire::CHANNEL {
                     self.content_message(p.data.as_deref());
+                }
+                if p.channel.to_string() == mc_net::chunk_pace::CHANNEL {
+                    // a batch marker (HZ-2): answered with the mesh backlog a tick later (`pace_answer`); anything else is ignored
+                    if let Some(b) = p.data.as_deref().and_then(mc_net::chunk_pace::decode_batch) {
+                        self.pace_pending = Some(b.seq);
+                    }
                 }
                 if p.channel.to_string() == "MC|TrList" {
                     let data = p.data.unwrap_or_default();

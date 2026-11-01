@@ -322,11 +322,11 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_FILL_ORDER"])
         .hint("Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you.")
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
-    slider("chunk_send_rate", Performance, "Chunks Per Tick", 5, 40, 1, "", "12", NextWorld)
+    ends(slider("chunk_send_rate", Performance, "Chunks Per Tick", 5, 40, 1, "", "0", NextWorld), Some(End::Auto), None)
         .integrated("chunk-send-rate")
         .needs("perf_layer")
         .env(&["MC_CHUNK_SEND_RATE"])
-        .hint("The server sends this many chunks a player each tick while the world fills in, so it loads faster; vanilla is 5.")
+        .hint("Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them.")
         .at(U::Performance, "Chunk Loading").cost(C::LowCost),
     // ---- Performance > Optimisations (the same picture, faster; the Vulkan-only ones are in Vulkan > Optimisations) ----
     tog("gl_no_error_context", Optimisations, "No-Error Context", "off", Restart)

@@ -136,6 +136,7 @@ mod modern_f3;
 mod options_screens;
 mod particles;
 mod pick_block;
+mod chunk_pace_client;
 mod pickup_fx;
 mod player;
 mod rd_state;

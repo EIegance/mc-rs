@@ -49,6 +49,7 @@ pub mod ext_net;
 pub mod pick_net;
 pub mod vehicle_net;
 pub mod biome_net;
+pub mod chunk_pace_net;
 pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;
@@ -80,11 +81,25 @@ pub const VANILLA_CHUNK_SEND_RATE: usize = 5;
 pub fn chunk_send_rate_for(setting: i32) -> usize {
     #[cfg(feature = "perf-layer")]
     if mc_core::perf::config().enabled {
-        return setting.clamp(VANILLA_CHUNK_SEND_RATE as i32, 40) as usize;
+        // (0 is Auto: the fixed rate is what a client without `MCRS|Chunks` is sent)
+        return if setting <= 0 { FALLBACK_CHUNK_SEND_RATE } else { setting.clamp(VANILLA_CHUNK_SEND_RATE as i32, 40) as usize };
     }
     let _ = setting;
     VANILLA_CHUNK_SEND_RATE
 }
+/// The fixed rate of a client that cannot ack when `chunk-send-rate` is Auto (the rate before Auto existed).
+pub const FALLBACK_CHUNK_SEND_RATE: usize = 12;
+/// The `Net` field `chunk_send_auto` for the setting: Auto (0) while the performance layer is on.
+pub fn chunk_send_auto_for(setting: i32) -> bool {
+    #[cfg(feature = "perf-layer")]
+    if mc_core::perf::config().enabled {
+        return setting <= 0;
+    }
+    let _ = setting;
+    false
+}
+/// With Auto on a dedicated server: the raw chunk bytes a player may be sent in a tick (about 80 Mbit/s once compressed).
+pub const REMOTE_CHUNK_BYTES_PER_TICK: usize = 1_536 * 1024;
 
 /// `LocalConnection.tick` reads packets while `n-- >= 0` from `n = 2500`: 2501 per tick.
 pub const MEMORY_PACKETS_PER_TICK: usize = 2501;
@@ -202,6 +217,8 @@ pub struct ServerPlayer {
     pub v2: proto2_net::V2Link,
     /// `MCRS|Biomes` (WG-E2): the band biome definitions this client has (see `biome_net`).
     pub biomes: biome_net::BiomeLink,
+    /// `MCRS|Chunks` (HZ-2): the client registered the channel and the send rate its acks adapt (see `chunk_pace_net`).
+    pub pace: chunk_pace_net::PaceLink,
     /// `MCRS|Content` (ST-3): the content packs this client was offered (see `content_net`).
     pub content: content_net::ContentLink,
     pub(crate) content_offer: Option<std::sync::Arc<mc_content::wire::ServerOffer>>,
@@ -271,6 +288,7 @@ impl ServerPlayer {
             skin_uploads: 0,
             v2: Default::default(),
             biomes: Default::default(),
+            pace: Default::default(),
             content: Default::default(),
             content_offer: None,
             last_action_ms: 0,
@@ -378,6 +396,13 @@ pub struct Net {
     /// `chunk-send-rate` (extension): how many chunks a player is sent each tick while its view fills in. [`VANILLA_CHUNK_SEND_RATE`] (5) is vanilla and what
     /// a bare `Net` has; the hosts set [`chunk_send_rate_for`] of the setting.
     pub chunk_send_rate: usize,
+    /// `chunk-send-rate` Auto (HZ-2): a client that registered `MCRS|Chunks` is sent chunks by its acks ([`chunk_send_auto_for`]); `chunk_send_rate` is
+    /// the fixed rate for the others. A bare `Net` is not paced.
+    pub chunk_send_auto: bool,
+    /// With Auto: the most raw (uncompressed) chunk bytes a player is sent in a tick, for a thin link (0: no cap, the integrated server).
+    pub chunk_bytes_cap: usize,
+    /// The raw bytes of the chunks the last bulk packet carried (what the pacer measures a chunk by).
+    pub(crate) chunks_raw_last: usize,
     /// `announce-achievements` (EXT-ACH, extension, default off): a first achievement is announced in chat (`achievement_ext.rs`).
     pub announce_achievements: bool,
     /// `stats-survival-only` (STATS-SURVIVAL, extension, default off): the statistics of a player who is not in survival do not count (`stats_survival.rs`).
@@ -535,6 +560,9 @@ impl Net {
             block_source: None,
             share_skins: true,
             chunk_send_rate: VANILLA_CHUNK_SEND_RATE,
+            chunk_send_auto: false,
+            chunk_bytes_cap: 0,
+            chunks_raw_last: 0,
             announce_achievements: false,
             stats_survival_only: false,
             ench_config: None,
@@ -1052,7 +1080,8 @@ impl Net {
         if !self.players[idx].pending_chunks.is_empty() {
             let mut list: Vec<(i32, i32)> = Vec::new();
             let mut entities: Vec<(i32, i32, i32)> = Vec::new();
-            let rate = self.chunk_send_rate.max(1);
+            // (HZ-2: with Auto and a client that acks, the rate follows its acks and may be 0 for a tick)
+            let rate = self.pace_budget(idx);
             while !self.players[idx].pending_chunks.is_empty() && list.len() < rate {
                 let pos = self.players[idx].pending_chunks.remove(0);
                 if world.is_chunk_loaded_at(pos.0, pos.1) {
@@ -1067,9 +1096,13 @@ impl Net {
                 #[cfg(not(feature = "perf-layer"))]
                 let sent = false;
                 if !sent {
-                    let pkt = data::chunks_packet(world, &list);
+                    let (mut pkt, all) = data::chunks_packet_parts(world, &list);
+                    self.chunks_raw_last = all.len();
+                    data::finish_chunks_packet(&mut pkt, data::deflate_into_input_sized(&all));
                     self.send(idx, tick, &pkt);
                 }
+                let raw = self.chunks_raw_last;
+                self.pace_sent(idx, list.len(), raw);
                 for (x, y, z) in entities {
                     if let Some(pkt) = data::block_entity_packet(world, x, y, z) {
                         self.send(idx, tick, pkt.as_ref());
