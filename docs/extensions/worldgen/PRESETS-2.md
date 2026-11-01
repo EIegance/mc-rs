@@ -439,3 +439,9 @@ Questions (recommendation first):
 2. Beta Lands grass colour: per-biome colours first (recommended), per-column beta shades in a later slice.
 3. Presets: each region as its own preset plus "Wonders" with all of them (recommended), or only "Wonders".
 4. Studio fallback: keep the GL viewport for PCs without Vulkan (recommended), or Vulkan only.
+
+## 9. User answers (2026-11-01)
+1. Region rarity: the recommended rates as defaults, and keep every rate configurable in the Studio.
+2. Beta Lands grass colour: per-biome colours first (per-column Beta shading later).
+3. Presets: each region as its own preset plus "Wonders" with all of them.
+4. Studio viewport: **Vulkan only** - drop the OpenGL viewer (no GL fallback).
