@@ -17,6 +17,7 @@ mc-jvm = { version = "0.1.0", path = "../mc-jvm" }
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
 # SRV-UPDATE: `--apply-update` installs a staged update
 mc-update = { path = "../mc-update" }
+portable-import = { path = "../portable-import" }
 png = "0.18.1"
 rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }

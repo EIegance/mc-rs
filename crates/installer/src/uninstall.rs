@@ -4,6 +4,7 @@
 
 use crate::install::{read_info, UNINSTALLER};
 use crate::os::Os;
+pub use portable_import::dir_size;
 use mc_update::suite::{self, SuiteManifest, DATA_DIR, INSTALLED_MANIFEST, INSTALLED_SIGNATURE, INSTALL_INFO, STAGING_DIR};
 use std::path::{Path, PathBuf};
 
@@ -39,17 +40,6 @@ fn local(dir: &Path, rel: &str) -> PathBuf {
 pub fn record_files(dir: &Path) -> Option<Vec<String>> {
     let m: SuiteManifest = serde_json::from_slice(&std::fs::read(dir.join(INSTALLED_MANIFEST)).ok()?).ok()?;
     Some(m.files.into_iter().map(|f| f.path).filter(|p| suite::valid_path(p)).collect())
-}
-
-pub fn dir_size(p: &Path) -> u64 {
-    let Ok(md) = std::fs::symlink_metadata(p) else { return 0 };
-    if md.is_file() {
-        return md.len();
-    }
-    if !md.is_dir() {
-        return 0;
-    }
-    std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| dir_size(&e.path())).sum()).unwrap_or(0)
 }
 
 fn remove_file_force(p: &Path) -> std::io::Result<()> {

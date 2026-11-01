@@ -131,3 +131,13 @@ fn cleanup_removes_the_helper_and_the_empty_staging_but_keeps_resumable_blobs() 
     assert!(inst.join(".staging/blobs/abc.part").is_file());
     assert!(staged_path(&inst, "mc-launcher.exe").is_file(), "a staged launcher that was not installed is kept");
 }
+
+#[test]
+fn an_elevated_helper_starts_the_new_launcher_through_explorer_and_a_normal_one_directly() {
+    let target = Path::new("C:/Program Files/X/mc-launcher.exe");
+    let (prog, args) = restart_invocation(target, false);
+    assert_eq!((prog.as_path(), args.len()), (target, 0));
+    let (prog, args) = restart_invocation(target, true);
+    assert_eq!(prog, PathBuf::from("explorer.exe"));
+    assert_eq!(args, [target.as_os_str().to_owned()]);
+}

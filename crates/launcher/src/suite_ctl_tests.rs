@@ -318,3 +318,59 @@ fn sizes_read_like_a_download_dialog() {
     assert_eq!(size_text(1536), "1.5 KB");
     assert_eq!(size_text(200 << 20), "200.0 MB");
 }
+
+// ---- INST polish: the elevated update step of a Program Files install (elevated_update.rs) ----
+
+#[test]
+fn the_elevated_step_installs_like_the_normal_path_and_starts_the_helper_for_a_new_launcher() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = install_v1(d.path(), true);
+    let m2 = manifest("0.6.2", &V2, "n");
+    let host = host_with(&d.path().join("host"), &m2, &V2);
+    let base = base_url(&host.base).unwrap();
+    let mut helper_calls: Vec<(String, String)> = Vec::new();
+    let staged = crate::elevated_update::elevated_inner(&inst, &base, Some(&key()), Some("mc-launcher.exe"), &mut |rel, sha| {
+        helper_calls.push((rel.to_string(), sha.to_string()));
+        Ok(())
+    })
+    .unwrap();
+    assert!(staged, "the launcher's own file changed: the helper must run");
+    assert_eq!(helper_calls, [("mc-launcher.exe".to_string(), sha::hex(&sha::sha256(b"launcher v2")))]);
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v2 NEW");
+    assert_eq!(std::fs::read(inst.join("data/saves/w/level.dat")).unwrap(), b"PRECIOUS");
+    assert_eq!(suite::read_installed(&inst, Some(&key())).unwrap().manifest.version, "0.6.2", "the record is written by the elevated step");
+    // the helper (here: the test) swaps the staged launcher in; then nothing is left to do and no helper starts
+    let sha_new = sha::hex(&sha::sha256(b"launcher v2"));
+    let mut restart = |_: &Path| Ok(());
+    let mut env = crate::self_update::Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1) };
+    crate::self_update::apply(&inst, "mc-launcher.exe", &sha_new, &mut env).unwrap();
+    let again = crate::elevated_update::elevated_inner(&inst, &base, Some(&key()), Some("mc-launcher.exe"), &mut |_, _| panic!("no helper for an up-to-date install"));
+    assert_eq!(again, Ok(false));
+}
+
+#[test]
+fn the_elevated_step_without_a_launcher_change_starts_no_helper_and_refuses_bad_input() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = install_v1(d.path(), true);
+    // the launcher file is the same in both versions
+    let v2: [(&str, &[u8]); 3] = [("mc-launcher.exe", b"launcher v1"), ("mc-client.exe", b"client v2 NEW"), ("old/gone.txt", b"gone soon")];
+    let m2 = manifest("0.6.2", &v2, "");
+    let host = host_with(&d.path().join("host"), &m2, &v2);
+    let base = base_url(&host.base).unwrap();
+    let no_helper = &mut |_: &str, _: &str| -> Result<(), String> { panic!("no helper") };
+    // a build without a key, a host signed by someone else: errors with a reason, nothing touched
+    let inst2 = install_v1(&d.path().join("two"), true);
+    assert!(crate::elevated_update::elevated_inner(&inst2, &base, None, None, no_helper).unwrap_err().contains("no update key"));
+    let other = ed25519::public_key(&[1; 32]);
+    assert!(crate::elevated_update::elevated_inner(&inst2, &base, Some(&other), None, no_helper).is_err());
+    assert_eq!(std::fs::read(inst2.join("mc-client.exe")).unwrap(), b"client v1");
+    assert_eq!(crate::elevated_update::elevated_inner(&inst, &base, Some(&key()), Some("mc-launcher.exe"), no_helper), Ok(false));
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v2 NEW");
+    drop(host);
+    assert!(crate::elevated_update::elevated_inner(&inst2, &base, Some(&key()), None, no_helper).is_err(), "nobody listening");
+    // a helper that cannot start is reported (the files are in; a second try finishes the launcher)
+    let host2 = host_with(&d.path().join("host2"), &manifest("0.6.3", &V2, ""), &V2);
+    let base2 = base_url(&host2.base).unwrap();
+    let e = crate::elevated_update::elevated_inner(&inst2, &base2, Some(&key()), Some("mc-launcher.exe"), &mut |_, _| Err("no copy".into())).unwrap_err();
+    assert!(e.contains("could not replace itself") && e.contains("no copy"), "{e}");
+}
