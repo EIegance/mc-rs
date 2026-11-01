@@ -86,7 +86,7 @@ impl FarSet {
     /// Whether this tick looks at the render distance and the far chunks (every 20th call).
     pub fn due(&mut self) -> bool {
         self.age += 1;
-        self.age % 20 == 0
+        self.age.is_multiple_of(20)
     }
 }
 
