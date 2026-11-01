@@ -120,16 +120,18 @@ pub fn convert(ctx: &egui::Context, full: &mut egui::FullOutput) -> FrameWork {
     let ppp = full.pixels_per_point;
     let screen = ctx.content_rect();
     let mut ui = UiFrame { pixels_per_point: ppp, size_points: [screen.width(), screen.height()], ..UiFrame::default() };
-    for (id, delta) in &full.textures_delta.set {
-        let egui::ImageData::Color(img) = &delta.image;
-        let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-        ui.tex_sets.push(TexSet {
-            id: texture_key(*id),
-            pos: delta.pos.map(|p| [p[0] as u32, p[1] as u32]),
-            size: [img.width() as u32, img.height() as u32],
-            rgba,
-            linear: delta.options.magnification == egui::TextureFilter::Linear,
-        });
+    for (id, deltas) in &full.textures_delta.set {
+        for delta in deltas {
+            let egui::ImageData::Color(img) = &delta.image;
+            let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+            ui.tex_sets.push(TexSet {
+                id: texture_key(*id),
+                pos: delta.pos.map(|p| [p[0] as u32, p[1] as u32]),
+                size: [img.width() as u32, img.height() as u32],
+                rgba,
+                linear: delta.options.magnification == egui::TextureFilter::Linear,
+            });
+        }
     }
     ui.tex_frees = full.textures_delta.free.iter().map(|id| texture_key(*id)).collect();
     let shapes = std::mem::take(&mut full.shapes);

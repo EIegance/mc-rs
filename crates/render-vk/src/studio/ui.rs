@@ -35,8 +35,9 @@ struct SlotBuffers {
 enum Retired {
     Tex(Tex),
     Set(vk::DescriptorSet),
-    Staging(HostBuffer),
-    Buffers(SlotBuffers),
+    /// (kept alive until the frames that read them are done; never read)
+    Staging(#[allow(dead_code)] HostBuffer),
+    Buffers(#[allow(dead_code)] SlotBuffers),
 }
 
 pub struct UiPainter {

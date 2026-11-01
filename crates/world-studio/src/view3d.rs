@@ -3,7 +3,7 @@
 //! and an orbit / fly / isometric camera.
 //!
 //! The pieces: `gen3d` makes the blocks (raw first, then decorated, stage-aware), `mesh` turns them into triangles on a worker
-//! pool, `gl3d` draws them in an egui paint callback, `camera` moves the eye. This file feeds them from the UI and keeps the
+//! pool, `vk3d` queues them to the Vulkan host, which draws them where the egui paint callback sits (ST-VK), `camera` moves the eye. This file feeds them from the UI and keeps the
 //! data between frames. Chunks arrive one by one and the mesh is made again at most every 120 ms while they do.
 
 use std::collections::HashMap;
@@ -805,6 +805,7 @@ impl View3d {
 
         egui::CollapsingHeader::new("View options").default_open(true).show(ui, |ui| self.controls(ui));
         self.gz_focus = input.gizmo.as_ref().map_or(gizmo::Focus::None, |g| g.focus);
+        self.feed_far(input, &ctx, (self.region.cx0 * 16, self.region.cz0 * 16));
         self.viewport(ui, &ctx, pick, input.gizmo.as_ref());
         self.status(ui);
         let busy = self.gen.running || self.blend.running || self.mesher.as_ref().is_some_and(|m| m.busy) || self.data_rev != self.meshed_rev || self.renderer.pending() > 0;
@@ -1108,7 +1109,6 @@ impl View3d {
             let n = self.region.width();
             params.far = Some(render_vk::studio::FarParams { fog: (reach * 0.55, reach * 0.98), near: [anchor.0, anchor.1, anchor.0 + n, anchor.1 + n] });
         }
-        self.feed_far(input, &ctx, anchor);
         painter.add(self.renderer.callback(rect, params));
         gizmo::draw(&painter, &mvp, rect, &handles, &self.gz);
         if let Some(p) = pick.as_deref().filter(|p| p.open) {
@@ -1165,11 +1165,12 @@ impl View3d {
             }
             return;
         }
-        let feed = self.far.get_or_insert_with(FarFeed::new);
+        let bias = self.bias() as f32;
         let (eye, _, _) = self.cam.view();
+        let feed = self.far.get_or_insert_with(FarFeed::new);
         let cam = [eye[0] + anchor.0 as f32, eye[2] + anchor.1 as f32];
         let renderer = &self.renderer;
-        if feed.update(&mut |u| renderer.push_far(u), input.seed, input.hash, input.gen, want, cam, self.bias() as f32) {
+        if feed.update(&mut |u| renderer.push_far(u), input.seed, input.hash, input.gen, want, cam, bias) {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }

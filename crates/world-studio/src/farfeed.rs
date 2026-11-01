@@ -11,7 +11,7 @@ use mc_worldgen_config::GenConfig;
 use render_vk::studio::proj::{self, ClipLevel, CLIP_SIZE};
 use render_vk::studio::FarUpload;
 
-use crate::map::{self, ChunkRect, MapEngine};
+use crate::map::{ChunkRect, MapEngine};
 
 /// Texel spacing of the finest level in blocks.
 pub const BASE_SPACING: u32 = 8;
