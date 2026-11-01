@@ -1330,6 +1330,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "installer"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "mc-update",
+ "png",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "winresource",
+ "zip",
+]
+
+[[package]]
 name = "itertools"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
