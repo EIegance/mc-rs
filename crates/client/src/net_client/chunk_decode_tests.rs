@@ -82,7 +82,6 @@ fn digest(c: &Chunk) -> Vec<(String, Vec<u8>)> {
     d.push(("precipitation".into(), c.precipitation_height.iter().flat_map(|h| h.to_le_bytes()).collect()));
     d.push(("lowest".into(), c.lowest_height.to_le_bytes().to_vec()));
     d.push(("border light".into(), c.next_border_light_check.to_le_bytes().to_vec()));
-    d.push(("rev".into(), c.rev.to_le_bytes().to_vec()));
     d.push(("ext".into(), vec![c.ext.is_some() as u8]));
     d.push(("bounds".into(), [c.bounds().min_y.to_le_bytes(), c.bounds().max_y.to_le_bytes()].concat()));
     d

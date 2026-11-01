@@ -215,11 +215,11 @@ pub fn insert_column(world: &mut World, p: &WorldChunks, i: usize, built: Option
     if now != env || world.chunk(cx, cz).is_some() {
         return apply_column(world, p, i);
     }
-    // (`apply_column`: the chunk goes in empty, then `chunk_mut` - one revision - writes the data, and a chunk outside the overworld has its border-light checks started)
+    // (`apply_column`: the chunk goes in empty and is written afterwards, and a chunk outside the overworld has its border-light checks started. The
+    // chunk map gives the chunk its own revision as it goes in, so a chunk that was in before never shares one with this.)
     if world.dimension != 0 {
         chunk.next_border_light_check = 0;
     }
-    chunk.touch();
     world.insert_chunk(chunk);
     crate::frame_log::count("#chunks_in", 1);
     crate::frame_log::span("chunk_light", || crate::client_light::on_chunk_loaded(world, cx, cz));
