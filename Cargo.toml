@@ -30,3 +30,17 @@ debug = 0
 
 [profile.release.package.server-manager]
 debug = 0
+
+[profile.dist]
+# Player builds only (tools/scripts/package_personal.py, `cargo build --profile dist`): release plus thin LTO and one
+# codegen unit for speed. Tests, preland, verify and screens keep release. Crash-report debug info is inherited from
+# release (debug = 1); the two package overrides below repeat release's (package overrides are not inherited).
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+
+[profile.dist.package.launcher]
+debug = 0
+
+[profile.dist.package.server-manager]
+debug = 0
