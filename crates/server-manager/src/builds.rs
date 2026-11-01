@@ -1,0 +1,477 @@
+//! INST-2: the store of published suite builds (the "Builds" page; design: `docs/extensions/installer/PLAN.md`).
+//!
+//! ```text
+//! <app dir>/published/blobs/<sha256>            content-addressed files, shared between versions
+//! <app dir>/published/versions/<name>/manifest.json + manifest.sig     one folder per version, `<version>-<commit8>`
+//! <app dir>/published/current.txt               the name of the version the host serves
+//! <app dir>/published/setup.exe                 (INST-4) the web setup, when one was put there
+//! ```
+//!
+//! A source is a suite folder as `package_personal.py` writes it (`dist/suite-<version>-<commit8>/`: `manifest.json`, `manifest.sig`,
+//! `files/<sha256>`). Publishing checks the manifest's signature against the committed public key, then every blob (present, size, sha256)
+//! and only then makes the version visible; the last [`KEEP`] versions stay, blobs no kept version lists are deleted.
+
+use mc_update::sha::hex;
+use mc_update::suite::{self, SuiteManifest, SuiteVerified};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+/// Versions kept in the store (the current one is always among them).
+pub const KEEP: usize = 3;
+pub const STORE_DIR: &str = "published";
+const CURRENT_FILE: &str = "current.txt";
+/// The web setup of INST-4 (served at `/setup.exe` when present).
+pub const SETUP_FILE: &str = "setup.exe";
+
+/// One published version, as the page lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Folder name: `<version>-<commit8>`.
+    pub name: String,
+    pub version: String,
+    pub commit: String,
+    pub created: String,
+    pub files: usize,
+    pub bytes: u64,
+    pub notes: String,
+    pub current: bool,
+}
+
+/// What a publish did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Published {
+    pub name: String,
+    pub files: usize,
+    /// Blobs copied (the others were already in the store).
+    pub new_blobs: usize,
+    pub new_bytes: u64,
+    /// Versions removed to keep [`KEEP`].
+    pub pruned: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Store {
+    root: PathBuf,
+}
+
+/// A name that is safe as a folder: letters, digits, `.`, `-`, `_`.
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).take(40).collect()
+}
+
+pub fn version_name(m: &SuiteManifest) -> Option<String> {
+    let (v, c) = (clean(&m.version), clean(&m.commit));
+    if v.is_empty() || v.starts_with('.') {
+        return None;
+    }
+    Some(if c.is_empty() { v } else { format!("{v}-{c}") })
+}
+
+/// A blob name: exactly 64 lowercase hex digits (nothing else can reach the file system).
+pub fn is_blob_name(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl Store {
+    pub fn new(app_dir: &Path) -> Self {
+        Self { root: app_dir.join(STORE_DIR) }
+    }
+
+    #[cfg(test)]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn blobs(&self) -> PathBuf {
+        self.root.join("blobs")
+    }
+
+    fn versions(&self) -> PathBuf {
+        self.root.join("versions")
+    }
+
+    /// The file of a blob, when `sha` is a valid name and the store has it.
+    pub fn blob_path(&self, sha: &str) -> Option<PathBuf> {
+        if !is_blob_name(sha) {
+            return None;
+        }
+        let p = self.blobs().join(sha);
+        p.is_file().then_some(p)
+    }
+
+    /// `setup.exe` of INST-4, when there is one.
+    pub fn setup_path(&self) -> Option<PathBuf> {
+        let p = self.root.join(SETUP_FILE);
+        p.is_file().then_some(p)
+    }
+
+    pub fn current_name(&self) -> Option<String> {
+        let t = fs::read_to_string(self.root.join(CURRENT_FILE)).ok()?;
+        let n = t.trim();
+        (!n.is_empty() && n == clean(n) && self.versions().join(n).join(suite::MANIFEST_FILE).is_file()).then(|| n.to_string())
+    }
+
+    /// The bytes of `manifest.json` and `manifest.sig` of the current version.
+    pub fn current_manifest(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+        let d = self.versions().join(self.current_name()?);
+        Some((fs::read(d.join(suite::MANIFEST_FILE)).ok()?, fs::read(d.join(suite::SIGNATURE_FILE)).ok()?))
+    }
+
+    pub fn set_current(&self, name: &str) -> Result<(), String> {
+        if name != clean(name) || !self.versions().join(name).join(suite::MANIFEST_FILE).is_file() {
+            return Err(format!("There is no published version {name}."));
+        }
+        fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
+        let tmp = self.root.join("current.tmp");
+        fs::write(&tmp, name).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, self.root.join(CURRENT_FILE)).map_err(|e| e.to_string())
+    }
+
+    fn read_entry(&self, name: &str, current: Option<&str>) -> Option<Entry> {
+        let bytes = fs::read(self.versions().join(name).join(suite::MANIFEST_FILE)).ok()?;
+        let m: SuiteManifest = serde_json::from_slice(&bytes).ok()?;
+        Some(Entry {
+            name: name.to_string(),
+            version: m.version,
+            commit: m.commit,
+            created: m.created,
+            files: m.files.len(),
+            bytes: m.files.iter().map(|f| f.size).sum(),
+            notes: m.notes,
+            current: current == Some(name),
+        })
+    }
+
+    /// Published versions, newest first (by build time, then name).
+    pub fn list(&self) -> Vec<Entry> {
+        let current = self.current_name();
+        let mut v: Vec<Entry> = fs::read_dir(self.versions())
+            .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).filter_map(|e| self.read_entry(&e.file_name().to_string_lossy(), current.as_deref())).collect())
+            .unwrap_or_default();
+        v.sort_by(|a, b| (b.created.as_str(), b.name.as_str()).cmp(&(a.created.as_str(), a.name.as_str())));
+        v
+    }
+
+    /// Publishes the suite folder `src`: verifies, copies the blobs the store lacks, makes the version visible and current, prunes.
+    /// `progress` gets (bytes done, bytes to copy) while blobs are copied.
+    pub fn publish(&self, src: &Path, pubkey: Option<&[u8; 32]>, progress: &mut dyn FnMut(u64, u64)) -> Result<Published, String> {
+        let v: SuiteVerified = suite::read_dir_verified(src, pubkey).map_err(|e| format!("{}: not published: {e}", src.display()))?;
+        let m = &v.manifest;
+        let name = version_name(m).ok_or_else(|| "The manifest has no usable version.".to_string())?;
+        fs::create_dir_all(self.blobs()).map_err(|e| e.to_string())?;
+        // every blob must be in the source with the signed size before anything is copied
+        let mut wanted: Vec<(&str, u64)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for f in &m.files {
+            if !seen.insert(f.sha256.as_str()) {
+                continue;
+            }
+            let p = src.join("files").join(&f.sha256);
+            if !self.blobs().join(&f.sha256).is_file() {
+                let md = fs::metadata(&p).map_err(|_| format!("{}: the folder has no file for {} (files/{}).", src.display(), f.path, f.sha256))?;
+                if md.len() != f.size {
+                    return Err(format!("{}: files/{} is {} bytes, the manifest says {} ({}).", src.display(), f.sha256, md.len(), f.size, f.path));
+                }
+                wanted.push((f.sha256.as_str(), f.size));
+            }
+        }
+        let total: u64 = wanted.iter().map(|(_, s)| s).sum();
+        let mut done = 0u64;
+        for (sha, _) in &wanted {
+            copy_blob(&src.join("files").join(sha), &self.blobs().join(sha), sha, &mut |n| {
+                done += n;
+                progress(done, total);
+            })?;
+        }
+        // the version becomes visible in one rename, after its blobs are all in place
+        fs::create_dir_all(self.versions()).map_err(|e| e.to_string())?;
+        let tmp = self.versions().join(format!(".tmp-{name}"));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        fs::write(tmp.join(suite::MANIFEST_FILE), &v.manifest_bytes).map_err(|e| e.to_string())?;
+        fs::write(tmp.join(suite::SIGNATURE_FILE), v.signature).map_err(|e| e.to_string())?;
+        let dest = self.versions().join(&name);
+        let _ = fs::remove_dir_all(&dest);
+        fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+        self.set_current(&name)?;
+        let pruned = self.prune();
+        Ok(Published { name, files: m.files.len(), new_blobs: wanted.len(), new_bytes: total, pruned })
+    }
+
+    /// Keeps the current version and the newest others up to [`KEEP`]; deletes the rest and every blob no kept version lists.
+    pub fn prune(&self) -> Vec<String> {
+        let current = self.current_name();
+        let list = self.list();
+        let mut keep: Vec<&Entry> = list.iter().filter(|e| e.current).collect();
+        for e in &list {
+            if keep.len() >= KEEP {
+                break;
+            }
+            if !e.current {
+                keep.push(e);
+            }
+        }
+        let keep_names: BTreeSet<&str> = keep.iter().map(|e| e.name.as_str()).collect();
+        let mut pruned = Vec::new();
+        for e in &list {
+            if !keep_names.contains(e.name.as_str()) && Some(&e.name) != current.as_ref() {
+                let _ = fs::remove_dir_all(self.versions().join(&e.name));
+                pruned.push(e.name.clone());
+            }
+        }
+        self.collect_garbage();
+        pruned
+    }
+
+    /// Deletes blobs (and half-copied `.part` files) that no version in the store lists.
+    fn collect_garbage(&self) {
+        let mut used = BTreeSet::new();
+        if let Ok(rd) = fs::read_dir(self.versions()) {
+            for e in rd.flatten() {
+                if let Ok(b) = fs::read(e.path().join(suite::MANIFEST_FILE)) {
+                    if let Ok(m) = serde_json::from_slice::<SuiteManifest>(&b) {
+                        used.extend(m.files.into_iter().map(|f| f.sha256));
+                    }
+                }
+            }
+        }
+        if let Ok(rd) = fs::read_dir(self.blobs()) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if !used.contains(&n) {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+}
+
+/// Copies `src` to `dest` through `dest.part`, checking the sha256 on the way; a wrong file is never left in the store.
+fn copy_blob(src: &Path, dest: &Path, sha: &str, on_bytes: &mut dyn FnMut(u64)) -> Result<(), String> {
+    let part = dest.with_extension("part");
+    let result = (|| -> std::io::Result<String> {
+        let mut input = fs::File::open(src)?;
+        let mut out = fs::File::create(&part)?;
+        let mut h = mc_update::sha::Sha256::new();
+        let mut buf = vec![0u8; 1 << 17];
+        loop {
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+            out.write_all(&buf[..n])?;
+            on_bytes(n as u64);
+        }
+        out.flush()?;
+        Ok(hex(&h.finish()))
+    })();
+    match result {
+        Ok(got) if got == sha => fs::rename(&part, dest).map_err(|e| e.to_string()),
+        Ok(_) => {
+            let _ = fs::remove_file(&part);
+            Err(format!("{}: its content does not match its name (damaged copy?). Nothing was published.", src.display()))
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            Err(format!("{}: {e}", src.display()))
+        }
+    }
+}
+
+// ---- finding a source ----
+
+/// A suite folder: has `manifest.json` and `manifest.sig`.
+pub fn is_suite_dir(p: &Path) -> bool {
+    p.join(suite::MANIFEST_FILE).is_file() && p.join(suite::SIGNATURE_FILE).is_file()
+}
+
+/// The newest `suite-*` folder directly in `dir` (by the modified time of its manifest).
+pub fn newest_suite_in(dir: &Path) -> Option<PathBuf> {
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("suite-") && is_suite_dir(&e.path()))
+        .max_by_key(|e| fs::metadata(e.path().join(suite::MANIFEST_FILE)).and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
+}
+
+/// The default source: the newest `dist/suite-*` in the configured folder, else in `dist/` next to the manager or above it (or the working
+/// directory's ancestors: a source checkout).
+pub fn default_source(configured: &str, app_dir: &Path) -> Option<PathBuf> {
+    let c = configured.trim();
+    if !c.is_empty() {
+        let p = PathBuf::from(c);
+        return if is_suite_dir(&p) { Some(p) } else { newest_suite_in(&p).or_else(|| newest_suite_in(&p.join("dist"))) };
+    }
+    let mut starts = vec![app_dir.to_path_buf()];
+    if let Ok(cwd) = std::env::current_dir() {
+        starts.push(cwd);
+    }
+    starts.iter().flat_map(|s| s.ancestors().map(Path::to_path_buf).collect::<Vec<_>>()).find_map(|d| newest_suite_in(&d.join("dist")).or_else(|| newest_suite_in(&d)))
+}
+
+/// What the user picked, as a suite folder: a suite folder itself, a folder holding `suite-*` folders (`dist/`), or the `package_personal` zip
+/// (`mc164-rust-personal-v<version>-<commit8>.zip`; the signed suite folder is written next to it, not inside it).
+pub fn resolve_source(picked: &Path) -> Result<PathBuf, String> {
+    if picked.is_dir() {
+        if is_suite_dir(picked) {
+            return Ok(picked.to_path_buf());
+        }
+        return newest_suite_in(picked).or_else(|| newest_suite_in(&picked.join("dist"))).ok_or_else(|| format!("{} is not a suite folder (no manifest.json + manifest.sig) and has no suite-* folder.", picked.display()));
+    }
+    let is_zip = picked.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    if !is_zip {
+        return Err("Pick a suite folder (dist/suite-...) or the package_personal zip.".into());
+    }
+    let stem = picked.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let tail = stem.rsplit_once("-v").map(|(_, t)| t.to_string()).ok_or_else(|| "That zip is not a package_personal zip (mc164-rust-personal-v<version>-<commit>.zip).".to_string())?;
+    let dir = picked.parent().unwrap_or(Path::new(".")).join(format!("suite-{tail}"));
+    if is_suite_dir(&dir) {
+        Ok(dir)
+    } else {
+        Err(format!("The zip's signed suite folder {} is not next to it. Build again with package_personal.py (it writes both), or pick the folder.", dir.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_update::suite::testing::{manifest_for, write_host_dir};
+    use mc_update::ed25519;
+
+    const SEED: [u8; 32] = [31; 32];
+
+    fn key() -> [u8; 32] {
+        ed25519::public_key(&SEED)
+    }
+
+    fn make_src(dir: &Path, name: &str, version: &str, created: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let mut m = manifest_for(version, files);
+        m.created = created.into();
+        let d = dir.join(name);
+        write_host_dir(&d, &SEED, &m, files);
+        d
+    }
+
+    fn publish(s: &Store, src: &Path) -> Result<Published, String> {
+        s.publish(src, Some(&key()), &mut |_, _| {})
+    }
+
+    #[test]
+    fn publishing_verifies_copies_and_marks_current() {
+        let t = tempfile::tempdir().unwrap();
+        let src = make_src(t.path(), "suite-0.7.1-abcd1234", "0.7.1", "2026-10-31T10:00:00Z", &[("a.exe", b"aaa"), ("b/c.txt", b"ccc"), ("dup.txt", b"aaa")]);
+        let s = Store::new(&t.path().join("app"));
+        assert!(s.list().is_empty() && s.current_name().is_none() && s.current_manifest().is_none());
+        let p = publish(&s, &src).unwrap();
+        assert_eq!((p.name.as_str(), p.files, p.new_blobs, p.new_bytes), ("0.7.1-abcd1234", 3, 2, 6), "two distinct blobs");
+        assert_eq!(s.current_name().as_deref(), Some("0.7.1-abcd1234"));
+        let (m, sig) = s.current_manifest().unwrap();
+        assert!(suite::verify(&m, &sig, Some(&key())).is_ok());
+        let l = s.list();
+        assert_eq!(l.len(), 1);
+        assert!(l[0].current && l[0].files == 3 && l[0].version == "0.7.1");
+        let sha = mc_update::sha::hex(&mc_update::sha::sha256(b"aaa"));
+        assert_eq!(fs::read(s.blob_path(&sha).unwrap()).unwrap(), b"aaa");
+        // publishing again copies nothing new
+        assert_eq!(publish(&s, &src).unwrap().new_blobs, 0);
+    }
+
+    #[test]
+    fn a_wrong_key_a_tampered_manifest_and_damaged_blobs_publish_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        let files: [(&str, &[u8]); 2] = [("a.exe", b"aaa"), ("b.txt", b"bbb")];
+        let src = make_src(t.path(), "suite-1-x", "1", "2026-10-31T10:00:00Z", &files);
+        assert!(s.publish(&src, Some(&ed25519::public_key(&[1; 32])), &mut |_, _| {}).unwrap_err().contains("not signed"), "another key");
+        assert!(s.publish(&src, None, &mut |_, _| {}).is_err(), "a build without a key");
+        // a blob replaced by other bytes of the same length
+        let sha = mc_update::sha::hex(&mc_update::sha::sha256(b"bbb"));
+        fs::write(src.join("files").join(&sha), b"BBB").unwrap();
+        assert!(publish(&s, &src).unwrap_err().contains("does not match"));
+        // a missing blob and a wrong size
+        fs::write(src.join("files").join(&sha), b"bb").unwrap();
+        assert!(publish(&s, &src).unwrap_err().contains("bytes"));
+        fs::remove_file(src.join("files").join(&sha)).unwrap();
+        assert!(publish(&s, &src).unwrap_err().contains("no file for"));
+        // a manifest edited after signing
+        let mf = src.join("manifest.json");
+        let t2 = fs::read_to_string(&mf).unwrap().replace("test build", "evil build");
+        fs::write(&mf, t2).unwrap();
+        assert!(publish(&s, &src).is_err());
+        assert!(s.list().is_empty() && s.current_name().is_none(), "nothing became visible");
+        assert!(fs::read_dir(s.blobs()).unwrap().flatten().all(|e| e.path().extension().is_none()), "no .part files left");
+    }
+
+    #[test]
+    fn the_last_three_versions_stay_and_blobs_are_shared_then_collected() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        let common: &[u8] = b"shared asset";
+        let mut names = Vec::new();
+        for i in 1..=5 {
+            let own = format!("own {i}");
+            let files: Vec<(&str, &[u8])> = vec![("shared.bin", common), ("own.txt", own.as_bytes())];
+            let src = make_src(t.path(), &format!("s{i}"), &format!("0.7.{i}"), &format!("2026-10-31T10:0{i}:00Z"), &files);
+            let p = publish(&s, &src).unwrap();
+            assert_eq!(p.new_blobs, if i == 1 { 2 } else { 1 }, "the shared blob is stored once");
+            names.push(p.name);
+        }
+        let l = s.list();
+        assert_eq!(l.iter().map(|e| e.version.as_str()).collect::<Vec<_>>(), ["0.7.5", "0.7.4", "0.7.3"], "newest first, 3 kept");
+        assert_eq!(s.current_name().as_deref(), Some(names[4].as_str()));
+        // blobs: shared + 3 own
+        assert_eq!(fs::read_dir(s.blobs()).unwrap().count(), 4);
+        let gone = mc_update::sha::hex(&mc_update::sha::sha256(b"own 1"));
+        assert!(s.blob_path(&gone).is_none(), "a blob of a pruned version is deleted");
+    }
+
+    #[test]
+    fn rolling_back_keeps_the_current_version_through_pruning() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        for i in 1..=3 {
+            let src = make_src(t.path(), &format!("s{i}"), &format!("0.7.{i}"), &format!("2026-10-31T10:0{i}:00Z"), &[("f", format!("v{i}").as_bytes())]);
+            publish(&s, &src).unwrap();
+        }
+        s.set_current("0.7.1-abcd1234").unwrap();
+        assert!(s.list().iter().any(|e| e.current && e.version == "0.7.1"));
+        let src = make_src(t.path(), "s4", "0.7.4", "2026-10-31T10:04:00Z", &[("f", b"v4")]);
+        publish(&s, &src).unwrap();
+        assert_eq!(s.list().len(), 3);
+        assert!(s.set_current("nope").is_err() && s.set_current("../x").is_err());
+        // the old one the user marked is kept only while it is among the newest or current
+        s.set_current("0.7.2-abcd1234").unwrap();
+        assert_eq!(s.current_name().as_deref(), Some("0.7.2-abcd1234"));
+    }
+
+    #[test]
+    fn blob_names_and_sources_are_strict() {
+        let ok = "a".repeat(64);
+        assert!(is_blob_name(&ok));
+        for bad in ["", "../x", &"A".repeat(64), &"a".repeat(63), &"a".repeat(65), &format!("{}/", "a".repeat(63)), &"g".repeat(64)] {
+            assert!(!is_blob_name(bad), "{bad:?}");
+        }
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path());
+        assert!(s.blob_path("../../etc/passwd").is_none());
+        // sources: a suite folder, a dist folder, the zip beside its suite folder
+        let dist = t.path().join("dist");
+        let d = make_src(&dist, "suite-0.7.1-abcd1234", "0.7.1", "2026-10-31T10:00:00Z", &[("f", b"x")]);
+        assert_eq!(resolve_source(&d).unwrap(), d);
+        assert_eq!(resolve_source(&dist).unwrap(), d);
+        assert_eq!(resolve_source(t.path()).unwrap(), d, "a folder above dist");
+        let zip = dist.join("mc164-rust-personal-v0.7.1-abcd1234.zip");
+        fs::write(&zip, b"zip").unwrap();
+        assert_eq!(resolve_source(&zip).unwrap(), d);
+        let other = dist.join("mc164-rust-personal-v0.9.9-ffffffff.zip");
+        fs::write(&other, b"zip").unwrap();
+        assert!(resolve_source(&other).unwrap_err().contains("not next to it"));
+        assert!(resolve_source(&dist.join("x.txt")).is_err());
+        assert!(resolve_source(&t.path().join("nothing")).is_err());
+        assert_eq!(default_source(&dist.display().to_string(), t.path()).unwrap(), d);
+    }
+}

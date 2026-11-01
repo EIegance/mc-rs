@@ -290,7 +290,11 @@ pub struct Firewall {
 
 impl Firewall {
     pub fn new(exe: Option<PathBuf>, app_dir: &Path) -> Self {
-        let state_file = app_dir.join(STATE_FILE);
+        Self::with_state_file(exe, app_dir.join(STATE_FILE))
+    }
+
+    /// The same for another program with its own answer file (INST-2: the Builds host is the manager's own exe).
+    pub fn with_state_file(exe: Option<PathBuf>, state_file: PathBuf) -> Self {
         let stored = std::fs::read_to_string(&state_file).ok().and_then(|t| serde_json::from_str(&t).ok());
         let status = if cfg!(windows) && exe.is_some() { Status::Checking } else { Status::Unsupported };
         Self { exe, state_file, status, fingerprint: String::new(), stored, dialog: false, ask_when_ready: false, reason: None, busy: false, message: None, rx: None }
