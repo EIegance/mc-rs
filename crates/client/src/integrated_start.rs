@@ -216,8 +216,13 @@ impl App {
         // (the owner, cheats and the other single-player rules are `IntegratedServer::open`'s: `integrated::apply_rules`)
         let mut cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level, enchanting_rework, mob_difficulty, breakable_bedrock), &owner);
         // (the extension `chunk-send-rate`: the integrated server's `Net` is set while the world opens)
-        let chunk_send_rate = mc_server::chunk_send_rate_for(crate::ext_options::current().chunk_send_rate as i32);
-        cfg.setup = Some(Box::new(move |net, _| net.chunk_send_rate = chunk_send_rate));
+        let setting = crate::ext_options::current().chunk_send_rate as i32;
+        let (chunk_send_rate, chunk_send_auto) = (mc_server::chunk_send_rate_for(setting), mc_server::chunk_send_auto_for(setting));
+        cfg.setup = Some(Box::new(move |net, _| {
+            net.chunk_send_rate = chunk_send_rate;
+            // (HZ-2: Auto follows the single player's own acks; no bytes cap in memory)
+            net.chunk_send_auto = chunk_send_auto;
+        }));
         let title = ctx.lang.translate("menu.loadingLevel");
         eprintln!("[client] starting the integrated server");
         let handle = IntegratedServer::spawn(cfg);

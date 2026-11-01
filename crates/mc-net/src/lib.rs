@@ -13,6 +13,7 @@ pub use mc_jvm::jstring::JString;
 
 pub mod biome_channel;
 pub mod cfb8;
+pub mod chunk_pace;
 pub mod ench_channel;
 pub mod ext_channel;
 pub mod hook_channel;

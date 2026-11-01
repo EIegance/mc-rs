@@ -108,6 +108,7 @@ impl Net {
             return false;
         }
         let (packet, all) = data::chunks_packet_parts(world, list);
+        self.chunks_raw_last = all.len();
         let id = packet.id();
         let key = self.submit_zlib(all, DeferredPacket::Chunks(packet));
         self.reserve(idx, tick, key, id);

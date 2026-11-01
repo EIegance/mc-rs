@@ -1812,6 +1812,8 @@ impl Game {
         };
         crate::frame_log::span("updatechunks", || {
             self.collect_dirty();
+            // `MCRS|Chunks` (HZ-2): the backlog and meshing rate the server's Auto chunk rate follows
+            crate::chunk_pace_client::publish(self.mesh.len());
             // a running fill meshes for a time budget, not one call a frame (chunk-load-speed)
             let deadline = fill_budget::deadline(deadline, std::time::Instant::now(), self.mesh.len() + self.mesh.held_len());
             self.compile_dirty(false, deadline);
@@ -1964,6 +1966,7 @@ impl Game {
                 crate::mesh_order_log::picked(&take, |k| self.mesh.is_visible(k));
                 let started = std::time::Instant::now();
                 let meshed = self.compile_picked(&take);
+                crate::chunk_pace_client::compiled(take.len());
                 crate::frame_log::count("#sections", take.len() as u64);
                 for (key, mesh) in meshed {
                     // `RenderChunk.updateCounter++` (a section compiled with blocks in it)

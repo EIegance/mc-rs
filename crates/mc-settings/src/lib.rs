@@ -202,6 +202,8 @@ pub enum End {
     GameSetting,
     /// `0` (Background FPS).
     Off,
+    /// `0` (Chunks Per Tick: the server follows the client's mesh backlog).
+    Auto,
     /// `unlimited` (Max FPS).
     Unlimited,
 }
@@ -212,6 +214,7 @@ impl End {
         match self {
             End::GameSetting => "Game Setting",
             End::Off => "Off",
+            End::Auto => "Auto",
             End::Unlimited => "Unlimited",
         }
     }
@@ -221,6 +224,7 @@ impl End {
         match self {
             End::GameSetting => None,
             End::Off => Some("0"),
+            End::Auto => Some("0"),
             End::Unlimited => Some("unlimited"),
         }
     }

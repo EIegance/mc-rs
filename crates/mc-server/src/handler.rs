@@ -625,6 +625,7 @@ impl Net {
                     self.proto2_register(idx, p.data.as_deref());
                     self.biomes_register(idx, p.data.as_deref());
                     self.content_register(idx, p.data.as_deref());
+                    self.pace_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
                 }
                 if ch == mc_net::ench_channel::CHANNEL {
@@ -638,6 +639,9 @@ impl Net {
                 }
                 if ch == mc_net::skin_channel::CHANNEL {
                     return self.skin_upload(idx, p.data.as_deref());
+                }
+                if ch == mc_net::chunk_pace::CHANNEL {
+                    return self.pace_message(idx, p.data.as_deref());
                 }
                 if ch == mc_net::pick_channel::CHANNEL {
                     return self.pick_message(world, idx, p.data.as_deref());

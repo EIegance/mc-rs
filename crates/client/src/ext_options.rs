@@ -32,6 +32,8 @@ pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 15);
 pub const VANILLA_SERVER_VIEW_DISTANCE: u32 = 10;
 /// The single-player server's chunks sent per tick (`chunk-send-rate`; vanilla 5, the registry's default 12).
 pub const CHUNK_SEND_RATE_RANGE: (u32, u32) = (5, 40);
+/// ... and 0 is Auto (HZ-2): the server follows this client's mesh backlog (`MCRS|Chunks`).
+pub const CHUNK_SEND_RATE_AUTO: u32 = 0;
 /// The seconds the flight recorder keeps.
 pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 /// The letters F3 + letter does something else with in 1.6.4 (`Minecraft.runTick`): not offered as the capture key (the rows list the others).
@@ -196,7 +198,7 @@ impl Default for ExtOptions {
             uncapped_fps: false,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
-            chunk_send_rate: 12,
+            chunk_send_rate: 0,
             announce_achievements: false,
             stats_survival_only: true,
             enchanting_rework: false,
@@ -314,7 +316,7 @@ impl ExtOptions {
             "uncapped_fps" => parse_bool(value).map(|v| self.uncapped_fps = v).is_some(),
             "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
-            "chunk_send_rate" => parse_number(value, CHUNK_SEND_RATE_RANGE).map(|v| self.chunk_send_rate = v).is_some(),
+            "chunk_send_rate" => parse_number(value, (CHUNK_SEND_RATE_AUTO, CHUNK_SEND_RATE_RANGE.1)).map(|v| self.chunk_send_rate = if v == 0 { 0 } else { v.max(CHUNK_SEND_RATE_RANGE.0) }).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
@@ -462,7 +464,7 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
         o.simulation_distance = n.clamp(SIMULATION_DISTANCE_RANGE.0 as i64, SIMULATION_DISTANCE_RANGE.1 as i64) as u32;
     }
     if let Some(n) = env("MC_CHUNK_SEND_RATE").and_then(|v| v.trim().parse::<i64>().ok()) {
-        o.chunk_send_rate = n.clamp(CHUNK_SEND_RATE_RANGE.0 as i64, CHUNK_SEND_RATE_RANGE.1 as i64) as u32;
+        o.chunk_send_rate = if n <= 0 { 0 } else { n.clamp(CHUNK_SEND_RATE_RANGE.0 as i64, CHUNK_SEND_RATE_RANGE.1 as i64) as u32 };
     }
     if let Some(n) = env("MC_INTEGRATED_VIEW").and_then(|v| v.trim().parse::<i64>().ok()) {
         o.server_view_distance = n.clamp(SERVER_VIEW_DISTANCE_RANGE.0 as i64, SERVER_VIEW_DISTANCE_RANGE.1 as i64) as u32;
