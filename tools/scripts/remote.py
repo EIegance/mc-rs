@@ -228,9 +228,7 @@ def sync(vm, commits):
     bundle = Path(tempfile.gettempdir()) / f"mcrs-{vm}-{need[0][:8]}-{os.getpid()}-{time.time_ns() % 1_000_000:06d}.bundle"
     # (the revisions go through stdin: hundreds of VM refs made the command line longer than Windows allows, 2026-11-01)
     args = ["bundle", "create", str(bundle), "--stdin"]
-    revs = "
-".join([*refs, *[f"^{s}" for s in sorted(set(have))]]) + "
-"
+    revs = "\n".join([*refs, *[f"^{s}" for s in sorted(set(have))]]) + "\n"
     p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, input=revs)
     if p.returncode != 0:
         # nothing new beyond `have` for the branch refs is fine; a real failure has no usable bundle
