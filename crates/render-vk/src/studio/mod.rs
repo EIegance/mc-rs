@@ -286,7 +286,7 @@ pub struct XrayParams {
 
 impl Default for XrayParams {
     fn default() -> Self {
-        XrayParams { fade: 0.0012, cave: 0.16, fluid: 0.25, ore: 1.0 }
+        XrayParams { fade: 0.0012, cave: 0.16, fluid: 0.25, ore: 0.7 }
     }
 }
 
