@@ -142,11 +142,6 @@ impl Net {
         true
     }
 
-    /// HZ-4: whether player `idx`'s bulk chunk packets go uncompressed (a memory connection and `memory_raw_chunks`).
-    pub(crate) fn raw_chunks_for(&self, idx: usize) -> bool {
-        self.memory_raw_chunks && self.players[idx].memory
-    }
-
     /// Encodes every deferred packet into its places (all players, the departed ones too), in order. Called at the end
     /// of each server tick, and whenever the streams are looked at.
     pub fn resolve_deferred(&mut self) {

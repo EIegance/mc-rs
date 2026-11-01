@@ -1137,6 +1137,11 @@ impl Net {
         }
     }
 
+    /// HZ-4: whether player `idx`'s bulk chunk packets go uncompressed (a memory connection and `memory_raw_chunks`).
+    pub(crate) fn raw_chunks_for(&self, idx: usize) -> bool {
+        self.memory_raw_chunks && self.players[idx].memory
+    }
+
     /// `ServerPlayerEntity.updateLastActionTime()`.
     pub(crate) fn touch(&mut self, idx: usize) {
         self.players[idx].last_action_ms = time_millis();
