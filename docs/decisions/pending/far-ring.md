@@ -36,4 +36,25 @@ Idea from the Horizon research (row 7); no code taken. Our client + server only.
 - `tickstat` now prints p99 too (the probe needs it).
 
 ## Evidence
-See the report of the builder run (tests on Azure, PC probe `tools/scripts/far_ring_probe.py`).
+Tests (Azure, release): `mc_server::far_ring_tests` (ring = the shell past the view up to min(max, render distance), data == the save's bytes, never in the
+`World` / nothing written to the save / absent chunks skipped, off = no marker + no read + no thread, brake, demote vs unload when walking 6 chunks, real chunk
+replaces a far one, shrinking render distance unloads, dimension reset drops late reads, no storage = no ring, changed save time = resend), `mc_net::far_ring`
+(codec, ring geometry, brake), `client net_client::far` (far set, demote, trim beyond render distance + 1).
+PC probe `tools/scripts/far_ring_probe.py` (RTX 4060 Ti, Vulkan, `mc_serve` on 127.0.0.1 with view-distance 10, an explored 81 x 81 chunk world, the player
+standing at the origin, `max-lod-render-distance=40`; 2 runs each, the numbers are the mean of the two; "first 20 s" = the 10 tickstat windows after the join,
+which hold the fill):
+
+| client render distance | ring | columns | all columns in after | server tick mean, first 20 s (idle run mean) | server tick p99 | client after the fill |
+|---|---|---|---|---|---|---|
+| 16 | off | 529 | 1.6 s | 1.20 ms (0.80) | 15 ms | 1460 fps, p99 1.6 ms |
+| 16 | on | 1089 | 3.8 s | 1.23 ms (0.78) | 11-15 ms | 1210 fps, p99 2.0 ms |
+| 24 | off | 529 | 1.6 s | 1.14 ms (0.73) | 13-14 ms | 1460 fps, p99 1.6 ms |
+| 24 | on | 2401 | 6.4 s | 1.43 ms (0.87) | 14 ms | 590 fps, p99 2.8 ms |
+| 32 | off | 529 | 1.6 s | 1.16 ms (0.74) | 14 ms | 1440 fps, p99 1.7 ms |
+| 32 | on | 4225 | 10.6 s | 1.69 ms (0.95) | 15-25 ms | 342 fps, p99 4.0 ms |
+
+The ring costs the tick thread about 0.1-0.5 ms a tick while it fills and nothing after (the p99 is the join itself, the same with the ring off). The client cost
+is the extra terrain it draws (the same as a render distance of 32 on an integrated server: 228 fps in `vk-rd-render-distance.md`). The ring fills at about 240
+chunks a second (12 a tick: `chunk-send-rate` 12, the pacer is idle). Screenshots (render distance 24, view 10, looking east from y 125):
+`U:/mcwt/far-ring-probe/shot-rd24-on.png` (terrain, forest and sea out to 24 chunks) and `shot-rd24-off.png` (the terrain ends at about 10 chunks).
+The metric counts only columns inside the render-distance window (a dirty mark on a column beyond it is not an arrival).

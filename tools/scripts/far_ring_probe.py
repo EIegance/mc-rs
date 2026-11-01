@@ -5,8 +5,8 @@ with the far ring on (`max-lod-render-distance`) and off.
     python -I tools/scripts/far_ring_probe.py run TAG --rd 24 --far on|off [--root CHECKOUT]
     python -I tools/scripts/far_ring_probe.py report TAG [TAG ...]
 
-`prep` explores a 69 x 69 chunk square round the origin (the server generates it, view 10, a scripted client teleports over a 3 x 3 grid) and
-keeps the saved world as WORK/world0. `run` copies it, starts `mc_serve` (MC_TICKSTAT) and the client in the background (bgproc, no focus), waits
+`prep` explores an 81 x 81 chunk square round the origin (the server generates it, view 10, a scripted client teleports over a grid) and
+keeps the saved world as WORK/world0 (a 4 x 4 grid of teleports 20 chunks apart: no holes inside 40 chunks). `run` copies it, starts `mc_serve` (MC_TICKSTAT) and the client in the background (bgproc, no focus), waits
 for the far ring to arrive, turns the camera for a few seconds and stops. `report` prints, per run: server tick mean / worst p99 / max over the
 windows with a player, the seconds from the join until 50 / 90 / 99 % of the columns arrived, and the client frame times after the fill.
 Needs `target/release/mc-client.exe` and `mc_serve.exe` of CHECKOUT (a package_personal.py --no-bump build).
@@ -78,8 +78,8 @@ def prep(a):
     files.mkdir(parents=True)
     (files / "world").mkdir()
     steps = ["wait:100", "say:/gamerule doDaylightCycle false", "say:/gamerule doMobSpawning false", "say:/gamemode 1", "wait:2"]
-    for gx in (-24, 0, 24):
-        for gz in (-24, 0, 24):
+    for gx in (-30, -10, 10, 30):
+        for gz in (-30, -10, 10, 30):
             steps += [f"say:/tp Bench {gx * 16 + 8.5} 120 {gz * 16 + 8.5}", f"wait:{a.settle}"]
     steps += ["say:/tp Bench 8.5 120 8.5", f"wait:{a.settle}", "quit"]
     p, out = start_server(a, files, 0, 10)
@@ -114,7 +114,7 @@ def run(a):
     spin = []
     for yaw in (90, 180, 270, 0):
         spin += [f"look:{yaw},0", "wait:30"]
-    shot = [f"look:90,12", "wait:20", f"shot:{a.shot}", "wait:20"] if a.shot else []
+    shot = ["say:/tp Bench 8.5 125.5 8.5", "look:90,22", "wait:4", f"shot:{a.shot}", "wait:20"] if a.shot else []
     script = "|".join(["wait:100", "say:/gamemode 1", "say:/tp Bench 8.5 200.5 8.5"] + [f"wait:{a.fill}"] + shot + spin + spin + ["quit"])
     log = WORK / f"{a.tag}.log"
     p, out = start_server(a, files, far_max, a.view)
@@ -142,9 +142,12 @@ def report(a):
     rows = []
     for tag in a.tags:
         arr, frames = {}, []
+        m = re.search(r"rd(\d+)", tag)
+        rd = int(m.group(1)) if m else 99
         for line in (WORK / f"{tag}.log").read_text().splitlines():
             p = line.split()
-            if len(p) >= 4 and p[1] == "a":
+            # (only columns inside the window of the render distance round the start chunk (0, 0): a dirty mark on a column beyond it is not an arrival)
+            if len(p) >= 4 and p[1] == "a" and max(abs(int(p[2])), abs(int(p[3]))) <= rd:
                 arr.setdefault((int(p[2]), int(p[3])), float(p[0]))
             elif len(p) >= 3 and p[1] == "f":
                 frames.append((float(p[0]), float(p[2])))
