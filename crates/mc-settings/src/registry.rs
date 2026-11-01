@@ -418,11 +418,11 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_VK_SOLID_SPLIT"])
         .hint("Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same.")
         .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
-    tog("vk_gpu_occlusion", VulkanOptimisations, "GPU Occlusion Culling", "off", Live)
+    tog("vk_gpu_occlusion", Optimisations, "GPU Occlusion Culling", "off", Live)
         .vk()
         .needs("gpu_culling")
         .env(&["MC_GFX_VK_GPU_OCCLUSION"])
-        .hint("Terrain hidden behind other terrain is left out: its section boxes are tested against the depth of the sections seen last frame; the picture is the same.")
+        .hint("Terrain hidden behind other terrain is not drawn; its section boxes are tested on the GPU; the picture is the same.")
         .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_vertex_palette", VulkanOptimisations, "Compact Vertices", "on", Live)
         .vk()
