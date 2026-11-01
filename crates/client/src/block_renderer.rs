@@ -1210,7 +1210,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 return s;
             }
         }
-        if id == 20 && self.ctm >= crate::ctm::CtmLevel::Glass && self.forced_sprite.is_none() {
+        if (id == 20 || (id == 201 && mc_core::bp_ext::render::is(mc_backports::Feature::StainedGlass))) && self.ctm >= crate::ctm::CtmLevel::Glass && self.forced_sprite.is_none() {
             // EXT-CTM: the glass block's face with its border dropped where glass continues
             return self.ctm_glass_face(self.sprite(id, face, meta), id, x, y, z, face);
         }

@@ -100,6 +100,11 @@ pub fn item_render_pass(id: i32) -> i32 {
 const GLASS_FIRST: usize = 1;
 const PANE_TOP_FIRST: usize = 17;
 
+/// The 16 stained glass sprites, in metadata order.
+pub fn stained_glass_sprites() -> &'static [&'static str] {
+    &SPRITES[GLASS_FIRST..GLASS_FIRST + 16]
+}
+
 /// The sprite of stained glass (and the side of a stained pane) of colour `meta`.
 pub fn glass_sprite(meta: i32) -> &'static str {
     SPRITES[GLASS_FIRST + (meta & 15) as usize]

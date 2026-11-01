@@ -25,7 +25,12 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         'a: 's,
     {
         // (`a` steps to the left, `b` up)
-        let same = |a: i32, b: i32| self.world.get_block(x + a * left.0 + b * up.0, y + a * left.1 + b * up.1, z + a * left.2 + b * up.2) == id;
+        // (stained glass and its pane join their own colour only: the same id and metadata)
+        let meta = (id == 201 || id == 202).then(|| self.world.get_metadata(x, y, z));
+        let same = |a: i32, b: i32| {
+            let (nx, ny, nz) = (x + a * left.0 + b * up.0, y + a * left.1 + b * up.1, z + a * left.2 + b * up.2);
+            self.world.get_block(nx, ny, nz) == id && meta.is_none_or(|m| self.world.get_metadata(nx, ny, nz) == m)
+        };
         let k = crate::ctm::key(same(1, 0), same(-1, 0), same(0, 1), same(0, -1), same(1, 1), same(-1, 1), same(1, -1), same(-1, -1));
         if k == 0 {
             return base;
@@ -383,6 +388,100 @@ mod tests {
         assert_eq!(crate::backport_blocks::render(201).map(|r| r.render_layer), Some(1));
         assert_eq!(crate::backport_blocks::render(202).map(|r| r.render_layer), Some(1));
         assert_eq!(crate::backport_blocks::render(20).map(|r| r.render_layer), Some(0), "glass keeps pass 0");
+    }
+
+    /// An atlas with `glass`, the red and blue stained glass sprites and their tiles, as stitched with `level` and `bp_stained_glass` on.
+    fn stained_atlas(level: CtmLevel) -> Atlas {
+        let mut names = vec!["glass".to_string(), "bp_glass_red".to_string(), "bp_glass_blue".to_string()];
+        for base in ["glass", "bp_glass_red", "bp_glass_blue"] {
+            names.extend(ctm::valid_keys().into_iter().map(|k| ctm::variant_name(base, k)));
+        }
+        names.push("glass_pane_top".into());
+        names.push("missingno".into());
+        let sprites = names.iter().enumerate().map(|(i, n)| Sprite::test_sprite_uv(n, (i as i32 % 21) * 3, (i as i32 / 21) * 3, 2, 64, 64)).collect();
+        let mut a = Atlas::test_atlas(64, 64, sprites);
+        a.ctm = level;
+        a
+    }
+
+    fn stained_on() -> mc_backports::Backports {
+        mc_backports::Backports::none().with(mc_backports::Feature::StainedGlass, true)
+    }
+
+    /// The sprite name of the face `face` of the block `id` at (x, 0, 0..) of `w`.
+    fn face_name(w: &Coloured, a: &Atlas, b: mc_backports::Backports, id: i32, (x, y, z): (i32, i32, i32), face: i32) -> String {
+        let c = colors();
+        let r = BlockRenderer::new(w, a, &c, true, 0);
+        mc_core::bp_ext::render::scoped(b, || r.sprite_world(id, x, y, z, face).name.clone())
+    }
+
+    #[test]
+    fn a_wall_of_stained_glass_gets_the_joined_tiles_of_its_colour() {
+        let a = stained_atlas(CtmLevel::Glass);
+        // a 2 x 2 wall of red in the z = 0 plane, seen from the north: left +x, up +y
+        let red = |x, y| ((x, y, 0), 201, 14);
+        let w = world_of(&[red(0, 0), red(1, 0), red(0, 1), red(1, 1)]);
+        let tile = |k: u8| ctm::variant_name("bp_glass_red", k);
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 2), tile(ctm::LEFT | ctm::UP));
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (1, 1, 0), 2), tile(ctm::RIGHT | ctm::DOWN));
+        // the west face of the wall's lower block: only the block above joins it in its plane
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 4), tile(ctm::UP));
+        // red next to blue does not join
+        let w = world_of(&[((0, 0, 0), 201, 14), ((1, 0, 0), 201, 11)]);
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 2), "bp_glass_red");
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (1, 0, 0), 2), "bp_glass_blue");
+        // clear glass next to red does not join, either way round
+        let w = world_of(&[((0, 0, 0), 201, 14), ((1, 0, 0), 20, 0)]);
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 2), "bp_glass_red");
+        assert_eq!(face_name(&w, &a, stained_on(), 20, (1, 0, 0), 2), "glass");
+        // a stained pane in the same cell is not stained glass
+        let w = world_of(&[((0, 0, 0), 201, 14), ((1, 0, 0), 202, 14)]);
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 2), "bp_glass_red");
+    }
+
+    #[test]
+    fn stained_glass_keeps_the_old_look_with_either_switch_off() {
+        let w = world_of(&[((0, 0, 0), 201, 14), ((1, 0, 0), 201, 14)]);
+        // connected textures off (an atlas without the tiles)
+        let a = stained_atlas(CtmLevel::Off);
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 2), "bp_glass_red");
+        // connected textures on, bp_stained_glass off
+        let a = stained_atlas(CtmLevel::GlassPanes);
+        assert_eq!(face_name(&w, &a, mc_backports::Backports::none(), 201, (0, 0, 0), 2), "bp_glass_red");
+        // both on
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 2), ctm::variant_name("bp_glass_red", ctm::LEFT));
+    }
+
+    #[test]
+    fn the_wall_quads_of_a_stained_pane_join_their_own_colour_only() {
+        let a = stained_atlas(CtmLevel::GlassPanes);
+        let c = colors();
+        let quads = |w: &Coloured, x: i32| {
+            let mut r = BlockRenderer::new(w, &a, &c, true, 0);
+            r.tess.begin();
+            mc_core::bp_ext::render::scoped(stained_on(), || assert!(r.tesselate_in_world(202, x, 0, 0)));
+            let mut m = used(&a, &r.tess.take().data);
+            m.retain(|k, _| k.starts_with("bp_glass_red") || k.starts_with("bp_glass_blue"));
+            m
+        };
+        let tile = |k: u8| ctm::variant_name("bp_glass_red", k);
+        // three red panes: the middle one is joined on both sides
+        let w = world_of(&[((0, 0, 0), 202, 14), ((1, 0, 0), 202, 14), ((2, 0, 0), 202, 14)]);
+        assert_eq!(quads(&w, 1), [(tile(3), 8)].into_iter().collect(), "{:?}", quads(&w, 1));
+        // red, blue, red: nothing joins
+        let w = world_of(&[((0, 0, 0), 202, 14), ((1, 0, 0), 202, 11), ((2, 0, 0), 202, 14)]);
+        assert_eq!(quads(&w, 0), [("bp_glass_red".to_string(), 8)].into_iter().collect(), "{:?}", quads(&w, 0));
+        // a red pane beside a clear one: nothing joins
+        let w = world_of(&[((0, 0, 0), 202, 14), ((1, 0, 0), 102, 0)]);
+        assert_eq!(quads(&w, 0), [("bp_glass_red".to_string(), 8)].into_iter().collect(), "{:?}", quads(&w, 0));
+    }
+
+    #[test]
+    fn the_atlas_makes_tiles_for_each_stained_colour() {
+        let bases = ctm::bases();
+        assert_eq!(bases.len(), 18);
+        assert!(bases.contains(&("bp_glass_red", CtmLevel::Glass)) && bases.contains(&("bp_glass_white", CtmLevel::Glass)));
+        assert_eq!(bases.iter().filter(|b| b.0.starts_with("bp_glass_")).count(), 16);
     }
 
     #[test]

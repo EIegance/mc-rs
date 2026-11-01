@@ -551,7 +551,7 @@ pub fn load_sprite_file(path: &std::path::Path) -> Option<LoadedSprite> {
 /// have, or that animates, gets none (the mesher then draws the base sprite).
 fn ctm_variants(sprites: &[Sprite], level: crate::ctm::CtmLevel) -> Vec<Sprite> {
     let mut out = Vec::new();
-    for (base, need) in crate::ctm::BASES {
+    for (base, need) in crate::ctm::bases() {
         if level < need {
             continue;
         }
