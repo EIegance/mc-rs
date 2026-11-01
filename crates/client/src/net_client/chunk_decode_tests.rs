@@ -62,31 +62,29 @@ fn bulk(src: &World, cols: &[(i32, i32)]) -> WorldChunks {
     mc_server::data::chunks_packet(src, cols)
 }
 
-/// Everything of a chunk the game reads or counts.
-fn digest(c: &Chunk) -> Vec<u8> {
+/// Everything of a chunk the game reads or counts, by name.
+fn digest(c: &Chunk) -> Vec<(String, Vec<u8>)> {
     let mut d = Vec::new();
-    for s in c.sections.iter() {
+    for (i, s) in c.sections.iter().enumerate() {
         match s {
-            None => d.push(0),
+            None => d.push((format!("section {i}"), vec![0])),
             Some(s) => {
-                d.push(1);
-                d.extend_from_slice(&s.blocks);
-                d.extend_from_slice(&s.data);
-                d.extend_from_slice(&s.block_light);
-                d.extend_from_slice(s.sky_light.as_deref().unwrap_or(&[7]));
-                d.extend_from_slice(s.add.as_deref().unwrap_or(&[9]));
+                d.push((format!("section {i} blocks"), s.blocks.to_vec()));
+                d.push((format!("section {i} data"), s.data.to_vec()));
+                d.push((format!("section {i} block light"), s.block_light.to_vec()));
+                d.push((format!("section {i} sky light"), s.sky_light.clone().unwrap_or(vec![7])));
+                d.push((format!("section {i} add"), s.add.clone().unwrap_or(vec![9])));
             }
         }
     }
-    d.extend_from_slice(&c.biomes);
-    d.extend(c.height_map.iter().flat_map(|h| h.to_le_bytes()));
-    d.extend(c.precipitation_height.iter().flat_map(|h| h.to_le_bytes()));
-    d.extend_from_slice(&c.lowest_height.to_le_bytes());
-    d.extend_from_slice(&c.next_border_light_check.to_le_bytes());
-    d.extend_from_slice(&c.rev.to_le_bytes());
-    d.push(c.ext.is_some() as u8);
-    d.extend_from_slice(&c.bounds().min_y.to_le_bytes());
-    d.extend_from_slice(&c.bounds().max_y.to_le_bytes());
+    d.push(("biomes".into(), c.biomes.to_vec()));
+    d.push(("height map".into(), c.height_map.iter().flat_map(|h| h.to_le_bytes()).collect()));
+    d.push(("precipitation".into(), c.precipitation_height.iter().flat_map(|h| h.to_le_bytes()).collect()));
+    d.push(("lowest".into(), c.lowest_height.to_le_bytes().to_vec()));
+    d.push(("border light".into(), c.next_border_light_check.to_le_bytes().to_vec()));
+    d.push(("rev".into(), c.rev.to_le_bytes().to_vec()));
+    d.push(("ext".into(), vec![c.ext.is_some() as u8]));
+    d.push(("bounds".into(), [c.bounds().min_y.to_le_bytes(), c.bounds().max_y.to_le_bytes()].concat()));
     d
 }
 
@@ -94,7 +92,9 @@ fn same_world(a: &World, b: &World, cols: &[(i32, i32)]) {
     assert_eq!(a.chunk_map().len(), b.chunk_map().len(), "the same chunks");
     for &(x, z) in cols {
         let (ca, cb) = (a.chunk(x, z).expect("a has it"), b.chunk(x, z).expect("b has it"));
-        assert!(digest(ca) == digest(cb), "chunk ({x}, {z}) differs");
+        for ((name, da), (_, db)) in digest(ca).into_iter().zip(digest(cb)) {
+            assert!(da == db, "chunk ({x}, {z}): {name} differs");
+        }
     }
     assert_eq!(a.light_dirty, b.light_dirty, "the same sections are marked for the light");
 }
