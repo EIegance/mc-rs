@@ -172,6 +172,19 @@ pub fn compile_chunk_window(
     compile_view(view, atlas, colors, fancy, ao, key)
 }
 
+/// What the mesh queue's notices ask about a column (`mesh_queue::Cols`): None = the chunk is not loaded; else bit `sy - smin` is set for each section
+/// of the column that holds no block (absent, or its block counter is 0): [`compile_chunk`] gives None for it whatever the columns round it hold.
+pub fn column_air_mask(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, x: i32, z: i32, smin: i32, scount: i32) -> Option<u64> {
+    let c = chunks.get(&(x, z))?;
+    let mut m = 0u64;
+    for i in 0..scount.clamp(0, 64) {
+        if c.section_at((smin + i).wrapping_mul(16)).is_none_or(|s| s.non_air_block_count() == 0) {
+            m |= 1 << i;
+        }
+    }
+    Some(m)
+}
+
 /// Whether the section holds no block (every cell reads 0), and its arrays are the length every read assumes (else the reads panic as they always did).
 fn section_is_air(s: &mc_core::chunk::Section) -> bool {
     s.blocks.len() == 4096 && s.add.as_ref().is_none_or(|a| a.len() == 2048) && s.blocks.iter().all(|&b| b == 0) && s.add.as_ref().is_none_or(|a| a.iter().all(|&b| b == 0))
@@ -1649,6 +1662,22 @@ mod tests {
         for n in [2, 3, 8, 16, 24, 32] {
             assert_eq!(chunk_count(WINDOW_CUSTOM + n), 2 * n + 1);
         }
+    }
+
+    /// The mesh queue's air answer: not loaded -> None; a loaded empty column is all air; a block clears the bit of its section only.
+    #[test]
+    fn the_air_mask_of_a_column_has_a_bit_per_section_without_a_block() {
+        let mut chunks: mc_core::pos_hash::ChunkMap<Chunk> = Default::default();
+        assert_eq!(column_air_mask(&chunks, 0, 0, 0, 16), None);
+        chunks.insert((0, 0), Chunk::empty(0, 0));
+        assert_eq!(column_air_mask(&chunks, 0, 0, 0, 16), Some(0xFFFF));
+        let c = chunks.get_mut(&(0, 0)).unwrap();
+        assert!(c.set_block(3, 70, 3, 1, 0, true));
+        assert_eq!(column_air_mask(&chunks, 0, 0, 0, 16), Some(0xFFFF & !(1 << 4)));
+        // the same answer as the compile's: a section the mask calls air compiles to nothing
+        let c = chunks.get_mut(&(0, 0)).unwrap();
+        assert!(c.set_block(3, 70, 3, 0, 0, true));
+        assert_eq!(column_air_mask(&chunks, 0, 0, 0, 16), Some(0xFFFF), "a block removed again: the counter is back at 0");
     }
 
     /// What a recording sink saw.

@@ -62,6 +62,8 @@ pub struct MarkStats {
     pub empty: u64,
     /// Marks of sections of columns that are not loaded (and show nothing), left out.
     pub skipped: u64,
+    /// Marks of sections without a block (never compiled, or compiled to nothing): left out, flagged compiled and empty.
+    pub air: u64,
     /// Re-marks of far sections out of view put to settle, marks merged into one settling, settled sections released, dropped with their column.
     pub settled: u64,
     pub settle_merged: u64,
@@ -98,6 +100,10 @@ pub const PARK_MAX: std::time::Duration = std::time::Duration::from_millis(10_00
 
 /// The most sections a column can have (`WorldBounds`: 8 below the core band, 16 in it, 16 above).
 pub const MAX_SY: usize = 40;
+
+/// What a notice asks the world about a column: None = the chunk is not loaded; Some(mask) = loaded, bit `sy - sy_min` set for a section that holds no
+/// block (absent or all air: it compiles to nothing, whatever its neighbours hold).
+pub type Cols<'a> = &'a dyn Fn(i32, i32) -> Option<u64>;
 
 /// `RenderChunk`'s flags that the ordering reads.
 #[derive(Clone, Copy, Debug)]
@@ -202,6 +208,8 @@ pub struct MeshQueue {
     window: Option<(i32, i32, i32, i32)>,
     /// The columns of the notice being made that are not loaded (lean only).
     skip: Vec<(i32, i32)>,
+    /// The loaded columns of the notice being made with sections that hold no block (lean only): `((x, z), mask)`, bit `sy - sy_min`.
+    air: Vec<((i32, i32), u64)>,
     /// The camera of the last `release_settled`.
     cam: (f64, f64, f64),
     /// Counters since the last `take_stats`.
@@ -265,6 +273,7 @@ impl MeshQueue {
             lean_off: 0,
             window: None,
             skip: Vec::new(),
+            air: Vec::new(),
             cam: (0.0, 0.0, 0.0),
             stats: MarkStats::default(),
             #[cfg(test)]
@@ -475,6 +484,11 @@ impl MeshQueue {
             self.stats.skipped += 1;
             return;
         }
+        // (lean marking: a section without a block compiles to nothing, whatever its neighbours hold; one that still has a mesh is marked to drop it)
+        if !self.air.is_empty() && self.air.iter().any(|&(c, m)| c == (key.0, key.2) && m >> sy & 1 != 0) && !self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled && !c[sy].layers_empty) {
+            self.retire_air(key);
+            return;
+        }
         // (lean marking, a live world: a section outside the window is never drawn, and `setOrigin` drops its mesh when the window reaches it; it waits)
         if self.lean && self.gate.is_some() && self.window.is_some_and(|w| !Self::in_rect(w, key.0, key.2)) && Self::squared_distance(key, self.cam) > 256.0 {
             let now = self.now();
@@ -545,6 +559,23 @@ impl MeshQueue {
         } else {
             self.stats.merged[cause as usize] += 1;
         }
+    }
+
+    /// A section without a block (no mesh to drop): whatever waited for its compile goes, it is flagged compiled and empty as if it had been.
+    fn retire_air(&mut self, key: Key) {
+        let sy = self.iy(key.1);
+        if self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> sy & 1 != 0) {
+            self.remove(key);
+        }
+        if let Some(g) = self.gate.as_mut() {
+            g.held.remove(&key);
+            g.settle.remove(&key);
+            g.parked.remove(&key);
+        }
+        let st = &mut self.state.entry((key.0, key.2)).or_default()[sy];
+        st.compiled = true;
+        st.layers_empty = true;
+        self.stats.air += 1;
     }
 
     /// The clock the gate stamps with (tests: a fake one).
@@ -754,19 +785,19 @@ impl MeshQueue {
 
     /// The notice of a block change or a light change at a position (the 3 x 3 x 3 box of sections round it); `loaded(x, z)`: whether the
     /// world has the chunk (lean marking leaves the sections of the others out).
-    pub fn notify_position_as(&mut self, x: i32, y: i32, z: i32, cause: Cause, loaded: &dyn Fn(i32, i32) -> bool) {
+    pub fn notify_position_as(&mut self, x: i32, y: i32, z: i32, cause: Cause, loaded: Cols) {
         self.with_skip(x >> 4, z >> 4, loaded, |q| q.with_cause(cause, None, |q| q.notify_position(x, y, z)));
     }
 
     /// `notify_chunk` of a chunk that arrived; `loaded` as for `notify_position_as`.
-    pub fn notify_chunk_arrived(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+    pub fn notify_chunk_arrived(&mut self, cx: i32, cz: i32, loaded: Cols) {
         crate::mesh_order_log::notice('A', cx, cz);
         self.with_skip(cx, cz, loaded, |q| q.notify_chunk(cx, cz));
     }
 
     /// A partial chunk update (a packet with `full` false): the sections of `mask` were rewritten. Lean marking marks them with the sections
     /// round them (a mesh reads only the blocks and light up to a block beyond its own section); otherwise it is the whole 3 x 3 columns of a new chunk.
-    pub fn notify_chunk_updated(&mut self, cx: i32, cz: i32, mask: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+    pub fn notify_chunk_updated(&mut self, cx: i32, cz: i32, mask: i32, loaded: Cols) {
         if !self.lean || self.lean_off & 4 != 0 {
             return self.notify_chunk_arrived(cx, cz, loaded);
         }
@@ -784,15 +815,15 @@ impl MeshQueue {
 
     /// `notify_chunk` of a chunk that left. Lean marking: the column's own sections are not compiled to nothing, the ones with a mesh are
     /// returned for the caller to drop it (`replace(key, None)`), the others have nothing to drop; the loaded columns round it are marked.
-    pub fn notify_chunk_unloaded(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) -> Vec<Key> {
+    pub fn notify_chunk_unloaded(&mut self, cx: i32, cz: i32, loaded: Cols) -> Vec<Key> {
         crate::mesh_order_log::notice('U', cx, cz);
-        let cleared = if self.lean && self.lean_off & 1 == 0 && !loaded(cx, cz) { self.clear_column(cx, cz) } else { Vec::new() };
+        let cleared = if self.lean && self.lean_off & 1 == 0 && loaded(cx, cz).is_none() { self.clear_column(cx, cz) } else { Vec::new() };
         self.with_skip(cx, cz, loaded, |q| q.with_cause(Cause::Unload, None, |q| q.notify_chunk_inner(cx, cz)));
         cleared
     }
 
     /// `notify_chunk` of a column's new biome cells.
-    pub fn notify_chunk_biomes(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+    pub fn notify_chunk_biomes(&mut self, cx: i32, cz: i32, loaded: Cols) {
         crate::mesh_order_log::notice('B', cx, cz);
         self.with_skip(cx, cz, loaded, |q| q.with_cause(Cause::Biome, None, |q| q.notify_chunk_inner(cx, cz)));
     }
@@ -825,18 +856,21 @@ impl MeshQueue {
     }
 
     /// Runs `f` with the not loaded columns round `(cx, cz)` named (lean marking).
-    fn with_skip(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool, f: impl FnOnce(&mut Self)) {
+    fn with_skip(&mut self, cx: i32, cz: i32, loaded: Cols, f: impl FnOnce(&mut Self)) {
         if self.lean && self.lean_off & 1 == 0 {
             for dz in -1..=1 {
                 for dx in -1..=1 {
-                    if !loaded(cx + dx, cz + dz) {
-                        self.skip.push((cx + dx, cz + dz));
+                    match loaded(cx + dx, cz + dz) {
+                        None => self.skip.push((cx + dx, cz + dz)),
+                        Some(m) if m != 0 && self.lean_off & 32 == 0 => self.air.push(((cx + dx, cz + dz), m)),
+                        Some(_) => {}
                     }
                 }
             }
         }
         f(self);
         self.skip.clear();
+        self.air.clear();
     }
 
     /// `mark_section` of a section the terrain audit lost.
@@ -2269,10 +2303,50 @@ mod tests {
         m
     }
 
+    /// A section without a block (air above the terrain) is not queued: it is flagged compiled and empty, and only the sections with blocks wait.
+    #[test]
+    fn lean_marking_does_not_queue_sections_without_a_block() {
+        // sections 0..=5 hold blocks in every column, the ones above are air
+        let world = |x: i32, z: i32| (x.abs() <= 1 && z.abs() <= 1).then_some((!0u64 << 6) & 0xFFFF);
+        let mut off = lean_q();
+        off.set_lean_off(32);
+        off.notify_chunk_arrived(0, 0, &world);
+        let all = off.held_len();
+        assert_eq!(off.take_stats().air, 0);
+        let mut m = lean_q();
+        m.notify_chunk_arrived(0, 0, &world);
+        let air = m.take_stats().air as usize;
+        assert!(air > 0 && m.held_len() + air == all, "{} + {air} = {all}", m.held_len());
+        let held: Vec<Key> = m.gate.as_ref().unwrap().held.keys().copied().collect();
+        assert!(held.iter().all(|k| k.1.rem_euclid(16) < 6), "{held:?}");
+        assert!(m.section_is_empty((0, 10, 0)) && !m.section_is_empty((0, 3, 0)), "air: compiled and empty; a section with blocks: not yet compiled");
+        assert_eq!(m.pending((0, 10, 0)), "-");
+        // a block placed in an air section: the world's answer changes, the section is queued
+        let built = |x: i32, z: i32| (x.abs() <= 1 && z.abs() <= 1).then_some((!0u64 << 6) & 0xFFFF & !(1 << 10));
+        m.notify_position_as(8, 10 * 16 + 8, 8, Cause::Block, &built);
+        assert!(m.pending((0, 10, 0)) != "-", "now it has a block");
+        assert_eq!(m.pending((0, 12, 0)), "-");
+        // a section that still has a mesh is marked even when the world says it is air now (the compile gives None and drops the mesh)
+        let mut d = lean_q();
+        d.mark_section((0, 4, 0));
+        let _ = d.take_next((8.0, 72.0, 8.0), true);
+        d.compiled((0, 4, 0), false);
+        d.notify_position_as(8, 72, 8, Cause::Block, &|_: i32, _: i32| Some(0xFFFFu64));
+        assert!(d.pending((0, 4, 0)) != "-", "{}", d.pending((0, 4, 0)));
+        assert!(!d.section_is_empty((0, 4, 0)));
+        // a section waiting in the gate that turns out to be air leaves it
+        let mut h = lean_q();
+        h.notify_chunk_arrived(0, 0, &|x: i32, z: i32| ((x, z) == (0, 0)).then_some(0u64));
+        assert_eq!(h.pending((0, 4, 0)), "held");
+        h.notify_position_as(8, 72, 8, Cause::Block, &|x: i32, z: i32| ((x, z) == (0, 0)).then_some(1u64 << 4));
+        assert_eq!(h.pending((0, 4, 0)), "-");
+        assert!(h.section_is_empty((0, 4, 0)));
+    }
+
     /// An arrival marks the 3 x 3 columns; the ones that are not loaded compile to nothing and are left out (lean), unless lean is off.
     #[test]
     fn lean_marking_leaves_out_the_columns_that_are_not_loaded() {
-        let only_own = |x: i32, z: i32| (x, z) == (0, 0);
+        let only_own = |x: i32, z: i32| ((x, z) == (0, 0)).then_some(0u64);
         let mut lean = lean_q();
         lean.notify_chunk_arrived(0, 0, &only_own);
         assert_eq!(lean.held_len(), 16, "only the arrived column's sections");
@@ -2283,7 +2357,7 @@ mod tests {
         assert_eq!(plain.held_len(), 9 * 16, "lean off: vanilla marking");
         // a block change at a chunk edge marks the loaded neighbour only
         let mut lean = lean_q();
-        let both = |x: i32, z: i32| z == 0 && (x == 0 || x == 1);
+        let both = |x: i32, z: i32| (z == 0 && (x == 0 || x == 1)).then_some(0u64);
         lean.notify_position_as(15, 70, 5, Cause::Block, &both);
         let mut keys: Vec<Key> = lean.gate.as_ref().unwrap().held.keys().copied().collect();
         keys.sort();
@@ -2313,7 +2387,7 @@ mod tests {
         }
         m.set_gate(true);
         m.set_lean(true);
-        let col1_only = |x: i32, z: i32| (x, z) == (1, 0);
+        let col1_only = |x: i32, z: i32| ((x, z) == (1, 0)).then_some(0u64);
         let cleared = m.notify_chunk_unloaded(0, 0, &col1_only);
         assert_eq!(cleared, vec![(0, 4, 0), (0, 5, 0)]);
         assert!(m.section_is_empty((0, 4, 0)), "flagged empty: the mesh is gone");

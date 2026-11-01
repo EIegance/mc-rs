@@ -1976,7 +1976,8 @@ impl Game {
         let dirty = std::mem::take(&mut w.dirty);
         let light = std::mem::take(&mut w.light_dirty);
         let chunks = w.chunk_map();
-        let loaded = |x: i32, z: i32| chunks.contains_key(&(x, z));
+        let (smin, scount) = self.mesh.span();
+        let loaded = |x: i32, z: i32| render_world::column_air_mask(chunks, x, z, smin, scount);
         for (x, y, z) in dirty {
             crate::mesh_order_log::changed(1, x, y, z);
             self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block, &loaded);
@@ -2154,6 +2155,7 @@ impl Game {
         crate::frame_log::count("#mq_dropped_held", st.dropped_held);
         crate::frame_log::count("#mq_empty", st.empty);
         crate::frame_log::count("#mq_skipped", st.skipped);
+        crate::frame_log::count("#mq_air", st.air);
         crate::frame_log::count("#mq_settled", st.settled);
         crate::frame_log::count("#mq_settle_merged", st.settle_merged);
         crate::frame_log::count("#mq_settle_released", st.settle_released);
@@ -2220,7 +2222,7 @@ impl Game {
             // (lean marking: no compiles of columns that are not there, far re-marks out of view settle; `MC_MESH_LEAN=0` turns it off)
             let spec = std::env::var("MC_MESH_LEAN").unwrap_or_default();
             self.mesh.set_lean(spec != "0");
-            let bits = [("-skip", 1u8), ("-settle", 2), ("-partial", 4), ("-park", 8), ("-ring", 16)].iter().filter(|(n, _)| spec.split(',').any(|t| t == *n)).fold(0, |a, (_, b)| a | b);
+            let bits = [("-skip", 1u8), ("-settle", 2), ("-partial", 4), ("-park", 8), ("-ring", 16), ("-air", 32)].iter().filter(|(n, _)| spec.split(',').any(|t| t == *n)).fold(0, |a, (_, b)| a | b);
             self.mesh.set_lean_off(bits);
         }
     }
