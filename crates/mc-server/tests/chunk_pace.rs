@@ -20,7 +20,7 @@ fn payload(channel: &str, data: Vec<u8>) -> Vec<u8> {
 
 /// A server with one player, not ticked yet; `auto`: Auto is on; `register`: the client lists `MCRS|Chunks` before its first chunk.
 fn stage(auto: bool, register: bool) -> (Server, usize) {
-    let started = mc_core::server::start_with(VIEW, WorldGeneratorType::Default, true);
+    let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
     let mut world = started.world;
     world.spawn_animals = false;
     world.do_mob_spawning = false;
