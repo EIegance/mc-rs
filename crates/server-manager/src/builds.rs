@@ -196,6 +196,15 @@ impl Store {
         let _ = fs::remove_dir_all(&dest);
         fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
         self.set_current(&name)?;
+        // INST-4: the web setup package_personal.py leaves in the suite folder is what `/setup.exe` serves (best effort, via a .part + rename)
+        let setup = src.join(SETUP_FILE);
+        if setup.is_file() {
+            let part = self.root.join("setup.exe.part");
+            if fs::copy(&setup, &part).is_ok() {
+                let _ = fs::rename(&part, self.root.join(SETUP_FILE));
+            }
+            let _ = fs::remove_file(&part);
+        }
         let pruned = self.prune();
         Ok(Published { name, files: m.files.len(), new_blobs: wanted.len(), new_bytes: total, pruned })
     }
@@ -378,6 +387,19 @@ mod tests {
         assert_eq!(fs::read(s.blob_path(&sha).unwrap()).unwrap(), b"aaa");
         // publishing again copies nothing new
         assert_eq!(publish(&s, &src).unwrap().new_blobs, 0);
+    }
+
+    #[test]
+    fn publishing_puts_the_web_setup_of_the_suite_folder_in_the_store() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        let src = make_src(t.path(), "suite-1-x", "1", "2026-10-31T10:00:00Z", &[("a.exe", b"aaa")]);
+        publish(&s, &src).unwrap();
+        assert!(s.setup_path().is_none(), "no setup.exe in the suite folder, none in the store");
+        fs::write(src.join("setup.exe"), b"MZ web setup").unwrap();
+        publish(&s, &src).unwrap();
+        assert_eq!(fs::read(s.setup_path().unwrap()).unwrap(), b"MZ web setup");
+        assert!(!s.root.join("setup.exe.part").exists());
     }
 
     #[test]

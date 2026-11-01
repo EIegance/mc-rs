@@ -24,6 +24,9 @@ pub const STAGING_DIR: &str = ".staging";
 /// were ours and may be deleted.
 pub const INSTALLED_MANIFEST: &str = "suite-installed.json";
 pub const INSTALLED_SIGNATURE: &str = "suite-installed.sig";
+/// In the install folder: written by the setup (INST-4). It marks a folder made by the setup (the launcher and the Server Manager then keep their
+/// user data in `data/`) and tells the uninstaller which shortcuts and registry entry to remove.
+pub const INSTALL_INFO: &str = "install-info.json";
 pub const MAX_FILES: usize = 100_000;
 pub const MAX_FILE_BYTES: u64 = 2 << 30;
 pub const MAX_TOTAL_BYTES: u64 = 8 << 30;
@@ -62,6 +65,11 @@ pub struct SuiteVerified {
     pub signature: [u8; 64],
 }
 
+/// `<root>/data` when `root` is a folder the setup installed (it has [`INSTALL_INFO`]); None for a portable folder or a source checkout.
+pub fn installed_data_dir(root: &Path) -> Option<std::path::PathBuf> {
+    root.join(INSTALL_INFO).is_file().then(|| root.join(DATA_DIR))
+}
+
 /// A path a suite manifest may list: relative, `/`-separated, no empty / `.` / `..` component, no drive or stream (`:`), no trailing dot or space
 /// (Windows), not under `data/`, not the staging folder or the install record.
 pub fn valid_path(p: &str) -> bool {
@@ -75,7 +83,7 @@ pub fn valid_path(p: &str) -> bool {
         }
         if first {
             let lc = comp.to_ascii_lowercase();
-            if lc == DATA_DIR || lc == STAGING_DIR || lc == INSTALLED_MANIFEST || lc == INSTALLED_SIGNATURE {
+            if lc == DATA_DIR || lc == STAGING_DIR || lc == INSTALLED_MANIFEST || lc == INSTALLED_SIGNATURE || lc == INSTALL_INFO || lc == "uninstall.exe" {
                 return false;
             }
             first = false;
@@ -202,6 +210,16 @@ mod tests {
 
     fn sample() -> SuiteManifest {
         manifest_for("0.7.1", &[("mc-client.exe", b"client"), ("mc-launcher.exe", b"launcher"), ("vendor-private/1.6.4/client.jar", b"jar")])
+    }
+
+    #[test]
+    fn a_folder_the_setup_made_keeps_user_data_in_data_and_a_portable_one_does_not() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(installed_data_dir(t.path()), None);
+        std::fs::write(t.path().join(INSTALL_INFO), b"{}").unwrap();
+        assert_eq!(installed_data_dir(t.path()), Some(t.path().join("data")));
+        // the setup's own files can never be listed by a manifest, so an update cannot replace or delete them
+        assert!(!valid_path("install-info.json") && !valid_path("uninstall.exe") && valid_path("sub/uninstall.exe"));
     }
 
     #[test]

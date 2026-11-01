@@ -6,7 +6,9 @@ Unlike package_friend.py, it bundles the user's own 1.6.4 client.jar and sound a
 Minecraft install. That makes it personal use only: never share, upload or commit the zip (it contains Mojang files).
 The zip goes to dist/, which is gitignored.
 
-Next to the zip, dist/suite-<version>-<commit8>/ holds the signed suite manifest and the content-addressed files (INST-1).
+Next to the zip, dist/suite-<version>-<commit8>/ holds the signed suite manifest and the content-addressed files (INST-1), and
+dist/Minecraft-1.6.4-RS-Setup-<version>.exe is the offline installer with that suite inside (INST-4); the small web setup
+dist/Minecraft-1.6.4-RS-WebSetup-<version>.exe is also left in the suite folder as setup.exe, which the Server Manager serves at /setup.exe.
 
 The zip is named mc164-rust-personal-v<version>-<commit8>.zip (version: VERSION at the repo root). After the zip is
 written, its row is appended to docs/BUILDS.md and VERSION's PATCH is bumped (left in the working tree for the
@@ -26,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildver  # noqa: E402
 import backport_assets  # noqa: E402
 import update_sign  # noqa: E402
+import make_installer  # noqa: E402
 REL = ROOT / "target" / "release"
 GAME = ROOT / "vendor-private" / "1.6.4"
 SYS32 = Path("C:/Windows/System32")
@@ -99,7 +102,7 @@ def main(argv):
         sys.path.insert(0, str(ROOT / "tools" / "scripts"))
         import testpar
         env = testpar.cargo_env()
-        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager", "-p", "world-studio",
+        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager", "-p", "world-studio", "-p", "installer",
                         "--features", "mc-server/perf-layer,client/perf-layer,client/vulkan"],
                        cwd=ROOT, env=env, check=True)
     rev = subprocess.run(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
@@ -151,15 +154,24 @@ def main(argv):
     print(f"[personal] {out} ({out.stat().st_size // (1 << 20)} MB) - personal use only, do not share")
     # INST-1: the same files as dist/suite-<version>-<commit8>/ (signed manifest.json + manifest.sig + files/<sha256>): what the Server Manager serves
     suite_dir, suite_problem = update_sign.package_suite(ROOT / "dist", out, version, rev, notes=a.highlights, label="personal")
+    # INST-4: the offline installer (the setup exe + the suite folder) and the web setup
+    installer_problem = None
+    if suite_dir is not None:
+        # (a newer copy from a side target dir wins, like the programs above)
+        setup_exe = REL / "mc-installer.exe"
+        alt = ROOT / "target" / "pkg" / "release" / "mc-installer.exe"
+        if alt.is_file() and (not setup_exe.is_file() or alt.stat().st_mtime > setup_exe.stat().st_mtime):
+            setup_exe = alt
+        _, _, installer_problem = make_installer.package_installers(setup_exe, suite_dir, version, ROOT / "dist")
     if a.no_bump:
         print(f"[personal] --no-bump: VERSION and docs/BUILDS.md unchanged (v{version})")
     else:
         nxt = buildver.record_build(version, rev, "personal", a.highlights)
         print(f"[personal] recorded v{version} in docs/BUILDS.md (highlights: {a.highlights or '-'}); VERSION is now {nxt}")
         print("[personal] REMINDER for the coordinator: commit VERSION and docs/BUILDS.md (fill in the new row's highlights)")
-    if bundle_problem or suite_problem:
+    if bundle_problem or suite_problem or installer_problem:
         # the zip is made, but a build without its signed update would leave every player on it unable to update: fail loudly
-        print(f"[personal] FAILED (the zip is written): {bundle_problem or suite_problem}", file=sys.stderr)
+        print(f"[personal] FAILED (the zip is written): {bundle_problem or suite_problem or installer_problem}", file=sys.stderr)
         return 3
     return 0
 

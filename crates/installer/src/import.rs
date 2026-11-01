@@ -1,0 +1,388 @@
+//! INST-5: bringing the data of an old portable install (the personal zip, unpacked somewhere) into the new install's `data\` folder.
+//! [`find_portable_installs`] looks in the usual places (drive roots, Downloads, Desktop, the build folders of the project) or the user points at
+//! one; [`describe`] lists what would be copied, with sizes, for the user to confirm; [`copy`] copies it. The old folder is only ever read, and a
+//! file that already exists in the new data folder is never overwritten (the one exception is the setup's own first-start `launcher.json`).
+
+use crate::install::INITIAL_LAUNCHER_JSON;
+use crate::uninstall::dir_size;
+use mc_update::suite::INSTALL_INFO;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Folders never searched (case-insensitive names).
+const SKIP: [&str; 16] = [
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "$recycle.bin",
+    "system volume information",
+    "node_modules",
+    ".git",
+    "target",
+    ".claude",
+    "appdata",
+    "saves",
+    "servers",
+    "run",
+    "game",
+    "data",
+];
+/// A search never looks at more folders than this (a drive with millions of them).
+const MAX_DIRS: usize = 20_000;
+
+/// One thing the import copies: pairs of (source, destination below `data\`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub label: String,
+    /// Where it is in the old install, for the list.
+    pub from: String,
+    pub pairs: Vec<(PathBuf, PathBuf)>,
+    pub bytes: u64,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub root: PathBuf,
+    pub items: Vec<Item>,
+}
+
+/// A folder with `mc-launcher.exe` and a game data folder (`run\` of the launcher or `game\` of play.bat), and not made by the setup.
+pub fn is_portable_install(dir: &Path) -> bool {
+    dir.join("mc-launcher.exe").is_file() && (dir.join("run").is_dir() || dir.join("game").is_dir()) && !dir.join(INSTALL_INFO).exists()
+}
+
+/// Searches each `(root, depth)` (depth 0 = the folder itself) for portable installs, skipping `exclude` (the new install).
+pub fn find_portable_installs(roots: &[(PathBuf, usize)], exclude: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut visited = 0usize;
+    for (root, depth) in roots {
+        scan(root, *depth, exclude, &mut found, &mut visited);
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn scan(dir: &Path, depth: usize, exclude: &[PathBuf], found: &mut Vec<PathBuf>, visited: &mut usize) {
+    *visited += 1;
+    if *visited > MAX_DIRS || exclude.iter().any(|e| e == dir) {
+        return;
+    }
+    if is_portable_install(dir) {
+        found.push(dir.to_path_buf());
+        return;
+    }
+    if depth == 0 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut subs: Vec<PathBuf> = rd
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+            !SKIP.contains(&n.as_str())
+        })
+        .map(|e| e.path())
+        .collect();
+    subs.sort();
+    for s in subs {
+        scan(&s, depth - 1, exclude, found, visited);
+    }
+}
+
+/// The usual places: every fixed drive root and the `U:\`/`D:\` roots (two levels deep), Downloads and Desktop (three), and the `dist` build
+/// folders of the project on each drive (four, where the zips get unpacked).
+pub fn default_search_roots(drive_roots: &[PathBuf], home: Option<&Path>) -> Vec<(PathBuf, usize)> {
+    let mut v: Vec<(PathBuf, usize)> = Vec::new();
+    let mut drives: Vec<PathBuf> = drive_roots.to_vec();
+    for l in ["U:\\", "D:\\"] {
+        let p = PathBuf::from(l);
+        if !drives.contains(&p) && p.is_dir() {
+            drives.push(p);
+        }
+    }
+    for d in &drives {
+        v.push((d.clone(), 2));
+        v.push((d.join("Minecraft Rewrite").join("dist"), 4));
+    }
+    if let Some(h) = home {
+        v.push((h.join("Downloads"), 3));
+        v.push((h.join("Desktop"), 3));
+    }
+    v.retain(|(p, _)| p.is_dir());
+    v
+}
+
+fn item(label: &str, from: &str, pairs: Vec<(PathBuf, PathBuf)>, selected: bool) -> Option<Item> {
+    let pairs: Vec<_> = pairs.into_iter().filter(|(s, _)| std::fs::symlink_metadata(s).is_ok()).collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    let bytes = pairs.iter().map(|(s, _)| dir_size(s)).sum();
+    Some(Item { label: label.into(), from: from.into(), pairs, bytes, selected })
+}
+
+/// What the install at `root` has that can be imported.
+pub fn describe(root: &Path) -> Found {
+    let mut items = Vec::new();
+    // the game folders: the launcher's (run\client-rust) and play.bat's (game\)
+    for (rel, from) in [(Path::new("run").join("client-rust"), "run\\client-rust"), (PathBuf::from("game"), "game")] {
+        let g = root.join(&rel);
+        let d = |name: &str| (g.join(name), Path::new("client-rust").join(name));
+        items.extend(item("Worlds (singleplayer saves)", &format!("{from}\\saves"), vec![d("saves")], true));
+        items.extend(item(
+            "Options, extension settings and the multiplayer server list",
+            from,
+            ["options.txt", "rust-extensions.txt", "rust-graphics.txt", "servers.dat"].iter().map(|n| d(n)).collect(),
+            true,
+        ));
+        items.extend(item("Screenshots", &format!("{from}\\screenshots"), vec![d("screenshots")], true));
+        items.extend(item("Resource packs", &format!("{from}\\resourcepacks"), vec![d("resourcepacks")], true));
+    }
+    let run = root.join("run");
+    let r = |name: &str| (run.join(name), PathBuf::from(name));
+    items.extend(item("Launcher settings, profiles and texture packs", "run", ["launcher.json", "profiles.json", "profiles", "resourcepacks"].iter().map(|n| r(n)).collect(), true));
+    items.extend(item("Local server (launcher)", "run\\server-rust", vec![(run.join("server-rust"), PathBuf::from("server-rust"))], true));
+    // the Server Manager's servers and backups can be huge: offered, not ticked
+    items.extend(item("Server Manager servers", "servers", vec![(root.join("servers"), PathBuf::from("servers"))], false));
+    items.extend(item("Server Manager backups", "backups", vec![(root.join("backups"), PathBuf::from("backups"))], false));
+    Found { root: root.to_path_buf(), items }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CopyReport {
+    pub files_copied: usize,
+    pub bytes_copied: u64,
+    /// Already in the new data folder (kept as they were).
+    pub skipped_existing: usize,
+    /// Links and other things that are not plain files or folders.
+    pub skipped_other: usize,
+    pub failed: Vec<String>,
+}
+
+fn safe_rel(rel: &Path) -> bool {
+    rel.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// Copies the selected items into `data`. `on_progress` gets (bytes done, bytes total).
+pub fn copy(items: &[Item], data: &Path, cancel: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64)) -> CopyReport {
+    let total: u64 = items.iter().filter(|i| i.selected).map(|i| i.bytes).sum();
+    let mut rep = CopyReport::default();
+    let mut done = 0u64;
+    for it in items.iter().filter(|i| i.selected) {
+        for (src, rel) in &it.pairs {
+            if !safe_rel(rel) {
+                rep.failed.push(format!("{}: unsafe destination", rel.display()));
+                continue;
+            }
+            copy_tree(src, &data.join(rel), rel, cancel, &mut rep, &mut done, total, on_progress);
+        }
+    }
+    rep
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_tree(src: &Path, dst: &Path, rel: &Path, cancel: &AtomicBool, rep: &mut CopyReport, done: &mut u64, total: u64, on_progress: &mut dyn FnMut(u64, u64)) {
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(md) = std::fs::symlink_metadata(src) else { return };
+    if md.is_dir() {
+        if let Err(e) = std::fs::create_dir_all(dst) {
+            rep.failed.push(format!("{}: {e}", dst.display()));
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(src) else {
+            rep.failed.push(format!("{}: cannot be read", src.display()));
+            return;
+        };
+        let mut names: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
+        names.sort();
+        for n in names {
+            copy_tree(&src.join(&n), &dst.join(&n), &rel.join(&n), cancel, rep, done, total, on_progress);
+        }
+    } else if md.is_file() {
+        if dst.exists() {
+            // (the setup's own first-start settings give way to the user's old ones; nothing else is overwritten)
+            let first_start = rel == Path::new("launcher.json") && std::fs::read_to_string(dst).map(|t| t == INITIAL_LAUNCHER_JSON).unwrap_or(false);
+            if !first_start {
+                rep.skipped_existing += 1;
+                *done += md.len();
+                on_progress(*done, total);
+                return;
+            }
+        }
+        let mut part = dst.as_os_str().to_owned();
+        part.push(".part");
+        let part = PathBuf::from(part);
+        match std::fs::copy(src, &part).and_then(|_| std::fs::rename(&part, dst)) {
+            Ok(()) => {
+                rep.files_copied += 1;
+                rep.bytes_copied += md.len();
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                rep.failed.push(format!("{}: {e}", src.display()));
+            }
+        }
+        *done += md.len();
+        on_progress(*done, total);
+    } else {
+        rep.skipped_other += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(p: &Path, data: &[u8]) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+
+    /// An unpacked personal zip with a launcher run folder, a play.bat game folder and a Server Manager profile.
+    fn portable(root: &Path) {
+        w(&root.join("mc-launcher.exe"), b"MZ");
+        w(&root.join("run/launcher.json"), b"{\"build\":\"Rust\",\"username\":\"Old\"}");
+        w(&root.join("run/profiles.json"), b"[]");
+        w(&root.join("run/profiles/Old/skin.png"), b"png");
+        w(&root.join("run/client-rust/saves/World1/level.dat"), b"level1");
+        w(&root.join("run/client-rust/saves/World1/region/r.0.0.mca"), &[1u8; 100]);
+        w(&root.join("run/client-rust/options.txt"), b"fov:90");
+        w(&root.join("run/client-rust/servers.dat"), b"servers");
+        w(&root.join("run/client-rust/screenshots/a.png"), b"shot");
+        w(&root.join("run/client-rust/flight-recorder/x.txt"), b"not imported");
+        w(&root.join("game/saves/PlayBat/level.dat"), b"level2");
+        w(&root.join("servers/S1/world/level.dat"), b"srv");
+    }
+
+    #[test]
+    fn portable_installs_are_found_in_the_usual_places_and_not_in_a_made_install() {
+        let t = tempfile::tempdir().unwrap();
+        portable(&t.path().join("U/MC-RS"));
+        portable(&t.path().join("U/Minecraft Rewrite/dist/x/MC-RS"));
+        portable(&t.path().join("home/Downloads/zip/MC-RS"));
+        // an install made by the setup, the new install itself, a source checkout and a folder with only a launcher
+        portable(&t.path().join("U/Installed"));
+        w(&t.path().join("U/Installed/install-info.json"), b"{}");
+        w(&t.path().join("U/Bare/mc-launcher.exe"), b"MZ");
+        portable(&t.path().join("U/.claude/worktrees/a"));
+        portable(&t.path().join("U/target/pkg"));
+        let roots = default_search_roots(&[t.path().join("U")], Some(&t.path().join("home")));
+        assert!(roots.iter().any(|(p, d)| p.ends_with("dist") && *d == 4) && roots.iter().any(|(p, _)| p.ends_with("Downloads")));
+        let new_install = t.path().join("U/NewInstall");
+        portable(&new_install);
+        let got = find_portable_installs(&roots, &[new_install]);
+        let rel: Vec<String> = got.iter().map(|p| p.strip_prefix(t.path()).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(rel, vec!["U/MC-RS", "U/Minecraft Rewrite/dist/x/MC-RS", "home/Downloads/zip/MC-RS"], "{rel:?}");
+        assert!(find_portable_installs(&[(t.path().join("missing"), 3)], &[]).is_empty());
+    }
+
+    #[test]
+    fn the_description_lists_what_is_there_with_sizes_and_leaves_big_server_data_unticked() {
+        let t = tempfile::tempdir().unwrap();
+        portable(t.path());
+        let f = describe(t.path());
+        let by = |l: &str, from: &str| f.items.iter().find(|i| i.label.starts_with(l) && i.from.starts_with(from)).unwrap_or_else(|| panic!("{l} {from}"));
+        assert_eq!(by("Worlds", "run").bytes, 6 + 100);
+        assert_eq!(by("Worlds", "game").bytes, 6);
+        assert!(by("Worlds", "run").selected && by("Screenshots", "run").selected && by("Launcher", "run").selected);
+        assert!(!by("Server Manager servers", "servers").selected);
+        assert!(f.items.iter().all(|i| i.bytes > 0), "empty things are not offered");
+        assert!(!f.items.iter().any(|i| i.label.contains("Local server")), "this install has no local server folder");
+    }
+
+    #[test]
+    fn copying_fills_the_data_folder_and_never_touches_the_old_one() {
+        let t = tempfile::tempdir().unwrap();
+        let old = t.path().join("old");
+        portable(&old);
+        let before = snapshot(&old);
+        let data = t.path().join("new/data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("launcher.json"), INITIAL_LAUNCHER_JSON).unwrap();
+        let found = describe(&old);
+        let mut last = (0, 0);
+        let rep = copy(&found.items, &data, &AtomicBool::new(false), &mut |d, tot| last = (d, tot));
+        assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+        assert_eq!(std::fs::read(data.join("client-rust/saves/World1/level.dat")).unwrap(), b"level1");
+        assert_eq!(std::fs::read(data.join("client-rust/saves/World1/region/r.0.0.mca")).unwrap().len(), 100);
+        assert_eq!(std::fs::read(data.join("client-rust/saves/PlayBat/level.dat")).unwrap(), b"level2", "play.bat's game folder merges in");
+        assert_eq!(std::fs::read(data.join("client-rust/options.txt")).unwrap(), b"fov:90");
+        assert_eq!(std::fs::read(data.join("client-rust/servers.dat")).unwrap(), b"servers");
+        assert_eq!(std::fs::read(data.join("client-rust/screenshots/a.png")).unwrap(), b"shot");
+        assert_eq!(std::fs::read(data.join("profiles/Old/skin.png")).unwrap(), b"png");
+        assert_eq!(std::fs::read(data.join("launcher.json")).unwrap(), b"{\"build\":\"Rust\",\"username\":\"Old\"}", "the first-start file gives way");
+        assert!(!data.join("client-rust/flight-recorder").exists() && !data.join("servers").exists(), "only what was listed and ticked");
+        assert_eq!(last.0, last.1);
+        assert_eq!(snapshot(&old), before, "the old folder is untouched");
+    }
+
+    fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(p: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            for e in std::fs::read_dir(p).unwrap().flatten() {
+                let q = e.path();
+                if q.is_dir() {
+                    walk(&q, root, out);
+                } else {
+                    out.push((q.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read(&q).unwrap()));
+                }
+            }
+        }
+        let mut v = Vec::new();
+        walk(root, root, &mut v);
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn existing_files_and_worlds_in_the_new_data_folder_are_never_overwritten() {
+        let t = tempfile::tempdir().unwrap();
+        let old = t.path().join("old");
+        portable(&old);
+        let data = t.path().join("data");
+        w(&data.join("client-rust/saves/World1/level.dat"), b"NEWER");
+        w(&data.join("launcher.json"), b"{\"build\":\"Rust\",\"mine\":true}");
+        let rep = copy(&describe(&old).items, &data, &AtomicBool::new(false), &mut |_, _| {});
+        assert_eq!(std::fs::read(data.join("client-rust/saves/World1/level.dat")).unwrap(), b"NEWER");
+        assert_eq!(std::fs::read(data.join("launcher.json")).unwrap(), b"{\"build\":\"Rust\",\"mine\":true}");
+        assert!(rep.skipped_existing >= 2);
+        assert_eq!(std::fs::read(data.join("client-rust/saves/World1/region/r.0.0.mca")).unwrap().len(), 100, "the missing files of a world still arrive");
+    }
+
+    #[test]
+    fn unticked_items_are_not_copied_and_a_cancel_stops() {
+        let t = tempfile::tempdir().unwrap();
+        let old = t.path().join("old");
+        portable(&old);
+        let mut items = describe(&old).items;
+        for i in &mut items {
+            i.selected = i.label.starts_with("Server Manager servers");
+        }
+        let data = t.path().join("data");
+        copy(&items, &data, &AtomicBool::new(false), &mut |_, _| {});
+        assert!(data.join("servers/S1/world/level.dat").is_file() && !data.join("client-rust").exists());
+        let data2 = t.path().join("data2");
+        let rep = copy(&items, &data2, &AtomicBool::new(true), &mut |_, _| {});
+        assert_eq!(rep.files_copied, 0);
+        // nothing at all to import
+        let empty = t.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(describe(&empty).items.is_empty());
+        assert!(!is_portable_install(&empty));
+    }
+
+    #[test]
+    fn a_destination_that_climbs_out_of_data_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        w(&t.path().join("src/a.txt"), b"x");
+        let it = Item { label: "x".into(), from: "x".into(), pairs: vec![(t.path().join("src"), PathBuf::from("../escaped"))], bytes: 1, selected: true };
+        let rep = copy(&[it], &t.path().join("data"), &AtomicBool::new(false), &mut |_, _| {});
+        assert_eq!(rep.failed.len(), 1);
+        assert!(!t.path().join("escaped").exists());
+    }
+}

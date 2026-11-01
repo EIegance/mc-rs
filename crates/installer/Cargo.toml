@@ -1,0 +1,33 @@
+[package]
+name = "installer"
+description = "INST-4: the setup of Minecraft 1.6.4 RS - one exe, two modes (offline: the signed suite is appended to it; web: it downloads the suite from the update host), folder choice, shortcuts, uninstall entry, uninstaller, import of old portable installs."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mc-installer"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow"] }
+mc-update = { path = "../mc-update" }
+rfd = "0.17.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
+
+# Off Windows (the test VM) winit needs a windowing backend to build; the setup itself is Windows-only. Windows is unchanged.
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+
+[build-dependencies]
+png = "0.18.1"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+# the tests sign a suite with a throwaway key
+mc-update = { path = "../mc-update", features = ["test-signing"] }
