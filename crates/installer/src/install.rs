@@ -392,6 +392,82 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("data/launcher.json")).unwrap(), "{\"build\":\"Rust\",\"mine\":1}", "the user's settings are not reset");
     }
 
+    /// A host that serves `files/<sha256>` from `dir` (no ranges: nothing is partial on a first install); returns its `127.0.0.1:port`.
+    fn serve_blobs(dir: PathBuf) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for conn in l.incoming().flatten() {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(conn.try_clone().unwrap());
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).unwrap_or(0) <= 2 {
+                            break;
+                        }
+                    }
+                    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let body = std::fs::read(dir.join(path.trim_start_matches('/'))).ok();
+                    let mut c = conn;
+                    match body {
+                        Some(b) => {
+                            let _ = write!(c, "HTTP/1.1 200 OK
+Content-Length: {}
+Connection: close
+
+", b.len());
+                            let _ = c.write_all(&b);
+                        }
+                        None => {
+                            let _ = write!(c, "HTTP/1.1 404 Not Found
+Content-Length: 0
+Connection: close
+
+");
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn a_web_install_downloads_what_the_host_serves_and_installs_it_the_same_way() {
+        let t = tempfile::tempdir().unwrap();
+        let files = suite_files();
+        let (v, _p, exe) = offline(t.path(), &files);
+        let addr = serve_blobs(t.path().join("suite-host"));
+        let os = FakeOs::new(t.path());
+        let dir = t.path().join("W");
+        let k = key();
+        let mut last = 0;
+        let out = install(&os, &Options { dir: dir.clone(), desktop_shortcut: true }, &v, &Source::Web(addr), &exe, Some(&k), &AtomicBool::new(false), &mut |p| last = p.bytes_done).unwrap();
+        for (name, data) in &files {
+            assert_eq!(&std::fs::read(dir.join(name)).unwrap(), data, "{name}");
+        }
+        assert_eq!(last, files.iter().map(|(_, d)| d.len() as u64).sum::<u64>(), "progress reached the total");
+        assert!(out.warnings.is_empty() && dir.join(DATA_DIR).is_dir() && read_info(&dir).is_some());
+        assert!(suite::read_installed(&dir, Some(&k)).is_some());
+    }
+
+    #[test]
+    fn a_web_install_from_a_host_that_is_not_there_changes_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let (v, _p, exe) = offline(t.path(), &suite_files());
+        let os = FakeOs::new(t.path());
+        let dir = t.path().join("W");
+        let k = key();
+        // (a port nothing listens on)
+        let err = install(&os, &Options { dir: dir.clone(), desktop_shortcut: false }, &v, &Source::Web("127.0.0.1:9".into()), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        assert!(!err.is_empty());
+        assert!(!dir.join("mc-launcher.exe").exists() && read_info(&dir).is_none() && os.registry.borrow().is_empty());
+    }
+
     #[test]
     fn a_cancel_installs_nothing() {
         let t = tempfile::tempdir().unwrap();

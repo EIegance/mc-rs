@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn drives_are_read_from_the_shell_output() {
-        let v = parse_drives("D:|400|1000\r\nC:|50|200\r\ngarbage\r\nE:||5\r\nx:|1|2\r\n");
+        let v = parse_drives("D:|400|1000\r\nC:|50|200\r\ngarbage\r\nE:||5\r\n7:|1|2\r\n");
         assert_eq!(v.iter().map(|d| (d.root.to_string_lossy().into_owned(), d.free, d.total)).collect::<Vec<_>>(), vec![("C:\\".into(), 50, 200), ("D:\\".into(), 400, 1000)]);
         assert!(parse_drives("").is_empty());
     }

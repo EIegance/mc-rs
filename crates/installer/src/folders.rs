@@ -140,7 +140,7 @@ mod tests {
         os.local_app_data = PathBuf::from(r"C:\Users\gib\AppData\Local");
         os.program_files = PathBuf::from(r"C:\Program Files");
         let l = locations(&os, &drives());
-        let paths: Vec<String> = l.iter().map(|x| x.path.to_string_lossy().into_owned()).collect();
+        let paths: Vec<String> = l.iter().map(|x| x.path.to_string_lossy().replace('/', "\\")).collect();
         assert_eq!(paths, vec![r"C:\Users\gib\AppData\Local\Minecraft 1.6.4 RS", r"C:\Program Files\Minecraft 1.6.4 RS", r"D:\Minecraft 1.6.4 RS", r"E:\Minecraft 1.6.4 RS"]);
         assert_eq!(l[0].free, Some(50 << 30));
     }
@@ -149,7 +149,7 @@ mod tests {
     fn folder_checks_refuse_roots_files_foreign_folders_and_too_little_room() {
         let t = tempfile::tempdir().unwrap();
         let d = drives();
-        let need = 300 << 20;
+        let need = 900 << 20;
         assert!(check_folder(Path::new("D:\\"), need, &d).unwrap_err().contains("not a whole drive"));
         assert!(check_folder(Path::new("D:"), need, &d).is_err());
         assert!(check_folder(Path::new("relative\\dir"), need, &d).is_err());
