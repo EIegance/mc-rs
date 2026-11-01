@@ -1071,6 +1071,20 @@ impl Validator<'_> {
             }
             self.chance(&format!("{path}.odds"), r.odds);
         }
+        // (WG-BS) per-biome sizes: one entry per biome, a known id, a factor in range
+        let mut sized = BTreeSet::new();
+        if l.biome_sizes.len() > 64 {
+            self.err("layers.biome_sizes", format!("at most 64 entries (got {})", l.biome_sizes.len()));
+        }
+        for (i, s) in l.biome_sizes.iter().enumerate() {
+            let path = format!("layers.biome_sizes[{i}]");
+            if !known(s.biome) {
+                self.err(&format!("{path}.biome"), format!("unknown biome id {}", s.biome));
+            } else if !sized.insert(s.biome) {
+                self.err(&format!("{path}.biome"), format!("biome {} has two size entries", s.biome));
+            }
+            self.float(&format!("{path}.size"), s.size, crate::types::BIOME_SIZE_MIN, crate::types::BIOME_SIZE_MAX);
+        }
     }
 
     fn extras_features_structures(&mut self, c: &GenConfig) {

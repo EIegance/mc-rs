@@ -636,6 +636,9 @@ pub fn remap_biome_ids(gen: &mut GenConfig, map: &BTreeMap<i32, i32>) {
         m(&mut s.parent);
         m(&mut s.biome);
     }
+    for s in &mut l.biome_sizes {
+        m(&mut s.biome);
+    }
     for rule in &mut gen.bands {
         rule.parents.iter_mut().for_each(m);
     }

@@ -133,10 +133,44 @@ pub fn set_shape(cur: &Value, idx: usize, on: bool) -> Option<Op> {
     Some(Op::Set(format!("band_biomes[{idx}]"), b))
 }
 
+/// The patch size factor of biome `id` (`layers.biome_sizes`, WG-BS): 1 without an entry.
+pub fn size_of(cur: &Value, id: i64) -> f64 {
+    arr(cur, "layers.biome_sizes").iter().find(|e| e.get("biome").and_then(Value::as_i64) == Some(id)).and_then(|e| e.get("size")?.as_f64()).unwrap_or(1.0)
+}
+
+/// The edit that gives biome `id` the patch size factor `size`: the entry is added or changed, and left out again at 1 (the list stays empty
+/// for a vanilla document, like its hash).
+pub fn set_size(cur: &Value, id: i64, size: f64) -> Op {
+    let size = (size * 10_000.0).round() / 10_000.0;
+    let mut list: Vec<Value> = arr(cur, "layers.biome_sizes").iter().filter(|e| e.get("biome").and_then(Value::as_i64) != Some(id)).cloned().collect();
+    if (size - 1.0).abs() > 1e-9 {
+        list.push(json!({"biome": id, "size": size}));
+        list.sort_by_key(|e| e.get("biome").and_then(Value::as_i64).unwrap_or(0));
+    }
+    Op::Set("layers.biome_sizes".into(), Value::Array(list))
+}
+
+/// The size control of one biome (a row of the biome pick, a placement row): patches `size` times as wide as the stack makes them.
+pub fn size_control(ui: &mut Ui, cx: &Cx, id: i64, ops: &mut Vec<Op>) {
+    let now = size_of(cx.cur, id);
+    let bad = arr(cx.cur, "layers.biome_sizes").iter().position(|e| e.get("biome").and_then(Value::as_i64) == Some(id)).is_some_and(|i| cx.issues.iter().any(|p| p.path.starts_with(&format!("layers.biome_sizes[{i}]"))));
+    ui.add_enabled_ui(!cx.read_only, |ui| {
+        if let Some(v) = control(ui, &format!("biome-size-{id}"), SIZE, &json!(now), bad).and_then(|v| v.as_f64()) {
+            ops.push(set_size(cx.cur, id, v));
+        }
+    })
+    .response
+    .on_hover_text(SIZE_TIP);
+}
+
+/// The range of a size factor (`mc_worldgen_config::BIOME_SIZE_MIN` .. `BIOME_SIZE_MAX`).
+const SIZE: Kind = Kind::Dec { lo: 0.25, hi: 4.0, step: 0.05 };
+const SIZE_TIP: &str = "How big this biome's patches are compared with the default, whatever the global biome size: 2 = twice as wide, 0.5 = half as wide. Above 1 the biome keeps its share of the land; below 1 its patches are cut into small pieces and it covers less (raise its weight to make up for it). 1 = default.";
+
 /// Removes custom biome `id` from the three placement lists (used when the biome is removed).
 pub fn without_biome(cur: &Value, id: i64) -> Vec<(String, Value)> {
     let mut out = Vec::new();
-    for (list, key) in [("layers.placements", "biome"), ("layers.rare_variants", "biome"), ("layers.sub_biomes", "biome")] {
+    for (list, key) in [("layers.placements", "biome"), ("layers.rare_variants", "biome"), ("layers.sub_biomes", "biome"), ("layers.biome_sizes", "biome")] {
         let items = arr(cur, list);
         let named = |e: &Value, k: &str| e.get(k).and_then(Value::as_i64) == Some(id);
         let keep: Vec<Value> = items
@@ -203,7 +237,7 @@ pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
     collapsing_open(ui, "Weighted pick (next to the vanilla biomes)", "sec-surface-weights", |ui| {
         ui.weak("One more row of the biome pick, with a weight against the vanilla rows (each has weight 1). Temperate regions are all land the island layers make; snowy regions keep a taiga pick and the biomes placed there, everything else becomes ice plains.");
         let list = arr(cx.cur, "layers.placements");
-        egui::Grid::new("surface-weights").num_columns(5).spacing([10.0, 6.0]).show(ui, |ui| {
+        egui::Grid::new("surface-weights").num_columns(6).spacing([10.0, 6.0]).show(ui, |ui| {
             for (i, e) in list.iter().enumerate() {
                 let p = format!("layers.placements[{i}]");
                 let id = e.get("biome").and_then(Value::as_i64).unwrap_or(-1);
@@ -219,6 +253,8 @@ pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                     }
                 });
                 num(ui, cx, &format!("{p}.weight"), WEIGHT, "Weight against the vanilla rows (1 each). 0 = never picked.", ops);
+                ui.label("Size");
+                size_control(ui, cx, id, ops);
                 if ui.add_enabled(!cx.read_only, egui::Button::new("Remove").small()).clicked() {
                     ops.push(remove_entry(cx.cur, "layers.placements", i));
                 }
@@ -375,6 +411,25 @@ mod tests {
         assert!(e.issues().is_empty(), "{:?}", e.issues());
         // one undo step each
         assert!(e.undo() && e.cfg().gen.band_biomes.len() == 1 && e.cfg().gen.layers.placements.len() == 1);
+    }
+
+    #[test]
+    fn a_biome_size_is_set_changed_and_cleared_through_the_list() {
+        let mut e = editor();
+        assert_eq!(size_of(e.doc(), 2), 1.0);
+        apply(&mut e, |d| set_size(d, 4, 0.5), 0.0);
+        apply(&mut e, |d| set_size(d, 2, 1.37), 10.0);
+        let l = &e.cfg().gen.layers;
+        assert_eq!(l.biome_sizes.iter().map(|s| (s.biome, s.size)).collect::<Vec<_>>(), [(2, 1.37), (4, 0.5)]);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        // back to 1 takes the entry out: a vanilla document again
+        apply(&mut e, |d| set_size(d, 4, 1.0), 20.0);
+        apply(&mut e, |d| set_size(d, 2, 1.0), 30.0);
+        assert!(e.cfg().gen.layers.biome_sizes.is_empty());
+        assert_eq!(e.cfg().content_hash(), WorldgenConfig::vanilla().content_hash());
+        // out of range is a problem at the entry
+        apply(&mut e, |d| set_size(d, 2, 9.0), 40.0);
+        assert!(e.issues().iter().any(|i| i.path == "layers.biome_sizes[0].size"));
     }
 
     #[test]
