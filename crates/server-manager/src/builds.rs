@@ -61,6 +61,58 @@ fn clean(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).take(40).collect()
 }
 
+/// Where the builds host keeps its files (`published/`, `builds-settings.json`, `firewall-builds.json`): the data folder of a folder the setup made
+/// (`<install>\data`, writable also in Program Files), else the program's own folder (portable or source runs).
+pub fn data_dir(app_dir: &Path) -> PathBuf {
+    mc_update::suite::installed_data_dir(app_dir).unwrap_or_else(|| app_dir.to_path_buf())
+}
+
+/// The files of the host that used to sit next to the program.
+pub const HOST_FILES: [&str; 3] = [STORE_DIR, "builds-settings.json", "firewall-builds.json"];
+
+/// First start in a folder the setup made: moves what an older version left next to the program into `data`. Never overwrites (a name that already
+/// exists in `data` leaves the old one where it is) and does nothing when `data` is the program folder. Returns what was moved.
+pub fn migrate_to_data(app_dir: &Path, data: &Path) -> Vec<String> {
+    let mut moved = Vec::new();
+    if data == app_dir {
+        return moved;
+    }
+    for name in HOST_FILES {
+        let (from, to) = (app_dir.join(name), data.join(name));
+        if !from.exists() || to.exists() || std::fs::create_dir_all(data).is_err() {
+            continue;
+        }
+        let ok = std::fs::rename(&from, &to).is_ok() || (copy_all(&from, &to).is_ok() && remove_all(&from));
+        if ok {
+            moved.push(name.to_string());
+        } else {
+            // (a half copy must not look like a store)
+            let _ = remove_all(&to);
+        }
+    }
+    moved
+}
+
+fn remove_all(p: &Path) -> bool {
+    if p.is_dir() {
+        std::fs::remove_dir_all(p).is_ok()
+    } else {
+        std::fs::remove_file(p).is_ok()
+    }
+}
+
+fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)?.flatten() {
+            copy_all(&e.path(), &to.join(e.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
 pub fn version_name(m: &SuiteManifest) -> Option<String> {
     let (v, c) = (clean(&m.version), clean(&m.commit));
     if v.is_empty() || v.starts_with('.') {
@@ -495,5 +547,51 @@ mod tests {
         assert!(resolve_source(&dist.join("x.txt")).is_err());
         assert!(resolve_source(&t.path().join("nothing")).is_err());
         assert_eq!(default_source(&dist.display().to_string(), t.path()).unwrap(), d);
+    }
+
+    #[test]
+    fn the_host_files_live_in_data_for_a_setup_folder_and_an_old_store_moves_once() {
+        let t = tempfile::tempdir().unwrap();
+        let app = t.path();
+        assert_eq!(data_dir(app), app, "portable / source run: next to the program");
+        std::fs::write(app.join("install-info.json"), b"{}").unwrap();
+        let data = data_dir(app);
+        assert_eq!(data, app.join("data"));
+        // an older version's store, settings and firewall answer next to the exe
+        std::fs::create_dir_all(app.join("published/blobs")).unwrap();
+        std::fs::write(app.join("published/blobs/x"), b"blob").unwrap();
+        std::fs::write(app.join("published/current.txt"), b"1.0-abc").unwrap();
+        std::fs::write(app.join("builds-settings.json"), b"{\"port\":25581}").unwrap();
+        let mut moved = migrate_to_data(app, &data);
+        moved.sort();
+        assert_eq!(moved, vec!["builds-settings.json", "published"]);
+        assert_eq!(std::fs::read(data.join("published/blobs/x")).unwrap(), b"blob");
+        assert_eq!(std::fs::read(data.join("builds-settings.json")).unwrap(), b"{\"port\":25581}");
+        assert!(!app.join("published").exists() && !app.join("builds-settings.json").exists());
+        assert_eq!(Store::new(&data).root(), data.join("published"));
+        // a second start moves nothing; a store that is already in data is never replaced by an old one
+        assert!(migrate_to_data(app, &data).is_empty());
+        std::fs::create_dir_all(app.join("published")).unwrap();
+        std::fs::write(app.join("published/current.txt"), b"old").unwrap();
+        assert!(migrate_to_data(app, &data).is_empty());
+        assert_eq!(std::fs::read(data.join("published/current.txt")).unwrap(), b"1.0-abc");
+        assert!(app.join("published/current.txt").is_file(), "the old copy stays where it was");
+        // portable: data is the program folder, nothing to move
+        assert!(migrate_to_data(app, app).is_empty());
+    }
+
+    #[test]
+    fn a_published_store_survives_the_move() {
+        let t = tempfile::tempdir().unwrap();
+        let app = t.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let src = make_src(t.path(), "suite-1.0-aaaaaaaa", "1.0", "2026-10-31T10:00:00Z", &[("a.exe", b"aaa")]);
+        publish(&Store::new(&app), &src).unwrap();
+        std::fs::write(app.join("install-info.json"), b"{}").unwrap();
+        let data = data_dir(&app);
+        assert!(migrate_to_data(&app, &data).contains(&"published".to_string()));
+        let moved = Store::new(&data);
+        assert_eq!(moved.current_name().as_deref(), Some("1.0-aaaaaaaa"));
+        assert_eq!(moved.list().len(), 1);
     }
 }

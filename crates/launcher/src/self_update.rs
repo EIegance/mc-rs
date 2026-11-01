@@ -19,6 +19,18 @@ use std::time::{Duration, Instant};
 pub const WAIT: Duration = Duration::from_secs(60);
 pub const HELPER: &str = "launcher-updater";
 pub const LOG: &str = "launcher-update.log";
+/// The helper's optional fourth argument: start the new launcher without administrator rights.
+pub const DEELEVATE: &str = "--deelevate";
+
+/// The program and arguments that start the launcher at `target`: itself, or (`deelevate`) Explorer opening it, which starts it at the user's normal level
+/// even from an elevated process.
+pub fn restart_invocation(target: &Path, deelevate: bool) -> (PathBuf, Vec<std::ffi::OsString>) {
+    if deelevate {
+        (PathBuf::from("explorer.exe"), vec![target.as_os_str().to_owned()])
+    } else {
+        (target.to_path_buf(), Vec::new())
+    }
+}
 
 fn staging(install: &Path) -> PathBuf {
     install.join(mc_update::suite::STAGING_DIR)
@@ -51,8 +63,9 @@ fn log(install: &Path, line: &str) {
 }
 
 /// Starts the helper (a copy of the running launcher in `.staging`) and returns; the caller then closes the launcher. `sha256` is the signed hash of
-/// the staged file.
-pub fn start_helper(install: &Path, rel: &str, sha256: &str) -> Result<(), String> {
+/// the staged file. `deelevate`: the caller runs as administrator (an update of a Program Files install, `elevated_update.rs`); the helper then starts
+/// the new launcher through Explorer, so the launcher and the game it starts do not run as administrator.
+pub fn start_helper(install: &Path, rel: &str, sha256: &str, deelevate: bool) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     if !staged_path(install, rel).is_file() {
         return Err("the new launcher is not staged".into());
@@ -63,6 +76,9 @@ pub fn start_helper(install: &Path, rel: &str, sha256: &str) -> Result<(), Strin
     std::fs::copy(&me, &copy).map_err(|e| format!("could not copy the launcher for the update step: {e}"))?;
     let mut cmd = std::process::Command::new(&copy);
     cmd.arg("--apply-self-update").arg(install).arg(rel).arg(sha256).current_dir(install);
+    if deelevate {
+        cmd.arg(DEELEVATE);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -149,9 +165,12 @@ fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// `mc-launcher --apply-self-update <install> <rel> <sha256>`: the exit code (0 = the new launcher runs).
-pub fn helper_main(install: &Path, rel: &str, sha256: &str) -> i32 {
+pub fn helper_main(install: &Path, rel: &str, sha256: &str, deelevate: bool) -> i32 {
     log(install, &format!("replacing {rel}"));
-    let mut restart = |p: &Path| std::process::Command::new(p).current_dir(install).spawn().map(|_| ());
+    let mut restart = |p: &Path| {
+        let (program, args) = restart_invocation(p, deelevate && cfg!(windows));
+        std::process::Command::new(program).args(args).current_dir(install).spawn().map(|_| ())
+    };
     let mut env = Env { in_use: &suite_ctl::exe_in_use, restart: &mut restart, wait: WAIT, poll: Duration::from_millis(250) };
     match apply(install, rel, sha256, &mut env) {
         Ok(()) => {
