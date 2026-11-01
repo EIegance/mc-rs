@@ -93,7 +93,7 @@ fn same_world(a: &World, b: &World, cols: &[(i32, i32)]) {
     for &(x, z) in cols {
         let (ca, cb) = (a.chunk(x, z).expect("a has it"), b.chunk(x, z).expect("b has it"));
         for ((name, da), (_, db)) in digest(ca).into_iter().zip(digest(cb)) {
-            assert!(da == db, "chunk ({x}, {z}): {name} differs");
+            assert!(da == db, "chunk ({x}, {z}): {name} differs: {:?} vs {:?}", &da[..da.len().min(16)], &db[..db.len().min(16)]);
         }
     }
     assert_eq!(a.light_dirty, b.light_dirty, "the same sections are marked for the light");
