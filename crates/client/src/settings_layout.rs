@@ -22,6 +22,9 @@ const MIN_DESC_W: i32 = 90;
 /// How much of the window width the content takes at most.
 const MAX_CONTENT_W: i32 = 520;
 
+/// `(x, y, width)` of a bottom row button.
+pub type Rect = (i32, i32, i32);
+
 /// The places of the screen's parts, in GUI pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geometry {
@@ -83,14 +86,14 @@ impl Geometry {
 
     /// The rectangle of tab `i` of `n`: the tabs share the content width, 2 px apart.
     pub fn tab(&self, i: usize, n: usize) -> (i32, i32, i32, i32) {
-        let total = self.width - 2 * self.ctrl_x.min(8).max(4);
+        let total = self.width - 2 * self.ctrl_x.clamp(4, 8);
         let left = (self.width - total) / 2;
         let w = (total - 2 * (n as i32 - 1)) / n as i32;
         (left + i as i32 * (w + 2), self.tabs_y, w, self.tabs_h)
     }
 
     /// Defaults (left) and Done (right) of the bottom row, `(x, y, width)` each.
-    pub fn bottom_row(&self, defaults: bool) -> (Option<(i32, i32, i32)>, (i32, i32, i32)) {
+    pub fn bottom_row(&self, defaults: bool) -> (Option<Rect>, Rect) {
         if defaults {
             (Some((self.width / 2 - 155, self.bottom_y, 150)), (self.width / 2 + 5, self.bottom_y, 150))
         } else {

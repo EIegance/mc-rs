@@ -28,13 +28,13 @@ fn the_parts_of_the_screen_fit_every_window_and_do_not_overlap() {
         // the tabs are in a row, inside the window, apart
         let n = UI_PAGES.len();
         let mut right = 0;
-        for i in 0..n {
+        for (i, page) in UI_PAGES.iter().enumerate() {
             let (x, y, tw, th) = g.tab(i, n);
             assert!(x >= right && x >= 0 && x + tw <= w && tw >= 40 && y + th <= g.search.1, "{w}x{h} tab {i}: ({x},{y},{tw},{th})");
             right = x + tw;
             // the label fits (the short form when the title does not)
-            let label = tab_label(UI_PAGES[i], tw, &measure);
-            assert!(measure(label) <= tw - 6 || label == UI_PAGES[i].short(), "{w}x{h}: {label}");
+            let label = tab_label(*page, tw, &measure);
+            assert!(measure(label) <= tw - 6 || label == page.short(), "{w}x{h}: {label}");
         }
         // the search box is under the tabs and above the list
         let (sx, sy, sw, sh) = g.search;
