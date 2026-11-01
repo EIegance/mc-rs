@@ -138,6 +138,8 @@ fn page_stats_uncached(page: Page, cx: &Cx) -> (usize, usize) {
             crate::caves_ui::list_len(cx.cur, "deep.carvers.extra") + crate::caves_ui::list_len(cx.cur, "deep.stone_mix"),
             crate::caves_ui::problems_under(cx.issues, &["deep.carvers.extra", "deep.stone_mix"]),
         ),
+        // (WG-BS: the per-biome sizes have no generated rows)
+        Page::Biomes => (crate::caves_ui::list_len(cx.cur, "layers.biome_sizes"), crate::caves_ui::problems_under(cx.issues, &["layers.biome_sizes"])),
         _ => (0, 0),
     };
     // (WG-G1: a curve or exposure on an ore has no generated rows; each counts as a change, the problems on them as problems)
@@ -168,6 +170,9 @@ fn page_stats_uncached(page: Page, cx: &Cx) -> (usize, usize) {
 pub fn page_of_issue(path: &str) -> Option<Page> {
     if path.starts_with("layers.placements") || path.starts_with("layers.rare_variants") || path.starts_with("layers.sub_biomes") {
         return Some(Page::Surface);
+    }
+    if path.starts_with("layers.biome_sizes") {
+        return Some(Page::Biomes);
     }
     if path.starts_with("bands") || path.starts_with("band_biomes") {
         return Some(Page::Vertical);
@@ -540,7 +545,15 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
     let insts = instances(cx.cur);
     for section in page.sections() {
         let list = match section {
-            Section::BiomeTable => Some("layers.biome_table"),
+            Section::BiomeTable => {
+                // (WG-BS) the per-biome sizes are part of the table's block
+                if let Some(v) = get(cx.vanilla, "layers.biome_sizes") {
+                    if get(cx.cur, "layers.biome_sizes") != Some(v) {
+                        out.push(("layers.biome_sizes".to_string(), v.clone()));
+                    }
+                }
+                Some("layers.biome_table")
+            }
             Section::Ores => Some("ores"),
             Section::DeepOres => Some("deep.ores"),
             Section::CavePreset(_) => continue,
@@ -594,7 +607,7 @@ fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
         ui.weak("How often each biome is picked: weight divided by the sum of all weights. Vanilla gives every biome the same weight.");
         let spec = schema::spec_for("layers.biome_table[][1]").expect("spec");
         let mut removed = None;
-        egui::Grid::new("biome_table_grid").num_columns(5).spacing([10.0, 6.0]).show(ui, |ui| {
+        egui::Grid::new("biome_table_grid").num_columns(7).spacing([10.0, 6.0]).show(ui, |ui| {
             for (i, entry) in table.iter().enumerate() {
                 let id = entry.get(0).cloned().unwrap_or(Value::Null);
                 let weight = entry.get(1).cloned().unwrap_or(Value::Null);
@@ -614,6 +627,9 @@ fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 })
                 .response
                 .on_hover_text(spec.tip);
+                // (WG-BS) the size of this biome's patches
+                ui.label("Size");
+                crate::surface::size_control(ui, cx, id.as_i64().unwrap_or(-1), ops);
                 let w = weight.as_f64().unwrap_or(0.0).max(0.0);
                 let share = if total > 0.0 { w * 100.0 / total } else { 0.0 };
                 let mut info = format!("{share:.1} %");
@@ -644,7 +660,7 @@ fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             ops.push(Op::Set("layers.biome_table".into(), Value::Array(t)));
         }
         // problems of the table as a whole (the weights add up to 0 ...)
-        for p in cx.issues.iter().filter(|p| p.path == "layers.biome_table") {
+        for p in cx.issues.iter().filter(|p| p.path == "layers.biome_table" || p.path.starts_with("layers.biome_sizes")) {
             ui.colored_label(ui.visuals().error_fg_color, &p.message);
         }
         ui.horizontal(|ui| {

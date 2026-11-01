@@ -78,12 +78,12 @@ fn the_global_size_doubles_the_width_of_the_regions_per_step() {
     let edges = |zooms: i32| {
         let mut c = LayerConfig::vanilla(WorldGeneratorType::Default);
         c.zoom_count = zooms;
-        let g = area(&c, 99, -N / 2, -N / 2, N, N);
-        boundaries(&g, N, N)
+        [99i64, -5, 123_456].iter().map(|&seed| boundaries(&area(&c, seed, -N / 2, -N / 2, N, N), N, N)).sum::<usize>()
     };
-    let (e4, e6) = (edges(4) as f64, edges(6) as f64);
-    // a region 4 times as wide has a quarter of the boundaries per row
-    assert!(e4 / e6 > 2.5 && e4 / e6 < 6.5, "boundaries at size 4 / size 6 = {}", e4 / e6);
+    let (e4, e5, e6) = (edges(4) as f64, edges(5) as f64, edges(6) as f64);
+    // a region 4 times as wide has a quarter of the boundaries per row (2 times per step)
+    assert!(e4 / e6 > 2.5 && e4 / e6 < 7.0, "boundaries at size 4 / size 6 = {}", e4 / e6);
+    assert!(e4 > e5 && e5 > e6, "{e4} {e5} {e6}");
 }
 
 #[test]
