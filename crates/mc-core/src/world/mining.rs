@@ -108,7 +108,7 @@ impl World {
     /// `tool_table::tool_for` with the backports' tool speeds (`bp_hoe_speed`, `bp_axe_ladder`, [`crate::bp_ext::tools`]); 1.6.4's table when
     /// none applies. The server and the client's dig prediction both read it, so they agree on how long a block takes.
     pub fn tool_for(&self, item: i32, block: i32) -> (f32, bool) {
-        let base = crate::tool_table::tool_for(item, block);
+        let base = crate::tool_table::tool_for(item, crate::bp_ext::tools::tool_rules_block(block));
         if self.backports.is_empty() {
             return base;
         }
@@ -122,7 +122,7 @@ impl World {
     /// can mine it.
     pub fn player_can_mine_with(held: Option<&crate::item::ItemStack>, id: i32) -> bool {
         crate::block::by_id(id).is_some_and(|b| b.material.props().tool_not_required)
-            || held.is_some_and(|h| crate::tool_table::tool_for(h.id, id).1)
+            || held.is_some_and(|h| crate::tool_table::tool_for(h.id, crate::bp_ext::tools::tool_rules_block(id)).1)
     }
 
     /// `PlayerEntity.canMineBlock(x, y, z)`: a player who may modify the world can; in adventure mode only blocks of a

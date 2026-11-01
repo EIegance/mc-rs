@@ -175,3 +175,47 @@ fn an_unnamed_or_untamed_pet_or_the_switch_off_says_nothing() {
     hit(&mut w, id, DamageFlags::default(), None, 1.0);
     assert!(told(&w).is_empty());
 }
+
+/// The stonecutter (200, hardness 3.5) and the observer (203, hardness 3.0) are stone to the tools (`Material.rock`): `ItemPickaxe` mines them at its tier
+/// speed and `canHarvestBlock` is true for any pickaxe; by hand the speed is 1 at the slow rate (/100) and nothing is harvested. The inverted daylight
+/// detector (205) follows the daylight detector (151).
+#[test]
+fn stonecutter_and_observer_mine_like_stone_with_a_pickaxe() {
+    let w0 = world(Backports::all());
+    // wood 2, stone 4, iron 6, diamond 8, gold 12 (EnumToolMaterial.efficiency)
+    let tiers = [(270, 2.0f32), (274, 4.0), (257, 6.0), (278, 8.0), (285, 12.0)];
+    for (block, hardness) in [(200, 3.5f32), (203, 3.0f32)] {
+        let mut w = world(Backports::all());
+        let mut p = w.new_server_player("miner", (0, 64, 0), 0, 2);
+        p.base.on_ground = true;
+        let sel = p.selected_slot as usize;
+        assert_eq!(crate::block::by_id(block).unwrap().mining_time, hardness);
+        for (pick, tier) in tiers {
+            p.inventory.items[sel] = Some(ItemStack::new(pick, 1, 0));
+            assert_eq!(w0.tool_for(pick, block), (tier, true), "pickaxe {pick} on {block}");
+            assert_eq!(w.player_mining_speed_of(&p, block), tier / hardness / 30.0f32, "pickaxe {pick} on {block}");
+            assert!(World::player_can_mine_with(p.inventory.items[sel].as_ref(), block));
+        }
+        // Efficiency III on an iron pickaxe adds 3 * 3 + 1
+        let mut eff = ItemStack::new(257, 1, 0);
+        crate::enchant::add_enchantment(&mut eff, 32, 3);
+        p.inventory.items[sel] = Some(eff);
+        assert_eq!(w.player_mining_speed_of(&p, block), (6.0f32 + 10.0f32) / hardness / 30.0f32);
+        // by hand: slow and no harvest
+        p.inventory.items[sel] = None;
+        assert_eq!(w.player_mining_speed_of(&p, block), 1.0f32 / hardness / 100.0f32);
+        assert!(!World::player_can_mine_with(None, block));
+        // a shovel does not harvest it
+        p.inventory.items[sel] = Some(ItemStack::new(256, 1, 0));
+        assert!(!World::player_can_mine_with(p.inventory.items[sel].as_ref(), block));
+        // the same speed as stone with the same pickaxe
+        assert_eq!(w0.tool_for(257, block), crate::tool_table::tool_for(257, 1));
+    }
+    // the inverted detector digs as the daylight detector does
+    assert_eq!(w0.tool_for(258, 205), crate::tool_table::tool_for(258, 151));
+    assert_eq!(w0.tool_for(271, 205), crate::tool_table::tool_for(271, 151));
+    // the glass blocks and the rose have no tool
+    for block in [201, 202, 204] {
+        assert_eq!(w0.tool_for(257, block), (1.0, false));
+    }
+}

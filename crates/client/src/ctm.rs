@@ -47,8 +47,14 @@ impl CtmLevel {
     }
 }
 
-/// The sprites that get connected variants, and the level that makes them (`glass` is the face of the glass block and of the pane).
-pub const BASES: [(&str, CtmLevel); 2] = [("glass", CtmLevel::Glass), ("iron_bars", CtmLevel::GlassPanes)];
+/// The sprites that get connected variants, and the level that makes them (`glass` is the face of the glass block and of the pane). The 16 stained
+/// glass colours of the backports (`bp_glass_<colour>`, the face of stained glass and of its pane) follow clear glass: their tiles are made the same
+/// way, but only for those present in the atlas (the sprites are stitched only while `bp_stained_glass` is on).
+pub fn bases() -> Vec<(&'static str, CtmLevel)> {
+    let mut v = vec![("glass", CtmLevel::Glass), ("iron_bars", CtmLevel::GlassPanes)];
+    v.extend(crate::backport_blocks::stained_glass_sprites().iter().map(|n| (*n, CtmLevel::Glass)));
+    v
+}
 
 /// The tile key bits: a connected side (the neighbour in that direction of the texture is the same block), ...
 pub const LEFT: u8 = 1;

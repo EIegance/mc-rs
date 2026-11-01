@@ -36,6 +36,17 @@ pub fn axe_speed(item: i32) -> Option<f32> {
     }
 }
 
+/// The 1.6.4 block whose tool rules a backport block follows: the stonecutter (200) and the observer (203) are stone (`Material.rock`: any pickaxe
+/// mines them at its tier speed and harvests them, by hand they are slow and drop nothing), the inverted daylight detector (205) is the daylight
+/// detector (151). Any other id is its own. Not behind a switch: these ids hold a block only where a backport put one.
+pub const fn tool_rules_block(block: i32) -> i32 {
+    match block {
+        200 | 203 => 1,
+        205 => 151,
+        other => other,
+    }
+}
+
 /// The speed the backports give `item` on `block`, or `None` when 1.6.4's table stands.
 pub fn tool_speed(b: Backports, item: i32, block: i32) -> Option<f32> {
     if b.is(Feature::HoeSpeed) && HOE_BLOCKS.contains(&block) {
