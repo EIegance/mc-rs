@@ -196,6 +196,8 @@ pub struct MeshQueue {
     /// Lean marking, with the radius the server sends known: a held section waits for the columns round it even when no chunk has arrived for a
     /// moment (a flight into new land has pauses between the rows, and a section compiled in a pause was compiled again by the next chunk).
     ring_always: bool,
+    /// Parts of the lean marking switched off (`MC_MESH_LEAN=-skip,-settle,-partial,-park,-ring`; bits 1, 2, 4, 8, 16): for finding which part a difference comes from.
+    lean_off: u8,
     /// The columns the renderer's window holds, `(x0, x1, z0, z1)` (lean marking in a live world; None: no rule).
     window: Option<(i32, i32, i32, i32)>,
     /// The columns of the notice being made that are not loaded (lean only).
@@ -260,6 +262,7 @@ impl MeshQueue {
             origin: None,
             lean: false,
             ring_always: false,
+            lean_off: 0,
             window: None,
             skip: Vec::new(),
             cam: (0.0, 0.0, 0.0),
@@ -468,7 +471,7 @@ impl MeshQueue {
         let sy = self.iy(key.1);
         let cause = self.cause_for(key);
         // (lean marking: a section of a column that is not loaded compiles to nothing; it is marked only to drop a mesh it still has)
-        if self.lean && !self.skip.is_empty() && self.skip.contains(&(key.0, key.2)) && !self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled && !c[sy].layers_empty) {
+        if self.lean && self.lean_off & 1 == 0 && !self.skip.is_empty() && self.skip.contains(&(key.0, key.2)) && !self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled && !c[sy].layers_empty) {
             self.stats.skipped += 1;
             return;
         }
@@ -524,7 +527,7 @@ impl MeshQueue {
                 crate::mesh_order_log::held(key);
                 return;
             }
-            if self.lean && settles && Self::squared_distance(key, self.cam) > 256.0 {
+            if self.lean && self.lean_off & 2 == 0 && settles && Self::squared_distance(key, self.cam) > 256.0 {
                 let seq = self.next_seq;
                 self.next_seq += 1;
                 if let Some(g) = self.gate.as_mut() {
@@ -571,7 +574,7 @@ impl MeshQueue {
     /// The window the renderer holds (None: no rule). The parked sections the new window holds are marked now.
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn set_window(&mut self, now: std::time::Instant, w: Option<(i32, i32, i32, i32)>) {
-        self.window = w.filter(|_| self.lean);
+        self.window = w.filter(|_| self.lean && self.lean_off & 8 == 0);
         let Some(g) = self.gate.as_ref() else { return };
         if g.parked.is_empty() || g.parked_checked.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(20)) {
             return;
@@ -603,10 +606,16 @@ impl MeshQueue {
         matches!(cause, Cause::Neighbour | Cause::Biome | Cause::Bands)
     }
 
+    /// See `lean_off`.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn set_lean_off(&mut self, bits: u8) {
+        self.lean_off = bits;
+    }
+
     /// See `ring_always` (only in effect with lean marking).
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn set_ring_always(&mut self, on: bool) {
-        self.ring_always = on && self.lean;
+        self.ring_always = on && self.lean && self.lean_off & 16 == 0;
     }
 
     /// Lean marking on or off (the performance layer's fill gate must be on too; `set_gate`).
@@ -739,7 +748,7 @@ impl MeshQueue {
     /// A partial chunk update (a packet with `full` false): the sections of `mask` were rewritten. Lean marking marks them with the sections
     /// round them (a mesh reads only the blocks and light up to a block beyond its own section); otherwise it is the whole 3 x 3 columns of a new chunk.
     pub fn notify_chunk_updated(&mut self, cx: i32, cz: i32, mask: i32, loaded: &dyn Fn(i32, i32) -> bool) {
-        if !self.lean {
+        if !self.lean || self.lean_off & 4 != 0 {
             return self.notify_chunk_arrived(cx, cz, loaded);
         }
         crate::mesh_order_log::notice('P', cx, cz);
@@ -758,7 +767,7 @@ impl MeshQueue {
     /// returned for the caller to drop it (`replace(key, None)`), the others have nothing to drop; the loaded columns round it are marked.
     pub fn notify_chunk_unloaded(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) -> Vec<Key> {
         crate::mesh_order_log::notice('U', cx, cz);
-        let cleared = if self.lean && !loaded(cx, cz) { self.clear_column(cx, cz) } else { Vec::new() };
+        let cleared = if self.lean && self.lean_off & 1 == 0 && !loaded(cx, cz) { self.clear_column(cx, cz) } else { Vec::new() };
         self.with_skip(cx, cz, loaded, |q| q.with_cause(Cause::Unload, None, |q| q.notify_chunk_inner(cx, cz)));
         cleared
     }
@@ -798,7 +807,7 @@ impl MeshQueue {
 
     /// Runs `f` with the not loaded columns round `(cx, cz)` named (lean marking).
     fn with_skip(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool, f: impl FnOnce(&mut Self)) {
-        if self.lean {
+        if self.lean && self.lean_off & 1 == 0 {
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     if !loaded(cx + dx, cz + dz) {

@@ -2175,7 +2175,10 @@ impl Game {
         if client_layer_on() && !crate::ext_options::current().fast_fill {
             self.mesh.set_gate(true);
             // (lean marking: no compiles of columns that are not there, far re-marks out of view settle; `MC_MESH_LEAN=0` turns it off)
-            self.mesh.set_lean(std::env::var("MC_MESH_LEAN").map_or(true, |v| v != "0"));
+            let spec = std::env::var("MC_MESH_LEAN").unwrap_or_default();
+            self.mesh.set_lean(spec != "0");
+            let bits = [("-skip", 1u8), ("-settle", 2), ("-partial", 4), ("-park", 8), ("-ring", 16)].iter().filter(|(n, _)| spec.split(',').any(|t| t == *n)).fold(0, |a, (_, b)| a | b);
+            self.mesh.set_lean_off(bits);
         }
     }
 
