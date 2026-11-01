@@ -424,8 +424,8 @@ mod tests {
         let tile = |k: u8| ctm::variant_name("bp_glass_red", k);
         assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 2), tile(ctm::LEFT | ctm::UP));
         assert_eq!(face_name(&w, &a, stained_on(), 201, (1, 1, 0), 2), tile(ctm::RIGHT | ctm::DOWN));
-        // the side faces of the wall look along it: nothing joined, the colour's own sprite
-        assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 4), "bp_glass_red");
+        // the west face of the wall's lower block: only the block above joins it in its plane
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 4), tile(ctm::UP));
         // red next to blue does not join
         let w = world_of(&[((0, 0, 0), 201, 14), ((1, 0, 0), 201, 11)]);
         assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 2), "bp_glass_red");
