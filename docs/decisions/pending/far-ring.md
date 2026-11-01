@@ -56,5 +56,5 @@ which hold the fill):
 The ring costs the tick thread about 0.1-0.5 ms a tick while it fills and nothing after (the p99 is the join itself, the same with the ring off). The client cost
 is the extra terrain it draws (the same as a render distance of 32 on an integrated server: 228 fps in `vk-rd-render-distance.md`). The ring fills at about 240
 chunks a second (12 a tick: `chunk-send-rate` 12, the pacer is idle). Screenshots (render distance 24, view 10, looking east from y 125):
-`U:/mcwt/far-ring-probe/shot-rd24-on.png` (terrain, forest and sea out to 24 chunks) and `shot-rd24-off.png` (the terrain ends at about 10 chunks).
+`U:/mcwt/reports/far-ring-a6a16241-rd24-on.png` (terrain, forest and sea out to 24 chunks) and `far-ring-a6a16241-rd24-off.png` (the terrain ends at about 10 chunks).
 The metric counts only columns inside the render-distance window (a dirty mark on a column beyond it is not an arrival).
