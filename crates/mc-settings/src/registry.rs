@@ -5,6 +5,8 @@
 use super::DefaultValue::{ByBuild, ByRenderer, Fixed};
 use super::Apply::{Live, NextWorld, Restart};
 use super::PageId::*;
+use super::Cost as C;
+use super::UiPage as U;
 use super::{Apply, Control, End, Page, PageId, Setting, Shown};
 
 /// Where the launcher's own default differs from the game's. SET-5 migrates with these in mind: the launcher wrote every key at each launch,
@@ -160,633 +162,841 @@ pub static SETTINGS: &[Setting] = &[
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("How many chunks the Vulkan renderer draws; the leftmost notch follows Video Settings."),
+        .hint("How many chunks the Vulkan renderer draws; the leftmost notch follows Video Settings.")
+        .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
         .gl()
         .shown(Shown::With("render_distance"))
         .env(&["MC_GFX_RENDER_DISTANCE_GL"])
-        .hint("How many chunks the OpenGL renderer draws; the leftmost notch follows Video Settings."),
+        .hint("How many chunks the OpenGL renderer draws; the leftmost notch follows Video Settings.")
+        .at(U::Graphics, "Rendering").cost(C::HighCost),
     slider("entity_distance", Video, "Entity Distance", 25, 400, 5, "%", "100", Live)
         .env(&["MC_ENTITY_DISTANCE"])
-        .hint("How far mobs, items and chests are drawn, as a share of vanilla's; 100% is vanilla, 25% the least."),
+        .hint("How far mobs, items and chests are drawn, as a share of vanilla's; 100% is vanilla, 25% the least.")
+        .at(U::Graphics, "Rendering").cost(C::MediumCost),
     tog("entity_shadows", Video, "Entity Shadows", "on", Live)
         .env(&["MC_GFX_ENTITY_SHADOWS"])
-        .hint("Off skips the dark shadows under mobs and players; the picture is otherwise the same."),
+        .hint("Off skips the dark shadows under mobs and players; the picture is otherwise the same.")
+        .at(U::Graphics, "Details").cost(C::LowCost),
     pct("weather_opacity", Video, "Rain and Snow")
         .env(&["MC_GFX_WEATHER_OPACITY"])
-        .hint("How solid the falling rain and snow are drawn; 100% is vanilla."),
+        .hint("How solid the falling rain and snow are drawn; 100% is vanilla.")
+        .at(U::Graphics, "Details").cost(C::LowCost),
     tog("skin_transparency", Video, "Skin Transparency", "off", Live)
         .env(&["MC_SKIN_TRANSPARENCY"])
-        .hint("Semi-transparent pixels of a player's skin blend with what is behind them; off is vanilla's opaque draw."),
+        .hint("Semi-transparent pixels of a player's skin blend with what is behind them; off is vanilla's opaque draw.")
+        .at(U::Graphics, "Rendering").cost(C::NoCost),
     choice("connected_textures", Video, "Connected Tex.", CONNECTED, "off", Live)
         .env(&["MC_GFX_CONNECTED_TEXTURES"])
-        .hint("OptiFine-style connected textures: glass, panes and iron bars join into one sheet, or a resource pack's rules apply."),
+        .hint("OptiFine-style connected textures: glass, panes and iron bars join into one sheet, or a resource pack's rules apply.")
+        .at(U::Graphics, "Rendering").cost(C::NoCost),
     choice("mipmap_levels", Video, "Mipmaps", MIPMAPS, "0", Live)
         .vk()
         .env(&["MC_GFX_MIPMAP_LEVELS"])
-        .hint("Smaller copies of the terrain textures make distant ground and leaves shimmer less; off is vanilla."),
+        .hint("Smaller copies of the terrain textures make distant ground and leaves shimmer less; off is vanilla.")
+        .at(U::Graphics, "Rendering").cost(C::LowCost),
     choice("anisotropic", Video, "Anisotropic Filter", ANISOTROPIC, "off", Live)
         .vk()
         .env(&["MC_GFX_ANISOTROPIC"])
-        .hint("Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps."),
+        .hint("Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps.")
+        .at(U::Graphics, "Rendering").cost(C::LowCost),
     choice("antialiasing", Details, "Anti-Aliasing", ANTIALIASING, "off", Live)
         .vk()
         .env(&["MC_GFX_ANTIALIASING"])
-        .hint("Smooths the 3D world's jagged edges, not the menus: FXAA and SMAA filter, MSAA draws more samples; TAAU replaces it."),
+        .hint("Smooths the 3D world's jagged edges, not the menus: FXAA and SMAA filter, MSAA draws more samples; TAAU replaces it.")
+        .at(U::Graphics, "Rendering").cost(C::MediumCost),
     choice("biome_blend", Video, "Biome Blend", BIOME_BLEND, "1", Live)
         .env(&["MC_GFX_BIOME_BLEND"])
-        .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none."),
+        .hint("The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none.")
+        .at(U::Graphics, "Rendering").cost(C::LowCost),
     choice("dynamic_lights", Details, "Dynamic Lights", DYNAMIC_LIGHTS, "off", Live)
         .vk()
         .env(&["MC_GFX_DYNAMIC_LIGHTS"])
-        .hint("Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second."),
+        .hint("Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second.")
+        .at(U::Graphics, "Lighting").cost(C::LowCost),
     slider("dynamic_lights_strength", Details, "Dyn. Light Strength", 0, 100, 5, "%", "50", Live)
         .vk()
         .env(&["MC_GFX_DYNAMIC_LIGHTS_STRENGTH"])
-        .hint("How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength."),
+        .hint("How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength.")
+        .at(U::Graphics, "Lighting").cost(C::NoCost),
     // ---- Video > Fog, Sky & Clouds (one page: the fog rows, then the sky and the clouds) ----
     choice("fog_mode", FogSkyClouds, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])
-        .hint("Vanilla keeps the original's fog; Preset uses Fog Start; Custom Curve is drawn by the Vulkan renderer only."),
+        .hint("Vanilla keeps the original's fog; Preset uses Fog Start; Custom Curve is drawn by the Vulkan renderer only.")
+        .at(U::Graphics, "Fog").cost(C::NoCost),
     choice("fog_start", FogSkyClouds, "Fog Start", FOG_STARTS, "0.8", Live)
         .env(&["MC_GFX_FOG_START"])
-        .hint("With the Preset mode, where the fog begins as a share of the render distance; Off draws none."),
+        .hint("With the Preset mode, where the fog begins as a share of the render distance; Off draws none.")
+        .at(U::Graphics, "Fog").cost(C::NoCost),
     Setting::new("fog_scale", FogSkyClouds, "Fog Scale", Control::Slider { min: 25, max: 400, step: 5, unit: "%", low: None, high: None, file_div: 100 }, Fixed("1"), Live)
         .env(&["MC_GFX_FOG_SCALE"])
-        .hint("Where the fog over the render distance starts and ends, as a share of the game's own; 100% is vanilla."),
+        .hint("Where the fog over the render distance starts and ends, as a share of the game's own; 100% is vanilla.")
+        .at(U::Graphics, "Fog").cost(C::NoCost),
     Setting::new("fog_curve", FogSkyClouds, "Edit Fog Curve...", Control::FogCurve, Fixed("0.25:0,1:1"), Live)
         .vk()
         .env(&["MC_GFX_FOG_CURVE"])
-        .hint("Your own fog curve for the Custom Curve mode; the default is vanilla's linear fog."),
+        .hint("Your own fog curve for the Custom Curve mode; the default is vanilla's linear fog.")
+        .at(U::Graphics, "Fog").cost(C::NoCost),
     pct("depth_fog", FogSkyClouds, "Depth Fog")
         .env(&["MC_GFX_DEPTH_FOG"])
-        .hint("How far the fog colour darkens towards the void as you go down; 100% is vanilla, 0% keeps the surface colour."),
-    tog("sky", FogSkyClouds, "Sky", "on", Live).env(&["MC_GFX_SKY"]).hint("Off draws no sky planes, no dark disc at the horizon and no sunrise glow."),
-    tog("stars", FogSkyClouds, "Stars", "on", Live).env(&["MC_GFX_STARS"]).hint("Off leaves the stars out."),
-    tog("sun_moon", FogSkyClouds, "Sun and Moon", "on", Live).env(&["MC_GFX_SUN_MOON"]).hint("Off leaves the sun and the moon out."),
-    tog("clouds", FogSkyClouds, "Clouds", "on", Live).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says."),
+        .hint("How far the fog colour darkens towards the void as you go down; 100% is vanilla, 0% keeps the surface colour.")
+        .at(U::Graphics, "Fog").cost(C::NoCost),
+    tog("sky", FogSkyClouds, "Sky", "on", Live).env(&["MC_GFX_SKY"]).hint("Off draws no sky planes, no dark disc at the horizon and no sunrise glow.")
+        .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
+    tog("stars", FogSkyClouds, "Stars", "on", Live).env(&["MC_GFX_STARS"]).hint("Off leaves the stars out.")
+        .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
+    tog("sun_moon", FogSkyClouds, "Sun and Moon", "on", Live).env(&["MC_GFX_SUN_MOON"]).hint("Off leaves the sun and the moon out.")
+        .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
+    tog("clouds", FogSkyClouds, "Clouds", "on", Live).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says.")
+        .at(U::Graphics, "Sky and Clouds").cost(C::LowCost),
     tog("clouds_far", FogSkyClouds, "Far Clouds", "off", Live)
         .env(&["MC_GFX_CLOUDS_FAR"])
-        .hint("The clouds reach past the render distance and fade out towards their end instead of stopping in the fog; off is vanilla's."),
+        .hint("The clouds reach past the render distance and fade out towards their end instead of stopping in the fog; off is vanilla's.")
+        .at(U::Graphics, "Sky and Clouds").cost(C::LowCost),
     slider("clouds_far_distance", FogSkyClouds, "Far Cloud Dist.", 8, 64, 1, "", "32", Live)
         .needs("clouds_far")
         .env(&["MC_GFX_CLOUDS_FAR_DISTANCE"])
-        .hint("How many chunks away the far clouds end."),
+        .hint("How many chunks away the far clouds end.")
+        .at(U::Graphics, "Sky and Clouds").cost(C::LowCost),
     slider("clouds_far_fade", FogSkyClouds, "Far Cloud Fade", 0, 100, 5, "%", "70", Live)
         .needs("clouds_far")
         .env(&["MC_GFX_CLOUDS_FAR_FADE"])
-        .hint("Where the far clouds begin to fade, as a share of their distance; 100% is a hard edge."),
+        .hint("Where the far clouds begin to fade, as a share of their distance; 100% is a hard edge.")
+        .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
     // ---- Video > Details ----
     tog("animated_textures", Details, "Animated Textures", "on", Live)
         .env(&["MC_GFX_ANIMATED_TEXTURES"])
-        .hint("Off keeps water, lava, fire, the portal, the compass and the clock on their first frame."),
-    tog("name_tags", Details, "Name Tags", "on", Live).env(&["MC_GFX_NAME_TAGS"]).hint("Off draws no name tags above players and named mobs."),
-    tog("beacon_beam", Details, "Beacon Beams", "on", Live).env(&["MC_GFX_BEACON_BEAM"]).hint("Off leaves out the beam above a beacon."),
+        .hint("Off keeps water, lava, fire, the portal, the compass and the clock on their first frame.")
+        .at(U::Graphics, "Details").cost(C::LowCost),
+    tog("name_tags", Details, "Name Tags", "on", Live).env(&["MC_GFX_NAME_TAGS"]).hint("Off draws no name tags above players and named mobs.")
+        .at(U::Graphics, "Details").cost(C::NoCost),
+    tog("beacon_beam", Details, "Beacon Beams", "on", Live).env(&["MC_GFX_BEACON_BEAM"]).hint("Off leaves out the beam above a beacon.")
+        .at(U::Graphics, "Details").cost(C::NoCost),
     // (WG-D6: the Fog, Sky & Clouds page is full at 12 buttons, so the cloud layer's height sits with the details)
     slider("cloud_height", Details, "Cloud Height", 128, 512, 8, "", "128", Live)
         .env(&["MC_GFX_CLOUD_HEIGHT"])
-        .hint("The cloud layer's height in blocks, 128 being vanilla's; raise it above the mountains of a tall world."),
+        .hint("The cloud layer's height in blocks, 128 being vanilla's; raise it above the mountains of a tall world.")
+        .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
     // FADE-IN (Vulkan only): the fade lives in the native terrain shader
     tog("chunk_fade_in", Details, "Chunk Fade-In", "off", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_FADE_IN"])
-        .hint("New terrain sections fade in from see-through to solid instead of popping in; a changed block never fades again."),
+        .hint("New terrain sections fade in from see-through to solid instead of popping in; a changed block never fades again.")
+        .at(U::Graphics, "Details").cost(C::LowCost),
     choice("chunk_fade_time", Details, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)
         .vk()
         .needs("chunk_fade_in")
         .env(&["MC_GFX_CHUNK_FADE_TIME"])
-        .hint("Seconds a new section takes to fade in."),
+        .hint("Seconds a new section takes to fade in.")
+        .at(U::Graphics, "Details").cost(C::NoCost),
     // ---- Video > Fixes ----
     tog("slab_shading_fix", Fixes, "Slab Shading Fix", "off", Live)
         .env(&["MC_GFX_SLAB_SHADING_FIX"])
-        .hint("Top slabs and stairs take the light of their open half, also through a slab or stair beside them, as vanilla does not."),
+        .hint("Top slabs and stairs take the light of their open half, also through a slab or stair beside them, as vanilla does not.")
+        .at(U::Graphics, "Fixes").cost(C::NoCost),
     Setting::new("rod_fix", Fixes, "Fishing Line Fix", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
         .env(&["MC_GFX_ROD_FIX"])
-        .hint("The fishing line leaves the tip of the rod instead of vanilla's approximate place; off with OpenGL, on with Vulkan."),
+        .hint("The fishing line leaves the tip of the rod instead of vanilla's approximate place; off with OpenGL, on with Vulkan.")
+        .at(U::Graphics, "Fixes").cost(C::NoCost),
     tog("vk_watertight_seams", Fixes, "Watertight Seams", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_WATERTIGHT_SEAMS"])
-        .hint("The terrain's vertices are placed exactly, so no pixel shows through where two sections meet."),
+        .hint("The terrain's vertices are placed exactly, so no pixel shows through where two sections meet.")
+        .at(U::Graphics, "Fixes").cost(C::NoCost),
     tog("item_model_fix", Fixes, "Item Model Fix", "on", Live)
         .env(&["MC_ITEM_MODEL_FIX"])
-        .hint("Held and dropped items are built without the thin gaps along their edges."),
+        .hint("Held and dropped items are built without the thin gaps along their edges.")
+        .at(U::Graphics, "Fixes").cost(C::NoCost),
     // ---- Performance ----
     choice("renderer", Performance, "Renderer", RENDERERS, "gl", Restart)
         .env(&["MC_GFX_RENDERER"])
-        .hint("OpenGL is the original-exact renderer; Vulkan is the fast one and needs a Vulkan 1.2 graphics card."),
+        .hint("OpenGL is the original-exact renderer; Vulkan is the fast one and needs a Vulkan 1.2 graphics card.")
+        .at(U::Performance, "Renderer").cost(C::SavesTime),
     tog("perf_layer", Performance, "Performance Layer", "on", Restart)
         .env(&["MC_PERF_LAYER"])
-        .hint("Chunk generation, meshing and saving run on several threads; the game behaves the same."),
+        .hint("Chunk generation, meshing and saving run on several threads; the game behaves the same.")
+        .at(U::Performance, "Renderer").cost(C::SavesTime),
     choice("fill_order", Performance, "Chunk Fill", FILL_ORDERS, "vanilla", NextWorld)
         .needs("perf_layer")
         .env(&["MC_FILL_ORDER"])
-        .hint("Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you."),
+        .hint("Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you.")
+        .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
     slider("chunk_send_rate", Performance, "Chunks Per Tick", 5, 40, 1, "", "12", NextWorld)
         .integrated("chunk-send-rate")
         .needs("perf_layer")
         .env(&["MC_CHUNK_SEND_RATE"])
-        .hint("The server sends this many chunks a player each tick while the world fills in, so it loads faster; vanilla is 5."),
+        .hint("The server sends this many chunks a player each tick while the world fills in, so it loads faster; vanilla is 5.")
+        .at(U::Performance, "Chunk Loading").cost(C::LowCost),
     // ---- Performance > Optimisations (the same picture, faster; the Vulkan-only ones are in Vulkan > Optimisations) ----
     tog("gl_no_error_context", Optimisations, "No-Error Context", "off", Restart)
         .gl()
         .env(&["MC_GFX_GL_NO_ERROR_CONTEXT"])
-        .hint("The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support."),
+        .hint("The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support.")
+        .at(U::Performance, "Optimisations").cost(C::SavesTime),
     Setting::new("occlusion_culling", Optimisations, "Occlusion Culling", Control::Toggle, ByBuild { perf_layer: "on", faithful: "off" }, Live)
         .env(&["MC_OCCLUSION_CULLING"])
-        .hint("Entities and chests wholly behind drawn terrain are skipped; every frame stays pixel-identical."),
+        .hint("Entities and chests wholly behind drawn terrain are skipped; every frame stays pixel-identical.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     tog("particle_culling", Optimisations, "Particle Culling", "on", Live)
         .env(&["MC_GFX_PARTICLE_CULLING"])
-        .hint("Particles wholly outside the view are not built; every frame stays pixel-identical."),
+        .hint("Particles wholly outside the view are not built; every frame stays pixel-identical.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     Setting::new("lazy_animation", Optimisations, "Lazy Animation", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
         .env(&["MC_GFX_LAZY_ANIMATION", "MC_LAZY_ANIMATION"])
-        .hint("An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan."),
+        .hint("An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan.")
+        .at(U::Performance, "Optimisations").cost(C::SavesTime),
     tog("region_cull", Optimisations, "Region Culling", "on", Live)
         .env(&["MC_GFX_REGION_CULL"])
-        .hint("Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical."),
+        .hint("Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     tog("entity_graph_cull", Optimisations, "Entity Graph Culling", "on", Live)
         .env(&["MC_GFX_ENTITY_GRAPH_CULL"])
-        .hint("With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical."),
+        .hint("With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     tog("draw_lists", Optimisations, "Draw Lists", "on", Live)
         .env(&["MC_GFX_DRAW_LISTS"])
-        .hint("Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical."),
+        .hint("Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical.")
+        .at(U::Performance, "Optimisations").cost(C::SavesTime),
     tog("section_graph", Optimisations, "Graph Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_SECTION_GRAPH"])
-        .hint("Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical."),
+        .hint("Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     tog("section_graph_gl", Optimisations, "Graph Culling", "off", Live)
         .gl()
         .shown(Shown::With("section_graph"))
         .env(&["MC_GFX_SECTION_GRAPH_GL"])
-        .hint("The same with OpenGL, which then no longer makes the original's exact draw calls."),
+        .hint("The same with OpenGL, which then no longer makes the original's exact draw calls.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     // ---- Frame Rate ----
     ends(slider("fps_limit", FrameRate, "Max FPS", 10, 260, 10, "", "", Live), Some(End::GameSetting), Some(End::Unlimited))
         .absent()
         .env(&["MC_GFX_FPS_LIMIT"])
-        .hint("10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap."),
+        .hint("10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap.")
+        .at(U::Performance, "Frame Rate"),
     choice("frame_limiter", FrameRate, "Frame Limiter", LIMITERS, "smooth", Live)
         .env(&["MC_GFX_FRAME_LIMITER"])
-        .hint("Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep."),
+        .hint("Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep.")
+        .at(U::Performance, "Frame Rate"),
     choice("limiter_point", FrameRate, "Limiter Point", LIMITER_POINTS, "before_present", Live)
         .env(&["MC_GFX_LIMITER_POINT"])
-        .hint("Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap."),
+        .hint("Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap.")
+        .at(U::Performance, "Frame Rate"),
     ends(slider("background_fps", FrameRate, "Background FPS", 1, 60, 1, " fps", "0", Live), Some(End::Off), None)
         .env(&["MC_BG_FPS"])
-        .hint("While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times."),
+        .hint("While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times.")
+        .at(U::Performance, "Frame Rate").cost(C::SavesTime),
     tog("uncapped_fps", FrameRate, "Uncapped FPS", "off", Live)
         .env(&["MC_UNCAPPED_FPS"])
-        .hint("No vsync and no frame limit, for performance testing."),
+        .hint("No vsync and no frame limit, for performance testing.")
+        .at(U::Performance, "Frame Rate").cost(C::HighCost),
     // ---- Performance > Vulkan ----
     choice("vk_tier", Vulkan, "Vulkan Tier", TIERS, "auto", Restart)
         .vk()
         .env(&["MC_GFX_VK_TIER"])
-        .hint("Auto uses the modern paths where the card can; Baseline never does; Modern insists."),
+        .hint("Auto uses the modern paths where the card can; Baseline never does; Modern insists.")
+        .at(U::Performance, "Renderer").cost(C::NoCost),
     // ---- Performance > Vulkan Optimisations (the same picture, faster) ----
     tog("gpu_culling", VulkanOptimisations, "GPU Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_GPU_CULLING"])
-        .hint("The terrain's frustum and facing tests run in a compute shader."),
+        .hint("The terrain's frustum and facing tests run in a compute shader.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     tog("vk_gpu_translucent", VulkanOptimisations, "GPU Translucent", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_GPU_TRANSLUCENT"])
-        .hint("The water, ice and glass pass is made by the compute shader too, in the same near-to-far order."),
+        .hint("The water, ice and glass pass is made by the compute shader too, in the same near-to-far order.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_opaque_front_to_back", VulkanOptimisations, "Near-to-Far Terrain", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_OPAQUE_FRONT_TO_BACK"])
-        .hint("The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same."),
+        .hint("The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_solid_split", VulkanOptimisations, "Early-Z Terrain", "off", Live)
         .vk()
         .env(&["MC_GFX_VK_SOLID_SPLIT"])
-        .hint("Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same."),
+        .hint("Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_vertex_palette", VulkanOptimisations, "Compact Vertices", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_VERTEX_PALETTE"])
-        .hint("Terrain vertices take 16 bytes on the graphics card instead of 28; changing it builds the sections again."),
+        .hint("Terrain vertices take 16 bytes on the graphics card instead of 28; changing it builds the sections again.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("entity_indirect", VulkanOptimisations, "Indirect Entities", "on", Live)
         .vk()
         .env(&["MC_GFX_ENTITY_INDIRECT"])
-        .hint("A batch of mobs, items and item frames is one indirect draw instead of one per mesh."),
+        .hint("A batch of mobs, items and item frames is one indirect draw instead of one per mesh.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("emu_thread", VulkanOptimisations, "Emulator Thread", "on", Live)
         .vk()
         .env(&["MC_GFX_EMU_THREAD"])
-        .hint("The GL emulator's work runs on a worker thread while the main thread goes on to the next frame."),
+        .hint("The GL emulator's work runs on a worker thread while the main thread goes on to the next frame.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_native_model_walk", VulkanOptimisations, "Native Model Walk", "on", Live)
         .vk()
         .needs("emu_thread")
         .env(&["MC_GFX_VK_NATIVE_MODEL_WALK"])
-        .hint("The matrix calls of a mob's model parts reach the emulator thread as one command per batch."),
+        .hint("The matrix calls of a mob's model parts reach the emulator thread as one command per batch.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_dry_entities_sink", VulkanOptimisations, "Cheap Hidden Entities", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_DRY_ENTITIES_SINK"])
-        .hint("A mob hidden behind terrain passes only what it changes on to the emulator, in one command."),
+        .hint("A mob hidden behind terrain passes only what it changes on to the emulator, in one command.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_cached_clouds", VulkanOptimisations, "Cached Clouds", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_CACHED_CLOUDS"])
-        .hint("The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same."),
+        .hint("The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_sky_after_opaque", VulkanOptimisations, "Sky After Terrain", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_SKY_AFTER_OPAQUE"])
-        .hint("The sky is drawn after the terrain, only where it is visible; the picture is the same."),
+        .hint("The sky is drawn after the terrain, only where it is visible; the picture is the same.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_early_alpha", VulkanOptimisations, "Early Alpha", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_EARLY_ALPHA"])
-        .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same."),
+        .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
         .env(&["MC_CULL_LEAVES"])
-        .hint("Fancy leaves skip the faces hidden inside the canopy; the number is how many leaf blocks must lie in front."),
+        .hint("Fancy leaves skip the faces hidden inside the canopy; the number is how many leaf blocks must lie in front.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     tog("far_block_particles", LowEnd, "Far Block Chips", "on", Live)
         .env(&["MC_GFX_FAR_BLOCK_PARTICLES"])
-        .hint("Off drops the block-break chips farther than 8 blocks from the camera."),
+        .hint("Off drops the block-break chips farther than 8 blocks from the camera.")
+        .at(U::Performance, "Low-End").cost(C::SavesTime),
     tog("potion_particles", LowEnd, "Potion Swirls", "on", Live)
         .env(&["MC_GFX_POTION_PARTICLES"])
-        .hint("Off drops the swirls of mobs and witches that have a potion effect."),
+        .hint("Off drops the swirls of mobs and witches that have a potion effect.")
+        .at(U::Performance, "Low-End").cost(C::SavesTime),
     tog("non_native_rendering", LowEnd, "Non-Native Rendering", "off", Live)
         .vk()
         .env(&["MC_NON_NATIVE_RENDERING"])
-        .hint("Off draws the world at the window's own size, with no scaling or upscaling; On lets Render Scale and the upscaler apply."),
+        .hint("Off draws the world at the window's own size, with no scaling or upscaling; On lets Render Scale and the upscaler apply.")
+        .at(U::Performance, "Resolution").cost(C::SavesTime),
     slider("render_scale", LowEnd, "Render Scale", 25, 100, 5, "%", "100", Live)
         .vk()
         .needs("non_native_rendering")
         .env(&["MC_RENDER_SCALE"])
-        .hint("The world is drawn at this share of the window's size and stretched to fit; the menus stay sharp, 100% is the normal picture."),
+        .hint("The world is drawn at this share of the window's size and stretched to fit; the menus stay sharp, 100% is the normal picture.")
+        .at(U::Performance, "Resolution").cost(C::SavesTime),
     choice("upscaler", LowEnd, "Upscaler", UPSCALERS, "bilinear", Live)
         .vk()
         .needs("non_native_rendering")
         .env(&["MC_UPSCALER"])
-        .hint("How the smaller picture is stretched; Sharp Bilinear and FSR 1 sharpen it, TAAU uses past frames and replaces Anti-Aliasing."),
+        .hint("How the smaller picture is stretched; Sharp Bilinear and FSR 1 sharpen it, TAAU uses past frames and replaces Anti-Aliasing.")
+        .at(U::Performance, "Resolution").cost(C::LowCost),
     slider("upscale_sharpness", LowEnd, "Sharpness", 0, 100, 5, "%", "50", Live)
         .vk()
         .needs("non_native_rendering")
         .env(&["MC_UPSCALE_SHARPNESS"])
-        .hint("How much Sharp Bilinear and FSR 1 sharpen the stretched picture; it has no effect with another upscaler."),
+        .hint("How much Sharp Bilinear and FSR 1 sharpen the stretched picture; it has no effect with another upscaler.")
+        .at(U::Performance, "Resolution").cost(C::LowCost),
     slider("taau_sharpness", LowEnd, "TAAU Sharpness", 0, 100, 5, "%", "70", Live)
         .vk()
         .needs("non_native_rendering")
         .env(&["MC_TAAU_SHARPNESS"])
-        .hint("How much the TAAU upscaler sharpens its picture; it has no effect with another upscaler."),
+        .hint("How much the TAAU upscaler sharpens its picture; it has no effect with another upscaler.")
+        .at(U::Performance, "Resolution").cost(C::LowCost),
     choice("rain_radius", LowEnd, "Rain", RAIN_RADII, "fancy", Live)
         .env(&["MC_GFX_RAIN_RADIUS"])
-        .hint("Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay."),
+        .hint("Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay.")
+        .at(U::Performance, "Low-End").cost(C::SavesTime),
     choice("fog_cull", LowEnd, "Fog Culling", FOG_CULLS, "exact", Live)
         .vk()
         .env(&["MC_GFX_FOG_CULL"])
-        .hint("Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows)."),
+        .hint("Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows).")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     // ---- Low-End > Particles ----
-    pct("particle_amount_block_break", Particles, "Block Break").env(&["MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK"]).hint(PARTICLE_HINT),
-    pct("particle_amount_explosion", Particles, "Explosion").env(&["MC_GFX_PARTICLE_AMOUNT_EXPLOSION"]).hint(PARTICLE_HINT),
-    pct("particle_amount_smoke", Particles, "Smoke").env(&["MC_GFX_PARTICLE_AMOUNT_SMOKE"]).hint(PARTICLE_HINT),
-    pct("particle_amount_water", Particles, "Water and Rain").env(&["MC_GFX_PARTICLE_AMOUNT_WATER"]).hint(PARTICLE_HINT),
-    pct("particle_amount_potion", Particles, "Potion Swirl").env(&["MC_GFX_PARTICLE_AMOUNT_POTION"]).hint(PARTICLE_HINT),
-    pct("particle_amount_crit", Particles, "Crit").env(&["MC_GFX_PARTICLE_AMOUNT_CRIT"]).hint(PARTICLE_HINT),
-    pct("particle_amount_portal", Particles, "Portal").env(&["MC_GFX_PARTICLE_AMOUNT_PORTAL"]).hint(PARTICLE_HINT),
-    pct("particle_amount_redstone", Particles, "Redstone Dust").env(&["MC_GFX_PARTICLE_AMOUNT_REDSTONE"]).hint(PARTICLE_HINT),
-    pct("particle_amount_flame", Particles, "Flame and Lava").env(&["MC_GFX_PARTICLE_AMOUNT_FLAME"]).hint(PARTICLE_HINT),
-    pct("particle_amount_other", Particles, "Other").env(&["MC_GFX_PARTICLE_AMOUNT_OTHER"]).hint(PARTICLE_HINT),
+    pct("particle_amount_block_break", Particles, "Block Break").env(&["MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK"]).hint(PARTICLE_HINT)
+        .at(U::Performance, "Particles").cost(C::SavesTime),
+    pct("particle_amount_explosion", Particles, "Explosion").env(&["MC_GFX_PARTICLE_AMOUNT_EXPLOSION"]).hint(PARTICLE_HINT)
+        .at(U::Performance, "Particles").cost(C::SavesTime),
+    pct("particle_amount_smoke", Particles, "Smoke").env(&["MC_GFX_PARTICLE_AMOUNT_SMOKE"]).hint(PARTICLE_HINT)
+        .at(U::Performance, "Particles").cost(C::SavesTime),
+    pct("particle_amount_water", Particles, "Water and Rain").env(&["MC_GFX_PARTICLE_AMOUNT_WATER"]).hint(PARTICLE_HINT)
+        .at(U::Performance, "Particles").cost(C::SavesTime),
+    pct("particle_amount_potion", Particles, "Potion Swirl").env(&["MC_GFX_PARTICLE_AMOUNT_POTION"]).hint(PARTICLE_HINT)
+        .at(U::Performance, "Particles").cost(C::SavesTime),
+    pct("particle_amount_crit", Particles, "Crit").env(&["MC_GFX_PARTICLE_AMOUNT_CRIT"]).hint(PARTICLE_HINT)
+        .at(U::Performance, "Particles").cost(C::SavesTime),
+    pct("particle_amount_portal", Particles, "Portal").env(&["MC_GFX_PARTICLE_AMOUNT_PORTAL"]).hint(PARTICLE_HINT)
+        .at(U::Performance, "Particles").cost(C::SavesTime),
+    pct("particle_amount_redstone", Particles, "Redstone Dust").env(&["MC_GFX_PARTICLE_AMOUNT_REDSTONE"]).hint(PARTICLE_HINT)
+        .at(U::Performance, "Particles").cost(C::SavesTime),
+    pct("particle_amount_flame", Particles, "Flame and Lava").env(&["MC_GFX_PARTICLE_AMOUNT_FLAME"]).hint(PARTICLE_HINT)
+        .at(U::Performance, "Particles").cost(C::SavesTime),
+    pct("particle_amount_other", Particles, "Other").env(&["MC_GFX_PARTICLE_AMOUNT_OTHER"]).hint(PARTICLE_HINT)
+        .at(U::Performance, "Particles").cost(C::SavesTime),
     // ---- Music & Sounds ----
-    pct("sound_master", Sounds, "Master Volume").env(&["MC_GFX_SOUND_MASTER"]).hint("Scales every sound and the music, on top of the Music and Sound sliders of Options."),
-    pct("sound_music", Sounds, "Music").env(&["MC_GFX_SOUND_MUSIC"]).hint("The background music, on top of the Music slider of Options."),
-    pct("sound_jukebox", Sounds, "Jukebox/Note Blocks").env(&["MC_GFX_SOUND_JUKEBOX"]).hint("Records played by jukeboxes and the notes of note blocks."),
-    pct("sound_weather", Sounds, "Weather").env(&["MC_GFX_SOUND_WEATHER"]).hint("Rain and thunder."),
-    pct("sound_blocks", Sounds, "Blocks").env(&["MC_GFX_SOUND_BLOCKS"]).hint("Footsteps, digging and placing, doors, chests, pistons, fire, water, lava and explosions."),
-    pct("sound_hostile", Sounds, "Hostile Creatures").env(&["MC_GFX_SOUND_HOSTILE"]).hint("Zombies, skeletons, creepers, spiders, endermen, ghasts, blazes, slimes, witches and the bosses."),
-    pct("sound_friendly", Sounds, "Friendly Creatures").env(&["MC_GFX_SOUND_FRIENDLY"]).hint("Animals, villagers, iron golems, bats and minecarts."),
-    pct("sound_players", Sounds, "Players").env(&["MC_GFX_SOUND_PLAYERS"]).hint("Damage and falls, eating and drinking, experience, bows and tool breaks."),
-    pct("sound_ambient", Sounds, "Ambient/Environment").env(&["MC_GFX_SOUND_AMBIENT"]).hint("Cave noises, fireworks and the nether portal."),
+    pct("sound_master", Sounds, "Master Volume").env(&["MC_GFX_SOUND_MASTER"]).hint("Scales every sound and the music, on top of the Music and Sound sliders of Options.")
+        .at(U::Interface, "Sound"),
+    pct("sound_music", Sounds, "Music").env(&["MC_GFX_SOUND_MUSIC"]).hint("The background music, on top of the Music slider of Options.")
+        .at(U::Interface, "Sound"),
+    pct("sound_jukebox", Sounds, "Jukebox/Note Blocks").env(&["MC_GFX_SOUND_JUKEBOX"]).hint("Records played by jukeboxes and the notes of note blocks.")
+        .at(U::Interface, "Sound"),
+    pct("sound_weather", Sounds, "Weather").env(&["MC_GFX_SOUND_WEATHER"]).hint("Rain and thunder.")
+        .at(U::Interface, "Sound"),
+    pct("sound_blocks", Sounds, "Blocks").env(&["MC_GFX_SOUND_BLOCKS"]).hint("Footsteps, digging and placing, doors, chests, pistons, fire, water, lava and explosions.")
+        .at(U::Interface, "Sound"),
+    pct("sound_hostile", Sounds, "Hostile Creatures").env(&["MC_GFX_SOUND_HOSTILE"]).hint("Zombies, skeletons, creepers, spiders, endermen, ghasts, blazes, slimes, witches and the bosses.")
+        .at(U::Interface, "Sound"),
+    pct("sound_friendly", Sounds, "Friendly Creatures").env(&["MC_GFX_SOUND_FRIENDLY"]).hint("Animals, villagers, iron golems, bats and minecarts.")
+        .at(U::Interface, "Sound"),
+    pct("sound_players", Sounds, "Players").env(&["MC_GFX_SOUND_PLAYERS"]).hint("Damage and falls, eating and drinking, experience, bows and tool breaks.")
+        .at(U::Interface, "Sound"),
+    pct("sound_ambient", Sounds, "Ambient/Environment").env(&["MC_GFX_SOUND_AMBIENT"]).hint("Cave noises, fireworks and the nether portal.")
+        .at(U::Interface, "Sound"),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
         .env(&["MC_CTRL_SPRINT"])
-        .hint("Holding Left Ctrl while moving forward starts the sprint, besides the double tap."),
+        .hint("Holding Left Ctrl while moving forward starts the sprint, besides the double tap.")
+        .at(U::Gameplay, "Controls"),
     tog("instant_travel", QualityOfLife, "Instant Travel", "on", Live)
         .env(&["MC_INSTANT_TRAVEL"])
-        .hint("No Downloading terrain screen when you change dimension; off is vanilla's screen."),
+        .hint("No Downloading terrain screen when you change dimension; off is vanilla's screen.")
+        .at(U::Gameplay, "Travel"),
     tog("survival_pick_block", QualityOfLife, "Survival Pick Block", "on", Live)
-        .hint("The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick."),
+        .hint("The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick.")
+        .at(U::Gameplay, "Controls"),
     tog("bed_chat_history", Hud, "Bed Chat History", "on", Live)
-        .hint("Lines sent from the chat in bed are kept, so Up brings them back; off is vanilla, where they are forgotten."),
+        .hint("Lines sent from the chat in bed are kept, so Up brings them back; off is vanilla, where they are forgotten.")
+        .at(U::Interface, "Screens"),
     tog("modern_stats_screen", QualityOfLife, "Modern Stats Screen", "on", Live)
         .env(&["MC_MODERN_STATS_SCREEN"])
-        .hint("The Statistics button opens a modern-style screen with tabs and sortable columns; off is vanilla's."),
+        .hint("The Statistics button opens a modern-style screen with tabs and sortable columns; off is vanilla's.")
+        .at(U::Interface, "Screens"),
     tog("stats_per_world", QualityOfLife, "Stats per World", "off", NextWorld)
         .env(&["MC_STATS_PER_WORLD"])
-        .hint("Each world and server keeps its own achievements and statistics; off is vanilla's one record per user."),
+        .hint("Each world and server keeps its own achievements and statistics; off is vanilla's one record per user.")
+        .at(U::Gameplay, "Statistics"),
     // The client's half of skin sharing. The server's permission is `share-skins` (a dedicated-server row in the Server section below,
     // shown by the Server Manager's Extensions tab): the server hands a skin out only when that is on.
     tog("share_skin", QualityOfLife, "Share My Skin", "on", NextWorld)
-        .hint("Your skin is sent to the server, which hands it to the other Rust players; off sends nothing."),
+        .hint("Your skin is sent to the server, which hands it to the other Rust players; off sends nothing.")
+        .at(U::Gameplay, "Multiplayer"),
     // EXT-SORT: the whole extension is off until this is on (user 2026-10-25); the sort key is a row of Controls
     tog("inv_sort", QualityOfLife, "Inventory Sorting", "off", Live)
-        .hint("Turns on sorting of the inventory and of chests with the sort key (R, set in Controls); off, nothing changes."),
+        .hint("Turns on sorting of the inventory and of chests with the sort key (R, set in Controls); off, nothing changes.")
+        .at(U::Interface, "Inventory Sorting"),
     tog("option_hints", QualityOfLife, "Option Hints", "off", Live)
-        .hint("Shows a one-sentence hint on hover for every extension option."),
+        .hint("Shows hover hints on the sorting screens, the container buttons and the vanilla option pages.")
+        .at(U::Interface, "Screens"),
     // ---- Quality of Life > Zoom ----
     tog("zoom_key", Zoom, "Zoom Key", "on", Live)
         .env(&["MC_GFX_ZOOM_KEY"])
-        .hint("Holding the zoom key (C, set in Controls) zooms in; off disables it."),
+        .hint("Holding the zoom key (C, set in Controls) zooms in; off disables it.")
+        .at(U::Interface, "Camera"),
     slider("zoom_amount", Zoom, "Zoom Amount", 2, 10, 1, "x", "4", Live)
         .env(&["MC_GFX_ZOOM_AMOUNT"])
-        .hint("How many times the view is magnified while the zoom key is held; 4x is the plain zoom."),
+        .hint("How many times the view is magnified while the zoom key is held; 4x is the plain zoom.")
+        .at(U::Interface, "Camera"),
     tog("zoom_easing", Zoom, "Zoom Easing", "off", Live)
         .env(&["MC_GFX_ZOOM_EASING"])
-        .hint("The zoom glides in and out instead of jumping."),
+        .hint("The zoom glides in and out instead of jumping.")
+        .at(U::Interface, "Camera"),
     slider("zoom_easing_speed", Zoom, "Easing Speed", 1, 10, 1, "", "5", Live)
         .needs("zoom_easing")
         .env(&["MC_GFX_ZOOM_EASING_SPEED"])
-        .hint("How fast the glide is; higher is quicker."),
+        .hint("How fast the glide is; higher is quicker.")
+        .at(U::Interface, "Camera"),
     tog("zoom_scroll", Zoom, "Scroll to Zoom", "off", Live)
         .env(&["MC_GFX_ZOOM_SCROLL"])
-        .hint("While the zoom key is held the mouse wheel sets the zoom amount instead of the hotbar slot."),
+        .hint("While the zoom key is held the mouse wheel sets the zoom amount instead of the hotbar slot.")
+        .at(U::Interface, "Camera"),
     choice("zoom_hide", Zoom, "Zoom Hides", ZOOM_HIDES, "nothing", Live)
         .env(&["MC_GFX_ZOOM_HIDE"])
-        .hint("What the HUD leaves out while zoomed: the crosshair, everything else, or both."),
+        .hint("What the HUD leaves out while zoomed: the crosshair, everything else, or both.")
+        .at(U::Interface, "Camera"),
     // ---- Quality of Life > Camera (the Zoom page, which takes the orbit camera too: Quality of Life holds twelve controls already) ----
     tog("orbit_cam", Zoom, "Orbit Camera", "on", Live)
-        .hint("The orbit key (V, set in Controls) swings the view out to look at yourself from every side; off disables it."),
+        .hint("The orbit key (V, set in Controls) swings the view out to look at yourself from every side; off disables it.")
+        .at(U::Interface, "Camera"),
     slider("orbit_min_distance", Zoom, "Orbit Min Dist", 2, 8, 1, "", "4", Live)
-        .hint("The closest the orbit camera comes to you, in blocks, when the wheel zooms in."),
+        .hint("The closest the orbit camera comes to you, in blocks, when the wheel zooms in.")
+        .at(U::Interface, "Camera"),
     slider("orbit_max_distance", Zoom, "Orbit Max Dist", 8, 32, 1, "", "24", Live)
-        .hint("The farthest the orbit camera goes from you, in blocks, when the wheel zooms out."),
+        .hint("The farthest the orbit camera goes from you, in blocks, when the wheel zooms out.")
+        .at(U::Interface, "Camera"),
     slider("orbit_fov", Zoom, "Orbit FOV", 50, 100, 1, "%", "100", Live)
-        .hint("How much of the normal field of view the orbit camera keeps; less looks flatter, more like an isometric view."),
+        .hint("How much of the normal field of view the orbit camera keeps; less looks flatter, more like an isometric view.")
+        .at(U::Interface, "Camera"),
     // ---- Quality of Life > HUD (HUD-FADE; the FPS Counter moved here from Quality of Life, which held 12 controls already) ----
     tog("fps_overlay", Hud, "FPS Counter", "off", Live)
         .env(&["MC_GFX_FPS_OVERLAY"])
-        .hint("A small frame-rate counter at the top left."),
+        .hint("A small frame-rate counter at the top left.")
+        .at(U::Interface, "HUD"),
     tog("hud_opacity_link", Hud, "Link Opacities", "off", Live)
         .env(&["MC_GFX_HUD_OPACITY_LINK"])
-        .hint("Moving one of the four opacity sliders below moves the other three to the same value."),
+        .hint("Moving one of the four opacity sliders below moves the other three to the same value.")
+        .at(U::Interface, "HUD"),
     pct("hud_opacity_hotbar", Hud, "Hotbar")
         .env(&["MC_GFX_HUD_OPACITY_HOTBAR"])
-        .hint("How solid the hotbar, its items and the held item's name are; 100% is vanilla."),
+        .hint("How solid the hotbar, its items and the held item's name are; 100% is vanilla.")
+        .at(U::Interface, "HUD"),
     pct("hud_opacity_status", Hud, "Status Bars")
         .env(&["MC_GFX_HUD_OPACITY_STATUS"])
-        .hint("How solid the hearts, food, armour, air, experience bar and its level are; 100% is vanilla."),
+        .hint("How solid the hearts, food, armour, air, experience bar and its level are; 100% is vanilla.")
+        .at(U::Interface, "HUD"),
     pct("hud_opacity_crosshair", Hud, "Crosshair")
         .env(&["MC_GFX_HUD_OPACITY_CROSSHAIR"])
-        .hint("How solid the crosshair is; 100% is vanilla."),
+        .hint("How solid the crosshair is; 100% is vanilla.")
+        .at(U::Interface, "HUD"),
     pct("hud_opacity_chat", Hud, "Chat")
         .env(&["MC_GFX_HUD_OPACITY_CHAT"])
-        .hint("How solid the chat text and its background are, on top of the Chat Opacity option of Options; 100% is vanilla."),
+        .hint("How solid the chat text and its background are, on top of the Chat Opacity option of Options; 100% is vanilla.")
+        .at(U::Interface, "HUD"),
     tog("hud_fade", Hud, "Idle Fade", "off", Live)
         .env(&["MC_GFX_HUD_FADE"])
-        .hint("The hotbar, the status bars and the crosshair fade out while nothing about them changes and return at once when it does."),
+        .hint("The hotbar, the status bars and the crosshair fade out while nothing about them changes and return at once when it does.")
+        .at(U::Interface, "HUD"),
     slider("hud_fade_delay", Hud, "Fade Delay", 1, 60, 1, "s", "10", Live)
         .needs("hud_fade")
         .env(&["MC_GFX_HUD_FADE_DELAY"])
-        .hint("Seconds a part stays unchanged before it starts to fade out."),
+        .hint("Seconds a part stays unchanged before it starts to fade out.")
+        .at(U::Interface, "HUD"),
     slider("hud_fade_time", Hud, "Fade Time", 1, 10, 1, "s", "2", Live)
         .needs("hud_fade")
         .env(&["MC_GFX_HUD_FADE_TIME"])
-        .hint("Seconds the fade takes from fully shown to gone."),
+        .hint("Seconds the fade takes from fully shown to gone.")
+        .at(U::Interface, "HUD"),
     // TAB-PING (the page of Quality of Life is full: 12 rows): the player list's ping in ms beside the bars; the store reads it
     tog("tab_ping_number", Hud, "Ping in Tab List", "on", Live)
-        .hint("The player list shows each player's ping in ms beside the bars; off shows the bars only."),
+        .hint("The player list shows each player's ping in ms beside the bars; off shows the bars only.")
+        .at(U::Interface, "Screens"),
     // (a Backports feature that is also in the game; client only, so it does not need the launcher-only master switch)
     tog("bp_modern_f3", Hud, "Modern Debug Screen", "on", Live)
-        .hint("The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text."),
+        .hint("The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text.")
+        .at(U::Interface, "Screens"),
     // ---- Quality of Life > Light Overlay ----
     tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY"])
-        .hint("Shows the light level on the blocks a mob could spawn on; the key (F9, set in Controls) flips it."),
+        .hint("Shows the light level on the blocks a mob could spawn on; the key (F9, set in Controls) flips it.")
+        .at(U::Interface, "Light Overlay"),
     choice("light_overlay_mode", LightOverlay, "Style", OVERLAY_MODES, "cross", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY_MODE"])
-        .hint("How a mark looks: a cross, a thin carpet, the light level as digits or a small floating box."),
+        .hint("How a mark looks: a cross, a thin carpet, the light level as digits or a small floating box.")
+        .at(U::Interface, "Light Overlay"),
     slider("light_overlay_radius", LightOverlay, "Radius", 4, 32, 1, "", "16", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY_RADIUS"])
-        .hint("How far round the camera, in blocks, the marks are drawn."),
+        .hint("How far round the camera, in blocks, the marks are drawn.")
+        .at(U::Interface, "Light Overlay"),
     slider("light_overlay_red", LightOverlay, "Red At Or Below", 0, 7, 1, "", "0", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY_RED"])
-        .hint("Marks at or below this light level are red; 0 is the modern spawn rule, 7 is 1.6.4's."),
+        .hint("Marks at or below this light level are red; 0 is the modern spawn rule, 7 is 1.6.4's.")
+        .at(U::Interface, "Light Overlay"),
     choice("light_overlay_source", LightOverlay, "Light", OVERLAY_SOURCES, "block", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY_SOURCE"])
-        .hint("The level is the block light alone, or the larger of it and the sky light less the time of day's darkness."),
+        .hint("The level is the block light alone, or the larger of it and the sky light less the time of day's darkness.")
+        .at(U::Interface, "Light Overlay"),
     tog("light_overlay_hide_safe", LightOverlay, "Hide Safe", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY_HIDE_SAFE"])
-        .hint("Only the red marks are drawn."),
+        .hint("Only the red marks are drawn.")
+        .at(U::Interface, "Light Overlay"),
     // ---- Quality of Life > Sorting (no `needs`: a toggle a row needs must be on the same page; they act only while Inventory Sorting is on) ----
     choice("inv_sort_chest", InventorySorting, "Chests", SORT_CHESTS, "groups", Live)
-        .hint("How a sorted chest is laid out: in rows, in columns, or by group of items."),
+        .hint("How a sorted chest is laid out: in rows, in columns, or by group of items.")
+        .at(U::Interface, "Inventory Sorting"),
     choice("inv_sort_inventory", InventorySorting, "Inventory", SORT_CHESTS, "groups", Live)
-        .hint("How the main inventory is laid out after the slot rules."),
+        .hint("How the main inventory is laid out after the slot rules.")
+        .at(U::Interface, "Inventory Sorting"),
     choice("inv_sort_speed", InventorySorting, "Sort Speed", SORT_SPEEDS, "fast", Live)
-        .hint("Slow sorts work on servers that limit how fast you may click."),
+        .hint("Slow sorts work on servers that limit how fast you may click.")
+        .at(U::Interface, "Inventory Sorting"),
     // EXT-SORT-7: both change a vanilla screen or input, so both are off even with sorting on
     tog("inv_sort_buttons", InventorySorting, "Sort Buttons", "off", Live)
-        .hint("Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers."),
+        .hint("Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers.")
+        .at(U::Interface, "Inventory Sorting"),
     tog("inv_sort_middle", InventorySorting, "Middle-Click Sort", "off", Live)
-        .hint("The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied."),
+        .hint("The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied.")
+        .at(U::Interface, "Inventory Sorting"),
     tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
-        .hint("Shift-clicking an item at a crafting table puts it in the grid first; off is vanilla."),
+        .hint("Shift-clicking an item at a crafting table puts it in the grid first; off is vanilla.")
+        .at(U::Gameplay, "Controls"),
     Setting::new("inv_sort_editor", InventorySorting, "Edit Layouts...", Control::Editor("inv_sort"), Fixed(""), Live)
         .absent()
-        .hint("Set what each inventory slot should hold, and which slots a deposit leaves alone."),
+        .hint("Set what each inventory slot should hold, and which slots a deposit leaves alone.")
+        .at(U::Interface, "Inventory Sorting"),
     // ---- Gameplay ----
     slider("simulation_distance", Gameplay, "Simulation", 1, 15, 1, "", "7", NextWorld)
         .integrated("simulation-distance")
         .env(&["MC_SIMULATION_DISTANCE"])
-        .hint("Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7."),
+        .hint("Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7.")
+        .at(U::World, "Simulation"),
     slider("server_view_distance", Gameplay, "Server View", 3, 15, 1, "", "10", NextWorld)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
-        .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10."),
+        .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10.")
+        .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
-        .hint("The chat tells everyone when a player earns an achievement for the first time."),
+        .hint("The chat tells everyone when a player earns an achievement for the first time.")
+        .at(U::Gameplay, "Statistics"),
     tog("stats_survival_only", Gameplay, "Stats in Survival Only", "on", NextWorld)
         .integrated("stats-survival-only")
-        .hint("Statistics count only in survival and hardcore; creative and adventure pause them."),
+        .hint("Statistics count only in survival and hardcore; creative and adventure pause them.")
+        .at(U::Gameplay, "Statistics"),
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
         .integrated("enchanting-rework")
-        .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties."),
+        .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties.")
+        .at(U::Gameplay, "Enchanting"),
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
-        .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties."),
+        .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties.")
+        .at(U::Gameplay, "Mobs"),
     // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----
     tog("breakable_bedrock", WorldRules, "Breakable Bedrock", "on", NextWorld)
         .integrated("breakable-bedrock")
-        .hint("TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties."),
+        .hint("TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties.")
+        .at(U::World, "Rules"),
     tog("modern_trapdoors", WorldRules, "Modern Trapdoors", "on", NextWorld)
         .integrated("modern-trapdoors")
-        .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft."),
+        .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft.")
+        .at(U::World, "Rules"),
     tog("world_gen", WorldRules, "World Generation", "off", NextWorld)
         .integrated("worldgen")
-        .hint("New worlds keep their own world generation settings in a worldgen folder; Create World offers presets."),
+        .hint("New worlds keep their own world generation settings in a worldgen folder; Create World offers presets.")
+        .at(U::World, "World Generation"),
     tog("content_packs", WorldRules, "Content Packs", "on", NextWorld)
         .integrated("content-packs")
-        .hint("Worlds load the packs in their content folder and servers send them to joining players."),
+        .hint("Worlds load the packs in their content folder and servers send them to joining players.")
+        .at(U::World, "Rules"),
     slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)
         .integrated("snow-golem-damage")
-        .hint("Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3."),
+        .hint("Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3.")
+        .at(U::Gameplay, "Mobs"),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
-        .hint("With the rework on, the table and the anvil spell out what it changes."),
+        .hint("With the rework on, the table and the anvil spell out what it changes.")
+        .at(U::Gameplay, "Enchanting"),
     // ---- Backports (launcher only; every feature is its own switch, all on by default; the master switch turns them all off) ----
     tog("backports", Backports, "Backports", "on", NextWorld)
         .integrated("bp-master")
         .shown(Shown::Launcher)
-        .hint("Modern Minecraft features in 1.6.4; off turns every backport below off, on lets each switch decide."),
+        .hint("Modern Minecraft features in 1.6.4; off turns every backport below off, on lets each switch decide.")
+        .at(U::Backports, "Backports"),
     // ---- Backports > Fixes ----
     bp("bp_ghast_aim", BackportFixes, "Ghast Aim Fix", "Ghast fireballs fly at the middle of the target instead of half a block above it.")
-        .integrated("bp-ghast-aim"),
+        .integrated("bp-ghast-aim")
+        .at(U::Backports, "Fixes"),
     bp("bp_mushroom_silk", BackportFixes, "Silk Mushrooms", "Silk touch on a giant mushroom block gives a cap or stem block that places with its skin on every side.")
-        .integrated("bp-mushroom-silk"),
+        .integrated("bp-mushroom-silk")
+        .at(U::Backports, "Fixes"),
     bp("bp_ender_chest_sound", BackportFixes, "Ender Chest Sounds", "Ender chests have their own opening and closing sounds.")
-        .integrated("bp-ender-chest-sound"),
+        .integrated("bp-ender-chest-sound")
+        .at(U::Backports, "Fixes"),
     bp("bp_witch_sounds", BackportFixes, "Witch Sounds", "Witches make their idle, hurt and death sounds; 1.6.4 has no sound files for them.")
-        .apply(Live),
+        .apply(Live)
+        .at(U::Backports, "Fixes"),
     bp("bp_hoe_speed", BackportFixes, "Hoe Speeds", "Hoes mine leaves, hay and sponges fast, by tier, and wear out doing it.")
-        .integrated("bp-hoe-speed"),
+        .integrated("bp-hoe-speed")
+        .at(U::Backports, "Fixes"),
     bp("bp_axe_ladder", BackportFixes, "Axe on Ladders", "Axes break ladders at their tool speed.")
-        .integrated("bp-axe-ladder"),
+        .integrated("bp-axe-ladder")
+        .at(U::Backports, "Fixes"),
     bp("bp_pet_death", BackportFixes, "Pet Death Messages", "A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does.")
-        .integrated("bp-pet-death"),
+        .integrated("bp-pet-death")
+        .at(U::Backports, "Fixes"),
     // ---- Backports > Building ----
     bp("bp_floor_buttons", BackportBuilding, "Floor Buttons", "Buttons can be placed on the top and underside of blocks.")
-        .integrated("bp-floor-buttons"),
+        .integrated("bp-floor-buttons")
+        .at(U::Backports, "Building"),
     bp("bp_post_mounts", BackportBuilding, "Buttons on Posts", "Floor buttons and levers can sit on top of fences, cobblestone walls and standing signs.")
-        .integrated("bp-post-mounts"),
+        .integrated("bp-post-mounts")
+        .at(U::Backports, "Building"),
     bp("bp_pane_post", BackportBuilding, "Pane Posts", "A glass pane or iron bar with nothing beside it is a thin post instead of a full cross.")
-        .integrated("bp-pane-post"),
+        .integrated("bp-pane-post")
+        .at(U::Backports, "Building"),
     bp("bp_cart_stacking", BackportBuilding, "Minecart Stacking", "Clicking a minecart on a rail with a minecart in hand places a second one on that rail.")
-        .integrated("bp-cart-stacking"),
+        .integrated("bp-cart-stacking")
+        .at(U::Backports, "Building"),
     bp("bp_egg_spawner", BackportBuilding, "Spawner Eggs", "A spawn egg used on a monster spawner changes the mob it spawns and is used up.")
-        .integrated("bp-egg-spawner"),
+        .integrated("bp-egg-spawner")
+        .at(U::Backports, "Building"),
     bp("bp_dye_wool", BackportBuilding, "Re-dye Wool", "Crafting any coloured wool or carpet with a dye gives it that colour.")
-        .integrated("bp-dye-wool"),
+        .integrated("bp-dye-wool")
+        .at(U::Backports, "Building"),
     bp("bp_pick_nbt", BackportBuilding, "Pick Block Data", "Ctrl and pick block in creative keeps a block's contents and settings in the item.")
-        .integrated("bp-pick-nbt"),
+        .integrated("bp-pick-nbt")
+        .at(U::Backports, "Building"),
     bp("bp_sponge", BackportBuilding, "Modern Sponges", "Sponges soak up water around them and turn wet; a furnace or the Nether dries them.")
-        .integrated("bp-sponge"),
+        .integrated("bp-sponge")
+        .at(U::Backports, "Building"),
     // ---- Backports > Gameplay ----
     bp("bp_more_stats", BackportGameplay, "More Statistics", "Counts items picked up and dropped, mobs killed, and the modern general statistics.")
-        .integrated("bp-more-stats"),
+        .integrated("bp-more-stats")
+        .at(U::Backports, "Gameplay"),
     bp("bp_tempt", BackportGameplay, "Animals Follow Food", "Animals follow a wider range of foods, as in modern Minecraft.")
-        .integrated("bp-tempt"),
+        .integrated("bp-tempt")
+        .at(U::Backports, "Gameplay"),
     bp("bp_arrow_momentum", BackportGameplay, "Arrow Momentum", "An arrow keeps the shooter's own movement, so shooting while running hits harder.")
-        .integrated("bp-arrow-momentum"),
+        .integrated("bp-arrow-momentum")
+        .at(U::Backports, "Gameplay"),
     bp("bp_rod_pull", BackportGameplay, "Rod Pulls Players", "Reeling in a fishing rod pulls a hooked player towards you as well as animals.")
-        .integrated("bp-rod-pull"),
+        .integrated("bp-rod-pull")
+        .at(U::Backports, "Gameplay"),
     bp("bp_explosion_drops", BackportGameplay, "Explosions Drop All", "TNT, TNT minecarts and creepers drop every block they destroy.")
-        .integrated("bp-explosion-drops"),
+        .integrated("bp-explosion-drops")
+        .at(U::Backports, "Gameplay"),
     bp("bp_fishing", BackportGameplay, "Modern Fishing", "Fishing works as in modern Minecraft: bite times, junk, treasure and experience.")
-        .integrated("bp-fishing"),
+        .integrated("bp-fishing")
+        .at(U::Backports, "Gameplay"),
     bp("bp_fishing_enchants", BackportGameplay, "Fishing Enchants", "Fishing rods can have Luck of the Sea and Lure.")
-        .integrated("bp-fishing-enchants"),
+        .integrated("bp-fishing-enchants")
+        .at(U::Backports, "Gameplay"),
     bp("bp_leads", BackportGameplay, "Modern Leads", "Leads stretch, break and cut as in modern Minecraft, and can hold a boat.")
-        .integrated("bp-leads"),
+        .integrated("bp-leads")
+        .at(U::Backports, "Gameplay"),
     bp("bp_boats", BackportGameplay, "Modern Boats", "Boats steer with A/D and go with W/S, move smoothly and do not break on a bump; one rider, player or animal.")
-        .integrated("bp-boats"),
+        .integrated("bp-boats")
+        .at(U::Backports, "Gameplay"),
     // ---- Backports > New Blocks ----
     bp("bp_inverted_detector", NewBlocks, "Inverted Detectors", "Right-clicking a daylight detector inverts it: it is strongest at night.")
-        .integrated("bp-inverted-detector"),
+        .integrated("bp-inverted-detector")
+        .at(U::Backports, "New Blocks"),
     bp("bp_stained_glass", NewBlocks, "Stained Glass", "Stained glass and panes in 16 colours with the old textures: 8 glass round a dye make 8 pieces.")
-        .integrated("bp-stained-glass"),
+        .integrated("bp-stained-glass")
+        .at(U::Backports, "New Blocks"),
     bp("bp_wither_rose", NewBlocks, "Wither Roses", "Mobs killed by a wither leave a wither rose, which poisons with wither on touch.")
-        .integrated("bp-wither-rose"),
+        .integrated("bp-wither-rose")
+        .at(U::Backports, "New Blocks"),
     bp("bp_observer", NewBlocks, "Observers", "Observers send a short redstone pulse when the block they face changes.")
-        .integrated("bp-observer"),
+        .integrated("bp-observer")
+        .at(U::Backports, "New Blocks"),
     bp("bp_stonecutter", NewBlocks, "Stonecutter", "A stonecutter block cuts stone blocks into stairs, slabs and walls with one click.")
-        .integrated("bp-stonecutter"),
+        .integrated("bp-stonecutter")
+        .at(U::Backports, "New Blocks"),
     // ---- Advanced ----
     choice("terrain_path", Advanced, "Terrain", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_TERRAIN_PATH"])
-        .hint("Native is the Vulkan renderer's own terrain pass; Emulated goes through the GL emulator, for comparison."),
+        .hint("Native is the Vulkan renderer's own terrain pass; Emulated goes through the GL emulator, for comparison.")
+        .at(U::Performance, "Render Paths"),
     choice("particle_path", Advanced, "Particles", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_PARTICLE_PATH"])
-        .hint("Native draws particles as instanced billboards; Emulated goes through the GL emulator."),
+        .hint("Native draws particles as instanced billboards; Emulated goes through the GL emulator.")
+        .at(U::Performance, "Render Paths"),
     choice("entity_path", Advanced, "Entities", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_ENTITY_PATH"])
-        .hint("Native draws model parts as instances of device meshes; Emulated uses one display list per part."),
+        .hint("Native draws model parts as instances of device meshes; Emulated uses one display list per part.")
+        .at(U::Performance, "Render Paths"),
     choice("gui_path", Advanced, "GUI and Text", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_GUI_PATH"])
-        .hint("Native hands glyphs and GUI batches to the Vulkan renderer whole; Emulated sends every GL call."),
+        .hint("Native hands glyphs and GUI batches to the Vulkan renderer whole; Emulated sends every GL call.")
+        .at(U::Performance, "Render Paths"),
     choice("sky_path", Advanced, "Sky", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_SKY_PATH"])
-        .hint("Native draws the sky's display lists as a few draws; Emulated draws one per tile."),
+        .hint("Native draws the sky's display lists as a few draws; Emulated draws one per tile.")
+        .at(U::Performance, "Render Paths"),
     choice("item_path", Advanced, "Items", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_ITEM_PATH"])
-        .hint("Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them."),
+        .hint("Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them.")
+        .at(U::Performance, "Render Paths"),
     // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
     tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
-        .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks."),
+        .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks.")
+        .at(U::Gameplay, "Multiplayer"),
     // (the Gameplay page is full at 12 rows: this switch is in the file only; the update prompt and the launcher offer it where it is needed)
     tog("update_auto", Gameplay, "Update Automatically", "off", Live)
         .shown(Shown::FileOnly)
-        .hint("A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel."),
+        .hint("A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel.")
+        .at(U::Gameplay, "Multiplayer"),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
         .shown(Shown::FileOnly)
         .env(&["MC_GFX_CLIENT_RELIGHT"])
-        .hint("The client repairs stale light itself on servers that do not (the server's server-relight does it better)."),
+        .hint("The client repairs stale light itself on servers that do not (the server's server-relight does it better).")
+        .at(U::Performance, "Diagnostics"),
     // ---- Advanced > Flight Recorder ----
     tog("flight_recorder", FlightRecorder, "Flight Recorder", "on", Live)
         .env(&["MC_FLIGHT_RECORDER"])
-        .hint("Keeps the last seconds of the game in memory; F3 plus the capture key, or a crash, writes them to a file."),
+        .hint("Keeps the last seconds of the game in memory; F3 plus the capture key, or a crash, writes them to a file.")
+        .at(U::Performance, "Diagnostics").cost(C::LowCost),
     slider("flight_seconds", FlightRecorder, "Seconds Kept", 5, 120, 5, " s", "30", Live)
         .needs("flight_recorder")
         .env(&["MC_FLIGHT_SECONDS"])
-        .hint("How much history a capture holds; the memory grows with it."),
+        .hint("How much history a capture holds; the memory grows with it.")
+        .at(U::Performance, "Diagnostics").cost(C::LowCost),
     choice("flight_key", FlightRecorder, "Capture Key", FLIGHT_KEYS, "R", Live)
         .needs("flight_recorder")
         .env(&["MC_FLIGHT_KEY"])
-        .hint("The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered."),
+        .hint("The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered.")
+        .at(U::Performance, "Diagnostics"),
     // ---- Server (dedicated server.properties only; the integrated ones are above with `Side::Integrated`) ----
     tog("extended-view-distance", Server, "Extended View Distance", "false", Restart)
         .dedicated()
-        .hint("Lets view-distance go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth."),
+        .hint("Lets view-distance go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
+        .at(U::Server, "Server"),
     slider("max-lod-render-distance", Server, "Max LOD Distance", 0, 80, 1, "", "0", Restart)
         .dedicated()
-        .hint("Groundwork for a level-of-detail renderer: stored, nothing uses it yet; 0 is off."),
+        .hint("Groundwork for a level-of-detail renderer: stored, nothing uses it yet; 0 is off.")
+        .at(U::Server, "Server"),
     slider("monster-spawn-max-light", Server, "Monster Spawn Light", 0, 15, 1, "", "7", Restart)
         .dedicated()
-        .hint("Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla."),
+        .hint("Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla.")
+        .at(U::Server, "Server"),
     slider("mob-cap-monsters", Server, "Monster Cap", 0, 1000, 1, "", "70", Restart)
         .dedicated()
-        .hint("Hostile mobs per player area before natural spawning stops; 70 is vanilla."),
+        .hint("Hostile mobs per player area before natural spawning stops; 70 is vanilla.")
+        .at(U::Server, "Server"),
     tog("mob-cap-split-monsters", Server, "Split Monster Cap", "false", Restart)
         .dedicated()
-        .hint("Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap."),
+        .hint("Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap.")
+        .at(U::Server, "Server"),
     slider("mob-cap-monsters-surface", Server, "Surface Cap", 0, 1000, 1, "", "70", Restart)
         .dedicated()
-        .hint("With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast)."),
+        .hint("With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast).")
+        .at(U::Server, "Server"),
     slider("mob-cap-monsters-underground", Server, "Underground Cap", 0, 1000, 1, "", "70", Restart)
         .dedicated()
-        .hint("With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous)."),
+        .hint("With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous).")
+        .at(U::Server, "Server"),
     slider("mob-cap-animals", Server, "Animal Cap", 0, 1000, 1, "", "10", Restart)
         .dedicated()
-        .hint("Passive animals per player area before natural spawning stops; 10 is vanilla."),
+        .hint("Passive animals per player area before natural spawning stops; 10 is vanilla.")
+        .at(U::Server, "Server"),
     slider("mob-cap-ambient", Server, "Ambient Cap", 0, 1000, 1, "", "15", Restart)
         .dedicated()
-        .hint("Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla."),
+        .hint("Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla.")
+        .at(U::Server, "Server"),
     slider("mob-cap-water", Server, "Water Mob Cap", 0, 1000, 1, "", "5", Restart)
         .dedicated()
-        .hint("Water creatures (squid) per player area before natural spawning stops; 5 is vanilla."),
+        .hint("Water creatures (squid) per player area before natural spawning stops; 5 is vanilla.")
+        .at(U::Server, "Server"),
     tog("server-relight", Server, "Server Relight", "false", Restart)
         .dedicated()
-        .hint("The server repairs the stale light vanilla leaves and resends it to clients."),
+        .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
+        .at(U::Server, "Server"),
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
-        .hint("Rust-client players see each other's skins; vanilla clients never do."),
+        .hint("Rust-client players see each other's skins; vanilla clients never do.")
+        .at(U::Server, "Server"),
     // ---- Client Updates (dedicated server.properties only) ----
     tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)
         .dedicated()
-        .hint("Rust clients too old for this server can download the signed update in the updates folder before joining."),
+        .hint("Rust clients too old for this server can download the signed update in the updates folder before joining.")
+        .at(U::Server, "Client Updates"),
     // ---- Mobs (dedicated server.properties only) ----
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
         .dedicated()
-        .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla."),
+        .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla.")
+        .at(U::Server, "Mobs"),
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()
-        .hint("The world generation preset of a new world; used when World Generation is on."),
+        .hint("The world generation preset of a new world; used when World Generation is on.")
+        .at(U::Server, "World Generation"),
     choice("worldgen-height", WorldGen, "World Height", WORLDGEN_HEIGHTS, "vanilla", NextWorld)
         .dedicated()
-        .hint("A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation."),
+        .hint("A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation.")
+        .at(U::Server, "World Generation"),
 ];
 
 const PARTICLE_HINT: &str = "The share of this group's particles that are drawn; 100% is vanilla.";

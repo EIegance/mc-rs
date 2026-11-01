@@ -69,7 +69,8 @@ fn every_page_exists_and_the_tree_is_reachable_from_the_hub() {
 }
 
 #[test]
-fn a_page_has_at_most_twelve_controls_and_navs() {
+fn a_tree_page_has_at_most_twelve_controls_and_navs() {
+    // (the launcher's and the Server Manager's pages; the game's big pages of SET-UI scroll and have no limit)
     for p in PAGES {
         let n = launcher_page_settings(p.id).count() + children(p.id).count();
         assert!(n <= MAX_CONTROLS, "{:?} has {n} controls and navs (at most {MAX_CONTROLS})", p.id);
@@ -301,6 +302,88 @@ fn the_backports_rows_are_launcher_only_on_by_default_and_need_the_master_switch
             Side::Integrated { server_key } => assert_eq!(server_key, s.key.replace('_', "-"), "{}", s.key),
             Side::Client => assert!(["bp_witch_sounds", "bp_modern_f3"].contains(&s.key), "{} is client-only", s.key),
             Side::Dedicated => panic!("{}", s.key),
+        }
+    }
+}
+
+// ---- SET-UI: the game's big pages ------------------------------------------------------------------------------------------------------
+
+/// Every row has a big page and a category of that page; the dedicated server's keys are on the page no game screen shows, and only those.
+#[test]
+fn every_row_has_a_ui_page_and_a_category_of_that_page() {
+    for s in SETTINGS {
+        assert!(!s.category.is_empty(), "{} has no category", s.key);
+        assert!(s.ui.categories().contains(&s.category), "{}: {:?} is not a category of {:?}", s.key, s.category, s.ui);
+        assert_eq!(s.ui == UiPage::Server, s.side == Side::Dedicated, "{} is on {:?}", s.key, s.ui);
+    }
+    assert!(UI_PAGES.iter().all(|p| p.in_game()) && !UiPage::Server.in_game());
+    // no header without a row, no category twice
+    for page in UI_PAGES.iter().copied().chain([UiPage::Server]) {
+        let cats = page.categories();
+        let unique: HashSet<_> = cats.iter().collect();
+        assert_eq!(unique.len(), cats.len(), "{page:?} lists a category twice");
+        for c in cats {
+            assert!(SETTINGS.iter().any(|s| s.ui == page && s.category == *c), "{page:?} / {c} has no row");
+        }
+    }
+}
+
+/// Cost tags are on graphics and performance rows only; every graphics row has one.
+#[test]
+fn cost_tags_are_on_graphics_and_performance_rows_only() {
+    for s in SETTINGS {
+        if s.cost.is_some() {
+            assert!(s.ui.has_costs(), "{} has a cost tag on {:?}", s.key, s.ui);
+        }
+        if s.ui == UiPage::Graphics {
+            assert!(s.cost.is_some(), "{} is a graphics row without a cost tag", s.key);
+        }
+    }
+    let tagged = SETTINGS.iter().filter(|s| s.ui == UiPage::Performance && s.cost.is_some()).count();
+    assert!(tagged >= 30, "only {tagged} performance rows are tagged");
+    assert!(SETTINGS.iter().any(|s| s.cost == Some(Cost::HighCost)) && SETTINGS.iter().any(|s| s.cost == Some(Cost::SavesTime)));
+    assert_eq!([Cost::NoCost.label(), Cost::LowCost.label(), Cost::MediumCost.label(), Cost::HighCost.label(), Cost::SavesTime.label()], ["No cost", "Low cost", "Medium cost", "High cost", "Saves time"]);
+}
+
+/// The big pages hold every game row exactly once, in the order of their categories, and are not limited to a grid of twelve.
+#[test]
+fn the_ui_pages_list_every_game_row_once_in_category_order() {
+    let mut seen = HashSet::new();
+    for page in UI_PAGES {
+        let rows = ui_page_settings(page);
+        assert!(!rows.is_empty(), "{page:?} is empty");
+        let cats = page.categories();
+        let mut last = 0;
+        for s in &rows {
+            assert!(seen.insert(s.key), "{} is on two pages", s.key);
+            let at = cats.iter().position(|c| *c == s.category).unwrap();
+            assert!(at >= last, "{}: {} comes after a later category", s.key, s.category);
+            last = at;
+        }
+        // (a label means one row on a page, so a search result is told apart)
+        let mut labels = HashSet::new();
+        for s in &rows {
+            assert!(labels.insert(s.label), "label {:?} twice on {page:?}", s.label);
+        }
+    }
+    let all: Vec<_> = SETTINGS.iter().filter(|s| s.has_ui_row()).map(|s| s.key).collect();
+    assert_eq!(seen.len(), all.len(), "a game row is on no page");
+    assert!(all.iter().all(|k| seen.contains(k)));
+    // the limit of twelve is gone on these pages
+    assert!(ui_page_settings(UiPage::Graphics).len() > MAX_CONTROLS && ui_page_settings(UiPage::Performance).len() > MAX_CONTROLS);
+    // the Backports switches and the master are rows of the game now; the partner key of a pair and the file-only keys are not
+    assert!(ui_page_settings(UiPage::Backports).iter().any(|s| s.key == "backports"));
+    assert!(!seen.contains("render_distance_gl") && !seen.contains("update_auto") && !seen.contains("client_relight"));
+    assert_eq!(ui_page_settings(UiPage::Backports).len(), SETTINGS.iter().filter(|s| s.shown == Shown::Launcher).count());
+}
+
+/// A row that needs a toggle is on the same big page as the toggle (so the greyed row sits near its switch), the Backports excepted by their master.
+#[test]
+fn a_needed_toggle_is_on_the_same_ui_page() {
+    for s in SETTINGS {
+        if let Some(need) = s.needs {
+            let n = setting(need).unwrap();
+            assert_eq!(n.ui, s.ui, "{} needs {need}", s.key);
         }
     }
 }
