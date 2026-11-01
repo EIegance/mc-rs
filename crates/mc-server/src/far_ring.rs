@@ -66,6 +66,7 @@ enum Outcome {
 }
 
 struct Done {
+    at: std::time::Instant,
     eid: u64,
     epoch: u32,
     cx: i32,
@@ -117,7 +118,8 @@ impl FarPool {
             return Vec::new();
         }
         let (mine, rest): (Vec<Done>, Vec<Done>) = std::mem::take(&mut *done).into_iter().partition(|d| d.eid == eid);
-        *done = rest;
+        // (the results of a player who left are never taken: they go after a while)
+        *done = rest.into_iter().filter(|d| d.at.elapsed() < std::time::Duration::from_secs(30)).collect();
         mine
     }
 
@@ -161,7 +163,7 @@ fn worker(shared: Arc<Shared>) {
         let reader = readers.entry(job.dir.clone()).or_insert_with(|| FarReader::new(job.dir.clone()));
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(reader, &job)));
         let outcome = run.unwrap_or(Outcome::Absent);
-        lock(&shared.done).push(Done { eid: job.eid, epoch: job.epoch, cx: job.cx, cz: job.cz, known: job.known.is_some(), outcome });
+        lock(&shared.done).push(Done { at: std::time::Instant::now(), eid: job.eid, epoch: job.epoch, cx: job.cx, cz: job.cz, known: job.known.is_some(), outcome });
     }
 }
 
@@ -251,6 +253,23 @@ pub struct FarStats {
 }
 
 impl Net {
+    /// The chunks the client of player `idx` holds as far chunks (tests, measurements).
+    pub fn far_sent_keys(&self, idx: usize) -> Vec<(i32, i32)> {
+        let mut v: Vec<(i32, i32)> = self.players[idx].far.st.sent.keys().copied().collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// No reader thread has been made (tests).
+    pub fn far_pool_none(&self) -> bool {
+        self.far_pool.is_none()
+    }
+
+    /// The reader threads have nothing queued or finished and waiting (tests).
+    pub fn far_pool_idle(&self) -> bool {
+        self.far_pool.as_ref().is_none_or(|p| p.outstanding() == 0)
+    }
+
     /// Whether player `idx` has a far ring at all (the server allows it, the client registered and told its render distance).
     fn far_wanted(&self, idx: usize) -> i32 {
         let p = &self.players[idx].far;
@@ -344,6 +363,11 @@ impl Net {
         let want = self.far_wanted(idx);
         let held = !self.players[idx].far.st.sent.is_empty() || !self.players[idx].far.st.inflight.is_empty();
         if want == 0 && !held && self.players[idx].far.st.demoted.is_empty() {
+            // (results of reads asked for before a reset are taken and dropped)
+            if let Some(pool) = &self.far_pool {
+                let eid = self.players[idx].eid;
+                drop(pool.take(eid));
+            }
             return;
         }
         let tick = self.ticks;

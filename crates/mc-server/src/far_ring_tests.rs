@@ -309,12 +309,13 @@ fn a_chunk_leaving_the_view_stays_as_a_far_chunk_and_one_entering_it_is_sent_rea
     });
     let new_center = (s.center.0 + 6, s.center.1);
     let ring_now = cells(new_center, 10);
-    assert!(tick_until(&mut s, 120, |s| {
-        let n = s.server.net();
-        n.players[s.idx].pending_chunks.is_empty() && n.far_stats.sent as usize >= want.len() + 1 && n.far_stats.sent as usize >= ring_now.len() / 3
-    }));
-    // let the ring settle
-    tick_until(&mut s, 60, |s| s.server.net().far_stats.sent as usize >= (want.len() + ring_now.difference(&want).count()));
+    let old_real_all: HashSet<(i32, i32)> = (-VIEW..=VIEW).flat_map(|dx| (-VIEW..=VIEW).map(move |dz| (s.center.0 + dx, s.center.1 + dz))).collect();
+    let new_cells = ring_now.iter().filter(|c| !want.contains(c) && !old_real_all.contains(c)).count();
+    assert!(new_cells > 0);
+    assert!(
+        tick_until(&mut s, 120, |s| s.server.net().players[s.idx].pending_chunks.is_empty() && s.server.net().far_stats.sent as usize >= want.len() + new_cells),
+        "the new part of the ring arrives"
+    );
     let after = got(&mut s, mark);
     // chunks that were real and are in the new ring were demoted, not unloaded
     let old_real: HashSet<(i32, i32)> = (-VIEW..=VIEW).flat_map(|dx| (-VIEW..=VIEW).map(move |dz| (s.center.0 + dx, s.center.1 + dz))).collect();

@@ -51,6 +51,8 @@ pub mod vehicle_net;
 pub mod biome_net;
 pub mod chunk_pace_net;
 pub mod far_ring;
+#[cfg(test)]
+mod far_ring_tests;
 pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;
