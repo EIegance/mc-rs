@@ -229,7 +229,7 @@ pub fn run(viewport: egui::ViewportBuilder, fresh: bool, make: impl FnOnce(&egui
 
 impl Host {
     fn start(&mut self, el: &ActiveEventLoop) -> Result<Running, String> {
-        let window = egui_winit::create_window(&self.ctx, el, &self.viewport.clone().with_visible(false)).map_err(|e| format!("could not create the window: {e}"))?;
+        let window = egui_winit::create_window(&self.ctx, el, &self.viewport).map_err(|e| format!("could not create the window: {e}"))?;
         let size = window.inner_size();
         let display = window.display_handle().map_err(|e| format!("display handle: {e}"))?.as_raw();
         let handle = window.window_handle().map_err(|e| format!("window handle: {e}"))?.as_raw();
@@ -322,10 +322,7 @@ impl Host {
         if let Some(e) = r.gpu.take_error() {
             eprintln!("studio renderer: {e}");
         }
-        if r.first_frame {
-            r.first_frame = false;
-            r.window.set_visible(true);
-        }
+        r.first_frame = false;
         if r.frames.on {
             r.frames.n += 1;
             r.frames.ui_us += ui_us;
