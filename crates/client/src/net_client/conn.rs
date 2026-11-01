@@ -3,6 +3,7 @@
 //! polled once per tick. Offline mode only: the key exchange is answered with a fresh secret, but the session server is never
 //! contacted (the server id must be `-`, see `Remote`).
 
+use super::chunk_decode::{ChunkDecoder, Env, Ticket};
 use mc_net::{In, NetError, Out, Packet};
 use mc_server::integrated::MemoryPipe;
 use std::io::{Read, Write};
@@ -26,6 +27,13 @@ impl Raw {
         p.read(&mut In::new(&self.0[1..])).expect("a packet that parsed once parses again");
         p
     }
+}
+
+/// What the connection read: a packet's bytes, or a chunk packet on its way through the decoder thread.
+pub enum Item {
+    Raw(Raw),
+    /// Packet 51 or 56 (`columns`: how many chunks it holds).
+    Chunk { id: u8, columns: usize, ticket: Ticket },
 }
 
 /// `MC_TRACE_PKT=1` (INTERACT-AUDIT harness): every packet sent is printed as `[pkt] id=.. len=.. hex=..`.
@@ -275,14 +283,49 @@ impl Connection {
         }
     }
 
+    /// The connection ends with `reason` and what is unread is dropped (a packet that does not read).
+    pub fn fail(&mut self, reason: String) {
+        self.closed = Some(reason);
+        self.rbuf.clear();
+    }
+
     /// The next complete packet (reads the socket first). `Err`: a malformed packet (the connection is then closed).
     pub fn next_packet(&mut self) -> Option<Raw> {
+        match self.next_item(None) {
+            Some(Item::Raw(raw)) => Some(raw),
+            _ => None,
+        }
+    }
+
+    /// [`Connection::next_packet`] for the game: with a `decoder`, a chunk packet (51, 56) is cut out by its header and handed to the decoder
+    /// thread with the `Env` of the world it will be applied to (it is not inflated here); every other packet is read as before.
+    pub fn next_item(&mut self, decoder: Option<(&mut ChunkDecoder, Env)>) -> Option<Item> {
         self.flush();
         self.fill();
         if self.rbuf.is_empty() {
             return None;
         }
         let id = self.rbuf[0];
+        if let (Some((decoder, env)), 51 | 56) = (decoder, id) {
+            return crate::frame_log::span("net_parse_chunk", || {
+                match mc_net::packets::chunk_packet_len(id, &self.rbuf[1..]) {
+                    Ok(None) => None,
+                    Err(e) => {
+                        self.closed = Some(format!("Protocol error in packet {id}: {e:?}"));
+                        self.rbuf.clear();
+                        None
+                    }
+                    Ok(Some(len)) => {
+                        let mut taken: Vec<u8> = self.rbuf.drain(..1 + len).collect();
+                        // (the flight recorder lists a chunk packet as "(not decoded)")
+                        crate::flight::packet('<', id, taken.len(), String::new);
+                        let columns = if id == 56 { u16::from_be_bytes([taken[1], taken[2]]) as usize } else { 1 };
+                        let body = taken.split_off(1);
+                        Some(Item::Chunk { id, columns, ticket: decoder.submit(id, body, env) })
+                    }
+                }
+            });
+        }
         let Some(mut p) = mc_net::create(id) else {
             self.closed = Some(format!("Bad packet id {id}"));
             self.rbuf.clear();
@@ -312,7 +355,7 @@ impl Connection {
                 self.dec = Some(d);
             }
         }
-        Some(Raw(raw))
+        Some(Item::Raw(Raw(raw)))
     }
 }
 

@@ -83,7 +83,7 @@ def gen(a):
     log = RESULTS / "gen0.log"
     sp = WORK / "spec-gen.txt"
     sp.write_text(spec(0.5, 100, 0.5, 60))
-    run_client(client_cmd(a.exe, game) + ["--integrated", str(game / "saves" / "bench")], env_for(sp, RESULTS / "gen0.frames", 4, ["MC_INTEGRATED_VIEW=4"]), log, game, 300)
+    run_client(client_cmd(a.exe, game) + ["--open", "new:4242"], env_for(sp, RESULTS / "gen0.frames", 4, ["MC_INTEGRATED_VIEW=4"]), log, game, 300)
     m = re.search(r"spawned at ([-\d.]+) ([-\d.]+) ([-\d.]+)", log.read_text(errors="replace"))
     if not m:
         raise SystemExit("no spawn in the log: " + log.read_text(errors="replace")[-1500:])
@@ -92,8 +92,11 @@ def gen(a):
     (WORK / "spawn.txt").write_text(f"{x} {z}\n")
     sp.write_text(spec(x, 100, z, a.warm))
     log = RESULTS / "gen1.log"
+    shutil.copytree(game / "saves" / "Preview 4242", game / "saves" / "bench")
     run_client(client_cmd(a.exe, game) + ["--integrated", str(game / "saves" / "bench")], env_for(sp, RESULTS / "gen1.frames", 32, ["MC_INTEGRATED_VIEW=32"]), log, game, 3600)
     save = game / "saves" / "bench"
+    if not save.exists():
+        shutil.copytree(game / "saves" / "Preview 4242", save)
     n = sum(1 for _ in (save / "region").glob("*.mca")) if (save / "region").exists() else 0
     size = sum(f.stat().st_size for f in save.rglob("*") if f.is_file()) / 1e6
     print(f"saved world: {n} region files, {size:.0f} MB")
@@ -123,7 +126,9 @@ def run_one(a, mode, view, rnd):
         frames.unlink()
     server = None
     log = RESULTS / f"{tag}.log"
+    other = 0
     try:
+        other = wait_idle()
         if mode == "sp":
             shutil.copytree(WORLD, game / "saves" / "bench")
             cmd = client_cmd(a.exe, game) + ["--integrated", str(game / "saves" / "bench")]
@@ -133,14 +138,11 @@ def run_one(a, mode, view, rnd):
             shutil.copytree(WORLD, files / "world")
             (files / "server.properties").write_text(SERVER_PROPS.format(port=PORT, view=view))
             slog = open(RESULTS / f"{tag}.server.log", "w", encoding="utf-8")
-            wait_idle()
             server = bgproc.popen_background([a.serve, "--host", "127.0.0.1", "--port", str(PORT), "--world", str(files / "world"), "--files", str(files),
                                               "--jar", str(s.GAME / "client.jar")], cwd=files, stdout=slog, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             time.sleep(8)
             cmd = client_cmd(a.exe, game) + ["--connect", f"127.0.0.1:{PORT}"]
             env = env_for(sp, frames, view)
-        if mode == "sp":
-            wait_idle()
         run_client(cmd, env, log, game, a.timeout)
     finally:
         if server is not None and server.poll() is None:
@@ -153,17 +155,23 @@ def run_one(a, mode, view, rnd):
         print(f"{tag}: no frames - {log.read_text(errors='replace')[-800:]}")
         return None
     r = analyse(frames)
-    print(f"{tag}: {fmt(r)}", flush=True)
+    print(f"{tag}: {fmt(r)}" + (f" [{other} other client(s) running]" if other else ""), flush=True)
     return r
 
 
-def wait_idle(limit=600):
+def clients_running():
+    """Other game clients on the PC (other agents' benches share the GPU and the CPU; the user's own server is ignored)."""
+    out = subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower()
+    return out.count("mc-client")
+
+
+def wait_idle(limit=300):
     t0 = time.time()
     while time.time() - t0 < limit:
-        out = subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower()
-        if "mc-client" not in out and "mc_serve" not in out:
-            return
-        time.sleep(3)
+        if clients_running() == 0:
+            return 0
+        time.sleep(5)
+    return clients_running()
 
 
 def read_frames(path):

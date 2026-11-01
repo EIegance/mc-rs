@@ -949,6 +949,43 @@ fn inflate_into(input: &[u8], out: &mut [u8]) -> Result<(), NetError> {
 /// HZ-4: the first byte of chunk data that is not compressed (see [`inflate_into`]).
 pub const RAW_CHUNK_MARKER: u8 = 0;
 
+/// How many bytes after the id the chunk packet `id` (51 or 56) takes, read from its header without inflating the data: the client cuts the packet
+/// out of its receive buffer with this and hands the bytes to a decoder thread. `Ok(None)`: the packet is not all here yet (what [`Packet::read`]
+/// reports as `Eof`); `Err`: the header is one that `read` refuses (the same error, found before the data is looked at).
+pub fn chunk_packet_len(id: u8, b: &[u8]) -> Result<Option<usize>, NetError> {
+    let be32 = |at: usize| i32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let total = match id {
+        // chunkX, chunkZ, full, sections, upper, compressedSize, then the data
+        51 => {
+            if b.len() < 17 {
+                return Ok(None);
+            }
+            let size = be32(13);
+            if size < 0 {
+                return Err(NetError::Other("IndexOutOfBoundsException"));
+            }
+            17 + size as usize
+        }
+        // n, size, light, then the data, then 12 bytes of header for each chunk
+        56 => {
+            if b.len() < 7 {
+                return Ok(None);
+            }
+            let n = i16::from_be_bytes([b[0], b[1]]);
+            let size = be32(2);
+            if n < 0 {
+                return Err(NetError::NegativeArraySize);
+            }
+            if size < 0 {
+                return Err(NetError::Other("IndexOutOfBoundsException"));
+            }
+            7 + size as usize + 12 * n as usize
+        }
+        _ => return Err(NetError::Io),
+    };
+    Ok((b.len() >= total).then_some(total))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct WorldChunk {
     pub chunkX: i32,

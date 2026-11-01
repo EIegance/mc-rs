@@ -119,6 +119,12 @@ impl MemoryPipe {
         (f >= 0).then_some(f)
     }
 
+    /// The server's side of the pipe for the tests of the client: bytes the client reads as if the server had sent them.
+    #[doc(hidden)]
+    pub fn feed_client(&self, bytes: Vec<u8>) {
+        self.push_to_client(bytes);
+    }
+
     /// Client: the next chunk the server sent.
     pub fn recv(&self) -> Option<Vec<u8>> {
         lock(&self.0.to_client).pop_front()
