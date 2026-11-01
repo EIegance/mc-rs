@@ -185,6 +185,9 @@ pub struct MeshQueue {
     /// The lean marking (the performance layer, with the fill gate): sections of columns that are not loaded are not marked, and far re-marks out
     /// of view settle (`SETTLE_*`). Off: vanilla's marking.
     lean: bool,
+    /// Lean marking, with the radius the server sends known: a held section waits for the columns round it even when no chunk has arrived for a
+    /// moment (a flight into new land has pauses between the rows, and a section compiled in a pause was compiled again by the next chunk).
+    ring_always: bool,
     /// The columns of the notice being made that are not loaded (lean only).
     skip: Vec<(i32, i32)>,
     /// The camera of the last `release_settled`.
@@ -243,6 +246,7 @@ impl MeshQueue {
             cause: Cause::Other,
             origin: None,
             lean: false,
+            ring_always: false,
             skip: Vec::new(),
             cam: (0.0, 0.0, 0.0),
             stats: MarkStats::default(),
@@ -326,7 +330,7 @@ impl MeshQueue {
             if !limits.releases((d2 as f64).sqrt(), self.is_visible(key)) {
                 continue;
             }
-            let ready = !limits.flow
+            let ready = !(limits.flow || self.ring_always)
                 || *ring.entry((key.0, key.2)).or_insert_with(|| (-1..=1).all(|dz| (-1..=1).all(|dx| ring_ready(key.0 + dx, key.2 + dz))));
             if ready {
                 go.push((seq, key, cause));
@@ -530,6 +534,12 @@ impl MeshQueue {
     /// Whether the cause is the arrival of data round the section (the columns that are still to come mark it again).
     fn needs_ring(cause: Cause) -> bool {
         matches!(cause, Cause::Neighbour | Cause::Biome | Cause::Bands)
+    }
+
+    /// See `ring_always` (only in effect with lean marking).
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn set_ring_always(&mut self, on: bool) {
+        self.ring_always = on && self.lean;
     }
 
     /// Lean marking on or off (the performance layer's fill gate must be on too; `set_gate`).
