@@ -680,6 +680,25 @@ impl MeshQueue {
         go.len()
     }
 
+    /// Where a section waits (`MC_MESH_VERIFY`): "dirty", "held", "settling", "parked" or "-".
+    pub fn pending(&self, key: Key) -> &'static str {
+        if self.is_dirty(key) {
+            "dirty"
+        } else if let Some(g) = self.gate.as_ref() {
+            if g.held.contains_key(&key) {
+                "held"
+            } else if g.settle.contains_key(&key) {
+                "settling"
+            } else if g.parked.contains_key(&key) {
+                "parked"
+            } else {
+                "-"
+            }
+        } else {
+            "-"
+        }
+    }
+
     /// The sections settling.
     pub fn settling_len(&self) -> usize {
         self.gate.as_ref().map_or(0, |g| g.settle.len())

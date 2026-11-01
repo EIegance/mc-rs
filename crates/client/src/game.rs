@@ -2126,6 +2126,7 @@ impl Game {
                     stale += 1;
                     missing += (stored == 0) as i32;
                     first.get_or_insert(key);
+                    eprintln!("[mesh-verify] differs {key:?} ({}) stored {stored:x} fresh {fresh:x}", self.mesh.pending(key));
                 }
             }
         }
