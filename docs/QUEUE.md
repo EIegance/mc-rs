@@ -12,6 +12,7 @@ Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `
 | INST-3 | Launcher hub: Updates area (ask, then install), self-update step, Server Manager / World Studio buttons | M | builder | todo |
 | INST-4 | Installer app: folder choice (LOCALAPPDATA / Program Files / drive roots), shortcuts, uninstall entry, offline + web setup | M-L | builder | todo |
 | INST-5 | First-run import of old portable installs | S | builder | todo |
+| SET-UI | Settings rework (user 2026-10-31): all extension settings on a few big scrolling pages (Graphics, Performance, Gameplay, Interface, Backports, World) with category headers, a description beside every control (always shown), cost tags on graphics/perf rows, search; vanilla Options/Video stay vanilla. Plan docs/extensions/settings-ui/PLAN.md | L | builder | todo |
 | BP-DUST | Backport (user 2026-10-31): right-click a single unconnected redstone dust to toggle it between the dot and the cross (+ shape), as in modern (1.16+): the cross points into all four sides; right-click again for the dot; connected dust ignores it. Behind its own backport switch (on, launcher-only like the others); client render + server state (meta/extra bit or block entity); COMPAT bump if a new state is sent | S-M | builder | todo |
 
 ## HORIZON takeaways (user 2026-10-31: deep dive docs/research/horizon-deep-dive.md; MIT, ideas only, no code copied)
