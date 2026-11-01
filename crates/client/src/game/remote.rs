@@ -2101,6 +2101,10 @@ impl Game {
                 // (WG-E2) the tints of the column's blocks (and the columns beside it) read the new cells
                 self.mesh.notify_chunk(x, z);
             }
+            Event::DustChanged(x, y, z) => {
+                // (`bp_dust_dots`) the dust's own mesh
+                self.mesh.notify_position(x, y, z);
+            }
             Event::BandsLoaded(x, z) => {
                 // (WG-D6) the band sections of the column, and the core sections next to them
                 self.mesh.notify_bands(x, z);

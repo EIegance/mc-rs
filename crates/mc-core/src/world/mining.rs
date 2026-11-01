@@ -729,6 +729,12 @@ impl World {
                         return BlockUse::Used;
                     }
                 }
+                // `bp_dust_dots`: a right-click turns a lone redstone dust into a cross and back (1.6.4's dust has no `use`)
+                "RedstoneWireBlock" => {
+                    if self.dust_use(x, y, z) {
+                        return BlockUse::Used;
+                    }
+                }
                 "RepeaterBlock" => {
                     self.repeater_use(x, y, z);
                     return BlockUse::Used;

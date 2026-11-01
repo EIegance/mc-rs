@@ -16,6 +16,7 @@ pub mod cfb8;
 pub mod chunk_pace;
 pub mod ench_channel;
 pub mod ext_channel;
+pub mod dust_channel;
 pub mod hook_channel;
 pub mod keepalive;
 pub mod packets;

@@ -1116,6 +1116,7 @@ impl Net {
                     }
                 }
                 self.biomes_send_cells(world, idx, &list);
+                self.dust_send_cells(world, idx, &list);
                 // entityMap.addPlayer(player, chunk): the tracked entities in each chunk are shown to the player
                 for &(cx, cz) in &list {
                     self.entity_map_add_player(world, p.base.network_id, cx, cz);
