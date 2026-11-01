@@ -62,6 +62,8 @@ pub struct MarkStats {
     pub empty: u64,
     /// Marks of sections of columns that are not loaded (and show nothing), left out.
     pub skipped: u64,
+    /// Marks of sections without a block (never compiled, or compiled to nothing): left out, flagged compiled and empty.
+    pub air: u64,
     /// Re-marks of far sections out of view put to settle, marks merged into one settling, settled sections released, dropped with their column.
     pub settled: u64,
     pub settle_merged: u64,
@@ -96,8 +98,21 @@ pub const SETTLE_MAX_HIDDEN: std::time::Duration = std::time::Duration::from_mil
 /// long it is marked anyway (a window that never comes).
 pub const PARK_MAX: std::time::Duration = std::time::Duration::from_millis(10_000);
 
+/// The leading row of a flight: a section whose ring reaches columns beyond the radius the server sends (they "will not come") waits for the next row while
+/// the camera moves, at most this long since it was marked (the row arrives ~1.3 s after the last at flying speed): compiled at the edge, it was compiled
+/// again when the next row arrived.
+pub const EDGE_HOLD: std::time::Duration = std::time::Duration::from_millis(2500);
+/// The camera counts as moving after it went this far (blocks, horizontally) within `MOVE_WINDOW`, for `MOVE_FOR` after that.
+pub const MOVE_BLOCKS: f64 = 3.0;
+pub const MOVE_WINDOW: std::time::Duration = std::time::Duration::from_millis(1000);
+pub const MOVE_FOR: std::time::Duration = std::time::Duration::from_millis(2000);
+
 /// The most sections a column can have (`WorldBounds`: 8 below the core band, 16 in it, 16 above).
 pub const MAX_SY: usize = 40;
+
+/// What a notice asks the world about a column: None = the chunk is not loaded; Some(mask) = loaded, bit `sy - sy_min` set for a section that holds no
+/// block (absent or all air: it compiles to nothing, whatever its neighbours hold).
+pub type Cols<'a> = &'a dyn Fn(i32, i32) -> Option<u64>;
 
 /// `RenderChunk`'s flags that the ordering reads.
 #[derive(Clone, Copy, Debug)]
@@ -202,8 +217,13 @@ pub struct MeshQueue {
     window: Option<(i32, i32, i32, i32)>,
     /// The columns of the notice being made that are not loaded (lean only).
     skip: Vec<(i32, i32)>,
+    /// The loaded columns of the notice being made with sections that hold no block (lean only): `((x, z), mask)`, bit `sy - sy_min`.
+    air: Vec<((i32, i32), u64)>,
     /// The camera of the last `release_settled`.
     cam: (f64, f64, f64),
+    /// Where and when the camera was last measured for movement, and until when it counts as moving (`EDGE_HOLD`).
+    move_anchor: Option<((f64, f64), std::time::Instant)>,
+    moving_until: Option<std::time::Instant>,
     /// Counters since the last `take_stats`.
     stats: MarkStats,
     /// Tests: the clock `add` stamps held sections with.
@@ -265,6 +285,9 @@ impl MeshQueue {
             lean_off: 0,
             window: None,
             skip: Vec::new(),
+            air: Vec::new(),
+            move_anchor: None,
+            moving_until: None,
             cam: (0.0, 0.0, 0.0),
             stats: MarkStats::default(),
             #[cfg(test)]
@@ -338,14 +361,23 @@ impl MeshQueue {
     /// loaded, or will never come): a section compiled before its neighbours arrive is compiled again when they do (their arrival marks the
     /// border), which was 2.6 compiles a section in a 12-chunk fill. Once the arrivals stop, or after `max_hold`, it goes whatever the ring is.
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
-    pub fn release_held(&mut self, now: std::time::Instant, cam: (f64, f64, f64), limits: &crate::fill_gate::Limits, max_hold: std::time::Duration, ring_ready: &dyn Fn(i32, i32) -> bool) -> usize {
-        let Some(g) = self.gate.as_ref() else { return 0 };
-        if g.held.is_empty() {
+    pub fn release_held(
+        &mut self,
+        now: std::time::Instant,
+        cam: (f64, f64, f64),
+        limits: &crate::fill_gate::Limits,
+        max_hold: std::time::Duration,
+        ring_ready: &dyn Fn(i32, i32) -> bool,
+        beyond: &dyn Fn(i32, i32) -> bool,
+    ) -> usize {
+        if self.gate.as_ref().is_none_or(|g| g.held.is_empty()) {
             return 0;
         }
+        let edge_hold = self.lean && self.lean_off & 64 == 0 && self.camera_moving(now, cam);
+        let Some(g) = self.gate.as_ref() else { return 0 };
         let mut go: Vec<(u64, Key, Cause)> = Vec::new();
         // (a column's answer is the same for its sections)
-        let mut ring: HashMap<(i32, i32), bool> = HashMap::default();
+        let mut ring: HashMap<(i32, i32), (bool, bool)> = HashMap::default();
         for (&key, &(seq, since, cause)) in &g.held {
             let d2 = Self::squared_distance(key, cam);
             if d2 <= 256.0 || now.duration_since(since) >= max_hold {
@@ -355,8 +387,24 @@ impl MeshQueue {
             if !limits.releases((d2 as f64).sqrt(), self.is_visible(key)) {
                 continue;
             }
-            let ready = !(limits.flow || self.ring_always)
-                || *ring.entry((key.0, key.2)).or_insert_with(|| (-1..=1).all(|dz| (-1..=1).all(|dx| ring_ready(key.0 + dx, key.2 + dz))));
+            let ready = !(limits.flow || self.ring_always) || {
+                // (all columns round it there or not to come, and whether one of those is beyond the radius)
+                let (all, edge) = *ring.entry((key.0, key.2)).or_insert_with(|| {
+                    let (mut all, mut edge) = (true, false);
+                    for dz in -1..=1 {
+                        for dx in -1..=1 {
+                            let (x, z) = (key.0 + dx, key.2 + dz);
+                            if !ring_ready(x, z) {
+                                all = false;
+                            } else if beyond(x, z) {
+                                edge = true;
+                            }
+                        }
+                    }
+                    (all, edge)
+                });
+                all && !(edge_hold && edge && now.saturating_duration_since(since) < EDGE_HOLD)
+            };
             if ready {
                 go.push((seq, key, cause));
             }
@@ -372,6 +420,28 @@ impl MeshQueue {
             self.insert_dirty(k, seq, cause);
         }
         go.len()
+    }
+
+    /// Whether the camera went `MOVE_BLOCKS` within `MOVE_WINDOW` lately (a flight: the next row of chunks is on its way).
+    fn camera_moving(&mut self, now: std::time::Instant, cam: (f64, f64, f64)) -> bool {
+        let here = (cam.0, cam.2);
+        match self.move_anchor {
+            Some((a, t)) if now.saturating_duration_since(t) < MOVE_WINDOW => {
+                if (here.0 - a.0).hypot(here.1 - a.1) >= MOVE_BLOCKS {
+                    self.moving_until = Some(now + MOVE_FOR);
+                    self.move_anchor = Some((here, now));
+                }
+            }
+            _ => {
+                if let Some((a, _)) = self.move_anchor {
+                    if (here.0 - a.0).hypot(here.1 - a.1) >= MOVE_BLOCKS {
+                        self.moving_until = Some(now + MOVE_FOR);
+                    }
+                }
+                self.move_anchor = Some((here, now));
+            }
+        }
+        self.moving_until.is_some_and(|t| now < t)
     }
 
     /// WG-D6: the sections of a column are `min..min + count` (the world's bounds; vanilla 0 and 16). A change empties the queue like `reload`
@@ -475,6 +545,11 @@ impl MeshQueue {
             self.stats.skipped += 1;
             return;
         }
+        // (lean marking: a section without a block compiles to nothing, whatever its neighbours hold; one that still has a mesh is marked to drop it)
+        if !self.air.is_empty() && self.air.iter().any(|&(c, m)| c == (key.0, key.2) && m >> sy & 1 != 0) && !self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled && !c[sy].layers_empty) {
+            self.retire_air(key);
+            return;
+        }
         // (lean marking, a live world: a section outside the window is never drawn, and `setOrigin` drops its mesh when the window reaches it; it waits)
         if self.lean && self.gate.is_some() && self.window.is_some_and(|w| !Self::in_rect(w, key.0, key.2)) && Self::squared_distance(key, self.cam) > 256.0 {
             let now = self.now();
@@ -545,6 +620,27 @@ impl MeshQueue {
         } else {
             self.stats.merged[cause as usize] += 1;
         }
+    }
+
+    /// A section without a block (no mesh to drop): whatever waited for its compile goes, it is flagged compiled and empty as if it had been.
+    fn retire_air(&mut self, key: Key) {
+        let sy = self.iy(key.1);
+        let mut changed = false;
+        if self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> sy & 1 != 0) {
+            self.remove(key);
+            changed = true;
+        }
+        if let Some(g) = self.gate.as_mut() {
+            changed |= g.held.remove(&key).is_some();
+            changed |= g.settle.remove(&key).is_some();
+            changed |= g.parked.remove(&key).is_some();
+        }
+        let st = &mut self.state.entry((key.0, key.2)).or_default()[sy];
+        changed |= !(st.compiled && st.layers_empty);
+        st.compiled = true;
+        st.layers_empty = true;
+        // (counted once: a notice's boxes mark a section from several sides)
+        self.stats.air += changed as u64;
     }
 
     /// The clock the gate stamps with (tests: a fake one).
@@ -754,19 +850,19 @@ impl MeshQueue {
 
     /// The notice of a block change or a light change at a position (the 3 x 3 x 3 box of sections round it); `loaded(x, z)`: whether the
     /// world has the chunk (lean marking leaves the sections of the others out).
-    pub fn notify_position_as(&mut self, x: i32, y: i32, z: i32, cause: Cause, loaded: &dyn Fn(i32, i32) -> bool) {
+    pub fn notify_position_as(&mut self, x: i32, y: i32, z: i32, cause: Cause, loaded: Cols) {
         self.with_skip(x >> 4, z >> 4, loaded, |q| q.with_cause(cause, None, |q| q.notify_position(x, y, z)));
     }
 
     /// `notify_chunk` of a chunk that arrived; `loaded` as for `notify_position_as`.
-    pub fn notify_chunk_arrived(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+    pub fn notify_chunk_arrived(&mut self, cx: i32, cz: i32, loaded: Cols) {
         crate::mesh_order_log::notice('A', cx, cz);
         self.with_skip(cx, cz, loaded, |q| q.notify_chunk(cx, cz));
     }
 
     /// A partial chunk update (a packet with `full` false): the sections of `mask` were rewritten. Lean marking marks them with the sections
     /// round them (a mesh reads only the blocks and light up to a block beyond its own section); otherwise it is the whole 3 x 3 columns of a new chunk.
-    pub fn notify_chunk_updated(&mut self, cx: i32, cz: i32, mask: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+    pub fn notify_chunk_updated(&mut self, cx: i32, cz: i32, mask: i32, loaded: Cols) {
         if !self.lean || self.lean_off & 4 != 0 {
             return self.notify_chunk_arrived(cx, cz, loaded);
         }
@@ -784,15 +880,15 @@ impl MeshQueue {
 
     /// `notify_chunk` of a chunk that left. Lean marking: the column's own sections are not compiled to nothing, the ones with a mesh are
     /// returned for the caller to drop it (`replace(key, None)`), the others have nothing to drop; the loaded columns round it are marked.
-    pub fn notify_chunk_unloaded(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) -> Vec<Key> {
+    pub fn notify_chunk_unloaded(&mut self, cx: i32, cz: i32, loaded: Cols) -> Vec<Key> {
         crate::mesh_order_log::notice('U', cx, cz);
-        let cleared = if self.lean && self.lean_off & 1 == 0 && !loaded(cx, cz) { self.clear_column(cx, cz) } else { Vec::new() };
+        let cleared = if self.lean && self.lean_off & 1 == 0 && loaded(cx, cz).is_none() { self.clear_column(cx, cz) } else { Vec::new() };
         self.with_skip(cx, cz, loaded, |q| q.with_cause(Cause::Unload, None, |q| q.notify_chunk_inner(cx, cz)));
         cleared
     }
 
     /// `notify_chunk` of a column's new biome cells.
-    pub fn notify_chunk_biomes(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+    pub fn notify_chunk_biomes(&mut self, cx: i32, cz: i32, loaded: Cols) {
         crate::mesh_order_log::notice('B', cx, cz);
         self.with_skip(cx, cz, loaded, |q| q.with_cause(Cause::Biome, None, |q| q.notify_chunk_inner(cx, cz)));
     }
@@ -825,18 +921,21 @@ impl MeshQueue {
     }
 
     /// Runs `f` with the not loaded columns round `(cx, cz)` named (lean marking).
-    fn with_skip(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool, f: impl FnOnce(&mut Self)) {
+    fn with_skip(&mut self, cx: i32, cz: i32, loaded: Cols, f: impl FnOnce(&mut Self)) {
         if self.lean && self.lean_off & 1 == 0 {
             for dz in -1..=1 {
                 for dx in -1..=1 {
-                    if !loaded(cx + dx, cz + dz) {
-                        self.skip.push((cx + dx, cz + dz));
+                    match loaded(cx + dx, cz + dz) {
+                        None => self.skip.push((cx + dx, cz + dz)),
+                        Some(m) if m != 0 && self.lean_off & 32 == 0 => self.air.push(((cx + dx, cz + dz), m)),
+                        Some(_) => {}
                     }
                 }
             }
         }
         f(self);
         self.skip.clear();
+        self.air.clear();
     }
 
     /// `mark_section` of a section the terrain audit lost.
@@ -2033,7 +2132,7 @@ mod tests {
                     }
                     _ => {
                         let cam = (rng.next_double() * 16.0 * span as f64 - 8.0 * span as f64, rng.next_double() * 300.0, rng.next_double() * 16.0 * span as f64 - 8.0 * span as f64);
-                        a.release_held(now(), cam, &open(), crate::fill_gate::MAX_HOLD, &|_, _| true);
+                        a.release_held(now(), cam, &open(), crate::fill_gate::MAX_HOLD, &|_, _| true, &|_, _| false);
                         assert_eq!(a.held_len(), 0);
                         assert_eq!(a.keys(), b.keys(), "round {round} step {step}: dirty lists");
                         let (ra, rb) = (a.take_next(cam, false), b.take_next(cam, false));
@@ -2066,12 +2165,12 @@ mod tests {
         assert_eq!((m.len(), m.held_len()), (0, 3), "everything is new: held until released");
         assert!(m.gate_flow(now()) && m.gate_busy(now()));
         // the two within 16 blocks go whatever the limits say; 'far' (48 blocks away, the limit is 20) is held
-        assert_eq!(m.release_held(now(), cam, &closed, crate::fill_gate::MAX_HOLD, &|_, _| true), 2);
+        assert_eq!(m.release_held(now(), cam, &closed, crate::fill_gate::MAX_HOLD, &|_, _| true, &|_, _| false), 2);
         assert_eq!((m.len(), m.held_len()), (2, 1));
         assert_eq!(m.keys(), vec![near, mid], "the order of the marks");
         // held long enough: released
         let later = now() + crate::fill_gate::MAX_HOLD;
-        assert_eq!(m.release_held(later, cam, &closed, crate::fill_gate::MAX_HOLD, &|_, _| true), 1);
+        assert_eq!(m.release_held(later, cam, &closed, crate::fill_gate::MAX_HOLD, &|_, _| true, &|_, _| false), 1);
         assert_eq!(m.held_len(), 0);
         // a section that was compiled is marked at once, gate or not
         let (out, _) = m.take_next(cam, false);
@@ -2189,7 +2288,7 @@ mod tests {
                 let limits = fill_gate::Limits { slack, ..s.limits };
                 let confirmed = m.gate_confirmed();
                 let ready = |x: i32, z: i32| !ring || loaded.contains(&(x, z)) || (confirmed > 0 && x.abs().max(z.abs()) > confirmed);
-                m.release_held(t, cam, &limits, fill_gate::MAX_HOLD, &ready);
+                m.release_held(t, cam, &limits, fill_gate::MAX_HOLD, &ready, &|_, _| false);
             }
             let mut left = per_frame;
             let picked_before = picked;
@@ -2269,10 +2368,81 @@ mod tests {
         m
     }
 
+    /// The leading row of a flight (its ring reaches columns beyond the server's radius) waits for the next row while the camera moves, at most
+    /// `EDGE_HOLD`; a standing camera, or a row whose ring is all loaded, goes at once.
+    #[test]
+    fn the_leading_row_waits_for_the_next_row_while_the_camera_moves() {
+        let open = crate::fill_gate::Limits { flow: true, g_vis: 1e9, g_all: 1e9, slack: 1.0 };
+        let (ready, beyond) = (|_: i32, _: i32| true, |x: i32, _: i32| x == 4);
+        let t0 = now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let go = |m: &mut MeshQueue, t, x: f64| m.release_held(t, (x, 72.0, 8.0), &open, crate::fill_gate::MAX_HOLD, &ready, &beyond);
+        // moving: 8 blocks in half a second
+        let mut m = lean_q();
+        m.mark_section((-3, 4, 0));
+        assert_eq!(go(&mut m, at(0), 8.0), 1, "(-3, 4, 0): its ring is all loaded, none beyond the radius");
+        m.mark_section((3, 4, 0));
+        assert_eq!(go(&mut m, at(500), 16.0), 0, "the camera moves: (3, 4, 0) has a column beyond the radius in its ring");
+        assert_eq!(go(&mut m, at(2000), 24.0), 0);
+        assert_eq!(m.pending((3, 4, 0)), "held");
+        assert_eq!(go(&mut m, at(2600), 24.0), 1, "EDGE_HOLD since the mark");
+        // standing
+        let mut s = lean_q();
+        s.mark_section((3, 4, 0));
+        assert_eq!(go(&mut s, at(0), 8.0), 1);
+        // `-edge`: off
+        let mut o = lean_q();
+        o.set_lean_off(64);
+        o.mark_section((-3, 4, 0));
+        assert_eq!(go(&mut o, at(0), 8.0), 1);
+        o.mark_section((3, 4, 0));
+        assert_eq!(go(&mut o, at(500), 16.0), 1, "moving, but the hold is off");
+    }
+
+    /// A section without a block (air above the terrain) is not queued: it is flagged compiled and empty, and only the sections with blocks wait.
+    #[test]
+    fn lean_marking_does_not_queue_sections_without_a_block() {
+        // sections 0..=5 hold blocks in every column, the ones above are air
+        let world = |x: i32, z: i32| (x.abs() <= 1 && z.abs() <= 1).then_some((!0u64 << 6) & 0xFFFF);
+        let mut off = lean_q();
+        off.set_lean_off(32);
+        off.notify_chunk_arrived(0, 0, &world);
+        let all = off.held_len();
+        assert_eq!(off.take_stats().air, 0);
+        let mut m = lean_q();
+        m.notify_chunk_arrived(0, 0, &world);
+        let air = m.take_stats().air as usize;
+        assert!(air > 0 && m.held_len() + air == all, "{} + {air} = {all}", m.held_len());
+        let held: Vec<Key> = m.gate.as_ref().unwrap().held.keys().copied().collect();
+        assert!(held.iter().all(|k| k.1.rem_euclid(16) < 6), "{held:?}");
+        assert!(m.section_is_empty((0, 10, 0)) && !m.section_is_empty((0, 3, 0)), "air: compiled and empty; a section with blocks: not yet compiled");
+        assert_eq!(m.pending((0, 10, 0)), "-");
+        // a block placed in an air section: the world's answer changes, the section is queued
+        let built = |x: i32, z: i32| (x.abs() <= 1 && z.abs() <= 1).then_some((!0u64 << 6) & 0xFFFF & !(1 << 10));
+        m.notify_position_as(8, 10 * 16 + 8, 8, Cause::Block, &built);
+        assert!(m.pending((0, 10, 0)) != "-", "now it has a block");
+        assert_eq!(m.pending((0, 12, 0)), "-");
+        // a section that still has a mesh is marked even when the world says it is air now (the compile gives None and drops the mesh)
+        let mut d = lean_q();
+        d.mark_section((0, 4, 0));
+        let _ = d.take_next((8.0, 72.0, 8.0), true);
+        d.compiled((0, 4, 0), false);
+        d.notify_position_as(8, 72, 8, Cause::Block, &|_: i32, _: i32| Some(0xFFFFu64));
+        assert!(d.pending((0, 4, 0)) != "-", "{}", d.pending((0, 4, 0)));
+        assert!(!d.section_is_empty((0, 4, 0)));
+        // a section waiting in the gate that turns out to be air leaves it
+        let mut h = lean_q();
+        h.notify_chunk_arrived(0, 0, &|x: i32, z: i32| ((x, z) == (0, 0)).then_some(0u64));
+        assert_eq!(h.pending((0, 4, 0)), "held");
+        h.notify_position_as(8, 72, 8, Cause::Block, &|x: i32, z: i32| ((x, z) == (0, 0)).then_some(1u64 << 4));
+        assert_eq!(h.pending((0, 4, 0)), "-");
+        assert!(h.section_is_empty((0, 4, 0)));
+    }
+
     /// An arrival marks the 3 x 3 columns; the ones that are not loaded compile to nothing and are left out (lean), unless lean is off.
     #[test]
     fn lean_marking_leaves_out_the_columns_that_are_not_loaded() {
-        let only_own = |x: i32, z: i32| (x, z) == (0, 0);
+        let only_own = |x: i32, z: i32| ((x, z) == (0, 0)).then_some(0u64);
         let mut lean = lean_q();
         lean.notify_chunk_arrived(0, 0, &only_own);
         assert_eq!(lean.held_len(), 16, "only the arrived column's sections");
@@ -2283,7 +2453,7 @@ mod tests {
         assert_eq!(plain.held_len(), 9 * 16, "lean off: vanilla marking");
         // a block change at a chunk edge marks the loaded neighbour only
         let mut lean = lean_q();
-        let both = |x: i32, z: i32| z == 0 && (x == 0 || x == 1);
+        let both = |x: i32, z: i32| (z == 0 && (x == 0 || x == 1)).then_some(0u64);
         lean.notify_position_as(15, 70, 5, Cause::Block, &both);
         let mut keys: Vec<Key> = lean.gate.as_ref().unwrap().held.keys().copied().collect();
         keys.sort();
@@ -2313,7 +2483,7 @@ mod tests {
         }
         m.set_gate(true);
         m.set_lean(true);
-        let col1_only = |x: i32, z: i32| (x, z) == (1, 0);
+        let col1_only = |x: i32, z: i32| ((x, z) == (1, 0)).then_some(0u64);
         let cleared = m.notify_chunk_unloaded(0, 0, &col1_only);
         assert_eq!(cleared, vec![(0, 4, 0), (0, 5, 0)]);
         assert!(m.section_is_empty((0, 4, 0)), "flagged empty: the mesh is gone");
@@ -2337,6 +2507,7 @@ mod tests {
         let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
         let cam = (8.0, 72.0, 8.0);
         let all = |_: i32, _: i32| true;
+        let cols = |_: i32, _: i32| Some(0u64);
         let far = (10, 4, 10);
         let mut m = q();
         m.mark_section(far);
@@ -2349,12 +2520,12 @@ mod tests {
         assert!(!m.is_visible(far));
         m.release_settled(t0, cam, &all);
         // marked again: settling, not dirty
-        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        m.notify_position_as(160, 70, 160, Cause::Block, &cols);
         assert!(!m.is_dirty(far) && m.settling_len() >= 1);
         assert_eq!(m.release_settled(at(100), cam, &all), 0);
         // another mark renews the wait
         m.fake_now = Some(at(250));
-        m.notify_position_as(160, 70, 160, Cause::Light, &all);
+        m.notify_position_as(160, 70, 160, Cause::Light, &cols);
         assert_eq!(m.release_settled(at(400), cam, &all), 0, "150 ms since the last mark");
         let n = m.settling_len();
         assert_eq!(m.release_settled(at(2800), cam, &all), n, "quiet for 2550 ms");
@@ -2365,7 +2536,7 @@ mod tests {
         set_vis(&mut m, far, false);
         for k in 0..49 {
             m.fake_now = Some(at(1000 + k * 100));
-            m.notify_position_as(160, 70, 160, Cause::Block, &all);
+            m.notify_position_as(160, 70, 160, Cause::Block, &cols);
             assert_eq!(m.release_settled(at(1000 + k * 100 + 50), cam, &all), 0, "k {k}");
         }
         assert!(m.release_settled(at(1000 + 5000), cam, &all) >= 1, "SETTLE_MAX_HIDDEN");
@@ -2374,7 +2545,7 @@ mod tests {
         m.compiled(far, false);
         set_vis(&mut m, far, false);
         m.fake_now = Some(at(9000));
-        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        m.notify_position_as(160, 70, 160, Cause::Block, &cols);
         assert!(m.settling_len() >= 1);
         set_vis(&mut m, far, true);
         assert_eq!(m.release_settled(at(9060), cam, &all), 0, "60 ms since the mark");
@@ -2384,11 +2555,11 @@ mod tests {
         m.compiled(far, false);
         set_vis(&mut m, far, true);
         m.fake_now = Some(at(9500));
-        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        m.notify_position_as(160, 70, 160, Cause::Block, &cols);
         assert!(m.is_dirty(far) && m.settling_len() == 0, "a block change in view is compiled at once");
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
-        m.notify_chunk_arrived(9, 10, &all);
+        m.notify_chunk_arrived(9, 10, &cols);
         assert!(!m.is_dirty(far) && m.settling_len() >= 1, "a neighbour's arrival waits");
         // ... until the columns round it are there (a column still to come: not yet), at most SETTLE_RING_MAX
         let missing = |x: i32, z: i32| (x, z) != (11, 11);
@@ -2398,7 +2569,7 @@ mod tests {
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
         m.fake_now = Some(at(12000));
-        m.notify_chunk_arrived(9, 10, &all);
+        m.notify_chunk_arrived(9, 10, &cols);
         assert!(!m.is_dirty(far) && m.settling_len() >= 1);
         assert!(m.release_settled(at(12010), cam, &all) >= 1, "the ring is complete: nothing more will mark it");
         // pruned with its column
@@ -2406,7 +2577,7 @@ mod tests {
         m.compiled(far, false);
         set_vis(&mut m, far, false);
         m.fake_now = Some(at(13000));
-        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        m.notify_position_as(160, 70, 160, Cause::Block, &cols);
         assert!(m.settling_len() >= 1);
         m.prune_columns(|x, z| (x, z) == (10, 10));
         assert_eq!(m.settling_len(), 0);
@@ -2421,7 +2592,7 @@ mod tests {
         n.set_lean(true);
         set_vis(&mut n, near, false);
         n.release_settled(t0, cam, &all);
-        n.notify_position_as(8, 70, 8, Cause::Block, &all);
+        n.notify_position_as(8, 70, 8, Cause::Block, &cols);
         assert!(n.is_dirty(near) && n.settling_len() == 0);
     }
 
@@ -2429,23 +2600,23 @@ mod tests {
     /// 3 x 3 columns without lean.
     #[test]
     fn a_partial_chunk_update_marks_only_the_neighbourhood_of_its_sections() {
-        let all = |_: i32, _: i32| true;
+        let cols = |_: i32, _: i32| Some(0u64);
         let mut m = q();
-        m.notify_chunk_updated(0, 0, 1 << 5, &all);
+        m.notify_chunk_updated(0, 0, 1 << 5, &cols);
         assert_eq!(m.len(), 9 * 16, "lean off: the 3 x 3 columns, every section");
         let mut lean = lean_q();
-        lean.notify_chunk_updated(0, 0, 1 << 5, &all);
+        lean.notify_chunk_updated(0, 0, 1 << 5, &cols);
         let mut held: Vec<Key> = lean.gate.as_ref().unwrap().held.keys().copied().collect();
         held.sort();
         assert_eq!(held.len(), 27, "sections 4, 5, 6 of the 3 x 3 columns");
         assert!(held.iter().all(|k| (4..=6).contains(&k.1) && (-1..=1).contains(&k.0) && (-1..=1).contains(&k.2)));
         // two far apart sections of the mask
         let mut lean = lean_q();
-        lean.notify_chunk_updated(2, 2, 1 | 1 << 9, &all);
+        lean.notify_chunk_updated(2, 2, 1 | 1 << 9, &cols);
         assert!(lean.held_len() > 0 && lean.held_len() <= 2 * 27);
         // an empty mask marks nothing
         let mut lean = lean_q();
-        lean.notify_chunk_updated(2, 2, 0, &all);
+        lean.notify_chunk_updated(2, 2, 0, &cols);
         assert_eq!(lean.held_len(), 0);
     }
 
@@ -2455,11 +2626,11 @@ mod tests {
     fn sections_outside_the_window_wait_until_it_holds_them() {
         let t0 = now();
         let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
-        let all = |_: i32, _: i32| true;
+        let cols = |_: i32, _: i32| Some(0u64);
         let mut m = lean_q();
         m.fake_now = Some(t0);
         m.set_window(t0, Some((-2, 2, -2, 2)));
-        m.notify_chunk_arrived(5, 0, &all);
+        m.notify_chunk_arrived(5, 0, &cols);
         assert_eq!((m.held_len(), m.len(), m.parked_len()), (0, 0, 9 * 16), "the 3 x 3 columns are outside the window");
         // the window moves on: columns 4 and 5 are in it now (3 rows of them), column 6 is not
         m.set_window(at(10), Some((1, 5, -2, 2)));
@@ -2467,13 +2638,13 @@ mod tests {
         // no window (not a live world): nothing waits, and what waited is marked
         m.set_window(at(40), None);
         assert_eq!(m.parked_len(), 0);
-        m.notify_chunk_arrived(9, 9, &all);
+        m.notify_chunk_arrived(9, 9, &cols);
         assert_eq!(m.parked_len(), 0);
         // a parked section that the window never reaches is marked after PARK_MAX
         let mut m = lean_q();
         m.fake_now = Some(t0);
         m.set_window(t0, Some((-2, 2, -2, 2)));
-        m.notify_chunk_arrived(5, 0, &all);
+        m.notify_chunk_arrived(5, 0, &cols);
         m.set_window(at(5_000), Some((-2, 2, -2, 2)));
         assert_eq!(m.parked_len(), 9 * 16);
         m.set_window(at(11_000), Some((-2, 2, -2, 2)));
@@ -2482,9 +2653,9 @@ mod tests {
         let mut m = lean_q();
         m.fake_now = Some(t0);
         m.set_window(t0, Some((50, 51, 50, 51)));
-        m.notify_chunk_arrived(0, 0, &all);
+        m.notify_chunk_arrived(0, 0, &cols);
         assert!(m.held_len() > 0, "the camera is at the origin: the sections within 16 blocks go on");
-        m.notify_chunk_arrived(7, 7, &all);
+        m.notify_chunk_arrived(7, 7, &cols);
         assert!(m.parked_len() > 0);
         m.prune_columns(|_, _| true);
         assert_eq!(m.parked_len(), 0);

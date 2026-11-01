@@ -28,3 +28,14 @@ out-and-back flight the stale sections are the same lava-adjacent ones as with t
 - Numbers 120 / 400 / 1500 / 2500 / 5000 ms are from the logs (arrival rows 1.3 s apart, bursts ~1 s), not swept.
 - Open: ~half of the remaining picks are empty sections (air above the terrain); marking them compiled-empty without a pick needs the world's section list in the queue.
   The leading-edge row is still compiled twice (once at the edge, once when the next row arrives): holding it back would delay far terrain, not done.
+
+## Part 2 (2026-11-01): air sections and the leading row
+- Air: a notice (lean marking) asks the world per column for a mask of sections without a block (absent, or `non_air_block_count() == 0`: `compile_chunk` gives None for
+  those whatever the neighbours hold). Such a section is not queued: it is flagged compiled+empty (`#mq_air`) and dropped from held / settle / parked. One that still has a
+  mesh is marked as before (the compile gives None, the mesh goes). `MC_MESH_LEAN=-air` = off.
+- Leading row, why it was compiled twice: the ring rule treats columns beyond the confirmed radius as "will not come", so the edge row was released at once, and the next
+  row's arrival re-marked it (redo_nbr: a settle and a second compile). Now, while the camera moves (>= 3 blocks per second, counted for 2 s after), a held section whose
+  ring reaches such a column waits for the next row, at most `EDGE_HOLD` 2.5 s since its mark. Standing camera: no hold (fill time unchanged). `-edge` = off.
+  Cost: the outermost row (at the fog end) shows up to ~1.3 s later in a flight. 3 blocks / 2 s / 2.5 s are from the arrival interval (1.3 s), not swept.
+- Probe (PC, Vulkan 854x480, picks standing / flying; base = lean marking before this change -> air + edge): RD 12 9.7k/42k -> 4.8k/18k, RD 16 16k/57k -> 6.3k/25k,
+  RD 24 39k/69k -> 12k/21k, RD 32 40k/116k -> 17k/29k. Verify after the flight + 500 ticks standing: 4 / 1 / 3 stale sections (base / air / air+edge), noise. fps and p50 unchanged.

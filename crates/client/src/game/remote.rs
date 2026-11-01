@@ -2093,18 +2093,21 @@ impl Game {
             Event::ChunkLoaded(x, z) => {
                 // the chunk packet's notifyRegionChanged over the whole column
                 let chunks = self.world.as_ref().map(|w| w.chunk_map());
-                let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
+                let (smin, scount) = self.mesh.span();
+                let loaded = |x: i32, z: i32| chunks.map_or(Some(0), |c| crate::render_world::column_air_mask(c, x, z, smin, scount));
                 self.mesh.notify_chunk_arrived(x, z, &loaded);
             }
             Event::ChunkUpdated(x, z, mask) => {
                 // a partial update: the sections it rewrote and the ones round them (lean marking; else the whole column as for a new chunk)
                 let chunks = self.world.as_ref().map(|w| w.chunk_map());
-                let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
+                let (smin, scount) = self.mesh.span();
+                let loaded = |x: i32, z: i32| chunks.map_or(Some(0), |c| crate::render_world::column_air_mask(c, x, z, smin, scount));
                 self.mesh.notify_chunk_updated(x, z, mask, &loaded);
             }
             Event::ChunkUnloaded(x, z) => {
                 let chunks = self.world.as_ref().map(|w| w.chunk_map());
-                let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
+                let (smin, scount) = self.mesh.span();
+                let loaded = |x: i32, z: i32| chunks.map_or(Some(0), |c| crate::render_world::column_air_mask(c, x, z, smin, scount));
                 // (lean marking: the meshes of the column are dropped at once, not compiled to nothing)
                 for key in self.mesh.notify_chunk_unloaded(x, z, &loaded) {
                     self.renderer.replace(key, None);
@@ -2113,7 +2116,8 @@ impl Game {
             Event::BiomesLoaded(x, z) => {
                 // (WG-E2) the tints of the column's blocks (and the columns beside it) read the new cells
                 let chunks = self.world.as_ref().map(|w| w.chunk_map());
-                let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
+                let (smin, scount) = self.mesh.span();
+                let loaded = |x: i32, z: i32| chunks.map_or(Some(0), |c| crate::render_world::column_air_mask(c, x, z, smin, scount));
                 self.mesh.notify_chunk_biomes(x, z, &loaded);
             }
             Event::DustChanged(x, y, z) => {
