@@ -3,7 +3,7 @@
 
 use mc_core::overworld::{meta_get, OverworldGenerator, RawChunk};
 use mc_worldgen_config::{
-    BandBiome, BiomeColors, BiomeKind, BiomePlacement, Climate, DistRange, DistanceTarget, GenConfig, NoiseTerm, SurfaceRule, UnderWater,
+    BandBiome, BiomeColors, BiomeKind, BiomePlacement, Climate, DistRange, DistanceCond, DistanceTarget, GenConfig, NoiseTerm, SurfaceRule, UnderWater,
 };
 use std::sync::Arc;
 
@@ -170,19 +170,22 @@ fn a_jittered_altitude_makes_a_ragged_line() {
 }
 
 #[test]
-fn ocean_distance_picks_the_shore_strip_and_matches_the_field() {
+fn a_distance_condition_picks_the_strip_the_field_names() {
     let mut r = SurfaceRule::new(13, 13);
-    r.ocean_distance = Some(DistRange { min: None, max: Some(60.0) });
+    // (the spawn area of this seed has no sea within reach of the biome, so the end-to-end check measures the way to plains; the ocean set is
+    // covered by the field test below and by the same plumbing)
+    let to = DistanceTarget::Ids(vec![1]);
+    r.distance = Some(DistanceCond { to: to.clone(), min: None, max: Some(20.0) });
     let cfg = config(0.2, 0.3, vec![r]);
     let cs = chunks(&cfg, -20, 20);
     let near = {
-        let cfg = cfg.clone();
+        let (cfg, to) = (cfg.clone(), to.clone());
         big(move || {
             let mut g = generator(&cfg);
             let mut res = Vec::new();
             for (cx, cz, raw) in chunks(&cfg, -20, 20) {
                 if (0..256).any(|i| raw.biomes[i] as i32 == ID) {
-                    let d = g.distance_columns(&DistanceTarget::Ocean, 64.0, cx, cz);
+                    let d = g.distance_columns(&to, 24.0, cx, cz);
                     res.push((cx, cz, d));
                 }
             }
@@ -199,7 +202,7 @@ fn ocean_distance_picks_the_shore_strip_and_matches_the_field() {
                 }
                 let (b, _) = surface(raw, x, z);
                 let dist = d[x | z << 4];
-                if dist <= 60.0 {
+                if dist <= 20.0 {
                     gravel_near += (b == 13) as i32;
                     wrong += (b != 13) as i32;
                 } else {
