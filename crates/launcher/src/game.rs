@@ -388,6 +388,8 @@ pub struct Settings {
     pub texture_pack: Option<String>,
     /// The launcher's own look: false = the light content panel (the default), true = the dark one. Only the launcher reads it.
     pub launcher_dark: bool,
+    /// INST-3: where suite updates come from (`host:port` of the Server Manager's build host).
+    pub update_source: String,
 }
 
 impl Default for Settings {
@@ -401,6 +403,7 @@ impl Default for Settings {
             profile: "Player".into(),
             texture_pack: None,
             launcher_dark: false,
+            update_source: crate::suite_ctl::DEFAULT_SOURCE.into(),
         }
     }
 }

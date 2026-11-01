@@ -20,7 +20,10 @@ mod profile_stats;
 mod profiles;
 mod profiles_tab;
 mod rustreport;
+mod self_update;
 mod shots;
+mod suite_ctl;
+mod suite_ui;
 mod tabs;
 mod theme;
 mod update_cli;
@@ -58,11 +61,12 @@ enum Tab {
     Profiles,
     Worlds,
     Extensions,
+    Updates,
     Nbt,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [Tab::Play, Tab::Profiles, Tab::Worlds, Tab::Extensions, Tab::Nbt];
+    const ALL: [Tab; 6] = [Tab::Play, Tab::Profiles, Tab::Worlds, Tab::Extensions, Tab::Updates, Tab::Nbt];
 
     fn label(self) -> &'static str {
         match self {
@@ -70,6 +74,7 @@ impl Tab {
             Tab::Profiles => "Profiles",
             Tab::Worlds => "Worlds",
             Tab::Extensions => "Extensions",
+            Tab::Updates => "Updates",
             Tab::Nbt => "NBT viewer",
         }
     }
@@ -97,6 +102,8 @@ struct App {
     server: Option<Running>,
     /// SRV-UPDATE-2: the check of the server joined last (and the update it leads to) between pressing Play and the game starting.
     prelaunch: Option<prelaunch::PreLaunch>,
+    /// INST-3: suite updates, the self-update and the buttons for the Server Manager / World Studio.
+    suite: suite_ui::SuiteUi,
     show_server_log: bool,
     error: Option<String>,
     /// The screenshot mode (`MC_LAUNCHER_SHOTS`), when on.
@@ -159,6 +166,7 @@ impl App {
             client: None,
             server: None,
             prelaunch: None,
+            suite: suite_ui::SuiteUi::new(),
             show_server_log: false,
             error: None,
             shots: shots::Shots::from_env(),
@@ -372,7 +380,7 @@ impl App {
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let can_play = !client_running && self.prelaunch.is_none() && self.store.find(&self.settings.profile).is_some();
+            let can_play = !client_running && self.prelaunch.is_none() && !self.suite.is_busy() && self.store.find(&self.settings.profile).is_some();
             if theme::big_button(ui, "Play", 200.0, true, can_play).clicked() {
                 self.play(ctx);
             }
@@ -389,6 +397,11 @@ impl App {
             ui.add_space(6.0);
             ui.checkbox(&mut self.settings.join_local_server, "Join the local server when playing");
         });
+        ui.add_space(4.0);
+        self.suite.apps_row(ui);
+        if self.suite.banner(ui) {
+            self.tab = Tab::Updates;
+        }
         // SRV-UPDATE-2: the server joined last needs a newer game? (asked after Play; this panel is the whole question)
         if let Some(mut p) = self.prelaunch.take() {
             ui.add_space(6.0);
@@ -457,6 +470,10 @@ impl eframe::App for App {
         self.read_back_extensions(ctx);
         // (the panel itself is drawn on the Play page; the check goes on whichever page is open)
         self.pump_prelaunch(ctx);
+        // INST-3: the update check on start and every 30 minutes; a finished self-update step closes this launcher for the new one
+        if self.suite.tick(ctx, &self.settings.update_source, self.shots.is_none()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if self.tab == Tab::Extensions {
             // (a value changed in the game shows here within half a second)
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -568,6 +585,7 @@ impl eframe::App for App {
                         }
                     }
                 }
+                Tab::Updates => self.suite.show(ui, ctx, p, &mut self.settings),
                 _ => self.nbt.show(ui),
             });
         });

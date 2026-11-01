@@ -1,0 +1,208 @@
+//! INST-3: the launcher as the hub of the suite (no window code; `suite_ui.rs` draws it).
+//!
+//! - the update source (`host:port` of the Server Manager's build host, default `minecraft.boak.website:25580`) and the check against it: the
+//!   signed manifest is compared with the install record and the files (INST-1's engine), giving "up to date" or "version X available";
+//! - the install rule: an update installs only while no other app of THIS install runs ([`running_apps`]);
+//! - the update itself ([`run_update`]): INST-1's delta download into `.staging`, the launcher's own exe deferred, then the install record;
+//! - starting the Server Manager and World Studio as separate programs ([`start_app`]).
+//!
+//! The launcher's own replacement is `self_update.rs`.
+
+use mc_update::suite::{self, SuiteVerified};
+use mc_update::suite_update::{self, Progress, Report};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+/// Where updates come from unless the user changes it (the user's host; `localhost:25580` on the main PC).
+pub const DEFAULT_SOURCE: &str = "minecraft.boak.website:25580";
+/// The host's default port (an address typed without one gets it).
+pub const DEFAULT_PORT: u16 = 25580;
+/// The automatic check while the launcher is open.
+pub const CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
+
+/// The programs of the suite besides the launcher: (name shown, file stem). A running one blocks an update of this install.
+pub const APPS: [(&str, &str); 4] = [("the game (mc-client)", "mc-client"), ("the Server Manager", "mc-server-manager"), ("World Studio", "mc-world-studio"), ("the dedicated server (mc_serve)", "mc_serve")];
+
+pub const SERVER_MANAGER: &str = "mc-server-manager";
+pub const WORLD_STUDIO: &str = "mc-world-studio";
+
+/// `stem` as the file in the install folder.
+pub fn exe_file(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    }
+}
+
+/// The base URL of the host for the address the user typed (`host`, `host:port`, `http://host:port`, optional trailing `/`). A missing port is
+/// the host's default (25580); https is refused (the host is plain http).
+pub fn base_url(source: &str) -> Result<String, String> {
+    let s = source.trim();
+    if s.is_empty() {
+        return Err("no update address".into());
+    }
+    if s.to_ascii_lowercase().starts_with("https://") {
+        return Err("the update host is plain http; use host:port".into());
+    }
+    let s = s.strip_prefix("http://").unwrap_or(s).trim_end_matches('/');
+    if s.is_empty() || s.contains(char::is_whitespace) || s.contains('/') {
+        return Err("the update address is host:port (for example localhost:25580)".into());
+    }
+    let has_port = if s.starts_with('[') { s.contains("]:") } else { s.matches(':').count() == 1 };
+    Ok(if has_port { format!("http://{s}") } else { format!("http://{s}:{DEFAULT_PORT}") })
+}
+
+/// Whether `install` is a copy the suite may update. A source checkout (a development tree: `.git` or `Cargo.toml` next to the exe) is never
+/// updated, so a launcher run from the project cannot overwrite the project with a published build.
+pub fn is_suite_install(install: &Path) -> bool {
+    !install.join(".git").exists() && !install.join("Cargo.toml").exists()
+}
+
+/// Whether the file at `path` is a running program. A running executable cannot be opened for writing (Windows: sharing violation; Linux:
+/// "text file busy"), which tells this install's processes apart from same-named ones elsewhere without listing processes.
+pub fn exe_in_use(path: &Path) -> bool {
+    path.is_file() && std::fs::OpenOptions::new().write(true).open(path).is_err()
+}
+
+/// The apps of this install that are running now (the names to show). `in_use` tells whether an executable file is running.
+pub fn running_apps(install: &Path, in_use: &dyn Fn(&Path) -> bool) -> Vec<&'static str> {
+    APPS.iter().filter(|(_, stem)| in_use(&install.join(exe_file(stem)))).map(|(name, _)| *name).collect()
+}
+
+/// The install rule as a sentence for the user, or None when nothing blocks.
+pub fn blocked_by(running: &[&str]) -> Option<String> {
+    (!running.is_empty()).then(|| format!("Close {} to install the update.", running.join(", ")))
+}
+
+/// Starts an app of the suite (`mc-server-manager`, `mc-world-studio`) as its own process in the install folder; it is never embedded and the
+/// launcher does not wait for it. Err names what is wrong.
+pub fn start_app(install: &Path, stem: &str) -> Result<(), String> {
+    let exe = install.join(exe_file(stem));
+    if !exe.is_file() {
+        return Err(format!("{} is not next to the launcher", exe_file(stem)));
+    }
+    std::process::Command::new(&exe).current_dir(install).spawn().map(|_| ()).map_err(|e| format!("could not start {}: {e}", exe_file(stem)))
+}
+
+/// An update the host offers.
+#[derive(Clone, Debug)]
+pub struct Available {
+    pub version: String,
+    pub commit: String,
+    /// "What's new" (the manifest's notes).
+    pub notes: String,
+    pub changed: usize,
+    pub removed: usize,
+    pub download_bytes: u64,
+    pub verified: SuiteVerified,
+}
+
+#[derive(Clone, Debug)]
+pub enum Check {
+    UpToDate { version: String },
+    Available(Box<Available>),
+}
+
+/// Asks the host and compares. A cheap check (`full` false) trusts the install record: the record equal to the host's manifest means up to date
+/// without hashing the files; otherwise (and always with `full`, the "Check now" button) the files themselves are compared, which also finds
+/// a damaged or hand-edited file. An install without a record whose files are all the host's gets the record (it is then a suite install).
+pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> Result<Check, String> {
+    let v = suite_update::fetch_manifest(base, key).map_err(|e| e.to_string())?;
+    let record = suite::read_installed(install, key);
+    if !full {
+        if let Some(r) = &record {
+            if r.manifest_bytes == v.manifest_bytes {
+                return Ok(Check::UpToDate { version: v.manifest.version.clone() });
+            }
+        }
+    }
+    let plan = suite_update::plan(install, &v.manifest, key);
+    let newer = record.as_ref().is_none_or(|r| r.manifest.version != v.manifest.version);
+    if plan.is_empty() && (record.is_none() || !newer) {
+        if record.as_ref().is_none_or(|r| r.manifest_bytes != v.manifest_bytes) {
+            // (the files are exactly the signed ones: remember that, so removed files can be cleaned at the next update)
+            let _ = suite::write_installed(install, &v);
+        }
+        return Ok(Check::UpToDate { version: v.manifest.version.clone() });
+    }
+    Ok(Check::Available(Box::new(Available {
+        version: v.manifest.version.clone(),
+        commit: v.manifest.commit.clone(),
+        notes: v.manifest.notes.clone(),
+        changed: plan.changed.len(),
+        removed: plan.remove.len(),
+        download_bytes: plan.download_bytes(),
+        verified: v,
+    })))
+}
+
+/// What an installed update leaves to do.
+#[derive(Debug)]
+pub struct Outcome {
+    pub report: Report,
+    /// The launcher's own file is staged: the self-update step must run.
+    pub launcher_staged: bool,
+}
+
+/// The launcher's own file as a manifest path (`mc-launcher.exe` for a launcher in the install folder).
+pub fn own_manifest_path(install: &Path) -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let rel = exe.strip_prefix(install).ok()?;
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Downloads and installs `a` (INST-1's engine), keeping the launcher's own file staged, then writes the install record. Refuses a source checkout
+/// and, as the install rule, any time another app of this install runs (`in_use`, see [`running_apps`]); nothing is touched then.
+#[allow(clippy::too_many_arguments)]
+pub fn run_update(
+    install: &Path,
+    in_use: &dyn Fn(&Path) -> bool,
+    base: &str,
+    a: &Available,
+    key: Option<&[u8; 32]>,
+    own: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&Progress),
+) -> Result<Outcome, String> {
+    if !is_suite_install(install) {
+        return Err("this folder is a source checkout, not an installed copy; it is not updated".into());
+    }
+    if let Some(why) = blocked_by(&running_apps(install, in_use)) {
+        return Err(why);
+    }
+    let defer: Vec<String> = own.map(|o| vec![o.to_string()]).unwrap_or_default();
+    let report = suite_update::update(install, base, &a.verified, key, &defer, cancel, progress).map_err(|e| e.to_string())?;
+    // (the record is of the suite as installed; a launcher still staged is replaced by the helper next, and a failed replacement shows as a
+    // difference in the next check)
+    suite::write_installed(install, &a.verified).map_err(|e| format!("installed, but the install record could not be written: {e}"))?;
+    let launcher_staged = own.is_some_and(|o| report.deferred.iter().any(|d| d.eq_ignore_ascii_case(o)));
+    Ok(Outcome { report, launcher_staged })
+}
+
+/// `bytes` as "12.3 MB".
+pub fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u + 1 < UNITS.len() {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}
+
+/// The path of an app's exe in the install folder (for the tooltips and the enabled state of the buttons).
+pub fn app_path(install: &Path, stem: &str) -> PathBuf {
+    install.join(exe_file(stem))
+}
+
+#[cfg(test)]
+#[path = "suite_ctl_tests.rs"]
+mod tests;
