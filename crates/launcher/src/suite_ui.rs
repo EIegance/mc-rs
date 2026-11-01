@@ -216,7 +216,7 @@ impl SuiteUi {
                     Ok(out) => self.finish(*a, out),
                     Err(_) if self.cancel.load(Ordering::Relaxed) => {
                         self.note = Some("Cancelled. What was downloaded is kept; the next try continues from there.".into());
-                        self.state = State::Available(a);
+                        self.state = State::Available(*a);
                         false
                     }
                     Err(e) => {
