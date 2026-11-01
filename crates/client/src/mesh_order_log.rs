@@ -104,6 +104,14 @@ pub fn changed(kind: u8, x: i32, y: i32, z: i32) {
     }
 }
 
+/// A settling section was released (`why`: 0 within 16 blocks, 1 waited the most, 2 the ring is complete, 3 quiet), after `waited` ms and
+/// with `marks` marks merged: `r <why> <waited> <x> <sy> <z> <cause> <visible>`.
+pub fn settled(why: u8, waited_ms: u128, key: (i32, i32, i32), cause: u8, visible: bool) {
+    if sink().is_some() {
+        line(format!("r {why} {waited_ms} {} {} {} {cause} {}", key.0, key.1, key.2, visible as u8));
+    }
+}
+
 /// Radius (chunks) of the `D` map.
 pub const MAP_RADIUS: i32 = 12;
 

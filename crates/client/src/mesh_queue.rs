@@ -559,15 +559,24 @@ impl MeshQueue {
                 (false, false) => (SETTLE_QUIET, SETTLE_MAX),
             };
             let waited = now.saturating_duration_since(st.first);
-            let release = if Self::squared_distance(key, cam) <= 256.0 || waited >= most {
-                true
+            let why = if Self::squared_distance(key, cam) <= 256.0 {
+                0
+            } else if waited >= most {
+                1
             } else if st.ring {
                 // the arrivals round it are all in: nothing more will mark it
-                *ring.entry((key.0, key.2)).or_insert_with(|| (-1..=1).all(|dz| (-1..=1).all(|dx| ring_ready(key.0 + dx, key.2 + dz))))
+                if *ring.entry((key.0, key.2)).or_insert_with(|| (-1..=1).all(|dz| (-1..=1).all(|dx| ring_ready(key.0 + dx, key.2 + dz)))) {
+                    2
+                } else {
+                    255
+                }
+            } else if now.saturating_duration_since(st.last) >= quiet {
+                3
             } else {
-                now.saturating_duration_since(st.last) >= quiet
+                255
             };
-            if release {
+            if why != 255 {
+                crate::mesh_order_log::settled(why, waited.as_millis(), key, st.cause as u8, visible);
                 go.push((st.seq, key, st.cause));
             }
         }
