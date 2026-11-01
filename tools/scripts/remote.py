@@ -226,8 +226,10 @@ def sync(vm, commits):
     # unique per process: preland syncs clippy, tests and tests-plain at once, and a shared name let one job delete the
     # bundle while another was still copying it ("scp: stat local ... No such file")
     bundle = Path(tempfile.gettempdir()) / f"mcrs-{vm}-{need[0][:8]}-{os.getpid()}-{time.time_ns() % 1_000_000:06d}.bundle"
-    args = ["bundle", "create", str(bundle), *refs] + [f"^{s}" for s in have]
-    p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    # (the exclusions go through stdin: a VM with thousands of refs overflowed the Windows command line)
+    args = ["bundle", "create", str(bundle), "--stdin"]
+    p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True,
+                       input="".join(f"{r}\n" for r in refs) + "".join(f"^{s}\n" for s in have))
     if p.returncode != 0:
         # nothing new beyond `have` for the branch refs is fine; a real failure has no usable bundle
         if not bundle.exists():
