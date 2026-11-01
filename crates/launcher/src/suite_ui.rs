@@ -33,7 +33,7 @@ enum State {
 
 enum Msg {
     Checked(Result<Check, String>),
-    Updated(Available, Result<Outcome, String>),
+    Updated(Box<Available>, Result<Outcome, String>),
 }
 
 enum Act {
@@ -175,7 +175,7 @@ impl SuiteUi {
                     ctx2.request_repaint();
                 }
             });
-            let _ = tx.send(Msg::Updated(a2, r));
+            let _ = tx.send(Msg::Updated(Box::new(a2), r));
             ctx2.request_repaint();
         });
         if spawned.is_ok() {
@@ -213,7 +213,7 @@ impl SuiteUi {
                 self.refresh_installed();
                 self.last_check = Some(Instant::now());
                 match r {
-                    Ok(out) => self.finish(a, out),
+                    Ok(out) => self.finish(*a, out),
                     Err(_) if self.cancel.load(Ordering::Relaxed) => {
                         self.note = Some("Cancelled. What was downloaded is kept; the next try continues from there.".into());
                         self.state = State::Available(a);
