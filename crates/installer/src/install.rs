@@ -416,27 +416,11 @@ mod tests {
                     let mut c = conn;
                     match body {
                         Some(b) => {
-                            let _ = write!(c, "HTTP/1.1 200 OK
-
-Content-Length: {}
-
-Connection: close
-
-
-
-", b.len());
+                            let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len());
                             let _ = c.write_all(&b);
                         }
                         None => {
-                            let _ = write!(c, "HTTP/1.1 404 Not Found
-
-Content-Length: 0
-
-Connection: close
-
-
-
-");
+                            let _ = write!(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         }
                     }
                 });
