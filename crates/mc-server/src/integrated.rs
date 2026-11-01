@@ -1870,7 +1870,10 @@ mod tests {
     /// as `mc_net` decodes them.
     fn bulk_chunks(raw: bool, ticks: usize) -> (Vec<u8>, Vec<(i32, i32, Vec<u8>)>) {
         let tmp = Temp::new(if raw { "raw-chunks" } else { "zlib-chunks" });
-        let mut s = open(&tmp.0);
+        // (the clock seed is fixed: the two worlds must be the same world)
+        let mut cfg = config(&tmp.0);
+        cfg.host.clock_seed = Some(1234567);
+        let mut s = IntegratedServer::open(cfg, MemoryPipe::new()).expect("the world opens");
         s.host.server.net().memory_raw_chunks = raw;
         let pipe = s.pipe().clone();
         s.step();
