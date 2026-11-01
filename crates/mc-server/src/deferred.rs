@@ -104,7 +104,8 @@ impl Net {
     /// [`data::chunks_packet`] sent to player `idx`, with the compression on a worker (see the module docs). False:
     /// the layer is off; the caller sends it inline.
     pub(crate) fn send_chunks_deferred(&mut self, world: &World, idx: usize, tick: i32, list: &[(i32, i32)]) -> bool {
-        if !self.may_defer() {
+        // (HZ-4: nothing to compress for a memory connection: the caller stores the bytes inline)
+        if !self.may_defer() || self.raw_chunks_for(idx) {
             return false;
         }
         let (packet, all) = data::chunks_packet_parts(world, list);

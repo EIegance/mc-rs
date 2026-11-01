@@ -11,17 +11,27 @@ use std::path::{Path, PathBuf};
 pub enum Cli {
     Apply { staging: PathBuf, connect: Option<String> },
     /// INST-3: `--apply-self-update <install> <exe> <sha256>`, the helper copy that swaps the staged launcher in after the old one exited.
-    SelfUpdate { install: PathBuf, rel: String, sha256: String },
+    SelfUpdate { install: PathBuf, rel: String, sha256: String, deelevate: bool },
+    /// INST polish: `--elevated-update <install> <base>`, the update step of a Program Files install, started elevated by the normal launcher.
+    ElevatedUpdate { install: PathBuf, base: String },
     /// A normal start.
     Normal,
 }
 
 /// Reads the arguments after the program name. `--apply-update` without a folder is a normal start (nothing is installed from a guess).
 pub fn parse(args: &[String]) -> Cli {
+    if let Some(i) = args.iter().position(|a| a == crate::elevated_update::FLAG) {
+        // (both values or a normal start)
+        if let [install, base] = &args[i + 1..].iter().take(2).collect::<Vec<_>>()[..] {
+            return Cli::ElevatedUpdate { install: PathBuf::from(install), base: (*base).clone() };
+        }
+        return Cli::Normal;
+    }
     if let Some(i) = args.iter().position(|a| a == "--apply-self-update") {
         // (all three values or a normal start: nothing is replaced from a guess)
         if let [install, rel, sha256] = &args[i + 1..].iter().take(3).collect::<Vec<_>>()[..] {
-            return Cli::SelfUpdate { install: PathBuf::from(install), rel: (*rel).clone(), sha256: (*sha256).clone() };
+            let deelevate = args[i + 4..].first().is_some_and(|a| a == crate::self_update::DEELEVATE);
+            return Cli::SelfUpdate { install: PathBuf::from(install), rel: (*rel).clone(), sha256: (*sha256).clone(), deelevate };
         }
         return Cli::Normal;
     }
@@ -53,7 +63,8 @@ pub fn startup() -> Option<i32> {
     let key = mc_update::embedded_pubkey();
     match parse(&args) {
         Cli::Apply { staging, connect } => Some(swap::updater_main(&install, &staging, connect.as_deref(), key.as_ref(), true)),
-        Cli::SelfUpdate { install: target, rel, sha256 } => Some(crate::self_update::helper_main(&target, &rel, &sha256)),
+        Cli::SelfUpdate { install: target, rel, sha256, deelevate } => Some(crate::self_update::helper_main(&target, &rel, &sha256, deelevate)),
+        Cli::ElevatedUpdate { install: target, base } => Some(crate::elevated_update::elevated_main(&target, &base)),
         Cli::Normal => {
             swap::cleanup_old(&install);
             crate::self_update::cleanup(&install);
@@ -91,10 +102,24 @@ mod tests {
     fn the_self_update_helper_needs_all_three_values() {
         assert_eq!(
             parse(&args(&["--apply-self-update", "C:/i", "mc-launcher.exe", "abc123"])),
-            Cli::SelfUpdate { install: PathBuf::from("C:/i"), rel: "mc-launcher.exe".into(), sha256: "abc123".into() }
+            Cli::SelfUpdate { install: PathBuf::from("C:/i"), rel: "mc-launcher.exe".into(), sha256: "abc123".into(), deelevate: false }
+        );
+        assert_eq!(
+            parse(&args(&["--apply-self-update", "C:/i", "mc-launcher.exe", "abc123", "--deelevate"])),
+            Cli::SelfUpdate { install: PathBuf::from("C:/i"), rel: "mc-launcher.exe".into(), sha256: "abc123".into(), deelevate: true }
         );
         assert_eq!(parse(&args(&["--apply-self-update", "C:/i", "mc-launcher.exe"])), Cli::Normal);
         assert_eq!(parse(&args(&["--apply-self-update"])), Cli::Normal);
+    }
+
+    #[test]
+    fn the_elevated_update_needs_the_folder_and_the_address() {
+        assert_eq!(
+            parse(&args(&["--elevated-update", "C:/Program Files/X", "http://minecraft.boak.website:25580"])),
+            Cli::ElevatedUpdate { install: PathBuf::from("C:/Program Files/X"), base: "http://minecraft.boak.website:25580".into() }
+        );
+        assert_eq!(parse(&args(&["--elevated-update", "C:/i"])), Cli::Normal, "nothing is installed from a guess");
+        assert_eq!(parse(&args(&["--elevated-update"])), Cli::Normal);
     }
 
     #[test]

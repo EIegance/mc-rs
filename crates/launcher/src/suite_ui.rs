@@ -9,7 +9,7 @@
 
 use crate::game::Settings;
 use crate::suite_ctl::{self, Available, Check, Outcome};
-use crate::{self_update, theme};
+use crate::{elevated_update, self_update, theme};
 use eframe::egui;
 use mc_update::suite_update::Progress;
 use std::path::PathBuf;
@@ -34,6 +34,8 @@ enum State {
 enum Msg {
     Checked(Result<Check, String>),
     Updated(Box<Available>, Result<Outcome, String>),
+    /// The update ran in the elevated step (a Program Files install).
+    ElevatedUpdated(Box<Available>, Result<elevated_update::Elevated, String>),
 }
 
 enum Act {
@@ -59,6 +61,8 @@ pub struct SuiteUi {
     last_check: Option<Instant>,
     last_wait_poll: Instant,
     cancel: Arc<AtomicBool>,
+    /// The running update is the elevated step (no progress, no Cancel: it runs in another process).
+    elevated_job: bool,
     progress: Arc<Mutex<Option<Progress>>>,
     /// A message under the status (a failed automatic check while an update is on offer, a cancelled download).
     note: Option<String>,
@@ -92,6 +96,7 @@ impl SuiteUi {
             last_check: None,
             last_wait_poll: Instant::now(),
             cancel: Arc::new(AtomicBool::new(false)),
+            elevated_job: false,
             progress: Arc::new(Mutex::new(None)),
             note: None,
             installed,
@@ -165,6 +170,28 @@ impl SuiteUi {
         *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.note = None;
         let (tx, rx) = mpsc::channel();
+        // an install this user cannot write to (Program Files): only then the update step runs elevated (one UAC prompt per update)
+        self.elevated_job = elevated_update::needs_admin(&self.install);
+        if self.elevated_job {
+            let (install, ctx2, a2, base2) = (self.install.clone(), ctx.clone(), a.clone(), base.clone());
+            let spawned = std::thread::Builder::new().name("suite-update-elevated".into()).spawn(move || {
+                let r = match std::env::current_exe() {
+                    Ok(exe) => elevated_update::run_elevated_update(&elevated_update::WinElevator, &exe, &install, &base2),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = tx.send(Msg::ElevatedUpdated(Box::new(a2), r));
+                ctx2.request_repaint();
+            });
+            if spawned.is_ok() {
+                self.rx = Some(rx);
+                self.checking = false;
+                self.state = State::Updating(a);
+            } else {
+                self.elevated_job = false;
+                self.state = State::Failed("could not start the update".into());
+            }
+            return;
+        }
         let (install, key, own, cancel, progress, ctx2, a2) = (self.install.clone(), self.key, self.own.clone(), self.cancel.clone(), self.progress.clone(), ctx.clone(), a.clone());
         let spawned = std::thread::Builder::new().name("suite-update".into()).spawn(move || {
             let mut last = Instant::now();
@@ -208,6 +235,26 @@ impl SuiteUi {
                 }
                 false
             }
+            Msg::ElevatedUpdated(a, r) => {
+                self.elevated_job = false;
+                self.refresh_installed();
+                self.last_check = Some(Instant::now());
+                match r {
+                    // (the elevated helper waits for this launcher to close and then starts the new one)
+                    Ok(e) if e.launcher_staged => {
+                        self.state = State::Restarting;
+                        true
+                    }
+                    Ok(_) => {
+                        self.state = State::Done(format!("Updated to version {}.", a.version));
+                        false
+                    }
+                    Err(e) => {
+                        self.state = State::Failed(e);
+                        false
+                    }
+                }
+            }
             Msg::Updated(a, r) => {
                 *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 self.refresh_installed();
@@ -234,7 +281,7 @@ impl SuiteUi {
             return false;
         }
         let sha = self.own.as_deref().and_then(|o| a.verified.manifest.files.iter().find(|f| f.path.eq_ignore_ascii_case(o))).map(|f| (f.path.clone(), f.sha256.clone()));
-        match sha.map(|(rel, sha)| self_update::start_helper(&self.install, &rel, &sha)) {
+        match sha.map(|(rel, sha)| self_update::start_helper(&self.install, &rel, &sha, false)) {
             Some(Ok(())) => {
                 self.state = State::Restarting;
                 true
@@ -389,6 +436,11 @@ impl SuiteUi {
             }
             State::Updating(a) => {
                 ui.strong(format!("Updating to version {}...", a.version));
+                if self.elevated_job {
+                    ui.add(egui::ProgressBar::new(0.0).text("Waiting for administrator permission, then installing...").animate(true).desired_width(ui.available_width().min(520.0)));
+                    ui.weak("This install is in a folder that needs administrator rights, so Windows asks once per update.");
+                    can_check = false;
+                } else {
                 let prog = self.progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let (frac, text) = match &prog {
                     Some(pr) if pr.phase == mc_update::suite_update::Phase::Downloading && pr.bytes_total > 0 => {
@@ -403,6 +455,7 @@ impl SuiteUi {
                     act = Act::Cancel;
                 }
                 can_check = false;
+                }
             }
             State::Restarting => {
                 ui.strong("Restarting the launcher...");

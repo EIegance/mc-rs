@@ -8,6 +8,10 @@ use mc_worldgen_config::{
 };
 use std::sync::Arc;
 
+#[path = "support/cpu_time.rs"]
+mod cpu_time;
+use cpu_time::cpu_ns;
+
 const SEED: i64 = 20261031;
 const ID: i32 = 41;
 const WEIGHT: f64 = 8.0;
@@ -301,6 +305,8 @@ fn terrain_ms(cfg: &GenConfig, reps: usize) -> f64 {
     let cfg = cfg.clone();
     let at = area(8);
     big(move || {
+        // the stage timers read this thread's CPU time (a loaded machine stretches wall time, not CPU time)
+        mc_core::gen_timing::set_thread_cpu_clock(true);
         let mut best = f64::MAX;
         for _ in 0..reps {
             let mut g = OverworldGenerator::with_config(SEED, Arc::new(cfg.clone()));
@@ -349,7 +355,7 @@ fn a_cave_graph_costs_about_what_the_recipe_costs() {
     use mc_worldgen_config::{Combine, DeepConfig, ExtraCarver, ExtraKind, NoiseLayer};
     let recipe = ExtraCarver::new(ExtraKind::Recipe, true);
     let converted = ExtraCarver { recipe: Vec::new(), graph: Some(Graph::from_layers(&recipe.recipe)), ..recipe.clone() };
-    // a 4-noise cave graph: about 20 nodes
+    // a 4-noise cave graph: about 20 nodes (the cost is this thread's CPU time, `cpu_time`: best of 5)
     let mut layers = vec![NoiseLayer::blobs(24.0, 0.6), NoiseLayer::blobs(18.0, 0.9), NoiseLayer::blobs(40.0, 0.55), NoiseLayer::blobs(12.0, 0.8)];
     layers[1].ridge = true;
     layers[3].op = Combine::Max;
@@ -360,7 +366,7 @@ fn a_cave_graph_costs_about_what_the_recipe_costs() {
         let g = DeepGenerator::new(SEED, &d, -128);
         let mut best = f64::MAX;
         for _ in 0..5 {
-            let t = std::time::Instant::now();
+            let t = cpu_ns();
             let mut n = 0usize;
             for cx in -3..3 {
                 for cz in -3..3 {
@@ -368,7 +374,7 @@ fn a_cave_graph_costs_about_what_the_recipe_costs() {
                 }
             }
             std::hint::black_box(n);
-            best = best.min(t.elapsed().as_secs_f64() * 1000.0 / 36.0);
+            best = best.min((cpu_ns() - t) / 1.0e6 / 36.0);
         }
         best
     };

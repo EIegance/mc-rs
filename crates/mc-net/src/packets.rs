@@ -933,8 +933,21 @@ impl Packet for EntityAttributes {
 
 /// One `Inflater.inflate(out)` call; a corrupt stream is `IOException("Bad compressed data format")`.
 fn inflate_into(input: &[u8], out: &mut [u8]) -> Result<(), NetError> {
+    // HZ-4: the in-memory connection stores the data (a marker byte, then the bytes); a zlib stream never starts with 0
+    // (its first byte has the method 8 in the low nibble)
+    if input.first() == Some(&RAW_CHUNK_MARKER) {
+        let raw = &input[1..];
+        if raw.len() > out.len() {
+            return Err(NetError::Io);
+        }
+        out[..raw.len()].copy_from_slice(raw);
+        return Ok(());
+    }
     mc_core::compression::inflate_once(input, out).map(|_| ()).map_err(|_| NetError::Io)
 }
+
+/// HZ-4: the first byte of chunk data that is not compressed (see [`inflate_into`]).
+pub const RAW_CHUNK_MARKER: u8 = 0;
 
 #[derive(Clone, Debug, Default)]
 pub struct WorldChunk {

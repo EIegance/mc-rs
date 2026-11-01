@@ -12,7 +12,9 @@
 mod build_features;
 mod ext_store;
 mod extensions_tab;
+mod elevated_update;
 mod game;
+mod import_prompt;
 mod legacy;
 mod packs;
 mod prelaunch;
@@ -104,6 +106,8 @@ struct App {
     prelaunch: Option<prelaunch::PreLaunch>,
     /// INST-3: suite updates, the self-update and the buttons for the Server Manager / World Studio.
     suite: suite_ui::SuiteUi,
+    /// INST polish: the first-run offer to import an old portable install.
+    import_prompt: import_prompt::ImportPrompt,
     show_server_log: bool,
     error: Option<String>,
     /// The screenshot mode (`MC_LAUNCHER_SHOTS`), when on.
@@ -167,6 +171,7 @@ impl App {
             server: None,
             prelaunch: None,
             suite: suite_ui::SuiteUi::new(),
+            import_prompt: import_prompt::ImportPrompt::new(&mc_update::job::install_dir(), std::env::var_os("MC_LAUNCHER_SHOTS").is_none(), ctx, std::sync::Arc::new(import_prompt::RealMachine)),
             show_server_log: false,
             error: None,
             shots: shots::Shots::from_env(),
@@ -380,7 +385,7 @@ impl App {
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let can_play = !client_running && self.prelaunch.is_none() && !self.suite.is_busy() && self.store.find(&self.settings.profile).is_some();
+            let can_play = !client_running && self.prelaunch.is_none() && !self.suite.is_busy() && !self.import_prompt.is_busy() && self.store.find(&self.settings.profile).is_some();
             if theme::big_button(ui, "Play", 200.0, true, can_play).clicked() {
                 self.play(ctx);
             }
@@ -401,6 +406,14 @@ impl App {
         self.suite.apps_row(ui);
         if self.suite.banner(ui) {
             self.tab = Tab::Updates;
+        }
+        if self.import_prompt.banner(ui) {
+            // (settings, profiles and options are read at the start: the launcher starts again to use what was imported)
+            if let Ok(exe) = std::env::current_exe() {
+                if std::process::Command::new(exe).current_dir(mc_update::job::install_dir()).spawn().is_ok() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
         }
         // SRV-UPDATE-2: the server joined last needs a newer game? (asked after Play; this panel is the whole question)
         if let Some(mut p) = self.prelaunch.take() {
@@ -471,6 +484,7 @@ impl eframe::App for App {
         // (the panel itself is drawn on the Play page; the check goes on whichever page is open)
         self.pump_prelaunch(ctx);
         // INST-3: the update check on start and every 30 minutes; a finished self-update step closes this launcher for the new one
+        self.import_prompt.tick();
         if self.suite.tick(ctx, &self.settings.update_source, self.shots.is_none()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

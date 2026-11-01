@@ -15,7 +15,7 @@ const WARN: Color32 = Color32::from_rgb(230, 180, 60);
 const ERR: Color32 = Color32::LIGHT_RED;
 pub const SETTINGS_FILE: &str = "builds-settings.json";
 
-/// The manager's own settings of the builds host (`builds-settings.json` next to the program).
+/// The manager's own settings of the builds host (`builds-settings.json` in the data folder, else next to the program).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct BuildsSettings {
@@ -44,13 +44,17 @@ impl BuildsSettings {
 
     pub fn save(&self, app_dir: &Path) {
         if let Ok(t) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::create_dir_all(app_dir);
             let _ = std::fs::write(app_dir.join(SETTINGS_FILE), t);
         }
     }
 }
 
 pub struct BuildsState {
+    /// The program's folder (where the default build source is looked for).
     app_dir: PathBuf,
+    /// Where the host keeps its files (`published/`, the settings, the firewall answer): `<install>\data` for a folder the setup made, else `app_dir`.
+    data_dir: PathBuf,
     pub settings: BuildsSettings,
     store: Store,
     pubkey: Option<[u8; 32]>,
@@ -70,13 +74,17 @@ pub struct BuildsState {
 
 impl BuildsState {
     pub fn new(app_dir: &Path) -> Self {
-        let settings = BuildsSettings::load(app_dir);
+        // (INST polish) not next to the exe: Program Files is not writable for the user; an older store moves over on the first start
+        let data_dir = builds::data_dir(app_dir);
+        builds::migrate_to_data(app_dir, &data_dir);
+        let settings = BuildsSettings::load(&data_dir);
         let exe = std::env::current_exe().ok();
-        let mut firewall = Firewall::with_state_file(exe, app_dir.join("firewall-builds.json"));
+        let mut firewall = Firewall::with_state_file(exe, data_dir.join("firewall-builds.json"));
         firewall.begin_check();
-        let store = Store::new(app_dir);
+        let store = Store::new(&data_dir);
         let mut s = Self {
             app_dir: app_dir.to_path_buf(),
+            data_dir,
             port_text: settings.port.to_string(),
             versions: store.list(),
             store,
@@ -195,7 +203,7 @@ impl BuildsState {
             Ok(p) if p >= 1024 => {
                 if p != self.settings.port {
                     self.settings.port = p;
-                    self.settings.save(&self.app_dir);
+                    self.settings.save(&self.data_dir);
                     if self.host.is_some() {
                         self.stop_host();
                         self.start_host();
@@ -261,7 +269,7 @@ pub fn page(ui: &mut egui::Ui, state: &mut BuildsState, ctx: &egui::Context) {
         let mut sw = state.settings.start_with_manager;
         if ui.checkbox(&mut sw, "Start with the manager").on_hover_text("Starts the host whenever this program starts, independent of any game server.").changed() {
             state.settings.start_with_manager = sw;
-            state.settings.save(&state.app_dir);
+            state.settings.save(&state.data_dir);
         }
     });
     ui.weak(format!("Address for the other PC: minecraft.boak.website:{} (this PC: localhost:{}). Anyone with the address can download the builds.", state.settings.port, state.settings.port));

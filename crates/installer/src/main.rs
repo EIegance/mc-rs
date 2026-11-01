@@ -6,7 +6,6 @@
 
 mod cli;
 mod folders;
-mod import;
 mod import_ui;
 mod install;
 mod os;
@@ -18,6 +17,7 @@ mod uninstall_ui;
 use cli::Mode;
 use eframe::egui;
 use os::{Scope, NAME};
+use portable_import as import;
 use setup_ui::{SetupApp, SharedOs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
