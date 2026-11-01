@@ -328,7 +328,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_CHUNK_SEND_RATE"])
         .hint("Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them.")
         .at(U::Performance, "Chunk Loading").cost(C::LowCost),
-    tog("local_chunks_raw", Performance, "Uncompressed Local Chunks", "on", NextWorld)
+    tog("local_chunks_raw", Performance, "Raw Local Chunks", "on", NextWorld)
         .env(&["MC_LOCAL_CHUNKS_RAW"])
         .hint("Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time.")
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
