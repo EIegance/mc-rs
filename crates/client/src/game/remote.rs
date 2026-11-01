@@ -1324,7 +1324,7 @@ impl Game {
     /// a respawn packet that changed the dimension go into the new world (`handlePlayerRespawn` made it on the spot) - the chunks of
     /// the new dimension that follow it in the same read must not land in the world that is being left.
     fn remote_net_tick(&mut self, ctx: &Ctx, r: &mut RemoteGame, mut world: Box<World>) -> (Box<World>, Vec<Event>) {
-        let mut events = r.net.tick(&mut world);
+        let mut events = crate::frame_log::span("net_tick", || r.net.tick(&mut world));
         while r.net.take_world_switch() {
             self.world = Some(world);
             for e in std::mem::take(&mut events) {
@@ -2095,7 +2095,7 @@ impl Game {
                 let chunks = self.world.as_ref().map(|w| w.chunk_map());
                 let (smin, scount) = self.mesh.span();
                 let loaded = |x: i32, z: i32| chunks.map_or(Some(0), |c| crate::render_world::column_air_mask(c, x, z, smin, scount));
-                self.mesh.notify_chunk_arrived(x, z, &loaded);
+                crate::frame_log::span("chunk_notify", || self.mesh.notify_chunk_arrived(x, z, &loaded));
             }
             Event::ChunkUpdated(x, z, mask) => {
                 // a partial update: the sections it rewrote and the ones round them (lean marking; else the whole column as for a new chunk)

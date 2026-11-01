@@ -180,12 +180,13 @@ pub fn apply_chunks(world: &mut World, p: &WorldChunks) -> Result<Vec<ChunkEvent
         }
         let chunk = world.chunk_mut(cx, cz).expect("just inserted");
         let data = datas[i].as_deref().ok_or("bulk chunk without data")?;
-        update_chunk(chunk, data, secs[i], uppers[i], true, has_sky)?;
+        crate::frame_log::span("chunk_build", || update_chunk(chunk, data, secs[i], uppers[i], true, has_sky))?;
         // `handleWorldChunks`
         if dimension != 0 {
             chunk.next_border_light_check = 0;
         }
-        crate::client_light::on_chunk_loaded(world, cx, cz);
+        crate::frame_log::count("#chunks_in", 1);
+        crate::frame_log::span("chunk_light", || crate::client_light::on_chunk_loaded(world, cx, cz));
         out.push(ChunkEvent::Loaded(cx, cz));
     }
     Ok(out)

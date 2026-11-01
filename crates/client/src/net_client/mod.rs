@@ -798,7 +798,11 @@ impl Remote {
             let Some(raw) = self.conn.next_packet() else { break };
             budget -= 1;
             *self.packets_in.entry(raw.id()).or_insert(0) += 1;
-            self.apply(&raw, world, &mut ev);
+            if matches!(raw.id(), 51 | 56) {
+                crate::frame_log::span("net_apply_chunk", || self.apply(&raw, world, &mut ev));
+            } else {
+                self.apply(&raw, world, &mut ev);
+            }
             if self.phase == Phase::Closed || self.world_switch {
                 break;
             }

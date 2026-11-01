@@ -289,7 +289,9 @@ impl Connection {
             return None;
         };
         let mut r = In::new(&self.rbuf[1..]);
-        match p.read(&mut r) {
+        // (`MC_FRAME_LOG`: the parse of a chunk packet - inflate, the split into columns - apart from every other packet's)
+        let parsed = crate::frame_log::span(if id == 51 || id == 56 { "net_parse_chunk" } else { "net_parse_other" }, || p.read(&mut r));
+        match parsed {
             Err(NetError::Eof) => return None,
             Err(e) => {
                 self.closed = Some(format!("Protocol error in packet {id}: {e:?}"));
