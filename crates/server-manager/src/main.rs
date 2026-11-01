@@ -7,6 +7,8 @@
 
 #![windows_subsystem = "windows"]
 
+mod build_host;
+mod builds;
 mod client_update;
 mod console;
 mod ext_pages;
@@ -19,6 +21,7 @@ mod lists;
 mod profiles;
 mod prop_tree;
 mod props;
+mod ui_builds;
 mod ui_content;
 mod ui_ext;
 mod ui_misc;
@@ -122,6 +125,9 @@ struct App {
     closing: bool,
     /// Windows Firewall rule of mc_serve.exe: status line, "Allow..." dialog.
     firewall: firewall::Firewall,
+    /// INST-2: the Builds page (published suite builds and the HTTP host that serves them); `show_builds` swaps it for the server pages.
+    builds: ui_builds::BuildsState,
+    show_builds: bool,
     /// MC_MANAGER_SHOT=file.png: save a screenshot of the window after a moment and close (for checking the layout).
     shot: Option<(PathBuf, u32)>,
 }
@@ -133,8 +139,11 @@ impl App {
         let profiles = profiles::list(&layout.servers_dir);
         let mut firewall = firewall::Firewall::new(layout.mc_serve.clone(), &layout.app_dir);
         firewall.begin_check();
+        let builds = ui_builds::BuildsState::new(&layout.app_dir);
         let mut app = Self {
             firewall,
+            builds,
+            show_builds: std::env::var("MC_MANAGER_TAB").is_ok_and(|t| t.eq_ignore_ascii_case("builds")),
             layout,
             profiles,
             selected: None,
@@ -500,6 +509,7 @@ impl App {
         }
         if let Some(n) = pick {
             self.select(&n);
+            self.show_builds = false;
         }
         if names.is_empty() {
             ui.weak("No servers yet.");
@@ -513,6 +523,10 @@ impl App {
         }
         if ui.button("Import world folder...").on_hover_text("Makes a new profile around a world folder (a save with level.dat).").clicked() {
             self.import_world_dialog(ctx);
+        }
+        ui.separator();
+        if ui.selectable_label(self.show_builds, "Builds...").on_hover_text("Publish a build of the whole game and host it for the launcher on any PC.").clicked() {
+            self.show_builds = !self.show_builds;
         }
         ui.separator();
         ui.weak(format!("Folder: {}", self.layout.app_dir.display()));
@@ -784,6 +798,9 @@ impl eframe::App for App {
         if self.firewall.poll() || self.firewall.busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
+        if self.builds.poll() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
         self.screenshot(ctx);
 
         egui::Panel::bottom("status").show(ui, |ui| {
@@ -799,6 +816,10 @@ impl eframe::App for App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let running = self.procs.len();
+                    if let Some(b) = self.builds.status_short() {
+                        ui.weak(b);
+                        ui.separator();
+                    }
                     ui.label(if running == 0 { "No server running".to_string() } else { format!("{running} server(s) running") });
                 });
             });
@@ -806,6 +827,10 @@ impl eframe::App for App {
         egui::Panel::left("profiles").default_size(210.0).show(ui, |ui| self.profile_list(ui, ctx));
 
         egui::CentralPanel::default().show(ui, |ui| {
+            if self.show_builds {
+                ui_builds::page(ui, &mut self.builds, ctx);
+                return;
+            }
             let Some(name) = self.selected.clone() else {
                 ui.add_space(20.0);
                 ui.heading("No server yet");
@@ -876,12 +901,14 @@ impl eframe::App for App {
 
         self.dialogs(ctx);
         self.firewall_dialog(ctx);
+        ui_builds::firewall_dialog(ctx, &mut self.builds.firewall);
         if !self.procs.is_empty() || !self.tasks.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.builds.shutdown();
         if let Some(v) = self.view.as_mut() {
             v.persist_settings();
         }
