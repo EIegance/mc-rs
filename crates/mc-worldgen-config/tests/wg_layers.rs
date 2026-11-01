@@ -141,7 +141,7 @@ fn an_old_shaping_or_graph_document_loads_unchanged_and_converts_exactly() {
     assert_eq!(conv.validate(), Vec::<Issue>::new());
     let b = &conv.gen.band_biomes[0];
     assert_eq!(b.shaping, Some(BiomeShaping { blend_radius: Some(32), ..Default::default() }));
-    assert!(b.layers.len() == 4 && b.graph.is_none());
+    assert!(b.layers.len() == 5 && b.graph.is_none());
     assert_eq!(b.terrain_graph().unwrap().semantic_key(), Graph::from_shaping(c.gen.band_biomes[0].shaping.as_ref().unwrap()).semantic_key());
     assert!(!conv.gen.band_biomes[0].convert_to_layers(), "converting twice does nothing");
     // a graph that is a chain becomes layers, a free graph one legacy layer, and each keeps its key

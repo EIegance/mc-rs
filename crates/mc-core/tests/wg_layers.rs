@@ -227,7 +227,7 @@ fn a_converted_graph_generates_the_same_chunks() {
         }
         assert!(a != plain, "graph {n} changed nothing");
     }
-    assert_eq!(legacy, 1, "only the free island graph stays a legacy layer");
+    assert_eq!(legacy, 2, "the island mix and the plain-value terrace of the mesa stay legacy layers");
 }
 
 fn noise(shape: NoiseShape, scale: f32, octaves: i32, amplitude: f32) -> TerrainLayer {
