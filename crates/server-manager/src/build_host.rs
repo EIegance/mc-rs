@@ -496,17 +496,17 @@ mod tests {
         drop(h2);
     }
 
+    type Log = Mutex<Vec<(String, Option<String>)>>;
+
     /// A test proxy in front of the host. It records every request (path, Range) before it forwards the request, so the log is complete
     /// by the time the client has read any answer. With `cut` = (path, n) the first unranged answer for that path is closed after exactly
     /// `n` body bytes: a cut at a byte offset, not at a time.
     struct Proxy {
         port: u16,
-        log: Arc<Mutex<Vec<(String, Option<String>)>>>,
+        log: Arc<Log>,
         stop: Arc<AtomicBool>,
         join: Option<JoinHandle<()>>,
     }
-
-    type Log = Mutex<Vec<(String, Option<String>)>>;
 
     impl Proxy {
         fn start(upstream: u16, cut: Option<(String, u64)>) -> Proxy {
