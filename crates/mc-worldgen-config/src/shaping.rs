@@ -375,11 +375,63 @@ pub struct SurfaceRule {
     pub max_depth: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise: Option<RuleNoise>,
+    /// WG-SURF2: the metadata of the top block (0..=15; stained clay colour ...). Absent = 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_meta: Option<u8>,
+    /// WG-SURF2: the metadata of the filler blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filler_meta: Option<u8>,
+    /// WG-SURF2: how many filler blocks lie under the top (1..=32) instead of the natural depth of the column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<i32>,
+    /// WG-SURF2: a noise that wobbles `min_y` / `max_y` (the altitude test uses `y - noise * amplitude`), so a snow line is ragged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_jitter: Option<NoiseTerm>,
+    /// WG-SURF2: distance to the ocean (blocks on the ground, 0 on its shore; see `DistanceTarget::Ocean`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocean_distance: Option<crate::surface2::DistRange>,
+    /// WG-SURF2: distance to any biome set (ocean, land, river, an id list).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<crate::surface2::DistanceCond>,
+    /// WG-SURF2: put a snow layer (78) on the surface block.
+    #[serde(default, skip_serializing_if = "crate::surface2::is_false")]
+    pub snow_layer: bool,
+    /// WG-SURF2: the block of the sea floor under water (vanilla: the filler).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under_water: Option<crate::surface2::UnderWater>,
 }
 
 impl SurfaceRule {
     pub fn new(top: i32, filler: i32) -> Self {
-        Self { top, filler, min_y: None, max_y: None, min_slope: None, max_slope: None, min_depth: None, max_depth: None, noise: None }
+        Self {
+            top,
+            filler,
+            min_y: None,
+            max_y: None,
+            min_slope: None,
+            max_slope: None,
+            min_depth: None,
+            max_depth: None,
+            noise: None,
+            top_meta: None,
+            filler_meta: None,
+            depth: None,
+            y_jitter: None,
+            ocean_distance: None,
+            distance: None,
+            snow_layer: false,
+            under_water: None,
+        }
+    }
+
+    /// Whether the rule reads a distance field.
+    pub fn needs_distance(&self) -> bool {
+        self.ocean_distance.is_some() || self.distance.is_some()
+    }
+
+    /// Whether the rule places block metadata.
+    pub fn uses_meta(&self) -> bool {
+        self.top_meta.is_some_and(|m| m != 0) || self.filler_meta.is_some_and(|m| m != 0) || self.under_water.is_some_and(|u| u.meta != 0)
     }
 
     /// Whether the rule reads the slope of the ground.

@@ -17,7 +17,9 @@ use crate::gen_config::GenConfig;
 use crate::noise::PerlinNoise;
 use mc_jvm::JavaRandom;
 use super::graph_terrain::{ColumnCtx, GraphOut, TerrainGraph};
-use mc_worldgen_config::{BiomeShaping, CurveInput, HeightCurve, SurfaceRule, MAX_SHAPED_BIOMES};
+use super::surface2::{altitude_ok, dist_ok, DistanceFields, Pick};
+use crate::biome_source::BiomeSource;
+use mc_worldgen_config::{BiomeShaping, CurveInput, DistRange, DistanceTarget, HeightCurve, SurfaceRule, MAX_SHAPED_BIOMES};
 
 /// Normalised noise = `sum / (2^octaves - 1) * NOISE_GAIN`, clamped to -1..1 (a single `ImprovedNoise` has a standard deviation of about 0.3).
 const NOISE_GAIN: f64 = 2.2;
@@ -519,6 +521,10 @@ struct RuleBiome {
     rules: Vec<SurfaceRule>,
     noises: Vec<Option<Octaves>>,
     needs_slope: bool,
+    /// WG-SURF2: the altitude jitter noise of each rule.
+    jitters: Vec<Option<Octaves>>,
+    /// WG-SURF2: the distance conditions of each rule: `(field index, range)`.
+    dists: Vec<Vec<(usize, DistRange)>>,
 }
 
 /// The surface rules of every custom biome that has some.
@@ -534,21 +540,40 @@ pub(super) struct ChunkRules<'a> {
     slot: [u8; 256],
     slope: [f32; 256],
     noise: Vec<Vec<Vec<f64>>>,
+    /// WG-SURF2: the jitter noise of each rule (empty without one), index `x | z << 4`.
+    jitter: Vec<Vec<Vec<f64>>>,
+    /// WG-SURF2: the chunk's columns of each distance field the present biomes read.
+    dist: Vec<Option<Box<[f32; 256]>>>,
 }
 
 impl RuleSet {
-    pub(super) fn new(cfg: &GenConfig, seed: i64) -> Option<Self> {
+    pub(super) fn new(cfg: &GenConfig, seed: i64, fields: &DistanceFields) -> Option<Self> {
         let mut set = Self { slot_of: [NONE; 256], biomes: Vec::new() };
         for b in cfg.band_biomes.iter().filter(|b| !b.surface_rules.is_empty()).take(255) {
             set.slot_of[b.id.clamp(0, 254) as usize] = set.biomes.len() as u8;
             let noises = b.surface_rules.iter().enumerate().map(|(r, rule)| rule.noise.map(|n| Octaves::new(seed, salt(b.id, 100 + r as i64), n.scale, n.octaves))).collect();
-            set.biomes.push(RuleBiome { rules: b.surface_rules.clone(), noises, needs_slope: b.surface_rules.iter().any(SurfaceRule::needs_slope) });
+            let jitters = b.surface_rules.iter().enumerate().map(|(r, rule)| rule.y_jitter.map(|n| Octaves::new(seed, salt(b.id, 300 + r as i64), n.scale, n.octaves))).collect();
+            let dists = b
+                .surface_rules
+                .iter()
+                .map(|rule| {
+                    let mut v = Vec::new();
+                    if let Some(d) = &rule.ocean_distance {
+                        v.extend(fields.index(&DistanceTarget::Ocean).map(|i| (i, *d)));
+                    }
+                    if let Some(d) = &rule.distance {
+                        v.extend(fields.index(&d.to).map(|i| (i, d.range())));
+                    }
+                    v
+                })
+                .collect();
+            set.biomes.push(RuleBiome { rules: b.surface_rules.clone(), noises, needs_slope: b.surface_rules.iter().any(SurfaceRule::needs_slope), jitters, dists });
         }
         (!set.biomes.is_empty()).then_some(set)
     }
 
     /// The rules' view of a chunk before its surface is built (`blocks` as the terrain left them), or `None` when no column has a rule biome.
-    pub(super) fn chunk(&self, chunk_x: i32, chunk_z: i32, blocks: &[u8], biomes: &[i32]) -> Option<ChunkRules<'_>> {
+    pub(super) fn chunk(&self, chunk_x: i32, chunk_z: i32, blocks: &[u8], biomes: &[i32], fields: &mut DistanceFields, src: &mut BiomeSource) -> Option<ChunkRules<'_>> {
         let mut slot = [NONE; 256];
         let mut any = false;
         let mut present = vec![false; self.biomes.len()];
@@ -607,14 +632,36 @@ impl RuleSet {
                     .collect()
             })
             .collect();
-        Some(ChunkRules { set: self, slot, slope, noise })
+        let grid = |o: &Octaves| {
+            let g = o.grid(chunk_x.wrapping_mul(16), chunk_z.wrapping_mul(16), 16, 16, 1.0);
+            let mut out = vec![0f64; 256];
+            for x in 0..16 {
+                for z in 0..16 {
+                    out[x | z << 4] = g[x * 16 + z];
+                }
+            }
+            out
+        };
+        let jitter = self.biomes.iter().enumerate().map(|(i, b)| b.jitters.iter().map(|n| match n { Some(o) if present[i] => grid(o), _ => Vec::new() }).collect()).collect();
+        let mut dist: Vec<Option<Box<[f32; 256]>>> = Vec::new();
+        for b in self.biomes.iter().zip(present.iter()).filter(|(_, &p)| p).map(|(b, _)| b) {
+            for &(f, _) in b.dists.iter().flatten() {
+                if dist.len() <= f {
+                    dist.resize_with(f + 1, || None);
+                }
+                if dist[f].is_none() {
+                    dist[f] = Some(fields.chunk(f, src, chunk_x, chunk_z, biomes));
+                }
+            }
+        }
+        Some(ChunkRules { set: self, slot, slope, noise, jitter, dist })
     }
 }
 
 impl ChunkRules<'_> {
     /// The top and filler block of the first rule of the column's biome that holds for a surface block at `y` (sea level `sea`).
     #[inline(never)]
-    pub(super) fn pick(&self, column: usize, y: i32, sea: i32) -> Option<(u8, u8)> {
+    pub(super) fn pick(&self, column: usize, y: i32, sea: i32) -> Option<Pick> {
         let s = self.slot[column];
         if s == NONE {
             return None;
@@ -622,7 +669,11 @@ impl ChunkRules<'_> {
         let b = &self.set.biomes[s as usize];
         let depth = (sea - y).max(0);
         for (r, rule) in b.rules.iter().enumerate() {
-            if rule.min_y.is_some_and(|m| y < m) || rule.max_y.is_some_and(|m| y > m) {
+            let ey = match &rule.y_jitter {
+                Some(j) => y as f64 - self.jitter[s as usize][r][column] * j.amplitude as f64,
+                None => y as f64,
+            };
+            if !altitude_ok(rule.min_y, rule.max_y, ey) {
                 continue;
             }
             if rule.min_depth.is_some_and(|m| depth < m) || rule.max_depth.is_some_and(|m| depth > m) {
@@ -638,7 +689,18 @@ impl ChunkRules<'_> {
                     continue;
                 }
             }
-            return Some((rule.top as u8, rule.filler as u8));
+            if b.dists[r].iter().any(|(f, range)| !self.dist.get(*f).and_then(|d| d.as_ref()).is_none_or(|d| dist_ok(range, d[column]))) {
+                continue;
+            }
+            return Some(Pick {
+                top: rule.top as u8,
+                filler: rule.filler as u8,
+                top_meta: rule.top_meta.unwrap_or(0) & 15,
+                filler_meta: rule.filler_meta.unwrap_or(0) & 15,
+                depth: rule.depth,
+                snow_layer: rule.snow_layer,
+                under_water: rule.under_water.map(|u| (u.block as u8, u.meta & 15)),
+            });
         }
         None
     }

@@ -1174,6 +1174,9 @@ pub struct BandBiome {
     /// Surface rules (WG-F2), in order; the first that holds for a column picks its top and filler blocks. Empty = the biome's own blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surface_rules: Vec<crate::shaping::SurfaceRule>,
+    /// WG-SURF2: rock strata (bands of blocks with metadata replacing the stone of the biome's columns). Empty = plain stone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strata: Vec<crate::surface2::Strata>,
     /// WG-F4: the tree mix and the feature rules of the biome. Absent = the decoration the `decorator` counts and the class give.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoration: Option<crate::decoration::DecorationExt>,
@@ -1257,6 +1260,7 @@ impl BandBiome {
             shaping: None,
             graph: None,
             surface_rules: Vec::new(),
+            strata: Vec::new(),
             decoration: None,
             structures: Default::default(),
             mobs: None,
@@ -1301,6 +1305,7 @@ impl BandBiome {
             shaping: None,
             graph: None,
             surface_rules: Vec::new(),
+            strata: Vec::new(),
             decoration: None,
             structures: Default::default(),
             mobs: Some(crate::mobs::BiomeMobs::the_deep()),
@@ -1340,6 +1345,7 @@ impl BandBiome {
             shaping: None,
             graph: None,
             surface_rules: Vec::new(),
+            strata: Vec::new(),
             decoration: None,
             structures: Default::default(),
             mobs: None,

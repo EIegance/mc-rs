@@ -722,6 +722,90 @@ impl Validator<'_> {
     }
 
     /// The shaping toolkit and the surface rules of one custom biome (WG-F2).
+    /// WG-SURF2: the optional fields of a surface rule.
+    fn surface_rule_v2(&mut self, q: &str, r: &crate::shaping::SurfaceRule) {
+        for (n, v) in [("top_meta", r.top_meta), ("filler_meta", r.filler_meta)] {
+            if let Some(v) = v {
+                self.int(&format!("{q}.{n}"), v as i32, 0, 15);
+            }
+        }
+        if let Some(d) = r.depth {
+            self.int(&format!("{q}.depth"), d, 1, crate::surface2::MAX_BAND_THICKNESS);
+        }
+        if let Some(j) = &r.y_jitter {
+            self.float(&format!("{q}.y_jitter.scale"), j.scale as f64, 4.0, 4096.0);
+            self.float(&format!("{q}.y_jitter.amplitude"), j.amplitude as f64, -512.0, 512.0);
+            self.int(&format!("{q}.y_jitter.octaves"), j.octaves, 1, 6);
+        }
+        if let Some(d) = &r.ocean_distance {
+            self.dist_range(&format!("{q}.ocean_distance"), d.min, d.max);
+        }
+        if let Some(d) = &r.distance {
+            self.dist_range(&format!("{q}.distance"), d.min, d.max);
+            if let crate::surface2::DistanceTarget::Ids(ids) = &d.to {
+                if ids.is_empty() {
+                    self.err(&format!("{q}.distance.to"), "an id list needs at least one biome id".into());
+                }
+                for (i, &id) in ids.iter().enumerate() {
+                    self.int(&format!("{q}.distance.to.ids[{i}]"), id, 0, 255);
+                }
+            }
+        }
+        if let Some(u) = &r.under_water {
+            self.block(&format!("{q}.under_water.block"), u.block);
+            self.int(&format!("{q}.under_water.meta"), u.meta as i32, 0, 15);
+        }
+    }
+
+    fn dist_range(&mut self, q: &str, min: Option<f32>, max: Option<f32>) {
+        for (n, v) in [("min", min), ("max", max)] {
+            if let Some(v) = v {
+                self.float(&format!("{q}.{n}"), v as f64, 0.0, crate::surface2::MAX_DISTANCE as f64);
+            }
+        }
+        if let (Some(a), Some(z)) = (min, max) {
+            if a > z {
+                self.err(&format!("{q}.max"), format!("must not be below min ({a})"));
+            }
+        }
+    }
+
+    /// WG-SURF2: the rock strata of a biome.
+    fn strata(&mut self, p: &str, strata: &[crate::surface2::Strata]) {
+        use crate::surface2::{MAX_BAND_THICKNESS, MAX_STRATA, MAX_STRATA_BANDS};
+        if strata.len() > MAX_STRATA {
+            self.err(&format!("{p}.strata"), format!("at most {MAX_STRATA} strata (got {})", strata.len()));
+        }
+        for (i, s) in strata.iter().enumerate() {
+            let q = format!("{p}.strata[{i}]");
+            for (n, v) in [("min_y", s.min_y), ("max_y", s.max_y)] {
+                if let Some(v) = v {
+                    self.int(&format!("{q}.{n}"), v, 0, TALLEST_Y);
+                }
+            }
+            if let (Some(a), Some(z)) = (s.min_y, s.max_y) {
+                if a > z {
+                    self.err(&format!("{q}.max_y"), format!("must not be below min_y ({a})"));
+                }
+            }
+            if s.bands.is_empty() || s.bands.len() > MAX_STRATA_BANDS {
+                self.err(&format!("{q}.bands"), format!("between 1 and {MAX_STRATA_BANDS} bands (got {})", s.bands.len()));
+            }
+            for (j, b) in s.bands.iter().enumerate() {
+                self.block(&format!("{q}.bands[{j}].block"), b.block);
+                self.int(&format!("{q}.bands[{j}].meta"), b.meta as i32, 0, 15);
+                self.int(&format!("{q}.bands[{j}].thickness"), b.thickness, 1, MAX_BAND_THICKNESS);
+            }
+            self.float(&format!("{q}.tilt"), s.tilt as f64, -1000.0, 1000.0);
+            self.float(&format!("{q}.tilt_z"), s.tilt_z as f64, -1000.0, 1000.0);
+            if let Some(w) = &s.wobble {
+                self.float(&format!("{q}.wobble.scale"), w.scale as f64, 4.0, 4096.0);
+                self.float(&format!("{q}.wobble.amplitude"), w.amplitude as f64, -512.0, 512.0);
+                self.int(&format!("{q}.wobble.octaves"), w.octaves, 1, 6);
+            }
+        }
+    }
+
     fn shaping(&mut self, c: &GenConfig, p: &str, b: &BandBiome) {
         use crate::shaping::{CurveInput, MAX_BLEND_RADIUS, MAX_CURVE_POINTS, MAX_SHAPED_BIOMES, MAX_SURFACE_RULES};
         for (path, message) in crate::stamps::list_problems(&format!("{p}.stamps"), &b.stamps) {
@@ -876,7 +960,9 @@ impl Validator<'_> {
                 self.int(&format!("{q}.noise.octaves"), n.octaves, 1, 6);
                 self.float(&format!("{q}.noise.threshold"), n.threshold as f64, -1.0, 1.0);
             }
+            self.surface_rule_v2(&q, r);
         }
+        self.strata(p, &b.strata);
     }
 
     /// The vertical biomes (WG-E1): the band biome definitions and the rules that name them.

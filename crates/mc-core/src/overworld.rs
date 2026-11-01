@@ -53,6 +53,8 @@ pub use graph_terrain::terrain_graph_preview;
 mod graph_terrain;
 mod interior;
 mod shaping;
+mod surface2;
+pub use surface2::{meta_get, meta_set};
 #[cfg(test)]
 mod tall_tests;
 #[cfg(test)]
@@ -90,6 +92,11 @@ pub struct OverworldGenerator {
     shaping: Option<Box<shaping::Shaping>>,
     /// The surface rules of the config's custom biomes (WG-F2). `None` = the biomes' own top / filler blocks.
     rules: Option<Box<shaping::RuleSet>>,
+    /// WG-SURF2: the distance fields the surface rules read (empty = nothing computed), the rock strata of the custom biomes and the meta plane
+    /// of the chunk made last (`None` = no rule or stratum placed a metadata).
+    distances: surface2::DistanceFields,
+    strata: Option<Box<surface2::StrataSet>>,
+    last_meta: Option<Vec<u8>>,
     /// Noise-biome windows of a config with a wide blend kernel (WG-F2), made once for 4 x 4 chunks: `(x, z, ids)` of the cell origin.
     noise_tiles: Vec<(i32, i32, Vec<i32>)>,
     /// The interior distance field (WG-INTERIOR), built when a custom biome has an `interior_rise`. `None` = never computed.
@@ -132,6 +139,9 @@ pub struct RawChunk {
     pub random_after: Option<(i64, f64, bool)>,
     /// Vertical biomes (WG-E1): the 3D biome cells where a band biome replaces the column biome (`None` for a vanilla chunk).
     pub bands: Option<Box<crate::band_cells::BiomeCells>>,
+    /// WG-SURF2: the block metadata the surface rules and strata placed, one nibble per block (same index as `blocks`, low nibble first);
+    /// `None` for every chunk of a config without a rule or stratum that names a metadata (vanilla included).
+    pub meta: Option<Box<[u8]>>,
 }
 
 impl OverworldGenerator {
@@ -159,7 +169,9 @@ impl OverworldGenerator {
         }
         let biome_source = BiomeSource::with_gen_config(seed, &config);
         let shaping = shaping::Shaping::new(&config, seed, &biome_source, &biome_weights).map(Box::new);
-        let rules = shaping::RuleSet::new(&config, seed).map(Box::new);
+        let distances = surface2::DistanceFields::new(&config);
+        let rules = shaping::RuleSet::new(&config, seed, &distances).map(Box::new);
+        let strata = surface2::StrataSet::new(&config, seed).map(Box::new);
         let interior = interior::Interior::new(&config).map(Box::new);
         let deep_tags = (config.deep.enabled && config.deep.carvers.extra.iter().any(|e| e.enabled && e.band_biome.is_some()))
             .then(|| Box::new(crate::deep_gen::DeepGenerator::new(seed, &config.deep, crate::deep_gen::BOTTOM)));
@@ -181,6 +193,9 @@ impl OverworldGenerator {
             last_cells: None,
             shaping,
             rules,
+            distances,
+            strata,
+            last_meta: None,
             noise_tiles: Vec::new(),
             interior,
             deep_tags,
@@ -232,7 +247,25 @@ impl OverworldGenerator {
         for (o, b) in ids.iter_mut().zip(biomes.iter()) {
             *o = *b as u8;
         }
-        RawChunk { blocks, biomes: ids, random_after: Some(self.random.state()), bands: self.last_cells.take().map(Box::new) }
+        RawChunk { blocks, biomes: ids, random_after: Some(self.random.state()), bands: self.last_cells.take().map(Box::new), meta: self.last_meta.take().map(Vec::into_boxed_slice) }
+    }
+
+    /// WG-SURF2: the meta plane of the chunk [`generate_base`](Self::generate_base) made last, taken out of the generator.
+    pub fn take_meta(&mut self) -> Option<Box<[u8]>> {
+        self.last_meta.take().map(Vec::into_boxed_slice)
+    }
+
+    /// WG-SURF2: the distance (blocks) of each noise-biome cell of a `w * h` window from `(cx, cz)` (index `x + z * w`, one cell = 4 blocks) to a
+    /// biome set, capped at `cap_blocks` or a little above it. Built on first use and cached; any window gives the same numbers.
+    pub fn distance_cells(&mut self, to: &mc_worldgen_config::DistanceTarget, cap_blocks: f32, cx: i32, cz: i32, w: i32, h: i32) -> Vec<f32> {
+        self.distances.window(to, cap_blocks, &mut self.biome_source, cx, cz, w, h)
+    }
+
+    /// WG-SURF2: the distance (blocks) of the 256 columns of a chunk to a biome set (index `x | z << 4`), as the surface rules see it.
+    pub fn distance_columns(&mut self, to: &mc_worldgen_config::DistanceTarget, cap_blocks: f32, chunk_x: i32, chunk_z: i32) -> Vec<f32> {
+        let biomes = self.biome_source.get_biomes(chunk_x.wrapping_mul(16), chunk_z.wrapping_mul(16), 16, 16);
+        let i = self.distances.ensure(to, cap_blocks);
+        self.distances.chunk(i, &mut self.biome_source, chunk_x, chunk_z, &biomes).to_vec()
     }
 
     /// `getChunk` with a callback after each stage (0 terrain, 1 surface, 2 caves, 3 ravines), for tests.
@@ -302,6 +335,10 @@ impl OverworldGenerator {
             crate::band_cells::evaluate(&self.config, &columns, &crate::band_cells::surface_heights(blocks), self.top.max(blocks.len() as i32 / 256))
         };
         self.build_surfaces_ext(chunk_x, chunk_z, blocks, &biomes, plan.as_ref().map(|p| p.surface_blend()));
+        // (WG-SURF2) rock strata replace the stone left under the surface
+        if let Some(st) = &self.strata {
+            st.apply(chunk_x, chunk_z, blocks, &biomes, &mut self.last_meta);
+        }
         after(1, blocks);
         biomes
     }
@@ -666,7 +703,10 @@ impl OverworldGenerator {
         let cells = self.last_cells.as_ref();
         let config = &*self.config;
         // (WG-F2) the surface rules of the custom biomes in this chunk
-        let chunk_rules = self.rules.as_ref().and_then(|r| r.chunk(chunk_x, chunk_z, blocks, biomes)).map(Box::new);
+        let chunk_rules = self.rules.as_ref().and_then(|r| r.chunk(chunk_x, chunk_z, blocks, biomes, &mut self.distances, &mut self.biome_source)).map(Box::new);
+        // (WG-SURF2) the metadata the rules place; created by the first non-zero one
+        let mut meta: Option<Vec<u8>> = None;
+        self.last_meta = None;
         let depth_buffer = self.surface.get_region(
             None,
             chunk_x.wrapping_mul(16),
@@ -698,6 +738,8 @@ impl OverworldGenerator {
                 let mut run = -1i32;
                 let mut top = biome.surface_block;
                 let mut filler = biome.subsurface_block;
+                // (WG-SURF2) the metadata that goes with `top` / `filler` (set only by a surface rule)
+                let (mut top_meta, mut fill_meta) = (0u8, 0u8);
                 // (a tall column starts at its highest block: the air above it changes nothing, and its rows above 127 draw nothing)
                 let start = if height > 128 {
                     let col = &blocks[((b * 16 + a) * height) as usize..][..height as usize];
@@ -721,36 +763,58 @@ impl OverworldGenerator {
                             let band = cells.and_then(|c| c.get(b, y, a)).and_then(|id| config.band_biome(id as i32));
                             let (mut surface_block, mut subsurface_block, temperature) =
                                 band.map_or((biome.surface_block, biome.subsurface_block, temperature), |bb| (bb.top_block as u8, bb.filler_block as u8, bb.temperature));
+                            let (mut surface_meta, mut subsurface_meta) = (0u8, 0u8);
                             if cells.is_some() {
                                 top = surface_block;
                                 filler = subsurface_block;
+                                (top_meta, fill_meta) = (0, 0);
                             }
                             // (WG-F2) the first surface rule of the biome that holds picks the blocks
-                            if let Some((rule_top, rule_filler)) = chunk_rules.as_ref().and_then(|r| r.pick(column, y, sea)) {
-                                (surface_block, subsurface_block) = (rule_top, rule_filler);
-                                top = rule_top;
-                                filler = rule_filler;
+                            let pick = chunk_rules.as_ref().and_then(|r| r.pick(column, y, sea));
+                            if let Some(pk) = &pick {
+                                (surface_block, subsurface_block) = (pk.top, pk.filler);
+                                top = pk.top;
+                                filler = pk.filler;
+                                (surface_meta, subsurface_meta) = (pk.top_meta, pk.filler_meta);
+                                (top_meta, fill_meta) = (surface_meta, subsurface_meta);
                             }
                             if depth <= 0 {
                                 top = block::AIR;
                                 filler = block::STONE;
+                                (top_meta, fill_meta) = (0, 0);
                             } else if y >= sea - sf.shore_below && y <= sea + sf.shore_above {
                                 top = surface_block;
                                 filler = subsurface_block;
+                                (top_meta, fill_meta) = (surface_meta, subsurface_meta);
                             }
                             if hint != 0 && depth > 0 {
                                 (top, filler) = blend_gen::hint_blocks(hint, subsurface_block);
+                                (top_meta, fill_meta) = (0, 0);
                             }
                             // (blend zone) the coast between land and sea made of two configs is sand, not a cliff of grass
                             if beach && depth > 0 && (y - sea).abs() <= 2 {
                                 top = block::SAND;
                                 filler = block::SAND;
+                                (top_meta, fill_meta) = (0, 0);
                             }
                             if y < sea && top == block::AIR {
                                 top = if temperature < sf.ice_temperature { block::ICE } else { block::WATER };
+                                top_meta = 0;
                             }
-                            run = depth;
-                            blocks[idx] = if y >= sea - 1 { top } else { filler };
+                            // (WG-SURF2) the rule's own filler thickness
+                            run = pick.and_then(|pk| pk.depth).unwrap_or(depth);
+                            let (placed, placed_meta) = if y >= sea - 1 {
+                                (top, top_meta)
+                            } else if let Some((ub, um)) = pick.and_then(|pk| pk.under_water) {
+                                (ub, um)
+                            } else {
+                                (filler, fill_meta)
+                            };
+                            blocks[idx] = placed;
+                            surface2::put_meta(&mut meta, blocks.len(), idx, placed_meta);
+                            if pick.is_some_and(|pk| pk.snow_layer) && y + 1 < height && placed != block::AIR && placed != block::WATER && placed != block::ICE && blocks[idx + 1] == block::AIR {
+                                blocks[idx + 1] = block::SNOW_LAYER;
+                            }
                             // (tall terrain: snow on the ground from the snow line up)
                             if snow_line > 0 && y >= snow_line && y + 1 < height && blocks[idx] != block::AIR && blocks[idx] != block::WATER && blocks[idx] != block::ICE {
                                 let above = idx + 1;
@@ -761,15 +825,18 @@ impl OverworldGenerator {
                         } else if run > 0 {
                             run -= 1;
                             blocks[idx] = filler;
+                            surface2::put_meta(&mut meta, blocks.len(), idx, fill_meta);
                             if run == 0 && filler == block::SAND {
                                 run = self.random.next_int_bounded(4);
                                 filler = block::SANDSTONE;
+                                fill_meta = 0;
                             }
                         }
                     }
                 }
             }
         }
+        self.last_meta = meta;
     }
 }
 

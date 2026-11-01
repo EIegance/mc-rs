@@ -32,6 +32,7 @@ pub mod presets;
 pub mod shaping;
 pub mod stamps;
 pub mod store;
+pub mod surface2;
 pub mod types;
 pub mod validate;
 mod vanilla;
@@ -44,6 +45,7 @@ pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FOR
 pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
 pub use decoration::*;
 pub use shaping::*;
+pub use surface2::*;
 pub use graph::{Domain as GraphDomain, Graph, InputSpec, KindSpec, Node as GraphNode, NodeKind, ParamSpec, GRAPH_VERSION, MAX_GRAPH_NODES, MAX_NOISE_NODES};
 pub use stamps::{Blend as StampBlend, Rotation as StampRotation, Stamp, StampKind, StampRef, StampScatter, MAX_SCATTERS as MAX_STAMP_SCATTERS};
 pub use cave_kinds::*;

@@ -436,7 +436,7 @@ pub fn far_chunk(gen: &mut OverworldGenerator, cx: i32, cz: i32) -> RawChunk {
     for (o, b) in biomes.iter_mut().zip(ids.iter()) {
         *o = *b as u8;
     }
-    RawChunk { blocks, biomes, random_after: Some(gen.random.state()), bands: gen.take_band_cells() }
+    RawChunk { blocks, biomes, random_after: Some(gen.random.state()), bands: gen.take_band_cells(), meta: gen.take_meta() }
 }
 
 /// The chunk before the carvers, from the cache or made (and kept).
@@ -524,7 +524,7 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                                     let mut blocks = base.blocks.clone();
                                     let ids: Vec<i32> = base.biomes.iter().map(|&b| b as i32).collect();
                                     carve_chunk(job.req.seed, &job.req.gen.carvers, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
-                                    let r = Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after, bands: base.bands.clone() });
+                                    let r = Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after, bands: base.bands.clone(), meta: base.meta.clone() });
                                     job.cache.lock().unwrap().insert((cx, cz), r.clone());
                                     r
                                 }
