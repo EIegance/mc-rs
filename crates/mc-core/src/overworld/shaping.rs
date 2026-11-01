@@ -166,7 +166,7 @@ impl Shaping {
         let used: Vec<_> = cfg
             .band_biomes
             .iter()
-            .filter(|b| b.graph.is_some() || !b.stamps.is_empty() || b.shaping.as_ref().is_some_and(|s| s.has_terms() || s.blend_radius.is_some_and(|r| r > 8)))
+            .filter(|b| b.graph.is_some() || b.has_layers() || !b.stamps.is_empty() || b.shaping.as_ref().is_some_and(|s| s.has_terms() || s.blend_radius.is_some_and(|r| r > 8)))
             .take(MAX_SHAPED_BIOMES)
             .collect();
         if used.is_empty() {
@@ -197,7 +197,7 @@ impl Shaping {
             let id = b.id.clamp(0, 254) as usize;
             let no_shaping = BiomeShaping::default();
             let sh = b.shaping.as_ref().unwrap_or(&no_shaping);
-            let graph = b.graph.as_ref().and_then(|g| TerrainGraph::new(g, b.id, seed));
+            let graph = b.terrain_graph().and_then(|g| TerrainGraph::new(&g, b.id, seed));
             let slot = s.biomes.len();
             s.slot_of[id] = slot as u8;
             let oct = |t: &mc_worldgen_config::NoiseTerm, term: i64| Octaves::new(seed, salt(b.id, term), t.scale, t.octaves);

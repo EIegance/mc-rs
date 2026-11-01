@@ -538,6 +538,13 @@ pub fn referenced(gen: &crate::types::GenConfig) -> Vec<StampRef> {
     for b in &gen.band_biomes {
         add(&b.stamps);
         from_graph(&b.graph, &mut add);
+        for l in &b.layers {
+            match &l.kind {
+                crate::layers::LayerKind::Stamps { stamps } => add(stamps),
+                crate::layers::LayerKind::LegacyGraph { graph } => from_graph(&Some(graph.clone()), &mut add),
+                _ => {}
+            }
+        }
     }
     for k in [&gen.carvers, &gen.deep.carvers] {
         for e in &k.extra {

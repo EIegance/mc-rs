@@ -615,16 +615,21 @@ impl Graph {
 
     /// The problems of the graph as `(path under the graph, message)`; empty = valid. `domain` is [`Domain::Terrain`] or [`Domain::Cave`].
     pub fn problems(&self, domain: Domain) -> Vec<(String, String)> {
+        self.problems_limited(domain, MAX_GRAPH_NODES, MAX_NOISE_NODES)
+    }
+
+    /// [`problems`](Self::problems) with other size limits (a graph compiled from a layer stack may be bigger than a hand-built one).
+    pub fn problems_limited(&self, domain: Domain, max_nodes: usize, max_noise: usize) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         let mut err = |p: String, m: String| out.push((p, m));
         if self.v != GRAPH_VERSION {
             err("v".into(), format!("graph format {} is not known (this version reads {GRAPH_VERSION})", self.v));
         }
-        if self.nodes.len() > MAX_GRAPH_NODES {
-            err("nodes".into(), format!("at most {MAX_GRAPH_NODES} nodes (got {})", self.nodes.len()));
+        if self.nodes.len() > max_nodes {
+            err("nodes".into(), format!("at most {max_nodes} nodes (got {})", self.nodes.len()));
         }
-        if self.nodes.iter().filter(|n| n.kind.is_noise()).count() > MAX_NOISE_NODES {
-            err("nodes".into(), format!("at most {MAX_NOISE_NODES} noise nodes"));
+        if self.nodes.iter().filter(|n| n.kind.is_noise()).count() > max_noise {
+            err("nodes".into(), format!("at most {max_noise} noise nodes"));
         }
         if self.nodes.iter().filter(|n| n.kind == NodeKind::Scatter).count() > MAX_SCATTER_NODES {
             err("nodes".into(), format!("at most {MAX_SCATTER_NODES} stamp nodes"));
@@ -739,6 +744,43 @@ impl Graph {
             }
         }
         out
+    }
+
+    /// Everything the generator reads of the graph, in an order and spelling that do not depend on the node ids or the order of the node list
+    /// (nodes the output does not reach are left out; a parameter left at its default reads the same as one written out; a noise without a
+    /// seed variant reads as the variant its id gives it). Two graphs with the same key generate the same ground / caves, bit for bit. A scatter
+    /// node keeps its id in the key (the id seeds its lattice). `None` for a graph that has no valid evaluation order.
+    pub fn semantic_key(&self) -> Option<String> {
+        use std::fmt::Write;
+        let order = self.eval_order().ok()?;
+        let pos: BTreeMap<u16, usize> = order.iter().enumerate().map(|(k, &i)| (self.nodes[i].id, k)).collect();
+        let mut s = String::new();
+        for &i in &order {
+            let n = &self.nodes[i];
+            let spec = n.kind.spec();
+            let _ = write!(s, "{:?}(", n.kind);
+            for ps in spec.params {
+                let v = match n.p.get(ps.key) {
+                    Some(v) => Some(*v),
+                    None if ps.key == "seed" && matches!(n.kind, NodeKind::Noise | NodeKind::Cells) => Some(1000.0 + n.id as f64),
+                    None if ps.key == "seed" && n.kind == NodeKind::Noise3 => Some(100.0 + n.id as f64),
+                    None if ps.optional => None,
+                    None => Some(ps.default),
+                };
+                let _ = write!(s, "{}={:?},", ps.key, v);
+            }
+            for sock in spec.inputs {
+                let _ = write!(s, "{}<{:?},", sock.name, n.inputs.get(sock.name).and_then(|id| pos.get(id)));
+            }
+            if !n.curve.is_empty() {
+                let _ = write!(s, "curve={:?},", n.curve);
+            }
+            if n.kind == NodeKind::Scatter {
+                let _ = write!(s, "id={},stamps={:?},", n.id, n.stamps);
+            }
+            s.push_str(");");
+        }
+        Some(s)
     }
 
     /// Positions for nodes without one: left to right by depth, top to bottom by order.

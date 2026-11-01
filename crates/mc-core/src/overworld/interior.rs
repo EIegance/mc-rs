@@ -45,7 +45,7 @@ impl Interior {
     pub(crate) fn cap_blocks_of(cfg: &GenConfig) -> Option<f32> {
         let rises = cfg.band_biomes.iter().filter_map(|b| b.shaping.as_ref()?.interior_rise.as_ref()).map(|r| r.full.clamp(4.0, mc_worldgen_config::MAX_INTERIOR));
         // (WG-T2) a node graph that reads the interior distance brings its own cap
-        let graphs = cfg.band_biomes.iter().filter_map(|b| b.graph.as_ref()?.interior_cap());
+        let graphs = cfg.band_biomes.iter().filter_map(|b| b.terrain_graph()?.interior_cap());
         rises.chain(graphs).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v))))
     }
 

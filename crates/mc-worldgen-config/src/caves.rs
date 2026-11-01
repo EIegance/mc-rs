@@ -224,6 +224,10 @@ pub struct ExtraCarver {
     /// Recipe (WG-T2): a node graph that makes the field instead of the layers (`recipe` is then empty).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<crate::graph::Graph>,
+    /// Recipe (WG-LAYERS): the layers with masks, names and visibility that make the field instead of `recipe` / `graph` (both are then empty).
+    /// Compiled into a node graph; a plain recipe converted with `ExtraCarver::to_cave_layers` carves the very same cells.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cave_layers: Vec<crate::layers::CaveLayer>,
     /// Blocks placed on the floors, ceilings and walls of what this carver made (any kind).
     #[serde(default)]
     pub rules: Vec<CaveRule>,
@@ -365,6 +369,7 @@ impl ExtraCarver {
             crystal_chance: 0.0,
             recipe: Vec::new(),
             graph: None,
+            cave_layers: Vec::new(),
             rules: Vec::new(),
             band_biome: None,
             stamps: Vec::new(),

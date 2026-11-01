@@ -297,6 +297,14 @@ fn strip_graph_ui(map: &mut Map<String, Value>) {
     if let Some(Value::Array(list)) = map.get_mut("band_biomes") {
         for b in list.iter_mut().filter_map(Value::as_object_mut) {
             graph(b.get_mut("graph"));
+            // (WG-LAYERS) the graph of a legacy_graph layer
+            if let Some(Value::Array(layers)) = b.get_mut("layers") {
+                for l in layers.iter_mut().filter_map(Value::as_object_mut) {
+                    if let Some(Value::Object(k)) = l.get_mut("kind") {
+                        graph(k.get_mut("graph"));
+                    }
+                }
+            }
         }
     }
     carvers(map.get_mut("carvers"));

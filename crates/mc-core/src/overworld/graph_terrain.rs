@@ -431,7 +431,8 @@ fn range_mask(v: f64, lo: f64, hi: f64, fall: f64) -> f64 {
 #[allow(clippy::too_many_arguments)]
 pub fn terrain_graph_preview(cfg: &crate::gen_config::GenConfig, seed: i64, biome: i32, target: Option<u16>, x0: f64, z0: f64, w: usize, h: usize, spacing: f64) -> Option<Vec<f64>> {
     let b = cfg.band_biomes.iter().find(|b| b.id == biome)?;
-    let g = b.graph.as_ref()?;
+    let g = b.terrain_graph()?;
+    let g = &*g;
     let t = &cfg.terrain;
     let base = b.base_height.unwrap_or(0.1);
     let var = b.height_variation.unwrap_or(0.3);
