@@ -13,6 +13,8 @@ fn world(b: Backports) -> World {
     let mut w = World::new(true);
     w.empty_for_missing = true;
     w.backports = b;
+    // (drops and experience are added only where their chunk is loaded: the mobs stand in chunk (0, 0))
+    w.chunks.insert((0, 0), crate::chunk::Chunk::empty(0, 0));
     w
 }
 
