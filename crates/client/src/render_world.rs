@@ -809,6 +809,7 @@ impl WorldRenderer {
     }
 
     /// The columns the window holds, `(x0, x1, z0, z1)` inclusive (the window is a square of consecutive columns); None before it is placed.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn window_chunks(&self) -> Option<(i32, i32, i32, i32)> {
         if !self.window_sorted || self.count_x <= 0 || self.count_z <= 0 || self.slots.is_empty() {
             return None;
