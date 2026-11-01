@@ -74,7 +74,8 @@ fn thumbnail(painter: &egui::Painter, rect: egui::Rect, id: &str, p: Palette) {
     for b in id.bytes() {
         h = (h ^ u32::from(b)).wrapping_mul(16777619);
     }
-    let hue = |n: u32| 0.40 + ((h >> n) & 15) as f32 / 160.0;
+    let h0 = h;
+    let hue = |n: u32| 0.40 + ((h0 >> n) & 15) as f32 / 160.0;
     painter.rect_filled(rect, 3.0, Color32::from_rgb(0x1B, 0x2A, 0x3C));
     let cols = 24;
     let w = rect.width() / cols as f32;
