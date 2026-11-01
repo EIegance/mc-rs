@@ -1850,9 +1850,13 @@ impl Game {
         crate::mesh_order_log::camera(self.pos);
         // the performance layer's fill gate (`fill_gate.rs`): the never-compiled sections that may be compiled now join the queue
         #[cfg(feature = "perf-layer")]
-        self.release_held(cam, frustum);
-        #[cfg(feature = "perf-layer")]
-        self.release_settled_sections();
+        {
+            // (lean marking in a live world: the sections of columns outside the renderer's window wait until it holds them)
+            let window = if self.remote.is_some() { self.renderer.window_chunks() } else { None };
+            self.mesh.set_window(std::time::Instant::now(), window);
+            self.release_held(cam, frustum);
+            self.release_settled_sections();
+        }
         #[cfg(not(feature = "perf-layer"))]
         let _ = (cam, frustum);
         crate::mesh_order_log::queue(self.mesh.len(), self.mesh.held_len());
@@ -2111,6 +2115,8 @@ impl Game {
         crate::frame_log::count("#mq_settle_merged", st.settle_merged);
         crate::frame_log::count("#mq_settle_released", st.settle_released);
         crate::frame_log::count("#mq_dropped_settled", st.dropped_settled);
+        crate::frame_log::count("#mq_parked", st.parked);
+        crate::frame_log::count("#mq_unparked", st.unparked);
     }
 
     /// The performance layer's fill gate (`fill_gate.rs`): releases the held sections no column still to come sorts before.

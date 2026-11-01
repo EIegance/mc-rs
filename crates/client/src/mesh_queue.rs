@@ -67,6 +67,9 @@ pub struct MarkStats {
     pub settle_merged: u64,
     pub settle_released: u64,
     pub dropped_settled: u64,
+    /// Marks parked for a column outside the window, parked sections marked when the window reached them.
+    pub parked: u64,
+    pub unparked: u64,
 }
 
 /// The counter rows' names: `#mq_<kind>_<cause>`.
@@ -77,16 +80,21 @@ pub const MARK_NAMES: [[&str; CAUSES]; 4] = [
     ["#mq_redo_own", "#mq_redo_nbr", "#mq_redo_unload", "#mq_redo_biome", "#mq_redo_bands", "#mq_redo_block", "#mq_redo_light", "#mq_redo_audit", "#mq_redo_other"],
 ];
 
-/// A far section out of view that was compiled before and is marked again waits this long without a new mark ...
-pub const SETTLE_QUIET: std::time::Duration = std::time::Duration::from_millis(300);
-/// ... or this long at most since its first mark, then it is compiled (the world may change every tick: lava, water).
-pub const SETTLE_MAX: std::time::Duration = std::time::Duration::from_millis(2000);
 /// A far section in view that a chunk's departure marks again: the quiet moment and the most it waits.
 pub const SETTLE_QUIET_VISIBLE: std::time::Duration = std::time::Duration::from_millis(120);
 pub const SETTLE_MAX_VISIBLE: std::time::Duration = std::time::Duration::from_millis(400);
 /// A far section that a neighbouring chunk's arrival marks again waits until the columns round it are there (or will not come), at most this
 /// long: the chunks of a row take a second to arrive (they are generated), and a compile after each was 3 compiles a section.
 pub const SETTLE_RING_MAX: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// A far section out of view that was compiled before and is marked again (a block or light change, a chunk that left, ...) waits this long
+/// without a new mark (when a flight goes on, the next row of chunks leaving drops it with its column) ...
+pub const SETTLE_QUIET_HIDDEN: std::time::Duration = std::time::Duration::from_millis(1000);
+/// ... or this long at most since its first mark, then it is compiled (the world may change every tick: lava, water).
+pub const SETTLE_MAX_HIDDEN: std::time::Duration = std::time::Duration::from_millis(3000);
+/// A section outside the window is never drawn and its mesh is dropped when the window reaches it (`setOrigin`): it waits parked; after this
+/// long it is marked anyway (a window that never comes).
+pub const PARK_MAX: std::time::Duration = std::time::Duration::from_millis(10_000);
 
 /// The most sections a column can have (`WorldBounds`: 8 below the core band, 16 in it, 16 above).
 pub const MAX_SY: usize = 40;
@@ -188,6 +196,8 @@ pub struct MeshQueue {
     /// Lean marking, with the radius the server sends known: a held section waits for the columns round it even when no chunk has arrived for a
     /// moment (a flight into new land has pauses between the rows, and a section compiled in a pause was compiled again by the next chunk).
     ring_always: bool,
+    /// The columns the renderer's window holds, `(x0, x1, z0, z1)` (lean marking in a live world; None: no rule).
+    window: Option<(i32, i32, i32, i32)>,
     /// The columns of the notice being made that are not loaded (lean only).
     skip: Vec<(i32, i32)>,
     /// The camera of the last `release_settled`.
@@ -208,6 +218,9 @@ struct Gate {
     confirmed: i32,
     /// Compiled sections far away and out of view that were marked again: waiting for a quiet moment (lean marking).
     settle: HashMap<Key, Settle>,
+    /// Sections of columns outside the window: `(cause, since)` (lean marking, a live world).
+    parked: HashMap<Key, (Cause, std::time::Instant)>,
+    parked_checked: Option<std::time::Instant>,
     settle_checked: Option<std::time::Instant>,
 }
 
@@ -247,6 +260,7 @@ impl MeshQueue {
             origin: None,
             lean: false,
             ring_always: false,
+            window: None,
             skip: Vec::new(),
             cam: (0.0, 0.0, 0.0),
             stats: MarkStats::default(),
@@ -259,7 +273,7 @@ impl MeshQueue {
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn set_gate(&mut self, on: bool) {
         if on {
-            self.gate.get_or_insert_with(|| Gate { held: HashMap::default(), last_new: None, confirmed: 0, settle: HashMap::default(), settle_checked: None });
+            self.gate.get_or_insert_with(|| Gate { held: HashMap::default(), last_new: None, confirmed: 0, settle: HashMap::default(), settle_checked: None, parked: HashMap::default(), parked_checked: None });
         } else if let Some(g) = self.gate.take() {
             // (what was held is dirty like any other)
             let mut held: Vec<(Key, u64, Cause)> = g.held.into_iter().map(|(k, v)| (k, v.0, v.2)).collect();
@@ -271,6 +285,14 @@ impl MeshQueue {
             settling.sort_by_key(|h| h.1);
             for (k, seq, cause) in settling {
                 self.insert_dirty(k, seq, cause);
+            }
+            let mut parked: Vec<(Key, Cause)> = g.parked.into_iter().map(|(k, v)| (k, v.0)).collect();
+            parked.sort_by_key(|p| p.0);
+            for (k, cause) in parked {
+                let seq = self.next_seq;
+                if self.insert_dirty(k, seq, cause) {
+                    self.next_seq += 1;
+                }
             }
         }
     }
@@ -388,6 +410,7 @@ impl MeshQueue {
         if let Some(g) = self.gate.as_mut() {
             g.held.clear();
             g.settle.clear();
+            g.parked.clear();
         }
     }
 
@@ -447,6 +470,16 @@ impl MeshQueue {
         // (lean marking: a section of a column that is not loaded compiles to nothing; it is marked only to drop a mesh it still has)
         if self.lean && !self.skip.is_empty() && self.skip.contains(&(key.0, key.2)) && !self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled && !c[sy].layers_empty) {
             self.stats.skipped += 1;
+            return;
+        }
+        // (lean marking, a live world: a section outside the window is never drawn, and `setOrigin` drops its mesh when the window reaches it; it waits)
+        if self.lean && self.gate.is_some() && self.window.is_some_and(|w| !Self::in_rect(w, key.0, key.2)) && Self::squared_distance(key, self.cam) > 256.0 {
+            let now = self.now();
+            if let Some(g) = self.gate.as_mut() {
+                if g.parked.insert(key, (cause, now)).is_none() {
+                    self.stats.parked += 1;
+                }
+            }
             return;
         }
         if self.gate.is_some() {
@@ -531,6 +564,40 @@ impl MeshQueue {
         }
     }
 
+    fn in_rect(w: (i32, i32, i32, i32), x: i32, z: i32) -> bool {
+        x >= w.0 && x <= w.1 && z >= w.2 && z <= w.3
+    }
+
+    /// The window the renderer holds (None: no rule). The parked sections the new window holds are marked now.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn set_window(&mut self, now: std::time::Instant, w: Option<(i32, i32, i32, i32)>) {
+        self.window = w.filter(|_| self.lean);
+        let Some(g) = self.gate.as_ref() else { return };
+        if g.parked.is_empty() || g.parked_checked.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(20)) {
+            return;
+        }
+        let go: Vec<(Key, Cause)> = g.parked.iter().filter(|(k, (_, since))| self.window.is_none_or(|w| Self::in_rect(w, k.0, k.2)) || now.saturating_duration_since(*since) >= PARK_MAX).map(|(k, v)| (*k, v.0)).collect();
+        if let Some(g) = self.gate.as_mut() {
+            g.parked_checked = Some(now);
+            for (k, _) in &go {
+                g.parked.remove(k);
+            }
+        }
+        self.stats.unparked += go.len() as u64;
+        // (the window is not consulted for these: they were parked outside it and it holds them now, or the wait is over)
+        let saved = (self.window.take(), self.cause, self.origin.take());
+        for (k, cause) in go {
+            self.cause = cause;
+            self.add(k);
+        }
+        (self.window, self.cause, self.origin) = saved;
+    }
+
+    /// The sections parked outside the window.
+    pub fn parked_len(&self) -> usize {
+        self.gate.as_ref().map_or(0, |g| g.parked.len())
+    }
+
     /// Whether the cause is the arrival of data round the section (the columns that are still to come mark it again).
     fn needs_ring(cause: Cause) -> bool {
         matches!(cause, Cause::Neighbour | Cause::Biome | Cause::Bands)
@@ -548,7 +615,7 @@ impl MeshQueue {
         self.lean = on;
     }
 
-    /// Moves the settling sections that are quiet, waited `SETTLE_MAX` (shorter in view) or came within 16 blocks of `cam` into the dirty list, with the
+    /// Moves the settling sections that are quiet, waited `SETTLE_MAX_HIDDEN` (shorter in view) or came within 16 blocks of `cam` into the dirty list, with the
     /// `seq` of their first mark. Returns how many. Called once a frame (it looks at the sections at most every 5 ms).
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn release_settled(&mut self, now: std::time::Instant, cam: (f64, f64, f64), ring_ready: &dyn Fn(i32, i32) -> bool) -> usize {
@@ -566,7 +633,7 @@ impl MeshQueue {
             let (quiet, most) = match (st.ring, visible) {
                 (true, _) => (SETTLE_RING_MAX, SETTLE_RING_MAX),
                 (false, true) => (SETTLE_QUIET_VISIBLE, SETTLE_MAX_VISIBLE),
-                (false, false) => (SETTLE_QUIET, SETTLE_MAX),
+                (false, false) => (SETTLE_QUIET_HIDDEN, SETTLE_MAX_HIDDEN),
             };
             let waited = now.saturating_duration_since(st.first);
             let why = if Self::squared_distance(key, cam) <= 256.0 {
@@ -716,6 +783,7 @@ impl MeshQueue {
             if let Some(g) = self.gate.as_mut() {
                 self.stats.dropped_held += g.held.remove(&key).is_some() as u64;
                 self.stats.dropped_settled += g.settle.remove(&key).is_some() as u64;
+                g.parked.remove(&key);
             }
             if let Some(c) = self.state.get_mut(&(cx, cz)) {
                 let st = &mut c[sy as usize];
@@ -795,6 +863,7 @@ impl MeshQueue {
             let before = g.settle.len();
             g.settle.retain(|k, _| !gone(k.0, k.2));
             self.stats.dropped_settled += (before - g.settle.len()) as u64;
+            g.parked.retain(|k, _| !gone(k.0, k.2));
         }
     }
 
@@ -2232,7 +2301,7 @@ mod tests {
         assert!(v.is_dirty((0, 4, 0)));
     }
 
-    /// A far section out of view, compiled before and marked again waits for a quiet moment (300 ms without a mark), at most 2 s; one in view or
+    /// A far section out of view, compiled before and marked again waits for a quiet moment (1 s without a mark), at most 3 s; one in view or
     /// within 16 blocks goes at once.
     #[test]
     fn a_far_section_out_of_view_settles_before_it_is_compiled_again() {
@@ -2260,18 +2329,18 @@ mod tests {
         m.notify_position_as(160, 70, 160, Cause::Light, &all);
         assert_eq!(m.release_settled(at(400), cam, &all), 0, "150 ms since the last mark");
         let n = m.settling_len();
-        assert_eq!(m.release_settled(at(600), cam, &all), n, "quiet for 350 ms");
+        assert_eq!(m.release_settled(at(1300), cam, &all), n, "quiet for 1050 ms");
         assert!(m.is_dirty(far) && m.settling_len() == 0);
-        // marks every 100 ms: released at 2 s whatever
+        // marks every 100 ms: released at 3 s whatever
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
         set_vis(&mut m, far, false);
-        for k in 0..19 {
+        for k in 0..30 {
             m.fake_now = Some(at(1000 + k * 100));
             m.notify_position_as(160, 70, 160, Cause::Block, &all);
             assert_eq!(m.release_settled(at(1000 + k * 100 + 50), cam, &all), 0, "k {k}");
         }
-        assert!(m.release_settled(at(1000 + 2000), cam, &all) >= 1, "SETTLE_MAX");
+        assert!(m.release_settled(at(1000 + 3000), cam, &all) >= 1, "SETTLE_MAX_HIDDEN");
         // it comes into view while it settles: the short wait applies (120 ms quiet)
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
@@ -2349,5 +2418,46 @@ mod tests {
         let mut lean = lean_q();
         lean.notify_chunk_updated(2, 2, 0, &all);
         assert_eq!(lean.held_len(), 0);
+    }
+
+    /// Sections of columns outside the renderer's window (never drawn, their meshes dropped when the window reaches them) wait parked; the window
+    /// moving over them marks them (a live world only: without a window nothing waits).
+    #[test]
+    fn sections_outside_the_window_wait_until_it_holds_them() {
+        let t0 = now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let all = |_: i32, _: i32| true;
+        let mut m = lean_q();
+        m.fake_now = Some(t0);
+        m.set_window(t0, Some((-2, 2, -2, 2)));
+        m.notify_chunk_arrived(5, 0, &all);
+        assert_eq!((m.held_len(), m.len(), m.parked_len()), (0, 0, 9 * 16), "the 3 x 3 columns are outside the window");
+        // the window moves on: columns 4 and 5 are in it now (3 rows of them), column 6 is not
+        m.set_window(at(10), Some((1, 5, -2, 2)));
+        assert_eq!((m.held_len(), m.parked_len()), (6 * 16, 3 * 16));
+        // no window (not a live world): nothing waits, and what waited is marked
+        m.set_window(at(40), None);
+        assert_eq!(m.parked_len(), 0);
+        m.notify_chunk_arrived(9, 9, &all);
+        assert_eq!(m.parked_len(), 0);
+        // a parked section that the window never reaches is marked after PARK_MAX
+        let mut m = lean_q();
+        m.fake_now = Some(t0);
+        m.set_window(t0, Some((-2, 2, -2, 2)));
+        m.notify_chunk_arrived(5, 0, &all);
+        m.set_window(at(5_000), Some((-2, 2, -2, 2)));
+        assert_eq!(m.parked_len(), 9 * 16);
+        m.set_window(at(11_000), Some((-2, 2, -2, 2)));
+        assert_eq!((m.parked_len(), m.held_len()), (0, 9 * 16));
+        // a near section is not parked, and a column that is gone is forgotten
+        let mut m = lean_q();
+        m.fake_now = Some(t0);
+        m.set_window(t0, Some((50, 51, 50, 51)));
+        m.notify_chunk_arrived(0, 0, &all);
+        assert!(m.held_len() > 0, "the camera is at the origin: the sections within 16 blocks go on");
+        m.notify_chunk_arrived(7, 7, &all);
+        assert!(m.parked_len() > 0);
+        m.prune_columns(|_, _| true);
+        assert_eq!(m.parked_len(), 0);
     }
 }
