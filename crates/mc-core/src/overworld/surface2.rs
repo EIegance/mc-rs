@@ -100,6 +100,7 @@ impl DistanceFields {
     }
 
     /// The distances of a `w * h` window of noise-biome cells (index `x + z * w`; one cell = 4 blocks) to a set, capped at (at least) `cap_blocks`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn window(&mut self, t: &DistanceTarget, cap_blocks: f32, src: &mut BiomeSource, cx: i32, cz: i32, w: i32, h: i32) -> Vec<f32> {
         let i = self.ensure(t, cap_blocks);
         self.entries[i].1.region(src, cx, cz, w, h)
