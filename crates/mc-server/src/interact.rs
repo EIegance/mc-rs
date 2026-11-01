@@ -695,7 +695,9 @@ impl Net {
                 // (not sneaking, or nothing in hand: the block's use() comes first)
                 let nid = self.players[idx].network_id;
                 let note_block = world.get_block(x, y, z) == 25;
-                let used = if sneaking && held_id.is_some() {
+                // (`bp_dust_dots`: a redstone dust takes the click after the held item had its turn, as in the modern game; see below)
+                let dust_after = held_id.is_some() && world.get_block(x, y, z) == 55;
+                let used = if (sneaking && held_id.is_some()) || dust_after {
                     BlockUse::Nothing
                 } else if world.block_use_needs_player(x, y, z) {
                     with_player(world, eid, |w, p| w.block_use(x, y, z, nid, yaw, Some(p)))
@@ -774,6 +776,10 @@ impl Net {
                         (used.then_some(sel), editing)
                     });
                     self.drain_entity_events(world);
+                    // `bp_dust_dots`: an item that did not place anything leaves the click to a lone redstone dust
+                    if used.is_none() && dust_after && !sneaking && world.dust_use(x, y, z) {
+                        self.drain_entity_events(world);
+                    }
                     if used.is_some() && held_id.is_some_and(|i| (2256..=2267).contains(&i)) {
                         self.bp_stat(world, idx, mc_core::bp_ext::stats::PLAY_RECORD, 1);
                     }

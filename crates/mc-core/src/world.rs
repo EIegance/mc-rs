@@ -77,6 +77,7 @@ mod fishing;
 mod fishing_modern;
 mod bp_sponge;
 mod bp_blocks;
+mod bp_dust;
 mod bp_observer;
 pub mod client_ticks;
 pub mod client_mobs;
@@ -415,6 +416,8 @@ pub enum EntityEvent {
     GlobalEntity { network_id: i32, x: f64, y: f64, z: f64 },
     /// `ServerScoreboard`: the oldest packet of [`World::scoreboard_packets`] goes to every player (D226).
     Scoreboard,
+    /// `bp_dust_dots`: the redstone dust at the cell was switched to a cross (or back to a dot); `MCRS|Dust` to the players that have the chunk.
+    DustCross { x: i32, y: i32, z: i32, cross: bool },
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -2379,6 +2382,10 @@ impl World {
         } else if matches!(old, 66 | 27 | 28 | 157) {
             self.rail_on_removed(wx, y, wz, old, old_meta);
         } else if old == 55 {
+            // (`bp_dust_dots`: a cross cell goes with its dust; nothing is looked at while no cell is marked)
+            if id != 55 {
+                self.dust_forget(wx, y, wz);
+            }
             self.wire_on_removed(wx, y, wz);
         } else if old == 132 {
             self.tripwire_on_removed(wx, y, wz, old_meta);
@@ -3335,6 +3342,9 @@ mod bp8_tests;
 #[cfg(test)]
 #[path = "world/bp10_tests.rs"]
 mod bp10_tests;
+#[cfg(test)]
+#[path = "world/bp_dust_tests.rs"]
+mod bp_dust_tests;
 #[cfg(test)]
 #[path = "world/bp11_tests.rs"]
 mod bp11_tests;

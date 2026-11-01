@@ -629,6 +629,12 @@ fn bite_packet(nid: i32, biting: bool) -> CustomPayload {
     CustomPayload { channel: js(mc_net::hook_channel::BITE_CHANNEL), size: data.len() as i32, data: Some(data) }
 }
 
+/// `MCRS|Dust` (`bp_dust_dots`): the redstone dust at the cell is a cross (or a dot again).
+pub(crate) fn dust_packet(x: i32, y: i32, z: i32, cross: bool) -> CustomPayload {
+    let data = mc_net::dust_channel::encode(x, y, z, cross);
+    CustomPayload { channel: js(mc_net::dust_channel::CHANNEL), size: data.len() as i32, data: Some(data) }
+}
+
 /// `MCRS|Hook`: the bobber `nid` hooks the entity `hooked` (-1: none).
 fn hook_packet(nid: i32, hooked: i32) -> CustomPayload {
     let data = mc_net::hook_channel::encode(nid, hooked);
@@ -636,6 +642,23 @@ fn hook_packet(nid: i32, hooked: i32) -> CustomPayload {
 }
 
 impl Net {
+    /// `bp_dust_dots`: the cross cells of the chunks just sent to the player, one `MCRS|Dust` message each (nothing at all with the switch off or
+    /// in a chunk without a cross).
+    pub(crate) fn dust_send_cells(&mut self, world: &World, idx: usize, cols: &[(i32, i32)]) {
+        if !self.backports.is(mc_backports::Feature::DustDots) {
+            return;
+        }
+        let tick = self.ticks;
+        for &(cx, cz) in cols {
+            let Some(c) = world.chunk(cx, cz) else { continue };
+            for (lx, y, lz) in c.cross_positions() {
+                if c.get_block(lx, y, lz) == 55 {
+                    self.send(idx, tick, &dust_packet(cx * 16 + lx, y, cz * 16 + lz, true));
+                }
+            }
+        }
+    }
+
     /// Whether the fish at the modern bobber `eid` bites now (`bp_fishing`; false for a 1.6.4 bobber).
     fn bobber_biting(world: &World, eid: u64) -> bool {
         matches!(world.entity_map.get(&eid), Some(Entity::Bobber(b)) if b.modern.as_ref().is_some_and(|m| m.biting))
@@ -1034,6 +1057,16 @@ impl Net {
                         if dx * dx + dy * dy + dz * dz < 64.0 * 64.0 {
                             self.send(i, tick, &pkt);
                         }
+                    }
+                }
+            }
+            EntityEvent::DustCross { x, y, z, cross } => {
+                // `bp_dust_dots`: to the players that have the cell's chunk
+                let tick = self.ticks;
+                let pkt = dust_packet(x, y, z, cross);
+                for i in 0..self.players.len() {
+                    if self.in_world(world, i) && self.chunk_within_view(i, x >> 4, z >> 4) {
+                        self.send(i, tick, &pkt);
                     }
                 }
             }

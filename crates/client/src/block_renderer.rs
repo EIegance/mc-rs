@@ -73,6 +73,10 @@ pub trait BlockView {
     }
     /// `WorldRegion.getRawBrightness(x, y, z)` (the neighbour rule of slabs, farmland and the old stairs included).
     fn raw_brightness(&self, x: i32, y: i32, z: i32) -> i32;
+    /// `bp_dust_dots`: whether the redstone dust at the cell was made a cross (the block there is not looked at).
+    fn dust_is_cross(&self, _x: i32, _y: i32, _z: i32) -> bool {
+        false
+    }
 }
 
 /// The chunk map as a `WorldRegion` whose missing chunks are `EmptyChunk`s (block 0, light 0).
@@ -290,6 +294,10 @@ impl BlockView for ChunkMapView<'_> {
         }
         self.touch(y);
         self.chunk(x, z).map_or(0, |c| c.get_metadata(x & 15, y, z & 15))
+    }
+
+    fn dust_is_cross(&self, x: i32, y: i32, z: i32) -> bool {
+        self.chunk(x, z).is_some_and(|c| c.is_cross(x & 15, y, z & 15))
     }
 
     fn comparator_output(&self, _x: i32, _y: i32, _z: i32) -> i32 {

@@ -2116,6 +2116,10 @@ impl Game {
                 let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
                 self.mesh.notify_chunk_biomes(x, z, &loaded);
             }
+            Event::DustChanged(x, y, z) => {
+                // (`bp_dust_dots`) the dust's own mesh
+                self.mesh.notify_position(x, y, z);
+            }
             Event::BandsLoaded(x, z) => {
                 // (WG-D6) the band sections of the column, and the core sections next to them
                 self.mesh.notify_bands(x, z);

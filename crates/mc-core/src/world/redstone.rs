@@ -371,7 +371,7 @@ impl World {
     }
 
     /// `updateNeighborsOfWire(x, y, z)`: only if a wire is there.
-    fn wire_update_neighbors_of(&mut self, x: i32, y: i32, z: i32) {
+    pub(super) fn wire_update_neighbors_of(&mut self, x: i32, y: i32, z: i32) {
         if self.get_block(x, y, z) == REDSTONE_WIRE {
             self.update_neighbors(x, y, z, REDSTONE_WIRE);
             self.update_neighbors(x - 1, y, z, REDSTONE_WIRE);
@@ -466,6 +466,26 @@ impl World {
         if dir == 1 {
             return m;
         }
+        let (w, e, n, s) = self.wire_sides(x, y, z);
+        if !n && !e && !w && !s && (2..=5).contains(&dir) {
+            // (`bp_dust_dots`: a lone dust is a dot, which powers nothing to its sides, until it is made a cross)
+            if self.dust_is_dot(x, y, z) { 0 } else { m }
+        } else if dir == 2 && n && !w && !e {
+            m
+        } else if dir == 3 && s && !w && !e {
+            m
+        } else if dir == 4 && w && !n && !s {
+            m
+        } else if dir == 5 && e && !n && !s {
+            m
+        } else {
+            0
+        }
+    }
+
+    /// The four sides a dust at the cell connects to, `(west, east, north, south)`: the neighbour's wire-like block at its own height, the one a
+    /// step down beside an open cell, or the one a step up beside a solid block under open sky (`RedstoneWireBlock.getSignal`'s prologue).
+    pub(super) fn wire_sides(&mut self, x: i32, y: i32, z: i32) -> (bool, bool, bool, bool) {
         let mut w = self.wire_connects_to(x - 1, y, z, 1)
             || !self.is_solid_block(x - 1, y, z) && self.wire_connects_to(x - 1, y - 1, z, -1);
         let mut e = self.wire_connects_to(x + 1, y, z, 3)
@@ -488,19 +508,7 @@ impl World {
                 s = true;
             }
         }
-        if !n && !e && !w && !s && (2..=5).contains(&dir) {
-            m
-        } else if dir == 2 && n && !w && !e {
-            m
-        } else if dir == 3 && s && !w && !e {
-            m
-        } else if dir == 4 && w && !n && !s {
-            m
-        } else if dir == 5 && e && !n && !s {
-            m
-        } else {
-            0
-        }
+        (w, e, n, s)
     }
 
     /// `World.isSolidBlock(x, y, z)`: `Block.isSolid` (solid-blocking material and a cube).

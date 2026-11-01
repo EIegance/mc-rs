@@ -35,12 +35,13 @@ pub enum Feature {
     Stonecutter,
     /// Server-only (no flag bit): baby zombies, pigmen and villager zombies drop and give experience as adults do.
     BabyZombies,
+    DustDots,
 }
 
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
-/// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms and each new block); a client
+/// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms, dust dots and each new block); a client
 /// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
-const TABLE: [(Feature, &str, Option<u8>); 31] = [
+const TABLE: [(Feature, &str, Option<u8>); 32] = [
     (Feature::GhastAim, "bp_ghast_aim", None),
     (Feature::MushroomSilk, "bp_mushroom_silk", Some(0)),
     (Feature::EnderChestSound, "bp_ender_chest_sound", None),
@@ -72,6 +73,7 @@ const TABLE: [(Feature, &str, Option<u8>); 31] = [
     (Feature::Observer, "bp_observer", Some(16)),
     (Feature::Stonecutter, "bp_stonecutter", Some(17)),
     (Feature::BabyZombies, "bp_baby_zombies", None),
+    (Feature::DustDots, "bp_dust_dots", Some(20)),
 ];
 
 /// The master switch's setting key (`backports`): off turns every feature off.
@@ -85,10 +87,10 @@ pub const EXT_VERSION: u8 = 2;
 
 impl Feature {
     /// Every feature, in the table's order.
-    pub const ALL: [Feature; 31] = {
-        let mut all = [Feature::GhastAim; 31];
+    pub const ALL: [Feature; 32] = {
+        let mut all = [Feature::GhastAim; 32];
         let mut i = 0;
-        while i < 31 {
+        while i < 32 {
             all[i] = TABLE[i].0;
             i += 1;
         }
@@ -121,6 +123,9 @@ impl Feature {
     }
 }
 
+/// Every feature's bit: all 32 bits once there are 32 features (a shift by 32 would overflow).
+const ALL_BITS: u32 = if Feature::ALL.len() >= 32 { u32::MAX } else { (1u32 << Feature::ALL.len()) - 1 };
+
 /// The set of backports in force. **`Backports::default()` is none**: the faithful core, the oracle tests and every world of a server that did
 /// not switch them on see vanilla 1.6.4. The settings are all on by default, so a game started by the launcher has [`Backports::all`] unless
 /// the player switched some off.
@@ -133,7 +138,7 @@ impl Backports {
     }
 
     pub const fn all() -> Backports {
-        Backports((1u32 << Feature::ALL.len()) - 1)
+        Backports(ALL_BITS)
     }
 
     pub const fn is(self, f: Feature) -> bool {
@@ -159,7 +164,7 @@ impl Backports {
 
     /// The set of [`Backports::bits`].
     pub const fn from_bits(bits: u32) -> Backports {
-        Backports(bits & ((1u32 << Feature::ALL.len()) - 1))
+        Backports(bits & (ALL_BITS))
     }
 
     /// The set the settings give: `get(key)` is the switch's value (`None`: the key is not set, so its default, on). The master switch off gives none.
