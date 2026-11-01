@@ -564,18 +564,22 @@ impl MeshQueue {
     /// A section without a block (no mesh to drop): whatever waited for its compile goes, it is flagged compiled and empty as if it had been.
     fn retire_air(&mut self, key: Key) {
         let sy = self.iy(key.1);
+        let mut changed = false;
         if self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> sy & 1 != 0) {
             self.remove(key);
+            changed = true;
         }
         if let Some(g) = self.gate.as_mut() {
-            g.held.remove(&key);
-            g.settle.remove(&key);
-            g.parked.remove(&key);
+            changed |= g.held.remove(&key).is_some();
+            changed |= g.settle.remove(&key).is_some();
+            changed |= g.parked.remove(&key).is_some();
         }
         let st = &mut self.state.entry((key.0, key.2)).or_default()[sy];
+        changed |= !(st.compiled && st.layers_empty);
         st.compiled = true;
         st.layers_empty = true;
-        self.stats.air += 1;
+        // (counted once: a notice's boxes mark a section from several sides)
+        self.stats.air += changed as u64;
     }
 
     /// The clock the gate stamps with (tests: a fake one).
@@ -2411,6 +2415,7 @@ mod tests {
         let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
         let cam = (8.0, 72.0, 8.0);
         let all = |_: i32, _: i32| true;
+        let cols = |_: i32, _: i32| Some(0u64);
         let far = (10, 4, 10);
         let mut m = q();
         m.mark_section(far);
@@ -2423,12 +2428,12 @@ mod tests {
         assert!(!m.is_visible(far));
         m.release_settled(t0, cam, &all);
         // marked again: settling, not dirty
-        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        m.notify_position_as(160, 70, 160, Cause::Block, &cols);
         assert!(!m.is_dirty(far) && m.settling_len() >= 1);
         assert_eq!(m.release_settled(at(100), cam, &all), 0);
         // another mark renews the wait
         m.fake_now = Some(at(250));
-        m.notify_position_as(160, 70, 160, Cause::Light, &all);
+        m.notify_position_as(160, 70, 160, Cause::Light, &cols);
         assert_eq!(m.release_settled(at(400), cam, &all), 0, "150 ms since the last mark");
         let n = m.settling_len();
         assert_eq!(m.release_settled(at(2800), cam, &all), n, "quiet for 2550 ms");
@@ -2439,7 +2444,7 @@ mod tests {
         set_vis(&mut m, far, false);
         for k in 0..49 {
             m.fake_now = Some(at(1000 + k * 100));
-            m.notify_position_as(160, 70, 160, Cause::Block, &all);
+            m.notify_position_as(160, 70, 160, Cause::Block, &cols);
             assert_eq!(m.release_settled(at(1000 + k * 100 + 50), cam, &all), 0, "k {k}");
         }
         assert!(m.release_settled(at(1000 + 5000), cam, &all) >= 1, "SETTLE_MAX_HIDDEN");
@@ -2448,7 +2453,7 @@ mod tests {
         m.compiled(far, false);
         set_vis(&mut m, far, false);
         m.fake_now = Some(at(9000));
-        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        m.notify_position_as(160, 70, 160, Cause::Block, &cols);
         assert!(m.settling_len() >= 1);
         set_vis(&mut m, far, true);
         assert_eq!(m.release_settled(at(9060), cam, &all), 0, "60 ms since the mark");
@@ -2458,11 +2463,11 @@ mod tests {
         m.compiled(far, false);
         set_vis(&mut m, far, true);
         m.fake_now = Some(at(9500));
-        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        m.notify_position_as(160, 70, 160, Cause::Block, &cols);
         assert!(m.is_dirty(far) && m.settling_len() == 0, "a block change in view is compiled at once");
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
-        m.notify_chunk_arrived(9, 10, &all);
+        m.notify_chunk_arrived(9, 10, &cols);
         assert!(!m.is_dirty(far) && m.settling_len() >= 1, "a neighbour's arrival waits");
         // ... until the columns round it are there (a column still to come: not yet), at most SETTLE_RING_MAX
         let missing = |x: i32, z: i32| (x, z) != (11, 11);
@@ -2472,7 +2477,7 @@ mod tests {
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
         m.fake_now = Some(at(12000));
-        m.notify_chunk_arrived(9, 10, &all);
+        m.notify_chunk_arrived(9, 10, &cols);
         assert!(!m.is_dirty(far) && m.settling_len() >= 1);
         assert!(m.release_settled(at(12010), cam, &all) >= 1, "the ring is complete: nothing more will mark it");
         // pruned with its column
@@ -2480,7 +2485,7 @@ mod tests {
         m.compiled(far, false);
         set_vis(&mut m, far, false);
         m.fake_now = Some(at(13000));
-        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        m.notify_position_as(160, 70, 160, Cause::Block, &cols);
         assert!(m.settling_len() >= 1);
         m.prune_columns(|x, z| (x, z) == (10, 10));
         assert_eq!(m.settling_len(), 0);
@@ -2495,7 +2500,7 @@ mod tests {
         n.set_lean(true);
         set_vis(&mut n, near, false);
         n.release_settled(t0, cam, &all);
-        n.notify_position_as(8, 70, 8, Cause::Block, &all);
+        n.notify_position_as(8, 70, 8, Cause::Block, &cols);
         assert!(n.is_dirty(near) && n.settling_len() == 0);
     }
 
@@ -2503,23 +2508,23 @@ mod tests {
     /// 3 x 3 columns without lean.
     #[test]
     fn a_partial_chunk_update_marks_only_the_neighbourhood_of_its_sections() {
-        let all = |_: i32, _: i32| true;
+        let cols = |_: i32, _: i32| Some(0u64);
         let mut m = q();
-        m.notify_chunk_updated(0, 0, 1 << 5, &all);
+        m.notify_chunk_updated(0, 0, 1 << 5, &cols);
         assert_eq!(m.len(), 9 * 16, "lean off: the 3 x 3 columns, every section");
         let mut lean = lean_q();
-        lean.notify_chunk_updated(0, 0, 1 << 5, &all);
+        lean.notify_chunk_updated(0, 0, 1 << 5, &cols);
         let mut held: Vec<Key> = lean.gate.as_ref().unwrap().held.keys().copied().collect();
         held.sort();
         assert_eq!(held.len(), 27, "sections 4, 5, 6 of the 3 x 3 columns");
         assert!(held.iter().all(|k| (4..=6).contains(&k.1) && (-1..=1).contains(&k.0) && (-1..=1).contains(&k.2)));
         // two far apart sections of the mask
         let mut lean = lean_q();
-        lean.notify_chunk_updated(2, 2, 1 | 1 << 9, &all);
+        lean.notify_chunk_updated(2, 2, 1 | 1 << 9, &cols);
         assert!(lean.held_len() > 0 && lean.held_len() <= 2 * 27);
         // an empty mask marks nothing
         let mut lean = lean_q();
-        lean.notify_chunk_updated(2, 2, 0, &all);
+        lean.notify_chunk_updated(2, 2, 0, &cols);
         assert_eq!(lean.held_len(), 0);
     }
 
@@ -2529,11 +2534,11 @@ mod tests {
     fn sections_outside_the_window_wait_until_it_holds_them() {
         let t0 = now();
         let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
-        let all = |_: i32, _: i32| true;
+        let cols = |_: i32, _: i32| Some(0u64);
         let mut m = lean_q();
         m.fake_now = Some(t0);
         m.set_window(t0, Some((-2, 2, -2, 2)));
-        m.notify_chunk_arrived(5, 0, &all);
+        m.notify_chunk_arrived(5, 0, &cols);
         assert_eq!((m.held_len(), m.len(), m.parked_len()), (0, 0, 9 * 16), "the 3 x 3 columns are outside the window");
         // the window moves on: columns 4 and 5 are in it now (3 rows of them), column 6 is not
         m.set_window(at(10), Some((1, 5, -2, 2)));
@@ -2541,13 +2546,13 @@ mod tests {
         // no window (not a live world): nothing waits, and what waited is marked
         m.set_window(at(40), None);
         assert_eq!(m.parked_len(), 0);
-        m.notify_chunk_arrived(9, 9, &all);
+        m.notify_chunk_arrived(9, 9, &cols);
         assert_eq!(m.parked_len(), 0);
         // a parked section that the window never reaches is marked after PARK_MAX
         let mut m = lean_q();
         m.fake_now = Some(t0);
         m.set_window(t0, Some((-2, 2, -2, 2)));
-        m.notify_chunk_arrived(5, 0, &all);
+        m.notify_chunk_arrived(5, 0, &cols);
         m.set_window(at(5_000), Some((-2, 2, -2, 2)));
         assert_eq!(m.parked_len(), 9 * 16);
         m.set_window(at(11_000), Some((-2, 2, -2, 2)));
@@ -2556,9 +2561,9 @@ mod tests {
         let mut m = lean_q();
         m.fake_now = Some(t0);
         m.set_window(t0, Some((50, 51, 50, 51)));
-        m.notify_chunk_arrived(0, 0, &all);
+        m.notify_chunk_arrived(0, 0, &cols);
         assert!(m.held_len() > 0, "the camera is at the origin: the sections within 16 blocks go on");
-        m.notify_chunk_arrived(7, 7, &all);
+        m.notify_chunk_arrived(7, 7, &cols);
         assert!(m.parked_len() > 0);
         m.prune_columns(|_, _| true);
         assert_eq!(m.parked_len(), 0);
