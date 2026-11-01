@@ -669,6 +669,24 @@ impl MeshQueue {
         self.with_skip(cx, cz, loaded, |q| q.notify_chunk(cx, cz));
     }
 
+    /// A partial chunk update (a packet with `full` false): the sections of `mask` were rewritten. Lean marking marks them with the sections
+    /// round them (a mesh reads only the blocks and light up to a block beyond its own section); otherwise it is the whole 3 x 3 columns of a new chunk.
+    pub fn notify_chunk_updated(&mut self, cx: i32, cz: i32, mask: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+        if !self.lean {
+            return self.notify_chunk_arrived(cx, cz, loaded);
+        }
+        crate::mesh_order_log::notice('P', cx, cz);
+        self.with_skip(cx, cz, loaded, |q| {
+            q.with_cause(Cause::Neighbour, Some((cx, cz)), |q| {
+                for sy in 0..16 {
+                    if mask >> sy & 1 != 0 {
+                        q.notify_region((cx * 16, sy * 16, cz * 16), (cx * 16 + 15, sy * 16 + 15, cz * 16 + 15));
+                    }
+                }
+            })
+        });
+    }
+
     /// `notify_chunk` of a chunk that left. Lean marking: the column's own sections are not compiled to nothing, the ones with a mesh are
     /// returned for the caller to drop it (`replace(key, None)`), the others have nothing to drop; the loaded columns round it are marked.
     pub fn notify_chunk_unloaded(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) -> Vec<Key> {
@@ -2307,5 +2325,29 @@ mod tests {
         set_vis(&mut n, near, false);
         n.notify_position_as(8, 70, 8, Cause::Block, &all);
         assert!(n.is_dirty(near) && n.settling_len() == 0);
+    }
+
+    /// A partial update marks the sections of its mask and the ones round them, not the 3 x 3 columns of a new chunk (lean), and the whole
+    /// 3 x 3 columns without lean.
+    #[test]
+    fn a_partial_chunk_update_marks_only_the_neighbourhood_of_its_sections() {
+        let all = |_: i32, _: i32| true;
+        let mut m = q();
+        m.notify_chunk_updated(0, 0, 1 << 5, &all);
+        assert_eq!(m.len(), 9 * 16, "lean off: the 3 x 3 columns, every section");
+        let mut lean = lean_q();
+        lean.notify_chunk_updated(0, 0, 1 << 5, &all);
+        let mut held: Vec<Key> = lean.gate.as_ref().unwrap().held.keys().copied().collect();
+        held.sort();
+        assert_eq!(held.len(), 27, "sections 4, 5, 6 of the 3 x 3 columns");
+        assert!(held.iter().all(|k| (4..=6).contains(&k.1) && (-1..=1).contains(&k.0) && (-1..=1).contains(&k.2)));
+        // two far apart sections of the mask
+        let mut lean = lean_q();
+        lean.notify_chunk_updated(2, 2, 1 | 1 << 9, &all);
+        assert!(lean.held_len() > 0 && lean.held_len() <= 2 * 27);
+        // an empty mask marks nothing
+        let mut lean = lean_q();
+        lean.notify_chunk_updated(2, 2, 0, &all);
+        assert_eq!(lean.held_len(), 0);
     }
 }

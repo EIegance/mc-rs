@@ -2096,6 +2096,12 @@ impl Game {
                 let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
                 self.mesh.notify_chunk_arrived(x, z, &loaded);
             }
+            Event::ChunkUpdated(x, z, mask) => {
+                // a partial update: the sections it rewrote and the ones round them (lean marking; else the whole column as for a new chunk)
+                let chunks = self.world.as_ref().map(|w| w.chunk_map());
+                let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
+                self.mesh.notify_chunk_updated(x, z, mask, &loaded);
+            }
             Event::ChunkUnloaded(x, z) => {
                 let chunks = self.world.as_ref().map(|w| w.chunk_map());
                 let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));

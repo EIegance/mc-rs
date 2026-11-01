@@ -118,6 +118,8 @@ pub fn populate_height_map_only(chunk: &mut Chunk) {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChunkEvent {
     Loaded(i32, i32),
+    /// A partial update (a packet with `full` false): the sections of the mask (a bit per section) were rewritten.
+    Updated(i32, i32, i32),
     Unloaded(i32, i32),
     Ignored,
 }
@@ -143,8 +145,22 @@ pub fn apply_chunk(world: &mut World, p: &WorldChunk) -> Result<ChunkEvent, Stri
         chunk.next_border_light_check = 0;
     }
     // (the client relight for drawing: the overlay light of the chunk and what flows between it and its neighbours)
+    let logged = world.light_dirty.len();
     crate::client_light::on_chunk_loaded(world, cx, cz);
-    Ok(ChunkEvent::Loaded(cx, cz))
+    if p.full {
+        return Ok(ChunkEvent::Loaded(cx, cz));
+    }
+    // a partial update: the sections whose overlay light changed are marked with the sections round them (the meshes next to a section read its
+    // light); the update's own sections are marked by the mask
+    if world.light_dirty.len() > logged {
+        let centres: Vec<(i32, i32, i32)> = world.light_dirty.drain(logged..).collect();
+        for (x, y, z) in centres {
+            for (dx, dy, dz) in [(-8, -8, -8), (7, -8, -8), (-8, 7, -8), (7, 7, -8), (-8, -8, 7), (7, -8, 7), (-8, 7, 7), (7, 7, 7)] {
+                world.light_dirty.push((x + dx, y + dy, z + dz));
+            }
+        }
+    }
+    Ok(ChunkEvent::Updated(cx, cz, p.sectionsWithData & 0xFFFF))
 }
 
 /// `handleWorldChunks`: the bulk packet, one block of data per chunk.
