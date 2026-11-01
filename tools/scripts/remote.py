@@ -210,7 +210,7 @@ def sync(vm, commits):
         return
     # tips the VM has that we know too: exclude their history from the bundle
     _, out, _ = ssh(vm, f"cd ~/{REPO} && git for-each-ref --format='%(objectname)'")
-    have = [s for s in out.decode().split() if sh("git", "cat-file", "-e", s + "^{commit}").returncode == 0]
+    have = [s for s in dict.fromkeys(out.decode().split()[-250:]) if sh("git", "cat-file", "-e", s + "^{commit}").returncode == 0]
     refs = []
     # per-process ref names too: parallel syncs of the same commit deleted each other's refs/pc/<sha> mid-bundle
     tag = f"{os.getpid()}-{time.time_ns() % 1_000_000:06d}"
