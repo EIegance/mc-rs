@@ -2968,9 +2968,10 @@ impl App {
             frame_log::count("emu_worker_cpu", worker_cycles);
         }
         // (the native terrain's recording cost and draw calls of the last frame that ended, SOD-7's bench)
-        if let Some((record_us, calls)) = vk_backend::terrain_frame_figures() {
+        if let Some((record_us, calls, cmds)) = vk_backend::terrain_frame_figures() {
             frame_log::count("#terrain_record_us", record_us);
             frame_log::count("#terrain_calls", calls);
+            frame_log::count("#terrain_cmds", cmds);
             // (running totals: the sections the blended passes listed, and those the GPU made the commands of)
             let (listed, ordered) = vk_backend::translucent_totals();
             frame_log::count("#translucent_listed", listed);

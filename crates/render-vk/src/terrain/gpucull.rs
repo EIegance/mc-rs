@@ -678,7 +678,7 @@ mod tests {
             s.bucket_quads[b] = if rng.i(0, 2) == 0 { 0 } else { rng.i(1, 40) as u32 };
         }
         if s.quads() == 0 {
-            s.bucket_quads[6] = 3;
+            s.bucket_quads[crate::terrain::vertex::UNDEFINED_BUCKET] = 3;
         }
         for p in &mut s.planes {
             *p = if with_planes { rng.i(0, 16 * 1024) as i16 } else { 0 };
@@ -777,7 +777,7 @@ mod tests {
                     let edge_b = (0..6).any(|b| {
                         let plane = (f64::from(shape.planes[b]) / 1024.0 - 8.0) * 1.000001 + 8.0;
                         let m = if b < 3 { eye_local[b % 3] - (plane - 0.05) } else { (plane + 0.05) - eye_local[b % 3] };
-                        (shape.bucket_quads[b] > 0 || shape.bucket_quads[b + 7] > 0) && m.abs() < 0.002
+                        (shape.bucket_quads[crate::terrain::vertex::bucket_of(b, false)] > 0 || shape.bucket_quads[crate::terrain::vertex::bucket_of(b, true)] > 0) && m.abs() < 0.002
                     });
                     edge_f || edge_b
                 };
@@ -831,7 +831,7 @@ mod tests {
         let frustum = Frustum::new(&p.proj, &p.model_view);
         let cp = CullPass::new(&p, &frustum, true, 0, 1000);
         let mut shape = LayerShape::default();
-        shape.bucket_quads[6] = 4;
+        shape.bucket_quads[crate::terrain::vertex::UNDEFINED_BUCKET] = 4;
         shape.bounds_max = [8000; 3];
         let l = LayerEntry::of(&shape, Place { first: 0, count: 16 }, 0);
         let ok = pack_entry([0, 0, 0], 0, [Some(&l), None]);
@@ -867,7 +867,8 @@ mod tests {
         let frustum = Frustum::new(&p.proj, &p.model_view);
         for _ in 0..2000 {
             let mut cp = CullPass::new(&p, &frustum, true, 0, 1 << 20);
-            cp.eye = Some([rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32]);
+            // (the section is at z -64: the eye's z is in the section's frame -20..40 like the other axes)
+            cp.eye = Some([rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32, rng.f(-84.0, -24.0) as f32]);
             cp.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
             let mut s = shape;
             for pl in &mut s.planes {
@@ -899,7 +900,8 @@ mod tests {
             let mut best = 0;
             for _ in 0..3000 {
                 let mut cp = CullPass::new(&p, &frustum, true, 0, 1 << 20).with_buckets(range.clone());
-                cp.eye = Some([rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32]);
+                // (the section is at z -64: the eye's z is in the section's frame -20..40 like the other axes)
+                cp.eye = Some([rng.f(-20.0, 40.0) as f32, rng.f(-20.0, 40.0) as f32, rng.f(-84.0, -24.0) as f32]);
                 cp.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
                 let mut s = shape;
                 for pl in &mut s.planes {

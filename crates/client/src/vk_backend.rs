@@ -244,11 +244,12 @@ mod real {
     }
 
     /// What the native terrain's passes of the last frame that ended cost the recording thread (microseconds, culling dispatches included) and how many
-    /// draw calls they made (the frame log's `#terrain_record_us` / `#terrain_calls`).
-    pub fn terrain_frame_figures() -> Option<(u64, u64)> {
+    /// draw calls and indirect commands they made (the frame log's `#terrain_record_us` / `#terrain_calls` / `#terrain_cmds`; the commands are
+    /// counted by the CPU draw path only, with `gpu_culling` on the GPU makes them and the figure is 0).
+    pub fn terrain_frame_figures() -> Option<(u64, u64, u64)> {
         let t = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
         let s = if render_vk::emu::active_threaded() { t.ended_frame_stats() } else { t.stats() };
-        Some((u64::from(s.frame.record_us), u64::from(s.frame.calls)))
+        Some((u64::from(s.frame.record_us), u64::from(s.frame.calls), u64::from(s.frame.commands)))
     }
 
     /// Sections the blended translucent passes listed since the start, and those whose commands the GPU made in the game's order.
@@ -1020,7 +1021,7 @@ mod none {
         0
     }
 
-    pub fn terrain_frame_figures() -> Option<(u64, u64)> {
+    pub fn terrain_frame_figures() -> Option<(u64, u64, u64)> {
         None
     }
 

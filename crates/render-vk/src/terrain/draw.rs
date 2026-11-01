@@ -230,7 +230,7 @@ mod tests {
         // cut-out: +X 2, +Y 1, rest 1 undefined (4 quads); solid: +X 3, -Z 2 (5 quads)
         let mut s = shape([2, 1, 0, 0, 0, 0, 1], [8 * 1024; 6]);
         s.bucket_quads[SOLID_FIRST] = 3;
-        s.bucket_quads[SOLID_FIRST + 5] = 2;
+        s.bucket_quads[crate::terrain::vertex::bucket_of(5, true)] = 2;
         let eye = Some([20.0, 20.0, 2.0]);
         // the cut-out pass: +X and +Y and the undefined bucket are one run; the solid quads are not in it
         let (c, sk) = cmds_of(&s, 100, 4, eye, CUTOUT_BUCKETS);
@@ -253,6 +253,22 @@ mod tests {
     }
 
     #[test]
+    fn the_bucket_order_makes_fewer_commands_than_the_facing_order_did() {
+        // one quad per bucket, planes in the middle of the section, the eye in each of the eight octants: the buckets that face it and the
+        // quads that are not axis-aligned are drawn, and touching buckets are one command
+        let s = shape([1; 7], [8 * 1024; 6]);
+        let mut total = 0;
+        for o in 0..8 {
+            let eye = [if o & 1 == 0 { 20.0 } else { -4.0 }, if o & 2 == 0 { 20.0 } else { -4.0 }, if o & 4 == 0 { 20.0 } else { -4.0 }];
+            let (c, _) = cmds_of(&s, 0, 0, Some(eye), CUTOUT_BUCKETS);
+            assert_eq!(c.iter().map(DrawCmd::quads).sum::<u32>(), 4, "three facings and the undefined quad");
+            total += c.len();
+        }
+        // (the order +X +Y +Z -X -Y -Z other made 18 over the eight octants)
+        assert_eq!(total, 16);
+    }
+
+    #[test]
     fn a_command_is_the_vulkan_layout() {
         let b = DrawCmd { index_count: 18, vertex_offset: -3, first_instance: 7 }.to_bytes();
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
@@ -270,11 +286,15 @@ mod tests {
 
     #[test]
     fn a_bucket_that_faces_away_is_left_out_and_the_runs_either_side_stay_apart() {
-        // planes: +X at 8, +Y at 8 ...; the eye is below the +Y plane (eye.y 2 < 8): +Y is behind the eye's side
+        // planes: +X at 8, +Y at 8 ...; the eye is below the +Z plane (eye.z 2 < 8): +Z is behind the eye's side. In memory the buckets are +X (1 quad), +Z (3), +Y (2)
         let s = shape([1, 2, 3, 0, 0, 0, 0], [8 * 1024; 6]);
+        let (c, sk) = cmds(&s, 0, 9, Some([20.0, 20.0, 2.0]));
+        // +X: eye.x 20 >= 8 drawn; +Z: 2 < 8 skipped; +Y: 20 >= 8 drawn
+        assert_eq!(c, vec![DrawCmd { index_count: 6, vertex_offset: 0, first_instance: 9 }, DrawCmd { index_count: 12, vertex_offset: 16, first_instance: 9 }]);
+        assert_eq!(sk, Skipped { buckets: 1, quads: 3 });
+        // +X and +Z next to each other in memory are one command
         let (c, sk) = cmds(&s, 0, 9, Some([20.0, 2.0, 20.0]));
-        // +X: eye.x 20 >= 8 drawn; +Y: 2 < 8 skipped; +Z: 20 >= 8 drawn
-        assert_eq!(c, vec![DrawCmd { index_count: 6, vertex_offset: 0, first_instance: 9 }, DrawCmd { index_count: 18, vertex_offset: 12, first_instance: 9 }]);
+        assert_eq!(c, vec![DrawCmd { index_count: 24, vertex_offset: 0, first_instance: 9 }]);
         assert_eq!(sk, Skipped { buckets: 1, quads: 2 });
         // everything drawn: one merged command
         let (c, sk) = cmds(&s, 40, 9, Some([20.0, 20.0, 20.0]));
@@ -284,12 +304,12 @@ mod tests {
 
     #[test]
     fn negative_buckets_face_an_eye_below_their_plane() {
-        // -X at plane 8 with 2 quads, -Z at plane 8 with 1 quad
+        // -X at plane 8 with 2 quads, -Z at plane 8 with 1 quad (-Z is stored first)
         let s = shape([0, 0, 0, 2, 0, 1, 0], [8 * 1024; 6]);
         let (c, _) = cmds(&s, 0, 1, Some([2.0, 0.0, 20.0]));
-        assert_eq!(c, vec![DrawCmd { index_count: 12, vertex_offset: 0, first_instance: 1 }], "-X faces an eye at x 2 < 8, -Z does not at z 20 > 8");
+        assert_eq!(c, vec![DrawCmd { index_count: 12, vertex_offset: 4, first_instance: 1 }], "-X faces an eye at x 2 < 8, -Z does not at z 20 > 8: the run starts after -Z's quad");
         let (c, _) = cmds(&s, 0, 1, Some([20.0, 0.0, 2.0]));
-        assert_eq!(c, vec![DrawCmd { index_count: 6, vertex_offset: 8, first_instance: 1 }], "-Z only: the run starts after -X's two quads");
+        assert_eq!(c, vec![DrawCmd { index_count: 6, vertex_offset: 0, first_instance: 1 }], "-Z only");
     }
 
     #[test]
