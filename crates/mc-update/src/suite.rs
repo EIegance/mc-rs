@@ -213,6 +213,16 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_the_setup_made_keeps_user_data_in_data_and_a_portable_one_does_not() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(installed_data_dir(t.path()), None);
+        std::fs::write(t.path().join(INSTALL_INFO), b"{}").unwrap();
+        assert_eq!(installed_data_dir(t.path()), Some(t.path().join("data")));
+        // the setup's own files can never be listed by a manifest, so an update cannot replace or delete them
+        assert!(!valid_path("install-info.json") && !valid_path("uninstall.exe") && valid_path("sub/uninstall.exe"));
+    }
+
+    #[test]
     fn a_signed_manifest_round_trips_and_a_forged_one_is_refused() {
         let m = sample();
         let (bytes, sig) = sign(&SEED, &m);

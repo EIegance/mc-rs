@@ -568,6 +568,23 @@ pub(crate) mod tests {
     }
 }
 
+// INST-4: a folder the setup made keeps the launcher's data (profiles, settings, game folders) in `data/`, a portable folder in `run/`
+#[cfg(test)]
+mod data_dir_tests {
+    use super::*;
+
+    #[test]
+    fn the_data_folder_follows_the_install_info_file() {
+        let t = tempfile::tempdir().unwrap();
+        let layout = Layout { root: t.path().to_path_buf() };
+        assert_eq!(layout.run_dir(), t.path().join("run"));
+        std::fs::write(t.path().join("install-info.json"), b"{}").unwrap();
+        assert_eq!(layout.run_dir(), t.path().join("data"));
+        assert_eq!(layout.settings_file(), t.path().join("data").join("launcher.json"));
+        assert_eq!(layout.game_dir(Build::Rust, Side::Client), t.path().join("data").join("client-rust"));
+    }
+}
+
 // SET-5: the launch command carries `--extensions` and no option flag or variable (`ext_store_tests.rs`)
 #[cfg(test)]
 #[path = "ext_store_tests.rs"]

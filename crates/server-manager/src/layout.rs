@@ -64,3 +64,18 @@ impl Layout {
         self.servers_dir.join(name)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servers_and_backups_live_in_data_for_a_folder_the_setup_made() {
+        let t = tempfile::tempdir().unwrap();
+        let l = Layout::at(t.path().to_path_buf());
+        assert_eq!(l.servers_dir, t.path().join("servers"));
+        std::fs::write(t.path().join("install-info.json"), b"{}").unwrap();
+        let l = Layout::at(t.path().to_path_buf());
+        assert_eq!((l.servers_dir, l.backups_dir), (t.path().join("data").join("servers"), t.path().join("data").join("backups")));
+    }
+}
