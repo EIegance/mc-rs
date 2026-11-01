@@ -279,7 +279,7 @@ fn nothing_is_installed_while_another_app_runs() {
     assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v1", "untouched");
     assert_eq!(suite::read_installed(&inst, Some(&key())).unwrap().manifest.version, "0.6.1", "no new record");
     // closed: it goes through
-    run_update(&inst, &|_| false, &base, &a, None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    run_update(&inst, &|_| false, &base, &a, Some(&key()), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
     assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v2 NEW");
 }
 
@@ -293,7 +293,7 @@ fn a_first_install_into_a_folder_without_a_record_writes_one_and_deletes_nothing
     let base = base_url(&host.base).unwrap();
     let Check::Available(a) = check(&inst, &base, Some(&key()), false).unwrap() else { panic!() };
     assert_eq!(a.removed, 0);
-    run_update(&inst, &|_| false, &base, &a, None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    run_update(&inst, &|_| false, &base, &a, Some(&key()), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
     assert!(inst.join("old/gone.txt").exists() && inst.join("my-notes.txt").exists());
     assert_eq!(suite::read_installed(&inst, Some(&key())).unwrap().manifest.version, "0.6.2");
 }
@@ -307,7 +307,7 @@ fn a_source_checkout_is_never_updated() {
     let host = host_with(&d.path().join("host"), &m2, &V2);
     let base = base_url(&host.base).unwrap();
     let Check::Available(a) = check(&inst, &base, Some(&key()), false).unwrap() else { panic!() };
-    assert!(run_update(&inst, &|_| false, &base, &a, None, &AtomicBool::new(false), &mut |_| {}).is_err());
+    assert!(run_update(&inst, &|_| false, &base, &a, Some(&key()), None, &AtomicBool::new(false), &mut |_| {}).is_err());
     assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v1");
 }
 
