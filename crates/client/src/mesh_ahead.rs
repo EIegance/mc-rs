@@ -163,6 +163,8 @@ fn snapshot(c: &Chunk, lo: i32, hi: i32) -> Chunk {
     t.biomes = c.biomes.clone();
     // (WG-E2: the 3D biome cells the tints read)
     t.biome3d = c.biome3d.clone();
+    // (`bp_dust_dots`: the cross dust the mesh draws)
+    t.dust_cross = c.dust_cross.clone();
     // (HZ-1: the revision the copy shows)
     t.rev = c.rev;
     t
@@ -170,7 +172,7 @@ fn snapshot(c: &Chunk, lo: i32, hi: i32) -> Chunk {
 
 /// Whether the copy `t` of a column holds what the live column `c` holds, in everything a mesh reads (sections `lo..=hi`).
 fn column_equal(t: &Chunk, c: &Chunk, lo: i32, hi: i32) -> bool {
-    t.height_map == c.height_map && t.biomes == c.biomes && t.biome3d == c.biome3d && (lo..=hi).all(|s| same_section(t.section_at(s.wrapping_mul(16)), c.section_at(s.wrapping_mul(16))))
+    t.height_map == c.height_map && t.biomes == c.biomes && t.biome3d == c.biome3d && t.dust_cross == c.dust_cross && (lo..=hi).all(|s| same_section(t.section_at(s.wrapping_mul(16)), c.section_at(s.wrapping_mul(16))))
 }
 
 fn same_section(a: Option<&Section>, b: Option<&Section>) -> bool {

@@ -23,6 +23,79 @@ use crate::frustum::Class;
 /// A section: chunk x, section y (0..16; WG-D6: the world's section range, -8..32 at most), chunk z.
 pub type Key = (i32, i32, i32);
 
+/// Why a section was marked dirty (counters only, `MC_FRAME_LOG`'s `#mq_*` rows; nothing here changes what is compiled).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The section's own chunk arrived (or a reload marked it).
+    Own,
+    /// A neighbouring chunk arrived (the 3 x 3 box of its notice).
+    Neighbour,
+    /// A chunk left (the notice round it).
+    Unload,
+    /// New biome cells (the notice round the column).
+    Biome,
+    /// Band sections came or went.
+    Bands,
+    /// A block change of the world.
+    Block,
+    /// A light change of the world.
+    Light,
+    /// The terrain audit lost the section's mesh.
+    Audit,
+    /// Anything else (`mark_section`, a recycled slot).
+    Other,
+}
+
+/// The number of [`Cause`]s.
+pub const CAUSES: usize = 9;
+
+/// Counters per cause: the sections newly marked, the marks that found the section dirty or held already, the picks of never-compiled
+/// sections and the picks of compiled ones (re-meshes), plus the dirty / held sections dropped with their column and the empty compiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MarkStats {
+    pub marks: [u64; CAUSES],
+    pub merged: [u64; CAUSES],
+    pub first: [u64; CAUSES],
+    pub redo: [u64; CAUSES],
+    pub dropped_dirty: u64,
+    pub dropped_held: u64,
+    pub empty: u64,
+    /// Marks of sections of columns that are not loaded (and show nothing), left out.
+    pub skipped: u64,
+    /// Re-marks of far sections out of view put to settle, marks merged into one settling, settled sections released, dropped with their column.
+    pub settled: u64,
+    pub settle_merged: u64,
+    pub settle_released: u64,
+    pub dropped_settled: u64,
+    /// Marks parked for a column outside the window, parked sections marked when the window reached them.
+    pub parked: u64,
+    pub unparked: u64,
+}
+
+/// The counter rows' names: `#mq_<kind>_<cause>`.
+pub const MARK_NAMES: [[&str; CAUSES]; 4] = [
+    ["#mq_mark_own", "#mq_mark_nbr", "#mq_mark_unload", "#mq_mark_biome", "#mq_mark_bands", "#mq_mark_block", "#mq_mark_light", "#mq_mark_audit", "#mq_mark_other"],
+    ["#mq_merged_own", "#mq_merged_nbr", "#mq_merged_unload", "#mq_merged_biome", "#mq_merged_bands", "#mq_merged_block", "#mq_merged_light", "#mq_merged_audit", "#mq_merged_other"],
+    ["#mq_first_own", "#mq_first_nbr", "#mq_first_unload", "#mq_first_biome", "#mq_first_bands", "#mq_first_block", "#mq_first_light", "#mq_first_audit", "#mq_first_other"],
+    ["#mq_redo_own", "#mq_redo_nbr", "#mq_redo_unload", "#mq_redo_biome", "#mq_redo_bands", "#mq_redo_block", "#mq_redo_light", "#mq_redo_audit", "#mq_redo_other"],
+];
+
+/// A far section in view that a chunk's departure marks again: the quiet moment and the most it waits.
+pub const SETTLE_QUIET_VISIBLE: std::time::Duration = std::time::Duration::from_millis(120);
+pub const SETTLE_MAX_VISIBLE: std::time::Duration = std::time::Duration::from_millis(400);
+/// A far section that a neighbouring chunk's arrival marks again waits until the columns round it are there (or will not come), at most this
+/// long: the chunks of a row take a second to arrive (they are generated), and a compile after each was 3 compiles a section.
+pub const SETTLE_RING_MAX: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// A far section out of view that was compiled before and is marked again (a block or light change, a chunk that left, ...) waits this long
+/// without a new mark (when a flight goes on, the next row of chunks leaving drops it with its column) ...
+pub const SETTLE_QUIET_HIDDEN: std::time::Duration = std::time::Duration::from_millis(2500);
+/// ... or this long at most since its first mark, then it is compiled (the world may change every tick: lava, water).
+pub const SETTLE_MAX_HIDDEN: std::time::Duration = std::time::Duration::from_millis(5000);
+/// A section outside the window is never drawn and its mesh is dropped when the window reaches it (`setOrigin`): it waits parked; after this
+/// long it is marked anyway (a window that never comes).
+pub const PARK_MAX: std::time::Duration = std::time::Duration::from_millis(10_000);
+
 /// The most sections a column can have (`WorldBounds`: 8 below the core band, 16 in it, 16 above).
 pub const MAX_SY: usize = 40;
 
@@ -80,6 +153,8 @@ struct Column {
     mask: u64,
     /// `seq` of the marking of each dirty section (its place in `dirtyChunks`).
     seq: [u64; MAX_SY],
+    /// Why each dirty section was marked (counters).
+    cause: [Cause; MAX_SY],
 }
 
 /// How far (in columns) the far pick looks round the camera before it falls back to every column.
@@ -112,6 +187,25 @@ pub struct MeshQueue {
     touched: Option<Vec<Key>>,
     /// The fill gate (`fill_gate.rs`): None = off (vanilla's queue as it is).
     gate: Option<Gate>,
+    /// The cause the marks of the notice being made get, and the column whose arrival it is (its own sections are `Own`).
+    cause: Cause,
+    origin: Option<(i32, i32)>,
+    /// The lean marking (the performance layer, with the fill gate): sections of columns that are not loaded are not marked, and far re-marks out
+    /// of view settle (`SETTLE_*`). Off: vanilla's marking.
+    lean: bool,
+    /// Lean marking, with the radius the server sends known: a held section waits for the columns round it even when no chunk has arrived for a
+    /// moment (a flight into new land has pauses between the rows, and a section compiled in a pause was compiled again by the next chunk).
+    ring_always: bool,
+    /// Parts of the lean marking switched off (`MC_MESH_LEAN=-skip,-settle,-partial,-park,-ring`; bits 1, 2, 4, 8, 16): for finding which part a difference comes from.
+    lean_off: u8,
+    /// The columns the renderer's window holds, `(x0, x1, z0, z1)` (lean marking in a live world; None: no rule).
+    window: Option<(i32, i32, i32, i32)>,
+    /// The columns of the notice being made that are not loaded (lean only).
+    skip: Vec<(i32, i32)>,
+    /// The camera of the last `release_settled`.
+    cam: (f64, f64, f64),
+    /// Counters since the last `take_stats`.
+    stats: MarkStats,
     /// Tests: the clock `add` stamps held sections with.
     #[cfg(test)]
     fake_now: Option<std::time::Instant>,
@@ -120,10 +214,26 @@ pub struct MeshQueue {
 /// The sections the fill gate holds back, and when the last never-compiled section was marked.
 struct Gate {
     /// Held section -> (`seq` it was marked with, when).
-    held: HashMap<Key, (u64, std::time::Instant)>,
+    held: HashMap<Key, (u64, std::time::Instant, Cause)>,
     last_new: Option<std::time::Instant>,
     /// The radius (chunks) the server was last seen to send.
     confirmed: i32,
+    /// Compiled sections far away and out of view that were marked again: waiting for a quiet moment (lean marking).
+    settle: HashMap<Key, Settle>,
+    /// Sections of columns outside the window: `(cause, since)` (lean marking, a live world).
+    parked: HashMap<Key, (Cause, std::time::Instant)>,
+    parked_checked: Option<std::time::Instant>,
+    settle_checked: Option<std::time::Instant>,
+}
+
+/// A settling section: the `seq` of its first mark, when it was first and last marked, and why.
+struct Settle {
+    seq: u64,
+    first: std::time::Instant,
+    last: std::time::Instant,
+    cause: Cause,
+    /// Marked by an arrival: waits for the columns round it.
+    ring: bool,
 }
 
 /// The bounds `RenderChunk.setOrigin` computes: the section grown by 6 blocks (`float` 6.0).
@@ -148,6 +258,15 @@ impl MeshQueue {
             cull_step: 0,
             touched: None,
             gate: None,
+            cause: Cause::Other,
+            origin: None,
+            lean: false,
+            ring_always: false,
+            lean_off: 0,
+            window: None,
+            skip: Vec::new(),
+            cam: (0.0, 0.0, 0.0),
+            stats: MarkStats::default(),
             #[cfg(test)]
             fake_now: None,
         }
@@ -157,13 +276,26 @@ impl MeshQueue {
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn set_gate(&mut self, on: bool) {
         if on {
-            self.gate.get_or_insert_with(|| Gate { held: HashMap::default(), last_new: None, confirmed: 0 });
+            self.gate.get_or_insert_with(|| Gate { held: HashMap::default(), last_new: None, confirmed: 0, settle: HashMap::default(), settle_checked: None, parked: HashMap::default(), parked_checked: None });
         } else if let Some(g) = self.gate.take() {
             // (what was held is dirty like any other)
-            let mut held: Vec<(Key, u64)> = g.held.into_iter().map(|(k, v)| (k, v.0)).collect();
+            let mut held: Vec<(Key, u64, Cause)> = g.held.into_iter().map(|(k, v)| (k, v.0, v.2)).collect();
             held.sort_by_key(|h| h.1);
-            for (k, seq) in held {
-                self.insert_dirty(k, seq);
+            for (k, seq, cause) in held {
+                self.insert_dirty(k, seq, cause);
+            }
+            let mut settling: Vec<(Key, u64, Cause)> = g.settle.into_iter().map(|(k, v)| (k, v.seq, v.cause)).collect();
+            settling.sort_by_key(|h| h.1);
+            for (k, seq, cause) in settling {
+                self.insert_dirty(k, seq, cause);
+            }
+            let mut parked: Vec<(Key, Cause)> = g.parked.into_iter().map(|(k, v)| (k, v.0)).collect();
+            parked.sort_by_key(|p| p.0);
+            for (k, cause) in parked {
+                let seq = self.next_seq;
+                if self.insert_dirty(k, seq, cause) {
+                    self.next_seq += 1;
+                }
             }
         }
     }
@@ -211,33 +343,33 @@ impl MeshQueue {
         if g.held.is_empty() {
             return 0;
         }
-        let mut go: Vec<(u64, Key)> = Vec::new();
+        let mut go: Vec<(u64, Key, Cause)> = Vec::new();
         // (a column's answer is the same for its sections)
         let mut ring: HashMap<(i32, i32), bool> = HashMap::default();
-        for (&key, &(seq, since)) in &g.held {
+        for (&key, &(seq, since, cause)) in &g.held {
             let d2 = Self::squared_distance(key, cam);
             if d2 <= 256.0 || now.duration_since(since) >= max_hold {
-                go.push((seq, key));
+                go.push((seq, key, cause));
                 continue;
             }
             if !limits.releases((d2 as f64).sqrt(), self.is_visible(key)) {
                 continue;
             }
-            let ready = !limits.flow
+            let ready = !(limits.flow || self.ring_always)
                 || *ring.entry((key.0, key.2)).or_insert_with(|| (-1..=1).all(|dz| (-1..=1).all(|dx| ring_ready(key.0 + dx, key.2 + dz))));
             if ready {
-                go.push((seq, key));
+                go.push((seq, key, cause));
             }
         }
         // (the list's order is the order of the marks)
         go.sort_unstable_by_key(|t| t.0);
         if let Some(g) = self.gate.as_mut() {
-            for &(_, k) in &go {
+            for &(_, k, _) in &go {
                 g.held.remove(&k);
             }
         }
-        for &(seq, k) in &go {
-            self.insert_dirty(k, seq);
+        for &(seq, k, cause) in &go {
+            self.insert_dirty(k, seq, cause);
         }
         go.len()
     }
@@ -280,6 +412,8 @@ impl MeshQueue {
         self.state.clear();
         if let Some(g) = self.gate.as_mut() {
             g.held.clear();
+            g.settle.clear();
+            g.parked.clear();
         }
     }
 
@@ -320,6 +454,14 @@ impl MeshQueue {
         self.state.get(&(key.0, key.2)).is_none_or(|c| !self.in_span(key.1) || c[self.iy(key.1)].visible)
     }
 
+    /// The cause a mark of `key` gets in the notice being made.
+    fn cause_for(&self, key: Key) -> Cause {
+        match (self.cause, self.origin) {
+            (Cause::Neighbour, Some((x, z))) if (key.0, key.2) == (x, z) => Cause::Own,
+            (c, _) => c,
+        }
+    }
+
     /// Marks one render chunk dirty unless it is.
     fn add(&mut self, key: Key) {
         if let Some(t) = self.touched.as_mut() {
@@ -327,38 +469,243 @@ impl MeshQueue {
         }
         assert!(self.in_span(key.1), "a render chunk's y index is one of the world's sections");
         let sy = self.iy(key.1);
+        let cause = self.cause_for(key);
+        // (lean marking: a section of a column that is not loaded compiles to nothing; it is marked only to drop a mesh it still has)
+        if self.lean && self.lean_off & 1 == 0 && !self.skip.is_empty() && self.skip.contains(&(key.0, key.2)) && !self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled && !c[sy].layers_empty) {
+            self.stats.skipped += 1;
+            return;
+        }
+        // (lean marking, a live world: a section outside the window is never drawn, and `setOrigin` drops its mesh when the window reaches it; it waits)
+        if self.lean && self.gate.is_some() && self.window.is_some_and(|w| !Self::in_rect(w, key.0, key.2)) && Self::squared_distance(key, self.cam) > 256.0 {
+            let now = self.now();
+            if let Some(g) = self.gate.as_mut() {
+                if g.parked.insert(key, (cause, now)).is_none() {
+                    self.stats.parked += 1;
+                }
+            }
+            return;
+        }
         if self.gate.is_some() {
             // the fill gate: a section that was never compiled waits (`fill_gate.rs`); anything else is marked as vanilla does
             let dirty = self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> sy & 1 != 0);
             if dirty {
+                self.stats.merged[cause as usize] += 1;
                 return;
             }
             if self.gate.as_ref().is_some_and(|g| g.held.contains_key(&key)) {
+                self.stats.merged[cause as usize] += 1;
                 return;
             }
-            if !self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled) {
-                #[cfg(test)]
-                let now = self.fake_now.unwrap_or_else(std::time::Instant::now);
-                #[cfg(not(test))]
-                let now = std::time::Instant::now();
+            let compiled = self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled);
+            let now = self.now();
+            let settles = Self::settles(cause, self.is_visible(key));
+            // (a section settling: another mark only renews its wait, unless it must go now)
+            if let Some(st) = self.gate.as_mut().and_then(|g| g.settle.get_mut(&key)) {
+                if compiled && settles {
+                    st.last = now;
+                    st.ring |= Self::needs_ring(cause);
+                    self.stats.settle_merged += 1;
+                    return;
+                }
+                let (seq, c) = (st.seq, st.cause);
+                if let Some(g) = self.gate.as_mut() {
+                    g.settle.remove(&key);
+                }
+                if compiled {
+                    self.insert_dirty(key, seq, c);
+                    return;
+                }
+            }
+            if !compiled {
                 let seq = self.next_seq;
                 self.next_seq += 1;
                 if let Some(g) = self.gate.as_mut() {
-                    g.held.insert(key, (seq, now));
+                    g.held.insert(key, (seq, now, cause));
                     g.last_new = Some(now);
                 }
+                self.stats.marks[cause as usize] += 1;
                 crate::mesh_order_log::held(key);
+                return;
+            }
+            if self.lean && self.lean_off & 2 == 0 && settles && Self::squared_distance(key, self.cam) > 256.0 {
+                let seq = self.next_seq;
+                self.next_seq += 1;
+                if let Some(g) = self.gate.as_mut() {
+                    g.settle.insert(key, Settle { seq, first: now, last: now, cause, ring: Self::needs_ring(cause) });
+                }
+                self.stats.marks[cause as usize] += 1;
+                self.stats.settled += 1;
                 return;
             }
         }
         let seq = self.next_seq;
-        if self.insert_dirty(key, seq) {
+        if self.insert_dirty(key, seq, cause) {
             self.next_seq += 1;
+            self.stats.marks[cause as usize] += 1;
+        } else {
+            self.stats.merged[cause as usize] += 1;
         }
     }
 
+    /// The clock the gate stamps with (tests: a fake one).
+    fn now(&self) -> std::time::Instant {
+        #[cfg(test)]
+        let t = self.fake_now.unwrap_or_else(std::time::Instant::now);
+        #[cfg(not(test))]
+        let t = std::time::Instant::now();
+        t
+    }
+
+    /// Whether a mark of this cause may wait for a quiet moment when the section is far away: out of view, a neighbouring chunk, a chunk that
+    /// left, biome cells, bands, a block or a light change of the world; in view, only the first four (a block change in view is compiled at
+    /// once). Never a section's own chunk, the audit, a reload.
+    fn settles(cause: Cause, visible: bool) -> bool {
+        if visible {
+            matches!(cause, Cause::Neighbour | Cause::Unload | Cause::Biome | Cause::Bands)
+        } else {
+            matches!(cause, Cause::Neighbour | Cause::Unload | Cause::Biome | Cause::Bands | Cause::Block | Cause::Light)
+        }
+    }
+
+    fn in_rect(w: (i32, i32, i32, i32), x: i32, z: i32) -> bool {
+        x >= w.0 && x <= w.1 && z >= w.2 && z <= w.3
+    }
+
+    /// The window the renderer holds (None: no rule). The parked sections the new window holds are marked now.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn set_window(&mut self, now: std::time::Instant, w: Option<(i32, i32, i32, i32)>) {
+        self.window = w.filter(|_| self.lean && self.lean_off & 8 == 0);
+        let Some(g) = self.gate.as_ref() else { return };
+        if g.parked.is_empty() || g.parked_checked.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(20)) {
+            return;
+        }
+        let go: Vec<(Key, Cause)> = g.parked.iter().filter(|(k, (_, since))| self.window.is_none_or(|w| Self::in_rect(w, k.0, k.2)) || now.saturating_duration_since(*since) >= PARK_MAX).map(|(k, v)| (*k, v.0)).collect();
+        if let Some(g) = self.gate.as_mut() {
+            g.parked_checked = Some(now);
+            for (k, _) in &go {
+                g.parked.remove(k);
+            }
+        }
+        self.stats.unparked += go.len() as u64;
+        // (the window is not consulted for these: they were parked outside it and it holds them now, or the wait is over)
+        let saved = (self.window.take(), self.cause, self.origin.take());
+        for (k, cause) in go {
+            self.cause = cause;
+            self.add(k);
+        }
+        (self.window, self.cause, self.origin) = saved;
+    }
+
+    /// The sections parked outside the window.
+    pub fn parked_len(&self) -> usize {
+        self.gate.as_ref().map_or(0, |g| g.parked.len())
+    }
+
+    /// Whether the cause is the arrival of data round the section (the columns that are still to come mark it again).
+    fn needs_ring(cause: Cause) -> bool {
+        matches!(cause, Cause::Neighbour | Cause::Biome | Cause::Bands)
+    }
+
+    /// See `lean_off`.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn set_lean_off(&mut self, bits: u8) {
+        self.lean_off = bits;
+    }
+
+    /// See `ring_always` (only in effect with lean marking).
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn set_ring_always(&mut self, on: bool) {
+        self.ring_always = on && self.lean && self.lean_off & 16 == 0;
+    }
+
+    /// Lean marking on or off (the performance layer's fill gate must be on too; `set_gate`).
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn set_lean(&mut self, on: bool) {
+        self.lean = on;
+    }
+
+    /// Moves the settling sections that are quiet, waited `SETTLE_MAX_HIDDEN` (shorter in view) or came within 16 blocks of `cam` into the dirty list, with the
+    /// `seq` of their first mark. Returns how many. Called once a frame (it looks at the sections at most every 5 ms).
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn release_settled(&mut self, now: std::time::Instant, cam: (f64, f64, f64), ring_ready: &dyn Fn(i32, i32) -> bool) -> usize {
+        self.cam = cam;
+        let Some(g) = self.gate.as_ref() else { return 0 };
+        if g.settle.is_empty() || g.settle_checked.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(5)) {
+            return 0;
+        }
+        let mut go: Vec<(u64, Key, Cause)> = Vec::new();
+        // (a column's answer is the same for its sections)
+        let mut ring: HashMap<(i32, i32), bool> = HashMap::default();
+        for (&key, st) in &g.settle {
+            let visible = self.is_visible(key);
+            // (in view the wait is short; a section that came into view has waited longer than that already)
+            let (quiet, most) = match (st.ring, visible) {
+                (true, _) => (SETTLE_RING_MAX, SETTLE_RING_MAX),
+                (false, true) => (SETTLE_QUIET_VISIBLE, SETTLE_MAX_VISIBLE),
+                (false, false) => (SETTLE_QUIET_HIDDEN, SETTLE_MAX_HIDDEN),
+            };
+            let waited = now.saturating_duration_since(st.first);
+            let why = if Self::squared_distance(key, cam) <= 256.0 {
+                0
+            } else if waited >= most {
+                1
+            } else if st.ring {
+                // the arrivals round it are all in: nothing more will mark it
+                if *ring.entry((key.0, key.2)).or_insert_with(|| (-1..=1).all(|dz| (-1..=1).all(|dx| ring_ready(key.0 + dx, key.2 + dz)))) {
+                    2
+                } else {
+                    255
+                }
+            } else if now.saturating_duration_since(st.last) >= quiet {
+                3
+            } else {
+                255
+            };
+            if why != 255 {
+                crate::mesh_order_log::settled(why, waited.as_millis(), key, st.cause as u8, visible);
+                go.push((st.seq, key, st.cause));
+            }
+        }
+        go.sort_unstable_by_key(|t| t.0);
+        if let Some(g) = self.gate.as_mut() {
+            g.settle_checked = Some(now);
+            for &(_, k, _) in &go {
+                g.settle.remove(&k);
+            }
+        }
+        for &(seq, k, cause) in &go {
+            self.insert_dirty(k, seq, cause);
+        }
+        self.stats.settle_released += go.len() as u64;
+        go.len()
+    }
+
+    /// Where a section waits (`MC_MESH_VERIFY`): "dirty", "held", "settling", "parked" or "-".
+    pub fn pending(&self, key: Key) -> &'static str {
+        if self.in_span(key.1) && self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> self.iy(key.1) & 1 != 0) {
+            "dirty"
+        } else if let Some(g) = self.gate.as_ref() {
+            if g.held.contains_key(&key) {
+                "held"
+            } else if g.settle.contains_key(&key) {
+                "settling"
+            } else if g.parked.contains_key(&key) {
+                "parked"
+            } else {
+                "-"
+            }
+        } else {
+            "-"
+        }
+    }
+
+    /// The sections settling.
+    pub fn settling_len(&self) -> usize {
+        self.gate.as_ref().map_or(0, |g| g.settle.len())
+    }
+
     /// Puts a section into the dirty list with the given `seq` unless it is in it; whether it was put.
-    fn insert_dirty(&mut self, key: Key, seq: u64) -> bool {
+    fn insert_dirty(&mut self, key: Key, seq: u64, cause: Cause) -> bool {
         use std::collections::hash_map::Entry;
         let sy = self.iy(key.1);
         match self.col_index.entry((key.0, key.2)) {
@@ -367,6 +714,7 @@ impl MeshQueue {
                 if c.mask >> sy & 1 == 0 {
                     c.mask |= 1 << sy;
                     c.seq[sy] = seq;
+                    c.cause[sy] = cause;
                     self.dirty_count += 1;
                     return true;
                 }
@@ -377,11 +725,131 @@ impl MeshQueue {
                 v.insert(self.cols.len() as u32);
                 let mut seqs = [0; MAX_SY];
                 seqs[sy] = seq;
-                self.cols.push(Column { x: key.0, z: key.2, mask: 1 << sy, seq: seqs });
+                let mut causes = [Cause::Other; MAX_SY];
+                causes[sy] = cause;
+                self.cols.push(Column { x: key.0, z: key.2, mask: 1 << sy, seq: seqs, cause: causes });
                 self.dirty_count += 1;
                 true
             }
         }
+    }
+
+    /// A picked section leaves the dirty list: counted as a first compile or a re-mesh, by the cause that marked it.
+    fn remove_picked(&mut self, key: Key) {
+        let iy = self.iy(key.1);
+        let i = self.col_index[&(key.0, key.2)] as usize;
+        let cause = self.cols[i].cause[iy] as usize;
+        if self.state.get(&(key.0, key.2)).is_some_and(|c| c[iy].compiled) {
+            self.stats.redo[cause] += 1;
+        } else {
+            self.stats.first[cause] += 1;
+        }
+        self.remove(key);
+    }
+
+    /// The counters since the last call.
+    pub fn take_stats(&mut self) -> MarkStats {
+        std::mem::take(&mut self.stats)
+    }
+
+    /// The notice of a block change or a light change at a position (the 3 x 3 x 3 box of sections round it); `loaded(x, z)`: whether the
+    /// world has the chunk (lean marking leaves the sections of the others out).
+    pub fn notify_position_as(&mut self, x: i32, y: i32, z: i32, cause: Cause, loaded: &dyn Fn(i32, i32) -> bool) {
+        self.with_skip(x >> 4, z >> 4, loaded, |q| q.with_cause(cause, None, |q| q.notify_position(x, y, z)));
+    }
+
+    /// `notify_chunk` of a chunk that arrived; `loaded` as for `notify_position_as`.
+    pub fn notify_chunk_arrived(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+        crate::mesh_order_log::notice('A', cx, cz);
+        self.with_skip(cx, cz, loaded, |q| q.notify_chunk(cx, cz));
+    }
+
+    /// A partial chunk update (a packet with `full` false): the sections of `mask` were rewritten. Lean marking marks them with the sections
+    /// round them (a mesh reads only the blocks and light up to a block beyond its own section); otherwise it is the whole 3 x 3 columns of a new chunk.
+    pub fn notify_chunk_updated(&mut self, cx: i32, cz: i32, mask: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+        if !self.lean || self.lean_off & 4 != 0 {
+            return self.notify_chunk_arrived(cx, cz, loaded);
+        }
+        crate::mesh_order_log::notice('P', cx, cz);
+        self.with_skip(cx, cz, loaded, |q| {
+            q.with_cause(Cause::Neighbour, Some((cx, cz)), |q| {
+                for sy in 0..16 {
+                    if mask >> sy & 1 != 0 {
+                        q.notify_region((cx * 16, sy * 16, cz * 16), (cx * 16 + 15, sy * 16 + 15, cz * 16 + 15));
+                    }
+                }
+            })
+        });
+    }
+
+    /// `notify_chunk` of a chunk that left. Lean marking: the column's own sections are not compiled to nothing, the ones with a mesh are
+    /// returned for the caller to drop it (`replace(key, None)`), the others have nothing to drop; the loaded columns round it are marked.
+    pub fn notify_chunk_unloaded(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) -> Vec<Key> {
+        crate::mesh_order_log::notice('U', cx, cz);
+        let cleared = if self.lean && self.lean_off & 1 == 0 && !loaded(cx, cz) { self.clear_column(cx, cz) } else { Vec::new() };
+        self.with_skip(cx, cz, loaded, |q| q.with_cause(Cause::Unload, None, |q| q.notify_chunk_inner(cx, cz)));
+        cleared
+    }
+
+    /// `notify_chunk` of a column's new biome cells.
+    pub fn notify_chunk_biomes(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool) {
+        crate::mesh_order_log::notice('B', cx, cz);
+        self.with_skip(cx, cz, loaded, |q| q.with_cause(Cause::Biome, None, |q| q.notify_chunk_inner(cx, cz)));
+    }
+
+    /// A column that is not loaded any more: its dirty, held and settling sections go, the ones whose mesh is not empty are flagged compiled and
+    /// empty (the caller drops their meshes) and returned.
+    fn clear_column(&mut self, cx: i32, cz: i32) -> Vec<Key> {
+        let mut out = Vec::new();
+        let (min, n) = (self.sy_min, self.sy_count);
+        for sy in 0..n {
+            let key = (cx, sy + min, cz);
+            if self.col_index.get(&(cx, cz)).is_some_and(|&i| self.cols[i as usize].mask >> sy & 1 != 0) {
+                self.remove(key);
+                self.stats.dropped_dirty += 1;
+            }
+            if let Some(g) = self.gate.as_mut() {
+                self.stats.dropped_held += g.held.remove(&key).is_some() as u64;
+                self.stats.dropped_settled += g.settle.remove(&key).is_some() as u64;
+                g.parked.remove(&key);
+            }
+            if let Some(c) = self.state.get_mut(&(cx, cz)) {
+                let st = &mut c[sy as usize];
+                if st.compiled && !st.layers_empty {
+                    st.layers_empty = true;
+                    out.push(key);
+                }
+            }
+        }
+        out
+    }
+
+    /// Runs `f` with the not loaded columns round `(cx, cz)` named (lean marking).
+    fn with_skip(&mut self, cx: i32, cz: i32, loaded: &dyn Fn(i32, i32) -> bool, f: impl FnOnce(&mut Self)) {
+        if self.lean && self.lean_off & 1 == 0 {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    if !loaded(cx + dx, cz + dz) {
+                        self.skip.push((cx + dx, cz + dz));
+                    }
+                }
+            }
+        }
+        f(self);
+        self.skip.clear();
+    }
+
+    /// `mark_section` of a section the terrain audit lost.
+    pub fn mark_section_audit(&mut self, key: Key) {
+        self.with_cause(Cause::Audit, None, |q| q.add(key));
+    }
+
+    fn with_cause(&mut self, cause: Cause, origin: Option<(i32, i32)>, f: impl FnOnce(&mut Self)) {
+        let saved = (self.cause, self.origin);
+        self.cause = cause;
+        self.origin = origin;
+        f(self);
+        (self.cause, self.origin) = saved;
     }
 
     /// A section leaves the dirty list (it is dirty).
@@ -411,12 +879,19 @@ impl MeshQueue {
             .filter(|c| gone(c.x, c.z))
             .flat_map(|c| (0..n).filter(move |&sy| c.mask >> sy & 1 != 0).map(move |sy| (c.x, sy + min, c.z)))
             .collect();
+        self.stats.dropped_dirty += dirty.len() as u64;
         for k in dirty {
             self.remove(k);
         }
         self.state.retain(|&(x, z), _| !gone(x, z));
         if let Some(g) = self.gate.as_mut() {
+            let before = g.held.len();
             g.held.retain(|k, _| !gone(k.0, k.2));
+            self.stats.dropped_held += (before - g.held.len()) as u64;
+            let before = g.settle.len();
+            g.settle.retain(|k, _| !gone(k.0, k.2));
+            self.stats.dropped_settled += (before - g.settle.len()) as u64;
+            g.parked.retain(|k, _| !gone(k.0, k.2));
         }
     }
 
@@ -548,6 +1023,10 @@ impl MeshQueue {
     /// A chunk column appeared (the client's `Packet51MapChunk` handler: `notifyRegionChanged(cx << 4, 0, cz << 4, +15, 256, +15)`; a world with
     /// bands: the whole column).
     pub fn notify_chunk(&mut self, cx: i32, cz: i32) {
+        self.with_cause(Cause::Neighbour, Some((cx, cz)), |q| q.notify_chunk_inner(cx, cz));
+    }
+
+    fn notify_chunk_inner(&mut self, cx: i32, cz: i32) {
         let (lo, hi) = (self.sy_min * 16, (self.sy_min + self.sy_count) * 16);
         self.notify_region((cx * 16, lo, cz * 16), (cx * 16 + 15, hi, cz * 16 + 15));
     }
@@ -555,6 +1034,10 @@ impl MeshQueue {
     /// WG-D6: the band sections of a column came or went: the sections below and above the core band are marked, with the core sections next
     /// to them (their top and bottom faces read the band's blocks and light). Nothing in a world without bands.
     pub fn notify_bands(&mut self, cx: i32, cz: i32) {
+        self.with_cause(Cause::Bands, None, |q| q.notify_bands_inner(cx, cz));
+    }
+
+    fn notify_bands_inner(&mut self, cx: i32, cz: i32) {
         let (x0, z0) = (cx * 16, cz * 16);
         if self.sy_min < 0 {
             self.notify_region((x0, self.sy_min * 16, z0), (x0 + 15, -1, z0 + 15));
@@ -711,6 +1194,7 @@ impl MeshQueue {
         let st = &mut self.state.entry((key.0, key.2)).or_default()[iy];
         st.compiled = true;
         st.layers_empty = layers_empty;
+        self.stats.empty += layers_empty as u64;
     }
 
     /// `RenderChunk.squaredDistanceToCenter(camera)`, in `float`.
@@ -787,7 +1271,7 @@ impl MeshQueue {
         let mut out = sorted;
         out.extend(far);
         for &k in &out {
-            self.remove(k);
+            self.remove_picked(k);
         }
         (out, self.dirty_count == 0)
     }
@@ -926,7 +1410,7 @@ impl MeshQueue {
             far_count = 1;
         }
         for &k in &out {
-            self.remove(k);
+            self.remove_picked(k);
         }
         (out, total == near_count + far_count)
     }
@@ -1767,5 +2251,242 @@ mod tests {
         assert!(on > 0.99, "the gate makes it radial ({on} against {off})");
         assert!(slack > 0.97 && slack > off + 0.03, "the slack keeps most of it ({slack})");
         assert!(vanilla > 0.99, "vanilla's backlog is radial ({vanilla})");
+    }
+
+    // ---- lean marking (mesh-waste)
+
+    /// The culling flag of a section (cull retests a visible one only every 16th pass).
+    fn set_vis(m: &mut MeshQueue, key: Key, on: bool) {
+        for _ in 0..16 {
+            m.cull(std::iter::once(key), |_| on);
+        }
+    }
+
+    fn lean_q() -> MeshQueue {
+        let mut m = q();
+        m.set_gate(true);
+        m.set_lean(true);
+        m
+    }
+
+    /// An arrival marks the 3 x 3 columns; the ones that are not loaded compile to nothing and are left out (lean), unless lean is off.
+    #[test]
+    fn lean_marking_leaves_out_the_columns_that_are_not_loaded() {
+        let only_own = |x: i32, z: i32| (x, z) == (0, 0);
+        let mut lean = lean_q();
+        lean.notify_chunk_arrived(0, 0, &only_own);
+        assert_eq!(lean.held_len(), 16, "only the arrived column's sections");
+        assert_eq!(lean.take_stats().skipped, 8 * 18, "(a notice's box reaches the sections below and above the column too: 18 marks a column)");
+        let mut plain = q();
+        plain.set_gate(true);
+        plain.notify_chunk_arrived(0, 0, &only_own);
+        assert_eq!(plain.held_len(), 9 * 16, "lean off: vanilla marking");
+        // a block change at a chunk edge marks the loaded neighbour only
+        let mut lean = lean_q();
+        let both = |x: i32, z: i32| z == 0 && (x == 0 || x == 1);
+        lean.notify_position_as(15, 70, 5, Cause::Block, &both);
+        let mut keys: Vec<Key> = lean.gate.as_ref().unwrap().held.keys().copied().collect();
+        keys.sort();
+        assert!(!keys.is_empty() && keys.iter().all(|k| k.2 == 0 && (k.0 == 0 || k.0 == 1)), "{keys:?}");
+    }
+
+    /// A chunk that left: its sections with a mesh are handed back to drop it, nothing is compiled for them, and the loaded neighbours are re-marked.
+    #[test]
+    fn lean_unload_drops_the_meshes_of_the_column_and_marks_its_loaded_neighbours() {
+        let mut m = q();
+        for sy in 0..16 {
+            for col in [(0, 0), (1, 0)] {
+                m.mark_section((col.0, sy, col.1));
+            }
+        }
+        // compile everything the queue holds; sections 4 and 5 of column 0 have a mesh, the rest are empty
+        loop {
+            let (_, done) = m.take_next((8.0, 72.0, 8.0), false);
+            if done {
+                break;
+            }
+        }
+        for sy in 0..16 {
+            for col in [(0, 0), (1, 0)] {
+                m.compiled((col.0, sy, col.1), !(col.0 == 0 && (sy == 4 || sy == 5)));
+            }
+        }
+        m.set_gate(true);
+        m.set_lean(true);
+        let col1_only = |x: i32, z: i32| (x, z) == (1, 0);
+        let cleared = m.notify_chunk_unloaded(0, 0, &col1_only);
+        assert_eq!(cleared, vec![(0, 4, 0), (0, 5, 0)]);
+        assert!(m.section_is_empty((0, 4, 0)), "flagged empty: the mesh is gone");
+        assert_eq!(m.len() + m.settling_len(), 16, "column 1's sections (compiled before) are marked: dirty, or settling when far");
+        assert!((0..16).all(|sy| m.pending((1, sy, 0)) != "-" && m.pending((0, sy, 0)) == "-"));
+        assert!(m.notify_chunk_unloaded(0, 0, &col1_only).is_empty(), "nothing left to drop");
+        // lean off: the column is marked and compiled to nothing, as in vanilla
+        let mut v = q();
+        v.mark_section((0, 4, 0));
+        let _ = v.take_next((8.0, 72.0, 8.0), true);
+        v.compiled((0, 4, 0), false);
+        assert!(v.notify_chunk_unloaded(0, 0, &col1_only).is_empty());
+        assert!(v.is_dirty((0, 4, 0)));
+    }
+
+    /// A far section out of view, compiled before and marked again waits for a quiet moment (2.5 s without a mark), at most 5 s; one in view or
+    /// within 16 blocks goes at once.
+    #[test]
+    fn a_far_section_out_of_view_settles_before_it_is_compiled_again() {
+        let t0 = now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let cam = (8.0, 72.0, 8.0);
+        let all = |_: i32, _: i32| true;
+        let far = (10, 4, 10);
+        let mut m = q();
+        m.mark_section(far);
+        let _ = m.take_next(cam, false);
+        m.compiled(far, false);
+        m.set_gate(true);
+        m.set_lean(true);
+        m.fake_now = Some(t0);
+        set_vis(&mut m, far, false);
+        assert!(!m.is_visible(far));
+        m.release_settled(t0, cam, &all);
+        // marked again: settling, not dirty
+        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        assert!(!m.is_dirty(far) && m.settling_len() >= 1);
+        assert_eq!(m.release_settled(at(100), cam, &all), 0);
+        // another mark renews the wait
+        m.fake_now = Some(at(250));
+        m.notify_position_as(160, 70, 160, Cause::Light, &all);
+        assert_eq!(m.release_settled(at(400), cam, &all), 0, "150 ms since the last mark");
+        let n = m.settling_len();
+        assert_eq!(m.release_settled(at(2800), cam, &all), n, "quiet for 2550 ms");
+        assert!(m.is_dirty(far) && m.settling_len() == 0);
+        // marks every 100 ms: released at 5 s whatever
+        let _ = m.take_next(cam, false);
+        m.compiled(far, false);
+        set_vis(&mut m, far, false);
+        for k in 0..49 {
+            m.fake_now = Some(at(1000 + k * 100));
+            m.notify_position_as(160, 70, 160, Cause::Block, &all);
+            assert_eq!(m.release_settled(at(1000 + k * 100 + 50), cam, &all), 0, "k {k}");
+        }
+        assert!(m.release_settled(at(1000 + 5000), cam, &all) >= 1, "SETTLE_MAX_HIDDEN");
+        // it comes into view while it settles: the short wait applies (120 ms quiet)
+        let _ = m.take_next(cam, false);
+        m.compiled(far, false);
+        set_vis(&mut m, far, false);
+        m.fake_now = Some(at(9000));
+        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        assert!(m.settling_len() >= 1);
+        set_vis(&mut m, far, true);
+        assert_eq!(m.release_settled(at(9060), cam, &all), 0, "60 ms since the mark");
+        assert!(m.release_settled(at(9130), cam, &all) >= 1, "it came into view, quiet for 130 ms");
+        // in view: a neighbour's arrival settles shortly, a block change does not
+        let _ = m.take_next(cam, false);
+        m.compiled(far, false);
+        set_vis(&mut m, far, true);
+        m.fake_now = Some(at(9500));
+        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        assert!(m.is_dirty(far) && m.settling_len() == 0, "a block change in view is compiled at once");
+        let _ = m.take_next(cam, false);
+        m.compiled(far, false);
+        m.notify_chunk_arrived(9, 10, &all);
+        assert!(!m.is_dirty(far) && m.settling_len() >= 1, "a neighbour's arrival waits");
+        // ... until the columns round it are there (a column still to come: not yet), at most SETTLE_RING_MAX
+        let missing = |x: i32, z: i32| (x, z) != (11, 11);
+        assert_eq!(m.release_settled(at(9560), cam, &missing), 0);
+        assert_eq!(m.release_settled(at(10900), cam, &missing), 0, "1.4 s, the column has not come");
+        assert!(m.release_settled(at(11100), cam, &missing) >= 1, "SETTLE_RING_MAX");
+        let _ = m.take_next(cam, false);
+        m.compiled(far, false);
+        m.fake_now = Some(at(12000));
+        m.notify_chunk_arrived(9, 10, &all);
+        assert!(!m.is_dirty(far) && m.settling_len() >= 1);
+        assert!(m.release_settled(at(12010), cam, &all) >= 1, "the ring is complete: nothing more will mark it");
+        // pruned with its column
+        let _ = m.take_next(cam, false);
+        m.compiled(far, false);
+        set_vis(&mut m, far, false);
+        m.fake_now = Some(at(13000));
+        m.notify_position_as(160, 70, 160, Cause::Block, &all);
+        assert!(m.settling_len() >= 1);
+        m.prune_columns(|x, z| (x, z) == (10, 10));
+        assert_eq!(m.settling_len(), 0);
+        assert_eq!(m.release_settled(at(16000), cam, &all), 0);
+        // a near section is never put to settle
+        let near = (0, 4, 0);
+        let mut n = q();
+        n.mark_section(near);
+        let _ = n.take_next(cam, false);
+        n.compiled(near, false);
+        n.set_gate(true);
+        n.set_lean(true);
+        set_vis(&mut n, near, false);
+        n.release_settled(t0, cam, &all);
+        n.notify_position_as(8, 70, 8, Cause::Block, &all);
+        assert!(n.is_dirty(near) && n.settling_len() == 0);
+    }
+
+    /// A partial update marks the sections of its mask and the ones round them, not the 3 x 3 columns of a new chunk (lean), and the whole
+    /// 3 x 3 columns without lean.
+    #[test]
+    fn a_partial_chunk_update_marks_only_the_neighbourhood_of_its_sections() {
+        let all = |_: i32, _: i32| true;
+        let mut m = q();
+        m.notify_chunk_updated(0, 0, 1 << 5, &all);
+        assert_eq!(m.len(), 9 * 16, "lean off: the 3 x 3 columns, every section");
+        let mut lean = lean_q();
+        lean.notify_chunk_updated(0, 0, 1 << 5, &all);
+        let mut held: Vec<Key> = lean.gate.as_ref().unwrap().held.keys().copied().collect();
+        held.sort();
+        assert_eq!(held.len(), 27, "sections 4, 5, 6 of the 3 x 3 columns");
+        assert!(held.iter().all(|k| (4..=6).contains(&k.1) && (-1..=1).contains(&k.0) && (-1..=1).contains(&k.2)));
+        // two far apart sections of the mask
+        let mut lean = lean_q();
+        lean.notify_chunk_updated(2, 2, 1 | 1 << 9, &all);
+        assert!(lean.held_len() > 0 && lean.held_len() <= 2 * 27);
+        // an empty mask marks nothing
+        let mut lean = lean_q();
+        lean.notify_chunk_updated(2, 2, 0, &all);
+        assert_eq!(lean.held_len(), 0);
+    }
+
+    /// Sections of columns outside the renderer's window (never drawn, their meshes dropped when the window reaches them) wait parked; the window
+    /// moving over them marks them (a live world only: without a window nothing waits).
+    #[test]
+    fn sections_outside_the_window_wait_until_it_holds_them() {
+        let t0 = now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let all = |_: i32, _: i32| true;
+        let mut m = lean_q();
+        m.fake_now = Some(t0);
+        m.set_window(t0, Some((-2, 2, -2, 2)));
+        m.notify_chunk_arrived(5, 0, &all);
+        assert_eq!((m.held_len(), m.len(), m.parked_len()), (0, 0, 9 * 16), "the 3 x 3 columns are outside the window");
+        // the window moves on: columns 4 and 5 are in it now (3 rows of them), column 6 is not
+        m.set_window(at(10), Some((1, 5, -2, 2)));
+        assert_eq!((m.held_len(), m.parked_len()), (6 * 16, 3 * 16));
+        // no window (not a live world): nothing waits, and what waited is marked
+        m.set_window(at(40), None);
+        assert_eq!(m.parked_len(), 0);
+        m.notify_chunk_arrived(9, 9, &all);
+        assert_eq!(m.parked_len(), 0);
+        // a parked section that the window never reaches is marked after PARK_MAX
+        let mut m = lean_q();
+        m.fake_now = Some(t0);
+        m.set_window(t0, Some((-2, 2, -2, 2)));
+        m.notify_chunk_arrived(5, 0, &all);
+        m.set_window(at(5_000), Some((-2, 2, -2, 2)));
+        assert_eq!(m.parked_len(), 9 * 16);
+        m.set_window(at(11_000), Some((-2, 2, -2, 2)));
+        assert_eq!((m.parked_len(), m.held_len()), (0, 9 * 16));
+        // a near section is not parked, and a column that is gone is forgotten
+        let mut m = lean_q();
+        m.fake_now = Some(t0);
+        m.set_window(t0, Some((50, 51, 50, 51)));
+        m.notify_chunk_arrived(0, 0, &all);
+        assert!(m.held_len() > 0, "the camera is at the origin: the sections within 16 blocks go on");
+        m.notify_chunk_arrived(7, 7, &all);
+        assert!(m.parked_len() > 0);
+        m.prune_columns(|_, _| true);
+        assert_eq!(m.parked_len(), 0);
     }
 }

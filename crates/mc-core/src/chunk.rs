@@ -404,6 +404,9 @@ pub struct Chunk {
     /// Not vanilla (extension `worldgen`, WG-E1): the 3D biome cells, where a band biome replaces the column biome (saved as `MCRS.Biomes3D`).
     /// `None` = every cell is the column biome (always, without band rules).
     pub biome3d: Option<Box<crate::band_cells::BiomeCells>>,
+    /// Not vanilla (`bp_dust_dots`): the redstone dust cells the player switched to a cross, as `y << 8 | local z << 4 | local x` (y signed). A cell
+    /// is only a cross while a dust is there (`Chunk::cross_cells` drops the rest when saving). Saved as `MCRS.Cross` when not empty.
+    pub dust_cross: Vec<i32>,
     /// Not vanilla (HZ-1, the client's mesh-ahead check): the revision of this column in the world's chunk map. `ChunkLookup` gives a chunk a
     /// number nobody else has when it enters the map and bumps it on every `get_mut` (the only way to write a chunk in the map), so two
     /// reads of one chunk that show the same revision saw the same blocks, metadata, light, height map and biomes. Not saved, not compared.
@@ -411,6 +414,9 @@ pub struct Chunk {
 }
 
 pub use mc_worldgen_config::GenStamp;
+
+/// `MCRS.Cross` (`bp_dust_dots`): an int array of [`Chunk::dust_cross`] cells.
+const DUST_CROSS_KEY: &str = "MCRS.Cross";
 
 /// The key of the generation stamp compound.
 const GEN_STAMP_KEY: &str = "MCRS.Gen";
@@ -531,6 +537,7 @@ impl Chunk {
             gen_blended: false,
             ext: None,
             biome3d: None,
+            dust_cross: Vec::new(),
             rev: 0,
         }
     }
@@ -609,6 +616,43 @@ impl Chunk {
             }
         }
         c
+    }
+
+    /// `bp_dust_dots`: the packed form of a cell in [`Chunk::dust_cross`].
+    fn cross_key(x: i32, y: i32, z: i32) -> i32 {
+        (y << 8) | ((z & 15) << 4) | (x & 15)
+    }
+
+    /// Whether the redstone dust cell at local (x, z) and world y was switched to a cross (the block there is not looked at).
+    pub fn is_cross(&self, x: i32, y: i32, z: i32) -> bool {
+        !self.dust_cross.is_empty() && self.dust_cross.contains(&Self::cross_key(x, y, z))
+    }
+
+    /// Marks or clears the cross cell; whether the set changed.
+    pub fn set_cross(&mut self, x: i32, y: i32, z: i32, cross: bool) -> bool {
+        let k = Self::cross_key(x, y, z);
+        match (self.dust_cross.iter().position(|&c| c == k), cross) {
+            (None, true) => {
+                self.dust_cross.push(k);
+                true
+            }
+            (Some(i), false) => {
+                self.dust_cross.remove(i);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The cross cells as (local x, y, local z).
+    pub fn cross_positions(&self) -> Vec<(i32, i32, i32)> {
+        self.dust_cross.iter().map(|&k| (k & 15, k >> 8, (k >> 4) & 15)).collect()
+    }
+
+    /// The cells [`Chunk::dust_cross`] keeps for saving: only where a redstone dust still is (a cell whose block went while the switch was off is
+    /// dropped here).
+    fn cross_cells(&self) -> Vec<i32> {
+        self.dust_cross.iter().copied().filter(|&k| self.get_block(k & 15, k >> 8, (k >> 4) & 15) == 55).collect()
     }
 
     /// The block at local (x, z) and world y. The core band (0..256) is the old fast path; y outside it reads the extension bands (air outside
@@ -920,6 +964,10 @@ impl Chunk {
         }
         if let Some(cells) = &self.biome3d {
             nbt.put(crate::band_cells::CELLS_KEY, Nbt::List(cells.to_nbt()));
+        }
+        let cross = self.cross_cells();
+        if !cross.is_empty() {
+            nbt.put(DUST_CROSS_KEY, Nbt::IntArray(cross));
         }
         // No entities yet (loading refuses chunks that have them). Block entities in the map's order.
         nbt.put_key(crate::nbt_key!("Entities"), Nbt::List(NbtList::new()));
@@ -1688,6 +1736,9 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
     c.gen_blended = c.gen_stamp.is_some() && nbt.get_compound(GEN_STAMP_KEY).is_some_and(|g| g.get_int("Blended").is_some_and(|b| b != 0));
     if let Some(Nbt::List(l)) = nbt.get(crate::band_cells::CELLS_KEY) {
         c.biome3d = crate::band_cells::BiomeCells::from_nbt(l).map(Box::new);
+    }
+    if let Some(Nbt::IntArray(v)) = nbt.get(DUST_CROSS_KEY) {
+        c.dust_cross = v.clone();
     }
     let list = take_list(nbt, "Sections")?;
     let mut sections: [Option<Box<Section>>; 16] = Default::default();

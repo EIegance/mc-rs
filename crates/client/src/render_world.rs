@@ -808,6 +808,24 @@ impl WorldRenderer {
         self.window_sorted
     }
 
+    /// The columns the window holds, `(x0, x1, z0, z1)` inclusive (the window is a square of consecutive columns); None before it is placed.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn window_chunks(&self) -> Option<(i32, i32, i32, i32)> {
+        if !self.window_sorted || self.count_x <= 0 || self.count_z <= 0 || self.slots.is_empty() {
+            return None;
+        }
+        let (mut x0, mut x1, mut z0, mut z1) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for x in 0..self.count_x {
+            let o = self.slots.get(x as usize)?.origin.0 >> 4;
+            (x0, x1) = (x0.min(o), x1.max(o));
+        }
+        for z in 0..self.count_z {
+            let o = self.slots.get((z * self.sy_count * self.count_x) as usize)?.origin.2 >> 4;
+            (z0, z1) = (z0.min(o), z1.max(o));
+        }
+        Some((x0, x1, z0, z1))
+    }
+
     /// Whether the column `(cx, cz)` is one the window's slots hold now (`WorldRenderer.chunks`, as the last `sortChunks` placed
     /// them: the window is a torus, a slot holds the column whose origin is its own). The y of a slot is its index, so only the
     /// column matters.

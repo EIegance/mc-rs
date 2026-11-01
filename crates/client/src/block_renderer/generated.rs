@@ -237,6 +237,13 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 var23 = true;
             }
         }
+        // `bp_dust_dots`: a lone dust that was made a cross is drawn with all four arms (the whole cross texture)
+        if !var20 && !var21 && !var22 && !var23 && mc_core::bp_ext::render::is(mc_backports::Feature::DustDots) && self.world.dust_is_cross(x, y, z) {
+            var20 = true;
+            var21 = true;
+            var22 = true;
+            var23 = true;
+        }
         let mut var24: f32 = ((x + 0) as f32);
         let mut var25: f32 = ((x + 1) as f32);
         let mut var26: f32 = ((z + 0) as f32);

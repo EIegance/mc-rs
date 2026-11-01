@@ -167,11 +167,15 @@ pub enum Event {
     Respawn { dimension: i32, difficulty: i32, game_mode: i32 },
     Abilities { invulnerable: bool, flying: bool, allow_flying: bool, creative: bool, fly_speed: f32, walk_speed: f32 },
     ChunkLoaded(i32, i32),
+    /// A partial update of a loaded chunk: the sections of the mask (a bit per section) were rewritten.
+    ChunkUpdated(i32, i32, i32),
     ChunkUnloaded(i32, i32),
     /// WG-D6: the band sections of a column came or went (protocol v2): the render chunks above and below the core band are marked, not the core band's.
     BandsLoaded(i32, i32),
     /// `MCRS|Biomes` (WG-E2): the column's 3D biome cells arrived; its meshes read them for the tints.
     BiomesLoaded(i32, i32),
+    /// `MCRS|Dust` (`bp_dust_dots`): the redstone dust at the cell became a cross or a dot; the meshes round it are marked.
+    DustChanged(i32, i32, i32),
     /// `handleGameEvent` 4: `openScreen(new CreditsScreen())` (the way out of the End; its end answers with `ClientStatus 1`).
     Credits,
     /// The entity the player is riding changed (`attach`): the id, or -1.
@@ -623,6 +627,15 @@ impl Remote {
         let Some((bobber, hooked)) = data.and_then(mc_net::hook_channel::decode) else { return };
         if let Some(mc_core::entity::Entity::Bobber(b)) = self.entities.map.get_mut(&bobber).map(|r| &mut r.entity) {
             b.hooked_entity = (hooked >= 0).then_some(hooked as u64);
+        }
+    }
+
+    /// `MCRS|Dust` of the server (`bp_dust_dots`): a redstone dust cell is a cross (or a dot again). A message that is not known, or a cell in a chunk
+    /// this client does not have, is ignored.
+    fn dust_message(&mut self, data: Option<&[u8]>, world: &mut World, ev: &mut Vec<Event>) {
+        let Some((x, y, z, cross)) = data.and_then(mc_net::dust_channel::decode) else { return };
+        if world.dust_set_cell(x, y, z, cross) {
+            ev.push(Event::DustChanged(x, y, z));
         }
     }
 
@@ -1082,6 +1095,10 @@ impl Remote {
                         self.chunks_loaded += 1;
                         ev.push(Event::ChunkLoaded(x, z));
                     }
+                    Ok(chunks::ChunkEvent::Updated(x, z, mask)) => {
+                        self.chunks_loaded += 1;
+                        ev.push(Event::ChunkUpdated(x, z, mask));
+                    }
                     Ok(chunks::ChunkEvent::Unloaded(x, z)) => ev.push(Event::ChunkUnloaded(x, z)),
                     Ok(chunks::ChunkEvent::Ignored) => {}
                     Err(e) => self.note(format!("chunk {} {}: {e}", p.chunkX, p.chunkZ)),
@@ -1316,6 +1333,9 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_net::hook_channel::CHANNEL {
                     self.hook_message(p.data.as_deref());
+                }
+                if p.channel.to_string() == mc_net::dust_channel::CHANNEL {
+                    self.dust_message(p.data.as_deref(), world, ev);
                 }
                 if p.channel.to_string() == mc_net::hook_channel::BITE_CHANNEL {
                     self.bite_message(p.data.as_deref());
@@ -1612,6 +1632,7 @@ mod tests {
     use super::*;
 
     mod biome_tests;
+    mod dust_tests;
     mod proto2_tests;
 
     /// Packet 54 of a note block: the action for the game, and the note's particle for an instrument other than the harp - not for the harp
@@ -3101,9 +3122,10 @@ mod tests {
             loop {
                 for e in std::mem::take(&mut events) {
                     match e {
-                        Event::ChunkLoaded(x, z) | Event::ChunkUnloaded(x, z) => self.mesh.notify_chunk(x, z),
+                        Event::ChunkLoaded(x, z) | Event::ChunkUnloaded(x, z) | Event::ChunkUpdated(x, z, _) => self.mesh.notify_chunk(x, z),
                         Event::BandsLoaded(x, z) => self.mesh.notify_bands(x, z),
                         Event::BiomesLoaded(x, z) => self.mesh.notify_chunk(x, z),
+                        Event::DustChanged(x, y, z) => self.mesh.notify_position(x, y, z),
                         Event::Respawn { dimension, difficulty, .. } => {
                             if dimension != self.dimension {
                                 self.dimension = dimension;

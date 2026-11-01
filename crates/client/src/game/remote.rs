@@ -2092,14 +2092,33 @@ impl Game {
             Event::OpenSignEditor { action, x, y, z } => self.open_sign_editor(action, x, y, z),
             Event::ChunkLoaded(x, z) => {
                 // the chunk packet's notifyRegionChanged over the whole column
-                self.mesh.notify_chunk(x, z);
+                let chunks = self.world.as_ref().map(|w| w.chunk_map());
+                let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
+                self.mesh.notify_chunk_arrived(x, z, &loaded);
+            }
+            Event::ChunkUpdated(x, z, mask) => {
+                // a partial update: the sections it rewrote and the ones round them (lean marking; else the whole column as for a new chunk)
+                let chunks = self.world.as_ref().map(|w| w.chunk_map());
+                let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
+                self.mesh.notify_chunk_updated(x, z, mask, &loaded);
             }
             Event::ChunkUnloaded(x, z) => {
-                self.mesh.notify_chunk(x, z);
+                let chunks = self.world.as_ref().map(|w| w.chunk_map());
+                let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
+                // (lean marking: the meshes of the column are dropped at once, not compiled to nothing)
+                for key in self.mesh.notify_chunk_unloaded(x, z, &loaded) {
+                    self.renderer.replace(key, None);
+                }
             }
             Event::BiomesLoaded(x, z) => {
                 // (WG-E2) the tints of the column's blocks (and the columns beside it) read the new cells
-                self.mesh.notify_chunk(x, z);
+                let chunks = self.world.as_ref().map(|w| w.chunk_map());
+                let loaded = |x: i32, z: i32| chunks.is_none_or(|c| c.contains_key(&(x, z)));
+                self.mesh.notify_chunk_biomes(x, z, &loaded);
+            }
+            Event::DustChanged(x, y, z) => {
+                // (`bp_dust_dots`) the dust's own mesh
+                self.mesh.notify_position(x, y, z);
             }
             Event::BandsLoaded(x, z) => {
                 // (WG-D6) the band sections of the column, and the core sections next to them

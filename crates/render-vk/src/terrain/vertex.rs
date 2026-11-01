@@ -31,10 +31,10 @@
 //! Quads stay in the mesher's order (a layer's quads are drawn in the order vanilla's display list draws them: translucent blending and
 //! equal-depth ties depend on it); each quad is classified by its facing, and the layer keeps the mask of facings it has.
 //!
-//! **Facing buckets (VK10).** The opaque / cut-out layer (0) is stored sorted by facing, stable inside a facing: `+X +Y +Z -X -Y -Z`, then
-//! the quads that are not axis-aligned. A bucket is one contiguous range, so a section's back-facing buckets are skipped by not drawing their
+//! **Facing buckets (VK10).** The opaque / cut-out layer (0) is stored sorted by facing, stable inside a facing, in the order of [`BUCKET_FACING`] (HZ-5: `+X +Z`, the
+//! quads that are not axis-aligned, `+Y -Z -X -Y`). A bucket is one contiguous range, so a section's back-facing buckets are skipped by not drawing their
 //! range (GL culls those quads anyway: exact). The translucent layer keeps the mesher's order (blending depends on it) and lives whole in
-//! the last bucket. Each layer also keeps its vertices' bounds (the frustum test) and, per axis-aligned facing, the nearest plane of its
+//! [`UNDEFINED_BUCKET`]. Each layer also keeps its vertices' bounds (the frustum test) and, per axis-aligned facing, the nearest plane of its
 //! quads (the back-face test).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,30 +133,82 @@ pub fn set_palette_encoding(on: bool) {
     ENCODE_PALETTE.store(on, Ordering::Relaxed);
 }
 
-/// Buckets of a bucketed layer. 0..7: the cut-out quads (alpha tested), `+X +Y +Z -X -Y -Z` and the quads that are not axis-aligned
-/// ([`UNDEFINED_BUCKET`]); 7..13 ([`SOLID_FIRST`] + facing): the solid quads of the six axis-aligned facings (SOD-10, see `solid`), drawn without the alpha
-/// test. Without the split (`vk_solid_split` off, or a section the order guard keeps whole) the last six are empty.
+/// Buckets of a bucketed layer. 0..7: the cut-out quads (alpha tested), one bucket per facing and one for the quads that are not axis-aligned
+/// ([`UNDEFINED_BUCKET`]), in the order of [`BUCKET_FACING`]; 7..13 ([`SOLID_FIRST`] + position in [`SOLID_FACING`]): the solid quads of the six axis-aligned
+/// facings (SOD-10, see `solid`), drawn without the alpha test, in the same order. Without the split (`vk_solid_split` off, or a section the order guard keeps
+/// whole) the last six are empty.
 pub const BUCKETS: usize = Facing::COUNT + 6;
+
+/// The facing ([`Facing`] as a number) stored at each position of the seven cut-out buckets: `+X +Z other +Y -Z -X -Y` (HZ-5). A section draws the buckets that
+/// face the eye, which are one of `+X / -X`, one of `+Y / -Y`, one of `+Z / -Z` and the quads that are not axis-aligned; in this order those are mostly 1 or 2
+/// runs of touching buckets (one draw command each) where the old `+X +Y +Z -X -Y -Z other` made 2 to 4. Averaged over the eight octants and a camera that sees
+/// the tops more often than the undersides (so about 70 % `+Y`) it is 1.8 commands a section against 2.25, and no order does better. Buckets of different
+/// facings are never coplanar, so a different order between them is the same picture (`solid` takes the order into account for the pairs that could tie).
+pub const BUCKET_FACING: [u8; Facing::COUNT] = [0, 2, 6, 1, 5, 3, 4];
+/// The facings of the six solid buckets: the same order without the not axis-aligned quads (which are never solid).
+pub const SOLID_FACING: [u8; 6] = [0, 2, 1, 5, 3, 4];
+
+const fn pack(t: &[u8]) -> u32 {
+    let mut w = 0u32;
+    let mut i = 0;
+    while i < t.len() {
+        w |= (t[i] as u32) << (4 * i);
+        i += 1;
+    }
+    w
+}
+
+/// [`BUCKET_FACING`] and [`SOLID_FACING`] packed four bits a position, which is how the culling shader reads them (`BUCKET_FACINGS`, `SOLID_FACINGS` there).
+pub const BUCKET_FACING_PACKED: u32 = pack(&BUCKET_FACING);
+pub const SOLID_FACING_PACKED: u32 = pack(&SOLID_FACING);
+
+/// The position among the seven cut-out buckets of the quads that face `facing` ([`Facing`] as a number), which is also their place in the draw order.
+pub const fn bucket_pos(facing: usize) -> usize {
+    let mut i = 0;
+    while i < Facing::COUNT {
+        if BUCKET_FACING[i] as usize == facing {
+            return i;
+        }
+        i += 1;
+    }
+    panic!("not a facing")
+}
+
 /// The bucket of the quads that are not axis-aligned, and of the whole translucent layer.
-pub const UNDEFINED_BUCKET: usize = 6;
-/// The first solid bucket (the `+X` one).
+pub const UNDEFINED_BUCKET: usize = bucket_pos(Facing::Undefined as usize);
+/// The first solid bucket.
 pub const SOLID_FIRST: usize = Facing::COUNT;
+
+/// The bucket of the cut-out (`solid` false) or the solid quads that face `facing` (an axis-aligned one for the solid ones).
+pub const fn bucket_of(facing: usize, solid: bool) -> usize {
+    if !solid {
+        return bucket_pos(facing);
+    }
+    let mut i = 0;
+    while i < SOLID_FACING.len() {
+        if SOLID_FACING[i] as usize == facing {
+            return SOLID_FIRST + i;
+        }
+        i += 1;
+    }
+    panic!("no solid bucket")
+}
 
 /// The facing (0..7, [`Facing`]) the quads of bucket `b` have.
 pub const fn bucket_facing(b: usize) -> usize {
     if b >= SOLID_FIRST {
-        b - SOLID_FIRST
+        SOLID_FACING[b - SOLID_FIRST] as usize
     } else {
-        b
+        BUCKET_FACING[b] as usize
     }
 }
 
-/// The buckets of a layer with only cut-out quads: `cut` are the first seven.
+/// The buckets of a layer with only cut-out quads: `cut` are the quads per facing (in [`Facing`] order, the last the not axis-aligned ones).
 pub const fn cutout_buckets(cut: [u32; Facing::COUNT]) -> [u32; BUCKETS] {
     let mut b = [0; BUCKETS];
     let mut i = 0;
     while i < Facing::COUNT {
-        b[i] = cut[i];
+        b[bucket_pos(i)] = cut[i];
         i += 1;
     }
     b
@@ -425,10 +477,10 @@ pub fn compact_with_map(data: &[u32], vertex_count: i32, mode: u32, textured: bo
             let candidate = facing != Facing::Undefined && alpha == 255 && textured && map.rect_opaque(uv_lo[0], uv_hi[0], uv_lo[1], uv_hi[1]);
             let ext = |k: usize| (corners.iter().map(|p| p[k]).min().unwrap_or(0), corners.iter().map(|p| p[k]).max().unwrap_or(0));
             let (x, y, z) = (ext(0), ext(1), ext(2));
-            boxes.push(super::solid::QuadBox { bucket: facing as u8, lo: [x.0, y.0, z.0], hi: [x.1, y.1, z.1], candidate, exact });
+            boxes.push(super::solid::QuadBox { bucket: bucket_pos(facing as usize) as u8, lo: [x.0, y.0, z.0], hi: [x.1, y.1, z.1], candidate, exact });
         }
         if bucket {
-            facings.push(facing as u8);
+            facings.push(bucket_pos(facing as usize) as u8);
             let f = facing as usize;
             if f < 6 {
                 let plane = corners[0][f % 3];
@@ -454,7 +506,7 @@ pub fn compact_with_map(data: &[u32], vertex_count: i32, mode: u32, textured: bo
     if !boxes.is_empty() {
         for (f, solid) in facings.iter_mut().zip(super::solid::solid_flags(&boxes)) {
             if solid {
-                *f += SOLID_FIRST as u8;
+                *f = bucket_of(bucket_facing(*f as usize), true) as u8;
             }
         }
     }
@@ -691,6 +743,47 @@ mod tests {
     }
 
     #[test]
+    fn the_bucket_order_is_one_place_per_facing_and_the_shader_has_the_same() {
+        let mut seen = [false; Facing::COUNT];
+        for (pos, &f) in BUCKET_FACING.iter().enumerate() {
+            assert!(!std::mem::replace(&mut seen[f as usize], true), "facing {f} twice");
+            assert_eq!(bucket_pos(f as usize), pos);
+            assert_eq!(bucket_facing(pos), f as usize);
+            assert_eq!(bucket_of(f as usize, false), pos);
+        }
+        assert_eq!(bucket_facing(UNDEFINED_BUCKET), Facing::Undefined as usize);
+        // the solid buckets: the same order, the not axis-aligned quads left out
+        let solid: Vec<u8> = BUCKET_FACING.iter().copied().filter(|&f| f != Facing::Undefined as u8).collect();
+        assert_eq!(solid, SOLID_FACING.to_vec());
+        for (i, &f) in SOLID_FACING.iter().enumerate() {
+            assert_eq!((bucket_of(f as usize, true), bucket_facing(SOLID_FIRST + i)), (SOLID_FIRST + i, f as usize));
+        }
+        let wgsl = include_str!("../../shaders/terrain_cull.wgsl");
+        assert!(wgsl.contains(&format!("const BUCKET_FACINGS: u32 = {BUCKET_FACING_PACKED:#x}u;")), "the shader's table is {BUCKET_FACING_PACKED:#x}");
+        assert!(wgsl.contains(&format!("const SOLID_FACINGS: u32 = {SOLID_FACING_PACKED:#x}u;")), "the shader's solid table is {SOLID_FACING_PACKED:#x}");
+    }
+
+    #[test]
+    fn quads_of_all_facings_are_stored_in_the_bucket_order() {
+        // one quad per facing, in the old order +X +Y +Z -X -Y -Z and a plant last; the tag (red) is the facing's number
+        let tagged = |f: u8, p: [[f32; 3]; 4]| quad(p, [[0.0; 2]; 4], [f, 0, 0, 255], (0, 0));
+        let data: Vec<u32> = [
+            tagged(0, [[3., 1., 1.], [3., 0., 1.], [3., 0., 0.], [3., 1., 0.]]),
+            tagged(1, up(2., 3.)),
+            tagged(2, [[1., 1., 3.], [0., 1., 3.], [0., 0., 3.], [1., 0., 3.]]),
+            tagged(3, [[2., 1., 0.], [2., 0., 0.], [2., 0., 1.], [2., 1., 1.]]),
+            tagged(4, [[0., 2., 1.], [0., 2., 0.], [1., 2., 0.], [1., 2., 1.]]),
+            tagged(5, [[1., 0., 2.], [0., 0., 2.], [0., 1., 2.], [1., 1., 2.]]),
+            tagged(6, plant()),
+        ]
+        .concat();
+        let c = compact_with(&data, 28, GL_QUADS, true, true, true, true);
+        assert_eq!(c.bucket_quads, [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(tags(&c), BUCKET_FACING.to_vec(), "+X +Z other +Y -Z -X -Y");
+        assert_eq!(tags(&c), vec![0, 2, 6, 1, 5, 3, 4]);
+    }
+
+    #[test]
     fn quads_inside_opaque_sprites_go_to_the_solid_buckets_in_the_mesher_order() {
         let map = solid_map();
         // mesher order: cut-out +Y (1, transparent tile), solid +Y (2), solid -Y (3), a plant (4, opaque tile but not axis-aligned), solid +Y (5),
@@ -709,12 +802,12 @@ mod tests {
         assert_eq!(c.quads, 7);
         // cut-out: +Y (1, 6, 7) and the plant (4); solid: +Y (2, 5) and -Y (3)
         let mut want = [0u32; BUCKETS];
-        want[Facing::PosY as usize] = 3;
+        want[bucket_of(Facing::PosY as usize, false)] = 3;
         want[UNDEFINED_BUCKET] = 1;
-        want[SOLID_FIRST + Facing::PosY as usize] = 2;
-        want[SOLID_FIRST + Facing::NegY as usize] = 1;
+        want[bucket_of(Facing::PosY as usize, true)] = 2;
+        want[bucket_of(Facing::NegY as usize, true)] = 1;
         assert_eq!(c.bucket_quads, want);
-        assert_eq!(tags(&c), vec![1, 6, 7, 4, 2, 5, 3]);
+        assert_eq!(tags(&c), vec![4, 1, 6, 7, 2, 5, 3]);
         // the planes and the facing mask cover the solid quads too (the back-face test is per facing)
         assert_eq!(c.planes[Facing::PosY as usize], 3 * 1024);
         assert_eq!(c.planes[Facing::NegY as usize], 2 * 1024);
@@ -722,7 +815,7 @@ mod tests {
         // the same quads without a map: all cut-out, the order the layer always had
         let plain = solid_layer(&data, None);
         assert_eq!(plain.bucket_quads, cutout_buckets([0, 5, 0, 0, 1, 0, 1]));
-        assert_eq!(tags(&plain), vec![1, 2, 5, 6, 7, 3, 4]);
+        assert_eq!(tags(&plain), vec![4, 1, 2, 5, 6, 7, 3]);
         assert_eq!((plain.planes, plain.bounds_min, plain.bounds_max, plain.facing_mask), (c.planes, c.bounds_min, c.bounds_max, c.facing_mask));
         // the bytes are the same quads: sorted they are equal
         let sorted = |l: &CompactLayer| {
@@ -742,27 +835,27 @@ mod tests {
         // the cut-out overlay (alpha 128) first, then the solid quad on the same plane, then a solid quad elsewhere: the pair stays in its order
         let data: Vec<u32> = [up_at(4., 5., 4., OPAQUE_UV, [1, 0, 0, 128]), up_at(4., 5., 4., OPAQUE_UV, [2, 0, 0, 255]), up_at(8., 7., 4., OPAQUE_UV, [3, 0, 0, 255])].concat();
         let c = solid_layer(&data, Some(&map));
-        assert_eq!(c.bucket_quads[Facing::PosY as usize], 2);
-        assert_eq!(c.bucket_quads[SOLID_FIRST + Facing::PosY as usize], 1);
+        assert_eq!(c.bucket_quads[bucket_of(Facing::PosY as usize, false)], 2);
+        assert_eq!(c.bucket_quads[bucket_of(Facing::PosY as usize, true)], 1);
         assert_eq!(tags(&c), vec![1, 2, 3]);
         // the solid quad first and the overlay after it: both keep their order, the solid one is solid
         let data: Vec<u32> = [up_at(4., 5., 4., OPAQUE_UV, [2, 0, 0, 255]), up_at(4., 5., 4., OPAQUE_UV, [1, 0, 0, 128]), up_at(8., 7., 4., OPAQUE_UV, [3, 0, 0, 255])].concat();
         let c = solid_layer(&data, Some(&map));
-        assert_eq!(c.bucket_quads[Facing::PosY as usize], 1);
-        assert_eq!(c.bucket_quads[SOLID_FIRST + Facing::PosY as usize], 2);
+        assert_eq!(c.bucket_quads[bucket_of(Facing::PosY as usize, false)], 1);
+        assert_eq!(c.bucket_quads[bucket_of(Facing::PosY as usize, true)], 2);
         assert_eq!(tags(&c), vec![1, 2, 3]);
         // the overlay a block above: they do not touch
         let data: Vec<u32> = [up_at(4., 6., 4., OPAQUE_UV, [1, 0, 0, 128]), up_at(4., 5., 4., OPAQUE_UV, [2, 0, 0, 255])].concat();
-        assert_eq!(solid_layer(&data, Some(&map)).bucket_quads[SOLID_FIRST + Facing::PosY as usize], 1);
+        assert_eq!(solid_layer(&data, Some(&map)).bucket_quads[bucket_of(Facing::PosY as usize, true)], 1);
         // a neighbour in the same plane meets the cut-out quad in a whole edge: they cannot tie, it is solid
         let data: Vec<u32> = [up_at(4., 5., 4., OPAQUE_UV, [1, 0, 0, 128]), up_at(5., 5., 4., OPAQUE_UV, [2, 0, 0, 255])].concat();
-        assert_eq!(solid_layer(&data, Some(&map)).bucket_quads[SOLID_FIRST + Facing::PosY as usize], 1);
+        assert_eq!(solid_layer(&data, Some(&map)).bucket_quads[bucket_of(Facing::PosY as usize, true)], 1);
         // half a block over it they can: it stays behind
         let data: Vec<u32> = [up_at(4., 5., 4., OPAQUE_UV, [1, 0, 0, 128]), up_at(5.5, 5., 4., OPAQUE_UV, [2, 0, 0, 255]), up_at(4.5, 5., 4., OPAQUE_UV, [3, 0, 0, 255])].concat();
-        assert_eq!(solid_layer(&data, Some(&map)).bucket_quads[SOLID_FIRST + Facing::PosY as usize], 1, "4.5..5.5 overlaps the cut-out quad and stays behind it, 5.5..6.5 does not touch it");
+        assert_eq!(solid_layer(&data, Some(&map)).bucket_quads[bucket_of(Facing::PosY as usize, true)], 1, "4.5..5.5 overlaps the cut-out quad and stays behind it, 5.5..6.5 does not touch it");
         // a corner that is not on the 1/1024 grid cannot be trusted to be the neighbour's: it stays behind too
         let data: Vec<u32> = [up_at(4., 5., 4., OPAQUE_UV, [1, 0, 0, 128]), up_at(5.0003, 5., 4., OPAQUE_UV, [2, 0, 0, 255])].concat();
-        assert_eq!(solid_layer(&data, Some(&map)).bucket_quads[SOLID_FIRST + Facing::PosY as usize], 0);
+        assert_eq!(solid_layer(&data, Some(&map)).bucket_quads[bucket_of(Facing::PosY as usize, true)], 0);
     }
 
     #[test]
@@ -778,8 +871,8 @@ mod tests {
         ]
         .concat();
         let c = solid_layer(&data, Some(&map));
-        assert_eq!(c.bucket_quads[Facing::PosY as usize], 4);
-        assert_eq!(c.bucket_quads[SOLID_FIRST + Facing::PosY as usize], 1);
+        assert_eq!(c.bucket_quads[bucket_of(Facing::PosY as usize, false)], 4);
+        assert_eq!(c.bucket_quads[bucket_of(Facing::PosY as usize, true)], 1);
         assert_eq!(tags(&c), vec![1, 2, 3, 4, 5]);
     }
 
@@ -790,8 +883,8 @@ mod tests {
             [tagged(up(0., 5.), 1), tagged(up(4., 3.), 2), tagged(down(0., 0.), 3), tagged(plant(), 4), tagged(up(8., 7.), 5), tagged(down(2., 1.), 6)].concat();
         let c = compact_with(&data, 24, GL_QUADS, true, true, true, true);
         assert_eq!(c.quads, 6);
-        // +Y first (1, 2, 5), then -Y (3, 6), then the unaligned plant
-        assert_eq!(tags(&c), vec![1, 2, 5, 3, 6, 4]);
+        // the unaligned plant first, then +Y (1, 2, 5), then -Y (3, 6)
+        assert_eq!(tags(&c), vec![4, 1, 2, 5, 3, 6]);
         assert_eq!(c.bucket_quads, cutout_buckets([0, 3, 0, 0, 2, 0, 1]));
         assert_eq!(c.bucket_quads.iter().sum::<u32>(), c.quads);
         // the planes: the smallest y of the +Y quads (3), the largest y of the -Y ones (1)

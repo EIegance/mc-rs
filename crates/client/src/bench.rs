@@ -17,6 +17,8 @@ struct State {
     warm: i32,
     spin: i32,
     fly: i32,
+    /// Ticks the path stays at its start after the flight (`tail`; 0: the client leaves at once).
+    tail: i32,
     speed: f64,
     fly_yaw: f64,
     /// The flight goes out for half of `fly` and comes back.
@@ -53,6 +55,7 @@ fn parse(text: &str) -> State {
         warm: get("warm", 1200.0) as i32,
         spin: get("spin", 200.0) as i32,
         fly: get("fly", 400.0) as i32,
+        tail: get("tail", 0.0) as i32,
         speed: get("speed", 0.5),
         fly_yaw: get("flyyaw", -90.0),
         back: get("back", 0.0) != 0.0,
@@ -98,7 +101,7 @@ pub fn next_pose() -> Option<(Pose, bool)> {
     let s = g.as_mut()?;
     s.ticks += 1;
     let bt = s.ticks - SETTLE;
-    if bt >= s.warm + s.spin + s.fly + 2 {
+    if bt >= s.warm + s.spin + s.fly + s.tail + 2 {
         s.done = true;
     }
     let first = !s.synced;

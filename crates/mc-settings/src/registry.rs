@@ -825,6 +825,9 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_sponge", BackportBuilding, "Modern Sponges", "Sponges soak up water around them and turn wet; a furnace or the Nether dries them.")
         .integrated("bp-sponge")
         .at(U::Backports, "Building"),
+    bp("bp_dust_dots", BackportBuilding, "Redstone Dust Dots", "Right-click a lone redstone dust to switch it between a dot, which powers only down, and a cross.")
+        .integrated("bp-dust-dots")
+        .at(U::Backports, "Building"),
     // ---- Backports > Gameplay ----
     bp("bp_more_stats", BackportGameplay, "More Statistics", "Counts items picked up and dropped, mobs killed, and the modern general statistics.")
         .integrated("bp-more-stats")
@@ -852,6 +855,9 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Backports, "Gameplay"),
     bp("bp_boats", BackportGameplay, "Modern Boats", "Boats steer with A/D and go with W/S, move smoothly and do not break on a bump; one rider, player or animal.")
         .integrated("bp-boats")
+        .at(U::Backports, "Gameplay"),
+    bp("bp_baby_zombies", BackportGameplay, "Baby Zombie Drops", "Baby zombies, zombie pigmen and zombie villagers drop their loot, what they picked up, and experience, as adults do.")
+        .integrated("bp-baby-zombies")
         .at(U::Backports, "Gameplay"),
     // ---- Backports > New Blocks ----
     bp("bp_inverted_detector", NewBlocks, "Inverted Detectors", "Right-clicking a daylight detector inverts it: it is strongest at night.")

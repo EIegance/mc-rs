@@ -85,31 +85,67 @@ fn client_layer_on() -> bool {
 /// The fill budget (chunk-load-speed): while a fill is running (many sections waiting) `update_chunks` meshes for a time budget
 /// of the main thread per frame instead of the vanilla count (one `compileChunks` call at "max" frame rate, the rest of a cap's
 /// 8 ms otherwise, which a slow frame has spent already). With the meshes made ahead a call costs ~0.1 ms (integrate and upload),
-/// so the budget is some 50 sections a frame whatever the frame rate. Which sections are picked, in which order, is unchanged
-/// (`take_next`), and with nothing waiting the vanilla deadline is used as before.
+/// so the budget is 15 to 60 sections a frame. The budget is a share of the frame (1.5 to 6 ms, `budget_ms`): a fast frame takes a small hitch,
+/// not 6 ms, and out-of-view sections get only a third of it once the ones in view are done. Which sections are picked, in which order, is
+/// unchanged (`take_next`), and with nothing waiting the vanilla deadline is used as before.
 mod fill_budget {
     use std::time::{Duration, Instant};
 
     /// Sections waiting (dirty + held) from which a fill is running.
     pub const BACKLOG: usize = 64;
-    /// The main-thread time one frame spends on meshing while a fill runs (ms). Frames stay far under 33 ms.
-    pub const BUDGET_MS: f64 = 6.0;
+    /// The most main-thread time one frame spends on meshing while a fill runs (ms). Frames stay far under 33 ms.
+    pub const MAX_BUDGET_MS: f64 = 6.0;
+    /// The least (ms): a fast frame (500 per second and more) takes a meshing hitch of this size, not the whole maximum (measured 2026-11-01: a 6 ms budget
+    /// made 1300 frames of 800 over 5 ms while flying into new terrain; 1.5 ms made 120, the fill reached the same share of its sections at the same second).
+    pub const MIN_BUDGET_MS: f64 = 1.5;
+    /// The share of a frame (its smoothed length) the meshing may take: a 60 fps frame gets the maximum, a 500 fps frame the minimum.
+    pub const SHARE: f64 = 0.4;
+    /// The part of the budget out-of-view sections may use in a frame: the sections in view are meshed first (`DirtyChunkSorter`), and once a call took
+    /// none, the frame is not spent on what nobody sees (the invisible ones follow in the next frames).
+    pub const INVISIBLE_SHARE: f64 = 0.35;
 
     thread_local! {
         /// A fill is running: from more than `BACKLOG` waiting until the queue is empty (so the tail of a fill is not left to one call a frame).
         static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The smoothed frame length (ms) and when `deadline` was last called.
+        static FRAME: std::cell::Cell<(f64, Option<Instant>)> = const { std::cell::Cell::new((16.0, None)) };
     }
 
-    /// The `renderTimeLimit` of this frame: the vanilla one (None: no limit, one call), pushed to at least `now + BUDGET_MS`
+    /// The meshing budget (ms) for frames of `frame_ms`: [`SHARE`] of the frame between the minimum and the maximum.
+    pub fn budget_ms(frame_ms: f64) -> f64 {
+        (frame_ms * SHARE).clamp(MIN_BUDGET_MS, MAX_BUDGET_MS)
+    }
+
+    /// The time out-of-view sections may use in a frame whose budget is `budget_ms` (ms).
+    pub fn invisible_ms(budget_ms: f64) -> f64 {
+        budget_ms * INVISIBLE_SHARE
+    }
+
+    /// The smoothed frame length (ms) after a frame that took `dt_ms` (a long pause counts as 100 ms).
+    pub fn smooth(prev_ms: f64, dt_ms: f64) -> f64 {
+        0.8 * prev_ms + 0.2 * dt_ms.min(100.0)
+    }
+
+    /// The time out-of-view sections may use in this frame's fill (ms), None when no fill is running.
+    pub fn invisible_budget() -> Option<f64> {
+        ACTIVE.get().then(|| invisible_ms(budget_ms(FRAME.get().0)))
+    }
+
+    /// The `renderTimeLimit` of this frame: the vanilla one (None: no limit, one call), pushed to at least `now + budget_ms(frame length)`
     /// while a fill runs (`waiting` sections in the queue).
     pub fn deadline(vanilla: Option<Instant>, now: Instant, waiting: usize) -> Option<Instant> {
+        let (mut frame_ms, last) = FRAME.get();
+        if let Some(t) = last {
+            frame_ms = smooth(frame_ms, now.saturating_duration_since(t).as_secs_f64() * 1000.0);
+        }
+        FRAME.set((frame_ms, Some(now)));
         let mut active = ACTIVE.get();
-        let d = deadline_with(&mut active, vanilla, now, waiting);
+        let d = deadline_with(&mut active, vanilla, now, waiting, budget_ms(frame_ms));
         ACTIVE.set(active);
         d
     }
 
-    fn deadline_with(active: &mut bool, vanilla: Option<Instant>, now: Instant, waiting: usize) -> Option<Instant> {
+    fn deadline_with(active: &mut bool, vanilla: Option<Instant>, now: Instant, waiting: usize, budget_ms: f64) -> Option<Instant> {
         if waiting == 0 {
             *active = false;
         } else if waiting > BACKLOG {
@@ -118,7 +154,7 @@ mod fill_budget {
         if !*active {
             return vanilla;
         }
-        let floor = now + Duration::from_secs_f64(BUDGET_MS / 1000.0);
+        let floor = now + Duration::from_secs_f64(budget_ms / 1000.0);
         Some(vanilla.map_or(floor, |v| v.max(floor)))
     }
 
@@ -136,11 +172,12 @@ mod fill_budget {
             let min_frame = 1000.0 / fps;
             let mut last_render_end = 0.0f64;
             let mut active = false;
+            let mut frame_ms = 16.0f64;
             while left > 0 {
                 let frame_start = now;
                 now += render_ms;
                 let vanilla = capped.then(|| at(last_render_end + 1000.0 / 120.0));
-                let dl = deadline_with(&mut active, vanilla, at(now), left);
+                let dl = deadline_with(&mut active, vanilla, at(now), left, budget_ms(frame_ms));
                 loop {
                     now += call_ms;
                     left -= 1;
@@ -155,6 +192,7 @@ mod fill_budget {
                 last_render_end = now;
                 now = now.max(frame_start + min_frame);
                 worst = worst.max(now - frame_start);
+                frame_ms = smooth(frame_ms, now - frame_start);
             }
             (now / 1000.0, worst)
         }
@@ -163,10 +201,10 @@ mod fill_budget {
         fn nothing_waiting_is_vanilla() {
             let now = Instant::now();
             let mut a = false;
-            assert_eq!(deadline_with(&mut a, None, now, 0), None);
-            assert_eq!(deadline_with(&mut a, None, now, BACKLOG), None);
+            assert_eq!(deadline_with(&mut a, None, now, 0, 6.0), None);
+            assert_eq!(deadline_with(&mut a, None, now, BACKLOG, 6.0), None);
             let v = now + Duration::from_millis(3);
-            assert_eq!(deadline_with(&mut a, Some(v), now, 10), Some(v));
+            assert_eq!(deadline_with(&mut a, Some(v), now, 10, 6.0), Some(v));
         }
 
         #[test]
@@ -174,13 +212,31 @@ mod fill_budget {
             let now = Instant::now();
             let floor = now + Duration::from_millis(6);
             let mut a = false;
-            assert_eq!(deadline_with(&mut a, None, now, 500), Some(floor));
-            assert_eq!(deadline_with(&mut a, Some(now - Duration::from_millis(40)), now, 500), Some(floor), "a spent cap budget");
+            assert_eq!(deadline_with(&mut a, None, now, 500, 6.0), Some(floor));
+            assert_eq!(deadline_with(&mut a, Some(now - Duration::from_millis(40)), now, 500, 6.0), Some(floor), "a spent cap budget");
             let late = now + Duration::from_millis(8);
-            assert_eq!(deadline_with(&mut a, Some(late), now, 500), Some(late), "a cap with more left keeps it");
-            assert_eq!(deadline_with(&mut a, None, now, 3), Some(floor), "the tail of a fill keeps it");
-            assert_eq!(deadline_with(&mut a, None, now, 0), None, "an empty queue ends it");
-            assert_eq!(deadline_with(&mut a, None, now, 3), None);
+            assert_eq!(deadline_with(&mut a, Some(late), now, 500, 6.0), Some(late), "a cap with more left keeps it");
+            assert_eq!(deadline_with(&mut a, None, now, 3, 6.0), Some(floor), "the tail of a fill keeps it");
+            assert_eq!(deadline_with(&mut a, None, now, 0, 6.0), None, "an empty queue ends it");
+            assert_eq!(deadline_with(&mut a, None, now, 3, 6.0), None);
+            // a fast frame gets the small budget
+            assert_eq!(deadline_with(&mut a, None, now, 500, budget_ms(1.7)), Some(now + Duration::from_secs_f64(MIN_BUDGET_MS / 1000.0)));
+        }
+
+        #[test]
+        fn the_budget_follows_the_frame_between_its_bounds() {
+            assert_eq!(budget_ms(1.7), MIN_BUDGET_MS, "600 fps");
+            assert_eq!(budget_ms(16.7), MAX_BUDGET_MS, "60 fps");
+            assert_eq!(budget_ms(100.0), MAX_BUDGET_MS);
+            assert!((budget_ms(8.0) - 3.2).abs() < 1e-9, "125 fps");
+            assert!(invisible_ms(budget_ms(1.7)) < 0.6 && invisible_ms(MAX_BUDGET_MS) < 2.2);
+            // the smoothed length follows the frames and a pause does not run away
+            let mut f = 16.0;
+            for _ in 0..40 {
+                f = smooth(f, 2.0);
+            }
+            assert!((f - 2.0).abs() < 0.05);
+            assert!(smooth(2.0, 5000.0) <= 0.8 * 2.0 + 0.2 * 100.0 + 1e-9);
         }
 
         #[test]
@@ -193,8 +249,8 @@ mod fill_budget {
             let t_old = n as f64 / 30.0; // one section a frame at 30 fps
             eprintln!("fill {n}: 30 fps {t_slow:.2} s (longest frame {w_slow:.1} ms), 200 fps {t_fast:.2} s ({w_fast:.1} ms), unlimited {t_unl:.2} s; old 30 fps {t_old:.0} s");
             assert!(t_slow < 4.0, "30 fps: {t_slow}");
-            assert!(t_fast < 1.5, "200 fps: {t_fast}");
-            assert!(t_unl < 1.5, "unlimited: {t_unl}");
+            assert!(t_fast < 2.5, "200 fps: {t_fast}");
+            assert!(t_unl < 2.5, "unlimited: {t_unl}");
             assert!(t_slow < 4.0 * t_fast + 0.5, "a slow frame rate is not far behind a fast one");
             assert!(w_slow < 33.5 && w_fast < 33.5, "frames stay under 33 ms: {w_slow} {w_fast}");
         }
@@ -1125,10 +1181,11 @@ impl Game {
     }
 
     fn tick_inner(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
+        self.verify_meshes_at();
         self.sync_span();
         // RENDER-AUDIT: the sections the native terrain lost are meshed again
         for key in self.renderer.poll_audit() {
-            self.mesh.mark_section(key);
+            self.mesh.mark_section_audit(key);
         }
         self.update_band_sky();
         if self.age % PRUNE_TICKS == 0 {
@@ -1794,7 +1851,13 @@ impl Game {
         crate::mesh_order_log::camera(self.pos);
         // the performance layer's fill gate (`fill_gate.rs`): the never-compiled sections that may be compiled now join the queue
         #[cfg(feature = "perf-layer")]
-        self.release_held(cam, frustum);
+        {
+            // (lean marking in a live world: the sections of columns outside the renderer's window wait until it holds them)
+            let window = if self.remote.is_some() { self.renderer.window_chunks() } else { None };
+            self.mesh.set_window(std::time::Instant::now(), window);
+            self.release_held(cam, frustum);
+            self.release_settled_sections();
+        }
         #[cfg(not(feature = "perf-layer"))]
         let _ = (cam, frustum);
         crate::mesh_order_log::queue(self.mesh.len(), self.mesh.held_len());
@@ -1912,11 +1975,15 @@ impl Game {
         let Some(w) = self.world.as_mut() else { return };
         let dirty = std::mem::take(&mut w.dirty);
         let light = std::mem::take(&mut w.light_dirty);
+        let chunks = w.chunk_map();
+        let loaded = |x: i32, z: i32| chunks.contains_key(&(x, z));
         for (x, y, z) in dirty {
-            self.mesh.notify_position(x, y, z);
+            crate::mesh_order_log::changed(1, x, y, z);
+            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block, &loaded);
         }
         for (x, y, z) in light {
-            self.mesh.notify_position(x, y, z);
+            crate::mesh_order_log::changed(2, x, y, z);
+            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Light, &loaded);
         }
     }
 
@@ -1945,6 +2012,9 @@ impl Game {
             Some(d) => d.saturating_duration_since(std::time::Instant::now()).as_secs_f64() * 1000.0,
             None => MESH_GROUP_MS,
         };
+        // (a running fill: the time out-of-view sections may use, from here)
+        let invisible_until = fill_budget::invisible_budget().map(|ms| std::time::Instant::now() + std::time::Duration::from_secs_f64(ms / 1000.0));
+        let mut last_visible: bool;
         loop {
             // the load-aware scheduler (perf-layer, PERF.md round 3): how many `compileChunks` calls to merge, from the
             // measured wall time of a call (including the other cores being busy), so that a group fits what is left
@@ -1961,6 +2031,7 @@ impl Game {
                 done = d;
                 calls += 1;
             }
+            last_visible = take.iter().any(|&k| self.mesh.is_visible(k));
             if !take.is_empty() {
                 crate::mesh_order_log::camera(self.pos);
                 crate::mesh_order_log::picked(&take, |k| self.mesh.is_visible(k));
@@ -1975,7 +2046,7 @@ impl Game {
                     }
                     self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
                     if let Some(hashes) = self.mesh_hashes.as_mut() {
-                        hashes.0.insert(key, mesh_hash(mesh.as_ref()));
+                        hashes.0.insert(key, mesh_hash(mesh.as_ref().filter(|m| m.layers.iter().any(|l| l.as_ref().is_some_and(|b| !b.is_empty())))));
                     }
                     self.renderer.replace(key, mesh.as_ref());
                     // `RenderChunk.compile` renders every block of the section through the shared block objects: a stair, a fence and a slab keep
@@ -2009,6 +2080,12 @@ impl Game {
             if now >= d || d - now > std::time::Duration::from_secs(1) {
                 break;
             }
+            // the sections in view come first (`DirtyChunkSorter`); once a call took none, only the invisible budget is left
+            if let Some(until) = invisible_until {
+                if now >= until && !last_visible {
+                    break;
+                }
+            }
         }
         // the performance layer: the sections the next calls will likely pick, meshed ahead from copies
         #[cfg(feature = "perf-layer")]
@@ -2017,6 +2094,72 @@ impl Game {
             crate::frame_log::span("ahead_predict", || a.predict(&self.mesh, self.pos, w.chunk_map(), &env));
         }
         crate::frame_log::count("#dirty", self.mesh.len() as u64);
+        self.count_mark_stats();
+    }
+
+    /// `MC_MESH_VERIFY=<age>` (a live world; tests of the mesh queue's lean marking): the sections' meshes are hashed as they are compiled, and at
+    /// game tick `<age>` every section of the window's loaded columns is compiled again from the world and compared with the mesh the game has for it
+    /// (none: empty). Prints `[mesh-verify] ...` with the number that differ. Nothing changes what is drawn.
+    fn verify_meshes_at(&mut self) {
+        static AT: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+        let at = *AT.get_or_init(|| std::env::var("MC_MESH_VERIFY").ok().and_then(|v| v.trim().parse().ok()));
+        let Some(at) = at else { return };
+        if self.mesh_hashes.is_none() {
+            self.mesh_hashes = Some((Default::default(), Default::default()));
+        }
+        if self.age != at {
+            return;
+        }
+        let (Some(w), Some(hashes)) = (self.world.as_ref(), self.mesh_hashes.as_ref()) else { return };
+        let (smin, scount) = self.mesh.span();
+        let (mut checked, mut stale, mut missing, mut first) = (0, 0, 0, None);
+        let mut cols: Vec<(i32, i32)> = w.chunk_map().keys().copied().filter(|&(x, z)| self.renderer.in_window(x, z)).collect();
+        cols.sort_unstable();
+        for (x, z) in cols {
+            for sy in smin..smin + scount {
+                let key = (x, sy, z);
+                let fresh = render_world::compile_chunk(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, key);
+                let fresh = mesh_hash(fresh.as_ref().filter(|m| m.layers.iter().any(|l| l.as_ref().is_some_and(|b| !b.is_empty()))));
+                let stored = hashes.0.get(&key).copied().unwrap_or(0);
+                checked += 1;
+                if fresh != stored {
+                    stale += 1;
+                    missing += (stored == 0) as i32;
+                    first.get_or_insert(key);
+                    eprintln!("[mesh-verify] differs {key:?} ({}) stored {stored:x} fresh {fresh:x}", self.mesh.pending(key));
+                }
+            }
+        }
+        eprintln!(
+            "[mesh-verify] age {at}: {checked} sections of the window compiled again, {stale} differ ({missing} have no mesh), first {first:?}; queue dirty {} held {} settling {} parked {}",
+            self.mesh.len(),
+            self.mesh.held_len(),
+            self.mesh.settling_len(),
+            self.mesh.parked_len()
+        );
+    }
+
+    /// `MC_FRAME_LOG`: the queue's counters per cause (`#mq_mark_*` newly marked, `#mq_merged_*` found dirty already, `#mq_first_*` / `#mq_redo_*`
+    /// picks of never-compiled / compiled sections), the sections dropped with their column and the empty compiles.
+    fn count_mark_stats(&mut self) {
+        let st = self.mesh.take_stats();
+        for (kind, vals) in [&st.marks, &st.merged, &st.first, &st.redo].into_iter().enumerate() {
+            for (i, &n) in vals.iter().enumerate() {
+                if n != 0 {
+                    crate::frame_log::count(crate::mesh_queue::MARK_NAMES[kind][i], n);
+                }
+            }
+        }
+        crate::frame_log::count("#mq_dropped_dirty", st.dropped_dirty);
+        crate::frame_log::count("#mq_dropped_held", st.dropped_held);
+        crate::frame_log::count("#mq_empty", st.empty);
+        crate::frame_log::count("#mq_skipped", st.skipped);
+        crate::frame_log::count("#mq_settled", st.settled);
+        crate::frame_log::count("#mq_settle_merged", st.settle_merged);
+        crate::frame_log::count("#mq_settle_released", st.settle_released);
+        crate::frame_log::count("#mq_dropped_settled", st.dropped_settled);
+        crate::frame_log::count("#mq_parked", st.parked);
+        crate::frame_log::count("#mq_unparked", st.unparked);
     }
 
     /// The performance layer's fill gate (`fill_gate.rs`): releases the held sections no column still to come sorts before.
@@ -2047,7 +2190,25 @@ impl Game {
         // (a column the ring of a section needs is there, or beyond the radius the server was seen to send: it will not come)
         let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
         let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        self.mesh.set_ring_always(confirmed > 0);
         self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD, &ring_ready);
+    }
+
+    /// Lean marking: the far sections that a neighbour's arrival marked again are compiled once the columns round them are in (or will not
+    /// come), the others after a quiet moment (`MeshQueue::release_settled`).
+    #[cfg(feature = "perf-layer")]
+    fn release_settled_sections(&mut self) {
+        let now = std::time::Instant::now();
+        if self.mesh.settling_len() == 0 {
+            self.mesh.release_settled(now, self.pos, &|_, _| true);
+            return;
+        }
+        let Some(w) = self.world.as_ref() else { return };
+        let chunks = w.chunk_map();
+        let confirmed = self.mesh.gate_confirmed();
+        let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
+        let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        self.mesh.release_settled(now, self.pos, &ring_ready);
     }
 
     /// The performance layer: the vanilla-like fill order (the fill gate) is on unless `MC_FILL_ORDER=fast` (or the game's Extensions option
@@ -2056,6 +2217,11 @@ impl Game {
     pub(crate) fn start_fill_gate(&mut self) {
         if client_layer_on() && !crate::ext_options::current().fast_fill {
             self.mesh.set_gate(true);
+            // (lean marking: no compiles of columns that are not there, far re-marks out of view settle; `MC_MESH_LEAN=0` turns it off)
+            let spec = std::env::var("MC_MESH_LEAN").unwrap_or_default();
+            self.mesh.set_lean(spec != "0");
+            let bits = [("-skip", 1u8), ("-settle", 2), ("-partial", 4), ("-park", 8), ("-ring", 16)].iter().filter(|(n, _)| spec.split(',').any(|t| t == *n)).fold(0, |a, (_, b)| a | b);
+            self.mesh.set_lean_off(bits);
         }
     }
 

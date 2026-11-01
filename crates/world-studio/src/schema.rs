@@ -116,7 +116,7 @@ pub static SPECS: &[Spec] = &[
         cross: true,
     },
     int("layers.biome_zooms", "Zooms after the biome pick", 0, 8, "How often the picked biome map is enlarged before the hills step. Vanilla 2."),
-    int("layers.zoom_count", "Biome size (zooms)", 0, 10, "How often the biome map is enlarged: every step doubles the size of a biome region. Vanilla 4, large biomes 6."),
+    int("layers.zoom_count", "Biome size (zooms)", 0, 10, "How often the biome map is enlarged: every step doubles the width of a biome region. Vanilla 4, large biomes 6. Each biome can also be made larger or smaller than this in the table above (Size)."),
     int("layers.river_zoom_extra", "River zooms (extra)", 0, 8, "The river layer is enlarged this many times more than the biomes: higher = wider apart and smoother rivers. Vanilla 2."),
     dec("layers.island_chance", "Land island chance (1 in)", 1.0, CHANCE as f64, 0.1, "The first layer makes land where a roll of 1 in this many hits: lower = more land. Vanilla 10. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     dec("layers.snowy_chance", "Snowy region chance (1 in)", 1.0, CHANCE as f64, 0.1, "A cold region starts where a roll of 1 in this many hits: lower = more snow. Vanilla 5. Decimals are allowed: 2.5 means a chance of 2 in 5."),
