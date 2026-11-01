@@ -112,7 +112,7 @@ def spawn():
 
 
 def run_one(a, mode, view, rnd):
-    tag = f"{a.label}-{mode}-{view}-{rnd}"
+    tag = f"{a.label}-{mode}-{view}-{rnd + a.round_base}"
     game = WORK / f"game-{tag}"
     files = WORK / f"files-{tag}"
     for d in (game, files):
@@ -210,7 +210,11 @@ def analyse(path):
         "net_mean": tot("net_tick") / n, "net_p99": q(col("net_tick"), 0.99), "net_max": max(col("net_tick")),
         "net_total": tot("net_tick"),
         "parse": tot("net_parse_chunk"), "build": tot("chunk_build"), "light": tot("chunk_light"), "notify": tot("chunk_notify"),
-        "apply": tot("net_apply_chunk"),
+        "apply": tot("net_apply_chunk"), "pump": tot("chunk_pump"),
+        # the main thread's whole work on arriving chunks: the network tick, the pump between ticks, the mesh notification of the columns
+        "main_total": tot("net_tick") + tot("chunk_pump") + tot("chunk_notify"),
+        "main_p99": q([c.get("net_tick", 0.0) + c.get("chunk_pump", 0.0) + c.get("chunk_notify", 0.0) for _, c in win], 0.99),
+        "main_max": max(c.get("net_tick", 0.0) + c.get("chunk_pump", 0.0) + c.get("chunk_notify", 0.0) for _, c in win),
     }
 
 
@@ -218,7 +222,7 @@ def fmt(r):
     if r is None:
         return "no chunks"
     return (f"{r['chunks']:.0f} chunks in {r['frames']} frames / {r['secs']:.1f} s; wall mean {r['wall_mean']:.2f} p50 {r['wall_p50']:.2f} p99 {r['wall_p99']:.2f} max {r['wall_max']:.1f} ms, "
-            f">5ms {r['over5']}; cpu {r['cpu_mean']:.2f}/frame; net_tick mean {r['net_mean']:.3f} p99 {r['net_p99']:.2f} max {r['net_max']:.1f} total {r['net_total']:.0f} ms "
+            f">5ms {r['over5']}; cpu {r['cpu_mean']:.2f}/frame; main chunk work {r['main_total']:.0f} ms (frame p99 {r['main_p99']:.2f}, max {r['main_max']:.1f}); net_tick mean {r['net_mean']:.3f} p99 {r['net_p99']:.2f} max {r['net_max']:.1f} total {r['net_total']:.0f} ms "
             f"[parse {r['parse']:.0f} apply {r['apply']:.0f} (build {r['build']:.0f} light {r['light']:.0f}) notify {r['notify']:.0f}]")
 
 
@@ -237,10 +241,10 @@ def run(a):
 
 def table(out, label):
     print(f"{label}: medians over the rounds")
-    print(f"{'mode':4} {'rd':>3} {'chunks':>6} {'fill s':>6} {'net_tick ms/fr':>14} {'net p99':>7} {'net max':>7} {'net total ms':>12} {'cpu ms/fr':>9} {'>5ms':>5} {'fps p50':>7} {'fps p99':>7}")
+    print(f"{'mode':4} {'rd':>3} {'chunks':>6} {'fill s':>6} {'chunk ms':>8} {'ms/chunk':>8} {'frame p99':>9} {'frame max':>9} {'cpu ms/fr':>9} {'>5ms':>5} {'fps p50':>7} {'fps p99':>7}")
     for (mode, view), rs in sorted(out.items(), key=lambda kv: (kv[0][0], kv[0][1])):
         med = lambda k: statistics.median(r[k] for r in rs)  # noqa: E731
-        print(f"{mode:4} {view:3d} {med('chunks'):6.0f} {med('secs'):6.1f} {med('net_mean'):14.3f} {med('net_p99'):7.2f} {med('net_max'):7.1f} {med('net_total'):12.0f} "
+        print(f"{mode:4} {view:3d} {med('chunks'):6.0f} {med('secs'):6.1f} {med('main_total'):8.0f} {med('main_total') / med('chunks'):8.3f} {med('main_p99'):9.2f} {med('main_max'):9.1f} "
               f"{med('cpu_mean'):9.2f} {med('over5'):5.0f} {med('fps_p50'):7.0f} {med('fps_p99'):7.0f}")
         print(f"      parts (total ms): parse {med('parse'):.0f}  apply {med('apply'):.0f} (build {med('build'):.0f}, light {med('light'):.0f})  notify {med('notify'):.0f}")
 
@@ -269,6 +273,7 @@ def main():
     r.add_argument("--modes", default="sp,ded")
     r.add_argument("--views", default="12,16,24,32")
     r.add_argument("--rounds", type=int, default=1)
+    r.add_argument("--round-base", type=int, default=0)
     r.add_argument("--warm", type=int, default=1500)
     r.add_argument("--timeout", type=int, default=900)
     t = sub.add_parser("table")
