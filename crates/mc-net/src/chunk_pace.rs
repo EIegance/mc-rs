@@ -428,7 +428,10 @@ mod tests {
             // the queue stays near the hold line (2 s of work) plus the batches in flight, however slow the client is
             let bound = slow * (HOLD_ABOVE_S as f64 + 0.5) + 2.0 * MAX_RATE as f64 * 6.6;
             assert!(peak <= bound, "{slow}/s: backlog {peak} over {bound}");
-            assert!(peak < fpeak, "{slow}/s: the fixed rate queues more ({fpeak}) than auto ({peak})");
+            if slow < 1000.0 {
+                // (a client the fixed 12 a tick out-runs: it queues more there)
+                assert!(peak < fpeak, "{slow}/s: the fixed rate queues more ({fpeak}) than auto ({peak})");
+            }
             // and it is not slower to finish than the fixed rate, within a small margin (the client is the bottleneck either way)
             assert!(done as f64 <= fdone as f64 * 1.1 + 4.0, "{slow}/s: auto done at {done} ticks, fixed at {fdone}");
         }

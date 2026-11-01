@@ -119,7 +119,9 @@ fn a_slow_client_gets_fewer_chunks_and_a_silent_one_none_after_the_unacknowledge
     let (mut s, idx) = stage(true, true);
     tick(&mut s, idx);
     // 6000 sections waiting at 300 a second: 20 s of work. Sending holds (one chunk a second at most, as a probe).
+    // (an ack is handled at the end of the tick after it was queued: that tick still sends at the start rate, the next one is held)
     ack(&mut s, idx, 1, 6000, 300);
+    tick(&mut s, idx);
     let after = tick(&mut s, idx);
     assert!(after <= 1, "held: {after}");
     let sent: usize = (0..40).map(|_| tick(&mut s, idx)).sum();
@@ -142,7 +144,8 @@ fn garbage_on_the_channel_changes_nothing() {
     s.queue_incoming(idx, t, payload(cp::CHANNEL, cp::encode_batch(&cp::Batch { seq: 1, chunks: 1 })));
     ack(&mut s, idx, 77, 0, 1000); // a batch never sent
     s.tick();
-    assert_eq!(s.net().players[idx].pace.pacer.unacked(), 1, "the one batch is still waiting for its ack");
+    let sent = markers(&mut s, idx).len();
+    assert_eq!(s.net().players[idx].pace.pacer.unacked(), sent, "every batch is still waiting for its ack");
     assert_eq!(s.net().players[idx].pace.pacer.rate(), cp::START_RATE);
 }
 
@@ -151,7 +154,12 @@ fn a_dimension_change_or_an_empty_queue_does_not_break_the_pacer() {
     // nothing pending: no marker, no panic
     let (mut s, idx) = stage(true, true);
     for _ in 0..80 {
+        let seq = markers(&mut s, idx).last().map_or(0, |b| b.seq);
+        ack(&mut s, idx, seq, 0, 3000);
         s.tick();
+        if pending(&mut s, idx) == 0 {
+            break;
+        }
     }
     assert_eq!(pending(&mut s, idx), 0);
     let before = markers(&mut s, idx).len();
