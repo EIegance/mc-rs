@@ -825,7 +825,7 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_sponge", BackportBuilding, "Modern Sponges", "Sponges soak up water around them and turn wet; a furnace or the Nether dries them.")
         .integrated("bp-sponge")
         .at(U::Backports, "Building"),
-    bp("bp_dust_dots", BackportBuilding, "Redstone Dust Dots", "Right-clicking a redstone dust with nothing beside it switches it between a dot, which powers only the block under it, and a cross, which powers all four sides.")
+    bp("bp_dust_dots", BackportBuilding, "Redstone Dust Dots", "Right-click a lone redstone dust to switch it between a dot, which powers only down, and a cross.")
         .integrated("bp-dust-dots")
         .at(U::Backports, "Building"),
     // ---- Backports > Gameplay ----
