@@ -102,7 +102,7 @@ pub struct Available {
 #[derive(Clone, Debug)]
 pub enum Check {
     UpToDate { version: String },
-    Available(Available),
+    Available(Box<Available>),
 }
 
 /// Asks the host and compares. A cheap check (`full` false) trusts the install record: the record equal to the host's manifest means up to date
@@ -127,7 +127,7 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
         }
         return Ok(Check::UpToDate { version: v.manifest.version.clone() });
     }
-    Ok(Check::Available(Available {
+    Ok(Check::Available(Box::new(Available {
         version: v.manifest.version.clone(),
         commit: v.manifest.commit.clone(),
         notes: v.manifest.notes.clone(),
@@ -135,7 +135,7 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
         removed: plan.remove.len(),
         download_bytes: plan.download_bytes(),
         verified: v,
-    }))
+    })))
 }
 
 /// What an installed update leaves to do.

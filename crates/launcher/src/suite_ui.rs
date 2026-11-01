@@ -200,7 +200,7 @@ impl SuiteUi {
                     }
                     Ok(Check::Available(a)) => {
                         self.note = None;
-                        self.state = State::Available(a);
+                        self.state = State::Available(*a);
                     }
                     // (a failed automatic check does not hide an update that is on offer)
                     Err(e) if matches!(self.state, State::Available(_)) => self.note = Some(format!("The last check failed: {e}")),
@@ -230,7 +230,7 @@ impl SuiteUi {
 
     fn finish(&mut self, a: Available, out: Outcome) -> bool {
         if !out.launcher_staged {
-            self.state = State::Done(format!("Updated to version {}.", a.version));
+            self.state = State::Done(format!("Updated to version {} ({} file(s) installed).", a.version, out.report.installed));
             return false;
         }
         let sha = self.own.as_deref().and_then(|o| a.verified.manifest.files.iter().find(|f| f.path.eq_ignore_ascii_case(o))).map(|f| (f.path.clone(), f.sha256.clone()));
